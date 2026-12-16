@@ -79,6 +79,7 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     if: github.event_name == 'push' || inputs.push_docker != false
     steps:
       - name: Checkout repository (SHA-256 compatible)

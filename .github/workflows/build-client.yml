@@ -25,31 +25,43 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Compute build matrix
+        id: set-matrix
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REQ_PLATFORM: ${{ inputs.platform || 'all' }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          all_targets = [
+              {"target": "windows", "os": "windows-latest", "goos": "windows", "goarch": "amd64", "host_bin": "xdesk-host.exe", "cgo": "0"},
+              {"target": "macos", "os": "macos-latest", "goos": "darwin", "goarch": "arm64", "host_bin": "xdesk-host", "cgo": "1"},
+              {"target": "linux", "os": "ubuntu-22.04", "goos": "linux", "goarch": "amd64", "host_bin": "xdesk-host", "cgo": "0"},
+          ]
+
+          req = os.environ.get("REQ_PLATFORM", "all")
+          if os.environ.get("EVENT_NAME") == "push" or req == "all":
+              selected = all_targets
+          else:
+              selected = [t for t in all_targets if t["target"] == req]
+
+          payload = json.dumps({"include": selected}, separators=(",", ":"))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"matrix={payload}\n")
+          PY
+
   build:
+    needs: prepare
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - target: windows
-            os: windows-latest
-            goos: windows
-            goarch: amd64
-            host_bin: xdesk-host.exe
-            cgo: "0"
-          - target: macos
-            os: macos-latest
-            goos: darwin
-            goarch: arm64
-            host_bin: xdesk-host
-            cgo: "1"
-          - target: linux
-            os: ubuntu-22.04
-            goos: linux
-            goarch: amd64
-            host_bin: xdesk-host
-            cgo: "0"
-
-    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == matrix.target
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository (SHA-256 compatible)

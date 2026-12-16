@@ -1,0 +1,362 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"xdesk/server/internal/signaling"
+	"xdesk/server/internal/store"
+)
+
+func setupTestServer(t *testing.T) (*Server, *httptest.Server) {
+	t.Helper()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite memory db: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	srv := NewServer(Config{
+		JWTSecret: "test-secret-123",
+		TURNPort:  "3478",
+		TURNUser:  "xdesk",
+		TURNPass:  "xdesk_turn_pass",
+	}, st)
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	return srv, ts
+}
+
+func doJSON(t *testing.T, method, url, token string, body any) (int, map[string]any) {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req, err := http.NewRequest(method, url, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+func TestAuthDevicesAndSignalingRelay(t *testing.T) {
+	_, ts := setupTestServer(t)
+
+	// 1. Public health check should not leak TURN credentials
+	code, health := doJSON(t, "GET", ts.URL+"/api/health", "", nil)
+	if code != 200 || health["status"] != "ok" {
+		t.Fatalf("unexpected health response: %d %v", code, health)
+	}
+	if _, leaked := health["ice_servers"]; leaked {
+		t.Fatalf("expected /api/health not to expose ice_servers publicly")
+	}
+
+	// 2. Register first user (becomes admin)
+	code, reg := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
+		"username": "admin",
+		"password": "password123",
+	})
+	if code != 200 {
+		t.Fatalf("register failed: %d %v", code, reg)
+	}
+	token, _ := reg["token"].(string)
+	user := reg["user"].(map[string]any)
+	if user["is_admin"] != true {
+		t.Fatalf("expected first user to be admin, got %v", user)
+	}
+
+	// Authenticated /api/ice returns auto-derived STUN/TURN with embedded secret
+	code, iceRes := doJSON(t, "GET", ts.URL+"/api/ice", token, nil)
+	if code != 200 {
+		t.Fatalf("get /api/ice failed: %d", code)
+	}
+	autoICE := iceRes["ice_servers"].([]any)
+	if len(autoICE) != 2 || !strings.HasPrefix(autoICE[0].(map[string]any)["urls"].(string), "stun:") || !strings.HasPrefix(autoICE[1].(map[string]any)["urls"].(string), "turn:") {
+		t.Fatalf("expected auto-derived stun/turn in /api/ice, got %v", autoICE)
+	}
+
+	// Verify X-Forwarded-Host drives auto-derived STUN/TURN host
+	reqXFH, _ := http.NewRequest("GET", ts.URL+"/api/ice", nil)
+	reqXFH.Header.Set("Authorization", "Bearer "+token)
+	reqXFH.Header.Set("X-Forwarded-Host", "203.0.113.10:8080")
+	respXFH, err := http.DefaultClient.Do(reqXFH)
+	if err != nil {
+		t.Fatalf("get /api/ice with X-Forwarded-Host failed: %v", err)
+	}
+	var xfhBody map[string]any
+	_ = json.NewDecoder(respXFH.Body).Decode(&xfhBody)
+	respXFH.Body.Close()
+	xfhICE := xfhBody["ice_servers"].([]any)
+	if xfhICE[0].(map[string]any)["urls"] != "stun:203.0.113.10:3478" || xfhICE[1].(map[string]any)["urls"] != "turn:203.0.113.10:3478" {
+		t.Fatalf("expected X-Forwarded-Host stun/turn 203.0.113.10:3478, got %v", xfhICE)
+	}
+
+	// Verify /api/admin/settings exposes effective_stun_url and effective_turn_url
+	code, initAdm := doJSON(t, "GET", ts.URL+"/api/admin/settings", token, nil)
+	if code != 200 || initAdm["effective_stun_url"] == "" || initAdm["effective_turn_url"] == "" {
+		t.Fatalf("expected effective_stun_url/effective_turn_url in admin settings, got %d %v", code, initAdm)
+	}
+
+	// 3. Register host device
+	code, devRes := doJSON(t, "POST", ts.URL+"/api/devices/register", token, map[string]any{
+		"id":           "dev_win4080",
+		"name":         "WIN-GAMING-4080",
+		"os":           "windows",
+		"gpu":          "RTX 4080 NVENC",
+		"resolution":   "2560x1440",
+		"refresh_rate": 144,
+		"codecs":       "H.265,AV1,H.264",
+	})
+	if code != 200 {
+		t.Fatalf("device register failed: %d %v", code, devRes)
+	}
+
+	// 4. Connect host & controller WebSockets and verify relay
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	hostWS, _, err := websocket.DefaultDialer.Dial(wsBase+"?token="+token+"&role=host&device_id=dev_win4080", nil)
+	if err != nil {
+		t.Fatalf("host ws dial: %v", err)
+	}
+	defer hostWS.Close()
+
+	ctrlWS, _, err := websocket.DefaultDialer.Dial(wsBase+"?token="+token+"&role=controller", nil)
+	if err != nil {
+		t.Fatalf("controller ws dial: %v", err)
+	}
+	defer ctrlWS.Close()
+
+	// Drain welcome messages
+	var m signaling.Message
+	_ = hostWS.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if err := hostWS.ReadJSON(&m); err != nil || m.Type != "ws.ready" {
+		t.Fatalf("expected host ws.ready, got %v %v", m, err)
+	}
+	_ = ctrlWS.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if err := ctrlWS.ReadJSON(&m); err != nil || m.Type != "ws.ready" {
+		t.Fatalf("expected controller ws.ready, got %v %v", m, err)
+	}
+
+	// Verify device list shows online = true
+	code, listRes := doJSON(t, "GET", ts.URL+"/api/devices", token, nil)
+	if code != 200 {
+		t.Fatalf("list devices failed: %d", code)
+	}
+	devs := listRes["devices"].([]any)
+	if len(devs) != 1 || devs[0].(map[string]any)["online"] != true {
+		t.Fatalf("expected 1 online device, got %v", devs)
+	}
+
+	// Controller sends rtc.offer -> Host receives it
+	offer := signaling.Message{
+		Type:      "rtc.offer",
+		To:        "dev_win4080",
+		SessionID: "rtc_1",
+		Payload:   json.RawMessage(`{"sdp":"dummy","type":"offer"}`),
+	}
+	if err := ctrlWS.WriteJSON(offer); err != nil {
+		t.Fatal(err)
+	}
+	_ = hostWS.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var relayed signaling.Message
+	if err := hostWS.ReadJSON(&relayed); err != nil {
+		t.Fatalf("host read relayed offer: %v", err)
+	}
+	if relayed.Type != "rtc.offer" || relayed.SessionID != "rtc_1" || relayed.From == "" {
+		t.Fatalf("unexpected relayed offer: %+v", relayed)
+	}
+
+	// Disable allow_remote_control on host -> offer should be blocked with rtc.error
+	code, _ = doJSON(t, "PATCH", ts.URL+"/api/devices/dev_win4080", token, map[string]any{
+		"allow_remote_control": false,
+	})
+	if code != 200 {
+		t.Fatalf("patch device failed: %d", code)
+	}
+
+	if err := ctrlWS.WriteJSON(offer); err != nil {
+		t.Fatal(err)
+	}
+	_ = ctrlWS.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for {
+		var msg signaling.Message
+		if err := ctrlWS.ReadJSON(&msg); err != nil {
+			t.Fatalf("expected rtc.error, read err: %v", err)
+		}
+		if msg.Type == "rtc.error" {
+			if msg.Error != "host_remote_control_disabled" {
+				t.Fatalf("unexpected rtc.error: %+v", msg)
+			}
+			break
+		}
+	}
+
+	// 5. Admin STUN/TURN settings reflected in /api/health
+	code, adm := doJSON(t, "PATCH", ts.URL+"/api/admin/settings", token, map[string]any{
+		"registration_open": false,
+		"stun_url":          "stun:custom.example.com:3478",
+		"turn_url":          "turn:custom.example.com:3478",
+		"turn_user":         "xuser",
+		"turn_pass":         "xpass",
+	})
+	if code != 200 || adm["turn_url"] != "turn:custom.example.com:3478" {
+		t.Fatalf("patch admin settings failed: %d %v", code, adm)
+	}
+	code, health2 := doJSON(t, "GET", ts.URL+"/api/health", "", nil)
+	if code != 200 || health2["registration_open"] != false {
+		t.Fatalf("expected registration_open false in health: %v", health2)
+	}
+	code, iceRes2 := doJSON(t, "GET", ts.URL+"/api/ice", token, nil)
+	if code != 200 {
+		t.Fatalf("get /api/ice after override failed: %d", code)
+	}
+	ice := iceRes2["ice_servers"].([]any)
+	if len(ice) != 2 || ice[1].(map[string]any)["urls"] != "turn:custom.example.com:3478" {
+		t.Fatalf("expected updated turn server in /api/ice, got %v", ice)
+	}
+
+	// 6. Admin user management (create, list, reset password, self-delete block, delete)
+	code, created := doJSON(t, "POST", ts.URL+"/api/admin/users", token, map[string]any{
+		"username": "family1",
+		"password": "initpass123",
+	})
+	if code != 200 {
+		t.Fatalf("admin create user failed: %d %v", code, created)
+	}
+	newUID := created["user"].(map[string]any)["id"].(string)
+
+	code, listUsers := doJSON(t, "GET", ts.URL+"/api/admin/users", token, nil)
+	if code != 200 || len(listUsers["users"].([]any)) != 2 {
+		t.Fatalf("expected 2 users, got %d %v", code, listUsers)
+	}
+
+	code, _ = doJSON(t, "POST", ts.URL+"/api/admin/users/"+newUID+"/password", token, map[string]any{
+		"new_password": "resetpass456",
+	})
+	if code != 200 {
+		t.Fatalf("admin reset password failed: %d", code)
+	}
+	code, _ = doJSON(t, "POST", ts.URL+"/api/auth/login", "", map[string]any{
+		"username": "family1",
+		"password": "resetpass456",
+	})
+	if code != 200 {
+		t.Fatalf("login with reset password failed: %d", code)
+	}
+
+	adminUID := user["id"].(string)
+	code, _ = doJSON(t, "DELETE", ts.URL+"/api/admin/users/"+adminUID, token, nil)
+	if code != 400 {
+		t.Fatalf("expected 400 when deleting self, got %d", code)
+	}
+	code, _ = doJSON(t, "DELETE", ts.URL+"/api/admin/users/"+newUID, token, nil)
+	if code != 200 {
+		t.Fatalf("admin delete user failed: %d", code)
+	}
+}
+
+func TestSharedPortAndPublicPortOverride(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite memory db: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServer(Config{
+		Addr:      ":8080",
+		JWTSecret: "test-secret-shared",
+	}, st)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	code, reg := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
+		"username": "admin",
+		"password": "password123",
+	})
+	if code != 200 {
+		t.Fatalf("register failed: %d %v", code, reg)
+	}
+	token, _ := reg["token"].(string)
+
+	// 1. Docker mapped custom port (e.g. 18080:8080/tcp+udp): follows client-connected port 18080
+	reqDocker, _ := http.NewRequest("GET", ts.URL+"/api/ice", nil)
+	reqDocker.Header.Set("Authorization", "Bearer "+token)
+	reqDocker.Header.Set("X-Forwarded-Host", "203.0.113.10:18080")
+	respDocker, err := http.DefaultClient.Do(reqDocker)
+	if err != nil {
+		t.Fatalf("get /api/ice docker port failed: %v", err)
+	}
+	var bodyDocker map[string]any
+	_ = json.NewDecoder(respDocker.Body).Decode(&bodyDocker)
+	respDocker.Body.Close()
+	iceDocker := bodyDocker["ice_servers"].([]any)
+	stunDocker := iceDocker[0].(map[string]any)["urls"].(string)
+	turnEntryDocker := iceDocker[1].(map[string]any)
+	if stunDocker != "stun:203.0.113.10:18080" || turnEntryDocker["urls"] != "turn:203.0.113.10:18080" {
+		t.Fatalf("expected shared port 18080, got %v", iceDocker)
+	}
+	if turnEntryDocker["username"] == "" || turnEntryDocker["credential"] == "" {
+		t.Fatalf("expected auto-generated TURN credentials in shared mode, got %v", turnEntryDocker)
+	}
+
+	// 2. Domain without explicit port (e.g. Nginx HTTPS 443 reverse proxy): falls back to TURNPort 8080
+	reqProxy, _ := http.NewRequest("GET", ts.URL+"/api/ice", nil)
+	reqProxy.Header.Set("Authorization", "Bearer "+token)
+	reqProxy.Header.Set("X-Forwarded-Host", "desk.example.com")
+	respProxy, err := http.DefaultClient.Do(reqProxy)
+	if err != nil {
+		t.Fatalf("get /api/ice domain failed: %v", err)
+	}
+	var bodyProxy map[string]any
+	_ = json.NewDecoder(respProxy.Body).Decode(&bodyProxy)
+	respProxy.Body.Close()
+	iceProxy := bodyProxy["ice_servers"].([]any)
+	if iceProxy[0].(map[string]any)["urls"] != "stun:desk.example.com:8080" || iceProxy[1].(map[string]any)["urls"] != "turn:desk.example.com:8080" {
+		t.Fatalf("expected fallback port 8080 for portless host, got %v", iceProxy)
+	}
+
+	// 3. Explicit turn_public_port override (e.g. Docker separate UDP 13478) overrides request port while keeping built-in credentials
+	code, adm := doJSON(t, "PATCH", ts.URL+"/api/admin/settings", token, map[string]any{
+		"turn_public_port": "13478",
+	})
+	if code != 200 || adm["turn_public_port"] != "13478" {
+		t.Fatalf("patch turn_public_port failed: %d %v", code, adm)
+	}
+	reqOv, _ := http.NewRequest("GET", ts.URL+"/api/ice", nil)
+	reqOv.Header.Set("Authorization", "Bearer "+token)
+	reqOv.Header.Set("X-Forwarded-Host", "203.0.113.10:18080")
+	respOv, err := http.DefaultClient.Do(reqOv)
+	if err != nil {
+		t.Fatalf("get /api/ice with turn_public_port failed: %v", err)
+	}
+	var bodyOv map[string]any
+	_ = json.NewDecoder(respOv.Body).Decode(&bodyOv)
+	respOv.Body.Close()
+	iceOv := bodyOv["ice_servers"].([]any)
+	turnOv := iceOv[1].(map[string]any)
+	if iceOv[0].(map[string]any)["urls"] != "stun:203.0.113.10:13478" || turnOv["urls"] != "turn:203.0.113.10:13478" {
+		t.Fatalf("expected turn_public_port 13478 override, got %v", iceOv)
+	}
+	if turnOv["username"] == "" || turnOv["credential"] == "" {
+		t.Fatalf("expected built-in TURN credentials preserved with turn_public_port, got %v", turnOv)
+	}
+}

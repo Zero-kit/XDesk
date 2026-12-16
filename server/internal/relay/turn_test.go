@@ -1,0 +1,81 @@
+package relay
+
+import (
+	"net"
+	"testing"
+)
+
+func TestRelayUpdateHostAndLoopbackGuard(t *testing.T) {
+	srv, err := Start("127.0.0.1:0", "", "xdesk.local", 49152, 49252, func() (string, string) {
+		return "xdesk", "secret"
+	})
+	if err != nil {
+		t.Fatalf("Start relay failed: %v", err)
+	}
+	defer srv.Close()
+
+	minP, maxP := srv.PortRange()
+	if minP != 49152 || maxP != 49252 {
+		t.Fatalf("expected port range 49152-49252, got %d-%d", minP, maxP)
+	}
+
+	srv.UpdateHost("47.100.1.2")
+	if got := srv.CurrentRelayIP(); got != "47.100.1.2" {
+		t.Fatalf("expected relay IP 47.100.1.2, got %s", got)
+	}
+
+	// Subsequent localhost request must not overwrite an established client-connected host IP.
+	srv.UpdateHost("localhost")
+	if got := srv.CurrentRelayIP(); got != "47.100.1.2" {
+		t.Fatalf("expected relay IP to stay 47.100.1.2 after localhost, got %s", got)
+	}
+}
+
+func TestRelayFixedIPModeIgnoresUpdateHost(t *testing.T) {
+	srv, err := Start("127.0.0.1:0", "203.0.113.5", "xdesk.local", 0, 0, func() (string, string) {
+		return "xdesk", "secret"
+	})
+	if err != nil {
+		t.Fatalf("Start relay failed: %v", err)
+	}
+	defer srv.Close()
+
+	if got := srv.CurrentRelayIP(); got != "203.0.113.5" {
+		t.Fatalf("expected fixed relay IP 203.0.113.5, got %s", got)
+	}
+
+	srv.UpdateHost("47.100.1.2")
+	if got := srv.CurrentRelayIP(); got != "203.0.113.5" {
+		t.Fatalf("expected fixed relay IP to remain 203.0.113.5, got %s", got)
+	}
+}
+
+func TestDynamicRelayGeneratorAllocatePacketConn(t *testing.T) {
+	gen := &dynamicRelayGenerator{
+		relayIP: net.IPv4(127, 0, 0, 1),
+		minPort: 49200,
+		maxPort: 49210,
+		address: "127.0.0.1",
+	}
+	if err := gen.Validate(); err != nil {
+		t.Fatalf("Validate failed: %v", err)
+	}
+
+	gen.SetIP(net.IPv4(47, 100, 1, 2))
+	conn, addr, err := gen.AllocatePacketConn("udp4", 0)
+	if err != nil {
+		t.Fatalf("AllocatePacketConn failed: %v", err)
+	}
+	defer conn.Close()
+
+	udpAddr, ok := addr.(*net.UDPAddr)
+	if !ok {
+		t.Fatalf("expected *net.UDPAddr, got %T", addr)
+	}
+	if udpAddr.IP.String() != "47.100.1.2" {
+		t.Fatalf("expected relay IP 47.100.1.2, got %s", udpAddr.IP.String())
+	}
+	if udpAddr.Port < 49200 || udpAddr.Port > 49210 {
+		t.Fatalf("expected allocated port in 49200-49210, got %d", udpAddr.Port)
+	}
+}

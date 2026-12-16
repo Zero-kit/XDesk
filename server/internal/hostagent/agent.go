@@ -1,0 +1,704 @@
+package hostagent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/pion/rtcp"
+	"github.com/pion/webrtc/v4"
+)
+
+type Config struct {
+	ServerURL        string
+	Token            string
+	Username         string
+	Password         string
+	DeviceID         string
+	DeviceName       string
+	FPS              int
+	BitrateKbps      int
+	LockOnDisconnect     bool
+	VirtualDisplay       bool
+	VirtualDisplayWidth  int
+	VirtualDisplayHeight int
+	PrivacyScreen        bool
+}
+
+type signalingEnvelope struct {
+	Type        string          `json:"type"`
+	From        string          `json:"from,omitempty"`
+	To          string          `json:"to,omitempty"`
+	SessionID   string          `json:"session_id,omitempty"`
+	DeviceID    string          `json:"device_id,omitempty"`
+	Resolution  string          `json:"resolution,omitempty"`
+	RefreshRate int             `json:"refresh_rate,omitempty"`
+	Codecs      string          `json:"codecs,omitempty"`
+	Payload     json.RawMessage `json:"payload,omitempty"`
+}
+
+type peerSession struct {
+	pc                *webrtc.PeerConnection
+	cancel            context.CancelFunc
+	ctrlCh            *webrtc.DataChannel
+	ctrlLock          sync.Mutex
+	videoTrack        *webrtc.TrackLocalStaticSample
+	audioTrack        *webrtc.TrackLocalStaticSample
+	rootCtx           context.Context
+	capCancel         context.CancelFunc
+	capLock           sync.Mutex
+	activeDisplayID   uint32
+	targetFPS         int
+	targetBitrateKbps int
+}
+
+type Agent struct {
+	cfg        Config
+	token      string
+	iceServers []webrtc.ICEServer
+	wsMu       sync.Mutex
+	ws         *websocket.Conn
+	peersMu    sync.Mutex
+	peers      map[string]*peerSession
+}
+
+func NewAgent(cfg Config) *Agent {
+	cfg.ServerURL = strings.TrimRight(cfg.ServerURL, "/")
+	if cfg.BitrateKbps <= 0 {
+		cfg.BitrateKbps = 8000
+	}
+	if cfg.DeviceName == "" {
+		host, _ := os.Hostname()
+		if host == "" {
+			host = "XDesk-Host"
+		}
+		cfg.DeviceName = host
+	}
+	if cfg.DeviceID == "" {
+		cfg.DeviceID = "host_" + sanitizeID(cfg.DeviceName)
+	}
+	return &Agent{
+		cfg:   cfg,
+		peers: make(map[string]*peerSession),
+	}
+}
+
+func sanitizeID(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "default"
+	}
+	return b.String()
+}
+
+func (a *Agent) effectiveFPS() int {
+	if a.cfg.FPS > 0 {
+		return a.cfg.FPS
+	}
+	hz := PrimaryRefreshRate()
+	if hz <= 0 {
+		return 60
+	}
+	if hz > 120 {
+		return 120
+	}
+	return hz
+}
+
+func (a *Agent) Run(ctx context.Context) error {
+	if a.cfg.PrivacyScreen {
+		defer SetLocalAudioMuted(false)
+	}
+	if a.cfg.VirtualDisplay {
+		vw, vh := a.cfg.VirtualDisplayWidth, a.cfg.VirtualDisplayHeight
+		if vw <= 0 || vh <= 0 {
+			vw, vh = 2560, 1440
+		}
+		if id := SetVirtualDisplay(true, vw, vh, 120); id != 0 {
+			log.Printf("[host] virtual display enabled (id=%d, %dx%d @ 120Hz)", id, vw, vh)
+		}
+		defer SetVirtualDisplay(false, 0, 0, 0)
+	}
+	if strings.TrimSpace(a.cfg.Token) != "" {
+		a.token = strings.TrimSpace(a.cfg.Token)
+	} else if err := a.login(); err != nil {
+		return fmt.Errorf("login: %w", err)
+	}
+	a.fetchICE()
+	if err := a.registerDevice(); err != nil {
+		return fmt.Errorf("register device: %w", err)
+	}
+	log.Printf("[host] registered device id=%s name=%s (%s)", a.cfg.DeviceID, a.cfg.DeviceName, runtime.GOOS)
+
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := a.runWebSocketLoop(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("[host] ws disconnected: %v (reconnecting in 3s)", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+func (a *Agent) login() error {
+	body, _ := json.Marshal(map[string]string{
+		"username":    a.cfg.Username,
+		"password":    a.cfg.Password,
+		"device_name": a.cfg.DeviceName + " (被控端)",
+	})
+	resp, err := http.Post(a.cfg.ServerURL+"/api/auth/login", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Token string `json:"token"`
+		Error string `json:"error"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if resp.StatusCode != http.StatusOK || out.Token == "" {
+		return fmt.Errorf("http %d: %s", resp.StatusCode, out.Error)
+	}
+	a.token = out.Token
+	return nil
+}
+
+func (a *Agent) fetchICE() {
+	req, err := http.NewRequest(http.MethodGet, a.cfg.ServerURL+"/api/ice", nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+a.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		a.iceServers = []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}
+		return
+	}
+	defer resp.Body.Close()
+	var out struct {
+		ICEServers []struct {
+			URLs       any    `json:"urls"`
+			Username   string `json:"username"`
+			Credential string `json:"credential"`
+		} `json:"ice_servers"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return
+	}
+	for _, s := range out.ICEServers {
+		var urls []string
+		switch v := s.URLs.(type) {
+		case string:
+			urls = []string{v}
+		case []any:
+			for _, item := range v {
+				if str, ok := item.(string); ok {
+					urls = append(urls, str)
+				}
+			}
+		}
+		if len(urls) > 0 {
+			a.iceServers = append(a.iceServers, webrtc.ICEServer{
+				URLs:       urls,
+				Username:   s.Username,
+				Credential: s.Credential,
+			})
+		}
+	}
+}
+
+func (a *Agent) registerDevice() error {
+	w, h := PrimaryScreenInfo()
+	hz := PrimaryRefreshRate()
+	body, _ := json.Marshal(map[string]any{
+		"id":                   a.cfg.DeviceID,
+		"name":                 a.cfg.DeviceName,
+		"os":                   runtime.GOOS,
+		"gpu":                  "Native Host Agent",
+		"resolution":           fmt.Sprintf("%dx%d", w, h),
+		"refresh_rate":         hz,
+		"codecs":               "H.264",
+		"allow_remote_control": true,
+	})
+	req, err := http.NewRequest(http.MethodPost, a.cfg.ServerURL+"/api/devices/register", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+a.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("register device http %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (a *Agent) runWebSocketLoop(ctx context.Context) error {
+	wsURL := strings.Replace(a.cfg.ServerURL, "https://", "wss://", 1)
+	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
+	wsURL += fmt.Sprintf("/ws?token=%s&role=host&device_id=%s", a.token, a.cfg.DeviceID)
+
+	conn, _, err := websocket.DefaultDialer.DialContext(ctx, wsURL, nil)
+	if err != nil {
+		return err
+	}
+	a.wsMu.Lock()
+	a.ws = conn
+	a.wsMu.Unlock()
+	defer func() {
+		a.wsMu.Lock()
+		a.ws = nil
+		a.wsMu.Unlock()
+		_ = conn.Close()
+	}()
+
+	hbCtx, hbCancel := context.WithCancel(ctx)
+	defer hbCancel()
+	go func() {
+		t := time.NewTicker(20 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-t.C:
+				w, h := PrimaryScreenInfo()
+				a.sendWS(signalingEnvelope{
+					Type:        "device.heartbeat",
+					Resolution:  fmt.Sprintf("%dx%d", w, h),
+					RefreshRate: PrimaryRefreshRate(),
+					Codecs:      "H.264",
+				})
+			}
+		}
+	}()
+
+	for {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			return err
+		}
+		var env signalingEnvelope
+		if err := json.Unmarshal(raw, &env); err != nil {
+			continue
+		}
+		switch env.Type {
+		case "ws.ready":
+			log.Printf("[host] signaling ready, waiting for controller connections")
+		case "rtc.offer":
+			go a.handleOffer(ctx, env)
+		case "rtc.ice":
+			a.handleRemoteICE(env)
+		case "rtc.hangup":
+			a.closePeer(env.From)
+		}
+	}
+}
+
+func (a *Agent) sendWS(env signalingEnvelope) {
+	a.wsMu.Lock()
+	defer a.wsMu.Unlock()
+	if a.ws != nil {
+		_ = a.ws.WriteJSON(env)
+	}
+}
+
+func (a *Agent) handleOffer(rootCtx context.Context, env signalingEnvelope) {
+	if env.From == "" {
+		return
+	}
+	a.closePeer(env.From)
+
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: a.iceServers})
+	if err != nil {
+		log.Printf("[rtc] NewPeerConnection error: %v", err)
+		return
+	}
+
+	videoTrack, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
+		"video",
+		"xdesk-stream",
+	)
+	if err != nil {
+		_ = pc.Close()
+		return
+	}
+	rtpSender, err := pc.AddTrack(videoTrack)
+	if err != nil {
+		_ = pc.Close()
+		return
+	}
+	go func() {
+		for {
+			pkts, _, rtcpErr := rtpSender.ReadRTCP()
+			if rtcpErr != nil {
+				return
+			}
+			for _, pkt := range pkts {
+				switch pkt.(type) {
+				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+					RequestScreenKeyframe()
+				}
+			}
+		}
+	}()
+
+	audioTrack, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
+		"audio",
+		"xdesk-stream",
+	)
+	if err == nil {
+		_, _ = pc.AddTrack(audioTrack)
+	}
+
+	sessCtx, cancel := context.WithCancel(rootCtx)
+	ps := &peerSession{
+		pc:         pc,
+		cancel:     cancel,
+		videoTrack: videoTrack,
+		audioTrack: audioTrack,
+		rootCtx:    sessCtx,
+	}
+
+	a.peersMu.Lock()
+	a.peers[env.From] = ps
+	a.peersMu.Unlock()
+
+	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c == nil {
+			return
+		}
+		raw, _ := json.Marshal(c.ToJSON())
+		a.sendWS(signalingEnvelope{
+			Type:      "rtc.ice",
+			To:        env.From,
+			SessionID: env.SessionID,
+			Payload:   raw,
+		})
+	})
+
+	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		log.Printf("[rtc] peer=%s state=%s", env.From, state.String())
+		if state == webrtc.PeerConnectionStateConnected {
+			if a.cfg.PrivacyScreen {
+				SetLocalAudioMuted(true)
+			}
+			a.switchDisplay(ps, ps.activeDisplayID)
+			if audioTrack != nil && runtime.GOOS != "darwin" {
+				go StartAudioCapture(sessCtx, audioTrack)
+			}
+		} else if state == webrtc.PeerConnectionStateClosed || state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateDisconnected {
+			a.closePeer(env.From)
+		}
+	})
+
+	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
+		if dc.Label() == "input-rt" {
+			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+				handleInputPacket(msg.Data)
+			})
+		} else if dc.Label() == "ctrl-reliable" {
+			ps.ctrlLock.Lock()
+			ps.ctrlCh = dc
+			ps.ctrlLock.Unlock()
+
+			dc.OnOpen(func() {
+				a.sendDisplayList(ps)
+				go a.runSmartMouseLoop(sessCtx, ps)
+			})
+			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+				a.handleControlPacket(ps, msg.Data)
+			})
+		}
+	})
+
+	var offer webrtc.SessionDescription
+	if err := json.Unmarshal(env.Payload, &offer); err != nil {
+		a.closePeer(env.From)
+		return
+	}
+	if err := pc.SetRemoteDescription(offer); err != nil {
+		a.closePeer(env.From)
+		return
+	}
+	answer, err := pc.CreateAnswer(nil)
+	if err != nil {
+		a.closePeer(env.From)
+		return
+	}
+	if err := pc.SetLocalDescription(answer); err != nil {
+		a.closePeer(env.From)
+		return
+	}
+
+	ansRaw, _ := json.Marshal(answer)
+	a.sendWS(signalingEnvelope{
+		Type:      "rtc.answer",
+		To:        env.From,
+		SessionID: env.SessionID,
+		Payload:   ansRaw,
+	})
+}
+
+func (a *Agent) handleRemoteICE(env signalingEnvelope) {
+	a.peersMu.Lock()
+	ps := a.peers[env.From]
+	a.peersMu.Unlock()
+	if ps == nil {
+		return
+	}
+	var cand webrtc.ICECandidateInit
+	if err := json.Unmarshal(env.Payload, &cand); err == nil {
+		_ = ps.pc.AddICECandidate(cand)
+	}
+}
+
+func (a *Agent) closePeer(peerID string) {
+	a.peersMu.Lock()
+	ps := a.peers[peerID]
+	if ps != nil {
+		delete(a.peers, peerID)
+	}
+	remaining := len(a.peers)
+	a.peersMu.Unlock()
+
+	if ps != nil {
+		ps.capLock.Lock()
+		if ps.capCancel != nil {
+			ps.capCancel()
+			ps.capCancel = nil
+		}
+		ps.capLock.Unlock()
+		ps.cancel()
+		_ = ps.pc.Close()
+		SetActiveDisplay(0)
+		if remaining == 0 {
+			ResetInputState()
+			if a.cfg.PrivacyScreen {
+				SetLocalAudioMuted(false)
+			}
+			if a.cfg.LockOnDisconnect {
+				LockWorkstation()
+			}
+		}
+	}
+}
+
+func (a *Agent) sendDisplayList(ps *peerSession) {
+	displays := ListDisplays()
+	active := ps.activeDisplayID
+	if active == 0 {
+		for _, d := range displays {
+			if d.IsMain {
+				active = d.ID
+				break
+			}
+		}
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"type":      "displays.list",
+		"displays":  displays,
+		"active_id": active,
+	})
+	ps.ctrlLock.Lock()
+	ch := ps.ctrlCh
+	ps.ctrlLock.Unlock()
+	if ch != nil {
+		_ = ch.SendText(string(payload))
+	}
+}
+
+func (a *Agent) switchDisplay(ps *peerSession, displayID uint32) {
+	ps.capLock.Lock()
+	if ps.capCancel != nil {
+		ps.capCancel()
+		ps.capCancel = nil
+	}
+	ps.activeDisplayID = displayID
+	SetActiveDisplay(displayID)
+	capCtx, capCancel := context.WithCancel(ps.rootCtx)
+	ps.capCancel = capCancel
+	track := ps.videoTrack
+	fps := ps.targetFPS
+	if fps <= 0 {
+		fps = a.effectiveFPS()
+	}
+	bitrate := ps.targetBitrateKbps
+	if bitrate <= 0 {
+		bitrate = a.cfg.BitrateKbps
+	}
+	ps.capLock.Unlock()
+
+	if track != nil {
+		go StartScreenCaptureOnDisplay(capCtx, track, ps.audioTrack, displayID, fps, bitrate)
+	}
+	a.sendDisplayList(ps)
+}
+
+func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
+	detector := NewSmartMouseDetector(40)
+	ticker := time.NewTicker(16 * time.Millisecond)
+	defer ticker.Stop()
+	lastShape := ""
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			sample := SampleCursor()
+			next, changed := detector.Evaluate(sample, now.UnixMilli())
+			if changed {
+				payload, _ := json.Marshal(map[string]any{
+					"type":   "cursor.state",
+					"locked": next.Locked,
+					"x":      next.X,
+					"y":      next.Y,
+				})
+				ps.ctrlLock.Lock()
+				ch := ps.ctrlCh
+				ps.ctrlLock.Unlock()
+				if ch != nil {
+					_ = ch.SendText(string(payload))
+				}
+			}
+			shape := CurrentCursorShape()
+			if shape != "" && shape != lastShape {
+				lastShape = shape
+				payload, _ := json.Marshal(map[string]any{
+					"type":  "cursor.shape",
+					"shape": shape,
+				})
+				ps.ctrlLock.Lock()
+				ch := ps.ctrlCh
+				ps.ctrlLock.Unlock()
+				if ch != nil {
+					_ = ch.SendText(string(payload))
+				}
+			}
+		}
+	}
+}
+
+func handleInputPacket(raw []byte) {
+	var pkt struct {
+		T   string  `json:"t"`
+		Dx  int     `json:"dx"`
+		Dy  int     `json:"dy"`
+		X   float64 `json:"x"`
+		Y   float64 `json:"y"`
+		Btn int     `json:"btn"`
+		Dn  bool    `json:"dn"`
+		D   int     `json:"d"`
+	}
+	if err := json.Unmarshal(raw, &pkt); err != nil {
+		return
+	}
+	switch pkt.T {
+	case "mr":
+		InjectMouseRelative(pkt.Dx, pkt.Dy)
+	case "ma":
+		InjectMouseAbsolute(pkt.X, pkt.Y)
+	case "mb":
+		InjectMouseButton(pkt.Btn, pkt.Dn)
+	case "mw":
+		InjectMouseWheel(pkt.D)
+	}
+}
+
+func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
+	var pkt struct {
+		Type        string `json:"type"`
+		VK          uint16 `json:"vk"`
+		Down        bool   `json:"down"`
+		Text        string `json:"text"`
+		Combo       string `json:"combo"`
+		DisplayID   uint32 `json:"display_id"`
+		FPSCap      int    `json:"fps_cap"`
+		BitrateKbps int    `json:"bitrate_kbps"`
+	}
+	if err := json.Unmarshal(raw, &pkt); err != nil {
+		return
+	}
+	switch pkt.Type {
+	case "stream.prefs":
+		maxFPS := PrimaryRefreshRate()
+		if maxFPS < 60 {
+			maxFPS = 60
+		}
+		if maxFPS > 144 {
+			maxFPS = 144
+		}
+		newFPS := ps.targetFPS
+		if pkt.FPSCap > 0 {
+			newFPS = pkt.FPSCap
+			if newFPS < 15 {
+				newFPS = 15
+			} else if newFPS > maxFPS {
+				newFPS = maxFPS
+			}
+		}
+		newBitrate := ps.targetBitrateKbps
+		if pkt.BitrateKbps > 0 {
+			newBitrate = pkt.BitrateKbps
+			if newBitrate < 1000 {
+				newBitrate = 1000
+			} else if newBitrate > 50000 {
+				newBitrate = 50000
+			}
+		}
+		if newFPS != ps.targetFPS || newBitrate != ps.targetBitrateKbps {
+			ps.capLock.Lock()
+			ps.targetFPS = newFPS
+			ps.targetBitrateKbps = newBitrate
+			displayID := ps.activeDisplayID
+			ps.capLock.Unlock()
+			a.switchDisplay(ps, displayID)
+		}
+	case "display.select":
+		a.switchDisplay(ps, pkt.DisplayID)
+	case "key":
+		if pkt.VK > 0 {
+			InjectKey(pkt.VK, pkt.Down)
+		}
+	case "clipboard.text":
+		if pkt.Text != "" {
+			WriteClipboardText(pkt.Text)
+		}
+	case "shortcut":
+		if pkt.Combo == "Ctrl+Alt+Del" {
+			// Ctrl + Alt + Esc opens Task Manager safely on user-mode Windows hosts
+			InjectKey(0x11, true)
+			InjectKey(0x10, true)
+			InjectKey(0x1B, true)
+			InjectKey(0x1B, false)
+			InjectKey(0x10, false)
+			InjectKey(0x11, false)
+		}
+	}
+}

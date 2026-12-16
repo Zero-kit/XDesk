@@ -1,0 +1,703 @@
+#if defined(__APPLE__)
+
+#import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <VideoToolbox/VideoToolbox.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
+#import <AudioToolbox/AudioToolbox.h>
+#include <unistd.h>
+#include "capture_darwin.h"
+
+@interface XDeskMacCapturer : NSObject <SCStreamOutput, SCStreamDelegate>
+@property (nonatomic, assign) uint64_t handle;
+@property (nonatomic, assign) VTCompressionSessionRef vtSession;
+@property (nonatomic, strong) SCStream *stream;
+@property (nonatomic, strong) dispatch_queue_t sampleQueue;
+@property (nonatomic, strong) dispatch_queue_t audioQueue;
+@property (nonatomic, assign) AudioConverterRef opusConverter;
+@property (nonatomic, strong) NSMutableData *pcmAccum;
+@property (nonatomic, assign) volatile int forceKeyframe;
+@end
+
+typedef struct {
+    const void *ptr;
+    UInt32 bytes;
+    bool consumed;
+} XDeskOpusFeed;
+
+static OSStatus xdeskAudioInputProc(
+    AudioConverterRef inAudioConverter,
+    UInt32 *ioNumberDataPackets,
+    AudioBufferList *ioData,
+    AudioStreamPacketDescription **outDataPacketDescription,
+    void *inUserData
+) {
+    (void)inAudioConverter;
+    (void)outDataPacketDescription;
+    XDeskOpusFeed *feed = (XDeskOpusFeed *)inUserData;
+    if (!feed || feed->consumed || feed->bytes < 960 * 8) {
+        *ioNumberDataPackets = 0;
+        ioData->mNumberBuffers = 1;
+        ioData->mBuffers[0].mNumberChannels = 2;
+        ioData->mBuffers[0].mDataByteSize = 0;
+        ioData->mBuffers[0].mData = NULL;
+        return noErr;
+    }
+    ioData->mNumberBuffers = 1;
+    ioData->mBuffers[0].mNumberChannels = 2;
+    ioData->mBuffers[0].mDataByteSize = 960 * 8;
+    ioData->mBuffers[0].mData = (void *)feed->ptr;
+    *ioNumberDataPackets = 960;
+    feed->consumed = true;
+    return noErr;
+}
+
+@protocol XDeskVirtualDisplayDesc
+- (void)setName:(NSString *)name;
+- (void)setMaxPixelsWide:(unsigned int)w;
+- (void)setMaxPixelsHigh:(unsigned int)h;
+- (void)setSizeInMillimeters:(CGSize)size;
+- (void)setProductID:(unsigned int)pid;
+- (void)setVendorID:(unsigned int)vid;
+- (void)setSerialNum:(unsigned int)sn;
+- (void)setQueue:(dispatch_queue_t)queue;
+- (void)setRedPrimary:(CGPoint)pt;
+- (void)setGreenPrimary:(CGPoint)pt;
+- (void)setBluePrimary:(CGPoint)pt;
+- (void)setWhitePoint:(CGPoint)pt;
+@end
+
+@protocol XDeskVirtualDisplayMode
+- (instancetype)initWithWidth:(unsigned int)w height:(unsigned int)h refreshRate:(double)r;
+@end
+
+@protocol XDeskVirtualDisplaySettings
+- (void)setHiDPI:(unsigned int)hiDPI;
+- (void)setModes:(NSArray *)modes;
+@end
+
+@protocol XDeskVirtualDisplay
+- (instancetype)initWithDescriptor:(id)descriptor;
+- (BOOL)applySettings:(id)settings;
+- (unsigned int)displayID;
+@end
+
+static NSMutableDictionary<NSNumber *, XDeskMacCapturer *> *gCapturers = nil;
+static NSLock *gCapturersLock = nil;
+static id gVirtualDisplay = nil;
+static uint32_t gVirtualDisplayID = 0;
+
+static void initCapturerRegistry(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gCapturers = [NSMutableDictionary new];
+        gCapturersLock = [NSLock new];
+    });
+}
+
+static void appendAnnexBStartCode(NSMutableData *dst) {
+    static const uint8_t sc[4] = {0x00, 0x00, 0x00, 0x01};
+    [dst appendBytes:sc length:4];
+}
+
+static void vtOutputCallback(
+    void *outputCallbackRefCon,
+    void *sourceFrameRefCon,
+    OSStatus status,
+    VTEncodeInfoFlags infoFlags,
+    CMSampleBufferRef sampleBuffer
+) {
+    (void)sourceFrameRefCon;
+    (void)infoFlags;
+    if (status != noErr || sampleBuffer == NULL || !CMSampleBufferDataIsReady(sampleBuffer)) {
+        return;
+    }
+
+    XDeskMacCapturer *capturer = (__bridge XDeskMacCapturer *)outputCallbackRefCon;
+    if (!capturer) {
+        return;
+    }
+
+    BOOL isKeyframe = NO;
+    CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+    if (attachments != NULL && CFArrayGetCount(attachments) > 0) {
+        CFDictionaryRef dict = (CFDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
+        if (dict != NULL && !CFDictionaryContainsKey(dict, kCMSampleAttachmentKey_NotSync)) {
+            isKeyframe = YES;
+        }
+    }
+
+    NSMutableData *annexB = [NSMutableData dataWithCapacity:65536];
+
+    if (isKeyframe) {
+        CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
+        if (fmt != NULL) {
+            size_t paramCount = 0;
+            CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, NULL);
+            for (size_t i = 0; i < paramCount; i++) {
+                const uint8_t *ps = NULL;
+                size_t psLen = 0;
+                if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, i, &ps, &psLen, NULL, NULL) == noErr && ps != NULL && psLen > 0) {
+                    appendAnnexBStartCode(annexB);
+                    [annexB appendBytes:ps length:psLen];
+                }
+            }
+        }
+    }
+
+    CMBlockBufferRef blockBuf = CMSampleBufferGetDataBuffer(sampleBuffer);
+    if (blockBuf == NULL) {
+        return;
+    }
+    size_t totalLen = 0;
+    char *dataPtr = NULL;
+    if (CMBlockBufferGetDataPointer(blockBuf, 0, NULL, &totalLen, &dataPtr) != kCMBlockBufferNoErr || dataPtr == NULL) {
+        return;
+    }
+
+    size_t offset = 0;
+    while (offset + 4 <= totalLen) {
+        uint32_t naluLen = 0;
+        memcpy(&naluLen, dataPtr + offset, 4);
+        naluLen = CFSwapInt32BigToHost(naluLen);
+        offset += 4;
+        if (naluLen == 0 || offset + naluLen > totalLen) {
+            break;
+        }
+        appendAnnexBStartCode(annexB);
+        [annexB appendBytes:(dataPtr + offset) length:naluLen];
+        offset += naluLen;
+    }
+
+    if (annexB.length > 0) {
+        xdeskOnEncodedH264(capturer.handle, (void *)annexB.bytes, (int)annexB.length, isKeyframe ? 1 : 0);
+    }
+}
+
+@implementation XDeskMacCapturer
+
+- (int)startWithDisplayID:(uint32_t)displayID fps:(int)fps bitrateKbps:(int)bitrateKbps {
+    if (@available(macOS 12.3, *)) {
+        __block SCShareableContent *content = nil;
+        __block NSError *contentErr = nil;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+
+        [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+                                                  onScreenWindowsOnly:YES
+                                                    completionHandler:^(SCShareableContent * _Nullable shareableContent, NSError * _Nullable error) {
+            content = shareableContent;
+            contentErr = error;
+            dispatch_semaphore_signal(sem);
+        }];
+
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+        if (contentErr != nil || content == nil || content.displays.count == 0) {
+            NSLog(@"[xdesk-mac] getShareableContent failed: %@", contentErr);
+            return -1;
+        }
+
+        CGDirectDisplayID wantedID = displayID != 0 ? (CGDirectDisplayID)displayID : CGMainDisplayID();
+        SCDisplay *targetDisplay = nil;
+        for (SCDisplay *d in content.displays) {
+            if (d.displayID == wantedID) {
+                targetDisplay = d;
+                break;
+            }
+        }
+        if (targetDisplay == nil) {
+            CGDirectDisplayID mainID = CGMainDisplayID();
+            targetDisplay = content.displays.firstObject;
+            for (SCDisplay *d in content.displays) {
+                if (d.displayID == mainID) {
+                    targetDisplay = d;
+                    break;
+                }
+            }
+        }
+
+        int width = (int)targetDisplay.width;
+        int height = (int)targetDisplay.height;
+        if (width <= 0 || height <= 0) {
+            width = 1920;
+            height = 1080;
+        }
+        // Ensure even dimensions for H.264 4:2:0
+        width &= ~1;
+        height &= ~1;
+
+        VTCompressionSessionRef session = NULL;
+        OSStatus vtStatus = VTCompressionSessionCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCMVideoCodecType_H264,
+            NULL,
+            NULL,
+            NULL,
+            vtOutputCallback,
+            (__bridge void *)self,
+            &session
+        );
+        if (vtStatus != noErr || session == NULL) {
+            NSLog(@"[xdesk-mac] VTCompressionSessionCreate failed: %d", (int)vtStatus);
+            return -2;
+        }
+
+        self.vtSession = session;
+        VTSessionSetProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+        VTSessionSetProperty(session, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
+        VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Baseline_AutoLevel);
+        int maxKeyframeInterval = fps * 2;
+        CFNumberRef kfNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &maxKeyframeInterval);
+        VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, kfNum);
+        CFRelease(kfNum);
+
+        int avgBitrate = bitrateKbps * 1000;
+        CFNumberRef brNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &avgBitrate);
+        VTSessionSetProperty(session, kVTCompressionPropertyKey_AverageBitRate, brNum);
+        CFRelease(brNum);
+
+        VTCompressionSessionPrepareToEncodeFrames(session);
+
+        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:targetDisplay excludingWindows:@[]];
+        SCStreamConfiguration *cfg = [SCStreamConfiguration new];
+        cfg.width = (size_t)width;
+        cfg.height = (size_t)height;
+        cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+        cfg.minimumFrameInterval = CMTimeMake(1, fps);
+        cfg.showsCursor = NO;
+        cfg.queueDepth = 3;
+        if (@available(macOS 13.0, *)) {
+            cfg.capturesAudio = YES;
+            cfg.excludesCurrentProcessAudio = YES;
+            cfg.sampleRate = 48000;
+            cfg.channelCount = 2;
+        }
+
+        self.sampleQueue = dispatch_queue_create("io.xdesk.capture.mac", DISPATCH_QUEUE_SERIAL);
+        self.stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
+
+        NSError *addErr = nil;
+        if (![self.stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:self.sampleQueue error:&addErr]) {
+            NSLog(@"[xdesk-mac] addStreamOutput failed: %@", addErr);
+            [self stop];
+            return -3;
+        }
+
+        if (@available(macOS 13.0, *)) {
+            AudioStreamBasicDescription inDesc = {0};
+            inDesc.mSampleRate = 48000;
+            inDesc.mFormatID = kAudioFormatLinearPCM;
+            inDesc.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
+            inDesc.mBitsPerChannel = 32;
+            inDesc.mChannelsPerFrame = 2;
+            inDesc.mBytesPerFrame = 8;
+            inDesc.mFramesPerPacket = 1;
+            inDesc.mBytesPerPacket = 8;
+
+            AudioStreamBasicDescription outDesc = {0};
+            outDesc.mSampleRate = 48000;
+            outDesc.mFormatID = kAudioFormatOpus;
+            outDesc.mChannelsPerFrame = 2;
+            outDesc.mFramesPerPacket = 960;
+
+            AudioConverterRef conv = NULL;
+            if (AudioConverterNew(&inDesc, &outDesc, &conv) == noErr && conv != NULL) {
+                UInt32 opusBitrate = 128000;
+                AudioConverterSetProperty(conv, kAudioConverterEncodeBitRate, sizeof(opusBitrate), &opusBitrate);
+                self.opusConverter = conv;
+                self.pcmAccum = [NSMutableData dataWithCapacity:32768];
+                self.audioQueue = dispatch_queue_create("io.xdesk.audio.mac", DISPATCH_QUEUE_SERIAL);
+                NSError *audioErr = nil;
+                if (![self.stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:self.audioQueue error:&audioErr]) {
+                    NSLog(@"[xdesk-mac] addStreamOutput audio skipped: %@", audioErr);
+                }
+            }
+        }
+
+        __block NSError *startErr = nil;
+        dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
+        [self.stream startCaptureWithCompletionHandler:^(NSError * _Nullable error) {
+            startErr = error;
+            dispatch_semaphore_signal(startSem);
+        }];
+        dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+        if (startErr != nil) {
+            NSLog(@"[xdesk-mac] startCapture failed: %@", startErr);
+            [self stop];
+            return -4;
+        }
+        return 0;
+    }
+    return -5;
+}
+
+- (void)handleAudioSampleBuffer:(CMSampleBufferRef)sampleBuffer {
+    if (self.opusConverter == NULL || !CMSampleBufferDataIsReady(sampleBuffer)) {
+        return;
+    }
+    CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
+    const AudioStreamBasicDescription *asbd = fmt ? CMAudioFormatDescriptionGetStreamBasicDescription(fmt) : NULL;
+
+    char ablStorage[sizeof(AudioBufferList) + 4 * sizeof(AudioBuffer)];
+    AudioBufferList *abl = (AudioBufferList *)ablStorage;
+    CMBlockBufferRef blockBuf = NULL;
+    OSStatus ablStatus = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+        sampleBuffer,
+        NULL,
+        abl,
+        sizeof(ablStorage),
+        kCFAllocatorDefault,
+        kCFAllocatorDefault,
+        kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+        &blockBuf
+    );
+    if (ablStatus != noErr) {
+        if (blockBuf != NULL) CFRelease(blockBuf);
+        return;
+    }
+
+    if (abl->mNumberBuffers >= 2 && abl->mBuffers[0].mData != NULL && abl->mBuffers[1].mData != NULL) {
+        const float *left = (const float *)abl->mBuffers[0].mData;
+        const float *right = (const float *)abl->mBuffers[1].mData;
+        UInt32 framesL = abl->mBuffers[0].mDataByteSize / sizeof(float);
+        UInt32 framesR = abl->mBuffers[1].mDataByteSize / sizeof(float);
+        UInt32 frames = framesL < framesR ? framesL : framesR;
+        if (frames > 0) {
+            NSMutableData *tmp = [NSMutableData dataWithLength:frames * 2 * sizeof(float)];
+            float *dst = (float *)tmp.mutableBytes;
+            for (UInt32 i = 0; i < frames; i++) {
+                dst[i * 2] = left[i];
+                dst[i * 2 + 1] = right[i];
+            }
+            [self.pcmAccum appendData:tmp];
+        }
+    } else if (abl->mNumberBuffers == 1 && abl->mBuffers[0].mData != NULL && abl->mBuffers[0].mDataByteSize > 0) {
+        if (asbd && asbd->mChannelsPerFrame == 1) {
+            const float *mono = (const float *)abl->mBuffers[0].mData;
+            UInt32 frames = abl->mBuffers[0].mDataByteSize / sizeof(float);
+            NSMutableData *tmp = [NSMutableData dataWithLength:frames * 2 * sizeof(float)];
+            float *dst = (float *)tmp.mutableBytes;
+            for (UInt32 i = 0; i < frames; i++) {
+                dst[i * 2] = mono[i];
+                dst[i * 2 + 1] = mono[i];
+            }
+            [self.pcmAccum appendData:tmp];
+        } else {
+            [self.pcmAccum appendBytes:abl->mBuffers[0].mData length:abl->mBuffers[0].mDataByteSize];
+        }
+    }
+
+    if (blockBuf != NULL) {
+        CFRelease(blockBuf);
+    }
+
+    const NSUInteger frameBytes = 960 * 8; // 960 frames * 2 channels * float32
+    while (self.pcmAccum.length >= frameBytes) {
+        XDeskOpusFeed feed = { self.pcmAccum.bytes, (UInt32)frameBytes, false };
+        uint8_t outBuf[4000];
+        AudioBufferList outABL;
+        outABL.mNumberBuffers = 1;
+        outABL.mBuffers[0].mNumberChannels = 2;
+        outABL.mBuffers[0].mDataByteSize = sizeof(outBuf);
+        outABL.mBuffers[0].mData = outBuf;
+        UInt32 ioPackets = 1;
+        AudioStreamPacketDescription outPktDesc[1];
+        memset(outPktDesc, 0, sizeof(outPktDesc));
+
+        OSStatus encSt = AudioConverterFillComplexBuffer(
+            self.opusConverter,
+            xdeskAudioInputProc,
+            &feed,
+            &ioPackets,
+            &outABL,
+            outPktDesc
+        );
+        [self.pcmAccum replaceBytesInRange:NSMakeRange(0, frameBytes) withBytes:NULL length:0];
+        if (encSt == noErr && ioPackets > 0 && outABL.mBuffers[0].mDataByteSize > 0) {
+            xdeskOnEncodedOpus(self.handle, outBuf, (int)outABL.mBuffers[0].mDataByteSize);
+        }
+    }
+}
+
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
+    (void)stream;
+    if (@available(macOS 13.0, *)) {
+        if (type == SCStreamOutputTypeAudio) {
+            [self handleAudioSampleBuffer:sampleBuffer];
+            return;
+        }
+    }
+    if (type != SCStreamOutputTypeScreen || self.vtSession == NULL) {
+        return;
+    }
+    CVImageBufferRef pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
+    if (pixelBuffer == NULL) {
+        return;
+    }
+    CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+    CFDictionaryRef frameProps = NULL;
+    if (self.forceKeyframe != 0) {
+        self.forceKeyframe = 0;
+        frameProps = (__bridge CFDictionaryRef)@{
+            (__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES
+        };
+    }
+    VTCompressionSessionEncodeFrame(self.vtSession, pixelBuffer, pts, kCMTimeInvalid, frameProps, NULL, NULL);
+}
+
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    (void)stream;
+    if (error != nil) {
+        NSLog(@"[xdesk-mac] SCStream stopped with error: %@", error);
+    }
+}
+
+- (void)stop {
+    if (self.stream != nil) {
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        [self.stream stopCaptureWithCompletionHandler:^(NSError * _Nullable error) {
+            (void)error;
+            dispatch_semaphore_signal(sem);
+        }];
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+        self.stream = nil;
+    }
+    if (self.vtSession != NULL) {
+        VTCompressionSessionCompleteFrames(self.vtSession, kCMTimeInvalid);
+        VTCompressionSessionInvalidate(self.vtSession);
+        CFRelease(self.vtSession);
+        self.vtSession = NULL;
+    }
+    if (self.opusConverter != NULL) {
+        AudioConverterDispose(self.opusConverter);
+        self.opusConverter = NULL;
+    }
+    self.pcmAccum = nil;
+}
+
+@end
+
+const char *xdesk_mac_cursor_shape(void) {
+    @try {
+        NSCursor *cur = [NSCursor currentSystemCursor];
+        if (!cur) cur = [NSCursor currentCursor];
+        if (!cur) return "default";
+        if ([cur isEqual:[NSCursor IBeamCursor]]) return "text";
+        if ([cur isEqual:[NSCursor pointingHandCursor]]) return "pointer";
+        if ([cur isEqual:[NSCursor crosshairCursor]]) return "crosshair";
+        if ([cur isEqual:[NSCursor resizeLeftRightCursor]]) return "ew-resize";
+        if ([cur isEqual:[NSCursor resizeUpDownCursor]]) return "ns-resize";
+        if ([cur isEqual:[NSCursor openHandCursor]]) return "grab";
+        if ([cur isEqual:[NSCursor closedHandCursor]]) return "grabbing";
+    } @catch (NSException *ex) {
+        (void)ex;
+    }
+    return "default";
+}
+
+int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int bitrate_kbps) {
+    initCapturerRegistry();
+    XDeskMacCapturer *capturer = [XDeskMacCapturer new];
+    capturer.handle = handle;
+
+    [gCapturersLock lock];
+    gCapturers[@(handle)] = capturer;
+    [gCapturersLock unlock];
+
+    int rc = [capturer startWithDisplayID:display_id fps:fps bitrateKbps:bitrate_kbps];
+    if (rc != 0) {
+        [gCapturersLock lock];
+        [gCapturers removeObjectForKey:@(handle)];
+        [gCapturersLock unlock];
+    }
+    return rc;
+}
+
+static int displayRefreshRateForID(CGDirectDisplayID did) {
+    if (@available(macOS 12.0, *)) {
+        for (NSScreen *screen in [NSScreen screens]) {
+            NSNumber *num = screen.deviceDescription[@"NSScreenNumber"];
+            if (num != nil && (CGDirectDisplayID)num.unsignedIntValue == did) {
+                NSInteger maxFps = screen.maximumFramesPerSecond;
+                if (maxFps > 0) {
+                    return (int)maxFps;
+                }
+            }
+        }
+    }
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
+    if (mode != NULL) {
+        double hz = CGDisplayModeGetRefreshRate(mode);
+        CGDisplayModeRelease(mode);
+        if (hz > 0) {
+            return (int)llround(hz);
+        }
+    }
+    return 60;
+}
+
+int xdesk_mac_primary_refresh_rate(void) {
+    return displayRefreshRateForID(CGMainDisplayID());
+}
+
+uint32_t xdesk_mac_virtual_display_set(int enabled, int width, int height, int refresh_hz) {
+    initCapturerRegistry();
+    [gCapturersLock lock];
+    if (!enabled) {
+        gVirtualDisplay = nil;
+        gVirtualDisplayID = 0;
+        [gCapturersLock unlock];
+        return 0;
+    }
+    if (gVirtualDisplay != nil && gVirtualDisplayID != 0) {
+        uint32_t existing = gVirtualDisplayID;
+        [gCapturersLock unlock];
+        return existing;
+    }
+
+    Class descCls = NSClassFromString(@"CGVirtualDisplayDescriptor");
+    Class modeCls = NSClassFromString(@"CGVirtualDisplayMode");
+    Class settingsCls = NSClassFromString(@"CGVirtualDisplaySettings");
+    Class vdCls = NSClassFromString(@"CGVirtualDisplay");
+    if (!descCls || !modeCls || !settingsCls || !vdCls) {
+        [gCapturersLock unlock];
+        NSLog(@"[xdesk-mac] CGVirtualDisplay classes unavailable on this macOS version");
+        return 0;
+    }
+
+    if (width <= 0) width = 2560;
+    if (height <= 0) height = 1440;
+    if (refresh_hz <= 0) refresh_hz = 120;
+
+    int maxW = width > 3840 ? width : 3840;
+    int maxH = height > 2160 ? height : 2160;
+
+    id<XDeskVirtualDisplay> vd = nil;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        id<XDeskVirtualDisplayDesc> desc = (id<XDeskVirtualDisplayDesc>)[[descCls alloc] init];
+        [desc setName:@"XDesk Virtual Display"];
+        [desc setMaxPixelsWide:(unsigned int)maxW];
+        [desc setMaxPixelsHigh:(unsigned int)maxH];
+        [desc setSizeInMillimeters:CGSizeMake(600.0, 340.0)];
+        [desc setProductID:0x0101];
+        [desc setVendorID:0x5844];
+        [desc setSerialNum:(unsigned int)((arc4random() & 0xFFFF) | 1)];
+        [desc setRedPrimary:CGPointMake(0.64, 0.33)];
+        [desc setGreenPrimary:CGPointMake(0.30, 0.60)];
+        [desc setBluePrimary:CGPointMake(0.15, 0.06)];
+        [desc setWhitePoint:CGPointMake(0.3127, 0.3290)];
+        [desc setQueue:dispatch_get_main_queue()];
+
+        vd = [(id<XDeskVirtualDisplay>)[vdCls alloc] initWithDescriptor:desc];
+        if (vd != nil) {
+            break;
+        }
+        usleep(300000);
+    }
+    if (vd == nil) {
+        [gCapturersLock unlock];
+        NSLog(@"[xdesk-mac] CGVirtualDisplay initWithDescriptor failed after retries");
+        return 0;
+    }
+
+    NSMutableArray *modes = [NSMutableArray array];
+    void (^addRes)(int, int, int) = ^(int w, int h, int hz) {
+        id m = [(id<XDeskVirtualDisplayMode>)[modeCls alloc] initWithWidth:(unsigned int)w height:(unsigned int)h refreshRate:(double)hz];
+        if (m) [modes addObject:m];
+        if (hz != 60) {
+            id m60 = [(id<XDeskVirtualDisplayMode>)[modeCls alloc] initWithWidth:(unsigned int)w height:(unsigned int)h refreshRate:60.0];
+            if (m60) [modes addObject:m60];
+        }
+    };
+
+    addRes(width, height, refresh_hz);
+    int presets[4][2] = {
+        {3840, 2160},
+        {3440, 1440},
+        {2560, 1440},
+        {1920, 1080}
+    };
+    for (int i = 0; i < 4; i++) {
+        if (presets[i][0] != width || presets[i][1] != height) {
+            addRes(presets[i][0], presets[i][1], 120);
+        }
+    }
+
+    id<XDeskVirtualDisplaySettings> settings = (id<XDeskVirtualDisplaySettings>)[[settingsCls alloc] init];
+    [settings setHiDPI:1];
+    [settings setModes:modes];
+    if (![vd applySettings:settings]) {
+        [gCapturersLock unlock];
+        NSLog(@"[xdesk-mac] CGVirtualDisplay applySettings failed");
+        return 0;
+    }
+
+    gVirtualDisplay = vd;
+    gVirtualDisplayID = (uint32_t)[vd displayID];
+    uint32_t createdID = gVirtualDisplayID;
+    [gCapturersLock unlock];
+    NSLog(@"[xdesk-mac] created virtual display id=%u (%dx%d @ %dHz)", createdID, width, height, refresh_hz);
+    return createdID;
+}
+
+int xdesk_mac_list_displays(XDeskDisplayInfo *out, int max_count) {
+    if (out == NULL || max_count <= 0) {
+        return 0;
+    }
+    CGDirectDisplayID ids[16];
+    uint32_t count = 0;
+    if (CGGetActiveDisplayList(16, ids, &count) != kCGErrorSuccess) {
+        return 0;
+    }
+    CGDirectDisplayID mainID = CGMainDisplayID();
+    int written = 0;
+    int nonMainIdx = 2;
+    for (uint32_t i = 0; i < count && written < max_count; i++) {
+        CGDirectDisplayID did = ids[i];
+        XDeskDisplayInfo info;
+        memset(&info, 0, sizeof(info));
+        info.id = (uint32_t)did;
+        info.width = (int)CGDisplayPixelsWide(did);
+        info.height = (int)CGDisplayPixelsHigh(did);
+        info.refresh_rate = displayRefreshRateForID(did);
+        info.is_main = (did == mainID) ? 1 : 0;
+        info.is_virtual = (gVirtualDisplayID != 0 && did == (CGDirectDisplayID)gVirtualDisplayID) ? 1 : 0;
+        if (info.is_virtual) {
+            snprintf(info.name, sizeof(info.name), "XDesk 虚拟屏");
+        } else if (info.is_main) {
+            snprintf(info.name, sizeof(info.name), "主显示器");
+        } else {
+            snprintf(info.name, sizeof(info.name), "显示器 %d", nonMainIdx++);
+        }
+        out[written++] = info;
+    }
+    return written;
+}
+
+void xdesk_mac_capture_request_keyframe(uint64_t handle) {
+    initCapturerRegistry();
+    [gCapturersLock lock];
+    XDeskMacCapturer *capturer = gCapturers[@(handle)];
+    [gCapturersLock unlock];
+    if (capturer != nil) {
+        capturer.forceKeyframe = 1;
+    }
+}
+
+void xdesk_mac_capture_stop(uint64_t handle) {
+    initCapturerRegistry();
+    [gCapturersLock lock];
+    XDeskMacCapturer *capturer = gCapturers[@(handle)];
+    [gCapturers removeObjectForKey:@(handle)];
+    [gCapturersLock unlock];
+
+    if (capturer != nil) {
+        [capturer stop];
+    }
+}
+
+#endif

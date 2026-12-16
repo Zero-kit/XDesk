@@ -1,0 +1,329 @@
+//go:build windows
+
+package hostagent
+
+import (
+	"os/exec"
+	"strings"
+	"syscall"
+	"unsafe"
+)
+
+var (
+	user32                  = syscall.NewLazyDLL("user32.dll")
+	procGetCursorInfo       = user32.NewProc("GetCursorInfo")
+	procGetClipCursor       = user32.NewProc("GetClipCursor")
+	procSendInput           = user32.NewProc("SendInput")
+	procLockWorkStation     = user32.NewProc("LockWorkStation")
+	procGetSystemMetrics    = user32.NewProc("GetSystemMetrics")
+	procEnumDisplaySettings = user32.NewProc("EnumDisplaySettingsW")
+	procLoadCursorW         = user32.NewProc("LoadCursorW")
+)
+
+type devModeW struct {
+	DmDeviceName         [32]uint16
+	DmSpecVersion        uint16
+	DmDriverVersion      uint16
+	DmSize               uint16
+	DmDriverExtra        uint16
+	DmFields             uint32
+	DmPositionX          int32
+	DmPositionY          int32
+	DmDisplayOrientation uint32
+	DmDisplayFixedOutput uint32
+	DmColor              int16
+	DmDuplex             int16
+	DmYResolution        int16
+	DmTTOption           int16
+	DmCollate            int16
+	DmFormName           [32]uint16
+	DmLogPixels          uint16
+	DmBitsPerPel         uint32
+	DmPelsWidth          uint32
+	DmPelsHeight         uint32
+	DmDisplayFlags       uint32
+	DmDisplayFrequency   uint32
+	DmICMMethod          uint32
+	DmICMIntent          uint32
+	DmMediaType          uint32
+	DmDitherType         uint32
+	DmReserved1          uint32
+	DmReserved2          uint32
+	DmPanningWidth       uint32
+	DmPanningHeight      uint32
+}
+
+const (
+	cursorShowing      = 0x00000001
+	inputMouse         = 0
+	inputKeyboard      = 1
+	mouseEventMove     = 0x0001
+	mouseEventLeftDown = 0x0002
+	mouseEventLeftUp   = 0x0004
+	mouseEventRightDn  = 0x0008
+	mouseEventRightUp  = 0x0010
+	mouseEventMidDown  = 0x0020
+	mouseEventMidUp    = 0x0040
+	mouseEventWheel    = 0x0800
+	mouseEventAbsolute = 0x8000
+	keyeventfKeyup     = 0x0002
+)
+
+type point struct {
+	X int32
+	Y int32
+}
+
+type rect struct {
+	Left   int32
+	Top    int32
+	Right  int32
+	Bottom int32
+}
+
+type cursorInfo struct {
+	CbSize      uint32
+	Flags       uint32
+	HCursor     uintptr
+	PtScreenPos point
+}
+
+type mouseInput struct {
+	Dx          int32
+	Dy          int32
+	MouseData   uint32
+	DwFlags     uint32
+	Time        uint32
+	_           uint32
+	DwExtraInfo uintptr
+}
+
+type mouseInputStruct struct {
+	Type uint32
+	_    uint32
+	Mi   mouseInput
+}
+
+type keybdInput struct {
+	WVk         uint16
+	WScan       uint16
+	DwFlags     uint32
+	Time        uint32
+	_           uint32
+	DwExtraInfo uintptr
+}
+
+type keybdInputStruct struct {
+	Type uint32
+	_    uint32
+	Ki   keybdInput
+	_    uint64
+}
+
+func SampleCursor() CursorSample {
+	ci := cursorInfo{CbSize: uint32(unsafe.Sizeof(cursorInfo{}))}
+	r1, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci)))
+	showing := true
+	if r1 != 0 {
+		showing = (ci.Flags & cursorShowing) != 0
+	}
+
+	var rc rect
+	r2, _, _ := procGetClipCursor.Call(uintptr(unsafe.Pointer(&rc)))
+	clippedTiny := false
+	if r2 != 0 {
+		w := rc.Right - rc.Left
+		if w < 0 {
+			w = -w
+		}
+		h := rc.Bottom - rc.Top
+		if h < 0 {
+			h = -h
+		}
+		clippedTiny = w > 0 && h > 0 && w <= 4 && h <= 4
+	}
+
+	return CursorSample{
+		CursorShowing:   showing,
+		ClippedTinyRect: clippedTiny,
+		X:               int(ci.PtScreenPos.X),
+		Y:               int(ci.PtScreenPos.Y),
+	}
+}
+
+func InjectMouseRelative(dx, dy int) {
+	in := mouseInputStruct{
+		Type: inputMouse,
+		Mi: mouseInput{
+			Dx:      int32(dx),
+			Dy:      int32(dy),
+			DwFlags: mouseEventMove,
+		},
+	}
+	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+}
+
+func InjectMouseAbsolute(nx, ny float64) {
+	if nx < 0 {
+		nx = 0
+	} else if nx > 1 {
+		nx = 1
+	}
+	if ny < 0 {
+		ny = 0
+	} else if ny > 1 {
+		ny = 1
+	}
+	in := mouseInputStruct{
+		Type: inputMouse,
+		Mi: mouseInput{
+			Dx:      int32(nx * 65535),
+			Dy:      int32(ny * 65535),
+			DwFlags: mouseEventMove | mouseEventAbsolute,
+		},
+	}
+	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+}
+
+func InjectMouseButton(button int, down bool) {
+	var flags uint32
+	switch button {
+	case 0:
+		if down {
+			flags = mouseEventLeftDown
+		} else {
+			flags = mouseEventLeftUp
+		}
+	case 1:
+		if down {
+			flags = mouseEventMidDown
+		} else {
+			flags = mouseEventMidUp
+		}
+	case 2:
+		if down {
+			flags = mouseEventRightDn
+		} else {
+			flags = mouseEventRightUp
+		}
+	default:
+		return
+	}
+	in := mouseInputStruct{
+		Type: inputMouse,
+		Mi:   mouseInput{DwFlags: flags},
+	}
+	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+}
+
+func InjectMouseWheel(delta int) {
+	in := mouseInputStruct{
+		Type: inputMouse,
+		Mi: mouseInput{
+			MouseData: uint32(int32(delta)),
+			DwFlags:   mouseEventWheel,
+		},
+	}
+	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+}
+
+func InjectKey(vk uint16, down bool) {
+	var flags uint32
+	if !down {
+		flags = keyeventfKeyup
+	}
+	in := keybdInputStruct{
+		Type: inputKeyboard,
+		Ki: keybdInput{
+			WVk:     vk,
+			DwFlags: flags,
+		},
+	}
+	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+}
+
+func LockWorkstation() {
+	_, _, _ = procLockWorkStation.Call()
+}
+
+func ResetInputState() {}
+
+func SetLocalAudioMuted(_ bool) {}
+
+func CurrentCursorShape() string {
+	ci := cursorInfo{CbSize: uint32(unsafe.Sizeof(cursorInfo{}))}
+	r1, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci)))
+	if r1 == 0 || ci.HCursor == 0 {
+		return "default"
+	}
+	load := func(id uintptr) uintptr {
+		h, _, _ := procLoadCursorW.Call(0, id)
+		return h
+	}
+	switch ci.HCursor {
+	case load(32513): // IDC_IBEAM
+		return "text"
+	case load(32649): // IDC_HAND
+		return "pointer"
+	case load(32515): // IDC_CROSS
+		return "crosshair"
+	case load(32644): // IDC_SIZEWE
+		return "ew-resize"
+	case load(32645): // IDC_SIZENS
+		return "ns-resize"
+	case load(32642): // IDC_SIZENWSE
+		return "nwse-resize"
+	case load(32643): // IDC_SIZENESW
+		return "nesw-resize"
+	case load(32646): // IDC_SIZEALL
+		return "move"
+	case load(32514): // IDC_WAIT
+		return "wait"
+	default:
+		return "default"
+	}
+}
+
+func PrimaryScreenInfo() (int, int) {
+	w, _, _ := procGetSystemMetrics.Call(0)
+	h, _, _ := procGetSystemMetrics.Call(1)
+	if w == 0 || h == 0 {
+		return 1920, 1080
+	}
+	return int(w), int(h)
+}
+
+func PrimaryRefreshRate() int {
+	var dm devModeW
+	dm.DmSize = uint16(unsafe.Sizeof(dm))
+	const enumCurrentSettings = ^uintptr(0) // (DWORD)-1
+	r, _, _ := procEnumDisplaySettings.Call(0, enumCurrentSettings, uintptr(unsafe.Pointer(&dm)))
+	if r != 0 && dm.DmDisplayFrequency >= 30 && dm.DmDisplayFrequency <= 500 {
+		return int(dm.DmDisplayFrequency)
+	}
+	return 60
+}
+
+func SetVirtualDisplay(_ bool, _, _, _ int) uint32 {
+	return 0
+}
+
+func ListDisplays() []DisplayInfo {
+	w, h := PrimaryScreenInfo()
+	return []DisplayInfo{{
+		ID:          1,
+		Name:        "主显示器",
+		Width:       w,
+		Height:      h,
+		RefreshRate: PrimaryRefreshRate(),
+		IsMain:      true,
+	}}
+}
+
+func SetActiveDisplay(_ uint32) {}
+
+func WriteClipboardText(text string) {
+	cmd := exec.Command("powershell", "-NoProfile", "-Command", "Set-Clipboard -Value $input")
+	cmd.Stdin = strings.NewReader(text)
+	_ = cmd.Run()
+}

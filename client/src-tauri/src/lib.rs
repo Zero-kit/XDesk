@@ -1,0 +1,275 @@
+pub mod config;
+pub mod host;
+pub mod host_manager;
+pub mod macos_permissions;
+pub mod smart_mouse;
+
+use config::{effective_server_url, load_host_config, save_host_config, HostConfig};
+use host::{collect_host_status, HostStatus};
+use host_manager::HostProcessManager;
+use macos_permissions::{
+    check_permissions, open_privacy_settings, request_permission, MacPermissions,
+};
+use smart_mouse::{sample_os_cursor, CursorSample};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::TrayIconBuilder,
+    Manager, State, WindowEvent,
+};
+
+#[tauri::command]
+fn get_server_url() -> String {
+    effective_server_url(&load_host_config())
+}
+
+#[tauri::command]
+fn get_host_config() -> HostConfig {
+    load_host_config()
+}
+
+#[tauri::command]
+fn update_host_config(config: HostConfig) -> Result<(), String> {
+    config::apply_auto_start(config.auto_start);
+    save_host_config(&config)
+}
+
+#[tauri::command]
+fn get_host_status() -> HostStatus {
+    collect_host_status(effective_server_url(&load_host_config()))
+}
+
+#[tauri::command]
+fn poll_smart_mouse_cursor() -> (bool, i32, i32) {
+    let sample: CursorSample = sample_os_cursor();
+    let locked = !sample.cursor_showing || sample.clipped_tiny_rect;
+    (locked, sample.x, sample.y)
+}
+
+#[tauri::command]
+fn start_host_agent(
+    manager: State<'_, HostProcessManager>,
+    token: String,
+    device_id: String,
+    device_name: String,
+) -> Result<bool, String> {
+    let cfg = load_host_config();
+    if !cfg.allow_remote_control {
+        manager.stop();
+        return Ok(false);
+    }
+    let server = effective_server_url(&cfg);
+    manager.start(
+        &server,
+        &token,
+        &device_id,
+        &device_name,
+        cfg.lock_on_disconnect,
+        cfg.virtual_display,
+        &cfg.virtual_display_res,
+        cfg.privacy_screen,
+    )
+}
+
+#[tauri::command]
+fn stop_host_agent(manager: State<'_, HostProcessManager>) {
+    manager.stop();
+}
+
+#[tauri::command]
+fn get_macos_permissions() -> MacPermissions {
+    check_permissions()
+}
+
+#[tauri::command]
+fn request_macos_permission(kind: String) -> MacPermissions {
+    request_permission(&kind)
+}
+
+#[derive(serde::Serialize)]
+struct DeviceInfo {
+    hostname: String,
+    os: String,
+    arch: String,
+}
+
+#[tauri::command]
+fn get_device_info() -> DeviceInfo {
+    let os = match std::env::consts::OS {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        other => other,
+    }
+    .to_string();
+    let arch = std::env::consts::ARCH.to_string();
+
+    #[cfg(target_os = "macos")]
+    let hostname = std::process::Command::new("scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .and_then(|o| {
+            if o.status.success() {
+                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+            None
+        })
+        .or_else(|| {
+            std::process::Command::new("hostname")
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "Mac".to_string());
+
+    #[cfg(not(target_os = "macos"))]
+    let hostname = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::process::Command::new("hostname")
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "Desktop".to_string());
+
+    DeviceInfo { hostname, os, arch }
+}
+
+#[tauri::command]
+fn open_macos_privacy_settings(kind: String) -> Result<(), String> {
+    open_privacy_settings(&kind)
+}
+
+#[tauri::command]
+fn set_native_cursor_lock(
+    window: tauri::WebviewWindow,
+    locked: bool,
+    align_x: Option<i32>,
+    align_y: Option<i32>,
+) -> Result<(), String> {
+    let _ = window.set_cursor_grab(locked);
+    let _ = window.set_cursor_visible(!locked);
+    if !locked {
+        if let (Some(x), Some(y)) = (align_x, align_y) {
+            align_os_cursor(x, y);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_stream_window(
+    app: tauri::AppHandle,
+    device_id: String,
+    device_name: String,
+) -> Result<bool, String> {
+    let clean: String = device_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let label = format!("stream-{}", clean);
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(true);
+    }
+    let url = format!("index.html?stream={}", device_id);
+    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(url.into()))
+        .title(format!("XDesk — {}", device_name))
+        .inner_size(1280.0, 800.0)
+        .min_inner_size(800.0, 500.0)
+        .resizable(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn close_current_window(window: tauri::WebviewWindow) {
+    let _ = window.close();
+}
+
+#[cfg(target_os = "windows")]
+fn align_os_cursor(x: i32, y: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    unsafe {
+        let _ = SetCursorPos(x, y);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn align_os_cursor(_x: i32, _y: i32) {}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(HostProcessManager::default())
+        .setup(|app| {
+            let show_item = MenuItem::with_id(app, "show", "显示 XDesk", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出 XDesk", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+            let mut tray = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("XDesk — 低延迟远程桌面与被控服务");
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            tray.on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        app.state::<HostProcessManager>().stop();
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .build(app)?;
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Hide main WebView window to tray on close; secondary stream windows close cleanly.
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_server_url,
+            get_host_config,
+            update_host_config,
+            get_host_status,
+            poll_smart_mouse_cursor,
+            start_host_agent,
+            stop_host_agent,
+            set_native_cursor_lock,
+            get_macos_permissions,
+            request_macos_permission,
+            open_macos_privacy_settings,
+            get_device_info,
+            open_stream_window,
+            close_current_window
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building XDesk client")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<HostProcessManager>().stop();
+            }
+        });
+}

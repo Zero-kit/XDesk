@@ -1,0 +1,39 @@
+#ifndef XDESK_CAPTURE_DARWIN_H
+#define XDESK_CAPTURE_DARWIN_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    uint32_t id;
+    int width;
+    int height;
+    int refresh_rate;
+    int is_main;
+    int is_virtual;
+    char name[64];
+} XDeskDisplayInfo;
+
+// Exported from Go (capture_darwin.go)
+extern void xdeskOnEncodedH264(uint64_t handle, void *data, int length, int isKeyframe);
+extern void xdeskOnEncodedOpus(uint64_t handle, void *data, int length);
+
+// Starts ScreenCaptureKit + VideoToolbox H.264 capture on display_id (0 = main display).
+// Returns 0 on success, non-zero error code on failure.
+int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int bitrate_kbps);
+void xdesk_mac_capture_stop(uint64_t handle);
+void xdesk_mac_capture_request_keyframe(uint64_t handle);
+const char *xdesk_mac_cursor_shape(void);
+
+int xdesk_mac_primary_refresh_rate(void);
+uint32_t xdesk_mac_virtual_display_set(int enabled, int width, int height, int refresh_hz);
+int xdesk_mac_list_displays(XDeskDisplayInfo *out, int max_count);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

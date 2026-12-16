@@ -1,0 +1,265 @@
+import React, { useState } from "react";
+import { Contrast, Lock, Moon, Pencil, Sun } from "lucide-react";
+import { XDeskLogo } from "../components/XDeskLogo";
+import { HealthInfo, login, register, setStoredToken, User } from "../lib/api";
+import {
+  clearCustomServerUrl,
+  ClientMode,
+  getDefaultDesktopServerUrl,
+  getServerBaseUrl,
+  invokeTauri,
+  setCustomServerUrl,
+} from "../lib/platform";
+import { ThemeMode } from "../lib/theme";
+
+interface LoginPageProps {
+  mode: ClientMode;
+  health: HealthInfo | null;
+  theme: ThemeMode;
+  onThemeChange: (t: ThemeMode) => void;
+  onServerUrlChange: () => void;
+  onSuccess: (user: User, sessionId: string) => void;
+}
+
+export function LoginPage({
+  mode,
+  health,
+  theme,
+  onThemeChange,
+  onServerUrlChange,
+  onSuccess,
+}: LoginPageProps) {
+  const [isRegister, setIsRegister] = useState(false);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [editingServer, setEditingServer] = useState(false);
+  const [serverDraft, setServerDraft] = useState(() => getServerBaseUrl());
+
+  const serverUrl = getServerBaseUrl();
+
+  const handleSaveServerUrl = () => {
+    setCustomServerUrl(serverDraft);
+    setEditingServer(false);
+    onServerUrlChange();
+  };
+
+  const handleResetServerUrl = () => {
+    clearCustomServerUrl();
+    setServerDraft(getDefaultDesktopServerUrl());
+    setEditingServer(false);
+    onServerUrlChange();
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      const deviceName = mode === "desktop" ? "XDesk 桌面客户端" : "XDesk Web 控制端";
+      let clientInfo: string | undefined;
+      if (mode === "desktop") {
+        const info = await invokeTauri<{ hostname: string; os: string; arch: string }>("get_device_info");
+        if (info?.hostname) {
+          clientInfo = `${info.hostname} · ${info.os} (${info.arch})`;
+        }
+      }
+      const res = isRegister
+        ? await register(username, password, deviceName, clientInfo)
+        : await login(username, password, deviceName, clientInfo);
+      setStoredToken(res.token);
+      onSuccess(res.user, res.session_id);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "请求失败";
+      if (msg === "invalid_credentials") setError("用户名或密码不正确");
+      else if (msg === "registration_closed") setError("管理员已关闭新用户注册");
+      else if (msg === "username_already_exists") setError("该用户名已注册");
+      else if (msg === "invalid_username_or_password_min_6") setError("请输入至少 2 位用户名且密码不少于 6 位");
+      else setError(msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen w-full flex flex-col items-center justify-center p-6 relative bg-light-background dark:bg-dark-background">
+      {/* Subtle Top-Right Theme Toggle */}
+      <div className="absolute top-6 right-6">
+        <div
+          role="group"
+          aria-label="主题切换"
+          className="inline-flex items-center p-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border"
+        >
+          {(
+            [
+              { id: "light", label: "浅色模式", icon: <Sun className="w-4 h-4" /> },
+              { id: "dark", label: "深色模式", icon: <Moon className="w-4 h-4" /> },
+              { id: "system", label: "跟随系统", icon: <Contrast className="w-4 h-4" /> },
+            ] as const
+          ).map((t) => {
+            const active = theme === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                aria-label={t.label}
+                aria-pressed={active}
+                onClick={() => onThemeChange(t.id)}
+                className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors ${
+                  active
+                    ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm"
+                    : "text-light-on-surface-subtle dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                }`}
+              >
+                {t.icon}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Centered Crisp Card */}
+      <main className="w-full max-w-[400px] bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-8 flex flex-col gap-6 shadow-sm">
+        <header className="flex flex-col items-center text-center gap-4">
+          <XDeskLogo className="w-11 h-11 shrink-0" />
+          <div className="flex flex-col gap-1">
+            <h1 className="text-[24px] font-semibold tracking-tight text-light-on-surface dark:text-dark-on-surface">
+              {mode === "desktop" ? "XDesk 桌面端" : "XDesk Web 控制端"}
+            </h1>
+            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+              {mode === "desktop"
+                ? "零配置自建低延迟串流 · 登录后自动同步设备"
+                : "零配置浏览器直连自托管远程桌面与低延迟串流"}
+            </p>
+          </div>
+
+          {/* Server Status Pill (Desktop allows optional click-to-edit custom URL) */}
+          <div className="w-full px-3.5 py-2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Lock className="w-3.5 h-3.5 text-light-on-surface-subtle dark:text-dark-on-surface-subtle shrink-0" />
+              <span className="font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle truncate">
+                {serverUrl}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-emerald-text dark:text-online tabular-nums">
+                <span className={`w-2 h-2 rounded-full ${health ? "bg-online" : "bg-error"}`} />
+                {health ? `在线 ${health.rttMs ?? 12}ms` : "离线"}
+              </span>
+              {mode === "desktop" && (
+                <button
+                  type="button"
+                  title="自定义自建服务器地址"
+                  aria-label="自定义自建服务器地址"
+                  onClick={() => {
+                    setServerDraft(serverUrl);
+                    setEditingServer((v) => !v);
+                  }}
+                  className="p-1 rounded hover:bg-light-surface dark:hover:bg-dark-surface text-light-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
+                >
+                  <Pencil className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {mode === "desktop" && editingServer && (
+            <div className="w-full p-3 rounded border border-light-border dark:border-dark-border bg-light-background dark:bg-dark-background flex flex-col gap-2 text-left">
+              <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
+                自定义服务端地址（如内网 IP 或新域名）
+              </span>
+              <input
+                type="url"
+                value={serverDraft}
+                onChange={(e) => setServerDraft(e.target.value)}
+                placeholder="https://desk.myserver.io"
+                className="w-full px-2.5 py-1.5 rounded border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface font-mono text-[12px]"
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={handleResetServerUrl}
+                  className="px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] text-light-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                >
+                  恢复默认
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveServerUrl}
+                  className="px-3 py-1 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12px] font-medium"
+                >
+                  保存并测速
+                </button>
+              </div>
+            </div>
+          )}
+        </header>
+
+        {/* Clean Form (Zero Checkboxes) */}
+        <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
+              用户名
+            </span>
+            <input
+              type="text"
+              required
+              minLength={2}
+              autoComplete="username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="输入用户名（如 zero）"
+              className="w-full px-3.5 py-2 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text text-[14px] focus:outline-none focus:ring-2 focus:ring-light-primary dark:focus:ring-dark-primary"
+            />
+          </label>
+
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
+              密码
+            </span>
+            <input
+              type="password"
+              required
+              minLength={6}
+              autoComplete={isRegister ? "new-password" : "current-password"}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="输入访问密码（至少 6 位）"
+              className="w-full px-3.5 py-2 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text text-[14px] focus:outline-none focus:ring-2 focus:ring-light-primary dark:focus:ring-dark-primary"
+            />
+          </label>
+
+          {error && (
+            <div className="px-3 py-2 rounded bg-error/10 border border-error/30 text-error text-[12px]">
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="mt-1 w-full inline-flex items-center justify-center px-4 py-2.5 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[14px] font-medium hover:opacity-90 transition-opacity disabled:opacity-60"
+          >
+            {loading ? "处理中..." : isRegister ? "注册并登录" : "登录"}
+          </button>
+        </form>
+
+        {(health?.registration_open ?? true) && (
+          <div className="text-center text-[12px] text-light-muted-text dark:text-dark-muted-text">
+            <button
+              type="button"
+              onClick={() => {
+                setError("");
+                setIsRegister((v) => !v);
+              }}
+              className="hover:text-light-on-surface dark:hover:text-dark-on-surface underline underline-offset-4"
+            >
+              {isRegister ? "已有账号？返回登录" : "首次使用？创建账号（首个注册自动为管理员）"}
+            </button>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

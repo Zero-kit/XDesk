@@ -28,6 +28,7 @@ var (
 	procMFCreateMemoryBuffer    = mfplatDLL.NewProc("MFCreateMemoryBuffer")
 	procCoInitializeEx          = ole32DLL.NewProc("CoInitializeEx")
 	procCoTaskMemFree           = ole32DLL.NewProc("CoTaskMemFree")
+	procSetProcessDPIAware      = user32.NewProc("SetProcessDPIAware")
 )
 
 type guid struct {
@@ -146,6 +147,12 @@ type mftOutputDataBuffer struct {
 	PEvents    *comObj
 }
 
+type mftOutputStreamInfo struct {
+	DwFlags     uint32
+	CbSize      uint32
+	CbAlignment uint32
+}
+
 // StartScreenCapture attempts native Windows DXGI Desktop Duplication + Media Foundation H.264 MFT.
 // Falls back to ffmpeg automatically if the host environment lacks a hardware/compatible MFT.
 func RequestScreenKeyframe() {}
@@ -169,6 +176,7 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 }
 
 func runNativeWindowsDXGIMFT(ctx context.Context, track SampleWriter, fps, bitrateKbps int) error {
+	_, _, _ = procSetProcessDPIAware.Call()
 	_, _, _ = procCoInitializeEx.Call(0, 0x0)
 	if hr, _, _ := procMFStartup.Call(0x00020070, 0); int32(hr) < 0 {
 		return fmt.Errorf("MFStartup hr=0x%08x", uint32(hr))
@@ -237,19 +245,20 @@ func runNativeWindowsDXGIMFT(ctx context.Context, track SampleWriter, fps, bitra
 	}
 	defer stagingTex.release()
 
-	mft, err := createH264EncoderMFT(width, height, fps, bitrateKbps)
+	mft, providesSamples, minOutBufSize, err := createH264EncoderMFT(width, height, fps, bitrateKbps)
 	if err != nil {
 		return err
 	}
 	defer mft.release()
 
-	log.Printf("[capture] started native Windows DXGI + Media Foundation H.264 (%dx%d @ %d fps, %d kbps)", width, height, fps, bitrateKbps)
+	log.Printf("[capture] started native Windows DXGI + Media Foundation H.264 (%dx%d @ %d fps, %d kbps, providesSamples=%v, minBuf=%d)", width, height, fps, bitrateKbps, providesSamples, minOutBufSize)
 
 	nv12Size := width * height * 3 / 2
 	nv12Buf := make([]byte, nv12Size)
 	frameDur := time.Second / time.Duration(fps)
 	hnsDur := int64(10_000_000 / fps)
 	var frameIdx int64
+	var firstFrameLogged bool
 
 	ticker := time.NewTicker(frameDur)
 	defer ticker.Stop()
@@ -282,7 +291,7 @@ func runNativeWindowsDXGIMFT(ctx context.Context, track SampleWriter, fps, bitra
 					bgraPtrToNV12(mapped.PData, int(mapped.RowPitch), width, height, nv12Buf)
 					// ID3D11DeviceContext::Unmap (slot 15)
 					d3dCtx.call(15, uintptr(unsafe.Pointer(stagingTex)), 0)
-					encodeAndSendMFTFrame(mft, nv12Buf, frameIdx*hnsDur, hnsDur, track, frameDur)
+					encodeAndSendMFTFrame(mft, providesSamples, minOutBufSize, nv12Buf, frameIdx*hnsDur, hnsDur, track, frameDur, &firstFrameLogged)
 					frameIdx++
 				}
 			}
@@ -292,14 +301,15 @@ func runNativeWindowsDXGIMFT(ctx context.Context, track SampleWriter, fps, bitra
 	}
 }
 
-func createH264EncoderMFT(width, height, fps, bitrateKbps int) (*comObj, error) {
+func createH264EncoderMFT(width, height, fps, bitrateKbps int) (*comObj, bool, uint32, error) {
 	inInfo := mftRegisterTypeInfo{GuidMajorType: mfMediaTypeVideo, GuidSubtype: mfVideoFormatNV12}
 	outInfo := mftRegisterTypeInfo{GuidMajorType: mfMediaTypeVideo, GuidSubtype: mfVideoFormatH264}
 
 	var activates **comObj
 	var count uint32
-	// Prefer hardware encoder (MFT_ENUM_FLAG_HARDWARE = 0x4 | SORTANDFILTER = 0x40), else sync/async software fallback
-	for _, flags := range []uintptr{0x4 | 0x40, 0x1 | 0x2 | 0x40} {
+	// Prefer synchronous MFTs (MFT_ENUM_FLAG_SYNCMFT = 0x1 | SORTANDFILTER = 0x40), else sync/async software/hardware fallback.
+	// Hardware MFTs are typically asynchronous and return MF_E_TRANSFORM_ASYNC_LOCKED (0xC00D6D77) on synchronous calls.
+	for _, flags := range []uintptr{0x1 | 0x40, 0x1 | 0x2 | 0x40, 0x4 | 0x40} {
 		hr, _, _ := procMFTEnumEx.Call(
 			uintptr(unsafe.Pointer(&mfCategoryVideoEncoder)),
 			flags,
@@ -313,7 +323,7 @@ func createH264EncoderMFT(width, height, fps, bitrateKbps int) (*comObj, error) 
 		}
 	}
 	if count == 0 || activates == nil {
-		return nil, fmt.Errorf("no H.264 MFT encoder available")
+		return nil, false, 0, fmt.Errorf("no H.264 MFT encoder available")
 	}
 
 	actSlice := unsafe.Slice(activates, count)
@@ -327,7 +337,7 @@ func createH264EncoderMFT(width, height, fps, bitrateKbps int) (*comObj, error) 
 	var mft *comObj
 	// IMFActivate::ActivateObject is slot 33
 	if hr := actSlice[0].call(33, uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&mft))); int32(hr) < 0 || mft == nil {
-		return nil, fmt.Errorf("ActivateObject hr=0x%08x", uint32(hr))
+		return nil, false, 0, fmt.Errorf("ActivateObject hr=0x%08x", uint32(hr))
 	}
 
 	var attrs *comObj
@@ -339,29 +349,37 @@ func createH264EncoderMFT(width, height, fps, bitrateKbps int) (*comObj, error) 
 	outType, err := buildVideoMediaType(mfVideoFormatH264, width, height, fps, bitrateKbps)
 	if err != nil {
 		mft.release()
-		return nil, err
+		return nil, false, 0, err
 	}
 	defer outType.release()
 	if hr := mft.call(16, 0, uintptr(unsafe.Pointer(outType)), 0); int32(hr) < 0 {
 		mft.release()
-		return nil, fmt.Errorf("SetOutputType hr=0x%08x", uint32(hr))
+		return nil, false, 0, fmt.Errorf("SetOutputType hr=0x%08x", uint32(hr))
 	}
 
 	inType, err := buildVideoMediaType(mfVideoFormatNV12, width, height, fps, 0)
 	if err != nil {
 		mft.release()
-		return nil, err
+		return nil, false, 0, err
 	}
 	defer inType.release()
 	if hr := mft.call(15, 0, uintptr(unsafe.Pointer(inType)), 0); int32(hr) < 0 {
 		mft.release()
-		return nil, fmt.Errorf("SetInputType hr=0x%08x", uint32(hr))
+		return nil, false, 0, fmt.Errorf("SetInputType hr=0x%08x", uint32(hr))
 	}
+
+	var outStreamInfo mftOutputStreamInfo
+	// IMFTransform::GetOutputStreamInfo is slot 7
+	if hr := mft.call(7, 0, uintptr(unsafe.Pointer(&outStreamInfo))); int32(hr) < 0 {
+		mft.release()
+		return nil, false, 0, fmt.Errorf("GetOutputStreamInfo hr=0x%08x", uint32(hr))
+	}
+	providesSamples := (outStreamInfo.DwFlags & 0x100) != 0 // MFT_OUTPUT_STREAM_PROVIDES_SAMPLES
 
 	// MFT_MESSAGE_NOTIFY_BEGIN_STREAMING (0x10000000) & MFT_MESSAGE_NOTIFY_START_OF_STREAM (0x10000003)
 	mft.call(23, 0x10000000, 0)
 	mft.call(23, 0x10000003, 0)
-	return mft, nil
+	return mft, providesSamples, outStreamInfo.CbSize, nil
 }
 
 func buildVideoMediaType(subtype guid, width, height, fps, bitrateKbps int) (*comObj, error) {
@@ -381,12 +399,12 @@ func buildVideoMediaType(subtype guid, width, height, fps, bitrateKbps int) (*co
 	mt.call(22, uintptr(unsafe.Pointer(&mfMtPixelAspectRatio)), uintptr(par))
 	if bitrateKbps > 0 {
 		mt.call(21, uintptr(unsafe.Pointer(&mfMtAvgBitrate)), uintptr(bitrateKbps*1000))
-		mt.call(21, uintptr(unsafe.Pointer(&mfMtMpeg2Profile)), 77) // eAVEncH264VProfile_Main
+		mt.call(21, uintptr(unsafe.Pointer(&mfMtMpeg2Profile)), 66) // eAVEncH264VProfile_Base
 	}
 	return mt, nil
 }
 
-func encodeAndSendMFTFrame(mft *comObj, nv12 []byte, ptsHns, durHns int64, track SampleWriter, frameDur time.Duration) {
+func encodeAndSendMFTFrame(mft *comObj, providesSamples bool, minOutBufSize uint32, nv12 []byte, ptsHns, durHns int64, track SampleWriter, frameDur time.Duration, firstFrameLogged *bool) {
 	var buf *comObj
 	if hr, _, _ := procMFCreateMemoryBuffer.Call(uintptr(len(nv12)), uintptr(unsafe.Pointer(&buf))); int32(hr) < 0 || buf == nil {
 		return
@@ -416,11 +434,38 @@ func encodeAndSendMFTFrame(mft *comObj, nv12 []byte, ptsHns, durHns int64, track
 		return
 	}
 
+	allocSize := minOutBufSize
+	if allocSize < 1024*1024 {
+		allocSize = 1024 * 1024
+	}
+
 	for {
 		var outBuf mftOutputDataBuffer
+		if !providesSamples {
+			var allocSample *comObj
+			if hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&allocSample))); int32(hr) < 0 || allocSample == nil {
+				break
+			}
+			var allocBuf *comObj
+			if hr, _, _ := procMFCreateMemoryBuffer.Call(uintptr(allocSize), uintptr(unsafe.Pointer(&allocBuf))); int32(hr) < 0 || allocBuf == nil {
+				allocSample.release()
+				break
+			}
+			allocSample.call(42, uintptr(unsafe.Pointer(allocBuf))) // AddBuffer
+			allocBuf.release()
+			outBuf.PSample = allocSample
+		}
+
 		var status uint32
 		hr := mft.call(25, 0, 1, uintptr(unsafe.Pointer(&outBuf)), uintptr(unsafe.Pointer(&status)))
-		if int32(hr) < 0 || outBuf.PSample == nil {
+		// MF_E_TRANSFORM_NEED_MORE_INPUT (0xC00D6D72)
+		if uint32(hr) == 0xC00D6D72 || int32(hr) < 0 || outBuf.PSample == nil {
+			if outBuf.PSample != nil {
+				outBuf.PSample.release()
+			}
+			if outBuf.PEvents != nil {
+				outBuf.PEvents.release()
+			}
 			break
 		}
 		var outMediaBuf *comObj
@@ -432,6 +477,10 @@ func encodeAndSendMFTFrame(mft *comObj, nv12 []byte, ptsHns, durHns int64, track
 				pkt := make([]byte, curLen)
 				copy(pkt, raw)
 				outMediaBuf.call(4)
+				if !*firstFrameLogged {
+					*firstFrameLogged = true
+					log.Printf("[capture] Windows MFT first H.264 frame encoded (%d bytes)", curLen)
+				}
 				_ = track.WriteSample(media.Sample{Data: pkt, Duration: frameDur})
 			}
 			outMediaBuf.release()

@@ -188,12 +188,16 @@ fn open_stream_window(
         let _ = win.set_focus();
         return Ok(true);
     }
-    let url = format!("index.html?stream={}", device_id);
-    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(url.into()))
+    let init_js = format!(
+        "window.__XDESK_STREAM_DEVICE_ID__ = {};",
+        serde_json::to_string(&device_id).unwrap_or_else(|_| "\"\"".to_string())
+    );
+    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
         .title(format!("XDesk — {}", device_name))
         .inner_size(1280.0, 800.0)
         .min_inner_size(800.0, 500.0)
         .resizable(true)
+        .initialization_script(&init_js)
         .build()
         .map_err(|e| e.to_string())?;
     Ok(true)

@@ -37,7 +37,11 @@ export function App() {
   const mode = getClientMode();
   const [streamDeviceId] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
-    return new URLSearchParams(window.location.search).get("stream");
+    const fromQuery = new URLSearchParams(window.location.search).get("stream");
+    if (fromQuery) return fromQuery;
+    const injected = (window as unknown as { __XDESK_STREAM_DEVICE_ID__?: string })
+      .__XDESK_STREAM_DEVICE_ID__;
+    return injected && injected.trim() ? injected.trim() : null;
   });
   const [theme, setTheme] = useState<ThemeMode>(() => getSavedTheme());
   const [health, setHealth] = useState<HealthInfo | null>(null);
@@ -83,6 +87,10 @@ export function App() {
         try {
           const me = await fetchMe();
           setUser(me.user);
+          const iceRes = await fetchICE().catch(() => null);
+          if (iceRes?.ice_servers?.length) {
+            setIceServers(iceRes.ice_servers);
+          }
         } catch {
           setStoredToken("");
         }

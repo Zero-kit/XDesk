@@ -47,17 +47,23 @@ fn poll_smart_mouse_cursor() -> (bool, i32, i32) {
 
 #[tauri::command]
 fn start_host_agent(
+    app: tauri::AppHandle,
     manager: State<'_, HostProcessManager>,
     token: String,
     device_id: String,
     device_name: String,
+    server_url: Option<String>,
 ) -> Result<bool, String> {
     let cfg = load_host_config();
     if !cfg.allow_remote_control {
         manager.stop();
         return Ok(false);
     }
-    let server = effective_server_url(&cfg);
+    let server = server_url
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| effective_server_url(&cfg));
+    let resource_dir = app.path().resource_dir().ok();
     manager.start(
         &server,
         &token,
@@ -67,6 +73,7 @@ fn start_host_agent(
         cfg.virtual_display,
         &cfg.virtual_display_res,
         cfg.privacy_screen,
+        resource_dir,
     )
 }
 

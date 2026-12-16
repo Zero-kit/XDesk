@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -37,7 +38,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if *ppid > 0 {
+	if *ppid > 0 && runtime.GOOS != "windows" {
 		go func(expected int) {
 			t := time.NewTicker(1 * time.Second)
 			defer t.Stop()

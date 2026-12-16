@@ -2,24 +2,41 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
 #[derive(Default)]
 pub struct HostProcessManager {
     child: Mutex<Option<Child>>,
 }
 
 impl HostProcessManager {
-    fn resolve_binary() -> Option<PathBuf> {
+    fn resolve_binary(resource_dir: Option<PathBuf>) -> Option<PathBuf> {
         let name = if cfg!(target_os = "windows") {
             "xdesk-host.exe"
         } else {
             "xdesk-host"
         };
 
+        if let Some(res_dir) = resource_dir {
+            let direct = res_dir.join(name);
+            if direct.exists() {
+                return Some(direct);
+            }
+        }
+
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 let candidate = dir.join(name);
                 if candidate.exists() {
                     return Some(candidate);
+                }
+                let res_sub = dir.join("resources").join(name);
+                if res_sub.exists() {
+                    return Some(res_sub);
                 }
                 if let Some(contents_dir) = dir.parent() {
                     let mac_res = contents_dir.join("Resources").join(name);
@@ -61,11 +78,19 @@ impl HostProcessManager {
                 {
                     let _ = Command::new("kill").arg("-TERM").arg(pid.to_string()).status();
                 }
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/PID", &pid.to_string()])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .status();
+                }
             }
             let _ = std::fs::remove_file(&pid_path);
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         &self,
         server_url: &str,
@@ -76,11 +101,12 @@ impl HostProcessManager {
         virtual_display: bool,
         virtual_display_res: &str,
         privacy_screen: bool,
+        resource_dir: Option<PathBuf>,
     ) -> Result<bool, String> {
         self.stop();
         Self::kill_stale_pid();
 
-        let bin = match Self::resolve_binary() {
+        let bin = match Self::resolve_binary(resource_dir) {
             Some(p) => p,
             None => return Ok(false),
         };
@@ -116,6 +142,9 @@ impl HostProcessManager {
             .arg(std::process::id().to_string())
             .stdout(stdout_cfg)
             .stderr(stderr_cfg);
+
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
 
         if lock_on_disconnect {
             cmd.arg("-lock-on-disconnect");

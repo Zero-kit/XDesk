@@ -16,7 +16,7 @@ import {
   User,
 } from "./lib/api";
 import { BrowserDemoHost } from "./lib/demoHost";
-import { getClientMode, invokeTauri } from "./lib/platform";
+import { getClientMode, getServerBaseUrl, invokeTauri } from "./lib/platform";
 import {
   ControllerPreferences,
   loadControllerPrefs,
@@ -134,6 +134,7 @@ export function App() {
             token: getStoredToken(),
             deviceId: localDeviceId,
             deviceName: localName,
+            serverUrl: getServerBaseUrl(),
           });
         }
       })();
@@ -172,6 +173,7 @@ export function App() {
           token: getStoredToken(),
           deviceId: localDeviceId,
           deviceName: localName,
+          serverUrl: getServerBaseUrl(),
         });
       } else {
         void invokeTauri("stop_host_agent");

@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       server_url:
-        description: "Baked-in XDesk self-hosted server URL (e.g. https://desk.myserver.io)"
-        required: true
-        default: "https://desk.myserver.io"
+        description: "Default baked-in server URL (can be changed anytime on the client login screen)"
+        required: false
+        default: "http://localhost:8080"
       platform:
         description: "Target platform to build (use windows to save macOS 10x minutes)"
         type: choice
@@ -77,6 +77,7 @@ jobs:
         run: go build -ldflags="-s -w" -o "../client/src-tauri/${{ matrix.host_bin }}" ./cmd/xdesk-host
 
       - name: Write CI bundle config for sidecar resource
+        shell: bash
         working-directory: client/src-tauri
         run: |
           echo '{"bundle":{"resources":["xdesk-host*"]}}' > tauri.ci.conf.json

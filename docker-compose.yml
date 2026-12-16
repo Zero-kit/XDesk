@@ -1,5 +1,7 @@
 services:
   xdesk-server:
+    # 可取消下一行注释直接拉取 GitHub Actions 构建的多架构镜像（替代本地 build）：
+    # image: ghcr.io/zero-kit/xdesk-server:latest
     build:
       context: .
       dockerfile: server/Dockerfile

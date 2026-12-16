@@ -16,6 +16,8 @@ export XDESK_JWT_SECRET="$(openssl rand -hex 32)"
 docker compose up -d --build
 ```
 
+也可以直接拉取 CI 构建的多架构镜像 `ghcr.io/zero-kit/xdesk-server:latest`（在 [docker-compose.yml](docker-compose.yml) 中取消 `image:` 行注释即可）。
+
 默认监听端口：
 - `TCP 8080`：Web 控制端、API、WebSocket 信令
 - `UDP 8080`：内置 STUN / TURN 入口（与 HTTP 共用同一端口号）
@@ -95,9 +97,18 @@ XDESK_JWT_SECRET="your-secret" ./xdesk-server-linux-amd64
 
 脚本会编译前端、原生 `xdesk-host` 与 Tauri 应用，并在 `bin/XDesk.app` 生成可执行安装包（检测到本机证书 `"XDesk Local Dev"` 时自动签名）。
 
+### 服务端镜像与多平台二进制 CI
+
+仓库内置 [.github/workflows/release-server.yml](.github/workflows/release-server.yml)：
+- 手动运行 **Build & Publish XDesk Server**（或推送 `v*` 标签），可自动构建并发布多架构 Docker 镜像（`ghcr.io/zero-kit/xdesk-server:latest`，支持 `linux/amd64` + `linux/arm64`）与 4 平台单二进制产物（`linux-amd64` / `linux-arm64` / `darwin-arm64` / `windows-amd64.exe`）。
+
 ### Windows / Linux / macOS CI 打包
 
 仓库已内置 [.github/workflows/build-client.yml](.github/workflows/build-client.yml)：
 1. 将代码推送到你的私有或公开 GitHub 仓库。
-2. 在 Actions 中运行 **Build XDesk Unified Client**，填入默认自建服务端地址（`server_url`，登录界面也支持随时切换）并选择目标平台（`windows` / `macos` / `linux` / `all`）。
+2. 在 Actions 中运行 **Build XDesk Unified Client**，可选填入默认自建服务端地址（`server_url`，留空默认 `http://localhost:8080`）并选择目标平台（`windows` / `macos` / `linux` / `all`）。
 3. 构建完成后从 Artifacts 下载安装包（内置 `xdesk-host` 零依赖即装即用）。
+
+> **客户端如何配置服务端地址？**
+> 1. **默认内置地址**：打包时由 `server_url` 写入（可通过 `Actions` 参数自定义）；
+> 2. **运行时随时修改**：打开桌面客户端后，在登录界面顶部「服务端地址」右侧点击 **编辑（铅笔图标）**，输入你的 `http://IP:端口` 或 `https://域名` 并保存即可，无需重新编译安装包。

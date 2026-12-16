@@ -173,7 +173,7 @@ fn set_native_cursor_lock(
 }
 
 #[tauri::command]
-fn open_stream_window(
+async fn open_stream_window(
     app: tauri::AppHandle,
     device_id: String,
     device_name: String,
@@ -204,7 +204,7 @@ fn open_stream_window(
 }
 
 #[tauri::command]
-fn close_current_window(window: tauri::WebviewWindow) {
+async fn close_current_window(window: tauri::WebviewWindow) {
     let _ = window.close();
 }
 

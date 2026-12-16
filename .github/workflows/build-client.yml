@@ -24,6 +24,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-client-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   prepare:
     runs-on: ubuntu-latest
@@ -106,14 +110,12 @@ jobs:
           echo '{"bundle":{"resources":["xdesk-host*"]}}' > tauri.ci.conf.json
 
       - name: Build Tauri App with baked-in server URL
-        uses: tauri-apps/tauri-action@v0
+        shell: bash
+        working-directory: client
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VITE_SERVER_URL: ${{ inputs.server_url || 'http://localhost:8080' }}
           XDESK_SERVER_URL: ${{ inputs.server_url || 'http://localhost:8080' }}
-        with:
-          projectPath: client
-          args: --config src-tauri/tauri.ci.conf.json
+        run: npx --yes @tauri-apps/cli@2 build --config src-tauri/tauri.ci.conf.json
 
       - name: Upload installers
         uses: actions/upload-artifact@v4

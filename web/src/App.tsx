@@ -293,6 +293,7 @@ export function App() {
         device={streamTarget}
         iceServers={iceServers}
         prefs={prefs}
+        onPrefsChange={handlePrefsChange}
         onDisconnect={() => {
           if (streamDeviceId) {
             if (mode === "desktop") {

@@ -24,6 +24,7 @@ interface StreamPageProps {
   device: Device;
   iceServers: RTCIceServer[];
   prefs: ControllerPreferences;
+  onPrefsChange?: (next: ControllerPreferences) => void;
   onDisconnect: () => void;
 }
 
@@ -47,7 +48,7 @@ async function sha256Text(text: string): Promise<string> {
     .join("");
 }
 
-export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: StreamPageProps) {
+export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onDisconnect }: StreamPageProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -67,6 +68,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
   const [hudCollapsed, setHudCollapsed] = useState(false);
   const [showMetrics, setShowMetrics] = useState(true);
   const [audioOn, setAudioOn] = useState(prefs.defaultAudioOn);
+  const [liveQuality, setLiveQuality] = useState<ControllerPreferences["quality"]>(prefs.quality);
+  const [liveFpsCap, setLiveFpsCap] = useState<ControllerPreferences["fpsCap"]>(prefs.fpsCap);
+  const liveQualityRef = useRef<ControllerPreferences["quality"]>(prefs.quality);
+  const liveFpsCapRef = useRef<ControllerPreferences["fpsCap"]>(prefs.fpsCap);
   const [smartMouse, setSmartMouse] = useState<SmartMouseMode>(prefs.smartMouseMode);
   const [pointerLocked, setPointerLocked] = useState(false);
   const [remoteCursorLocked, setRemoteCursorLocked] = useState(false);
@@ -167,7 +172,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
     return true;
   };
 
-  const sendStreamPrefs = () => {
+  const sendStreamPrefs = (
+    quality: ControllerPreferences["quality"] = liveQualityRef.current,
+    fpsCap: ControllerPreferences["fpsCap"] = liveFpsCapRef.current,
+  ) => {
     const bitrateMap: Record<ControllerPreferences["quality"], number> = {
       original: 20000,
       balanced: 10000,
@@ -176,11 +184,36 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
     sendCtrl(
       JSON.stringify({
         type: "stream.prefs",
-        quality: prefs.quality,
-        fps_cap: prefs.fpsCap,
-        bitrate_kbps: bitrateMap[prefs.quality] ?? 10000,
+        quality,
+        fps_cap: fpsCap,
+        bitrate_kbps: bitrateMap[quality] ?? 10000,
       }),
     );
+  };
+
+  const handleQualityChange = (q: ControllerPreferences["quality"]) => {
+    setLiveQuality(q);
+    liveQualityRef.current = q;
+    sendStreamPrefs(q, liveFpsCapRef.current);
+    onPrefsChange?.({ ...prefs, quality: q, fpsCap: liveFpsCapRef.current });
+    const label = q === "original" ? "原画" : q === "balanced" ? "均衡" : "省流";
+    setClipToast(`已切换画质：${label} · ${liveFpsCapRef.current} FPS`);
+    setTimeout(() => setClipToast(""), 2000);
+  };
+
+  const handleFpsCapChange = (f: ControllerPreferences["fpsCap"]) => {
+    setLiveFpsCap(f);
+    liveFpsCapRef.current = f;
+    sendStreamPrefs(liveQualityRef.current, f);
+    onPrefsChange?.({ ...prefs, quality: liveQualityRef.current, fpsCap: f });
+    const label =
+      liveQualityRef.current === "original"
+        ? "原画"
+        : liveQualityRef.current === "balanced"
+          ? "均衡"
+          : "省流";
+    setClipToast(`已切换帧率上限：${label} · ${f} FPS`);
+    setTimeout(() => setClipToast(""), 2000);
   };
 
   const handleControlMessage = async (rawText: string) => {
@@ -916,14 +949,61 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5">
-                <span className="px-2 py-0.5 rounded-sm bg-hud-border/60 border border-hud-border font-mono text-[11px] text-hud-text tabular-nums">
-                  {prefs.quality === "original" ? "原画" : prefs.quality === "balanced" ? "均衡" : "省流"}{" "}
-                  {device.resolution}
-                </span>
-                <span className="px-2 py-0.5 rounded-sm bg-hud-border/60 border border-hud-border font-mono text-[11px] text-hud-text tabular-nums">
-                  {stats.fps > 0 ? `${stats.fps} FPS` : "-- FPS"}
-                </span>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[12px] text-hud-muted font-medium">画质</span>
+                  <div
+                    role="tablist"
+                    className="inline-flex items-center p-0.5 rounded bg-hud-border/60 border border-hud-border gap-0.5"
+                  >
+                    {(
+                      [
+                        { id: "eco", label: "省流" },
+                        { id: "balanced", label: "均衡" },
+                        { id: "original", label: "原画" },
+                      ] as const
+                    ).map((q) => {
+                      const active = liveQuality === q.id;
+                      return (
+                        <button
+                          key={q.id}
+                          type="button"
+                          onClick={() => handleQualityChange(q.id)}
+                          className={`px-2 py-0.5 rounded-sm text-[12px] font-medium ${
+                            active ? "bg-hud-text text-hud-surface" : "text-hud-muted hover:text-hud-text"
+                          }`}
+                        >
+                          {q.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[12px] text-hud-muted font-medium">帧率</span>
+                  <div
+                    role="tablist"
+                    className="inline-flex items-center p-0.5 rounded bg-hud-border/60 border border-hud-border gap-0.5"
+                  >
+                    {(mode === "desktop" ? ([60, 120, 144] as const) : ([60, 120] as const)).map((f) => {
+                      const active = liveFpsCap === f;
+                      return (
+                        <button
+                          key={f}
+                          type="button"
+                          onClick={() => handleFpsCapChange(f)}
+                          className={`px-2 py-0.5 rounded-sm font-mono text-[11px] font-medium tabular-nums ${
+                            active ? "bg-hud-text text-hud-surface" : "text-hud-muted hover:text-hud-text"
+                          }`}
+                        >
+                          {f}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <span className="px-2 py-0.5 rounded-sm bg-hud-border/60 border border-hud-border font-mono text-[11px] text-hud-text">
                   {stats.codec}
                 </span>

@@ -17,13 +17,12 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 type macCaptureTarget struct {
-	track      *webrtc.TrackLocalStaticSample
-	audioTrack *webrtc.TrackLocalStaticSample
+	track      SampleWriter
+	audioTrack SampleWriter
 	duration   time.Duration
 }
 
@@ -75,12 +74,12 @@ func CurrentCursorShape() string {
 }
 
 // StartScreenCapture uses native macOS ScreenCaptureKit + VideoToolbox hardware H.264 on main display.
-func StartScreenCapture(ctx context.Context, track *webrtc.TrackLocalStaticSample, fps int, bitrateKbps int) {
+func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrateKbps int) {
 	StartScreenCaptureOnDisplay(ctx, track, nil, 0, fps, bitrateKbps)
 }
 
 // StartScreenCaptureOnDisplay captures a specific macOS CGDirectDisplayID (0 = main display) along with native system audio.
-func StartScreenCaptureOnDisplay(ctx context.Context, track *webrtc.TrackLocalStaticSample, audioTrack *webrtc.TrackLocalStaticSample, displayID uint32, fps int, bitrateKbps int) {
+func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioTrack SampleWriter, displayID uint32, fps int, bitrateKbps int) {
 	if fps <= 0 {
 		fps = 60
 	}

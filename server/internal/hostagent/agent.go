@@ -3,19 +3,23 @@ package hostagent
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 type Config struct {
@@ -51,14 +55,86 @@ type peerSession struct {
 	cancel            context.CancelFunc
 	ctrlCh            *webrtc.DataChannel
 	ctrlLock          sync.Mutex
-	videoTrack        *webrtc.TrackLocalStaticSample
-	audioTrack        *webrtc.TrackLocalStaticSample
+	relayWS           *websocket.Conn
+	relayCtrlCh       chan []byte
+	relayMediaCh      chan []byte
+	videoTrack        SampleWriter
+	audioTrack        SampleWriter
 	rootCtx           context.Context
 	capCancel         context.CancelFunc
 	capLock           sync.Mutex
 	activeDisplayID   uint32
 	targetFPS         int
 	targetBitrateKbps int
+}
+
+type wsSampleWriter struct {
+	ctx          context.Context
+	ch           chan []byte
+	frameType    byte
+	startTime    time.Time
+	droppedDelta atomic.Bool
+}
+
+func (w *wsSampleWriter) WriteSample(s media.Sample) error {
+	if len(s.Data) == 0 || w.ctx.Err() != nil {
+		return nil
+	}
+	var pkt []byte
+	isKey := false
+	if w.frameType == 0x01 {
+		for _, nalu := range SplitAnnexB(s.Data) {
+			if len(nalu) > 0 {
+				nt := nalu[0] & 0x1F
+				if nt == 5 || nt == 7 {
+					isKey = true
+					break
+				}
+			}
+		}
+		if !isKey && w.droppedDelta.Load() {
+			return nil
+		}
+		pkt = make([]byte, 6+len(s.Data))
+		pkt[0] = 0x01
+		if isKey {
+			pkt[1] = 1
+		}
+		elapsedMs := uint32(time.Since(w.startTime).Milliseconds())
+		binary.BigEndian.PutUint32(pkt[2:6], elapsedMs)
+		copy(pkt[6:], s.Data)
+	} else {
+		pkt = make([]byte, 1+len(s.Data))
+		pkt[0] = 0x02
+		copy(pkt[1:], s.Data)
+	}
+
+	select {
+	case <-w.ctx.Done():
+		return nil
+	case w.ch <- pkt:
+		if isKey {
+			w.droppedDelta.Store(false)
+		}
+	default:
+		if w.frameType == 0x01 && isKey {
+			// Evict one stale frame to let the keyframe through promptly.
+			select {
+			case <-w.ch:
+			default:
+			}
+			select {
+			case <-w.ctx.Done():
+			case w.ch <- pkt:
+				w.droppedDelta.Store(false)
+			default:
+			}
+		} else if w.frameType == 0x01 {
+			w.droppedDelta.Store(true)
+			RequestScreenKeyframe()
+		}
+	}
+	return nil
 }
 
 type Agent struct {
@@ -310,6 +386,8 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 			log.Printf("[host] signaling ready, waiting for controller connections")
 		case "rtc.offer":
 			go a.handleOffer(ctx, env)
+		case "relay.request":
+			go a.handleRelayRequest(ctx, env)
 		case "rtc.ice":
 			a.handleRemoteICE(env)
 		case "rtc.hangup":
@@ -478,6 +556,107 @@ func (a *Agent) handleRemoteICE(env signalingEnvelope) {
 	}
 }
 
+func (a *Agent) handleRelayRequest(rootCtx context.Context, env signalingEnvelope) {
+	if env.From == "" || env.SessionID == "" {
+		return
+	}
+	a.closePeer(env.From)
+
+	wsBase := strings.Replace(a.cfg.ServerURL, "https://", "wss://", 1)
+	wsBase = strings.Replace(wsBase, "http://", "ws://", 1)
+	relayURL := fmt.Sprintf(
+		"%s/ws/relay?token=%s&session_id=%s&role=host",
+		wsBase,
+		url.QueryEscape(a.token),
+		url.QueryEscape(env.SessionID),
+	)
+
+	conn, _, err := websocket.DefaultDialer.DialContext(rootCtx, relayURL, nil)
+	if err != nil {
+		log.Printf("[ws-relay] host dial failed: %v", err)
+		return
+	}
+
+	sessCtx, cancel := context.WithCancel(rootCtx)
+	ctrlCh := make(chan []byte, 64)
+	mediaCh := make(chan []byte, 8)
+	now := time.Now()
+	ps := &peerSession{
+		cancel:       cancel,
+		rootCtx:      sessCtx,
+		relayWS:      conn,
+		relayCtrlCh:  ctrlCh,
+		relayMediaCh: mediaCh,
+		videoTrack:   &wsSampleWriter{ctx: sessCtx, ch: mediaCh, frameType: 0x01, startTime: now},
+		audioTrack:   &wsSampleWriter{ctx: sessCtx, ch: mediaCh, frameType: 0x02, startTime: now},
+	}
+
+	a.peersMu.Lock()
+	a.peers[env.From] = ps
+	a.peersMu.Unlock()
+
+	log.Printf("[ws-relay] host connected peer=%s session=%s", env.From, env.SessionID)
+
+	go func() {
+		writeBin := func(msg []byte) bool {
+			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			return conn.WriteMessage(websocket.BinaryMessage, msg) == nil
+		}
+		for {
+			// Prioritize control/cursor messages over media frames.
+			select {
+			case msg := <-ctrlCh:
+				if !writeBin(msg) {
+					a.closePeer(env.From)
+					return
+				}
+				continue
+			default:
+			}
+			select {
+			case <-sessCtx.Done():
+				return
+			case msg := <-ctrlCh:
+				if !writeBin(msg) {
+					a.closePeer(env.From)
+					return
+				}
+			case msg := <-mediaCh:
+				if !writeBin(msg) {
+					a.closePeer(env.From)
+					return
+				}
+			}
+		}
+	}()
+
+	if a.cfg.PrivacyScreen {
+		SetLocalAudioMuted(true)
+	}
+	a.switchDisplay(ps, ps.activeDisplayID)
+	if ps.audioTrack != nil && runtime.GOOS != "darwin" {
+		go StartAudioCapture(sessCtx, ps.audioTrack)
+	}
+	go a.runSmartMouseLoop(sessCtx, ps)
+
+	for {
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			a.closePeer(env.From)
+			return
+		}
+		if len(data) < 2 {
+			continue
+		}
+		switch data[0] {
+		case 0x04:
+			handleInputPacket(data[1:])
+		case 0x03:
+			a.handleControlPacket(ps, data[1:])
+		}
+	}
+}
+
 func (a *Agent) closePeer(peerID string) {
 	a.peersMu.Lock()
 	ps := a.peers[peerID]
@@ -495,7 +674,12 @@ func (a *Agent) closePeer(peerID string) {
 		}
 		ps.capLock.Unlock()
 		ps.cancel()
-		_ = ps.pc.Close()
+		if ps.pc != nil {
+			_ = ps.pc.Close()
+		}
+		if ps.relayWS != nil {
+			_ = ps.relayWS.Close()
+		}
 		SetActiveDisplay(0)
 		if remaining == 0 {
 			ResetInputState()
@@ -506,6 +690,26 @@ func (a *Agent) closePeer(peerID string) {
 				LockWorkstation()
 			}
 		}
+	}
+}
+
+func (a *Agent) sendCtrlJSON(ps *peerSession, payload []byte) {
+	if ps.relayCtrlCh != nil {
+		pkt := make([]byte, 1+len(payload))
+		pkt[0] = 0x03
+		copy(pkt[1:], payload)
+		select {
+		case <-ps.rootCtx.Done():
+		case ps.relayCtrlCh <- pkt:
+		default:
+		}
+		return
+	}
+	ps.ctrlLock.Lock()
+	ch := ps.ctrlCh
+	ps.ctrlLock.Unlock()
+	if ch != nil {
+		_ = ch.SendText(string(payload))
 	}
 }
 
@@ -525,12 +729,7 @@ func (a *Agent) sendDisplayList(ps *peerSession) {
 		"displays":  displays,
 		"active_id": active,
 	})
-	ps.ctrlLock.Lock()
-	ch := ps.ctrlCh
-	ps.ctrlLock.Unlock()
-	if ch != nil {
-		_ = ch.SendText(string(payload))
-	}
+	a.sendCtrlJSON(ps, payload)
 }
 
 func (a *Agent) switchDisplay(ps *peerSession, displayID uint32) {
@@ -580,12 +779,7 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 					"x":      next.X,
 					"y":      next.Y,
 				})
-				ps.ctrlLock.Lock()
-				ch := ps.ctrlCh
-				ps.ctrlLock.Unlock()
-				if ch != nil {
-					_ = ch.SendText(string(payload))
-				}
+				a.sendCtrlJSON(ps, payload)
 			}
 			shape := CurrentCursorShape()
 			if shape != "" && shape != lastShape {
@@ -594,12 +788,7 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 					"type":  "cursor.shape",
 					"shape": shape,
 				})
-				ps.ctrlLock.Lock()
-				ch := ps.ctrlCh
-				ps.ctrlLock.Unlock()
-				if ch != nil {
-					_ = ch.SendText(string(payload))
-				}
+				a.sendCtrlJSON(ps, payload)
 			}
 		}
 	}

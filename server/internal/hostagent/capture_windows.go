@@ -10,7 +10,6 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
@@ -151,11 +150,11 @@ type mftOutputDataBuffer struct {
 // Falls back to ffmpeg automatically if the host environment lacks a hardware/compatible MFT.
 func RequestScreenKeyframe() {}
 
-func StartScreenCaptureOnDisplay(ctx context.Context, track *webrtc.TrackLocalStaticSample, _ *webrtc.TrackLocalStaticSample, _ uint32, fps int, bitrateKbps int) {
+func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, _ SampleWriter, _ uint32, fps int, bitrateKbps int) {
 	StartScreenCapture(ctx, track, fps, bitrateKbps)
 }
 
-func StartScreenCapture(ctx context.Context, track *webrtc.TrackLocalStaticSample, fps int, bitrateKbps int) {
+func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrateKbps int) {
 	if fps <= 0 {
 		fps = 60
 	}
@@ -169,7 +168,7 @@ func StartScreenCapture(ctx context.Context, track *webrtc.TrackLocalStaticSampl
 	}
 }
 
-func runNativeWindowsDXGIMFT(ctx context.Context, track *webrtc.TrackLocalStaticSample, fps, bitrateKbps int) error {
+func runNativeWindowsDXGIMFT(ctx context.Context, track SampleWriter, fps, bitrateKbps int) error {
 	_, _, _ = procCoInitializeEx.Call(0, 0x0)
 	if hr, _, _ := procMFStartup.Call(0x00020070, 0); int32(hr) < 0 {
 		return fmt.Errorf("MFStartup hr=0x%08x", uint32(hr))
@@ -387,7 +386,7 @@ func buildVideoMediaType(subtype guid, width, height, fps, bitrateKbps int) (*co
 	return mt, nil
 }
 
-func encodeAndSendMFTFrame(mft *comObj, nv12 []byte, ptsHns, durHns int64, track *webrtc.TrackLocalStaticSample, frameDur time.Duration) {
+func encodeAndSendMFTFrame(mft *comObj, nv12 []byte, ptsHns, durHns int64, track SampleWriter, frameDur time.Duration) {
 	var buf *comObj
 	if hr, _, _ := procMFCreateMemoryBuffer.Call(uintptr(len(nv12)), uintptr(unsafe.Pointer(&buf))); int32(hr) < 0 || buf == nil {
 		return

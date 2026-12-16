@@ -11,9 +11,13 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
+
+// SampleWriter abstracts WebRTC track writes and WebSocket relay frame writes.
+type SampleWriter interface {
+	WriteSample(s media.Sample) error
+}
 
 // DisplayInfo describes an active host monitor or virtual display.
 type DisplayInfo struct {
@@ -59,7 +63,7 @@ func SplitAnnexB(buf []byte) [][]byte {
 }
 
 // startFFmpegCapture serves as fallback when native OS capture/encoder is unavailable (e.g. Linux X11 or headless VMs).
-func startFFmpegCapture(ctx context.Context, track *webrtc.TrackLocalStaticSample, fps int, bitrateKbps int) {
+func startFFmpegCapture(ctx context.Context, track SampleWriter, fps int, bitrateKbps int) {
 	if fps <= 0 {
 		fps = 60
 	}
@@ -108,7 +112,7 @@ func startFFmpegCapture(ctx context.Context, track *webrtc.TrackLocalStaticSampl
 	_ = cmd.Wait()
 }
 
-func flushCompleteNALUs(buf []byte, track *webrtc.TrackLocalStaticSample, dur time.Duration) []byte {
+func flushCompleteNALUs(buf []byte, track SampleWriter, dur time.Duration) []byte {
 	lastSC := lastStartCodeIndex(buf)
 	if lastSC <= 0 {
 		return buf

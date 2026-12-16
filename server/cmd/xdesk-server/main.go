@@ -42,6 +42,7 @@ type Server struct {
 	auth           *auth.Manager
 	hub            *signaling.Hub
 	relay          *relay.RelayServer
+	wsRelay        *relay.WSRelay
 	sharedTURNPort bool
 	handler        http.Handler
 }
@@ -60,11 +61,13 @@ func NewServer(cfg Config, st *store.Store) *Server {
 	}
 	authMgr := auth.NewManager(cfg.JWTSecret, st)
 	hub := signaling.NewHub(st, authMgr)
+	wsRelay := relay.NewWSRelay(authMgr)
 	s := &Server{
 		cfg:            cfg,
 		store:          st,
 		auth:           authMgr,
 		hub:            hub,
+		wsRelay:        wsRelay,
 		sharedTURNPort: cfg.TURNPort == addrPort,
 	}
 	s.handler = s.routes()
@@ -88,8 +91,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/auth/register", s.handleRegister)
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 
-	// WebSocket signaling (token via Bearer or ?token=)
+	// WebSocket signaling & single-port media relay (token via Bearer or ?token=)
 	mux.HandleFunc("GET /ws", s.hub.ServeWS)
+	mux.HandleFunc("GET /ws/relay", s.wsRelay.ServeWS)
 
 	// Authenticated endpoints
 	authed := http.NewServeMux()
@@ -223,7 +227,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleICE(w http.ResponseWriter, r *http.Request) {
 	stunURL, turnURL, turnUser, turnPass, _, _ := s.resolveEffectiveICE(r)
 
-	iceServers := make([]map[string]any, 0, 2)
+	iceServers := make([]map[string]any, 0, 5)
 	iceServers = append(iceServers, map[string]any{"urls": stunURL})
 	turn := map[string]any{"urls": turnURL}
 	if turnUser != "" {
@@ -231,6 +235,17 @@ func (s *Server) handleICE(w http.ResponseWriter, r *http.Request) {
 		turn["credential"] = turnPass
 	}
 	iceServers = append(iceServers, turn)
+
+	// Append public STUN fallbacks so P2P hole-punching still works when deployed behind TCP-only frp.
+	for _, pubSTUN := range []string{
+		"stun:stun.miwifi.com:3478",
+		"stun:stun.qq.com:3478",
+		"stun:stun.cloudflare.com:3478",
+	} {
+		if pubSTUN != stunURL {
+			iceServers = append(iceServers, map[string]any{"urls": pubSTUN})
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ice_servers": iceServers,

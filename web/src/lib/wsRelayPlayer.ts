@@ -1,0 +1,379 @@
+import { getStoredToken } from "./api";
+import { getWsBaseUrl } from "./platform";
+
+export interface WSRelayStats {
+  fps: number;
+  mbps: string;
+  codec: string;
+  rttMs: number | null;
+}
+
+export interface WSRelayPlayerOptions {
+  sessionId: string;
+  canvas: HTMLCanvasElement | null;
+  audioEnabled: boolean;
+  onOpen?: () => void;
+  onFirstFrame?: () => void;
+  onControlMessage?: (rawText: string) => void;
+  onStats?: (stats: WSRelayStats) => void;
+  onError?: (message: string) => void;
+  onClose?: () => void;
+}
+
+function extractAvcCodecFromAnnexB(data: Uint8Array): string {
+  const len = data.length;
+  for (let i = 0; i + 4 < len; i++) {
+    let scLen = 0;
+    if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) {
+      scLen = 3;
+    } else if (i + 5 < len && data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && data[i + 3] === 1) {
+      scLen = 4;
+    }
+    if (scLen > 0) {
+      const start = i + scLen;
+      if (start + 3 < len && (data[start] & 0x1f) === 7) {
+        const p = data[start + 1].toString(16).padStart(2, "0");
+        const c = data[start + 2].toString(16).padStart(2, "0");
+        const l = data[start + 3].toString(16).padStart(2, "0");
+        return `avc1.${p}${c}${l}`;
+      }
+    }
+  }
+  return "avc1.42e01f";
+}
+
+export class WSRelayPlayer {
+  private ws: WebSocket | null = null;
+  private canvas: HTMLCanvasElement | null;
+  private ctx: CanvasRenderingContext2D | null = null;
+  private videoDecoder: VideoDecoder | null = null;
+  private configuredCodec = "";
+  private gotKeyframe = false;
+  private firstFrameFired = false;
+  private unsupportedNotified = false;
+  private closed = false;
+
+  private audioDecoder: AudioDecoder | null = null;
+  private audioCtx: AudioContext | null = null;
+  private gainNode: GainNode | null = null;
+  private nextAudioTime = 0;
+  private audioEnabled: boolean;
+
+  private encoder = new TextEncoder();
+  private textDecoder = new TextDecoder();
+
+  private frameCount = 0;
+  private byteCount = 0;
+  private statsTimer: number | null = null;
+
+  constructor(private opts: WSRelayPlayerOptions) {
+    this.canvas = opts.canvas;
+    this.ctx = opts.canvas?.getContext("2d", { alpha: false }) ?? null;
+    this.audioEnabled = opts.audioEnabled;
+    this.connect();
+  }
+
+  setCanvas(canvas: HTMLCanvasElement | null): void {
+    this.canvas = canvas;
+    this.ctx = canvas?.getContext("2d", { alpha: false }) ?? null;
+  }
+
+  setAudioEnabled(on: boolean): void {
+    this.audioEnabled = on;
+    if (this.gainNode && this.audioCtx) {
+      this.gainNode.gain.setValueAtTime(on ? 1 : 0, this.audioCtx.currentTime);
+    }
+    if (on && this.audioCtx && this.audioCtx.state === "suspended") {
+      void this.audioCtx.resume().catch(() => {});
+    }
+  }
+
+  sendCtrl(jsonText: string): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const body = this.encoder.encode(jsonText);
+    const pkt = new Uint8Array(1 + body.length);
+    pkt[0] = 0x03;
+    pkt.set(body, 1);
+    this.ws.send(pkt);
+  }
+
+  sendInput(jsonText: string): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const body = this.encoder.encode(jsonText);
+    const pkt = new Uint8Array(1 + body.length);
+    pkt[0] = 0x04;
+    pkt.set(body, 1);
+    this.ws.send(pkt);
+  }
+
+  close(): void {
+    this.closed = true;
+    if (this.statsTimer !== null) {
+      window.clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+    if (this.ws) {
+      this.ws.onopen = null;
+      this.ws.onmessage = null;
+      this.ws.onerror = null;
+      this.ws.onclose = null;
+      this.ws.close();
+      this.ws = null;
+    }
+    if (this.videoDecoder) {
+      try {
+        if (this.videoDecoder.state !== "closed") {
+          this.videoDecoder.close();
+        }
+      } catch {
+        // ignore
+      }
+      this.videoDecoder = null;
+    }
+    if (this.audioDecoder) {
+      try {
+        if (this.audioDecoder.state !== "closed") {
+          this.audioDecoder.close();
+        }
+      } catch {
+        // ignore
+      }
+      this.audioDecoder = null;
+    }
+    if (this.audioCtx) {
+      void this.audioCtx.close().catch(() => {});
+      this.audioCtx = null;
+      this.gainNode = null;
+    }
+  }
+
+  private connect(): void {
+    const token = getStoredToken();
+    const url = `${getWsBaseUrl()}/ws/relay?token=${encodeURIComponent(token)}&session_id=${encodeURIComponent(this.opts.sessionId)}&role=controller`;
+    const ws = new WebSocket(url);
+    ws.binaryType = "arraybuffer";
+    this.ws = ws;
+
+    ws.onopen = () => {
+      if (this.closed) return;
+      this.startStatsLoop();
+      this.opts.onOpen?.();
+    };
+
+    ws.onmessage = (ev) => {
+      if (this.closed || !(ev.data instanceof ArrayBuffer)) return;
+      const bytes = new Uint8Array(ev.data);
+      if (bytes.length < 2) return;
+      this.byteCount += bytes.length;
+      const kind = bytes[0];
+      if (kind === 0x01) {
+        this.handleVideoFrame(bytes);
+      } else if (kind === 0x02) {
+        this.handleAudioFrame(bytes.subarray(1));
+      } else if (kind === 0x03) {
+        const text = this.textDecoder.decode(bytes.subarray(1));
+        this.opts.onControlMessage?.(text);
+      }
+    };
+
+    ws.onerror = () => {
+      if (!this.closed) {
+        this.opts.onError?.("单端口中继连接异常，请确认服务端可访问");
+      }
+    };
+
+    ws.onclose = () => {
+      if (!this.closed) {
+        this.opts.onClose?.();
+      }
+    };
+  }
+
+  private startStatsLoop(): void {
+    if (this.statsTimer !== null) {
+      window.clearInterval(this.statsTimer);
+    }
+    let lastTs = performance.now();
+    this.statsTimer = window.setInterval(() => {
+      const now = performance.now();
+      const dt = Math.max(0.1, (now - lastTs) / 1000);
+      lastTs = now;
+      const fps = Math.round(this.frameCount / dt);
+      const mbps = ((this.byteCount * 8) / dt / 1_000_000).toFixed(1);
+      this.frameCount = 0;
+      this.byteCount = 0;
+      this.opts.onStats?.({
+        fps,
+        mbps,
+        codec: "H.264",
+        rttMs: null,
+      });
+    }, 1000);
+  }
+
+  private ensureVideoDecoder(codec: string): VideoDecoder | null {
+    if (typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined") {
+      if (!this.unsupportedNotified) {
+        this.unsupportedNotified = true;
+        this.opts.onError?.("当前浏览器不支持 WebCodecs 硬件解码，请使用最新版 Chrome / Edge / Safari 或桌面端");
+      }
+      return null;
+    }
+
+    if (this.videoDecoder && this.videoDecoder.state === "configured" && this.configuredCodec === codec) {
+      return this.videoDecoder;
+    }
+
+    if (this.videoDecoder) {
+      try {
+        if (this.videoDecoder.state !== "closed") {
+          this.videoDecoder.close();
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const dec = new VideoDecoder({
+      output: (frame) => {
+        try {
+          if (this.canvas && this.ctx) {
+            const w = frame.displayWidth || frame.codedWidth;
+            const h = frame.displayHeight || frame.codedHeight;
+            if (w > 0 && h > 0 && (this.canvas.width !== w || this.canvas.height !== h)) {
+              this.canvas.width = w;
+              this.canvas.height = h;
+            }
+            this.ctx.drawImage(frame, 0, 0, this.canvas.width, this.canvas.height);
+          }
+          this.frameCount++;
+          if (!this.firstFrameFired) {
+            this.firstFrameFired = true;
+            this.opts.onFirstFrame?.();
+          }
+        } finally {
+          frame.close();
+        }
+      },
+      error: () => {
+        this.gotKeyframe = false;
+      },
+    });
+
+    dec.configure({
+      codec,
+      optimizeForLatency: true,
+      hardwareAcceleration: "prefer-hardware",
+    });
+    this.videoDecoder = dec;
+    this.configuredCodec = codec;
+    return dec;
+  }
+
+  private handleVideoFrame(bytes: Uint8Array): void {
+    if (bytes.length <= 6) return;
+    const isKey = (bytes[1] & 1) !== 0;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const tsMs = view.getUint32(2, false);
+    const nalBytes = bytes.subarray(6);
+
+    if (!this.gotKeyframe && !isKey) {
+      return;
+    }
+
+    const codec = isKey ? extractAvcCodecFromAnnexB(nalBytes) : this.configuredCodec || "avc1.42e01f";
+    const dec = this.ensureVideoDecoder(codec);
+    if (!dec) return;
+
+    if (!isKey && dec.decodeQueueSize > 3) {
+      return;
+    }
+
+    if (isKey) {
+      this.gotKeyframe = true;
+    }
+
+    try {
+      dec.decode(
+        new EncodedVideoChunk({
+          type: isKey ? "key" : "delta",
+          timestamp: tsMs * 1000,
+          data: nalBytes,
+        }),
+      );
+    } catch {
+      this.gotKeyframe = false;
+    }
+  }
+
+  private handleAudioFrame(opusBytes: Uint8Array): void {
+    if (!this.audioEnabled || opusBytes.length === 0) return;
+    if (typeof AudioDecoder === "undefined" || typeof EncodedAudioChunk === "undefined") {
+      return;
+    }
+
+    if (!this.audioCtx) {
+      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!Ctx) return;
+      this.audioCtx = new Ctx({ sampleRate: 48000 });
+      this.gainNode = this.audioCtx.createGain();
+      this.gainNode.gain.value = this.audioEnabled ? 1 : 0;
+      this.gainNode.connect(this.audioCtx.destination);
+      this.nextAudioTime = this.audioCtx.currentTime + 0.02;
+    }
+
+    if (this.audioCtx.state === "suspended") {
+      void this.audioCtx.resume().catch(() => {});
+    }
+
+    if (!this.audioDecoder || this.audioDecoder.state === "closed") {
+      this.audioDecoder = new AudioDecoder({
+        output: (data) => {
+          try {
+            if (!this.audioCtx || !this.gainNode) return;
+            const frames = data.numberOfFrames;
+            const channels = Math.min(2, data.numberOfChannels || 2);
+            const buf = this.audioCtx.createBuffer(channels, frames, data.sampleRate || 48000);
+            for (let ch = 0; ch < channels; ch++) {
+              const out = buf.getChannelData(ch);
+              const tmp = new Float32Array(frames);
+              data.copyTo(tmp, { planeIndex: ch, format: "f32-planar" });
+              out.set(tmp);
+            }
+            const src = this.audioCtx.createBufferSource();
+            src.buffer = buf;
+            src.connect(this.gainNode);
+            const now = this.audioCtx.currentTime;
+            if (this.nextAudioTime < now || this.nextAudioTime - now > 0.12) {
+              this.nextAudioTime = now + 0.02;
+            }
+            src.start(this.nextAudioTime);
+            this.nextAudioTime += buf.duration;
+          } catch {
+            // ignore unsupported audio plane layout
+          } finally {
+            data.close();
+          }
+        },
+        error: () => {},
+      });
+      this.audioDecoder.configure({
+        codec: "opus",
+        sampleRate: 48000,
+        numberOfChannels: 2,
+      });
+    }
+
+    try {
+      this.audioDecoder.decode(
+        new EncodedAudioChunk({
+          type: "key",
+          timestamp: performance.now() * 1000,
+          data: opusBytes,
+        }),
+      );
+    } catch {
+      // ignore
+    }
+  }
+}

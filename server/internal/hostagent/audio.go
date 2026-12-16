@@ -9,13 +9,12 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 // StartAudioCapture streams 48kHz stereo Opus system loopback audio when available.
 // Uses Ogg/Opus pipe from ffmpeg if present; degrades cleanly without interrupting video/input.
-func StartAudioCapture(ctx context.Context, track *webrtc.TrackLocalStaticSample) {
+func StartAudioCapture(ctx context.Context, track SampleWriter) {
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		log.Printf("[audio] ffmpeg not found; continuing video + input without system audio")

@@ -256,7 +256,7 @@ func (h *Hub) readLoop(p *peer) {
 				_ = h.store.TouchDevice(p.userID, p.deviceID, msg.Resolution, msg.RefreshRate, msg.Codecs, msg.AllowRemote)
 				h.BroadcastDeviceUpdate(p.userID, p.deviceID)
 			}
-		case "rtc.offer", "rtc.answer", "rtc.ice", "rtc.hangup":
+		case "rtc.offer", "rtc.answer", "rtc.ice", "rtc.hangup", "relay.request":
 			h.relaySignaling(p, msg)
 		case "ping":
 			pong, _ := json.Marshal(Message{Type: "pong"})
@@ -271,7 +271,7 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 	}
 
 	// Enforce single-direction remote control guard when a controller initiates or signals a host.
-	if sender.role == "controller" && msg.Type == "rtc.offer" {
+	if sender.role == "controller" && (msg.Type == "rtc.offer" || msg.Type == "relay.request") {
 		dev, err := h.store.GetDevice(sender.userID, msg.To)
 		if err != nil {
 			h.sendError(sender, msg.SessionID, "device_not_found")
@@ -296,7 +296,7 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 	h.mu.RUnlock()
 
 	if target == nil {
-		if msg.Type == "rtc.offer" {
+		if msg.Type == "rtc.offer" || msg.Type == "relay.request" {
 			h.sendError(sender, msg.SessionID, "target_offline")
 		}
 		return

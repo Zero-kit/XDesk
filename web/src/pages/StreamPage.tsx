@@ -17,6 +17,7 @@ import { Device, SignalingEnvelope, SignalingSocket } from "../lib/api";
 import { domCodeToWindowsVK } from "../lib/keycodes";
 import { ClientMode, invokeTauri } from "../lib/platform";
 import { ControllerPreferences, SmartMouseMode } from "../lib/prefs";
+import { WSRelayPlayer } from "../lib/wsRelayPlayer";
 
 interface StreamPageProps {
   mode: ClientMode;
@@ -48,15 +49,20 @@ async function sha256Text(text: string): Promise<string> {
 
 export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: StreamPageProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const inputRtRef = useRef<RTCDataChannel | null>(null);
   const ctrlChRef = useRef<RTCDataChannel | null>(null);
   const socketRef = useRef<SignalingSocket | null>(null);
+  const wsRelayRef = useRef<WSRelayPlayer | null>(null);
+  const p2pFallbackTimerRef = useRef<number | null>(null);
+  const transportModeRef = useRef<"p2p" | "ws-relay">("p2p");
   const lastRemoteClipHashRef = useRef<string>("");
 
   const [connState, setConnState] = useState<ConnState>("connecting");
   const [connError, setConnError] = useState("");
+  const [transportMode, setTransportMode] = useState<"p2p" | "ws-relay">("p2p");
   const [hudExpanded, setHudExpanded] = useState(true);
   const [hudCollapsed, setHudCollapsed] = useState(false);
   const [showMetrics, setShowMetrics] = useState(true);
@@ -137,7 +143,150 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
 
   const sessionIdRef = useRef("rtc_" + Math.random().toString(36).slice(2, 10));
 
+  const sendInputRt = (jsonText: string): boolean => {
+    if (transportModeRef.current === "ws-relay") {
+      if (!wsRelayRef.current) return false;
+      wsRelayRef.current.sendInput(jsonText);
+      return true;
+    }
+    const ch = inputRtRef.current;
+    if (!ch || ch.readyState !== "open") return false;
+    ch.send(jsonText);
+    return true;
+  };
+
+  const sendCtrl = (jsonText: string): boolean => {
+    if (transportModeRef.current === "ws-relay") {
+      if (!wsRelayRef.current) return false;
+      wsRelayRef.current.sendCtrl(jsonText);
+      return true;
+    }
+    const ch = ctrlChRef.current;
+    if (!ch || ch.readyState !== "open") return false;
+    ch.send(jsonText);
+    return true;
+  };
+
+  const sendStreamPrefs = () => {
+    const bitrateMap: Record<ControllerPreferences["quality"], number> = {
+      original: 20000,
+      balanced: 10000,
+      eco: 4000,
+    };
+    sendCtrl(
+      JSON.stringify({
+        type: "stream.prefs",
+        quality: prefs.quality,
+        fps_cap: prefs.fpsCap,
+        bitrate_kbps: bitrateMap[prefs.quality] ?? 10000,
+      }),
+    );
+  };
+
+  const handleControlMessage = async (rawText: string) => {
+    try {
+      const pkt = JSON.parse(rawText) as {
+        type: string;
+        text?: string;
+        hash?: string;
+        locked?: boolean;
+        shape?: string;
+        x?: number;
+        y?: number;
+        displays?: RemoteDisplay[];
+        active_id?: number;
+      };
+      if (pkt.type === "displays.list" && Array.isArray(pkt.displays)) {
+        setDisplays(pkt.displays);
+        if (typeof pkt.active_id === "number") {
+          setActiveDisplayId(pkt.active_id);
+        }
+      } else if (pkt.type === "cursor.shape" && typeof pkt.shape === "string") {
+        setRemoteCursorShape(pkt.shape);
+      } else if (pkt.type === "clipboard.text" && pkt.text) {
+        lastRemoteClipHashRef.current = pkt.hash || (await sha256Text(pkt.text));
+        await navigator.clipboard?.writeText(pkt.text).catch(() => {});
+        setClipToast("已接收远端剪贴板");
+        setTimeout(() => setClipToast(""), 2000);
+      } else if (pkt.type === "cursor.state" && typeof pkt.locked === "boolean") {
+        setRemoteCursorLocked(pkt.locked);
+        remoteCursorLockedRef.current = pkt.locked;
+        if (smartMouseRef.current === "auto") {
+          if (mode === "desktop") {
+            void invokeTauri("set_native_cursor_lock", {
+              locked: pkt.locked,
+              alignX: typeof pkt.x === "number" ? pkt.x : null,
+              alignY: typeof pkt.y === "number" ? pkt.y : null,
+            });
+          }
+          void applyPointerLock(pkt.locked);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const clearP2PFallbackTimer = () => {
+    if (p2pFallbackTimerRef.current !== null) {
+      window.clearTimeout(p2pFallbackTimerRef.current);
+      p2pFallbackTimerRef.current = null;
+    }
+  };
+
+  const startWSRelayFallback = (sock: SignalingSocket) => {
+    if (transportModeRef.current === "ws-relay") return;
+    clearP2PFallbackTimer();
+    pcRef.current?.close();
+    pcRef.current = null;
+    inputRtRef.current = null;
+    ctrlChRef.current = null;
+
+    transportModeRef.current = "ws-relay";
+    setTransportMode("ws-relay");
+
+    wsRelayRef.current?.close();
+    wsRelayRef.current = new WSRelayPlayer({
+      sessionId: sessionIdRef.current,
+      canvas: canvasRef.current,
+      audioEnabled: audioOn,
+      onOpen: () => {
+        sendStreamPrefs();
+      },
+      onFirstFrame: () => {
+        setConnState("connected");
+      },
+      onControlMessage: (text) => {
+        void handleControlMessage(text);
+      },
+      onStats: (nextStats) => {
+        setStats(nextStats);
+      },
+      onError: (msg) => {
+        setConnState("error");
+        setConnError(msg);
+      },
+      onClose: () => {
+        if (transportModeRef.current === "ws-relay") {
+          setConnState("error");
+          setConnError("单端口中继连接已断开，请检查目标主机是否在线");
+        }
+      },
+    });
+
+    sock.send({
+      type: "relay.request",
+      to: device.id,
+      session_id: sessionIdRef.current,
+    });
+  };
+
   const startConnection = () => {
+    clearP2PFallbackTimer();
+    wsRelayRef.current?.close();
+    wsRelayRef.current = null;
+    transportModeRef.current = "p2p";
+    setTransportMode("p2p");
     setConnState("connecting");
     setConnError("");
 
@@ -163,66 +312,15 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
     ctrlChRef.current = ctrlCh;
 
     ctrlCh.onopen = () => {
-      const bitrateMap: Record<ControllerPreferences["quality"], number> = {
-        original: 20000,
-        balanced: 10000,
-        eco: 4000,
-      };
-      ctrlCh.send(
-        JSON.stringify({
-          type: "stream.prefs",
-          quality: prefs.quality,
-          fps_cap: prefs.fpsCap,
-          bitrate_kbps: bitrateMap[prefs.quality] ?? 10000,
-        }),
-      );
+      sendStreamPrefs();
     };
 
     ctrlCh.onmessage = async (ev) => {
-      try {
-        const pkt = JSON.parse(ev.data as string) as {
-          type: string;
-          text?: string;
-          hash?: string;
-          locked?: boolean;
-          shape?: string;
-          x?: number;
-          y?: number;
-          displays?: RemoteDisplay[];
-          active_id?: number;
-        };
-        if (pkt.type === "displays.list" && Array.isArray(pkt.displays)) {
-          setDisplays(pkt.displays);
-          if (typeof pkt.active_id === "number") {
-            setActiveDisplayId(pkt.active_id);
-          }
-        } else if (pkt.type === "cursor.shape" && typeof pkt.shape === "string") {
-          setRemoteCursorShape(pkt.shape);
-        } else if (pkt.type === "clipboard.text" && pkt.text) {
-          lastRemoteClipHashRef.current = pkt.hash || (await sha256Text(pkt.text));
-          await navigator.clipboard?.writeText(pkt.text).catch(() => {});
-          setClipToast("已接收远端剪贴板");
-          setTimeout(() => setClipToast(""), 2000);
-        } else if (pkt.type === "cursor.state" && typeof pkt.locked === "boolean") {
-          setRemoteCursorLocked(pkt.locked);
-          remoteCursorLockedRef.current = pkt.locked;
-          if (smartMouseRef.current === "auto") {
-            if (mode === "desktop") {
-              void invokeTauri("set_native_cursor_lock", {
-                locked: pkt.locked,
-                alignX: typeof pkt.x === "number" ? pkt.x : null,
-                alignY: typeof pkt.y === "number" ? pkt.y : null,
-              });
-            }
-            void applyPointerLock(pkt.locked);
-          }
-        }
-      } catch {
-        // ignore
-      }
+      await handleControlMessage(ev.data as string);
     };
 
     pc.ontrack = (ev) => {
+      clearP2PFallbackTimer();
       if (!remoteStream.getTracks().some((t) => t.id === ev.track.id)) {
         remoteStream.addTrack(ev.track);
       }
@@ -243,8 +341,16 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
 
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "connected") {
+        clearP2PFallbackTimer();
         setConnState("connected");
-      } else if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
+      } else if (pc.connectionState === "failed") {
+        if (transportModeRef.current === "p2p") {
+          startWSRelayFallback(sock);
+        } else {
+          setConnState("error");
+          setConnError("连接已中断，请检查目标主机是否在线");
+        }
+      } else if (pc.connectionState === "disconnected" && transportModeRef.current === "p2p") {
         setConnState("error");
         setConnError("WebRTC 连接已中断，请检查目标主机是否在线");
       }
@@ -271,6 +377,12 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
           session_id: sessionIdRef.current,
           payload: offer,
         });
+        clearP2PFallbackTimer();
+        p2pFallbackTimerRef.current = window.setTimeout(() => {
+          if (pcRef.current === pc && pc.connectionState !== "connected") {
+            startWSRelayFallback(sock);
+          }
+        }, 5000);
       } else if (msg.type === "rtc.answer" && msg.payload) {
         await pc.setRemoteDescription(
           new RTCSessionDescription(msg.payload as RTCSessionDescriptionInit),
@@ -278,6 +390,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
       } else if (msg.type === "rtc.ice" && msg.payload) {
         await pc.addIceCandidate(new RTCIceCandidate(msg.payload as RTCIceCandidateInit));
       } else if (msg.type === "rtc.error") {
+        clearP2PFallbackTimer();
         setConnState("error");
         if (msg.error === "host_remote_control_disabled") {
           setConnError("目标设备已开启单向隔离（不允许被控）");
@@ -293,8 +406,19 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
   };
 
   useEffect(() => {
+    if (transportMode === "ws-relay") {
+      wsRelayRef.current?.setCanvas(canvasRef.current);
+    }
+  }, [transportMode]);
+
+  useEffect(() => {
+    wsRelayRef.current?.setAudioEnabled(audioOn);
+  }, [audioOn]);
+
+  useEffect(() => {
     startConnection();
     return () => {
+      clearP2PFallbackTimer();
       if (relAccumRef.current.timer) {
         window.clearTimeout(relAccumRef.current.timer);
         relAccumRef.current.timer = 0;
@@ -305,6 +429,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
         session_id: sessionIdRef.current,
       });
       socketRef.current?.close();
+      wsRelayRef.current?.close();
       pcRef.current?.close();
       if (document.pointerLockElement) {
         document.exitPointerLock();
@@ -386,11 +511,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
       }
     };
     const sendKey = (code: string, down: boolean) => {
-      const ch = ctrlChRef.current;
-      if (!ch || ch.readyState !== "open") return;
       const vk = domCodeToWindowsVK(code);
       if (vk > 0) {
-        ch.send(JSON.stringify({ type: "key", vk, down }));
+        sendCtrl(JSON.stringify({ type: "key", vk, down }));
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -422,9 +545,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
       if (!text) return;
       const hash = await sha256Text(text);
       if (hash === lastRemoteClipHashRef.current) return;
-      if (ctrlChRef.current?.readyState === "open") {
-        ctrlChRef.current.send(JSON.stringify({ type: "clipboard.text", text, hash }));
-      }
+      sendCtrl(JSON.stringify({ type: "clipboard.text", text, hash }));
     };
 
     document.addEventListener("pointerlockchange", onLockChange);
@@ -447,8 +568,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
   };
 
   const getNormalizedVideoPoint = (clientX: number, clientY: number) => {
+    const isWS = transportModeRef.current === "ws-relay";
     const video = videoRef.current;
-    const rect = (video || stageRef.current)?.getBoundingClientRect();
+    const canvas = canvasRef.current;
+    const el = isWS ? canvas : video;
+    const rect = (el || stageRef.current)?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) {
       return { x: 0.5, y: 0.5 };
     }
@@ -456,9 +580,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
     let vy = rect.top;
     let vw = rect.width;
     let vh = rect.height;
-    if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+    const mediaW = isWS ? canvas?.width || 0 : video?.videoWidth || 0;
+    const mediaH = isWS ? canvas?.height || 0 : video?.videoHeight || 0;
+    if (mediaW > 0 && mediaH > 0) {
       const containerRatio = rect.width / rect.height;
-      const videoRatio = video.videoWidth / video.videoHeight;
+      const videoRatio = mediaW / mediaH;
       if (videoRatio > containerRatio) {
         vh = rect.width / videoRatio;
         vy = rect.top + (rect.height - vh) / 2;
@@ -473,12 +599,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
   };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    const ch = inputRtRef.current;
-    if (!ch || ch.readyState !== "open") return;
     if (pointerLocked) {
       const aggMs = prefs.pollingAggregationMs;
       if (aggMs <= 0) {
-        ch.send(JSON.stringify({ t: "mr", dx: e.movementX, dy: e.movementY }));
+        sendInputRt(JSON.stringify({ t: "mr", dx: e.movementX, dy: e.movementY }));
         return;
       }
       relAccumRef.current.dx += e.movementX;
@@ -490,26 +614,27 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
           relAccumRef.current.dx = 0;
           relAccumRef.current.dy = 0;
           relAccumRef.current.timer = 0;
-          if ((dx !== 0 || dy !== 0) && inputRtRef.current?.readyState === "open") {
-            inputRtRef.current.send(JSON.stringify({ t: "mr", dx, dy }));
+          if (dx !== 0 || dy !== 0) {
+            sendInputRt(JSON.stringify({ t: "mr", dx, dy }));
           }
         }, aggMs);
       }
     } else {
       const pt = getNormalizedVideoPoint(e.clientX, e.clientY);
-      ch.send(JSON.stringify({ t: "ma", x: pt.x, y: pt.y }));
+      sendInputRt(JSON.stringify({ t: "ma", x: pt.x, y: pt.y }));
     }
   };
 
   const cycleMonitor = () => {
-    if (displays.length > 0 && ctrlChRef.current?.readyState === "open") {
+    if (displays.length > 0) {
       const curIdx = displays.findIndex((d) => d.id === activeDisplayId);
       const next = displays[(curIdx + 1) % displays.length];
-      setActiveDisplayId(next.id);
-      ctrlChRef.current.send(JSON.stringify({ type: "display.select", display_id: next.id }));
-    } else {
-      setMonitorIdx((m) => (m === 1 ? 2 : 1));
+      if (sendCtrl(JSON.stringify({ type: "display.select", display_id: next.id }))) {
+        setActiveDisplayId(next.id);
+        return;
+      }
     }
+    setMonitorIdx((m) => (m === 1 ? 2 : 1));
   };
 
   const activeDisplay = displays.find((d) => d.id === activeDisplayId) ?? displays[0];
@@ -523,8 +648,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
       if (!text) return;
       const hash = await sha256Text(text);
       if (hash === lastRemoteClipHashRef.current) return;
-      if (ctrlChRef.current?.readyState === "open") {
-        ctrlChRef.current.send(JSON.stringify({ type: "clipboard.text", text, hash }));
+      if (sendCtrl(JSON.stringify({ type: "clipboard.text", text, hash }))) {
         setClipToast("已同步本地剪贴板到远端");
         setTimeout(() => setClipToast(""), 2000);
       }
@@ -535,9 +659,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
   };
 
   const sendShortcut = (combo: string) => {
-    if (ctrlChRef.current?.readyState === "open") {
-      ctrlChRef.current.send(JSON.stringify({ type: "shortcut", combo }));
-    }
+    sendCtrl(JSON.stringify({ type: "shortcut", combo }));
   };
 
   const toggleFullscreen = async () => {
@@ -549,20 +671,16 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
   };
 
   const handleMouseButton = (e: React.MouseEvent<HTMLDivElement>, down: boolean) => {
-    const ch = inputRtRef.current;
-    if (!ch || ch.readyState !== "open") return;
     if (!pointerLocked) {
       const pt = getNormalizedVideoPoint(e.clientX, e.clientY);
-      ch.send(JSON.stringify({ t: "ma", x: pt.x, y: pt.y }));
+      sendInputRt(JSON.stringify({ t: "ma", x: pt.x, y: pt.y }));
     }
-    ch.send(JSON.stringify({ t: "mb", btn: e.button, dn: down }));
+    sendInputRt(JSON.stringify({ t: "mb", btn: e.button, dn: down }));
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    const ch = inputRtRef.current;
-    if (!ch || ch.readyState !== "open") return;
     const delta = e.deltaY < 0 ? 120 : -120;
-    ch.send(JSON.stringify({ t: "mw", d: delta }));
+    sendInputRt(JSON.stringify({ t: "mw", d: delta }));
   };
 
   return (
@@ -577,14 +695,21 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
       style={{ cursor: pointerLocked ? "none" : remoteCursorShape }}
       className="relative h-screen w-screen bg-[#07090e] overflow-hidden select-none flex flex-col justify-between"
     >
-      {/* Live WebRTC Video Element */}
-      <video
-        ref={videoRef}
-        autoPlay
-        playsInline
-        muted={!audioOn}
-        className="absolute inset-0 w-full h-full object-contain bg-[#07090e]"
-      />
+      {/* Live Stream Video / WebCodecs Canvas */}
+      {transportMode === "ws-relay" ? (
+        <canvas
+          ref={canvasRef}
+          className="absolute inset-0 w-full h-full object-contain bg-[#07090e] pointer-events-none select-none"
+        />
+      ) : (
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          muted={!audioOn}
+          className="absolute inset-0 w-full h-full object-contain bg-[#07090e]"
+        />
+      )}
 
       {/* Connecting / Error Overlay */}
       {connState !== "connected" && (
@@ -611,7 +736,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
                 <button
                   type="button"
                   onClick={() => {
+                    clearP2PFallbackTimer();
                     pcRef.current?.close();
+                    wsRelayRef.current?.close();
                     socketRef.current?.close();
                     startConnection();
                   }}
@@ -824,7 +951,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onDisconnect }: St
         <div className="bg-hud-surface/85 backdrop-blur-md border border-hud-border rounded-full px-3.5 py-1 inline-flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-online shrink-0" />
           <span className="font-mono text-[12px] text-hud-text tabular-nums">
-            {mode === "web" ? "WebRTC · " : ""}RTT {stats.rttMs !== null ? `${stats.rttMs}ms` : "--"} ·{" "}
+            {transportMode === "ws-relay" ? "WS中继 · " : "P2P · "}
+            {stats.rttMs !== null ? `RTT ${stats.rttMs}ms · ` : ""}
             {stats.fps > 0 ? `${stats.fps} FPS` : "-- FPS"} · {stats.mbps} Mbps ·{" "}
             {stats.codec} ·{" "}
             {`智能鼠标: ${

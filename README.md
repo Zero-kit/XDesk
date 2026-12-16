@@ -40,6 +40,22 @@ XDESK_PORT=18080 XDESK_JWT_SECRET="your-secret" docker compose up -d --build
 2. 防火墙放行 `UDP 8080`（或宿主机映射的外部 UDP 端口）及 `UDP 49152-49252`。
 3. 首个注册账号为管理员，登录 Web 或桌面端进入「账号与安全 → 服务端全局配置 → STUN / TURN 内置中继 → 高级配置」，将「对外 STUN / TURN 端口」设为宿主机开放的 UDP 端口（如 `8080`）即可实时下发给全端。
 
+### 通过 frp 单 TCP 端口穿透部署（无需映射任何 UDP 端口）
+
+如果 `xdesk-server` 跑在内网并通过 `frp` 穿透到公网，`frpc.toml` **只需映射 1 个 TCP 端口**：
+
+```toml
+[[proxies]]
+name = "xdesk"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8080
+remotePort = 8080
+```
+
+- **P2P 直连**：自动通过内置公共 STUN 完成打洞，依然享受 WebRTC UDP 最低延迟。
+- **P2P 失败兜底**：遇到对称 NAT 或禁 UDP 网络时，自动在 5 秒内无缝降级为同端口 `/ws/relay` 高性能中继（控制端采用浏览器原生 WebCodecs 硬件解码，键鼠高优先发送 + 拥塞自动丢旧帧）。
+
 ### Linux VPS 极简网络模式
 
 如果不改映射端口、希望容器直接使用宿主机网络，可在 [docker-compose.yml](docker-compose.yml) 中注释掉 `ports:` 并启用 `network_mode: host`。

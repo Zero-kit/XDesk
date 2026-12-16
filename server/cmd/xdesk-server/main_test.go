@@ -91,7 +91,7 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 		t.Fatalf("get /api/ice failed: %d", code)
 	}
 	autoICE := iceRes["ice_servers"].([]any)
-	if len(autoICE) != 2 || !strings.HasPrefix(autoICE[0].(map[string]any)["urls"].(string), "stun:") || !strings.HasPrefix(autoICE[1].(map[string]any)["urls"].(string), "turn:") {
+	if len(autoICE) < 2 || !strings.HasPrefix(autoICE[0].(map[string]any)["urls"].(string), "stun:") || !strings.HasPrefix(autoICE[1].(map[string]any)["urls"].(string), "turn:") {
 		t.Fatalf("expected auto-derived stun/turn in /api/ice, got %v", autoICE)
 	}
 
@@ -230,7 +230,7 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 		t.Fatalf("get /api/ice after override failed: %d", code)
 	}
 	ice := iceRes2["ice_servers"].([]any)
-	if len(ice) != 2 || ice[1].(map[string]any)["urls"] != "turn:custom.example.com:3478" {
+	if len(ice) < 2 || ice[1].(map[string]any)["urls"] != "turn:custom.example.com:3478" {
 		t.Fatalf("expected updated turn server in /api/ice, got %v", ice)
 	}
 

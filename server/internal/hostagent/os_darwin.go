@@ -40,6 +40,9 @@ static CGPoint xdesk_mac_cursor_pos(void) {
 
 static int gLeftDown = 0;
 static int gRightDown = 0;
+static int gHasAbsPos = 0;
+static double gLastAbsX = 0;
+static double gLastAbsY = 0;
 static CGEventFlags gModFlags = 0;
 static double gLastClickSec = 0;
 static CGPoint gLastClickPos = {0, 0};
@@ -49,6 +52,9 @@ static int64_t gClickCount = 0;
 static void xdesk_mac_reset_input_state(void) {
     gLeftDown = 0;
     gRightDown = 0;
+    gHasAbsPos = 0;
+    gLastAbsX = 0;
+    gLastAbsY = 0;
     gModFlags = 0;
     gLastClickSec = 0;
     gLastClickBtn = -1;
@@ -62,6 +68,7 @@ static CGEventType xdesk_mac_move_type(void) {
 }
 
 static void xdesk_mac_mouse_move_rel(int dx, int dy) {
+    gHasAbsPos = 0;
     CGPoint cur = xdesk_mac_cursor_pos();
     CGDirectDisplayID id = CGMainDisplayID();
     double maxW = (double)CGDisplayPixelsWide(id);
@@ -96,6 +103,9 @@ static void xdesk_mac_mouse_move_abs(uint32_t display_id, double normX, double n
     }
     double px = bounds.origin.x + normX * bounds.size.width;
     double py = bounds.origin.y + normY * bounds.size.height;
+    gLastAbsX = px;
+    gLastAbsY = py;
+    gHasAbsPos = 1;
     CGEventRef ev = CGEventCreateMouseEvent(NULL, xdesk_mac_move_type(), CGPointMake(px, py), gRightDown ? kCGMouseButtonRight : kCGMouseButtonLeft);
     if (ev != NULL) {
         CGEventSetFlags(ev, gModFlags);
@@ -105,7 +115,7 @@ static void xdesk_mac_mouse_move_abs(uint32_t display_id, double normX, double n
 }
 
 static void xdesk_mac_mouse_button(int btn, int down) {
-    CGPoint cur = xdesk_mac_cursor_pos();
+    CGPoint cur = gHasAbsPos ? CGPointMake(gLastAbsX, gLastAbsY) : xdesk_mac_cursor_pos();
     CGEventType type;
     CGMouseButton cgBtn;
     if (btn == 2) {

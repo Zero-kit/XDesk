@@ -822,14 +822,19 @@ func handleInputPacket(raw []byte) {
 
 func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	var pkt struct {
-		Type        string `json:"type"`
-		VK          uint16 `json:"vk"`
-		Down        bool   `json:"down"`
-		Text        string `json:"text"`
-		Combo       string `json:"combo"`
-		DisplayID   uint32 `json:"display_id"`
-		FPSCap      int    `json:"fps_cap"`
-		BitrateKbps int    `json:"bitrate_kbps"`
+		Type        string  `json:"type"`
+		VK          uint16  `json:"vk"`
+		Down        bool    `json:"down"`
+		Text        string  `json:"text"`
+		Combo       string  `json:"combo"`
+		DisplayID   uint32  `json:"display_id"`
+		FPSCap      int     `json:"fps_cap"`
+		BitrateKbps int     `json:"bitrate_kbps"`
+		Btn         int     `json:"btn"`
+		Dn          bool    `json:"dn"`
+		HasXY       bool    `json:"has_xy"`
+		X           float64 `json:"x"`
+		Y           float64 `json:"y"`
 	}
 	if err := json.Unmarshal(raw, &pkt); err != nil {
 		return
@@ -879,6 +884,11 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		if pkt.Text != "" {
 			WriteClipboardText(pkt.Text)
 		}
+	case "mb":
+		if pkt.HasXY {
+			InjectMouseAbsolute(pkt.X, pkt.Y)
+		}
+		InjectMouseButton(pkt.Btn, pkt.Dn)
 	case "shortcut":
 		if pkt.Combo == "Ctrl+Alt+Del" {
 			// Ctrl + Alt + Esc opens Task Manager safely on user-mode Windows hosts

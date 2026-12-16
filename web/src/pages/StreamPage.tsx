@@ -632,7 +632,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (pointerLocked) {
+    const useRelative = pointerLocked && smartMouseRef.current !== "absolute";
+    if (useRelative) {
       const aggMs = prefs.pollingAggregationMs;
       if (aggMs <= 0) {
         sendInputRt(JSON.stringify({ t: "mr", dx: e.movementX, dy: e.movementY }));
@@ -704,11 +705,13 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   };
 
   const handleMouseButton = (e: React.MouseEvent<HTMLDivElement>, down: boolean) => {
-    if (!pointerLocked) {
+    const useRelative = pointerLocked && smartMouseRef.current !== "absolute";
+    if (!useRelative) {
       const pt = getNormalizedVideoPoint(e.clientX, e.clientY);
-      sendInputRt(JSON.stringify({ t: "ma", x: pt.x, y: pt.y }));
+      sendCtrl(JSON.stringify({ type: "mb", btn: e.button, dn: down, has_xy: true, x: pt.x, y: pt.y }));
+      return;
     }
-    sendInputRt(JSON.stringify({ t: "mb", btn: e.button, dn: down }));
+    sendCtrl(JSON.stringify({ type: "mb", btn: e.button, dn: down }));
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
@@ -789,19 +792,6 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
                 返回设备列表
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Center Crosshair when Pointer Locked */}
-      {connState === "connected" && pointerLocked && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-10">
-          <div className="relative w-6 h-6 flex items-center justify-center">
-            <span className="absolute w-2 h-0.5 bg-online left-0" />
-            <span className="absolute w-2 h-0.5 bg-online right-0" />
-            <span className="absolute h-2 w-0.5 bg-online top-0" />
-            <span className="absolute h-2 w-0.5 bg-online bottom-0" />
-            <span className="w-1 h-1 rounded-full bg-online" />
           </div>
         </div>
       )}

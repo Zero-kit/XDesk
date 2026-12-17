@@ -237,6 +237,9 @@ func buildWindowsFFmpegCandidates(fps, bitrateKbps int, preferHEVC bool) []ffmpe
 	return all
 }
 
+// skipNotes records why HEVC candidates failed so the viewer can show it.
+var skipNotes []string
+
 func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitrateKbps int) error {
 	ffmpegPath := findWindowsFFmpeg()
 	if ffmpegPath == "" {
@@ -249,6 +252,7 @@ func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitr
 	}
 
 	var lastErr error
+	skipNotes = nil
 	for _, cand := range buildWindowsFFmpegCandidates(fps, bitrateKbps, preferHEVC) {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -259,6 +263,13 @@ func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitr
 		}
 		lastErr = err
 		log.Printf("[capture] ffmpeg candidate %s failed: %v", cand.name, err)
+		if cand.isHEVC && err != nil && len(skipNotes) < 2 {
+			msg := strings.Join(strings.Fields(err.Error()), " ")
+			if len(msg) > 200 {
+				msg = msg[len(msg)-200:]
+			}
+			skipNotes = append(skipNotes, cand.name+": "+msg)
+		}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no ffmpeg hardware pipeline succeeded")
@@ -328,7 +339,11 @@ func runWindowsFFmpegCandidate(
 	if cw, ok := track.(CodecAwareSampleWriter); ok {
 		cw.SetActiveCodec(cand.isHEVC)
 	}
-	ReportCaptureStatus("ok", fmt.Sprintf("FFmpeg(%s) %dfps", cand.name, fps))
+	okDetail := fmt.Sprintf("FFmpeg(%s) %dfps", cand.name, fps)
+	if !cand.isHEVC && len(skipNotes) > 0 {
+		okDetail += " | 跳过 " + strings.Join(skipNotes, " ; ")
+	}
+	ReportCaptureStatus("ok", okDetail)
 	ReportVideoRotation(windowsRawCaptureRotationDegrees())
 
 	frameDur := time.Second / time.Duration(fps)

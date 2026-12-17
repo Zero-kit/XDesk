@@ -210,6 +210,7 @@ static void xdeskVTDecodeCallback(
             CVPixelBufferRelease(view.latestPixelBuffer);
         }
         view.latestPixelBuffer = imageBuffer;
+        xdeskViewerPresented();
     });
 }
 
@@ -486,8 +487,18 @@ static void xdeskVTDecodeCallback(
     xdeskViewerOnWheel(delta);
 }
 
+static BOOL clipboardEnabled;
+static BOOL sendPasteboardText(void) {
+    if (!clipboardEnabled) return NO;
+    NSString *text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+    return text.length && xdeskViewerOnClipboard((char *)text.UTF8String);
+}
+
 - (void)keyDown:(NSEvent *)event {
     if (event.isARepeat) return;
+    if (event.keyCode == kVK_ANSI_V && (event.modifierFlags & NSEventModifierFlagControl)) {
+        sendPasteboardText();
+    }
     uint16_t vk = macKeyCodeToWindowsVK(event.keyCode);
     if (vk > 0) xdeskViewerOnKey(vk, 1);
 }
@@ -739,6 +750,7 @@ static void xdeskVTDecodeCallback(
 @property (nonatomic, strong) NSView *fpsTrack;
 @property (nonatomic, strong) NSMutableArray<NSButton *> *qualityButtons;
 @property (nonatomic, strong) NSMutableArray<NSButton *> *fpsButtons;
+@property (nonatomic, strong) NSButton *soundButton;
 @property (nonatomic, strong) NSMutableArray<NSButton *> *actionButtons;
 @property (nonatomic, strong) NSButton *disconnectButton;
 @property (nonatomic, strong) XDeskPassthroughBox *statusBanner;
@@ -909,6 +921,12 @@ static void styleActionButton(NSButton *btn, BOOL danger, BOOL dark) {
     self.leftGroup.frame = f;
 }
 
+- (void)windowDidMiniaturize:(NSNotification *)notification {
+    xdeskViewerHidden(1);
+}
+- (void)windowDidDeminiaturize:(NSNotification *)notification {
+    xdeskViewerHidden(0);
+}
 - (void)windowWillClose:(NSNotification *)notification {
     xdeskViewerOnWindowClosed();
     [NSApp terminate:nil];
@@ -917,42 +935,36 @@ static void styleActionButton(NSButton *btn, BOOL danger, BOOL dark) {
     xdeskViewerOnWindowClosed();
     [NSApp terminate:nil];
 }
-- (void)selectQualityOriginal:(id)sender {
-    self.currentQuality = @"original";
-    [self refreshHudSelections];
-    xdeskViewerOnPrefs((char *)"original", self.currentFPS);
+- (void)requestQuality:(const char *)quality fps:(int)fps {
+    // Keep the previous confirmed selection until the host reports the new one.
+    xdeskViewerOnPrefs((char *)quality, fps);
     [self.window makeFirstResponder:self.videoView];
 }
-- (void)selectQualityBalanced:(id)sender {
-    self.currentQuality = @"balanced";
-    [self refreshHudSelections];
-    xdeskViewerOnPrefs((char *)"balanced", self.currentFPS);
+- (void)selectQualityOriginal:(id)sender { [self requestQuality:"original" fps:0]; }
+- (void)selectQualityBalanced:(id)sender { [self requestQuality:"balanced" fps:0]; }
+- (void)selectQualityEco:(id)sender { [self requestQuality:"eco" fps:0]; }
+- (void)selectFPS60:(id)sender { [self requestQuality:"" fps:60]; }
+- (void)selectFPS120:(id)sender { [self requestQuality:"" fps:120]; }
+- (void)selectFPS144:(id)sender { [self requestQuality:"" fps:144]; }
+- (void)nextDisplay:(id)sender {
+    xdeskViewerNextDisplay();
     [self.window makeFirstResponder:self.videoView];
 }
-- (void)selectQualityEco:(id)sender {
-    self.currentQuality = @"eco";
-    [self refreshHudSelections];
-    xdeskViewerOnPrefs((char *)"eco", self.currentFPS);
-    [self.window makeFirstResponder:self.videoView];
+- (void)toggleAudio:(NSButton *)button {
+    button.tag = !button.tag;
+    button.title = button.tag ? @"待音频" : @"声音关";
+    xdeskViewerOnAudio((int)button.tag);
 }
-- (void)selectFPS60:(id)sender {
-    self.currentFPS = 60;
-    [self refreshHudSelections];
-    xdeskViewerOnPrefs((char *)self.currentQuality.UTF8String, 60);
-    [self.window makeFirstResponder:self.videoView];
+- (void)syncClipboard:(id)sender {
+    NSButton *button = sender;
+    button.title = !clipboardEnabled ? @"同步已关闭" : (sendPasteboardText() ? @"已发送文本" : @"未发送文本");
+    [self applyTitleBarTheme];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        button.title = @"同步剪贴板";
+        [self applyTitleBarTheme];
+    });
 }
-- (void)selectFPS120:(id)sender {
-    self.currentFPS = 120;
-    [self refreshHudSelections];
-    xdeskViewerOnPrefs((char *)self.currentQuality.UTF8String, 120);
-    [self.window makeFirstResponder:self.videoView];
-}
-- (void)selectFPS144:(id)sender {
-    self.currentFPS = 144;
-    [self refreshHudSelections];
-    xdeskViewerOnPrefs((char *)self.currentQuality.UTF8String, 144);
-    [self.window makeFirstResponder:self.videoView];
-}
+
 - (void)sendCtrlAltDel:(id)sender {
     xdeskViewerOnShortcut((char *)"Ctrl+Alt+Del");
     [self.window makeFirstResponder:self.videoView];
@@ -1005,15 +1017,46 @@ static void applyXDeskAppIcon(void) {
     }
 }
 
-void xdesk_viewer_run(const char *title) {
+void xdesk_viewer_set_clipboard(const char *text) {
+    NSString *value = [NSString stringWithUTF8String:text];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!clipboardEnabled || !gController.window.isKeyWindow || !value.length) return;
+        NSPasteboard *board = NSPasteboard.generalPasteboard;
+        [board clearContents];
+        [board setString:value forType:NSPasteboardTypeString];
+    });
+}
+
+void xdesk_viewer_stream_state(const char *quality, int fps, int bitrate, const char *pipeline) {
+    NSString *preset = [NSString stringWithUTF8String:quality];
+    NSString *backend = [NSString stringWithUTF8String:pipeline];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gController.currentQuality = fps > 0 ? preset : nil;
+        gController.currentFPS = fps;
+        NSString *info = fps > 0 ?
+            [NSString stringWithFormat:@"%@ · 上限 %d FPS · 目标 %d kbps", backend, fps, bitrate] : @"等待主机确认";
+        for (NSButton *button in gController.qualityButtons) button.toolTip = info;
+        for (NSButton *button in gController.fpsButtons) button.toolTip = info;
+        [gController refreshHudSelections];
+    });
+}
+
+void xdesk_viewer_display(const char *name) {
+    NSString *display = [NSString stringWithUTF8String:name];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gController.tabLabel.stringValue = display.length ? display : @"—";
+        gController.tabLabel.toolTip = [display stringByAppendingString:@" · 点击切换显示器"];
+    });
+}
+
+void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enabled) {
+    clipboardEnabled = clipboard_enabled != 0;
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         applyXDeskAppIcon();
 
         gController = [XDeskViewerController new];
-        gController.currentQuality = @"original";
-        gController.currentFPS = 60;
         gController.qualityButtons = [NSMutableArray array];
         gController.fpsButtons = [NSMutableArray array];
         gController.actionButtons = [NSMutableArray array];
@@ -1089,14 +1132,13 @@ void xdesk_viewer_run(const char *title) {
         [titleBar addSubview:sep];
         gController.titleSeparator = sep;
 
-        // Left group: device name + "主显示器" tab pill + green dot + live telemetry
+        // Left group: device name + reported display + status + live telemetry
         NSView *leftGroup = [[NSView alloc] initWithFrame:NSMakeRect(78, 0, 500, titleBarH)];
         leftGroup.autoresizingMask = NSViewMaxXMargin;
         gController.leftGroup = leftGroup;
 
         NSString *shortName = title ? [NSString stringWithUTF8String:title] : @"XDesk";
         shortName = [shortName stringByReplacingOccurrencesOfString:@"XDesk — " withString:@""];
-        shortName = [shortName stringByReplacingOccurrencesOfString:@" (原生硬解)" withString:@""];
 
         NSTextField *devLbl = [NSTextField labelWithString:shortName];
         devLbl.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightSemibold];
@@ -1116,8 +1158,9 @@ void xdesk_viewer_run(const char *title) {
         tabPill.wantsLayer = YES;
         tabPill.layer.cornerRadius = 6.0;
         tabPill.layer.borderWidth = 1.0;
-        NSTextField *tabLbl = [NSTextField labelWithString:@"主显示器"];
+        NSTextField *tabLbl = [NSTextField labelWithString:@"—"];
         tabLbl.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+        tabLbl.lineBreakMode = NSLineBreakByTruncatingTail;
         tabLbl.alignment = NSTextAlignmentCenter;
         tabLbl.bordered = NO;
         tabLbl.editable = NO;
@@ -1125,6 +1168,7 @@ void xdesk_viewer_run(const char *title) {
         tabLbl.backgroundColor = [NSColor clearColor];
         tabLbl.frame = NSMakeRect(4, 5, 64, 16);
         [tabPill addSubview:tabLbl];
+        [tabPill addGestureRecognizer:[[NSClickGestureRecognizer alloc] initWithTarget:gController action:@selector(nextDisplay:)]];
         [leftGroup addSubview:tabPill];
         gController.tabPill = tabPill;
         gController.tabLabel = tabLbl;
@@ -1132,7 +1176,7 @@ void xdesk_viewer_run(const char *title) {
         CGFloat dotX = tabX + 72.0 + 12.0;
         NSView *dot = [[NSView alloc] initWithFrame:NSMakeRect(dotX, 16.5, 7, 7)];
         dot.wantsLayer = YES;
-        CGColorRef dotColor = CGColorCreateGenericRGB(0.063, 0.725, 0.506, 1.0); // #10B981
+        CGColorRef dotColor = CGColorCreateGenericRGB(0.55, 0.55, 0.55, 1.0);
         dot.layer.backgroundColor = dotColor;
         CGColorRelease(dotColor);
         dot.layer.cornerRadius = 3.5;
@@ -1146,7 +1190,12 @@ void xdesk_viewer_run(const char *title) {
         [titleBar addSubview:leftGroup];
 
         // Right group: quality segmented pill + FPS segmented pill + actions
-        CGFloat rightW = 456.0;
+        CGFloat rightW = 600.0;
+        leftGroup.frame = NSMakeRect(78, 0, rect.size.width - rightW - 98, titleBarH);
+        leftGroup.autoresizingMask = NSViewWidthSizable;
+        hudLabel.frame = NSMakeRect(dotX + 12, 12, leftGroup.frame.size.width - dotX - 12, 16);
+        hudLabel.autoresizingMask = NSViewWidthSizable;
+        hudLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         NSView *rightGroup = [[NSView alloc] initWithFrame:NSMakeRect(rect.size.width - rightW - 12.0, 0, rightW, titleBarH)];
         rightGroup.autoresizingMask = NSViewMinXMargin;
         gController.rightGroup = rightGroup;
@@ -1178,9 +1227,17 @@ void xdesk_viewer_run(const char *title) {
         gController.fpsTrack = fpsTrack;
 
         NSButton *bCad = makeChromeBtn(@"Ctrl+Alt+Del", NSMakeRect(272, 7, 84, 26), gController, @selector(sendCtrlAltDel:));
-        NSButton *bFull = makeChromeBtn(@"全屏", NSMakeRect(362, 7, 42, 26), gController, @selector(toggleFullscreen:));
-        NSButton *bDisc = makeChromeBtn(@"断开", NSMakeRect(410, 7, 46, 26), gController, @selector(disconnectAndClose:));
-        [gController.actionButtons addObjectsFromArray:@[bCad, bFull]];
+        NSButton *bClip = makeChromeBtn(@"同步剪贴板", NSMakeRect(362, 7, 72, 26), gController, @selector(syncClipboard:));
+        bClip.toolTip = clipboardEnabled ? @"发送本地文本到远端，前台自动接收远端文本" : @"请在串流与输入中开启剪贴板并重新连接";
+        [rightGroup addSubview:bClip];
+        NSButton *sound = makeChromeBtn(audio_enabled ? @"待音频" : @"声音关", NSMakeRect(440, 7, 60, 26), gController, @selector(toggleAudio:));
+        sound.tag = audio_enabled;
+        gController.soundButton = sound;
+        sound.toolTip = @"播放或静音远端系统声音";
+        [rightGroup addSubview:sound];
+        NSButton *bFull = makeChromeBtn(@"全屏", NSMakeRect(506, 7, 42, 26), gController, @selector(toggleFullscreen:));
+        NSButton *bDisc = makeChromeBtn(@"断开", NSMakeRect(554, 7, 46, 26), gController, @selector(disconnectAndClose:));
+        [gController.actionButtons addObjectsFromArray:@[bCad, bClip, sound, bFull]];
         gController.disconnectButton = bDisc;
         [rightGroup addSubview:bCad];
         [rightGroup addSubview:bFull];
@@ -1189,6 +1246,8 @@ void xdesk_viewer_run(const char *title) {
 
         [rootView addSubview:titleBar];
         [gController applyTitleBarTheme];
+        for (NSButton *button in gController.qualityButtons) button.toolTip = @"等待主机确认";
+        for (NSButton *button in gController.fpsButtons) button.toolTip = @"等待主机确认";
 
         // Click-through centered status banner (hidden once frames arrive)
         XDeskPassthroughBox *banner = [[XDeskPassthroughBox alloc] initWithFrame:NSMakeRect(390, 380, 500, 38)];
@@ -1199,7 +1258,7 @@ void xdesk_viewer_run(const char *title) {
         banner.layer.cornerRadius = 10.0;
         banner.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
 
-        NSTextField *stLabel = makeHudTextField(@"正在建立原生硬解通道...", 13.0, [NSColor whiteColor]);
+        NSTextField *stLabel = makeHudTextField(@"等待视频流…", 13.0, [NSColor whiteColor]);
         stLabel.alignment = NSTextAlignmentCenter;
         stLabel.frame = NSMakeRect(12, 9, 476, 20);
         [banner addSubview:stLabel];
@@ -1229,13 +1288,20 @@ void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {
             if (stStr.length == 0) {
                 gController.statusBanner.hidden = YES;
             } else {
+                gController.hudLabel.stringValue = @"—";
+                gController.hudLabel.toolTip = nil;
+                gController.statusDot.layer.backgroundColor = NSColor.systemGrayColor.CGColor;
                 gController.statusLabel.stringValue = stStr;
                 gController.statusBanner.hidden = NO;
             }
         }
         if (hdStr != nil && hdStr.length > 0) {
-            NSString *clean = [hdStr stringByReplacingOccurrencesOfString:@" · 原生硬解" withString:@""];
-            gController.hudLabel.stringValue = clean;
+            if (gController.soundButton.tag) {
+                gController.soundButton.title = xdesk_played_audio() ? @"播放中" : @"待音频";
+            }
+            gController.hudLabel.stringValue = hdStr;
+            gController.hudLabel.toolTip = hdStr;
+            gController.statusDot.layer.backgroundColor = NSColor.systemGreenColor.CGColor;
         }
     });
 }

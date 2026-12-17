@@ -1,0 +1,128 @@
+package hostagent
+
+import (
+	"context"
+	"errors"
+	"github.com/pion/webrtc/v4/pkg/media"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func TestMuteRestoresOnlyOwnChange(t *testing.T) {
+	for _, initial := range []bool{true, false} {
+		state := initial
+		changes := 0
+		var m localMute
+		apply := func() (restoreMute, error) {
+			current := "no"
+			if state {
+				current = "yes"
+			}
+			return muteCommand(current, "yes", "no", func(on bool) error { changes++; state = on; return nil })
+		}
+		m.begin(apply)
+		m.begin(apply)
+		if !state {
+			t.Fatal("not muted")
+		}
+		m.end()
+		m.end()
+		if state != initial || initial && changes != 0 || !initial && changes != 2 {
+			t.Fatalf("initial=%v state=%v changes=%d", initial, state, changes)
+		}
+	}
+	if _, err := muteCommand("unknown", "yes", "no", nil); err == nil {
+		t.Fatal("unknown mute state accepted")
+	}
+}
+func TestBlockedAPICancel(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body); <-r.Context().Done() }))
+	defer ts.Close()
+	a := NewAgent(Config{ServerURL: ts.URL})
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := a.login(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
+func TestSilenceAndResume(t *testing.T) {
+	p, err := newOpusPacketizer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &opusTestWriter{}
+	if err = p.push(make([]byte, opusPCMBytes*80), w); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.samples) != 3 {
+		t.Fatal(len(w.samples))
+	}
+	data := make([]byte, opusPCMBytes)
+	data[1] = 1
+	if err = p.push(data, w); err != nil || len(w.samples) != 4 {
+		t.Fatal(err, len(w.samples))
+	}
+}
+func TestGPUSharingAndIsolation(t *testing.T) {
+	var pool gpuPool
+	makeSub := func() *gpuSubscriber {
+		return &gpuSubscriber{meter: &captureCounters{}, frames: make(chan gpuSample, 1), states: make(chan captureState, 1)}
+	}
+	run := func(ctx context.Context, _ SampleWriter, _, _ int) error { <-ctx.Done(); return ctx.Err() }
+	key := gpuProfile{1, 60, 5000, false}
+	a, b := makeSub(), makeSub()
+	g := pool.join(key, a, run)
+	if pool.join(key, b, run) != g {
+		t.Fatal("capture not shared")
+	}
+	for _, other := range []gpuProfile{{2, 60, 5000, false}, {1, 30, 5000, false}, {1, 60, 8000, false}, {1, 60, 5000, true}} {
+		c := makeSub()
+		separate := pool.join(other, c, run)
+		if separate == g {
+			t.Fatal("different profiles shared", other)
+		}
+		separate.leave(c)
+	}
+	keyframe := media.Sample{Data: []byte{0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 1}}
+	delta := media.Sample{Data: []byte{0, 0, 1, 0x41, 1}}
+	_ = g.WriteSample(delta)
+	if len(a.frames)+len(b.frames) != 0 {
+		t.Fatal("started from delta")
+	}
+	_ = g.WriteSample(keyframe)
+	if len(a.frames) != 1 || len(b.frames) != 1 {
+		t.Fatal("missing IDR")
+	}
+	<-a.frames
+	_ = g.WriteSample(delta)
+	<-b.frames
+	if len(a.frames) != 1 || !b.waiting {
+		t.Fatal("slow peer affected healthy peer")
+	}
+	_ = g.WriteSample(delta)
+	if len(b.frames) != 0 {
+		t.Fatal("sent broken delta chain")
+	}
+	g.leave(a)
+	select {
+	case <-g.done:
+		t.Fatal("first disconnect stopped encoder")
+	default:
+	}
+	_ = g.WriteSample(keyframe)
+	if len(b.frames) != 1 {
+		t.Fatal("recovery failed")
+	}
+	g.leave(b)
+	select {
+	case <-g.done:
+	case <-time.After(time.Second):
+		t.Fatal("encoder leaked")
+	}
+	if len(pool.groups) != 0 {
+		t.Fatal("pool leak")
+	}
+}

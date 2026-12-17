@@ -3,7 +3,8 @@ import { getWsBaseUrl } from "./platform";
 
 export interface WSRelayStats {
   fps: number;
-  mbps: string;
+  videoKbps: number;
+  audioKbps: number;
   codec: string;
   rttMs: number | null;
 }
@@ -14,8 +15,11 @@ export interface WSRelayPlayerOptions {
   audioEnabled: boolean;
   onOpen?: () => void;
   onFirstFrame?: () => void;
+  onPacket?: (bytes: number, video: boolean) => void;
+  onFrame?: () => void;
   onControlMessage?: (rawText: string) => void;
   onStats?: (stats: WSRelayStats) => void;
+  onAudioBlocked?: (message: string) => void;
   onError?: (message: string) => void;
   onClose?: () => void;
 }
@@ -64,10 +68,11 @@ export class WSRelayPlayer {
 
   private frameCount = 0;
   private byteCount = 0;
+  private audioBytes = 0;
   private statsTimer: number | null = null;
   private pingTimer: number | null = null;
   private lastRttMs: number | null = null;
-  private activeCodecLabel = "H.264";
+  private activeCodecLabel = "";
 
   constructor(private opts: WSRelayPlayerOptions) {
     this.canvas = opts.canvas;
@@ -83,21 +88,54 @@ export class WSRelayPlayer {
 
   setAudioEnabled(on: boolean): void {
     this.audioEnabled = on;
-    if (this.gainNode && this.audioCtx) {
-      this.gainNode.gain.setValueAtTime(on ? 1 : 0, this.audioCtx.currentTime);
-    }
-    if (on && this.audioCtx && this.audioCtx.state === "suspended") {
-      void this.audioCtx.resume().catch(() => {});
+    if (!on) this.releaseAudio();
+  }
+
+  // Called directly from the user's click, before the first remote packet.
+  unlockAudio(): boolean {
+    if (this.closed) return false;
+    this.audioEnabled = true;
+    try {
+      if (typeof AudioDecoder === "undefined" || typeof EncodedAudioChunk === "undefined") {
+        this.audioFailed("当前浏览器不支持中继音频解码");
+        return false;
+      }
+      if (!this.audioCtx) {
+        const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        this.audioCtx = new Ctx({ sampleRate: 48000 });
+        this.gainNode = this.audioCtx.createGain();
+        this.gainNode.connect(this.audioCtx.destination);
+        this.nextAudioTime = this.audioCtx.currentTime + 0.02;
+      }
+      const ctx = this.audioCtx;
+      if (ctx.state === "suspended") {
+        const blocked = () => {
+          if (ctx === this.audioCtx && ctx.state !== "running") this.audioFailed("点击开启声音");
+        };
+        void ctx.resume().catch(blocked);
+        window.setTimeout(blocked, 800);
+      }
+      return true;
+    } catch {
+      this.audioFailed("无法打开音频输出");
+      return false;
     }
   }
 
-  sendCtrl(jsonText: string): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+  private audioFailed(message: string): void {
+    if (!this.audioEnabled || this.closed) return;
+    this.setAudioEnabled(false);
+    this.opts.onAudioBlocked?.(message);
+  }
+
+  sendCtrl(jsonText: string): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     const body = this.encoder.encode(jsonText);
     const pkt = new Uint8Array(1 + body.length);
     pkt[0] = 0x03;
     pkt.set(body, 1);
     this.ws.send(pkt);
+    return true;
   }
 
   sendInput(jsonText: string): void {
@@ -137,6 +175,10 @@ export class WSRelayPlayer {
       }
       this.videoDecoder = null;
     }
+    this.releaseAudio();
+  }
+
+  private releaseAudio(): void {
     if (this.audioDecoder) {
       try {
         if (this.audioDecoder.state !== "closed") {
@@ -171,12 +213,17 @@ export class WSRelayPlayer {
       if (this.closed || !(ev.data instanceof ArrayBuffer)) return;
       const bytes = new Uint8Array(ev.data);
       if (bytes.length < 2) return;
-      this.byteCount += bytes.length;
       const kind = bytes[0];
       if (kind === 0x01) {
+        if (bytes.length > 6) {
+          this.byteCount += bytes.length - 6;
+          this.opts.onPacket?.(bytes.length - 6, true);
+        }
         this.handleVideoFrame(bytes);
       } else if (kind === 0x02) {
-        this.handleAudioFrame(bytes.subarray(1));
+        this.audioBytes += bytes.length - 1;
+        this.opts.onPacket?.(bytes.length - 1, false);
+        try { this.handleAudioFrame(bytes.subarray(1)); } catch { this.audioFailed("音频解码不可用"); }
       } else if (kind === 0x03) {
         const text = this.textDecoder.decode(bytes.subarray(1));
         try {
@@ -203,6 +250,7 @@ export class WSRelayPlayer {
 
     ws.onclose = () => {
       if (!this.closed) {
+        this.close();
         this.opts.onClose?.();
       }
     };
@@ -221,12 +269,15 @@ export class WSRelayPlayer {
       const dt = Math.max(0.1, (now - lastTs) / 1000);
       lastTs = now;
       const fps = Math.round(this.frameCount / dt);
-      const mbps = ((this.byteCount * 8) / dt / 1_000_000).toFixed(1);
+      const videoKbps = (this.byteCount * 8) / dt / 1000;
+      const audioKbps = (this.audioBytes * 8) / dt / 1000;
+      this.audioBytes = 0;
       this.frameCount = 0;
       this.byteCount = 0;
       this.opts.onStats?.({
         fps,
-        mbps,
+        videoKbps,
+        audioKbps,
         codec: this.activeCodecLabel,
         rttMs: this.lastRttMs,
       });
@@ -273,6 +324,7 @@ export class WSRelayPlayer {
             this.ctx.drawImage(frame, 0, 0, this.canvas.width, this.canvas.height);
           }
           this.frameCount++;
+          this.opts.onFrame?.();
           if (!this.firstFrameFired) {
             this.firstFrameFired = true;
             this.opts.onFirstFrame?.();
@@ -340,29 +392,14 @@ export class WSRelayPlayer {
 
   private handleAudioFrame(opusBytes: Uint8Array): void {
     if (!this.audioEnabled || opusBytes.length === 0) return;
-    if (typeof AudioDecoder === "undefined" || typeof EncodedAudioChunk === "undefined") {
-      return;
-    }
-
-    if (!this.audioCtx) {
-      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!Ctx) return;
-      this.audioCtx = new Ctx({ sampleRate: 48000 });
-      this.gainNode = this.audioCtx.createGain();
-      this.gainNode.gain.value = this.audioEnabled ? 1 : 0;
-      this.gainNode.connect(this.audioCtx.destination);
-      this.nextAudioTime = this.audioCtx.currentTime + 0.02;
-    }
-
-    if (this.audioCtx.state === "suspended") {
-      void this.audioCtx.resume().catch(() => {});
-    }
+    if (!this.audioCtx && !this.unlockAudio()) return;
+    if (this.audioCtx?.state !== "running") return;
 
     if (!this.audioDecoder || this.audioDecoder.state === "closed") {
-      this.audioDecoder = new AudioDecoder({
+      const decoder = new AudioDecoder({
         output: (data) => {
           try {
-            if (!this.audioCtx || !this.gainNode) return;
+            if (decoder !== this.audioDecoder || !this.audioCtx || !this.gainNode) return;
             const frames = data.numberOfFrames;
             const channels = Math.min(2, data.numberOfChannels || 2);
             const buf = this.audioCtx.createBuffer(channels, frames, data.sampleRate || 48000);
@@ -376,19 +413,21 @@ export class WSRelayPlayer {
             src.buffer = buf;
             src.connect(this.gainNode);
             const now = this.audioCtx.currentTime;
-            if (this.nextAudioTime < now || this.nextAudioTime - now > 0.12) {
+            if (this.nextAudioTime - now > 0.12) return;
+            if (this.nextAudioTime < now) {
               this.nextAudioTime = now + 0.02;
             }
             src.start(this.nextAudioTime);
             this.nextAudioTime += buf.duration;
           } catch {
-            // ignore unsupported audio plane layout
+            this.audioFailed("音频格式不受支持");
           } finally {
             data.close();
           }
         },
-        error: () => {},
+        error: () => { if (decoder === this.audioDecoder) this.audioFailed("音频解码失败"); },
       });
+      this.audioDecoder = decoder;
       this.audioDecoder.configure({
         codec: "opus",
         sampleRate: 48000,
@@ -405,7 +444,7 @@ export class WSRelayPlayer {
         }),
       );
     } catch {
-      // ignore
+      this.audioFailed("音频解码失败");
     }
   }
 }

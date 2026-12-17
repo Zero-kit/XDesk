@@ -110,9 +110,9 @@ CREATE TABLE IF NOT EXISTS devices (
 	name TEXT NOT NULL,
 	os TEXT NOT NULL DEFAULT 'windows',
 	gpu TEXT NOT NULL DEFAULT '',
-	resolution TEXT NOT NULL DEFAULT '1920x1080',
-	refresh_rate INTEGER NOT NULL DEFAULT 60,
-	codecs TEXT NOT NULL DEFAULT 'H.265,H.264',
+	resolution TEXT NOT NULL DEFAULT '',
+	refresh_rate INTEGER NOT NULL DEFAULT 0,
+	codecs TEXT NOT NULL DEFAULT '',
 	allow_remote_control INTEGER NOT NULL DEFAULT 1,
 	mac_address TEXT NOT NULL DEFAULT '',
 	last_seen_at INTEGER NOT NULL
@@ -340,15 +340,6 @@ func (s *Store) UpsertDevice(d Device) (Device, error) {
 	if d.LastSeenAt == 0 {
 		d.LastSeenAt = time.Now().Unix()
 	}
-	if d.Resolution == "" {
-		d.Resolution = "1920x1080"
-	}
-	if d.RefreshRate <= 0 {
-		d.RefreshRate = 60
-	}
-	if d.Codecs == "" {
-		d.Codecs = "H.265,H.264"
-	}
 	allowInt := 0
 	if d.AllowRemoteControl {
 		allowInt = 1
@@ -369,7 +360,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name = CASE WHEN excluded.name != '' THEN excluded.name ELSE devices.name END,
 	os = CASE WHEN excluded.os != '' THEN excluded.os ELSE devices.os END,
-	gpu = CASE WHEN excluded.gpu != '' THEN excluded.gpu ELSE devices.gpu END,
+	gpu = CASE WHEN excluded.gpu != '' THEN excluded.gpu WHEN devices.gpu IN ('Native Host Agent','Hardware NVENC/AMF','VideoToolbox') THEN '' ELSE devices.gpu END,
 	resolution = CASE WHEN excluded.resolution != '' THEN excluded.resolution ELSE devices.resolution END,
 	refresh_rate = CASE WHEN excluded.refresh_rate > 0 THEN excluded.refresh_rate ELSE devices.refresh_rate END,
 	codecs = CASE WHEN excluded.codecs != '' THEN excluded.codecs ELSE devices.codecs END,

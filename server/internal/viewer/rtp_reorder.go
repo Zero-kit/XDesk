@@ -3,6 +3,7 @@ package viewer
 import (
 	"sort"
 	"time"
+	"xdesk/server/internal/stream"
 
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
@@ -17,17 +18,19 @@ func seqDiff(a, b uint16) int {
 }
 
 type rtpFrameAssembler struct {
-	isHEVC          bool
-	maxWait         time.Duration
-	hasExpected     bool
-	expectedSeq     uint16
-	hasDroppedTS    bool
-	droppedTS       uint32
-	hasLastEmittedTS bool
-	lastEmittedTS   uint32
-	pkts            map[uint16]*rtp.Packet
-	arrived         map[uint16]time.Time
-	droppedFrames   int64
+	isHEVC              bool
+	maxWait             time.Duration
+	hasExpected         bool
+	expectedSeq         uint16
+	hasDroppedTS        bool
+	droppedTS           uint32
+	hasLastEmittedTS    bool
+	lastEmittedTS       uint32
+	scanStart, scanNext uint16
+	scanning            bool
+	pkts                map[uint16]*rtp.Packet
+	arrived             map[uint16]time.Time
+	droppedFrames       int64
 }
 
 func newRTPFrameAssembler(isHEVC bool, maxWait time.Duration) *rtpFrameAssembler {
@@ -59,7 +62,10 @@ func (a *rtpFrameAssembler) Push(pkt *rtp.Packet, now time.Time) (frames [][]byt
 		}
 		return nil, false
 	}
-	if seqDiff(pkt.SequenceNumber, a.expectedSeq) > 2048 {
+	// 32 MiB needs ~28k full-sized fragments. Stay below half the
+	// sequence space so wraparound comparisons remain unambiguous.
+	if seqDiff(pkt.SequenceNumber, a.expectedSeq) > 30000 {
+		a.scanning = false
 		clear(a.pkts)
 		clear(a.arrived)
 		a.expectedSeq = pkt.SequenceNumber
@@ -82,6 +88,10 @@ func (a *rtpFrameAssembler) drainReady(now time.Time) (frames [][]byte, needPLI 
 		if startPkt, ok := a.pkts[a.expectedSeq]; ok {
 			ts := startPkt.Timestamp
 			cur := a.expectedSeq
+			if a.scanning && a.scanStart == cur {
+				cur = a.scanNext
+			}
+			a.scanning = false
 			endSeq := a.expectedSeq
 			foundMarker := false
 			tsChanged := false
@@ -113,6 +123,9 @@ func (a *rtpFrameAssembler) drainReady(now time.Time) (frames [][]byte, needPLI 
 					if a.hasDroppedTS && ts != a.droppedTS {
 						a.hasDroppedTS = false
 					}
+				} else {
+					a.droppedFrames++
+					needPLI = true
 				}
 				a.expectedSeq = endSeq + 1
 				continue
@@ -128,7 +141,9 @@ func (a *rtpFrameAssembler) drainReady(now time.Time) (frames [][]byte, needPLI 
 			}
 
 			// Contiguous up to `cur-1`, gap at `cur`.
-			if !a.shouldSkipGap(cur, now) {
+			if len(a.pkts) == int(uint16(cur-a.expectedSeq)) || !a.shouldSkipGap(cur, now) {
+				a.scanning = true
+				a.scanStart, a.scanNext = a.expectedSeq, cur
 				break
 			}
 			a.skipBrokenFrame(ts)
@@ -167,6 +182,7 @@ func (a *rtpFrameAssembler) isPartitionHead(payload []byte) bool {
 
 func (a *rtpFrameAssembler) depacketizeRange(startSeq, endSeq uint16) []byte {
 	var frame []byte
+	invalid := false
 	var h264 codecs.H264Packet
 	var h265 codecs.H265Packet
 
@@ -182,18 +198,24 @@ func (a *rtpFrameAssembler) depacketizeRange(startSeq, endSeq uint16) []byte {
 		} else {
 			nalu, err = h264.Unmarshal(p.Payload)
 		}
-		if err == nil && len(nalu) > 0 && len(frame)+len(nalu) <= 8*1024*1024 {
+		if err != nil || len(frame)+len(nalu) > stream.MaxVideoFrameSize {
+			invalid = true
+		}
+		if !invalid && len(nalu) > 0 {
 			frame = append(frame, nalu...)
 		}
 		if s == endSeq {
 			break
 		}
 	}
+	if invalid {
+		return nil
+	}
 	return frame
 }
 
 func (a *rtpFrameAssembler) shouldSkipGap(gapSeq uint16, now time.Time) bool {
-	if len(a.pkts) > 1024 {
+	if len(a.pkts)-int(uint16(gapSeq-a.expectedSeq)) > 1024 {
 		return true
 	}
 	var earliest time.Time
@@ -260,5 +282,6 @@ func (a *rtpFrameAssembler) dropUntil(newExpected uint16) {
 			delete(a.arrived, seq)
 		}
 	}
+	a.scanning = false
 	a.expectedSeq = newExpected
 }

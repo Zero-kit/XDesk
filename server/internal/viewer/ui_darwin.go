@@ -4,7 +4,7 @@ package viewer
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework Cocoa -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon
+#cgo LDFLAGS: -framework AVFoundation -framework Cocoa -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon
 #include <stdlib.h>
 #include "ui_darwin.h"
 */
@@ -70,6 +70,35 @@ func xdeskViewerOnPrefs(quality *C.char, fps C.int) {
 	}
 }
 
+func SetNativeStreamState(quality string, fps, bitrate int, pipeline string) {
+	q, p := C.CString(quality), C.CString(pipeline)
+	defer C.free(unsafe.Pointer(q))
+	defer C.free(unsafe.Pointer(p))
+	C.xdesk_viewer_stream_state(q, C.int(fps), C.int(bitrate), p)
+}
+func SetNativeDisplay(name string) {
+	n := C.CString(name)
+	defer C.free(unsafe.Pointer(n))
+	C.xdesk_viewer_display(n)
+}
+
+func SetNativeClipboard(text string) {
+	value := C.CString(text)
+	defer C.free(unsafe.Pointer(value))
+	C.xdesk_viewer_set_clipboard(value)
+}
+
+//export xdeskViewerOnClipboard
+func xdeskViewerOnClipboard(text *C.char) C.int {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil && s.SendClipboard(C.GoString(text)) {
+		return 1
+	}
+	return 0
+}
+
 //export xdeskViewerOnShortcut
 func xdeskViewerOnShortcut(combo *C.char) {
 	uiMu.RLock()
@@ -77,6 +106,27 @@ func xdeskViewerOnShortcut(combo *C.char) {
 	uiMu.RUnlock()
 	if s != nil {
 		s.SendShortcut(C.GoString(combo))
+	}
+}
+
+//export xdeskViewerHidden
+func xdeskViewerHidden(hidden C.int) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		s.hidden.Store(hidden != 0)
+		go s.sendVisibility()
+	}
+}
+
+//export xdeskViewerPresented
+func xdeskViewerPresented() {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		s.presented()
 	}
 }
 
@@ -135,6 +185,9 @@ func SetNativeVideoRotation(degrees int) {
 }
 
 func RunNativeUI(title string, s *Session) {
+	if s == nil {
+		return
+	}
 	uiMu.Lock()
 	uiSession = s
 	uiMu.Unlock()
@@ -148,9 +201,45 @@ func RunNativeUI(title string, s *Session) {
 
 	cTitle := C.CString(title)
 	defer C.free(unsafe.Pointer(cTitle))
-	C.xdesk_viewer_run(cTitle)
+	enabled := C.int(0)
+	if s.cfg.ClipboardEnabled {
+		enabled = 1
+	}
+	audio := C.int(0)
+	if s.audio.on() {
+		audio = 1
+	}
+	C.xdesk_viewer_run(cTitle, enabled, audio)
 }
 
 func StopNativeUI() {
 	C.xdesk_viewer_stop()
+}
+
+//export xdeskViewerOnAudio
+func xdeskViewerOnAudio(on C.int) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		s.SetAudio(on != 0)
+	}
+}
+
+func PlayNativePCM(pcm []int16) {
+	if len(pcm) == 0 {
+		C.xdesk_viewer_pcm(nil, 0)
+		return
+	}
+	C.xdesk_viewer_pcm((*C.int16_t)(unsafe.Pointer(&pcm[0])), C.int(len(pcm)/2))
+}
+
+//export xdeskViewerNextDisplay
+func xdeskViewerNextDisplay() {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		go s.CycleDisplay()
+	}
 }

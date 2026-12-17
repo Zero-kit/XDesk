@@ -101,6 +101,7 @@ impl HostProcessManager {
         virtual_display: bool,
         virtual_display_res: &str,
         privacy_screen: bool,
+        encoder: &str,
         resource_dir: Option<PathBuf>,
     ) -> Result<bool, String> {
         self.stop();
@@ -138,12 +139,20 @@ impl HostProcessManager {
             .arg(device_name)
             .arg("-ppid")
             .arg(std::process::id().to_string())
+            .env("XDESK_PARENT_PIPE", "1")
+            .stdin(Stdio::piped())
             .env("XDESK_TOKEN", token)
+            .env("XDESK_ENCODER", encoder)
             .stdout(stdout_cfg)
             .stderr(stderr_cfg);
 
         #[cfg(target_os = "windows")]
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            if encoder == "native" {
+                cmd.env("XDESK_NATIVE_ONLY", "1");
+            }
+        }
 
         if lock_on_disconnect {
             cmd.arg("-lock-on-disconnect");
@@ -169,6 +178,15 @@ impl HostProcessManager {
     pub fn stop(&self) {
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
+                // Let the host restore the local audio state before forcing termination.
+                drop(child.stdin.take());
+                for _ in 0..100 {
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        let _ = std::fs::remove_file(Self::pid_file_path());
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
                 #[cfg(target_os = "windows")]
                 {
                     let mut tk = Command::new("taskkill");

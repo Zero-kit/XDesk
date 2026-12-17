@@ -106,10 +106,8 @@ export function DevicesPage({
             const isSelf = d.id === localDeviceId;
             const blockSelfConnect = mode === "desktop" && isSelf;
             const canConnect = d.online && d.allow_remote_control && !blockSelfConnect;
-            const codecs = d.codecs
-              .split(",")
-              .map((c) => c.trim())
-              .filter(Boolean);
+            const details = [d.resolution, d.refresh_rate > 0 ? `${d.refresh_rate} Hz` : "",
+              ...d.codecs.split(",").map((c) => c.trim())].filter(Boolean);
 
             return (
               <article
@@ -141,7 +139,7 @@ export function DevicesPage({
                           </h2>
                         )}
                         <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text truncate">
-                          {d.os} · {d.gpu || "系统默认显卡"}
+                          {[d.os, d.gpu].filter(Boolean).join(" · ")}
                         </p>
                       </div>
                     </div>
@@ -211,13 +209,7 @@ export function DevicesPage({
                   </header>
 
                   <div className="flex flex-wrap gap-1.5">
-                    <span className="px-2 py-1 rounded-sm bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface-subtle dark:text-dark-on-surface-subtle font-mono text-[12px] tabular-nums">
-                      {d.resolution}
-                    </span>
-                    <span className="px-2 py-1 rounded-sm bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface-subtle dark:text-dark-on-surface-subtle font-mono text-[12px] tabular-nums">
-                      {d.refresh_rate} Hz
-                    </span>
-                    {codecs.slice(0, 2).map((c) => (
+                    {details.map((c) => (
                       <span
                         key={c}
                         className="px-2 py-1 rounded-sm bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface-subtle dark:text-dark-on-surface-subtle font-mono text-[12px]"

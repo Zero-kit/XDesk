@@ -9,10 +9,58 @@ import (
 	"os/exec"
 	"runtime"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
 )
+
+// A preference changes probe order, never the name shown to a viewer.
+func encoderRank(name, preference, last string) int {
+	rank := 0
+	switch preference {
+	case "amf", "nvenc", "qsv":
+		if !strings.Contains(name, "_"+preference) {
+			rank += 2
+		}
+	}
+	if name != last {
+		rank++
+	}
+	return rank
+}
+
+type captureCallbackKey struct{}
+
+func notifyCapture(ctx context.Context, state captureState) {
+	if fn, ok := ctx.Value(captureCallbackKey{}).(func(captureState)); ok && ctx.Err() == nil {
+		fn(state)
+	}
+}
+
+type confirmedWriter struct {
+	SampleWriter
+	first   sync.Once
+	confirm func()
+}
+
+func (w *confirmedWriter) WriteSample(sample media.Sample) error {
+	err := w.SampleWriter.WriteSample(sample)
+	if err == nil && len(sample.Data) > 0 {
+		w.first.Do(w.confirm)
+	}
+	return err
+}
+
+func observeCapture(ctx context.Context, track SampleWriter, pipeline string, fps, bitrate, rotation int) SampleWriter {
+	return &confirmedWriter{SampleWriter: track, confirm: func() {
+		if ch, ok := ctx.Value(refreshStartedKey{}).(chan struct{}); ok {
+			close(ch)
+		}
+		notifyCapture(ctx, captureState{Pipeline: pipeline, FPS: fps, Bitrate: bitrate, Rotation: rotation})
+	}}
+}
 
 // SampleWriter abstracts WebRTC track writes and WebSocket relay frame writes.
 type SampleWriter interface {
@@ -98,6 +146,7 @@ func startFFmpegCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	}
 	log.Printf("[capture] started ffmpeg fallback (%s) at %d fps, %d kbps", runtime.GOOS, fps, bitrateKbps)
 
+	track = observeCapture(ctx, track, "FFmpeg", fps, bitrateKbps, 0)
 	frameDuration := time.Second / time.Duration(fps)
 	reader := bufio.NewReaderSize(stdout, 256*1024)
 	pending := make([]byte, 0, 256*1024)
@@ -111,12 +160,14 @@ func startFFmpegCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		}
 		if readErr != nil {
 			if readErr != io.EOF && ctx.Err() == nil {
-				log.Printf("[capture] ffmpeg read ended: %v (%s)", readErr, stderrBuf.String())
+				log.Printf("[capture] ffmpeg read ended: %v", readErr)
 			}
 			break
 		}
 	}
-	_ = cmd.Wait()
+	if err := cmd.Wait(); err != nil && ctx.Err() == nil {
+		log.Printf("[capture] ffmpeg: %v (%s)", err, stderrBuf.String())
+	}
 }
 
 func flushCompleteNALUs(buf []byte, track SampleWriter, dur time.Duration) []byte {
@@ -199,24 +250,27 @@ func lastStartCodeIndex(buf []byte) int {
 	return -1
 }
 
+// Keep one of every fps consecutive identical input frames. VFR output is
+// required or the muxer can duplicate frames removed by this filter.
+func idleFilter(fps int) string {
+	return "format=yuv420p,mpdecimate=hi=0:lo=0:frac=0:max=" + strconv.Itoa(max(1, fps-1))
+}
+
+// The encoder GOP still bounds recovery during motion. During idle, a forced
+// full image every two seconds can account for nearly all of the video traffic.
+const idleKeyframes = "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+15))"
+
 func buildFFmpegArgs(fps, bitrateKbps int) []string {
 	fpsStr := strconv.Itoa(fps)
 	brStr := strconv.Itoa(bitrateKbps) + "k"
-	bufStr := strconv.Itoa(bitrateKbps*2) + "k"
 
 	switch runtime.GOOS {
-	case "windows":
-		return []string{
-			"-f", "gdigrab", "-framerate", fpsStr, "-draw_cursor", "1", "-i", "desktop",
-			"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-			"-bf", "0", "-g", fpsStr, "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-			"-pix_fmt", "yuv420p", "-f", "h264", "pipe:1",
-		}
 	case "darwin":
 		return []string{
 			"-f", "avfoundation", "-framerate", fpsStr, "-capture_cursor", "1", "-i", "1:none",
-			"-c:v", "h264_videotoolbox", "-realtime", "1", "-allow_sw", "1",
+			"-c:v", "h264_videotoolbox", "-realtime", "1", "-allow_sw", "0",
 			"-bf", "0", "-g", fpsStr, "-b:v", brStr,
+			"-vf", idleFilter(fps), "-vsync", "vfr", "-force_key_frames", idleKeyframes,
 			"-pix_fmt", "yuv420p", "-f", "h264", "pipe:1",
 		}
 	default:
@@ -224,6 +278,7 @@ func buildFFmpegArgs(fps, bitrateKbps int) []string {
 			"-f", "x11grab", "-framerate", fpsStr, "-i", ":0.0",
 			"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
 			"-bf", "0", "-g", fpsStr, "-b:v", brStr,
+			"-vf", idleFilter(fps), "-vsync", "vfr", "-force_key_frames", idleKeyframes,
 			"-pix_fmt", "yuv420p", "-f", "h264", "pipe:1",
 		}
 	}

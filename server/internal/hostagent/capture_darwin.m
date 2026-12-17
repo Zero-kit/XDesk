@@ -2,6 +2,7 @@
 
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -15,7 +16,12 @@
 @property (nonatomic, assign) uint64_t handle;
 @property (nonatomic, assign) VTCompressionSessionRef vtSession;
 @property (nonatomic, strong) SCStream *stream;
+@property (nonatomic, strong) SCStreamConfiguration *configuration;
+@property (atomic, assign) BOOL audioEnabled;
 @property (nonatomic, strong) dispatch_queue_t sampleQueue;
+@property (nonatomic, strong) dispatch_source_t idleTimer;
+@property (nonatomic, strong) id lastImage;
+@property (nonatomic, assign) CMTime lastPTS;
 @property (nonatomic, strong) dispatch_queue_t audioQueue;
 @property (nonatomic, assign) AudioConverterRef opusConverter;
 @property (nonatomic, strong) NSMutableData *pcmAccum;
@@ -248,7 +254,7 @@ static void vtOutputCallback(
             width,
             height,
             kCMVideoCodecType_H264,
-            NULL,
+            (__bridge CFDictionaryRef)@{(__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES},
             NULL,
             NULL,
             vtOutputCallback,
@@ -271,8 +277,9 @@ static void vtOutputCallback(
 
         int avgBitrate = bitrateKbps * 1000;
         CFNumberRef brNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &avgBitrate);
-        VTSessionSetProperty(session, kVTCompressionPropertyKey_AverageBitRate, brNum);
+        OSStatus rateStatus = VTSessionSetProperty(session, kVTCompressionPropertyKey_AverageBitRate, brNum);
         CFRelease(brNum);
+        if (rateStatus != noErr) { [self stop]; return -6; }
 
         VTCompressionSessionPrepareToEncodeFrames(session);
 
@@ -285,7 +292,9 @@ static void vtOutputCallback(
         cfg.showsCursor = NO;
         cfg.queueDepth = 3;
         if (@available(macOS 13.0, *)) {
-            cfg.capturesAudio = YES;
+            self.audioEnabled = xdeskAudioWanted(self.handle);
+            cfg.capturesAudio = self.audioEnabled;
+            self.configuration = cfg;
             cfg.excludesCurrentProcessAudio = YES;
             cfg.sampleRate = 48000;
             cfg.channelCount = 2;
@@ -327,10 +336,22 @@ static void vtOutputCallback(
                 self.audioQueue = dispatch_queue_create("io.xdesk.audio.mac", DISPATCH_QUEUE_SERIAL);
                 NSError *audioErr = nil;
                 if (![self.stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:self.audioQueue error:&audioErr]) {
+                    xdeskAudioFailed(self.handle);
                     NSLog(@"[xdesk-mac] addStreamOutput audio skipped: %@", audioErr);
                 }
-            }
-        }
+            } else { xdeskAudioFailed(self.handle); }
+        } else { xdeskAudioFailed(self.handle); }
+
+        // The timer and frame callbacks share a serial queue. Keep one image for
+        // idle refreshes and keyframe requests even when ScreenCaptureKit goes quiet.
+        self.idleTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.sampleQueue);
+        __weak XDeskMacCapturer *weakSelf = self;
+        dispatch_source_set_event_handler(self.idleTimer, ^{
+            XDeskMacCapturer *capturer = weakSelf;
+            if (capturer.lastImage && capturer.vtSession) [capturer encodeLatestImage];
+        });
+        dispatch_source_set_timer(self.idleTimer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+        dispatch_resume(self.idleTimer);
 
         __block NSError *startErr = nil;
         dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
@@ -350,7 +371,7 @@ static void vtOutputCallback(
 }
 
 - (void)handleAudioSampleBuffer:(CMSampleBufferRef)sampleBuffer {
-    if (self.opusConverter == NULL || !CMSampleBufferDataIsReady(sampleBuffer)) {
+    if (!self.audioEnabled || self.opusConverter == NULL || !CMSampleBufferDataIsReady(sampleBuffer)) {
         return;
     }
     CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
@@ -452,7 +473,28 @@ static void vtOutputCallback(
     if (pixelBuffer == NULL) {
         return;
     }
-    CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+    NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+    NSDictionary *info = attachments.firstObject;
+    NSNumber *status = info[SCStreamFrameInfoStatus];
+    if (status && status.integerValue != SCFrameStatusComplete) return;
+    NSArray *dirty = info[SCStreamFrameInfoDirtyRects];
+    if (self.lastImage && dirty && dirty.count == 0 && !self.forceKeyframe) return;
+    xdeskFreshFrame(self.handle);
+    self.lastImage = (__bridge id)pixelBuffer;
+    [self encodeLatestImage];
+}
+
+- (void)scheduleIdleRefresh {
+    dispatch_source_set_timer(self.idleTimer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+                              DISPATCH_TIME_FOREVER, 5 * NSEC_PER_MSEC);
+}
+
+- (void)encodeLatestImage {
+    CVImageBufferRef pixelBuffer = (__bridge CVImageBufferRef)self.lastImage;
+    CMTime pts = CMClockGetTime(CMClockGetHostTimeClock());
+    if (CMTIME_IS_VALID(self.lastPTS) && CMTimeCompare(pts, self.lastPTS) <= 0) return;
+    self.lastPTS = pts;
+    if (self.idleTimer) [self scheduleIdleRefresh];
     CFDictionaryRef frameProps = NULL;
     if (self.forceKeyframe != 0) {
         self.forceKeyframe = 0;
@@ -480,17 +522,27 @@ static void vtOutputCallback(
         dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
         self.stream = nil;
     }
+    if (self.sampleQueue) {
+        dispatch_sync(self.sampleQueue, ^{
+            if (self.idleTimer) dispatch_source_cancel(self.idleTimer);
+            self.idleTimer = nil;
+            self.lastImage = nil;
+        });
+    }
     if (self.vtSession != NULL) {
         VTCompressionSessionCompleteFrames(self.vtSession, kCMTimeInvalid);
         VTCompressionSessionInvalidate(self.vtSession);
         CFRelease(self.vtSession);
         self.vtSession = NULL;
     }
-    if (self.opusConverter != NULL) {
-        AudioConverterDispose(self.opusConverter);
-        self.opusConverter = NULL;
+    self.audioEnabled = NO;
+    if (self.audioQueue) {
+        dispatch_sync(self.audioQueue, ^{
+            if (self.opusConverter) AudioConverterDispose(self.opusConverter);
+            self.opusConverter = NULL;
+            self.pcmAccum = nil;
+        });
     }
-    self.pcmAccum = nil;
 }
 
 @end
@@ -551,7 +603,14 @@ static int displayRefreshRateForID(CGDirectDisplayID did) {
             return (int)llround(hz);
         }
     }
-    return 60;
+    return 0;
+}
+
+void xdesk_mac_gpu(char *buf, int size) {
+    @autoreleasepool {
+        id<MTLDevice> device = CGDirectDisplayCopyCurrentMetalDevice(CGMainDisplayID());
+        if (device.name.length) snprintf(buf, size, "%s", device.name.UTF8String);
+    }
 }
 
 int xdesk_mac_primary_refresh_rate(void) {
@@ -697,8 +756,11 @@ void xdesk_mac_capture_request_keyframe(uint64_t handle) {
     [gCapturersLock lock];
     XDeskMacCapturer *capturer = gCapturers[@(handle)];
     [gCapturersLock unlock];
-    if (capturer != nil) {
-        capturer.forceKeyframe = 1;
+    if (capturer.sampleQueue) {
+        dispatch_async(capturer.sampleQueue, ^{
+            capturer.forceKeyframe = 1;
+            if (capturer.lastImage && capturer.vtSession) [capturer encodeLatestImage];
+        });
     }
 }
 
@@ -715,3 +777,22 @@ void xdesk_mac_capture_stop(uint64_t handle) {
 }
 
 #endif
+
+void xdesk_mac_audio_toggle(uint64_t handle, int enabled) {
+    if (@available(macOS 13.0, *)) {
+        [gCapturersLock lock];
+        XDeskMacCapturer *c = gCapturers[@(handle)];
+        [gCapturersLock unlock];
+        if (!c.audioQueue || !c.stream) return;
+        c.audioEnabled = NO;
+        dispatch_sync(c.audioQueue, ^{
+            [c.pcmAccum setLength:0];
+            if (c.opusConverter) AudioConverterReset(c.opusConverter);
+        });
+        c.audioEnabled = enabled != 0;
+        c.configuration.capturesAudio = c.audioEnabled;
+        [c.stream updateConfiguration:c.configuration completionHandler:^(NSError *error) {
+            if (error) { xdeskAudioFailed(handle); NSLog(@"[capture] audio configuration: %@", error); }
+        }];
+    }
+}

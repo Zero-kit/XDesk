@@ -1,0 +1,95 @@
+package hostagent
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestWindowsHardwareOnly(t *testing.T) {
+	for _, hevc := range []bool{false, true} {
+		cs := buildWindowsFFmpegCandidates(60, 5000, hevc)
+		names := []string{"h264_amf", "h264_amf_min", "h264_nvenc", "h264_qsv"}
+		if hevc {
+			names = append([]string{"hevc_amf", "hevc_amf_min", "hevc_nvenc", "hevc_qsv"}, names...)
+		}
+		if len(cs) != len(names) {
+			t.Fatal(len(cs))
+		}
+		for i, c := range cs {
+			line := strings.Join(c.args, " ")
+			if c.name != "ddagrab+"+names[i] || c.isHEVC != strings.HasPrefix(names[i], "hevc") {
+				t.Fatal(c.name)
+			}
+			for _, key := range []string{"dup_frames=0", "-fps_mode vfr", "-stats_mux_pre pipe:2", "-stats_mux_pre_fmt XDESK-{size}", "-flush_packets 1", "-b:v 5000k", "-c:v " + strings.TrimSuffix(names[i], "_min") + " "} {
+				if !strings.Contains(line, key) {
+					t.Errorf("missing %s in %s", key, line)
+				}
+			}
+			for _, key := range []string{"hwdownload", "mpdecimate", "libx264", "h264_mf"} {
+				if strings.Contains(line, key) {
+					t.Error(line)
+				}
+			}
+		}
+	}
+}
+
+func TestVideoPacket(t *testing.T) {
+	data := bytes.Repeat([]byte{3}, 131072)
+	src := bytes.NewReader(append(data, 4))
+	stats := bufio.NewScanner(strings.NewReader("warning\nXDESK-131072\r\nXDESK-1\n"))
+	for _, want := range [][]byte{data, {4}} {
+		got, err := readVideoPacket(stats, src)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatal(len(got), err)
+		}
+	}
+	for _, size := range []string{"0", "-1", "33554433", "bad", "2"} {
+		if _, err := readVideoPacket(bufio.NewScanner(strings.NewReader(packetPrefix+size)), strings.NewReader("x")); err == nil {
+			t.Fatal(size)
+		}
+	}
+}
+
+func TestFFmpegPacketPipe(t *testing.T) {
+	path := os.Getenv("XDESK_TEST_FFMPEG")
+	if path == "" {
+		t.Skip("set XDESK_TEST_FFMPEG to test muxer framing")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	// Generate large sample packets without requiring a Windows desktop in CI.
+	cmd := exec.CommandContext(ctx, path, "-hide_banner", "-nostats", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=duration=1:size=1280x720:rate=6", "-c:v", "libx264", "-tune", "zerolatency", "-force_key_frames", idleKeyframes, "-fps_mode", "vfr", "-stats_mux_pre", "pipe:2", "-stats_mux_pre_fmt", packetPrefix+"{size}", "-flush_packets", "1", "-f", "h264", "pipe:1")
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stats, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cancel(); _ = cmd.Wait() }()
+	s := bufio.NewScanner(stats)
+	for i := 0; i < 6; i++ {
+		data, err := readVideoPacket(s, out)
+		if err != nil || !bytes.HasPrefix(data, []byte{0, 0, 0, 1}) {
+			t.Fatal(i, len(data), err)
+		}
+	}
+	if _, err := readVideoPacket(s, out); err != io.EOF {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}

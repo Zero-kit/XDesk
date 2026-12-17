@@ -200,14 +200,7 @@ import "C"
 import (
 	"os/exec"
 	"strings"
-	"sync/atomic"
 )
-
-var activeDisplayID atomic.Uint32
-
-func SetActiveDisplay(displayID uint32) {
-	activeDisplayID.Store(displayID)
-}
 
 func SampleCursor() CursorSample {
 	pt := C.xdesk_mac_cursor_pos()
@@ -222,20 +215,27 @@ func CGCursorIsVisibleCompat() bool {
 	return C.xdesk_mac_cursor_is_visible() != 0
 }
 
-func SetLocalAudioMuted(muted bool) {
-	flag := "false"
-	if muted {
-		flag = "true"
+func muteOutput() (restoreMute, error) {
+	state, err := audioCommand("osascript", "-e", "output muted of (get volume settings)")
+	if err != nil {
+		return nil, err
 	}
-	_ = exec.Command("osascript", "-e", "set volume output muted "+flag).Run()
+	return muteCommand(state, "true", "false", func(on bool) error {
+		flag := "false"
+		if on {
+			flag = "true"
+		}
+		_, err := audioCommand("osascript", "-e", "set volume output muted "+flag)
+		return err
+	})
 }
 
 func InjectMouseRelative(dx, dy int) {
 	C.xdesk_mac_mouse_move_rel(C.int(dx), C.int(dy))
 }
 
-func InjectMouseAbsolute(nx, ny float64) {
-	C.xdesk_mac_mouse_move_abs(C.uint32_t(activeDisplayID.Load()), C.double(nx), C.double(ny))
+func injectMouseOnDisplay(displayID uint32, nx, ny float64) {
+	C.xdesk_mac_mouse_move_abs(C.uint32_t(displayID), C.double(nx), C.double(ny))
 }
 
 func InjectMouseButton(button int, down bool) {
@@ -274,7 +274,7 @@ func PrimaryScreenInfo() (int, int) {
 	var w, h C.int
 	C.xdesk_mac_screen_size(&w, &h)
 	if w <= 0 || h <= 0 {
-		return 1920, 1080
+		return 0, 0
 	}
 	return int(w), int(h)
 }

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/rtcp"
@@ -30,14 +31,14 @@ import (
 )
 
 type Config struct {
-	ServerURL        string
-	Token            string
-	Username         string
-	Password         string
-	DeviceID         string
-	DeviceName       string
-	FPS              int
-	BitrateKbps      int
+	ServerURL            string
+	Token                string
+	Username             string
+	Password             string
+	DeviceID             string
+	DeviceName           string
+	FPS                  int
+	BitrateKbps          int
 	LockOnDisconnect     bool
 	VirtualDisplay       bool
 	VirtualDisplayWidth  int
@@ -67,79 +68,79 @@ type peerSession struct {
 	relayMediaCh      chan []byte
 	quicConn          *qstream.HostConn
 	quicClose         func()
+	videoSent         atomic.Uint64
 	videoTrack        SampleWriter
 	audioTrack        SampleWriter
+	audioMuted        atomic.Bool
+	audioFailed       atomic.Bool
+	audioOnce         sync.Once
+	audioChange       chan struct{}
 	rootCtx           context.Context
 	capCancel         context.CancelFunc
 	capDone           chan struct{}
 	capLock           sync.Mutex
+	switchLock        sync.Mutex
+	applied           captureState
+	targetQuality     string
 	activeDisplayID   uint32
+	keyframes         chan struct{}
+	lastKey           time.Time
+	lastRestart       time.Time
+	background        bool
 	targetFPS         int
 	targetBitrateKbps int
 	clipMu            sync.Mutex
 	lastClipHash      string
 }
 
-var (
-	captureStatusMu  sync.RWMutex
-	captureStatusFns = make(map[*peerSession]func(status, detail string))
-	videoRotationMu  sync.RWMutex
-	videoRotationFns = make(map[*peerSession]func(degrees int))
-)
-
-func setCaptureStatusReporter(ps *peerSession, fn func(status, detail string)) {
-	if ps == nil {
-		return
-	}
-	captureStatusMu.Lock()
-	if fn == nil {
-		delete(captureStatusFns, ps)
-	} else {
-		captureStatusFns[ps] = fn
-	}
-	captureStatusMu.Unlock()
+// State belongs to one capture generation. A late callback from a stopped
+// encoder must never overwrite the settings of another capture or peer.
+type captureState struct {
+	Error    string `json:"error,omitempty"`
+	Type     string `json:"type"`
+	Quality  string `json:"quality,omitempty"`
+	FPS      int    `json:"fps_cap,omitempty"`
+	Bitrate  int    `json:"bitrate_kbps,omitempty"`
+	Pipeline string `json:"pipeline,omitempty"`
+	Rotation int    `json:"degrees"`
 }
 
-// ReportCaptureStatus broadcasts capture backend status/error to all active peer sessions.
-func ReportCaptureStatus(status, detail string) {
-	captureStatusMu.RLock()
-	fns := make([]func(status, detail string), 0, len(captureStatusFns))
-	for _, fn := range captureStatusFns {
-		fns = append(fns, fn)
+func (a *Agent) sendCaptureState(ps *peerSession, state captureState) {
+	state.Type = "stream.state"
+	raw, _ := json.Marshal(state)
+	a.sendCtrlJSON(ps, raw)
+	if state.Error != "" {
+		status, _ := json.Marshal(map[string]string{"type": "host.status", "status": "error", "error": state.Error})
+		a.sendCtrlJSON(ps, status)
 	}
-	captureStatusMu.RUnlock()
-	for _, fn := range fns {
-		fn(status, detail)
+	if state.FPS > 0 {
+		rotation, _ := json.Marshal(map[string]any{"type": "video.rotation", "degrees": state.Rotation})
+		a.sendCtrlJSON(ps, rotation)
 	}
 }
 
-func setVideoRotationReporter(ps *peerSession, fn func(degrees int)) {
-	if ps == nil {
-		return
+func markAudioError(track SampleWriter, failed bool) {
+	if w, ok := track.(sessionAudioWriter); ok {
+		w.ps.audioFailed.Store(failed)
 	}
-	videoRotationMu.Lock()
-	if fn == nil {
-		delete(videoRotationFns, ps)
-	} else {
-		videoRotationFns[ps] = fn
-	}
-	videoRotationMu.Unlock()
 }
 
-// ReportVideoRotation broadcasts clockwise video rotation degrees to all active peer sessions.
-func ReportVideoRotation(degrees int) {
-	videoRotationMu.RLock()
-	fns := make([]func(degrees int), 0, len(videoRotationFns))
-	for _, fn := range videoRotationFns {
-		fns = append(fns, fn)
+type sessionAudioWriter struct{ ps *peerSession }
+
+func (w sessionAudioWriter) WriteSample(s media.Sample) error {
+	if w.ps.audioMuted.Load() || w.ps.audioTrack == nil {
+		return nil
 	}
-	videoRotationMu.RUnlock()
-	for _, fn := range fns {
-		fn(degrees)
-	}
+	w.ps.audioFailed.Store(false)
+	return w.ps.audioTrack.WriteSample(s)
 }
+
+type quicAudioWriter struct{ hc *qstream.HostConn }
+
+func (w quicAudioWriter) WriteSample(s media.Sample) error { return w.hc.WriteAudio(s.Data) }
 
 type quicSampleWriter struct {
+	sent   *atomic.Uint64
 	hc     *qstream.HostConn
 	isHEVC atomic.Bool
 }
@@ -156,10 +157,15 @@ func (w *quicSampleWriter) WriteSample(s media.Sample) error {
 	if w.hc == nil || len(s.Data) == 0 {
 		return nil
 	}
-	return w.hc.WriteVideoFrame(s.Data, w.isHEVC.Load())
+	err := w.hc.WriteVideoFrame(s.Data, w.isHEVC.Load())
+	if err == nil && w.sent != nil {
+		w.sent.Add(1)
+	}
+	return err
 }
 
 type wsSampleWriter struct {
+	refresh      func()
 	ctx          context.Context
 	ch           chan []byte
 	frameType    byte
@@ -239,13 +245,16 @@ func (w *wsSampleWriter) WriteSample(s media.Sample) error {
 			}
 		} else if w.frameType == 0x01 {
 			w.droppedDelta.Store(true)
-			RequestScreenKeyframe()
+			if w.refresh != nil {
+				w.refresh()
+			}
 		}
 	}
 	return nil
 }
 
 type Agent struct {
+	gpu        gpuPool
 	cfg        Config
 	token      string
 	iceMu      sync.RWMutex
@@ -253,7 +262,9 @@ type Agent struct {
 	wsMu       sync.Mutex
 	ws         *websocket.Conn
 	peersMu    sync.Mutex
-	peers      map[string]*peerSession
+	peers      map[string]*peerSlot
+	hadPeer    bool
+	mute       localMute
 }
 
 func NewAgent(cfg Config) *Agent {
@@ -275,7 +286,7 @@ func NewAgent(cfg Config) *Agent {
 	}
 	return &Agent{
 		cfg:   cfg,
-		peers: make(map[string]*peerSession),
+		peers: make(map[string]*peerSlot),
 	}
 }
 
@@ -292,23 +303,22 @@ func sanitizeID(s string) string {
 	return b.String()
 }
 
-func (a *Agent) effectiveFPS() int {
-	if a.cfg.FPS > 0 {
-		return a.cfg.FPS
+func captureFPS(requested, hz int) int {
+	if requested <= 0 {
+		if hz <= 1 {
+			return 60
+		}
+		return min(hz, 120)
 	}
-	hz := PrimaryRefreshRate()
-	if hz <= 0 {
-		return 60
+	if hz > 1 {
+		return min(requested, hz)
 	}
-	if hz > 120 {
-		return 120
-	}
-	return hz
+	return requested
 }
 
 func (a *Agent) Run(ctx context.Context) error {
 	if a.cfg.PrivacyScreen {
-		defer SetLocalAudioMuted(false)
+		defer a.restoreOutput()
 	}
 	if a.cfg.VirtualDisplay {
 		vw, vh := a.cfg.VirtualDisplayWidth, a.cfg.VirtualDisplayHeight
@@ -322,11 +332,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	if strings.TrimSpace(a.cfg.Token) != "" {
 		a.token = strings.TrimSpace(a.cfg.Token)
-	} else if err := a.login(); err != nil {
+	} else if err := a.login(ctx); err != nil {
 		return fmt.Errorf("login: %w", err)
 	}
-	a.fetchICE()
-	if err := a.registerDevice(); err != nil {
+	if err := a.registerDevice(ctx); err != nil {
 		return fmt.Errorf("register device: %w", err)
 	}
 	log.Printf("[host] registered device id=%s name=%s (%s)", a.cfg.DeviceID, a.cfg.DeviceName, runtime.GOOS)
@@ -346,13 +355,18 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 }
 
-func (a *Agent) login() error {
+func (a *Agent) login(ctx context.Context) error {
 	body, _ := json.Marshal(map[string]string{
 		"username":    a.cfg.Username,
 		"password":    a.cfg.Password,
 		"device_name": a.cfg.DeviceName + " (被控端)",
 	})
-	resp, err := http.Post(a.cfg.ServerURL+"/api/auth/login", "application/json", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.ServerURL+"/api/auth/login", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := stream.APIClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -377,13 +391,15 @@ func (a *Agent) getICEServers() []webrtc.ICEServer {
 	return out
 }
 
-func (a *Agent) fetchICE() {
-	req, err := http.NewRequest(http.MethodGet, a.cfg.ServerURL+"/api/ice", nil)
+func (a *Agent) fetchICE(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.cfg.ServerURL+"/api/ice", nil)
 	if err != nil {
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+a.token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := stream.APIClient.Do(req)
 	if err != nil {
 		a.iceMu.Lock()
 		if len(a.iceServers) == 0 {
@@ -431,25 +447,31 @@ func (a *Agent) fetchICE() {
 	}
 }
 
-func (a *Agent) registerDevice() error {
+func screenResolution() string {
 	w, h := PrimaryScreenInfo()
+	if w <= 0 || h <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%dx%d", w, h)
+}
+
+func (a *Agent) registerDevice(ctx context.Context) error {
 	hz := PrimaryRefreshRate()
 	body, _ := json.Marshal(map[string]any{
 		"id":           a.cfg.DeviceID,
 		"name":         a.cfg.DeviceName,
 		"os":           runtime.GOOS,
-		"gpu":          "Native Host Agent",
-		"resolution":   fmt.Sprintf("%dx%d", w, h),
+		"gpu":          displayGPU(),
+		"resolution":   screenResolution(),
 		"refresh_rate": hz,
-		"codecs":       "H.264",
 	})
-	req, err := http.NewRequest(http.MethodPost, a.cfg.ServerURL+"/api/devices/register", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.ServerURL+"/api/devices/register", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+a.token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := stream.APIClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -461,7 +483,7 @@ func (a *Agent) registerDevice() error {
 }
 
 func (a *Agent) runWebSocketLoop(ctx context.Context) error {
-	a.fetchICE()
+	a.fetchICE(ctx)
 	wsURL := strings.Replace(a.cfg.ServerURL, "https://", "wss://", 1)
 	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
 	wsURL += fmt.Sprintf(
@@ -476,6 +498,8 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 	}
 	a.wsMu.Lock()
 	a.ws = conn
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	a.wsMu.Unlock()
 	defer func() {
 		a.wsMu.Lock()
@@ -494,23 +518,17 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 			case <-hbCtx.Done():
 				return
 			case <-t.C:
-				w, h := PrimaryScreenInfo()
-				codecsStr := "H.264"
-				if runtime.GOOS == "windows" {
-					codecsStr = "H.264, H.265"
-				}
 				a.sendWS(signalingEnvelope{
 					Type:        "device.heartbeat",
-					Resolution:  fmt.Sprintf("%dx%d", w, h),
+					Resolution:  screenResolution(),
 					RefreshRate: PrimaryRefreshRate(),
-					Codecs:      codecsStr,
 				})
 			}
 		}
 	}()
 
 	for {
-		_, raw, err := conn.ReadMessage()
+		_, raw, err := stream.ReadWS(conn)
 		if err != nil {
 			return err
 		}
@@ -521,16 +539,16 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 		switch env.Type {
 		case "ws.ready":
 			log.Printf("[host] signaling ready, waiting for controller connections")
-		case "rtc.offer":
-			go a.handleOffer(ctx, env)
-		case "quic.offer":
-			go a.handleQUICOffer(ctx, env)
-		case "relay.request":
-			go a.handleRelayRequest(ctx, env)
+		case "rtc.offer", "quic.offer", "relay.request":
+			if env.From == "" || env.SessionID == "" {
+				continue
+			}
+			slot := a.reservePeer(ctx, env)
+			go a.connectPeer(slot, env)
 		case "rtc.ice":
 			a.handleRemoteICE(env)
 		case "rtc.hangup":
-			a.closePeer(env.From)
+			a.hangup(env)
 		}
 	}
 }
@@ -539,15 +557,15 @@ func (a *Agent) sendWS(env signalingEnvelope) {
 	a.wsMu.Lock()
 	defer a.wsMu.Unlock()
 	if a.ws != nil {
-		_ = a.ws.WriteJSON(env)
+		_ = a.ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if err := a.ws.WriteJSON(env); err != nil {
+			_ = a.ws.Close()
+		}
 	}
 }
 
-func (a *Agent) handleOffer(rootCtx context.Context, env signalingEnvelope) {
-	if env.From == "" {
-		return
-	}
-	a.closePeer(env.From)
+func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
+	rootCtx := slot.ctx
 
 	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: a.getICEServers()})
 	if err != nil {
@@ -555,11 +573,7 @@ func (a *Agent) handleOffer(rootCtx context.Context, env signalingEnvelope) {
 		return
 	}
 
-	videoTrack, err := webrtc.NewTrackLocalStaticSample(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
-		"video",
-		"xdesk-stream",
-	)
+	videoTrack, err := newRTCWriter(false)
 	if err != nil {
 		_ = pc.Close()
 		return
@@ -569,6 +583,30 @@ func (a *Agent) handleOffer(rootCtx context.Context, env signalingEnvelope) {
 		_ = pc.Close()
 		return
 	}
+	var audioTrack SampleWriter
+	if audio, e := newRTCWriter(true); e == nil {
+		if sender, e := pc.AddTrack(audio); e == nil {
+			audioTrack = audio
+			go func() {
+				for {
+					if _, _, err := sender.ReadRTCP(); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}
+
+	sessCtx, cancel := context.WithCancel(rootCtx)
+	ps := &peerSession{
+		audioChange: make(chan struct{}, 1),
+		pc:          pc,
+		cancel:      cancel,
+		videoTrack:  videoTrack,
+		audioTrack:  audioTrack,
+		rootCtx:     sessCtx,
+	}
+
 	go func() {
 		for {
 			pkts, _, rtcpErr := rtpSender.ReadRTCP()
@@ -578,36 +616,19 @@ func (a *Agent) handleOffer(rootCtx context.Context, env signalingEnvelope) {
 			for _, pkt := range pkts {
 				switch pkt.(type) {
 				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
-					RequestScreenKeyframe()
+					ps.requestKeyframe()
 				}
 			}
 		}
 	}()
 
-	audioTrack, err := webrtc.NewTrackLocalStaticSample(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
-		"audio",
-		"xdesk-stream",
-	)
-	if err == nil {
-		_, _ = pc.AddTrack(audioTrack)
+	videoTrack.sent = &ps.videoSent
+	if !a.attachPeer(slot, ps) {
+		return
 	}
-
-	sessCtx, cancel := context.WithCancel(rootCtx)
-	ps := &peerSession{
-		pc:         pc,
-		cancel:     cancel,
-		videoTrack: videoTrack,
-		audioTrack: audioTrack,
-		rootCtx:    sessCtx,
-	}
-
-	a.peersMu.Lock()
-	a.peers[env.From] = ps
-	a.peersMu.Unlock()
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c == nil {
+		if c == nil || sessCtx.Err() != nil {
 			return
 		}
 		raw, _ := json.Marshal(c.ToJSON())
@@ -620,24 +641,36 @@ func (a *Agent) handleOffer(rootCtx context.Context, env signalingEnvelope) {
 	})
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		if sessCtx.Err() != nil {
+			return
+		}
 		log.Printf("[rtc] peer=%s state=%s", env.From, state.String())
 		if state == webrtc.PeerConnectionStateConnected {
-			if a.cfg.PrivacyScreen {
-				SetLocalAudioMuted(true)
+			a.muteFor(slot)
+			ps.capLock.Lock()
+			id, started := ps.activeDisplayID, ps.capDone != nil
+			ps.capLock.Unlock()
+			if !started {
+				a.switchDisplay(ps, id)
 			}
-			a.switchDisplay(ps, ps.activeDisplayID)
 			if audioTrack != nil && runtime.GOOS != "darwin" {
-				go StartAudioCapture(sessCtx, audioTrack)
+				ps.audioOnce.Do(func() { go ps.runAudio(sessCtx) })
 			}
-		} else if state == webrtc.PeerConnectionStateClosed || state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateDisconnected {
-			a.closePeer(env.From)
+		} else if state == webrtc.PeerConnectionStateClosed || state == webrtc.PeerConnectionStateFailed {
+			a.retirePeer(slot)
+		} else if state == webrtc.PeerConnectionStateDisconnected {
+			time.AfterFunc(6*time.Second, func() {
+				if sessCtx.Err() == nil && pc.ConnectionState() == webrtc.PeerConnectionStateDisconnected {
+					a.retirePeer(slot)
+				}
+			})
 		}
 	})
 
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
 		if dc.Label() == "input-rt" {
 			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-				handleInputPacket(msg.Data)
+				ps.handleInputPacket(msg.Data)
 			})
 		} else if dc.Label() == "ctrl-reliable" {
 			ps.ctrlLock.Lock()
@@ -645,6 +678,9 @@ func (a *Agent) handleOffer(rootCtx context.Context, env signalingEnvelope) {
 			ps.ctrlLock.Unlock()
 
 			dc.OnOpen(func() {
+				ps.capLock.Lock()
+				a.sendCaptureState(ps, ps.applied)
+				ps.capLock.Unlock()
 				a.sendDisplayList(ps)
 				go a.runSmartMouseLoop(sessCtx, ps)
 				go a.runClipboardSyncLoop(sessCtx, ps)
@@ -657,23 +693,27 @@ func (a *Agent) handleOffer(rootCtx context.Context, env signalingEnvelope) {
 
 	var offer webrtc.SessionDescription
 	if err := json.Unmarshal(env.Payload, &offer); err != nil {
-		a.closePeer(env.From)
+		a.retirePeer(slot)
 		return
 	}
 	if err := pc.SetRemoteDescription(offer); err != nil {
-		a.closePeer(env.From)
+		a.retirePeer(slot)
 		return
 	}
+	a.enableICE(slot, pc)
 	answer, err := pc.CreateAnswer(nil)
 	if err != nil {
-		a.closePeer(env.From)
+		a.retirePeer(slot)
 		return
 	}
 	if err := pc.SetLocalDescription(answer); err != nil {
-		a.closePeer(env.From)
+		a.retirePeer(slot)
 		return
 	}
 
+	if sessCtx.Err() != nil {
+		return
+	}
 	ansRaw, _ := json.Marshal(answer)
 	a.sendWS(signalingEnvelope{
 		Type:      "rtc.answer",
@@ -683,24 +723,8 @@ func (a *Agent) handleOffer(rootCtx context.Context, env signalingEnvelope) {
 	})
 }
 
-func (a *Agent) handleRemoteICE(env signalingEnvelope) {
-	a.peersMu.Lock()
-	ps := a.peers[env.From]
-	a.peersMu.Unlock()
-	if ps == nil {
-		return
-	}
-	var cand webrtc.ICECandidateInit
-	if err := json.Unmarshal(env.Payload, &cand); err == nil {
-		_ = ps.pc.AddICECandidate(cand)
-	}
-}
-
-func (a *Agent) handleRelayRequest(rootCtx context.Context, env signalingEnvelope) {
-	if env.From == "" || env.SessionID == "" {
-		return
-	}
-	a.closePeer(env.From)
+func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
+	rootCtx := slot.ctx
 
 	wsBase := strings.Replace(a.cfg.ServerURL, "https://", "wss://", 1)
 	wsBase = strings.Replace(wsBase, "http://", "ws://", 1)
@@ -722,6 +746,7 @@ func (a *Agent) handleRelayRequest(rootCtx context.Context, env signalingEnvelop
 	mediaCh := make(chan []byte, 8)
 	now := time.Now()
 	ps := &peerSession{
+		audioChange:  make(chan struct{}, 1),
 		cancel:       cancel,
 		rootCtx:      sessCtx,
 		relayWS:      conn,
@@ -731,23 +756,28 @@ func (a *Agent) handleRelayRequest(rootCtx context.Context, env signalingEnvelop
 		audioTrack:   &wsSampleWriter{ctx: sessCtx, ch: mediaCh, frameType: 0x02, startTime: now},
 	}
 
-	a.peersMu.Lock()
-	a.peers[env.From] = ps
-	a.peersMu.Unlock()
+	ps.videoTrack.(*wsSampleWriter).refresh = ps.requestKeyframe
+	if !a.attachPeer(slot, ps) {
+		return
+	}
 
 	log.Printf("[ws-relay] host connected peer=%s session=%s", env.From, env.SessionID)
 
 	go func() {
 		writeBin := func(msg []byte) bool {
 			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			return conn.WriteMessage(websocket.BinaryMessage, msg) == nil
+			ok := conn.WriteMessage(websocket.BinaryMessage, msg) == nil
+			if ok && len(msg) > 6 && msg[0] == 1 {
+				ps.videoSent.Add(1)
+			}
+			return ok
 		}
 		for {
 			// Prioritize control/cursor messages over media frames.
 			select {
 			case msg := <-ctrlCh:
 				if !writeBin(msg) {
-					a.closePeer(env.From)
+					a.retirePeer(slot)
 					return
 				}
 				continue
@@ -758,32 +788,30 @@ func (a *Agent) handleRelayRequest(rootCtx context.Context, env signalingEnvelop
 				return
 			case msg := <-ctrlCh:
 				if !writeBin(msg) {
-					a.closePeer(env.From)
+					a.retirePeer(slot)
 					return
 				}
 			case msg := <-mediaCh:
 				if !writeBin(msg) {
-					a.closePeer(env.From)
+					a.retirePeer(slot)
 					return
 				}
 			}
 		}
 	}()
 
-	if a.cfg.PrivacyScreen {
-		SetLocalAudioMuted(true)
-	}
-	a.switchDisplay(ps, ps.activeDisplayID)
+	a.muteFor(slot)
+	a.switchDisplay(ps, 0)
 	if ps.audioTrack != nil && runtime.GOOS != "darwin" {
-		go StartAudioCapture(sessCtx, ps.audioTrack)
+		ps.audioOnce.Do(func() { go ps.runAudio(sessCtx) })
 	}
 	go a.runSmartMouseLoop(sessCtx, ps)
 	go a.runClipboardSyncLoop(sessCtx, ps)
 
 	for {
-		_, data, err := conn.ReadMessage()
+		_, data, err := stream.ReadWS(conn)
 		if err != nil {
-			a.closePeer(env.From)
+			a.retirePeer(slot)
 			return
 		}
 		if len(data) < 2 {
@@ -791,21 +819,20 @@ func (a *Agent) handleRelayRequest(rootCtx context.Context, env signalingEnvelop
 		}
 		switch data[0] {
 		case 0x04:
-			handleInputPacket(data[1:])
+			ps.handleInputPacket(data[1:])
 		case 0x03:
 			a.handleControlPacket(ps, data[1:])
 		}
 	}
 }
 
-func (a *Agent) handleQUICOffer(rootCtx context.Context, env signalingEnvelope) {
-	if env.From == "" {
-		return
-	}
-	a.closePeer(env.From)
+func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
+	rootCtx := slot.ctx
 
 	var req struct {
 		AuthToken string `json:"auth_token"`
+		Opus      bool   `json:"opus_datagrams"`
+		Audio     bool   `json:"audio_enabled"`
 	}
 	_ = json.Unmarshal(env.Payload, &req)
 	if req.AuthToken == "" {
@@ -852,10 +879,15 @@ func (a *Agent) handleQUICOffer(rootCtx context.Context, env signalingEnvelope) 
 		})
 	}
 
+	if rootCtx.Err() != nil {
+		cleanup()
+		return
+	}
 	ansPayload, _ := json.Marshal(map[string]any{
-		"endpoints":   endpoints,
-		"cert_sha256": certHash,
-		"auth_token":  req.AuthToken,
+		"endpoints":      endpoints,
+		"cert_sha256":    certHash,
+		"auth_token":     req.AuthToken,
+		"opus_datagrams": req.Opus,
 	})
 	a.sendWS(signalingEnvelope{
 		Type:      "quic.answer",
@@ -866,19 +898,38 @@ func (a *Agent) handleQUICOffer(rootCtx context.Context, env signalingEnvelope) 
 
 	sessCtx, cancel := context.WithCancel(rootCtx)
 	ps := &peerSession{
-		cancel:    cancel,
-		rootCtx:   sessCtx,
-		quicClose: cleanup,
+		audioChange: make(chan struct{}, 1),
+		cancel:      cancel,
+		rootCtx:     sessCtx,
+		quicClose:   cleanup,
 	}
 
+	ps.audioMuted.Store(!req.Audio)
 	acceptCtx, acceptCancel := context.WithTimeout(sessCtx, 8*time.Second)
+	ready := make(chan struct{})
+	active := func() bool {
+		select {
+		case <-ready:
+			return sessCtx.Err() == nil
+		case <-sessCtx.Done():
+			return false
+		}
+	}
 	hc, err := qstream.AcceptHost(
 		acceptCtx,
 		ln,
 		req.AuthToken,
-		func(data []byte) { a.handleControlPacket(ps, data) },
-		func(data []byte) { handleInputPacket(data) },
-		func() { a.closePeer(env.From) },
+		func(data []byte) {
+			if active() {
+				a.handleControlPacket(ps, data)
+			}
+		},
+		func(data []byte) {
+			if active() {
+				ps.handleInputPacket(data)
+			}
+		},
+		func() { a.retirePeer(slot) },
 	)
 	acceptCancel()
 	if err != nil {
@@ -888,79 +939,55 @@ func (a *Agent) handleQUICOffer(rootCtx context.Context, env signalingEnvelope) 
 	}
 
 	ps.quicConn = hc
-	ps.videoTrack = &quicSampleWriter{hc: hc}
+	ps.videoTrack = &quicSampleWriter{hc: hc, sent: &ps.videoSent}
+	if req.Opus {
+		ps.audioTrack = quicAudioWriter{hc}
+	}
 
-	a.peersMu.Lock()
-	if existing := a.peers[env.From]; existing != nil {
-		a.peersMu.Unlock()
-		hc.Close()
-		cleanup()
-		cancel()
+	if !a.attachPeer(slot, ps) {
 		return
 	}
-	a.peers[env.From] = ps
-	a.peersMu.Unlock()
-
+	close(ready)
+	if ps.audioTrack != nil && runtime.GOOS != "darwin" {
+		ps.audioOnce.Do(func() { go ps.runAudio(sessCtx) })
+	}
 	log.Printf("[quic] host connected peer=%s endpoints=%v", env.From, endpoints)
 	a.sendDisplayList(ps)
-	if a.cfg.PrivacyScreen {
-		SetLocalAudioMuted(true)
-	}
+	a.muteFor(slot)
 	a.switchDisplay(ps, 0)
 	go a.runSmartMouseLoop(sessCtx, ps)
 	go a.runClipboardSyncLoop(sessCtx, ps)
 }
 
-func (a *Agent) closePeer(peerID string) {
-	a.peersMu.Lock()
-	ps := a.peers[peerID]
-	if ps != nil {
-		delete(a.peers, peerID)
+func (ps *peerSession) shutdown() {
+	ps.cancel()
+	ps.capLock.Lock()
+	prevCancel := ps.capCancel
+	prevDone := ps.capDone
+	ps.capCancel = nil
+	ps.capDone = nil
+	ps.capLock.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+		if prevDone != nil {
+			select {
+			case <-prevDone:
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
 	}
-	remaining := len(a.peers)
-	a.peersMu.Unlock()
 
-	if ps != nil {
-		ps.capLock.Lock()
-		prevCancel := ps.capCancel
-		prevDone := ps.capDone
-		ps.capCancel = nil
-		ps.capDone = nil
-		ps.capLock.Unlock()
-		if prevCancel != nil {
-			prevCancel()
-			if prevDone != nil {
-				select {
-				case <-prevDone:
-				case <-time.After(500 * time.Millisecond):
-				}
-			}
-		}
-		ps.cancel()
-		if ps.pc != nil {
-			_ = ps.pc.Close()
-		}
-		if ps.relayWS != nil {
-			_ = ps.relayWS.Close()
-		}
-		if ps.quicConn != nil {
-			ps.quicConn.Close()
-		}
-		if ps.quicClose != nil {
-			ps.quicClose()
-		}
-		SetActiveDisplay(0)
-		setCaptureStatusReporter(ps, nil)
-		setVideoRotationReporter(ps, nil)
-		if remaining == 0 {
-			ResetInputState()
-			if a.cfg.PrivacyScreen {
-				SetLocalAudioMuted(false)
-			}
-			if a.cfg.LockOnDisconnect {
-				LockWorkstation()
-			}
-		}
+	if ps.pc != nil {
+		_ = ps.pc.Close()
+	}
+	if ps.relayWS != nil {
+		_ = ps.relayWS.Close()
+	}
+	if ps.quicConn != nil {
+		ps.quicConn.Close()
+	}
+	if ps.quicClose != nil {
+		ps.quicClose()
 	}
 }
 
@@ -990,7 +1017,9 @@ func (a *Agent) sendCtrlJSON(ps *peerSession, payload []byte) {
 
 func (a *Agent) sendDisplayList(ps *peerSession) {
 	displays := ListDisplays()
+	ps.capLock.Lock()
 	active := ps.activeDisplayID
+	ps.capLock.Unlock()
 	if active == 0 {
 		for _, d := range displays {
 			if d.IsMain {
@@ -1007,7 +1036,29 @@ func (a *Agent) sendDisplayList(ps *peerSession) {
 	a.sendCtrlJSON(ps, payload)
 }
 
+func nativeWindowsCapture() bool {
+	return os.Getenv("XDESK_ENCODER") == "native" || os.Getenv("XDESK_NATIVE_ONLY") == "1" || os.Getenv("XDESK_DISABLE_FFMPEG_HW") == "1"
+}
+
+func captureFailure() string {
+	if runtime.GOOS == "windows" {
+		if nativeWindowsCapture() {
+			return "Windows 原生 GPU 硬编不可用，请检查 host.log 和显卡驱动，或切到自动以允许 FFmpeg 硬编。"
+		}
+		return "GPU 采集或硬件编码不可用，请检查显卡驱动、内置 FFmpeg 和 host.log。未切换到 CPU 编码。"
+	}
+	if runtime.GOOS == "darwin" {
+		return "请检查屏幕录制权限和 VideoToolbox 硬件编码是否可用。"
+	}
+	return "视频采集已停止，请检查 host.log。"
+}
+
 func (a *Agent) switchDisplay(ps *peerSession, displayID uint32) {
+	ps.switchLock.Lock()
+	defer ps.switchLock.Unlock()
+	if ps.rootCtx.Err() != nil {
+		return
+	}
 	ps.capLock.Lock()
 	prevCancel := ps.capCancel
 	prevDone := ps.capDone
@@ -1025,17 +1076,28 @@ func (a *Agent) switchDisplay(ps *peerSession, displayID uint32) {
 		}
 	}
 
+	if ps.rootCtx.Err() != nil {
+		return
+	}
 	ps.capLock.Lock()
 	ps.activeDisplayID = displayID
-	SetActiveDisplay(displayID)
+	ps.keyframes = make(chan struct{}, 1)
+	ps.lastKey = time.Time{}
 	capCtx, capCancel := context.WithCancel(ps.rootCtx)
+	capCtx = context.WithValue(capCtx, captureControlKey{}, captureControl{displayID, ps.keyframes})
 	done := make(chan struct{})
 	ps.capCancel = capCancel
 	ps.capDone = done
+	ps.applied = captureState{}
+	quality := ps.targetQuality
+	// A recovery attempt must not rejoin the encoder it is trying to replace.
+	if runtime.GOOS == "windows" && time.Since(ps.lastRestart) > 10*time.Second && os.Getenv("XDESK_DISABLE_SHARED_GPU") != "1" {
+		capCtx = context.WithValue(capCtx, poolKey{}, &a.gpu)
+	}
 	track := ps.videoTrack
 	fps := ps.targetFPS
 	if fps <= 0 {
-		fps = a.effectiveFPS()
+		fps = a.cfg.FPS
 	}
 	bitrate := ps.targetBitrateKbps
 	if bitrate <= 0 {
@@ -1043,26 +1105,55 @@ func (a *Agent) switchDisplay(ps *peerSession, displayID uint32) {
 	}
 	ps.capLock.Unlock()
 
-	setCaptureStatusReporter(ps, func(status, detail string) {
-		payload, _ := json.Marshal(map[string]any{
-			"type":   "host.status",
-			"status": status,
-			"error":  detail,
-		})
-		a.sendCtrlJSON(ps, payload)
-	})
-	setVideoRotationReporter(ps, func(degrees int) {
-		payload, _ := json.Marshal(map[string]any{
-			"type":    "video.rotation",
-			"degrees": degrees,
-		})
-		a.sendCtrlJSON(ps, payload)
+	hz := 0
+	if displayID == 0 {
+		hz = PrimaryRefreshRate()
+	} else {
+		for _, d := range ListDisplays() {
+			if d.ID == displayID {
+				hz = d.RefreshRate
+				break
+			}
+		}
+	}
+	fps = captureFPS(fps, hz)
+	ps.capLock.Lock()
+	if ps.background {
+		fps = min(fps, 5)
+	}
+	ps.capLock.Unlock()
+	a.sendCaptureState(ps, captureState{})
+	capCtx = context.WithValue(capCtx, captureCallbackKey{}, func(state captureState) {
+		ps.capLock.Lock()
+		defer ps.capLock.Unlock()
+		if ps.capDone != done || capCtx.Err() != nil {
+			return
+		}
+		if state.Bitrate == bitrate {
+			state.Quality = quality
+		}
+		ps.applied = state
+		a.sendCaptureState(ps, state)
+		if state.FPS > 0 {
+			log.Printf("[capture] active pipeline=%s quality=%s fps_cap=%d target_kbps=%d", state.Pipeline, state.Quality, state.FPS, state.Bitrate)
+		}
 	})
 
 	if track != nil {
+		meter := &captureCounters{}
+		capCtx = context.WithValue(capCtx, captureCounterKey{}, meter)
+		go a.reportRates(capCtx, ps, meter)
 		go func() {
 			defer close(done)
-			StartScreenCaptureOnDisplay(capCtx, track, ps.audioTrack, displayID, fps, bitrate)
+			defer capCancel()
+			var audio SampleWriter
+			if ps.audioTrack != nil {
+				audio = sessionAudioWriter{ps}
+			}
+			StartScreenCaptureOnDisplay(capCtx, track, audio, displayID, fps, bitrate)
+			if capCtx.Err() == nil {
+				notifyCapture(capCtx, captureState{Error: captureFailure()})
+			}
 		}()
 	} else {
 		close(done)
@@ -1150,7 +1241,10 @@ func (a *Agent) runClipboardSyncLoop(ctx context.Context, ps *peerSession) {
 	}
 }
 
-func handleInputPacket(raw []byte) {
+func (ps *peerSession) handleInputPacket(raw []byte) {
+	if ps.rootCtx.Err() != nil {
+		return
+	}
 	var pkt struct {
 		T   string  `json:"t"`
 		Dx  int     `json:"dx"`
@@ -1168,7 +1262,7 @@ func handleInputPacket(raw []byte) {
 	case "mr":
 		InjectMouseRelative(pkt.Dx, pkt.Dy)
 	case "ma":
-		InjectMouseAbsolute(pkt.X, pkt.Y)
+		ps.mouseAbsolute(pkt.X, pkt.Y)
 	case "mb":
 		InjectMouseButton(pkt.Btn, pkt.Dn)
 	case "mw":
@@ -1177,22 +1271,28 @@ func handleInputPacket(raw []byte) {
 }
 
 func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
+	if ps.rootCtx != nil && ps.rootCtx.Err() != nil {
+		return
+	}
 	var pkt struct {
-		Type        string  `json:"type"`
-		VK          uint16  `json:"vk"`
-		Down        bool    `json:"down"`
-		Text        string  `json:"text"`
-		Hash        string  `json:"hash"`
-		TS          float64 `json:"ts"`
-		Combo       string  `json:"combo"`
-		DisplayID   uint32  `json:"display_id"`
-		FPSCap      int     `json:"fps_cap"`
-		BitrateKbps int     `json:"bitrate_kbps"`
-		Btn         int     `json:"btn"`
-		Dn          bool    `json:"dn"`
-		HasXY       bool    `json:"has_xy"`
-		X           float64 `json:"x"`
-		Y           float64 `json:"y"`
+		Hidden       *bool   `json:"hidden"`
+		Type         string  `json:"type"`
+		VK           uint16  `json:"vk"`
+		Down         bool    `json:"down"`
+		Text         string  `json:"text"`
+		Hash         string  `json:"hash"`
+		TS           float64 `json:"ts"`
+		Combo        string  `json:"combo"`
+		DisplayID    uint32  `json:"display_id"`
+		AudioEnabled *bool   `json:"audio_enabled"`
+		Quality      string  `json:"quality"`
+		FPSCap       int     `json:"fps_cap"`
+		BitrateKbps  int     `json:"bitrate_kbps"`
+		Btn          int     `json:"btn"`
+		Dn           bool    `json:"dn"`
+		HasXY        bool    `json:"has_xy"`
+		X            float64 `json:"x"`
+		Y            float64 `json:"y"`
 	}
 	if err := json.Unmarshal(raw, &pkt); err != nil {
 		return
@@ -1204,22 +1304,23 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			"ts":   pkt.TS,
 		})
 		a.sendCtrlJSON(ps, pong)
-	case "stream.prefs":
-		maxFPS := PrimaryRefreshRate()
-		if maxFPS < 60 {
-			maxFPS = 60
+	case "audio.prefs", "stream.prefs":
+		if pkt.AudioEnabled != nil {
+			if ps.audioMuted.Swap(!*pkt.AudioEnabled) != !*pkt.AudioEnabled {
+				select {
+				case ps.audioChange <- struct{}{}:
+				default:
+				}
+			}
 		}
-		if maxFPS > 144 {
-			maxFPS = 144
+		if pkt.Type == "audio.prefs" {
+			return
 		}
+		ps.capLock.Lock()
 		newFPS := ps.targetFPS
 		if pkt.FPSCap > 0 {
 			newFPS = pkt.FPSCap
-			if newFPS < 15 {
-				newFPS = 15
-			} else if newFPS > maxFPS {
-				newFPS = maxFPS
-			}
+			newFPS = min(144, max(15, newFPS))
 		}
 		newBitrate := ps.targetBitrateKbps
 		if pkt.BitrateKbps > 0 {
@@ -1230,18 +1331,52 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 				newBitrate = 50000
 			}
 		}
-		if newFPS != ps.targetFPS || newBitrate != ps.targetBitrateKbps {
-			ps.capLock.Lock()
+		quality := ps.targetQuality
+		if pkt.BitrateKbps > 0 {
+			quality = ""
+			if stream.PresetBitrate(pkt.Quality) == newBitrate {
+				quality = pkt.Quality
+			}
+		}
+		if newFPS != ps.targetFPS || newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality {
+			ps.targetQuality = quality
 			ps.targetFPS = newFPS
 			ps.targetBitrateKbps = newBitrate
 			displayID := ps.activeDisplayID
 			ps.capLock.Unlock()
 			a.switchDisplay(ps, displayID)
+		} else {
+			a.sendCaptureState(ps, ps.applied)
+			ps.capLock.Unlock()
 		}
 	case "display.select":
-		a.switchDisplay(ps, pkt.DisplayID)
+		for _, d := range ListDisplays() {
+			if d.ID == pkt.DisplayID || pkt.DisplayID == 0 && d.IsMain {
+				a.switchDisplay(ps, d.ID)
+				return
+			}
+		}
+		a.sendDisplayList(ps)
+	case "capture.restart", "stream.visibility":
+		ps.capLock.Lock()
+		id := ps.activeDisplayID
+		if pkt.Type == "capture.restart" {
+			if time.Since(ps.lastRestart) < 10*time.Second {
+				ps.capLock.Unlock()
+				return
+			}
+			ps.lastRestart = time.Now()
+		} else {
+			if pkt.Hidden == nil || ps.background == *pkt.Hidden {
+				ps.capLock.Unlock()
+				return
+			}
+			ps.background = *pkt.Hidden
+		}
+		ps.capLock.Unlock()
+		a.switchDisplay(ps, id)
 	case "keyframe.req":
-		RequestScreenKeyframe()
+		ps.requestKeyframe()
 	case "key":
 		if pkt.VK > 0 {
 			InjectKey(pkt.VK, pkt.Down)
@@ -1259,7 +1394,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		}
 	case "mb":
 		if pkt.HasXY {
-			InjectMouseAbsolute(pkt.X, pkt.Y)
+			ps.mouseAbsolute(pkt.X, pkt.Y)
 		}
 		InjectMouseButton(pkt.Btn, pkt.Dn)
 	case "shortcut":

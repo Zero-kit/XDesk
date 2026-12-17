@@ -18,18 +18,26 @@ import (
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/stream"
 )
 
 type Config struct {
-	ServerURL  string
-	Token      string
-	DeviceID   string
-	DeviceName string
-	Quality    string
-	FPSCap     int
+	WaitForPresentation bool
+	AudioEnabled        bool
+	ClipboardEnabled    bool
+	ServerURL           string
+	Token               string
+	DeviceID            string
+	DeviceName          string
+	Quality             string
+	FPSCap              int
 }
 
 type Callbacks struct {
+	OnPCM           func([]int16)
+	OnStreamState   func(quality string, fps, bitrate int, pipeline string)
+	OnDisplay       func(string)
+	OnClipboard     func(string)
 	OnVideoFrame    func(annexB []byte, codec string)
 	OnStatus        func(status string)
 	OnStats         func(statsLine string)
@@ -48,9 +56,9 @@ type signalingMsg struct {
 }
 
 type Session struct {
-	cfg       Config
-	cb        Callbacks
-	sessionID string
+	cfg     Config
+	cb      Callbacks
+	attempt atomic.Pointer[attempt]
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -66,20 +74,25 @@ type Session struct {
 	relayMu sync.Mutex
 	relayWS *websocket.Conn
 
-	quicMu        sync.Mutex
-	quicClient    *qstream.ClientConn
-	quicTimerMu   sync.Mutex
-	quicTimer     *time.Timer
-	quicAuthToken string
-	fallbackOnce  sync.Once
+	quicMu      sync.Mutex
+	quicClient  *qstream.ClientConn
+	quicTimerMu sync.Mutex
+	quicTimer   *time.Timer
 
 	modeMu        sync.RWMutex
 	transportMode string // "quic" | "p2p" | "ws-relay"
 	activeCodec   string
+	hostRates     string
+	pipeline      string
+	rtt           string
+	pingAt        time.Time
 	connected     atomic.Bool
 	gotFirstFrame atomic.Bool
+	hidden        atomic.Bool
 
-	videoSSRC atomic.Uint32
+	nextDisplay atomic.Uint32
+	videoSSRC   atomic.Uint32
+	earlyICE    []webrtc.ICECandidateInit
 
 	p2pTimerMu sync.Mutex
 	p2pTimer   *time.Timer
@@ -88,13 +101,14 @@ type Session struct {
 	byteCounter   atomic.Int64
 	droppedFrames atomic.Int64
 	inputOpen     atomic.Bool
-	ctrlOpen     atomic.Bool
-	inputSent    atomic.Int64
-	rxCount      atomic.Int64
-	lastPtMu     sync.Mutex
-	lastPtX      float64
-	lastPtY      float64
+	ctrlOpen      atomic.Bool
+	inputSent     atomic.Int64
+	rxCount       atomic.Int64
+	lastPtMu      sync.Mutex
+	lastPtX       float64
+	lastPtY       float64
 
+	audio   audioPlayback
 	prefsMu sync.Mutex
 	quality string
 	fpsCap  int
@@ -113,23 +127,20 @@ func randomSessionID() string {
 
 func NewSession(cfg Config, cb Callbacks) *Session {
 	cfg.ServerURL = strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
-	if cfg.Quality == "" {
-		cfg.Quality = "original"
-	}
-	if cfg.FPSCap <= 0 {
-		cfg.FPSCap = 60
-	}
-	return &Session{
-		cfg:           cfg,
-		cb:            cb,
-		sessionID:     randomSessionID(),
+	s := &Session{
+		cfg:   cfg,
+		audio: audioPlayback{enabled: cfg.AudioEnabled, play: cb.OnPCM},
+		cb:    cb,
+
 		transportMode: "p2p",
-		activeCodec:   "H.264",
-		quality:       cfg.Quality,
-		fpsCap:        cfg.FPSCap,
-		mouseAbsCh:    make(chan [2]float64, 1),
-		reconnectCh:   make(chan struct{}, 1),
+
+		quality:     cfg.Quality,
+		fpsCap:      cfg.FPSCap,
+		mouseAbsCh:  make(chan [2]float64, 1),
+		reconnectCh: make(chan struct{}, 1),
 	}
+	s.attempt.Store(newAttempt())
+	return s
 }
 
 func (s *Session) Start(parentCtx context.Context) error {
@@ -161,26 +172,11 @@ func (s *Session) Start(parentCtx context.Context) error {
 	}
 }
 
-func (s *Session) triggerReconnect(statusMsg string) {
-	if s.ctx != nil && s.ctx.Err() != nil {
-		return
-	}
-	if statusMsg != "" && s.cb.OnStatus != nil {
-		s.cb.OnStatus(statusMsg)
-	}
-	select {
-	case s.reconnectCh <- struct{}{}:
-	default:
-	}
-	s.wsMu.Lock()
-	if s.ws != nil {
-		_ = s.ws.Close()
-		s.ws = nil
-	}
-	s.wsMu.Unlock()
-}
-
 func (s *Session) resetAttempt() {
+	s.attempt.Store(newAttempt())
+	s.nextDisplay.Store(0)
+	s.videoSSRC.Store(0)
+	s.audio.reset()
 	s.clearQUICTimer()
 	s.clearP2PTimer()
 
@@ -216,19 +212,30 @@ func (s *Session) resetAttempt() {
 
 	s.connected.Store(false)
 	s.gotFirstFrame.Store(false)
+	s.frameCounter.Store(0)
+
+	s.audio.received.Store(0)
+	s.audio.missing.Store(0)
+	if s.cb.OnDisplay != nil {
+		s.cb.OnDisplay("")
+	}
+	if s.cb.OnStreamState != nil {
+		s.cb.OnStreamState("", 0, 0, "")
+	}
 	if s.cb.OnVideoRotation != nil {
 		s.cb.OnVideoRotation(0)
 	}
 	s.droppedFrames.Store(0)
 	s.inputOpen.Store(false)
 	s.ctrlOpen.Store(false)
-	s.fallbackOnce = sync.Once{}
 
 	s.modeMu.Lock()
 	s.transportMode = "p2p"
+	s.activeCodec = ""
+	s.hostRates, s.pipeline, s.rtt = "", "", ""
+	s.pingAt = time.Time{}
 	s.modeMu.Unlock()
 
-	s.sessionID = randomSessionID()
 	for {
 		select {
 		case <-s.reconnectCh:
@@ -239,6 +246,7 @@ func (s *Session) resetAttempt() {
 }
 
 func (s *Session) runAttempt() error {
+	a := s.attempt.Load()
 	if s.cb.OnStatus != nil {
 		s.cb.OnStatus(fmt.Sprintf("正在连接 %s...", s.cfg.DeviceName))
 	}
@@ -258,11 +266,18 @@ func (s *Session) runAttempt() error {
 		return fmt.Errorf("信令连接失败: %w", err)
 	}
 	s.wsMu.Lock()
+	if !s.live(a) {
+		s.wsMu.Unlock()
+		_ = conn.Close()
+		return nil
+	}
 	s.ws = conn
+	stop := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
+	defer stop()
 	s.wsMu.Unlock()
 
 	for {
-		_, raw, err := conn.ReadMessage()
+		_, raw, err := stream.ReadWS(conn)
 		if err != nil {
 			if s.ctx.Err() != nil {
 				return nil
@@ -278,11 +293,14 @@ func (s *Session) runAttempt() error {
 		if json.Unmarshal(raw, &msg) != nil {
 			continue
 		}
+		if msg.SessionID != "" && msg.SessionID != a.id {
+			continue
+		}
 		switch msg.Type {
 		case "ws.ready":
 			s.sendQUICOffer()
 		case "quic.answer":
-			go s.handleQUICAnswer(msg.Payload)
+			go s.handleQUICAnswer(a, msg.Payload)
 		case "rtc.answer":
 			s.handleAnswer(msg.Payload)
 		case "rtc.ice":
@@ -292,13 +310,13 @@ func (s *Session) runAttempt() error {
 			s.clearP2PTimer()
 			switch msg.Error {
 			case "host_remote_control_disabled":
-				s.triggerReconnect("目标设备未开启被控权限，正在重试...")
+				s.reconnectAttempt(a, "目标设备未开启被控权限，正在重试...")
 				return nil
 			case "target_offline":
-				s.triggerReconnect("设备离线，等待重新上线...")
+				s.reconnectAttempt(a, "设备离线，等待重新上线...")
 				return nil
 			default:
-				s.triggerReconnect("连接异常 (" + msg.Error + ")，正在自动重连...")
+				s.reconnectAttempt(a, "连接异常 ("+msg.Error+")，正在自动重连...")
 				return nil
 			}
 		}
@@ -307,12 +325,13 @@ func (s *Session) runAttempt() error {
 
 func (s *Session) Close() {
 	s.closedOnce.Do(func() {
+		s.audio.set(false)
 		s.clearQUICTimer()
 		s.clearP2PTimer()
 		s.sendSignaling(signalingMsg{
 			Type:      "rtc.hangup",
 			To:        s.cfg.DeviceID,
-			SessionID: s.sessionID,
+			SessionID: s.attempt.Load().id,
 		})
 		if s.cancel != nil {
 			s.cancel()
@@ -351,12 +370,14 @@ func (s *Session) Close() {
 
 func (s *Session) fetchICEServers() []webrtc.ICEServer {
 	fallback := []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}
-	req, err := http.NewRequestWithContext(s.ctx, http.MethodGet, s.cfg.ServerURL+"/api/ice", nil)
+	ctx, cancel := context.WithTimeout(s.ctx, 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.ServerURL+"/api/ice", nil)
 	if err != nil {
 		return fallback
 	}
 	req.Header.Set("Authorization", "Bearer "+s.cfg.Token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := stream.APIClient.Do(req)
 	if err != nil {
 		return fallback
 	}
@@ -400,6 +421,8 @@ func (s *Session) fetchICEServers() []webrtc.ICEServer {
 }
 
 func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
+	a := s.attempt.Load()
+	active := func() bool { return s.live(a) && s.getMode() == "p2p" }
 	m := &webrtc.MediaEngine{}
 	if err := m.RegisterDefaultCodecs(); err != nil {
 		return err
@@ -448,9 +471,15 @@ func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
 		return err
 	}
 	inputDC.OnOpen(func() {
+		if !active() {
+			return
+		}
 		s.inputOpen.Store(true)
 	})
 	inputDC.OnClose(func() {
+		if !active() {
+			return
+		}
 		s.inputOpen.Store(false)
 	})
 
@@ -460,67 +489,97 @@ func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
 		return err
 	}
 	ctrlDC.OnOpen(func() {
+		if !active() {
+			return
+		}
 		s.ctrlOpen.Store(true)
 		s.sendCurrentPrefs()
 	})
 	ctrlDC.OnClose(func() {
+		if !active() {
+			return
+		}
 		s.ctrlOpen.Store(false)
 	})
 	ctrlDC.OnMessage(func(msg webrtc.DataChannelMessage) {
+		if !active() {
+			return
+		}
 		s.rxCount.Add(1)
 		s.handleControlText(msg.Data)
 	})
 
 	s.pcMu.Lock()
+	s.earlyICE = nil
 	s.pc = pc
 	s.inputDC = inputDC
 	s.ctrlDC = ctrlDC
 	s.pcMu.Unlock()
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if !active() {
+			return
+		}
 		if c == nil {
 			return
 		}
 		raw, _ := json.Marshal(c.ToJSON())
-		s.sendSignaling(signalingMsg{
+		a.sendRTC(signalingMsg{
 			Type:      "rtc.ice",
 			To:        s.cfg.DeviceID,
-			SessionID: s.sessionID,
+			SessionID: a.id,
 			Payload:   raw,
-		})
+		}, s.sendSignaling)
 	})
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		if !active() {
+			return
+		}
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
 			s.clearP2PTimer()
 			s.connected.Store(true)
-			if s.cb.OnStatus != nil {
+			a.watch.start(time.Now())
+			if s.gotFirstFrame.Load() && s.cb.OnStatus != nil && !s.cfg.WaitForPresentation {
 				s.cb.OnStatus("")
 			}
 		case webrtc.PeerConnectionStateFailed:
 			if s.getMode() == "p2p" {
-				go s.startWSRelay()
+				go s.startWSRelay(a)
 			} else {
-				s.triggerReconnect("连接已中断，正在自动重连...")
+				s.reconnectAttempt(a, "连接已中断，正在自动重连...")
 			}
 		case webrtc.PeerConnectionStateDisconnected:
+			time.AfterFunc(3*time.Second, func() {
+				if active() && pc.ConnectionState() == webrtc.PeerConnectionStateDisconnected {
+					s.startWSRelay(a)
+				}
+			})
 			if s.getMode() == "p2p" && s.cb.OnStatus != nil {
+				a.watch.mu.Lock()
+				a.watch.presented = false
+				a.watch.mu.Unlock()
 				s.cb.OnStatus("WebRTC 网络波动，正在重连...")
 			}
 		}
 	})
 
 	pc.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		if !active() {
+			return
+		}
 		if track.Kind() == webrtc.RTPCodecTypeVideo {
-			go s.readVideoTrack(pc, track)
+			go s.readVideoTrack(pc, track, active)
+		} else if track.Kind() == webrtc.RTPCodecTypeAudio && strings.EqualFold(track.Codec().MimeType, webrtc.MimeTypeOpus) {
+			go s.readOpus(track, active)
 		}
 	})
 
 	return nil
 }
 
-func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackRemote) {
+func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackRemote, active func() bool) {
 	ssrc := uint32(track.SSRC())
 	s.videoSSRC.Store(ssrc)
 
@@ -543,7 +602,7 @@ func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackR
 			case <-s.ctx.Done():
 				return
 			case <-t.C:
-				if s.gotFirstFrame.Load() {
+				if !active() || s.gotFirstFrame.Load() {
 					return
 				}
 				_ = pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
@@ -559,6 +618,9 @@ func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackR
 		if err != nil {
 			return
 		}
+		if !active() {
+			return
+		}
 		frames, needPLI := asm.Push(pkt, time.Now())
 		if asm.droppedFrames != s.droppedFrames.Load() {
 			s.droppedFrames.Store(asm.droppedFrames)
@@ -568,11 +630,12 @@ func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackR
 			_ = pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
 		}
 		for _, frameCopy := range frames {
-			wasFirst := s.gotFirstFrame.Swap(true)
+			s.gotFirstFrame.Store(true)
 			s.frameCounter.Add(1)
 			s.byteCounter.Add(int64(len(frameCopy)))
-			if !wasFirst && s.cb.OnStatus != nil {
-				s.cb.OnStatus("")
+			s.attempt.Load().watch.packet(time.Now())
+			if !s.cfg.WaitForPresentation {
+				s.presented()
 			}
 			if s.cb.OnVideoFrame != nil {
 				s.cb.OnVideoFrame(frameCopy, codecLabel)
@@ -581,8 +644,12 @@ func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackR
 	}
 }
 
-func (s *Session) sendOffer() error {
+func (s *Session) sendOffer(a *attempt) error {
 	s.pcMu.Lock()
+	if !s.live(a) {
+		s.pcMu.Unlock()
+		return nil
+	}
 	pc := s.pc
 	s.pcMu.Unlock()
 	if pc == nil {
@@ -596,20 +663,20 @@ func (s *Session) sendOffer() error {
 		return err
 	}
 	raw, _ := json.Marshal(offer)
-	s.sendSignaling(signalingMsg{
+	a.sendRTC(signalingMsg{
 		Type:      "rtc.offer",
 		To:        s.cfg.DeviceID,
-		SessionID: s.sessionID,
+		SessionID: a.id,
 		Payload:   raw,
-	})
+	}, s.sendSignaling)
 
 	s.p2pTimerMu.Lock()
 	if s.p2pTimer != nil {
 		s.p2pTimer.Stop()
 	}
 	s.p2pTimer = time.AfterFunc(5*time.Second, func() {
-		if !s.connected.Load() && s.getMode() == "p2p" {
-			go s.startWSRelay()
+		if s.live(a) && !s.connected.Load() && s.getMode() == "p2p" {
+			go s.startWSRelay(a)
 		}
 	})
 	s.p2pTimerMu.Unlock()
@@ -627,8 +694,15 @@ func (s *Session) handleAnswer(payload json.RawMessage) {
 	s.pcMu.Lock()
 	pc := s.pc
 	s.pcMu.Unlock()
-	if pc != nil {
-		_ = pc.SetRemoteDescription(ans)
+	if pc != nil && pc.SetRemoteDescription(ans) == nil {
+		s.pcMu.Lock()
+		if s.pc == pc {
+			for _, c := range s.earlyICE {
+				_ = pc.AddICECandidate(c)
+			}
+			s.earlyICE = nil
+		}
+		s.pcMu.Unlock()
 	}
 }
 
@@ -642,6 +716,13 @@ func (s *Session) handleICE(payload json.RawMessage) {
 	}
 	s.pcMu.Lock()
 	pc := s.pc
+	if pc != nil && pc.RemoteDescription() == nil {
+		if len(s.earlyICE) < 64 {
+			s.earlyICE = append(s.earlyICE, cand)
+		}
+		s.pcMu.Unlock()
+		return
+	}
 	s.pcMu.Unlock()
 	if pc != nil {
 		_ = pc.AddICECandidate(cand)
@@ -667,16 +748,13 @@ func (s *Session) clearQUICTimer() {
 }
 
 func (s *Session) sendQUICOffer() {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	token := hex.EncodeToString(b[:])
-	s.quicAuthToken = token
-
-	raw, _ := json.Marshal(map[string]string{"auth_token": token})
+	a := s.attempt.Load()
+	token := a.token
+	raw, _ := json.Marshal(map[string]any{"auth_token": token, "opus_datagrams": s.cb.OnPCM != nil, "audio_enabled": s.audio.on()})
 	s.sendSignaling(signalingMsg{
 		Type:      "quic.offer",
 		To:        s.cfg.DeviceID,
-		SessionID: s.sessionID,
+		SessionID: a.id,
 		Payload:   raw,
 	})
 
@@ -685,24 +763,32 @@ func (s *Session) sendQUICOffer() {
 		s.quicTimer.Stop()
 	}
 	s.quicTimer = time.AfterFunc(1800*time.Millisecond, func() {
-		s.fallbackToWebRTC()
+		if a.decided.CompareAndSwap(false, true) {
+			s.fallbackToWebRTC(a)
+		}
 	})
 	s.quicTimerMu.Unlock()
 }
 
-func (s *Session) fallbackToWebRTC() {
-	s.fallbackOnce.Do(func() {
+func (s *Session) fallbackToWebRTC(a *attempt) {
+	a.rtcOnce.Do(func() {
+		if !s.live(a) {
+			return
+		}
 		s.clearQUICTimer()
 		if s.ctx.Err() != nil || s.connected.Load() || s.getMode() == "quic" {
 			return
 		}
-		if err := s.sendOffer(); err != nil && s.cb.OnError != nil {
+		if err := s.sendOffer(a); err != nil && s.cb.OnError != nil {
 			s.cb.OnError(err.Error())
 		}
 	})
 }
 
-func (s *Session) handleQUICAnswer(payload json.RawMessage) {
+func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
+	if !s.live(a) || !a.decided.CompareAndSwap(false, true) {
+		return
+	}
 	s.clearQUICTimer()
 	if s.ctx.Err() != nil || s.getMode() == "quic" {
 		return
@@ -711,12 +797,14 @@ func (s *Session) handleQUICAnswer(payload json.RawMessage) {
 		Endpoints  []string `json:"endpoints"`
 		CertSHA256 string   `json:"cert_sha256"`
 		AuthToken  string   `json:"auth_token"`
+		Opus       bool     `json:"opus_datagrams"`
 	}
-	if json.Unmarshal(payload, &ans) != nil || len(ans.Endpoints) == 0 || ans.CertSHA256 == "" || ans.AuthToken != s.quicAuthToken {
-		s.fallbackToWebRTC()
+	if json.Unmarshal(payload, &ans) != nil || len(ans.Endpoints) == 0 || ans.CertSHA256 == "" || ans.AuthToken != a.token || !supportsQUICAudio(s.audio.on(), ans.Opus) {
+		s.fallbackToWebRTC(a)
 		return
 	}
 
+	a.legacyAudio.Store(!ans.Opus)
 	dialCtx, dialCancel := context.WithTimeout(s.ctx, 2500*time.Millisecond)
 	cc, err := qstream.DialHappyEyeballs(
 		dialCtx,
@@ -724,30 +812,42 @@ func (s *Session) handleQUICAnswer(payload json.RawMessage) {
 		ans.CertSHA256,
 		ans.AuthToken,
 		func(frame []byte, codec string) {
-			wasFirst := s.gotFirstFrame.Swap(true)
+			if !s.live(a) {
+				return
+			}
+			s.gotFirstFrame.Store(true)
 			s.frameCounter.Add(1)
 			s.byteCounter.Add(int64(len(frame)))
 			s.modeMu.Lock()
 			s.activeCodec = codec
 			s.modeMu.Unlock()
-			if !wasFirst && s.cb.OnStatus != nil {
-				s.cb.OnStatus("")
+			s.attempt.Load().watch.packet(time.Now())
+			if !s.cfg.WaitForPresentation {
+				s.presented()
 			}
 			if s.cb.OnVideoFrame != nil {
 				s.cb.OnVideoFrame(frame, codec)
 			}
 		},
+		func(seq uint16, p []byte) {
+			if s.live(a) {
+				s.audio.sequenced(seq, p)
+			}
+		},
 		func(data []byte) {
+			if !s.live(a) {
+				return
+			}
 			s.rxCount.Add(1)
 			s.handleControlText(data)
 		},
 		func(_ error) {
-			s.triggerReconnect("QUIC 连接已断开，正在自动重连...")
+			s.reconnectAttempt(a, "QUIC 连接已断开，正在自动重连...")
 		},
 	)
 	dialCancel()
 	if err != nil {
-		s.fallbackToWebRTC()
+		s.fallbackToWebRTC(a)
 		return
 	}
 	if s.ctx.Err() != nil {
@@ -756,10 +856,20 @@ func (s *Session) handleQUICAnswer(payload json.RawMessage) {
 	}
 
 	s.quicMu.Lock()
+	if !s.live(a) {
+		s.quicMu.Unlock()
+		cc.Close()
+		return
+	}
 	s.quicClient = cc
 	s.quicMu.Unlock()
 
 	s.pcMu.Lock()
+	if !s.live(a) {
+		s.pcMu.Unlock()
+		cc.Close()
+		return
+	}
 	if s.pc != nil {
 		_ = s.pc.Close()
 		s.pc = nil
@@ -767,14 +877,15 @@ func (s *Session) handleQUICAnswer(payload json.RawMessage) {
 	s.inputDC = nil
 	s.ctrlDC = nil
 	s.pcMu.Unlock()
-
 	s.modeMu.Lock()
+	if !s.live(a) {
+		s.modeMu.Unlock()
+		return
+	}
 	s.transportMode = "quic"
 	s.modeMu.Unlock()
 	s.connected.Store(true)
-	if s.cb.OnStatus != nil {
-		s.cb.OnStatus("")
-	}
+	a.watch.start(time.Now())
 	s.sendCurrentPrefs()
 }
 
@@ -784,24 +895,36 @@ func (s *Session) getMode() string {
 	return s.transportMode
 }
 
-func (s *Session) startWSRelay() {
+func (s *Session) startWSRelay(a *attempt) {
 	s.modeMu.Lock()
-	if s.transportMode == "ws-relay" {
+	if !s.live(a) || s.transportMode != "p2p" {
 		s.modeMu.Unlock()
 		return
 	}
+	a.watch.reset()
 	s.transportMode = "ws-relay"
 	s.modeMu.Unlock()
 
 	s.clearP2PTimer()
 	s.pcMu.Lock()
-	if s.pc != nil {
-		_ = s.pc.Close()
-		s.pc = nil
+	if !s.live(a) {
+		s.pcMu.Unlock()
+		return
 	}
+	pc := s.pc
+	s.pc = nil
 	s.inputDC = nil
 	s.ctrlDC = nil
+	s.connected.Store(false)
+	s.gotFirstFrame.Store(false)
 	s.pcMu.Unlock()
+	if pc != nil {
+		_ = pc.Close()
+	}
+	if !s.live(a) {
+		return
+	}
+	s.audio.reset()
 
 	if s.cb.OnStatus != nil {
 		s.cb.OnStatus("P2P 受限，已切换同端口中继...")
@@ -810,31 +933,41 @@ func (s *Session) startWSRelay() {
 	wsBase := strings.Replace(s.cfg.ServerURL, "https://", "wss://", 1)
 	wsBase = strings.Replace(wsBase, "http://", "ws://", 1)
 	relayURL := fmt.Sprintf("%s/ws/relay?token=%s&session_id=%s&role=controller",
-		wsBase, url.QueryEscape(s.cfg.Token), url.QueryEscape(s.sessionID))
+		wsBase, url.QueryEscape(s.cfg.Token), url.QueryEscape(a.id))
 
 	conn, _, err := websocket.DefaultDialer.DialContext(s.ctx, relayURL, nil)
 	if err != nil {
-		s.triggerReconnect("中继连接失败，正在自动重连...")
+		s.reconnectAttempt(a, "中继连接失败，正在自动重连...")
 		return
 	}
 
 	s.relayMu.Lock()
+	if !s.live(a) {
+		s.relayMu.Unlock()
+		_ = conn.Close()
+		return
+	}
 	s.relayWS = conn
 	s.relayMu.Unlock()
 
 	s.sendSignaling(signalingMsg{
 		Type:      "relay.request",
 		To:        s.cfg.DeviceID,
-		SessionID: s.sessionID,
+		SessionID: a.id,
 	})
 	s.sendCurrentPrefs()
+	a.watch.start(time.Now())
+	relayReady := false
 
 	for {
-		_, data, err := conn.ReadMessage()
+		_, data, err := stream.ReadWS(conn)
 		if err != nil {
 			if s.ctx.Err() == nil {
-				s.triggerReconnect("单端口中继已断开，正在自动重连...")
+				s.reconnectAttempt(a, "单端口中继已断开，正在自动重连...")
 			}
+			return
+		}
+		if !s.live(a) {
 			return
 		}
 		if len(data) < 2 {
@@ -845,19 +978,34 @@ func (s *Session) startWSRelay() {
 			if len(data) <= 6 {
 				continue
 			}
+			// The first preference packet can precede the host joining the relay.
+			if !relayReady {
+				relayReady = true
+				s.sendCurrentPrefs()
+			}
+			codec := "H.264"
+			if data[1]&2 != 0 {
+				codec = "H.265"
+			}
+			s.modeMu.Lock()
+			s.activeCodec = codec
+			s.modeMu.Unlock()
 			payload := data[6:]
 			frameCopy := make([]byte, len(payload))
 			copy(frameCopy, payload)
 			s.connected.Store(true)
-			wasFirst := s.gotFirstFrame.Swap(true)
+			s.gotFirstFrame.Store(true)
 			s.frameCounter.Add(1)
 			s.byteCounter.Add(int64(len(frameCopy)))
-			if !wasFirst && s.cb.OnStatus != nil {
-				s.cb.OnStatus("")
+			s.attempt.Load().watch.packet(time.Now())
+			if !s.cfg.WaitForPresentation {
+				s.presented()
 			}
 			if s.cb.OnVideoFrame != nil {
-				s.cb.OnVideoFrame(frameCopy, "H.264")
+				s.cb.OnVideoFrame(frameCopy, codec)
 			}
+		case 0x02:
+			s.audio.packet(data[1:])
 		case 0x03:
 			s.rxCount.Add(1)
 			s.handleControlText(data[1:])
@@ -867,6 +1015,20 @@ func (s *Session) startWSRelay() {
 
 func (s *Session) handleControlText(raw []byte) {
 	var pkt struct {
+		TS          int64  `json:"ts"`
+		AudioFailed bool   `json:"audio_failed"`
+		Capture     *int   `json:"capture_fps"`
+		Send        *int   `json:"send_fps"`
+		Quality     string `json:"quality"`
+		FPS         int    `json:"fps_cap"`
+		Bitrate     int    `json:"bitrate_kbps"`
+		Pipeline    string `json:"pipeline"`
+		ActiveID    uint32 `json:"active_id"`
+		Displays    []struct {
+			ID   uint32 `json:"id"`
+			Name string `json:"name"`
+		} `json:"displays"`
+		Text    string `json:"text"`
 		Type    string `json:"type"`
 		Status  string `json:"status"`
 		Error   string `json:"error"`
@@ -874,6 +1036,66 @@ func (s *Session) handleControlText(raw []byte) {
 		Degrees int    `json:"degrees"`
 	}
 	if json.Unmarshal(raw, &pkt) != nil {
+		return
+	}
+	if pkt.Type == "relay.pong" {
+		s.modeMu.Lock()
+		if !s.pingAt.IsZero() && pkt.TS == s.pingAt.UnixMilli() {
+			s.rtt = fmt.Sprintf(" · RTT %d ms", time.Since(s.pingAt).Milliseconds())
+		}
+		s.modeMu.Unlock()
+		return
+	}
+	if pkt.Type == "stream.metrics" {
+		rates := ""
+		if pkt.AudioFailed {
+			rates = " · 远端音频不可用"
+		}
+		if pkt.Capture != nil {
+			rates += fmt.Sprintf(" · 采集 %d FPS", *pkt.Capture)
+		}
+		if pkt.Send != nil {
+			rates += fmt.Sprintf(" · 发送 %d FPS", *pkt.Send)
+		}
+		s.modeMu.Lock()
+		s.hostRates = rates
+		s.modeMu.Unlock()
+		return
+	}
+	if pkt.Type == "stream.state" {
+		w := &s.attempt.Load().watch
+		w.mu.Lock()
+		w.demandOnly = strings.Contains(pkt.Pipeline, "ddagrab")
+		w.failed = pkt.Error != ""
+		w.mu.Unlock()
+	}
+	if pkt.Type == "stream.state" && s.cb.OnStreamState != nil {
+		s.modeMu.Lock()
+		s.pipeline = pkt.Pipeline
+		s.hostRates = ""
+		s.modeMu.Unlock()
+		s.cb.OnStreamState(pkt.Quality, pkt.FPS, pkt.Bitrate, pkt.Pipeline)
+		return
+	}
+	if pkt.Type == "displays.list" && s.cb.OnDisplay != nil {
+		name := ""
+		s.nextDisplay.Store(0)
+		for i, d := range pkt.Displays {
+			if d.ID == pkt.ActiveID {
+				name = d.Name
+				if len(pkt.Displays) > 1 {
+					s.nextDisplay.Store(pkt.Displays[(i+1)%len(pkt.Displays)].ID)
+				}
+				break
+			}
+		}
+		s.cb.OnDisplay(name)
+		return
+	}
+	if pkt.Type == "clipboard.text" {
+		if s.cfg.ClipboardEnabled && s.cb.OnClipboard != nil && pkt.Text != "" && !strings.ContainsRune(pkt.Text, 0) {
+			s.cb.OnClipboard(pkt.Text)
+		}
 		return
 	}
 	if pkt.Type == "cursor.shape" && pkt.Shape != "" {
@@ -904,8 +1126,11 @@ func (s *Session) handleControlText(raw []byte) {
 func (s *Session) sendSignaling(msg signalingMsg) {
 	s.wsMu.Lock()
 	defer s.wsMu.Unlock()
-	if s.ws != nil {
-		_ = s.ws.WriteJSON(msg)
+	if s.ws != nil && msg.SessionID == s.attempt.Load().id {
+		_ = s.ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if err := s.ws.WriteJSON(msg); err != nil {
+			_ = s.ws.Close()
+		}
 	}
 }
 
@@ -930,6 +1155,7 @@ func (s *Session) sendInputPacket(v any) {
 			pkt := make([]byte, 1+len(raw))
 			pkt[0] = 0x04
 			copy(pkt[1:], raw)
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if conn.WriteMessage(websocket.BinaryMessage, pkt) == nil {
 				s.inputSent.Add(1)
 			}
@@ -954,10 +1180,10 @@ func (s *Session) sendInputPacket(v any) {
 	}
 }
 
-func (s *Session) sendControlPacket(v any) {
+func (s *Session) sendControlPacket(v any) bool {
 	raw, err := json.Marshal(v)
 	if err != nil {
-		return
+		return false
 	}
 	if s.getMode() == "quic" {
 		s.quicMu.Lock()
@@ -965,22 +1191,25 @@ func (s *Session) sendControlPacket(v any) {
 		s.quicMu.Unlock()
 		if qc != nil && qc.SendCtrl(raw) == nil {
 			s.inputSent.Add(1)
+			return true
 		}
-		return
+		return false
 	}
 	if s.getMode() == "ws-relay" {
 		s.relayMu.Lock()
+		defer s.relayMu.Unlock()
 		conn := s.relayWS
 		if conn != nil {
 			pkt := make([]byte, 1+len(raw))
 			pkt[0] = 0x03
 			copy(pkt[1:], raw)
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if conn.WriteMessage(websocket.BinaryMessage, pkt) == nil {
 				s.inputSent.Add(1)
+				return true
 			}
 		}
-		s.relayMu.Unlock()
-		return
+		return false
 	}
 	s.pcMu.Lock()
 	dc := s.ctrlDC
@@ -988,11 +1217,23 @@ func (s *Session) sendControlPacket(v any) {
 	if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
 		if dc.SendText(string(raw)) == nil {
 			s.inputSent.Add(1)
+			return true
 		}
 	}
+	return false
 }
 
+func (s *Session) SendClipboard(text string) bool {
+	return s.cfg.ClipboardEnabled && text != "" && s.sendControlPacket(map[string]string{"type": "clipboard.text", "text": text})
+}
+
+func (s *Session) sendVisibility() {
+	s.sendControlPacket(map[string]any{"type": "stream.visibility", "hidden": s.hidden.Load()})
+}
 func (s *Session) sendCurrentPrefs() {
+	if s.hidden.Load() {
+		s.sendVisibility()
+	}
 	s.prefsMu.Lock()
 	q := s.quality
 	fps := s.fpsCap
@@ -1083,19 +1324,23 @@ func (s *Session) SendStreamPrefs(quality string, fpsCap int) {
 	fps := s.fpsCap
 	s.prefsMu.Unlock()
 
-	bitrate := 35000
-	switch q {
-	case "balanced":
-		bitrate = 15000
-	case "eco":
-		bitrate = 5000
+	bitrate := stream.PresetBitrate(q)
+	if bitrate == 0 && fps <= 0 {
+		s.sendAudioPrefs()
+		return
 	}
 	s.sendControlPacket(map[string]any{
-		"type":         "stream.prefs",
-		"quality":      q,
-		"fps_cap":      fps,
-		"bitrate_kbps": bitrate,
+		"type":          "stream.prefs",
+		"quality":       q,
+		"fps_cap":       fps,
+		"bitrate_kbps":  bitrate,
+		"audio_enabled": s.audio.on(),
 	})
+}
+
+func (s *Session) CycleDisplay() bool {
+	id := s.nextDisplay.Load()
+	return id != 0 && s.sendControlPacket(map[string]any{"type": "display.select", "display_id": id})
 }
 
 func (s *Session) SendShortcut(combo string) {
@@ -1103,7 +1348,7 @@ func (s *Session) SendShortcut(combo string) {
 }
 
 func (s *Session) RequestKeyframe() {
-	if s.getMode() == "quic" {
+	if s.getMode() != "p2p" || s.videoSSRC.Load() == 0 {
 		s.sendControlPacket(map[string]any{"type": "keyframe.req"})
 		return
 	}
@@ -1120,18 +1365,34 @@ func (s *Session) RequestKeyframe() {
 }
 
 func (s *Session) statsLoop() {
+	var total uint64
+	last := time.Now()
 	t := time.NewTicker(1 * time.Second)
 	defer t.Stop()
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
-		case <-t.C:
+		case now := <-t.C:
+			dt := now.Sub(last).Seconds()
+			last = now
+			s.watchVideo(now)
+			if dt <= 0 {
+				continue
+			}
+			if !s.gotFirstFrame.Load() {
+				total += uint64(s.byteCounter.Swap(0)) + s.audio.bytes.Swap(0)
+				continue
+			}
 			frames := s.frameCounter.Swap(0)
 			bytes := s.byteCounter.Swap(0)
-			mbps := float64(bytes*8) / 1_000_000.0
+			kbps := float64(bytes*8) / dt / 1000
+			rate := fmt.Sprintf("%.1f kbps", kbps)
+			if kbps >= 1000 {
+				rate = fmt.Sprintf("%.2f Mbps", kbps/1000)
+			}
 			s.modeMu.RLock()
-			modeLabel := "P2P"
+			modeLabel := "WebRTC"
 			switch s.transportMode {
 			case "quic":
 				modeLabel = "QUIC"
@@ -1139,11 +1400,33 @@ func (s *Session) statsLoop() {
 				modeLabel = "WS中继"
 			}
 			codec := s.activeCodec
+			rates, pipeline, rtt := s.hostRates, s.pipeline, s.rtt
 			s.modeMu.RUnlock()
+			audioBytes := s.audio.bytes.Swap(0)
+			total += uint64(bytes) + audioBytes
+			received, missing := s.audio.received.Swap(0), s.audio.missing.Swap(0)
+			s.modeMu.Lock()
+			s.pingAt = time.Now()
+			stamp := s.pingAt.UnixMilli()
+			s.rtt = ""
+			s.modeMu.Unlock()
+			s.sendControlPacket(map[string]any{"type": "relay.ping", "ts": stamp})
 			if s.cb.OnStats != nil {
-				statsLine := fmt.Sprintf("%s · %d FPS · %.1f Mbps · %s · 原生硬解", modeLabel, frames, mbps, codec)
+				statsLine := fmt.Sprintf("%s · %.0f FPS · 视频 %s · %s", modeLabel, float64(frames)/dt, rate, codec)
 				if dropped := s.droppedFrames.Load(); dropped > 0 {
 					statsLine = fmt.Sprintf("%s · 丢帧:%d", statsLine, dropped)
+				}
+				statsLine += fmt.Sprintf(" · 媒体 %.1f kbps · 累计 %.2f MiB", float64(uint64(bytes)+audioBytes)*8/dt/1000, float64(total)/(1<<20)) + rates + rtt
+				if s.audio.on() {
+					statsLine += fmt.Sprintf(" · 音频 %.1f kbps", float64(audioBytes)*8/dt/1000)
+					if received+missing > 0 {
+						statsLine += fmt.Sprintf(" · 音频丢包 %.1f%%", float64(missing)*100/float64(received+missing))
+					}
+				} else {
+					statsLine += " · 静音"
+				}
+				if pipeline != "" {
+					statsLine += " · " + pipeline
 				}
 				s.cb.OnStats(statsLine)
 			}

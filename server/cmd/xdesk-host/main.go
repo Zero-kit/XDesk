@@ -37,6 +37,9 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if os.Getenv("XDESK_PARENT_PIPE") == "1" {
+		go func() { var b [1]byte; _, _ = os.Stdin.Read(b[:]); stop() }()
+	}
 
 	if *ppid > 0 && runtime.GOOS != "windows" {
 		go func(expected int) {

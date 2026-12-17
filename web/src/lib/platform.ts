@@ -80,3 +80,11 @@ export async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>
     return null;
   }
 }
+
+export async function invokeTauriStrict<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauriRuntime()) {
+    throw new Error("非桌面端运行环境");
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  return await invoke<T>(cmd, args);
+}

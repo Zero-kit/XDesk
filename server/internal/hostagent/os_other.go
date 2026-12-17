@@ -3,6 +3,7 @@
 package hostagent
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math"
@@ -277,4 +278,56 @@ func ReadClipboardText() string {
 		}
 	}
 	return ""
+}
+
+func clipboardImageCommand(ctx context.Context, write bool) *exec.Cmd {
+	if os.Getenv("WAYLAND_DISPLAY") != "" {
+		if write {
+			if p, err := exec.LookPath("wl-copy"); err == nil {
+				return exec.CommandContext(ctx, p, "--type", "image/png")
+			}
+		} else {
+			if p, err := exec.LookPath("wl-paste"); err == nil {
+				return exec.CommandContext(ctx, p, "--no-newline", "--type", "image/png")
+			}
+		}
+	}
+	if p, err := exec.LookPath("xclip"); err == nil {
+		if write {
+			return exec.CommandContext(ctx, p, "-selection", "clipboard", "-t", "image/png", "-i")
+		}
+		return exec.CommandContext(ctx, p, "-selection", "clipboard", "-t", "image/png", "-o")
+	}
+	return nil
+}
+
+func ReadClipboardImagePNG() ([]byte, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := clipboardImageCommand(ctx, false)
+	if cmd == nil {
+		return nil, false
+	}
+	out, err := cmd.Output()
+	if err != nil || len(out) == 0 || len(out) > clipboardImageMaxBytes {
+		return nil, false
+	}
+	if len(out) < 8 || string(out[:8]) != "\x89PNG\r\n\x1a\n" {
+		return nil, false
+	}
+	return out, true
+}
+
+func WriteClipboardImagePNG(pngBytes []byte) bool {
+	if len(pngBytes) == 0 || len(pngBytes) > clipboardImageMaxBytes {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := clipboardImageCommand(ctx, true)
+	if cmd == nil {
+		return false
+	}
+	cmd.Stdin = bytes.NewReader(pngBytes)
+	return cmd.Run() == nil
 }

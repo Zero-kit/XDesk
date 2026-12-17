@@ -29,6 +29,7 @@ var (
 	procIsHungAppWindow     = user32.NewProc("IsHungAppWindow")
 	procGetIconInfo         = user32.NewProc("GetIconInfo")
 	procSendInput           = user32.NewProc("SendInput")
+	procMapVirtualKeyW      = user32.NewProc("MapVirtualKeyW")
 	procLockWorkStation     = user32.NewProc("LockWorkStation")
 	procGetSystemMetrics    = user32.NewProc("GetSystemMetrics")
 	procEnumDisplaySettings = user32.NewProc("EnumDisplaySettingsW")
@@ -38,8 +39,9 @@ var (
 	procOpenClipboard       = user32.NewProc("OpenClipboard")
 	procCloseClipboard      = user32.NewProc("CloseClipboard")
 	procEmptyClipboard      = user32.NewProc("EmptyClipboard")
-	procGetClipboardData    = user32.NewProc("GetClipboardData")
-	procSetClipboardData    = user32.NewProc("SetClipboardData")
+	procGetClipboardData         = user32.NewProc("GetClipboardData")
+	procSetClipboardData         = user32.NewProc("SetClipboardData")
+	procRegisterClipboardFormatW = user32.NewProc("RegisterClipboardFormatW")
 	procCreateCompatibleDC  = gdi32.NewProc("CreateCompatibleDC")
 	procDeleteDC            = gdi32.NewProc("DeleteDC")
 	procDeleteObject        = gdi32.NewProc("DeleteObject")
@@ -94,11 +96,16 @@ const (
 	mouseEventLeftUp   = 0x0004
 	mouseEventRightDn  = 0x0008
 	mouseEventRightUp  = 0x0010
-	mouseEventMidDown  = 0x0020
-	mouseEventMidUp    = 0x0040
-	mouseEventWheel    = 0x0800
-	mouseEventAbsolute = 0x8000
-	keyeventfKeyup     = 0x0002
+	mouseEventMidDown    = 0x0020
+	mouseEventMidUp      = 0x0040
+	mouseEventXDown      = 0x0080
+	mouseEventXUp        = 0x0100
+	mouseEventWheel      = 0x0800
+	mouseEventAbsolute   = 0x8000
+	xButton1             = 0x0001
+	xButton2             = 0x0002
+	keyeventfExtendedKey = 0x0001
+	keyeventfKeyup       = 0x0002
 )
 
 type point struct {
@@ -291,6 +298,7 @@ func InjectMouseRelative(dx, dy int) {
 
 func InjectMouseButton(button int, down bool) {
 	var flags uint32
+	var mouseData uint32
 	switch button {
 	case 0:
 		if down {
@@ -310,12 +318,29 @@ func InjectMouseButton(button int, down bool) {
 		} else {
 			flags = mouseEventRightUp
 		}
+	case 3:
+		mouseData = xButton1
+		if down {
+			flags = mouseEventXDown
+		} else {
+			flags = mouseEventXUp
+		}
+	case 4:
+		mouseData = xButton2
+		if down {
+			flags = mouseEventXDown
+		} else {
+			flags = mouseEventXUp
+		}
 	default:
 		return
 	}
 	in := mouseInputStruct{
 		Type: inputMouse,
-		Mi:   mouseInput{DwFlags: flags},
+		Mi: mouseInput{
+			MouseData: mouseData,
+			DwFlags:   flags,
+		},
 	}
 	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 }
@@ -331,15 +356,34 @@ func InjectMouseWheel(delta int) {
 	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 }
 
+func isExtendedVK(vk uint16) bool {
+	switch vk {
+	case 0x21, 0x22, 0x23, 0x24, // PageUp, PageDown, End, Home
+		0x25, 0x26, 0x27, 0x28, // Arrow keys
+		0x2C, 0x2D, 0x2E, // PrintScreen, Insert, Delete
+		0x5B, 0x5C, 0x5D, // LWin, RWin, Apps
+		0x6F,       // Numpad Divide
+		0x90,       // NumLock
+		0xA3, 0xA5: // RControl, RMenu
+		return true
+	}
+	return false
+}
+
 func InjectKey(vk uint16, down bool) {
 	var flags uint32
 	if !down {
 		flags = keyeventfKeyup
 	}
+	if isExtendedVK(vk) {
+		flags |= keyeventfExtendedKey
+	}
+	scan, _, _ := procMapVirtualKeyW.Call(uintptr(vk), 0)
 	in := keybdInputStruct{
 		Type: inputKeyboard,
 		Ki: keybdInput{
 			WVk:     vk,
+			WScan:   uint16(scan),
 			DwFlags: flags,
 		},
 	}
@@ -672,4 +716,89 @@ func ReadClipboardText() string {
 		n++
 	}
 	return string(utf16.Decode(u16[:n]))
+}
+
+func pngClipboardFormat() uintptr {
+	name, _ := syscall.UTF16PtrFromString("PNG")
+	fmtID, _, _ := procRegisterClipboardFormatW.Call(uintptr(unsafe.Pointer(name)))
+	return fmtID
+}
+
+func ReadClipboardImagePNG() ([]byte, bool) {
+	fmtID := pngClipboardFormat()
+	if fmtID == 0 {
+		return nil, false
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
+		return nil, false
+	}
+	defer procCloseClipboard.Call()
+	hMem, _, _ := procGetClipboardData.Call(fmtID)
+	if hMem == 0 {
+		return nil, false
+	}
+	size, _, _ := procGlobalSize.Call(hMem)
+	if size == 0 || size > clipboardImageMaxBytes {
+		return nil, false
+	}
+	ptr, _, _ := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		return nil, false
+	}
+	defer procGlobalUnlock.Call(hMem)
+	src := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), int(size))
+	out := make([]byte, len(src))
+	copy(out, src)
+	if len(out) < 8 || string(out[:8]) != "\x89PNG\r\n\x1a\n" {
+		return nil, false
+	}
+	return out, true
+}
+
+func WriteClipboardImagePNG(pngBytes []byte) bool {
+	if len(pngBytes) == 0 || len(pngBytes) > clipboardImageMaxBytes {
+		return false
+	}
+	fmtID := pngClipboardFormat()
+	if fmtID == 0 {
+		return false
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	class, _ := syscall.UTF16PtrFromString("STATIC")
+	const hwndMessage = ^uintptr(2)
+	hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(class)), 0, 0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
+	if hwnd == 0 {
+		return false
+	}
+	defer procDestroyWindow.Call(hwnd)
+	if r, _, _ := procOpenClipboard.Call(hwnd); r == 0 {
+		return false
+	}
+	defer procCloseClipboard.Call()
+
+	hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, uintptr(len(pngBytes)))
+	if hMem == 0 {
+		return false
+	}
+	ptr, _, _ := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		procGlobalFree.Call(hMem)
+		return false
+	}
+	dst := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), len(pngBytes))
+	copy(dst, pngBytes)
+	procGlobalUnlock.Call(hMem)
+
+	if ok, _, _ := procEmptyClipboard.Call(); ok == 0 {
+		procGlobalFree.Call(hMem)
+		return false
+	}
+	if r, _, _ := procSetClipboardData.Call(fmtID, hMem); r == 0 {
+		procGlobalFree.Call(hMem)
+		return false
+	}
+	return true
 }

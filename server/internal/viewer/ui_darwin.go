@@ -130,6 +130,10 @@ func SetNativeCursorShape(shape string) {
 	C.xdesk_viewer_set_cursor_shape(cShape)
 }
 
+func SetNativeVideoRotation(degrees int) {
+	C.xdesk_viewer_set_rotation(C.int(degrees))
+}
+
 func RunNativeUI(title string, s *Session) {
 	uiMu.Lock()
 	uiSession = s

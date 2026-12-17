@@ -185,11 +185,14 @@ func flushCompleteNALUsCodec(buf []byte, track SampleWriter, dur time.Duration, 
 }
 
 func lastStartCodeIndex(buf []byte) int {
-	for i := len(buf) - 4; i >= 0; i-- {
-		if buf[i] == 0x00 && buf[i+1] == 0x00 && buf[i+2] == 0x00 && buf[i+3] == 0x01 {
+	for i := len(buf) - 3; i >= 0; i-- {
+		if i+3 < len(buf) && buf[i] == 0x00 && buf[i+1] == 0x00 && buf[i+2] == 0x00 && buf[i+3] == 0x01 {
 			return i
 		}
 		if buf[i] == 0x00 && buf[i+1] == 0x00 && buf[i+2] == 0x01 {
+			if i > 0 && buf[i-1] == 0x00 {
+				return i - 1
+			}
 			return i
 		}
 	}

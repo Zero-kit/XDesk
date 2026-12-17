@@ -78,6 +78,8 @@ type peerSession struct {
 var (
 	captureStatusMu sync.RWMutex
 	captureStatusFn func(status, detail string)
+	videoRotationMu sync.RWMutex
+	videoRotationFn func(degrees int)
 )
 
 func setCaptureStatusReporter(fn func(status, detail string)) {
@@ -93,6 +95,22 @@ func ReportCaptureStatus(status, detail string) {
 	captureStatusMu.RUnlock()
 	if fn != nil {
 		fn(status, detail)
+	}
+}
+
+func setVideoRotationReporter(fn func(degrees int)) {
+	videoRotationMu.Lock()
+	videoRotationFn = fn
+	videoRotationMu.Unlock()
+}
+
+// ReportVideoRotation notifies the active viewer how many clockwise degrees to rotate the video layer.
+func ReportVideoRotation(degrees int) {
+	videoRotationMu.RLock()
+	fn := videoRotationFn
+	videoRotationMu.RUnlock()
+	if fn != nil {
+		fn(degrees)
 	}
 }
 
@@ -864,6 +882,7 @@ func (a *Agent) closePeer(peerID string) {
 		SetActiveDisplay(0)
 		if remaining == 0 {
 			setCaptureStatusReporter(nil)
+			setVideoRotationReporter(nil)
 			ResetInputState()
 			if a.cfg.PrivacyScreen {
 				SetLocalAudioMuted(false)
@@ -959,6 +978,13 @@ func (a *Agent) switchDisplay(ps *peerSession, displayID uint32) {
 			"type":   "host.status",
 			"status": status,
 			"error":  detail,
+		})
+		a.sendCtrlJSON(ps, payload)
+	})
+	setVideoRotationReporter(func(degrees int) {
+		payload, _ := json.Marshal(map[string]any{
+			"type":    "video.rotation",
+			"degrees": degrees,
 		})
 		a.sendCtrlJSON(ps, payload)
 	})

@@ -8,6 +8,8 @@ func SetNativeStatus(_, _ string) {}
 
 func SetNativeCursorShape(_ string) {}
 
+func SetNativeVideoRotation(_ int) {}
+
 func RunNativeUI(_ string, s *Session) {
 	if s != nil {
 		s.Close()

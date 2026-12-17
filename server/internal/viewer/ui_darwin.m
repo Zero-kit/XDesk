@@ -107,19 +107,20 @@ static uint16_t macKeyCodeToWindowsVK(unsigned short kc) {
 }
 @end
 
-@interface XDeskHudBar : NSView
-@property (nonatomic, strong) NSTrackingArea *hudTrackingArea;
+@interface XDeskTitleBar : NSView
+@property (nonatomic, strong) NSTrackingArea *barTrackingArea;
+@property (nonatomic, copy) void (^onAppearanceChange)(void);
 @end
 
-@implementation XDeskHudBar
+@implementation XDeskTitleBar
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
-    if (self.hudTrackingArea) {
-        [self removeTrackingArea:self.hudTrackingArea];
+    if (self.barTrackingArea) {
+        [self removeTrackingArea:self.barTrackingArea];
     }
     NSTrackingAreaOptions opts = NSTrackingCursorUpdate | NSTrackingActiveAlways | NSTrackingInVisibleRect;
-    self.hudTrackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds options:opts owner:self userInfo:nil];
-    [self addTrackingArea:self.hudTrackingArea];
+    self.barTrackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds options:opts owner:self userInfo:nil];
+    [self addTrackingArea:self.barTrackingArea];
 }
 - (void)resetCursorRects {
     [self addCursorRect:self.bounds cursor:[NSCursor arrowCursor]];
@@ -127,8 +128,20 @@ static uint16_t macKeyCodeToWindowsVK(unsigned short kc) {
 - (void)cursorUpdate:(NSEvent *)event {
     [[NSCursor arrowCursor] set];
 }
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    if (self.onAppearanceChange) {
+        self.onAppearanceChange();
+    }
+}
+- (void)mouseDown:(NSEvent *)event {
+    if (event.clickCount == 2) {
+        [self.window zoom:nil];
+        return;
+    }
+    [self.window performWindowDragWithEvent:event];
+}
 - (void)mouseMoved:(NSEvent *)event {}
-- (void)mouseDown:(NSEvent *)event {}
 - (void)mouseUp:(NSEvent *)event {}
 - (void)rightMouseDown:(NSEvent *)event {}
 - (void)rightMouseUp:(NSEvent *)event {}
@@ -149,6 +162,8 @@ static NSCursor *cursorForRemoteShape(NSString *shape) {
 }
 
 @interface XDeskVideoView : NSView
+@property (nonatomic, strong) CALayer *videoLayer;
+@property (nonatomic, assign) int videoRotation;
 @property (nonatomic, assign) VTDecompressionSessionRef vtSession;
 @property (nonatomic, assign) CVPixelBufferRef latestPixelBuffer;
 @property (nonatomic, assign) CFTimeInterval lastKeyframeReqTime;
@@ -168,6 +183,8 @@ static NSCursor *cursorForRemoteShape(NSString *shape) {
 @property (nonatomic, assign) BOOL pointerInside;
 - (void)enqueueAnnexB:(NSData *)data isHEVC:(BOOL)isHEVC;
 - (void)applyRemoteCursorShape:(NSString *)shape;
+- (void)applyVideoRotation:(int)degrees;
+- (void)updateVideoLayerLayout;
 @end
 
 static void xdeskVTDecodeCallback(
@@ -187,7 +204,7 @@ static void xdeskVTDecodeCallback(
     dispatch_async(dispatch_get_main_queue(), ^{
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        view.layer.contents = (__bridge id)surface;
+        view.videoLayer.contents = (__bridge id)surface;
         [CATransaction commit];
         if (view.latestPixelBuffer) {
             CVPixelBufferRelease(view.latestPixelBuffer);
@@ -204,12 +221,17 @@ static void xdeskVTDecodeCallback(
         self.wantsLayer = YES;
         self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
         CALayer *layer = self.layer;
-        layer.contentsGravity = kCAGravityResizeAspect;
-        layer.magnificationFilter = kCAFilterLinear;
-        layer.minificationFilter = kCAFilterLinear;
         CGColorRef bg = CGColorCreateGenericRGB(0.027, 0.035, 0.055, 1.0);
         layer.backgroundColor = bg;
         CGColorRelease(bg);
+
+        CALayer *vLayer = [CALayer layer];
+        vLayer.contentsGravity = kCAGravityResize;
+        vLayer.magnificationFilter = kCAFilterLinear;
+        vLayer.minificationFilter = kCAFilterLinear;
+        [layer insertSublayer:vLayer atIndex:0];
+        _videoLayer = vLayer;
+
         _decodeQueue = dispatch_queue_create("io.xdesk.viewer.decode", DISPATCH_QUEUE_SERIAL);
         _remoteCursor = [NSCursor arrowCursor];
         _awaitingIDR = YES;
@@ -323,12 +345,56 @@ static void xdeskVTDecodeCallback(
     }
 }
 
+- (void)layout {
+    [super layout];
+    [self updateVideoLayerLayout];
+}
+
+- (void)applyVideoRotation:(int)degrees {
+    int norm = ((degrees % 360) + 360) % 360;
+    if (norm != 90 && norm != 180 && norm != 270) {
+        norm = 0;
+    }
+    self.videoRotation = norm;
+    [self updateVideoLayerLayout];
+}
+
+- (void)updateVideoLayerLayout {
+    NSRect b = self.bounds;
+    if (b.size.width <= 0 || b.size.height <= 0 || !self.videoLayer) return;
+    BOOL swap = (self.videoRotation == 90 || self.videoRotation == 270);
+    double dispW = swap ? (double)self.videoHeight : (double)self.videoWidth;
+    double dispH = swap ? (double)self.videoWidth : (double)self.videoHeight;
+    NSRect vr = b;
+    if (dispW > 0 && dispH > 0) {
+        double viewRatio = b.size.width / b.size.height;
+        double vidRatio = dispW / dispH;
+        if (viewRatio > vidRatio) {
+            double w = b.size.height * vidRatio;
+            vr = NSMakeRect(b.origin.x + (b.size.width - w) * 0.5, b.origin.y, w, b.size.height);
+        } else {
+            double h = b.size.width / vidRatio;
+            vr = NSMakeRect(b.origin.x, b.origin.y + (b.size.height - h) * 0.5, b.size.width, h);
+        }
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.videoLayer.position = CGPointMake(NSMidX(vr), NSMidY(vr));
+    self.videoLayer.bounds = swap ? CGRectMake(0, 0, vr.size.height, vr.size.width) : CGRectMake(0, 0, vr.size.width, vr.size.height);
+    CGFloat rad = -(CGFloat)self.videoRotation * (M_PI / 180.0);
+    self.videoLayer.transform = CATransform3DMakeRotation(rad, 0, 0, 1);
+    [CATransaction commit];
+}
+
 - (NSPoint)normalizedPointForEvent:(NSEvent *)event {
     NSRect b = self.bounds;
     NSRect vr = b;
-    if (self.videoWidth > 0 && self.videoHeight > 0 && b.size.width > 0 && b.size.height > 0) {
+    BOOL swap = (self.videoRotation == 90 || self.videoRotation == 270);
+    double dispW = swap ? (double)self.videoHeight : (double)self.videoWidth;
+    double dispH = swap ? (double)self.videoWidth : (double)self.videoHeight;
+    if (dispW > 0 && dispH > 0 && b.size.width > 0 && b.size.height > 0) {
         double viewRatio = b.size.width / b.size.height;
-        double vidRatio = (double)self.videoWidth / (double)self.videoHeight;
+        double vidRatio = dispW / dispH;
         if (viewRatio > vidRatio) {
             double w = b.size.height * vidRatio;
             vr = NSMakeRect(b.origin.x + (b.size.width - w) * 0.5, b.origin.y, w, b.size.height);
@@ -563,6 +629,7 @@ static void xdeskVTDecodeCallback(
                 dispatch_async(dispatch_get_main_queue(), ^{
                     self.videoWidth = dims.width;
                     self.videoHeight = dims.height;
+                    [self updateVideoLayerLayout];
                 });
             }
         }
@@ -659,59 +726,187 @@ static void xdeskVTDecodeCallback(
 @interface XDeskViewerController : NSObject <NSWindowDelegate>
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, strong) XDeskVideoView *videoView;
-@property (nonatomic, strong) XDeskHudBar *hudBar;
-@property (nonatomic, strong) XDeskHudBar *collapsedPill;
+@property (nonatomic, strong) XDeskTitleBar *titleBar;
+@property (nonatomic, strong) NSView *titleSeparator;
+@property (nonatomic, strong) NSView *leftGroup;
+@property (nonatomic, strong) NSView *rightGroup;
+@property (nonatomic, strong) NSTextField *devLabel;
+@property (nonatomic, strong) NSView *tabPill;
+@property (nonatomic, strong) NSTextField *tabLabel;
+@property (nonatomic, strong) NSView *statusDot;
+@property (nonatomic, strong) NSTextField *hudLabel;
+@property (nonatomic, strong) NSView *qualityTrack;
+@property (nonatomic, strong) NSView *fpsTrack;
 @property (nonatomic, strong) NSMutableArray<NSButton *> *qualityButtons;
 @property (nonatomic, strong) NSMutableArray<NSButton *> *fpsButtons;
-@property (nonatomic, strong) XDeskPassthroughBox *hudPill;
-@property (nonatomic, strong) NSTextField *hudLabel;
+@property (nonatomic, strong) NSMutableArray<NSButton *> *actionButtons;
+@property (nonatomic, strong) NSButton *disconnectButton;
 @property (nonatomic, strong) XDeskPassthroughBox *statusBanner;
 @property (nonatomic, strong) NSTextField *statusLabel;
 @property (nonatomic, copy) NSString *currentQuality;
 @property (nonatomic, assign) int currentFPS;
 @end
 
-static void styleHudButton(NSButton *btn, BOOL active, BOOL danger) {
+static BOOL isDarkAppearance(void) {
+    if (@available(macOS 10.14, *)) {
+        NSAppearanceName best = [[NSApp effectiveAppearance] bestMatchFromAppearancesWithNames:@[
+            NSAppearanceNameAqua,
+            NSAppearanceNameDarkAqua,
+        ]];
+        return [best isEqualToString:NSAppearanceNameDarkAqua];
+    }
+    return NO;
+}
+
+static void styleSegmentButton(NSButton *btn, BOOL active, BOOL dark) {
     btn.wantsLayer = YES;
     btn.bordered = NO;
-    btn.layer.cornerRadius = 5.0;
-    if (danger) {
-        CGColorRef bg = CGColorCreateGenericRGB(0.65, 0.16, 0.18, 0.90);
+    btn.layer.cornerRadius = 4.5;
+    NSColor *fg = nil;
+    if (active) {
+        CGColorRef bg = dark
+            ? CGColorCreateGenericRGB(0.980, 0.980, 0.980, 1.0)  // #FAFAFA
+            : CGColorCreateGenericRGB(0.094, 0.094, 0.106, 1.0); // #18181B
         btn.layer.backgroundColor = bg;
         CGColorRelease(bg);
-        btn.attributedTitle = [[NSAttributedString alloc] initWithString:btn.title attributes:@{
-            NSForegroundColorAttributeName: [NSColor whiteColor],
-            NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium],
-        }];
-    } else if (active) {
-        CGColorRef bg = CGColorCreateGenericRGB(0.95, 0.96, 0.98, 0.95);
-        btn.layer.backgroundColor = bg;
-        CGColorRelease(bg);
-        btn.attributedTitle = [[NSAttributedString alloc] initWithString:btn.title attributes:@{
-            NSForegroundColorAttributeName: [NSColor colorWithRed:0.06 green:0.08 blue:0.12 alpha:1.0],
-            NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold],
-        }];
+        fg = dark
+            ? [NSColor colorWithSRGBRed:0.035 green:0.035 blue:0.043 alpha:1.0]
+            : [NSColor whiteColor];
     } else {
-        CGColorRef bg = CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.08);
-        btn.layer.backgroundColor = bg;
-        CGColorRelease(bg);
-        btn.attributedTitle = [[NSAttributedString alloc] initWithString:btn.title attributes:@{
-            NSForegroundColorAttributeName: [NSColor colorWithWhite:0.90 alpha:1.0],
-            NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium],
-        }];
+        btn.layer.backgroundColor = [NSColor clearColor].CGColor;
+        fg = dark
+            ? [NSColor colorWithSRGBRed:0.631 green:0.631 blue:0.667 alpha:1.0]  // #A1A1AA
+            : [NSColor colorWithSRGBRed:0.322 green:0.322 blue:0.357 alpha:1.0]; // #52525B
     }
+    btn.attributedTitle = [[NSAttributedString alloc] initWithString:btn.title attributes:@{
+        NSForegroundColorAttributeName: fg,
+        NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:(active ? NSFontWeightSemibold : NSFontWeightMedium)],
+    }];
+}
+
+static void styleActionButton(NSButton *btn, BOOL danger, BOOL dark) {
+    btn.wantsLayer = YES;
+    btn.bordered = NO;
+    btn.layer.cornerRadius = 5.5;
+    btn.layer.borderWidth = 1.0;
+    NSColor *fg = nil;
+    if (danger) {
+        CGColorRef bg = dark
+            ? CGColorCreateGenericRGB(0.863, 0.149, 0.149, 0.20)
+            : CGColorCreateGenericRGB(0.996, 0.949, 0.949, 1.0); // #FEF2F2
+        CGColorRef bd = dark
+            ? CGColorCreateGenericRGB(0.973, 0.443, 0.443, 0.30)
+            : CGColorCreateGenericRGB(0.996, 0.792, 0.792, 1.0); // #FECACA
+        btn.layer.backgroundColor = bg;
+        btn.layer.borderColor = bd;
+        CGColorRelease(bg);
+        CGColorRelease(bd);
+        fg = dark
+            ? [NSColor colorWithSRGBRed:0.988 green:0.647 blue:0.647 alpha:1.0]  // #FCA5A5
+            : [NSColor colorWithSRGBRed:0.863 green:0.149 blue:0.149 alpha:1.0]; // #DC2626
+    } else {
+        CGColorRef bg = dark
+            ? CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.08)
+            : CGColorCreateGenericRGB(1.0, 1.0, 1.0, 1.0);
+        CGColorRef bd = dark
+            ? CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.12)
+            : CGColorCreateGenericRGB(0.894, 0.894, 0.906, 1.0); // #E4E4E7
+        btn.layer.backgroundColor = bg;
+        btn.layer.borderColor = bd;
+        CGColorRelease(bg);
+        CGColorRelease(bd);
+        fg = dark
+            ? [NSColor colorWithSRGBRed:0.894 green:0.894 blue:0.906 alpha:1.0]  // #E4E4E7
+            : [NSColor colorWithSRGBRed:0.153 green:0.153 blue:0.165 alpha:1.0]; // #27272A
+    }
+    btn.attributedTitle = [[NSAttributedString alloc] initWithString:btn.title attributes:@{
+        NSForegroundColorAttributeName: fg,
+        NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium],
+    }];
 }
 
 @implementation XDeskViewerController
+- (void)applyTitleBarTheme {
+    BOOL dark = isDarkAppearance();
+    if (self.titleBar) {
+        CGColorRef barBg = dark
+            ? CGColorCreateGenericRGB(0.078, 0.086, 0.106, 1.0) // #14161B
+            : CGColorCreateGenericRGB(0.957, 0.957, 0.961, 1.0); // #F4F4F5
+        self.titleBar.layer.backgroundColor = barBg;
+        CGColorRelease(barBg);
+    }
+    if (self.titleSeparator) {
+        CGColorRef sep = dark
+            ? CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.10)
+            : CGColorCreateGenericRGB(0.894, 0.894, 0.906, 1.0); // #E4E4E7
+        self.titleSeparator.layer.backgroundColor = sep;
+        CGColorRelease(sep);
+    }
+    if (self.devLabel) {
+        self.devLabel.textColor = dark
+            ? [NSColor colorWithSRGBRed:0.980 green:0.980 blue:0.980 alpha:1.0]
+            : [NSColor colorWithSRGBRed:0.094 green:0.094 blue:0.106 alpha:1.0];
+    }
+    if (self.tabPill) {
+        CGColorRef tabBg = dark
+            ? CGColorCreateGenericRGB(0.122, 0.137, 0.169, 1.0) // #1F232B
+            : CGColorCreateGenericRGB(1.0, 1.0, 1.0, 1.0);
+        CGColorRef tabBd = dark
+            ? CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.12)
+            : CGColorCreateGenericRGB(0.894, 0.894, 0.906, 1.0);
+        self.tabPill.layer.backgroundColor = tabBg;
+        self.tabPill.layer.borderColor = tabBd;
+        CGColorRelease(tabBg);
+        CGColorRelease(tabBd);
+    }
+    if (self.tabLabel) {
+        self.tabLabel.textColor = dark
+            ? [NSColor colorWithSRGBRed:0.980 green:0.980 blue:0.980 alpha:1.0]
+            : [NSColor colorWithSRGBRed:0.094 green:0.094 blue:0.106 alpha:1.0];
+    }
+    if (self.hudLabel) {
+        self.hudLabel.textColor = dark
+            ? [NSColor colorWithSRGBRed:0.631 green:0.631 blue:0.667 alpha:1.0]
+            : [NSColor colorWithSRGBRed:0.322 green:0.322 blue:0.357 alpha:1.0];
+    }
+    CGColorRef trackBg = dark
+        ? CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.08)
+        : CGColorCreateGenericRGB(0.894, 0.894, 0.906, 1.0); // #E4E4E7
+    if (self.qualityTrack) self.qualityTrack.layer.backgroundColor = trackBg;
+    if (self.fpsTrack) self.fpsTrack.layer.backgroundColor = trackBg;
+    CGColorRelease(trackBg);
+
+    [self refreshHudSelections];
+    for (NSButton *btn in self.actionButtons) {
+        styleActionButton(btn, NO, dark);
+    }
+    if (self.disconnectButton) {
+        styleActionButton(self.disconnectButton, YES, dark);
+    }
+}
+
 - (void)refreshHudSelections {
+    BOOL dark = isDarkAppearance();
     NSArray<NSString *> *qualKeys = @[@"eco", @"balanced", @"original"];
     for (NSUInteger i = 0; i < self.qualityButtons.count && i < qualKeys.count; i++) {
-        styleHudButton(self.qualityButtons[i], [self.currentQuality isEqualToString:qualKeys[i]], NO);
+        styleSegmentButton(self.qualityButtons[i], [self.currentQuality isEqualToString:qualKeys[i]], dark);
     }
     int fpsVals[3] = {60, 120, 144};
     for (NSUInteger i = 0; i < self.fpsButtons.count && i < 3; i++) {
-        styleHudButton(self.fpsButtons[i], self.currentFPS == fpsVals[i], NO);
+        styleSegmentButton(self.fpsButtons[i], self.currentFPS == fpsVals[i], dark);
     }
+}
+
+- (void)windowWillEnterFullScreen:(NSNotification *)notification {
+    NSRect f = self.leftGroup.frame;
+    f.origin.x = 16.0;
+    self.leftGroup.frame = f;
+}
+
+- (void)windowWillExitFullScreen:(NSNotification *)notification {
+    NSRect f = self.leftGroup.frame;
+    f.origin.x = 78.0;
+    self.leftGroup.frame = f;
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
@@ -726,54 +921,49 @@ static void styleHudButton(NSButton *btn, BOOL active, BOOL danger) {
     self.currentQuality = @"original";
     [self refreshHudSelections];
     xdeskViewerOnPrefs((char *)"original", self.currentFPS);
+    [self.window makeFirstResponder:self.videoView];
 }
 - (void)selectQualityBalanced:(id)sender {
     self.currentQuality = @"balanced";
     [self refreshHudSelections];
     xdeskViewerOnPrefs((char *)"balanced", self.currentFPS);
+    [self.window makeFirstResponder:self.videoView];
 }
 - (void)selectQualityEco:(id)sender {
     self.currentQuality = @"eco";
     [self refreshHudSelections];
     xdeskViewerOnPrefs((char *)"eco", self.currentFPS);
+    [self.window makeFirstResponder:self.videoView];
 }
 - (void)selectFPS60:(id)sender {
     self.currentFPS = 60;
     [self refreshHudSelections];
     xdeskViewerOnPrefs((char *)self.currentQuality.UTF8String, 60);
+    [self.window makeFirstResponder:self.videoView];
 }
 - (void)selectFPS120:(id)sender {
     self.currentFPS = 120;
     [self refreshHudSelections];
     xdeskViewerOnPrefs((char *)self.currentQuality.UTF8String, 120);
+    [self.window makeFirstResponder:self.videoView];
 }
 - (void)selectFPS144:(id)sender {
     self.currentFPS = 144;
     [self refreshHudSelections];
     xdeskViewerOnPrefs((char *)self.currentQuality.UTF8String, 144);
+    [self.window makeFirstResponder:self.videoView];
 }
 - (void)sendCtrlAltDel:(id)sender {
     xdeskViewerOnShortcut((char *)"Ctrl+Alt+Del");
+    [self.window makeFirstResponder:self.videoView];
 }
 - (void)toggleMetrics:(id)sender {
-    self.hudPill.hidden = !self.hudPill.hidden;
+    BOOL hide = !self.hudLabel.hidden;
+    self.hudLabel.hidden = hide;
+    self.statusDot.hidden = hide;
 }
 - (void)toggleFullscreen:(id)sender {
     [self.window toggleFullScreen:nil];
-}
-- (void)collapseHud:(id)sender {
-    self.hudBar.hidden = YES;
-    self.collapsedPill.hidden = NO;
-    [self.window makeFirstResponder:self.videoView];
-}
-- (void)expandHud:(id)sender {
-    self.hudBar.hidden = NO;
-    self.collapsedPill.hidden = YES;
-    [self.window makeFirstResponder:self.videoView];
-}
-- (void)toggleHud:(id)sender {
-    if (self.hudBar.hidden) [self expandHud:sender];
-    else [self collapseHud:sender];
 }
 @end
 
@@ -790,13 +980,12 @@ static NSTextField *makeHudTextField(NSString *text, CGFloat size, NSColor *colo
     return tf;
 }
 
-static NSButton *makeHudBtn(NSString *title, NSRect frame, id target, SEL action, BOOL active, BOOL danger) {
+static NSButton *makeChromeBtn(NSString *title, NSRect frame, id target, SEL action) {
     NSButton *btn = [[NSButton alloc] initWithFrame:frame];
     btn.title = title;
     btn.target = target;
     btn.action = action;
     btn.focusRingType = NSFocusRingTypeNone;
-    styleHudButton(btn, active, danger);
     return btn;
 }
 
@@ -827,6 +1016,7 @@ void xdesk_viewer_run(const char *title) {
         gController.currentFPS = 60;
         gController.qualityButtons = [NSMutableArray array];
         gController.fpsButtons = [NSMutableArray array];
+        gController.actionButtons = [NSMutableArray array];
 
         NSMenu *menubar = [NSMenu new];
         NSMenuItem *appMenuItem = [NSMenuItem new];
@@ -856,123 +1046,149 @@ void xdesk_viewer_run(const char *title) {
         NSMenu *actMenu = [[NSMenu alloc] initWithTitle:@"操作"];
         [[actMenu addItemWithTitle:@"发送 Ctrl+Alt+Del" action:@selector(sendCtrlAltDel:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:@"切换全屏" action:@selector(toggleFullscreen:) keyEquivalent:@"f"] setTarget:gController];
-        [[actMenu addItemWithTitle:@"显示/隐藏悬浮工具栏" action:@selector(toggleHud:) keyEquivalent:@"h"] setTarget:gController];
         [[actMenu addItemWithTitle:@"显示/隐藏性能指标" action:@selector(toggleMetrics:) keyEquivalent:@"o"] setTarget:gController];
         [actItem setSubmenu:actMenu];
 
         [NSApp setMainMenu:menubar];
 
-        NSRect rect = NSMakeRect(0, 0, 1280, 800);
-        NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+        CGFloat titleBarH = 40.0;
+        NSRect rect = NSMakeRect(0, 0, 1280, 800 + titleBarH);
+        NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView;
         NSWindow *win = [[NSWindow alloc] initWithContentRect:rect styleMask:mask backing:NSBackingStoreBuffered defer:NO];
-        win.title = title ? [NSString stringWithUTF8String:title] : @"XDesk 原生串流";
-        win.minSize = NSMakeSize(640, 400);
+        win.title = title ? [NSString stringWithUTF8String:title] : @"XDesk";
+        win.titleVisibility = NSWindowTitleHidden;
+        win.titlebarAppearsTransparent = YES;
+        win.minSize = NSMakeSize(920, 520);
         win.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
         win.acceptsMouseMovedEvents = YES;
         win.delegate = gController;
         [win center];
         gController.window = win;
 
-        XDeskVideoView *videoView = [[XDeskVideoView alloc] initWithFrame:rect];
+        NSView *rootView = [[NSView alloc] initWithFrame:rect];
+        rootView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        win.contentView = rootView;
+
+        XDeskVideoView *videoView = [[XDeskVideoView alloc] initWithFrame:NSMakeRect(0, 0, rect.size.width, rect.size.height - titleBarH)];
         videoView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         gController.videoView = videoView;
-        win.contentView = videoView;
+        [rootView addSubview:videoView];
 
-        // UU-style top-center floating HUD bar (648 x 38)
-        CGFloat hudW = 648.0;
-        CGFloat hudH = 38.0;
-        XDeskHudBar *hudBar = [[XDeskHudBar alloc] initWithFrame:NSMakeRect((rect.size.width - hudW) * 0.5, rect.size.height - hudH - 12.0, hudW, hudH)];
-        hudBar.wantsLayer = YES;
-        CGColorRef hudBg = CGColorCreateGenericRGB(0.06, 0.08, 0.12, 0.88);
-        CGColorRef hudBorder = CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.14);
-        hudBar.layer.backgroundColor = hudBg;
-        hudBar.layer.borderColor = hudBorder;
-        hudBar.layer.borderWidth = 1.0;
-        hudBar.layer.cornerRadius = 10.0;
-        CGColorRelease(hudBg);
-        CGColorRelease(hudBorder);
-        hudBar.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin;
+        // Custom integrated 40px titlebar (UU layout + XDesk Web zinc palette)
+        XDeskTitleBar *titleBar = [[XDeskTitleBar alloc] initWithFrame:NSMakeRect(0, rect.size.height - titleBarH, rect.size.width, titleBarH)];
+        titleBar.wantsLayer = YES;
+        titleBar.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+        titleBar.onAppearanceChange = ^{
+            if (gController) [gController applyTitleBarTheme];
+        };
+        gController.titleBar = titleBar;
 
-        NSView *dot = [[NSView alloc] initWithFrame:NSMakeRect(12, 15, 8, 8)];
-        dot.wantsLayer = YES;
-        CGColorRef dotColor = CGColorCreateGenericRGB(0.16, 0.78, 0.45, 1.0);
-        dot.layer.backgroundColor = dotColor;
-        CGColorRelease(dotColor);
-        dot.layer.cornerRadius = 4.0;
-        [hudBar addSubview:dot];
+        NSView *sep = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, rect.size.width, 1.0)];
+        sep.wantsLayer = YES;
+        sep.autoresizingMask = NSViewWidthSizable | NSViewMaxYMargin;
+        [titleBar addSubview:sep];
+        gController.titleSeparator = sep;
+
+        // Left group: device name + "主显示器" tab pill + green dot + live telemetry
+        NSView *leftGroup = [[NSView alloc] initWithFrame:NSMakeRect(78, 0, 500, titleBarH)];
+        leftGroup.autoresizingMask = NSViewMaxXMargin;
+        gController.leftGroup = leftGroup;
 
         NSString *shortName = title ? [NSString stringWithUTF8String:title] : @"XDesk";
         shortName = [shortName stringByReplacingOccurrencesOfString:@"XDesk — " withString:@""];
         shortName = [shortName stringByReplacingOccurrencesOfString:@" (原生硬解)" withString:@""];
-        NSTextField *devLbl = makeHudTextField(shortName, 11.5, [NSColor whiteColor]);
+
+        NSTextField *devLbl = [NSTextField labelWithString:shortName];
+        devLbl.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightSemibold];
         devLbl.lineBreakMode = NSLineBreakByTruncatingTail;
-        devLbl.frame = NSMakeRect(24, 11, 88, 16);
-        [hudBar addSubview:devLbl];
+        devLbl.bordered = NO;
+        devLbl.editable = NO;
+        devLbl.selectable = NO;
+        devLbl.backgroundColor = [NSColor clearColor];
+        NSSize devFit = [devLbl sizeThatFits:NSMakeSize(120, 20)];
+        CGFloat devW = MIN(MAX(devFit.width + 2.0, 44.0), 116.0);
+        devLbl.frame = NSMakeRect(0, 12, devW, 16);
+        [leftGroup addSubview:devLbl];
+        gController.devLabel = devLbl;
 
-        NSButton *bEco = makeHudBtn(@"省流", NSMakeRect(118, 7, 42, 24), gController, @selector(selectQualityEco:), NO, NO);
-        NSButton *bBal = makeHudBtn(@"均衡", NSMakeRect(164, 7, 42, 24), gController, @selector(selectQualityBalanced:), NO, NO);
-        NSButton *bOrg = makeHudBtn(@"原画", NSMakeRect(210, 7, 42, 24), gController, @selector(selectQualityOriginal:), YES, NO);
-        [gController.qualityButtons addObjectsFromArray:@[bEco, bBal, bOrg]];
-        [hudBar addSubview:bEco];
-        [hudBar addSubview:bBal];
-        [hudBar addSubview:bOrg];
+        CGFloat tabX = devW + 10.0;
+        NSView *tabPill = [[NSView alloc] initWithFrame:NSMakeRect(tabX, 7, 72, 26)];
+        tabPill.wantsLayer = YES;
+        tabPill.layer.cornerRadius = 6.0;
+        tabPill.layer.borderWidth = 1.0;
+        NSTextField *tabLbl = [NSTextField labelWithString:@"主显示器"];
+        tabLbl.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+        tabLbl.alignment = NSTextAlignmentCenter;
+        tabLbl.bordered = NO;
+        tabLbl.editable = NO;
+        tabLbl.selectable = NO;
+        tabLbl.backgroundColor = [NSColor clearColor];
+        tabLbl.frame = NSMakeRect(4, 5, 64, 16);
+        [tabPill addSubview:tabLbl];
+        [leftGroup addSubview:tabPill];
+        gController.tabPill = tabPill;
+        gController.tabLabel = tabLbl;
 
-        NSButton *b60 = makeHudBtn(@"60", NSMakeRect(262, 7, 34, 24), gController, @selector(selectFPS60:), YES, NO);
-        NSButton *b120 = makeHudBtn(@"120", NSMakeRect(300, 7, 38, 24), gController, @selector(selectFPS120:), NO, NO);
-        NSButton *b144 = makeHudBtn(@"144", NSMakeRect(342, 7, 38, 24), gController, @selector(selectFPS144:), NO, NO);
-        [gController.fpsButtons addObjectsFromArray:@[b60, b120, b144]];
-        [hudBar addSubview:b60];
-        [hudBar addSubview:b120];
-        [hudBar addSubview:b144];
+        CGFloat dotX = tabX + 72.0 + 12.0;
+        NSView *dot = [[NSView alloc] initWithFrame:NSMakeRect(dotX, 16.5, 7, 7)];
+        dot.wantsLayer = YES;
+        CGColorRef dotColor = CGColorCreateGenericRGB(0.063, 0.725, 0.506, 1.0); // #10B981
+        dot.layer.backgroundColor = dotColor;
+        CGColorRelease(dotColor);
+        dot.layer.cornerRadius = 3.5;
+        [leftGroup addSubview:dot];
+        gController.statusDot = dot;
 
-        NSButton *bCad = makeHudBtn(@"Ctrl+Alt+Del", NSMakeRect(390, 7, 86, 24), gController, @selector(sendCtrlAltDel:), NO, NO);
-        NSButton *bFull = makeHudBtn(@"全屏", NSMakeRect(480, 7, 42, 24), gController, @selector(toggleFullscreen:), NO, NO);
-        NSButton *bHide = makeHudBtn(@"收起", NSMakeRect(526, 7, 42, 24), gController, @selector(collapseHud:), NO, NO);
-        NSButton *bDisc = makeHudBtn(@"断开", NSMakeRect(574, 7, 62, 24), gController, @selector(disconnectAndClose:), NO, YES);
-        [hudBar addSubview:bCad];
-        [hudBar addSubview:bFull];
-        [hudBar addSubview:bHide];
-        [hudBar addSubview:bDisc];
-
-        [videoView addSubview:hudBar];
-        gController.hudBar = hudBar;
-
-        // Collapsed top-center pill
-        CGFloat cpW = 92.0;
-        CGFloat cpH = 24.0;
-        XDeskHudBar *collapsedPill = [[XDeskHudBar alloc] initWithFrame:NSMakeRect((rect.size.width - cpW) * 0.5, rect.size.height - cpH - 8.0, cpW, cpH)];
-        collapsedPill.wantsLayer = YES;
-        CGColorRef cpBg = CGColorCreateGenericRGB(0.06, 0.08, 0.12, 0.78);
-        CGColorRef cpBorder = CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.16);
-        collapsedPill.layer.backgroundColor = cpBg;
-        collapsedPill.layer.borderColor = cpBorder;
-        collapsedPill.layer.borderWidth = 1.0;
-        collapsedPill.layer.cornerRadius = 12.0;
-        CGColorRelease(cpBg);
-        CGColorRelease(cpBorder);
-        collapsedPill.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin;
-        collapsedPill.hidden = YES;
-
-        NSButton *bExp = makeHudBtn(@"▾ XDesk", NSMakeRect(4, 2, cpW - 8, 20), gController, @selector(expandHud:), NO, NO);
-        [collapsedPill addSubview:bExp];
-        [videoView addSubview:collapsedPill];
-        gController.collapsedPill = collapsedPill;
-
-        // Click-through bottom-left telemetry pill
-        XDeskPassthroughBox *hudPill = [[XDeskPassthroughBox alloc] initWithFrame:NSMakeRect(16, 16, 360, 28)];
-        hudPill.wantsLayer = YES;
-        CGColorRef pillBg = CGColorCreateGenericRGB(0.06, 0.08, 0.12, 0.82);
-        hudPill.layer.backgroundColor = pillBg;
-        CGColorRelease(pillBg);
-        hudPill.layer.cornerRadius = 14.0;
-        hudPill.autoresizingMask = NSViewMaxXMargin | NSViewMaxYMargin;
-
-        NSTextField *hudLabel = makeHudTextField(@"原生硬解 · 连接中...", 11.5, [NSColor colorWithWhite:0.94 alpha:1.0]);
-        hudLabel.frame = NSMakeRect(12, 6, 336, 16);
-        [hudPill addSubview:hudLabel];
-        [videoView addSubview:hudPill];
-        gController.hudPill = hudPill;
+        NSTextField *hudLabel = makeHudTextField(@"连接中...", 11.0, [NSColor secondaryLabelColor]);
+        hudLabel.frame = NSMakeRect(dotX + 12.0, 12, 250, 16);
+        [leftGroup addSubview:hudLabel];
         gController.hudLabel = hudLabel;
+        [titleBar addSubview:leftGroup];
+
+        // Right group: quality segmented pill + FPS segmented pill + actions
+        CGFloat rightW = 456.0;
+        NSView *rightGroup = [[NSView alloc] initWithFrame:NSMakeRect(rect.size.width - rightW - 12.0, 0, rightW, titleBarH)];
+        rightGroup.autoresizingMask = NSViewMinXMargin;
+        gController.rightGroup = rightGroup;
+
+        NSView *qualTrack = [[NSView alloc] initWithFrame:NSMakeRect(0, 7, 138, 26)];
+        qualTrack.wantsLayer = YES;
+        qualTrack.layer.cornerRadius = 6.0;
+        NSButton *bEco = makeChromeBtn(@"省流", NSMakeRect(3, 3, 42, 20), gController, @selector(selectQualityEco:));
+        NSButton *bBal = makeChromeBtn(@"均衡", NSMakeRect(48, 3, 42, 20), gController, @selector(selectQualityBalanced:));
+        NSButton *bOrg = makeChromeBtn(@"原画", NSMakeRect(93, 3, 42, 20), gController, @selector(selectQualityOriginal:));
+        [gController.qualityButtons addObjectsFromArray:@[bEco, bBal, bOrg]];
+        [qualTrack addSubview:bEco];
+        [qualTrack addSubview:bBal];
+        [qualTrack addSubview:bOrg];
+        [rightGroup addSubview:qualTrack];
+        gController.qualityTrack = qualTrack;
+
+        NSView *fpsTrack = [[NSView alloc] initWithFrame:NSMakeRect(146, 7, 118, 26)];
+        fpsTrack.wantsLayer = YES;
+        fpsTrack.layer.cornerRadius = 6.0;
+        NSButton *b60 = makeChromeBtn(@"60", NSMakeRect(3, 3, 34, 20), gController, @selector(selectFPS60:));
+        NSButton *b120 = makeChromeBtn(@"120", NSMakeRect(40, 3, 37, 20), gController, @selector(selectFPS120:));
+        NSButton *b144 = makeChromeBtn(@"144", NSMakeRect(80, 3, 35, 20), gController, @selector(selectFPS144:));
+        [gController.fpsButtons addObjectsFromArray:@[b60, b120, b144]];
+        [fpsTrack addSubview:b60];
+        [fpsTrack addSubview:b120];
+        [fpsTrack addSubview:b144];
+        [rightGroup addSubview:fpsTrack];
+        gController.fpsTrack = fpsTrack;
+
+        NSButton *bCad = makeChromeBtn(@"Ctrl+Alt+Del", NSMakeRect(272, 7, 84, 26), gController, @selector(sendCtrlAltDel:));
+        NSButton *bFull = makeChromeBtn(@"全屏", NSMakeRect(362, 7, 42, 26), gController, @selector(toggleFullscreen:));
+        NSButton *bDisc = makeChromeBtn(@"断开", NSMakeRect(410, 7, 46, 26), gController, @selector(disconnectAndClose:));
+        [gController.actionButtons addObjectsFromArray:@[bCad, bFull]];
+        gController.disconnectButton = bDisc;
+        [rightGroup addSubview:bCad];
+        [rightGroup addSubview:bFull];
+        [rightGroup addSubview:bDisc];
+        [titleBar addSubview:rightGroup];
+
+        [rootView addSubview:titleBar];
+        [gController applyTitleBarTheme];
 
         // Click-through centered status banner (hidden once frames arrive)
         XDeskPassthroughBox *banner = [[XDeskPassthroughBox alloc] initWithFrame:NSMakeRect(390, 380, 500, 38)];
@@ -1018,11 +1234,8 @@ void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {
             }
         }
         if (hdStr != nil && hdStr.length > 0) {
-            gController.hudLabel.stringValue = hdStr;
-            NSSize fit = [gController.hudLabel sizeThatFits:NSMakeSize(720, 20)];
-            CGFloat pw = fit.width + 26;
-            gController.hudPill.frame = NSMakeRect(16, 16, pw, 28);
-            gController.hudLabel.frame = NSMakeRect(13, 6, fit.width + 4, 16);
+            NSString *clean = [hdStr stringByReplacingOccurrencesOfString:@" · 原生硬解" withString:@""];
+            gController.hudLabel.stringValue = clean;
         }
     });
 }
@@ -1032,6 +1245,14 @@ void xdesk_viewer_set_cursor_shape(const char *shape) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (gController && gController.videoView) {
             [gController.videoView applyRemoteCursorShape:s];
+        }
+    });
+}
+
+void xdesk_viewer_set_rotation(int degrees) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gController && gController.videoView) {
+            [gController.videoView applyVideoRotation:degrees];
         }
     });
 }

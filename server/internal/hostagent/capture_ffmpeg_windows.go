@@ -104,7 +104,7 @@ func buildFFmpegEncoderArgs(fpsStr, gopStr, brStr, bufStr, grab string, isHEVC b
 	amfArgs = func(filterExpr string) []string {
 		args := []string{
 			"-hide_banner", "-loglevel", "warning",
-			"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
+			"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
 			"-filter_complex", filterExpr,
 			"-c:v", codecPrefix + "_amf", "-usage", "ultralowlatency", "-quality", "speed",
 			"-rc", "cbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
@@ -119,7 +119,7 @@ func buildFFmpegEncoderArgs(fpsStr, gopStr, brStr, bufStr, grab string, isHEVC b
 	amfMinArgs = func(filterExpr string) []string {
 		return []string{
 			"-hide_banner", "-loglevel", "warning",
-			"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
+			"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
 			"-filter_complex", filterExpr,
 			"-c:v", codecPrefix + "_amf", "-rc", "cbr",
 			"-b:v", brStr, "-g", gopStr,
@@ -130,11 +130,11 @@ func buildFFmpegEncoderArgs(fpsStr, gopStr, brStr, bufStr, grab string, isHEVC b
 	nvencArgs = func(filterExpr string) []string {
 		return []string{
 			"-hide_banner", "-loglevel", "warning",
-			"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
+			"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
 			"-filter_complex", filterExpr,
 			"-c:v", codecPrefix + "_nvenc", "-preset", "p1", "-tune", "ull",
 			"-rc", "cbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-			"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-repeat_headers", "1", "-aud", "1",
+			"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-aud", "1",
 			"-f", outFmt, "pipe:1",
 		}
 	}
@@ -204,7 +204,7 @@ func buildSWFallbackCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab string, 
 			isHEVC: false,
 			args: []string{
 				"-hide_banner", "-loglevel", "warning",
-				"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
+				"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
 				"-filter_complex", grabSW,
 				"-c:v", "h264_mf", "-rate_control", "cbr",
 				"-b:v", brStr, "-g", gopStr,

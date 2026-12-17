@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Laptop, Monitor, MoreHorizontal, Radio, Server, Trash2, Pencil } from "lucide-react";
 import { deleteDevice, Device, updateDevice } from "../lib/api";
 import { ClientMode } from "../lib/platform";
@@ -25,6 +25,16 @@ export function DevicesPage({
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
+
+  const sortedDevices = useMemo(() => {
+    return [...devices].sort((a, b) => {
+      if (localDeviceId) {
+        if (a.id === localDeviceId && b.id !== localDeviceId) return -1;
+        if (b.id === localDeviceId && a.id !== localDeviceId) return 1;
+      }
+      return a.id.localeCompare(b.id);
+    });
+  }, [devices, localDeviceId]);
 
   useEffect(() => {
     if (!menuOpenId) return;
@@ -113,9 +123,10 @@ export function DevicesPage({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
-          {devices.map((d) => {
+          {sortedDevices.map((d) => {
             const isSelf = d.id === localDeviceId;
-            const canConnect = d.online && d.allow_remote_control;
+            const blockSelfConnect = mode === "desktop" && isSelf;
+            const canConnect = d.online && d.allow_remote_control && !blockSelfConnect;
             const codecs = d.codecs
               .split(",")
               .map((c) => c.trim())
@@ -253,7 +264,11 @@ export function DevicesPage({
                       disabled
                       className="w-full inline-flex items-center justify-center px-4 py-2 rounded border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text text-[13px] font-medium opacity-70 cursor-not-allowed"
                     >
-                      {!d.online ? "设备离线（支持 WOL 唤醒）" : "该设备禁止被控"}
+                      {blockSelfConnect
+                        ? "当前本机（不可自连）"
+                        : !d.online
+                          ? "设备离线（支持 WOL 唤醒）"
+                          : "该设备禁止被控"}
                     </button>
                   )}
                 </footer>

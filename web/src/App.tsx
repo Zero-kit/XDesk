@@ -262,11 +262,21 @@ export function App() {
 
   const handleConnectDevice = (d: Device) => {
     if (mode === "desktop") {
-      void invokeTauri<boolean>("open_stream_window", { deviceId: d.id, deviceName: d.name }).then(
-        (ok) => {
-          if (ok !== true) setActiveStreamDevice(d);
-        },
-      );
+      void invokeTauri<boolean>("open_native_viewer", {
+        deviceId: d.id,
+        deviceName: d.name,
+        token: getStoredToken(),
+        serverUrl: getServerBaseUrl(),
+        quality: prefs.quality,
+        fpsCap: prefs.fpsCap,
+      }).then((nativeOk) => {
+        if (nativeOk === true) return;
+        void invokeTauri<boolean>("open_stream_window", { deviceId: d.id, deviceName: d.name }).then(
+          (ok) => {
+            if (ok !== true) setActiveStreamDevice(d);
+          },
+        );
+      });
       return;
     }
     const url = `${window.location.origin}/?stream=${encodeURIComponent(d.id)}`;

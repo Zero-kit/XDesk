@@ -16,13 +16,15 @@ export interface UpdateCheckResult {
 
 interface GitHubReleaseAsset {
   name: string;
-  browser_download_url: string;
+  browser_download_url?: string;
+  download_url?: string;
   updated_at?: string;
 }
 
 interface GitHubReleaseResponse {
   tag_name?: string;
   html_url?: string;
+  release_url?: string;
   published_at?: string;
   assets?: GitHubReleaseAsset[];
 }
@@ -78,47 +80,65 @@ function pickPlatformAsset(
 }
 
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 8000);
-  try {
-    const res = await fetch("https://api.github.com/repos/Zero-kit/XDesk/releases/latest", {
-      headers: { Accept: "application/vnd.github+json" },
-      cache: "no-store",
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    const rel = (await res.json()) as GitHubReleaseResponse;
-    const currentVersion = normalizeVersion(APP_VERSION);
-    const latestVersion = normalizeVersion(rel.tag_name || currentVersion);
-    const releaseUrl = rel.html_url || "https://github.com/Zero-kit/XDesk/releases/latest";
-    const assets = Array.isArray(rel.assets) ? rel.assets : [];
-    const matched = pickPlatformAsset(assets);
-    const downloadUrl = matched?.browser_download_url || releaseUrl;
-    const publishedAt = matched?.updated_at || rel.published_at || "";
-
-    const semverCmp = compareSemver(latestVersion, currentVersion);
-    const buildTimeMs = Date.parse(APP_BUILD_TIME);
-    const assetUpdatedMs = Date.parse(publishedAt);
-    const isNewerSameTagBuild =
-      semverCmp === 0 &&
-      Number.isFinite(buildTimeMs) &&
-      Number.isFinite(assetUpdatedMs) &&
-      assetUpdatedMs > buildTimeMs + 5 * 60 * 1000;
-
-    return {
-      hasUpdate: semverCmp > 0 || isNewerSameTagBuild,
-      isRebuild: semverCmp === 0 && isNewerSameTagBuild,
-      currentVersion,
-      latestVersion,
-      downloadUrl,
-      releaseUrl,
-      publishedAt,
-    };
-  } finally {
-    window.clearTimeout(timer);
+  let rel: GitHubReleaseResponse | null = null;
+  if (isTauriRuntime()) {
+    rel = await invokeTauri<GitHubReleaseResponse>("check_update");
   }
+
+  if (!rel) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch("https://api.github.com/repos/Zero-kit/XDesk/releases/latest", {
+        headers: { Accept: "application/vnd.github+json" },
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      rel = (await res.json()) as GitHubReleaseResponse;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  const currentVersion = normalizeVersion(APP_VERSION);
+  const latestVersion = normalizeVersion(rel.tag_name || currentVersion);
+  const releaseUrl =
+    rel.release_url || rel.html_url || "https://github.com/Zero-kit/XDesk/releases/latest";
+  const assets = Array.isArray(rel.assets) ? rel.assets : [];
+  const matched = pickPlatformAsset(assets);
+  const downloadUrl =
+    matched?.download_url || matched?.browser_download_url || releaseUrl;
+  const publishedAt = matched?.updated_at || rel.published_at || "";
+
+  const semverCmp = compareSemver(latestVersion, currentVersion);
+  const buildTimeMs = Date.parse(APP_BUILD_TIME);
+  const assetUpdatedMs = Date.parse(publishedAt);
+  const isNewerSameTagBuild =
+    semverCmp === 0 &&
+    Number.isFinite(buildTimeMs) &&
+    Number.isFinite(assetUpdatedMs) &&
+    assetUpdatedMs > buildTimeMs + 5 * 60 * 1000;
+
+  return {
+    hasUpdate: Boolean(matched) && (semverCmp > 0 || isNewerSameTagBuild),
+    isRebuild: Boolean(matched) && semverCmp === 0 && isNewerSameTagBuild,
+    currentVersion,
+    latestVersion,
+    downloadUrl,
+    releaseUrl,
+    publishedAt,
+  };
+}
+
+export async function installSilentUpdate(downloadUrl: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    const ok = await invokeTauri<boolean>("install_update", { url: downloadUrl });
+    return ok === true;
+  }
+  return false;
 }
 
 export async function openExternalUrl(url: string): Promise<void> {

@@ -20,7 +20,7 @@ import { ThemeMode } from "../lib/theme";
 import {
   APP_VERSION,
   checkForUpdates,
-  openExternalUrl,
+  installSilentUpdate,
   UpdateCheckResult,
 } from "../lib/updater";
 
@@ -55,10 +55,11 @@ export function AppShell({
   const [query, setQuery] = useState("");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updating, setUpdating] = useState(false);
   const [updateHint, setUpdateHint] = useState("");
 
   const runUpdateCheck = async (manual: boolean) => {
-    if (checkingUpdate) return;
+    if (checkingUpdate || updating) return;
     setCheckingUpdate(true);
     if (manual) setUpdateHint("");
     try {
@@ -75,6 +76,24 @@ export function AppShell({
       }
     } finally {
       setCheckingUpdate(false);
+    }
+  };
+
+  const handleSilentUpdate = async () => {
+    if (!updateInfo?.downloadUrl || updating) return;
+    setUpdating(true);
+    setUpdateHint("");
+    try {
+      const ok = await installSilentUpdate(updateInfo.downloadUrl);
+      if (!ok) {
+        setUpdating(false);
+        setUpdateHint("更新失败");
+        window.setTimeout(() => setUpdateHint(""), 3000);
+      }
+    } catch {
+      setUpdating(false);
+      setUpdateHint("更新失败");
+      window.setTimeout(() => setUpdateHint(""), 3000);
     }
   };
 
@@ -196,20 +215,34 @@ export function AppShell({
                   <span className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums">
                     v{APP_VERSION}
                   </span>
-                  {checkingUpdate ? (
+                  {updating ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-emerald-text font-medium">
+                      <RefreshCw className="w-3 h-3 animate-spin" />
+                      更新中...
+                    </span>
+                  ) : checkingUpdate ? (
                     <span className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text">
                       <RefreshCw className="w-3 h-3 animate-spin" />
                       检查中
                     </span>
+                  ) : updateHint === "更新失败" ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleSilentUpdate()}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-hud-danger-bg border border-hud-border text-hud-danger text-[11px] font-medium"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      更新失败·重试
+                    </button>
                   ) : updateInfo?.hasUpdate ? (
                     <button
                       type="button"
-                      onClick={() => void openExternalUrl(updateInfo.downloadUrl)}
-                      title={`最新 v${updateInfo.latestVersion} · 点击下载安装包`}
+                      onClick={() => void handleSilentUpdate()}
+                      title={`最新 v${updateInfo.latestVersion} · 点击静默更新并重启`}
                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text text-[11px] font-medium hover:opacity-90"
                     >
                       <Download className="w-3 h-3" />
-                      {updateInfo.isRebuild ? "新版构建 · 下载" : `v${updateInfo.latestVersion} · 下载`}
+                      {updateInfo.isRebuild ? "新版构建 · 更新" : `v${updateInfo.latestVersion} · 更新`}
                     </button>
                   ) : (
                     <button

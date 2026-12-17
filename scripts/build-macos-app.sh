@@ -21,6 +21,10 @@ if [[ ! -x "$ROOT_DIR/bin/xdesk-host" ]]; then
   (cd "$ROOT_DIR/server" && CGO_ENABLED=1 go build -ldflags="-s -w" -o ../bin/xdesk-host ./cmd/xdesk-host)
 fi
 
+echo "==> Building native macOS xdesk-viewer..."
+mkdir -p "$ROOT_DIR/bin"
+(cd "$ROOT_DIR/server" && CGO_ENABLED=1 go build -ldflags="-s -w" -o ../bin/xdesk-viewer ./cmd/xdesk-viewer)
+
 ICON_SRC="$ROOT_DIR/client/src-tauri/icons/icon.png"
 ICON_ICNS="$ROOT_DIR/client/src-tauri/icons/icon.icns"
 if [[ -f "$ICON_SRC" ]] && command -v sips >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
@@ -68,6 +72,9 @@ chmod +x "$APP_DIR/Contents/MacOS/xdesk-client"
 cp "$ROOT_DIR/bin/xdesk-host" "$APP_DIR/Contents/Resources/xdesk-host"
 chmod +x "$APP_DIR/Contents/Resources/xdesk-host"
 
+cp "$ROOT_DIR/bin/xdesk-viewer" "$APP_DIR/Contents/Resources/xdesk-viewer"
+chmod +x "$APP_DIR/Contents/Resources/xdesk-viewer"
+
 if [[ -f "$ICON_ICNS" ]]; then
   cp "$ICON_ICNS" "$APP_DIR/Contents/Resources/icon.icns"
 fi
@@ -86,9 +93,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
   <key>CFBundleDisplayName</key>
   <string>XDesk</string>
   <key>CFBundleVersion</key>
-  <string>0.1.0</string>
+  <string>0.2.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>0.2.0</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleIconFile</key>

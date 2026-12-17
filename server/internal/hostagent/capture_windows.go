@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -258,6 +259,14 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	}
 	if bitrateKbps <= 0 {
 		bitrateKbps = 8000
+	}
+
+	if os.Getenv("XDESK_DISABLE_FFMPEG_HW") != "1" {
+		if hwErr := runWindowsFFmpegHardware(ctx, track, fps, bitrateKbps); ctx.Err() != nil {
+			return
+		} else if hwErr != nil {
+			log.Printf("[capture] ffmpeg hw pipeline unavailable (%v); trying native DXGI+MFT", hwErr)
+		}
 	}
 
 	dxgiErr := runNativeWindowsDXGIMFT(ctx, track, fps, bitrateKbps)

@@ -4,7 +4,9 @@ package hostagent
 
 import (
 	"runtime"
+	"sync"
 	"syscall"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 )
@@ -14,6 +16,8 @@ var (
 	kernel32                = syscall.NewLazyDLL("kernel32.dll")
 	procGetCursorInfo       = user32.NewProc("GetCursorInfo")
 	procGetClipCursor       = user32.NewProc("GetClipCursor")
+	procGetForegroundWindow = user32.NewProc("GetForegroundWindow")
+	procGetWindowRect       = user32.NewProc("GetWindowRect")
 	procSendInput           = user32.NewProc("SendInput")
 	procLockWorkStation     = user32.NewProc("LockWorkStation")
 	procGetSystemMetrics    = user32.NewProc("GetSystemMetrics")
@@ -133,6 +137,71 @@ type keybdInputStruct struct {
 	_    uint64
 }
 
+var (
+	warpMu       sync.Mutex
+	warpPrevX    int32
+	warpPrevY    int32
+	warpHasPrev  bool
+	warpHits     int
+	warpLastHit  time.Time
+	warpLastMove time.Time
+)
+
+func detectCenterWarp(x, y int32) bool {
+	hwnd, _, _ := procGetForegroundWindow.Call()
+	if hwnd == 0 {
+		return false
+	}
+	var wrc rect
+	if r, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wrc))); r == 0 {
+		return false
+	}
+	w := wrc.Right - wrc.Left
+	h := wrc.Bottom - wrc.Top
+	if w < 100 || h < 100 {
+		return false
+	}
+	cx := wrc.Left + w/2
+	cy := wrc.Top + h/2
+
+	absI32 := func(v int32) int32 {
+		if v < 0 {
+			return -v
+		}
+		return v
+	}
+
+	now := time.Now()
+	warpMu.Lock()
+	defer warpMu.Unlock()
+
+	if warpHasPrev {
+		prevDist := max(absI32(warpPrevX-cx), absI32(warpPrevY-cy))
+		currDist := max(absI32(x-cx), absI32(y-cy))
+		if prevDist >= 12 && currDist <= 3 {
+			if now.Sub(warpLastHit) > 1500*time.Millisecond {
+				warpHits = 1
+			} else {
+				warpHits++
+			}
+			warpLastHit = now
+		} else if prevDist >= 12 && currDist >= 12 {
+			warpLastMove = now
+			if !warpLastHit.IsZero() && warpLastMove.Sub(warpLastHit) > 500*time.Millisecond {
+				warpHits = 0
+			}
+		}
+	}
+	warpPrevX = x
+	warpPrevY = y
+	warpHasPrev = true
+
+	if warpHits >= 2 && now.Sub(warpLastHit) <= 1500*time.Millisecond {
+		return true
+	}
+	return false
+}
+
 func SampleCursor() CursorSample {
 	ci := cursorInfo{CbSize: uint32(unsafe.Sizeof(cursorInfo{}))}
 	r1, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci)))
@@ -156,11 +225,14 @@ func SampleCursor() CursorSample {
 		clippedTiny = w > 0 && h > 0 && w <= 4 && h <= 4
 	}
 
+	centerWarp := detectCenterWarp(ci.PtScreenPos.X, ci.PtScreenPos.Y)
+
 	return CursorSample{
-		CursorShowing:   showing,
-		ClippedTinyRect: clippedTiny,
-		X:               int(ci.PtScreenPos.X),
-		Y:               int(ci.PtScreenPos.Y),
+		CursorShowing:      showing,
+		ClippedTinyRect:    clippedTiny,
+		CenterWarpDetected: centerWarp,
+		X:                  int(ci.PtScreenPos.X),
+		Y:                  int(ci.PtScreenPos.Y),
 	}
 }
 
@@ -237,7 +309,20 @@ func LockWorkstation() {
 	_, _, _ = procLockWorkStation.Call()
 }
 
-func ResetInputState() {}
+func ResetInputState() {
+	for _, vk := range []uint16{0x10, 0x11, 0x12, 0x5B, 0x5C} {
+		InjectKey(vk, false)
+	}
+	for _, btn := range []int{0, 1, 2} {
+		InjectMouseButton(btn, false)
+	}
+	warpMu.Lock()
+	warpHasPrev = false
+	warpHits = 0
+	warpLastHit = time.Time{}
+	warpLastMove = time.Time{}
+	warpMu.Unlock()
+}
 
 func CurrentCursorShape() string {
 	ci := cursorInfo{CbSize: uint32(unsafe.Sizeof(cursorInfo{}))}

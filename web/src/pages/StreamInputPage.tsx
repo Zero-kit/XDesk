@@ -64,7 +64,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
           />
           <SettingRow
             title="编码偏好"
-            description="自动模式按 AV1 > H.265 > H.264 协商（不支持时无感回退）"
+            description="当前已实现 H.265 / H.264（AV1 暂未接入，自动回退）"
             control={
               <SegmentedControl
                 ariaLabel="编码偏好"
@@ -74,7 +74,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
                   mode === "desktop"
                     ? [
                         { value: "auto", label: "自动" },
-                        { value: "av1", label: "AV1", mono: true },
+                        { value: "av1", label: "AV1 (待支持)", mono: true },
                         { value: "h265", label: "H.265", mono: true },
                         { value: "h264", label: "H.264", mono: true },
                       ]
@@ -89,6 +89,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
           />
           <SettingRow
             title="色度采样"
+            description="当前编码管线使用 4:2:0 (NV12)，4:4:4 暂未接入"
             control={
               <SegmentedControl
                 ariaLabel="色度采样"
@@ -96,7 +97,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
                 onChange={(v) => update("chroma", v)}
                 options={[
                   { value: "420", label: "4:2:0 游戏", mono: true },
-                  { value: "444", label: "4:4:4 办公", mono: true },
+                  { value: "444", label: "4:4:4 (待支持)", mono: true },
                 ]}
               />
             }

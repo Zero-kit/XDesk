@@ -119,11 +119,11 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 
 func TestRelayMediaByteBudget(t *testing.T) {
 	p := &relayPeer{sendCh: make(chan relayMsg, 8), doneCh: make(chan struct{})}
-	p.queued.Store(2*wsRelayMaxMessage - 1)
+	p.queued.Store(wsRelayMaxQueued - 1)
 	if !p.enqueue(2, []byte{1}) || p.enqueue(2, []byte{2}) {
 		t.Fatal("relay queue exceeded byte budget")
 	}
-	if p.queued.Load() != 2*wsRelayMaxMessage {
+	if p.queued.Load() != wsRelayMaxQueued {
 		t.Fatal("rejected frame leaked reservation")
 	}
 }

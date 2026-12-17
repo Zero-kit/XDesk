@@ -139,4 +139,3 @@ jobs:
             client/src-tauri/target/release/bundle/dmg/*.dmg
             client/src-tauri/target/release/bundle/deb/*.deb
             client/src-tauri/target/release/bundle/appimage/*.AppImage
-          generate_release_notes: true

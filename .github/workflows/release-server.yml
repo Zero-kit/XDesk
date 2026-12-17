@@ -79,7 +79,25 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist-server/*
-          generate_release_notes: true
+          append_body: false
+          body: |
+            ## XDesk `${{ github.ref_name }}`
+
+            自建低延迟远程桌面与串流（WebRTC P2P 直连 + 同端口 `/ws/relay` 中继兜底）。
+
+            ### 快速部署服务端
+            ```bash
+            docker run -d --name xdesk-server --restart unless-stopped \
+              -p 8080:8080 -p 8080:8080/udp \
+              -v xdesk-data:/app/data \
+              ghcr.io/${{ github.repository_owner }}/xdesk-server:latest
+            ```
+
+            ### 客户端下载
+            - **Windows**: `*-setup.exe` / `*.msi`
+            - **macOS (Apple Silicon)**: `*.dmg`
+            - **Linux**: `*.deb` / `*.AppImage`
+            - **服务端二进制**: `xdesk-server-*`（校验文件见 `SHA256SUMS.txt`）
 
   docker:
     runs-on: ubuntu-latest

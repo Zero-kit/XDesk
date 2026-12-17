@@ -1,0 +1,445 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>[桌面端] 串流与输入 — XDesk</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'online': '#10B981',
+        'emerald-surface': '#ECFDF5',
+        'emerald-text': '#047857',
+        'emerald-border': '#A7F3D0',
+        'hud-surface': '#0B0E16',
+        'hud-border': '#272A34',
+        'hud-text': '#F4F4F5',
+        'hud-muted': '#A1A1AA',
+        'hud-danger': '#F87171',
+        'hud-danger-bg': '#3B181C',
+        'error': '#DC2626',
+        'on-error': '#FFFFFF',
+        'light-primary': '#18181B',
+        'light-on-primary': '#FFFFFF',
+        'light-background': '#FAFAFA',
+        'light-on-background': '#18181B',
+        'light-surface': '#FFFFFF',
+        'light-on-surface': '#18181B',
+        'light-surface-subtle': '#F4F4F5',
+        'light-on-surface-subtle': '#52525B',
+        'light-secondary': '#F4F4F5',
+        'light-on-secondary': '#18181B',
+        'light-muted-text': '#71717A',
+        'light-border': '#E4E4E7',
+        'light-border-strong': '#D4D4D8',
+        'dark-primary': '#FAFAFA',
+        'dark-on-primary': '#18181B',
+        'dark-background': '#09090B',
+        'dark-on-background': '#FAFAFA',
+        'dark-surface': '#18181B',
+        'dark-on-surface': '#FAFAFA',
+        'dark-surface-subtle': '#27272A',
+        'dark-on-surface-subtle': '#D4D4D8',
+        'dark-secondary': '#27272A',
+        'dark-on-secondary': '#FAFAFA',
+        'dark-muted-text': '#A1A1AA',
+        'dark-border': '#27272A',
+        'dark-border-strong': '#3F3F46',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '10px',
+        'lg': '12px',
+        'xl': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Inter"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"Fira Code"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '600' }],
+        'display-lg-mobile': ['28px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.4px', fontWeight: '600' }],
+        'headline-md': ['18px', { lineHeight: '26px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '22px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '21px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '19px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-md': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['11px', { lineHeight: '15px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '180ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+SC:wght@400;500;600;700&amp;family=Fira+Code:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; } [hidden] { display: none !important; }</style>
+</head>
+<body class="bg-light-background text-light-on-background dark:bg-dark-background dark:text-dark-on-background font-body antialiased selection:bg-light-primary selection:text-light-on-primary">
+
+  <div class="min-h-[1024px] flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <!-- Native Desktop Window Titlebar -->
+    <div class="h-9 bg-light-surface dark:bg-dark-surface border-b border-light-border dark:border-dark-border px-gutter-md flex items-center justify-between select-none shrink-0">
+      <div class="flex items-center gap-gutter-sm">
+        <div class="flex items-center gap-1.5" aria-hidden="true">
+          <span class="w-3 h-3 rounded-full bg-light-border-strong dark:bg-dark-border-strong"></span>
+          <span class="w-3 h-3 rounded-full bg-light-border-strong dark:bg-dark-border-strong"></span>
+          <span class="w-3 h-3 rounded-full bg-light-border-strong dark:bg-dark-border-strong"></span>
+        </div>
+        <span class="ml-gutter-sm font-label text-label-sm text-light-muted-text dark:text-dark-muted-text" data-design-text-token="label-sm">XDesk 桌面客户端</span>
+      </div>
+      <span class="font-mono text-mono-sm text-light-muted-text dark:text-dark-muted-text tabular-nums" data-design-text-token="mono-sm">v2.4.0</span>
+    </div>
+
+    <!-- Main App Shell -->
+    <div class="flex-1 flex min-h-0">
+      <!-- Slim Left Sidebar (220px) -->
+      <aside class="w-[220px] shrink-0 bg-light-surface dark:bg-dark-surface border-r border-light-border dark:border-dark-border flex flex-col justify-between p-gutter-md">
+        <div class="flex flex-col gap-gutter-lg">
+          <div class="flex items-center gap-gutter-sm px-gutter-sm pt-gutter-xs">
+            <div class="w-7 h-7 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary flex items-center justify-center">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">deployed_code</span>
+            </div>
+            <span class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface tracking-tight" data-design-text-token="headline-md">XDesk</span>
+          </div>
+
+          <nav aria-label="主导航" class="flex flex-col gap-gutter-xs">
+            <a href="../desktop-devices/DesktopDevices.html" class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-md transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">devices</span>
+              <span data-design-text-token="label-md">我的设备</span>
+            </a>
+            <a href="../desktop-stream-input/DesktopStreamInput.html" aria-current="page" class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface font-label text-label-md">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">tune</span>
+              <span data-design-text-token="label-md">串流与输入</span>
+            </a>
+            <a href="../desktop-host/DesktopHost.html" class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-md transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">dns</span>
+              <span data-design-text-token="label-md">本机被控</span>
+            </a>
+            <a href="#account" class="flex items-center gap-gutter-sm px-gutter-sm py-gutter-sm rounded text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-md transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">verified_user</span>
+              <span data-design-text-token="label-md">账号与安全</span>
+            </a>
+          </nav>
+        </div>
+
+        <div class="rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border p-gutter-sm flex flex-col gap-gutter-xs">
+          <div class="flex items-center gap-gutter-xs">
+            <span class="w-2 h-2 rounded-full bg-online shrink-0"></span>
+            <span class="font-mono text-mono-sm text-light-on-surface-subtle dark:text-dark-on-surface-subtle tabular-nums truncate" data-design-text-token="mono-sm">desk.myserver.io · 在线 14ms</span>
+          </div>
+          <div class="flex items-center gap-gutter-xs pt-gutter-xs border-t border-light-border dark:border-dark-border">
+            <span class="w-2 h-2 rounded-full bg-online shrink-0"></span>
+            <span class="font-label text-label-sm text-light-on-surface-subtle dark:text-dark-on-surface-subtle" data-design-text-token="label-sm">本机被控: 运行中</span>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Workspace -->
+      <div class="flex-1 flex flex-col min-w-0">
+        <!-- Top Header Bar (Strict 2-Control Rule) -->
+        <header class="h-14 bg-light-surface dark:bg-dark-surface border-b border-light-border dark:border-dark-border px-gutter-lg flex items-center justify-between gap-gutter-md shrink-0">
+          <h1 class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="headline-md">串流与输入</h1>
+
+          <div class="flex items-center gap-gutter-sm">
+            <div data-component-id="input-field-search" data-component-type="input-field" data-component-variant="search" class="flex items-center justify-between gap-gutter-md px-gutter-md h-8 w-56 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text">
+              <div class="flex items-center gap-gutter-xs">
+                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">search</span>
+                <span class="font-body text-body-sm" data-design-text-token="body-sm">搜索设备...</span>
+              </div>
+              <kbd class="px-1.5 py-0.5 rounded-sm bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border font-mono text-mono-sm text-light-on-surface-subtle dark:text-dark-on-surface-subtle" data-design-text-token="mono-sm">⌘K</kbd>
+            </div>
+
+            <div role="group" aria-label="主题切换" class="inline-flex items-center p-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border">
+              <button type="button" data-theme-btn="light" aria-label="浅色模式" aria-pressed="true" class="w-7 h-7 rounded-sm flex items-center justify-center bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm transition-colors duration-state-change">
+                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">light_mode</span>
+              </button>
+              <button type="button" data-theme-btn="dark" aria-label="深色模式" aria-pressed="false" class="w-7 h-7 rounded-sm flex items-center justify-center text-light-on-surface-subtle dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-state-change">
+                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">dark_mode</span>
+              </button>
+              <button type="button" data-theme-btn="system" aria-label="跟随系统" aria-pressed="false" class="w-7 h-7 rounded-sm flex items-center justify-center text-light-on-surface-subtle dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors duration-state-change">
+                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">contrast</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <!-- Page Content -->
+        <main class="flex-1 p-gutter-lg max-w-[920px] w-full mx-auto flex flex-col gap-gutter-md">
+          <!-- Card 1: 画质与编码默认 -->
+          <section data-component-id="card-elevated" data-component-type="card" data-component-variant="outlined" class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-gutter-lg flex flex-col gap-gutter-md">
+            <header>
+              <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-md">画质与编码默认</h2>
+              <p class="font-body text-body-sm text-light-muted-text dark:text-dark-muted-text" data-design-text-token="body-sm">作为主控端连接远端主机时的默认视频流参数</p>
+            </header>
+
+            <div class="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+              <!-- Row 1: 画质预设 -->
+              <div class="py-gutter-md flex items-center justify-between gap-gutter-md">
+                <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface" data-design-text-token="label-lg">画质预设</span>
+                <div role="tablist" aria-label="画质预设" class="inline-flex items-center p-gutter-xs rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border gap-gutter-xs">
+                  <button role="tab" aria-selected="false" type="button" class="px-gutter-md py-1 rounded-sm text-light-on-surface-subtle dark:text-dark-muted-text font-label text-label-md">
+                    <span data-design-text-token="label-md">省流</span>
+                  </button>
+                  <button role="tab" aria-selected="false" type="button" class="px-gutter-md py-1 rounded-sm text-light-on-surface-subtle dark:text-dark-muted-text font-label text-label-md">
+                    <span data-design-text-token="label-md">均衡</span>
+                  </button>
+                  <button role="tab" aria-selected="true" type="button" class="px-gutter-md py-1 rounded-sm bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm font-label text-label-md">
+                    <span data-design-text-token="label-md">原画</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Row 2: 帧率上限 -->
+              <div class="py-gutter-md flex items-center justify-between gap-gutter-md">
+                <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface" data-design-text-token="label-lg">帧率上限</span>
+                <div role="tablist" aria-label="帧率上限" class="inline-flex items-center p-gutter-xs rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border gap-gutter-xs">
+                  <button role="tab" aria-selected="false" type="button" class="px-gutter-md py-1 rounded-sm text-light-on-surface-subtle dark:text-dark-muted-text font-mono text-mono-md tabular-nums">
+                    <span data-design-text-token="mono-md">60 FPS</span>
+                  </button>
+                  <button role="tab" aria-selected="true" type="button" class="px-gutter-md py-1 rounded-sm bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm font-mono text-mono-md tabular-nums">
+                    <span data-design-text-token="mono-md">120 FPS</span>
+                  </button>
+                  <button role="tab" aria-selected="false" type="button" class="px-gutter-md py-1 rounded-sm text-light-on-surface-subtle dark:text-dark-muted-text font-mono text-mono-md tabular-nums">
+                    <span data-design-text-token="mono-md">144 FPS</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Row 3: 编码偏好 -->
+              <div class="py-gutter-md flex items-center justify-between gap-gutter-md">
+                <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface" data-design-text-token="label-lg">编码偏好</span>
+                <div role="tablist" aria-label="编码偏好" class="inline-flex items-center p-gutter-xs rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border gap-gutter-xs">
+                  <button role="tab" aria-selected="true" type="button" class="px-gutter-md py-1 rounded-sm bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm font-label text-label-md">
+                    <span data-design-text-token="label-md">自动</span>
+                  </button>
+                  <button role="tab" aria-selected="false" type="button" class="px-gutter-md py-1 rounded-sm text-light-on-surface-subtle dark:text-dark-muted-text font-mono text-mono-md">
+                    <span data-design-text-token="mono-md">AV1</span>
+                  </button>
+                  <button role="tab" aria-selected="false" type="button" class="px-gutter-md py-1 rounded-sm text-light-on-surface-subtle dark:text-dark-muted-text font-mono text-mono-md">
+                    <span data-design-text-token="mono-md">H.265</span>
+                  </button>
+                  <button role="tab" aria-selected="false" type="button" class="px-gutter-md py-1 rounded-sm text-light-on-surface-subtle dark:text-dark-muted-text font-mono text-mono-md">
+                    <span data-design-text-token="mono-md">H.264</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Row 4: 色度采样 -->
+              <div class="pt-gutter-md flex items-center justify-between gap-gutter-md">
+                <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface" data-design-text-token="label-lg">色度采样</span>
+                <div role="tablist" aria-label="色度采样" class="inline-flex items-center p-gutter-xs rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border gap-gutter-xs">
+                  <button role="tab" aria-selected="true" type="button" class="px-gutter-md py-1 rounded-sm bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm font-label text-label-md">
+                    <span data-design-text-token="label-md">4:2:0 游戏</span>
+                  </button>
+                  <button role="tab" aria-selected="false" type="button" class="px-gutter-md py-1 rounded-sm text-light-on-surface-subtle dark:text-dark-muted-text font-label text-label-md">
+                    <span data-design-text-token="label-md">4:4:4 办公</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Card 2: 智能鼠标与原生输入（桌面独占） -->
+          <section data-component-id="card-elevated" data-component-type="card" data-component-variant="outlined" class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-gutter-lg flex flex-col gap-gutter-md">
+            <header>
+              <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-md">智能鼠标与原生输入（桌面独占）</h2>
+              <p class="font-body text-body-sm text-light-muted-text dark:text-dark-muted-text" data-design-text-token="body-sm">针对低延迟 FPS 射击游戏与高精度桌面操控的底层输入管线</p>
+            </header>
+
+            <div class="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+              <!-- 智能鼠标模式 -->
+              <div class="py-gutter-md flex items-center justify-between gap-gutter-md">
+                <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface" data-design-text-token="label-lg">智能鼠标模式</span>
+                <div role="tablist" aria-label="智能鼠标模式" class="inline-flex items-center p-gutter-xs rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border gap-gutter-xs">
+                  <button role="tab" aria-selected="true" type="button" class="px-gutter-md py-1 rounded-sm bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm font-label text-label-md">
+                    <span data-design-text-token="label-md">自动 (推荐)</span>
+                  </button>
+                  <button role="tab" aria-selected="false" type="button" class="px-gutter-md py-1 rounded-sm text-light-on-surface-subtle dark:text-dark-muted-text font-label text-label-md">
+                    <span data-design-text-token="label-md">强制相对</span>
+                  </button>
+                  <button role="tab" aria-selected="false" type="button" class="px-gutter-md py-1 rounded-sm text-light-on-surface-subtle dark:text-dark-muted-text font-label text-label-md">
+                    <span data-design-text-token="label-md">强制绝对</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 原生 Raw Input -->
+              <label data-component-id="toggle-description" data-component-type="toggle" data-component-variant="with-description" class="py-gutter-md flex items-center justify-between gap-gutter-md cursor-pointer">
+                <div class="flex flex-col gap-gutter-xs">
+                  <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface" data-design-text-token="label-lg">原生 Raw Input</span>
+                  <span class="font-body text-body-sm text-light-muted-text dark:text-dark-muted-text" data-design-text-token="body-sm">绕过系统鼠标加速，1:1 FPS 跟手追踪</span>
+                </div>
+                <button type="button" role="switch" aria-checked="true" class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent bg-light-primary dark:bg-dark-primary transition-colors duration-state-change">
+                  <span class="pointer-events-none inline-block h-5 w-5 translate-x-5 rounded-full bg-light-on-primary dark:bg-dark-on-primary shadow-sm transition-transform duration-state-change"></span>
+                </button>
+              </label>
+
+              <!-- 高回报率微聚合 -->
+              <div class="py-gutter-md flex items-center justify-between gap-gutter-md">
+                <div class="flex flex-col gap-gutter-xs">
+                  <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface" data-design-text-token="label-lg">高回报率微聚合</span>
+                  <span class="font-body text-body-sm text-light-muted-text dark:text-dark-muted-text" data-design-text-token="body-sm">合并 1000Hz+ 微小位移，降低网络包抖动</span>
+                </div>
+                <div role="tablist" aria-label="高回报率微聚合" class="inline-flex items-center p-gutter-xs rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border gap-gutter-xs">
+                  <button role="tab" aria-selected="false" type="button" class="px-gutter-sm py-1 rounded-sm text-light-on-surface-subtle dark:text-dark-muted-text font-label text-label-md">
+                    <span data-design-text-token="label-md">关闭</span>
+                  </button>
+                  <button role="tab" aria-selected="false" type="button" class="px-gutter-sm py-1 rounded-sm text-light-on-surface-subtle dark:text-dark-muted-text font-mono text-mono-md tabular-nums">
+                    <span data-design-text-token="mono-md">1ms</span>
+                  </button>
+                  <button role="tab" aria-selected="true" type="button" class="px-gutter-sm py-1 rounded-sm bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm font-mono text-mono-md tabular-nums">
+                    <span data-design-text-token="mono-md">3ms</span>
+                  </button>
+                  <button role="tab" aria-selected="false" type="button" class="px-gutter-sm py-1 rounded-sm text-light-on-surface-subtle dark:text-dark-muted-text font-mono text-mono-md tabular-nums">
+                    <span data-design-text-token="mono-md">5ms</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 退出锁定自动对齐光标 -->
+              <label data-component-id="toggle-description" data-component-type="toggle" data-component-variant="with-description" class="pt-gutter-md flex items-center justify-between gap-gutter-md cursor-pointer">
+                <div class="flex flex-col gap-gutter-xs">
+                  <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface" data-design-text-token="label-lg">退出锁定自动对齐光标</span>
+                  <span class="font-body text-body-sm text-light-muted-text dark:text-dark-muted-text" data-design-text-token="body-sm">退出 3D 视角时同步本地与远端光标</span>
+                </div>
+                <button type="button" role="switch" aria-checked="true" class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent bg-light-primary dark:bg-dark-primary transition-colors duration-state-change">
+                  <span class="pointer-events-none inline-block h-5 w-5 translate-x-5 rounded-full bg-light-on-primary dark:bg-dark-on-primary shadow-sm transition-transform duration-state-change"></span>
+                </button>
+              </label>
+            </div>
+          </section>
+
+          <!-- Card 3: 声音与剪贴板 -->
+          <section data-component-id="card-elevated" data-component-type="card" data-component-variant="outlined" class="bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-gutter-lg flex flex-col gap-gutter-md">
+            <header>
+              <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface" data-design-text-token="title-md">声音与剪贴板</h2>
+              <p class="font-body text-body-sm text-light-muted-text dark:text-dark-muted-text" data-design-text-token="body-sm">管理音频输出与本地/远端剪贴板同步策略</p>
+            </header>
+
+            <div class="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+              <label data-component-id="toggle-description" data-component-type="toggle" data-component-variant="with-description" class="py-gutter-md flex items-center justify-between gap-gutter-md cursor-pointer">
+                <div class="flex flex-col gap-gutter-xs">
+                  <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface" data-design-text-token="label-lg">默认开启远端声音</span>
+                  <span class="font-body text-body-sm text-light-muted-text dark:text-dark-muted-text" data-design-text-token="body-sm">建立串流会话时自动传输低延迟 Opus 立体声</span>
+                </div>
+                <button type="button" role="switch" aria-checked="true" class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent bg-light-primary dark:bg-dark-primary transition-colors duration-state-change">
+                  <span class="pointer-events-none inline-block h-5 w-5 translate-x-5 rounded-full bg-light-on-primary dark:bg-dark-on-primary shadow-sm transition-transform duration-state-change"></span>
+                </button>
+              </label>
+
+              <div class="pt-gutter-md flex items-center justify-between gap-gutter-md">
+                <span class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface" data-design-text-token="label-lg">双向剪贴板自动同步</span>
+                <div role="tablist" aria-label="双向剪贴板自动同步" class="inline-flex items-center p-gutter-xs rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border gap-gutter-xs">
+                  <button role="tab" aria-selected="true" type="button" class="px-gutter-md py-1 rounded-sm bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm font-label text-label-md">
+                    <span data-design-text-token="label-md">文本与图片 (默认)</span>
+                  </button>
+                  <button role="tab" aria-selected="false" type="button" class="px-gutter-md py-1 rounded-sm text-light-on-surface-subtle dark:text-dark-muted-text font-label text-label-md">
+                    <span data-design-text-token="label-md">仅文本</span>
+                  </button>
+                  <button role="tab" aria-selected="false" type="button" class="px-gutter-md py-1 rounded-sm text-light-on-surface-subtle dark:text-dark-muted-text font-label text-label-md">
+                    <span data-design-text-token="label-md">关闭</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const buttons = document.querySelectorAll('[data-theme-btn]');
+      function applyTheme(mode) {
+        const root = document.documentElement;
+        if (mode === 'dark') root.classList.add('dark');
+        else if (mode === 'light') root.classList.remove('dark');
+        else root.classList.toggle('dark', window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        buttons.forEach(btn => {
+          const active = btn.getAttribute('data-theme-btn') === mode;
+          btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+          btn.classList.toggle('bg-light-surface', active);
+          btn.classList.toggle('dark:bg-dark-surface', active);
+          btn.classList.toggle('text-light-on-surface', active);
+          btn.classList.toggle('dark:text-dark-on-surface', active);
+          btn.classList.toggle('shadow-sm', active);
+          btn.classList.toggle('text-light-on-surface-subtle', !active);
+          btn.classList.toggle('dark:text-dark-muted-text', !active);
+        });
+      }
+      buttons.forEach(btn => btn.addEventListener('click', () => applyTheme(btn.getAttribute('data-theme-btn'))));
+
+      document.querySelectorAll('[role="tablist"]').forEach(tablist => {
+        const tabs = tablist.querySelectorAll('[role="tab"]');
+        tabs.forEach(tab => {
+          tab.addEventListener('click', () => {
+            tabs.forEach(t => {
+              const isSelected = t === tab;
+              t.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+              t.classList.toggle('bg-light-surface', isSelected);
+              t.classList.toggle('dark:bg-dark-surface', isSelected);
+              t.classList.toggle('text-light-on-surface', isSelected);
+              t.classList.toggle('dark:text-dark-on-surface', isSelected);
+              t.classList.toggle('shadow-sm', isSelected);
+              t.classList.toggle('text-light-on-surface-subtle', !isSelected);
+              t.classList.toggle('dark:text-dark-muted-text', !isSelected);
+            });
+          });
+        });
+      });
+
+      document.querySelectorAll('[role="switch"]').forEach(sw => {
+        sw.addEventListener('click', () => {
+          const checked = sw.getAttribute('aria-checked') === 'true';
+          const next = !checked;
+          sw.setAttribute('aria-checked', next ? 'true' : 'false');
+          sw.classList.toggle('bg-light-primary', next);
+          sw.classList.toggle('dark:bg-dark-primary', next);
+          sw.classList.toggle('bg-light-border-strong', !next);
+          sw.classList.toggle('dark:bg-dark-border-strong', !next);
+          const thumb = sw.querySelector('span');
+          thumb.classList.toggle('translate-x-5', next);
+          thumb.classList.toggle('translate-x-0', !next);
+        });
+      });
+    })();
+  </script>
+
+
+</body></html>

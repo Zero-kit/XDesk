@@ -1,0 +1,130 @@
+import { invokeTauri, isTauriRuntime } from "./platform";
+
+export const APP_VERSION = typeof __XDESK_VERSION__ === "string" ? __XDESK_VERSION__ : "0.1.0";
+export const APP_BUILD_TIME =
+  typeof __XDESK_BUILD_TIME__ === "string" ? __XDESK_BUILD_TIME__ : "";
+
+export interface UpdateCheckResult {
+  hasUpdate: boolean;
+  isRebuild: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  downloadUrl: string;
+  releaseUrl: string;
+  publishedAt: string;
+}
+
+interface GitHubReleaseAsset {
+  name: string;
+  browser_download_url: string;
+  updated_at?: string;
+}
+
+interface GitHubReleaseResponse {
+  tag_name?: string;
+  html_url?: string;
+  published_at?: string;
+  assets?: GitHubReleaseAsset[];
+}
+
+function normalizeVersion(v: string): string {
+  return v.trim().replace(/^v/i, "");
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = normalizeVersion(a)
+    .split("-")[0]
+    .split(".")
+    .map((n) => parseInt(n, 10) || 0);
+  const pb = normalizeVersion(b)
+    .split("-")[0]
+    .split(".")
+    .map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] ?? 0;
+    const vb = pb[i] ?? 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+function detectPlatformKey(): "windows" | "macos" | "linux" {
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent.toLowerCase() : "";
+  if (ua.includes("win")) return "windows";
+  if (ua.includes("mac")) return "macos";
+  return "linux";
+}
+
+function pickPlatformAsset(
+  assets: GitHubReleaseAsset[],
+): GitHubReleaseAsset | undefined {
+  const os = detectPlatformKey();
+  if (os === "windows") {
+    return (
+      assets.find((a) => /-setup\.exe$/i.test(a.name)) ||
+      assets.find((a) => /\.exe$/i.test(a.name) && !/xdesk-server/i.test(a.name)) ||
+      assets.find((a) => /\.msi$/i.test(a.name))
+    );
+  }
+  if (os === "macos") {
+    return assets.find((a) => /\.dmg$/i.test(a.name));
+  }
+  return (
+    assets.find((a) => /\.AppImage$/i.test(a.name)) ||
+    assets.find((a) => /\.deb$/i.test(a.name))
+  );
+}
+
+export async function checkForUpdates(): Promise<UpdateCheckResult> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch("https://api.github.com/repos/Zero-kit/XDesk/releases/latest", {
+      headers: { Accept: "application/vnd.github+json" },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const rel = (await res.json()) as GitHubReleaseResponse;
+    const currentVersion = normalizeVersion(APP_VERSION);
+    const latestVersion = normalizeVersion(rel.tag_name || currentVersion);
+    const releaseUrl = rel.html_url || "https://github.com/Zero-kit/XDesk/releases/latest";
+    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const matched = pickPlatformAsset(assets);
+    const downloadUrl = matched?.browser_download_url || releaseUrl;
+    const publishedAt = matched?.updated_at || rel.published_at || "";
+
+    const semverCmp = compareSemver(latestVersion, currentVersion);
+    const buildTimeMs = Date.parse(APP_BUILD_TIME);
+    const assetUpdatedMs = Date.parse(publishedAt);
+    const isNewerSameTagBuild =
+      semverCmp === 0 &&
+      Number.isFinite(buildTimeMs) &&
+      Number.isFinite(assetUpdatedMs) &&
+      assetUpdatedMs > buildTimeMs + 5 * 60 * 1000;
+
+    return {
+      hasUpdate: semverCmp > 0 || isNewerSameTagBuild,
+      isRebuild: semverCmp === 0 && isNewerSameTagBuild,
+      currentVersion,
+      latestVersion,
+      downloadUrl,
+      releaseUrl,
+      publishedAt,
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    const ok = await invokeTauri<boolean>("open_external_url", { url });
+    if (ok === true) return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}

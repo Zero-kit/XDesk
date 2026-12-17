@@ -1,0 +1,26 @@
+services:
+  xdesk-server:
+    # 可取消下一行注释直接拉取 GitHub Actions 构建的多架构镜像（替代本地 build）：
+    # image: ghcr.io/zero-kit/xdesk-server:latest
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    container_name: xdesk-server
+    restart: unless-stopped
+    # Linux VPS 上也可取消下一行注释直接走 host 网络，彻底免配端口映射：
+    # network_mode: host
+    ports:
+      - "${XDESK_PORT:-8080}:8080/tcp"
+      - "${XDESK_PORT:-8080}:8080/udp"
+      - "49152-49252:49152-49252/udp"
+    environment:
+      - XDESK_ADDR=:8080
+      - XDESK_DB_PATH=/app/data/xdesk.db
+      - XDESK_JWT_SECRET=${XDESK_JWT_SECRET:-change-me-to-a-long-random-secret}
+      # 仅在套用 Nginx HTTPS 443 反代、或容器外 UDP 映射端口与 HTTP 端口不同步时设置：
+      # - XDESK_TURN_PUBLIC_PORT=8080
+      # - XDESK_TURN_MIN_PORT=49152
+      # - XDESK_TURN_MAX_PORT=49252
+      # - XDESK_PUBLIC_IP=
+    volumes:
+      - ./data:/app/data

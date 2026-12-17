@@ -1,0 +1,99 @@
+package relay
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"xdesk/server/internal/auth"
+	"xdesk/server/internal/store"
+)
+
+func TestWSRelayPairingAndIsolation(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().Unix()
+	_ = st.CreateUser(store.User{ID: "usr_a", Username: "alice", PasswordHash: "x", CreatedAt: now})
+	_ = st.CreateUser(store.User{ID: "usr_b", Username: "bob", PasswordHash: "x", CreatedAt: now})
+
+	mgr := auth.NewManager("test-ws-relay-secret", st)
+	_ = st.CreateSession(store.Session{ID: "ses_a", UserID: "usr_a", TokenHash: auth.HashToken("tok_a"), CreatedAt: now, LastSeenAt: now})
+	_ = st.CreateSession(store.Session{ID: "ses_b", UserID: "usr_b", TokenHash: auth.HashToken("tok_b"), CreatedAt: now, LastSeenAt: now})
+
+	tokA, err := mgr.SignToken(auth.Claims{UserID: "usr_a", SessionID: "ses_a", Username: "alice"})
+	if err != nil {
+		t.Fatalf("sign token A: %v", err)
+	}
+	tokB, err := mgr.SignToken(auth.Claims{UserID: "usr_b", SessionID: "ses_b", Username: "bob"})
+	if err != nil {
+		t.Fatalf("sign token B: %v", err)
+	}
+
+	wsRelay := NewWSRelay(mgr)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /ws/relay", wsRelay.ServeWS)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/relay"
+
+	hostConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?token="+tokA+"&session_id=rel_1&role=host", nil)
+	if err != nil {
+		t.Fatalf("host dial: %v", err)
+	}
+	defer hostConn.Close()
+
+	ctrlConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?token="+tokA+"&session_id=rel_1&role=controller", nil)
+	if err != nil {
+		t.Fatalf("controller dial: %v", err)
+	}
+	defer ctrlConn.Close()
+
+	// Cross-user connection with same session_id goes to separate user namespace and cannot steal usr_a's session.
+	otherConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?token="+tokB+"&session_id=rel_1&role=controller", nil)
+	if err != nil {
+		t.Fatalf("other user dial: %v", err)
+	}
+	defer otherConn.Close()
+
+	payload := []byte{0x01, 0x01, 0x00, 0x00, 0x00, 0x10, 0xDE, 0xAD, 0xBE, 0xEF}
+	if err := hostConn.WriteMessage(websocket.BinaryMessage, payload); err != nil {
+		t.Fatalf("host write binary: %v", err)
+	}
+
+	_ = ctrlConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	mt, got, err := ctrlConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("controller read binary: %v", err)
+	}
+	if mt != websocket.BinaryMessage || !bytes.Equal(got, payload) {
+		t.Fatalf("unexpected relayed payload: mt=%d got=%v", mt, got)
+	}
+
+	inputPkt := []byte{0x04, '{', '"', 't', '"', ':', '"', 'm', 'b', '"', '}'}
+	if err := ctrlConn.WriteMessage(websocket.BinaryMessage, inputPkt); err != nil {
+		t.Fatalf("controller write input: %v", err)
+	}
+	_ = hostConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	mt2, got2, err := hostConn.ReadMessage()
+	if err != nil {
+		t.Fatalf("host read input: %v", err)
+	}
+	if mt2 != websocket.BinaryMessage || !bytes.Equal(got2, inputPkt) {
+		t.Fatalf("unexpected relayed input: mt=%d got=%v", mt2, got2)
+	}
+
+	// Ensure usr_b did NOT receive usr_a's video frame.
+	_ = otherConn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if _, _, err := otherConn.ReadMessage(); err == nil {
+		t.Fatalf("cross-user connection should not receive another user's relay frames")
+	}
+}

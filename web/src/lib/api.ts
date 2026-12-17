@@ -1,0 +1,303 @@
+import { getServerBaseUrl, getWsBaseUrl } from "./platform";
+
+export interface User {
+  id: string;
+  username: string;
+  is_admin: boolean;
+  created_at: number;
+}
+
+export interface SessionInfo {
+  id: string;
+  user_id: string;
+  device_name: string;
+  user_agent: string;
+  created_at: number;
+  last_seen_at: number;
+}
+
+export interface Device {
+  id: string;
+  user_id: string;
+  name: string;
+  os: string;
+  gpu: string;
+  resolution: string;
+  refresh_rate: number;
+  codecs: string;
+  allow_remote_control: boolean;
+  mac_address: string;
+  last_seen_at: number;
+  online: boolean;
+}
+
+export interface HealthInfo {
+  status: string;
+  version: string;
+  registration_open: boolean;
+  timestamp: number;
+  rttMs?: number;
+}
+
+export interface AdminSettings {
+  registration_open: boolean;
+  total_users: number;
+  online_hosts: number;
+  online_controllers: number;
+  stun_url: string;
+  turn_url: string;
+  turn_user: string;
+  turn_pass: string;
+  turn_public_port?: string;
+  effective_stun_url?: string;
+  effective_turn_url?: string;
+  relay_ip?: string;
+  turn_port?: string;
+  turn_port_range?: string;
+}
+
+export interface AuthResponse {
+  token: string;
+  session_id: string;
+  user: User;
+}
+
+const TOKEN_KEY = "xdesk_auth_token";
+const LOCAL_DEV_ID_KEY = "xdesk_local_device_id";
+
+export function getStoredToken(): string {
+  return localStorage.getItem(TOKEN_KEY) || "";
+}
+
+export function setStoredToken(token: string): void {
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+  }
+}
+
+export function getOrCreateLocalDeviceId(): string {
+  let id = localStorage.getItem(LOCAL_DEV_ID_KEY);
+  if (!id) {
+    id = "dev_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    localStorage.setItem(LOCAL_DEV_ID_KEY, id);
+  }
+  return id;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(init.headers as Record<string, string> | undefined),
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const resp = await fetch(getServerBaseUrl() + path, {
+    ...init,
+    headers,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data.error || `HTTP ${resp.status}`);
+  }
+  return data as T;
+}
+
+export async function fetchHealth(): Promise<HealthInfo> {
+  const t0 = performance.now();
+  const res = await request<HealthInfo>("/api/health");
+  res.rttMs = Math.max(1, Math.round(performance.now() - t0));
+  return res;
+}
+
+export function fetchICE(): Promise<{ ice_servers: RTCIceServer[] }> {
+  return request("/api/ice");
+}
+
+export function login(
+  username: string,
+  password: string,
+  deviceName: string,
+  clientInfo?: string,
+): Promise<AuthResponse> {
+  return request<AuthResponse>("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ username, password, device_name: deviceName, client_info: clientInfo }),
+  });
+}
+
+export function register(
+  username: string,
+  password: string,
+  deviceName: string,
+  clientInfo?: string,
+): Promise<AuthResponse> {
+  return request<AuthResponse>("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ username, password, device_name: deviceName, client_info: clientInfo }),
+  });
+}
+
+export function fetchMe(): Promise<{ user: User; session_id: string }> {
+  return request("/api/auth/me");
+}
+
+export function changePassword(currentPassword: string, newPassword: string): Promise<{ ok: boolean }> {
+  return request("/api/auth/password", {
+    method: "POST",
+    body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+  });
+}
+
+export function fetchSessions(): Promise<{ sessions: SessionInfo[]; current_session_id: string }> {
+  return request("/api/auth/sessions");
+}
+
+export function deleteSession(id: string): Promise<{ ok: boolean }> {
+  return request(`/api/auth/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export function fetchDevices(): Promise<{ devices: Device[] }> {
+  return request("/api/devices");
+}
+
+export function registerDevice(payload: Partial<Device> & { id: string; name: string }): Promise<{ device: Device }> {
+  return request("/api/devices/register", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateDevice(
+  id: string,
+  patch: Partial<Pick<Device, "name" | "allow_remote_control" | "resolution" | "refresh_rate" | "gpu" | "codecs">>,
+): Promise<{ device: Device }> {
+  return request(`/api/devices/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deleteDevice(id: string): Promise<{ ok: boolean }> {
+  return request(`/api/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export function fetchAdminSettings(): Promise<AdminSettings> {
+  return request("/api/admin/settings");
+}
+
+export function patchAdminSettings(patch: {
+  registration_open?: boolean;
+  stun_url?: string;
+  turn_url?: string;
+  turn_user?: string;
+  turn_pass?: string;
+  turn_public_port?: string;
+}): Promise<AdminSettings> {
+  return request("/api/admin/settings", {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export function fetchAdminUsers(): Promise<{ users: User[] }> {
+  return request("/api/admin/users");
+}
+
+export function adminCreateUser(username: string, password: string): Promise<{ user: User }> {
+  return request("/api/admin/users", {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  });
+}
+
+export function adminResetUserPassword(id: string, newPassword: string): Promise<{ ok: boolean }> {
+  return request(`/api/admin/users/${encodeURIComponent(id)}/password`, {
+    method: "POST",
+    body: JSON.stringify({ new_password: newPassword }),
+  });
+}
+
+export function adminDeleteUser(id: string): Promise<{ ok: boolean }> {
+  return request(`/api/admin/users/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export interface SignalingEnvelope {
+  type: string;
+  from?: string;
+  to?: string;
+  session_id?: string;
+  device_id?: string;
+  online?: boolean;
+  allow_remote_control?: boolean;
+  resolution?: string;
+  refresh_rate?: number;
+  codecs?: string;
+  payload?: unknown;
+  error?: string;
+}
+
+export class SignalingSocket {
+  private ws: WebSocket | null = null;
+  private listeners = new Set<(msg: SignalingEnvelope) => void>();
+  private closedByUser = false;
+  private reconnectTimer: number | null = null;
+
+  constructor(
+    private role: "controller" | "host",
+    private deviceId = "",
+  ) {}
+
+  connect(): void {
+    const token = getStoredToken();
+    if (!token) return;
+    this.closedByUser = false;
+    const qs = new URLSearchParams({ token, role: this.role });
+    if (this.deviceId) qs.set("device_id", this.deviceId);
+    const url = `${getWsBaseUrl()}/ws?${qs.toString()}`;
+    const ws = new WebSocket(url);
+    this.ws = ws;
+
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data as string) as SignalingEnvelope;
+        this.listeners.forEach((fn) => fn(msg));
+      } catch {
+        // ignore malformed packets
+      }
+    };
+
+    ws.onclose = () => {
+      if (this.ws === ws) this.ws = null;
+      if (!this.closedByUser) {
+        this.reconnectTimer = window.setTimeout(() => this.connect(), 2500);
+      }
+    };
+  }
+
+  send(msg: SignalingEnvelope): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(msg));
+    }
+  }
+
+  onMessage(fn: (msg: SignalingEnvelope) => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  close(): void {
+    this.closedByUser = true;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+  }
+}

@@ -888,6 +888,12 @@ func (s *Session) handleControlText(raw []byte) {
 		}
 		return
 	}
+	if pkt.Type == "host.status" && pkt.Status == "ok" && strings.Contains(pkt.Error, "跳过") {
+		if s.cb.OnStatus != nil {
+			s.cb.OnStatus("H.265 编码未启用，已回退: " + pkt.Error)
+		}
+		return
+	}
 	if pkt.Type == "host.status" && pkt.Status == "error" && pkt.Error != "" {
 		if s.cb.OnStatus != nil {
 			s.cb.OnStatus("被控端采集异常: " + pkt.Error)

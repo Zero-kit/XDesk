@@ -304,6 +304,18 @@ func PrimaryRefreshRate() int {
 	return 60
 }
 
+// PrimaryDisplayOrientation returns Windows DMDO_* orientation (0=0, 1=90, 2=180, 3=270).
+func PrimaryDisplayOrientation() uint32 {
+	var dm devModeW
+	dm.DmSize = uint16(unsafe.Sizeof(dm))
+	const enumCurrentSettings = ^uintptr(0) // (DWORD)-1
+	r, _, _ := procEnumDisplaySettings.Call(0, enumCurrentSettings, uintptr(unsafe.Pointer(&dm)))
+	if r != 0 {
+		return dm.DmDisplayOrientation
+	}
+	return 0
+}
+
 func SetVirtualDisplay(_ bool, _, _, _ int) uint32 {
 	return 0
 }

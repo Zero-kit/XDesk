@@ -80,8 +80,71 @@ func buildWindowsFFmpegCandidates(fps, bitrateKbps int) []ffmpegHWCandidate {
 	brStr := strconv.Itoa(bitrateKbps) + "k"
 	bufStr := strconv.Itoa(bitrateKbps*2) + "k"
 	grab := fmt.Sprintf("ddagrab=output_idx=0:framerate=%s:draw_mouse=0", fpsStr)
-	grabSW := grab + ",hwdownload,format=bgra,format=nv12"
 
+	rotFilter := ""
+	switch PrimaryDisplayOrientation() {
+	case 1: // DMDO_90
+		rotFilter = "transpose=2"
+	case 2: // DMDO_180
+		rotFilter = "hflip,vflip"
+	case 3: // DMDO_270 (e.g. handheld portrait panel in landscape-flipped)
+		rotFilter = "transpose=1"
+	}
+
+	if rotFilter != "" {
+		grabRot := fmt.Sprintf("%s,hwdownload,format=bgra,%s,format=nv12", grab, rotFilter)
+		return []ffmpegHWCandidate{
+			{
+				name: "ddagrab+rot+h264_amf",
+				args: []string{
+					"-hide_banner", "-loglevel", "warning",
+					"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
+					"-filter_complex", grabRot,
+					"-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed",
+					"-rc", "cbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+					"-g", gopStr, "-bf", "0", "-header_insertion_mode", "gop", "-aud", "1",
+					"-f", "h264", "pipe:1",
+				},
+			},
+			{
+				name: "ddagrab+rot+h264_nvenc",
+				args: []string{
+					"-hide_banner", "-loglevel", "warning",
+					"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
+					"-filter_complex", grabRot,
+					"-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull",
+					"-rc", "cbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+					"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-repeat_headers", "1", "-aud", "1",
+					"-f", "h264", "pipe:1",
+				},
+			},
+			{
+				name: "ddagrab+rot+h264_qsv",
+				args: []string{
+					"-hide_banner", "-loglevel", "warning",
+					"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
+					"-filter_complex", grabRot,
+					"-c:v", "h264_qsv", "-preset", "veryfast",
+					"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+					"-g", gopStr, "-bf", "0", "-aud", "1",
+					"-f", "h264", "pipe:1",
+				},
+			},
+			{
+				name: "ddagrab+rot+h264_mf",
+				args: []string{
+					"-hide_banner", "-loglevel", "warning",
+					"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
+					"-filter_complex", grabRot,
+					"-c:v", "h264_mf", "-rate_control", "cbr",
+					"-b:v", brStr, "-g", gopStr,
+					"-f", "h264", "pipe:1",
+				},
+			},
+		}
+	}
+
+	grabSW := grab + ",hwdownload,format=bgra,format=nv12"
 	return []ffmpegHWCandidate{
 		{
 			name: "ddagrab+h264_amf",
@@ -123,6 +186,7 @@ func buildWindowsFFmpegCandidates(fps, bitrateKbps int) []ffmpegHWCandidate {
 			name: "ddagrab+hwdownload+h264_amf",
 			args: []string{
 				"-hide_banner", "-loglevel", "warning",
+				"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
 				"-filter_complex", grabSW,
 				"-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed",
 				"-rc", "cbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
@@ -134,6 +198,7 @@ func buildWindowsFFmpegCandidates(fps, bitrateKbps int) []ffmpegHWCandidate {
 			name: "ddagrab+hwdownload+h264_nvenc",
 			args: []string{
 				"-hide_banner", "-loglevel", "warning",
+				"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
 				"-filter_complex", grabSW,
 				"-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull",
 				"-rc", "cbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
@@ -145,6 +210,7 @@ func buildWindowsFFmpegCandidates(fps, bitrateKbps int) []ffmpegHWCandidate {
 			name: "ddagrab+hwdownload+h264_mf",
 			args: []string{
 				"-hide_banner", "-loglevel", "warning",
+				"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
 				"-filter_complex", grabSW,
 				"-c:v", "h264_mf", "-rate_control", "cbr",
 				"-b:v", brStr, "-g", gopStr,

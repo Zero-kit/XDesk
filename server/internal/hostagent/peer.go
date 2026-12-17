@@ -92,9 +92,12 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 	// A replacement can arrive while capture is draining. Check again before
 	// changing machine-wide input, mute or lock state.
 	a.peersMu.Lock()
-	defer a.peersMu.Unlock()
-	if len(a.peers) == 0 && a.hadPeer {
+	shouldCleanup := len(a.peers) == 0 && a.hadPeer
+	if shouldCleanup {
 		a.hadPeer = false
+	}
+	a.peersMu.Unlock()
+	if shouldCleanup {
 		ResetInputState()
 		if a.cfg.PrivacyScreen {
 			a.mute.end()

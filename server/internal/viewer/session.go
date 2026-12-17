@@ -42,6 +42,7 @@ type Callbacks struct {
 	OnStatus        func(status string)
 	OnStats         func(statsLine string)
 	OnCursorShape   func(shape string)
+	OnCursorState   func(locked bool, x, y int)
 	OnVideoRotation func(degrees int)
 	OnError         func(msg string)
 }
@@ -1033,9 +1034,18 @@ func (s *Session) handleControlText(raw []byte) {
 		Status  string `json:"status"`
 		Error   string `json:"error"`
 		Shape   string `json:"shape"`
+		Locked  *bool  `json:"locked"`
+		X       int    `json:"x"`
+		Y       int    `json:"y"`
 		Degrees int    `json:"degrees"`
 	}
 	if json.Unmarshal(raw, &pkt) != nil {
+		return
+	}
+	if pkt.Type == "cursor.state" && pkt.Locked != nil {
+		if s.cb.OnCursorState != nil {
+			s.cb.OnCursorState(*pkt.Locked, pkt.X, pkt.Y)
+		}
 		return
 	}
 	if pkt.Type == "relay.pong" {
@@ -1290,6 +1300,13 @@ func (s *Session) SendMouseAbs(nx, ny float64) {
 	}
 }
 
+func (s *Session) SendMouseRel(dx, dy int) {
+	if dx == 0 && dy == 0 {
+		return
+	}
+	s.sendInputPacket(map[string]any{"t": "mr", "dx": dx, "dy": dy})
+}
+
 func (s *Session) SendMouseButton(btn int, down bool, nx, ny float64) {
 	s.sendControlPacket(map[string]any{
 		"type":   "mb",
@@ -1298,6 +1315,14 @@ func (s *Session) SendMouseButton(btn int, down bool, nx, ny float64) {
 		"has_xy": true,
 		"x":      nx,
 		"y":      ny,
+	})
+}
+
+func (s *Session) SendMouseButtonRel(btn int, down bool) {
+	s.sendControlPacket(map[string]any{
+		"type": "mb",
+		"btn":  btn,
+		"dn":   down,
 	})
 }
 

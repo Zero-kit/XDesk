@@ -15,24 +15,39 @@ import (
 func TestWindowsHardwareOnly(t *testing.T) {
 	for _, hevc := range []bool{false, true} {
 		cs := buildWindowsFFmpegCandidates(60, 5000, hevc)
-		names := []string{"h264_amf", "h264_amf_min", "h264_nvenc", "h264_qsv"}
+		names := []string{
+			"ddagrab+h264_amf",
+			"ddagrab+h264_amf_min",
+			"ddagrab+h264_nvenc",
+			"ddagrab+h264_qsv",
+			"ddagrab+hwdownload+h264_amf",
+			"ddagrab+hwdownload+h264_nvenc",
+			"ddagrab+hwdownload+h264_mf",
+		}
 		if hevc {
-			names = append([]string{"hevc_amf", "hevc_amf_min", "hevc_nvenc", "hevc_qsv"}, names...)
+			names = append([]string{
+				"ddagrab+hevc_amf",
+				"ddagrab+hevc_amf_min",
+				"ddagrab+hevc_nvenc",
+				"ddagrab+hevc_qsv",
+			}, names...)
 		}
 		if len(cs) != len(names) {
 			t.Fatal(len(cs))
 		}
 		for i, c := range cs {
 			line := strings.Join(c.args, " ")
-			if c.name != "ddagrab+"+names[i] || c.isHEVC != strings.HasPrefix(names[i], "hevc") {
+			if c.name != names[i] || c.isHEVC != strings.Contains(names[i], "hevc") {
 				t.Fatal(c.name)
 			}
-			for _, key := range []string{"dup_frames=0", "-fps_mode vfr", "-stats_mux_pre pipe:2", "-stats_mux_pre_fmt XDESK-{size}", "-flush_packets 1", "-b:v 5000k", "-c:v " + strings.TrimSuffix(names[i], "_min") + " "} {
+			enc := strings.TrimSuffix(names[i], "_min")
+			enc = enc[strings.LastIndex(enc, "+")+1:]
+			for _, key := range []string{"dup_frames=0", "-fps_mode vfr", "-stats_mux_pre pipe:2", "-stats_mux_pre_fmt XDESK-{size}", "-flush_packets 1", "-b:v 5000k", "-c:v " + enc + " "} {
 				if !strings.Contains(line, key) {
 					t.Errorf("missing %s in %s", key, line)
 				}
 			}
-			for _, key := range []string{"hwdownload", "mpdecimate", "libx264", "h264_mf"} {
+			for _, key := range []string{"mpdecimate", "libx264"} {
 				if strings.Contains(line, key) {
 					t.Error(line)
 				}

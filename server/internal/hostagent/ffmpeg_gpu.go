@@ -157,6 +157,48 @@ func windowsCandidatesForOutput(fps, bitrateKbps int, preferHEVC bool, adapter, 
 		all = append(all, buildZeroCopyCodecCandidates(gopStr, brStr, bufStr, grab, true)...)
 	}
 	all = append(all, buildZeroCopyCodecCandidates(gopStr, brStr, bufStr, grab, false)...)
+	// Stage-2 fallback: download BGRA from D3D11 and convert to NV12 when a
+	// driver rejects direct D3D11 BGRA frames in h264_amf / h264_nvenc.
+	dlFilter := grab + ",hwdownload,format=bgra,format=nv12"
+	all = append(all,
+		ffmpegHWCandidate{
+			name:   "ddagrab+hwdownload+h264_amf",
+			isHEVC: false,
+			args: []string{
+				"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+				"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+				"-filter_complex", dlFilter,
+				"-c:v", "h264_amf", "-rc", "cbr",
+				"-b:v", brStr, "-g", gopStr,
+				"-f", "h264", "pipe:1",
+			},
+		},
+		ffmpegHWCandidate{
+			name:   "ddagrab+hwdownload+h264_nvenc",
+			isHEVC: false,
+			args: []string{
+				"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+				"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+				"-filter_complex", dlFilter,
+				"-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull",
+				"-rc", "vbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+				"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-aud", "1",
+				"-f", "h264", "pipe:1",
+			},
+		},
+		ffmpegHWCandidate{
+			name:   "ddagrab+hwdownload+h264_mf",
+			isHEVC: false,
+			args: []string{
+				"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+				"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+				"-filter_complex", dlFilter,
+				"-c:v", "h264_mf", "-rate_control", "cbr",
+				"-b:v", brStr, "-g", gopStr, "-hw_encoding", "true",
+				"-f", "h264", "pipe:1",
+			},
+		},
+	)
 	for i := range all {
 		args := all[i].args
 		for j, arg := range args {

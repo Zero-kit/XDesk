@@ -181,8 +181,11 @@ static NSCursor *cursorForRemoteShape(NSString *shape) {
 @property (nonatomic, strong) NSTrackingArea *trackingArea;
 @property (nonatomic, strong) NSCursor *remoteCursor;
 @property (nonatomic, assign) BOOL pointerInside;
+@property (nonatomic, assign) BOOL cursorLocked;
+@property (nonatomic, assign) BOOL cursorHidden;
 - (void)enqueueAnnexB:(NSData *)data isHEVC:(BOOL)isHEVC;
 - (void)applyRemoteCursorShape:(NSString *)shape;
+- (void)setCursorLockState:(BOOL)locked;
 - (void)applyVideoRotation:(int)degrees;
 - (void)updateVideoLayerLayout;
 @end
@@ -337,10 +340,36 @@ static void xdeskVTDecodeCallback(
 
 - (void)applyRemoteCursorShape:(NSString *)shape {
     self.remoteCursor = cursorForRemoteShape(shape);
-    if (self.pointerInside && self.window) {
+    if (!self.cursorLocked && self.pointerInside && self.window) {
         NSPoint loc = [self.window mouseLocationOutsideOfEventStream];
         NSView *hit = [self.window.contentView hitTest:loc];
         if (hit == self) {
+            [self.remoteCursor set];
+        }
+    }
+}
+
+- (void)setCursorLockState:(BOOL)locked {
+    BOOL canLock = locked && self.window && self.window.isKeyWindow && NSApp.isActive;
+    if (canLock) {
+        if (!self.cursorLocked) {
+            self.cursorLocked = YES;
+            CGAssociateMouseAndMouseCursorPosition(false);
+        }
+        if (!self.cursorHidden) {
+            [NSCursor hide];
+            self.cursorHidden = YES;
+        }
+    } else {
+        if (self.cursorLocked) {
+            self.cursorLocked = NO;
+            CGAssociateMouseAndMouseCursorPosition(true);
+        }
+        if (self.cursorHidden) {
+            [NSCursor unhide];
+            self.cursorHidden = NO;
+        }
+        if (self.pointerInside && self.window) {
             [self.remoteCursor set];
         }
     }
@@ -414,25 +443,43 @@ static void xdeskVTDecodeCallback(
     return NSMakePoint(nx, ny);
 }
 
-- (void)mouseMoved:(NSEvent *)event {
-    self.pointerInside = YES;
+- (void)dispatchMoveEvent:(NSEvent *)event {
+    if (self.cursorLocked) {
+        int dx = (int)llround(event.deltaX);
+        int dy = (int)llround(event.deltaY);
+        if (dx != 0 || dy != 0) {
+            xdeskViewerOnMouseRel(dx, dy);
+        }
+        return;
+    }
     NSPoint pt = [self normalizedPointForEvent:event];
     xdeskViewerOnMouseMove(pt.x, pt.y);
+}
+
+- (void)dispatchButton:(int)btn down:(int)down event:(NSEvent *)event {
+    if (self.cursorLocked) {
+        xdeskViewerOnMouseButtonRel(btn, down);
+        return;
+    }
+    NSPoint pt = [self normalizedPointForEvent:event];
+    xdeskViewerOnMouseButton(btn, down, pt.x, pt.y);
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    self.pointerInside = YES;
+    [self dispatchMoveEvent:event];
 }
 
 - (void)mouseDragged:(NSEvent *)event {
-    NSPoint pt = [self normalizedPointForEvent:event];
-    xdeskViewerOnMouseMove(pt.x, pt.y);
+    [self dispatchMoveEvent:event];
 }
 
 - (void)rightMouseDragged:(NSEvent *)event {
-    NSPoint pt = [self normalizedPointForEvent:event];
-    xdeskViewerOnMouseMove(pt.x, pt.y);
+    [self dispatchMoveEvent:event];
 }
 
 - (void)otherMouseDragged:(NSEvent *)event {
-    NSPoint pt = [self normalizedPointForEvent:event];
-    xdeskViewerOnMouseMove(pt.x, pt.y);
+    [self dispatchMoveEvent:event];
 }
 
 - (void)mouseDown:(NSEvent *)event {
@@ -441,13 +488,11 @@ static void xdeskVTDecodeCallback(
     }
     [self.window makeKeyAndOrderFront:nil];
     [self.window makeFirstResponder:self];
-    NSPoint pt = [self normalizedPointForEvent:event];
-    xdeskViewerOnMouseButton(0, 1, pt.x, pt.y);
+    [self dispatchButton:0 down:1 event:event];
 }
 
 - (void)mouseUp:(NSEvent *)event {
-    NSPoint pt = [self normalizedPointForEvent:event];
-    xdeskViewerOnMouseButton(0, 0, pt.x, pt.y);
+    [self dispatchButton:0 down:0 event:event];
 }
 
 - (void)rightMouseDown:(NSEvent *)event {
@@ -456,24 +501,20 @@ static void xdeskVTDecodeCallback(
     }
     [self.window makeKeyAndOrderFront:nil];
     [self.window makeFirstResponder:self];
-    NSPoint pt = [self normalizedPointForEvent:event];
-    xdeskViewerOnMouseButton(2, 1, pt.x, pt.y);
+    [self dispatchButton:2 down:1 event:event];
 }
 
 - (void)rightMouseUp:(NSEvent *)event {
-    NSPoint pt = [self normalizedPointForEvent:event];
-    xdeskViewerOnMouseButton(2, 0, pt.x, pt.y);
+    [self dispatchButton:2 down:0 event:event];
 }
 
 - (void)otherMouseDown:(NSEvent *)event {
     [self.window makeFirstResponder:self];
-    NSPoint pt = [self normalizedPointForEvent:event];
-    xdeskViewerOnMouseButton(1, 1, pt.x, pt.y);
+    [self dispatchButton:1 down:1 event:event];
 }
 
 - (void)otherMouseUp:(NSEvent *)event {
-    NSPoint pt = [self normalizedPointForEvent:event];
-    xdeskViewerOnMouseButton(1, 0, pt.x, pt.y);
+    [self dispatchButton:1 down:0 event:event];
 }
 
 - (void)scrollWheel:(NSEvent *)event {
@@ -496,7 +537,12 @@ static BOOL sendPasteboardText(void) {
 
 - (void)keyDown:(NSEvent *)event {
     if (event.isARepeat) return;
-    if (event.keyCode == kVK_ANSI_V && (event.modifierFlags & NSEventModifierFlagControl)) {
+    NSEventModifierFlags flags = event.modifierFlags;
+    if (event.keyCode == kVK_ANSI_L && (flags & NSEventModifierFlagControl) && (flags & NSEventModifierFlagOption)) {
+        [self setCursorLockState:!self.cursorLocked];
+        return;
+    }
+    if (event.keyCode == kVK_ANSI_V && (flags & NSEventModifierFlagControl)) {
         sendPasteboardText();
     }
     uint16_t vk = macKeyCodeToWindowsVK(event.keyCode);
@@ -921,17 +967,23 @@ static void styleActionButton(NSButton *btn, BOOL danger, BOOL dark) {
     self.leftGroup.frame = f;
 }
 
+- (void)windowDidResignKey:(NSNotification *)notification {
+    [self.videoView setCursorLockState:NO];
+}
 - (void)windowDidMiniaturize:(NSNotification *)notification {
+    [self.videoView setCursorLockState:NO];
     xdeskViewerHidden(1);
 }
 - (void)windowDidDeminiaturize:(NSNotification *)notification {
     xdeskViewerHidden(0);
 }
 - (void)windowWillClose:(NSNotification *)notification {
+    [self.videoView setCursorLockState:NO];
     xdeskViewerOnWindowClosed();
     [NSApp terminate:nil];
 }
 - (void)disconnectAndClose:(id)sender {
+    [self.videoView setCursorLockState:NO];
     xdeskViewerOnWindowClosed();
     [NSApp terminate:nil];
 }
@@ -967,6 +1019,12 @@ static void styleActionButton(NSButton *btn, BOOL danger, BOOL dark) {
 
 - (void)sendCtrlAltDel:(id)sender {
     xdeskViewerOnShortcut((char *)"Ctrl+Alt+Del");
+    [self.window makeFirstResponder:self.videoView];
+}
+- (void)toggleCursorLock:(id)sender {
+    if (self.videoView) {
+        [self.videoView setCursorLockState:!self.videoView.cursorLocked];
+    }
     [self.window makeFirstResponder:self.videoView];
 }
 - (void)toggleMetrics:(id)sender {
@@ -1088,6 +1146,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         [menubar addItem:actItem];
         NSMenu *actMenu = [[NSMenu alloc] initWithTitle:@"操作"];
         [[actMenu addItemWithTitle:@"发送 Ctrl+Alt+Del" action:@selector(sendCtrlAltDel:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:@"锁定/解锁鼠标 (Ctrl+Option+L)" action:@selector(toggleCursorLock:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:@"切换全屏" action:@selector(toggleFullscreen:) keyEquivalent:@"f"] setTarget:gController];
         [[actMenu addItemWithTitle:@"显示/隐藏性能指标" action:@selector(toggleMetrics:) keyEquivalent:@"o"] setTarget:gController];
         [actItem setSubmenu:actMenu];
@@ -1311,6 +1370,14 @@ void xdesk_viewer_set_cursor_shape(const char *shape) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (gController && gController.videoView) {
             [gController.videoView applyRemoteCursorShape:s];
+        }
+    });
+}
+
+void xdesk_viewer_set_cursor_lock(int locked) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gController && gController.videoView) {
+            [gController.videoView setCursorLockState:(locked != 0)];
         }
     });
 }

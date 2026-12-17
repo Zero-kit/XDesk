@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
@@ -42,13 +43,13 @@ type gpuGroup struct {
 	members     map[*gpuSubscriber]bool
 	state       captureState
 	lastRequest time.Time
-	hevc        bool
+	hevc        atomic.Bool
 	err         error
 }
 type nativeRun func(context.Context, SampleWriter, int, int) error
 
 func (g *gpuGroup) PreferHEVC() bool      { return g.key.hevc }
-func (g *gpuGroup) SetActiveCodec(v bool) { g.hevc = v }
+func (g *gpuGroup) SetActiveCodec(v bool) { g.hevc.Store(v) }
 
 func (g *gpuGroup) requestLocked() {
 	if time.Since(g.lastRequest) < 300*time.Millisecond {
@@ -79,13 +80,14 @@ func (g *gpuGroup) WriteSample(s media.Sample) error {
 	g.pool.mu.Lock()
 	defer g.pool.mu.Unlock()
 	fresh := g.meter.fresh.Swap(0)
+	hevc := g.hevc.Load()
 	checked, ready := false, false
 	for sub := range g.members {
 		sub.meter.supported.Store(true)
 		sub.meter.fresh.Add(fresh)
 		if sub.waiting {
 			if !checked {
-				ready = decoderReady(s.Data, g.hevc)
+				ready = decoderReady(s.Data, hevc)
 				checked = true
 			}
 			if !ready {
@@ -97,7 +99,7 @@ func (g *gpuGroup) WriteSample(s media.Sample) error {
 			}
 		}
 		select {
-		case sub.frames <- gpuSample{s, g.hevc}:
+		case sub.frames <- gpuSample{s, hevc}:
 			sub.waiting = false
 		default:
 			sub.waiting = true

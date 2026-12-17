@@ -19,6 +19,8 @@ const (
 	wsRelayPingInterval = 25 * time.Second
 	wsRelayReadWait     = 65 * time.Second
 	wsRelaySendQueueCap = 64
+	wsRelayMaxQueued    = 8 << 20
+	wsRelayCtrlReadMax  = 1 << 20
 )
 
 type relayMsg struct {
@@ -53,7 +55,7 @@ func (p *relayPeer) close() {
 
 func (p *relayPeer) enqueue(msgType int, data []byte) bool {
 	n := int64(len(data))
-	if p.queued.Add(n) > 2*wsRelayMaxMessage {
+	if p.queued.Add(n) > wsRelayMaxQueued {
 		p.queued.Add(-n)
 		return false
 	}
@@ -171,7 +173,7 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	if role == "host" {
 		conn.SetReadLimit(wsRelayMaxMessage)
 	} else {
-		conn.SetReadLimit(8 << 20)
+		conn.SetReadLimit(wsRelayCtrlReadMax)
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(wsRelayReadWait))
 	conn.SetPongHandler(func(string) error {

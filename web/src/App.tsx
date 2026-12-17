@@ -151,13 +151,43 @@ export function App() {
     const sock = new SignalingSocket("controller");
     ctrlSocketRef.current = sock;
     sock.onMessage((msg) => {
-      if (msg.type === "device.status") {
+      if (msg.type === "ws.ready") {
+        void refreshDevices();
+        void refreshHealth();
+      } else if (msg.type === "device.status") {
         void refreshDevices();
       }
     });
     sock.connect();
 
+    let pollTimer: number | null = null;
+    const refreshAll = () => {
+      void refreshDevices();
+      void refreshHealth();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        refreshAll();
+      }
+    };
+    if (!streamDeviceId) {
+      window.addEventListener("focus", refreshAll);
+      document.addEventListener("visibilitychange", onVisibility);
+      pollTimer = window.setInterval(() => {
+        if (document.visibilityState === "visible") {
+          refreshAll();
+        }
+      }, 15_000);
+    }
+
     return () => {
+      if (!streamDeviceId) {
+        window.removeEventListener("focus", refreshAll);
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+      }
       sock.close();
       ctrlSocketRef.current = null;
     };

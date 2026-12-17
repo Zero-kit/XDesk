@@ -60,6 +60,9 @@ func main() {
 		OnCursorShape: func(shape string) {
 			viewer.SetNativeCursorShape(shape)
 		},
+		OnCursorImage: func(pngBase64 string, hotX, hotY int) {
+			viewer.SetNativeCursorImage(pngBase64, hotX, hotY)
+		},
 		OnCursorState: func(locked bool, _, _ int) {
 			viewer.SetNativeCursorLock(locked)
 		},

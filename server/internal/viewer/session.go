@@ -42,6 +42,7 @@ type Callbacks struct {
 	OnStatus        func(status string)
 	OnStats         func(statsLine string)
 	OnCursorShape   func(shape string)
+	OnCursorImage   func(pngBase64 string, hotX, hotY int)
 	OnCursorState   func(locked bool, x, y int)
 	OnVideoRotation func(degrees int)
 	OnError         func(msg string)
@@ -1034,12 +1035,21 @@ func (s *Session) handleControlText(raw []byte) {
 		Status  string `json:"status"`
 		Error   string `json:"error"`
 		Shape   string `json:"shape"`
+		PNG     string `json:"png"`
+		HotX    int    `json:"hot_x"`
+		HotY    int    `json:"hot_y"`
 		Locked  *bool  `json:"locked"`
 		X       int    `json:"x"`
 		Y       int    `json:"y"`
 		Degrees int    `json:"degrees"`
 	}
 	if json.Unmarshal(raw, &pkt) != nil {
+		return
+	}
+	if pkt.Type == "cursor.image" && pkt.PNG != "" {
+		if s.cb.OnCursorImage != nil {
+			s.cb.OnCursorImage(pkt.PNG, pkt.HotX, pkt.HotY)
+		}
 		return
 	}
 	if pkt.Type == "cursor.state" && pkt.Locked != nil {

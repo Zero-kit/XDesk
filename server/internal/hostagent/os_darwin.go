@@ -266,6 +266,10 @@ func ResetInputState() {
 	C.xdesk_mac_reset_input_state()
 }
 
+func CaptureCursorImage() (CursorImage, bool) {
+	return CursorImage{}, false
+}
+
 func LockWorkstation() {
 	_ = exec.Command("pmset", "displaysleepnow").Start()
 }

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,6 +13,28 @@ import (
 	"xdesk/server/internal/auth"
 	"xdesk/server/internal/store"
 )
+
+func allowWSOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if u.Scheme == "tauri" || host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "tauri.localhost" {
+		return true
+	}
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" && strings.EqualFold(u.Host, fwd) {
+		return true
+	}
+	return false
+}
 
 type Message struct {
 	Type        string          `json:"type"`
@@ -59,7 +83,7 @@ func NewHub(st *store.Store, authMgr *auth.Manager) *Hub {
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  8192,
 			WriteBufferSize: 8192,
-			CheckOrigin:     func(r *http.Request) bool { return true },
+			CheckOrigin:     allowWSOrigin,
 		},
 	}
 }

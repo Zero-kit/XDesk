@@ -200,6 +200,15 @@ func SetNativeCursorShape(shape string) {
 	C.xdesk_viewer_set_cursor_shape(cShape)
 }
 
+func SetNativeCursorImage(pngBase64 string, hotX, hotY int) {
+	if pngBase64 == "" {
+		return
+	}
+	cPNG := C.CString(pngBase64)
+	defer C.free(unsafe.Pointer(cPNG))
+	C.xdesk_viewer_set_cursor_image(cPNG, C.int(hotX), C.int(hotY))
+}
+
 func SetNativeCursorLock(locked bool) {
 	flag := C.int(0)
 	if locked {

@@ -1397,6 +1397,8 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			ps.mouseAbsolute(pkt.X, pkt.Y)
 		}
 		InjectMouseButton(pkt.Btn, pkt.Dn)
+	case "input.reset":
+		ResetInputState()
 	case "shortcut":
 		if pkt.Combo == "Ctrl+Alt+Del" {
 			// Ctrl + Alt + Esc opens Task Manager safely on user-mode Windows hosts

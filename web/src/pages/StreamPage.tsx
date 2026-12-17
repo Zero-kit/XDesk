@@ -63,9 +63,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [connState, setConnState] = useState<ConnState>("connecting");
   const [connError, setConnError] = useState("");
   const [transportMode, setTransportMode] = useState<"p2p" | "ws-relay">("p2p");
-  const [hudExpanded, setHudExpanded] = useState(true);
+  const [hudExpanded, setHudExpanded] = useState(false);
   const [hudCollapsed, setHudCollapsed] = useState(false);
   const [showMetrics, setShowMetrics] = useState(true);
+  const [metricsExpanded, setMetricsExpanded] = useState(false);
   const [audioHint, setAudioHint] = useState("");
   const [audioOn, setAudioOn] = useState(prefs.defaultAudioOn);
   const [applied, setApplied] = useState<{
@@ -99,6 +100,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     y: 0.5,
     raf: 0,
   });
+  const pressedKeysRef = useRef<Set<number>>(new Set());
+  const pressedButtonsRef = useRef<Set<number>>(new Set());
   const [rates, setRates] = useState<{ capture?: number; send?: number; audioFailed?: boolean }>({});
   const [stats, setStats] = useState<{
     rttMs: number | null;
@@ -437,6 +440,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       maxRetransmits: 0,
     });
     inputRtRef.current = inputRt;
+    inputRt.onclose = () => {
+      if (active() && transportModeRef.current === "p2p" && pc.connectionState === "connected") {
+        startWSRelayFallback(sock);
+      }
+    };
 
     // Reliable control + keyboard + clipboard + cursor state channel
     const ctrlCh = pc.createDataChannel("ctrl-reliable", { ordered: true });
@@ -446,6 +454,12 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       if (!active()) return;
       if (document.hidden) sendCtrl(JSON.stringify({ type: "stream.visibility", hidden: true }));
       sendStreamPrefs();
+    };
+
+    ctrlCh.onclose = () => {
+      if (active() && transportModeRef.current === "p2p" && pc.connectionState === "connected") {
+        startWSRelayFallback(sock);
+      }
     };
 
     ctrlCh.onmessage = async (ev) => {
@@ -477,6 +491,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       if (!active()) return;
       if (pc.connectionState === "connected") {
         clearP2PFallbackTimer();
+        retryRef.current.reset();
+        setConnState("connected");
+        setConnError("");
         watch.current.start(performance.now());
       } else if (pc.connectionState === "failed") {
         if (transportModeRef.current === "p2p") {
@@ -749,8 +766,34 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       }
       const vk = domCodeToWindowsVK(mappedCode);
       if (vk > 0) {
+        if (down) {
+          pressedKeysRef.current.add(vk);
+        } else {
+          pressedKeysRef.current.delete(vk);
+        }
         sendCtrl(JSON.stringify({ type: "key", vk, down }));
       }
+    };
+    const releaseAllInputs = () => {
+      for (const vk of pressedKeysRef.current) {
+        sendCtrl(JSON.stringify({ type: "key", vk, down: false }));
+      }
+      pressedKeysRef.current.clear();
+      for (const btn of pressedButtonsRef.current) {
+        sendCtrl(JSON.stringify({ type: "mb", btn, dn: false }));
+      }
+      pressedButtonsRef.current.clear();
+      if (absMoveRef.current.raf) {
+        window.cancelAnimationFrame(absMoveRef.current.raf);
+        absMoveRef.current.raf = 0;
+      }
+      if (relAccumRef.current.timer) {
+        window.clearTimeout(relAccumRef.current.timer);
+        relAccumRef.current.timer = 0;
+      }
+      relAccumRef.current.dx = 0;
+      relAccumRef.current.dy = 0;
+      sendCtrl(JSON.stringify({ type: "input.reset" }));
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === "KeyH") {
@@ -803,6 +846,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       if (text) pasted = sendCtrl(JSON.stringify({ type: "clipboard.text", text }));
     };
     const onVisibilityChange = () => {
+      if (document.hidden) {
+        releaseAllInputs();
+      }
       watch.current.resume(performance.now());
       sendCtrl(JSON.stringify({ type: "stream.visibility", hidden: document.hidden }));
       if (document.visibilityState === "visible" && connState === "connected") {
@@ -812,12 +858,14 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
 
     document.addEventListener("pointerlockchange", onLockChange);
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("blur", releaseAllInputs);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("paste", onPaste);
     return () => {
       document.removeEventListener("pointerlockchange", onLockChange);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("blur", releaseAllInputs);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("paste", onPaste);
@@ -945,6 +993,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   };
 
   const handleMouseButton = (e: React.MouseEvent<HTMLDivElement>, down: boolean) => {
+    if (down) {
+      pressedButtonsRef.current.add(e.button);
+    } else {
+      pressedButtonsRef.current.delete(e.button);
+    }
     const useRelative = pointerLocked && smartMouseRef.current !== "absolute";
     if (!useRelative) {
       const pt = getNormalizedVideoPoint(e.clientX, e.clientY);
@@ -1248,47 +1301,95 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         )}
       </header>
 
-      {/* Bottom-Left Monospace Telemetry Pill */}
+      {/* Bottom-Left Compact Telemetry Pill (Click to expand debug details) */}
       {showMetrics && connState === "connected" ? (
-      <footer className="relative z-20 p-4 flex items-center justify-between gap-3 pointer-events-none">
-        <div className="bg-light-surface/95 dark:bg-dark-surface/95 shadow-sm border border-light-border dark:border-dark-border rounded px-3.5 py-1 inline-flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-online shrink-0" />
-          <span className="font-mono text-[12px] text-light-on-surface dark:text-dark-on-surface tabular-nums">
-            {transportMode === "ws-relay" ? "WS中继 · " : "WebRTC · "}
-            {stats.rttMs !== null ? `RTT ${stats.rttMs}ms · ` : ""}
-            {stats.videoKbps != null && (!audioOn || stats.audioKbps != null) &&
-              `媒体 ${(stats.videoKbps + (stats.audioKbps ?? 0)).toFixed(1)} kbps · `}
-            累计 {(mediaBytes.current / 1048576).toFixed(2)} MiB ·{" "}
-            {rates.capture !== undefined && `采集 ${rates.capture} FPS · `}
-            {rates.send !== undefined && `发送 ${rates.send} FPS · `}
-            {stats.packetLoss != null && `视频丢包 ${stats.packetLoss.toFixed(1)}% · `}
-            {audioOn ? stats.audioKbps != null ? `音频 ${stats.audioKbps.toFixed(1)} kbps · ` : "音频 — · " : "静音 · "}
-            解码 {stats.fps !== null ? `${stats.fps} FPS` : "— FPS"} · 视频 {stats.videoKbps === null ? "—"
-              : stats.videoKbps >= 1000 ? `${(stats.videoKbps / 1000).toFixed(2)} Mbps`
-              : `${stats.videoKbps.toFixed(1)} kbps`} ·{" "}
-            {(() => {
-              const w =
-                transportMode === "ws-relay"
-                  ? canvasRef.current?.width || 0
-                  : videoRef.current?.videoWidth || 0;
-              const h =
-                transportMode === "ws-relay"
-                  ? canvasRef.current?.height || 0
-                  : videoRef.current?.videoHeight || 0;
-              return w > 0 && h > 0 ? `${w}×${h} · ` : "";
-            })()}
-            {hostPipeline ? `${hostPipeline} · ` : ""}
-            {stats.codec ? `${stats.codec} · ` : ""}
-            {`智能鼠标: ${
-              smartMouse === "absolute"
-                ? "绝对指针"
-                : smartMouse === "relative" || remoteCursorLocked
-                  ? pointerLocked
-                    ? "3D 锁定"
-                    : "3D 锁定 (点击画面生效)"
-                  : "菜单自由态"
-            }`}
-          </span>
+      <footer className="relative z-20 p-4 flex items-end justify-between gap-3 pointer-events-none">
+        <div
+          className="pointer-events-auto flex flex-col items-start gap-2"
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
+          onMouseMove={(e) => e.stopPropagation()}
+        >
+          {metricsExpanded && (
+            <div className="bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md shadow-md border border-light-border dark:border-dark-border rounded-lg px-3.5 py-2.5 font-mono text-[11px] text-light-on-surface dark:text-dark-on-surface tabular-nums grid grid-cols-2 gap-x-5 gap-y-1">
+              <span className="text-light-muted-text dark:text-dark-muted-text">累计流量</span>
+              <span>{(mediaBytes.current / 1048576).toFixed(2)} MiB</span>
+              <span className="text-light-muted-text dark:text-dark-muted-text">采集 / 发送</span>
+              <span>
+                {rates.capture !== undefined ? `${rates.capture}` : "—"} /{" "}
+                {rates.send !== undefined ? `${rates.send}` : "—"} FPS
+              </span>
+              <span className="text-light-muted-text dark:text-dark-muted-text">视频丢包</span>
+              <span>{stats.packetLoss != null ? `${stats.packetLoss.toFixed(1)}%` : "—"}</span>
+              <span className="text-light-muted-text dark:text-dark-muted-text">音频码率</span>
+              <span>
+                {audioOn
+                  ? stats.audioKbps != null
+                    ? `${stats.audioKbps.toFixed(1)} kbps`
+                    : "—"
+                  : "静音"}
+              </span>
+              {hostPipeline && (
+                <>
+                  <span className="text-light-muted-text dark:text-dark-muted-text">编码管线</span>
+                  <span>{hostPipeline}</span>
+                </>
+              )}
+              {stats.codec && (
+                <>
+                  <span className="text-light-muted-text dark:text-dark-muted-text">编码格式</span>
+                  <span>{stats.codec}</span>
+                </>
+              )}
+              <span className="text-light-muted-text dark:text-dark-muted-text">智能鼠标</span>
+              <span>
+                {smartMouse === "absolute"
+                  ? "绝对指针"
+                  : smartMouse === "relative" || remoteCursorLocked
+                    ? pointerLocked
+                      ? "3D 锁定"
+                      : "3D 锁定 (点击画面生效)"
+                    : "菜单自由态"}
+              </span>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setMetricsExpanded((v) => !v)}
+            title={metricsExpanded ? "收起调试详情" : "点击展开调试详情"}
+            className="bg-light-surface/90 dark:bg-dark-surface/90 hover:bg-light-surface dark:hover:bg-dark-surface shadow-sm border border-light-border dark:border-dark-border rounded-full px-3.5 py-1 inline-flex items-center gap-2 transition-colors"
+          >
+            <span className="w-2 h-2 rounded-full bg-online shrink-0" />
+            <span className="font-mono text-[12px] text-light-on-surface dark:text-dark-on-surface tabular-nums">
+              {transportMode === "ws-relay" ? "WS中继" : "WebRTC"}
+              {stats.rttMs !== null ? ` · ${stats.rttMs}ms` : ""}
+              {` · ${stats.fps !== null ? `${stats.fps} FPS` : "— FPS"}`}
+              {stats.videoKbps !== null
+                ? ` · ${
+                    stats.videoKbps >= 1000
+                      ? `${(stats.videoKbps / 1000).toFixed(1)} Mbps`
+                      : `${stats.videoKbps.toFixed(0)} kbps`
+                  }`
+                : ""}
+              {(() => {
+                const w =
+                  transportMode === "ws-relay"
+                    ? canvasRef.current?.width || 0
+                    : videoRef.current?.videoWidth || 0;
+                const h =
+                  transportMode === "ws-relay"
+                    ? canvasRef.current?.height || 0
+                    : videoRef.current?.videoHeight || 0;
+                return w > 0 && h > 0 ? ` · ${w}×${h}` : "";
+              })()}
+            </span>
+            {metricsExpanded ? (
+              <ChevronDown className="w-3.5 h-3.5 text-light-muted-text dark:text-dark-muted-text" />
+            ) : (
+              <ChevronUp className="w-3.5 h-3.5 text-light-muted-text dark:text-dark-muted-text" />
+            )}
+          </button>
         </div>
       </footer>
       ) : (

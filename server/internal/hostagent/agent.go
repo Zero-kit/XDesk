@@ -98,14 +98,22 @@ func ReportCaptureStatus(status, detail string) {
 
 type quicSampleWriter struct {
 	hc     *qstream.HostConn
-	isHEVC bool
+	isHEVC atomic.Bool
+}
+
+func (w *quicSampleWriter) PreferHEVC() bool {
+	return true
+}
+
+func (w *quicSampleWriter) SetActiveCodec(v bool) {
+	w.isHEVC.Store(v)
 }
 
 func (w *quicSampleWriter) WriteSample(s media.Sample) error {
 	if w.hc == nil || len(s.Data) == 0 {
 		return nil
 	}
-	return w.hc.WriteVideoFrame(s.Data, w.isHEVC)
+	return w.hc.WriteVideoFrame(s.Data, w.isHEVC.Load())
 }
 
 type wsSampleWriter struct {
@@ -402,11 +410,15 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 				return
 			case <-t.C:
 				w, h := PrimaryScreenInfo()
+				codecsStr := "H.264"
+				if runtime.GOOS == "windows" {
+					codecsStr = "H.264, H.265"
+				}
 				a.sendWS(signalingEnvelope{
 					Type:        "device.heartbeat",
 					Resolution:  fmt.Sprintf("%dx%d", w, h),
 					RefreshRate: PrimaryRefreshRate(),
-					Codecs:      "H.264",
+					Codecs:      codecsStr,
 				})
 			}
 		}

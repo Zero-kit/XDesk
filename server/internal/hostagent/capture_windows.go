@@ -253,8 +253,8 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	if fps <= 0 {
 		fps = 60
 	}
-	if fps > 60 {
-		fps = 60
+	if fps > 144 {
+		fps = 144
 	}
 	if bitrateKbps <= 0 {
 		bitrateKbps = 8000
@@ -342,7 +342,7 @@ func runNativeWindowsDXGIMFT(ctx context.Context, track SampleWriter, fps, bitra
 		}
 	}()
 
-	encW, encH, mft, codecAPI, providesSamples, minOutBufSize, err := createBestWindowsMFT(width, height, fps, bitrateKbps)
+	encW, encH, encFPS, mft, codecAPI, providesSamples, minOutBufSize, err := createBestWindowsMFT(width, height, fps, bitrateKbps)
 	if err != nil {
 		return err
 	}
@@ -351,13 +351,13 @@ func runNativeWindowsDXGIMFT(ctx context.Context, track SampleWriter, fps, bitra
 		defer codecAPI.release()
 	}
 
-	log.Printf("[capture] started native Windows DXGI + Media Foundation H.264 (src=%dx%d, enc=%dx%d @ %d fps, %d kbps, providesSamples=%v, minBuf=%d)", width, height, encW, encH, fps, bitrateKbps, providesSamples, minOutBufSize)
-	ReportCaptureStatus("ok", fmt.Sprintf("DXGI+MFT %dx%d@%dfps", encW, encH, fps))
+	log.Printf("[capture] started native Windows DXGI + Media Foundation H.264 (src=%dx%d, enc=%dx%d @ %d fps, %d kbps, providesSamples=%v, minBuf=%d)", width, height, encW, encH, encFPS, bitrateKbps, providesSamples, minOutBufSize)
+	ReportCaptureStatus("ok", fmt.Sprintf("DXGI+MFT %dx%d@%dfps", encW, encH, encFPS))
 
 	nv12Size := encW * encH * 3 / 2
 	nv12Buf := make([]byte, nv12Size)
-	frameDur := time.Second / time.Duration(fps)
-	hnsDur := int64(10_000_000 / fps)
+	frameDur := time.Second / time.Duration(encFPS)
+	hnsDur := int64(10_000_000 / encFPS)
 	var frameIdx int64
 	var firstFrameLogged bool
 	hasFrame := false
@@ -495,7 +495,7 @@ func runNativeWindowsGDIMFT(ctx context.Context, track SampleWriter, fps, bitrat
 	oldObj, _, _ := procSelectObject.Call(memDC, hBmp)
 	defer procSelectObject.Call(memDC, oldObj)
 
-	encW, encH, mft, codecAPI, providesSamples, minOutBufSize, err := createBestWindowsMFT(srcW, srcH, fps, bitrateKbps)
+	encW, encH, encFPS, mft, codecAPI, providesSamples, minOutBufSize, err := createBestWindowsMFT(srcW, srcH, fps, bitrateKbps)
 	if err != nil {
 		return err
 	}
@@ -504,13 +504,13 @@ func runNativeWindowsGDIMFT(ctx context.Context, track SampleWriter, fps, bitrat
 		defer codecAPI.release()
 	}
 
-	log.Printf("[capture] started native Windows GDI + Media Foundation H.264 (src=%dx%d, enc=%dx%d @ %d fps, %d kbps)", srcW, srcH, encW, encH, fps, bitrateKbps)
-	ReportCaptureStatus("ok", fmt.Sprintf("GDI+MFT %dx%d@%dfps", encW, encH, fps))
+	log.Printf("[capture] started native Windows GDI + Media Foundation H.264 (src=%dx%d, enc=%dx%d @ %d fps, %d kbps)", srcW, srcH, encW, encH, encFPS, bitrateKbps)
+	ReportCaptureStatus("ok", fmt.Sprintf("GDI+MFT %dx%d@%dfps", encW, encH, encFPS))
 
 	nv12Size := encW * encH * 3 / 2
 	nv12Buf := make([]byte, nv12Size)
-	frameDur := time.Second / time.Duration(fps)
-	hnsDur := int64(10_000_000 / fps)
+	frameDur := time.Second / time.Duration(encFPS)
+	hnsDur := int64(10_000_000 / encFPS)
 	var frameIdx int64
 	var firstFrameLogged bool
 
@@ -533,24 +533,34 @@ func runNativeWindowsGDIMFT(ctx context.Context, track SampleWriter, fps, bitrat
 	}
 }
 
-func createBestWindowsMFT(srcW, srcH, fps, bitrateKbps int) (encW, encH int, mft, codecAPI *comObj, providesSamples bool, minOutBufSize uint32, err error) {
+func createBestWindowsMFT(srcW, srcH, fps, bitrateKbps int) (encW, encH, encFPS int, mft, codecAPI *comObj, providesSamples bool, minOutBufSize uint32, err error) {
+	fpsCandidates := []int{fps}
+	if fps > 60 {
+		fpsCandidates = append(fpsCandidates, 60)
+	}
+
+	type dimCandidate struct{ w, h int }
+	var dims []dimCandidate
 	natW, natH := srcW&^15, srcH&^15
 	if natW >= 320 && natH >= 240 {
-		mft, codecAPI, providesSamples, minOutBufSize, err = createH264EncoderMFT(natW, natH, fps, bitrateKbps)
-		if err == nil {
-			return natW, natH, mft, codecAPI, providesSamples, minOutBufSize, nil
-		}
-		log.Printf("[capture] native %dx%d MFT unavailable (%v); trying 1080p fallback", natW, natH, err)
+		dims = append(dims, dimCandidate{natW, natH})
 	}
 	fbW, fbH := computeWindowsEncodeSize(srcW, srcH)
 	if fbW != natW || fbH != natH {
-		mft2, codecAPI2, ps2, min2, err2 := createH264EncoderMFT(fbW, fbH, fps, bitrateKbps)
-		if err2 == nil {
-			return fbW, fbH, mft2, codecAPI2, ps2, min2, nil
-		}
-		return 0, 0, nil, nil, false, 0, err2
+		dims = append(dims, dimCandidate{fbW, fbH})
 	}
-	return 0, 0, nil, nil, false, 0, err
+
+	for _, d := range dims {
+		for _, tryFPS := range fpsCandidates {
+			m, c, ps, minBuf, e := createH264EncoderMFT(d.w, d.h, tryFPS, bitrateKbps)
+			if e == nil {
+				return d.w, d.h, tryFPS, m, c, ps, minBuf, nil
+			}
+			err = e
+			log.Printf("[capture] Windows MFT %dx%d@%dfps unavailable (%v)", d.w, d.h, tryFPS, e)
+		}
+	}
+	return 0, 0, 0, nil, nil, false, 0, err
 }
 
 func createH264EncoderMFT(width, height, fps, bitrateKbps int) (*comObj, *comObj, bool, uint32, error) {

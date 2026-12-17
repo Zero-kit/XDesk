@@ -220,9 +220,23 @@ static void vtOutputCallback(
 
         int width = (int)targetDisplay.width;
         int height = (int)targetDisplay.height;
+        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(targetDisplay.displayID);
+        if (mode != NULL) {
+            size_t pw = CGDisplayModeGetPixelWidth(mode);
+            size_t ph = CGDisplayModeGetPixelHeight(mode);
+            CGDisplayModeRelease(mode);
+            if (pw > 0 && ph > 0) {
+                width = (int)pw;
+                height = (int)ph;
+            }
+        }
         if (width <= 0 || height <= 0) {
             width = 1920;
             height = 1080;
+        }
+        if (width > 3840) {
+            height = height * 3840 / width;
+            width = 3840;
         }
         // Ensure even dimensions for H.264 4:2:0
         width &= ~1;
@@ -249,7 +263,7 @@ static void vtOutputCallback(
         self.vtSession = session;
         VTSessionSetProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
         VTSessionSetProperty(session, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-        VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Baseline_AutoLevel);
+        VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
         int maxKeyframeInterval = fps * 2;
         CFNumberRef kfNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &maxKeyframeInterval);
         VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, kfNum);

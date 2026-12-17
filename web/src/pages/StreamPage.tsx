@@ -177,9 +177,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     fpsCap: ControllerPreferences["fpsCap"] = liveFpsCapRef.current,
   ) => {
     const bitrateMap: Record<ControllerPreferences["quality"], number> = {
-      original: 20000,
-      balanced: 10000,
-      eco: 4000,
+      original: 35000,
+      balanced: 15000,
+      eco: 5000,
     };
     sendCtrl(
       JSON.stringify({

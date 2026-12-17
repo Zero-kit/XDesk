@@ -220,6 +220,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     try {
       const pkt = JSON.parse(rawText) as {
         type: string;
+        status?: string;
+        error?: string;
         text?: string;
         hash?: string;
         locked?: boolean;
@@ -229,7 +231,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         displays?: RemoteDisplay[];
         active_id?: number;
       };
-      if (pkt.type === "displays.list" && Array.isArray(pkt.displays)) {
+      if (pkt.type === "host.status" && pkt.status === "error" && pkt.error) {
+        setClipToast(`被控端采集异常: ${pkt.error}`);
+        setTimeout(() => setClipToast(""), 5000);
+      } else if (pkt.type === "displays.list" && Array.isArray(pkt.displays)) {
         setDisplays(pkt.displays);
         if (typeof pkt.active_id === "number") {
           setActiveDisplayId(pkt.active_id);
@@ -353,7 +358,6 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     };
 
     pc.ontrack = (ev) => {
-      clearP2PFallbackTimer();
       if (!remoteStream.getTracks().some((t) => t.id === ev.track.id)) {
         remoteStream.addTrack(ev.track);
       }
@@ -369,7 +373,6 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
           }
         });
       }
-      setConnState("connected");
     };
 
     pc.onconnectionstatechange = () => {

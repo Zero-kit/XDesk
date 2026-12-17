@@ -62,10 +62,32 @@ type peerSession struct {
 	audioTrack        SampleWriter
 	rootCtx           context.Context
 	capCancel         context.CancelFunc
+	capDone           chan struct{}
 	capLock           sync.Mutex
 	activeDisplayID   uint32
 	targetFPS         int
 	targetBitrateKbps int
+}
+
+var (
+	captureStatusMu sync.RWMutex
+	captureStatusFn func(status, detail string)
+)
+
+func setCaptureStatusReporter(fn func(status, detail string)) {
+	captureStatusMu.Lock()
+	captureStatusFn = fn
+	captureStatusMu.Unlock()
+}
+
+// ReportCaptureStatus reports capture backend status/error back to the active peer session.
+func ReportCaptureStatus(status, detail string) {
+	captureStatusMu.RLock()
+	fn := captureStatusFn
+	captureStatusMu.RUnlock()
+	if fn != nil {
+		fn(status, detail)
+	}
 }
 
 type wsSampleWriter struct {
@@ -668,11 +690,20 @@ func (a *Agent) closePeer(peerID string) {
 
 	if ps != nil {
 		ps.capLock.Lock()
-		if ps.capCancel != nil {
-			ps.capCancel()
-			ps.capCancel = nil
-		}
+		prevCancel := ps.capCancel
+		prevDone := ps.capDone
+		ps.capCancel = nil
+		ps.capDone = nil
 		ps.capLock.Unlock()
+		if prevCancel != nil {
+			prevCancel()
+			if prevDone != nil {
+				select {
+				case <-prevDone:
+				case <-time.After(500 * time.Millisecond):
+				}
+			}
+		}
 		ps.cancel()
 		if ps.pc != nil {
 			_ = ps.pc.Close()
@@ -682,6 +713,7 @@ func (a *Agent) closePeer(peerID string) {
 		}
 		SetActiveDisplay(0)
 		if remaining == 0 {
+			setCaptureStatusReporter(nil)
 			ResetInputState()
 			if a.cfg.PrivacyScreen {
 				SetLocalAudioMuted(false)
@@ -734,14 +766,29 @@ func (a *Agent) sendDisplayList(ps *peerSession) {
 
 func (a *Agent) switchDisplay(ps *peerSession, displayID uint32) {
 	ps.capLock.Lock()
-	if ps.capCancel != nil {
-		ps.capCancel()
-		ps.capCancel = nil
+	prevCancel := ps.capCancel
+	prevDone := ps.capDone
+	ps.capCancel = nil
+	ps.capDone = nil
+	ps.capLock.Unlock()
+
+	if prevCancel != nil {
+		prevCancel()
+		if prevDone != nil {
+			select {
+			case <-prevDone:
+			case <-time.After(2 * time.Second):
+			}
+		}
 	}
+
+	ps.capLock.Lock()
 	ps.activeDisplayID = displayID
 	SetActiveDisplay(displayID)
 	capCtx, capCancel := context.WithCancel(ps.rootCtx)
+	done := make(chan struct{})
 	ps.capCancel = capCancel
+	ps.capDone = done
 	track := ps.videoTrack
 	fps := ps.targetFPS
 	if fps <= 0 {
@@ -753,8 +800,22 @@ func (a *Agent) switchDisplay(ps *peerSession, displayID uint32) {
 	}
 	ps.capLock.Unlock()
 
+	setCaptureStatusReporter(func(status, detail string) {
+		payload, _ := json.Marshal(map[string]any{
+			"type":   "host.status",
+			"status": status,
+			"error":  detail,
+		})
+		a.sendCtrlJSON(ps, payload)
+	})
+
 	if track != nil {
-		go StartScreenCaptureOnDisplay(capCtx, track, ps.audioTrack, displayID, fps, bitrate)
+		go func() {
+			defer close(done)
+			StartScreenCaptureOnDisplay(capCtx, track, ps.audioTrack, displayID, fps, bitrate)
+		}()
+	} else {
+		close(done)
 	}
 	a.sendDisplayList(ps)
 }

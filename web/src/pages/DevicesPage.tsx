@@ -90,8 +90,18 @@ export function DevicesPage({
     await onRefresh();
   };
 
+  const onlineCount = useMemo(() => devices.filter((d) => d.online).length, [devices]);
+
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-5">
+      {devices.length > 0 && (
+        <div className="flex items-center justify-between text-[12px] text-light-muted-text dark:text-dark-muted-text">
+          <span>
+            共 <span className="font-mono font-medium text-light-on-surface dark:text-dark-on-surface">{devices.length}</span> 台设备 ·{" "}
+            <span className="font-mono font-medium text-online">{onlineCount}</span> 台在线
+          </span>
+        </div>
+      )}
       {devices.length === 0 ? (
         <div className="rounded-lg bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border p-12 text-center flex flex-col items-center gap-3">
           <Monitor className="w-8 h-8 text-light-muted-text dark:text-dark-muted-text" />
@@ -112,8 +122,12 @@ export function DevicesPage({
             return (
               <article
                 key={d.id}
-                className={`relative h-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-6 flex flex-col justify-between gap-4 ${
-                  !d.online ? "opacity-75" : ""
+                className={`relative h-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-6 flex flex-col justify-between gap-4 transition-colors ${
+                  canConnect
+                    ? "hover:border-light-on-surface/25 dark:hover:border-dark-on-surface/25"
+                    : !d.online
+                      ? "opacity-75"
+                      : ""
                 }`}
               >
                 <div className="flex flex-col gap-4">
@@ -133,9 +147,13 @@ export function DevicesPage({
                             className="w-full px-2 py-0.5 text-[14px] font-semibold rounded border border-light-primary bg-transparent"
                           />
                         ) : (
-                          <h2 className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
-                            {d.name}
-                            {isSelf ? " (本机)" : ""}
+                          <h2 className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface flex items-center gap-1.5 min-w-0">
+                            <span className="truncate">{d.name}</span>
+                            {isSelf && (
+                              <span className="shrink-0 px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] font-medium text-light-muted-text dark:text-dark-muted-text">
+                                本机
+                              </span>
+                            )}
                           </h2>
                         )}
                         <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text truncate">

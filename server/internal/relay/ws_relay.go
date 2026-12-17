@@ -3,6 +3,7 @@ package relay
 import (
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,28 @@ import (
 	"github.com/gorilla/websocket"
 	"xdesk/server/internal/auth"
 )
+
+func allowRelayOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if u.Scheme == "tauri" || host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "tauri.localhost" {
+		return true
+	}
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" && strings.EqualFold(u.Host, fwd) {
+		return true
+	}
+	return false
+}
 
 const (
 	wsRelayPairTimeout  = 15 * time.Second
@@ -141,7 +164,7 @@ func NewWSRelay(authMgr *auth.Manager) *WSRelay {
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  64 * 1024,
 			WriteBufferSize: 64 * 1024,
-			CheckOrigin:     func(r *http.Request) bool { return true },
+			CheckOrigin:     allowRelayOrigin,
 		},
 		sessions: make(map[string]*wsRelaySession),
 	}

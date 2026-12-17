@@ -1166,6 +1166,7 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 	ticker := time.NewTicker(16 * time.Millisecond)
 	defer ticker.Stop()
 	lastShape := ""
+	lastImgHash := ""
 
 	for {
 		select {
@@ -1189,6 +1190,19 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 				payload, _ := json.Marshal(map[string]any{
 					"type":  "cursor.shape",
 					"shape": shape,
+				})
+				a.sendCtrlJSON(ps, payload)
+			}
+			if img, ok := CaptureCursorImage(); ok && !img.Empty && img.Hash != "" && img.Hash != lastImgHash {
+				lastImgHash = img.Hash
+				payload, _ := json.Marshal(map[string]any{
+					"type":  "cursor.image",
+					"png":   img.PNG,
+					"hot_x": img.HotX,
+					"hot_y": img.HotY,
+					"w":     img.W,
+					"h":     img.H,
+					"hash":  img.Hash,
 				})
 				a.sendCtrlJSON(ps, payload)
 			}
@@ -1400,14 +1414,33 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	case "input.reset":
 		ResetInputState()
 	case "shortcut":
-		if pkt.Combo == "Ctrl+Alt+Del" {
-			// Ctrl + Alt + Esc opens Task Manager safely on user-mode Windows hosts
+		tap := func(vk uint16) {
+			InjectKey(vk, true)
+			InjectKey(vk, false)
+		}
+		combo2 := func(m, k uint16) {
+			InjectKey(m, true)
+			InjectKey(k, true)
+			InjectKey(k, false)
+			InjectKey(m, false)
+		}
+		switch pkt.Combo {
+		case "Ctrl+Alt+Del", "Ctrl+Shift+Esc":
+			// Ctrl + Shift + Esc opens Task Manager safely on user-mode Windows hosts.
 			InjectKey(0x11, true)
 			InjectKey(0x10, true)
 			InjectKey(0x1B, true)
 			InjectKey(0x1B, false)
 			InjectKey(0x10, false)
 			InjectKey(0x11, false)
+		case "Win":
+			tap(0x5B)
+		case "Win+D":
+			combo2(0x5B, 0x44)
+		case "Alt+Tab":
+			combo2(0x12, 0x09)
+		case "PrintScreen":
+			tap(0x2C)
 		}
 	}
 }

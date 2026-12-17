@@ -19,6 +19,7 @@ extern int xdeskViewerOnClipboard(char *text);
 void xdesk_viewer_enqueue_frame(const uint8_t *data, int len, int is_hevc);
 void xdesk_viewer_set_status(const char *status_text, const char *stats_text);
 void xdesk_viewer_set_cursor_shape(const char *shape);
+void xdesk_viewer_set_cursor_image(const char *png_base64, int hot_x, int hot_y);
 void xdesk_viewer_set_cursor_lock(int locked);
 void xdesk_viewer_set_rotation(int degrees);
 void xdesk_viewer_stop(void);

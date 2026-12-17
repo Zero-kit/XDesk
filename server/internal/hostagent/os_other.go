@@ -18,19 +18,143 @@ func SampleCursor() CursorSample {
 	return CursorSample{CursorShowing: true}
 }
 
-func InjectMouseRelative(dx, dy int) {}
+func xdotool(args ...string) {
+	if runtime.GOOS != "linux" || os.Getenv("DISPLAY") == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	_ = exec.CommandContext(ctx, "xdotool", args...).Run()
+}
 
-func injectMouseOnDisplay(_ uint32, nx, ny float64) {}
+func InjectMouseRelative(dx, dy int) {
+	if dx == 0 && dy == 0 {
+		return
+	}
+	xdotool("mousemove_relative", "--", strconv.Itoa(dx), strconv.Itoa(dy))
+}
 
-func InjectMouseButton(button int, down bool) {}
+func injectMouseOnDisplay(_ uint32, nx, ny float64) {
+	d := xDisplay()
+	if d.Width <= 0 || d.Height <= 0 {
+		return
+	}
+	x := int(math.Round(min(1.0, max(0.0, nx)) * float64(d.Width-1)))
+	y := int(math.Round(min(1.0, max(0.0, ny)) * float64(d.Height-1)))
+	xdotool("mousemove", strconv.Itoa(x), strconv.Itoa(y))
+}
 
-func InjectMouseWheel(delta int) {}
+func InjectMouseButton(button int, down bool) {
+	xbtn := "1"
+	switch button {
+	case 0:
+		xbtn = "1"
+	case 1:
+		xbtn = "2"
+	case 2:
+		xbtn = "3"
+	default:
+		return
+	}
+	action := "mouseup"
+	if down {
+		action = "mousedown"
+	}
+	xdotool(action, xbtn)
+}
 
-func InjectKey(vk uint16, down bool) {}
+func InjectMouseWheel(delta int) {
+	if delta == 0 {
+		return
+	}
+	if delta > 0 {
+		xdotool("click", "4")
+	} else {
+		xdotool("click", "5")
+	}
+}
+
+func vkToX11Keysym(vk uint16) string {
+	switch vk {
+	case 0x08:
+		return "BackSpace"
+	case 0x09:
+		return "Tab"
+	case 0x0D:
+		return "Return"
+	case 0x10:
+		return "Shift_L"
+	case 0x11:
+		return "Control_L"
+	case 0x12:
+		return "Alt_L"
+	case 0x14:
+		return "Caps_Lock"
+	case 0x1B:
+		return "Escape"
+	case 0x20:
+		return "space"
+	case 0x21:
+		return "Prior"
+	case 0x22:
+		return "Next"
+	case 0x23:
+		return "End"
+	case 0x24:
+		return "Home"
+	case 0x25:
+		return "Left"
+	case 0x26:
+		return "Up"
+	case 0x27:
+		return "Right"
+	case 0x28:
+		return "Down"
+	case 0x2E:
+		return "Delete"
+	case 0x5B:
+		return "Super_L"
+	case 0x5C:
+		return "Super_R"
+	}
+	if vk >= 0x70 && vk <= 0x7B {
+		return fmt.Sprintf("F%d", vk-0x6F)
+	}
+	if vk >= 0x30 && vk <= 0x39 {
+		return string(rune(vk))
+	}
+	if vk >= 0x41 && vk <= 0x5A {
+		return string(rune(vk + 32))
+	}
+	return ""
+}
+
+func InjectKey(vk uint16, down bool) {
+	ks := vkToX11Keysym(vk)
+	if ks == "" {
+		return
+	}
+	action := "keyup"
+	if down {
+		action = "keydown"
+	}
+	xdotool(action, ks)
+}
 
 func LockWorkstation() {}
 
-func ResetInputState() {}
+func ResetInputState() {
+	for _, ks := range []string{"Shift_L", "Control_L", "Alt_L", "Super_L", "Super_R"} {
+		xdotool("keyup", ks)
+	}
+	for _, b := range []string{"1", "2", "3"} {
+		xdotool("mouseup", b)
+	}
+}
+
+func CaptureCursorImage() (CursorImage, bool) {
+	return CursorImage{}, false
+}
 
 func muteOutput() (restoreMute, error) {
 	sink, err := audioCommand("pactl", "get-default-sink")

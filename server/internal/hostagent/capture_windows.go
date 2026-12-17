@@ -77,29 +77,49 @@ type comObj struct {
 	vtbl *[128]uintptr
 }
 
-func (c *comObj) call(slot int, args ...uintptr) uintptr {
-	all := make([]uintptr, 1+len(args))
-	all[0] = uintptr(unsafe.Pointer(c))
-	copy(all[1:], args)
-	var r1 uintptr
-	switch len(all) {
-	case 1:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], all[0])
-	case 2:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], all[0], all[1])
-	case 3:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], all[0], all[1], all[2])
-	case 4:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], all[0], all[1], all[2], all[3])
-	case 5:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], all[0], all[1], all[2], all[3], all[4])
-	case 6:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], all[0], all[1], all[2], all[3], all[4], all[5])
-	case 7:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], all[0], all[1], all[2], all[3], all[4], all[5], all[6])
-	default:
-		r1, _, _ = syscall.SyscallN(c.vtbl[slot], all...)
+func (c *comObj) call(slot int, args ...any) uintptr {
+	var a [8]uintptr
+	a[0] = uintptr(unsafe.Pointer(c))
+	for i, arg := range args {
+		switch v := arg.(type) {
+		case unsafe.Pointer:
+			a[1+i] = uintptr(v)
+		case *comObj:
+			a[1+i] = uintptr(unsafe.Pointer(v))
+		case uintptr:
+			a[1+i] = v
+		case int:
+			a[1+i] = uintptr(v)
+		case uint32:
+			a[1+i] = uintptr(v)
+		case int64:
+			a[1+i] = uintptr(v)
+		case uint64:
+			a[1+i] = uintptr(v)
+		default:
+			panic(fmt.Sprintf("unsupported comObj.call arg type %T", arg))
+		}
 	}
+	var r1 uintptr
+	switch 1 + len(args) {
+	case 1:
+		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[0])
+	case 2:
+		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[0], a[1])
+	case 3:
+		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[0], a[1], a[2])
+	case 4:
+		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[0], a[1], a[2], a[3])
+	case 5:
+		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[0], a[1], a[2], a[3], a[4])
+	case 6:
+		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[0], a[1], a[2], a[3], a[4], a[5])
+	case 7:
+		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[0], a[1], a[2], a[3], a[4], a[5], a[6])
+	default:
+		r1, _, _ = syscall.SyscallN(c.vtbl[slot], a[:1+len(args)]...)
+	}
+	runtime.KeepAlive(args)
 	return r1
 }
 
@@ -111,7 +131,7 @@ func (c *comObj) release() {
 
 func (c *comObj) queryInterface(iid *guid) (*comObj, error) {
 	var out *comObj
-	hr := c.call(0, uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(&out)))
+	hr := c.call(0, unsafe.Pointer(iid), unsafe.Pointer(&out))
 	if int32(hr) < 0 || out == nil {
 		return nil, fmt.Errorf("QueryInterface hr=0x%08x", uint32(hr))
 	}
@@ -202,10 +222,10 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, _ Samp
 
 func computeWindowsEncodeSize(srcW, srcH int) (int, int) {
 	if srcW <= 0 || srcH <= 0 {
-		return 1920, 1080
+		return 1920, 1072
 	}
 	encW, encH := srcW, srcH
-	const maxW, maxH = 1920, 1088
+	const maxW, maxH = 1920, 1080
 	if encW > maxW || encH > maxH {
 		if encW*maxH >= encH*maxW {
 			encH = encH * maxW / encW
@@ -215,8 +235,8 @@ func computeWindowsEncodeSize(srcW, srcH int) (int, int) {
 			encH = maxH
 		}
 	}
-	encW &^= 1
-	encH &^= 1
+	encW &^= 15
+	encH &^= 15
 	if encW < 320 {
 		encW = 320
 	}
@@ -284,13 +304,13 @@ func runNativeWindowsDXGIMFT(ctx context.Context, track SampleWriter, fps, bitra
 	defer dxgiDev.release()
 
 	var adapter *comObj
-	if hr := dxgiDev.call(7, uintptr(unsafe.Pointer(&adapter))); int32(hr) < 0 || adapter == nil {
+	if hr := dxgiDev.call(7, unsafe.Pointer(&adapter)); int32(hr) < 0 || adapter == nil {
 		return fmt.Errorf("GetAdapter hr=0x%08x", uint32(hr))
 	}
 	defer adapter.release()
 
 	var output *comObj
-	if hr := adapter.call(7, 0, uintptr(unsafe.Pointer(&output))); int32(hr) < 0 || output == nil {
+	if hr := adapter.call(7, 0, unsafe.Pointer(&output)); int32(hr) < 0 || output == nil {
 		return fmt.Errorf("EnumOutputs hr=0x%08x", uint32(hr))
 	}
 	defer output.release()
@@ -303,7 +323,7 @@ func runNativeWindowsDXGIMFT(ctx context.Context, track SampleWriter, fps, bitra
 
 	var dupl *comObj
 	// IDXGIOutput1::DuplicateOutput is vtable slot 22.
-	if hr := output1.call(22, uintptr(unsafe.Pointer(d3dDev)), uintptr(unsafe.Pointer(&dupl))); int32(hr) < 0 || dupl == nil {
+	if hr := output1.call(22, d3dDev, unsafe.Pointer(&dupl)); int32(hr) < 0 || dupl == nil {
 		return fmt.Errorf("DuplicateOutput hr=0x%08x", uint32(hr))
 	}
 	defer dupl.release()
@@ -352,7 +372,7 @@ func runNativeWindowsDXGIMFT(ctx context.Context, track SampleWriter, fps, bitra
 		case <-ticker.C:
 			var frameInfo dxgiOutduplFrameInfo
 			var res *comObj
-			hr := dupl.call(8, 16, uintptr(unsafe.Pointer(&frameInfo)), uintptr(unsafe.Pointer(&res)))
+			hr := dupl.call(8, 16, unsafe.Pointer(&frameInfo), unsafe.Pointer(&res))
 			if uint32(hr) == 0x887A0027 || res == nil { // DXGI_ERROR_WAIT_TIMEOUT
 				if !hasFrame {
 					if time.Since(startWait) > 500*time.Millisecond {
@@ -376,7 +396,7 @@ func runNativeWindowsDXGIMFT(ctx context.Context, track SampleWriter, fps, bitra
 			if qErr == nil {
 				var texDesc d3d11Texture2DDesc
 				// ID3D11Texture2D::GetDesc is vtable slot 10.
-				tex.call(10, uintptr(unsafe.Pointer(&texDesc)))
+				tex.call(10, unsafe.Pointer(&texDesc))
 				if texDesc.Format != 87 || int(texDesc.Width) != width || int(texDesc.Height) != height {
 					tex.release()
 					dupl.call(14)
@@ -393,22 +413,22 @@ func runNativeWindowsDXGIMFT(ctx context.Context, track SampleWriter, fps, bitra
 						Usage:          3, // D3D11_USAGE_STAGING
 						CPUAccessFlags: 0x20000,
 					}
-					if hrTex := d3dDev.call(5, uintptr(unsafe.Pointer(&stagingDesc)), 0, uintptr(unsafe.Pointer(&stagingTex))); int32(hrTex) < 0 || stagingTex == nil {
+					if hrTex := d3dDev.call(5, unsafe.Pointer(&stagingDesc), 0, unsafe.Pointer(&stagingTex)); int32(hrTex) < 0 || stagingTex == nil {
 						tex.release()
 						dupl.call(14)
 						return fmt.Errorf("CreateTexture2D staging hr=0x%08x", uint32(hrTex))
 					}
 				}
 				// ID3D11DeviceContext::CopyResource (slot 47)
-				d3dCtx.call(47, uintptr(unsafe.Pointer(stagingTex)), uintptr(unsafe.Pointer(tex)))
+				d3dCtx.call(47, stagingTex, tex)
 				tex.release()
 
 				var mapped d3d11MappedSubresource
 				// ID3D11DeviceContext::Map (slot 14, D3D11_MAP_READ = 1)
-				if hr := d3dCtx.call(14, uintptr(unsafe.Pointer(stagingTex)), 0, 1, 0, uintptr(unsafe.Pointer(&mapped))); int32(hr) >= 0 && mapped.PData != 0 {
+				if hr := d3dCtx.call(14, stagingTex, 0, 1, 0, unsafe.Pointer(&mapped)); int32(hr) >= 0 && mapped.PData != 0 {
 					bgraPtrToNV12Scaled(mapped.PData, int(mapped.RowPitch), width, height, encW, encH, nv12Buf)
 					// ID3D11DeviceContext::Unmap (slot 15)
-					d3dCtx.call(15, uintptr(unsafe.Pointer(stagingTex)), 0)
+					d3dCtx.call(15, stagingTex, 0)
 					encodeAndSendMFTFrame(mft, codecAPI, providesSamples, minOutBufSize, nv12Buf, frameIdx*hnsDur, hnsDur, track, frameDur, &firstFrameLogged)
 					hasFrame = true
 					lastSent = time.Now()
@@ -547,52 +567,55 @@ func createH264EncoderMFT(width, height, fps, bitrateKbps int) (*comObj, *comObj
 
 	var mft *comObj
 	// IMFActivate::ActivateObject is slot 33
-	if hr := actSlice[0].call(33, uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&mft))); int32(hr) < 0 || mft == nil {
+	if hr := actSlice[0].call(33, unsafe.Pointer(&iidIMFTransform), unsafe.Pointer(&mft)); int32(hr) < 0 || mft == nil {
 		return nil, nil, false, 0, fmt.Errorf("ActivateObject hr=0x%08x", uint32(hr))
 	}
 
 	var attrs *comObj
-	if hr := mft.call(8, uintptr(unsafe.Pointer(&attrs))); int32(hr) >= 0 && attrs != nil {
-		attrs.call(21, uintptr(unsafe.Pointer(&mfLowLatency)), 1)
+	if hr := mft.call(8, unsafe.Pointer(&attrs)); int32(hr) >= 0 && attrs != nil {
+		attrs.call(21, unsafe.Pointer(&mfLowLatency), 1)
 		attrs.release()
 	}
 
-	outType, err := buildVideoMediaType(mfVideoFormatH264, width, height, fps, bitrateKbps, true)
-	if err != nil {
-		mft.release()
-		return nil, nil, false, 0, err
+	// CMSH264EncoderMFT requires MF_MT_MPEG2_PROFILE on H.264 output type (omitting returns MF_E_ATTRIBUTENOTFOUND 0xC00D36E6).
+	var hrOut uintptr
+	var firstHr uintptr
+	outSet := false
+	for _, profile := range []uint32{77, 66, 100} {
+		outType, err := buildVideoMediaType(mfVideoFormatH264, width, height, fps, bitrateKbps, profile)
+		if err != nil {
+			mft.release()
+			return nil, nil, false, 0, err
+		}
+		hrOut = mft.call(16, 0, outType, 0)
+		outType.release()
+		if firstHr == 0 {
+			firstHr = hrOut
+		}
+		if int32(hrOut) >= 0 {
+			outSet = true
+			break
+		}
 	}
-	hrOut := mft.call(16, 0, uintptr(unsafe.Pointer(outType)), 0)
-	outType.release()
-	if int32(hrOut) < 0 {
-		// Retry without fixed profile so MFT selects a compatible profile/level automatically.
-		outTypeFallback, err2 := buildVideoMediaType(mfVideoFormatH264, width, height, fps, bitrateKbps, false)
-		if err2 != nil {
-			mft.release()
-			return nil, nil, false, 0, err2
-		}
-		hrOut = mft.call(16, 0, uintptr(unsafe.Pointer(outTypeFallback)), 0)
-		outTypeFallback.release()
-		if int32(hrOut) < 0 {
-			mft.release()
-			return nil, nil, false, 0, fmt.Errorf("SetOutputType hr=0x%08x", uint32(hrOut))
-		}
+	if !outSet {
+		mft.release()
+		return nil, nil, false, 0, fmt.Errorf("SetOutputType(%dx%d@%dfps) hr=0x%08x", width, height, fps, uint32(firstHr))
 	}
 
-	inType, err := buildVideoMediaType(mfVideoFormatNV12, width, height, fps, 0, false)
+	inType, err := buildVideoMediaType(mfVideoFormatNV12, width, height, fps, 0, 0)
 	if err != nil {
 		mft.release()
 		return nil, nil, false, 0, err
 	}
 	defer inType.release()
-	if hr := mft.call(15, 0, uintptr(unsafe.Pointer(inType)), 0); int32(hr) < 0 {
+	if hr := mft.call(15, 0, inType, 0); int32(hr) < 0 {
 		mft.release()
 		return nil, nil, false, 0, fmt.Errorf("SetInputType hr=0x%08x", uint32(hr))
 	}
 
 	var outStreamInfo mftOutputStreamInfo
 	// IMFTransform::GetOutputStreamInfo is slot 7
-	if hr := mft.call(7, 0, uintptr(unsafe.Pointer(&outStreamInfo))); int32(hr) < 0 {
+	if hr := mft.call(7, 0, unsafe.Pointer(&outStreamInfo)); int32(hr) < 0 {
 		mft.release()
 		return nil, nil, false, 0, fmt.Errorf("GetOutputStreamInfo hr=0x%08x", uint32(hr))
 	}
@@ -602,7 +625,7 @@ func createH264EncoderMFT(width, height, fps, bitrateKbps int) (*comObj, *comObj
 	if codecAPI != nil && fps > 0 {
 		// VT_UI4 = 19; set keyframe interval to 1 second for quick WebRTC recovery.
 		gop := variantUI4{Vt: 19, Val: uint32(fps)}
-		codecAPI.call(9, uintptr(unsafe.Pointer(&codecApiAVEncMPVGOPSize)), uintptr(unsafe.Pointer(&gop)))
+		codecAPI.call(9, unsafe.Pointer(&codecApiAVEncMPVGOPSize), unsafe.Pointer(&gop))
 	}
 
 	// MFT_MESSAGE_NOTIFY_BEGIN_STREAMING (0x10000000) & MFT_MESSAGE_NOTIFY_START_OF_STREAM (0x10000003)
@@ -611,26 +634,26 @@ func createH264EncoderMFT(width, height, fps, bitrateKbps int) (*comObj, *comObj
 	return mft, codecAPI, providesSamples, outStreamInfo.CbSize, nil
 }
 
-func buildVideoMediaType(subtype guid, width, height, fps, bitrateKbps int, includeProfile bool) (*comObj, error) {
+func buildVideoMediaType(subtype guid, width, height, fps, bitrateKbps int, profile uint32) (*comObj, error) {
 	var mt *comObj
 	if hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&mt))); int32(hr) < 0 || mt == nil {
 		return nil, fmt.Errorf("MFCreateMediaType hr=0x%08x", uint32(hr))
 	}
 	// IMFAttributes::SetGUID = 24, SetUINT32 = 21, SetUINT64 = 22
-	mt.call(24, uintptr(unsafe.Pointer(&mfMtMajorType)), uintptr(unsafe.Pointer(&mfMediaTypeVideo)))
-	mt.call(24, uintptr(unsafe.Pointer(&mfMtSubtype)), uintptr(unsafe.Pointer(&subtype)))
-	mt.call(21, uintptr(unsafe.Pointer(&mfMtInterlaceMode)), 2) // MFVideoInterlace_Progressive
+	mt.call(24, unsafe.Pointer(&mfMtMajorType), unsafe.Pointer(&mfMediaTypeVideo))
+	mt.call(24, unsafe.Pointer(&mfMtSubtype), unsafe.Pointer(&subtype))
+	mt.call(21, unsafe.Pointer(&mfMtInterlaceMode), 2) // MFVideoInterlace_Progressive
 	frameSize := (uint64(uint32(width)) << 32) | uint64(uint32(height))
-	mt.call(22, uintptr(unsafe.Pointer(&mfMtFrameSize)), uintptr(frameSize))
+	mt.call(22, unsafe.Pointer(&mfMtFrameSize), frameSize)
 	frameRate := (uint64(uint32(fps)) << 32) | 1
-	mt.call(22, uintptr(unsafe.Pointer(&mfMtFrameRate)), uintptr(frameRate))
+	mt.call(22, unsafe.Pointer(&mfMtFrameRate), frameRate)
 	par := (uint64(1) << 32) | 1
-	mt.call(22, uintptr(unsafe.Pointer(&mfMtPixelAspectRatio)), uintptr(par))
+	mt.call(22, unsafe.Pointer(&mfMtPixelAspectRatio), par)
 	if bitrateKbps > 0 {
-		mt.call(21, uintptr(unsafe.Pointer(&mfMtAvgBitrate)), uintptr(bitrateKbps*1000))
-		if includeProfile {
-			mt.call(21, uintptr(unsafe.Pointer(&mfMtMpeg2Profile)), 66) // eAVEncH264VProfile_Base
-		}
+		mt.call(21, unsafe.Pointer(&mfMtAvgBitrate), bitrateKbps*1000)
+	}
+	if profile > 0 {
+		mt.call(21, unsafe.Pointer(&mfMtMpeg2Profile), profile)
 	}
 	return mt, nil
 }
@@ -638,7 +661,7 @@ func buildVideoMediaType(subtype guid, width, height, fps, bitrateKbps int, incl
 func encodeAndSendMFTFrame(mft, codecAPI *comObj, providesSamples bool, minOutBufSize uint32, nv12 []byte, ptsHns, durHns int64, track SampleWriter, frameDur time.Duration, firstFrameLogged *bool) {
 	if codecAPI != nil && winKeyframeReq.Swap(false) {
 		forceKF := variantUI4{Vt: 19, Val: 1}
-		codecAPI.call(9, uintptr(unsafe.Pointer(&codecApiAVEncVideoForceKeyFrame)), uintptr(unsafe.Pointer(&forceKF)))
+		codecAPI.call(9, unsafe.Pointer(&codecApiAVEncVideoForceKeyFrame), unsafe.Pointer(&forceKF))
 	}
 	var buf *comObj
 	if hr, _, _ := procMFCreateMemoryBuffer.Call(uintptr(len(nv12)), uintptr(unsafe.Pointer(&buf))); int32(hr) < 0 || buf == nil {
@@ -647,13 +670,13 @@ func encodeAndSendMFTFrame(mft, codecAPI *comObj, providesSamples bool, minOutBu
 	defer buf.release()
 
 	var rawPtr uintptr
-	if hr := buf.call(3, uintptr(unsafe.Pointer(&rawPtr)), 0, 0); int32(hr) < 0 || rawPtr == 0 {
+	if hr := buf.call(3, unsafe.Pointer(&rawPtr), 0, 0); int32(hr) < 0 || rawPtr == 0 {
 		return
 	}
 	dst := unsafe.Slice((*byte)(unsafe.Pointer(rawPtr)), len(nv12))
 	copy(dst, nv12)
 	buf.call(4) // Unlock
-	buf.call(6, uintptr(len(nv12)))
+	buf.call(6, len(nv12))
 
 	var sample *comObj
 	if hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&sample))); int32(hr) < 0 || sample == nil {
@@ -661,11 +684,11 @@ func encodeAndSendMFTFrame(mft, codecAPI *comObj, providesSamples bool, minOutBu
 	}
 	defer sample.release()
 
-	sample.call(42, uintptr(unsafe.Pointer(buf)))       // AddBuffer
-	sample.call(36, uintptr(ptsHns))                    // SetSampleTime
-	sample.call(38, uintptr(durHns))                    // SetSampleDuration
+	sample.call(42, buf)    // AddBuffer
+	sample.call(36, ptsHns) // SetSampleTime
+	sample.call(38, durHns) // SetSampleDuration
 
-	if hr := mft.call(24, 0, uintptr(unsafe.Pointer(sample)), 0); int32(hr) < 0 {
+	if hr := mft.call(24, 0, sample, 0); int32(hr) < 0 {
 		return
 	}
 
@@ -686,13 +709,13 @@ func encodeAndSendMFTFrame(mft, codecAPI *comObj, providesSamples bool, minOutBu
 				allocSample.release()
 				break
 			}
-			allocSample.call(42, uintptr(unsafe.Pointer(allocBuf))) // AddBuffer
+			allocSample.call(42, allocBuf) // AddBuffer
 			allocBuf.release()
 			outBuf.PSample = allocSample
 		}
 
 		var status uint32
-		hr := mft.call(25, 0, 1, uintptr(unsafe.Pointer(&outBuf)), uintptr(unsafe.Pointer(&status)))
+		hr := mft.call(25, 0, 1, unsafe.Pointer(&outBuf), unsafe.Pointer(&status))
 		// MF_E_TRANSFORM_NEED_MORE_INPUT (0xC00D6D72)
 		if uint32(hr) == 0xC00D6D72 || int32(hr) < 0 || outBuf.PSample == nil {
 			if outBuf.PSample != nil {
@@ -704,10 +727,10 @@ func encodeAndSendMFTFrame(mft, codecAPI *comObj, providesSamples bool, minOutBu
 			break
 		}
 		var outMediaBuf *comObj
-		if hr2 := outBuf.PSample.call(41, uintptr(unsafe.Pointer(&outMediaBuf))); int32(hr2) >= 0 && outMediaBuf != nil {
+		if hr2 := outBuf.PSample.call(41, unsafe.Pointer(&outMediaBuf)); int32(hr2) >= 0 && outMediaBuf != nil {
 			var ptr uintptr
 			var curLen uint32
-			if hr3 := outMediaBuf.call(3, uintptr(unsafe.Pointer(&ptr)), 0, uintptr(unsafe.Pointer(&curLen))); int32(hr3) >= 0 && ptr != 0 && curLen > 0 {
+			if hr3 := outMediaBuf.call(3, unsafe.Pointer(&ptr), 0, unsafe.Pointer(&curLen)); int32(hr3) >= 0 && ptr != 0 && curLen > 0 {
 				raw := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), curLen)
 				pkt := make([]byte, curLen)
 				copy(pkt, raw)

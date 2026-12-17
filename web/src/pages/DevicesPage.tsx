@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Laptop, Monitor, MoreHorizontal, Radio, Server, Trash2, Pencil } from "lucide-react";
 import { deleteDevice, Device, updateDevice } from "../lib/api";
 import { ClientMode } from "../lib/platform";
@@ -25,6 +25,29 @@ export function DevicesPage({
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
+
+  useEffect(() => {
+    if (!menuOpenId) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (
+        !(e.target instanceof Element) ||
+        !e.target.closest(`[data-device-menu="${menuOpenId}"]`)
+      ) {
+        setMenuOpenId(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMenuOpenId(null);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpenId]);
 
   const renderOsIcon = (os: string) => {
     const low = os.toLowerCase();
@@ -160,7 +183,7 @@ export function DevicesPage({
                         </span>
                       )}
 
-                      <div className="relative">
+                      <div className="relative" data-device-menu={d.id}>
                         <button
                           type="button"
                           aria-label="设备操作"

@@ -76,6 +76,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [pointerLocked, setPointerLocked] = useState(false);
   const [remoteCursorLocked, setRemoteCursorLocked] = useState(false);
   const [remoteCursorShape, setRemoteCursorShape] = useState("default");
+  const [videoRotation, setVideoRotation] = useState<number>(0);
+  const videoRotationRef = useRef<number>(0);
   const [needsLockGesture, setNeedsLockGesture] = useState(false);
   const smartMouseRef = useRef<SmartMouseMode>(prefs.smartMouseMode);
   const remoteCursorLockedRef = useRef(false);
@@ -230,6 +232,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         y?: number;
         displays?: RemoteDisplay[];
         active_id?: number;
+        degrees?: number;
       };
       if (pkt.type === "host.status" && pkt.status === "error" && pkt.error) {
         setClipToast(`被控端采集异常: ${pkt.error}`);
@@ -241,6 +244,12 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         }
       } else if (pkt.type === "cursor.shape" && typeof pkt.shape === "string") {
         setRemoteCursorShape(pkt.shape);
+      } else if (pkt.type === "video.rotation") {
+        const rawDeg = Number(pkt.degrees) || 0;
+        const norm = ((rawDeg % 360) + 360) % 360;
+        const deg = norm === 90 || norm === 180 || norm === 270 ? norm : 0;
+        setVideoRotation(deg);
+        videoRotationRef.current = deg;
       } else if (pkt.type === "clipboard.text" && pkt.text) {
         lastRemoteClipHashRef.current = pkt.hash || (await sha256Text(pkt.text));
         await navigator.clipboard?.writeText(pkt.text).catch(() => {});
@@ -608,7 +617,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     const video = videoRef.current;
     const canvas = canvasRef.current;
     const el = isWS ? canvas : video;
-    const rect = (el || stageRef.current)?.getBoundingClientRect();
+    const rot = videoRotationRef.current;
+    const swap = rot === 90 || rot === 270;
+    const rect = (swap ? stageRef.current : el || stageRef.current)?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) {
       return { x: 0.5, y: 0.5 };
     }
@@ -616,8 +627,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     let vy = rect.top;
     let vw = rect.width;
     let vh = rect.height;
-    const mediaW = isWS ? canvas?.width || 0 : video?.videoWidth || 0;
-    const mediaH = isWS ? canvas?.height || 0 : video?.videoHeight || 0;
+    const rawW = isWS ? canvas?.width || 0 : video?.videoWidth || 0;
+    const rawH = isWS ? canvas?.height || 0 : video?.videoHeight || 0;
+    const mediaW = swap ? rawH : rawW;
+    const mediaH = swap ? rawW : rawH;
     if (mediaW > 0 && mediaH > 0) {
       const containerRatio = rect.width / rect.height;
       const videoRatio = mediaW / mediaH;
@@ -738,7 +751,24 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       {transportMode === "ws-relay" ? (
         <canvas
           ref={canvasRef}
-          className="absolute inset-0 w-full h-full object-contain bg-[#07090e] pointer-events-none select-none"
+          style={
+            videoRotation === 90 || videoRotation === 270
+              ? {
+                  width: "100vh",
+                  height: "100vw",
+                  left: "50%",
+                  top: "50%",
+                  transform: `translate(-50%, -50%) rotate(${videoRotation}deg)`,
+                }
+              : videoRotation === 180
+                ? { transform: "rotate(180deg)" }
+                : undefined
+          }
+          className={
+            videoRotation === 90 || videoRotation === 270
+              ? "absolute object-contain bg-[#07090e] pointer-events-none select-none"
+              : "absolute inset-0 w-full h-full object-contain bg-[#07090e] pointer-events-none select-none"
+          }
         />
       ) : (
         <video
@@ -746,7 +776,24 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
           autoPlay
           playsInline
           muted={!audioOn}
-          className="absolute inset-0 w-full h-full object-contain bg-[#07090e]"
+          style={
+            videoRotation === 90 || videoRotation === 270
+              ? {
+                  width: "100vh",
+                  height: "100vw",
+                  left: "50%",
+                  top: "50%",
+                  transform: `translate(-50%, -50%) rotate(${videoRotation}deg)`,
+                }
+              : videoRotation === 180
+                ? { transform: "rotate(180deg)" }
+                : undefined
+          }
+          className={
+            videoRotation === 90 || videoRotation === 270
+              ? "absolute object-contain bg-[#07090e]"
+              : "absolute inset-0 w-full h-full object-contain bg-[#07090e]"
+          }
         />
       )}
 

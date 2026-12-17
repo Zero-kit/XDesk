@@ -75,7 +75,20 @@ func findWindowsFFmpeg() string {
 	return ""
 }
 
-func buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, rotFilter string, isHEVC bool) []ffmpegHWCandidate {
+func windowsRawCaptureRotationDegrees() int {
+	switch PrimaryDisplayOrientation() {
+	case 1: // DMDO_90
+		return 270
+	case 2: // DMDO_180
+		return 180
+	case 3: // DMDO_270 (e.g. handheld portrait panel in landscape-flipped)
+		return 90
+	default:
+		return 0
+	}
+}
+
+func buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab string, isHEVC bool) []ffmpegHWCandidate {
 	codecPrefix := "h264"
 	outFmt := "h264"
 	if isHEVC {
@@ -93,9 +106,9 @@ func buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, rotFilter string,
 			"-g", gopStr,
 		}
 		if !isHEVC {
-			args = append(args, "-bf", "0")
+			args = append(args, "-bf", "0", "-aud", "1")
 		}
-		return append(args, "-header_insertion_mode", "gop", "-aud", "1", "-f", outFmt, "pipe:1")
+		return append(args, "-header_insertion_mode", "gop", "-f", outFmt, "pipe:1")
 	}
 
 	nvencArgs := func(filterExpr string) []string {
@@ -121,34 +134,6 @@ func buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, rotFilter string,
 			"-f", outFmt, "pipe:1",
 		)
 		return args
-	}
-
-	if rotFilter != "" {
-		grabRot := fmt.Sprintf("%s,hwdownload,format=bgra,%s,format=nv12", grab, rotFilter)
-		cands := []ffmpegHWCandidate{
-			{name: "ddagrab+rot+" + codecPrefix + "_amf", isHEVC: isHEVC, args: amfArgs(grabRot)},
-			{name: "ddagrab+rot+" + codecPrefix + "_nvenc", isHEVC: isHEVC, args: nvencArgs(grabRot)},
-			{
-				name:   "ddagrab+rot+" + codecPrefix + "_qsv",
-				isHEVC: isHEVC,
-				args:   qsvArgs([]string{"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va"}, grabRot),
-			},
-		}
-		if !isHEVC {
-			cands = append(cands, ffmpegHWCandidate{
-				name:   "ddagrab+rot+h264_mf",
-				isHEVC: false,
-				args: []string{
-					"-hide_banner", "-loglevel", "warning",
-					"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
-					"-filter_complex", grabRot,
-					"-c:v", "h264_mf", "-rate_control", "cbr",
-					"-b:v", brStr, "-g", gopStr,
-					"-f", "h264", "pipe:1",
-				},
-			})
-		}
-		return cands
 	}
 
 	grabSW := grab + ",hwdownload,format=bgra,format=nv12"
@@ -190,21 +175,11 @@ func buildWindowsFFmpegCandidates(fps, bitrateKbps int, preferHEVC bool) []ffmpe
 	bufStr := strconv.Itoa(bitrateKbps*2) + "k"
 	grab := fmt.Sprintf("ddagrab=output_idx=0:framerate=%s:draw_mouse=0", fpsStr)
 
-	rotFilter := ""
-	switch PrimaryDisplayOrientation() {
-	case 1: // DMDO_90
-		rotFilter = "transpose=2"
-	case 2: // DMDO_180
-		rotFilter = "hflip,vflip"
-	case 3: // DMDO_270 (e.g. handheld portrait panel in landscape-flipped)
-		rotFilter = "transpose=1"
-	}
-
 	var all []ffmpegHWCandidate
 	if preferHEVC {
-		all = append(all, buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, rotFilter, true)...)
+		all = append(all, buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, true)...)
 	}
-	all = append(all, buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, rotFilter, false)...)
+	all = append(all, buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, false)...)
 	return all
 }
 
@@ -300,6 +275,7 @@ func runWindowsFFmpegCandidate(
 		cw.SetActiveCodec(cand.isHEVC)
 	}
 	ReportCaptureStatus("ok", fmt.Sprintf("FFmpeg(%s) %dfps", cand.name, fps))
+	ReportVideoRotation(windowsRawCaptureRotationDegrees())
 
 	frameDur := time.Second / time.Duration(fps)
 	pending := make([]byte, 0, 512*1024)

@@ -30,11 +30,12 @@ type Config struct {
 }
 
 type Callbacks struct {
-	OnVideoFrame  func(annexB []byte, codec string)
-	OnStatus      func(status string)
-	OnStats       func(statsLine string)
-	OnCursorShape func(shape string)
-	OnError       func(msg string)
+	OnVideoFrame    func(annexB []byte, codec string)
+	OnStatus        func(status string)
+	OnStats         func(statsLine string)
+	OnCursorShape   func(shape string)
+	OnVideoRotation func(degrees int)
+	OnError         func(msg string)
 }
 
 type signalingMsg struct {
@@ -215,6 +216,9 @@ func (s *Session) resetAttempt() {
 
 	s.connected.Store(false)
 	s.gotFirstFrame.Store(false)
+	if s.cb.OnVideoRotation != nil {
+		s.cb.OnVideoRotation(0)
+	}
 	s.droppedFrames.Store(0)
 	s.inputOpen.Store(false)
 	s.ctrlOpen.Store(false)
@@ -863,10 +867,11 @@ func (s *Session) startWSRelay() {
 
 func (s *Session) handleControlText(raw []byte) {
 	var pkt struct {
-		Type   string `json:"type"`
-		Status string `json:"status"`
-		Error  string `json:"error"`
-		Shape  string `json:"shape"`
+		Type    string `json:"type"`
+		Status  string `json:"status"`
+		Error   string `json:"error"`
+		Shape   string `json:"shape"`
+		Degrees int    `json:"degrees"`
 	}
 	if json.Unmarshal(raw, &pkt) != nil {
 		return
@@ -874,6 +879,12 @@ func (s *Session) handleControlText(raw []byte) {
 	if pkt.Type == "cursor.shape" && pkt.Shape != "" {
 		if s.cb.OnCursorShape != nil {
 			s.cb.OnCursorShape(pkt.Shape)
+		}
+		return
+	}
+	if pkt.Type == "video.rotation" {
+		if s.cb.OnVideoRotation != nil {
+			s.cb.OnVideoRotation(pkt.Degrees)
 		}
 		return
 	}

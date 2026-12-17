@@ -362,6 +362,7 @@ func runNativeWindowsDXGIMFT(ctx context.Context, track SampleWriter, fps, bitra
 
 	log.Printf("[capture] started native Windows DXGI + Media Foundation H.264 (src=%dx%d, enc=%dx%d @ %d fps, %d kbps, providesSamples=%v, minBuf=%d)", width, height, encW, encH, encFPS, bitrateKbps, providesSamples, minOutBufSize)
 	ReportCaptureStatus("ok", fmt.Sprintf("DXGI+MFT %dx%d@%dfps", encW, encH, encFPS))
+	ReportVideoRotation(0)
 
 	nv12Size := encW * encH * 3 / 2
 	nv12Buf := make([]byte, nv12Size)
@@ -515,6 +516,7 @@ func runNativeWindowsGDIMFT(ctx context.Context, track SampleWriter, fps, bitrat
 
 	log.Printf("[capture] started native Windows GDI + Media Foundation H.264 (src=%dx%d, enc=%dx%d @ %d fps, %d kbps)", srcW, srcH, encW, encH, encFPS, bitrateKbps)
 	ReportCaptureStatus("ok", fmt.Sprintf("GDI+MFT %dx%d@%dfps", encW, encH, encFPS))
+	ReportVideoRotation(0)
 
 	nv12Size := encW * encH * 3 / 2
 	nv12Buf := make([]byte, nv12Size)

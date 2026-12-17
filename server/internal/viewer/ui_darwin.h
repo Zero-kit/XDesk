@@ -11,6 +11,7 @@ void xdesk_viewer_run(const char *title);
 void xdesk_viewer_enqueue_frame(const uint8_t *data, int len, int is_hevc);
 void xdesk_viewer_set_status(const char *status_text, const char *stats_text);
 void xdesk_viewer_set_cursor_shape(const char *shape);
+void xdesk_viewer_set_rotation(int degrees);
 void xdesk_viewer_stop(void);
 
 extern void xdeskViewerOnMouseMove(double nx, double ny);

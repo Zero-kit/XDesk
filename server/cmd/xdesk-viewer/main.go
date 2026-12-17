@@ -53,6 +53,9 @@ func main() {
 		OnCursorShape: func(shape string) {
 			viewer.SetNativeCursorShape(shape)
 		},
+		OnVideoRotation: func(degrees int) {
+			viewer.SetNativeVideoRotation(degrees)
+		},
 		OnError: func(msg string) {
 			log.Printf("[viewer] error: %s", msg)
 			viewer.SetNativeStatus("连接异常: "+msg, "\x00")

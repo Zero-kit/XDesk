@@ -60,6 +60,9 @@ func main() {
 		OnCursorShape: func(shape string) {
 			viewer.SetNativeCursorShape(shape)
 		},
+		OnCursorState: func(locked bool, _, _ int) {
+			viewer.SetNativeCursorLock(locked)
+		},
 		OnVideoRotation: func(degrees int) {
 			viewer.SetNativeVideoRotation(degrees)
 		},

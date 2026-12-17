@@ -19,11 +19,14 @@ extern int xdeskViewerOnClipboard(char *text);
 void xdesk_viewer_enqueue_frame(const uint8_t *data, int len, int is_hevc);
 void xdesk_viewer_set_status(const char *status_text, const char *stats_text);
 void xdesk_viewer_set_cursor_shape(const char *shape);
+void xdesk_viewer_set_cursor_lock(int locked);
 void xdesk_viewer_set_rotation(int degrees);
 void xdesk_viewer_stop(void);
 
 extern void xdeskViewerOnMouseMove(double nx, double ny);
+extern void xdeskViewerOnMouseRel(int dx, int dy);
 extern void xdeskViewerOnMouseButton(int btn, int down, double nx, double ny);
+extern void xdeskViewerOnMouseButtonRel(int btn, int down);
 extern void xdeskViewerOnWheel(int delta);
 extern void xdeskViewerOnKey(int vk, int down);
 extern void xdeskViewerOnPrefs(char *quality, int fps);

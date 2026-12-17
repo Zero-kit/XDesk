@@ -130,16 +130,30 @@ func (g *desktopGPU) open(fps int, id uint32) error {
 	g.keep(g.processor)
 	g.vc.call(37, g.processor, 0, 0) // Disable automatic image enhancement.
 	// Cache only on the GPU. DXGI owns the acquired texture until ReleaseFrame.
-	tex := d3d11Texture2DDesc{Width: g.w, Height: g.h, MipLevels: 1, ArraySize: 1, Format: 87, SampleCount: 1, BindFlags: 8}
-	if g.source, e = g.dev.object("CreateTexture2D(BGRA)", 5, unsafe.Pointer(&tex), 0); e != nil {
-		return e
-	}
-	g.keep(g.source)
+	// AMD/strict D3D11 drivers can reject BindFlags=SRV(8) alone in
+	// CreateVideoProcessorInputView with E_INVALIDARG (0x80070057).
 	iv := [4]uint32{0, 1, 0, 0}
-	if g.input, e = g.video.object("CreateVideoProcessorInputView", 8, g.source, g.enum, unsafe.Pointer(&iv)); e != nil {
-		return e
+	var lastIV error
+	for _, bf := range []uint32{0x20 | 0x08, 0x08, 0} {
+		tex := d3d11Texture2DDesc{Width: g.w, Height: g.h, MipLevels: 1, ArraySize: 1, Format: 87, SampleCount: 1, BindFlags: bf}
+		src, err := g.dev.object("CreateTexture2D(BGRA)", 5, unsafe.Pointer(&tex), 0)
+		if err != nil {
+			lastIV = err
+			continue
+		}
+		inView, err := g.video.object("CreateVideoProcessorInputView", 8, src, g.enum, unsafe.Pointer(&iv))
+		if err == nil {
+			g.source = g.keep(src)
+			g.input = g.keep(inView)
+			lastIV = nil
+			break
+		}
+		src.release()
+		lastIV = err
 	}
-	g.keep(g.input)
+	if lastIV != nil {
+		return lastIV
+	}
 	return nil
 }
 func (g *desktopGPU) name() string { return syscall.UTF16ToString(g.desc.Name[:]) }

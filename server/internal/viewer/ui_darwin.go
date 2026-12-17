@@ -30,6 +30,16 @@ func xdeskViewerOnMouseMove(nx, ny C.double) {
 	}
 }
 
+//export xdeskViewerOnMouseRel
+func xdeskViewerOnMouseRel(dx, dy C.int) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		s.SendMouseRel(int(dx), int(dy))
+	}
+}
+
 //export xdeskViewerOnMouseButton
 func xdeskViewerOnMouseButton(btn, down C.int, nx, ny C.double) {
 	uiMu.RLock()
@@ -37,6 +47,16 @@ func xdeskViewerOnMouseButton(btn, down C.int, nx, ny C.double) {
 	uiMu.RUnlock()
 	if s != nil {
 		s.SendMouseButton(int(btn), down != 0, float64(nx), float64(ny))
+	}
+}
+
+//export xdeskViewerOnMouseButtonRel
+func xdeskViewerOnMouseButtonRel(btn, down C.int) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		s.SendMouseButtonRel(int(btn), down != 0)
 	}
 }
 
@@ -178,6 +198,14 @@ func SetNativeCursorShape(shape string) {
 	cShape := C.CString(shape)
 	defer C.free(unsafe.Pointer(cShape))
 	C.xdesk_viewer_set_cursor_shape(cShape)
+}
+
+func SetNativeCursorLock(locked bool) {
+	flag := C.int(0)
+	if locked {
+		flag = 1
+	}
+	C.xdesk_viewer_set_cursor_lock(flag)
 }
 
 func SetNativeVideoRotation(degrees int) {

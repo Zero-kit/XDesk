@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -814,9 +816,6 @@ func main() {
 		defaultTURNPort = "8080"
 	}
 	jwtSecret := envOr("XDESK_JWT_SECRET", "")
-	if jwtSecret == "" {
-		log.Printf("[auth] WARNING: XDESK_JWT_SECRET not set; generating ephemeral random secret (tokens will invalidate on restart)")
-	}
 	cfg := Config{
 		Addr:                addr,
 		DBPath:              envOr("XDESK_DB_PATH", "./data/xdesk.db"),
@@ -839,6 +838,22 @@ func main() {
 		log.Fatalf("open store failed: %v", err)
 	}
 	defer st.Close()
+
+	if cfg.JWTSecret == "" {
+		persisted, _ := st.GetSetting("jwt_secret", "")
+		if persisted == "" {
+			buf := make([]byte, 32)
+			if _, err := rand.Read(buf); err != nil {
+				log.Fatalf("generate jwt secret failed: %v", err)
+			}
+			persisted = hex.EncodeToString(buf)
+			if err := st.SetSetting("jwt_secret", persisted); err != nil {
+				log.Fatalf("persist jwt secret failed: %v", err)
+			}
+			log.Printf("[auth] generated and persisted random jwt_secret in SQLite (set XDESK_JWT_SECRET to override)")
+		}
+		cfg.JWTSecret = persisted
+	}
 
 	srv := NewServer(cfg, st)
 

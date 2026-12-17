@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AppShell, NavTab } from "./components/AppShell";
 import {
+  ApiError,
   Device,
   fetchDevices,
   fetchHealth,
@@ -71,29 +72,58 @@ export function App() {
   };
 
   useEffect(() => {
+    let cancelled = false;
+    let retryTimer: number | null = null;
+
     const loadHealthAndAuth = async () => {
       await refreshHealth();
 
       const tauriCfg = await invokeTauri<LocalHostConfig>("get_host_config");
-      if (tauriCfg) {
+      if (!cancelled && tauriCfg) {
         setHostConfig(tauriCfg);
       }
 
-      if (getStoredToken()) {
+      const attemptRestore = async (): Promise<void> => {
+        if (cancelled) return;
+        if (!getStoredToken()) {
+          setAuthReady(true);
+          return;
+        }
         try {
           const me = await fetchMe();
+          if (cancelled) return;
           setUser(me.user);
+          setAuthReady(true);
           const iceRes = await fetchICE().catch(() => null);
-          if (iceRes?.ice_servers?.length) {
+          if (!cancelled && iceRes?.ice_servers?.length) {
             setIceServers(iceRes.ice_servers);
           }
-        } catch {
-          setStoredToken("");
+        } catch (err) {
+          if (cancelled) return;
+          if (err instanceof ApiError && err.status === 401) {
+            setStoredToken("");
+            setAuthReady(true);
+            return;
+          }
+          // Network or 5xx error during server restart: keep the saved token and retry automatically.
+          setAuthReady(true);
+          retryTimer = window.setTimeout(() => {
+            void refreshHealth();
+            void attemptRestore();
+          }, 3000);
         }
-      }
-      setAuthReady(true);
+      };
+
+      await attemptRestore();
     };
     void loadHealthAndAuth();
+
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+    };
   }, []);
 
   const refreshDevices = async () => {

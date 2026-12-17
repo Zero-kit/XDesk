@@ -208,6 +208,40 @@ async fn close_current_window(window: tauri::WebviewWindow) {
     let _ = window.close();
 }
 
+#[tauri::command]
+async fn open_external_url(url: String) -> Result<bool, String> {
+    let clean = url.trim();
+    if !clean.starts_with("https://") && !clean.starts_with("http://") {
+        return Err("unsupported URL scheme".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(clean)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", clean])
+            .creation_flags(0x08000000)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(clean)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn align_os_cursor(x: i32, y: i32) {
     use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
@@ -274,7 +308,8 @@ pub fn run() {
             open_macos_privacy_settings,
             get_device_info,
             open_stream_window,
-            close_current_window
+            close_current_window,
+            open_external_url
         ])
         .build(tauri::generate_context!())
         .expect("error while building XDesk client")

@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from "react";
 import {
+  Download,
   Laptop,
   Monitor,
   Moon,
+  RefreshCw,
   Search,
   Server,
   ShieldCheck,
@@ -15,6 +17,12 @@ import { XDeskLogo } from "./XDeskLogo";
 import { Device, HealthInfo } from "../lib/api";
 import { ClientMode, getServerBaseUrl } from "../lib/platform";
 import { ThemeMode } from "../lib/theme";
+import {
+  APP_VERSION,
+  checkForUpdates,
+  openExternalUrl,
+  UpdateCheckResult,
+} from "../lib/updater";
 
 export type NavTab = "devices" | "stream-input" | "local-host" | "account";
 
@@ -45,6 +53,36 @@ export function AppShell({
 }: AppShellProps) {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateHint, setUpdateHint] = useState("");
+
+  const runUpdateCheck = async (manual: boolean) => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    if (manual) setUpdateHint("");
+    try {
+      const res = await checkForUpdates();
+      setUpdateInfo(res);
+      if (manual && !res.hasUpdate) {
+        setUpdateHint("已是最新");
+        window.setTimeout(() => setUpdateHint(""), 3000);
+      }
+    } catch {
+      if (manual) {
+        setUpdateHint("检查失败");
+        window.setTimeout(() => setUpdateHint(""), 3000);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  useEffect(() => {
+    if (mode === "desktop") {
+      void runUpdateCheck(false);
+    }
+  }, [mode]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -147,12 +185,44 @@ export function AppShell({
               </span>
             </div>
             {mode === "desktop" && (
-              <div className="flex items-center gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">
-                <span className={`w-2 h-2 rounded-full shrink-0 ${hostRunning ? "bg-online" : "bg-light-muted-text"}`} />
-                <span className="text-[12px] font-medium text-light-on-surface-subtle dark:text-dark-on-surface-subtle">
-                  本机被控: {hostRunning ? "运行中" : "已暂停"}
-                </span>
-              </div>
+              <>
+                <div className="flex items-center gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${hostRunning ? "bg-online" : "bg-light-muted-text"}`} />
+                  <span className="text-[12px] font-medium text-light-on-surface-subtle dark:text-dark-on-surface-subtle">
+                    本机被控: {hostRunning ? "运行中" : "已暂停"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">
+                  <span className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums">
+                    v{APP_VERSION}
+                  </span>
+                  {checkingUpdate ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text">
+                      <RefreshCw className="w-3 h-3 animate-spin" />
+                      检查中
+                    </span>
+                  ) : updateInfo?.hasUpdate ? (
+                    <button
+                      type="button"
+                      onClick={() => void openExternalUrl(updateInfo.downloadUrl)}
+                      title={`最新 v${updateInfo.latestVersion} · 点击下载安装包`}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text text-[11px] font-medium hover:opacity-90"
+                    >
+                      <Download className="w-3 h-3" />
+                      {updateInfo.isRebuild ? "新版构建 · 下载" : `v${updateInfo.latestVersion} · 下载`}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void runUpdateCheck(true)}
+                      className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      {updateHint || "检查更新"}
+                    </button>
+                  )}
+                </div>
+              </>
             )}
           </div>
         </aside>

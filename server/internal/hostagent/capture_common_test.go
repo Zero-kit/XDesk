@@ -2,6 +2,7 @@ package hostagent
 
 import (
 	"bytes"
+	"context"
 	"testing"
 	"time"
 
@@ -50,5 +51,77 @@ func TestFlushCompleteNALUsCodecHEVC(t *testing.T) {
 	}
 	if !bytes.Equal(rem, tail) {
 		t.Fatalf("unexpected remainder: got %x want %x", rem, tail)
+	}
+}
+
+func TestIdleFrames(t *testing.T) {
+	for _, fps := range []int{60, 120, 144} {
+		var last time.Time
+		start := time.Unix(10, 0)
+
+		for i := 0; i < fps*4; i++ {
+			now := start.Add(time.Duration(i) * time.Second / time.Duration(fps))
+			due := desktopDue(last, now, false, false)
+			if due {
+				last = now
+			}
+			if due != (i%fps == 0) {
+				t.Fatalf("%d fps: frame %d", fps, i)
+			}
+		}
+
+		now := start.Add(3500 * time.Millisecond)
+		if !desktopDue(last, now, true, false) || !desktopDue(last, now.Add(time.Millisecond), false, true) {
+			t.Fatal("lost desktop update or keyframe request")
+		}
+	}
+}
+
+func TestCaptureReportsActualBackendAfterFirstSample(t *testing.T) {
+	var states []captureState
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), captureCallbackKey{}, func(s captureState) { states = append(states, s) }))
+	defer cancel()
+	writer := observeCapture(ctx, &recordingSampleWriter{}, "DXGI+MFT", 60, 5000, 90)
+	writer.WriteSample(media.Sample{})
+	if len(states) != 0 {
+		t.Fatal("empty sample confirmed state")
+	}
+	for i := 0; i < 2; i++ {
+		writer.WriteSample(media.Sample{Data: []byte{1}})
+	}
+	if len(states) != 1 || states[0].FPS != 60 || states[0].Bitrate != 5000 || states[0].Rotation != 90 || states[0].Pipeline != "DXGI+MFT" {
+		t.Fatalf("states: %+v", states)
+	}
+	cancel()
+	observeCapture(ctx, &recordingSampleWriter{}, "stale", 120, 35000, 0).WriteSample(media.Sample{Data: []byte{1}})
+	if len(states) != 1 {
+		t.Fatal("canceled session reported active")
+	}
+}
+
+func TestEncoderPreference(t *testing.T) {
+	for _, pref := range []string{"amf", "nvenc", "qsv"} {
+		name := "ddagrab+hwdownload+h264_" + pref
+		other := "ddagrab+hwdownload+h264_mf"
+		if encoderRank(name, pref, other) >= encoderRank(other, pref, other) {
+			t.Errorf("preference ignored: %s", pref)
+		}
+		if encoderRank(name, "auto", name) >= encoderRank(other, "auto", name) {
+			t.Errorf("working encoder ignored: %s", name)
+		}
+	}
+}
+
+func TestMutedAudioStopsTransmission(t *testing.T) {
+	rec := &recordingSampleWriter{}
+	ps := &peerSession{audioTrack: rec}
+	a := &Agent{}
+	w := sessionAudioWriter{ps}
+	for _, raw := range []string{`{"type":"audio.prefs","audio_enabled":false}`, `{"type":"audio.prefs","audio_enabled":true}`} {
+		a.handleControlPacket(ps, []byte(raw))
+		w.WriteSample(media.Sample{Data: []byte{1}})
+	}
+	if len(rec.samples) != 1 {
+		t.Fatalf("sent %d samples", len(rec.samples))
 	}
 }

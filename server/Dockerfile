@@ -5,7 +5,7 @@ RUN cd web && npm ci
 COPY web ./web
 RUN mkdir -p server/internal/webui/dist && cd web && npm run build
 
-FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS go-builder
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 RUN apk add --no-cache ca-certificates tzdata

@@ -1,3 +1,5 @@
+import { VideoWatch } from "../lib/videoWatch";
+import { StreamRetry } from "../lib/streamRetry";
 import { useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -17,11 +19,12 @@ import { Device, SignalingEnvelope, SignalingSocket } from "../lib/api";
 import { domCodeToWindowsVK } from "../lib/keycodes";
 import { ClientMode, invokeTauri } from "../lib/platform";
 import { ControllerPreferences, SmartMouseMode } from "../lib/prefs";
+import { SegmentedControl } from "../components/ui";
 import { WSRelayPlayer } from "../lib/wsRelayPlayer";
 
 interface StreamPageProps {
   mode: ClientMode;
-  device: Device;
+  device: Pick<Device, "id" | "name" | "os">;
   iceServers: RTCIceServer[];
   prefs: ControllerPreferences;
   onPrefsChange?: (next: ControllerPreferences) => void;
@@ -40,14 +43,6 @@ interface RemoteDisplay {
   is_virtual: boolean;
 }
 
-async function sha256Text(text: string): Promise<string> {
-  const data = new TextEncoder().encode(text);
-  const hash = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(hash))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
 export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onDisconnect }: StreamPageProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -57,9 +52,13 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const ctrlChRef = useRef<RTCDataChannel | null>(null);
   const socketRef = useRef<SignalingSocket | null>(null);
   const wsRelayRef = useRef<WSRelayPlayer | null>(null);
+  const retryRef = useRef(new StreamRetry());
   const p2pFallbackTimerRef = useRef<number | null>(null);
   const transportModeRef = useRef<"p2p" | "ws-relay">("p2p");
-  const lastRemoteClipHashRef = useRef<string>("");
+  const clipMode = mode === "desktop" ? prefs.desktopClipboardMode : prefs.webClipboardMode;
+  const autoClip = clipMode === "text_only" || clipMode === "auto_focus";
+  const pendingClip = useRef("");
+  const [canReceive, setCanReceive] = useState(false);
 
   const [connState, setConnState] = useState<ConnState>("connecting");
   const [connError, setConnError] = useState("");
@@ -67,11 +66,16 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [hudExpanded, setHudExpanded] = useState(true);
   const [hudCollapsed, setHudCollapsed] = useState(false);
   const [showMetrics, setShowMetrics] = useState(true);
+  const [audioHint, setAudioHint] = useState("");
   const [audioOn, setAudioOn] = useState(prefs.defaultAudioOn);
-  const [liveQuality, setLiveQuality] = useState<ControllerPreferences["quality"]>(prefs.quality);
-  const [liveFpsCap, setLiveFpsCap] = useState<ControllerPreferences["fpsCap"]>(prefs.fpsCap);
-  const liveQualityRef = useRef<ControllerPreferences["quality"]>(prefs.quality);
-  const liveFpsCapRef = useRef<ControllerPreferences["fpsCap"]>(prefs.fpsCap);
+  const [applied, setApplied] = useState<{
+    quality: ControllerPreferences["quality"] | null;
+    fps: number;
+    bitrate: number;
+  } | null>(null);
+  const audioEnabled = useRef(audioOn);
+  const requestedQuality = useRef<ControllerPreferences["quality"]>(prefs.quality);
+  const requestedFps = useRef<ControllerPreferences["fpsCap"]>(prefs.fpsCap);
   const [smartMouse, setSmartMouse] = useState<SmartMouseMode>(prefs.smartMouseMode);
   const [pointerLocked, setPointerLocked] = useState(false);
   const [remoteCursorLocked, setRemoteCursorLocked] = useState(false);
@@ -81,9 +85,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [needsLockGesture, setNeedsLockGesture] = useState(false);
   const smartMouseRef = useRef<SmartMouseMode>(prefs.smartMouseMode);
   const remoteCursorLockedRef = useRef(false);
-  const [monitorIdx, setMonitorIdx] = useState(1);
   const [displays, setDisplays] = useState<RemoteDisplay[]>([]);
-  const [activeDisplayId, setActiveDisplayId] = useState<number>(0);
+  const [activeDisplayId, setActiveDisplayId] = useState<number | null>(null);
   const [clipToast, setClipToast] = useState("");
   const [hostPipeline, setHostPipeline] = useState("");
   const relAccumRef = useRef<{ dx: number; dy: number; timer: number }>({
@@ -96,17 +99,23 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     y: 0.5,
     raf: 0,
   });
+  const [rates, setRates] = useState<{ capture?: number; send?: number; audioFailed?: boolean }>({});
   const [stats, setStats] = useState<{
     rttMs: number | null;
-    fps: number;
-    mbps: string;
+    fps: number | null;
+    videoKbps: number | null;
+    audioKbps?: number | null;
+    packetLoss?: number | null;
     codec: string;
-  }>({
-    rttMs: null,
-    fps: 0,
-    mbps: "--",
-    codec: "--",
-  });
+  }>({ rttMs: null, fps: null, videoKbps: null, codec: "" });
+  const resetReportedState = () => {
+    setRates({});
+    setStats({ rttMs: null, fps: null, videoKbps: null, codec: "" });
+    setApplied(null);
+    setHostPipeline("");
+    setActiveDisplayId(null);
+    setDisplays([]);
+  };
 
   useEffect(() => {
     document.title = device.name ? `${device.name} · XDesk` : "XDesk";
@@ -154,7 +163,15 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     }
   };
 
-  const sessionIdRef = useRef("rtc_" + Math.random().toString(36).slice(2, 10));
+  const watch = useRef(new VideoWatch());
+  const mediaBytes = useRef(0);
+  const presented = () => {
+    if (watch.current.failed || !watch.current.show(performance.now())) return;
+    retryRef.current.reset();
+    setConnState("connected");
+    setConnError("");
+  };
+  const sessionIdRef = useRef("");
 
   const sendInputRt = (jsonText: string): boolean => {
     if (transportModeRef.current === "ws-relay") {
@@ -171,8 +188,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const sendCtrl = (jsonText: string): boolean => {
     if (transportModeRef.current === "ws-relay") {
       if (!wsRelayRef.current) return false;
-      wsRelayRef.current.sendCtrl(jsonText);
-      return true;
+      return wsRelayRef.current.sendCtrl(jsonText);
     }
     const ch = ctrlChRef.current;
     if (!ch || ch.readyState !== "open") return false;
@@ -181,47 +197,49 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   };
 
   const sendStreamPrefs = (
-    quality: ControllerPreferences["quality"] = liveQualityRef.current,
-    fpsCap: ControllerPreferences["fpsCap"] = liveFpsCapRef.current,
+    quality: ControllerPreferences["quality"] = requestedQuality.current,
+    fpsCap: ControllerPreferences["fpsCap"] = requestedFps.current,
   ) => {
     const bitrateMap: Record<ControllerPreferences["quality"], number> = {
       original: 35000,
       balanced: 15000,
       eco: 5000,
     };
-    sendCtrl(
+    return sendCtrl(
       JSON.stringify({
         type: "stream.prefs",
         quality,
         fps_cap: fpsCap,
-        bitrate_kbps: bitrateMap[quality] ?? 10000,
+        bitrate_kbps: bitrateMap[quality],
+        audio_enabled: audioEnabled.current,
       }),
     );
   };
 
   const handleQualityChange = (q: ControllerPreferences["quality"]) => {
-    setLiveQuality(q);
-    liveQualityRef.current = q;
-    sendStreamPrefs(q, liveFpsCapRef.current);
-    onPrefsChange?.({ ...prefs, quality: q, fpsCap: liveFpsCapRef.current });
-    const label = q === "original" ? "原画" : q === "balanced" ? "均衡" : "省流";
-    setClipToast(`已切换画质：${label} · ${liveFpsCapRef.current} FPS`);
-    setTimeout(() => setClipToast(""), 2000);
+    requestedQuality.current = q;
+    sendStreamPrefs(q, requestedFps.current);
+    onPrefsChange?.({ ...prefs, quality: q, fpsCap: requestedFps.current });
   };
 
   const handleFpsCapChange = (f: ControllerPreferences["fpsCap"]) => {
-    setLiveFpsCap(f);
-    liveFpsCapRef.current = f;
-    sendStreamPrefs(liveQualityRef.current, f);
-    onPrefsChange?.({ ...prefs, quality: liveQualityRef.current, fpsCap: f });
-    const label =
-      liveQualityRef.current === "original"
-        ? "原画"
-        : liveQualityRef.current === "balanced"
-          ? "均衡"
-          : "省流";
-    setClipToast(`已切换帧率上限：${label} · ${f} FPS`);
-    setTimeout(() => setClipToast(""), 2000);
+    requestedFps.current = f;
+    sendStreamPrefs(requestedQuality.current, f);
+    onPrefsChange?.({ ...prefs, quality: requestedQuality.current, fpsCap: f });
+  };
+
+  const receiveClipboard = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      if (pendingClip.current === text) {
+        pendingClip.current = "";
+        setCanReceive(false);
+      }
+      setClipToast("已接收远端文本");
+    } catch {
+      setClipToast("无法写入剪贴板，请检查权限或使用 HTTPS");
+    }
+    setTimeout(() => setClipToast(""), 2500);
   };
 
   const handleControlMessage = async (rawText: string) => {
@@ -229,6 +247,13 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       const pkt = JSON.parse(rawText) as {
         type: string;
         status?: string;
+        quality?: string;
+        fps_cap?: number;
+        audio_failed?: boolean;
+        capture_fps?: number;
+        send_fps?: number;
+        bitrate_kbps?: number;
+        pipeline?: string;
         error?: string;
         text?: string;
         hash?: string;
@@ -240,11 +265,25 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         active_id?: number;
         degrees?: number;
       };
-      if (pkt.type === "host.status" && pkt.status === "error" && pkt.error) {
-        setClipToast(`被控端采集异常: ${pkt.error}`);
-        setTimeout(() => setClipToast(""), 5000);
+      if (pkt.type === "stream.metrics") {
+        setRates({ capture: pkt.capture_fps, send: pkt.send_fps, audioFailed: pkt.audio_failed });
+      } else if (pkt.type === "stream.state") {
+        setRates({});
+        const quality = pkt.quality === "eco" || pkt.quality === "balanced" || pkt.quality === "original"
+          ? pkt.quality : null;
+        setApplied(pkt.fps_cap && pkt.fps_cap > 0 && pkt.bitrate_kbps && pkt.bitrate_kbps > 0
+          ? { quality, fps: pkt.fps_cap, bitrate: pkt.bitrate_kbps } : null);
+        setHostPipeline(pkt.pipeline || "");
+        watch.current.demandOnly = !!pkt.pipeline?.includes("ddagrab");
+        watch.current.failed = !!pkt.error;
+      } else if (pkt.type === "host.status" && pkt.status === "error" && pkt.error) {
+        setApplied(null);
+        setHostPipeline("");
+        watch.current.failed = true;
+        setConnError(`被控端采集异常：${pkt.error}`);
+        setConnState("error");
       } else if (pkt.type === "host.status" && pkt.status === "ok" && pkt.error) {
-        const short = pkt.error.split(" | ")[0].trim();
+        const short = pkt.error.split(" | ")[0].replace(/(?:@|\s+(?:上限 )?)\d+\s*fps$/i, "").trim();
         setHostPipeline(short);
       } else if (pkt.type === "displays.list" && Array.isArray(pkt.displays)) {
         setDisplays(pkt.displays);
@@ -260,15 +299,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         setVideoRotation(deg);
         videoRotationRef.current = deg;
       } else if (pkt.type === "clipboard.text" && pkt.text) {
-        const clipOff =
-          mode === "desktop"
-            ? prefs.desktopClipboardMode === "off"
-            : prefs.webClipboardMode === "off";
-        if (clipOff) return;
-        lastRemoteClipHashRef.current = pkt.hash || (await sha256Text(pkt.text));
-        await navigator.clipboard?.writeText(pkt.text).catch(() => {});
-        setClipToast("已接收远端剪贴板");
-        setTimeout(() => setClipToast(""), 2000);
+        if (clipMode === "off") return;
+        pendingClip.current = pkt.text;
+        setCanReceive(true);
+        if (autoClip && document.hasFocus()) await receiveClipboard(pkt.text);
       } else if (pkt.type === "cursor.state" && typeof pkt.locked === "boolean") {
         setRemoteCursorLocked(pkt.locked);
         remoteCursorLockedRef.current = pkt.locked;
@@ -295,8 +329,17 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     }
   };
 
+  const retryConnection = (sock: SignalingSocket, message: string) => {
+    if (socketRef.current !== sock) return;
+    setConnState("error");
+    setConnError(message + "，正在自动重连…");
+    retryRef.current.schedule(() => {
+      if (socketRef.current === sock) startConnection();
+    });
+  };
+
   const startWSRelayFallback = (sock: SignalingSocket) => {
-    if (transportModeRef.current === "ws-relay") return;
+    if (socketRef.current !== sock || transportModeRef.current === "ws-relay") return;
     clearP2PFallbackTimer();
     pcRef.current?.close();
     pcRef.current = null;
@@ -304,18 +347,33 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     ctrlChRef.current = null;
 
     transportModeRef.current = "ws-relay";
+    resetReportedState();
     setTransportMode("ws-relay");
 
     wsRelayRef.current?.close();
+    watch.current = new VideoWatch();
+    const relayWatch = watch.current;
     wsRelayRef.current = new WSRelayPlayer({
       sessionId: sessionIdRef.current,
       canvas: canvasRef.current,
-      audioEnabled: audioOn,
+      audioEnabled: audioEnabled.current,
+      onAudioBlocked: (message) => {
+        setAudioHint(message);
+        setAudioOn(false);
+      },
+      onPacket: (bytes, video) => {
+        if (watch.current !== relayWatch) return;
+        mediaBytes.current += bytes;
+        if (video) relayWatch.packet(performance.now());
+      },
+      onFrame: () => { if (watch.current === relayWatch) presented(); },
       onOpen: () => {
+        relayWatch.start(performance.now());
+        if (document.hidden) sendCtrl(JSON.stringify({ type: "stream.visibility", hidden: true }));
         sendStreamPrefs();
       },
       onFirstFrame: () => {
-        setConnState("connected");
+        sendStreamPrefs();
       },
       onControlMessage: (text) => {
         void handleControlMessage(text);
@@ -324,13 +382,14 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         setStats(nextStats);
       },
       onError: (msg) => {
+        if (watch.current !== relayWatch) return;
+        relayWatch.failed = true;
         setConnState("error");
         setConnError(msg);
       },
       onClose: () => {
-        if (transportModeRef.current === "ws-relay") {
-          setConnState("error");
-          setConnError("单端口中继连接已断开，请检查目标主机是否在线");
+        if (watch.current === relayWatch && transportModeRef.current === "ws-relay") {
+          retryConnection(sock, "单端口中继连接已断开");
         }
       },
     });
@@ -343,10 +402,18 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   };
 
   const startConnection = () => {
+    watch.current = new VideoWatch();
+    retryRef.current.cancel();
     clearP2PFallbackTimer();
+    socketRef.current?.send({ type: "rtc.hangup", to: device.id, session_id: sessionIdRef.current });
+    socketRef.current?.close();
+    pcRef.current?.close();
+    if (videoRef.current) videoRef.current.srcObject = null;
+    sessionIdRef.current = "rtc_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
     wsRelayRef.current?.close();
     wsRelayRef.current = null;
     transportModeRef.current = "p2p";
+    resetReportedState();
     setTransportMode("p2p");
     setConnState("connecting");
     setConnError("");
@@ -357,6 +424,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     const pc = new RTCPeerConnection({ iceServers });
     pcRef.current = pc;
     const remoteStream = new MediaStream();
+    const active = () => socketRef.current === sock && pcRef.current === pc;
+    const earlyIce: RTCIceCandidateInit[] = [];
+    let signalingReady = false;
 
     pc.addTransceiver("video", { direction: "recvonly" });
     pc.addTransceiver("audio", { direction: "recvonly" });
@@ -373,14 +443,18 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     ctrlChRef.current = ctrlCh;
 
     ctrlCh.onopen = () => {
+      if (!active()) return;
+      if (document.hidden) sendCtrl(JSON.stringify({ type: "stream.visibility", hidden: true }));
       sendStreamPrefs();
     };
 
     ctrlCh.onmessage = async (ev) => {
+      if (!active()) return;
       await handleControlMessage(ev.data as string);
     };
 
     pc.ontrack = (ev) => {
+      if (!active()) return;
       if (!remoteStream.getTracks().some((t) => t.id === ev.track.id)) {
         remoteStream.addTrack(ev.track);
       }
@@ -389,7 +463,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
           videoRef.current.srcObject = remoteStream;
         }
         void videoRef.current.play().catch(() => {
-          if (videoRef.current) {
+          if (active() && videoRef.current?.srcObject === remoteStream && audioEnabled.current) {
+            setAudioHint("点击开启声音");
             videoRef.current.muted = true;
             setAudioOn(false);
             void videoRef.current.play().catch(() => {});
@@ -399,9 +474,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     };
 
     pc.onconnectionstatechange = () => {
+      if (!active()) return;
       if (pc.connectionState === "connected") {
         clearP2PFallbackTimer();
-        setConnState("connected");
+        watch.current.start(performance.now());
       } else if (pc.connectionState === "failed") {
         if (transportModeRef.current === "p2p") {
           startWSRelayFallback(sock);
@@ -410,54 +486,80 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
           setConnError("连接已中断，请检查目标主机是否在线");
         }
       } else if (pc.connectionState === "disconnected" && transportModeRef.current === "p2p") {
-        setConnState("error");
-        setConnError("WebRTC 连接已中断，请检查目标主机是否在线");
+        clearP2PFallbackTimer();
+        p2pFallbackTimerRef.current = window.setTimeout(() => {
+          if (active() && pc.connectionState === "disconnected") startWSRelayFallback(sock);
+        }, 3000);
       }
     };
 
+    let offerSent = false;
+    const localIce: RTCIceCandidateInit[] = [];
+    const sendIce = (payload: RTCIceCandidateInit) =>
+      sock.send({ type: "rtc.ice", to: device.id, session_id: sessionIdRef.current, payload });
     pc.onicecandidate = (ev) => {
-      if (ev.candidate) {
-        sock.send({
-          type: "rtc.ice",
-          to: device.id,
-          session_id: sessionIdRef.current,
-          payload: ev.candidate.toJSON(),
-        });
-      }
+      if (!active() || !ev.candidate) return;
+      const candidate = ev.candidate.toJSON();
+      if (offerSent) sendIce(candidate);
+      else if (localIce.length < 64) localIce.push(candidate);
     };
 
     sock.onMessage(async (msg: SignalingEnvelope) => {
-      if (msg.type === "ws.ready") {
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        sock.send({
-          type: "rtc.offer",
-          to: device.id,
-          session_id: sessionIdRef.current,
-          payload: offer,
-        });
-        clearP2PFallbackTimer();
-        p2pFallbackTimerRef.current = window.setTimeout(() => {
-          if (pcRef.current === pc && pc.connectionState !== "connected") {
-            startWSRelayFallback(sock);
+      if (socketRef.current !== sock || (msg.session_id && msg.session_id !== sessionIdRef.current)) return;
+      if (msg.type === "ws.ready" && signalingReady) {
+        if (pc.connectionState !== "connected" && transportModeRef.current !== "ws-relay") startConnection();
+        return;
+      }
+      if (!active() && msg.type !== "rtc.error") return;
+      try {
+        if (msg.type === "ws.ready") {
+          signalingReady = true;
+          const offer = await pc.createOffer();
+          if (!active()) return;
+          await pc.setLocalDescription(offer);
+          if (!active()) return;
+          sock.send({
+            type: "rtc.offer",
+            to: device.id,
+            session_id: sessionIdRef.current,
+            payload: offer,
+          });
+          offerSent = true;
+          localIce.splice(0).forEach(sendIce);
+          clearP2PFallbackTimer();
+          p2pFallbackTimerRef.current = window.setTimeout(() => {
+            if (pcRef.current === pc && pc.connectionState !== "connected") {
+              startWSRelayFallback(sock);
+            }
+          }, 5000);
+        } else if (msg.type === "rtc.answer" && msg.payload) {
+          await pc.setRemoteDescription(
+            new RTCSessionDescription(msg.payload as RTCSessionDescriptionInit),
+          );
+          for (const candidate of earlyIce.splice(0)) {
+            if (!active()) return;
+            await pc.addIceCandidate(candidate);
           }
-        }, 5000);
-      } else if (msg.type === "rtc.answer" && msg.payload) {
-        await pc.setRemoteDescription(
-          new RTCSessionDescription(msg.payload as RTCSessionDescriptionInit),
-        );
-      } else if (msg.type === "rtc.ice" && msg.payload) {
-        await pc.addIceCandidate(new RTCIceCandidate(msg.payload as RTCIceCandidateInit));
-      } else if (msg.type === "rtc.error") {
-        clearP2PFallbackTimer();
-        setConnState("error");
-        if (msg.error === "host_remote_control_disabled") {
-          setConnError("目标设备已开启单向隔离（不允许被控）");
-        } else if (msg.error === "target_offline") {
-          setConnError("目标设备当前不在线");
-        } else {
-          setConnError(msg.error || "连接建立失败");
+        } else if (msg.type === "rtc.ice" && msg.payload) {
+          const candidate = msg.payload as RTCIceCandidateInit;
+          if (pc.remoteDescription) await pc.addIceCandidate(candidate);
+          else if (earlyIce.length < 64) earlyIce.push(candidate);
+        } else if (msg.type === "rtc.error") {
+          clearP2PFallbackTimer();
+          watch.current.failed = true;
+          setConnState("error");
+          wsRelayRef.current?.close();
+          retryRef.current.cancel();
+          if (msg.error === "host_remote_control_disabled") {
+            setConnError("目标设备已开启单向隔离（不允许被控）");
+          } else if (msg.error === "target_offline") {
+            retryConnection(sock, "目标设备当前不在线");
+          } else {
+            setConnError(msg.error || "连接建立失败");
+          }
         }
+      } catch {
+        if (active() && msg.type !== "rtc.ice") startWSRelayFallback(sock);
       }
     });
 
@@ -471,12 +573,16 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   }, [transportMode]);
 
   useEffect(() => {
+    audioEnabled.current = audioOn;
     wsRelayRef.current?.setAudioEnabled(audioOn);
+    sendCtrl(JSON.stringify({ type: "audio.prefs", audio_enabled: audioOn }));
   }, [audioOn]);
 
   useEffect(() => {
+    mediaBytes.current = 0;
     startConnection();
     return () => {
+      retryRef.current.reset();
       clearP2PFallbackTimer();
       if (relAccumRef.current.timer) {
         window.clearTimeout(relAccumRef.current.timer);
@@ -492,6 +598,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         session_id: sessionIdRef.current,
       });
       socketRef.current?.close();
+      socketRef.current = null;
       wsRelayRef.current?.close();
       pcRef.current?.close();
       if (document.pointerLockElement) {
@@ -500,9 +607,23 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     };
   }, [device.id]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.hidden || !socketRef.current) return;
+      const action = watch.current.next(performance.now());
+      if (action === "reconnect") retryConnection(socketRef.current, "未收到可显示的视频帧");
+      else if (action) sendCtrl(JSON.stringify({ type: action }));
+    }, 500);
+    return () => clearInterval(timer);
+  }, []);
+
   // Poll WebRTC stats every second
   useEffect(() => {
-    let lastBytes = 0;
+    let lastPC: RTCPeerConnection | null = null;
+    let lastBytes: number | undefined;
+    let lastFrames: number | undefined;
+    let audioPrev: { bytes: number; ts: number } | undefined;
+    let packetsPrev: { lost: number; received: number } | undefined;
     let lastTs = performance.now();
     const formatCodec = (mime?: string): string => {
       if (!mime) return "";
@@ -517,7 +638,16 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     const timer = window.setInterval(async () => {
       const pc = pcRef.current;
       if (!pc || pc.connectionState !== "connected") return;
-      const report = await pc.getStats();
+      const report = await pc.getStats().catch(() => null);
+      if (!report) return;
+      if (pc !== pcRef.current) return;
+      if (lastPC !== pc) {
+        audioPrev = undefined;
+        packetsPrev = undefined;
+        lastFrames = undefined;
+        lastBytes = undefined;
+        lastPC = pc;
+      }
       const codecById = new Map<string, string>();
       report.forEach((stat) => {
         if (stat.type === "codec" && stat.id && typeof stat.mimeType === "string") {
@@ -526,25 +656,55 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         }
       });
       report.forEach((stat) => {
-        if (stat.type === "inbound-rtp" && stat.kind === "video") {
+        if (stat.type === "inbound-rtp" && stat.kind === "audio" && typeof stat.bytesReceived === "number") {
+          const ts = performance.now();
+          const bytes = stat.bytesReceived;
+          const audioKbps = audioPrev && ts > audioPrev.ts && bytes >= audioPrev.bytes
+            ? (bytes - audioPrev.bytes) * 8 / (ts - audioPrev.ts) : null;
+          mediaBytes.current += Math.max(0, bytes - (audioPrev?.bytes ?? 0));
+          audioPrev = { bytes, ts };
+          setStats((prev) => ({ ...prev, audioKbps }));
+        } else if (stat.type === "inbound-rtp" && stat.kind === "video") {
+          let packetLoss: number | null = null;
+          if (typeof stat.packetsLost === "number" && typeof stat.packetsReceived === "number") {
+            const lost = stat.packetsLost, received = stat.packetsReceived;
+            if (packetsPrev && received >= packetsPrev.received) {
+              const missing = Math.max(0, lost - packetsPrev.lost);
+              const total = received - packetsPrev.received + missing;
+              if (total > 0) packetLoss = missing * 100 / total;
+            }
+            packetsPrev = { lost, received };
+          }
           const now = performance.now();
           const dt = Math.max(0.1, (now - lastTs) / 1000);
-          const bytes = (stat.bytesReceived as number) || 0;
-          const mbps = lastBytes > 0 ? (((bytes - lastBytes) * 8) / dt / 1_000_000).toFixed(1) : "--";
+          const bytes = stat.bytesReceived as number | undefined;
+          const videoKbps = bytes !== undefined && lastBytes !== undefined && bytes >= lastBytes
+            ? ((bytes - lastBytes) * 8) / dt / 1000 : null;
+          const frames = stat.framesDecoded as number | undefined;
+          const fps = frames !== undefined && lastFrames !== undefined && frames >= lastFrames
+            ? Math.round((frames - lastFrames) / dt)
+            : (stat.framesPerSecond ?? null);
+          if (bytes !== undefined && bytes > (lastBytes ?? 0)) {
+            mediaBytes.current += bytes - (lastBytes ?? 0);
+            watch.current.packet(performance.now());
+          }
+          if (frames !== undefined && frames > (lastFrames ?? 0)) presented();
+          lastFrames = frames;
           lastBytes = bytes;
           lastTs = now;
           const codecLabel =
             typeof stat.codecId === "string" ? codecById.get(stat.codecId) || "" : "";
           setStats((prev) => ({
             ...prev,
-            fps: (stat.framesPerSecond as number) || prev.fps,
-            mbps,
+            fps,
+            videoKbps,
+            packetLoss,
             codec: codecLabel || prev.codec,
           }));
-        } else if (stat.type === "candidate-pair" && stat.nominated && stat.currentRoundTripTime) {
+        } else if (stat.type === "candidate-pair" && stat.nominated && typeof stat.currentRoundTripTime === "number") {
           setStats((prev) => ({
             ...prev,
-            rttMs: Math.max(1, Math.round((stat.currentRoundTripTime as number) * 1000)),
+            rttMs: Math.round(stat.currentRoundTripTime * 1000),
           }));
         }
       });
@@ -576,10 +736,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     const localIsMac = /mac/i.test(navigator.userAgent);
     const remoteIsMac = /mac|darwin/i.test(device.os || "");
     const swapCmdCtrl = localIsMac !== remoteIsMac;
-    const clipOff =
-      mode === "desktop"
-        ? prefs.desktopClipboardMode === "off"
-        : prefs.webClipboardMode === "off";
+    let pastePending = false;
+    const deferredReleases: string[] = [];
+    let pasted = false;
     const sendKey = (code: string, down: boolean) => {
       let mappedCode = code;
       if (swapCmdCtrl) {
@@ -609,22 +768,21 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         e.preventDefault();
       }
       if (!e.repeat) {
-        if (!clipOff && (e.ctrlKey || e.metaKey) && e.code === "KeyV") {
+        if (autoClip && (e.ctrlKey || e.metaKey) && e.code === "KeyV") {
+          if (pastePending) return;
+          pastePending = true;
+          pasted = false;
           void (async () => {
             try {
               const text = await navigator.clipboard?.readText();
-              if (text) {
-                const hash = await sha256Text(text);
-                if (hash !== lastRemoteClipHashRef.current) {
-                  lastRemoteClipHashRef.current = hash;
-                  sendCtrl(JSON.stringify({ type: "clipboard.text", text, hash }));
-                  await new Promise((r) => window.setTimeout(r, 25));
-                }
-              }
+              if (text && !pasted) sendCtrl(JSON.stringify({ type: "clipboard.text", text }));
             } catch {
-              // ignore when clipboard read permission is denied; paste event acts as fallback
+              // The browser paste event can supply text without read permission.
+            } finally {
+              pastePending = false;
+              sendKey("KeyV", true);
+              for (const code of deferredReleases.splice(0)) sendKey(code, false);
             }
-            sendKey(e.code, true);
           })();
           return;
         }
@@ -633,17 +791,20 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (connState !== "connected") return;
+      if (pastePending && /^(KeyV|ControlLeft|ControlRight|MetaLeft|MetaRight)$/.test(e.code)) {
+        deferredReleases.push(e.code);
+        return;
+      }
       sendKey(e.code, false);
     };
-    const onPaste = async (e: ClipboardEvent) => {
-      if (connState !== "connected" || clipOff) return;
+    const onPaste = (e: ClipboardEvent) => {
+      if (connState !== "connected" || !autoClip) return;
       const text = e.clipboardData?.getData("text/plain");
-      if (!text) return;
-      const hash = await sha256Text(text);
-      if (hash === lastRemoteClipHashRef.current) return;
-      sendCtrl(JSON.stringify({ type: "clipboard.text", text, hash }));
+      if (text) pasted = sendCtrl(JSON.stringify({ type: "clipboard.text", text }));
     };
     const onVisibilityChange = () => {
+      watch.current.resume(performance.now());
+      sendCtrl(JSON.stringify({ type: "stream.visibility", hidden: document.hidden }));
       if (document.visibilityState === "visible" && connState === "connected") {
         sendCtrl(JSON.stringify({ type: "keyframe.req" }));
       }
@@ -661,7 +822,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("paste", onPaste);
     };
-  }, [connState, pointerLocked]);
+  }, [connState, pointerLocked, autoClip]);
 
   const requestLockIfNeeded = async () => {
     const shouldLock =
@@ -748,36 +909,27 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   };
 
   const cycleMonitor = () => {
-    if (displays.length > 0) {
-      const curIdx = displays.findIndex((d) => d.id === activeDisplayId);
-      const next = displays[(curIdx + 1) % displays.length];
-      if (sendCtrl(JSON.stringify({ type: "display.select", display_id: next.id }))) {
-        setActiveDisplayId(next.id);
-        return;
-      }
-    }
-    setMonitorIdx((m) => (m === 1 ? 2 : 1));
+    const curIdx = displays.findIndex((d) => d.id === activeDisplayId);
+    if (curIdx < 0 || displays.length < 2) return;
+    const next = displays[(curIdx + 1) % displays.length];
+    sendCtrl(JSON.stringify({ type: "display.select", display_id: next.id }));
   };
 
-  const activeDisplay = displays.find((d) => d.id === activeDisplayId) ?? displays[0];
+  const activeDisplay = displays.find((d) => d.id === activeDisplayId);
   const activeDisplayLabel = activeDisplay
     ? `${activeDisplay.name}${displays.length > 1 ? ` (${displays.indexOf(activeDisplay) + 1}/${displays.length})` : ""}`
-    : `显示器 ${monitorIdx}`;
+    : "显示器 —";
 
   const syncClipboardNow = async () => {
+    if (clipMode === "off") return;
     try {
       const text = await navigator.clipboard.readText();
-      if (!text) return;
-      const hash = await sha256Text(text);
-      if (hash === lastRemoteClipHashRef.current) return;
-      if (sendCtrl(JSON.stringify({ type: "clipboard.text", text, hash }))) {
-        setClipToast("已同步本地剪贴板到远端");
-        setTimeout(() => setClipToast(""), 2000);
-      }
+      setClipToast(!text ? "本地剪贴板没有文本" :
+        sendCtrl(JSON.stringify({ type: "clipboard.text", text })) ? "已发送本地文本" : "控制通道未连接");
     } catch {
-      setClipToast("请在页面内按 Ctrl/Cmd+V 触发同步");
-      setTimeout(() => setClipToast(""), 2200);
+      setClipToast("无法读取剪贴板，请检查权限或使用 HTTPS");
     }
+    setTimeout(() => setClipToast(""), 2500);
   };
 
   const sendShortcut = (combo: string) => {
@@ -817,7 +969,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       onWheel={handleWheel}
       onContextMenu={(e) => e.preventDefault()}
       style={{ cursor: pointerLocked ? "none" : remoteCursorShape }}
-      className="relative h-screen w-screen bg-[#07090e] overflow-hidden select-none flex flex-col justify-between"
+      className="relative h-screen w-screen bg-dark-background overflow-hidden select-none flex flex-col justify-between"
     >
       {/* Live Stream Video / WebCodecs Canvas */}
       {transportMode === "ws-relay" ? (
@@ -838,13 +990,16 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
           }
           className={
             videoRotation === 90 || videoRotation === 270
-              ? "absolute object-contain bg-[#07090e] pointer-events-none select-none"
-              : "absolute inset-0 w-full h-full object-contain bg-[#07090e] pointer-events-none select-none"
+              ? "absolute object-contain bg-dark-background pointer-events-none select-none"
+              : "absolute inset-0 w-full h-full object-contain bg-dark-background pointer-events-none select-none"
           }
         />
       ) : (
         <video
           ref={videoRef}
+          onLoadedData={() => {
+            if (pcRef.current && videoRef.current?.videoWidth) presented();
+          }}
           autoPlay
           playsInline
           muted={!audioOn}
@@ -863,8 +1018,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
           }
           className={
             videoRotation === 90 || videoRotation === 270
-              ? "absolute object-contain bg-[#07090e]"
-              : "absolute inset-0 w-full h-full object-contain bg-[#07090e]"
+              ? "absolute object-contain bg-dark-background"
+              : "absolute inset-0 w-full h-full object-contain bg-dark-background"
           }
         />
       )}
@@ -872,20 +1027,20 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       {/* Connecting / Error Overlay */}
       {connState !== "connected" && (
         <div
-          className="absolute inset-0 z-10 flex items-center justify-center bg-[#07090e]/90 p-6"
+          className="absolute inset-0 z-10 flex items-center justify-center bg-light-background dark:bg-dark-background p-6"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="max-w-sm w-full bg-hud-surface border border-hud-border rounded-xl p-6 text-center text-hud-text flex flex-col items-center gap-4 shadow-2xl">
-            <div className="w-10 h-10 rounded-full bg-hud-border/70 flex items-center justify-center">
+          <div className="max-w-sm w-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-6 text-center text-light-on-surface dark:text-dark-on-surface flex flex-col items-center gap-4 shadow-sm">
+            <div className="w-10 h-10 rounded-full bg-light-border/70 dark:bg-dark-border/70 flex items-center justify-center">
               <Monitor className="w-5 h-5 text-online" />
             </div>
             <div className="flex flex-col gap-1">
               <div className="text-[15px] font-semibold">
                 {connState === "connecting" ? `正在连接 ${device.name}...` : "连接未建立"}
               </div>
-              <p className="text-[13px] text-hud-muted">
+              <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
                 {connState === "connecting"
-                  ? "正在通过 WebRTC 协商 P2P / TURN 通道与硬解管线"
+                  ? "正在建立远程连接"
                   : connError}
               </p>
             </div>
@@ -893,14 +1048,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
               {connState === "error" && (
                 <button
                   type="button"
-                  onClick={() => {
-                    clearP2PFallbackTimer();
-                    pcRef.current?.close();
-                    wsRelayRef.current?.close();
-                    socketRef.current?.close();
-                    startConnection();
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-hud-text text-hud-surface text-[13px] font-medium"
+                  onClick={startConnection}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-light-on-surface dark:bg-dark-on-surface text-light-surface dark:text-dark-surface text-[13px] font-medium"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   重试连接
@@ -909,7 +1058,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
               <button
                 type="button"
                 onClick={onDisconnect}
-                className="px-3.5 py-2 rounded border border-hud-border text-hud-muted hover:text-hud-text text-[13px]"
+                className="px-3.5 py-2 rounded border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface text-[13px]"
               >
                 返回设备列表
               </button>
@@ -918,7 +1067,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         </div>
       )}
 
-      {/* Top-Center Expandable Dark Frosted-Glass HUD */}
+      {/* Stream controls */}
       <header className="relative z-20 pt-3 px-4 flex flex-col items-center gap-2 pointer-events-none">
         {hudCollapsed ? (
           <button
@@ -930,28 +1079,31 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
             }}
             onMouseDown={(e) => e.stopPropagation()}
             onMouseUp={(e) => e.stopPropagation()}
-            className="pointer-events-auto h-5 px-4 rounded-full bg-hud-surface/60 hover:bg-hud-surface/95 backdrop-blur-md border border-hud-border/80 text-hud-muted hover:text-hud-text flex items-center gap-1 transition-opacity opacity-65 hover:opacity-100 shadow"
+            className="pointer-events-auto h-5 px-4 rounded-full bg-light-surface/60 dark:bg-dark-surface/60 hover:bg-light-surface/95 dark:hover:bg-dark-surface/95 backdrop-blur-md border border-light-border/80 dark:border-dark-border/80 text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface flex items-center gap-1 transition-opacity opacity-65 hover:opacity-100 shadow"
           >
             <ChevronDown className="w-3.5 h-3.5" />
             <span className="text-[11px] font-medium">XDesk</span>
           </button>
         ) : (
         <div
-          className="pointer-events-auto bg-hud-surface/85 backdrop-blur-md border border-hud-border rounded-lg px-4 py-2 shadow-lg flex flex-col gap-2"
+          onMouseMove={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+          className="pointer-events-auto cursor-default bg-light-surface dark:bg-dark-surface max-w-full max-h-[75vh] overflow-auto border border-light-border dark:border-dark-border rounded-lg px-4 py-2 shadow-md flex flex-col gap-2"
           onClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
           onMouseUp={(e) => e.stopPropagation()}
         >
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 pr-2 border-r border-hud-border">
-              <span className="w-2 h-2 rounded-full bg-online shrink-0" />
-              <span className="font-mono text-[12px] text-hud-text font-medium">{device.name}</span>
+            <div className="flex items-center gap-1.5 pr-2 border-r border-light-border dark:border-dark-border">
+              <span className={`w-2 h-2 rounded-full shrink-0 ${connState === "connected" ? "bg-online" : connState === "error" ? "bg-error" : "bg-amber-400"}`} />
+              <span className="max-w-[160px] truncate text-[13px] text-light-on-surface dark:text-dark-on-surface font-semibold">{device.name}</span>
             </div>
 
             <button
               type="button"
               onClick={cycleMonitor}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-hud-border/50 text-hud-text text-[12px] font-medium"
+              disabled={!activeDisplay || displays.length < 2}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
             >
               <Monitor className="w-3.5 h-3.5" />
               <span>{activeDisplayLabel}</span>
@@ -960,7 +1112,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
             <button
               type="button"
               onClick={() => sendShortcut("Ctrl+Alt+Del")}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-hud-border/50 text-hud-text text-[12px] font-medium"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
             >
               <Keyboard className="w-3.5 h-3.5" />
               <span>Ctrl+Alt+Del</span>
@@ -969,25 +1121,52 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
             <button
               type="button"
               onClick={syncClipboardNow}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-hud-border/50 text-hud-text text-[12px] font-medium"
+              disabled={clipMode === "off"}
+              title={clipMode === "off" ? "剪贴板同步已关闭" : "发送本地文本到远端"}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
             >
               <ClipboardCheck className="w-3.5 h-3.5" />
-              <span>同步剪贴板</span>
+              <span>{clipMode === "off" ? "剪贴板已关闭" : "同步剪贴板"}</span>
             </button>
+            {canReceive && clipMode !== "off" && (
+              <button type="button" onClick={() => void receiveClipboard(pendingClip.current)}
+                className="rounded-sm px-2 py-1 text-[12px] bg-emerald-surface text-emerald-text">
+                接收远端文本
+              </button>
+            )}
 
             <button
               type="button"
-              onClick={() => setAudioOn((v) => !v)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-hud-border/50 text-hud-text text-[12px] font-medium"
+              title={audioHint || "播放远端系统声音"}
+              onClick={() => {
+                setAudioHint("");
+                if (!audioOn) {
+                  if (transportModeRef.current === "ws-relay") {
+                    if (!wsRelayRef.current?.unlockAudio()) return;
+                  } else if (videoRef.current) {
+                    const video = videoRef.current;
+                    video.muted = false;
+                    void video.play().catch(() => {
+                      if (video !== videoRef.current || transportModeRef.current !== "p2p") return;
+                      video.muted = true;
+                      setAudioHint("浏览器阻止了声音播放");
+                      setAudioOn(false);
+                      void video.play().catch(() => {});
+                    });
+                  }
+                }
+                setAudioOn(!audioOn);
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
             >
               {audioOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-              <span>声音: {audioOn ? "开" : "关"}</span>
+              <span>{audioOn ? (rates.audioFailed ? "远端音频不可用" : stats.audioKbps ? "声音开" : "等待音频") : audioHint || "声音关"}</span>
             </button>
 
             <button
               type="button"
               onClick={toggleFullscreen}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-hud-border/50 text-hud-text text-[12px] font-medium"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
             >
               <Maximize2 className="w-3.5 h-3.5" />
               <span>全屏</span>
@@ -997,8 +1176,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
               type="button"
               title="显示/隐藏左下角性能指标 (Ctrl/Cmd+Shift+O)"
               onClick={() => setShowMetrics((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-hud-border/50 text-[12px] font-medium ${
-                showMetrics ? "text-hud-text" : "text-hud-muted"
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-[12px] font-medium ${
+                showMetrics ? "text-light-on-surface dark:text-dark-on-surface" : "text-light-muted-text dark:text-dark-muted-text"
               }`}
             >
               <Activity className="w-3.5 h-3.5" />
@@ -1009,7 +1188,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
               type="button"
               title="收起顶部菜单栏 (Ctrl/Cmd+Shift+H)"
               onClick={() => setHudCollapsed(true)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-hud-border/50 text-hud-muted hover:text-hud-text text-[12px] font-medium"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface text-[12px] font-medium"
             >
               <EyeOff className="w-3.5 h-3.5" />
               <span>收起</span>
@@ -1017,9 +1196,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
 
             <button
               type="button"
+              aria-label={hudExpanded ? "隐藏串流设置" : "展开串流设置"}
               aria-expanded={hudExpanded}
               onClick={() => setHudExpanded((v) => !v)}
-              className="inline-flex items-center justify-center w-7 h-7 rounded-sm hover:bg-hud-border/50 text-hud-muted"
+              className="inline-flex items-center justify-center w-7 h-7 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
             >
               {hudExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
             </button>
@@ -1027,7 +1207,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
             <button
               type="button"
               onClick={onDisconnect}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-sm bg-hud-danger-bg border border-hud-border text-hud-danger text-[12px] font-medium hover:opacity-90"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-sm bg-red-50 dark:bg-red-950 border border-light-border dark:border-dark-border text-red-600 dark:text-red-400 text-[12px] font-medium hover:opacity-90"
             >
               <PhoneOff className="w-3.5 h-3.5" />
               <span>断开连接</span>
@@ -1035,95 +1215,21 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
           </div>
 
           {hudExpanded && (
-            <div className="pt-2 border-t border-hud-border flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-light-border dark:border-dark-border text-[12px] text-light-muted-text dark:text-dark-muted-text">
               <div className="flex items-center gap-2">
-                <span className="text-[12px] text-hud-muted font-medium">智能鼠标</span>
-                <div
-                  role="tablist"
-                  className="inline-flex items-center p-0.5 rounded bg-hud-border/60 border border-hud-border gap-0.5"
-                >
-                  {(
-                    [
-                      { id: "auto", label: "自动" },
-                      { id: "relative", label: "相对" },
-                      { id: "absolute", label: "绝对" },
-                    ] as const
-                  ).map((m) => {
-                    const active = smartMouse === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setSmartMouse(m.id)}
-                        className={`px-2 py-0.5 rounded-sm text-[12px] font-medium ${
-                          active ? "bg-hud-text text-hud-surface" : "text-hud-muted hover:text-hud-text"
-                        }`}
-                      >
-                        {m.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                鼠标
+                <SegmentedControl ariaLabel="智能鼠标" value={smartMouse} onChange={setSmartMouse}
+                  options={[{ value: "auto", label: "自动" }, { value: "relative", label: "相对" }, { value: "absolute", label: "绝对" }]} />
               </div>
-
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[12px] text-hud-muted font-medium">画质</span>
-                  <div
-                    role="tablist"
-                    className="inline-flex items-center p-0.5 rounded bg-hud-border/60 border border-hud-border gap-0.5"
-                  >
-                    {(
-                      [
-                        { id: "eco", label: "省流" },
-                        { id: "balanced", label: "均衡" },
-                        { id: "original", label: "原画" },
-                      ] as const
-                    ).map((q) => {
-                      const active = liveQuality === q.id;
-                      return (
-                        <button
-                          key={q.id}
-                          type="button"
-                          onClick={() => handleQualityChange(q.id)}
-                          className={`px-2 py-0.5 rounded-sm text-[12px] font-medium ${
-                            active ? "bg-hud-text text-hud-surface" : "text-hud-muted hover:text-hud-text"
-                          }`}
-                        >
-                          {q.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[12px] text-hud-muted font-medium">帧率</span>
-                  <div
-                    role="tablist"
-                    className="inline-flex items-center p-0.5 rounded bg-hud-border/60 border border-hud-border gap-0.5"
-                  >
-                    {(mode === "desktop" ? ([60, 120, 144] as const) : ([60, 120] as const)).map((f) => {
-                      const active = liveFpsCap === f;
-                      return (
-                        <button
-                          key={f}
-                          type="button"
-                          onClick={() => handleFpsCapChange(f)}
-                          className={`px-2 py-0.5 rounded-sm font-mono text-[11px] font-medium tabular-nums ${
-                            active ? "bg-hud-text text-hud-surface" : "text-hud-muted hover:text-hud-text"
-                          }`}
-                        >
-                          {f}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <span className="px-2 py-0.5 rounded-sm bg-hud-border/60 border border-hud-border font-mono text-[11px] text-hud-text">
-                  {stats.codec}
-                </span>
+              <div className="flex items-center gap-2">
+                {applied ? `目标 ${applied.bitrate / 1000} Mbps` : "画质"}
+                <SegmentedControl ariaLabel="画质预设" value={applied?.quality ?? null} onChange={handleQualityChange}
+                  options={[{ value: "eco", label: "省流" }, { value: "balanced", label: "均衡" }, { value: "original", label: "原画" }]} />
+              </div>
+              <div className="flex items-center gap-2">
+                {applied ? `上限 ${applied.fps} FPS` : "待主机确认"}
+                <SegmentedControl ariaLabel="帧率上限" value={applied?.fps === 60 || applied?.fps === 120 || applied?.fps === 144 ? applied.fps : null} onChange={handleFpsCapChange}
+                  options={(mode === "desktop" ? [60, 120, 144] as const : [60, 120] as const).map(value => ({ value, label: String(value), mono: true }))} />
               </div>
             </div>
           )}
@@ -1131,26 +1237,35 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         )}
 
         {clipToast && (
-          <div className="bg-hud-surface/90 border border-hud-border text-hud-text text-[12px] px-3 py-1 rounded-full pointer-events-none">
+          <div className="bg-light-surface/90 dark:bg-dark-surface/90 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface text-[12px] px-3 py-1 rounded-full pointer-events-none">
             {clipToast}
           </div>
         )}
         {needsLockGesture && !pointerLocked && connState === "connected" && (
-          <div className="bg-hud-surface/90 border border-hud-border text-hud-text text-[12px] px-3 py-1 rounded-full pointer-events-none">
+          <div className="bg-light-surface/90 dark:bg-dark-surface/90 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface text-[12px] px-3 py-1 rounded-full pointer-events-none">
             检测到 3D 视角，点击画面锁定鼠标
           </div>
         )}
       </header>
 
       {/* Bottom-Left Monospace Telemetry Pill */}
-      {showMetrics ? (
+      {showMetrics && connState === "connected" ? (
       <footer className="relative z-20 p-4 flex items-center justify-between gap-3 pointer-events-none">
-        <div className="bg-hud-surface/85 backdrop-blur-md border border-hud-border rounded-full px-3.5 py-1 inline-flex items-center gap-2">
+        <div className="bg-light-surface/95 dark:bg-dark-surface/95 shadow-sm border border-light-border dark:border-dark-border rounded px-3.5 py-1 inline-flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-online shrink-0" />
-          <span className="font-mono text-[12px] text-hud-text tabular-nums">
-            {transportMode === "ws-relay" ? "WS中继 · " : "P2P · "}
+          <span className="font-mono text-[12px] text-light-on-surface dark:text-dark-on-surface tabular-nums">
+            {transportMode === "ws-relay" ? "WS中继 · " : "WebRTC · "}
             {stats.rttMs !== null ? `RTT ${stats.rttMs}ms · ` : ""}
-            {stats.fps > 0 ? `${stats.fps} FPS` : "-- FPS"} · {stats.mbps} Mbps ·{" "}
+            {stats.videoKbps != null && (!audioOn || stats.audioKbps != null) &&
+              `媒体 ${(stats.videoKbps + (stats.audioKbps ?? 0)).toFixed(1)} kbps · `}
+            累计 {(mediaBytes.current / 1048576).toFixed(2)} MiB ·{" "}
+            {rates.capture !== undefined && `采集 ${rates.capture} FPS · `}
+            {rates.send !== undefined && `发送 ${rates.send} FPS · `}
+            {stats.packetLoss != null && `视频丢包 ${stats.packetLoss.toFixed(1)}% · `}
+            {audioOn ? stats.audioKbps != null ? `音频 ${stats.audioKbps.toFixed(1)} kbps · ` : "音频 — · " : "静音 · "}
+            解码 {stats.fps !== null ? `${stats.fps} FPS` : "— FPS"} · 视频 {stats.videoKbps === null ? "—"
+              : stats.videoKbps >= 1000 ? `${(stats.videoKbps / 1000).toFixed(2)} Mbps`
+              : `${stats.videoKbps.toFixed(1)} kbps`} ·{" "}
             {(() => {
               const w =
                 transportMode === "ws-relay"
@@ -1163,7 +1278,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
               return w > 0 && h > 0 ? `${w}×${h} · ` : "";
             })()}
             {hostPipeline ? `${hostPipeline} · ` : ""}
-            {stats.codec} ·{" "}
+            {stats.codec ? `${stats.codec} · ` : ""}
             {`智能鼠标: ${
               smartMouse === "absolute"
                 ? "绝对指针"

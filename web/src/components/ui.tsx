@@ -61,7 +61,7 @@ export function SegmentedControl<T extends string | number>({
   onChange,
   ariaLabel,
 }: {
-  value: T;
+  value: T | null;
   options: SegmentOption<T>[];
   onChange: (next: T) => void;
   ariaLabel: string;

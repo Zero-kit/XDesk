@@ -4,7 +4,7 @@ export type CodecPref = "auto" | "av1" | "h265" | "h264";
 export type ChromaMode = "420" | "444";
 export type SmartMouseMode = "auto" | "relative" | "absolute";
 export type WebPointerMode = "lock" | "normal";
-export type ClipboardSyncMode = "text_image" | "text_only" | "off";
+export type ClipboardSyncMode = "text_only" | "off";
 export type WebClipboardMode = "auto_focus" | "manual_only" | "off";
 
 export interface ControllerPreferences {
@@ -36,11 +36,11 @@ export interface LocalHostConfig {
   virtual_display: boolean;
   virtual_display_res: VirtualDisplayRes;
   privacy_screen: boolean;
-  encoder: "auto" | "nvenc" | "amf" | "qsv" | "videotoolbox";
+  encoder: "auto" | "native" | "nvenc" | "amf" | "qsv" | "videotoolbox";
   input_injection: "sendinput" | "virtual_hid" | "hardware_hid";
 }
 
-const PREFS_KEY = "xdesk_controller_prefs";
+export const PREFS_KEY = "xdesk_controller_prefs";
 const HOST_KEY = "xdesk_local_host_config";
 
 export const DEFAULT_PREFS: ControllerPreferences = {
@@ -56,7 +56,7 @@ export const DEFAULT_PREFS: ControllerPreferences = {
   unadjustedMovement: true,
   keyboardLock: true,
   defaultAudioOn: true,
-  desktopClipboardMode: "text_image",
+  desktopClipboardMode: "text_only",
   webClipboardMode: "auto_focus",
 };
 
@@ -75,7 +75,9 @@ export function loadControllerPrefs(): ControllerPreferences {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return DEFAULT_PREFS;
-    return { ...DEFAULT_PREFS, ...JSON.parse(raw) };
+    const prefs = { ...DEFAULT_PREFS, ...JSON.parse(raw) };
+    if (prefs.desktopClipboardMode === "text_image") prefs.desktopClipboardMode = "text_only";
+    return prefs;
   } catch {
     return DEFAULT_PREFS;
   }

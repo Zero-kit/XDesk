@@ -9,20 +9,15 @@ if [[ -d "$VFOX_CARGO_BIN" && -d "$VFOX_RUSTC_BIN" ]]; then
   export PATH="$VFOX_CARGO_BIN:$VFOX_RUSTC_BIN:$PATH"
 fi
 
-if [[ ! -f "$ROOT_DIR/server/internal/webui/dist/index.html" ]]; then
-  echo "==> Building embedded web frontend..."
-  npm --prefix "$ROOT_DIR/web" run build
-  touch "$ROOT_DIR/server/internal/webui/dist/.gitkeep"
-fi
+echo "==> Building embedded web frontend..."
+npm --prefix "$ROOT_DIR/web" run build
+touch "$ROOT_DIR/server/internal/webui/dist/.gitkeep"
 
-if [[ ! -x "$ROOT_DIR/bin/xdesk-host" ]]; then
-  echo "==> Building native macOS xdesk-host..."
-  mkdir -p "$ROOT_DIR/bin"
-  (cd "$ROOT_DIR/server" && CGO_ENABLED=1 go build -ldflags="-s -w" -o ../bin/xdesk-host ./cmd/xdesk-host)
-fi
+echo "==> Building native macOS xdesk-host..."
+mkdir -p "$ROOT_DIR/bin"
+(cd "$ROOT_DIR/server" && CGO_ENABLED=1 go build -ldflags="-s -w" -o ../bin/xdesk-host ./cmd/xdesk-host)
 
 echo "==> Building native macOS xdesk-viewer..."
-mkdir -p "$ROOT_DIR/bin"
 (cd "$ROOT_DIR/server" && CGO_ENABLED=1 go build -ldflags="-s -w" -o ../bin/xdesk-viewer ./cmd/xdesk-viewer)
 
 ICON_SRC="$ROOT_DIR/client/src-tauri/icons/icon.png"
@@ -93,9 +88,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
   <key>CFBundleDisplayName</key>
   <string>XDesk</string>
   <key>CFBundleVersion</key>
-  <string>0.2.10</string>
+  <string>0.2.11</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.2.10</string>
+  <string>0.2.11</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleIconFile</key>

@@ -97,6 +97,45 @@ XDESK_JWT_SECRET="your-secret" ./xdesk-server-linux-amd64
 
 脚本会编译前端、原生 `xdesk-host` 与 Tauri 应用，并在 `bin/XDesk.app` 生成可执行安装包（检测到本机证书 `"XDesk Local Dev"` 时自动签名）。
 
+### 串流与剪贴板排查
+
+- 主控端在「串流与输入」设置新连接的画质和帧率上限。省流、均衡、原画的目标码率分别为 5、15、35 Mbps。画质调整码率，分辨率由采集路径决定。主机刷新率会限制最高帧率。
+- Web 串流页展开统计，Mac 原生控制端悬停在顶部统计栏，可查看当前链路提供的指标。采集 FPS 统计原生采集到的桌面更新，不含静止补帧。发送 FPS 统计成功交付传输层的视频帧。控制端的 FPS 在 Mac 统计收到的完整帧，在 Web 统计解码帧。无法单独测量采集 FPS 的 FFmpeg 路径不显示该项。
+- Mac 的 RTT 通过控制通道往返测量，音频丢包率按序号缺口计算。WebRTC 网页显示候选连接 RTT 和视频包丢失比例。它们都不能用于直接推断端到端画面延迟。Mac 的「播放中」表示近期收到音频引擎播放完成回调，静音数据也可能触发回调。
+- 检查静态降帧时，请同时升级被控端。打开无动画的静态图片，停止鼠标操作并等待几秒，查看实时 FPS。Windows 和 Mac 原生路径静止时目标约为 1 FPS，Windows 的 FFmpeg 硬编路径完全静止时可能为 0 FPS。时钟、光标闪烁和通知都能触发新帧。移动窗口时帧率应恢复。
+- 工具栏按主机发出首帧后的回报选择画质和帧率上限。旧版主机无法确认时不选中。Mac 可悬停查看编码路径和目标码率。实时视频码率只统计视频负载，实际网络流量还包括音频、协议和重传开销。
+- Windows 本机被控设置中的「视频编码偏好」可以优先尝试 AMD AMF、NVIDIA NVENC 或 Intel QSV。自动模式优先复用本进程成功输出过视频的编码器。双显卡设备上，显示适配器与实际编码器可能不同。查看 `%APPDATA%\.xdesk\host.log` 中的 `[capture] active pipeline=` 确认本次路径。
+- Windows 自动模式优先使用所选显示器所在 GPU 的 DXGI 采集、D3D11 视频处理和异步 Hardware MFT 编码。按显卡 LUID 枚举，优先使用协商的 HEVC 或 H.264。仅在首个可解码关键帧发出后确认路径。原生路径不可用时尝试 FFmpeg 硬编（需要支持 ddagrab 和 -stats_mux_pre 的新版 ffmpeg.exe），全部失败时停止视频并提示，不自动切换 CPU。Linux X11 仍使用软件编码。
+- Mac 原生控制端使用 AVAudioEngine 播放 Opus 解码后的双声道音频。工具栏声音按钮只改变当前会话，初始值来自「串流与输入」中的「默认开启远端声音」。QUIC 音频需要两端都支持音频数据报。Mac 被控端需要 macOS 13 或以上及系统录屏与音频权限。
+- Windows、Linux 桌面控制端和浏览器共用 Web 播放器。浏览器拦截自动播放时请点击声音按钮。中继模式需要 WebCodecs Opus 解码能力。Linux 被控端通过 FFmpeg 读取 PulseAudio 默认播放设备的监听源，未配置输出监听源时不会改用麦克风。
+- Windows「仅原生硬编」模式（独立 Host 设置 `XDESK_NATIVE_ONLY=1` 或 `XDESK_DISABLE_FFMPEG_HW=1`）禁用视频的 FFmpeg 回退。两种模式均使用 WASAPI 回环采集默认播放设备的系统声音，在进程内编码为 48 kHz 双声道 Opus，供 QUIC、WebRTC 和 Web 中继播放。检查 host.log 的 `[capture] DXGI` 行确认显卡和 LUID，`Hardware MFT ... first frame` 代表原生编码成功。若出现 `trying FFmpeg GPU encoders`，查看前一条失败原因和 HRESULT，并在控制端确认最终编码路径。
+- 在 Windows 桌面会话中运行 `xdesk-gpu-check.exe` 可单独测试原生链路。也可以从 server 目录执行 `go run ./cmd/xdesk-gpu-check`。默认运行 15 秒，前半段保持桌面静止，后半段拖动窗口。结束后按秒打印已编码的帧数和视频码率，不保存或发送画面。加 `-hevc` 优先尝试 HEVC，检查实际使用的编码格式。该视频测试不包含网络开销、解码或端到端延迟。
+- 播放音乐时运行 `xdesk-gpu-check.exe -audio` 可单独验证 WASAPI 采集和 Opus 编解码，不录屏、不保存音频、不联网。检查解码后的峰值和包数。若无声音，请确认应用使用默认播放设备，并查找 host.log 中的 `[audio] WASAPI` 日志。
+- 剪贴板支持文本。浏览器读写需要 HTTPS 或 localhost 和剪贴板权限。手动模式下，远端复制后可点击「接收远端文本」。Linux 被控端使用系统的 `wl-clipboard`（Wayland）或 `xclip`（X11），需在桌面会话中运行。
+
+### 串流重连与多会话排查
+
+建议同步升级服务端、被控端和控制端。服务端负责信令和中继连接替换，客户端负责重建连接。旧被控端未协商 QUIC 音频时，启用音频的原生控制端会尝试 WebRTC，声音仍需被控端支持。
+
+- 用连接时间及日志中的 `session=` 关联两端记录。同一会话从 QUIC 切换到 WebRTC 或中继时可以沿用会话 ID，重新建连会生成新 ID。排查旧连接关闭时，检查新连接是否仍持续出帧。
+- Windows 多屏可在两台控制端分别选择不同的显示器，核对指针位置、帧率上限和 `[capture] active` 日志，再断开其中一台。显示器选择和关键帧请求按会话独立处理，系统鼠标、键盘和剪贴板仍由同一桌面共享。
+- 单个编码视频帧上限为 32 MiB。中继发送队列有容量限制，慢连接可能被断开。FFmpeg 备用路径请求关键帧时可能短暂重启编码进程。
+
+Windows 原生硬编可在同一被控进程内共享相同显示器 ID、帧率、码率和编解码偏好的采集与编码。用日志 `[capture] shared MFT` 确认复用，设置 `XDESK_DISABLE_SHARED_GPU=1` 可以关闭。各控制端独立收发音频、输入和控制消息。FFmpeg 备用路径按会话运行。
+
+Mac 原生窗口最小化或 Web 页面进入后台时，支持该功能的被控端将本次会话限制到最多 5 FPS。恢复后沿用之前的画质和帧率请求。流量显示统计本次观看接收的音视频数据，不包含协议头、信令或重传，不能用于核对运营商账单。
+
+等待画面约 3 秒后请求关键帧，约 6 秒后请求重建采集，约 10 秒后触发重连。Windows FFmpeg 的 ddagrab 停止重复帧时允许静止桌面保持无视频包。已明确上报的采集错误会保留供排查。
+
+被控时静音仅作用于本地音频输出，屏幕仍可见。Linux 需要支持 `get-default-sink` 的 pactl。正常断开最后一个会话时只撤销本次启用的静音。强制终止、设备切换或系统异常可能会影响恢复。排查时查找 `[audio] local mute` 和 `[audio] restore`。
+
+在仓库根目录运行回归测试（Web 测试使用 Node.js 24）：
+
+```bash
+(cd server && go test -race -timeout=60s ./...)
+node --test web/tests/*.mjs
+```
+
 ### 服务端镜像与多平台二进制 CI
 
 仓库内置 [.github/workflows/release-server.yml](.github/workflows/release-server.yml)：

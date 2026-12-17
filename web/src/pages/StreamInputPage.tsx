@@ -245,7 +245,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
           />
           <SettingRow
             title={mode === "desktop" ? "双向剪贴板自动同步" : "浏览器剪贴板同步"}
-            description="支持文本与 PNG 图片（单次上限 5MB，自动防回环校验）"
+            description={mode === "desktop" ? "新连接生效。远控窗口在前台时接收远端文本，按 Ctrl+V 或点击「同步剪贴板」发送本地文本。" : "支持纯文本同步"}
             control={
               mode === "desktop" ? (
                 <SegmentedControl
@@ -253,7 +253,6 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
                   value={prefs.desktopClipboardMode}
                   onChange={(v) => update("desktopClipboardMode", v)}
                   options={[
-                    { value: "text_image", label: "文本与图片（默认）" },
                     { value: "text_only", label: "仅文本" },
                     { value: "off", label: "关闭" },
                   ]}

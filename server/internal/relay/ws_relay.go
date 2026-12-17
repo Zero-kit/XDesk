@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
 	"xdesk/server/internal/auth"
@@ -13,7 +15,7 @@ import (
 
 const (
 	wsRelayPairTimeout  = 15 * time.Second
-	wsRelayMaxMessage   = 8 * 1024 * 1024
+	wsRelayMaxMessage   = stream.MaxVideoFrameSize + stream.RelayVideoHeader
 	wsRelayPingInterval = 25 * time.Second
 	wsRelayReadWait     = 65 * time.Second
 	wsRelaySendQueueCap = 64
@@ -28,6 +30,7 @@ type relayPeer struct {
 	conn   *websocket.Conn
 	sendCh chan relayMsg
 	doneCh chan struct{}
+	queued atomic.Int64
 	once   sync.Once
 }
 
@@ -49,12 +52,19 @@ func (p *relayPeer) close() {
 }
 
 func (p *relayPeer) enqueue(msgType int, data []byte) bool {
+	n := int64(len(data))
+	if p.queued.Add(n) > 2*wsRelayMaxMessage {
+		p.queued.Add(-n)
+		return false
+	}
 	select {
 	case <-p.doneCh:
+		p.queued.Add(-n)
 		return false
 	case p.sendCh <- relayMsg{msgType: msgType, data: data}:
 		return true
 	default:
+		p.queued.Add(-n)
 		// Receiver is too slow to keep up; fail fast instead of stalling sender's read loop.
 		return false
 	}
@@ -69,6 +79,7 @@ func (p *relayPeer) writeLoop() {
 		case <-p.doneCh:
 			return
 		case msg := <-p.sendCh:
+			p.queued.Add(-int64(len(msg.data)))
 			_ = p.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := p.conn.WriteMessage(msg.msgType, msg.data); err != nil {
 				return
@@ -157,7 +168,11 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		return
 	}
-	conn.SetReadLimit(wsRelayMaxMessage)
+	if role == "host" {
+		conn.SetReadLimit(wsRelayMaxMessage)
+	} else {
+		conn.SetReadLimit(8 << 20)
+	}
 	_ = conn.SetReadDeadline(time.Now().Add(wsRelayReadWait))
 	conn.SetPongHandler(func(string) error {
 		_ = conn.SetReadDeadline(time.Now().Add(wsRelayReadWait))
@@ -173,32 +188,35 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		sess = &wsRelaySession{readyCh: make(chan struct{})}
 		r.sessions[key] = sess
 	}
-	r.mu.Unlock()
-
-	cleanupSession := func() {
-		sess.closeBoth()
-		r.mu.Lock()
-		if r.sessions[key] == sess {
-			delete(r.sessions, key)
-		}
-		r.mu.Unlock()
-	}
-	defer cleanupSession()
-
 	sess.mu.Lock()
+	var displaced *relayPeer
 	if role == "host" {
-		if sess.host != nil {
-			sess.host.close()
-		}
-		sess.host = me
+		displaced, sess.host = sess.host, me
 	} else {
-		if sess.controller != nil {
-			sess.controller.close()
-		}
-		sess.controller = me
+		displaced, sess.controller = sess.controller, me
 	}
 	pairedNow := sess.host != nil && sess.controller != nil
 	sess.mu.Unlock()
+	r.mu.Unlock()
+	if displaced != nil {
+		displaced.close()
+	}
+
+	defer func() {
+		r.mu.Lock()
+		sess.mu.Lock()
+		current := r.sessions[key] == sess && (sess.controller == me || sess.host == me)
+		if current {
+			delete(r.sessions, key)
+		}
+		sess.mu.Unlock()
+		r.mu.Unlock()
+		if current {
+			sess.closeBoth()
+		} else {
+			me.close()
+		}
+	}()
 
 	if pairedNow {
 		sess.markReady()
@@ -209,22 +227,13 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 			timer.Stop()
 		case <-timer.C:
 			return
+		case <-me.doneCh:
+			timer.Stop()
+			return
 		case <-req.Context().Done():
 			timer.Stop()
 			return
 		}
-	}
-
-	sess.mu.Lock()
-	var peer *relayPeer
-	if role == "host" {
-		peer = sess.controller
-	} else {
-		peer = sess.host
-	}
-	sess.mu.Unlock()
-	if peer == nil {
-		return
 	}
 
 	log.Printf("[ws-relay] paired session=%s role=%s user=%s", sessionID, role, claims.UserID)
@@ -235,7 +244,14 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(wsRelayReadWait))
-		if !peer.enqueue(msgType, data) {
+		sess.mu.Lock()
+		sender, peer := sess.host, sess.controller
+		if role == "controller" {
+			sender, peer = peer, sender
+		}
+		ok := sender == me && peer != nil && peer.enqueue(msgType, data)
+		sess.mu.Unlock()
+		if !ok {
 			return
 		}
 	}

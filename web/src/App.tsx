@@ -23,6 +23,7 @@ import {
   loadLocalHostFallback,
   LocalHostConfig,
   saveControllerPrefs,
+  PREFS_KEY,
   saveLocalHostFallback,
 } from "./lib/prefs";
 import { applyTheme, getSavedTheme, ThemeMode } from "./lib/theme";
@@ -149,16 +150,12 @@ export function App() {
     if (mode === "desktop" && !streamDeviceId) {
       void (async () => {
         const fallbackName = navigator.userAgent.includes("Mac") ? "Mac" : "Desktop";
-        const devInfo = await invokeTauri<{ hostname: string }>("get_device_info");
+        const devInfo = await invokeTauri<{ hostname: string; os: string }>("get_device_info");
         const localName = devInfo?.hostname || fallbackName;
         await registerDevice({
           id: localDeviceId,
           name: localName,
-          os: navigator.userAgent.includes("Mac") ? "macOS" : "Windows",
-          gpu: navigator.userAgent.includes("Mac") ? "VideoToolbox" : "Hardware NVENC/AMF",
-          resolution: `${window.screen.width}x${window.screen.height}`,
-          refresh_rate: 60,
-          codecs: "H.264",
+          os: devInfo?.os,
           allow_remote_control: hostConfig.allow_remote_control,
         });
         await refreshDevices();
@@ -219,6 +216,15 @@ export function App() {
     };
   }, [user?.id, mode]);
 
+  useEffect(() => {
+    if (streamDeviceId) return;
+    const refreshPrefs = (e: StorageEvent) => {
+      if (e.key === PREFS_KEY) setPrefs(loadControllerPrefs());
+    };
+    window.addEventListener("storage", refreshPrefs);
+    return () => window.removeEventListener("storage", refreshPrefs);
+  }, [streamDeviceId]);
+
   const handlePrefsChange = (next: ControllerPreferences) => {
     setPrefs(next);
     saveControllerPrefs(next);
@@ -230,7 +236,7 @@ export function App() {
     await invokeTauri("update_host_config", { config: next });
     if (user && mode === "desktop") {
       const fallbackName = navigator.userAgent.includes("Mac") ? "Mac" : "Desktop";
-      const devInfo = await invokeTauri<{ hostname: string }>("get_device_info");
+      const devInfo = await invokeTauri<{ hostname: string; os: string }>("get_device_info");
       const localName = devInfo?.hostname || fallbackName;
       if (next.allow_remote_control) {
         void invokeTauri("start_host_agent", {
@@ -274,6 +280,8 @@ export function App() {
         serverUrl: getServerBaseUrl(),
         quality: prefs.quality,
         fpsCap: prefs.fpsCap,
+        audioEnabled: prefs.defaultAudioOn,
+        clipboardEnabled: prefs.desktopClipboardMode !== "off",
       }).then((nativeOk) => {
         if (nativeOk === true) return;
         void invokeTauri<boolean>("open_stream_window", { deviceId: d.id, deviceName: d.name }).then(
@@ -312,24 +320,9 @@ export function App() {
     );
   }
 
-  const streamTarget: Device | null = activeStreamDevice
-    ? activeStreamDevice
-    : streamDeviceId
-      ? devices.find((d) => d.id === streamDeviceId) || {
-          id: streamDeviceId,
-          user_id: user.id,
-          name: "远程主机",
-          os: "",
-          gpu: "",
-          resolution: "1920x1080",
-          refresh_rate: 60,
-          codecs: "H.264",
-          allow_remote_control: true,
-          mac_address: "",
-          online: true,
-          last_seen_at: 0,
-        }
-      : null;
+  const streamTarget = activeStreamDevice ?? (streamDeviceId
+    ? devices.find((d) => d.id === streamDeviceId) ?? { id: streamDeviceId, name: streamDeviceId, os: "" }
+    : null);
 
   if (streamTarget) {
     return (

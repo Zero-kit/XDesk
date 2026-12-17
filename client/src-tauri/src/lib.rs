@@ -74,6 +74,7 @@ fn start_host_agent(
         cfg.virtual_display,
         &cfg.virtual_display_res,
         cfg.privacy_screen,
+        &cfg.encoder,
         resource_dir,
     )
 }
@@ -223,6 +224,8 @@ async fn open_native_viewer(
     server_url: String,
     quality: String,
     fps_cap: u32,
+    audio_enabled: bool,
+    clipboard_enabled: bool,
 ) -> Result<bool, String> {
     let Some(bin) = resolve_sidecar_binary(&app, "xdesk-viewer") else {
         return Ok(false);
@@ -240,7 +243,9 @@ async fn open_native_viewer(
         "--fps",
         &fps_cap.to_string(),
     ])
-    .env("XDESK_TOKEN", &token);
+    .env("XDESK_TOKEN", &token)
+    .env("XDESK_AUDIO", if audio_enabled { "1" } else { "0" })
+    .env("XDESK_CLIPBOARD", if clipboard_enabled { "1" } else { "0" });
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;

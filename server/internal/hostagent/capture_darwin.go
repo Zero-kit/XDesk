@@ -4,7 +4,7 @@ package hostagent
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework ScreenCaptureKit -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework Foundation -framework AppKit -framework AudioToolbox
+#cgo LDFLAGS: -framework Metal -framework ScreenCaptureKit -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework Foundation -framework AppKit -framework AudioToolbox
 #include "capture_darwin.h"
 */
 import "C"
@@ -21,20 +21,22 @@ import (
 )
 
 type macCaptureTarget struct {
+	meter      *captureCounters
 	track      SampleWriter
 	audioTrack SampleWriter
 	duration   time.Duration
 }
 
 var (
-	macCaptureSeq          atomic.Uint64
-	activeMacCaptureHandle atomic.Uint64
-	macCaptureTargets      sync.Map // uint64 -> *macCaptureTarget
+	macCaptureSeq atomic.Uint64
+
+	macCaptureTargets sync.Map // uint64 -> *macCaptureTarget
 )
 
-func RequestScreenKeyframe() {
-	if h := activeMacCaptureHandle.Load(); h != 0 {
-		C.xdesk_mac_capture_request_keyframe(C.uint64_t(h))
+//export xdeskFreshFrame
+func xdeskFreshFrame(h C.uint64_t) {
+	if v, ok := macCaptureTargets.Load(uint64(h)); ok {
+		v.(*macCaptureTarget).meter.fresh.Add(1)
 	}
 }
 
@@ -50,6 +52,29 @@ func xdeskOnEncodedH264(handle C.uint64_t, data unsafe.Pointer, length C.int, is
 		Data:     buf,
 		Duration: target.duration,
 	})
+}
+
+//export xdeskAudioFailed
+func xdeskAudioFailed(h C.uint64_t) {
+	if v, ok := macCaptureTargets.Load(uint64(h)); ok {
+		markAudioError(v.(*macCaptureTarget).audioTrack, true)
+	}
+}
+
+//export xdeskAudioWanted
+func xdeskAudioWanted(handle C.uint64_t) C.int {
+	v, ok := macCaptureTargets.Load(uint64(handle))
+	if !ok {
+		return 0
+	}
+	t := v.(*macCaptureTarget)
+	if t.audioTrack == nil {
+		return 0
+	}
+	if w, ok := t.audioTrack.(sessionAudioWriter); ok && w.ps.audioMuted.Load() {
+		return 0
+	}
+	return 1
 }
 
 //export xdeskOnEncodedOpus
@@ -87,9 +112,13 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 		bitrateKbps = 8000
 	}
 
+	markAudioError(audioTrack, false)
 	handle := macCaptureSeq.Add(1)
+	meter := captureMeter(ctx)
+	meter.supported.Store(true)
 	macCaptureTargets.Store(handle, &macCaptureTarget{
-		track:      track,
+		meter:      meter,
+		track:      observeCapture(ctx, track, "ScreenCaptureKit + VideoToolbox", fps, bitrateKbps, 0),
 		audioTrack: audioTrack,
 		duration:   time.Second / time.Duration(fps),
 	})
@@ -97,25 +126,35 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 
 	rc := C.xdesk_mac_capture_start(C.uint64_t(handle), C.uint32_t(displayID), C.int(fps), C.int(bitrateKbps))
 	if rc != 0 {
-		log.Printf("[capture] macOS native ScreenCaptureKit start failed (code=%d); ensure Screen Recording permission is granted, trying ffmpeg fallback", rc)
-		startFFmpegCapture(ctx, track, fps, bitrateKbps)
+		log.Printf("[capture] macOS native ScreenCaptureKit start failed (code=%d); ensure Screen Recording permission is granted and hardware encoding is available", rc)
 		return
 	}
 	log.Printf("[capture] started native macOS ScreenCaptureKit + VideoToolbox H.264 (display=%d) at %d fps, %d kbps", displayID, fps, bitrateKbps)
-	activeMacCaptureHandle.Store(handle)
-	defer activeMacCaptureHandle.CompareAndSwap(handle, 0)
 
-	<-ctx.Done()
-	C.xdesk_mac_capture_stop(C.uint64_t(handle))
-}
-
-func PrimaryRefreshRate() int {
-	hz := int(C.xdesk_mac_primary_refresh_rate())
-	if hz <= 0 {
-		return 60
+	var changed <-chan struct{}
+	if w, ok := audioTrack.(sessionAudioWriter); ok {
+		changed = w.ps.audioChange
 	}
-	return hz
+	for {
+		select {
+		case <-ctx.Done():
+			C.xdesk_mac_capture_stop(C.uint64_t(handle))
+			return
+		case <-controls(ctx).refresh:
+			C.xdesk_mac_capture_request_keyframe(C.uint64_t(handle))
+		case <-changed:
+			C.xdesk_mac_audio_toggle(C.uint64_t(handle), xdeskAudioWanted(C.uint64_t(handle)))
+		}
+	}
 }
+
+func displayGPU() string {
+	var buf [256]C.char
+	C.xdesk_mac_gpu(&buf[0], 256)
+	return C.GoString(&buf[0])
+}
+
+func PrimaryRefreshRate() int { return int(C.xdesk_mac_primary_refresh_rate()) }
 
 func SetVirtualDisplay(enabled bool, width, height, refreshHz int) uint32 {
 	en := C.int(0)

@@ -13,18 +13,18 @@ import (
 )
 
 type Message struct {
-	Type           string          `json:"type"`
-	From           string          `json:"from,omitempty"`
-	To             string          `json:"to,omitempty"`
-	SessionID      string          `json:"session_id,omitempty"`
-	DeviceID       string          `json:"device_id,omitempty"`
-	Online         *bool           `json:"online,omitempty"`
-	AllowRemote    *bool           `json:"allow_remote_control,omitempty"`
-	Resolution     string          `json:"resolution,omitempty"`
-	RefreshRate    int             `json:"refresh_rate,omitempty"`
-	Codecs         string          `json:"codecs,omitempty"`
-	Payload        json.RawMessage `json:"payload,omitempty"`
-	Error          string          `json:"error,omitempty"`
+	Type        string          `json:"type"`
+	From        string          `json:"from,omitempty"`
+	To          string          `json:"to,omitempty"`
+	SessionID   string          `json:"session_id,omitempty"`
+	DeviceID    string          `json:"device_id,omitempty"`
+	Online      *bool           `json:"online,omitempty"`
+	AllowRemote *bool           `json:"allow_remote_control,omitempty"`
+	Resolution  string          `json:"resolution,omitempty"`
+	RefreshRate int             `json:"refresh_rate,omitempty"`
+	Codecs      string          `json:"codecs,omitempty"`
+	Payload     json.RawMessage `json:"payload,omitempty"`
+	Error       string          `json:"error,omitempty"`
 }
 
 type peer struct {
@@ -35,6 +35,7 @@ type peer struct {
 	deviceID  string
 	conn      *websocket.Conn
 	sendCh    chan []byte
+	done      chan struct{}
 }
 
 type userRoom struct {
@@ -189,6 +190,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		deviceID:  deviceID,
 		conn:      conn,
 		sendCh:    make(chan []byte, 64),
+		done:      make(chan struct{}),
 	}
 
 	h.registerPeer(p)
@@ -249,7 +251,7 @@ func (h *Hub) unregisterPeer(p *peer) {
 	}
 	h.mu.Unlock()
 
-	close(p.sendCh)
+	close(p.done)
 	_ = p.conn.Close()
 
 	if p.role == "host" {
@@ -260,12 +262,12 @@ func (h *Hub) unregisterPeer(p *peer) {
 func (h *Hub) writeLoop(p *peer) {
 	ticker := time.NewTicker(25 * time.Second)
 	defer ticker.Stop()
+	defer p.conn.Close()
 	for {
 		select {
-		case msg, ok := <-p.sendCh:
-			if !ok {
-				return
-			}
+		case <-p.done:
+			return
+		case msg := <-p.sendCh:
 			_ = p.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := p.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
 				return
@@ -392,9 +394,11 @@ func (h *Hub) broadcastToRoom(userID string, msg Message) {
 }
 
 func (h *Hub) trySend(p *peer, payload []byte) {
-	defer func() {
-		_ = recover()
-	}()
+	select {
+	case <-p.done:
+		return
+	default:
+	}
 	select {
 	case p.sendCh <- payload:
 	default:

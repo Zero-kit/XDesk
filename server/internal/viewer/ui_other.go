@@ -6,6 +6,8 @@ func EnqueueNativeFrame(_ []byte, _ bool) {}
 
 func SetNativeStatus(_, _ string) {}
 
+func SetNativeClipboard(_ string) {}
+
 func SetNativeCursorShape(_ string) {}
 
 func SetNativeVideoRotation(_ int) {}
@@ -17,3 +19,7 @@ func RunNativeUI(_ string, s *Session) {
 }
 
 func StopNativeUI() {}
+
+func SetNativeStreamState(_ string, _, _ int, _ string) {}
+func SetNativeDisplay(_ string)                         {}
+func PlayNativePCM(_ []int16)                           {}

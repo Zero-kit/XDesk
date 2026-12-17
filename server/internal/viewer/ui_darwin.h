@@ -7,7 +7,15 @@
 extern "C" {
 #endif
 
-void xdesk_viewer_run(const char *title);
+void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enabled);
+int xdesk_played_audio(void);
+void xdesk_viewer_pcm(const int16_t *samples, int frames);
+extern void xdeskViewerNextDisplay(void);
+extern void xdeskViewerOnAudio(int on);
+void xdesk_viewer_stream_state(const char *quality,int fps,int bitrate,const char *pipeline);
+void xdesk_viewer_display(const char *name);
+void xdesk_viewer_set_clipboard(const char *text);
+extern int xdeskViewerOnClipboard(char *text);
 void xdesk_viewer_enqueue_frame(const uint8_t *data, int len, int is_hevc);
 void xdesk_viewer_set_status(const char *status_text, const char *stats_text);
 void xdesk_viewer_set_cursor_shape(const char *shape);
@@ -20,6 +28,8 @@ extern void xdeskViewerOnWheel(int delta);
 extern void xdeskViewerOnKey(int vk, int down);
 extern void xdeskViewerOnPrefs(char *quality, int fps);
 extern void xdeskViewerOnShortcut(char *combo);
+extern void xdeskViewerHidden(int hidden);
+extern void xdeskViewerPresented(void);
 extern void xdeskViewerOnRequestKeyframe(void);
 extern void xdeskViewerOnWindowClosed(void);
 

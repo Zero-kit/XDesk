@@ -420,7 +420,7 @@ export function AppShell({
                             {isSelfBlocked ? " (本机)" : ""}
                           </div>
                           <div className="text-[12px] text-light-muted-text dark:text-dark-muted-text truncate">
-                            {d.os} · {d.gpu || "默认显卡"}
+                            {[d.os, d.gpu].filter(Boolean).join(" · ")}
                           </div>
                         </div>
                       </div>

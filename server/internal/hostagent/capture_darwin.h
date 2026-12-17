@@ -18,7 +18,11 @@ typedef struct {
 } XDeskDisplayInfo;
 
 // Exported from Go (capture_darwin.go)
+extern void xdeskFreshFrame(uint64_t handle);
 extern void xdeskOnEncodedH264(uint64_t handle, void *data, int length, int isKeyframe);
+extern void xdeskAudioFailed(uint64_t handle);
+extern int xdeskAudioWanted(uint64_t handle);
+void xdesk_mac_audio_toggle(uint64_t handle, int enabled);
 extern void xdeskOnEncodedOpus(uint64_t handle, void *data, int length);
 
 // Starts ScreenCaptureKit + VideoToolbox H.264 capture on display_id (0 = main display).
@@ -28,6 +32,7 @@ void xdesk_mac_capture_stop(uint64_t handle);
 void xdesk_mac_capture_request_keyframe(uint64_t handle);
 const char *xdesk_mac_cursor_shape(void);
 
+void xdesk_mac_gpu(char *buf, int size);
 int xdesk_mac_primary_refresh_rate(void);
 uint32_t xdesk_mac_virtual_display_set(int enabled, int width, int height, int refresh_hz);
 int xdesk_mac_list_displays(XDeskDisplayInfo *out, int max_count);

@@ -1,5 +1,6 @@
 use serde::Serialize;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -163,6 +164,21 @@ fn new_curl_command() -> Command {
     cmd
 }
 
+fn truncate_stderr(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let compact: String = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out = compact.chars().take(180).collect::<String>();
+    if compact.chars().count() > 180 {
+        out.push_str("...");
+    }
+    out
+}
+
 pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
     let null_dev = if cfg!(target_os = "windows") {
         "NUL"
@@ -172,6 +188,10 @@ pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
     let head_out = new_curl_command()
         .args([
             "-fsSLI",
+            "--retry",
+            "2",
+            "--retry-delay",
+            "1",
             "--connect-timeout",
             "10",
             "--max-time",
@@ -186,7 +206,14 @@ pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
         .map_err(|e| format!("检查更新启动 curl 失败: {e}"))?;
 
     if !head_out.status.success() {
-        return Err(format!("获取最新版本失败 (exit {:?})", head_out.status.code()));
+        let err_detail = truncate_stderr(&head_out.stderr);
+        if err_detail.is_empty() {
+            return Err(format!("获取最新版本失败 (exit {:?})", head_out.status.code()));
+        }
+        return Err(format!(
+            "获取最新版本失败 (exit {:?}): {err_detail}",
+            head_out.status.code()
+        ));
     }
 
     let final_url = String::from_utf8_lossy(&head_out.stdout).trim().to_string();
@@ -210,6 +237,10 @@ pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
     let html_out = new_curl_command()
         .args([
             "-fsSL",
+            "--retry",
+            "2",
+            "--retry-delay",
+            "1",
             "--connect-timeout",
             "10",
             "--max-time",
@@ -220,8 +251,15 @@ pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
         .map_err(|e| format!("获取安装包列表失败: {e}"))?;
 
     if !html_out.status.success() {
+        let err_detail = truncate_stderr(&html_out.stderr);
+        if err_detail.is_empty() {
+            return Err(format!(
+                "读取安装包列表失败 (exit {:?})",
+                html_out.status.code()
+            ));
+        }
         return Err(format!(
-            "读取安装包列表失败 (exit {:?})",
+            "读取安装包列表失败 (exit {:?}): {err_detail}",
             html_out.status.code()
         ));
     }
@@ -294,13 +332,24 @@ pub fn download_update(url: &str) -> Result<PathBuf, String> {
     if !clean.starts_with("https://") && !clean.starts_with("http://") {
         return Err("不支持的更新地址".to_string());
     }
+    if !clean.contains("/releases/download/") {
+        return Err("更新地址不是有效的 Release 安装包链接".to_string());
+    }
+    let clean_base = clean.split('?').next().unwrap_or(clean);
+    let url_file_lower = clean_base.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+    if url_file_lower.contains("xdesk-host")
+        || url_file_lower.contains("xdesk-server")
+        || url_file_lower.contains("xdesk-viewer")
+    {
+        return Err("更新地址指向非桌面端安装包组件".to_string());
+    }
 
     let dest = std::env::temp_dir().join(installer_filename(clean));
     let _ = fs::remove_file(&dest);
 
     let mut cmd = new_curl_command();
 
-    let status = cmd
+    let out = cmd
         .args([
             "-fsSL",
             "--connect-timeout",
@@ -311,18 +360,46 @@ pub fn download_update(url: &str) -> Result<PathBuf, String> {
         ])
         .arg(&dest)
         .arg(clean)
-        .status()
+        .output()
         .map_err(|e| format!("下载启动失败: {e}"))?;
 
-    if !status.success() {
+    if !out.status.success() {
         let _ = fs::remove_file(&dest);
-        return Err(format!("下载失败 (exit {:?})", status.code()));
+        let err_detail = truncate_stderr(&out.stderr);
+        if err_detail.is_empty() {
+            return Err(format!("下载失败 (exit {:?})", out.status.code()));
+        }
+        return Err(format!("下载失败 (exit {:?}): {err_detail}", out.status.code()));
     }
 
     let meta = fs::metadata(&dest).map_err(|e| format!("读取安装包失败: {e}"))?;
     if meta.len() < 100 * 1024 {
         let _ = fs::remove_file(&dest);
         return Err("下载的安装包大小异常，已取消安装".to_string());
+    }
+
+    let mut header = [0u8; 16];
+    let n = fs::File::open(&dest)
+        .and_then(|mut f| f.read(&mut header))
+        .map_err(|e| format!("校验安装包文件头失败: {e}"))?;
+    let head_slice = &header[..n];
+    let head_text = String::from_utf8_lossy(head_slice).trim_start().to_ascii_lowercase();
+    if head_text.starts_with("<!doctype") || head_text.starts_with("<html") {
+        let _ = fs::remove_file(&dest);
+        return Err("下载内容为网页而非安装包，已取消安装".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if url_file_lower.ends_with(".exe") && !(n >= 2 && &head_slice[..2] == b"MZ") {
+            let _ = fs::remove_file(&dest);
+            return Err("EXE 安装包文件头校验失败，已取消安装".to_string());
+        }
+        if url_file_lower.ends_with(".msi")
+            && !(n >= 4 && head_slice[..4] == [0xD0, 0xCF, 0x11, 0xE0])
+        {
+            let _ = fs::remove_file(&dest);
+            return Err("MSI 安装包文件头校验失败，已取消安装".to_string());
+        }
     }
 
     Ok(dest)

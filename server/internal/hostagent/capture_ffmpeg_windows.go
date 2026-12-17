@@ -88,7 +88,12 @@ func windowsRawCaptureRotationDegrees() int {
 	}
 }
 
-func buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab string, isHEVC bool) []ffmpegHWCandidate {
+func buildFFmpegEncoderArgs(fpsStr, gopStr, brStr, bufStr, grab string, isHEVC bool) (
+	amfArgs func(string) []string,
+	amfMinArgs func(string) []string,
+	nvencArgs func(string) []string,
+	qsvArgs func([]string, string) []string,
+) {
 	codecPrefix := "h264"
 	outFmt := "h264"
 	if isHEVC {
@@ -96,7 +101,7 @@ func buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab string, isHEVC boo
 		outFmt = "hevc"
 	}
 
-	amfArgs := func(filterExpr string) []string {
+	amfArgs = func(filterExpr string) []string {
 		args := []string{
 			"-hide_banner", "-loglevel", "warning",
 			"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
@@ -111,7 +116,18 @@ func buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab string, isHEVC boo
 		return append(args, "-header_insertion_mode", "gop", "-f", outFmt, "pipe:1")
 	}
 
-	nvencArgs := func(filterExpr string) []string {
+	amfMinArgs = func(filterExpr string) []string {
+		return []string{
+			"-hide_banner", "-loglevel", "warning",
+			"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
+			"-filter_complex", filterExpr,
+			"-c:v", codecPrefix + "_amf", "-rc", "cbr",
+			"-b:v", brStr, "-g", gopStr,
+			"-f", outFmt, "pipe:1",
+		}
+	}
+
+	nvencArgs = func(filterExpr string) []string {
 		return []string{
 			"-hide_banner", "-loglevel", "warning",
 			"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
@@ -123,7 +139,7 @@ func buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab string, isHEVC boo
 		}
 	}
 
-	qsvArgs := func(hwInit []string, filterExpr string) []string {
+	qsvArgs = func(hwInit []string, filterExpr string) []string {
 		args := []string{"-hide_banner", "-loglevel", "warning"}
 		args = append(args, hwInit...)
 		args = append(args,
@@ -136,11 +152,29 @@ func buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab string, isHEVC boo
 		return args
 	}
 
-	grabSW := grab + ",hwdownload,format=bgra,format=nv12"
+	return amfArgs, amfMinArgs, nvencArgs, qsvArgs
+}
+
+func buildZeroCopyCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab string, isHEVC bool) []ffmpegHWCandidate {
+	codecPrefix := "h264"
+	if isHEVC {
+		codecPrefix = "hevc"
+	}
+	amfArgs, amfMinArgs, nvencArgs, qsvArgs := buildFFmpegEncoderArgs(fpsStr, gopStr, brStr, bufStr, grab, isHEVC)
+
 	cands := []ffmpegHWCandidate{
 		{name: "ddagrab+" + codecPrefix + "_amf", isHEVC: isHEVC, args: amfArgs(grab)},
-		{name: "ddagrab+" + codecPrefix + "_nvenc", isHEVC: isHEVC, args: nvencArgs(grab)},
-		{
+	}
+	if isHEVC {
+		cands = append(cands, ffmpegHWCandidate{
+			name:   "ddagrab+hevc_amf_min",
+			isHEVC: true,
+			args:   amfMinArgs(grab),
+		})
+	}
+	cands = append(cands,
+		ffmpegHWCandidate{name: "ddagrab+" + codecPrefix + "_nvenc", isHEVC: isHEVC, args: nvencArgs(grab)},
+		ffmpegHWCandidate{
 			name:   "ddagrab+" + codecPrefix + "_qsv",
 			isHEVC: isHEVC,
 			args: qsvArgs(
@@ -148,6 +182,19 @@ func buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab string, isHEVC boo
 				grab+",hwmap=derive_device=qsv,format=qsv",
 			),
 		},
+	)
+	return cands
+}
+
+func buildSWFallbackCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab string, isHEVC bool) []ffmpegHWCandidate {
+	codecPrefix := "h264"
+	if isHEVC {
+		codecPrefix = "hevc"
+	}
+	amfArgs, _, nvencArgs, _ := buildFFmpegEncoderArgs(fpsStr, gopStr, brStr, bufStr, grab, isHEVC)
+
+	grabSW := grab + ",hwdownload,format=bgra,format=nv12"
+	cands := []ffmpegHWCandidate{
 		{name: "ddagrab+hwdownload+" + codecPrefix + "_amf", isHEVC: isHEVC, args: amfArgs(grabSW)},
 		{name: "ddagrab+hwdownload+" + codecPrefix + "_nvenc", isHEVC: isHEVC, args: nvencArgs(grabSW)},
 	}
@@ -176,10 +223,17 @@ func buildWindowsFFmpegCandidates(fps, bitrateKbps int, preferHEVC bool) []ffmpe
 	grab := fmt.Sprintf("ddagrab=output_idx=0:framerate=%s:draw_mouse=0", fpsStr)
 
 	var all []ffmpegHWCandidate
+	// Tier 1: zero-copy GPU HEVC
 	if preferHEVC {
-		all = append(all, buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, true)...)
+		all = append(all, buildZeroCopyCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, true)...)
 	}
-	all = append(all, buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, false)...)
+	// Tier 2: zero-copy GPU H.264
+	all = append(all, buildZeroCopyCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, false)...)
+	// Tier 3: CPU hwdownload fallback only when all zero-copy GPU pipelines fail
+	if preferHEVC {
+		all = append(all, buildSWFallbackCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, true)...)
+	}
+	all = append(all, buildSWFallbackCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, false)...)
 	return all
 }
 

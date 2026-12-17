@@ -1,4 +1,4 @@
-import { invokeTauri, isTauriRuntime } from "./platform";
+import { invokeTauri, invokeTauriStrict, isTauriRuntime } from "./platform";
 
 export const APP_VERSION = typeof __XDESK_VERSION__ === "string" ? __XDESK_VERSION__ : "0.1.0";
 export const APP_BUILD_TIME =
@@ -7,6 +7,7 @@ export const APP_BUILD_TIME =
 export interface UpdateCheckResult {
   hasUpdate: boolean;
   isRebuild: boolean;
+  isBuilding: boolean;
   currentVersion: string;
   latestVersion: string;
   downloadUrl: string;
@@ -66,8 +67,12 @@ function pickPlatformAsset(
   if (os === "windows") {
     return (
       assets.find((a) => /-setup\.exe$/i.test(a.name)) ||
-      assets.find((a) => /\.exe$/i.test(a.name) && !/xdesk-server/i.test(a.name)) ||
-      assets.find((a) => /\.msi$/i.test(a.name))
+      assets.find((a) => /\.msi$/i.test(a.name)) ||
+      assets.find(
+        (a) =>
+          /^xdesk[_-].*\.exe$/i.test(a.name) &&
+          !/xdesk-(server|host|viewer)/i.test(a.name),
+      )
     );
   }
   if (os === "macos") {
@@ -80,12 +85,10 @@ function pickPlatformAsset(
 }
 
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
-  let rel: GitHubReleaseResponse | null = null;
+  let rel: GitHubReleaseResponse;
   if (isTauriRuntime()) {
-    rel = await invokeTauri<GitHubReleaseResponse>("check_update");
-  }
-
-  if (!rel) {
+    rel = await invokeTauriStrict<GitHubReleaseResponse>("check_update");
+  } else {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 8000);
     try {
@@ -110,7 +113,7 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
   const assets = Array.isArray(rel.assets) ? rel.assets : [];
   const matched = pickPlatformAsset(assets);
   const downloadUrl =
-    matched?.download_url || matched?.browser_download_url || releaseUrl;
+    matched?.download_url || matched?.browser_download_url || "";
   const publishedAt = matched?.updated_at || rel.published_at || "";
 
   const semverCmp = compareSemver(latestVersion, currentVersion);
@@ -125,6 +128,7 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
   return {
     hasUpdate: Boolean(matched) && (semverCmp > 0 || isNewerSameTagBuild),
     isRebuild: Boolean(matched) && semverCmp === 0 && isNewerSameTagBuild,
+    isBuilding: !matched && semverCmp > 0,
     currentVersion,
     latestVersion,
     downloadUrl,
@@ -135,7 +139,7 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
 
 export async function installSilentUpdate(downloadUrl: string): Promise<boolean> {
   if (isTauriRuntime()) {
-    const ok = await invokeTauri<boolean>("install_update", { url: downloadUrl });
+    const ok = await invokeTauriStrict<boolean>("install_update", { url: downloadUrl });
     return ok === true;
   }
   return false;

@@ -57,19 +57,23 @@ export function AppShell({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [updateHint, setUpdateHint] = useState("");
+  const [updateErrorDetail, setUpdateErrorDetail] = useState("");
 
   const runUpdateCheck = async (manual: boolean) => {
     if (checkingUpdate || updating) return;
     setCheckingUpdate(true);
+    setUpdateErrorDetail("");
     if (manual) setUpdateHint("");
     try {
       const res = await checkForUpdates();
       setUpdateInfo(res);
-      if (manual && !res.hasUpdate) {
+      if (manual && !res.hasUpdate && !res.isBuilding) {
         setUpdateHint("已是最新");
         window.setTimeout(() => setUpdateHint(""), 3000);
       }
-    } catch {
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err || "检查失败");
+      setUpdateErrorDetail(detail);
       if (manual) {
         setUpdateHint("检查失败");
         window.setTimeout(() => setUpdateHint(""), 3000);
@@ -80,19 +84,36 @@ export function AppShell({
   };
 
   const handleSilentUpdate = async () => {
-    if (!updateInfo?.downloadUrl || updating) return;
+    if (updating) return;
     setUpdating(true);
     setUpdateHint("");
+    setUpdateErrorDetail("");
     try {
-      const ok = await installSilentUpdate(updateInfo.downloadUrl);
+      const fresh = await checkForUpdates();
+      setUpdateInfo(fresh);
+      if (!fresh.hasUpdate || !fresh.downloadUrl) {
+        setUpdating(false);
+        setUpdateHint("安装包尚未就绪");
+        setUpdateErrorDetail(
+          fresh.isBuilding
+            ? `v${fresh.latestVersion} 桌面端安装包仍在构建中`
+            : "当前未检测到可用更新包",
+        );
+        window.setTimeout(() => setUpdateHint(""), 3000);
+        return;
+      }
+      const ok = await installSilentUpdate(fresh.downloadUrl);
       if (!ok) {
         setUpdating(false);
         setUpdateHint("更新失败");
+        setUpdateErrorDetail("安装命令未返回成功");
         window.setTimeout(() => setUpdateHint(""), 3000);
       }
-    } catch {
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err || "更新失败");
       setUpdating(false);
       setUpdateHint("更新失败");
+      setUpdateErrorDetail(detail);
       window.setTimeout(() => setUpdateHint(""), 3000);
     }
   };
@@ -229,6 +250,7 @@ export function AppShell({
                     <button
                       type="button"
                       onClick={() => void handleSilentUpdate()}
+                      title={updateErrorDetail || undefined}
                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-hud-danger-bg border border-hud-border text-hud-danger text-[11px] font-medium"
                     >
                       <RefreshCw className="w-3 h-3" />
@@ -238,16 +260,27 @@ export function AppShell({
                     <button
                       type="button"
                       onClick={() => void handleSilentUpdate()}
-                      title={`最新 v${updateInfo.latestVersion} · 点击静默更新并重启`}
+                      title={updateErrorDetail || `最新 v${updateInfo.latestVersion} · 点击静默更新并重启`}
                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text text-[11px] font-medium hover:opacity-90"
                     >
                       <Download className="w-3 h-3" />
                       {updateInfo.isRebuild ? "新版构建 · 更新" : `v${updateInfo.latestVersion} · 更新`}
                     </button>
+                  ) : updateInfo?.isBuilding ? (
+                    <button
+                      type="button"
+                      onClick={() => void runUpdateCheck(true)}
+                      title={updateErrorDetail || `v${updateInfo.latestVersion} 安装包仍在构建中，点击重新检查`}
+                      className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      {updateHint || `v${updateInfo.latestVersion} 构建中`}
+                    </button>
                   ) : (
                     <button
                       type="button"
                       onClick={() => void runUpdateCheck(true)}
+                      title={updateErrorDetail || undefined}
                       className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
                     >
                       <RefreshCw className="w-3 h-3" />

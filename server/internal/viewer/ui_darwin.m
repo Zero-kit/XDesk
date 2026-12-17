@@ -183,9 +183,12 @@ static NSCursor *cursorForRemoteShape(NSString *shape) {
 @property (nonatomic, assign) BOOL pointerInside;
 @property (nonatomic, assign) BOOL cursorLocked;
 @property (nonatomic, assign) BOOL cursorHidden;
+@property (nonatomic, assign) NSInteger mouseMode;
+@property (nonatomic, assign) BOOL remoteWantsLock;
 - (void)enqueueAnnexB:(NSData *)data isHEVC:(BOOL)isHEVC;
 - (void)applyRemoteCursorShape:(NSString *)shape;
 - (void)setCursorLockState:(BOOL)locked;
+- (void)applyMouseMode:(NSInteger)mode;
 - (void)applyVideoRotation:(int)degrees;
 - (void)updateVideoLayerLayout;
 @end
@@ -349,10 +352,13 @@ static void xdeskVTDecodeCallback(
     }
 }
 
+static void xdeskShowLockToast(BOOL locked);
+
 - (void)setCursorLockState:(BOOL)locked {
     BOOL canLock = locked && self.window && self.window.isKeyWindow && NSApp.isActive;
     if (canLock) {
-        if (!self.cursorLocked) {
+        BOOL changed = !self.cursorLocked;
+        if (changed) {
             self.cursorLocked = YES;
             CGAssociateMouseAndMouseCursorPosition(false);
         }
@@ -360,8 +366,12 @@ static void xdeskVTDecodeCallback(
             [NSCursor hide];
             self.cursorHidden = YES;
         }
+        if (changed) {
+            xdeskShowLockToast(YES);
+        }
     } else {
-        if (self.cursorLocked) {
+        BOOL changed = self.cursorLocked;
+        if (changed) {
             self.cursorLocked = NO;
             CGAssociateMouseAndMouseCursorPosition(true);
         }
@@ -372,6 +382,20 @@ static void xdeskVTDecodeCallback(
         if (self.pointerInside && self.window) {
             [self.remoteCursor set];
         }
+        if (changed) {
+            xdeskShowLockToast(NO);
+        }
+    }
+}
+
+- (void)applyMouseMode:(NSInteger)mode {
+    self.mouseMode = mode;
+    if (mode == 2) {
+        [self setCursorLockState:NO];
+    } else if (mode == 1) {
+        [self setCursorLockState:YES];
+    } else {
+        [self setCursorLockState:self.remoteWantsLock];
     }
 }
 
@@ -1021,9 +1045,34 @@ static void styleActionButton(NSButton *btn, BOOL danger, BOOL dark) {
     xdeskViewerOnShortcut((char *)"Ctrl+Alt+Del");
     [self.window makeFirstResponder:self.videoView];
 }
+- (void)sendCtrlShiftEsc:(id)sender {
+    xdeskViewerOnShortcut((char *)"Ctrl+Shift+Esc");
+    [self.window makeFirstResponder:self.videoView];
+}
+- (void)sendWinD:(id)sender {
+    xdeskViewerOnShortcut((char *)"Win+D");
+    [self.window makeFirstResponder:self.videoView];
+}
+- (void)sendAltTab:(id)sender {
+    xdeskViewerOnShortcut((char *)"Alt+Tab");
+    [self.window makeFirstResponder:self.videoView];
+}
 - (void)toggleCursorLock:(id)sender {
     if (self.videoView) {
         [self.videoView setCursorLockState:!self.videoView.cursorLocked];
+    }
+    [self.window makeFirstResponder:self.videoView];
+}
+- (void)selectMouseMode:(NSMenuItem *)sender {
+    NSInteger mode = sender.tag;
+    if (self.videoView) {
+        [self.videoView applyMouseMode:mode];
+    }
+    NSMenu *menu = sender.menu;
+    if (menu) {
+        for (NSMenuItem *item in menu.itemArray) {
+            item.state = (item.tag == mode) ? NSControlStateValueOn : NSControlStateValueOff;
+        }
     }
     [self.window makeFirstResponder:self.videoView];
 }
@@ -1038,6 +1087,21 @@ static void styleActionButton(NSButton *btn, BOOL danger, BOOL dark) {
 @end
 
 static XDeskViewerController *gController = nil;
+static uint64_t gLockToastToken = 0;
+static BOOL gStatusBannerActive = NO;
+
+static void xdeskShowLockToast(BOOL locked) {
+    if (!gController || !gController.statusBanner || !gController.statusLabel) return;
+    if (gStatusBannerActive) return;
+    uint64_t token = ++gLockToastToken;
+    NSString *msg = locked ? @"已锁定视角 · Ctrl+Option+L 退出" : @"已解锁鼠标";
+    gController.statusLabel.stringValue = msg;
+    gController.statusBanner.hidden = NO;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (!gController || token != gLockToastToken || gStatusBannerActive) return;
+        gController.statusBanner.hidden = YES;
+    });
+}
 
 static NSTextField *makeHudTextField(NSString *text, CGFloat size, NSColor *color) {
     NSTextField *tf = [NSTextField labelWithString:text];
@@ -1146,7 +1210,22 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         [menubar addItem:actItem];
         NSMenu *actMenu = [[NSMenu alloc] initWithTitle:@"操作"];
         [[actMenu addItemWithTitle:@"发送 Ctrl+Alt+Del" action:@selector(sendCtrlAltDel:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:@"发送 Ctrl+Shift+Esc (任务管理器)" action:@selector(sendCtrlShiftEsc:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:@"发送 Win+D (显示桌面)" action:@selector(sendWinD:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:@"发送 Alt+Tab (切换窗口)" action:@selector(sendAltTab:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:@"锁定/解锁鼠标 (Ctrl+Option+L)" action:@selector(toggleCursorLock:) keyEquivalent:@""] setTarget:gController];
+        NSMenuItem *mouseModeItem = [[NSMenuItem alloc] initWithTitle:@"鼠标模式" action:nil keyEquivalent:@""];
+        NSMenu *mouseModeMenu = [[NSMenu alloc] initWithTitle:@"鼠标模式"];
+        NSArray<NSString *> *modeTitles = @[@"自动 (跟随远端)", @"相对 (3D 游戏锁定)", @"绝对 (桌面指针)"];
+        for (NSInteger i = 0; i < (NSInteger)modeTitles.count; i++) {
+            NSMenuItem *mi = [mouseModeMenu addItemWithTitle:modeTitles[i] action:@selector(selectMouseMode:) keyEquivalent:@""];
+            mi.tag = i;
+            mi.state = (i == 0) ? NSControlStateValueOn : NSControlStateValueOff;
+            mi.target = gController;
+        }
+        [mouseModeItem setSubmenu:mouseModeMenu];
+        [actMenu addItem:mouseModeItem];
+        [actMenu addItem:[NSMenuItem separatorItem]];
         [[actMenu addItemWithTitle:@"切换全屏" action:@selector(toggleFullscreen:) keyEquivalent:@"f"] setTarget:gController];
         [[actMenu addItemWithTitle:@"显示/隐藏性能指标" action:@selector(toggleMetrics:) keyEquivalent:@"o"] setTarget:gController];
         [actItem setSubmenu:actMenu];
@@ -1345,8 +1424,11 @@ void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {
         if (!gController) return;
         if (stStr != nil) {
             if (stStr.length == 0) {
+                gStatusBannerActive = NO;
                 gController.statusBanner.hidden = YES;
             } else {
+                gStatusBannerActive = YES;
+                gLockToastToken++;
                 gController.hudLabel.stringValue = @"—";
                 gController.hudLabel.toolTip = nil;
                 gController.statusDot.layer.backgroundColor = NSColor.systemGrayColor.CGColor;
@@ -1374,10 +1456,34 @@ void xdesk_viewer_set_cursor_shape(const char *shape) {
     });
 }
 
+void xdesk_viewer_set_cursor_image(const char *png_base64, int hot_x, int hot_y) {
+    if (!png_base64 || png_base64[0] == '\0') return;
+    NSString *b64 = [NSString stringWithUTF8String:png_base64];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!gController || !gController.videoView || !b64.length) return;
+        NSData *raw = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
+        if (!raw.length) return;
+        NSImage *img = [[NSImage alloc] initWithData:raw];
+        if (!img || img.size.width <= 0 || img.size.height <= 0) return;
+        NSCursor *cursor = [[NSCursor alloc] initWithImage:img hotSpot:NSMakePoint((CGFloat)hot_x, (CGFloat)hot_y)];
+        gController.videoView.remoteCursor = cursor;
+        if (!gController.videoView.cursorLocked && gController.videoView.pointerInside && gController.window) {
+            NSPoint loc = [gController.window mouseLocationOutsideOfEventStream];
+            NSView *hit = [gController.window.contentView hitTest:loc];
+            if (hit == gController.videoView) {
+                [cursor set];
+            }
+        }
+    });
+}
+
 void xdesk_viewer_set_cursor_lock(int locked) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (gController && gController.videoView) {
-            [gController.videoView setCursorLockState:(locked != 0)];
+            gController.videoView.remoteWantsLock = (locked != 0);
+            if (gController.videoView.mouseMode == 0) {
+                [gController.videoView setCursorLockState:(locked != 0)];
+            }
         }
     });
 }

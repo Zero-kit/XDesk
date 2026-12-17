@@ -3,6 +3,7 @@ import { StreamRetry } from "../lib/streamRetry";
 import { useEffect, useRef, useState } from "react";
 import {
   Activity,
+  Camera,
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
@@ -65,6 +66,14 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [transportMode, setTransportMode] = useState<"p2p" | "ws-relay">("p2p");
   const [hudExpanded, setHudExpanded] = useState(false);
   const [hudCollapsed, setHudCollapsed] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [shortcutsPos, setShortcutsPos] = useState<{ top: number; left: number } | null>(null);
+  const shortcutsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const shortcutsMenuRef = useRef<HTMLDivElement | null>(null);
+  const [displaysOpen, setDisplaysOpen] = useState(false);
+  const [displaysPos, setDisplaysPos] = useState<{ top: number; left: number } | null>(null);
+  const displaysBtnRef = useRef<HTMLButtonElement | null>(null);
+  const displaysMenuRef = useRef<HTMLDivElement | null>(null);
   const [showMetrics, setShowMetrics] = useState(true);
   const [metricsExpanded, setMetricsExpanded] = useState(false);
   const [audioHint, setAudioHint] = useState("");
@@ -81,6 +90,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [pointerLocked, setPointerLocked] = useState(false);
   const [remoteCursorLocked, setRemoteCursorLocked] = useState(false);
   const [remoteCursorShape, setRemoteCursorShape] = useState("default");
+  const [remoteCursorCSS, setRemoteCursorCSS] = useState("");
   const [videoRotation, setVideoRotation] = useState<number>(0);
   const videoRotationRef = useRef<number>(0);
   const [needsLockGesture, setNeedsLockGesture] = useState(false);
@@ -126,6 +136,39 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       document.title = "XDesk";
     };
   }, [device.name]);
+
+  useEffect(() => {
+    if (!shortcutsOpen && !displaysOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        shortcutsOpen &&
+        !shortcutsBtnRef.current?.contains(target) &&
+        !shortcutsMenuRef.current?.contains(target)
+      ) {
+        setShortcutsOpen(false);
+      }
+      if (
+        displaysOpen &&
+        !displaysBtnRef.current?.contains(target) &&
+        !displaysMenuRef.current?.contains(target)
+      ) {
+        setDisplaysOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShortcutsOpen(false);
+        setDisplaysOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [shortcutsOpen, displaysOpen]);
 
   const applyPointerLock = async (shouldLock: boolean) => {
     const stage = stageRef.current;
@@ -262,6 +305,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         hash?: string;
         locked?: boolean;
         shape?: string;
+        png?: string;
+        hot_x?: number;
+        hot_y?: number;
         x?: number;
         y?: number;
         displays?: RemoteDisplay[];
@@ -295,6 +341,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         }
       } else if (pkt.type === "cursor.shape" && typeof pkt.shape === "string") {
         setRemoteCursorShape(pkt.shape);
+      } else if (pkt.type === "cursor.image" && typeof pkt.png === "string" && pkt.png) {
+        const hx = Math.max(0, Math.round(pkt.hot_x || 0));
+        const hy = Math.max(0, Math.round(pkt.hot_y || 0));
+        setRemoteCursorCSS(`url(data:image/png;base64,${pkt.png}) ${hx} ${hy}, default`);
       } else if (pkt.type === "video.rotation") {
         const rawDeg = Number(pkt.degrees) || 0;
         const norm = ((rawDeg % 360) + 360) % 360;
@@ -956,11 +1006,41 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     }
   };
 
-  const cycleMonitor = () => {
-    const curIdx = displays.findIndex((d) => d.id === activeDisplayId);
-    if (curIdx < 0 || displays.length < 2) return;
-    const next = displays[(curIdx + 1) % displays.length];
-    sendCtrl(JSON.stringify({ type: "display.select", display_id: next.id }));
+  const captureScreenshot = () => {
+    const isWS = transportModeRef.current === "ws-relay";
+    const src = isWS ? canvasRef.current : videoRef.current;
+    const w = isWS ? canvasRef.current?.width || 0 : videoRef.current?.videoWidth || 0;
+    const h = isWS ? canvasRef.current?.height || 0 : videoRef.current?.videoHeight || 0;
+    if (!src || w <= 0 || h <= 0) {
+      setClipToast("当前暂无画面可截图");
+      setTimeout(() => setClipToast(""), 2000);
+      return;
+    }
+    try {
+      const rot = videoRotationRef.current;
+      const swap = rot === 90 || rot === 270;
+      const out = document.createElement("canvas");
+      out.width = swap ? h : w;
+      out.height = swap ? w : h;
+      const ctx = out.getContext("2d");
+      if (!ctx) return;
+      ctx.translate(out.width / 2, out.height / 2);
+      if (rot) ctx.rotate((rot * Math.PI) / 180);
+      ctx.drawImage(src, -w / 2, -h / 2, w, h);
+      const url = out.toDataURL("image/png");
+      const a = document.createElement("a");
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const now = new Date();
+      const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const safeName = (device.name || "remote").replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "_");
+      a.href = url;
+      a.download = `xdesk-${safeName}-${stamp}.png`;
+      a.click();
+      setClipToast("已保存截图");
+    } catch {
+      setClipToast("截图失败");
+    }
+    setTimeout(() => setClipToast(""), 2000);
   };
 
   const activeDisplay = displays.find((d) => d.id === activeDisplayId);
@@ -1021,7 +1101,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       onMouseUp={(e) => handleMouseButton(e, false)}
       onWheel={handleWheel}
       onContextMenu={(e) => e.preventDefault()}
-      style={{ cursor: pointerLocked ? "none" : remoteCursorShape }}
+      style={{ cursor: pointerLocked ? "none" : remoteCursorCSS || remoteCursorShape }}
       className="relative h-screen w-screen bg-dark-background overflow-hidden select-none flex flex-col justify-between"
     >
       {/* Live Stream Video / WebCodecs Canvas */}
@@ -1121,22 +1201,24 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       )}
 
       {/* Stream controls */}
-      <header className="relative z-20 pt-3 px-4 flex flex-col items-center gap-2 pointer-events-none">
+      <header className={`relative z-20 px-4 flex flex-col items-center gap-2 pointer-events-none ${hudCollapsed ? "pt-1.5" : "pt-3"}`}>
         {hudCollapsed ? (
-          <button
-            type="button"
-            title="展开控制栏 (Ctrl/Cmd+Shift+H)"
-            onClick={(e) => {
-              e.stopPropagation();
-              setHudCollapsed(false);
-            }}
-            onMouseDown={(e) => e.stopPropagation()}
-            onMouseUp={(e) => e.stopPropagation()}
-            className="pointer-events-auto h-5 px-4 rounded-full bg-light-surface/60 dark:bg-dark-surface/60 hover:bg-light-surface/95 dark:hover:bg-dark-surface/95 backdrop-blur-md border border-light-border/80 dark:border-dark-border/80 text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface flex items-center gap-1 transition-opacity opacity-65 hover:opacity-100 shadow"
-          >
-            <ChevronDown className="w-3.5 h-3.5" />
-            <span className="text-[11px] font-medium">XDesk</span>
-          </button>
+          <div className="pointer-events-auto group pt-0 pb-2 px-6 -mt-1.5 flex flex-col items-center">
+            <button
+              type="button"
+              title="展开控制栏 (Ctrl/Cmd+Shift+H)"
+              onClick={(e) => {
+                e.stopPropagation();
+                setHudCollapsed(false);
+              }}
+              onMouseDown={(e) => e.stopPropagation()}
+              onMouseUp={(e) => e.stopPropagation()}
+              className="h-5 px-4 rounded-full bg-light-surface/60 dark:bg-dark-surface/60 group-hover:bg-light-surface/95 dark:group-hover:bg-dark-surface/95 backdrop-blur-md border border-light-border/70 dark:border-dark-border/70 text-light-muted-text dark:text-dark-muted-text group-hover:text-light-on-surface dark:group-hover:text-dark-on-surface flex items-center gap-1 transition-all duration-150 opacity-30 group-hover:opacity-100 shadow-sm"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+              <span className="text-[11px] font-medium">XDesk</span>
+            </button>
+          </div>
         ) : (
         <div
           onMouseMove={(e) => e.stopPropagation()}
@@ -1153,22 +1235,52 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
             </div>
 
             <button
+              ref={displaysBtnRef}
               type="button"
-              onClick={cycleMonitor}
-              disabled={!activeDisplay || displays.length < 2}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
+              aria-expanded={displaysOpen}
+              aria-haspopup="menu"
+              onClick={() => {
+                if (!displaysOpen) {
+                  const rect = displaysBtnRef.current?.getBoundingClientRect();
+                  if (rect) {
+                    setDisplaysPos({ top: rect.bottom + 6, left: rect.left });
+                  }
+                }
+                setDisplaysOpen((v) => !v);
+              }}
+              disabled={!activeDisplay || displays.length < 1}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
+                displaysOpen ? "bg-light-border/50 dark:bg-dark-border/50" : ""
+              }`}
             >
               <Monitor className="w-3.5 h-3.5" />
               <span>{activeDisplayLabel}</span>
+              {displays.length > 1 && (
+                <ChevronDown className={`w-3 h-3 opacity-70 transition-transform ${displaysOpen ? "rotate-180" : ""}`} />
+              )}
             </button>
 
             <button
+              ref={shortcutsBtnRef}
               type="button"
-              onClick={() => sendShortcut("Ctrl+Alt+Del")}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
+              aria-expanded={shortcutsOpen}
+              aria-haspopup="menu"
+              onClick={() => {
+                if (!shortcutsOpen) {
+                  const rect = shortcutsBtnRef.current?.getBoundingClientRect();
+                  if (rect) {
+                    setShortcutsPos({ top: rect.bottom + 6, left: rect.left });
+                  }
+                }
+                setShortcutsOpen((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
+                shortcutsOpen ? "bg-light-border/50 dark:bg-dark-border/50" : ""
+              }`}
             >
               <Keyboard className="w-3.5 h-3.5" />
-              <span>Ctrl+Alt+Del</span>
+              <span>快捷键</span>
+              <ChevronDown className={`w-3 h-3 opacity-70 transition-transform ${shortcutsOpen ? "rotate-180" : ""}`} />
             </button>
 
             <button
@@ -1223,6 +1335,16 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
             >
               <Maximize2 className="w-3.5 h-3.5" />
               <span>全屏</span>
+            </button>
+
+            <button
+              type="button"
+              title="保存当前远端画面截图"
+              onClick={captureScreenshot}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              <span>截图</span>
             </button>
 
             <button
@@ -1287,6 +1409,96 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
             </div>
           )}
         </div>
+        )}
+
+        {shortcutsOpen && shortcutsPos && !hudCollapsed && (
+          <div
+            ref={shortcutsMenuRef}
+            role="menu"
+            style={{ top: shortcutsPos.top, left: shortcutsPos.left }}
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onMouseUp={(e) => e.stopPropagation()}
+            onMouseMove={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+            className="fixed z-30 min-w-[180px] py-1 rounded-lg bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md border border-light-border dark:border-dark-border shadow-lg pointer-events-auto cursor-default"
+          >
+            {([
+              { combo: "Ctrl+Alt+Del", label: "Ctrl+Alt+Del", hint: "安全界面" },
+              { combo: "Ctrl+Shift+Esc", label: "Ctrl+Shift+Esc", hint: "任务管理器" },
+              { combo: "Win", label: "Win", hint: "开始菜单" },
+              { combo: "Win+D", label: "Win+D", hint: "显示桌面" },
+              { combo: "Alt+Tab", label: "Alt+Tab", hint: "切换窗口" },
+              { combo: "PrintScreen", label: "PrintScreen", hint: "截屏" },
+            ] as const).map((item) => (
+              <button
+                key={item.combo}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  sendShortcut(item.combo);
+                  setShortcutsOpen(false);
+                }}
+                className="w-full px-3 py-1.5 flex items-center justify-between gap-4 text-left text-[12px] text-light-on-surface dark:text-dark-on-surface hover:bg-light-border/60 dark:hover:bg-dark-border/60 transition-colors"
+              >
+                <span className="font-mono font-medium">{item.label}</span>
+                <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{item.hint}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {displaysOpen && displaysPos && !hudCollapsed && displays.length > 0 && (
+          <div
+            ref={displaysMenuRef}
+            role="menu"
+            style={{ top: displaysPos.top, left: displaysPos.left }}
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onMouseUp={(e) => e.stopPropagation()}
+            onMouseMove={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+            className="fixed z-30 min-w-[210px] py-1 rounded-lg bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md border border-light-border dark:border-dark-border shadow-lg pointer-events-auto cursor-default"
+          >
+            {displays.map((d) => {
+              const isActive = d.id === activeDisplayId;
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    sendCtrl(JSON.stringify({ type: "display.select", display_id: d.id }));
+                    setDisplaysOpen(false);
+                  }}
+                  className={`w-full px-3 py-1.5 flex items-center justify-between gap-3 text-left text-[12px] hover:bg-light-border/60 dark:hover:bg-dark-border/60 transition-colors ${
+                    isActive
+                      ? "text-light-on-surface dark:text-dark-on-surface font-semibold"
+                      : "text-light-muted-text dark:text-dark-muted-text"
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? "bg-online" : "bg-transparent"}`} />
+                    <span className="truncate">{d.name}</span>
+                    {d.is_main && (
+                      <span className="shrink-0 px-1 py-0.2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[10px] font-normal">
+                        主屏
+                      </span>
+                    )}
+                    {d.is_virtual && (
+                      <span className="shrink-0 px-1 py-0.2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[10px] font-normal">
+                        虚拟
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-mono text-[11px] shrink-0 text-light-muted-text dark:text-dark-muted-text">
+                    {d.width}×{d.height}
+                    {d.refresh_rate > 0 ? `@${d.refresh_rate}` : ""}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         )}
 
         {clipToast && (
@@ -1357,10 +1569,28 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
           <button
             type="button"
             onClick={() => setMetricsExpanded((v) => !v)}
-            title={metricsExpanded ? "收起调试详情" : "点击展开调试详情"}
+            title={(() => {
+              const rtt = stats.rttMs ?? 0;
+              const loss = stats.packetLoss ?? 0;
+              const health =
+                rtt >= 180 || loss >= 5
+                  ? "网络较差"
+                  : rtt >= 80 || loss >= 1
+                    ? "网络波动"
+                    : "网络良好";
+              return `${health} · ${metricsExpanded ? "收起调试详情" : "点击展开调试详情"}`;
+            })()}
             className="bg-light-surface/90 dark:bg-dark-surface/90 hover:bg-light-surface dark:hover:bg-dark-surface shadow-sm border border-light-border dark:border-dark-border rounded-full px-3.5 py-1 inline-flex items-center gap-2 transition-colors"
           >
-            <span className="w-2 h-2 rounded-full bg-online shrink-0" />
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                (stats.rttMs ?? 0) >= 180 || (stats.packetLoss ?? 0) >= 5
+                  ? "bg-error"
+                  : (stats.rttMs ?? 0) >= 80 || (stats.packetLoss ?? 0) >= 1
+                    ? "bg-amber-400"
+                    : "bg-online"
+              }`}
+            />
             <span className="font-mono text-[12px] text-light-on-surface dark:text-dark-on-surface tabular-nums">
               {transportMode === "ws-relay" ? "WS中继" : "WebRTC"}
               {stats.rttMs !== null ? ` · ${stats.rttMs}ms` : ""}

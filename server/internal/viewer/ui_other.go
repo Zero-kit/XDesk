@@ -10,6 +10,8 @@ func SetNativeClipboard(_ string) {}
 
 func SetNativeCursorShape(_ string) {}
 
+func SetNativeCursorImage(_ string, _, _ int) {}
+
 func SetNativeCursorLock(_ bool) {}
 
 func SetNativeVideoRotation(_ int) {}

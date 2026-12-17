@@ -140,6 +140,7 @@ func Start(addr, publicIP, realm string, minPort, maxPort uint16, credsFn func()
 			{
 				PacketConn:            udpConn,
 				RelayAddressGenerator: gen,
+				PermissionHandler:     allowTURNPeerIP,
 			},
 		},
 	})
@@ -299,4 +300,16 @@ func detectOutboundIPv4() net.IP {
 		}
 	}
 	return net.ParseIP("127.0.0.1")
+}
+
+// allowTURNPeerIP blocks TURN relay permissions to loopback, link-local (including cloud metadata),
+// unspecified, and multicast targets while preserving LAN/VPN and public peer connectivity.
+func allowTURNPeerIP(_ net.Addr, peerIP net.IP) bool {
+	if peerIP == nil {
+		return false
+	}
+	if peerIP.IsUnspecified() || peerIP.IsLoopback() || peerIP.IsLinkLocalUnicast() || peerIP.IsLinkLocalMulticast() || peerIP.IsMulticast() {
+		return false
+	}
+	return true
 }

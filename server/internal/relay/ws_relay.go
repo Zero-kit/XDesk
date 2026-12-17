@@ -12,20 +12,74 @@ import (
 )
 
 const (
-	wsRelayPairTimeout = 15 * time.Second
-	wsRelayMaxMessage  = 8 * 1024 * 1024
+	wsRelayPairTimeout  = 15 * time.Second
+	wsRelayMaxMessage   = 8 * 1024 * 1024
+	wsRelayPingInterval = 25 * time.Second
+	wsRelayReadWait     = 65 * time.Second
+	wsRelaySendQueueCap = 64
 )
 
-type relayPeer struct {
-	conn    *websocket.Conn
-	writeMu sync.Mutex
+type relayMsg struct {
+	msgType int
+	data    []byte
 }
 
-func (p *relayPeer) writeMessage(msgType int, data []byte) error {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	_ = p.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	return p.conn.WriteMessage(msgType, data)
+type relayPeer struct {
+	conn   *websocket.Conn
+	sendCh chan relayMsg
+	doneCh chan struct{}
+	once   sync.Once
+}
+
+func newRelayPeer(conn *websocket.Conn) *relayPeer {
+	p := &relayPeer{
+		conn:   conn,
+		sendCh: make(chan relayMsg, wsRelaySendQueueCap),
+		doneCh: make(chan struct{}),
+	}
+	go p.writeLoop()
+	return p
+}
+
+func (p *relayPeer) close() {
+	p.once.Do(func() {
+		close(p.doneCh)
+		_ = p.conn.Close()
+	})
+}
+
+func (p *relayPeer) enqueue(msgType int, data []byte) bool {
+	select {
+	case <-p.doneCh:
+		return false
+	case p.sendCh <- relayMsg{msgType: msgType, data: data}:
+		return true
+	default:
+		// Receiver is too slow to keep up; fail fast instead of stalling sender's read loop.
+		return false
+	}
+}
+
+func (p *relayPeer) writeLoop() {
+	ticker := time.NewTicker(wsRelayPingInterval)
+	defer ticker.Stop()
+	defer p.close()
+	for {
+		select {
+		case <-p.doneCh:
+			return
+		case msg := <-p.sendCh:
+			_ = p.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := p.conn.WriteMessage(msg.msgType, msg.data); err != nil {
+				return
+			}
+		case <-ticker.C:
+			_ = p.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := p.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
+		}
+	}
 }
 
 type wsRelaySession struct {
@@ -50,10 +104,10 @@ func (s *wsRelaySession) closeBoth() {
 		c := s.controller
 		s.mu.Unlock()
 		if h != nil {
-			_ = h.conn.Close()
+			h.close()
 		}
 		if c != nil {
-			_ = c.conn.Close()
+			c.close()
 		}
 	})
 }
@@ -104,8 +158,13 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	conn.SetReadLimit(wsRelayMaxMessage)
+	_ = conn.SetReadDeadline(time.Now().Add(wsRelayReadWait))
+	conn.SetPongHandler(func(string) error {
+		_ = conn.SetReadDeadline(time.Now().Add(wsRelayReadWait))
+		return nil
+	})
 
-	me := &relayPeer{conn: conn}
+	me := newRelayPeer(conn)
 	key := claims.UserID + ":" + sessionID
 
 	r.mu.Lock()
@@ -129,12 +188,12 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	sess.mu.Lock()
 	if role == "host" {
 		if sess.host != nil {
-			_ = sess.host.conn.Close()
+			sess.host.close()
 		}
 		sess.host = me
 	} else {
 		if sess.controller != nil {
-			_ = sess.controller.conn.Close()
+			sess.controller.close()
 		}
 		sess.controller = me
 	}
@@ -175,7 +234,8 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		if err != nil {
 			return
 		}
-		if err := peer.writeMessage(msgType, data); err != nil {
+		_ = conn.SetReadDeadline(time.Now().Add(wsRelayReadWait))
+		if !peer.enqueue(msgType, data) {
 			return
 		}
 	}

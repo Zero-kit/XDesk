@@ -231,8 +231,6 @@ async fn open_native_viewer(
     cmd.args([
         "--server",
         &server_url,
-        "--token",
-        &token,
         "--device-id",
         &device_id,
         "--device-name",
@@ -241,7 +239,8 @@ async fn open_native_viewer(
         &quality,
         "--fps",
         &fps_cap.to_string(),
-    ]);
+    ])
+    .env("XDESK_TOKEN", &token);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -377,6 +376,8 @@ pub fn run() {
             }
             tray.on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
+                        #[cfg(target_os = "macos")]
+                        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.show();
                             let _ = win.set_focus();
@@ -397,6 +398,10 @@ pub fn run() {
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     let _ = window.hide();
+                    #[cfg(target_os = "macos")]
+                    let _ = window
+                        .app_handle()
+                        .set_activation_policy(tauri::ActivationPolicy::Accessory);
                     api.prevent_close();
                 }
             }
@@ -423,9 +428,18 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building XDesk client")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app, event| match event {
+            tauri::RunEvent::Exit => {
                 app.state::<HostProcessManager>().stop();
             }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => {
+                let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+            _ => {}
         });
 }

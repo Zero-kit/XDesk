@@ -85,30 +85,37 @@ func (m *Manager) SignToken(c Claims) (string, error) {
 }
 
 func (m *Manager) VerifyToken(token string) (Claims, error) {
+	c, _, err := m.verifyTokenWithSession(token)
+	return c, err
+}
+
+func (m *Manager) verifyTokenWithSession(token string) (Claims, store.Session, error) {
 	var c Claims
+	var sess store.Session
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return c, errors.New("malformed token")
+		return c, sess, errors.New("malformed token")
 	}
 	signingInput := parts[0] + "." + parts[1]
 	expected := m.signMAC(signingInput)
 	if !hmac.Equal([]byte(parts[2]), []byte(expected)) {
-		return c, errors.New("invalid signature")
+		return c, sess, errors.New("invalid signature")
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return c, err
+		return c, sess, err
 	}
 	if err := json.Unmarshal(raw, &c); err != nil {
-		return c, err
+		return c, sess, err
 	}
 	if time.Now().Unix() > c.ExpiresAt {
-		return c, errors.New("token expired")
+		return c, sess, errors.New("token expired")
 	}
-	if _, err := m.store.GetSession(c.SessionID); err != nil {
-		return c, errors.New("session revoked")
+	sess, err = m.store.GetSession(c.SessionID)
+	if err != nil {
+		return c, sess, errors.New("session revoked")
 	}
-	return c, nil
+	return c, sess, nil
 }
 
 func (m *Manager) signMAC(input string) string {
@@ -117,6 +124,8 @@ func (m *Manager) signMAC(input string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
+const sessionTouchIntervalSec int64 = 60
+
 func (m *Manager) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := ExtractBearer(r)
@@ -124,12 +133,15 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
-		claims, err := m.VerifyToken(token)
+		claims, sess, err := m.verifyTokenWithSession(token)
 		if err != nil {
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
-		_ = m.store.TouchSession(claims.SessionID)
+		// Throttle last_seen_at writes to avoid serializing all requests on SQLite's single connection.
+		if time.Now().Unix()-sess.LastSeenAt >= sessionTouchIntervalSec {
+			_ = m.store.TouchSession(claims.SessionID)
+		}
 		ctx := context.WithValue(r.Context(), claimsCtxKey, claims)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

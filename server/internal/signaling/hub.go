@@ -28,12 +28,13 @@ type Message struct {
 }
 
 type peer struct {
-	id       string
-	userID   string
-	role     string // "host" | "controller"
-	deviceID string
-	conn     *websocket.Conn
-	sendCh   chan []byte
+	id        string
+	userID    string
+	sessionID string
+	role      string // "host" | "controller"
+	deviceID  string
+	conn      *websocket.Conn
+	sendCh    chan []byte
 }
 
 type userRoom struct {
@@ -71,6 +72,53 @@ func (h *Hub) IsHostOnline(userID, deviceID string) bool {
 	}
 	_, ok := room.hosts[deviceID]
 	return ok
+}
+
+// DisconnectSession closes all active signaling sockets belonging to the given session.
+func (h *Hub) DisconnectSession(userID, sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	var toClose []*websocket.Conn
+	h.mu.RLock()
+	if room := h.rooms[userID]; room != nil {
+		for _, p := range room.hosts {
+			if p.sessionID == sessionID {
+				toClose = append(toClose, p.conn)
+			}
+		}
+		for _, p := range room.controllers {
+			if p.sessionID == sessionID {
+				toClose = append(toClose, p.conn)
+			}
+		}
+	}
+	h.mu.RUnlock()
+	for _, conn := range toClose {
+		_ = conn.Close()
+	}
+}
+
+// DisconnectUser closes all active signaling sockets for userID except keepSessionID (if non-empty).
+func (h *Hub) DisconnectUser(userID, keepSessionID string) {
+	var toClose []*websocket.Conn
+	h.mu.RLock()
+	if room := h.rooms[userID]; room != nil {
+		for _, p := range room.hosts {
+			if keepSessionID == "" || p.sessionID != keepSessionID {
+				toClose = append(toClose, p.conn)
+			}
+		}
+		for _, p := range room.controllers {
+			if keepSessionID == "" || p.sessionID != keepSessionID {
+				toClose = append(toClose, p.conn)
+			}
+		}
+	}
+	h.mu.RUnlock()
+	for _, conn := range toClose {
+		_ = conn.Close()
+	}
 }
 
 func (h *Hub) Stats() (onlineHosts int, onlineControllers int) {
@@ -134,12 +182,13 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := &peer{
-		id:       peerID,
-		userID:   claims.UserID,
-		role:     role,
-		deviceID: deviceID,
-		conn:     conn,
-		sendCh:   make(chan []byte, 64),
+		id:        peerID,
+		userID:    claims.UserID,
+		sessionID: claims.SessionID,
+		role:      role,
+		deviceID:  deviceID,
+		conn:      conn,
+		sendCh:    make(chan []byte, 64),
 	}
 
 	h.registerPeer(p)
@@ -156,7 +205,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		To:       p.id,
 		DeviceID: deviceID,
 	})
-	p.sendCh <- welcome
+	h.trySend(p, welcome)
 
 	go h.writeLoop(p)
 	h.readLoop(p)

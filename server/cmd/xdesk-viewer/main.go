@@ -18,7 +18,7 @@ func main() {
 	runtime.LockOSThread()
 
 	serverURL := flag.String("server", "http://localhost:8080", "XDesk server base URL")
-	token := flag.String("token", "", "Auth JWT token")
+	token := flag.String("token", os.Getenv("XDESK_TOKEN"), "Auth JWT token (prefer XDESK_TOKEN env var)")
 	deviceID := flag.String("device-id", "", "Target host device ID")
 	deviceName := flag.String("device-name", "Remote Desktop", "Target host display name")
 	quality := flag.String("quality", "original", "Stream quality preset (original|balanced|eco)")
@@ -26,7 +26,7 @@ func main() {
 	flag.Parse()
 
 	if strings.TrimSpace(*token) == "" || strings.TrimSpace(*deviceID) == "" {
-		fmt.Fprintln(os.Stderr, "usage: xdesk-viewer --server <url> --token <jwt> --device-id <id>")
+		fmt.Fprintln(os.Stderr, "usage: XDESK_TOKEN=<jwt> xdesk-viewer --server <url> --device-id <id>")
 		os.Exit(2)
 	}
 

@@ -207,7 +207,9 @@ func (s *Server) resolveEffectiveICE(r *http.Request) (stunURL, turnURL, turnUse
 		turnURL = "turn:" + net.JoinHostPort(host, effectivePort)
 		// Built-in embedded TURN always uses auto-generated credentials stored in SQLite.
 		turnUser, turnPass = s.embeddedTURNCredentials()
-		if s.relay != nil {
+		// Only update the global TURN relay IP from trusted server-side configuration,
+		// never from unvalidated client Host / X-Forwarded-Host headers.
+		if s.relay != nil && strings.TrimSpace(s.cfg.PublicHost) != "" {
 			s.relay.UpdateHost(host)
 		}
 	}
@@ -271,33 +273,23 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userCount, err := s.store.CountUsers()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "db_error")
-		return
-	}
-	if userCount > 0 {
-		regOpen, _ := s.store.GetSetting("registration_open", "true")
-		if regOpen != "true" {
-			writeErr(w, http.StatusForbidden, "registration_closed")
-			return
-		}
-	}
-
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "hash_error")
 		return
 	}
 
-	user := store.User{
+	user, err := s.store.RegisterUser(store.User{
 		ID:           auth.RandomID("usr"),
 		Username:     req.Username,
 		PasswordHash: hash,
-		IsAdmin:      userCount == 0,
 		CreatedAt:    time.Now().Unix(),
-	}
-	if err := s.store.CreateUser(user); err != nil {
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrForbidden) {
+			writeErr(w, http.StatusForbidden, "registration_closed")
+			return
+		}
 		if errors.Is(err, store.ErrConflict) {
 			writeErr(w, http.StatusConflict, "username_already_exists")
 			return
@@ -401,6 +393,9 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "db_error")
 		return
 	}
+	// Revoke all other active sessions and disconnect their signaling sockets.
+	_ = s.store.DeleteUserSessions(claims.UserID, claims.SessionID)
+	s.hub.DisconnectUser(claims.UserID, claims.SessionID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -428,6 +423,7 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "db_error")
 		return
 	}
+	s.hub.DisconnectSession(claims.UserID, id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -467,12 +463,16 @@ func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Name) == "" {
 		req.Name = "未命名设备"
 	}
+	devID := strings.TrimSpace(req.ID)
 	allow := true
 	if req.AllowRemoteControl != nil {
 		allow = *req.AllowRemoteControl
+	} else if existing, gerr := s.store.GetDevice(claims.UserID, devID); gerr == nil {
+		// Preserve existing remote-control preference when caller omits the field.
+		allow = existing.AllowRemoteControl
 	}
 	dev, err := s.store.UpsertDevice(store.Device{
-		ID:                 strings.TrimSpace(req.ID),
+		ID:                 devID,
 		UserID:             claims.UserID,
 		Name:               strings.TrimSpace(req.Name),
 		OS:                 req.OS,
@@ -484,6 +484,10 @@ func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 		MACAddress:         req.MACAddress,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrForbidden) {
+			writeErr(w, http.StatusForbidden, "device_owned_by_another_account")
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "db_error")
 		return
 	}
@@ -730,6 +734,8 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusInternalServerError, "db_error")
 		return
 	}
+	_ = s.store.DeleteUserSessions(targetID, "")
+	s.hub.DisconnectUser(targetID, "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -752,6 +758,7 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "db_error")
 		return
 	}
+	s.hub.DisconnectUser(targetID, "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -806,10 +813,14 @@ func main() {
 	if defaultTURNPort == "" {
 		defaultTURNPort = "8080"
 	}
+	jwtSecret := envOr("XDESK_JWT_SECRET", "")
+	if jwtSecret == "" {
+		log.Printf("[auth] WARNING: XDESK_JWT_SECRET not set; generating ephemeral random secret (tokens will invalidate on restart)")
+	}
 	cfg := Config{
 		Addr:                addr,
 		DBPath:              envOr("XDESK_DB_PATH", "./data/xdesk.db"),
-		JWTSecret:           envOr("XDESK_JWT_SECRET", "dev-insecure-secret-change-in-prod"),
+		JWTSecret:           jwtSecret,
 		PublicHost:          envOr("XDESK_PUBLIC_HOST", ""),
 		PublicIP:            envOr("XDESK_PUBLIC_IP", ""),
 		TURNPort:            envOr("XDESK_TURN_PORT", defaultTURNPort),

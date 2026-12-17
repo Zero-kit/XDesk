@@ -15,7 +15,6 @@ import {
   updateDevice,
   User,
 } from "./lib/api";
-import { BrowserDemoHost } from "./lib/demoHost";
 import { getClientMode, getServerBaseUrl, invokeTauri } from "./lib/platform";
 import {
   ControllerPreferences,
@@ -55,10 +54,7 @@ export function App() {
   const [prefs, setPrefs] = useState<ControllerPreferences>(() => loadControllerPrefs());
   const [hostConfig, setHostConfig] = useState<LocalHostConfig>(() => loadLocalHostFallback());
   const [activeStreamDevice, setActiveStreamDevice] = useState<Device | null>(null);
-  const [demoHostActive, setDemoHostActive] = useState(false);
-
   const localDeviceId = getOrCreateLocalDeviceId();
-  const demoHostRef = useRef<BrowserDemoHost | null>(null);
   const ctrlSocketRef = useRef<SignalingSocket | null>(null);
 
   useEffect(() => {
@@ -223,42 +219,21 @@ export function App() {
     }
   };
 
-  const handleToggleDemoHost = async () => {
-    if (demoHostActive) {
-      demoHostRef.current?.stop();
-      demoHostRef.current = null;
-      setDemoHostActive(false);
-      await refreshDevices();
-      return;
-    }
-    try {
-      const host = new BrowserDemoHost();
-      demoHostRef.current = host;
-      await host.start(
-        "demo_" + localDeviceId,
-        iceServers,
-        () => {
-          setDemoHostActive(false);
-          void refreshDevices();
-        },
-      );
-      setDemoHostActive(true);
-      await refreshDevices();
-    } catch {
-      demoHostRef.current = null;
-      setDemoHostActive(false);
-    }
-  };
-
   const handleLogout = () => {
-    demoHostRef.current?.stop();
-    setDemoHostActive(false);
     void invokeTauri("stop_host_agent");
     setStoredToken("");
     setUser(null);
     setDevices([]);
     setActiveStreamDevice(null);
   };
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      handleLogout();
+    };
+    window.addEventListener("xdesk:unauthorized", onUnauthorized);
+    return () => window.removeEventListener("xdesk:unauthorized", onUnauthorized);
+  }, []);
 
   const handleConnectDevice = (d: Device) => {
     if (mode === "desktop") {
@@ -357,6 +332,7 @@ export function App() {
       theme={theme}
       onThemeChange={setTheme}
       devices={devices}
+      localDeviceId={localDeviceId}
       onConnectDevice={handleConnectDevice}
       health={health}
       hostRunning={hostConfig.allow_remote_control}
@@ -368,8 +344,6 @@ export function App() {
           localDeviceId={localDeviceId}
           onRefresh={refreshDevices}
           onConnect={handleConnectDevice}
-          demoHostActive={demoHostActive}
-          onToggleDemoHost={handleToggleDemoHost}
         />
       )}
       {activeTab === "stream-input" && (

@@ -33,6 +33,7 @@ interface AppShellProps {
   theme: ThemeMode;
   onThemeChange: (t: ThemeMode) => void;
   devices: Device[];
+  localDeviceId?: string;
   onConnectDevice: (device: Device) => void;
   health: HealthInfo | null;
   hostRunning: boolean;
@@ -46,6 +47,7 @@ export function AppShell({
   theme,
   onThemeChange,
   devices,
+  localDeviceId = "",
   onConnectDevice,
   health,
   hostRunning,
@@ -318,7 +320,7 @@ export function AppShell({
                   <span>搜索设备...</span>
                 </span>
                 <kbd className="px-1.5 py-0.5 rounded-sm bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle">
-                  ⌘K
+                  {typeof navigator !== "undefined" && /mac/i.test(navigator.userAgent) ? "⌘K" : "Ctrl+K"}
                 </kbd>
               </button>
 
@@ -396,31 +398,44 @@ export function AppShell({
                   未找到匹配设备
                 </div>
               ) : (
-                filteredDevices.map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    disabled={!d.online || !d.allow_remote_control}
-                    onClick={() => {
-                      setCmdOpen(false);
-                      onConnectDevice(d);
-                    }}
-                    className="w-full px-3 py-2.5 rounded flex items-center justify-between gap-3 text-left hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle disabled:opacity-50"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <Laptop className="w-4 h-4 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-medium truncate">{d.name}</div>
-                        <div className="text-[12px] text-light-muted-text dark:text-dark-muted-text truncate">
-                          {d.os} · {d.gpu || "默认显卡"}
+                filteredDevices.map((d) => {
+                  const isSelfBlocked =
+                    mode === "desktop" && Boolean(localDeviceId) && d.id === localDeviceId;
+                  return (
+                    <button
+                      key={d.id}
+                      type="button"
+                      disabled={!d.online || !d.allow_remote_control || isSelfBlocked}
+                      onClick={() => {
+                        setCmdOpen(false);
+                        onConnectDevice(d);
+                      }}
+                      className="w-full px-3 py-2.5 rounded flex items-center justify-between gap-3 text-left hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle disabled:opacity-50"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Laptop className="w-4 h-4 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-medium truncate">
+                            {d.name}
+                            {isSelfBlocked ? " (本机)" : ""}
+                          </div>
+                          <div className="text-[12px] text-light-muted-text dark:text-dark-muted-text truncate">
+                            {d.os} · {d.gpu || "默认显卡"}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <span className="font-mono text-[12px] shrink-0 text-light-muted-text dark:text-dark-muted-text">
-                      {!d.online ? "离线" : !d.allow_remote_control ? "禁止被控" : "连接 →"}
-                    </span>
-                  </button>
-                ))
+                      <span className="font-mono text-[12px] shrink-0 text-light-muted-text dark:text-dark-muted-text">
+                        {isSelfBlocked
+                          ? "本机"
+                          : !d.online
+                            ? "离线"
+                            : !d.allow_remote_control
+                              ? "禁止被控"
+                              : "连接 →"}
+                      </span>
+                    </button>
+                  );
+                })
               )}
             </div>
           </div>

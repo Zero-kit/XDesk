@@ -91,9 +91,39 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 		t.Fatalf("unexpected relayed input: mt=%d got=%v", mt2, got2)
 	}
 
+	replacement, _, err := websocket.DefaultDialer.Dial(wsURL+"?token="+tokA+"&session_id=rel_1&role=controller", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacement.Close()
+	if err := replacement.WriteMessage(websocket.TextMessage, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, err := hostConn.ReadMessage(); err != nil || string(got) != "new" {
+		t.Fatalf("replacement input %q %v", got, err)
+	}
+	if err := hostConn.WriteMessage(websocket.BinaryMessage, payload); err != nil {
+		t.Fatal(err)
+	}
+	_ = replacement.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, got, err := replacement.ReadMessage(); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("replacement video %v %v", got, err)
+	}
+
 	// Ensure usr_b did NOT receive usr_a's video frame.
 	_ = otherConn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 	if _, _, err := otherConn.ReadMessage(); err == nil {
 		t.Fatalf("cross-user connection should not receive another user's relay frames")
+	}
+}
+
+func TestRelayMediaByteBudget(t *testing.T) {
+	p := &relayPeer{sendCh: make(chan relayMsg, 8), doneCh: make(chan struct{})}
+	p.queued.Store(2*wsRelayMaxMessage - 1)
+	if !p.enqueue(2, []byte{1}) || p.enqueue(2, []byte{2}) {
+		t.Fatal("relay queue exceeded byte budget")
+	}
+	if p.queued.Load() != 2*wsRelayMaxMessage {
+		t.Fatal("rejected frame leaked reservation")
 	}
 }

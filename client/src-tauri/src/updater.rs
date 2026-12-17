@@ -1,8 +1,9 @@
 use serde::Serialize;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -47,7 +48,10 @@ fn has_proxy_env() -> bool {
 fn reg_query_value(subkey: &str, value_name: &str) -> Option<String> {
     let mut cmd = Command::new("reg");
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let out = cmd.args(["query", subkey, "/v", value_name]).output().ok()?;
+    let out = cmd
+        .args(["query", subkey, "/v", value_name])
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -149,16 +153,23 @@ fn detect_system_proxy() -> Option<String> {
     None
 }
 
-fn new_curl_command() -> Command {
+fn curl_binary() -> Command {
     #[cfg(target_os = "windows")]
-    let mut cmd = {
+    let cmd = {
         let mut c = Command::new("curl.exe");
         c.creation_flags(CREATE_NO_WINDOW);
-        c.arg("--ssl-no-revoke");
+
         c
     };
     #[cfg(not(target_os = "windows"))]
-    let mut cmd = Command::new("curl");
+    let cmd = Command::new("curl");
+    cmd
+}
+
+fn new_curl_command() -> Command {
+    let mut cmd = curl_binary();
+    #[cfg(target_os = "windows")]
+    cmd.arg("--ssl-no-revoke");
 
     if let Some(proxy) = detect_system_proxy() {
         cmd.args(["-x", &proxy]);
@@ -181,14 +192,120 @@ fn truncate_stderr(bytes: &[u8]) -> String {
     out
 }
 
-pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
-    let null_dev = if cfg!(target_os = "windows") {
-        "NUL"
+fn update_log(message: &str) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(std::env::temp_dir().join("xdesk-update.log"))
+    {
+        let _ = writeln!(
+            file,
+            "[{}] [pid={}] {}",
+            now.as_secs(),
+            std::process::id(),
+            message
+        );
+    }
+}
+
+fn run_curl(stage: &str, cmd: &mut Command) -> std::io::Result<std::process::Output> {
+    let proxy = if cmd.get_args().any(|a| a == "-x") {
+        "system"
+    } else if has_proxy_env() {
+        "env"
     } else {
-        "/dev/null"
+        "default"
     };
-    let head_out = new_curl_command()
-        .args([
+    let start = Instant::now();
+    let result = cmd.output();
+    // Avoid logging raw arguments or stderr, which can contain proxy credentials.
+    let status = match &result {
+        Ok(out) => {
+            let code = out.status.code().unwrap_or(-1);
+            let reason = match code {
+                0 => "ok",
+                5 => "proxy DNS",
+                6 => "DNS",
+                7 => "connect",
+                22 => "HTTP error",
+                28 => "timeout",
+                35 => "TLS handshake",
+                43 => "bad argument",
+                60 => "certificate",
+                _ => "curl error",
+            };
+            let mut detail = format!("exit={code} {reason}");
+            if stage == "releases/latest" {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    if line.starts_with("HTTP/") {
+                        if let Some(status) = line
+                            .split_whitespace()
+                            .nth(1)
+                            .and_then(|v| v.parse::<u16>().ok())
+                        {
+                            detail.push_str(&format!(" http={status}"));
+                        }
+                    }
+                }
+            }
+            detail
+        }
+        Err(err) => format!("spawn error={err}"),
+    };
+    update_log(&format!(
+        "{stage} proxy={proxy} elapsed_ms={} {status}",
+        start.elapsed().as_millis()
+    ));
+    result
+}
+
+// curl 8.8.0 with Schannel can fail with exit 43 when using --write-out.
+fn release_tag(headers: &str) -> Option<&str> {
+    headers.lines().rev().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        if !key.eq_ignore_ascii_case("location") {
+            return None;
+        }
+        let value = value.trim();
+        let path = value.strip_prefix("https://github.com").unwrap_or(value);
+        let tag = path
+            .strip_prefix("/Zero-kit/XDesk/releases/tag/")?
+            .split(['?', '#', '/'])
+            .next()?;
+        (!tag.is_empty()).then_some(tag)
+    })
+}
+
+#[test]
+fn parses_release_redirect() {
+    let headers = "HTTP/2 302\r\nlocation: https://github.com/Zero-kit/XDesk/releases/tag/v1.2.3?x=1\r\nHTTP/2 200";
+    assert_eq!(release_tag(headers), Some("v1.2.3"));
+    assert_eq!(
+        release_tag("Location: /Zero-kit/XDesk/releases/tag/v2"),
+        Some("v2")
+    );
+    assert_eq!(
+        release_tag("Location: https://example.org/Zero-kit/XDesk/releases/tag/v2"),
+        None
+    );
+    assert_eq!(release_tag("HTTP/2 200"), None);
+}
+
+pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
+    if let Ok(out) = curl_binary().arg("--version").output() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        update_log(&format!(
+            "check client={} {}",
+            env!("CARGO_PKG_VERSION"),
+            text.lines().next().unwrap_or("curl unknown")
+        ));
+    }
+    let head_out = run_curl(
+        "releases/latest",
+        new_curl_command().args([
             "-fsSLI",
             "--retry",
             "2",
@@ -198,19 +315,18 @@ pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
             "10",
             "--max-time",
             "15",
-            "-o",
-            null_dev,
-            "-w",
-            "%{url_effective}",
             "https://github.com/Zero-kit/XDesk/releases/latest",
-        ])
-        .output()
-        .map_err(|e| format!("检查更新启动 curl 失败: {e}"))?;
+        ]),
+    )
+    .map_err(|e| format!("检查更新启动 curl 失败: {e}"))?;
 
     if !head_out.status.success() {
         let err_detail = truncate_stderr(&head_out.stderr);
         if err_detail.is_empty() {
-            return Err(format!("获取最新版本失败 (exit {:?})", head_out.status.code()));
+            return Err(format!(
+                "获取最新版本失败 (exit {:?})",
+                head_out.status.code()
+            ));
         }
         return Err(format!(
             "获取最新版本失败 (exit {:?}): {err_detail}",
@@ -218,26 +334,20 @@ pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
         ));
     }
 
-    let final_url = String::from_utf8_lossy(&head_out.stdout).trim().to_string();
-    let tag_part = final_url
-        .split("/releases/tag/")
-        .nth(1)
-        .ok_or_else(|| "仓库尚无正式 Release".to_string())?;
-    let tag_name = tag_part
-        .split(['?', '#', '/'])
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if tag_name.is_empty() {
-        return Err("无法解析最新版本号".to_string());
-    }
+    let headers = String::from_utf8_lossy(&head_out.stdout);
+    let tag_name = release_tag(&headers)
+        .ok_or_else(|| {
+            update_log("releases/latest missing release redirect");
+            "未找到 GitHub Release 版本重定向".to_string()
+        })?
+        .to_owned();
+    let final_url = format!("https://github.com/Zero-kit/XDesk/releases/tag/{tag_name}");
 
-    let assets_url = format!(
-        "https://github.com/Zero-kit/XDesk/releases/expanded_assets/{tag_name}"
-    );
-    let html_out = new_curl_command()
-        .args([
+    let assets_url =
+        format!("https://github.com/Zero-kit/XDesk/releases/expanded_assets/{tag_name}");
+    let html_out = run_curl(
+        "expanded_assets",
+        new_curl_command().args([
             "-fsSL",
             "--retry",
             "2",
@@ -248,9 +358,9 @@ pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
             "--max-time",
             "15",
             &assets_url,
-        ])
-        .output()
-        .map_err(|e| format!("获取安装包列表失败: {e}"))?;
+        ]),
+    )
+    .map_err(|e| format!("获取安装包列表失败: {e}"))?;
 
     if !html_out.status.success() {
         let err_detail = truncate_stderr(&html_out.stderr);
@@ -304,6 +414,7 @@ pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
         cursor = abs_start + end_quote;
     }
 
+    update_log(&format!("check tag={tag_name} assets={}", assets.len()));
     Ok(LatestReleaseInfo {
         tag_name,
         release_url: final_url,
@@ -338,7 +449,11 @@ pub fn download_update(url: &str) -> Result<PathBuf, String> {
         return Err("更新地址不是有效的 Release 安装包链接".to_string());
     }
     let clean_base = clean.split('?').next().unwrap_or(clean);
-    let url_file_lower = clean_base.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+    let url_file_lower = clean_base
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if url_file_lower.contains("xdesk-host")
         || url_file_lower.contains("xdesk-server")
         || url_file_lower.contains("xdesk-viewer")
@@ -351,8 +466,9 @@ pub fn download_update(url: &str) -> Result<PathBuf, String> {
 
     let mut cmd = new_curl_command();
 
-    let out = cmd
-        .args([
+    let out = run_curl(
+        "download",
+        cmd.args([
             "-fsSL",
             "--connect-timeout",
             "15",
@@ -361,9 +477,9 @@ pub fn download_update(url: &str) -> Result<PathBuf, String> {
             "-o",
         ])
         .arg(&dest)
-        .arg(clean)
-        .output()
-        .map_err(|e| format!("下载启动失败: {e}"))?;
+        .arg(clean),
+    )
+    .map_err(|e| format!("下载启动失败: {e}"))?;
 
     if !out.status.success() {
         let _ = fs::remove_file(&dest);
@@ -371,7 +487,10 @@ pub fn download_update(url: &str) -> Result<PathBuf, String> {
         if err_detail.is_empty() {
             return Err(format!("下载失败 (exit {:?})", out.status.code()));
         }
-        return Err(format!("下载失败 (exit {:?}): {err_detail}", out.status.code()));
+        return Err(format!(
+            "下载失败 (exit {:?}): {err_detail}",
+            out.status.code()
+        ));
     }
 
     let meta = fs::metadata(&dest).map_err(|e| format!("读取安装包失败: {e}"))?;
@@ -385,7 +504,9 @@ pub fn download_update(url: &str) -> Result<PathBuf, String> {
         .and_then(|mut f| f.read(&mut header))
         .map_err(|e| format!("校验安装包文件头失败: {e}"))?;
     let head_slice = &header[..n];
-    let head_text = String::from_utf8_lossy(head_slice).trim_start().to_ascii_lowercase();
+    let head_text = String::from_utf8_lossy(head_slice)
+        .trim_start()
+        .to_ascii_lowercase();
     if head_text.starts_with("<!doctype") || head_text.starts_with("<html") {
         let _ = fs::remove_file(&dest);
         return Err("下载内容为网页而非安装包，已取消安装".to_string());

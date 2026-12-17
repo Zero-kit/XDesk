@@ -16,6 +16,7 @@ interface MacPermissions {
 }
 
 export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
+  const windowsHost = /windows/i.test(navigator.userAgent);
   const [perms, setPerms] = useState<MacPermissions | null>(null);
 
   const refreshPerms = useCallback(async () => {
@@ -273,13 +274,13 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
             />
           )}
           <SettingRow
-            title="被控时开启隐私屏与本地静音"
-            description="远程连接期间自动静音本机扬声器，断开后自动恢复（物理黑屏驱动开发中）"
+            title="被控时静音本机扬声器"
+            description="最后一个连接断开后恢复原静音状态。屏幕仍可见，Linux 需要 pactl。"
             control={
               <Switch
                 checked={config.privacy_screen}
                 onChange={(v) => update("privacy_screen", v)}
-                label="被控时开启隐私屏与本地静音"
+                label="被控时静音本机扬声器"
               />
             }
           />
@@ -291,28 +292,33 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
         <header>
           <h2 className="text-[15px] font-semibold">底层硬件</h2>
           <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
-            选择本机硬件编码管线与远端输入事件注入驱动层级
+            {windowsHost ? "设置本机编码偏好与远端输入方式" : "设置远端输入方式"}
           </p>
         </header>
 
         <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
-          <SettingRow
-            title="硬件编码器"
-            control={
-              <SegmentedControl
-                ariaLabel="硬件编码器"
-                value={config.encoder}
-                onChange={(v) => update("encoder", v)}
-                options={[
-                  { value: "auto", label: "自动" },
-                  { value: "nvenc", label: "NVENC", mono: true },
-                  { value: "amf", label: "AMF", mono: true },
-                  { value: "qsv", label: "QSV", mono: true },
-                  { value: "videotoolbox", label: "VideoToolbox", mono: true },
-                ]}
-              />
-            }
-          />
+          {windowsHost && (
+            <SettingRow
+              title="视频编码偏好"
+              description={config.encoder === "native"
+                ? "视频仅使用 Windows 原生 GPU 硬编，系统声音通过 WASAPI 采集，无需 FFmpeg。"
+                : "自动模式优先使用 Windows 原生 GPU 硬编，失败后尝试 FFmpeg 硬编。选择厂商可调整硬编优先级。更改后会重启被控服务。"}
+              control={
+                <SegmentedControl
+                  ariaLabel="视频编码偏好"
+                  value={config.encoder === "videotoolbox" ? "auto" : config.encoder}
+                  onChange={(v) => update("encoder", v)}
+                  options={[
+                    { value: "auto", label: "自动" },
+                    { value: "amf", label: "AMD AMF" },
+                    { value: "nvenc", label: "NVIDIA NVENC" },
+                    { value: "qsv", label: "Intel QSV" },
+                    { value: "native", label: "仅原生硬编" },
+                  ]}
+                />
+              }
+            />
+          )}
           <SettingRow
             title="输入注入方式"
             description="常规游戏使用 SendInput / CGEvent；虚拟或硬件 HID 驱动模式开发中"

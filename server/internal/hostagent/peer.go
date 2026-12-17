@@ -1,0 +1,141 @@
+package hostagent
+
+import (
+	"context"
+	"encoding/json"
+	"github.com/pion/webrtc/v4"
+)
+
+// Reserve in signaling order, before asynchronous dialing. Even a fallback
+// with the same SessionID gets a distinct slot for its transport callbacks.
+type peerSlot struct {
+	id, session, kind string
+	ctx               context.Context
+	cancel            context.CancelFunc
+	// All fields below are protected by Agent.peersMu.
+	peer       *peerSession
+	ice        *webrtc.PeerConnection
+	candidates []webrtc.ICECandidateInit
+}
+
+func (a *Agent) reservePeer(parent context.Context, env signalingEnvelope) *peerSlot {
+	ctx, cancel := context.WithCancel(parent)
+	slot := &peerSlot{id: env.From, session: env.SessionID, kind: env.Type, ctx: ctx, cancel: cancel}
+	a.peersMu.Lock()
+	old := a.peers[slot.id]
+	a.peers[slot.id] = slot
+	a.peersMu.Unlock()
+	if old != nil {
+		old.cancel()
+		if old.peer != nil {
+			go old.peer.shutdown()
+		}
+	}
+	return slot
+}
+
+func (a *Agent) connectPeer(slot *peerSlot, env signalingEnvelope) {
+	if slot.ctx.Err() == nil {
+		switch env.Type {
+		case "rtc.offer":
+			a.handleOffer(slot, env)
+		case "quic.offer":
+			a.handleQUICOffer(slot, env)
+		case "relay.request":
+			a.handleRelayRequest(slot, env)
+		}
+	}
+	a.peersMu.Lock()
+	failed := slot.peer == nil
+	a.peersMu.Unlock()
+	if failed {
+		a.retirePeer(slot)
+	}
+}
+
+func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
+	a.peersMu.Lock()
+	ok := a.peers[slot.id] == slot && slot.ctx.Err() == nil && slot.peer == nil
+	if ok {
+		slot.peer = ps
+		a.hadPeer = true
+	}
+	a.peersMu.Unlock()
+	if !ok {
+		ps.shutdown()
+	}
+	return ok
+}
+
+func (a *Agent) hangup(env signalingEnvelope) {
+	a.peersMu.Lock()
+	slot := a.peers[env.From]
+	a.peersMu.Unlock()
+	if slot != nil && slot.session == env.SessionID {
+		a.retirePeer(slot)
+	}
+}
+
+func (a *Agent) retirePeer(slot *peerSlot) {
+	a.peersMu.Lock()
+	if a.peers[slot.id] != slot {
+		a.peersMu.Unlock()
+		return
+	}
+	delete(a.peers, slot.id)
+	ps := slot.peer
+	a.peersMu.Unlock()
+	slot.cancel()
+	if ps != nil {
+		ps.shutdown()
+	}
+	// A replacement can arrive while capture is draining. Check again before
+	// changing machine-wide input, mute or lock state.
+	a.peersMu.Lock()
+	defer a.peersMu.Unlock()
+	if len(a.peers) == 0 && a.hadPeer {
+		a.hadPeer = false
+		ResetInputState()
+		if a.cfg.PrivacyScreen {
+			a.mute.end()
+		}
+		if a.cfg.LockOnDisconnect {
+			LockWorkstation()
+		}
+	}
+}
+
+func (a *Agent) handleRemoteICE(env signalingEnvelope) {
+	var c webrtc.ICECandidateInit
+	if json.Unmarshal(env.Payload, &c) != nil {
+		return
+	}
+	a.peersMu.Lock()
+	slot := a.peers[env.From]
+	if slot == nil || slot.session != env.SessionID || slot.kind != "rtc.offer" {
+		a.peersMu.Unlock()
+		return
+	}
+	pc := slot.ice
+	if pc == nil && len(slot.candidates) < 64 {
+		slot.candidates = append(slot.candidates, c)
+	}
+	a.peersMu.Unlock()
+	if pc != nil {
+		_ = pc.AddICECandidate(c)
+	}
+}
+func (a *Agent) enableICE(slot *peerSlot, pc *webrtc.PeerConnection) {
+	a.peersMu.Lock()
+	if a.peers[slot.id] != slot {
+		a.peersMu.Unlock()
+		return
+	}
+	slot.ice = pc
+	candidates := slot.candidates
+	slot.candidates = nil
+	a.peersMu.Unlock()
+	for _, c := range candidates {
+		_ = pc.AddICECandidate(c)
+	}
+}

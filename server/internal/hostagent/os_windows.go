@@ -3,6 +3,7 @@
 package hostagent
 
 import (
+	"runtime"
 	"syscall"
 	"unicode/utf16"
 	"unsafe"
@@ -18,11 +19,14 @@ var (
 	procGetSystemMetrics    = user32.NewProc("GetSystemMetrics")
 	procEnumDisplaySettings = user32.NewProc("EnumDisplaySettingsW")
 	procLoadCursorW         = user32.NewProc("LoadCursorW")
+	procCreateWindowExW     = user32.NewProc("CreateWindowExW")
+	procDestroyWindow       = user32.NewProc("DestroyWindow")
 	procOpenClipboard       = user32.NewProc("OpenClipboard")
 	procCloseClipboard      = user32.NewProc("CloseClipboard")
 	procEmptyClipboard      = user32.NewProc("EmptyClipboard")
 	procGetClipboardData    = user32.NewProc("GetClipboardData")
 	procSetClipboardData    = user32.NewProc("SetClipboardData")
+	procGlobalSize          = kernel32.NewProc("GlobalSize")
 	procGlobalAlloc         = kernel32.NewProc("GlobalAlloc")
 	procGlobalFree          = kernel32.NewProc("GlobalFree")
 	procGlobalLock          = kernel32.NewProc("GlobalLock")
@@ -172,28 +176,6 @@ func InjectMouseRelative(dx, dy int) {
 	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 }
 
-func InjectMouseAbsolute(nx, ny float64) {
-	if nx < 0 {
-		nx = 0
-	} else if nx > 1 {
-		nx = 1
-	}
-	if ny < 0 {
-		ny = 0
-	} else if ny > 1 {
-		ny = 1
-	}
-	in := mouseInputStruct{
-		Type: inputMouse,
-		Mi: mouseInput{
-			Dx:      int32(nx * 65535),
-			Dy:      int32(ny * 65535),
-			DwFlags: mouseEventMove | mouseEventAbsolute,
-		},
-	}
-	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
-}
-
 func InjectMouseButton(button int, down bool) {
 	var flags uint32
 	switch button {
@@ -257,8 +239,6 @@ func LockWorkstation() {
 
 func ResetInputState() {}
 
-func SetLocalAudioMuted(_ bool) {}
-
 func CurrentCursorShape() string {
 	ci := cursorInfo{CbSize: uint32(unsafe.Sizeof(cursorInfo{}))}
 	r1, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci)))
@@ -293,11 +273,33 @@ func CurrentCursorShape() string {
 	}
 }
 
+// EnumDisplayDevices reports the display adapter, which can differ from the
+// encoding GPU on a hybrid notebook.
+func displayGPU() string {
+	enum := user32.NewProc("EnumDisplayDevicesW")
+	var d struct {
+		Size        uint32
+		Name        [32]uint16
+		Description [128]uint16
+		Flags       uint32
+		ID, Key     [128]uint16
+	}
+	for i := uintptr(0); ; i++ {
+		d.Size = uint32(unsafe.Sizeof(d))
+		if ok, _, _ := enum.Call(0, i, uintptr(unsafe.Pointer(&d)), 0); ok == 0 {
+			return ""
+		}
+		if d.Flags&4 != 0 {
+			return syscall.UTF16ToString(d.Description[:])
+		}
+	}
+}
+
 func PrimaryScreenInfo() (int, int) {
 	w, _, _ := procGetSystemMetrics.Call(0)
 	h, _, _ := procGetSystemMetrics.Call(1)
 	if w == 0 || h == 0 {
-		return 1920, 1080
+		return 0, 0
 	}
 	return int(w), int(h)
 }
@@ -310,7 +312,7 @@ func PrimaryRefreshRate() int {
 	if r != 0 && dm.DmDisplayFrequency >= 30 && dm.DmDisplayFrequency <= 500 {
 		return int(dm.DmDisplayFrequency)
 	}
-	return 60
+	return 0
 }
 
 // PrimaryDisplayOrientation returns Windows DMDO_* orientation (0=0, 1=90, 2=180, 3=270).
@@ -329,20 +331,6 @@ func SetVirtualDisplay(_ bool, _, _, _ int) uint32 {
 	return 0
 }
 
-func ListDisplays() []DisplayInfo {
-	w, h := PrimaryScreenInfo()
-	return []DisplayInfo{{
-		ID:          1,
-		Name:        "主显示器",
-		Width:       w,
-		Height:      h,
-		RefreshRate: PrimaryRefreshRate(),
-		IsMain:      true,
-	}}
-}
-
-func SetActiveDisplay(_ uint32) {}
-
 const (
 	cfUnicodeText = 13
 	gmemMoveable  = 0x0002
@@ -353,11 +341,20 @@ func WriteClipboardText(text string) {
 	if err != nil || len(u16) == 0 {
 		return
 	}
-	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	// EmptyClipboard needs a real owner for the following SetClipboardData.
+	class, _ := syscall.UTF16PtrFromString("STATIC")
+	const hwndMessage = ^uintptr(2)
+	hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(class)), 0, 0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
+	if hwnd == 0 {
+		return
+	}
+	defer procDestroyWindow.Call(hwnd)
+	if r, _, _ := procOpenClipboard.Call(hwnd); r == 0 {
 		return
 	}
 	defer procCloseClipboard.Call()
-	procEmptyClipboard.Call()
 
 	byteLen := uintptr(len(u16) * 2)
 	hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, byteLen)
@@ -373,6 +370,10 @@ func WriteClipboardText(text string) {
 	copy(dst, u16)
 	procGlobalUnlock.Call(hMem)
 
+	if ok, _, _ := procEmptyClipboard.Call(); ok == 0 {
+		procGlobalFree.Call(hMem)
+		return
+	}
 	// Ownership transfers to the system on success; free only on failure.
 	if r, _, _ := procSetClipboardData.Call(cfUnicodeText, hMem); r == 0 {
 		procGlobalFree.Call(hMem)
@@ -380,6 +381,8 @@ func WriteClipboardText(text string) {
 }
 
 func ReadClipboardText() string {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
 		return ""
 	}
@@ -395,7 +398,8 @@ func ReadClipboardText() string {
 	}
 	defer procGlobalUnlock.Call(hMem)
 
-	const maxChars = 256 * 1024
+	size, _, _ := procGlobalSize.Call(hMem)
+	maxChars := int(min(size/2, 256*1024))
 	u16 := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), maxChars)
 	n := 0
 	for n < maxChars && u16[n] != 0 {

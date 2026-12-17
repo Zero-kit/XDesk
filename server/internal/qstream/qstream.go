@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"xdesk/server/internal/stream"
 
 	"github.com/pion/stun/v3"
 	"github.com/quic-go/quic-go"
@@ -34,6 +35,7 @@ const (
 	MsgAuthOK = 0x02
 	MsgCtrl   = 0x03
 	MsgInput  = 0x04
+	MsgOpus   = 0x05
 )
 
 func QUICConfig() *quic.Config {
@@ -263,12 +265,24 @@ type HostConn struct {
 	onInput    func([]byte)
 	onClose    func()
 
+	audioSeq  atomic.Uint32
 	streamMu  sync.Mutex
 	curStream quic.SendStream
 
 	ctx        context.Context
 	cancel     context.CancelFunc
 	closedOnce sync.Once
+}
+
+// Cancel blocked stream I/O as well as stream creation during authentication.
+func exchangeAuth(ctx context.Context, stream quic.Stream, exchange func() error) error {
+	stop := context.AfterFunc(ctx, func() { stream.CancelRead(1); stream.CancelWrite(1) })
+	defer stop()
+	err := exchange()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 func AcceptHost(
@@ -291,13 +305,21 @@ func AcceptHost(
 			_ = conn.CloseWithError(1, "auth timeout")
 			continue
 		}
-		msgType, tok, err := ReadFramed(stream, 4096)
+		err = exchangeAuth(authCtx, stream, func() error {
+			msgType, tok, err := ReadFramed(stream, 4096)
+			if err != nil {
+				return err
+			}
+			if msgType != MsgAuth || subtle.ConstantTimeCompare(tok, []byte(expectedToken)) != 1 {
+				return errors.New("unauthorized")
+			}
+			return WriteFramed(stream, MsgAuthOK, nil)
+		})
 		authCancel()
-		if err != nil || msgType != MsgAuth || subtle.ConstantTimeCompare(tok, []byte(expectedToken)) != 1 {
+		if err != nil {
 			_ = conn.CloseWithError(1, "unauthorized")
 			continue
 		}
-		_ = WriteFramed(stream, MsgAuthOK, nil)
 
 		hCtx, hCancel := context.WithCancel(context.Background())
 		hc := &HostConn{
@@ -317,7 +339,12 @@ func AcceptHost(
 	}
 }
 
+const MaxVideoFrameSize = stream.MaxVideoFrameSize
+
 func (hc *HostConn) WriteVideoFrame(annexB []byte, isHEVC bool) error {
+	if len(annexB) > MaxVideoFrameSize {
+		return fmt.Errorf("video frame exceeds %d bytes", MaxVideoFrameSize)
+	}
 	if len(annexB) == 0 {
 		return nil
 	}
@@ -412,19 +439,23 @@ func (hc *HostConn) datagramReadLoop() {
 }
 
 func (hc *HostConn) Close() {
+	notify := false
 	hc.closedOnce.Do(func() {
+		notify = true
 		hc.cancel()
+		// Unblock a flow-controlled Write before waiting for streamMu.
+		_ = hc.conn.CloseWithError(0, "closed")
 		hc.streamMu.Lock()
 		if hc.curStream != nil {
 			hc.curStream.CancelWrite(0)
 			hc.curStream = nil
 		}
 		hc.streamMu.Unlock()
-		_ = hc.conn.CloseWithError(0, "closed")
-		if hc.onClose != nil {
-			hc.onClose()
-		}
 	})
+	// Peer teardown may call Close again. Never invoke it under sync.Once.
+	if notify && hc.onClose != nil {
+		hc.onClose()
+	}
 }
 
 type ClientConn struct {
@@ -449,6 +480,7 @@ func DialHappyEyeballs(
 	endpoints []string,
 	certSHA256, authToken string,
 	onVideo func(frame []byte, codec string),
+	onAudio func(uint16, []byte),
 	onCtrl func([]byte),
 	onDisconnect func(error),
 ) (*ClientConn, error) {
@@ -466,7 +498,7 @@ func DialHappyEyeballs(
 		conn quic.Connection
 		err  error
 	}
-	ch := make(chan dialRes, len(endpoints))
+	ch := make(chan dialRes)
 	var valid int
 	for _, ep := range endpoints {
 		ep = strings.TrimSpace(ep)
@@ -476,14 +508,12 @@ func DialHappyEyeballs(
 		valid++
 		go func(addr string) {
 			c, err := quic.DialAddr(dialCtx, addr, tlsCfg, qCfg)
-			if err != nil {
-				ch <- dialRes{err: err}
-				return
-			}
 			select {
-			case ch <- dialRes{conn: c}:
-			default:
-				_ = c.CloseWithError(0, "superseded")
+			case ch <- dialRes{conn: c, err: err}:
+			case <-dialCtx.Done():
+				if c != nil {
+					_ = c.CloseWithError(0, "superseded")
+				}
 			}
 		}(ep)
 	}
@@ -520,21 +550,26 @@ func DialHappyEyeballs(
 		return nil, lastErr
 	}
 
-	stream, err := winner.OpenStreamSync(ctx)
+	authCtx, cancelAuth := context.WithTimeout(ctx, 4*time.Second)
+	defer cancelAuth()
+	stream, err := winner.OpenStreamSync(authCtx)
+	if err == nil {
+		err = exchangeAuth(authCtx, stream, func() error {
+			if err := WriteFramed(stream, MsgAuth, []byte(authToken)); err != nil {
+				return err
+			}
+			msgType, _, err := ReadFramed(stream, 4096)
+			if err != nil {
+				return err
+			}
+			if msgType != MsgAuthOK {
+				return errors.New("auth rejected")
+			}
+			return nil
+		})
+	}
 	if err != nil {
-		_ = winner.CloseWithError(1, "open ctrl stream failed")
-		return nil, err
-	}
-	if err := WriteFramed(stream, MsgAuth, []byte(authToken)); err != nil {
-		_ = winner.CloseWithError(1, "send auth failed")
-		return nil, err
-	}
-	msgType, _, err := ReadFramed(stream, 4096)
-	if err != nil || msgType != MsgAuthOK {
-		_ = winner.CloseWithError(1, "auth rejected")
-		if err == nil {
-			err = errors.New("auth rejected")
-		}
+		_ = winner.CloseWithError(1, "auth failed")
 		return nil, err
 	}
 
@@ -550,6 +585,9 @@ func DialHappyEyeballs(
 	}
 	go cc.ctrlReadLoop()
 	go cc.acceptVideoLoop()
+	if onAudio != nil {
+		go cc.receiveAudio(onAudio)
+	}
 	return cc, nil
 }
 
@@ -608,7 +646,7 @@ func (cc *ClientConn) acceptVideoLoop() {
 
 func (cc *ClientConn) readVideoStream(id uint64, stream quic.ReceiveStream) {
 	for {
-		codecByte, frame, err := ReadFramed(stream, 8*1024*1024)
+		codecByte, frame, err := ReadFramed(stream, MaxVideoFrameSize)
 		if err != nil {
 			return
 		}
@@ -650,4 +688,85 @@ func (cc *ClientConn) Close() {
 		cc.activeMu.Unlock()
 		_ = cc.conn.CloseWithError(0, "closed")
 	})
+}
+
+// Opus travels independently of video GOP replacement and reliable control.
+// Late datagrams must not be decoded after a more recent Opus frame.
+const (
+	opusFirst = 0x06
+	opusLast  = 0x07
+)
+
+func (hc *HostConn) WriteAudio(opus []byte) error {
+	if len(opus) == 0 || len(opus) > 1275 {
+		return errors.New("invalid Opus packet size")
+	}
+	seq := hc.audioSeq.Add(1)
+	send := func(kind byte, data []byte) error {
+		pkt := make([]byte, 5+len(data))
+		pkt[0] = kind
+		binary.BigEndian.PutUint32(pkt[1:], seq)
+		copy(pkt[5:], data)
+		return hc.conn.SendDatagram(pkt)
+	}
+	err := send(MsgOpus, opus)
+	var oversized *quic.DatagramTooLargeError
+	if !errors.As(err, &oversized) {
+		return err
+	}
+	// At most 638 bytes per half, well below QUIC's minimum path MTU.
+	half := len(opus) / 2
+	if err = send(opusFirst, opus[:half]); err != nil {
+		return err
+	}
+	return send(opusLast, opus[half:])
+}
+
+type audioParts struct {
+	seq         uint32
+	first, last []byte
+}
+type audioAssembler [8]audioParts
+
+func (a *audioAssembler) accept(pkt []byte) (uint16, []byte) {
+	if len(pkt) <= 5 || len(pkt) > 1280 {
+		return 0, nil
+	}
+	seq := binary.BigEndian.Uint32(pkt[1:])
+	if pkt[0] == MsgOpus {
+		return uint16(seq), pkt[5:]
+	}
+	if (pkt[0] != opusFirst && pkt[0] != opusLast) || len(pkt) > 643 {
+		return 0, nil
+	}
+	slot := &a[seq%8]
+	if slot.seq != seq {
+		*slot = audioParts{seq: seq}
+	}
+	if pkt[0] == opusFirst {
+		slot.first = pkt[5:]
+	} else {
+		slot.last = pkt[5:]
+	}
+	if slot.first == nil || slot.last == nil {
+		return 0, nil
+	}
+	data := append(slot.first, slot.last...)
+	*slot = audioParts{}
+	if len(data) > 1275 {
+		return 0, nil
+	}
+	return uint16(seq), data
+}
+func (cc *ClientConn) receiveAudio(play func(uint16, []byte)) {
+	var parts audioAssembler
+	for {
+		pkt, err := cc.conn.ReceiveDatagram(cc.ctx)
+		if err != nil {
+			return
+		}
+		if seq, data := parts.accept(pkt); data != nil {
+			play(seq, data)
+		}
+	}
 }

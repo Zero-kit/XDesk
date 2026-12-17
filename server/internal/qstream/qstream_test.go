@@ -35,19 +35,22 @@ func TestQUICHostViewerRoundTrip(t *testing.T) {
 
 	hostCtrlCh := make(chan []byte, 8)
 	hostInputCh := make(chan []byte, 8)
+	registered := make(chan *HostConn, 1)
+	closed := make(chan struct{})
 	hostAccepted := make(chan *HostConn, 1)
 	go func() {
 		hc, err := AcceptHost(
 			ctx, ln, "secret-token",
 			func(b []byte) { hostCtrlCh <- b },
 			func(b []byte) { hostInputCh <- b },
-			nil,
+			func() { (<-registered).Close(); close(closed) },
 		)
 		if err == nil {
 			hostAccepted <- hc
 		}
 	}()
 
+	audioCh := make(chan []byte, 2)
 	videoCh := make(chan []byte, 8)
 	clientCtrlCh := make(chan []byte, 8)
 	addr := udpConn.LocalAddr().String()
@@ -59,6 +62,7 @@ func TestQUICHostViewerRoundTrip(t *testing.T) {
 		func(frame []byte, codec string) {
 			videoCh <- append([]byte(codec+":"), frame...)
 		},
+		func(_ uint16, b []byte) { audioCh <- b },
 		func(b []byte) { clientCtrlCh <- b },
 		nil,
 	)
@@ -68,6 +72,7 @@ func TestQUICHostViewerRoundTrip(t *testing.T) {
 	defer cc.Close()
 
 	hc := <-hostAccepted
+	registered <- hc
 	defer hc.Close()
 
 	// 1. Video IDR + P-frame + second IDR (new stream preempting old stream)
@@ -93,6 +98,17 @@ func TestQUICHostViewerRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected idr2: %x", got)
 	}
 
+	if err := hc.WriteAudio([]byte{1, 2, 3}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case pkt := <-audioCh:
+		if !bytes.Equal(pkt, []byte{1, 2, 3}) {
+			t.Fatal(pkt)
+		}
+	case <-ctx.Done():
+		t.Fatal("audio timeout")
+	}
 	// 2. Bidirectional control JSON
 	hc.SendCtrl([]byte(`{"type":"cursor.shape","shape":"pointer"}`))
 	if got := string(<-clientCtrlCh); got != `{"type":"cursor.shape","shape":"pointer"}` {
@@ -111,5 +127,93 @@ func TestQUICHostViewerRoundTrip(t *testing.T) {
 	}
 	if got := string(<-hostInputCh); got != `{"t":"ma","x":0.5,"y":0.25}` {
 		t.Fatalf("unexpected host input: %s", got)
+	}
+	cc.Close()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("remote close callback deadlocked reentering Close")
+	}
+
+}
+
+func TestAudioFragments(t *testing.T) {
+	var a audioAssembler
+	first := append([]byte{opusFirst, 0, 1, 0, 8}, bytes.Repeat([]byte{1}, 637)...)
+	last := append([]byte{opusLast, 0, 1, 0, 8}, bytes.Repeat([]byte{2}, 638)...)
+	if _, pkt := a.accept(last); pkt != nil {
+		t.Fatal("premature delivery")
+	}
+	if _, pkt := a.accept([]byte{opusFirst, 0, 1, 0, 9, 1}); pkt != nil {
+		t.Fatal("mixed fragments")
+	}
+	seq, pkt := a.accept(first)
+	if seq != 8 || len(pkt) != 1275 || pkt[636] != 1 || pkt[637] != 2 {
+		t.Fatal(seq, len(pkt))
+	}
+}
+
+func TestVideoFrameBounds(t *testing.T) {
+	var buf bytes.Buffer
+	large := make([]byte, (8<<20)+1)
+	large[len(large)-1] = 99
+	if err := WriteFramed(&buf, CodecH264, large); err != nil {
+		t.Fatal(err)
+	}
+	_, got, err := ReadFramed(&buf, MaxVideoFrameSize)
+	if err != nil || !bytes.Equal(got, large) {
+		t.Fatal("large frame failed", err)
+	}
+	if _, _, err = ReadFramed(bytes.NewReader([]byte{1, 2, 0, 0, 1}), MaxVideoFrameSize); err == nil {
+		t.Fatal("oversized header accepted")
+	}
+}
+
+func TestCancelBlockedAuth(t *testing.T) {
+	cert, hash, err := GeneratePinnedCert()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := quic.ListenAddr("127.0.0.1:0", ServerTLSConfig(cert), QUICConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	started := make(chan struct{})
+	go func() {
+		c, err := ln.Accept(ctx)
+		if err != nil {
+			return
+		}
+		stream, err := c.AcceptStream(ctx)
+		if err != nil {
+			return
+		}
+		if _, _, err := ReadFramed(stream, 4096); err != nil {
+			return
+		}
+		close(started)
+		<-c.Context().Done()
+	}()
+	result := make(chan error, 1)
+	go func() {
+		_, err := DialHappyEyeballs(ctx, []string{ln.Addr().String()}, hash, "token", nil, nil, nil, nil)
+		result <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("auth never started")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if err != context.Canceled {
+			t.Fatalf("auth result %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("auth read blocked after cancel")
 	}
 }

@@ -286,6 +286,7 @@ export class SignalingSocket {
     };
 
     ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
       try {
         const msg = JSON.parse(ev.data as string) as SignalingEnvelope;
         this.listeners.forEach((fn) => fn(msg));
@@ -295,7 +296,8 @@ export class SignalingSocket {
     };
 
     ws.onclose = () => {
-      if (this.ws === ws) this.ws = null;
+      if (this.ws !== ws) return;
+      this.ws = null;
       if (!this.closedByUser) {
         const delay = Math.min(30000, 2500 * Math.pow(2, this.reconnectAttempt));
         this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 4);

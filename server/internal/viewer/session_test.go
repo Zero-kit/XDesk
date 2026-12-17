@@ -7,19 +7,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/opus"
 	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 func TestPionToPionMouseDataChannels(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	pcm := make(chan int, 8)
 	sess := NewSession(Config{
-		DeviceID:   "host_test",
-		DeviceName: "TestHost",
-		Quality:    "original",
-		FPSCap:     60,
-	}, Callbacks{})
+		AudioEnabled:     true,
+		ClipboardEnabled: true,
+		DeviceID:         "host_test",
+		DeviceName:       "TestHost",
+		Quality:          "eco",
+		FPSCap:           120,
+	}, Callbacks{OnPCM: func(data []int16) { pcm <- len(data) }})
 	sess.ctx, sess.cancel = context.WithCancel(ctx)
 	defer sess.cancel()
 
@@ -46,8 +51,11 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 		t.Fatalf("AddTrack video: %v", err)
 	}
 	audioTrack, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus}, "audio", "xdesk-stream")
-	if err == nil {
-		_, _ = hostPC.AddTrack(audioTrack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = hostPC.AddTrack(audioTrack); err != nil {
+		t.Fatal(err)
 	}
 
 	var mu sync.Mutex
@@ -118,13 +126,51 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 		}
 	}
 
+	enc, err := opus.NewEncoder(opus.WithChannels(2), opus.WithSampleRate(48000), opus.WithBitrate(96000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := make([]byte, 1275)
+	n, err := enc.Encode(make([]byte, 3840), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendAudio := func() {
+		if err := audioTrack.WriteSample(media.Sample{Data: raw[:n], Duration: 20 * time.Millisecond}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case size := <-pcm:
+			if size != 1920 {
+				t.Fatal(size)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("no decoded WebRTC PCM")
+		}
+	}
+	sendAudio()
+	sess.SetAudio(false)
+	if size := <-pcm; size != 0 {
+		t.Fatal("audio was not flushed")
+	}
+	sess.audio.packet(raw[:n])
+	if len(pcm) != 0 {
+		t.Fatal("muted audio reached player")
+	}
+	sess.SetAudio(true)
+	sendAudio()
+
 	go sess.mouseMoveLoop()
 	sess.SendMouseAbs(0.42, 0.73)
 	sess.SendMouseButton(0, true, 0.42, 0.73)
 
-	var seenMA, seenMB bool
+	if !sess.SendClipboard("测试文本") {
+		t.Fatal("clipboard send failed")
+	}
+	sess.SendStreamPrefs("", 144)
+	var initial, changed, seenMA, seenMB, seenClipboard bool
 	waitDeadline := time.After(3 * time.Second)
-	for !(seenMA && seenMB) {
+	for !(initial && changed && seenMA && seenMB && seenClipboard) {
 		select {
 		case raw := <-gotInput:
 			var pkt map[string]any
@@ -135,9 +181,110 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 			var pkt map[string]any
 			if json.Unmarshal([]byte(raw), &pkt) == nil && pkt["type"] == "mb" {
 				seenMB = true
+			} else if pkt["type"] == "clipboard.text" && pkt["text"] == "测试文本" {
+				seenClipboard = true
+			} else if pkt["type"] == "stream.prefs" && pkt["quality"] == "eco" && pkt["bitrate_kbps"] == float64(5000) {
+				if pkt["audio_enabled"] != true {
+					t.Fatal("audio preference lost", pkt)
+				}
+				initial = initial || pkt["fps_cap"] == float64(120)
+				changed = changed || pkt["fps_cap"] == float64(144)
 			}
 		case <-waitDeadline:
-			t.Fatalf("timed out waiting for input packets: seenMA=%v seenMB=%v", seenMA, seenMB)
+			t.Fatalf("timed out waiting for input packets: seenMA=%v seenMB=%v clipboard=%v", seenMA, seenMB, seenClipboard)
 		}
+	}
+}
+
+func TestClipboardReceive(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		var received []string
+		s := NewSession(Config{ClipboardEnabled: enabled}, Callbacks{OnClipboard: func(text string) { received = append(received, text) }})
+		s.handleControlText([]byte(`{"type":"clipboard.text","text":"远端文本"}`))
+		s.handleControlText([]byte(`{"type":"clipboard.text","text":""}`))
+		if (enabled && (len(received) != 1 || received[0] != "远端文本")) || (!enabled && len(received) != 0) {
+			t.Fatalf("enabled=%v received=%v", enabled, received)
+		}
+	}
+}
+
+func TestStreamStateFollowsHost(t *testing.T) {
+	var q, backend, display string
+	var limit, rate int
+	s := NewSession(Config{Quality: "original", FPSCap: 144}, Callbacks{
+		OnStreamState: func(quality string, fps, bitrate int, pipeline string) {
+			q, limit, rate, backend = quality, fps, bitrate, pipeline
+		},
+		OnDisplay: func(d string) { display = d },
+	})
+	s.SendStreamPrefs("eco", 120)
+	if q != "" || limit != 0 {
+		t.Fatal("unconfirmed request shown as applied")
+	}
+	s.handleControlText([]byte(`{"type":"stream.state","quality":"eco","fps_cap":60,"bitrate_kbps":5000,"pipeline":"DXGI+MFT"}`))
+	s.handleControlText([]byte(`{"type":"displays.list","active_id":3,"displays":[{"id":1,"name":"A"},{"id":3,"name":"B"}]}`))
+	if q != "eco" || limit != 60 || rate != 5000 || backend != "DXGI+MFT" || display != "B" {
+		t.Fatalf("incorrect state %s %d %d %s %s", q, limit, rate, backend, display)
+	}
+	s.handleControlText([]byte(`{"type":"stream.state"}`))
+	if q != "" || limit != 0 || backend != "" {
+		t.Fatal("stale state after reset")
+	}
+}
+
+func TestReconnectRejectsOldCallbacks(t *testing.T) {
+	s := NewSession(Config{}, Callbacks{OnDisplay: func(string) {}})
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	defer s.cancel()
+	old := s.attempt.Load()
+	s.handleControlText([]byte(`{"type":"displays.list","active_id":4,"displays":[{"id":3},{"id":4}]}`))
+	if s.nextDisplay.Load() != 3 {
+		t.Fatal("display wrap")
+	}
+	s.resetAttempt()
+	if s.nextDisplay.Load() != 0 {
+		t.Fatal("stale display")
+	}
+	next := s.attempt.Load()
+	if next.id == old.id || next.token == old.token {
+		t.Fatal("attempt credentials reused")
+	}
+	s.reconnectAttempt(old, "stale")
+	s.startWSRelay(old)
+	s.handleQUICAnswer(old, nil)
+	if s.getMode() != "p2p" || len(s.reconnectCh) != 0 || next.decided.Load() {
+		t.Fatal("old callbacks changed new attempt")
+	}
+	s.reconnectAttempt(next, "current")
+	if len(s.reconnectCh) != 1 {
+		t.Fatal("live callback ignored")
+	}
+}
+
+func TestQUICAudioNegotiation(t *testing.T) {
+	if supportsQUICAudio(true, false) || !supportsQUICAudio(false, false) || !supportsQUICAudio(true, true) {
+		t.Fatal("incorrect audio negotiation")
+	}
+	s := NewSession(Config{AudioEnabled: false}, Callbacks{OnPCM: func([]int16) {}})
+	s.attempt.Load().legacyAudio.Store(true)
+	s.transportMode = "quic"
+	s.SetAudio(true)
+	if len(s.reconnectCh) != 1 {
+		t.Fatal("enabling audio on legacy QUIC must renegotiate")
+	}
+}
+
+func TestOfferPrecedesLocalICE(t *testing.T) {
+	a := newAttempt()
+	var sent []string
+	send := func(m signalingMsg) { sent = append(sent, m.Type) }
+	a.sendRTC(signalingMsg{Type: "rtc.ice"}, send)
+	if len(sent) != 0 {
+		t.Fatal("ICE sent before offer")
+	}
+	a.sendRTC(signalingMsg{Type: "rtc.offer"}, send)
+	a.sendRTC(signalingMsg{Type: "rtc.ice"}, send)
+	if len(sent) != 3 || sent[0] != "rtc.offer" || sent[1] != "rtc.ice" || sent[2] != "rtc.ice" || len(a.localICE) != 0 {
+		t.Fatal(sent)
 	}
 }

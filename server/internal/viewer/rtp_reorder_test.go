@@ -218,3 +218,26 @@ func TestRTPReorderDropsLateTailOfSkippedFrame(t *testing.T) {
 		t.Fatalf("unexpected TS=2 frame bytes: got %x want %x", frames[0], want)
 	}
 }
+
+func TestLargeRTPKeyframeAcrossSequenceWrap(t *testing.T) {
+	a := newRTPFrameAssembler(false, 30*time.Millisecond)
+	data := make([]byte, 1100)
+	const count = 8000
+	now := time.Now()
+	for i := 0; i < count; i++ {
+		header := byte(5)
+		if i == 0 {
+			header |= 0x80
+		}
+		if i == count-1 {
+			header |= 0x40
+		}
+		frames, pli := a.Push(makeFUA(uint16(63000+i), 42, i == count-1, 0x7c, header, data...), now)
+		if pli {
+			t.Fatalf("spurious PLI at fragment %d", i)
+		}
+		if i == count-1 && (len(frames) != 1 || len(frames[0]) != count*len(data)+5) {
+			t.Fatal("incomplete frame")
+		}
+	}
+}

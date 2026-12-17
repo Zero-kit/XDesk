@@ -157,7 +157,7 @@ flowchart LR
 ## 6. 技术栈与推荐目录结构
 
 ### 核心技术选型
-- **服务端**：Go 1.23+、`gorilla/websocket` / `coder/websocket`、SQLite（`modernc.org/sqlite` 纯 Go 免 CGO）、`embed` 内嵌前端、`coturn`（Docker Compose 编排）。
+- **服务端**：Go 1.24+、`gorilla/websocket` / `coder/websocket`、SQLite（`modernc.org/sqlite` 纯 Go 免 CGO）、`embed` 内嵌前端、`coturn`（Docker Compose 编排）。
 - **共享前端**：React 18 + TypeScript + Vite + **shadcn/ui + Tailwind CSS**（现代极简风格，支持明亮 / 暗黑自动跟随系统与手动切换；全屏串流悬浮 HUD 保持深色半透明毛玻璃）。
 - **桌面同安装包**：Tauri v2（Rust 核心 + WebView2/WKWebView/WebKitGTK），Windows 侧使用 `windows-rs` + `webrtc-rs`（或 `libdatachannel` FFI）+ NVENC/AMF/QSV 硬编。
 

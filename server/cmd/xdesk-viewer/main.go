@@ -21,8 +21,8 @@ func main() {
 	token := flag.String("token", os.Getenv("XDESK_TOKEN"), "Auth JWT token (prefer XDESK_TOKEN env var)")
 	deviceID := flag.String("device-id", "", "Target host device ID")
 	deviceName := flag.String("device-name", "Remote Desktop", "Target host display name")
-	quality := flag.String("quality", "original", "Stream quality preset (original|balanced|eco)")
-	fps := flag.Int("fps", 60, "Target FPS cap")
+	quality := flag.String("quality", "", "Stream quality preset (original|balanced|eco)")
+	fps := flag.Int("fps", 0, "Target FPS cap")
 	flag.Parse()
 
 	if strings.TrimSpace(*token) == "" || strings.TrimSpace(*deviceID) == "" {
@@ -34,13 +34,20 @@ func main() {
 	defer cancel()
 
 	sess := viewer.NewSession(viewer.Config{
-		ServerURL:  *serverURL,
-		Token:      *token,
-		DeviceID:   *deviceID,
-		DeviceName: *deviceName,
-		Quality:    *quality,
-		FPSCap:     *fps,
+		WaitForPresentation: true,
+		ServerURL:           *serverURL,
+		AudioEnabled:        os.Getenv("XDESK_AUDIO") == "1",
+		ClipboardEnabled:    os.Getenv("XDESK_CLIPBOARD") == "1",
+		Token:               *token,
+		DeviceID:            *deviceID,
+		DeviceName:          *deviceName,
+		Quality:             *quality,
+		FPSCap:              *fps,
 	}, viewer.Callbacks{
+		OnPCM:         viewer.PlayNativePCM,
+		OnClipboard:   viewer.SetNativeClipboard,
+		OnStreamState: viewer.SetNativeStreamState,
+		OnDisplay:     viewer.SetNativeDisplay,
 		OnVideoFrame: func(annexB []byte, codec string) {
 			viewer.EnqueueNativeFrame(annexB, codec == "H.265")
 		},
@@ -69,7 +76,7 @@ func main() {
 		}
 	}()
 
-	title := fmt.Sprintf("XDesk — %s (原生硬解)", *deviceName)
+	title := fmt.Sprintf("XDesk — %s", *deviceName)
 	viewer.RunNativeUI(title, sess)
 	sess.Close()
 }

@@ -1,0 +1,175 @@
+package hostagent
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"xdesk/server/internal/stream"
+)
+
+const packetPrefix = "XDESK-"
+
+// With dup_frames=0 an Annex B stream may stop at the last slice indefinitely.
+// Read the muxer's packet sizes from stderr to deliver that slice immediately.
+// Never infer packet boundaries from pipe reads, which may split a large IDR.
+func readVideoPacket(stats *bufio.Scanner, video io.Reader) ([]byte, error) {
+	var diagnostic string
+	for stats.Scan() {
+		line := stats.Text()
+		_, size, ok := strings.Cut(line, packetPrefix)
+		if !ok {
+			if len(line) > 0 {
+				diagnostic = line
+			}
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(size))
+		if err != nil || n <= 0 || n > stream.MaxVideoFrameSize {
+			return nil, fmt.Errorf("invalid encoded packet size %q", size)
+		}
+		data := make([]byte, n)
+		if _, err = io.ReadFull(video, data); err != nil {
+			return nil, err
+		}
+		return data, nil
+	}
+	if err := stats.Err(); err != nil {
+		return nil, err
+	}
+	if diagnostic != "" {
+		return nil, fmt.Errorf("ffmpeg: %s", diagnostic)
+	}
+	return nil, io.EOF
+}
+
+type ffmpegHWCandidate struct {
+	name   string
+	isHEVC bool
+	args   []string
+}
+
+func buildFFmpegEncoderArgs(gopStr, brStr, bufStr string, isHEVC bool) (
+	amfArgs func(string) []string,
+	amfMinArgs func(string) []string,
+	nvencArgs func(string) []string,
+	qsvArgs func([]string, string) []string,
+) {
+	codecPrefix := "h264"
+	outFmt := "h264"
+	if isHEVC {
+		codecPrefix = "hevc"
+		outFmt = "hevc"
+	}
+
+	amfArgs = func(filterExpr string) []string {
+		args := []string{
+			"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+			"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+			"-filter_complex", filterExpr,
+			"-c:v", codecPrefix + "_amf", "-usage", "ultralowlatency", "-quality", "speed",
+			"-rc", "vbr_peak", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+			"-g", gopStr,
+		}
+		if !isHEVC {
+			args = append(args, "-bf", "0", "-aud", "1")
+		}
+		return append(args, "-header_insertion_mode", "gop", "-f", outFmt, "pipe:1")
+	}
+
+	amfMinArgs = func(filterExpr string) []string {
+		return []string{
+			"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+			"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+			"-filter_complex", filterExpr,
+			"-c:v", codecPrefix + "_amf", "-rc", "cbr",
+			"-b:v", brStr, "-g", gopStr,
+			"-f", outFmt, "pipe:1",
+		}
+	}
+
+	nvencArgs = func(filterExpr string) []string {
+		return []string{
+			"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+			"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+			"-filter_complex", filterExpr,
+			"-c:v", codecPrefix + "_nvenc", "-preset", "p1", "-tune", "ull",
+			"-rc", "vbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+			"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-aud", "1",
+			"-f", outFmt, "pipe:1",
+		}
+	}
+
+	qsvArgs = func(hwInit []string, filterExpr string) []string {
+		args := []string{"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin"}
+		args = append(args, hwInit...)
+		args = append(args,
+			"-filter_complex", filterExpr,
+			"-c:v", codecPrefix+"_qsv", "-preset", "veryfast", "-async_depth", "1",
+			"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+			"-g", gopStr, "-bf", "0", "-aud", "1",
+			"-f", outFmt, "pipe:1",
+		)
+		return args
+	}
+
+	return amfArgs, amfMinArgs, nvencArgs, qsvArgs
+}
+
+func buildZeroCopyCodecCandidates(gopStr, brStr, bufStr, grab string, isHEVC bool) []ffmpegHWCandidate {
+	codecPrefix := "h264"
+	if isHEVC {
+		codecPrefix = "hevc"
+	}
+	amfArgs, amfMinArgs, nvencArgs, qsvArgs := buildFFmpegEncoderArgs(gopStr, brStr, bufStr, isHEVC)
+
+	cands := []ffmpegHWCandidate{
+		{name: "ddagrab+" + codecPrefix + "_amf", isHEVC: isHEVC, args: amfArgs(grab)},
+		{name: "ddagrab+" + codecPrefix + "_amf_min", isHEVC: isHEVC, args: amfMinArgs(grab)},
+	}
+	cands = append(cands,
+		ffmpegHWCandidate{name: "ddagrab+" + codecPrefix + "_nvenc", isHEVC: isHEVC, args: nvencArgs(grab)},
+		ffmpegHWCandidate{
+			name:   "ddagrab+" + codecPrefix + "_qsv",
+			isHEVC: isHEVC,
+			args: qsvArgs(
+				[]string{"-init_hw_device", "d3d11va=d3d", "-init_hw_device", "qsv=qs@d3d", "-filter_hw_device", "d3d"},
+				grab+",hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12:async_depth=1",
+			),
+		},
+	)
+	return cands
+}
+
+func buildWindowsFFmpegCandidates(fps, bitrateKbps int, preferHEVC bool) []ffmpegHWCandidate {
+	return windowsCandidatesForOutput(fps, bitrateKbps, preferHEVC, 0, 0)
+}
+func windowsCandidatesForOutput(fps, bitrateKbps int, preferHEVC bool, adapter, output int) []ffmpegHWCandidate {
+	fpsStr := strconv.Itoa(fps)
+	gopStr := strconv.Itoa(fps)
+	brStr := strconv.Itoa(bitrateKbps) + "k"
+	bufStr := strconv.Itoa(bitrateKbps*2) + "k"
+	grab := fmt.Sprintf("ddagrab=output_idx=%d:framerate=%s:draw_mouse=0:dup_frames=0", output, fpsStr)
+
+	var all []ffmpegHWCandidate
+	if preferHEVC {
+		all = append(all, buildZeroCopyCodecCandidates(gopStr, brStr, bufStr, grab, true)...)
+	}
+	all = append(all, buildZeroCopyCodecCandidates(gopStr, brStr, bufStr, grab, false)...)
+	for i := range all {
+		args := all[i].args
+		for j, arg := range args {
+			if strings.HasPrefix(arg, "d3d11va=") {
+				args[j] = arg + ":" + strconv.Itoa(adapter)
+			}
+			if arg == "-c:v" {
+				all[i].args = append(args[:j:j], "-fps_mode", "vfr", "-force_key_frames", idleKeyframes,
+					"-flush_packets", "1", "-stats_mux_pre", "pipe:2", "-stats_mux_pre_fmt", packetPrefix+"{size}")
+				all[i].args = append(all[i].args, args[j:]...)
+				break
+			}
+		}
+	}
+	return all
+}

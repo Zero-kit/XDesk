@@ -126,18 +126,41 @@ pub fn apply_auto_start(enabled: bool) {
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
-        const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        const TASK_NAME: &str = "XDesk";
+
+        // Remove legacy HKCU Run entry since requireAdministrator binaries are blocked there.
+        let _ = Command::new("reg")
+            .args(["delete", RUN_KEY, "/v", TASK_NAME, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+
         if enabled {
             if let Ok(exe) = std::env::current_exe() {
-                let val = format!("\"{}\"", exe.to_string_lossy());
-                let _ = Command::new("reg")
-                    .args(["add", KEY, "/v", "XDesk", "/t", "REG_SZ", "/d", &val, "/f"])
+                let tr = format!("\"{}\"", exe.to_string_lossy());
+                let _ = Command::new("schtasks")
+                    .args([
+                        "/Create",
+                        "/TN",
+                        TASK_NAME,
+                        "/SC",
+                        "ONLOGON",
+                        "/RL",
+                        "HIGHEST",
+                        "/TR",
+                        &tr,
+                        "/F",
+                    ])
+                    .creation_flags(CREATE_NO_WINDOW)
                     .status();
             }
         } else {
-            let _ = Command::new("reg")
-                .args(["delete", KEY, "/v", "XDesk", "/f"])
+            let _ = Command::new("schtasks")
+                .args(["/Delete", "/TN", TASK_NAME, "/F"])
+                .creation_flags(CREATE_NO_WINDOW)
                 .status();
         }
     }

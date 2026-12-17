@@ -1403,8 +1403,7 @@ func (s *Session) statsLoop() {
 			rates, pipeline, rtt := s.hostRates, s.pipeline, s.rtt
 			s.modeMu.RUnlock()
 			audioBytes := s.audio.bytes.Swap(0)
-			total += uint64(bytes) + audioBytes
-			received, missing := s.audio.received.Swap(0), s.audio.missing.Swap(0)
+			_, _ = s.audio.received.Swap(0), s.audio.missing.Swap(0)
 			s.modeMu.Lock()
 			s.pingAt = time.Now()
 			stamp := s.pingAt.UnixMilli()
@@ -1412,22 +1411,22 @@ func (s *Session) statsLoop() {
 			s.modeMu.Unlock()
 			s.sendControlPacket(map[string]any{"type": "relay.ping", "ts": stamp})
 			if s.cb.OnStats != nil {
-				statsLine := fmt.Sprintf("%s · %.0f FPS · 视频 %s · %s", modeLabel, float64(frames)/dt, rate, codec)
-				if dropped := s.droppedFrames.Load(); dropped > 0 {
-					statsLine = fmt.Sprintf("%s · 丢帧:%d", statsLine, dropped)
+				statsLine := modeLabel + rtt
+				statsLine += fmt.Sprintf(" · %.0f FPS · %s", float64(frames)/dt, rate)
+				if codec != "" {
+					statsLine += " · " + codec
 				}
-				statsLine += fmt.Sprintf(" · 媒体 %.1f kbps · 累计 %.2f MiB", float64(uint64(bytes)+audioBytes)*8/dt/1000, float64(total)/(1<<20)) + rates + rtt
-				if s.audio.on() {
-					statsLine += fmt.Sprintf(" · 音频 %.1f kbps", float64(audioBytes)*8/dt/1000)
-					if received+missing > 0 {
-						statsLine += fmt.Sprintf(" · 音频丢包 %.1f%%", float64(missing)*100/float64(received+missing))
-					}
-				} else {
+				if dropped := s.droppedFrames.Load(); dropped > 0 {
+					statsLine += fmt.Sprintf(" · 丢帧:%d", dropped)
+				}
+				if strings.Contains(rates, "远端音频不可用") {
+					statsLine += " · 远端音频不可用"
+				} else if !s.audio.on() {
 					statsLine += " · 静音"
 				}
-				if pipeline != "" {
-					statsLine += " · " + pipeline
-				}
+				_ = pipeline
+				_ = audioBytes
+				_ = total
 				s.cb.OnStats(statsLine)
 			}
 		}

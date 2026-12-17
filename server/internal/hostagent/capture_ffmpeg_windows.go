@@ -47,8 +47,9 @@ func (b *boundedStderr) String() string {
 }
 
 type ffmpegHWCandidate struct {
-	name string
-	args []string
+	name   string
+	isHEVC bool
+	args   []string
 }
 
 func findWindowsFFmpeg() string {
@@ -74,7 +75,115 @@ func findWindowsFFmpeg() string {
 	return ""
 }
 
-func buildWindowsFFmpegCandidates(fps, bitrateKbps int) []ffmpegHWCandidate {
+func buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, rotFilter string, isHEVC bool) []ffmpegHWCandidate {
+	codecPrefix := "h264"
+	outFmt := "h264"
+	if isHEVC {
+		codecPrefix = "hevc"
+		outFmt = "hevc"
+	}
+
+	amfArgs := func(filterExpr string) []string {
+		args := []string{
+			"-hide_banner", "-loglevel", "warning",
+			"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
+			"-filter_complex", filterExpr,
+			"-c:v", codecPrefix + "_amf", "-usage", "ultralowlatency", "-quality", "speed",
+			"-rc", "cbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+			"-g", gopStr,
+		}
+		if !isHEVC {
+			args = append(args, "-bf", "0")
+		}
+		return append(args, "-header_insertion_mode", "gop", "-aud", "1", "-f", outFmt, "pipe:1")
+	}
+
+	nvencArgs := func(filterExpr string) []string {
+		return []string{
+			"-hide_banner", "-loglevel", "warning",
+			"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
+			"-filter_complex", filterExpr,
+			"-c:v", codecPrefix + "_nvenc", "-preset", "p1", "-tune", "ull",
+			"-rc", "cbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+			"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-repeat_headers", "1", "-aud", "1",
+			"-f", outFmt, "pipe:1",
+		}
+	}
+
+	qsvArgs := func(hwInit []string, filterExpr string) []string {
+		args := []string{"-hide_banner", "-loglevel", "warning"}
+		args = append(args, hwInit...)
+		args = append(args,
+			"-filter_complex", filterExpr,
+			"-c:v", codecPrefix + "_qsv", "-preset", "veryfast",
+			"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+			"-g", gopStr, "-bf", "0", "-aud", "1",
+			"-f", outFmt, "pipe:1",
+		)
+		return args
+	}
+
+	if rotFilter != "" {
+		grabRot := fmt.Sprintf("%s,hwdownload,format=bgra,%s,format=nv12", grab, rotFilter)
+		cands := []ffmpegHWCandidate{
+			{name: "ddagrab+rot+" + codecPrefix + "_amf", isHEVC: isHEVC, args: amfArgs(grabRot)},
+			{name: "ddagrab+rot+" + codecPrefix + "_nvenc", isHEVC: isHEVC, args: nvencArgs(grabRot)},
+			{
+				name:   "ddagrab+rot+" + codecPrefix + "_qsv",
+				isHEVC: isHEVC,
+				args:   qsvArgs([]string{"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va"}, grabRot),
+			},
+		}
+		if !isHEVC {
+			cands = append(cands, ffmpegHWCandidate{
+				name:   "ddagrab+rot+h264_mf",
+				isHEVC: false,
+				args: []string{
+					"-hide_banner", "-loglevel", "warning",
+					"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
+					"-filter_complex", grabRot,
+					"-c:v", "h264_mf", "-rate_control", "cbr",
+					"-b:v", brStr, "-g", gopStr,
+					"-f", "h264", "pipe:1",
+				},
+			})
+		}
+		return cands
+	}
+
+	grabSW := grab + ",hwdownload,format=bgra,format=nv12"
+	cands := []ffmpegHWCandidate{
+		{name: "ddagrab+" + codecPrefix + "_amf", isHEVC: isHEVC, args: amfArgs(grab)},
+		{name: "ddagrab+" + codecPrefix + "_nvenc", isHEVC: isHEVC, args: nvencArgs(grab)},
+		{
+			name:   "ddagrab+" + codecPrefix + "_qsv",
+			isHEVC: isHEVC,
+			args: qsvArgs(
+				[]string{"-init_hw_device", "d3d11va=d3d", "-init_hw_device", "qsv=qs@d3d", "-filter_hw_device", "qs"},
+				grab+",hwmap=derive_device=qsv,format=qsv",
+			),
+		},
+		{name: "ddagrab+hwdownload+" + codecPrefix + "_amf", isHEVC: isHEVC, args: amfArgs(grabSW)},
+		{name: "ddagrab+hwdownload+" + codecPrefix + "_nvenc", isHEVC: isHEVC, args: nvencArgs(grabSW)},
+	}
+	if !isHEVC {
+		cands = append(cands, ffmpegHWCandidate{
+			name:   "ddagrab+hwdownload+h264_mf",
+			isHEVC: false,
+			args: []string{
+				"-hide_banner", "-loglevel", "warning",
+				"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
+				"-filter_complex", grabSW,
+				"-c:v", "h264_mf", "-rate_control", "cbr",
+				"-b:v", brStr, "-g", gopStr,
+				"-f", "h264", "pipe:1",
+			},
+		})
+	}
+	return cands
+}
+
+func buildWindowsFFmpegCandidates(fps, bitrateKbps int, preferHEVC bool) []ffmpegHWCandidate {
 	fpsStr := strconv.Itoa(fps)
 	gopStr := strconv.Itoa(fps)
 	brStr := strconv.Itoa(bitrateKbps) + "k"
@@ -91,133 +200,12 @@ func buildWindowsFFmpegCandidates(fps, bitrateKbps int) []ffmpegHWCandidate {
 		rotFilter = "transpose=1"
 	}
 
-	if rotFilter != "" {
-		grabRot := fmt.Sprintf("%s,hwdownload,format=bgra,%s,format=nv12", grab, rotFilter)
-		return []ffmpegHWCandidate{
-			{
-				name: "ddagrab+rot+h264_amf",
-				args: []string{
-					"-hide_banner", "-loglevel", "warning",
-					"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
-					"-filter_complex", grabRot,
-					"-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed",
-					"-rc", "cbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-					"-g", gopStr, "-bf", "0", "-header_insertion_mode", "gop", "-aud", "1",
-					"-f", "h264", "pipe:1",
-				},
-			},
-			{
-				name: "ddagrab+rot+h264_nvenc",
-				args: []string{
-					"-hide_banner", "-loglevel", "warning",
-					"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
-					"-filter_complex", grabRot,
-					"-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull",
-					"-rc", "cbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-					"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-repeat_headers", "1", "-aud", "1",
-					"-f", "h264", "pipe:1",
-				},
-			},
-			{
-				name: "ddagrab+rot+h264_qsv",
-				args: []string{
-					"-hide_banner", "-loglevel", "warning",
-					"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
-					"-filter_complex", grabRot,
-					"-c:v", "h264_qsv", "-preset", "veryfast",
-					"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-					"-g", gopStr, "-bf", "0", "-aud", "1",
-					"-f", "h264", "pipe:1",
-				},
-			},
-			{
-				name: "ddagrab+rot+h264_mf",
-				args: []string{
-					"-hide_banner", "-loglevel", "warning",
-					"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
-					"-filter_complex", grabRot,
-					"-c:v", "h264_mf", "-rate_control", "cbr",
-					"-b:v", brStr, "-g", gopStr,
-					"-f", "h264", "pipe:1",
-				},
-			},
-		}
+	var all []ffmpegHWCandidate
+	if preferHEVC {
+		all = append(all, buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, rotFilter, true)...)
 	}
-
-	grabSW := grab + ",hwdownload,format=bgra,format=nv12"
-	return []ffmpegHWCandidate{
-		{
-			name: "ddagrab+h264_amf",
-			args: []string{
-				"-hide_banner", "-loglevel", "warning",
-				"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
-				"-filter_complex", grab,
-				"-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed",
-				"-rc", "cbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-				"-g", gopStr, "-bf", "0", "-header_insertion_mode", "gop", "-aud", "1",
-				"-f", "h264", "pipe:1",
-			},
-		},
-		{
-			name: "ddagrab+h264_nvenc",
-			args: []string{
-				"-hide_banner", "-loglevel", "warning",
-				"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
-				"-filter_complex", grab,
-				"-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull",
-				"-rc", "cbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-				"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-repeat_headers", "1", "-aud", "1",
-				"-f", "h264", "pipe:1",
-			},
-		},
-		{
-			name: "ddagrab+h264_qsv",
-			args: []string{
-				"-hide_banner", "-loglevel", "warning",
-				"-init_hw_device", "d3d11va=d3d", "-init_hw_device", "qsv=qs@d3d", "-filter_hw_device", "qs",
-				"-filter_complex", grab + ",hwmap=derive_device=qsv,format=qsv",
-				"-c:v", "h264_qsv", "-preset", "veryfast",
-				"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-				"-g", gopStr, "-bf", "0", "-aud", "1",
-				"-f", "h264", "pipe:1",
-			},
-		},
-		{
-			name: "ddagrab+hwdownload+h264_amf",
-			args: []string{
-				"-hide_banner", "-loglevel", "warning",
-				"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
-				"-filter_complex", grabSW,
-				"-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed",
-				"-rc", "cbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-				"-g", gopStr, "-bf", "0", "-header_insertion_mode", "gop", "-aud", "1",
-				"-f", "h264", "pipe:1",
-			},
-		},
-		{
-			name: "ddagrab+hwdownload+h264_nvenc",
-			args: []string{
-				"-hide_banner", "-loglevel", "warning",
-				"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
-				"-filter_complex", grabSW,
-				"-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull",
-				"-rc", "cbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-				"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-repeat_headers", "1", "-aud", "1",
-				"-f", "h264", "pipe:1",
-			},
-		},
-		{
-			name: "ddagrab+hwdownload+h264_mf",
-			args: []string{
-				"-hide_banner", "-loglevel", "warning",
-				"-init_hw_device", "d3d11va", "-filter_hw_device", "d3d11va",
-				"-filter_complex", grabSW,
-				"-c:v", "h264_mf", "-rate_control", "cbr",
-				"-b:v", brStr, "-g", gopStr,
-				"-f", "h264", "pipe:1",
-			},
-		},
-	}
+	all = append(all, buildCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab, rotFilter, false)...)
+	return all
 }
 
 func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitrateKbps int) error {
@@ -226,8 +214,13 @@ func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitr
 		return errors.New("ffmpeg.exe not found")
 	}
 
+	preferHEVC := false
+	if cw, ok := track.(CodecAwareSampleWriter); ok && cw.PreferHEVC() {
+		preferHEVC = true
+	}
+
 	var lastErr error
-	for _, cand := range buildWindowsFFmpegCandidates(fps, bitrateKbps) {
+	for _, cand := range buildWindowsFFmpegCandidates(fps, bitrateKbps, preferHEVC) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -303,19 +296,22 @@ func runWindowsFFmpegCandidate(
 	}
 
 	log.Printf("[capture] started FFmpeg GPU pipeline %s at %dfps %dkbps", cand.name, fps, bitrateKbps)
+	if cw, ok := track.(CodecAwareSampleWriter); ok {
+		cw.SetActiveCodec(cand.isHEVC)
+	}
 	ReportCaptureStatus("ok", fmt.Sprintf("FFmpeg(%s) %dfps", cand.name, fps))
 
 	frameDur := time.Second / time.Duration(fps)
 	pending := make([]byte, 0, 512*1024)
 	pending = append(pending, firstChunk[:initRes.n]...)
-	pending = flushCompleteNALUs(pending, track, frameDur)
+	pending = flushCompleteNALUsCodec(pending, track, frameDur, cand.isHEVC)
 
 	chunk := make([]byte, 64*1024)
 	for {
 		n, readErr := reader.Read(chunk)
 		if n > 0 {
 			pending = append(pending, chunk[:n]...)
-			pending = flushCompleteNALUs(pending, track, frameDur)
+			pending = flushCompleteNALUsCodec(pending, track, frameDur, cand.isHEVC)
 		}
 		if readErr != nil {
 			_ = cmd.Wait()

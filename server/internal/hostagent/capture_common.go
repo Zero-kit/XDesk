@@ -19,6 +19,13 @@ type SampleWriter interface {
 	WriteSample(s media.Sample) error
 }
 
+// CodecAwareSampleWriter is implemented by transports (e.g. QUIC) that can switch between H.264 and H.265 dynamically.
+type CodecAwareSampleWriter interface {
+	SampleWriter
+	PreferHEVC() bool
+	SetActiveCodec(isHEVC bool)
+}
+
 // DisplayInfo describes an active host monitor or virtual display.
 type DisplayInfo struct {
 	ID          uint32 `json:"id"`
@@ -113,6 +120,10 @@ func startFFmpegCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 }
 
 func flushCompleteNALUs(buf []byte, track SampleWriter, dur time.Duration) []byte {
+	return flushCompleteNALUsCodec(buf, track, dur, false)
+}
+
+func flushCompleteNALUsCodec(buf []byte, track SampleWriter, dur time.Duration, isHEVC bool) []byte {
 	lastSC := lastStartCodeIndex(buf)
 	if lastSC <= 0 {
 		return buf
@@ -134,17 +145,30 @@ func flushCompleteNALUs(buf []byte, track SampleWriter, dur time.Duration) []byt
 		if len(nalu) == 0 {
 			continue
 		}
-		nt := nalu[0] & 0x1F
-		if nt == 9 && len(au) > 0 {
+		var isAUD, isNonVCL, isVCL, isFirstSlice bool
+		if isHEVC {
+			nt := (nalu[0] >> 1) & 0x3F
+			isAUD = nt == 35
+			isNonVCL = nt == 32 || nt == 33 || nt == 34 || nt == 39
+			isVCL = nt <= 21
+			isFirstSlice = len(nalu) > 2 && (nalu[2]&0x80) != 0
+		} else {
+			nt := nalu[0] & 0x1F
+			isAUD = nt == 9
+			isNonVCL = nt == 6 || nt == 7 || nt == 8
+			isVCL = nt >= 1 && nt <= 5
+			isFirstSlice = len(nalu) > 1 && (nalu[1]&0x80) != 0
+		}
+		if isAUD && len(au) > 0 {
 			flushAU()
-		} else if (nt == 6 || nt == 7 || nt == 8) && hasVCL {
+		} else if isNonVCL && hasVCL {
 			flushAU()
-		} else if nt >= 1 && nt <= 5 && hasVCL && len(nalu) > 1 && (nalu[1]&0x80) != 0 {
+		} else if isVCL && hasVCL && isFirstSlice {
 			flushAU()
 		}
 		au = append(au, 0x00, 0x00, 0x00, 0x01)
 		au = append(au, nalu...)
-		if nt >= 1 && nt <= 5 {
+		if isVCL {
 			hasVCL = true
 		}
 	}

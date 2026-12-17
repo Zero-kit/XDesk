@@ -170,6 +170,12 @@ impl HostProcessManager {
     pub fn stop(&self) {
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
+                #[cfg(target_os = "windows")]
+                {
+                    let mut tk = Command::new("taskkill");
+                    tk.creation_flags(CREATE_NO_WINDOW);
+                    let _ = tk.args(["/F", "/T", "/PID", &child.id().to_string()]).status();
+                }
                 let _ = child.kill();
                 let _ = child.wait();
             }

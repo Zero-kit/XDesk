@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,10 +17,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/qstream"
+
 	"github.com/gorilla/websocket"
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
+	"github.com/quic-go/quic-go"
 )
 
 type Config struct {
@@ -58,6 +62,8 @@ type peerSession struct {
 	relayWS           *websocket.Conn
 	relayCtrlCh       chan []byte
 	relayMediaCh      chan []byte
+	quicConn          *qstream.HostConn
+	quicClose         func()
 	videoTrack        SampleWriter
 	audioTrack        SampleWriter
 	rootCtx           context.Context
@@ -88,6 +94,18 @@ func ReportCaptureStatus(status, detail string) {
 	if fn != nil {
 		fn(status, detail)
 	}
+}
+
+type quicSampleWriter struct {
+	hc     *qstream.HostConn
+	isHEVC bool
+}
+
+func (w *quicSampleWriter) WriteSample(s media.Sample) error {
+	if w.hc == nil || len(s.Data) == 0 {
+		return nil
+	}
+	return w.hc.WriteVideoFrame(s.Data, w.isHEVC)
 }
 
 type wsSampleWriter struct {
@@ -408,6 +426,8 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 			log.Printf("[host] signaling ready, waiting for controller connections")
 		case "rtc.offer":
 			go a.handleOffer(ctx, env)
+		case "quic.offer":
+			go a.handleQUICOffer(ctx, env)
 		case "relay.request":
 			go a.handleRelayRequest(ctx, env)
 		case "rtc.ice":
@@ -679,6 +699,118 @@ func (a *Agent) handleRelayRequest(rootCtx context.Context, env signalingEnvelop
 	}
 }
 
+func (a *Agent) handleQUICOffer(rootCtx context.Context, env signalingEnvelope) {
+	if env.From == "" {
+		return
+	}
+	a.closePeer(env.From)
+
+	var req struct {
+		AuthToken string `json:"auth_token"`
+	}
+	_ = json.Unmarshal(env.Payload, &req)
+	if req.AuthToken == "" {
+		return
+	}
+
+	cert, certHash, err := qstream.GeneratePinnedCert()
+	if err != nil {
+		log.Printf("[quic] cert gen failed: %v", err)
+		return
+	}
+
+	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: 0})
+	if err != nil {
+		log.Printf("[quic] ListenUDP failed: %v", err)
+		return
+	}
+
+	var stunURLs []string
+	for _, srv := range a.iceServers {
+		for _, u := range srv.URLs {
+			if strings.HasPrefix(strings.ToLower(u), "stun:") {
+				stunURLs = append(stunURLs, u)
+			}
+		}
+	}
+	endpoints := qstream.DiscoverEndpoints(udpConn, stunURLs)
+
+	tr := &quic.Transport{Conn: udpConn}
+	ln, err := tr.Listen(qstream.ServerTLSConfig(cert), qstream.QUICConfig())
+	if err != nil {
+		_ = tr.Close()
+		_ = udpConn.Close()
+		log.Printf("[quic] Listen failed: %v", err)
+		return
+	}
+
+	var cleanOnce sync.Once
+	cleanup := func() {
+		cleanOnce.Do(func() {
+			_ = ln.Close()
+			_ = tr.Close()
+			_ = udpConn.Close()
+		})
+	}
+
+	ansPayload, _ := json.Marshal(map[string]any{
+		"endpoints":   endpoints,
+		"cert_sha256": certHash,
+		"auth_token":  req.AuthToken,
+	})
+	a.sendWS(signalingEnvelope{
+		Type:      "quic.answer",
+		To:        env.From,
+		SessionID: env.SessionID,
+		Payload:   ansPayload,
+	})
+
+	sessCtx, cancel := context.WithCancel(rootCtx)
+	ps := &peerSession{
+		cancel:    cancel,
+		rootCtx:   sessCtx,
+		quicClose: cleanup,
+	}
+
+	acceptCtx, acceptCancel := context.WithTimeout(sessCtx, 8*time.Second)
+	hc, err := qstream.AcceptHost(
+		acceptCtx,
+		ln,
+		req.AuthToken,
+		func(data []byte) { a.handleControlPacket(ps, data) },
+		func(data []byte) { handleInputPacket(data) },
+		func() { a.closePeer(env.From) },
+	)
+	acceptCancel()
+	if err != nil {
+		cancel()
+		cleanup()
+		return
+	}
+
+	ps.quicConn = hc
+	ps.videoTrack = &quicSampleWriter{hc: hc}
+
+	a.peersMu.Lock()
+	if existing := a.peers[env.From]; existing != nil {
+		a.peersMu.Unlock()
+		hc.Close()
+		cleanup()
+		cancel()
+		return
+	}
+	a.peers[env.From] = ps
+	a.peersMu.Unlock()
+
+	log.Printf("[quic] host connected peer=%s endpoints=%v", env.From, endpoints)
+	a.sendDisplayList(ps)
+	if a.cfg.PrivacyScreen {
+		SetLocalAudioMuted(true)
+	}
+	a.switchDisplay(ps, 0)
+	go a.runSmartMouseLoop(sessCtx, ps)
+}
+
 func (a *Agent) closePeer(peerID string) {
 	a.peersMu.Lock()
 	ps := a.peers[peerID]
@@ -711,6 +843,12 @@ func (a *Agent) closePeer(peerID string) {
 		if ps.relayWS != nil {
 			_ = ps.relayWS.Close()
 		}
+		if ps.quicConn != nil {
+			ps.quicConn.Close()
+		}
+		if ps.quicClose != nil {
+			ps.quicClose()
+		}
 		SetActiveDisplay(0)
 		if remaining == 0 {
 			setCaptureStatusReporter(nil)
@@ -726,6 +864,10 @@ func (a *Agent) closePeer(peerID string) {
 }
 
 func (a *Agent) sendCtrlJSON(ps *peerSession, payload []byte) {
+	if ps.quicConn != nil {
+		ps.quicConn.SendCtrl(payload)
+		return
+	}
 	if ps.relayCtrlCh != nil {
 		pkt := make([]byte, 1+len(payload))
 		pkt[0] = 0x03
@@ -937,6 +1079,8 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		}
 	case "display.select":
 		a.switchDisplay(ps, pkt.DisplayID)
+	case "keyframe.req":
+		RequestScreenKeyframe()
 	case "key":
 		if pkt.VK > 0 {
 			InjectKey(pkt.VK, pkt.Down)

@@ -341,7 +341,7 @@ func (s *Store) GetDevice(userID, deviceID string) (Device, error) {
 
 func (s *Store) ListDevices(userID string) ([]Device, error) {
 	rows, err := s.db.Query(
-		`SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, last_seen_at FROM devices WHERE user_id = ? ORDER BY last_seen_at DESC`,
+		`SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, last_seen_at FROM devices WHERE user_id = ? ORDER BY id ASC`,
 		userID,
 	)
 	if err != nil {

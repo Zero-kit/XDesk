@@ -1,0 +1,72 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"runtime"
+	"strings"
+	"syscall"
+
+	"xdesk/server/internal/viewer"
+)
+
+func main() {
+	runtime.LockOSThread()
+
+	serverURL := flag.String("server", "http://localhost:8080", "XDesk server base URL")
+	token := flag.String("token", "", "Auth JWT token")
+	deviceID := flag.String("device-id", "", "Target host device ID")
+	deviceName := flag.String("device-name", "Remote Desktop", "Target host display name")
+	quality := flag.String("quality", "original", "Stream quality preset (original|balanced|eco)")
+	fps := flag.Int("fps", 60, "Target FPS cap")
+	flag.Parse()
+
+	if strings.TrimSpace(*token) == "" || strings.TrimSpace(*deviceID) == "" {
+		fmt.Fprintln(os.Stderr, "usage: xdesk-viewer --server <url> --token <jwt> --device-id <id>")
+		os.Exit(2)
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+
+	sess := viewer.NewSession(viewer.Config{
+		ServerURL:  *serverURL,
+		Token:      *token,
+		DeviceID:   *deviceID,
+		DeviceName: *deviceName,
+		Quality:    *quality,
+		FPSCap:     *fps,
+	}, viewer.Callbacks{
+		OnVideoFrame: func(annexB []byte, codec string) {
+			viewer.EnqueueNativeFrame(annexB, codec == "H.265")
+		},
+		OnStatus: func(status string) {
+			viewer.SetNativeStatus(status, "\x00")
+		},
+		OnStats: func(statsLine string) {
+			viewer.SetNativeStatus("\x00", statsLine)
+		},
+		OnCursorShape: func(shape string) {
+			viewer.SetNativeCursorShape(shape)
+		},
+		OnError: func(msg string) {
+			log.Printf("[viewer] error: %s", msg)
+			viewer.SetNativeStatus("连接异常: "+msg, "\x00")
+		},
+	})
+
+	go func() {
+		if err := sess.Start(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("[viewer] session stopped: %v", err)
+			viewer.SetNativeStatus("连接已断开: "+err.Error(), "\x00")
+		}
+	}()
+
+	title := fmt.Sprintf("XDesk — %s (原生硬解)", *deviceName)
+	viewer.RunNativeUI(title, sess)
+	sess.Close()
+}

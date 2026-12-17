@@ -1,0 +1,220 @@
+package viewer
+
+import (
+	"bytes"
+	"testing"
+	"time"
+
+	"github.com/pion/rtp"
+)
+
+func makeFUA(seq uint16, ts uint32, marker bool, indicator, fuHdr byte, body ...byte) *rtp.Packet {
+	payload := append([]byte{indicator, fuHdr}, body...)
+	return &rtp.Packet{
+		Header: rtp.Header{
+			Version:        2,
+			SequenceNumber: seq,
+			Timestamp:      ts,
+			Marker:         marker,
+		},
+		Payload: payload,
+	}
+}
+
+func makeSingleNAL(seq uint16, ts uint32, marker bool, nal ...byte) *rtp.Packet {
+	return &rtp.Packet{
+		Header: rtp.Header{
+			Version:        2,
+			SequenceNumber: seq,
+			Timestamp:      ts,
+			Marker:         marker,
+		},
+		Payload: nal,
+	}
+}
+
+func TestRTPReorderInOrderMultiPacket(t *testing.T) {
+	asm := newRTPFrameAssembler(false, 30*time.Millisecond)
+	t0 := time.Unix(1000, 0)
+
+	frames, pli := asm.Push(makeFUA(10, 9000, false, 0x7C, 0x81, 0x11), t0)
+	if len(frames) != 0 || pli {
+		t.Fatalf("expected buffering on first fragment, got frames=%d pli=%v", len(frames), pli)
+	}
+	frames, pli = asm.Push(makeFUA(11, 9000, false, 0x7C, 0x01, 0x22), t0)
+	if len(frames) != 0 || pli {
+		t.Fatalf("expected buffering on middle fragment, got frames=%d pli=%v", len(frames), pli)
+	}
+	frames, pli = asm.Push(makeFUA(12, 9000, true, 0x7C, 0x41, 0x33), t0)
+	if pli || len(frames) != 1 {
+		t.Fatalf("expected 1 frame immediately with pli=false, got frames=%d pli=%v", len(frames), pli)
+	}
+	want := []byte{0x00, 0x00, 0x00, 0x01, 0x61, 0x11, 0x22, 0x33}
+	if !bytes.Equal(frames[0], want) {
+		t.Fatalf("unexpected frame bytes: got %x want %x", frames[0], want)
+	}
+	if asm.droppedFrames != 0 {
+		t.Fatalf("expected 0 dropped frames, got %d", asm.droppedFrames)
+	}
+}
+
+func TestRTPReorderOutOfOrderNACKRecovery(t *testing.T) {
+	asm := newRTPFrameAssembler(false, 30*time.Millisecond)
+	t0 := time.Unix(1000, 0)
+
+	frames, pli := asm.Push(makeFUA(100, 18000, false, 0x7C, 0x81, 0xAA), t0)
+	if len(frames) != 0 || pli {
+		t.Fatalf("unexpected output on seq 100")
+	}
+	frames, pli = asm.Push(makeFUA(102, 18000, true, 0x7C, 0x41, 0xCC), t0.Add(2*time.Millisecond))
+	if len(frames) != 0 || pli {
+		t.Fatalf("expected buffering on gap at seq 101, got frames=%d pli=%v", len(frames), pli)
+	}
+	frames, pli = asm.Push(makeFUA(101, 18000, false, 0x7C, 0x01, 0xBB), t0.Add(8*time.Millisecond))
+	if pli || len(frames) != 1 {
+		t.Fatalf("expected reordered frame on seq 101 arrival, got frames=%d pli=%v", len(frames), pli)
+	}
+	want := []byte{0x00, 0x00, 0x00, 0x01, 0x61, 0xAA, 0xBB, 0xCC}
+	if !bytes.Equal(frames[0], want) {
+		t.Fatalf("unexpected reordered frame: got %x want %x", frames[0], want)
+	}
+	if asm.droppedFrames != 0 {
+		t.Fatalf("expected 0 dropped frames, got %d", asm.droppedFrames)
+	}
+}
+
+func TestRTPReorderIgnoresLateDuplicate(t *testing.T) {
+	asm := newRTPFrameAssembler(false, 30*time.Millisecond)
+	t0 := time.Unix(1000, 0)
+
+	_, _ = asm.Push(makeFUA(100, 1000, false, 0x7C, 0x81, 0x01), t0)
+	_, _ = asm.Push(makeFUA(101, 1000, false, 0x7C, 0x01, 0x02), t0)
+	frames, _ := asm.Push(makeFUA(102, 1000, true, 0x7C, 0x41, 0x03), t0)
+	if len(frames) != 1 {
+		t.Fatalf("expected first frame")
+	}
+
+	// Late duplicate seq 99 should be ignored without affecting frame 2.
+	frames, pli := asm.Push(makeSingleNAL(99, 500, true, 0x61, 0x99), t0.Add(5*time.Millisecond))
+	if len(frames) != 0 || pli {
+		t.Fatalf("expected late duplicate ignored, got frames=%d pli=%v", len(frames), pli)
+	}
+
+	_, _ = asm.Push(makeFUA(103, 4000, false, 0x7C, 0x81, 0x0A), t0.Add(16*time.Millisecond))
+	frames, pli = asm.Push(makeFUA(104, 4000, true, 0x7C, 0x41, 0x0B), t0.Add(16*time.Millisecond))
+	if pli || len(frames) != 1 {
+		t.Fatalf("expected clean next frame, got frames=%d pli=%v", len(frames), pli)
+	}
+	want := []byte{0x00, 0x00, 0x00, 0x01, 0x61, 0x0A, 0x0B}
+	if !bytes.Equal(frames[0], want) {
+		t.Fatalf("unexpected frame bytes: got %x want %x", frames[0], want)
+	}
+}
+
+func TestRTPReorderPermanentLossSkipsAndRequestsPLI(t *testing.T) {
+	asm := newRTPFrameAssembler(false, 30*time.Millisecond)
+	t0 := time.Unix(1000, 0)
+
+	_, _ = asm.Push(makeFUA(200, 1, false, 0x7C, 0x81, 0x01), t0)
+	_, _ = asm.Push(makeFUA(202, 1, true, 0x7C, 0x41, 0x03), t0)
+
+	// After maxWait (35ms), seq 203 for TS=2 arrives: TS=1 should be dropped, PLI requested, TS=2 emitted.
+	frames, pli := asm.Push(makeSingleNAL(203, 2, true, 0x65, 0x88), t0.Add(35*time.Millisecond))
+	if !pli {
+		t.Fatalf("expected needPLI=true after permanent packet loss")
+	}
+	if len(frames) != 1 {
+		t.Fatalf("expected TS=2 frame emitted, got %d frames", len(frames))
+	}
+	want := []byte{0x00, 0x00, 0x00, 0x01, 0x65, 0x88}
+	if !bytes.Equal(frames[0], want) {
+		t.Fatalf("unexpected TS=2 frame: got %x want %x", frames[0], want)
+	}
+	if asm.droppedFrames != 1 {
+		t.Fatalf("expected 1 dropped frame, got %d", asm.droppedFrames)
+	}
+}
+
+func TestRTPReorderWraparound16Bit(t *testing.T) {
+	asm := newRTPFrameAssembler(false, 30*time.Millisecond)
+	t0 := time.Unix(1000, 0)
+
+	_, _ = asm.Push(makeFUA(65534, 9000, false, 0x7C, 0x81, 0x10), t0)
+	_, _ = asm.Push(makeFUA(0, 9000, false, 0x7C, 0x01, 0x30), t0.Add(1*time.Millisecond))
+	_, _ = asm.Push(makeFUA(1, 9000, true, 0x7C, 0x41, 0x40), t0.Add(1*time.Millisecond))
+	frames, pli := asm.Push(makeFUA(65535, 9000, false, 0x7C, 0x01, 0x20), t0.Add(3*time.Millisecond))
+	if pli || len(frames) != 1 {
+		t.Fatalf("expected wraparound frame emitted cleanly, got frames=%d pli=%v", len(frames), pli)
+	}
+	want := []byte{0x00, 0x00, 0x00, 0x01, 0x61, 0x10, 0x20, 0x30, 0x40}
+	if !bytes.Equal(frames[0], want) {
+		t.Fatalf("unexpected wraparound frame: got %x want %x", frames[0], want)
+	}
+}
+
+func TestRTPReorderLarge250PacketIDRNoPrematureDrop(t *testing.T) {
+	asm := newRTPFrameAssembler(false, 30*time.Millisecond)
+	t0 := time.Unix(1000, 0)
+
+	const total = 250
+	for i := 0; i < total; i++ {
+		if i == 10 {
+			continue
+		}
+		seq := uint16(1000 + i)
+		hdr := byte(0x05)
+		if i == 0 {
+			hdr = 0x85
+		} else if i == total-1 {
+			hdr = 0x45
+		}
+		frames, pli := asm.Push(makeFUA(seq, 90000, i == total-1, 0x7C, hdr, byte(i)), t0.Add(time.Duration(i/50)*time.Millisecond))
+		if len(frames) != 0 || pli {
+			t.Fatalf("expected buffering while waiting for packet 10 (at i=%d), got frames=%d pli=%v", i, len(frames), pli)
+		}
+	}
+
+	frames, pli := asm.Push(makeFUA(1010, 90000, false, 0x7C, 0x05, 10), t0.Add(8*time.Millisecond))
+	if pli || len(frames) != 1 {
+		t.Fatalf("expected 250-packet IDR assembled intact on packet 10 arrival, got frames=%d pli=%v", len(frames), pli)
+	}
+	if asm.droppedFrames != 0 {
+		t.Fatalf("expected 0 dropped frames, got %d", asm.droppedFrames)
+	}
+	if len(frames[0]) != 4+1+total {
+		t.Fatalf("unexpected assembled IDR length: got %d want %d", len(frames[0]), 4+1+total)
+	}
+}
+
+func TestRTPReorderDropsLateTailOfSkippedFrame(t *testing.T) {
+	asm := newRTPFrameAssembler(false, 30*time.Millisecond)
+	t0 := time.Unix(1000, 0)
+
+	// Baseline TS=0 completes cleanly -> expectedSeq is now 300.
+	_, _ = asm.Push(makeSingleNAL(299, 0, true, 0x61, 0x01), t0)
+
+	// Packet 300 (FU-A start) for TS=1 is lost; 301 (middle) arrives at t=0.
+	_, _ = asm.Push(makeFUA(301, 1, false, 0x7C, 0x01, 0xAA), t0)
+
+	// After maxWait, non-Marker start of TS=2 arrives at seq 310 -> TS=1 skipped, droppedTS recorded.
+	frames, pli := asm.Push(makeFUA(310, 2, false, 0x7C, 0x85, 0x11), t0.Add(35*time.Millisecond))
+	if !pli || len(frames) != 0 {
+		t.Fatalf("expected pli=true and TS=2 waiting for marker, got frames=%d pli=%v", len(frames), pli)
+	}
+
+	// Late tail packet 302 (Marker) for TS=1 arrives -> must be ignored and NOT emitted!
+	frames, _ = asm.Push(makeFUA(302, 1, true, 0x7C, 0x41, 0xBB), t0.Add(36*time.Millisecond))
+	if len(frames) != 0 {
+		t.Fatalf("expected late tail of skipped TS=1 frame suppressed, got %d frames", len(frames))
+	}
+
+	// Finish TS=2 -> emits cleanly.
+	frames, pli = asm.Push(makeFUA(311, 2, true, 0x7C, 0x45, 0x22), t0.Add(37*time.Millisecond))
+	if pli || len(frames) != 1 {
+		t.Fatalf("expected clean TS=2 frame, got frames=%d pli=%v", len(frames), pli)
+	}
+	want := []byte{0x00, 0x00, 0x00, 0x01, 0x65, 0x11, 0x22}
+	if !bytes.Equal(frames[0], want) {
+		t.Fatalf("unexpected TS=2 frame bytes: got %x want %x", frames[0], want)
+	}
+}

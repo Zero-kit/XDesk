@@ -85,10 +85,16 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [displays, setDisplays] = useState<RemoteDisplay[]>([]);
   const [activeDisplayId, setActiveDisplayId] = useState<number>(0);
   const [clipToast, setClipToast] = useState("");
+  const [hostPipeline, setHostPipeline] = useState("");
   const relAccumRef = useRef<{ dx: number; dy: number; timer: number }>({
     dx: 0,
     dy: 0,
     timer: 0,
+  });
+  const absMoveRef = useRef<{ x: number; y: number; raf: number }>({
+    x: 0.5,
+    y: 0.5,
+    raf: 0,
   });
   const [stats, setStats] = useState<{
     rttMs: number | null;
@@ -237,6 +243,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       if (pkt.type === "host.status" && pkt.status === "error" && pkt.error) {
         setClipToast(`被控端采集异常: ${pkt.error}`);
         setTimeout(() => setClipToast(""), 5000);
+      } else if (pkt.type === "host.status" && pkt.status === "ok" && pkt.error) {
+        const short = pkt.error.split(" | ")[0].trim();
+        setHostPipeline(short);
       } else if (pkt.type === "displays.list" && Array.isArray(pkt.displays)) {
         setDisplays(pkt.displays);
         if (typeof pkt.active_id === "number") {
@@ -251,6 +260,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         setVideoRotation(deg);
         videoRotationRef.current = deg;
       } else if (pkt.type === "clipboard.text" && pkt.text) {
+        const clipOff =
+          mode === "desktop"
+            ? prefs.desktopClipboardMode === "off"
+            : prefs.webClipboardMode === "off";
+        if (clipOff) return;
         lastRemoteClipHashRef.current = pkt.hash || (await sha256Text(pkt.text));
         await navigator.clipboard?.writeText(pkt.text).catch(() => {});
         setClipToast("已接收远端剪贴板");
@@ -468,6 +482,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         window.clearTimeout(relAccumRef.current.timer);
         relAccumRef.current.timer = 0;
       }
+      if (absMoveRef.current.raf) {
+        window.cancelAnimationFrame(absMoveRef.current.raf);
+        absMoveRef.current.raf = 0;
+      }
       socketRef.current?.send({
         type: "rtc.hangup",
         to: device.id,
@@ -555,8 +573,22 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         setNeedsLockGesture(false);
       }
     };
+    const localIsMac = /mac/i.test(navigator.userAgent);
+    const remoteIsMac = /mac|darwin/i.test(device.os || "");
+    const swapCmdCtrl = localIsMac !== remoteIsMac;
+    const clipOff =
+      mode === "desktop"
+        ? prefs.desktopClipboardMode === "off"
+        : prefs.webClipboardMode === "off";
     const sendKey = (code: string, down: boolean) => {
-      const vk = domCodeToWindowsVK(code);
+      let mappedCode = code;
+      if (swapCmdCtrl) {
+        if (code === "MetaLeft") mappedCode = "ControlLeft";
+        else if (code === "MetaRight") mappedCode = "ControlRight";
+        else if (code === "ControlLeft") mappedCode = "MetaLeft";
+        else if (code === "ControlRight") mappedCode = "MetaRight";
+      }
+      const vk = domCodeToWindowsVK(mappedCode);
       if (vk > 0) {
         sendCtrl(JSON.stringify({ type: "key", vk, down }));
       }
@@ -577,6 +609,25 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         e.preventDefault();
       }
       if (!e.repeat) {
+        if (!clipOff && (e.ctrlKey || e.metaKey) && e.code === "KeyV") {
+          void (async () => {
+            try {
+              const text = await navigator.clipboard?.readText();
+              if (text) {
+                const hash = await sha256Text(text);
+                if (hash !== lastRemoteClipHashRef.current) {
+                  lastRemoteClipHashRef.current = hash;
+                  sendCtrl(JSON.stringify({ type: "clipboard.text", text, hash }));
+                  await new Promise((r) => window.setTimeout(r, 25));
+                }
+              }
+            } catch {
+              // ignore when clipboard read permission is denied; paste event acts as fallback
+            }
+            sendKey(e.code, true);
+          })();
+          return;
+        }
         sendKey(e.code, true);
       }
     };
@@ -585,20 +636,27 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       sendKey(e.code, false);
     };
     const onPaste = async (e: ClipboardEvent) => {
-      if (connState !== "connected") return;
+      if (connState !== "connected" || clipOff) return;
       const text = e.clipboardData?.getData("text/plain");
       if (!text) return;
       const hash = await sha256Text(text);
       if (hash === lastRemoteClipHashRef.current) return;
       sendCtrl(JSON.stringify({ type: "clipboard.text", text, hash }));
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible" && connState === "connected") {
+        sendCtrl(JSON.stringify({ type: "keyframe.req" }));
+      }
+    };
 
     document.addEventListener("pointerlockchange", onLockChange);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("paste", onPaste);
     return () => {
       document.removeEventListener("pointerlockchange", onLockChange);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("paste", onPaste);
@@ -655,9 +713,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         sendInputRt(JSON.stringify({ t: "mr", dx: e.movementX, dy: e.movementY }));
         return;
       }
-      relAccumRef.current.dx += e.movementX;
-      relAccumRef.current.dy += e.movementY;
+      // Send the first delta immediately for crisp response, then coalesce rapid follow-ups.
       if (!relAccumRef.current.timer) {
+        if (e.movementX !== 0 || e.movementY !== 0) {
+          sendInputRt(JSON.stringify({ t: "mr", dx: e.movementX, dy: e.movementY }));
+        }
         relAccumRef.current.timer = window.setTimeout(() => {
           const dx = relAccumRef.current.dx;
           const dy = relAccumRef.current.dy;
@@ -668,10 +728,22 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
             sendInputRt(JSON.stringify({ t: "mr", dx, dy }));
           }
         }, aggMs);
+        return;
       }
+      relAccumRef.current.dx += e.movementX;
+      relAccumRef.current.dy += e.movementY;
     } else {
       const pt = getNormalizedVideoPoint(e.clientX, e.clientY);
-      sendInputRt(JSON.stringify({ t: "ma", x: pt.x, y: pt.y }));
+      absMoveRef.current.x = pt.x;
+      absMoveRef.current.y = pt.y;
+      if (!absMoveRef.current.raf) {
+        absMoveRef.current.raf = window.requestAnimationFrame(() => {
+          absMoveRef.current.raf = 0;
+          sendInputRt(
+            JSON.stringify({ t: "ma", x: absMoveRef.current.x, y: absMoveRef.current.y }),
+          );
+        });
+      }
     }
   };
 
@@ -900,7 +972,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
               className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-hud-border/50 text-hud-text text-[12px] font-medium"
             >
               <ClipboardCheck className="w-3.5 h-3.5" />
-              <span>{mode === "web" ? "同步剪贴板" : "剪贴板: 自动"}</span>
+              <span>同步剪贴板</span>
             </button>
 
             <button
@@ -1079,6 +1151,18 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
             {transportMode === "ws-relay" ? "WS中继 · " : "P2P · "}
             {stats.rttMs !== null ? `RTT ${stats.rttMs}ms · ` : ""}
             {stats.fps > 0 ? `${stats.fps} FPS` : "-- FPS"} · {stats.mbps} Mbps ·{" "}
+            {(() => {
+              const w =
+                transportMode === "ws-relay"
+                  ? canvasRef.current?.width || 0
+                  : videoRef.current?.videoWidth || 0;
+              const h =
+                transportMode === "ws-relay"
+                  ? canvasRef.current?.height || 0
+                  : videoRef.current?.videoHeight || 0;
+              return w > 0 && h > 0 ? `${w}×${h} · ` : "";
+            })()}
+            {hostPipeline ? `${hostPipeline} · ` : ""}
             {stats.codec} ·{" "}
             {`智能鼠标: ${
               smartMouse === "absolute"

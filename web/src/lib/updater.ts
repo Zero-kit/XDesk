@@ -123,7 +123,7 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
     semverCmp === 0 &&
     Number.isFinite(buildTimeMs) &&
     Number.isFinite(assetUpdatedMs) &&
-    assetUpdatedMs > buildTimeMs + 5 * 60 * 1000;
+    assetUpdatedMs > buildTimeMs + 30 * 60 * 1000;
 
   return {
     hasUpdate: Boolean(matched) && (semverCmp > 0 || isNewerSameTagBuild),

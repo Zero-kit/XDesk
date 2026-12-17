@@ -65,6 +65,9 @@ export class WSRelayPlayer {
   private frameCount = 0;
   private byteCount = 0;
   private statsTimer: number | null = null;
+  private pingTimer: number | null = null;
+  private lastRttMs: number | null = null;
+  private activeCodecLabel = "H.264";
 
   constructor(private opts: WSRelayPlayerOptions) {
     this.canvas = opts.canvas;
@@ -111,6 +114,10 @@ export class WSRelayPlayer {
     if (this.statsTimer !== null) {
       window.clearInterval(this.statsTimer);
       this.statsTimer = null;
+    }
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
     }
     if (this.ws) {
       this.ws.onopen = null;
@@ -172,6 +179,18 @@ export class WSRelayPlayer {
         this.handleAudioFrame(bytes.subarray(1));
       } else if (kind === 0x03) {
         const text = this.textDecoder.decode(bytes.subarray(1));
+        try {
+          const parsed = JSON.parse(text) as { type?: string; ts?: number };
+          if (parsed.type === "relay.pong" && typeof parsed.ts === "number") {
+            const rtt = Math.round(performance.now() - parsed.ts);
+            if (rtt >= 0 && rtt < 60000) {
+              this.lastRttMs = Math.max(1, rtt);
+            }
+            return;
+          }
+        } catch {
+          // forward non-JSON or unrecognized control payloads
+        }
         this.opts.onControlMessage?.(text);
       }
     };
@@ -193,6 +212,9 @@ export class WSRelayPlayer {
     if (this.statsTimer !== null) {
       window.clearInterval(this.statsTimer);
     }
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+    }
     let lastTs = performance.now();
     this.statsTimer = window.setInterval(() => {
       const now = performance.now();
@@ -205,10 +227,14 @@ export class WSRelayPlayer {
       this.opts.onStats?.({
         fps,
         mbps,
-        codec: "H.264",
-        rttMs: null,
+        codec: this.activeCodecLabel,
+        rttMs: this.lastRttMs,
       });
     }, 1000);
+    this.sendCtrl(JSON.stringify({ type: "relay.ping", ts: performance.now() }));
+    this.pingTimer = window.setInterval(() => {
+      this.sendCtrl(JSON.stringify({ type: "relay.ping", ts: performance.now() }));
+    }, 2000);
   }
 
   private ensureVideoDecoder(codec: string): VideoDecoder | null {
@@ -273,6 +299,7 @@ export class WSRelayPlayer {
   private handleVideoFrame(bytes: Uint8Array): void {
     if (bytes.length <= 6) return;
     const isKey = (bytes[1] & 1) !== 0;
+    const isHEVC = (bytes[1] & 2) !== 0;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const tsMs = view.getUint32(2, false);
     const nalBytes = bytes.subarray(6);
@@ -281,7 +308,12 @@ export class WSRelayPlayer {
       return;
     }
 
-    const codec = isKey ? extractAvcCodecFromAnnexB(nalBytes) : this.configuredCodec || "avc1.42e01f";
+    this.activeCodecLabel = isHEVC ? "H.265" : "H.264";
+    const codec = isHEVC
+      ? "hvc1.1.6.L120.B0"
+      : isKey
+        ? extractAvcCodecFromAnnexB(nalBytes)
+        : this.configuredCodec || "avc1.42e01f";
     const dec = this.ensureVideoDecoder(codec);
     if (!dec) return;
 

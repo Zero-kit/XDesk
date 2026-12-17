@@ -3,7 +3,10 @@ package hostagent
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -73,43 +76,65 @@ type peerSession struct {
 	activeDisplayID   uint32
 	targetFPS         int
 	targetBitrateKbps int
+	clipMu            sync.Mutex
+	lastClipHash      string
 }
 
 var (
-	captureStatusMu sync.RWMutex
-	captureStatusFn func(status, detail string)
-	videoRotationMu sync.RWMutex
-	videoRotationFn func(degrees int)
+	captureStatusMu  sync.RWMutex
+	captureStatusFns = make(map[*peerSession]func(status, detail string))
+	videoRotationMu  sync.RWMutex
+	videoRotationFns = make(map[*peerSession]func(degrees int))
 )
 
-func setCaptureStatusReporter(fn func(status, detail string)) {
+func setCaptureStatusReporter(ps *peerSession, fn func(status, detail string)) {
+	if ps == nil {
+		return
+	}
 	captureStatusMu.Lock()
-	captureStatusFn = fn
+	if fn == nil {
+		delete(captureStatusFns, ps)
+	} else {
+		captureStatusFns[ps] = fn
+	}
 	captureStatusMu.Unlock()
 }
 
-// ReportCaptureStatus reports capture backend status/error back to the active peer session.
+// ReportCaptureStatus broadcasts capture backend status/error to all active peer sessions.
 func ReportCaptureStatus(status, detail string) {
 	captureStatusMu.RLock()
-	fn := captureStatusFn
+	fns := make([]func(status, detail string), 0, len(captureStatusFns))
+	for _, fn := range captureStatusFns {
+		fns = append(fns, fn)
+	}
 	captureStatusMu.RUnlock()
-	if fn != nil {
+	for _, fn := range fns {
 		fn(status, detail)
 	}
 }
 
-func setVideoRotationReporter(fn func(degrees int)) {
+func setVideoRotationReporter(ps *peerSession, fn func(degrees int)) {
+	if ps == nil {
+		return
+	}
 	videoRotationMu.Lock()
-	videoRotationFn = fn
+	if fn == nil {
+		delete(videoRotationFns, ps)
+	} else {
+		videoRotationFns[ps] = fn
+	}
 	videoRotationMu.Unlock()
 }
 
-// ReportVideoRotation notifies the active viewer how many clockwise degrees to rotate the video layer.
+// ReportVideoRotation broadcasts clockwise video rotation degrees to all active peer sessions.
 func ReportVideoRotation(degrees int) {
 	videoRotationMu.RLock()
-	fn := videoRotationFn
+	fns := make([]func(degrees int), 0, len(videoRotationFns))
+	for _, fn := range videoRotationFns {
+		fns = append(fns, fn)
+	}
 	videoRotationMu.RUnlock()
-	if fn != nil {
+	for _, fn := range fns {
 		fn(degrees)
 	}
 }
@@ -140,6 +165,11 @@ type wsSampleWriter struct {
 	frameType    byte
 	startTime    time.Time
 	droppedDelta atomic.Bool
+	isHEVC       atomic.Bool
+}
+
+func (w *wsSampleWriter) SetActiveCodec(v bool) {
+	w.isHEVC.Store(v)
 }
 
 func (w *wsSampleWriter) WriteSample(s media.Sample) error {
@@ -149,12 +179,21 @@ func (w *wsSampleWriter) WriteSample(s media.Sample) error {
 	var pkt []byte
 	isKey := false
 	if w.frameType == 0x01 {
+		hevc := w.isHEVC.Load()
 		for _, nalu := range SplitAnnexB(s.Data) {
 			if len(nalu) > 0 {
-				nt := nalu[0] & 0x1F
-				if nt == 5 || nt == 7 {
-					isKey = true
-					break
+				if hevc {
+					nt := (nalu[0] >> 1) & 0x3F
+					if nt == 19 || nt == 20 || nt == 21 || nt == 32 {
+						isKey = true
+						break
+					}
+				} else {
+					nt := nalu[0] & 0x1F
+					if nt == 5 || nt == 7 {
+						isKey = true
+						break
+					}
 				}
 			}
 		}
@@ -164,7 +203,10 @@ func (w *wsSampleWriter) WriteSample(s media.Sample) error {
 		pkt = make([]byte, 6+len(s.Data))
 		pkt[0] = 0x01
 		if isKey {
-			pkt[1] = 1
+			pkt[1] |= 0x01
+		}
+		if hevc {
+			pkt[1] |= 0x02
 		}
 		elapsedMs := uint32(time.Since(w.startTime).Milliseconds())
 		binary.BigEndian.PutUint32(pkt[2:6], elapsedMs)
@@ -206,6 +248,7 @@ func (w *wsSampleWriter) WriteSample(s media.Sample) error {
 type Agent struct {
 	cfg        Config
 	token      string
+	iceMu      sync.RWMutex
 	iceServers []webrtc.ICEServer
 	wsMu       sync.Mutex
 	ws         *websocket.Conn
@@ -226,7 +269,9 @@ func NewAgent(cfg Config) *Agent {
 		cfg.DeviceName = host
 	}
 	if cfg.DeviceID == "" {
-		cfg.DeviceID = "host_" + sanitizeID(cfg.DeviceName)
+		buf := make([]byte, 4)
+		_, _ = rand.Read(buf)
+		cfg.DeviceID = "host_" + sanitizeID(cfg.DeviceName) + "_" + hex.EncodeToString(buf)
 	}
 	return &Agent{
 		cfg:   cfg,
@@ -324,6 +369,14 @@ func (a *Agent) login() error {
 	return nil
 }
 
+func (a *Agent) getICEServers() []webrtc.ICEServer {
+	a.iceMu.RLock()
+	defer a.iceMu.RUnlock()
+	out := make([]webrtc.ICEServer, len(a.iceServers))
+	copy(out, a.iceServers)
+	return out
+}
+
 func (a *Agent) fetchICE() {
 	req, err := http.NewRequest(http.MethodGet, a.cfg.ServerURL+"/api/ice", nil)
 	if err != nil {
@@ -332,7 +385,11 @@ func (a *Agent) fetchICE() {
 	req.Header.Set("Authorization", "Bearer "+a.token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		a.iceServers = []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}
+		a.iceMu.Lock()
+		if len(a.iceServers) == 0 {
+			a.iceServers = []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}
+		}
+		a.iceMu.Unlock()
 		return
 	}
 	defer resp.Body.Close()
@@ -346,6 +403,7 @@ func (a *Agent) fetchICE() {
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return
 	}
+	fresh := make([]webrtc.ICEServer, 0, len(out.ICEServers))
 	for _, s := range out.ICEServers {
 		var urls []string
 		switch v := s.URLs.(type) {
@@ -359,12 +417,17 @@ func (a *Agent) fetchICE() {
 			}
 		}
 		if len(urls) > 0 {
-			a.iceServers = append(a.iceServers, webrtc.ICEServer{
+			fresh = append(fresh, webrtc.ICEServer{
 				URLs:       urls,
 				Username:   s.Username,
 				Credential: s.Credential,
 			})
 		}
+	}
+	if len(fresh) > 0 {
+		a.iceMu.Lock()
+		a.iceServers = fresh
+		a.iceMu.Unlock()
 	}
 }
 
@@ -372,14 +435,13 @@ func (a *Agent) registerDevice() error {
 	w, h := PrimaryScreenInfo()
 	hz := PrimaryRefreshRate()
 	body, _ := json.Marshal(map[string]any{
-		"id":                   a.cfg.DeviceID,
-		"name":                 a.cfg.DeviceName,
-		"os":                   runtime.GOOS,
-		"gpu":                  "Native Host Agent",
-		"resolution":           fmt.Sprintf("%dx%d", w, h),
-		"refresh_rate":         hz,
-		"codecs":               "H.264",
-		"allow_remote_control": true,
+		"id":           a.cfg.DeviceID,
+		"name":         a.cfg.DeviceName,
+		"os":           runtime.GOOS,
+		"gpu":          "Native Host Agent",
+		"resolution":   fmt.Sprintf("%dx%d", w, h),
+		"refresh_rate": hz,
+		"codecs":       "H.264",
 	})
 	req, err := http.NewRequest(http.MethodPost, a.cfg.ServerURL+"/api/devices/register", bytes.NewReader(body))
 	if err != nil {
@@ -399,9 +461,14 @@ func (a *Agent) registerDevice() error {
 }
 
 func (a *Agent) runWebSocketLoop(ctx context.Context) error {
+	a.fetchICE()
 	wsURL := strings.Replace(a.cfg.ServerURL, "https://", "wss://", 1)
 	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
-	wsURL += fmt.Sprintf("/ws?token=%s&role=host&device_id=%s", a.token, a.cfg.DeviceID)
+	wsURL += fmt.Sprintf(
+		"/ws?token=%s&role=host&device_id=%s",
+		url.QueryEscape(a.token),
+		url.QueryEscape(a.cfg.DeviceID),
+	)
 
 	conn, _, err := websocket.DefaultDialer.DialContext(ctx, wsURL, nil)
 	if err != nil {
@@ -482,7 +549,7 @@ func (a *Agent) handleOffer(rootCtx context.Context, env signalingEnvelope) {
 	}
 	a.closePeer(env.From)
 
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: a.iceServers})
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: a.getICEServers()})
 	if err != nil {
 		log.Printf("[rtc] NewPeerConnection error: %v", err)
 		return
@@ -580,6 +647,7 @@ func (a *Agent) handleOffer(rootCtx context.Context, env signalingEnvelope) {
 			dc.OnOpen(func() {
 				a.sendDisplayList(ps)
 				go a.runSmartMouseLoop(sessCtx, ps)
+				go a.runClipboardSyncLoop(sessCtx, ps)
 			})
 			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 				a.handleControlPacket(ps, msg.Data)
@@ -710,6 +778,7 @@ func (a *Agent) handleRelayRequest(rootCtx context.Context, env signalingEnvelop
 		go StartAudioCapture(sessCtx, ps.audioTrack)
 	}
 	go a.runSmartMouseLoop(sessCtx, ps)
+	go a.runClipboardSyncLoop(sessCtx, ps)
 
 	for {
 		_, data, err := conn.ReadMessage()
@@ -756,7 +825,7 @@ func (a *Agent) handleQUICOffer(rootCtx context.Context, env signalingEnvelope) 
 	}
 
 	var stunURLs []string
-	for _, srv := range a.iceServers {
+	for _, srv := range a.getICEServers() {
 		for _, u := range srv.URLs {
 			if strings.HasPrefix(strings.ToLower(u), "stun:") {
 				stunURLs = append(stunURLs, u)
@@ -839,6 +908,7 @@ func (a *Agent) handleQUICOffer(rootCtx context.Context, env signalingEnvelope) 
 	}
 	a.switchDisplay(ps, 0)
 	go a.runSmartMouseLoop(sessCtx, ps)
+	go a.runClipboardSyncLoop(sessCtx, ps)
 }
 
 func (a *Agent) closePeer(peerID string) {
@@ -880,9 +950,9 @@ func (a *Agent) closePeer(peerID string) {
 			ps.quicClose()
 		}
 		SetActiveDisplay(0)
+		setCaptureStatusReporter(ps, nil)
+		setVideoRotationReporter(ps, nil)
 		if remaining == 0 {
-			setCaptureStatusReporter(nil)
-			setVideoRotationReporter(nil)
 			ResetInputState()
 			if a.cfg.PrivacyScreen {
 				SetLocalAudioMuted(false)
@@ -973,7 +1043,7 @@ func (a *Agent) switchDisplay(ps *peerSession, displayID uint32) {
 	}
 	ps.capLock.Unlock()
 
-	setCaptureStatusReporter(func(status, detail string) {
+	setCaptureStatusReporter(ps, func(status, detail string) {
 		payload, _ := json.Marshal(map[string]any{
 			"type":   "host.status",
 			"status": status,
@@ -981,7 +1051,7 @@ func (a *Agent) switchDisplay(ps *peerSession, displayID uint32) {
 		})
 		a.sendCtrlJSON(ps, payload)
 	})
-	setVideoRotationReporter(func(degrees int) {
+	setVideoRotationReporter(ps, func(degrees int) {
 		payload, _ := json.Marshal(map[string]any{
 			"type":    "video.rotation",
 			"degrees": degrees,
@@ -1035,6 +1105,51 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 	}
 }
 
+func sha256Hex(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+func (a *Agent) runClipboardSyncLoop(ctx context.Context, ps *peerSession) {
+	// Seed initial clipboard hash so connecting does not immediately push stale content.
+	if initText := ReadClipboardText(); initText != "" {
+		ps.clipMu.Lock()
+		ps.lastClipHash = sha256Hex(initText)
+		ps.clipMu.Unlock()
+	}
+
+	ticker := time.NewTicker(400 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			text := ReadClipboardText()
+			if text == "" {
+				continue
+			}
+			hash := sha256Hex(text)
+			ps.clipMu.Lock()
+			same := hash == ps.lastClipHash
+			if !same {
+				ps.lastClipHash = hash
+			}
+			ps.clipMu.Unlock()
+			if same {
+				continue
+			}
+			payload, _ := json.Marshal(map[string]any{
+				"type": "clipboard.text",
+				"text": text,
+				"hash": hash,
+			})
+			a.sendCtrlJSON(ps, payload)
+		}
+	}
+}
+
 func handleInputPacket(raw []byte) {
 	var pkt struct {
 		T   string  `json:"t"`
@@ -1067,6 +1182,8 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		VK          uint16  `json:"vk"`
 		Down        bool    `json:"down"`
 		Text        string  `json:"text"`
+		Hash        string  `json:"hash"`
+		TS          float64 `json:"ts"`
 		Combo       string  `json:"combo"`
 		DisplayID   uint32  `json:"display_id"`
 		FPSCap      int     `json:"fps_cap"`
@@ -1081,6 +1198,12 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		return
 	}
 	switch pkt.Type {
+	case "relay.ping":
+		pong, _ := json.Marshal(map[string]any{
+			"type": "relay.pong",
+			"ts":   pkt.TS,
+		})
+		a.sendCtrlJSON(ps, pong)
 	case "stream.prefs":
 		maxFPS := PrimaryRefreshRate()
 		if maxFPS < 60 {
@@ -1125,6 +1248,13 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		}
 	case "clipboard.text":
 		if pkt.Text != "" {
+			hash := pkt.Hash
+			if hash == "" {
+				hash = sha256Hex(pkt.Text)
+			}
+			ps.clipMu.Lock()
+			ps.lastClipHash = hash
+			ps.clipMu.Unlock()
 			WriteClipboardText(pkt.Text)
 		}
 	case "mb":

@@ -3,14 +3,14 @@
 package hostagent
 
 import (
-	"os/exec"
-	"strings"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 )
 
 var (
 	user32                  = syscall.NewLazyDLL("user32.dll")
+	kernel32                = syscall.NewLazyDLL("kernel32.dll")
 	procGetCursorInfo       = user32.NewProc("GetCursorInfo")
 	procGetClipCursor       = user32.NewProc("GetClipCursor")
 	procSendInput           = user32.NewProc("SendInput")
@@ -18,6 +18,15 @@ var (
 	procGetSystemMetrics    = user32.NewProc("GetSystemMetrics")
 	procEnumDisplaySettings = user32.NewProc("EnumDisplaySettingsW")
 	procLoadCursorW         = user32.NewProc("LoadCursorW")
+	procOpenClipboard       = user32.NewProc("OpenClipboard")
+	procCloseClipboard      = user32.NewProc("CloseClipboard")
+	procEmptyClipboard      = user32.NewProc("EmptyClipboard")
+	procGetClipboardData    = user32.NewProc("GetClipboardData")
+	procSetClipboardData    = user32.NewProc("SetClipboardData")
+	procGlobalAlloc         = kernel32.NewProc("GlobalAlloc")
+	procGlobalFree          = kernel32.NewProc("GlobalFree")
+	procGlobalLock          = kernel32.NewProc("GlobalLock")
+	procGlobalUnlock        = kernel32.NewProc("GlobalUnlock")
 )
 
 type devModeW struct {
@@ -334,8 +343,63 @@ func ListDisplays() []DisplayInfo {
 
 func SetActiveDisplay(_ uint32) {}
 
+const (
+	cfUnicodeText = 13
+	gmemMoveable  = 0x0002
+)
+
 func WriteClipboardText(text string) {
-	cmd := exec.Command("powershell", "-NoProfile", "-Command", "Set-Clipboard -Value $input")
-	cmd.Stdin = strings.NewReader(text)
-	_ = cmd.Run()
+	u16, err := syscall.UTF16FromString(text)
+	if err != nil || len(u16) == 0 {
+		return
+	}
+	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
+		return
+	}
+	defer procCloseClipboard.Call()
+	procEmptyClipboard.Call()
+
+	byteLen := uintptr(len(u16) * 2)
+	hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, byteLen)
+	if hMem == 0 {
+		return
+	}
+	ptr, _, _ := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		procGlobalFree.Call(hMem)
+		return
+	}
+	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(u16))
+	copy(dst, u16)
+	procGlobalUnlock.Call(hMem)
+
+	// Ownership transfers to the system on success; free only on failure.
+	if r, _, _ := procSetClipboardData.Call(cfUnicodeText, hMem); r == 0 {
+		procGlobalFree.Call(hMem)
+	}
+}
+
+func ReadClipboardText() string {
+	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
+		return ""
+	}
+	defer procCloseClipboard.Call()
+
+	hMem, _, _ := procGetClipboardData.Call(cfUnicodeText)
+	if hMem == 0 {
+		return ""
+	}
+	ptr, _, _ := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		return ""
+	}
+	defer procGlobalUnlock.Call(hMem)
+
+	const maxChars = 256 * 1024
+	u16 := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), maxChars)
+	n := 0
+	for n < maxChars && u16[n] != 0 {
+		n++
+	}
+	return string(utf16.Decode(u16[:n]))
 }

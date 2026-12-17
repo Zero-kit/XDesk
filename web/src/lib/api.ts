@@ -101,6 +101,15 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
+    if (
+      resp.status === 401 &&
+      token &&
+      path !== "/api/auth/login" &&
+      path !== "/api/auth/register"
+    ) {
+      setStoredToken("");
+      window.dispatchEvent(new CustomEvent("xdesk:unauthorized"));
+    }
     throw new Error(data.error || `HTTP ${resp.status}`);
   }
   return data as T;
@@ -245,6 +254,7 @@ export class SignalingSocket {
   private listeners = new Set<(msg: SignalingEnvelope) => void>();
   private closedByUser = false;
   private reconnectTimer: number | null = null;
+  private reconnectAttempt = 0;
 
   constructor(
     private role: "controller" | "host",
@@ -261,6 +271,10 @@ export class SignalingSocket {
     const ws = new WebSocket(url);
     this.ws = ws;
 
+    ws.onopen = () => {
+      this.reconnectAttempt = 0;
+    };
+
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data as string) as SignalingEnvelope;
@@ -273,7 +287,9 @@ export class SignalingSocket {
     ws.onclose = () => {
       if (this.ws === ws) this.ws = null;
       if (!this.closedByUser) {
-        this.reconnectTimer = window.setTimeout(() => this.connect(), 2500);
+        const delay = Math.min(30000, 2500 * Math.pow(2, this.reconnectAttempt));
+        this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 4);
+        this.reconnectTimer = window.setTimeout(() => this.connect(), delay);
       }
     };
   }

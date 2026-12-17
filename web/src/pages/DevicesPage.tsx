@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Laptop, Monitor, MoreHorizontal, Radio, Server, Trash2, Pencil } from "lucide-react";
+import { Laptop, Monitor, MoreHorizontal, Server, Trash2, Pencil } from "lucide-react";
 import { deleteDevice, Device, updateDevice } from "../lib/api";
 import { ClientMode } from "../lib/platform";
 
@@ -9,8 +9,6 @@ interface DevicesPageProps {
   localDeviceId: string;
   onRefresh: () => Promise<void>;
   onConnect: (device: Device) => void;
-  demoHostActive: boolean;
-  onToggleDemoHost: () => void;
 }
 
 export function DevicesPage({
@@ -19,8 +17,6 @@ export function DevicesPage({
   localDeviceId,
   onRefresh,
   onConnect,
-  demoHostActive,
-  onToggleDemoHost,
 }: DevicesPageProps) {
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -32,9 +28,21 @@ export function DevicesPage({
         if (a.id === localDeviceId && b.id !== localDeviceId) return -1;
         if (b.id === localDeviceId && a.id !== localDeviceId) return 1;
       }
+      if (a.online !== b.online) {
+        return a.online ? -1 : 1;
+      }
       return a.id.localeCompare(b.id);
     });
   }, [devices, localDeviceId]);
+
+  const formatLastSeen = (ts?: number) => {
+    if (!ts || ts <= 0) return "";
+    const diffSec = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+    if (diffSec < 60) return "刚刚活跃";
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前活跃`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前活跃`;
+    return `${Math.floor(diffSec / 86400)} 天前活跃`;
+  };
 
   useEffect(() => {
     if (!menuOpenId) return;
@@ -84,41 +92,12 @@ export function DevicesPage({
 
   return (
     <div className="flex flex-col gap-6">
-      {/* Compact Helper Bar for Browser Self-Loop Demo (Web only) */}
-      {mode === "web" && (
-        <div className="rounded-lg bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-col gap-0.5">
-            <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
-              已同步账号名下 {devices.length} 台设备
-            </span>
-            <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
-              浏览器作为纯控制端；若暂无桌面被控端，可在另一标签页开启「浏览器屏幕演示推流」体验真实 WebRTC 串流
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={onToggleDemoHost}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-[12px] font-medium border transition-colors ${
-              demoHostActive
-                ? "bg-emerald-surface border-emerald-border text-emerald-text"
-                : "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface hover:border-light-border-strong"
-            }`}
-          >
-            <Radio className="w-3.5 h-3.5" />
-            {demoHostActive ? "停止本页屏幕推流" : "开启本页屏幕推流（WebRTC 测试）"}
-          </button>
-        </div>
-      )}
-
       {devices.length === 0 ? (
         <div className="rounded-lg bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border p-12 text-center flex flex-col items-center gap-3">
           <Monitor className="w-8 h-8 text-light-muted-text dark:text-dark-muted-text" />
           <div className="text-[15px] font-semibold">暂无已注册设备</div>
           <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text max-w-md">
-            {mode === "desktop"
-              ? "在需要被控的电脑上安装并登录同账号的 XDesk 桌面端，设备上线后会自动出现在这里。"
-              : "在需要被控的电脑上安装并登录同账号的 XDesk 桌面端，或者点击上方「开启本页屏幕推流」在浏览器中立即测试 WebRTC 串流。"}
+            在需要被控的电脑上安装并登录同账号的 XDesk 桌面端，设备上线后会自动出现在这里。
           </p>
         </div>
       ) : (
@@ -267,7 +246,9 @@ export function DevicesPage({
                       {blockSelfConnect
                         ? "当前本机（不可自连）"
                         : !d.online
-                          ? "设备离线"
+                          ? formatLastSeen(d.last_seen_at)
+                            ? `离线 · ${formatLastSeen(d.last_seen_at)}`
+                            : "设备离线"
                           : "该设备禁止被控"}
                     </button>
                   )}

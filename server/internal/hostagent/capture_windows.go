@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -68,9 +69,11 @@ var (
 	mfMtPixelAspectRatio          = guid{0xc6376a1e, 0x8d0a, 0x4027, [8]byte{0xbe, 0x45, 0x6d, 0x9a, 0x0a, 0xd3, 0x9b, 0xb6}}
 	mfMtMpeg2Profile              = guid{0xad76a80b, 0x2d5c, 0x4e0b, [8]byte{0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36}}
 	mfLowLatency                  = guid{0x9c27891a, 0xed7a, 0x40e1, [8]byte{0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}}
-	codecApiAVEncMPVDefaultBP     = guid{0xb743497c, 0x0013, 0x4e03, [8]byte{0xa0, 0x46, 0x98, 0xe8, 0x3c, 0xc3, 0x3b, 0x66}}
-	codecApiAVEncMPVGOPSize       = guid{0x95f31b26, 0x95a4, 0x41aa, [8]byte{0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1}}
+	codecApiAVEncMPVDefaultBP      = guid{0xb743497c, 0x0013, 0x4e03, [8]byte{0xa0, 0x46, 0x98, 0xe8, 0x3c, 0xc3, 0x3b, 0x66}}
+	codecApiAVEncMPVGOPSize        = guid{0x95f31b26, 0x95a4, 0x41aa, [8]byte{0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1}}
 	codecApiAVEncVideoForceKeyFrame = guid{0x398c1b98, 0x8353, 0x475a, [8]byte{0x9e, 0xf2, 0x8f, 0x26, 0x5d, 0x26, 0x03, 0x45}}
+	codecApiAVEncCommonQuality     = guid{0xfcbf57a3, 0x7ea5, 0x4b0c, [8]byte{0x96, 0x44, 0x69, 0xb4, 0x0c, 0x39, 0xc3, 0x91}}
+	codecApiAVEncCommonMeanBitRate = guid{0xf7222374, 0x2144, 0x4815, [8]byte{0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52}}
 )
 
 type comObj struct {
@@ -331,7 +334,6 @@ func runNativeWindowsDXGIMFT(ctx context.Context, track SampleWriter, fps, bitra
 	width, height := PrimaryScreenInfo()
 	width &^= 1
 	height &^= 1
-	encW, encH := computeWindowsEncodeSize(width, height)
 
 	var stagingTex *comObj
 	defer func() {
@@ -340,7 +342,7 @@ func runNativeWindowsDXGIMFT(ctx context.Context, track SampleWriter, fps, bitra
 		}
 	}()
 
-	mft, codecAPI, providesSamples, minOutBufSize, err := createH264EncoderMFT(encW, encH, fps, bitrateKbps)
+	encW, encH, mft, codecAPI, providesSamples, minOutBufSize, err := createBestWindowsMFT(width, height, fps, bitrateKbps)
 	if err != nil {
 		return err
 	}
@@ -455,7 +457,6 @@ func runNativeWindowsGDIMFT(ctx context.Context, track SampleWriter, fps, bitrat
 	srcW, srcH := PrimaryScreenInfo()
 	srcW &^= 1
 	srcH &^= 1
-	encW, encH := computeWindowsEncodeSize(srcW, srcH)
 
 	screenDC, _, _ := procGetDC.Call(0)
 	if screenDC == 0 {
@@ -494,7 +495,7 @@ func runNativeWindowsGDIMFT(ctx context.Context, track SampleWriter, fps, bitrat
 	oldObj, _, _ := procSelectObject.Call(memDC, hBmp)
 	defer procSelectObject.Call(memDC, oldObj)
 
-	mft, codecAPI, providesSamples, minOutBufSize, err := createH264EncoderMFT(encW, encH, fps, bitrateKbps)
+	encW, encH, mft, codecAPI, providesSamples, minOutBufSize, err := createBestWindowsMFT(srcW, srcH, fps, bitrateKbps)
 	if err != nil {
 		return err
 	}
@@ -530,6 +531,26 @@ func runNativeWindowsGDIMFT(ctx context.Context, track SampleWriter, fps, bitrat
 			frameIdx++
 		}
 	}
+}
+
+func createBestWindowsMFT(srcW, srcH, fps, bitrateKbps int) (encW, encH int, mft, codecAPI *comObj, providesSamples bool, minOutBufSize uint32, err error) {
+	natW, natH := srcW&^15, srcH&^15
+	if natW >= 320 && natH >= 240 {
+		mft, codecAPI, providesSamples, minOutBufSize, err = createH264EncoderMFT(natW, natH, fps, bitrateKbps)
+		if err == nil {
+			return natW, natH, mft, codecAPI, providesSamples, minOutBufSize, nil
+		}
+		log.Printf("[capture] native %dx%d MFT unavailable (%v); trying 1080p fallback", natW, natH, err)
+	}
+	fbW, fbH := computeWindowsEncodeSize(srcW, srcH)
+	if fbW != natW || fbH != natH {
+		mft2, codecAPI2, ps2, min2, err2 := createH264EncoderMFT(fbW, fbH, fps, bitrateKbps)
+		if err2 == nil {
+			return fbW, fbH, mft2, codecAPI2, ps2, min2, nil
+		}
+		return 0, 0, nil, nil, false, 0, err2
+	}
+	return 0, 0, nil, nil, false, 0, err
 }
 
 func createH264EncoderMFT(width, height, fps, bitrateKbps int) (*comObj, *comObj, bool, uint32, error) {
@@ -578,10 +599,11 @@ func createH264EncoderMFT(width, height, fps, bitrateKbps int) (*comObj, *comObj
 	}
 
 	// CMSH264EncoderMFT requires MF_MT_MPEG2_PROFILE on H.264 output type (omitting returns MF_E_ATTRIBUTENOTFOUND 0xC00D36E6).
+	// Prefer High (100) for sharpest desktop text, falling back to Main (77) and Base (66).
 	var hrOut uintptr
 	var firstHr uintptr
 	outSet := false
-	for _, profile := range []uint32{77, 66, 100} {
+	for _, profile := range []uint32{100, 77, 66} {
 		outType, err := buildVideoMediaType(mfVideoFormatH264, width, height, fps, bitrateKbps, profile)
 		if err != nil {
 			mft.release()
@@ -622,10 +644,24 @@ func createH264EncoderMFT(width, height, fps, bitrateKbps int) (*comObj, *comObj
 	providesSamples := (outStreamInfo.DwFlags & 0x100) != 0 // MFT_OUTPUT_STREAM_PROVIDES_SAMPLES
 
 	codecAPI, _ := mft.queryInterface(&iidICodecAPI)
-	if codecAPI != nil && fps > 0 {
-		// VT_UI4 = 19; set keyframe interval to 1 second for quick WebRTC recovery.
-		gop := variantUI4{Vt: 19, Val: uint32(fps)}
-		codecAPI.call(9, unsafe.Pointer(&codecApiAVEncMPVGOPSize), unsafe.Pointer(&gop))
+	if codecAPI != nil {
+		if fps > 0 {
+			// VT_UI4 = 19; set keyframe interval to 1 second for quick WebRTC recovery.
+			gop := variantUI4{Vt: 19, Val: uint32(fps)}
+			codecAPI.call(9, unsafe.Pointer(&codecApiAVEncMPVGOPSize), unsafe.Pointer(&gop))
+		}
+		if bitrateKbps > 0 {
+			meanRate := variantUI4{Vt: 19, Val: uint32(bitrateKbps * 1000)}
+			codecAPI.call(9, unsafe.Pointer(&codecApiAVEncCommonMeanBitRate), unsafe.Pointer(&meanRate))
+			qVal := uint32(80)
+			if bitrateKbps >= 15000 {
+				qVal = 95
+			} else if bitrateKbps >= 8000 {
+				qVal = 90
+			}
+			quality := variantUI4{Vt: 19, Val: qVal}
+			codecAPI.call(9, unsafe.Pointer(&codecApiAVEncCommonQuality), unsafe.Pointer(&quality))
+		}
 	}
 
 	// MFT_MESSAGE_NOTIFY_BEGIN_STREAMING (0x10000000) & MFT_MESSAGE_NOTIFY_START_OF_STREAM (0x10000003)
@@ -759,42 +795,106 @@ func bgraPtrToNV12Scaled(srcPtr uintptr, pitch, srcW, srcH, dstW, dstH int, nv12
 	uvPlane := nv12[dstW*dstH:]
 	src := unsafe.Slice((*byte)(unsafe.Pointer(srcPtr)), pitch*srcH)
 
-	for dy := 0; dy < dstH; dy++ {
-		sy := dy * srcH / dstH
-		row := src[sy*pitch : sy*pitch+srcW*4]
-		yRow := yPlane[dy*dstW : (dy+1)*dstW]
-		evenY := dy%2 == 0
-		for dx := 0; dx < dstW; dx++ {
-			sx := dx * srcW / dstW
-			b := int(row[sx*4])
-			g := int(row[sx*4+1])
-			r := int(row[sx*4+2])
-			yv := ((66*r + 129*g + 25*b + 128) >> 8) + 16
-			if yv < 0 {
-				yv = 0
-			} else if yv > 255 {
-				yv = 255
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 1 || dstH < 64 {
+		workers = 1
+	}
+
+	processBand := func(startY, endY int) {
+		for dy := startY; dy < endY; dy++ {
+			var sy0, wy int
+			if dstH > 1 {
+				pos := (dy * (srcH - 1) * 256) / (dstH - 1)
+				sy0 = pos >> 8
+				wy = pos & 255
 			}
-			yRow[dx] = byte(yv)
-			if evenY && dx%2 == 0 {
-				uvIdx := (dy/2)*dstW + dx
-				u := ((-38*r - 74*g + 112*b + 128) >> 8) + 128
-				v := ((112*r - 94*g - 18*b + 128) >> 8) + 128
-				if u < 0 {
-					u = 0
-				} else if u > 255 {
-					u = 255
+			sy1 := sy0 + 1
+			if sy1 >= srcH {
+				sy1 = srcH - 1
+			}
+			row0 := src[sy0*pitch : sy0*pitch+srcW*4]
+			row1 := src[sy1*pitch : sy1*pitch+srcW*4]
+			yRow := yPlane[dy*dstW : (dy+1)*dstW]
+			evenY := dy%2 == 0
+			iwy := 256 - wy
+
+			for dx := 0; dx < dstW; dx++ {
+				var sx0, wx int
+				if dstW > 1 {
+					posX := (dx * (srcW - 1) * 256) / (dstW - 1)
+					sx0 = posX >> 8
+					wx = posX & 255
 				}
-				if v < 0 {
-					v = 0
-				} else if v > 255 {
-					v = 255
+				sx1 := sx0 + 1
+				if sx1 >= srcW {
+					sx1 = srcW - 1
 				}
-				uvPlane[uvIdx] = byte(u)
-				uvPlane[uvIdx+1] = byte(v)
+				iwx := 256 - wx
+
+				w00 := iwx * iwy
+				w10 := wx * iwy
+				w01 := iwx * wy
+				w11 := wx * wy
+
+				p00 := sx0 * 4
+				p10 := sx1 * 4
+				b := (int(row0[p00])*w00 + int(row0[p10])*w10 + int(row1[p00])*w01 + int(row1[p10])*w11 + 32768) >> 16
+				g := (int(row0[p00+1])*w00 + int(row0[p10+1])*w10 + int(row1[p00+1])*w01 + int(row1[p10+1])*w11 + 32768) >> 16
+				r := (int(row0[p00+2])*w00 + int(row0[p10+2])*w10 + int(row1[p00+2])*w01 + int(row1[p10+2])*w11 + 32768) >> 16
+
+				yv := ((66*r + 129*g + 25*b + 128) >> 8) + 16
+				if yv < 0 {
+					yv = 0
+				} else if yv > 255 {
+					yv = 255
+				}
+				yRow[dx] = byte(yv)
+				if evenY && dx%2 == 0 {
+					uvIdx := (dy/2)*dstW + dx
+					u := ((-38*r - 74*g + 112*b + 128) >> 8) + 128
+					v := ((112*r - 94*g - 18*b + 128) >> 8) + 128
+					if u < 0 {
+						u = 0
+					} else if u > 255 {
+						u = 255
+					}
+					if v < 0 {
+						v = 0
+					} else if v > 255 {
+						v = 255
+					}
+					uvPlane[uvIdx] = byte(u)
+					uvPlane[uvIdx+1] = byte(v)
+				}
 			}
 		}
 	}
+
+	if workers == 1 {
+		processBand(0, dstH)
+		return
+	}
+	pairRows := dstH / 2
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		sy := (w * pairRows / workers) * 2
+		ey := ((w + 1) * pairRows / workers) * 2
+		if w == workers-1 {
+			ey = dstH
+		}
+		if sy >= ey {
+			continue
+		}
+		wg.Add(1)
+		go func(s, e int) {
+			defer wg.Done()
+			processBand(s, e)
+		}(sy, ey)
+	}
+	wg.Wait()
 }
 
 func bgraPtrToNV12(srcPtr uintptr, pitch, width, height int, nv12 []byte) {
@@ -802,37 +902,71 @@ func bgraPtrToNV12(srcPtr uintptr, pitch, width, height int, nv12 []byte) {
 	uvPlane := nv12[width*height:]
 	src := unsafe.Slice((*byte)(unsafe.Pointer(srcPtr)), pitch*height)
 
-	for y := 0; y < height; y++ {
-		row := src[y*pitch : y*pitch+width*4]
-		yRow := yPlane[y*width : (y+1)*width]
-		for x := 0; x < width; x++ {
-			b := int(row[x*4])
-			g := int(row[x*4+1])
-			r := int(row[x*4+2])
-			yv := ((66*r + 129*g + 25*b + 128) >> 8) + 16
-			if yv < 0 {
-				yv = 0
-			} else if yv > 255 {
-				yv = 255
-			}
-			yRow[x] = byte(yv)
-			if y%2 == 0 && x%2 == 0 {
-				uvIdx := (y/2)*width + x
-				u := ((-38*r - 74*g + 112*b + 128) >> 8) + 128
-				v := ((112*r - 94*g - 18*b + 128) >> 8) + 128
-				if u < 0 {
-					u = 0
-				} else if u > 255 {
-					u = 255
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 1 || height < 64 {
+		workers = 1
+	}
+
+	processBand := func(startY, endY int) {
+		for y := startY; y < endY; y++ {
+			row := src[y*pitch : y*pitch+width*4]
+			yRow := yPlane[y*width : (y+1)*width]
+			evenY := y%2 == 0
+			for x := 0; x < width; x++ {
+				b := int(row[x*4])
+				g := int(row[x*4+1])
+				r := int(row[x*4+2])
+				yv := ((66*r + 129*g + 25*b + 128) >> 8) + 16
+				if yv < 0 {
+					yv = 0
+				} else if yv > 255 {
+					yv = 255
 				}
-				if v < 0 {
-					v = 0
-				} else if v > 255 {
-					v = 255
+				yRow[x] = byte(yv)
+				if evenY && x%2 == 0 {
+					uvIdx := (y/2)*width + x
+					u := ((-38*r - 74*g + 112*b + 128) >> 8) + 128
+					v := ((112*r - 94*g - 18*b + 128) >> 8) + 128
+					if u < 0 {
+						u = 0
+					} else if u > 255 {
+						u = 255
+					}
+					if v < 0 {
+						v = 0
+					} else if v > 255 {
+						v = 255
+					}
+					uvPlane[uvIdx] = byte(u)
+					uvPlane[uvIdx+1] = byte(v)
 				}
-				uvPlane[uvIdx] = byte(u)
-				uvPlane[uvIdx+1] = byte(v)
 			}
 		}
 	}
+
+	if workers == 1 {
+		processBand(0, height)
+		return
+	}
+	pairRows := height / 2
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		sy := (w * pairRows / workers) * 2
+		ey := ((w + 1) * pairRows / workers) * 2
+		if w == workers-1 {
+			ey = height
+		}
+		if sy >= ey {
+			continue
+		}
+		wg.Add(1)
+		go func(s, e int) {
+			defer wg.Done()
+			processBand(s, e)
+		}(sy, ey)
+	}
+	wg.Wait()
 }

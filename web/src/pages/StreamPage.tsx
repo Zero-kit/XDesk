@@ -800,24 +800,29 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       )}
 
       {/* Top-Center Expandable Dark Frosted-Glass HUD */}
-      <header
-        className="relative z-20 pt-3 px-4 flex flex-col items-center gap-2"
-        onClick={(e) => e.stopPropagation()}
-        onMouseDown={(e) => e.stopPropagation()}
-        onMouseUp={(e) => e.stopPropagation()}
-      >
+      <header className="relative z-20 pt-3 px-4 flex flex-col items-center gap-2 pointer-events-none">
         {hudCollapsed ? (
           <button
             type="button"
             title="展开控制栏 (Ctrl/Cmd+Shift+H)"
-            onClick={() => setHudCollapsed(false)}
-            className="h-5 px-4 rounded-full bg-hud-surface/60 hover:bg-hud-surface/95 backdrop-blur-md border border-hud-border/80 text-hud-muted hover:text-hud-text flex items-center gap-1 transition-opacity opacity-65 hover:opacity-100 shadow"
+            onClick={(e) => {
+              e.stopPropagation();
+              setHudCollapsed(false);
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onMouseUp={(e) => e.stopPropagation()}
+            className="pointer-events-auto h-5 px-4 rounded-full bg-hud-surface/60 hover:bg-hud-surface/95 backdrop-blur-md border border-hud-border/80 text-hud-muted hover:text-hud-text flex items-center gap-1 transition-opacity opacity-65 hover:opacity-100 shadow"
           >
             <ChevronDown className="w-3.5 h-3.5" />
             <span className="text-[11px] font-medium">XDesk</span>
           </button>
         ) : (
-        <div className="bg-hud-surface/85 backdrop-blur-md border border-hud-border rounded-lg px-4 py-2 shadow-lg flex flex-col gap-2">
+        <div
+          className="pointer-events-auto bg-hud-surface/85 backdrop-blur-md border border-hud-border rounded-lg px-4 py-2 shadow-lg flex flex-col gap-2"
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
+        >
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1.5 pr-2 border-r border-hud-border">
               <span className="w-2 h-2 rounded-full bg-online shrink-0" />
@@ -1007,7 +1012,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         )}
 
         {clipToast && (
-          <div className="bg-hud-surface/90 border border-hud-border text-hud-text text-[12px] px-3 py-1 rounded-full">
+          <div className="bg-hud-surface/90 border border-hud-border text-hud-text text-[12px] px-3 py-1 rounded-full pointer-events-none">
             {clipToast}
           </div>
         )}

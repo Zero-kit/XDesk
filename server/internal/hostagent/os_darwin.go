@@ -382,3 +382,11 @@ func vkToMacKeyCode(vk uint16) (uint16, bool) {
 	kc, ok := m[vk]
 	return kc, ok
 }
+
+func ReadClipboardImagePNG() ([]byte, bool) {
+	return nil, false
+}
+
+func WriteClipboardImagePNG(pngBytes []byte) bool {
+	return false
+}

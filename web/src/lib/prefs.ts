@@ -4,7 +4,7 @@ export type CodecPref = "auto" | "av1" | "h265" | "h264";
 export type ChromaMode = "420" | "444";
 export type SmartMouseMode = "auto" | "relative" | "absolute";
 export type WebPointerMode = "lock" | "normal";
-export type ClipboardSyncMode = "text_only" | "off";
+export type ClipboardSyncMode = "text_only" | "text_image" | "off";
 export type WebClipboardMode = "auto_focus" | "manual_only" | "off";
 
 export interface ControllerPreferences {
@@ -76,7 +76,6 @@ export function loadControllerPrefs(): ControllerPreferences {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return DEFAULT_PREFS;
     const prefs = { ...DEFAULT_PREFS, ...JSON.parse(raw) };
-    if (prefs.desktopClipboardMode === "text_image") prefs.desktopClipboardMode = "text_only";
     return prefs;
   } catch {
     return DEFAULT_PREFS;

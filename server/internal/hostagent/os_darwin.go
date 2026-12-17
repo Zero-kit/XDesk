@@ -1,0 +1,372 @@
+//go:build darwin && cgo
+
+package hostagent
+
+/*
+#cgo LDFLAGS: -framework CoreGraphics -framework ApplicationServices -framework CoreFoundation
+#include <CoreGraphics/CoreGraphics.h>
+#include <ApplicationServices/ApplicationServices.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
+#include <math.h>
+#include <stdbool.h>
+
+typedef bool (*xdesk_cgs_cursor_visible_fn)(void);
+static int xdesk_mac_cursor_is_visible(void) {
+    static int inited = 0;
+    static xdesk_cgs_cursor_visible_fn fn = NULL;
+    if (!inited) {
+        fn = (xdesk_cgs_cursor_visible_fn)dlsym(RTLD_DEFAULT, "CGSCursorIsVisible");
+        inited = 1;
+    }
+    if (fn != NULL) {
+        return fn() ? 1 : 0;
+    }
+    return 1;
+}
+
+static void xdesk_mac_screen_size(int *w, int *h) {
+    CGDirectDisplayID id = CGMainDisplayID();
+    *w = (int)CGDisplayPixelsWide(id);
+    *h = (int)CGDisplayPixelsHigh(id);
+}
+
+static CGPoint xdesk_mac_cursor_pos(void) {
+    CGEventRef ev = CGEventCreate(NULL);
+    CGPoint pt = CGEventGetLocation(ev);
+    if (ev != NULL) CFRelease(ev);
+    return pt;
+}
+
+static int gLeftDown = 0;
+static int gRightDown = 0;
+static int gHasAbsPos = 0;
+static double gLastAbsX = 0;
+static double gLastAbsY = 0;
+static CGEventFlags gModFlags = 0;
+static double gLastClickSec = 0;
+static CGPoint gLastClickPos = {0, 0};
+static int gLastClickBtn = -1;
+static int64_t gClickCount = 0;
+
+static void xdesk_mac_reset_input_state(void) {
+    gLeftDown = 0;
+    gRightDown = 0;
+    gHasAbsPos = 0;
+    gLastAbsX = 0;
+    gLastAbsY = 0;
+    gModFlags = 0;
+    gLastClickSec = 0;
+    gLastClickBtn = -1;
+    gClickCount = 0;
+}
+
+static CGEventType xdesk_mac_move_type(void) {
+    if (gLeftDown) return kCGEventLeftMouseDragged;
+    if (gRightDown) return kCGEventRightMouseDragged;
+    return kCGEventMouseMoved;
+}
+
+static void xdesk_mac_mouse_move_rel(int dx, int dy) {
+    gHasAbsPos = 0;
+    CGPoint cur = xdesk_mac_cursor_pos();
+    CGDirectDisplayID id = CGMainDisplayID();
+    double maxW = (double)CGDisplayPixelsWide(id);
+    double maxH = (double)CGDisplayPixelsHigh(id);
+    double nx = cur.x + dx;
+    double ny = cur.y + dy;
+    if (nx < 0) nx = 0;
+    if (ny < 0) ny = 0;
+    if (nx >= maxW) nx = maxW - 1;
+    if (ny >= maxH) ny = maxH - 1;
+
+    CGEventRef ev = CGEventCreateMouseEvent(NULL, xdesk_mac_move_type(), CGPointMake(nx, ny), gRightDown ? kCGMouseButtonRight : kCGMouseButtonLeft);
+    if (ev != NULL) {
+        CGEventSetIntegerValueField(ev, kCGMouseEventDeltaX, dx);
+        CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, dy);
+        CGEventSetFlags(ev, gModFlags);
+        CGEventPost(kCGHIDEventTap, ev);
+        CFRelease(ev);
+    }
+}
+
+static void xdesk_mac_mouse_move_abs(uint32_t display_id, double normX, double normY) {
+    if (normX < 0) normX = 0;
+    if (normX > 1) normX = 1;
+    if (normY < 0) normY = 0;
+    if (normY > 1) normY = 1;
+    CGDirectDisplayID id = display_id != 0 ? (CGDirectDisplayID)display_id : CGMainDisplayID();
+    CGRect bounds = CGDisplayBounds(id);
+    if (bounds.size.width <= 0 || bounds.size.height <= 0) {
+        id = CGMainDisplayID();
+        bounds = CGDisplayBounds(id);
+    }
+    double px = bounds.origin.x + normX * bounds.size.width;
+    double py = bounds.origin.y + normY * bounds.size.height;
+    gLastAbsX = px;
+    gLastAbsY = py;
+    gHasAbsPos = 1;
+    CGEventRef ev = CGEventCreateMouseEvent(NULL, xdesk_mac_move_type(), CGPointMake(px, py), gRightDown ? kCGMouseButtonRight : kCGMouseButtonLeft);
+    if (ev != NULL) {
+        CGEventSetFlags(ev, gModFlags);
+        CGEventPost(kCGHIDEventTap, ev);
+        CFRelease(ev);
+    }
+}
+
+static void xdesk_mac_mouse_button(int btn, int down) {
+    CGPoint cur = gHasAbsPos ? CGPointMake(gLastAbsX, gLastAbsY) : xdesk_mac_cursor_pos();
+    CGEventType type;
+    CGMouseButton cgBtn;
+    if (btn == 2) {
+        gRightDown = down ? 1 : 0;
+        cgBtn = kCGMouseButtonRight;
+        type = down ? kCGEventRightMouseDown : kCGEventRightMouseUp;
+    } else if (btn == 1) {
+        cgBtn = kCGMouseButtonCenter;
+        type = down ? kCGEventOtherMouseDown : kCGEventOtherMouseUp;
+    } else {
+        gLeftDown = down ? 1 : 0;
+        cgBtn = kCGMouseButtonLeft;
+        type = down ? kCGEventLeftMouseDown : kCGEventLeftMouseUp;
+    }
+    if (down != 0) {
+        double now = CFAbsoluteTimeGetCurrent();
+        if (btn == gLastClickBtn && (now - gLastClickSec) <= 0.5 && fabs(cur.x - gLastClickPos.x) <= 6.0 && fabs(cur.y - gLastClickPos.y) <= 6.0) {
+            gClickCount = (gClickCount % 3) + 1;
+        } else {
+            gClickCount = 1;
+        }
+        gLastClickSec = now;
+        gLastClickPos = cur;
+        gLastClickBtn = btn;
+    }
+    CGEventRef ev = CGEventCreateMouseEvent(NULL, type, cur, cgBtn);
+    if (ev != NULL) {
+        CGEventSetIntegerValueField(ev, kCGMouseEventClickState, gClickCount > 0 ? gClickCount : 1);
+        CGEventSetFlags(ev, gModFlags);
+        CGEventPost(kCGHIDEventTap, ev);
+        CFRelease(ev);
+    }
+}
+
+static void xdesk_mac_mouse_wheel(int delta) {
+    CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, (int32_t)(delta / 10));
+    if (ev != NULL) {
+        CGEventSetFlags(ev, gModFlags);
+        CGEventPost(kCGHIDEventTap, ev);
+        CFRelease(ev);
+    }
+}
+
+static CGEventFlags xdesk_mac_modifier_flag(uint16_t keycode) {
+    switch (keycode) {
+    case 56: case 60: return kCGEventFlagMaskShift;
+    case 59: case 62: return kCGEventFlagMaskControl;
+    case 58: case 61: return kCGEventFlagMaskAlternate;
+    case 55: case 54: return kCGEventFlagMaskCommand;
+    case 57:          return kCGEventFlagMaskAlphaShift;
+    default:          return 0;
+    }
+}
+
+static void xdesk_mac_key(uint16_t keycode, int down) {
+    CGEventFlags modFlag = xdesk_mac_modifier_flag(keycode);
+    if (modFlag != 0) {
+        if (down != 0) {
+            gModFlags |= modFlag;
+        } else {
+            gModFlags &= ~modFlag;
+        }
+        CGEventRef ev = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, down != 0);
+        if (ev != NULL) {
+            CGEventSetType(ev, kCGEventFlagsChanged);
+            CGEventSetFlags(ev, gModFlags);
+            CGEventPost(kCGHIDEventTap, ev);
+            CFRelease(ev);
+        }
+        return;
+    }
+    CGEventRef ev = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, down != 0);
+    if (ev != NULL) {
+        CGEventSetFlags(ev, gModFlags);
+        CGEventPost(kCGHIDEventTap, ev);
+        CFRelease(ev);
+    }
+}
+*/
+import "C"
+
+import (
+	"os/exec"
+	"strings"
+	"sync/atomic"
+)
+
+var activeDisplayID atomic.Uint32
+
+func SetActiveDisplay(displayID uint32) {
+	activeDisplayID.Store(displayID)
+}
+
+func SampleCursor() CursorSample {
+	pt := C.xdesk_mac_cursor_pos()
+	return CursorSample{
+		CursorShowing: CGCursorIsVisibleCompat(),
+		X:             int(pt.x),
+		Y:             int(pt.y),
+	}
+}
+
+func CGCursorIsVisibleCompat() bool {
+	return C.xdesk_mac_cursor_is_visible() != 0
+}
+
+func SetLocalAudioMuted(muted bool) {
+	flag := "false"
+	if muted {
+		flag = "true"
+	}
+	_ = exec.Command("osascript", "-e", "set volume output muted "+flag).Run()
+}
+
+func InjectMouseRelative(dx, dy int) {
+	C.xdesk_mac_mouse_move_rel(C.int(dx), C.int(dy))
+}
+
+func InjectMouseAbsolute(nx, ny float64) {
+	C.xdesk_mac_mouse_move_abs(C.uint32_t(activeDisplayID.Load()), C.double(nx), C.double(ny))
+}
+
+func InjectMouseButton(button int, down bool) {
+	d := 0
+	if down {
+		d = 1
+	}
+	C.xdesk_mac_mouse_button(C.int(button), C.int(d))
+}
+
+func InjectMouseWheel(delta int) {
+	C.xdesk_mac_mouse_wheel(C.int(delta))
+}
+
+func InjectKey(vk uint16, down bool) {
+	kc, ok := vkToMacKeyCode(vk)
+	if !ok {
+		return
+	}
+	d := 0
+	if down {
+		d = 1
+	}
+	C.xdesk_mac_key(C.uint16_t(kc), C.int(d))
+}
+
+func ResetInputState() {
+	C.xdesk_mac_reset_input_state()
+}
+
+func LockWorkstation() {
+	_ = exec.Command("pmset", "displaysleepnow").Start()
+}
+
+func PrimaryScreenInfo() (int, int) {
+	var w, h C.int
+	C.xdesk_mac_screen_size(&w, &h)
+	if w <= 0 || h <= 0 {
+		return 1920, 1080
+	}
+	return int(w), int(h)
+}
+
+func WriteClipboardText(text string) {
+	cmd := exec.Command("pbcopy")
+	cmd.Stdin = strings.NewReader(text)
+	_ = cmd.Run()
+}
+
+func vkToMacKeyCode(vk uint16) (uint16, bool) {
+	m := map[uint16]uint16{
+		0x08: 51,  // Backspace
+		0x09: 48,  // Tab
+		0x0D: 36,  // Enter
+		0x10: 56,  // Shift
+		0x11: 59,  // Ctrl
+		0x12: 58,  // Alt/Option
+		0x14: 57,  // CapsLock
+		0x1B: 53,  // Escape
+		0x20: 49,  // Space
+		0x21: 116, // PageUp
+		0x22: 121, // PageDown
+		0x23: 119, // End
+		0x24: 115, // Home
+		0x25: 123, // Left
+		0x26: 126, // Up
+		0x27: 124, // Right
+		0x28: 125, // Down
+		0x2E: 117, // Delete (Forward)
+		0x5B: 55,  // Cmd
+		0x5C: 54,  // Right Cmd
+		0x70: 122, // F1
+		0x71: 120, // F2
+		0x72: 99,  // F3
+		0x73: 118, // F4
+		0x74: 96,  // F5
+		0x75: 97,  // F6
+		0x76: 98,  // F7
+		0x77: 100, // F8
+		0x78: 101, // F9
+		0x79: 109, // F10
+		0x7A: 103, // F11
+		0x7B: 111, // F12
+		0xBA: 41,  // ;
+		0xBB: 24,  // =
+		0xBC: 43,  // ,
+		0xBD: 27,  // -
+		0xBE: 47,  // .
+		0xBF: 44,  // /
+		0xC0: 50,  // `
+		0xDB: 33,  // [
+		0xDC: 42,  // \
+		0xDD: 30,  // ]
+		0xDE: 39,  // '
+		0x41: 0,   // A
+		0x42: 11,  // B
+		0x43: 8,   // C
+		0x44: 2,   // D
+		0x45: 14,  // E
+		0x46: 3,   // F
+		0x47: 5,   // G
+		0x48: 4,   // H
+		0x49: 34,  // I
+		0x4A: 38,  // J
+		0x4B: 40,  // K
+		0x4C: 37,  // L
+		0x4D: 46,  // M
+		0x4E: 45,  // N
+		0x4F: 31,  // O
+		0x50: 35,  // P
+		0x51: 12,  // Q
+		0x52: 15,  // R
+		0x53: 1,   // S
+		0x54: 17,  // T
+		0x55: 32,  // U
+		0x56: 9,   // V
+		0x57: 13,  // W
+		0x58: 7,   // X
+		0x59: 16,  // Y
+		0x5A: 6,   // Z
+		0x30: 29,  // 0
+		0x31: 18,  // 1
+		0x32: 19,  // 2
+		0x33: 20,  // 3
+		0x34: 21,  // 4
+		0x35: 23,  // 5
+		0x36: 22,  // 6
+		0x37: 26,  // 7
+		0x38: 28,  // 8
+		0x39: 25,  // 9
+	}
+	kc, ok := m[vk]
+	return kc, ok
+}

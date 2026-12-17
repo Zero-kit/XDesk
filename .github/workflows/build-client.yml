@@ -1,0 +1,141 @@
+name: Build XDesk Unified Client
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: "Default baked-in server URL (can be changed anytime on the client login screen)"
+        required: false
+        default: "http://localhost:8080"
+      platform:
+        description: "Target platform to build"
+        type: choice
+        required: true
+        default: "all"
+        options:
+          - all
+          - windows
+          - macos
+          - linux
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-client-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Compute build matrix
+        id: set-matrix
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REQ_PLATFORM: ${{ inputs.platform || 'all' }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          all_targets = [
+              {"target": "windows", "os": "windows-latest", "goos": "windows", "goarch": "amd64", "host_bin": "xdesk-host.exe", "cgo": "0"},
+              {"target": "macos", "os": "macos-latest", "goos": "darwin", "goarch": "arm64", "host_bin": "xdesk-host", "cgo": "1"},
+              {"target": "linux", "os": "ubuntu-22.04", "goos": "linux", "goarch": "amd64", "host_bin": "xdesk-host", "cgo": "0"},
+          ]
+
+          req = os.environ.get("REQ_PLATFORM", "all")
+          if os.environ.get("EVENT_NAME") == "push" or req == "all":
+              selected = all_targets
+          else:
+              selected = [t for t in all_targets if t["target"] == req]
+
+          payload = json.dumps({"include": selected}, separators=(",", ":"))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"matrix={payload}\n")
+          PY
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository (SHA-256 compatible)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git clone --depth=1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache-dependency-path: server/go.sum
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Build Web frontend
+        working-directory: web
+        env:
+          VITE_SERVER_URL: ${{ inputs.server_url || 'http://localhost:8080' }}
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build native xdesk-host sidecar
+        working-directory: server
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: ${{ matrix.cgo }}
+        run: go build -ldflags="-s -w" -o "../client/src-tauri/${{ matrix.host_bin }}" ./cmd/xdesk-host
+
+      - name: Write CI bundle config for sidecar resource
+        shell: bash
+        working-directory: client/src-tauri
+        run: |
+          echo '{"build":{"beforeBuildCommand":""},"bundle":{"resources":["xdesk-host*"]}}' > tauri.ci.conf.json
+
+      - name: Build Tauri App with baked-in server URL
+        shell: bash
+        working-directory: client
+        env:
+          VITE_SERVER_URL: ${{ inputs.server_url || 'http://localhost:8080' }}
+          XDESK_SERVER_URL: ${{ inputs.server_url || 'http://localhost:8080' }}
+        run: npx --yes @tauri-apps/cli@2 build --config src-tauri/tauri.ci.conf.json
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: xdesk-${{ matrix.target }}
+          path: client/src-tauri/target/release/bundle/**
+
+      - name: Attach installers to GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: false
+          files: |
+            client/src-tauri/target/release/bundle/nsis/*.exe
+            client/src-tauri/target/release/bundle/msi/*.msi
+            client/src-tauri/target/release/bundle/dmg/*.dmg
+            client/src-tauri/target/release/bundle/deb/*.deb
+            client/src-tauri/target/release/bundle/appimage/*.AppImage

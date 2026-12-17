@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>XDesk — UI 交互原型预览</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .hud-blur {
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+    .fps-grid-floor {
+      background-image:
+        linear-gradient(to right, rgba(99, 102, 241, 0.16) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(99, 102, 241, 0.16) 1px, transparent 1px);
+      background-size: 40px 40px;
+      transform: perspective(480px) rotateX(62deg);
+      transform-origin: center top;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0 min-h-screen flex flex-col">
+
+  <!-- Top Prototype View Switcher -->
+  <header class="border-b border-[var(--border)] bg-[var(--sidebar)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-30">
+    <div class="flex items-center gap-2.5">
+      <div class="w-7 h-7 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] flex items-center justify-center font-bold text-xs tracking-tight shadow-sm">
+        XD
+      </div>
+      <div class="flex items-center gap-2">
+        <span class="font-semibold text-sm tracking-tight">XDesk</span>
+        <span class="text-xs px-2 py-0.5 rounded-full border border-[var(--border)] text-[var(--muted-foreground)]">UI 交互原型</span>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap" role="tablist" aria-label="原型视图切换">
+      <button onclick="switchView('login')" id="tab-login" class="view-tab px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer">
+        1. 零配置登录
+      </button>
+      <button onclick="switchView('dashboard')" id="tab-dashboard" class="view-tab px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer">
+        2. 我的设备（主控台）
+      </button>
+      <button onclick="switchView('stream')" id="tab-stream" class="view-tab px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer">
+        3. FPS 串流 + 智能鼠标 HUD
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Viewport Container -->
+  <main class="flex-1 flex flex-col min-w-0">
+
+    <!-- ==================== VIEW 1: LOGIN ==================== -->
+    <section id="view-login" class="flex-1 flex items-center justify-center p-4 sm:p-8">
+      <div class="w-full max-w-md bg-[var(--card)] border border-[var(--border)] rounded-2xl p-6 sm:p-8 shadow-xl space-y-6">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] flex items-center justify-center font-bold text-sm">
+              XD
+            </div>
+            <div>
+              <h1 class="text-lg font-semibold tracking-tight">登录 XDesk</h1>
+              <p class="text-xs text-[var(--muted-foreground)]">控制端 / 被控端一体化客户端</p>
+            </div>
+          </div>
+          <span class="text-xs px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--content)] text-[var(--muted-foreground)]">
+            v0.1.0
+          </span>
+        </div>
+
+        <!-- Baked-in Self-Hosted Server Indicator -->
+        <div class="rounded-xl border border-[var(--card-border)] bg-[var(--content)] p-3.5 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <svg class="w-4 h-4 shrink-0 text-[var(--success)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+            </svg>
+            <div class="min-w-0">
+              <div class="text-xs text-[var(--muted-foreground)]">自建服务器（已内置 · 零填写）</div>
+              <div class="text-xs font-mono truncate font-medium">https://desk.myserver.io</div>
+            </div>
+          </div>
+          <span class="shrink-0 inline-flex items-center gap-1.5 text-xs text-[var(--success)] font-medium">
+            <span class="w-2 h-2 rounded-full bg-[var(--success)]"></span>
+            在线 14ms
+          </span>
+        </div>
+
+        <form onsubmit="handleLogin(event)" class="space-y-4">
+          <div class="space-y-1.5">
+            <label class="block text-xs font-medium text-[var(--muted-foreground)]">账号 / 邮箱</label>
+            <input type="text" value="zero@xdesk.local" class="w-full px-3.5 py-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm focus:outline-none focus:border-[var(--primary)]" />
+          </div>
+          <div class="space-y-1.5">
+            <label class="block text-xs font-medium text-[var(--muted-foreground)]">密码</label>
+            <input type="password" value="••••••••••••" class="w-full px-3.5 py-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm focus:outline-none focus:border-[var(--primary)]" />
+          </div>
+
+          <label class="flex items-center gap-2 text-xs text-[var(--muted-foreground)] cursor-pointer select-none">
+            <input type="checkbox" checked class="accent-[var(--primary)] rounded" />
+            同时将本机注册为可被控设备（后台服务常驻）
+          </label>
+
+          <button type="submit" class="w-full py-2.5 px-4 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-sm font-medium hover:opacity-90 transition-opacity cursor-pointer">
+            登录并自动同步设备
+          </button>
+        </form>
+
+        <div class="pt-3 border-t border-[var(--card-border)] flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+          <span>Web 控制端与桌面端共用账号体系</span>
+          <span class="font-mono">WebRTC · H.265</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: DASHBOARD ==================== -->
+    <section id="view-dashboard" class="hidden flex-1 flex flex-col sm:flex-row min-w-0">
+      <!-- Slim Left Navigation Rail -->
+      <aside class="sm:w-56 shrink-0 border-b sm:border-b-0 sm:border-r border-[var(--border)] bg-[var(--sidebar)] p-3 sm:p-4 flex sm:flex-col justify-between gap-4">
+        <nav class="flex sm:flex-col gap-1.5 overflow-x-auto whitespace-nowrap">
+          <button onclick="switchDashSub('devices')" id="nav-devices" class="dash-nav flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors">
+            <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+              <path d="M8 21h8M12 17v4"></path>
+            </svg>
+            我的设备
+          </button>
+          <button onclick="switchDashSub('presets')" id="nav-presets" class="dash-nav flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors">
+            <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 20V10M18 20V4M6 20v-4"></path>
+            </svg>
+            串流预设
+          </button>
+          <button onclick="switchDashSub('account')" id="nav-account" class="dash-nav flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors">
+            <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="8" r="4"></circle>
+              <path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"></path>
+            </svg>
+            账号与本机
+          </button>
+        </nav>
+
+        <div class="hidden sm:block rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-3 space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium">本机状态</span>
+            <span class="inline-flex items-center gap-1 text-xs text-[var(--success)]">
+              <span class="w-2 h-2 rounded-full bg-[var(--success)]"></span>
+              就绪
+            </span>
+          </div>
+          <div class="text-xs text-[var(--muted-foreground)] font-mono truncate">desk.myserver.io</div>
+          <button onclick="switchView('login')" class="w-full text-left text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] pt-1 border-t border-[var(--card-border)] cursor-pointer">
+            退出账号 →
+          </button>
+        </div>
+      </aside>
+
+      <!-- Dashboard Main Content -->
+      <div class="flex-1 p-4 sm:p-6 lg:p-8 space-y-6 min-w-0">
+        <!-- Top Status Bar -->
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[var(--card-border)]">
+          <div>
+            <h2 id="dash-title" class="text-lg font-semibold tracking-tight">我的设备</h2>
+            <p id="dash-subtitle" class="text-xs text-[var(--muted-foreground)]">已自动同步账号名下 3 台设备 · 点击任意在线设备直接全屏串流</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] text-xs">
+              <span class="w-2 h-2 rounded-full bg-[var(--success)]"></span>
+              本机被控服务: 运行中
+            </span>
+            <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] text-xs text-[var(--muted-foreground)]">
+              智能鼠标: 自动模式
+            </span>
+          </div>
+        </div>
+
+        <!-- Subview: Devices -->
+        <div id="dash-devices" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          <!-- Device 1: Windows Gaming PC -->
+          <div onclick="connectDevice('WIN-GAMING-4080', 'RTX 4080 · 2560×1440 · 144Hz')" class="group bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] rounded-xl p-5 flex flex-col justify-between gap-4 transition-all cursor-pointer shadow-sm">
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-10 h-10 rounded-lg bg-[var(--content)] border border-[var(--card-border)] flex items-center justify-center shrink-0">
+                  <!-- Windows Icon -->
+                  <svg class="w-5 h-5 text-[var(--primary)]" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M3 5.5L10.5 4.4V11.5H3V5.5ZM11.5 4.2L21 2.8V11.5H11.5V4.2ZM3 12.5H10.5V19.6L3 18.5V12.5ZM11.5 12.5H21V21.2L11.5 19.8V12.5Z"/>
+                  </svg>
+                </div>
+                <div class="min-w-0">
+                  <div class="font-semibold text-sm truncate group-hover:text-[var(--primary)] transition-colors">WIN-GAMING-4080</div>
+                  <div class="text-xs text-[var(--muted-foreground)] truncate">Windows 11 · RTX 4080 NVENC</div>
+                </div>
+              </div>
+              <span class="shrink-0 inline-flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full bg-[var(--content)] text-[var(--success)] font-medium">
+                <span class="w-2 h-2 rounded-full bg-[var(--success)]"></span>
+                在线
+              </span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 text-xs text-[var(--muted-foreground)]">
+              <span class="px-2 py-1 rounded-md bg-[var(--content)] font-mono">2560×1440</span>
+              <span class="px-2 py-1 rounded-md bg-[var(--content)] font-mono">144 Hz</span>
+              <span class="px-2 py-1 rounded-md bg-[var(--content)] font-mono">H.265 / AV1</span>
+              <span class="px-2 py-1 rounded-md bg-[var(--content)] font-mono text-[var(--success)]">P2P 11ms</span>
+            </div>
+
+            <div class="pt-3 border-t border-[var(--card-border)] flex items-center justify-between text-xs">
+              <span class="text-[var(--muted-foreground)]">支持智能鼠标 · 虚拟屏就绪</span>
+              <span class="text-[var(--primary)] font-medium group-hover:translate-x-0.5 transition-transform">点击连接 →</span>
+            </div>
+          </div>
+
+          <!-- Device 2: MacBook Pro -->
+          <div onclick="connectDevice('MacBook-Pro-M3', 'M3 Max · 3024×1964 · 120Hz')" class="group bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] rounded-xl p-5 flex flex-col justify-between gap-4 transition-all cursor-pointer shadow-sm">
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-10 h-10 rounded-lg bg-[var(--content)] border border-[var(--card-border)] flex items-center justify-center shrink-0">
+                  <svg class="w-5 h-5 text-[var(--foreground)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="4" width="18" height="12" rx="2"></rect>
+                    <path d="M2 20h20"></path>
+                  </svg>
+                </div>
+                <div class="min-w-0">
+                  <div class="font-semibold text-sm truncate group-hover:text-[var(--primary)] transition-colors">MacBook-Pro-M3</div>
+                  <div class="text-xs text-[var(--muted-foreground)] truncate">macOS · VideoToolbox</div>
+                </div>
+              </div>
+              <span class="shrink-0 inline-flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full bg-[var(--content)] text-[var(--success)] font-medium">
+                <span class="w-2 h-2 rounded-full bg-[var(--success)]"></span>
+                在线
+              </span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 text-xs text-[var(--muted-foreground)]">
+              <span class="px-2 py-1 rounded-md bg-[var(--content)] font-mono">3024×1964</span>
+              <span class="px-2 py-1 rounded-md bg-[var(--content)] font-mono">120 Hz</span>
+              <span class="px-2 py-1 rounded-md bg-[var(--content)] font-mono">H.265</span>
+              <span class="px-2 py-1 rounded-md bg-[var(--content)] font-mono text-[var(--success)]">P2P 18ms</span>
+            </div>
+
+            <div class="pt-3 border-t border-[var(--card-border)] flex items-center justify-between text-xs">
+              <span class="text-[var(--muted-foreground)]">ScreenCaptureKit 硬编</span>
+              <span class="text-[var(--primary)] font-medium group-hover:translate-x-0.5 transition-transform">点击连接 →</span>
+            </div>
+          </div>
+
+          <!-- Device 3: Linux Workstation (Offline) -->
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 flex flex-col justify-between gap-4 opacity-70">
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-10 h-10 rounded-lg bg-[var(--content)] border border-[var(--card-border)] flex items-center justify-center shrink-0">
+                  <svg class="w-5 h-5 text-[var(--muted-foreground)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="4" y="4" width="16" height="16" rx="2"></rect>
+                    <path d="M9 9h6v6H9z"></path>
+                  </svg>
+                </div>
+                <div class="min-w-0">
+                  <div class="font-semibold text-sm truncate">LINUX-DEV-BOX</div>
+                  <div class="text-xs text-[var(--muted-foreground)] truncate">Ubuntu 24.04 · PipeWire</div>
+                </div>
+              </div>
+              <span class="shrink-0 inline-flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full bg-[var(--content)] text-[var(--muted-foreground)] font-medium">
+                <span class="w-2 h-2 rounded-full bg-[var(--muted-foreground)]"></span>
+                离线
+              </span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 text-xs text-[var(--muted-foreground)]">
+              <span class="px-2 py-1 rounded-md bg-[var(--content)] font-mono">3840×2160</span>
+              <span class="px-2 py-1 rounded-md bg-[var(--content)] font-mono">60 Hz</span>
+              <span class="px-2 py-1 rounded-md bg-[var(--content)] font-mono">H.264</span>
+            </div>
+
+            <div class="pt-3 border-t border-[var(--card-border)] flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+              <span>上次在线: 2 小时前</span>
+              <span>支持 WOL 唤醒</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Subview: Presets -->
+        <div id="dash-presets" class="hidden grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-2">
+            <div class="text-sm font-semibold">电竞低延迟（默认 FPS）</div>
+            <div class="text-xs text-[var(--muted-foreground)]">H.265 · 120 FPS · 15 Mbps · 禁 B 帧 + Intra-Refresh · 智能鼠标自动</div>
+          </div>
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-2">
+            <div class="text-sm font-semibold">极致省流（移动网络）</div>
+            <div class="text-xs text-[var(--muted-foreground)]">AV1/H.265 · 60 FPS · 4 Mbps · VFR 静止零流量 · 强 FEC 抗丢包</div>
+          </div>
+          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-2">
+            <div class="text-sm font-semibold">原画办公（文字锐利）</div>
+            <div class="text-xs text-[var(--muted-foreground)]">YUV 4:4:4 · 60 FPS · 动态 30 Mbps · 绝对坐标指针同步</div>
+          </div>
+        </div>
+
+        <!-- Subview: Account -->
+        <div id="dash-account" class="hidden max-w-xl bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <div class="text-sm font-semibold">当前账号：zero@xdesk.local</div>
+              <div class="text-xs text-[var(--muted-foreground)]">自建信令地址：wss://desk.myserver.io/ws</div>
+            </div>
+            <span class="text-xs px-2.5 py-1 rounded-md bg-[var(--content)] text-[var(--success)]">已认证</span>
+          </div>
+          <div class="pt-3 border-t border-[var(--card-border)] space-y-2 text-xs text-[var(--muted-foreground)]">
+            <div class="flex justify-between"><span>本机作为被控端</span><span class="text-[var(--foreground)] font-medium">已开启（开机自启服务）</span></div>
+            <div class="flex justify-between"><span>中继兜底（coturn）</span><span class="text-[var(--foreground)] font-medium">turn.myserver.io:3478</span></div>
+            <div class="flex justify-between"><span>回报率聚合窗口</span><span class="text-[var(--foreground)] font-medium">3 ms（Raw Input）</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: FPS STREAMING + SMART MOUSE HUD ==================== -->
+    <section id="view-stream" class="hidden flex-1 flex flex-col p-3 sm:p-5 gap-3 min-w-0">
+      <!-- Interactive FPS Viewport -->
+      <div id="fps-stage" class="relative flex-1 min-h-[480px] rounded-2xl border border-[var(--border)] bg-[#07090e] overflow-hidden select-none flex flex-col justify-between" onmousemove="handleStageMouseMove(event)">
+
+        <!-- Simulated 3D FPS Scene Background -->
+        <div class="absolute inset-0 pointer-events-none overflow-hidden">
+          <div class="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-[#0d1322] via-[#11192e] to-[#1a243d]"></div>
+          <!-- Distant structures -->
+          <svg class="absolute inset-x-0 top-[24%] w-full h-40 opacity-35" viewBox="0 0 1200 200" preserveAspectRatio="none">
+            <polygon points="0,200 120,90 220,200" fill="#2b3a5c" />
+            <rect x="260" y="60" width="90" height="140" fill="#1e2942" />
+            <rect x="420" y="95" width="140" height="105" fill="#243150" />
+            <rect x="760" y="50" width="110" height="150" fill="#1e2942" />
+            <polygon points="940,200 1060,70 1200,200" fill="#2b3a5c" />
+          </svg>
+          <!-- Perspective grid floor -->
+          <div class="absolute inset-x-[-20%] top-[48%] bottom-[-30%] fps-grid-floor"></div>
+          <!-- Target silhouette -->
+          <div id="fps-target" class="absolute left-[56%] top-[43%] -translate-x-1/2 -translate-y-1/2 transition-transform duration-75">
+            <svg class="w-12 h-24 text-rose-400/75" viewBox="0 0 48 96" fill="currentColor">
+              <circle cx="24" cy="14" r="9" />
+              <rect x="13" y="26" width="22" height="34" rx="6" />
+              <rect x="14" y="62" width="8" height="28" rx="3" />
+              <rect x="26" y="62" width="8" height="28" rx="3" />
+            </svg>
+          </div>
+          <!-- Weapon silhouette bottom right -->
+          <svg class="absolute right-8 bottom-0 w-64 h-40 text-slate-800/90" viewBox="0 0 260 160" fill="currentColor">
+            <polygon points="80,160 155,72 250,95 260,160" />
+            <rect x="132" y="66" width="80" height="14" rx="4" transform="rotate(-18 132 66)" />
+          </svg>
+        </div>
+
+        <!-- Top-Center Expandable Floating HUD -->
+        <div class="relative z-20 flex flex-col items-center pt-3 px-3 gap-2">
+          <!-- Pill Handle + Expanded Bar -->
+          <div class="hud-blur bg-[#0b0e16]/85 border border-white/15 rounded-xl px-3 py-2 text-white shadow-2xl flex flex-wrap items-center justify-center gap-2 sm:gap-3 text-xs">
+            <div class="flex items-center gap-2 pr-2 border-r border-white/15">
+              <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+              <span id="stream-device-name" class="font-semibold">WIN-GAMING-4080</span>
+            </div>
+
+            <!-- Smart Mouse State Simulation Toggle -->
+            <button onclick="toggleSmartMouseSim()" id="sim-toggle-btn" class="px-2.5 py-1 rounded-md bg-indigo-500/25 border border-indigo-400/50 text-indigo-200 hover:bg-indigo-500/40 transition-colors cursor-pointer font-medium">
+              模拟按 Tab（切换背包/3D视角）
+            </button>
+
+            <button onclick="toggleHudDrawer()" class="px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 transition-colors cursor-pointer">
+              串流参数 ▾
+            </button>
+
+            <button onclick="switchView('dashboard')" class="px-2.5 py-1 rounded-md bg-rose-500/20 border border-rose-400/40 text-rose-200 hover:bg-rose-500/35 transition-colors cursor-pointer">
+              断开
+            </button>
+          </div>
+
+          <!-- Expandable Drawer -->
+          <div id="hud-drawer" class="hud-blur bg-[#0b0e16]/90 border border-white/15 rounded-xl p-3 text-white shadow-2xl flex flex-wrap items-center justify-center gap-4 text-xs max-w-2xl">
+            <div class="flex items-center gap-1.5">
+              <span class="text-slate-400">智能鼠标:</span>
+              <button onclick="setMousePolicy('auto')" id="pol-auto" class="pol-btn px-2 py-1 rounded bg-indigo-500 text-white cursor-pointer">自动 (UU)</button>
+              <button onclick="setMousePolicy('relative')" id="pol-relative" class="pol-btn px-2 py-1 rounded bg-white/10 text-slate-300 cursor-pointer">强制相对</button>
+              <button onclick="setMousePolicy('absolute')" id="pol-absolute" class="pol-btn px-2 py-1 rounded bg-white/10 text-slate-300 cursor-pointer">强制绝对</button>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <span class="text-slate-400">画质:</span>
+              <select id="preset-select" onchange="updateStats()" class="bg-white/10 border border-white/15 rounded px-2 py-1 text-white text-xs">
+                <option value="原画 · 14.2 Mbps">原画 1440p</option>
+                <option value="均衡 · 8.5 Mbps">均衡 1080p</option>
+                <option value="省流 · 3.8 Mbps">省流 720p</option>
+              </select>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <span class="text-slate-400">帧率:</span>
+              <select id="fps-select" onchange="updateStats()" class="bg-white/10 border border-white/15 rounded px-2 py-1 text-white text-xs">
+                <option value="120 FPS">120 FPS</option>
+                <option value="144 FPS">144 FPS</option>
+                <option value="60 FPS">60 FPS</option>
+              </select>
+            </div>
+            <button onclick="toggleAudio()" id="audio-btn" class="px-2 py-1 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 cursor-pointer">
+              声音: 开
+            </button>
+          </div>
+        </div>
+
+        <!-- Center Crosshair (Visible in 3D Locked State) -->
+        <div id="fps-crosshair" class="relative z-10 flex items-center justify-center pointer-events-none">
+          <div class="relative w-7 h-7 flex items-center justify-center">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow"></span>
+            <span class="absolute top-0 w-0.5 h-2 bg-emerald-400/90"></span>
+            <span class="absolute bottom-0 w-0.5 h-2 bg-emerald-400/90"></span>
+            <span class="absolute left-0 h-0.5 w-2 bg-emerald-400/90"></span>
+            <span class="absolute right-0 h-0.5 w-2 bg-emerald-400/90"></span>
+          </div>
+        </div>
+
+        <!-- Simulated Inventory / Menu Overlay (Visible when Smart Mouse detects Free Cursor) -->
+        <div id="inventory-modal" class="hidden relative z-10 self-center hud-blur bg-[#0d111b]/90 border border-white/20 rounded-xl p-4 w-72 sm:w-80 text-white shadow-2xl space-y-3">
+          <div class="flex items-center justify-between border-b border-white/15 pb-2">
+            <span class="text-xs font-semibold">战术背包 / 游戏菜单 (Tab)</span>
+            <span class="text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/40">已自动解锁指针</span>
+          </div>
+          <div class="grid grid-cols-4 gap-2">
+            <div class="h-12 rounded-lg bg-white/10 border border-white/10 flex items-center justify-center text-xs text-slate-300">步枪</div>
+            <div class="h-12 rounded-lg bg-white/10 border border-white/10 flex items-center justify-center text-xs text-slate-300">倍镜</div>
+            <div class="h-12 rounded-lg bg-white/10 border border-white/10 flex items-center justify-center text-xs text-slate-300">护甲</div>
+            <div class="h-12 rounded-lg bg-white/10 border border-white/10 flex items-center justify-center text-xs text-slate-300">医疗</div>
+          </div>
+          <div class="text-xs text-slate-400">
+            被控端检测到 <code class="text-indigo-300">CURSOR_SHOWING = 1</code>，自动退出相对模式并对齐光标位置。
+          </div>
+        </div>
+
+        <!-- Simulated Remote Visible Cursor in Free Mode -->
+        <div id="sim-cursor" class="hidden absolute z-30 pointer-events-none" style="left: 52%; top: 52%;">
+          <svg class="w-5 h-5 text-white drop-shadow" viewBox="0 0 24 24" fill="currentColor" stroke="#000" stroke-width="1.5">
+            <path d="M5 3l14 9-6.5 1.8L9 20z"></path>
+          </svg>
+        </div>
+
+        <!-- Bottom Telemetry HUD -->
+        <div class="relative z-20 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-white">
+          <div class="hud-blur bg-[#0b0e16]/80 border border-white/15 rounded-lg px-3 py-1.5 font-mono flex flex-wrap items-center gap-2">
+            <span class="text-emerald-400">RTT 11ms</span>
+            <span class="text-white/30">·</span>
+            <span id="hud-fps">120 FPS</span>
+            <span class="text-white/30">·</span>
+            <span id="hud-bitrate">14.2 Mbps</span>
+            <span class="text-white/30">·</span>
+            <span>H.265</span>
+            <span class="text-white/30">·</span>
+            <span id="hud-mouse-badge" class="text-indigo-300 font-semibold">智能鼠标: 3D 视角锁定 (Raw Input)</span>
+          </div>
+
+          <div class="hud-blur bg-[#0b0e16]/80 border border-white/15 rounded-lg px-3 py-1.5 text-slate-300">
+            提示：在此画面内可点击上方按钮或按 <kbd class="px-1.5 py-0.5 rounded bg-white/15 text-white font-mono">Tab</kbd> 体验智能鼠标自动切换
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <script>
+    let currentView = 'dashboard';
+    let currentDashSub = 'devices';
+    let smartLocked = true;
+    let mousePolicy = 'auto';
+    let hudExpanded = true;
+    let audioOn = true;
+
+    function switchView(view) {
+      currentView = view;
+      ['login', 'dashboard', 'stream'].forEach(v => {
+        const el = document.getElementById('view-' + v);
+        const tab = document.getElementById('tab-' + v);
+        if (v === view) {
+          el.classList.remove('hidden');
+          tab.className = 'view-tab px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer bg-[var(--primary)] text-[var(--primary-foreground)]';
+        } else {
+          el.classList.add('hidden');
+          tab.className = 'view-tab px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer text-[var(--muted-foreground)] hover:text-[var(--foreground)]';
+        }
+      });
+    }
+
+    function switchDashSub(sub) {
+      currentDashSub = sub;
+      const meta = {
+        devices: ['我的设备', '已自动同步账号名下 3 台设备 · 点击任意在线设备直接全屏串流'],
+        presets: ['串流预设', '针对电竞 FPS、移动省流与高色准办公自动匹配编码参数'],
+        account: ['账号与本机', '统一安装包已内置服务器域名，登录即自动双向就绪']
+      };
+      document.getElementById('dash-title').textContent = meta[sub][0];
+      document.getElementById('dash-subtitle').textContent = meta[sub][1];
+
+      ['devices', 'presets', 'account'].forEach(s => {
+        const panel = document.getElementById('dash-' + s);
+        const nav = document.getElementById('nav-' + s);
+        if (s === sub) {
+          panel.classList.remove('hidden');
+          nav.className = 'dash-nav flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]';
+        } else {
+          panel.classList.add('hidden');
+          nav.className = 'dash-nav flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors text-[var(--muted-foreground)] hover:text-[var(--foreground)]';
+        }
+      });
+    }
+
+    function handleLogin(e) {
+      e.preventDefault();
+      switchView('dashboard');
+    }
+
+    function connectDevice(name) {
+      document.getElementById('stream-device-name').textContent = name;
+      smartLocked = true;
+      renderSmartMouseState();
+      switchView('stream');
+    }
+
+    function toggleHudDrawer() {
+      hudExpanded = !hudExpanded;
+      document.getElementById('hud-drawer').classList.toggle('hidden', !hudExpanded);
+    }
+
+    function setMousePolicy(pol) {
+      mousePolicy = pol;
+      ['auto', 'relative', 'absolute'].forEach(p => {
+        const btn = document.getElementById('pol-' + p);
+        btn.className = p === pol
+          ? 'pol-btn px-2 py-1 rounded bg-indigo-500 text-white cursor-pointer'
+          : 'pol-btn px-2 py-1 rounded bg-white/10 text-slate-300 cursor-pointer';
+      });
+      if (pol === 'relative') smartLocked = true;
+      if (pol === 'absolute') smartLocked = false;
+      renderSmartMouseState();
+    }
+
+    function toggleSmartMouseSim() {
+      if (mousePolicy !== 'auto') {
+        setMousePolicy('auto');
+      }
+      smartLocked = !smartLocked;
+      renderSmartMouseState();
+    }
+
+    function renderSmartMouseState() {
+      const crosshair = document.getElementById('fps-crosshair');
+      const inv = document.getElementById('inventory-modal');
+      const cursor = document.getElementById('sim-cursor');
+      const badge = document.getElementById('hud-mouse-badge');
+      const stage = document.getElementById('fps-stage');
+
+      const effectiveLocked = mousePolicy === 'relative' ? true : (mousePolicy === 'absolute' ? false : smartLocked);
+
+      if (effectiveLocked) {
+        crosshair.classList.remove('hidden');
+        inv.classList.add('hidden');
+        cursor.classList.add('hidden');
+        stage.style.cursor = 'crosshair';
+        badge.textContent = mousePolicy === 'auto'
+          ? '智能鼠标: 3D 视角锁定 (Raw Input · 0ms)'
+          : '鼠标模式: 强制相对锁定';
+        badge.className = 'text-indigo-300 font-semibold';
+      } else {
+        crosshair.classList.add('hidden');
+        inv.classList.remove('hidden');
+        cursor.classList.remove('hidden');
+        stage.style.cursor = 'default';
+        badge.textContent = mousePolicy === 'auto'
+          ? '智能鼠标: 菜单自由态 (光标已自动对齐)'
+          : '鼠标模式: 强制绝对指针';
+        badge.className = 'text-amber-300 font-semibold';
+      }
+    }
+
+    function handleStageMouseMove(e) {
+      const stage = document.getElementById('fps-stage');
+      const rect = stage.getBoundingClientRect();
+      const relX = ((e.clientX - rect.left) / rect.width) * 100;
+      const relY = ((e.clientY - rect.top) / rect.height) * 100;
+      const cursor = document.getElementById('sim-cursor');
+      if (!cursor.classList.contains('hidden')) {
+        cursor.style.left = Math.min(96, Math.max(2, relX)) + '%';
+        cursor.style.top = Math.min(94, Math.max(4, relY)) + '%';
+      }
+    }
+
+    function updateStats() {
+      const preset = document.getElementById('preset-select').value;
+      const fps = document.getElementById('fps-select').value;
+      document.getElementById('hud-fps').textContent = fps;
+      document.getElementById('hud-bitrate').textContent = preset.split('·')[1].trim();
+    }
+
+    function toggleAudio() {
+      audioOn = !audioOn;
+      const btn = document.getElementById('audio-btn');
+      btn.textContent = audioOn ? '声音: 开' : '声音: 关';
+      btn.className = audioOn
+        ? 'px-2 py-1 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 cursor-pointer'
+        : 'px-2 py-1 rounded bg-white/10 border border-white/15 text-slate-300 cursor-pointer';
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (currentView === 'stream' && e.key === 'Tab') {
+        e.preventDefault();
+        toggleSmartMouseSim();
+      }
+    });
+
+    // Initialize default view
+    switchDashSub('devices');
+    switchView('dashboard');
+    renderSmartMouseState();
+  </script>
+</body>
+</html>

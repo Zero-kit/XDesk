@@ -1,0 +1,233 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>[桌面端] 全屏串流与悬浮 HUD — XDesk</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'online': '#10B981',
+        'emerald-surface': '#ECFDF5',
+        'emerald-text': '#047857',
+        'emerald-border': '#A7F3D0',
+        'hud-surface': '#0B0E16',
+        'hud-border': '#272A34',
+        'hud-text': '#F4F4F5',
+        'hud-muted': '#A1A1AA',
+        'hud-danger': '#F87171',
+        'hud-danger-bg': '#3B181C',
+        'error': '#DC2626',
+        'on-error': '#FFFFFF',
+        'light-primary': '#18181B',
+        'light-on-primary': '#FFFFFF',
+        'light-background': '#FAFAFA',
+        'light-on-background': '#18181B',
+        'light-surface': '#FFFFFF',
+        'light-on-surface': '#18181B',
+        'light-surface-subtle': '#F4F4F5',
+        'light-on-surface-subtle': '#52525B',
+        'light-secondary': '#F4F4F5',
+        'light-on-secondary': '#18181B',
+        'light-muted-text': '#71717A',
+        'light-border': '#E4E4E7',
+        'light-border-strong': '#D4D4D8',
+        'dark-primary': '#FAFAFA',
+        'dark-on-primary': '#18181B',
+        'dark-background': '#09090B',
+        'dark-on-background': '#FAFAFA',
+        'dark-surface': '#18181B',
+        'dark-on-surface': '#FAFAFA',
+        'dark-surface-subtle': '#27272A',
+        'dark-on-surface-subtle': '#D4D4D8',
+        'dark-secondary': '#27272A',
+        'dark-on-secondary': '#FAFAFA',
+        'dark-muted-text': '#A1A1AA',
+        'dark-border': '#27272A',
+        'dark-border-strong': '#3F3F46',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '10px',
+        'lg': '12px',
+        'xl': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Inter"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"Fira Code"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '600' }],
+        'display-lg-mobile': ['28px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '600' }],
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.4px', fontWeight: '600' }],
+        'headline-md': ['18px', { lineHeight: '26px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '22px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '21px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '19px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-md': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['11px', { lineHeight: '15px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '180ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+SC:wght@400;500;600;700&amp;family=Fira+Code:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; } [hidden] { display: none !important; }</style>
+</head>
+<body class="bg-hud-surface text-hud-text font-body antialiased overflow-hidden">
+
+  <div class="relative min-h-[1024px] w-full flex flex-col justify-between overflow-hidden" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <!-- Full-Bleed Dark 3D FPS Game Viewport -->
+    <img src="https://lh3.googleusercontent.com/aida/ALJJyrCUMBU060PItqmeQXyX1obkagQFxszowg--KnHtAf3yYXUxrF3UpVl95Ssci6gVoaI-Jvx7tcqm_xKC9YokSpFHXH-n6wRcX550rxSmSXJfQNTlMRgfOqdwTtS8bdYztnAzQRcZ4nR6aGxcGGujCOaSZ1T1NsQiGxxy49eITsrer8HxLDSmdpkMsycN43Sx3itSY7iLjy4lfSWsm4ce79YAvlc4HlgCdfsU2FSQRM7iSROHxJJtWvgBtNh0PgSSRNE" alt="3D FPS 游戏串流画面" class="absolute inset-0 w-full h-full object-cover select-none">
+
+    <!-- Subtle Green Crosshair -->
+    <div class="pointer-events-none absolute inset-0 flex items-center justify-center" aria-hidden="true">
+      <div class="relative w-6 h-6 flex items-center justify-center">
+        <span class="absolute w-2 h-0.5 bg-online left-0"></span>
+        <span class="absolute w-2 h-0.5 bg-online right-0"></span>
+        <span class="absolute h-2 w-0.5 bg-online top-0"></span>
+        <span class="absolute h-2 w-0.5 bg-online bottom-0"></span>
+        <span class="w-1 h-1 rounded-full bg-online"></span>
+      </div>
+    </div>
+
+    <!-- Top-Center Expandable Dark Frosted-Glass HUD -->
+    <header class="relative z-20 pt-gutter-md px-gutter-md flex justify-center">
+      <div class="bg-hud-surface/85 backdrop-blur-md border border-hud-border rounded-lg px-gutter-md py-gutter-sm shadow-lg flex flex-col gap-gutter-sm">
+        <!-- Top Row -->
+        <div class="flex flex-wrap items-center gap-gutter-sm">
+          <div class="flex items-center gap-gutter-xs pr-gutter-sm border-r border-hud-border">
+            <span class="w-2 h-2 rounded-full bg-online shrink-0"></span>
+            <span class="font-mono text-mono-md text-hud-text font-medium" data-design-text-token="mono-md">WIN-GAMING-4080</span>
+          </div>
+
+          <button type="button" class="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-sm hover:bg-hud-border/50 text-hud-text font-label text-label-sm transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[15px]" aria-hidden="true">monitor</span>
+            <span data-design-text-token="label-sm">显示器 1</span>
+          </button>
+
+          <button type="button" class="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-sm hover:bg-hud-border/50 text-hud-text font-label text-label-sm transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[15px]" aria-hidden="true">keyboard</span>
+            <span data-design-text-token="label-sm">快捷键</span>
+          </button>
+
+          <button type="button" class="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-sm hover:bg-hud-border/50 text-hud-text font-label text-label-sm transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[15px]" aria-hidden="true">content_paste</span>
+            <span data-design-text-token="label-sm">剪贴板: 自动</span>
+          </button>
+
+          <button type="button" class="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-sm hover:bg-hud-border/50 text-hud-text font-label text-label-sm transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[15px]" aria-hidden="true">volume_up</span>
+            <span data-design-text-token="label-sm">声音: 开</span>
+          </button>
+
+          <button type="button" id="hud-toggle-btn" aria-expanded="true" aria-label="收起或展开悬浮面板" class="inline-flex items-center justify-center w-7 h-7 rounded-sm hover:bg-hud-border/50 text-hud-muted transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">expand_less</span>
+          </button>
+
+          <a href="../desktop-devices/DesktopDevices.html" data-component-id="button-destructive" data-component-type="button" data-component-variant="destructive" class="inline-flex items-center gap-1 px-gutter-sm py-1 rounded-sm bg-hud-danger-bg border border-hud-border text-hud-danger font-label text-label-sm hover:opacity-90 transition-opacity duration-state-change">
+            <span class="material-symbols-outlined text-[15px]" aria-hidden="true">call_end</span>
+            <span data-design-text-token="label-sm">断开连接</span>
+          </a>
+        </div>
+
+        <!-- Expanded Row -->
+        <div id="hud-expanded-row" class="pt-gutter-sm border-t border-hud-border flex flex-wrap items-center justify-between gap-gutter-md">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="font-label text-label-sm text-hud-muted" data-design-text-token="label-sm">智能鼠标</span>
+            <div role="tablist" aria-label="智能鼠标模式" class="inline-flex items-center p-0.5 rounded bg-hud-border/60 border border-hud-border gap-0.5">
+              <button role="tab" aria-selected="true" type="button" class="px-gutter-sm py-0.5 rounded-sm bg-hud-text text-hud-surface font-label text-label-sm">
+                <span data-design-text-token="label-sm">自动</span>
+              </button>
+              <button role="tab" aria-selected="false" type="button" class="px-gutter-sm py-0.5 rounded-sm text-hud-muted hover:text-hud-text font-label text-label-sm">
+                <span data-design-text-token="label-sm">相对</span>
+              </button>
+              <button role="tab" aria-selected="false" type="button" class="px-gutter-sm py-0.5 rounded-sm text-hud-muted hover:text-hud-text font-label text-label-sm">
+                <span data-design-text-token="label-sm">绝对</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-gutter-xs">
+            <span class="px-gutter-sm py-0.5 rounded-sm bg-hud-border/60 border border-hud-border font-mono text-mono-sm text-hud-text tabular-nums" data-design-text-token="mono-sm">原画 1440p</span>
+            <span class="px-gutter-sm py-0.5 rounded-sm bg-hud-border/60 border border-hud-border font-mono text-mono-sm text-hud-text tabular-nums" data-design-text-token="mono-sm">120 FPS</span>
+            <span class="px-gutter-sm py-0.5 rounded-sm bg-hud-border/60 border border-hud-border font-mono text-mono-sm text-hud-text tabular-nums" data-design-text-token="mono-sm">H.265</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Bottom-Left Monospace Telemetry Pill -->
+    <footer class="relative z-20 p-gutter-md flex items-center justify-start">
+      <div class="bg-hud-surface/85 backdrop-blur-md border border-hud-border rounded-full px-gutter-md py-gutter-xs inline-flex items-center gap-gutter-sm">
+        <span class="w-2 h-2 rounded-full bg-online shrink-0"></span>
+        <span class="font-mono text-mono-md text-hud-text tabular-nums" data-design-text-token="mono-md">RTT 11ms · 120 FPS · 14.2 Mbps · H.265 · 智能鼠标: 3D 锁定 (Raw Input)</span>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      const toggleBtn = document.getElementById('hud-toggle-btn');
+      const expandedRow = document.getElementById('hud-expanded-row');
+      toggleBtn.addEventListener('click', () => {
+        const isExpanded = toggleBtn.getAttribute('aria-expanded') === 'true';
+        toggleBtn.setAttribute('aria-expanded', isExpanded ? 'false' : 'true');
+        expandedRow.hidden = isExpanded;
+        toggleBtn.querySelector('span').textContent = isExpanded ? 'expand_more' : 'expand_less';
+      });
+
+      document.querySelectorAll('[role="tablist"]').forEach(tablist => {
+        const tabs = tablist.querySelectorAll('[role="tab"]');
+        tabs.forEach(tab => {
+          tab.addEventListener('click', () => {
+            tabs.forEach(t => {
+              const isSelected = t === tab;
+              t.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+              t.classList.toggle('bg-hud-text', isSelected);
+              t.classList.toggle('text-hud-surface', isSelected);
+              t.classList.toggle('text-hud-muted', !isSelected);
+            });
+          });
+        });
+      });
+    })();
+  </script>
+
+
+</body></html>

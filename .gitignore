@@ -1,0 +1,22 @@
+# Local runtime data & compiled binaries
+data/
+*.db
+*.db-wal
+*.db-shm
+bin/
+.env
+*.log
+.DS_Store
+
+# Frontend dependencies & embedded build output (rebuilt in CI / Dockerfile)
+web/node_modules/
+*.tsbuildinfo
+server/internal/webui/dist/*
+!server/internal/webui/dist/.gitkeep
+
+# Tauri / Rust build outputs & sidecar binaries
+client/src-tauri/target/
+client/src-tauri/gen/
+client/src-tauri/xdesk-host
+client/src-tauri/xdesk-host.exe
+client/src-tauri/tauri.ci.conf.json

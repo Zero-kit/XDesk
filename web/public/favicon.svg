@@ -1,0 +1,15 @@
+<svg viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="xdesk-bg" x1="64" y1="6" x2="64" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#27272A" />
+      <stop offset="100%" stop-color="#09090B" />
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#xdesk-bg)" />
+  <rect x="5" y="5" width="118" height="118" rx="27" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2" />
+  <rect x="26" y="26" width="76" height="76" rx="14" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="3" />
+  <path d="M41 41L87 87" stroke="#FAFAFA" stroke-width="11" stroke-linecap="round" />
+  <path d="M41 87L78 50" stroke="#FAFAFA" stroke-width="11" stroke-linecap="round" />
+  <circle cx="87" cy="41" r="9.5" fill="#10B981" fill-opacity="0.32" />
+  <circle cx="87" cy="41" r="6" fill="#10B981" />
+</svg>

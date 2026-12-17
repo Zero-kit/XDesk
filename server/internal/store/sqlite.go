@@ -1,0 +1,465 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+var (
+	ErrNotFound = errors.New("not found")
+	ErrConflict = errors.New("already exists")
+)
+
+type User struct {
+	ID           string `json:"id"`
+	Username     string `json:"username"`
+	PasswordHash string `json:"-"`
+	IsAdmin      bool   `json:"is_admin"`
+	CreatedAt    int64  `json:"created_at"`
+}
+
+type Session struct {
+	ID         string `json:"id"`
+	UserID     string `json:"user_id"`
+	TokenHash  string `json:"-"`
+	DeviceName string `json:"device_name"`
+	UserAgent  string `json:"user_agent"`
+	CreatedAt  int64  `json:"created_at"`
+	LastSeenAt int64  `json:"last_seen_at"`
+}
+
+type Device struct {
+	ID                 string `json:"id"`
+	UserID             string `json:"user_id"`
+	Name               string `json:"name"`
+	OS                 string `json:"os"`
+	GPU                string `json:"gpu"`
+	Resolution         string `json:"resolution"`
+	RefreshRate        int    `json:"refresh_rate"`
+	Codecs             string `json:"codecs"`
+	AllowRemoteControl bool   `json:"allow_remote_control"`
+	MACAddress         string `json:"mac_address"`
+	LastSeenAt         int64  `json:"last_seen_at"`
+	Online             bool   `json:"online"`
+	ActiveClients      int    `json:"active_clients"`
+}
+
+type Store struct {
+	db *sql.DB
+}
+
+// Open initializes the SQLite database and runs schema migrations.
+func Open(dbPath string) (*Store, error) {
+	if dbPath != ":memory:" {
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+			return nil, err
+		}
+	}
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, err
+	}
+	// Single connection avoids SQLITE_BUSY under concurrent writes.
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;`); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) migrate() error {
+	const schema = `
+CREATE TABLE IF NOT EXISTS users (
+	id TEXT PRIMARY KEY,
+	username TEXT NOT NULL UNIQUE,
+	password_hash TEXT NOT NULL,
+	is_admin INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+	id TEXT PRIMARY KEY,
+	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	token_hash TEXT NOT NULL,
+	device_name TEXT NOT NULL DEFAULT '',
+	user_agent TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	last_seen_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS devices (
+	id TEXT PRIMARY KEY,
+	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	os TEXT NOT NULL DEFAULT 'windows',
+	gpu TEXT NOT NULL DEFAULT '',
+	resolution TEXT NOT NULL DEFAULT '1920x1080',
+	refresh_rate INTEGER NOT NULL DEFAULT 60,
+	codecs TEXT NOT NULL DEFAULT 'H.265,H.264',
+	allow_remote_control INTEGER NOT NULL DEFAULT 1,
+	mac_address TEXT NOT NULL DEFAULT '',
+	last_seen_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+
+INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', 'true');
+`
+	_, err := s.db.Exec(schema)
+	return err
+}
+
+func (s *Store) CountUsers() (int, error) {
+	var count int
+	err := s.db.QueryRow(`SELECT COUNT(1) FROM users`).Scan(&count)
+	return count, err
+}
+
+func (s *Store) CreateUser(u User) error {
+	adminInt := 0
+	if u.IsAdmin {
+		adminInt = 1
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO users (id, username, password_hash, is_admin, created_at) VALUES (?, ?, ?, ?, ?)`,
+		u.ID, strings.ToLower(strings.TrimSpace(u.Username)), u.PasswordHash, adminInt, u.CreatedAt,
+	)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unique") {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *Store) GetUserByUsername(username string) (User, error) {
+	var u User
+	var adminInt int
+	err := s.db.QueryRow(
+		`SELECT id, username, password_hash, is_admin, created_at FROM users WHERE username = ?`,
+		strings.ToLower(strings.TrimSpace(username)),
+	).Scan(&u.ID, &u.Username, &u.PasswordHash, &adminInt, &u.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return u, ErrNotFound
+	}
+	u.IsAdmin = adminInt == 1
+	return u, err
+}
+
+func (s *Store) GetUserByID(id string) (User, error) {
+	var u User
+	var adminInt int
+	err := s.db.QueryRow(
+		`SELECT id, username, password_hash, is_admin, created_at FROM users WHERE id = ?`,
+		id,
+	).Scan(&u.ID, &u.Username, &u.PasswordHash, &adminInt, &u.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return u, ErrNotFound
+	}
+	u.IsAdmin = adminInt == 1
+	return u, err
+}
+
+func (s *Store) UpdateUserPassword(userID, passwordHash string) error {
+	res, err := s.db.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, userID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) ListUsers() ([]User, error) {
+	rows, err := s.db.Query(`SELECT id, username, is_admin, created_at FROM users ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]User, 0)
+	for rows.Next() {
+		var u User
+		var adminInt int
+		if err := rows.Scan(&u.ID, &u.Username, &adminInt, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		u.IsAdmin = adminInt == 1
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteUser(userID string) error {
+	res, err := s.db.Exec(`DELETE FROM users WHERE id = ?`, userID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) CreateSession(sess Session) error {
+	_, err := s.db.Exec(
+		`INSERT INTO sessions (id, user_id, token_hash, device_name, user_agent, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		sess.ID, sess.UserID, sess.TokenHash, sess.DeviceName, sess.UserAgent, sess.CreatedAt, sess.LastSeenAt,
+	)
+	return err
+}
+
+func (s *Store) GetSession(sessionID string) (Session, error) {
+	var sess Session
+	err := s.db.QueryRow(
+		`SELECT id, user_id, token_hash, device_name, user_agent, created_at, last_seen_at FROM sessions WHERE id = ?`,
+		sessionID,
+	).Scan(&sess.ID, &sess.UserID, &sess.TokenHash, &sess.DeviceName, &sess.UserAgent, &sess.CreatedAt, &sess.LastSeenAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sess, ErrNotFound
+	}
+	return sess, err
+}
+
+func (s *Store) TouchSession(sessionID string) error {
+	_, err := s.db.Exec(`UPDATE sessions SET last_seen_at = ? WHERE id = ?`, time.Now().Unix(), sessionID)
+	return err
+}
+
+func (s *Store) ListSessions(userID string) ([]Session, error) {
+	rows, err := s.db.Query(
+		`SELECT id, user_id, token_hash, device_name, user_agent, created_at, last_seen_at FROM sessions WHERE user_id = ? ORDER BY last_seen_at DESC`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Session, 0)
+	for rows.Next() {
+		var sess Session
+		if err := rows.Scan(&sess.ID, &sess.UserID, &sess.TokenHash, &sess.DeviceName, &sess.UserAgent, &sess.CreatedAt, &sess.LastSeenAt); err != nil {
+			return nil, err
+		}
+		out = append(out, sess)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteSession(userID, sessionID string) error {
+	res, err := s.db.Exec(`DELETE FROM sessions WHERE id = ? AND user_id = ?`, sessionID, userID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) UpsertDevice(d Device) (Device, error) {
+	if d.LastSeenAt == 0 {
+		d.LastSeenAt = time.Now().Unix()
+	}
+	if d.Resolution == "" {
+		d.Resolution = "1920x1080"
+	}
+	if d.RefreshRate <= 0 {
+		d.RefreshRate = 60
+	}
+	if d.Codecs == "" {
+		d.Codecs = "H.265,H.264"
+	}
+	allowInt := 0
+	if d.AllowRemoteControl {
+		allowInt = 1
+	}
+
+	var existingUserID string
+	err := s.db.QueryRow(`SELECT user_id FROM devices WHERE id = ?`, d.ID).Scan(&existingUserID)
+	if err == nil && existingUserID != d.UserID {
+		// Re-binding a physical device ID to the currently signed-in account.
+		_, err = s.db.Exec(`DELETE FROM devices WHERE id = ?`, d.ID)
+		if err != nil {
+			return d, err
+		}
+	}
+
+	_, err = s.db.Exec(`
+INSERT INTO devices (id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, last_seen_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	name = CASE WHEN excluded.name != '' THEN excluded.name ELSE devices.name END,
+	os = CASE WHEN excluded.os != '' THEN excluded.os ELSE devices.os END,
+	gpu = CASE WHEN excluded.gpu != '' THEN excluded.gpu ELSE devices.gpu END,
+	resolution = CASE WHEN excluded.resolution != '' THEN excluded.resolution ELSE devices.resolution END,
+	refresh_rate = CASE WHEN excluded.refresh_rate > 0 THEN excluded.refresh_rate ELSE devices.refresh_rate END,
+	codecs = CASE WHEN excluded.codecs != '' THEN excluded.codecs ELSE devices.codecs END,
+	allow_remote_control = excluded.allow_remote_control,
+	mac_address = CASE WHEN excluded.mac_address != '' THEN excluded.mac_address ELSE devices.mac_address END,
+	last_seen_at = excluded.last_seen_at
+`, d.ID, d.UserID, d.Name, d.OS, d.GPU, d.Resolution, d.RefreshRate, d.Codecs, allowInt, d.MACAddress, d.LastSeenAt)
+	if err != nil {
+		return d, err
+	}
+	return s.GetDevice(d.UserID, d.ID)
+}
+
+func (s *Store) GetDevice(userID, deviceID string) (Device, error) {
+	var d Device
+	var allowInt int
+	err := s.db.QueryRow(
+		`SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, last_seen_at FROM devices WHERE id = ? AND user_id = ?`,
+		deviceID, userID,
+	).Scan(&d.ID, &d.UserID, &d.Name, &d.OS, &d.GPU, &d.Resolution, &d.RefreshRate, &d.Codecs, &allowInt, &d.MACAddress, &d.LastSeenAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, ErrNotFound
+	}
+	d.AllowRemoteControl = allowInt == 1
+	return d, err
+}
+
+func (s *Store) ListDevices(userID string) ([]Device, error) {
+	rows, err := s.db.Query(
+		`SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, last_seen_at FROM devices WHERE user_id = ? ORDER BY last_seen_at DESC`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]Device, 0)
+	for rows.Next() {
+		var d Device
+		var allowInt int
+		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.OS, &d.GPU, &d.Resolution, &d.RefreshRate, &d.Codecs, &allowInt, &d.MACAddress, &d.LastSeenAt); err != nil {
+			return nil, err
+		}
+		d.AllowRemoteControl = allowInt == 1
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+type DevicePatch struct {
+	Name               *string
+	AllowRemoteControl *bool
+	Resolution         *string
+	RefreshRate        *int
+	GPU                *string
+	Codecs             *string
+}
+
+func (s *Store) UpdateDevice(userID, deviceID string, patch DevicePatch) (Device, error) {
+	cur, err := s.GetDevice(userID, deviceID)
+	if err != nil {
+		return cur, err
+	}
+	if patch.Name != nil && strings.TrimSpace(*patch.Name) != "" {
+		cur.Name = strings.TrimSpace(*patch.Name)
+	}
+	if patch.AllowRemoteControl != nil {
+		cur.AllowRemoteControl = *patch.AllowRemoteControl
+	}
+	if patch.Resolution != nil && *patch.Resolution != "" {
+		cur.Resolution = *patch.Resolution
+	}
+	if patch.RefreshRate != nil && *patch.RefreshRate > 0 {
+		cur.RefreshRate = *patch.RefreshRate
+	}
+	if patch.GPU != nil {
+		cur.GPU = *patch.GPU
+	}
+	if patch.Codecs != nil && *patch.Codecs != "" {
+		cur.Codecs = *patch.Codecs
+	}
+	allowInt := 0
+	if cur.AllowRemoteControl {
+		allowInt = 1
+	}
+	_, err = s.db.Exec(
+		`UPDATE devices SET name = ?, allow_remote_control = ?, resolution = ?, refresh_rate = ?, gpu = ?, codecs = ? WHERE id = ? AND user_id = ?`,
+		cur.Name, allowInt, cur.Resolution, cur.RefreshRate, cur.GPU, cur.Codecs, deviceID, userID,
+	)
+	return cur, err
+}
+
+func (s *Store) TouchDevice(userID, deviceID string, resolution string, refreshRate int, codecs string, allowRemote *bool) error {
+	cur, err := s.GetDevice(userID, deviceID)
+	if err != nil {
+		return err
+	}
+	if resolution != "" {
+		cur.Resolution = resolution
+	}
+	if refreshRate > 0 {
+		cur.RefreshRate = refreshRate
+	}
+	if codecs != "" {
+		cur.Codecs = codecs
+	}
+	if allowRemote != nil {
+		cur.AllowRemoteControl = *allowRemote
+	}
+	allowInt := 0
+	if cur.AllowRemoteControl {
+		allowInt = 1
+	}
+	_, err = s.db.Exec(
+		`UPDATE devices SET resolution = ?, refresh_rate = ?, codecs = ?, allow_remote_control = ?, last_seen_at = ? WHERE id = ? AND user_id = ?`,
+		cur.Resolution, cur.RefreshRate, cur.Codecs, allowInt, time.Now().Unix(), deviceID, userID,
+	)
+	return err
+}
+
+func (s *Store) DeleteDevice(userID, deviceID string) error {
+	res, err := s.db.Exec(`DELETE FROM devices WHERE id = ? AND user_id = ?`, deviceID, userID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) GetSetting(key, fallback string) (string, error) {
+	var val string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fallback, nil
+	}
+	if err != nil {
+		return fallback, err
+	}
+	return val, nil
+}
+
+func (s *Store) SetSetting(key, value string) error {
+	_, err := s.db.Exec(
+		`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		key, value,
+	)
+	return err
+}

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -91,6 +92,8 @@ type peerSession struct {
 	targetBitrateKbps int
 	clipMu            sync.Mutex
 	lastClipHash      string
+	lastClipImgHash   string
+	clipImgAsm        clipboardImageAssembler
 }
 
 // State belongs to one capture generation. A late callback from a stopped
@@ -1222,35 +1225,56 @@ func (a *Agent) runClipboardSyncLoop(ctx context.Context, ps *peerSession) {
 		ps.lastClipHash = sha256Hex(initText)
 		ps.clipMu.Unlock()
 	}
+	if initImg, ok := ReadClipboardImagePNG(); ok && len(initImg) > 0 {
+		ps.clipMu.Lock()
+		ps.lastClipImgHash = sha256Hex(string(initImg))
+		ps.clipMu.Unlock()
+	}
 
 	ticker := time.NewTicker(400 * time.Millisecond)
 	defer ticker.Stop()
+	tickCount := 0
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			tickCount++
 			text := ReadClipboardText()
-			if text == "" {
-				continue
+			if text != "" {
+				hash := sha256Hex(text)
+				ps.clipMu.Lock()
+				same := hash == ps.lastClipHash
+				if !same {
+					ps.lastClipHash = hash
+				}
+				ps.clipMu.Unlock()
+				if !same {
+					payload, _ := json.Marshal(map[string]any{
+						"type": "clipboard.text",
+						"text": text,
+						"hash": hash,
+					})
+					a.sendCtrlJSON(ps, payload)
+				}
 			}
-			hash := sha256Hex(text)
-			ps.clipMu.Lock()
-			same := hash == ps.lastClipHash
-			if !same {
-				ps.lastClipHash = hash
+			// Check image clipboard every ~1.2s to keep polling overhead low.
+			if tickCount%3 == 0 {
+				if pngBytes, ok := ReadClipboardImagePNG(); ok && len(pngBytes) > 0 {
+					sum := sha256.Sum256(pngBytes)
+					hash := hex.EncodeToString(sum[:])
+					ps.clipMu.Lock()
+					same := hash == ps.lastClipImgHash
+					if !same {
+						ps.lastClipImgHash = hash
+					}
+					ps.clipMu.Unlock()
+					if !same {
+						sendClipboardImage(func(p []byte) { a.sendCtrlJSON(ps, p) }, pngBytes, hash)
+					}
+				}
 			}
-			ps.clipMu.Unlock()
-			if same {
-				continue
-			}
-			payload, _ := json.Marshal(map[string]any{
-				"type": "clipboard.text",
-				"text": text,
-				"hash": hash,
-			})
-			a.sendCtrlJSON(ps, payload)
 		}
 	}
 }
@@ -1261,8 +1285,8 @@ func (ps *peerSession) handleInputPacket(raw []byte) {
 	}
 	var pkt struct {
 		T   string  `json:"t"`
-		Dx  int     `json:"dx"`
-		Dy  int     `json:"dy"`
+		Dx  float64 `json:"dx"`
+		Dy  float64 `json:"dy"`
 		X   float64 `json:"x"`
 		Y   float64 `json:"y"`
 		Btn int     `json:"btn"`
@@ -1274,7 +1298,11 @@ func (ps *peerSession) handleInputPacket(raw []byte) {
 	}
 	switch pkt.T {
 	case "mr":
-		InjectMouseRelative(pkt.Dx, pkt.Dy)
+		dx := int(math.Round(pkt.Dx))
+		dy := int(math.Round(pkt.Dy))
+		if dx != 0 || dy != 0 {
+			InjectMouseRelative(dx, dy)
+		}
 	case "ma":
 		ps.mouseAbsolute(pkt.X, pkt.Y)
 	case "mb":
@@ -1295,6 +1323,11 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		Down         bool    `json:"down"`
 		Text         string  `json:"text"`
 		Hash         string  `json:"hash"`
+		ID           string  `json:"id"`
+		Size         int     `json:"size"`
+		Chunks       int     `json:"chunks"`
+		Index        int     `json:"index"`
+		Data         string  `json:"data"`
 		TS           float64 `json:"ts"`
 		Combo        string  `json:"combo"`
 		DisplayID    uint32  `json:"display_id"`
@@ -1405,6 +1438,20 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			ps.lastClipHash = hash
 			ps.clipMu.Unlock()
 			WriteClipboardText(pkt.Text)
+		}
+	case "clipboard.image.start":
+		ps.clipImgAsm.start(pkt.ID, pkt.Hash, pkt.Size, pkt.Chunks)
+	case "clipboard.image.chunk":
+		if pngBytes, hash, done := ps.clipImgAsm.addChunk(pkt.ID, pkt.Index, pkt.Data); done {
+			ps.clipMu.Lock()
+			same := hash == ps.lastClipImgHash
+			if !same {
+				ps.lastClipImgHash = hash
+			}
+			ps.clipMu.Unlock()
+			if !same {
+				WriteClipboardImagePNG(pngBytes)
+			}
 		}
 	case "mb":
 		if pkt.HasXY {

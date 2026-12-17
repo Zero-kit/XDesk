@@ -57,8 +57,15 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const p2pFallbackTimerRef = useRef<number | null>(null);
   const transportModeRef = useRef<"p2p" | "ws-relay">("p2p");
   const clipMode = mode === "desktop" ? prefs.desktopClipboardMode : prefs.webClipboardMode;
-  const autoClip = clipMode === "text_only" || clipMode === "auto_focus";
+  const autoClip = clipMode === "text_only" || clipMode === "text_image" || clipMode === "auto_focus";
   const pendingClip = useRef("");
+  const clipImgAsmRef = useRef<{
+    id: string;
+    hash: string;
+    expected: number;
+    received: number;
+    chunks: Array<Uint8Array | null>;
+  } | null>(null);
   const [canReceive, setCanReceive] = useState(false);
 
   const [connState, setConnState] = useState<ConnState>("connecting");
@@ -105,6 +112,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     dy: 0,
     timer: 0,
   });
+  const relFracRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
   const absMoveRef = useRef<{ x: number; y: number; raf: number }>({
     x: 0.5,
     y: 0.5,
@@ -288,6 +296,48 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     setTimeout(() => setClipToast(""), 2500);
   };
 
+  const sendClipboardImageFile = async (file: Blob) => {
+    try {
+      let pngBlob = file;
+      if (file.type !== "image/png") {
+        const bmp = await createImageBitmap(file);
+        const c = document.createElement("canvas");
+        c.width = bmp.width;
+        c.height = bmp.height;
+        const ctx = c.getContext("2d");
+        if (!ctx) return;
+        ctx.drawImage(bmp, 0, 0);
+        const converted = await new Promise<Blob | null>((res) => c.toBlob(res, "image/png"));
+        if (!converted) return;
+        pngBlob = converted;
+      }
+      if (pngBlob.size === 0 || pngBlob.size > 4 * 1024 * 1024) return;
+      const buf = new Uint8Array(await pngBlob.arrayBuffer());
+      const chunkSize = 48 * 1024;
+      const chunks = Math.ceil(buf.length / chunkSize);
+      const id = `img_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      let hash = "";
+      if (crypto?.subtle) {
+        const digest = await crypto.subtle.digest("SHA-256", buf);
+        hash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+      }
+      if (!sendCtrl(JSON.stringify({ type: "clipboard.image.start", id, hash, size: buf.length, chunks }))) {
+        return;
+      }
+      for (let i = 0; i < chunks; i++) {
+        const slice = buf.subarray(i * chunkSize, Math.min((i + 1) * chunkSize, buf.length));
+        let bin = "";
+        for (let j = 0; j < slice.length; j++) bin += String.fromCharCode(slice[j]);
+        sendCtrl(JSON.stringify({ type: "clipboard.image.chunk", id, index: i, data: btoa(bin) }));
+      }
+      setClipToast("已发送本地图片");
+      setTimeout(() => setClipToast(""), 2500);
+    } catch {
+      setClipToast("无法发送图片");
+      setTimeout(() => setClipToast(""), 2500);
+    }
+  };
+
   const handleControlMessage = async (rawText: string) => {
     try {
       const pkt = JSON.parse(rawText) as {
@@ -303,6 +353,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         error?: string;
         text?: string;
         hash?: string;
+        id?: string;
+        size?: number;
+        chunks?: number;
+        index?: number;
+        data?: string;
         locked?: boolean;
         shape?: string;
         png?: string;
@@ -356,6 +411,49 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         pendingClip.current = pkt.text;
         setCanReceive(true);
         if (autoClip && document.hasFocus()) await receiveClipboard(pkt.text);
+      } else if (pkt.type === "clipboard.image.start" && pkt.id && pkt.size && pkt.chunks) {
+        if (clipMode !== "text_image" && clipMode !== "auto_focus") return;
+        if (pkt.size > 0 && pkt.size <= 4 * 1024 * 1024 && pkt.chunks > 0 && pkt.chunks <= 256) {
+          clipImgAsmRef.current = {
+            id: pkt.id,
+            hash: pkt.hash || "",
+            expected: pkt.chunks,
+            received: 0,
+            chunks: new Array<Uint8Array | null>(pkt.chunks).fill(null),
+          };
+        }
+      } else if (pkt.type === "clipboard.image.chunk" && pkt.id && typeof pkt.index === "number" && pkt.data) {
+        const asm = clipImgAsmRef.current;
+        if (!asm || asm.id !== pkt.id || pkt.index < 0 || pkt.index >= asm.expected) return;
+        try {
+          const bin = atob(pkt.data);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          if (!asm.chunks[pkt.index]) asm.received++;
+          asm.chunks[pkt.index] = bytes;
+          if (asm.received >= asm.expected) {
+            const total = asm.chunks.reduce((acc, c) => acc + (c ? c.length : 0), 0);
+            const merged = new Uint8Array(total);
+            let off = 0;
+            for (const c of asm.chunks) {
+              if (c) {
+                merged.set(c, off);
+                off += c.length;
+              }
+            }
+            clipImgAsmRef.current = null;
+            if (total > 0 && total <= 4 * 1024 * 1024 && document.hasFocus() && navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+              const blob = new Blob([merged], { type: "image/png" });
+              await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+              setClipToast("已接收远端图片");
+              setTimeout(() => setClipToast(""), 2500);
+            }
+          }
+        } catch {
+          clipImgAsmRef.current = null;
+          setClipToast("无法写入远端图片，请检查权限或使用 HTTPS");
+          setTimeout(() => setClipToast(""), 2500);
+        }
       } else if (pkt.type === "cursor.state" && typeof pkt.locked === "boolean") {
         setRemoteCursorLocked(pkt.locked);
         remoteCursorLockedRef.current = pkt.locked;
@@ -843,6 +941,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       }
       relAccumRef.current.dx = 0;
       relAccumRef.current.dy = 0;
+      relFracRef.current.dx = 0;
+      relFracRef.current.dy = 0;
       sendCtrl(JSON.stringify({ type: "input.reset" }));
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -892,6 +992,20 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     };
     const onPaste = (e: ClipboardEvent) => {
       if (connState !== "connected" || !autoClip) return;
+      const items = e.clipboardData?.items;
+      if (items && (clipMode === "text_image" || clipMode === "auto_focus")) {
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          if (item.type.startsWith("image/")) {
+            const file = item.getAsFile();
+            if (file && file.size > 0 && file.size <= 4 * 1024 * 1024) {
+              void sendClipboardImageFile(file);
+              pasted = true;
+              return;
+            }
+          }
+        }
+      }
       const text = e.clipboardData?.getData("text/plain");
       if (text) pasted = sendCtrl(JSON.stringify({ type: "clipboard.text", text }));
     };
@@ -906,7 +1020,12 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       }
     };
 
+    const onLockError = () => {
+      setPointerLocked(false);
+      setNeedsLockGesture(true);
+    };
     document.addEventListener("pointerlockchange", onLockChange);
+    document.addEventListener("pointerlockerror", onLockError);
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("blur", releaseAllInputs);
     window.addEventListener("keydown", onKeyDown);
@@ -914,6 +1033,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     window.addEventListener("paste", onPaste);
     return () => {
       document.removeEventListener("pointerlockchange", onLockChange);
+      document.removeEventListener("pointerlockerror", onLockError);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("blur", releaseAllInputs);
       window.removeEventListener("keydown", onKeyDown);
@@ -965,18 +1085,26 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    const useRelative = pointerLocked && smartMouseRef.current !== "absolute";
+    const isLocked = document.pointerLockElement === stageRef.current || pointerLocked;
+    const useRelative = isLocked && smartMouseRef.current !== "absolute";
     if (useRelative) {
+      // Accumulate fractional movementX/Y from high-DPI/trackpad browsers and send integers.
+      relFracRef.current.dx += e.movementX;
+      relFracRef.current.dy += e.movementY;
+      const intDx = Math.trunc(relFracRef.current.dx);
+      const intDy = Math.trunc(relFracRef.current.dy);
+      if (intDx === 0 && intDy === 0) return;
+      relFracRef.current.dx -= intDx;
+      relFracRef.current.dy -= intDy;
+
       const aggMs = prefs.pollingAggregationMs;
       if (aggMs <= 0) {
-        sendInputRt(JSON.stringify({ t: "mr", dx: e.movementX, dy: e.movementY }));
+        sendInputRt(JSON.stringify({ t: "mr", dx: intDx, dy: intDy }));
         return;
       }
       // Send the first delta immediately for crisp response, then coalesce rapid follow-ups.
       if (!relAccumRef.current.timer) {
-        if (e.movementX !== 0 || e.movementY !== 0) {
-          sendInputRt(JSON.stringify({ t: "mr", dx: e.movementX, dy: e.movementY }));
-        }
+        sendInputRt(JSON.stringify({ t: "mr", dx: intDx, dy: intDy }));
         relAccumRef.current.timer = window.setTimeout(() => {
           const dx = relAccumRef.current.dx;
           const dy = relAccumRef.current.dy;
@@ -989,8 +1117,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         }, aggMs);
         return;
       }
-      relAccumRef.current.dx += e.movementX;
-      relAccumRef.current.dy += e.movementY;
+      relAccumRef.current.dx += intDx;
+      relAccumRef.current.dy += intDy;
     } else {
       const pt = getNormalizedVideoPoint(e.clientX, e.clientY);
       absMoveRef.current.x = pt.x;
@@ -1073,12 +1201,16 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   };
 
   const handleMouseButton = (e: React.MouseEvent<HTMLDivElement>, down: boolean) => {
+    const isLocked = document.pointerLockElement === stageRef.current || pointerLocked;
+    if (down && !isLocked) {
+      void requestLockIfNeeded();
+    }
     if (down) {
       pressedButtonsRef.current.add(e.button);
     } else {
       pressedButtonsRef.current.delete(e.button);
     }
-    const useRelative = pointerLocked && smartMouseRef.current !== "absolute";
+    const useRelative = isLocked && smartMouseRef.current !== "absolute";
     if (!useRelative) {
       const pt = getNormalizedVideoPoint(e.clientX, e.clientY);
       sendCtrl(JSON.stringify({ type: "mb", btn: e.button, dn: down, has_xy: true, x: pt.x, y: pt.y }));
@@ -1151,8 +1283,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
           }
           className={
             videoRotation === 90 || videoRotation === 270
-              ? "absolute object-contain bg-dark-background"
-              : "absolute inset-0 w-full h-full object-contain bg-dark-background"
+              ? "absolute object-contain bg-dark-background pointer-events-none select-none"
+              : "absolute inset-0 w-full h-full object-contain bg-dark-background pointer-events-none select-none"
           }
         />
       )}

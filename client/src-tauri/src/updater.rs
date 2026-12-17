@@ -23,17 +23,144 @@ pub struct LatestReleaseInfo {
     pub assets: Vec<ReleaseAssetInfo>,
 }
 
+fn has_proxy_env() -> bool {
+    [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|k| {
+        std::env::var(k)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn reg_query_value(subkey: &str, value_name: &str) -> Option<String> {
+    let mut cmd = Command::new("reg");
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.args(["query", subkey, "/v", value_name]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with(value_name) {
+            let parts: Vec<&str> = trimmed.split_whitespace().collect();
+            if parts.len() >= 3 {
+                return Some(parts[2..].join(" "));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn detect_system_proxy() -> Option<String> {
+    if has_proxy_env() {
+        return None;
+    }
+    let subkey = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    let enabled = reg_query_value(subkey, "ProxyEnable")?;
+    if enabled != "0x1" && enabled != "1" {
+        return None;
+    }
+    let raw = reg_query_value(subkey, "ProxyServer")?.trim().to_string();
+    if raw.is_empty() {
+        return None;
+    }
+    let chosen = if raw.contains('=') {
+        let mut https_ep = None;
+        let mut http_ep = None;
+        let mut socks_ep = None;
+        for part in raw.split(';') {
+            let p = part.trim();
+            if let Some(v) = p.strip_prefix("https=") {
+                https_ep = Some(v.trim().to_string());
+            } else if let Some(v) = p.strip_prefix("http=") {
+                http_ep = Some(v.trim().to_string());
+            } else if let Some(v) = p.strip_prefix("socks=") {
+                socks_ep = Some(format!("socks5h://{}", v.trim()));
+            }
+        }
+        https_ep.or(http_ep).or(socks_ep)?
+    } else {
+        raw
+    };
+    if chosen.contains("://") {
+        Some(chosen)
+    } else {
+        Some(format!("http://{chosen}"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn detect_system_proxy() -> Option<String> {
+    if has_proxy_env() {
+        return None;
+    }
+    let out = Command::new("scutil").arg("--proxy").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut map = std::collections::HashMap::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some((k, v)) = trimmed.split_once(':') {
+            map.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    if map.get("HTTPSEnable").map(|v| v == "1").unwrap_or(false) {
+        if let (Some(h), Some(p)) = (map.get("HTTPSProxy"), map.get("HTTPSPort")) {
+            if !h.is_empty() && !p.is_empty() {
+                return Some(format!("http://{h}:{p}"));
+            }
+        }
+    }
+    if map.get("HTTPEnable").map(|v| v == "1").unwrap_or(false) {
+        if let (Some(h), Some(p)) = (map.get("HTTPProxy"), map.get("HTTPPort")) {
+            if !h.is_empty() && !p.is_empty() {
+                return Some(format!("http://{h}:{p}"));
+            }
+        }
+    }
+    if map.get("SOCKSEnable").map(|v| v == "1").unwrap_or(false) {
+        if let (Some(h), Some(p)) = (map.get("SOCKSProxy"), map.get("SOCKSPort")) {
+            if !h.is_empty() && !p.is_empty() {
+                return Some(format!("socks5h://{h}:{p}"));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+fn detect_system_proxy() -> Option<String> {
+    None
+}
+
 fn new_curl_command() -> Command {
     #[cfg(target_os = "windows")]
-    {
+    let mut cmd = {
         let mut c = Command::new("curl.exe");
         c.creation_flags(CREATE_NO_WINDOW);
+        c.arg("--ssl-no-revoke");
         c
-    }
+    };
     #[cfg(not(target_os = "windows"))]
-    {
-        Command::new("curl")
+    let mut cmd = Command::new("curl");
+
+    if let Some(proxy) = detect_system_proxy() {
+        cmd.args(["-x", &proxy]);
     }
+    cmd
 }
 
 pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {

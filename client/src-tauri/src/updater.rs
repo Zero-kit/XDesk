@@ -342,7 +342,7 @@ pub fn launch_silent_installer(installer: &Path, current_exe: &Path) -> Result<(
 
     let bat_path = std::env::temp_dir().join("xdesk-apply-update.cmd");
     let script = format!(
-        "@echo off\r\nping -n 3 127.0.0.1 >nul\r\n{install_line}\r\nstart \"\" \"{exe_str}\"\r\ndel /f /q \"{inst_str}\" >nul 2>&1\r\ndel /f /q \"%~f0\" >nul 2>&1\r\n"
+        "@echo off\r\nping -n 3 127.0.0.1 >nul\r\ntaskkill /F /T /IM xdesk-host.exe >nul 2>&1\r\ntaskkill /F /IM ffmpeg.exe >nul 2>&1\r\ntaskkill /F /IM xdesk-client.exe >nul 2>&1\r\nping -n 2 127.0.0.1 >nul\r\n{install_line}\r\nstart \"\" \"{exe_str}\"\r\ndel /f /q \"{inst_str}\" >nul 2>&1\r\ndel /f /q \"%~f0\" >nul 2>&1\r\n"
     );
     fs::write(&bat_path, script).map_err(|e| format!("写入更新脚本失败: {e}"))?;
 

@@ -98,7 +98,8 @@ type Session struct {
 	quality string
 	fpsCap  int
 
-	mouseAbsCh chan [2]float64
+	mouseAbsCh  chan [2]float64
+	reconnectCh chan struct{}
 
 	closedOnce sync.Once
 }
@@ -126,14 +127,116 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 		quality:       cfg.Quality,
 		fpsCap:        cfg.FPSCap,
 		mouseAbsCh:    make(chan [2]float64, 1),
+		reconnectCh:   make(chan struct{}, 1),
 	}
 }
 
 func (s *Session) Start(parentCtx context.Context) error {
 	s.ctx, s.cancel = context.WithCancel(parentCtx)
 	go s.mouseMoveLoop()
+	go s.statsLoop()
+
+	for {
+		if s.ctx.Err() != nil {
+			return nil
+		}
+		err := s.runAttempt()
+		if s.ctx.Err() != nil {
+			return nil
+		}
+		select {
+		case <-s.reconnectCh:
+		default:
+			if err != nil && s.cb.OnStatus != nil {
+				s.cb.OnStatus("连接已断开，正在自动重连...")
+			}
+		}
+		s.resetAttempt()
+		select {
+		case <-s.ctx.Done():
+			return nil
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+func (s *Session) triggerReconnect(statusMsg string) {
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return
+	}
+	if statusMsg != "" && s.cb.OnStatus != nil {
+		s.cb.OnStatus(statusMsg)
+	}
+	select {
+	case s.reconnectCh <- struct{}{}:
+	default:
+	}
+	s.wsMu.Lock()
+	if s.ws != nil {
+		_ = s.ws.Close()
+		s.ws = nil
+	}
+	s.wsMu.Unlock()
+}
+
+func (s *Session) resetAttempt() {
+	s.clearQUICTimer()
+	s.clearP2PTimer()
+
+	s.wsMu.Lock()
+	if s.ws != nil {
+		_ = s.ws.Close()
+		s.ws = nil
+	}
+	s.wsMu.Unlock()
+
+	s.pcMu.Lock()
+	if s.pc != nil {
+		_ = s.pc.Close()
+		s.pc = nil
+	}
+	s.inputDC = nil
+	s.ctrlDC = nil
+	s.pcMu.Unlock()
+
+	s.relayMu.Lock()
+	if s.relayWS != nil {
+		_ = s.relayWS.Close()
+		s.relayWS = nil
+	}
+	s.relayMu.Unlock()
+
+	s.quicMu.Lock()
+	if s.quicClient != nil {
+		s.quicClient.Close()
+		s.quicClient = nil
+	}
+	s.quicMu.Unlock()
+
+	s.connected.Store(false)
+	s.gotFirstFrame.Store(false)
+	s.droppedFrames.Store(0)
+	s.inputOpen.Store(false)
+	s.ctrlOpen.Store(false)
+	s.fallbackOnce = sync.Once{}
+
+	s.modeMu.Lock()
+	s.transportMode = "p2p"
+	s.modeMu.Unlock()
+
+	s.sessionID = randomSessionID()
+	for {
+		select {
+		case <-s.reconnectCh:
+		default:
+			return
+		}
+	}
+}
+
+func (s *Session) runAttempt() error {
 	if s.cb.OnStatus != nil {
-		s.cb.OnStatus("正在获取连接配置...")
+		s.cb.OnStatus(fmt.Sprintf("正在连接 %s...", s.cfg.DeviceName))
 	}
 
 	iceServers := s.fetchICEServers()
@@ -154,12 +257,6 @@ func (s *Session) Start(parentCtx context.Context) error {
 	s.ws = conn
 	s.wsMu.Unlock()
 
-	go s.statsLoop()
-
-	if s.cb.OnStatus != nil {
-		s.cb.OnStatus(fmt.Sprintf("正在连接 %s...", s.cfg.DeviceName))
-	}
-
 	for {
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
@@ -167,6 +264,11 @@ func (s *Session) Start(parentCtx context.Context) error {
 				return nil
 			}
 			return err
+		}
+		select {
+		case <-s.reconnectCh:
+			return nil
+		default:
 		}
 		var msg signalingMsg
 		if json.Unmarshal(raw, &msg) != nil {
@@ -184,15 +286,16 @@ func (s *Session) Start(parentCtx context.Context) error {
 		case "rtc.error":
 			s.clearQUICTimer()
 			s.clearP2PTimer()
-			errText := msg.Error
 			switch msg.Error {
 			case "host_remote_control_disabled":
-				errText = "目标设备未开启被控权限"
+				s.triggerReconnect("目标设备未开启被控权限，正在重试...")
+				return nil
 			case "target_offline":
-				errText = "目标设备当前不在线"
-			}
-			if s.cb.OnError != nil {
-				s.cb.OnError(errText)
+				s.triggerReconnect("设备离线，等待重新上线...")
+				return nil
+			default:
+				s.triggerReconnect("连接异常 (" + msg.Error + ")，正在自动重连...")
+				return nil
 			}
 		}
 	}
@@ -394,8 +497,8 @@ func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
 		case webrtc.PeerConnectionStateFailed:
 			if s.getMode() == "p2p" {
 				go s.startWSRelay()
-			} else if s.cb.OnError != nil {
-				s.cb.OnError("连接已中断")
+			} else {
+				s.triggerReconnect("连接已中断，正在自动重连...")
 			}
 		case webrtc.PeerConnectionStateDisconnected:
 			if s.getMode() == "p2p" && s.cb.OnStatus != nil {
@@ -635,9 +738,7 @@ func (s *Session) handleQUICAnswer(payload json.RawMessage) {
 			s.handleControlText(data)
 		},
 		func(_ error) {
-			if s.ctx.Err() == nil && s.cb.OnError != nil {
-				s.cb.OnError("QUIC 连接已断开")
-			}
+			s.triggerReconnect("QUIC 连接已断开，正在自动重连...")
 		},
 	)
 	dialCancel()
@@ -709,9 +810,7 @@ func (s *Session) startWSRelay() {
 
 	conn, _, err := websocket.DefaultDialer.DialContext(s.ctx, relayURL, nil)
 	if err != nil {
-		if s.cb.OnError != nil {
-			s.cb.OnError("中继连接失败: " + err.Error())
-		}
+		s.triggerReconnect("中继连接失败，正在自动重连...")
 		return
 	}
 
@@ -729,8 +828,8 @@ func (s *Session) startWSRelay() {
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
-			if s.ctx.Err() == nil && s.cb.OnError != nil {
-				s.cb.OnError("单端口中继已断开，请检查被控端是否在线")
+			if s.ctx.Err() == nil {
+				s.triggerReconnect("单端口中继已断开，正在自动重连...")
 			}
 			return
 		}

@@ -93,9 +93,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
   <key>CFBundleDisplayName</key>
   <string>XDesk</string>
   <key>CFBundleVersion</key>
-  <string>0.2.7</string>
+  <string>0.2.8</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.2.7</string>
+  <string>0.2.8</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleIconFile</key>

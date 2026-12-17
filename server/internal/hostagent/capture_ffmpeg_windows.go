@@ -75,17 +75,21 @@ func findWindowsFFmpeg() string {
 	return ""
 }
 
-func windowsRawCaptureRotationDegrees() int {
-	switch PrimaryDisplayOrientation() {
-	case 1: // DMDO_90
-		return 270
+func rotationDegreesForDisplayOrientation(orientation uint32) int {
+	switch orientation {
+	case 1: // DMDO_90 (counter-clockwise 90 deg, e.g. handheld portrait panel in landscape-flipped)
+		return 90
 	case 2: // DMDO_180
 		return 180
-	case 3: // DMDO_270 (e.g. handheld portrait panel in landscape-flipped)
-		return 90
+	case 3: // DMDO_270 (counter-clockwise 270 deg)
+		return 270
 	default:
 		return 0
 	}
+}
+
+func windowsRawCaptureRotationDegrees() int {
+	return rotationDegreesForDisplayOrientation(PrimaryDisplayOrientation())
 }
 
 func buildFFmpegEncoderArgs(fpsStr, gopStr, brStr, bufStr, grab string, isHEVC bool) (
@@ -164,13 +168,7 @@ func buildZeroCopyCodecCandidates(fpsStr, gopStr, brStr, bufStr, grab string, is
 
 	cands := []ffmpegHWCandidate{
 		{name: "ddagrab+" + codecPrefix + "_amf", isHEVC: isHEVC, args: amfArgs(grab)},
-	}
-	if isHEVC {
-		cands = append(cands, ffmpegHWCandidate{
-			name:   "ddagrab+hevc_amf_min",
-			isHEVC: true,
-			args:   amfMinArgs(grab),
-		})
+		{name: "ddagrab+" + codecPrefix + "_amf_min", isHEVC: isHEVC, args: amfMinArgs(grab)},
 	}
 	cands = append(cands,
 		ffmpegHWCandidate{name: "ddagrab+" + codecPrefix + "_nvenc", isHEVC: isHEVC, args: nvencArgs(grab)},
@@ -238,7 +236,10 @@ func buildWindowsFFmpegCandidates(fps, bitrateKbps int, preferHEVC bool) []ffmpe
 }
 
 // skipNotes records why HEVC candidates failed so the viewer can show it.
-var skipNotes []string
+var (
+	skipNotesMu sync.Mutex
+	skipNotes   []string
+)
 
 func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitrateKbps int) error {
 	ffmpegPath := findWindowsFFmpeg()
@@ -252,7 +253,9 @@ func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitr
 	}
 
 	var lastErr error
+	skipNotesMu.Lock()
 	skipNotes = nil
+	skipNotesMu.Unlock()
 	for _, cand := range buildWindowsFFmpegCandidates(fps, bitrateKbps, preferHEVC) {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -263,12 +266,16 @@ func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitr
 		}
 		lastErr = err
 		log.Printf("[capture] ffmpeg candidate %s failed: %v", cand.name, err)
-		if cand.isHEVC && err != nil && len(skipNotes) < 2 {
+		if cand.isHEVC && err != nil {
 			msg := strings.Join(strings.Fields(err.Error()), " ")
 			if len(msg) > 200 {
 				msg = msg[len(msg)-200:]
 			}
-			skipNotes = append(skipNotes, cand.name+": "+msg)
+			skipNotesMu.Lock()
+			if len(skipNotes) < 2 {
+				skipNotes = append(skipNotes, cand.name+": "+msg)
+			}
+			skipNotesMu.Unlock()
 		}
 	}
 	if lastErr == nil {
@@ -340,8 +347,12 @@ func runWindowsFFmpegCandidate(
 		cw.SetActiveCodec(cand.isHEVC)
 	}
 	okDetail := fmt.Sprintf("FFmpeg(%s) %dfps", cand.name, fps)
-	if !cand.isHEVC && len(skipNotes) > 0 {
-		okDetail += " | 跳过 " + strings.Join(skipNotes, " ; ")
+	if !cand.isHEVC {
+		skipNotesMu.Lock()
+		if len(skipNotes) > 0 {
+			okDetail += " | 跳过 " + strings.Join(skipNotes, " ; ")
+		}
+		skipNotesMu.Unlock()
 	}
 	ReportCaptureStatus("ok", okDetail)
 	ReportVideoRotation(windowsRawCaptureRotationDegrees())

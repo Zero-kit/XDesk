@@ -86,6 +86,16 @@ export function getOrCreateLocalDeviceId(): string {
   return id;
 }
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
   const headers: Record<string, string> = {
@@ -110,7 +120,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       setStoredToken("");
       window.dispatchEvent(new CustomEvent("xdesk:unauthorized"));
     }
-    throw new Error(data.error || `HTTP ${resp.status}`);
+    throw new ApiError(data.error || `HTTP ${resp.status}`, resp.status);
   }
   return data as T;
 }

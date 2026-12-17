@@ -62,3 +62,14 @@ func WriteClipboardText(text string) {
 		_ = cmd.Run()
 	}
 }
+
+func ReadClipboardText() string {
+	if runtime.GOOS == "darwin" {
+		out, err := exec.Command("pbpaste").Output()
+		if err != nil {
+			return ""
+		}
+		return string(out)
+	}
+	return ""
+}

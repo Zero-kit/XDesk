@@ -79,3 +79,18 @@ func TestDynamicRelayGeneratorAllocatePacketConn(t *testing.T) {
 		t.Fatalf("expected allocated port in 49200-49210, got %d", udpAddr.Port)
 	}
 }
+
+func TestAllowTURNPeerIP(t *testing.T) {
+	blocked := []string{"0.0.0.0", "127.0.0.1", "169.254.169.254", "::1", "fe80::1", "224.0.0.1"}
+	for _, s := range blocked {
+		if allowTURNPeerIP(nil, net.ParseIP(s)) {
+			t.Fatalf("expected peer IP %s to be blocked", s)
+		}
+	}
+	allowed := []string{"192.168.1.10", "10.0.0.5", "203.0.113.10"}
+	for _, s := range allowed {
+		if !allowTURNPeerIP(nil, net.ParseIP(s)) {
+			t.Fatalf("expected peer IP %s to be allowed", s)
+		}
+	}
+}

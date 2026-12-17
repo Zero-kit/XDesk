@@ -285,6 +285,14 @@ func WriteClipboardText(text string) {
 	_ = cmd.Run()
 }
 
+func ReadClipboardText() string {
+	out, err := exec.Command("pbpaste").Output()
+	if err != nil {
+		return ""
+	}
+	return string(out)
+}
+
 func vkToMacKeyCode(vk uint16) (uint16, bool) {
 	m := map[uint16]uint16{
 		0x08: 51,  // Backspace

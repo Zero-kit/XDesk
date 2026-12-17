@@ -267,7 +267,7 @@ export function DevicesPage({
                       {blockSelfConnect
                         ? "当前本机（不可自连）"
                         : !d.online
-                          ? "设备离线（支持 WOL 唤醒）"
+                          ? "设备离线"
                           : "该设备禁止被控"}
                     </button>
                   )}

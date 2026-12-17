@@ -231,8 +231,6 @@ async fn open_native_viewer(
     cmd.args([
         "--server",
         &server_url,
-        "--token",
-        &token,
         "--device-id",
         &device_id,
         "--device-name",
@@ -241,7 +239,8 @@ async fn open_native_viewer(
         &quality,
         "--fps",
         &fps_cap.to_string(),
-    ]);
+    ])
+    .env("XDESK_TOKEN", &token);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;

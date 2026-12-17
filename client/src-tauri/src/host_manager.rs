@@ -132,14 +132,13 @@ impl HostProcessManager {
         let mut cmd = Command::new(bin);
         cmd.arg("-server")
             .arg(server_url)
-            .arg("-token")
-            .arg(token)
             .arg("-id")
             .arg(device_id)
             .arg("-name")
             .arg(device_name)
             .arg("-ppid")
             .arg(std::process::id().to_string())
+            .env("XDESK_TOKEN", token)
             .stdout(stdout_cfg)
             .stderr(stderr_cfg);
 

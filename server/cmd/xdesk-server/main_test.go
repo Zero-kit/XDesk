@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"xdesk/server/internal/relay"
 	"xdesk/server/internal/signaling"
 	"xdesk/server/internal/store"
 )
@@ -358,5 +359,98 @@ func TestSharedPortAndPublicPortOverride(t *testing.T) {
 	}
 	if turnOv["username"] == "" || turnOv["credential"] == "" {
 		t.Fatalf("expected built-in TURN credentials preserved with turn_public_port, got %v", turnOv)
+	}
+}
+
+func TestCrossAccountDeviceHijackBlockedAndRemotePrefPreserved(t *testing.T) {
+	srv, ts := setupTestServer(t)
+
+	// User A registers and creates a device
+	code, regA := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
+		"username": "alice",
+		"password": "password123",
+	})
+	if code != 200 {
+		t.Fatalf("register alice failed: %d %v", code, regA)
+	}
+	tokenA, _ := regA["token"].(string)
+
+	code, _ = doJSON(t, "POST", ts.URL+"/api/devices/register", tokenA, map[string]any{
+		"id":   "dev_shared_name",
+		"name": "MacBook-Pro",
+		"os":   "darwin",
+	})
+	if code != 200 {
+		t.Fatalf("alice register device failed: %d", code)
+	}
+
+	// Alice disables remote control
+	code, _ = doJSON(t, "PATCH", ts.URL+"/api/devices/dev_shared_name", tokenA, map[string]any{
+		"allow_remote_control": false,
+	})
+	if code != 200 {
+		t.Fatalf("alice patch device failed: %d", code)
+	}
+
+	// Re-registering without allow_remote_control must preserve false
+	code, reReg := doJSON(t, "POST", ts.URL+"/api/devices/register", tokenA, map[string]any{
+		"id":   "dev_shared_name",
+		"name": "MacBook-Pro",
+		"os":   "darwin",
+	})
+	if code != 200 {
+		t.Fatalf("alice re-register device failed: %d %v", code, reReg)
+	}
+	if reReg["device"].(map[string]any)["allow_remote_control"] != false {
+		t.Fatalf("expected allow_remote_control to stay false, got %v", reReg["device"])
+	}
+
+	// User B attempts to hijack Alice's device ID -> must be rejected with 403
+	code, regB := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
+		"username": "bob",
+		"password": "password123",
+	})
+	if code != 200 {
+		t.Fatalf("register bob failed: %d %v", code, regB)
+	}
+	tokenB, _ := regB["token"].(string)
+
+	code, hijack := doJSON(t, "POST", ts.URL+"/api/devices/register", tokenB, map[string]any{
+		"id":   "dev_shared_name",
+		"name": "Bob-Mac",
+		"os":   "darwin",
+	})
+	if code != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-account device hijack, got %d %v", code, hijack)
+	}
+
+	// Alice's device must still exist under Alice
+	code, listA := doJSON(t, "GET", ts.URL+"/api/devices", tokenA, nil)
+	if code != 200 || len(listA["devices"].([]any)) != 1 {
+		t.Fatalf("expected alice device intact, got %d %v", code, listA)
+	}
+
+	// Untrusted X-Forwarded-Host must not mutate the global TURN relay IP when PublicHost is empty
+	turnSrv, err := relay.Start("127.0.0.1:0", "", "xdesk.local", 49210, 49220, func() (string, string) {
+		return srv.embeddedTURNCredentials()
+	})
+	if err != nil {
+		t.Fatalf("start embedded turn failed: %v", err)
+	}
+	defer turnSrv.Close()
+	beforeIP := turnSrv.CurrentRelayIP()
+	srv.SetRelay(turnSrv)
+
+	req, _ := http.NewRequest("GET", ts.URL+"/api/ice", nil)
+	req.Header.Set("Authorization", "Bearer "+tokenA)
+	req.Header.Set("X-Forwarded-Host", "198.51.100.99:8080")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("get /api/ice failed: %v", err)
+	}
+	resp.Body.Close()
+
+	if afterIP := turnSrv.CurrentRelayIP(); afterIP != beforeIP {
+		t.Fatalf("expected global relay IP unchanged (%s), got %s", beforeIP, afterIP)
 	}
 }

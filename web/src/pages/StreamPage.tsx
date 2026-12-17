@@ -577,6 +577,25 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         e.preventDefault();
       }
       if (!e.repeat) {
+        if ((e.ctrlKey || e.metaKey) && e.code === "KeyV") {
+          void (async () => {
+            try {
+              const text = await navigator.clipboard?.readText();
+              if (text) {
+                const hash = await sha256Text(text);
+                if (hash !== lastRemoteClipHashRef.current) {
+                  lastRemoteClipHashRef.current = hash;
+                  sendCtrl(JSON.stringify({ type: "clipboard.text", text, hash }));
+                  await new Promise((r) => window.setTimeout(r, 25));
+                }
+              }
+            } catch {
+              // ignore when clipboard read permission is denied; paste event acts as fallback
+            }
+            sendKey(e.code, true);
+          })();
+          return;
+        }
         sendKey(e.code, true);
       }
     };
@@ -900,7 +919,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
               className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-hud-border/50 text-hud-text text-[12px] font-medium"
             >
               <ClipboardCheck className="w-3.5 h-3.5" />
-              <span>{mode === "web" ? "同步剪贴板" : "剪贴板: 自动"}</span>
+              <span>同步剪贴板</span>
             </button>
 
             <button

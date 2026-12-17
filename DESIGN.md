@@ -17,49 +17,47 @@
 
 ## 2. 总体系统架构
 
-整个项目收敛为 **2 个核心交付物**（辅以 `coturn` 做 P2P 兜底中继）：
+整个项目收敛为 **2 个核心交付物**（`xdesk-server` 内置 STUN/TURN 与 WebSocket 中继，不再强制依赖外部 `coturn`）：
 
 ```mermaid
 flowchart LR
-    subgraph Server["产物 1：xdesk-server（自建服务端 + 内嵌 Web 控制端）"]
+    subgraph Server["产物 1：xdesk-server（Go 单二进制 + 内嵌 Web 控制端）"]
         API["HTTP API（账号 / 设备列表 / 鉴权）"]
-        WS["WebSocket 信令（心跳 / SDP / ICE）"]
+        WS["WebSocket 信令（心跳 / SDP / ICE / QUIC 协商）"]
+        TURN["内置 pion/turn（同端口 STUN / TURN 中继）"]
+        WSR["/ws/relay（单端口 TCP 兜底中继）"]
         WEB["embed 静态资源（Web 控制端）"]
-        DB[("SQLite / Postgres")]
+        DB[("SQLite（modernc.org/sqlite）")]
         API --- DB
         WS --- API
     end
 
-    TURN["coturn（STUN / TURN 中继兜底）"]
-
-    subgraph Client["产物 2：xdesk-client（控制端 / 被控端 同安装包，内置域名）"]
-        UI["共享前端 UI（React + TS + Tailwind）"]
-        CTRL["控制端原生层（Raw Input / 智能鼠标切换）"]
-        HOST["被控端后台服务（采集 / 硬编 / 光标检测 / 输入注入）"]
-        UI --- CTRL
+    subgraph Client["产物 2：XDesk 统一桌面端（Tauri v2 + Go sidecar）"]
+        UI["共享前端 UI（React + TS + Tailwind + WebCodecs）"]
+        HOST["xdesk-host 侧边车（ScreenCaptureKit / DXGI+FFmpeg / 双向剪贴板）"]
+        VIEWER["xdesk-viewer 侧边车（可选原生硬解窗口）"]
+        UI --- HOST
+        UI --- VIEWER
     end
 
     Browser["任意浏览器（Web 控制端）"]
 
     Browser -- "HTTPS / WSS" --> Server
     Client -- "HTTPS / WSS" --> Server
-    Browser <-- "WebRTC（P2P 或 TURN）" --> Client
-    Client <-- "WebRTC（P2P 或 TURN）" --> Client
-    Browser -. "ICE 穿透失败兜底" .-> TURN
-    Client -. "ICE 穿透失败兜底" .-> TURN
+    Browser <-- "WebRTC（P2P / TURN）或 /ws/relay" --> Client
+    Client <-- "qstream QUIC / WebRTC / /ws/relay" --> Client
 ```
 
 ### 交付物职责拆解
 
 - **`xdesk-server`（Go 单二进制 / Docker）**
-  - **账号与设备注册中心**：JWT 鉴权、用户账号管理、设备在线状态心跳、设备硬件元数据（OS、GPU、分辨率、刷新率）同步。
-  - **WebRTC 信令网关**：转发双方 `Offer` / `Answer` SDP 与 `ICE Candidate`，不接触音视频流，极低服务器负载。
-  - **内嵌 Web 控制端**：将共享前端构建产物直接打包进 Go 二进制，访问域名即可打开完整 Web 控制台与串流画面。
-  - **配套 `coturn`**：提供 STUN 打洞探测，以及对称 NAT 穿透失败时的 TURN 中继转发。
-- **`xdesk-client`（Tauri v2 统一安装包）**
-  - **内置服务端地址**：构建时通过环境变量写入 `XDESK_SERVER_URL`，实现“装完即用、只登账号”。
-  - **控制端模式**：直接复用与 Web 端相同的 React 前端，由 Rust 原生层接管鼠标锁定与 Raw Input，突破浏览器必须手动点击才能锁定指针的限制。
-  - **被控端模式**：驻留后台（Windows 下拆分为前台 UI + SYSTEM 权限 Windows Service），负责零拷贝采屏、GPU 硬件编码、光标状态检测与键鼠注入。
+  - **账号与设备注册中心**：JWT 鉴权、用户账号管理、设备归属校验、在线状态心跳与硬件元数据同步。
+  - **WebRTC / QUIC 信令网关**：转发双方 `rtc.offer` / `rtc.answer` / `rtc.ice` / `quic.offer` / `relay.request`。
+  - **内置 STUN/TURN 与 `/ws/relay` 中继**：默认与 HTTP 共用同端口（TCP+UDP `:8080`），内置 `pion/turn` 支持 Peer IP 过滤；在仅 TCP 可达网络（如单端口 `frp`）下自动降级为 `/ws/relay`（带独立写协程、有界队列与心跳超时）。
+  - **内嵌 Web 控制端**：通过 Go `embed` 打包共享前端静态产物，单二进制即可提供完整 Web 控制台与串流入口。
+- **`XDesk` 统一桌面端（Tauri v2 + Go sidecar）**
+  - **控制端模式**：复用与 Web 端相同的 React 前端（支持 WebRTC 与 WebCodecs `/ws/relay`），并支持启动原生硬解侧边车 `xdesk-viewer`（JWT 通过环境变量 `XDESK_TOKEN` 传递）。
+  - **被控端模式**：通过 Tauri 管理的 Go 侧边车 `xdesk-host` 负责采屏、硬编（macOS ScreenCaptureKit + VideoToolbox；Windows FFmpeg `ddagrab` + AMF/NVENC/QSV 零拷贝管线，MFT 兜底）、光标状态检测、输入注入与双向文本剪贴板同步。
 
 ---
 

@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("not found")
-	ErrConflict = errors.New("already exists")
+	ErrNotFound  = errors.New("not found")
+	ErrConflict  = errors.New("already exists")
+	ErrForbidden = errors.New("forbidden")
 )
 
 type User struct {
@@ -149,6 +150,54 @@ func (s *Store) CreateUser(u User) error {
 	return err
 }
 
+// RegisterUser atomically inserts a new user, promoting only the very first user to admin
+// and rejecting subsequent registrations when registration_open is false.
+func (s *Store) RegisterUser(u User) (User, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return u, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var count int
+	if err := tx.QueryRow(`SELECT COUNT(1) FROM users`).Scan(&count); err != nil {
+		return u, err
+	}
+	if count > 0 {
+		var regOpen string
+		err := tx.QueryRow(`SELECT value FROM settings WHERE key = 'registration_open'`).Scan(&regOpen)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return u, err
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			regOpen = "true"
+		}
+		if regOpen != "true" {
+			return u, ErrForbidden
+		}
+	}
+
+	u.IsAdmin = count == 0
+	adminInt := 0
+	if u.IsAdmin {
+		adminInt = 1
+	}
+	_, err = tx.Exec(
+		`INSERT INTO users (id, username, password_hash, is_admin, created_at) VALUES (?, ?, ?, ?, ?)`,
+		u.ID, strings.ToLower(strings.TrimSpace(u.Username)), u.PasswordHash, adminInt, u.CreatedAt,
+	)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return u, ErrConflict
+		}
+		return u, err
+	}
+	if err := tx.Commit(); err != nil {
+		return u, err
+	}
+	return u, nil
+}
+
 func (s *Store) GetUserByUsername(username string) (User, error) {
 	var u User
 	var adminInt int
@@ -277,6 +326,16 @@ func (s *Store) DeleteSession(userID, sessionID string) error {
 	return nil
 }
 
+// DeleteUserSessions removes all sessions for userID except keepSessionID (if non-empty).
+func (s *Store) DeleteUserSessions(userID, keepSessionID string) error {
+	if keepSessionID != "" {
+		_, err := s.db.Exec(`DELETE FROM sessions WHERE user_id = ? AND id != ?`, userID, keepSessionID)
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID)
+	return err
+}
+
 func (s *Store) UpsertDevice(d Device) (Device, error) {
 	if d.LastSeenAt == 0 {
 		d.LastSeenAt = time.Now().Unix()
@@ -297,12 +356,11 @@ func (s *Store) UpsertDevice(d Device) (Device, error) {
 
 	var existingUserID string
 	err := s.db.QueryRow(`SELECT user_id FROM devices WHERE id = ?`, d.ID).Scan(&existingUserID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return d, err
+	}
 	if err == nil && existingUserID != d.UserID {
-		// Re-binding a physical device ID to the currently signed-in account.
-		_, err = s.db.Exec(`DELETE FROM devices WHERE id = ?`, d.ID)
-		if err != nil {
-			return d, err
-		}
+		return d, ErrForbidden
 	}
 
 	_, err = s.db.Exec(`

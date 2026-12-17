@@ -1,6 +1,6 @@
 [package]
 name = "xdesk-client"
-version = "0.2.11"
+version = "0.2.12"
 description = "XDesk Unified Controller & Host Desktop Client"
 authors = ["XDesk"]
 edition = "2021"

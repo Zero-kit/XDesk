@@ -108,11 +108,41 @@ jobs:
           CGO_ENABLED: ${{ matrix.cgo }}
         run: go build -ldflags="-s -w" -o "../client/src-tauri/${{ matrix.host_bin }}" ./cmd/xdesk-host
 
+      - name: Build native xdesk-viewer sidecar (macOS)
+        if: matrix.target == 'macos'
+        working-directory: server
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "1"
+        run: go build -ldflags="-s -w" -o "../client/src-tauri/xdesk-viewer" ./cmd/xdesk-viewer
+
+      - name: Download FFmpeg binary for Windows hardware pipeline
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+          $zip = "$env:TEMP\ffmpeg-win64.zip"
+          $ext = "$env:TEMP\ffmpeg-win64"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $ext -Force
+          $ffmpegExe = Get-ChildItem -Path $ext -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          if (-not $ffmpegExe) { throw "ffmpeg.exe not found in archive" }
+          Copy-Item -Path $ffmpegExe.FullName -Destination "client/src-tauri/ffmpeg.exe" -Force
+
       - name: Write CI bundle config for sidecar resource
         shell: bash
         working-directory: client/src-tauri
+        env:
+          TARGET_OS: ${{ matrix.target }}
         run: |
-          echo '{"build":{"beforeBuildCommand":""},"bundle":{"resources":["xdesk-host*"]}}' > tauri.ci.conf.json
+          if [ "$TARGET_OS" = "windows" ]; then
+            echo '{"build":{"beforeBuildCommand":""},"bundle":{"resources":["xdesk-host*","ffmpeg.exe"]}}' > tauri.ci.conf.json
+          elif [ "$TARGET_OS" = "macos" ]; then
+            echo '{"build":{"beforeBuildCommand":""},"bundle":{"resources":["xdesk-host*","xdesk-viewer*"]}}' > tauri.ci.conf.json
+          else
+            echo '{"build":{"beforeBuildCommand":""},"bundle":{"resources":["xdesk-host*"]}}' > tauri.ci.conf.json
+          fi
 
       - name: Build Tauri App with baked-in server URL
         shell: bash

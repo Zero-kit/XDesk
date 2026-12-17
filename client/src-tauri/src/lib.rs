@@ -3,6 +3,7 @@ pub mod host;
 pub mod host_manager;
 pub mod macos_permissions;
 pub mod smart_mouse;
+pub mod updater;
 
 use config::{effective_server_url, load_host_config, save_host_config, HostConfig};
 use host::{collect_host_status, HostStatus};
@@ -172,6 +173,84 @@ fn set_native_cursor_lock(
     Ok(())
 }
 
+fn resolve_sidecar_binary(app: &tauri::AppHandle, base_name: &str) -> Option<std::path::PathBuf> {
+    let bin_name = if cfg!(target_os = "windows") {
+        format!("{}.exe", base_name)
+    } else {
+        base_name.to_string()
+    };
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let p = res_dir.join(&bin_name);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let p1 = dir.join(&bin_name);
+            if p1.exists() {
+                return Some(p1);
+            }
+            let p2 = dir.join("resources").join(&bin_name);
+            if p2.exists() {
+                return Some(p2);
+            }
+            if let Some(contents_dir) = dir.parent() {
+                let p3 = contents_dir.join("Resources").join(&bin_name);
+                if p3.exists() {
+                    return Some(p3);
+                }
+            }
+        }
+    }
+    let dev_bin = std::path::PathBuf::from("../../bin").join(&bin_name);
+    if dev_bin.exists() {
+        return Some(dev_bin);
+    }
+    let local_bin = std::path::PathBuf::from("./bin").join(&bin_name);
+    if local_bin.exists() {
+        return Some(local_bin);
+    }
+    None
+}
+
+#[tauri::command]
+async fn open_native_viewer(
+    app: tauri::AppHandle,
+    device_id: String,
+    device_name: String,
+    token: String,
+    server_url: String,
+    quality: String,
+    fps_cap: u32,
+) -> Result<bool, String> {
+    let Some(bin) = resolve_sidecar_binary(&app, "xdesk-viewer") else {
+        return Ok(false);
+    };
+    let mut cmd = std::process::Command::new(bin);
+    cmd.args([
+        "--server",
+        &server_url,
+        "--token",
+        &token,
+        "--device-id",
+        &device_id,
+        "--device-name",
+        &device_name,
+        "--quality",
+        &quality,
+        "--fps",
+        &fps_cap.to_string(),
+    ]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.spawn().map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 #[tauri::command]
 async fn open_stream_window(
     app: tauri::AppHandle,
@@ -206,6 +285,34 @@ async fn open_stream_window(
 #[tauri::command]
 async fn close_current_window(window: tauri::WebviewWindow) {
     let _ = window.close();
+}
+
+#[tauri::command]
+async fn check_update() -> Result<updater::LatestReleaseInfo, String> {
+    tauri::async_runtime::spawn_blocking(updater::check_latest_release)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn install_update(
+    app: tauri::AppHandle,
+    manager: State<'_, HostProcessManager>,
+    url: String,
+) -> Result<bool, String> {
+    let installer = tauri::async_runtime::spawn_blocking(move || updater::download_update(&url))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    manager.stop();
+    updater::launch_silent_installer(&installer, &current_exe)?;
+
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        app.exit(0);
+    });
+    Ok(true)
 }
 
 #[tauri::command]
@@ -307,8 +414,11 @@ pub fn run() {
             request_macos_permission,
             open_macos_privacy_settings,
             get_device_info,
+            open_native_viewer,
             open_stream_window,
             close_current_window,
+            check_update,
+            install_update,
             open_external_url
         ])
         .build(tauri::generate_context!())

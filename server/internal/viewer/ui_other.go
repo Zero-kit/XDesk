@@ -1,0 +1,17 @@
+//go:build !darwin || !cgo
+
+package viewer
+
+func EnqueueNativeFrame(_ []byte, _ bool) {}
+
+func SetNativeStatus(_, _ string) {}
+
+func SetNativeCursorShape(_ string) {}
+
+func RunNativeUI(_ string, s *Session) {
+	if s != nil {
+		s.Close()
+	}
+}
+
+func StopNativeUI() {}

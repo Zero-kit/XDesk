@@ -1,0 +1,264 @@
+package viewer
+
+import (
+	"sort"
+	"time"
+
+	"github.com/pion/rtp"
+	"github.com/pion/rtp/codecs"
+)
+
+func seqBefore(a, b uint16) bool {
+	return int16(a-b) < 0
+}
+
+func seqDiff(a, b uint16) int {
+	return int(int16(a - b))
+}
+
+type rtpFrameAssembler struct {
+	isHEVC          bool
+	maxWait         time.Duration
+	hasExpected     bool
+	expectedSeq     uint16
+	hasDroppedTS    bool
+	droppedTS       uint32
+	hasLastEmittedTS bool
+	lastEmittedTS   uint32
+	pkts            map[uint16]*rtp.Packet
+	arrived         map[uint16]time.Time
+	droppedFrames   int64
+}
+
+func newRTPFrameAssembler(isHEVC bool, maxWait time.Duration) *rtpFrameAssembler {
+	if maxWait <= 0 {
+		maxWait = 30 * time.Millisecond
+	}
+	return &rtpFrameAssembler{
+		isHEVC:  isHEVC,
+		maxWait: maxWait,
+		pkts:    make(map[uint16]*rtp.Packet, 64),
+		arrived: make(map[uint16]time.Time, 64),
+	}
+}
+
+func (a *rtpFrameAssembler) Push(pkt *rtp.Packet, now time.Time) (frames [][]byte, needPLI bool) {
+	if pkt == nil || len(pkt.Payload) == 0 {
+		return nil, false
+	}
+	if !a.hasExpected {
+		a.expectedSeq = pkt.SequenceNumber
+		a.hasExpected = true
+	}
+	if seqBefore(pkt.SequenceNumber, a.expectedSeq) {
+		return nil, false
+	}
+	if a.hasDroppedTS && pkt.Timestamp == a.droppedTS {
+		if !seqBefore(pkt.SequenceNumber, a.expectedSeq) {
+			a.expectedSeq = pkt.SequenceNumber + 1
+		}
+		return nil, false
+	}
+	if seqDiff(pkt.SequenceNumber, a.expectedSeq) > 2048 {
+		clear(a.pkts)
+		clear(a.arrived)
+		a.expectedSeq = pkt.SequenceNumber
+		a.hasDroppedTS = false
+		needPLI = true
+	}
+
+	a.pkts[pkt.SequenceNumber] = pkt
+	a.arrived[pkt.SequenceNumber] = now
+
+	drained, pli := a.drainReady(now)
+	if pli {
+		needPLI = true
+	}
+	return drained, needPLI
+}
+
+func (a *rtpFrameAssembler) drainReady(now time.Time) (frames [][]byte, needPLI bool) {
+	for len(a.pkts) > 0 {
+		if startPkt, ok := a.pkts[a.expectedSeq]; ok {
+			ts := startPkt.Timestamp
+			cur := a.expectedSeq
+			endSeq := a.expectedSeq
+			foundMarker := false
+			tsChanged := false
+			var nextTSSeq uint16
+
+			for {
+				p, exists := a.pkts[cur]
+				if !exists {
+					break
+				}
+				if p.Timestamp != ts {
+					tsChanged = true
+					nextTSSeq = cur
+					break
+				}
+				if p.Marker {
+					endSeq = cur
+					foundMarker = true
+					break
+				}
+				cur++
+			}
+
+			if foundMarker {
+				if frame := a.depacketizeRange(a.expectedSeq, endSeq); len(frame) > 0 {
+					frames = append(frames, frame)
+					a.lastEmittedTS = ts
+					a.hasLastEmittedTS = true
+					if a.hasDroppedTS && ts != a.droppedTS {
+						a.hasDroppedTS = false
+					}
+				}
+				a.expectedSeq = endSeq + 1
+				continue
+			}
+
+			if tsChanged {
+				a.droppedTS = ts
+				a.hasDroppedTS = true
+				a.dropUntil(nextTSSeq)
+				a.droppedFrames++
+				needPLI = true
+				continue
+			}
+
+			// Contiguous up to `cur-1`, gap at `cur`.
+			if !a.shouldSkipGap(cur, now) {
+				break
+			}
+			a.skipBrokenFrame(ts)
+			a.droppedFrames++
+			needPLI = true
+			continue
+		}
+
+		// Missing packet right at `a.expectedSeq`.
+		if !a.shouldSkipGap(a.expectedSeq, now) {
+			break
+		}
+		minSeq := a.lowestBufferedSeq()
+		minPkt := a.pkts[minSeq]
+		if a.hasLastEmittedTS && minPkt.Timestamp != a.lastEmittedTS &&
+			(!a.hasDroppedTS || minPkt.Timestamp != a.droppedTS) &&
+			a.isPartitionHead(minPkt.Payload) {
+			a.expectedSeq = minSeq
+			a.droppedFrames++
+			needPLI = true
+			continue
+		}
+		a.skipBrokenFrame(minPkt.Timestamp)
+		a.droppedFrames++
+		needPLI = true
+	}
+	return frames, needPLI
+}
+
+func (a *rtpFrameAssembler) isPartitionHead(payload []byte) bool {
+	if a.isHEVC {
+		return (&codecs.H265Packet{}).IsPartitionHead(payload)
+	}
+	return (&codecs.H264Packet{}).IsPartitionHead(payload)
+}
+
+func (a *rtpFrameAssembler) depacketizeRange(startSeq, endSeq uint16) []byte {
+	var frame []byte
+	var h264 codecs.H264Packet
+	var h265 codecs.H265Packet
+
+	for s := startSeq; ; s++ {
+		p := a.pkts[s]
+		delete(a.pkts, s)
+		delete(a.arrived, s)
+
+		var nalu []byte
+		var err error
+		if a.isHEVC {
+			nalu, err = h265.Unmarshal(p.Payload)
+		} else {
+			nalu, err = h264.Unmarshal(p.Payload)
+		}
+		if err == nil && len(nalu) > 0 && len(frame)+len(nalu) <= 8*1024*1024 {
+			frame = append(frame, nalu...)
+		}
+		if s == endSeq {
+			break
+		}
+	}
+	return frame
+}
+
+func (a *rtpFrameAssembler) shouldSkipGap(gapSeq uint16, now time.Time) bool {
+	if len(a.pkts) > 1024 {
+		return true
+	}
+	var earliest time.Time
+	hasAfter := false
+	for seq, t := range a.arrived {
+		if seqDiff(seq, gapSeq) > 0 {
+			if !hasAfter || t.Before(earliest) {
+				earliest = t
+				hasAfter = true
+			}
+		}
+	}
+	if !hasAfter {
+		return false
+	}
+	return now.Sub(earliest) >= a.maxWait
+}
+
+func (a *rtpFrameAssembler) lowestBufferedSeq() uint16 {
+	var best uint16
+	first := true
+	for seq := range a.pkts {
+		if first || seqBefore(seq, best) {
+			best = seq
+			first = false
+		}
+	}
+	return best
+}
+
+func (a *rtpFrameAssembler) skipBrokenFrame(brokenTS uint32) {
+	a.droppedTS = brokenTS
+	a.hasDroppedTS = true
+	if len(a.pkts) == 0 {
+		return
+	}
+	seqs := make([]uint16, 0, len(a.pkts))
+	for seq := range a.pkts {
+		seqs = append(seqs, seq)
+	}
+	sort.Slice(seqs, func(i, j int) bool {
+		return seqBefore(seqs[i], seqs[j])
+	})
+
+	for _, seq := range seqs {
+		p := a.pkts[seq]
+		if p.Timestamp != brokenTS {
+			a.dropUntil(seq)
+			return
+		}
+		if p.Marker {
+			a.dropUntil(seq + 1)
+			return
+		}
+	}
+	last := seqs[len(seqs)-1]
+	a.dropUntil(last + 1)
+}
+
+func (a *rtpFrameAssembler) dropUntil(newExpected uint16) {
+	for seq := range a.pkts {
+		if seqBefore(seq, newExpected) {
+			delete(a.pkts, seq)
+			delete(a.arrived, seq)
+		}
+	}
+	a.expectedSeq = newExpected
+}

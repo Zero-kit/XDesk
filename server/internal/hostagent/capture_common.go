@@ -118,17 +118,45 @@ func flushCompleteNALUs(buf []byte, track SampleWriter, dur time.Duration) []byt
 		return buf
 	}
 	complete := buf[:lastSC]
+	var au []byte
+	hasVCL := false
+	flushAU := func() {
+		if len(au) > 0 {
+			out := make([]byte, len(au))
+			copy(out, au)
+			_ = track.WriteSample(media.Sample{Data: out, Duration: dur})
+			au = au[:0]
+		}
+		hasVCL = false
+	}
+
 	for _, nalu := range SplitAnnexB(complete) {
 		if len(nalu) == 0 {
 			continue
 		}
-		pkt := make([]byte, 4+len(nalu))
-		pkt[3] = 0x01
-		copy(pkt[4:], nalu)
-		_ = track.WriteSample(media.Sample{Data: pkt, Duration: dur})
+		nt := nalu[0] & 0x1F
+		if nt == 9 && len(au) > 0 {
+			flushAU()
+		} else if (nt == 6 || nt == 7 || nt == 8) && hasVCL {
+			flushAU()
+		} else if nt >= 1 && nt <= 5 && hasVCL && len(nalu) > 1 && (nalu[1]&0x80) != 0 {
+			flushAU()
+		}
+		au = append(au, 0x00, 0x00, 0x00, 0x01)
+		au = append(au, nalu...)
+		if nt >= 1 && nt <= 5 {
+			hasVCL = true
+		}
 	}
-	rem := make([]byte, len(buf)-lastSC)
-	copy(rem, buf[lastSC:])
+
+	if hasVCL {
+		flushAU()
+	}
+
+	tail := buf[lastSC:]
+	rem := make([]byte, len(au)+len(tail))
+	copy(rem, au)
+	copy(rem[len(au):], tail)
 	return rem
 }
 

@@ -262,7 +262,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	regOpen, _ := s.store.GetSetting("registration_open", "true")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":            "ok",
-		"version":           "0.2.21",
+		"version":           "0.2.22",
 		"registration_open": regOpen == "true",
 		"timestamp":         time.Now().UnixMilli(),
 	})
@@ -961,6 +961,9 @@ func main() {
 			log.Printf("[turn] embedded STUN/TURN skipped: %v", err)
 		} else {
 			srv.SetRelay(turnSrv)
+			if strings.TrimSpace(cfg.PublicHost) != "" {
+				turnSrv.UpdateHost(cfg.PublicHost)
+			}
 			defer turnSrv.Close()
 		}
 	}

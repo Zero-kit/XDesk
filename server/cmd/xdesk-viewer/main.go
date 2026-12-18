@@ -40,6 +40,7 @@ func main() {
 		ClipboardEnabled:    os.Getenv("XDESK_CLIPBOARD") == "1",
 		ABREnabled:          os.Getenv("XDESK_ABR") == "1",
 		CmdCtrlSwap:         os.Getenv("XDESK_CMD_CTRL_SWAP") == "1",
+		TransportMode:       os.Getenv("XDESK_TRANSPORT"),
 		Token:               *token,
 		DeviceID:            *deviceID,
 		DeviceName:          *deviceName,

@@ -1454,7 +1454,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		quality := ps.targetQuality
 		if pkt.BitrateKbps > 0 {
 			quality = ""
-			if stream.PresetBitrate(pkt.Quality) == newBitrate {
+			if stream.PresetBitrate(pkt.Quality) == newBitrate || stream.RelayBitrateCap(pkt.Quality) == newBitrate {
 				quality = pkt.Quality
 			}
 		}

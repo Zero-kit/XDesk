@@ -46,10 +46,10 @@ func QUICConfig() *quic.Config {
 		HandshakeIdleTimeout:           4 * time.Second,
 		MaxIncomingStreams:             16,
 		MaxIncomingUniStreams:          1024,
-		InitialStreamReceiveWindow:     4 * 1024 * 1024,
-		MaxStreamReceiveWindow:         16 * 1024 * 1024,
-		InitialConnectionReceiveWindow: 8 * 1024 * 1024,
-		MaxConnectionReceiveWindow:     32 * 1024 * 1024,
+		InitialStreamReceiveWindow:     1 * 1024 * 1024,
+		MaxStreamReceiveWindow:         4 * 1024 * 1024,
+		InitialConnectionReceiveWindow: 2 * 1024 * 1024,
+		MaxConnectionReceiveWindow:     8 * 1024 * 1024,
 	}
 }
 
@@ -196,12 +196,30 @@ func DiscoverEndpoints(udpConn *net.UDPConn, stunURLs []string) []string {
 	return endpoints
 }
 
+var framedBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 64*1024)
+		return &b
+	},
+}
+
 func WriteFramed(w io.Writer, msgType byte, payload []byte) error {
-	pkt := make([]byte, 5+len(payload))
-	pkt[0] = msgType
-	binary.BigEndian.PutUint32(pkt[1:5], uint32(len(payload)))
-	copy(pkt[5:], payload)
-	_, err := w.Write(pkt)
+	need := 5 + len(payload)
+	bp := framedBufPool.Get().(*[]byte)
+	buf := *bp
+	if cap(buf) < need {
+		buf = make([]byte, need)
+	} else {
+		buf = buf[:need]
+	}
+	buf[0] = msgType
+	binary.BigEndian.PutUint32(buf[1:5], uint32(len(payload)))
+	copy(buf[5:], payload)
+	_, err := w.Write(buf)
+	if cap(buf) <= 2*1024*1024 {
+		*bp = buf[:0]
+		framedBufPool.Put(bp)
+	}
 	return err
 }
 

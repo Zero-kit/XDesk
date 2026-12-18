@@ -177,6 +177,11 @@ export function App() {
       if (msg.type === "ws.ready") {
         void refreshDevices();
         void refreshHealth();
+        void fetchICE()
+          .then((res) => {
+            if (res.ice_servers?.length) setIceServers(res.ice_servers);
+          })
+          .catch(() => {});
       } else if (msg.type === "device.status") {
         void refreshDevices();
       }
@@ -292,6 +297,7 @@ export function App() {
         clipboardEnabled: prefs.desktopClipboardMode !== "off",
         abrEnabled: prefs.abrEnabled,
         cmdCtrlSwap,
+        transportMode: prefs.transportMode,
       }).then((nativeOk) => {
         if (nativeOk === true) return;
         void invokeTauri<boolean>("open_stream_window", { deviceId: d.id, deviceName: d.name }).then(

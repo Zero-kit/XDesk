@@ -7,8 +7,10 @@ export type WebPointerMode = "lock" | "normal";
 export type ClipboardSyncMode = "text_only" | "text_image" | "off";
 export type WebClipboardMode = "auto_focus" | "manual_only" | "off";
 export type CmdCtrlSwapMode = "auto" | "on" | "off";
+export type TransportPref = "auto" | "turn" | "ws-relay";
 
 export interface ControllerPreferences {
+  transportMode: TransportPref;
   quality: QualityPreset;
   abrEnabled: boolean;
   fpsCap: FpsCap;
@@ -47,6 +49,7 @@ export const PREFS_KEY = "xdesk_controller_prefs";
 const HOST_KEY = "xdesk_local_host_config";
 
 export const DEFAULT_PREFS: ControllerPreferences = {
+  transportMode: "auto",
   quality: "balanced",
   abrEnabled: true,
   fpsCap: 120,

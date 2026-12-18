@@ -28,7 +28,6 @@ type Config struct {
 	DBPath              string
 	JWTSecret           string
 	PublicHost          string
-	PublicIP            string
 	TURNPort            string
 	TURNPublicPort      string
 	TURNMinPort         uint16
@@ -262,7 +261,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	regOpen, _ := s.store.GetSetting("registration_open", "true")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":            "ok",
-		"version":           "0.2.22",
+		"version":           "0.2.23",
 		"registration_open": regOpen == "true",
 		"timestamp":         time.Now().UnixMilli(),
 	})
@@ -917,7 +916,6 @@ func main() {
 		DBPath:              envOr("XDESK_DB_PATH", "./data/xdesk.db"),
 		JWTSecret:           jwtSecret,
 		PublicHost:          envOr("XDESK_PUBLIC_HOST", ""),
-		PublicIP:            envOr("XDESK_PUBLIC_IP", ""),
 		TURNPort:            envOr("XDESK_TURN_PORT", defaultTURNPort),
 		TURNPublicPort:      envOr("XDESK_TURN_PUBLIC_PORT", ""),
 		TURNMinPort:         envUint16("XDESK_TURN_MIN_PORT", 49152),
@@ -954,7 +952,7 @@ func main() {
 	srv := NewServer(cfg, st)
 
 	if !cfg.DisableEmbeddedTURN {
-		turnSrv, err := relay.Start(":"+srv.cfg.TURNPort, cfg.PublicIP, "xdesk.local", cfg.TURNMinPort, cfg.TURNMaxPort, func() (string, string) {
+		turnSrv, err := relay.Start(":"+srv.cfg.TURNPort, "", "xdesk.local", cfg.TURNMinPort, cfg.TURNMaxPort, func() (string, string) {
 			return srv.embeddedTURNCredentials()
 		})
 		if err != nil {

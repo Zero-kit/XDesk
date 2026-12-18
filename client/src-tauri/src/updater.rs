@@ -10,8 +10,6 @@ use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-#[cfg(target_os = "windows")]
-const DETACHED_PROCESS: u32 = 0x00000008;
 
 #[derive(Serialize)]
 pub struct ReleaseAssetInfo {
@@ -553,6 +551,7 @@ chcp 65001 >nul\r\n\
 echo [%date% %time%] update started >> \"{log_str}\"\r\n\
 ping -n 3 127.0.0.1 >nul\r\n\
 taskkill /F /T /IM xdesk-host.exe >> \"{log_str}\" 2>&1\r\n\
+taskkill /F /IM xdesk-viewer.exe >> \"{log_str}\" 2>&1\r\n\
 taskkill /F /IM ffmpeg.exe >> \"{log_str}\" 2>&1\r\n\
 taskkill /F /IM xdesk-client.exe >> \"{log_str}\" 2>&1\r\n\
 ping -n 2 127.0.0.1 >nul\r\n\
@@ -569,7 +568,7 @@ del /f /q \"%~f0\" >nul 2>&1\r\n"
 
     Command::new("cmd")
         .args(["/C", &bat_path.to_string_lossy()])
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

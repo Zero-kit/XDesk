@@ -186,6 +186,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		Combo        string  `json:"combo"`
 		DisplayID    uint32  `json:"display_id"`
 		AudioEnabled *bool   `json:"audio_enabled"`
+		RemoteCursor *bool   `json:"remote_cursor"`
 		Quality      string  `json:"quality"`
 		Codec        string  `json:"codec"`
 		FPSCap       int     `json:"fps_cap"`
@@ -248,11 +249,39 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 				newCodec = pkt.Codec
 			}
 		}
-		if newFPS != ps.targetFPS || newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality || newCodec != ps.targetCodec {
+		newRemoteCursor := ps.remoteCursor
+		if pkt.RemoteCursor != nil {
+			newRemoteCursor = *pkt.RemoteCursor
+		}
+		onlyBitrateChanged := newFPS == ps.targetFPS &&
+			newCodec == ps.targetCodec &&
+			newRemoteCursor == ps.remoteCursor &&
+			(newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality)
+		if onlyBitrateChanged && ps.bitrateCh != nil && ps.applied.FPS > 0 && ps.applied.Pipeline == "ScreenCaptureKit + VideoToolbox" {
+			ps.targetQuality = quality
+			ps.targetBitrateKbps = newBitrate
+			ps.applied.Quality = quality
+			ps.applied.Bitrate = newBitrate
+			select {
+			case ps.bitrateCh <- newBitrate:
+			default:
+				select {
+				case <-ps.bitrateCh:
+				default:
+				}
+				ps.bitrateCh <- newBitrate
+			}
+			applied := ps.applied
+			ps.capLock.Unlock()
+			a.sendCaptureState(ps, applied)
+			return
+		}
+		if newFPS != ps.targetFPS || newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality || newCodec != ps.targetCodec || newRemoteCursor != ps.remoteCursor {
 			ps.targetQuality = quality
 			ps.targetFPS = newFPS
 			ps.targetBitrateKbps = newBitrate
 			ps.targetCodec = newCodec
+			ps.remoteCursor = newRemoteCursor
 			displayID := ps.activeDisplayID
 			ps.capLock.Unlock()
 			a.switchDisplay(ps, displayID)

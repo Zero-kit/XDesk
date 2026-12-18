@@ -191,11 +191,18 @@ func windowsCandidatesForOutput(fps, bitrateKbps int, preferHEVC bool, adapter, 
 	return windowsCandidatesForOutputWithCodec(fps, bitrateKbps, preferHEVC, false, adapter, output)
 }
 func windowsCandidatesForOutputWithCodec(fps, bitrateKbps int, preferHEVC, preferAV1 bool, adapter, output int) []ffmpegHWCandidate {
+	return windowsCandidatesForOutputFull(fps, bitrateKbps, preferHEVC, preferAV1, false, adapter, output)
+}
+func windowsCandidatesForOutputFull(fps, bitrateKbps int, preferHEVC, preferAV1, drawMouse bool, adapter, output int) []ffmpegHWCandidate {
 	fpsStr := strconv.Itoa(fps)
 	gopStr := strconv.Itoa(fps)
 	brStr := strconv.Itoa(bitrateKbps) + "k"
 	bufStr := strconv.Itoa(bitrateKbps*2) + "k"
-	grab := fmt.Sprintf("ddagrab=output_idx=%d:framerate=%s:draw_mouse=0:dup_frames=0", output, fpsStr)
+	dm := 0
+	if drawMouse {
+		dm = 1
+	}
+	grab := fmt.Sprintf("ddagrab=output_idx=%d:framerate=%s:draw_mouse=%d:dup_frames=0", output, fpsStr, dm)
 
 	var all []ffmpegHWCandidate
 	if preferAV1 {

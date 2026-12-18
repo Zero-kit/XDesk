@@ -145,8 +145,13 @@ fn get_device_info() -> DeviceInfo {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            std::process::Command::new("hostname")
-                .output()
+            let mut cmd = std::process::Command::new("hostname");
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000000);
+            }
+            cmd.output()
                 .ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .filter(|s| !s.is_empty())
@@ -237,6 +242,29 @@ async fn open_native_viewer(
     let Some(bin) = resolve_sidecar_binary(&app, "xdesk-viewer") else {
         return Ok(false);
     };
+    let log_dir = HostProcessManager::state_dir();
+    let _ = std::fs::create_dir_all(&log_dir);
+    let log_path = log_dir.join("viewer.log");
+    if let Ok(meta) = std::fs::metadata(&log_path) {
+        if meta.len() > 5 * 1024 * 1024 {
+            let _ = std::fs::rename(&log_path, log_dir.join("viewer.log.old"));
+        }
+    }
+    let (stdout_cfg, stderr_cfg) = match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        Ok(file) => {
+            let err_cfg = file
+                .try_clone()
+                .map(std::process::Stdio::from)
+                .unwrap_or_else(|_| std::process::Stdio::null());
+            (std::process::Stdio::from(file), err_cfg)
+        }
+        Err(_) => (std::process::Stdio::null(), std::process::Stdio::null()),
+    };
+
     let mut cmd = std::process::Command::new(bin);
     cmd.args([
         "--server",
@@ -255,7 +283,10 @@ async fn open_native_viewer(
     .env("XDESK_CLIPBOARD", if clipboard_enabled { "1" } else { "0" })
     .env("XDESK_ABR", if abr_enabled.unwrap_or(true) { "1" } else { "0" })
     .env("XDESK_CMD_CTRL_SWAP", if cmd_ctrl_swap.unwrap_or(false) { "1" } else { "0" })
-    .env("XDESK_TRANSPORT", transport_mode.as_deref().unwrap_or("auto"));
+    .env("XDESK_TRANSPORT", transport_mode.as_deref().unwrap_or("auto"))
+    .stdin(std::process::Stdio::null())
+    .stdout(stdout_cfg)
+    .stderr(stderr_cfg);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;

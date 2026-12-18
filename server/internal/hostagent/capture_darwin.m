@@ -819,6 +819,43 @@ void xdesk_mac_capture_stop(uint64_t handle) {
 
 #endif
 
+void xdesk_mac_capture_set_bitrate(uint64_t handle, int bitrate_kbps) {
+    if (bitrate_kbps <= 0) return;
+    initCapturerRegistry();
+    [gCapturersLock lock];
+    XDeskMacCapturer *capturer = gCapturers[@(handle)];
+    [gCapturersLock unlock];
+    if (capturer.sampleQueue) {
+        dispatch_async(capturer.sampleQueue, ^{
+            if (capturer.vtSession == NULL) return;
+            int avgBitrate = bitrate_kbps * 1000;
+            CFNumberRef brNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &avgBitrate);
+            if (brNum != NULL) {
+                VTSessionSetProperty(capturer.vtSession, kVTCompressionPropertyKey_AverageBitRate, brNum);
+                CFRelease(brNum);
+            }
+            capturer.forceKeyframe = 1;
+            if (capturer.lastImage) [capturer encodeLatestImage];
+        });
+    }
+}
+
+void xdesk_mac_cursor_toggle(uint64_t handle, int show) {
+    if (@available(macOS 12.3, *)) {
+        initCapturerRegistry();
+        [gCapturersLock lock];
+        XDeskMacCapturer *c = gCapturers[@(handle)];
+        [gCapturersLock unlock];
+        if (!c.stream || !c.configuration) return;
+        c.configuration.showsCursor = (show != 0);
+        [c.stream updateConfiguration:c.configuration completionHandler:^(NSError *error) {
+            if (error) {
+                NSLog(@"[xdesk-mac] cursor toggle configuration failed: %@", error);
+            }
+        }];
+    }
+}
+
 void xdesk_mac_audio_toggle(uint64_t handle, int enabled) {
     if (@available(macOS 13.0, *)) {
         [gCapturersLock lock];

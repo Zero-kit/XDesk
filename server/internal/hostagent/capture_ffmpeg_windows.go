@@ -78,7 +78,8 @@ func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitr
 	if err != nil {
 		return err
 	}
-	candidates := windowsCandidatesForOutputWithCodec(fps, bitrateKbps, preferHEVC, preferAV1, d.adapter, d.index)
+	drawMouse := controls(ctx).remoteCursor
+	candidates := windowsCandidatesForOutputFull(fps, bitrateKbps, preferHEVC, preferAV1, drawMouse, d.adapter, d.index)
 	cacheKey := fmt.Sprintf("hevc=%v,av1=%v", preferHEVC, preferAV1)
 	cached, _ := workingEncoders.Load(cacheKey)
 	last, _ := cached.(string)

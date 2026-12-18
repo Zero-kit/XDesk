@@ -548,13 +548,26 @@ func CaptureCursorImage() (CursorImage, bool) {
 	return out, true
 }
 
+var procGetAsyncKeyState = user32.NewProc("GetAsyncKeyState")
+
+func isVKDown(vk uint16) bool {
+	st, _, _ := procGetAsyncKeyState.Call(uintptr(vk))
+	return (uint16(st) & 0x8000) != 0
+}
+
 func ResetInputState() {
 	_, _, _ = procClipCursor.Call(0)
 	for _, vk := range []uint16{0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5} {
-		InjectKey(vk, false)
+		if isVKDown(vk) {
+			InjectKey(vk, false)
+		}
 	}
-	for _, btn := range []int{0, 1, 2, 3, 4} {
-		InjectMouseButton(btn, false)
+	// Only release mouse buttons that are actually held down; a stray RIGHTUP pops up context menus on Windows.
+	btnVK := [5]uint16{0x01, 0x04, 0x02, 0x05, 0x06}
+	for btn, vk := range btnVK {
+		if isVKDown(vk) {
+			InjectMouseButton(btn, false)
+		}
 	}
 	warpMu.Lock()
 	warpHasPrev = false

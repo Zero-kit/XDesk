@@ -403,6 +403,9 @@ static SDL_SystemCursor sdl_cursor_for_shape(const char *shape) {
     if (strcmp(shape, "crosshair") == 0) return SDL_SYSTEM_CURSOR_CROSSHAIR;
     if (strcmp(shape, "ew-resize") == 0 || strcmp(shape, "col-resize") == 0) return SDL_SYSTEM_CURSOR_SIZEWE;
     if (strcmp(shape, "ns-resize") == 0 || strcmp(shape, "row-resize") == 0) return SDL_SYSTEM_CURSOR_SIZENS;
+    if (strcmp(shape, "nwse-resize") == 0) return SDL_SYSTEM_CURSOR_SIZENWSE;
+    if (strcmp(shape, "nesw-resize") == 0) return SDL_SYSTEM_CURSOR_SIZENESW;
+    if (strcmp(shape, "wait") == 0) return SDL_SYSTEM_CURSOR_WAIT;
     if (strcmp(shape, "grab") == 0 || strcmp(shape, "grabbing") == 0 || strcmp(shape, "move") == 0) return SDL_SYSTEM_CURSOR_SIZEALL;
     if (strcmp(shape, "not-allowed") == 0) return SDL_SYSTEM_CURSOR_NO;
     return SDL_SYSTEM_CURSOR_ARROW;

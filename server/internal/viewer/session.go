@@ -97,8 +97,10 @@ type Session struct {
 	probingDirect    atomic.Bool
 	lastInputUnixMs  atomic.Int64
 	connected        atomic.Bool
-	gotFirstFrame atomic.Bool
-	hidden        atomic.Bool
+	gotFirstFrame    atomic.Bool
+	hidden           atomic.Bool
+	preferH264       atomic.Bool
+	remoteCursor     atomic.Bool
 
 	nextDisplay atomic.Uint32
 	videoSSRC   atomic.Uint32

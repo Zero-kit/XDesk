@@ -164,4 +164,34 @@ pub fn apply_auto_start(enabled: bool) {
                 .status();
         }
     }
+
+    #[cfg(target_os = "linux")]
+    {
+        let config_home = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+        let Some(base) = config_home else {
+            return;
+        };
+        let dir = base.join("autostart");
+        let path = dir.join("xdesk.desktop");
+        if !enabled {
+            let _ = fs::remove_file(path);
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let _ = fs::create_dir_all(&dir);
+        let desktop = format!(
+            "[Desktop Entry]\n\
+Type=Application\n\
+Name=XDesk\n\
+Exec=\"{}\"\n\
+Terminal=false\n\
+X-GNOME-Autostart-enabled=true\n",
+            exe.to_string_lossy()
+        );
+        let _ = fs::write(path, desktop);
+    }
 }

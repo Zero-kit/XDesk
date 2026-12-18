@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Contrast, Lock, Moon, Pencil, Sun } from "lucide-react";
+import { Contrast, Download, Lock, Moon, Pencil, RefreshCw, Sun } from "lucide-react";
 import { XDeskLogo } from "../components/XDeskLogo";
 import { HealthInfo, login, register, setStoredToken, User } from "../lib/api";
 import {
@@ -11,6 +11,12 @@ import {
   setCustomServerUrl,
 } from "../lib/platform";
 import { ThemeMode } from "../lib/theme";
+import {
+  APP_VERSION,
+  checkForUpdates,
+  installSilentUpdate,
+  UpdateCheckResult,
+} from "../lib/updater";
 
 interface LoginPageProps {
   mode: ClientMode;
@@ -36,12 +42,64 @@ export function LoginPage({
   const [loading, setLoading] = useState(false);
   const [editingServer, setEditingServer] = useState(false);
   const [serverDraft, setServerDraft] = useState(() => getServerBaseUrl());
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [updateHint, setUpdateHint] = useState("");
 
   const serverUrl = getServerBaseUrl();
 
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate || updating) return;
+    setCheckingUpdate(true);
+    setUpdateHint("");
+    try {
+      const res = await checkForUpdates();
+      setUpdateInfo(res);
+      if (!res.hasUpdate && !res.isBuilding) {
+        setUpdateHint("已是最新");
+        window.setTimeout(() => setUpdateHint(""), 3000);
+      }
+    } catch {
+      setUpdateHint("检查失败");
+      window.setTimeout(() => setUpdateHint(""), 3000);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (updating || !updateInfo?.downloadUrl) return;
+    setUpdating(true);
+    setUpdateHint("");
+    try {
+      const ok = await installSilentUpdate(updateInfo.downloadUrl);
+      if (!ok) {
+        setUpdating(false);
+        setUpdateHint("更新失败");
+        window.setTimeout(() => setUpdateHint(""), 3000);
+      }
+    } catch {
+      setUpdating(false);
+      setUpdateHint("更新失败");
+      window.setTimeout(() => setUpdateHint(""), 3000);
+    }
+  };
+
   const handleSaveServerUrl = () => {
-    setCustomServerUrl(serverDraft);
+    const clean = serverDraft.trim().replace(/\/+$/, "");
+    setCustomServerUrl(clean);
     setEditingServer(false);
+    if (mode === "desktop") {
+      void (async () => {
+        const cfg = await invokeTauri<Record<string, unknown>>("get_host_config");
+        if (cfg) {
+          await invokeTauri("update_host_config", {
+            config: { ...cfg, custom_server_url: clean || null },
+          });
+        }
+      })();
+    }
     onServerUrlChange();
   };
 
@@ -49,6 +107,16 @@ export function LoginPage({
     clearCustomServerUrl();
     setServerDraft(getDefaultDesktopServerUrl());
     setEditingServer(false);
+    if (mode === "desktop") {
+      void (async () => {
+        const cfg = await invokeTauri<Record<string, unknown>>("get_host_config");
+        if (cfg) {
+          await invokeTauri("update_host_config", {
+            config: { ...cfg, custom_server_url: null },
+          });
+        }
+      })();
+    }
     onServerUrlChange();
   };
 
@@ -143,7 +211,7 @@ export function LoginPage({
               </span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-emerald-text dark:text-online tabular-nums">
+              <span className={`inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums ${health ? "text-emerald-text dark:text-online" : "text-error"}`}>
                 <span className={`w-2 h-2 rounded-full ${health ? "bg-online" : "bg-error"}`} />
                 {health ? `在线 ${health.rttMs ?? 12}ms` : "离线"}
               </span>
@@ -209,7 +277,7 @@ export function LoginPage({
               autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="输入用户名（如 zero）"
+              placeholder="输入用户名"
               className="w-full px-3.5 py-2 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text text-[14px] focus:outline-none focus:ring-2 focus:ring-light-primary dark:focus:ring-dark-primary"
             />
           </label>
@@ -257,6 +325,37 @@ export function LoginPage({
             >
               {isRegister ? "已有账号？返回登录" : "首次使用？创建账号（首个注册自动为管理员）"}
             </button>
+          </div>
+        )}
+
+        {mode === "desktop" && (
+          <div className="pt-3 border-t border-light-border dark:border-dark-border flex items-center justify-between text-[12px] text-light-muted-text dark:text-dark-muted-text">
+            <span className="font-mono tabular-nums">v{APP_VERSION}</span>
+            {updateInfo?.hasUpdate && updateInfo.downloadUrl ? (
+              <button
+                type="button"
+                disabled={updating}
+                onClick={() => void handleInstallUpdate()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online font-medium hover:opacity-90 disabled:opacity-60"
+              >
+                <Download className="w-3 h-3" />
+                {updating ? "更新中..." : `更新到 ${updateInfo.latestVersion}`}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={checkingUpdate || updating}
+                onClick={() => void handleCheckUpdate()}
+                className="inline-flex items-center gap-1 hover:text-light-on-surface dark:hover:text-dark-on-surface disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3 h-3 ${checkingUpdate ? "animate-spin" : ""}`} />
+                {checkingUpdate
+                  ? "检查中..."
+                  : updateInfo?.isBuilding
+                    ? `${updateInfo.latestVersion} 构建中`
+                    : updateHint || "检查更新"}
+              </button>
+            )}
           </div>
         )}
       </main>

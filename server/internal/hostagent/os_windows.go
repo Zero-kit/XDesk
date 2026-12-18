@@ -200,8 +200,9 @@ func detectCenterWarp(x, y int32) bool {
 	if warpHasPrev {
 		prevDist := max(absI32(warpPrevX-cx), absI32(warpPrevY-cy))
 		currDist := max(absI32(x-cx), absI32(y-cy))
-		if prevDist >= 12 && currDist <= 3 {
-			if now.Sub(warpLastHit) > 1500*time.Millisecond {
+		// Real 3D camera warps snap back to the exact window center (<=1px) from far away (>=30px).
+		if prevDist >= 30 && currDist <= 1 {
+			if now.Sub(warpLastHit) > 800*time.Millisecond {
 				warpHits = 1
 			} else {
 				warpHits++
@@ -209,7 +210,7 @@ func detectCenterWarp(x, y int32) bool {
 			warpLastHit = now
 		} else if prevDist >= 12 && currDist >= 12 {
 			warpLastMove = now
-			if !warpLastHit.IsZero() && warpLastMove.Sub(warpLastHit) > 500*time.Millisecond {
+			if !warpLastHit.IsZero() && warpLastMove.Sub(warpLastHit) > 250*time.Millisecond {
 				warpHits = 0
 			}
 		}
@@ -218,7 +219,7 @@ func detectCenterWarp(x, y int32) bool {
 	warpPrevY = y
 	warpHasPrev = true
 
-	if warpHits >= 2 && now.Sub(warpLastHit) <= 1500*time.Millisecond {
+	if warpHits >= 3 && now.Sub(warpLastHit) <= 800*time.Millisecond {
 		return true
 	}
 	return false
@@ -497,10 +498,14 @@ func CaptureCursorImage() (CursorImage, bool) {
 
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	hasVisible := false
+	hasAnyColor := false
 	for i := 0; i < len(buf); i += 4 {
 		b, g, r, a := buf[i], buf[i+1], buf[i+2], buf[i+3]
 		if a > 0 {
 			hasVisible = true
+		}
+		if r > 0 || g > 0 || b > 0 {
+			hasAnyColor = true
 		}
 		img.Pix[i] = r
 		img.Pix[i+1] = g
@@ -508,12 +513,14 @@ func CaptureCursorImage() (CursorImage, bool) {
 		img.Pix[i+3] = a
 	}
 
+	// Only treat a cursor as transparent when both alpha and RGB are completely zero;
+	// legacy masked cursors store RGB with alpha=0 and must not trigger 3D lock.
 	out := CursorImage{
 		HotX:  int(ii.XHotspot),
 		HotY:  int(ii.YHotspot),
 		W:     w,
 		H:     h,
-		Empty: !hasVisible,
+		Empty: !hasVisible && !hasAnyColor,
 	}
 	if hasVisible {
 		var pngBuf bytes.Buffer

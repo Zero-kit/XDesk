@@ -38,6 +38,8 @@ func main() {
 		ServerURL:           *serverURL,
 		AudioEnabled:        os.Getenv("XDESK_AUDIO") == "1",
 		ClipboardEnabled:    os.Getenv("XDESK_CLIPBOARD") == "1",
+		ABREnabled:          os.Getenv("XDESK_ABR") == "1",
+		CmdCtrlSwap:         os.Getenv("XDESK_CMD_CTRL_SWAP") == "1",
 		Token:               *token,
 		DeviceID:            *deviceID,
 		DeviceName:          *deviceName,

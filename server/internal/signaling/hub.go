@@ -3,6 +3,7 @@ package signaling
 import (
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -47,6 +48,7 @@ type Message struct {
 	Resolution  string          `json:"resolution,omitempty"`
 	RefreshRate int             `json:"refresh_rate,omitempty"`
 	Codecs      string          `json:"codecs,omitempty"`
+	LANIP       string          `json:"lan_ip,omitempty"`
 	Payload     json.RawMessage `json:"payload,omitempty"`
 	Error       string          `json:"error,omitempty"`
 }
@@ -171,6 +173,7 @@ func (h *Hub) BroadcastDeviceUpdate(userID, deviceID string) {
 		Resolution:  dev.Resolution,
 		RefreshRate: dev.RefreshRate,
 		Codecs:      dev.Codecs,
+		LANIP:       dev.LANIP,
 	})
 }
 
@@ -221,7 +224,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	defer h.unregisterPeer(p)
 
 	if role == "host" {
-		_ = h.store.TouchDevice(claims.UserID, deviceID, "", 0, "", nil)
+		_ = h.store.TouchDevice(claims.UserID, deviceID, "", 0, "", "", nil)
 		h.BroadcastDeviceUpdate(claims.UserID, deviceID)
 	}
 
@@ -328,7 +331,11 @@ func (h *Hub) readLoop(p *peer) {
 		switch msg.Type {
 		case "device.heartbeat":
 			if p.role == "host" {
-				_ = h.store.TouchDevice(p.userID, p.deviceID, msg.Resolution, msg.RefreshRate, msg.Codecs, msg.AllowRemote)
+				lanIP := strings.TrimSpace(msg.LANIP)
+				if net.ParseIP(lanIP) == nil {
+					lanIP = ""
+				}
+				_ = h.store.TouchDevice(p.userID, p.deviceID, msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.AllowRemote)
 				h.BroadcastDeviceUpdate(p.userID, p.deviceID)
 			}
 		case "rtc.offer", "rtc.answer", "rtc.ice", "rtc.hangup", "relay.request", "quic.offer", "quic.answer":

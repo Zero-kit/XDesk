@@ -71,7 +71,7 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                 <span
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${
                     allPermsReady
-                      ? "bg-emerald-surface border-emerald-border text-emerald-text"
+                      ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
                       : "bg-warning-surface border-warning-border text-warning-text dark:bg-warning/15 dark:border-warning/30 dark:text-warning"
                   }`}
                 >
@@ -90,7 +90,7 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
             <button
               type="button"
               onClick={() => void refreshPerms()}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-light-border dark:border-dark-border text-[12px] font-medium hover:bg-light-accent dark:hover:bg-dark-accent"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-light-border dark:border-dark-border text-[12px] font-medium hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               刷新状态
@@ -106,7 +106,7 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                   <span
                     className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                       perms.screen_recording
-                        ? "bg-emerald-surface text-emerald-text border border-emerald-border"
+                        ? "bg-emerald-surface text-emerald-text border border-emerald-border dark:bg-online/15 dark:border-online/30 dark:text-online"
                         : "bg-error-surface text-error-text border border-error-border dark:bg-hud-danger-bg dark:text-hud-danger dark:border-hud-danger/30"
                     }`}
                   >
@@ -124,7 +124,7 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                   <button
                     type="button"
                     onClick={() => void openSettings("screen")}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] hover:bg-light-accent dark:hover:bg-dark-accent"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
                   >
                     <ExternalLink className="w-3 h-3" />
                     系统设置
@@ -140,7 +140,7 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                   <span
                     className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                       perms.accessibility
-                        ? "bg-emerald-surface text-emerald-text border border-emerald-border"
+                        ? "bg-emerald-surface text-emerald-text border border-emerald-border dark:bg-online/15 dark:border-online/30 dark:text-online"
                         : "bg-error-surface text-error-text border border-error-border dark:bg-hud-danger-bg dark:text-hud-danger dark:border-hud-danger/30"
                     }`}
                   >
@@ -158,7 +158,7 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                   <button
                     type="button"
                     onClick={() => void openSettings("accessibility")}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] hover:bg-light-accent dark:hover:bg-dark-accent"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
                   >
                     <ExternalLink className="w-3 h-3" />
                     系统设置
@@ -183,7 +183,7 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
             role="status"
             className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[12px] font-medium ${
               config.allow_remote_control
-                ? "bg-emerald-surface border-emerald-border text-emerald-text"
+                ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
                 : "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text"
             }`}
           >

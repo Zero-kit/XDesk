@@ -115,6 +115,12 @@ func (m *Manager) verifyTokenWithSession(token string) (Claims, store.Session, e
 	if err != nil {
 		return c, sess, errors.New("session revoked")
 	}
+	if sess.UserID != c.UserID {
+		return c, sess, errors.New("session user mismatch")
+	}
+	if sess.TokenHash != "" && !hmac.Equal([]byte(sess.TokenHash), []byte(HashToken(token))) {
+		return c, sess, errors.New("token hash mismatch")
+	}
 	return c, sess, nil
 }
 

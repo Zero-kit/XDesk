@@ -25,9 +25,6 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 	_ = st.CreateUser(store.User{ID: "usr_b", Username: "bob", PasswordHash: "x", CreatedAt: now})
 
 	mgr := auth.NewManager("test-ws-relay-secret", st)
-	_ = st.CreateSession(store.Session{ID: "ses_a", UserID: "usr_a", TokenHash: auth.HashToken("tok_a"), CreatedAt: now, LastSeenAt: now})
-	_ = st.CreateSession(store.Session{ID: "ses_b", UserID: "usr_b", TokenHash: auth.HashToken("tok_b"), CreatedAt: now, LastSeenAt: now})
-
 	tokA, err := mgr.SignToken(auth.Claims{UserID: "usr_a", SessionID: "ses_a", Username: "alice"})
 	if err != nil {
 		t.Fatalf("sign token A: %v", err)
@@ -36,6 +33,8 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign token B: %v", err)
 	}
+	_ = st.CreateSession(store.Session{ID: "ses_a", UserID: "usr_a", TokenHash: auth.HashToken(tokA), CreatedAt: now, LastSeenAt: now})
+	_ = st.CreateSession(store.Session{ID: "ses_b", UserID: "usr_b", TokenHash: auth.HashToken(tokB), CreatedAt: now, LastSeenAt: now})
 
 	wsRelay := NewWSRelay(mgr)
 	mux := http.NewServeMux()

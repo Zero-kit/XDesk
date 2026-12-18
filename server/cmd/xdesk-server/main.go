@@ -9,9 +9,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"xdesk/server/internal/auth"
@@ -38,6 +40,42 @@ type Config struct {
 	TURNPass            string
 }
 
+type authRateLimiter struct {
+	mu      sync.Mutex
+	windows map[string][]time.Time
+}
+
+func newAuthRateLimiter() *authRateLimiter {
+	return &authRateLimiter{windows: make(map[string][]time.Time)}
+}
+
+func (l *authRateLimiter) allow(key string, limit int, window time.Duration) bool {
+	now := time.Now()
+	cutoff := now.Add(-window)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.windows) > 4096 {
+		for k, ts := range l.windows {
+			if len(ts) == 0 || ts[len(ts)-1].Before(cutoff) {
+				delete(l.windows, k)
+			}
+		}
+	}
+	entries := l.windows[key]
+	keep := entries[:0]
+	for _, t := range entries {
+		if t.After(cutoff) {
+			keep = append(keep, t)
+		}
+	}
+	if len(keep) >= limit {
+		l.windows[key] = keep
+		return false
+	}
+	l.windows[key] = append(keep, now)
+	return true
+}
+
 type Server struct {
 	cfg            Config
 	store          *store.Store
@@ -45,6 +83,7 @@ type Server struct {
 	hub            *signaling.Hub
 	relay          *relay.RelayServer
 	wsRelay        *relay.WSRelay
+	authLimiter    *authRateLimiter
 	sharedTURNPort bool
 	handler        http.Handler
 }
@@ -70,6 +109,7 @@ func NewServer(cfg Config, st *store.Store) *Server {
 		auth:           authMgr,
 		hub:            hub,
 		wsRelay:        wsRelay,
+		authLimiter:    newAuthRateLimiter(),
 		sharedTURNPort: cfg.TURNPort == addrPort,
 	}
 	s.handler = s.routes()
@@ -222,7 +262,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	regOpen, _ := s.store.GetSetting("registration_open", "true")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":            "ok",
-		"version":           "0.1.0",
+		"version":           "0.2.21",
 		"registration_open": regOpen == "true",
 		"timestamp":         time.Now().UnixMilli(),
 	})
@@ -263,9 +303,26 @@ type authRequest struct {
 	ClientInfo string `json:"client_info"`
 }
 
+func clientIP(r *http.Request) string {
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		first := strings.TrimSpace(strings.Split(xff, ",")[0])
+		if first != "" {
+			return first
+		}
+	}
+	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	if !s.authLimiter.allow("reg:"+clientIP(r), 10, time.Minute) {
+		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
+		return
+	}
 	var req authRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
@@ -304,8 +361,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.authLimiter.allow("login:"+clientIP(r), 20, time.Minute) {
+		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
+		return
+	}
 	var req authRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
@@ -373,7 +434,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		CurrentPassword string `json:"current_password"`
 		NewPassword     string `json:"new_password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
@@ -454,8 +515,9 @@ func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 		Codecs             string `json:"codecs"`
 		AllowRemoteControl *bool  `json:"allow_remote_control"`
 		MACAddress         string `json:"mac_address"`
+		LANIP              string `json:"lan_ip"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
@@ -473,6 +535,10 @@ func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 		// Preserve existing remote-control preference when caller omits the field.
 		allow = existing.AllowRemoteControl
 	}
+	lanIP := strings.TrimSpace(req.LANIP)
+	if net.ParseIP(lanIP) == nil {
+		lanIP = ""
+	}
 	dev, err := s.store.UpsertDevice(store.Device{
 		ID:                 devID,
 		UserID:             claims.UserID,
@@ -484,6 +550,7 @@ func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 		Codecs:             req.Codecs,
 		AllowRemoteControl: allow,
 		MACAddress:         req.MACAddress,
+		LANIP:              lanIP,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrForbidden) {
@@ -509,7 +576,7 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		GPU                *string `json:"gpu"`
 		Codecs             *string `json:"codecs"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
@@ -600,7 +667,7 @@ func (s *Server) handlePatchAdminSettings(w http.ResponseWriter, r *http.Request
 		TURNPass         *string `json:"turn_pass"`
 		TURNPublicPort   *string `json:"turn_public_port"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
@@ -673,7 +740,7 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		IsAdmin  bool   `json:"is_admin"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
@@ -715,7 +782,7 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 	var req struct {
 		NewPassword string `json:"new_password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
@@ -764,11 +831,33 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func allowCORSOrigin(r *http.Request, origin string) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if u.Scheme == "tauri" || host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "tauri.localhost" {
+		return true
+	}
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" {
+		first := strings.TrimSpace(strings.Split(fwd, ",")[0])
+		if strings.EqualFold(u.Host, first) {
+			return true
+		}
+	}
+	return false
+}
+
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if origin != "" {
+		if origin != "" && allowCORSOrigin(r, origin) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 		}
@@ -778,6 +867,13 @@ func withCORS(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+const maxJSONBodyBytes = 1 << 20 // 1 MiB
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	return json.NewDecoder(r.Body).Decode(dst)
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
@@ -869,8 +965,14 @@ func main() {
 		}
 	}
 
+	httpSrv := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           srv,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	log.Printf("xdesk-server listening on %s (db=%s)", cfg.Addr, cfg.DBPath)
-	if err := http.ListenAndServe(cfg.Addr, srv); err != nil {
+	if err := httpSrv.ListenAndServe(); err != nil {
 		log.Fatalf("server error: %v", err)
 	}
 }

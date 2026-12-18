@@ -225,6 +225,13 @@ func (s *Session) ResetInput() {
 	s.sendControlPacket(map[string]any{"type": "input.reset"})
 }
 
+func (s *Session) RequestCodec(codec string) {
+	if codec == "" {
+		return
+	}
+	s.sendControlPacket(map[string]any{"type": "stream.prefs", "codec": codec})
+}
+
 func (s *Session) RequestKeyframe() {
 	if s.getMode() != "p2p" || s.videoSSRC.Load() == 0 {
 		s.sendControlPacket(map[string]any{"type": "keyframe.req"})

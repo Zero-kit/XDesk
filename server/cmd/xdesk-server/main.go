@@ -4,8 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -148,9 +146,11 @@ func (s *Server) routes() http.Handler {
 	authed.HandleFunc("POST /api/devices/register", s.handleRegisterDevice)
 	authed.HandleFunc("PATCH /api/devices/{id}", s.handleUpdateDevice)
 	authed.HandleFunc("DELETE /api/devices/{id}", s.handleDeleteDevice)
+	authed.HandleFunc("POST /api/devices/{id}/wake", s.handleWakeDevice)
 
 	authed.HandleFunc("GET /api/admin/settings", s.handleGetAdminSettings)
 	authed.HandleFunc("PATCH /api/admin/settings", s.handlePatchAdminSettings)
+	authed.HandleFunc("POST /api/admin/test-relay", s.handleAdminTestRelay)
 	authed.HandleFunc("GET /api/admin/users", s.handleAdminListUsers)
 	authed.HandleFunc("POST /api/admin/users", s.handleAdminCreateUser)
 	authed.HandleFunc("POST /api/admin/users/{id}/password", s.handleAdminResetUserPassword)
@@ -173,17 +173,64 @@ func (s *Server) embeddedTURNCredentials() (string, string) {
 	return "xdesk", secret
 }
 
+func (s *Server) settingOrDefault(key, envFallback string) string {
+	v, _ := s.store.GetSetting(key, "")
+	if v = strings.TrimSpace(v); v != "" {
+		return v
+	}
+	return strings.TrimSpace(envFallback)
+}
+
 func (s *Server) effectiveICEConfig() (stunURL, turnURL, turnUser, turnPass string) {
-	stunURL, _ = s.store.GetSetting("stun_url", s.cfg.STUNURL)
-	turnURL, _ = s.store.GetSetting("turn_url", s.cfg.TURNURL)
-	turnUser, _ = s.store.GetSetting("turn_user", s.cfg.TURNUser)
-	turnPass, _ = s.store.GetSetting("turn_pass", s.cfg.TURNPass)
+	stunURL = s.settingOrDefault("stun_url", s.cfg.STUNURL)
+	turnURL = s.settingOrDefault("turn_url", s.cfg.TURNURL)
+	turnUser = s.settingOrDefault("turn_user", s.cfg.TURNUser)
+	turnPass = s.settingOrDefault("turn_pass", s.cfg.TURNPass)
 	return
 }
 
+func (s *Server) effectivePublicHost() string {
+	return s.settingOrDefault("public_host", s.cfg.PublicHost)
+}
+
 func (s *Server) effectiveTURNPublicPort() string {
-	v, _ := s.store.GetSetting("turn_public_port", s.cfg.TURNPublicPort)
-	return strings.TrimSpace(v)
+	return s.settingOrDefault("turn_public_port", s.cfg.TURNPublicPort)
+}
+
+func normalizeSettingValue(submitted, envDefault string) string {
+	v := strings.TrimSpace(submitted)
+	if v == strings.TrimSpace(envDefault) {
+		return ""
+	}
+	return v
+}
+
+func sanitizePublicHost(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return ""
+	}
+	if strings.Contains(v, "://") {
+		if u, err := url.Parse(v); err == nil && u.Hostname() != "" {
+			return u.Hostname()
+		}
+	}
+	if i := strings.IndexByte(v, '/'); i >= 0 {
+		v = v[:i]
+	}
+	h, _ := splitHostPortLoose(v)
+	return strings.TrimSpace(h)
+}
+
+func isLoopbackOrLocalHost(host string) bool {
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	if h == "" || h == "localhost" || h == "0.0.0.0" || h == "::" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
+		return true
+	}
+	return false
 }
 
 func extractPortOnly(addr string) string {
@@ -229,7 +276,8 @@ func requestHostPort(r *http.Request, publicHost string) (string, string) {
 func (s *Server) resolveEffectiveICE(r *http.Request) (stunURL, turnURL, turnUser, turnPass, host, effectivePort string) {
 	stunURL, turnURL, turnUser, turnPass = s.effectiveICEConfig()
 
-	host, reqPort := requestHostPort(r, s.cfg.PublicHost)
+	pubHost := s.effectivePublicHost()
+	host, reqPort := requestHostPort(r, pubHost)
 	if pubPort := s.effectiveTURNPublicPort(); pubPort != "" {
 		effectivePort = pubPort
 	} else if s.sharedTURNPort && reqPort != "" {
@@ -248,20 +296,45 @@ func (s *Server) resolveEffectiveICE(r *http.Request) (stunURL, turnURL, turnUse
 		turnURL = "turn:" + net.JoinHostPort(host, effectivePort)
 		// Built-in embedded TURN always uses auto-generated credentials stored in SQLite.
 		turnUser, turnPass = s.embeddedTURNCredentials()
-		// Only update the global TURN relay IP from trusted server-side configuration,
-		// never from unvalidated client Host / X-Forwarded-Host headers.
-		if s.relay != nil && strings.TrimSpace(s.cfg.PublicHost) != "" {
+		// Only update the global TURN relay IP from trusted server-side configuration
+		// (env var or admin-saved DB setting), never from unvalidated request headers.
+		if s.relay != nil && pubHost != "" {
 			s.relay.UpdateHost(host)
 		}
 	}
 	return stunURL, turnURL, turnUser, turnPass, host, effectivePort
 }
 
+func (s *Server) autoDetectNetworkOnFirstAdmin(r *http.Request) {
+	reqHost, reqPort := requestHostPort(r, "")
+	if isLoopbackOrLocalHost(reqHost) {
+		return
+	}
+	if s.effectivePublicHost() == "" {
+		if err := s.store.SetSetting("public_host", reqHost); err == nil {
+			log.Printf("[setup] auto-detected public_host=%s on first admin registration", reqHost)
+			if s.relay != nil {
+				s.relay.UpdateHost(reqHost)
+			}
+		}
+	}
+	if s.effectiveTURNPublicPort() == "" && reqPort != "" && reqPort != "80" && reqPort != "443" && reqPort != s.cfg.TURNPort {
+		if p, err := strconv.ParseUint(reqPort, 10, 16); err == nil && p > 0 {
+			portStr := strconv.FormatUint(p, 10)
+			if err := s.store.SetSetting("turn_public_port", portStr); err == nil {
+				log.Printf("[setup] auto-detected turn_public_port=%s on first admin registration", portStr)
+			}
+		}
+	}
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	regOpen, _ := s.store.GetSetting("registration_open", "true")
+	users, _ := s.store.CountUsers()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":            "ok",
-		"version":           "0.3.0",
+		"version":           "0.3.1",
+		"initialized":       users > 0,
 		"registration_open": regOpen == "true",
 		"timestamp":         time.Now().UnixMilli(),
 	})
@@ -293,541 +366,6 @@ func (s *Server) handleICE(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ice_servers": iceServers,
 	})
-}
-
-type authRequest struct {
-	Username   string `json:"username"`
-	Password   string `json:"password"`
-	DeviceName string `json:"device_name"`
-	ClientInfo string `json:"client_info"`
-}
-
-func clientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		first := strings.TrimSpace(strings.Split(xff, ",")[0])
-		if first != "" {
-			return first
-		}
-	}
-	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
-		return host
-	}
-	return strings.TrimSpace(r.RemoteAddr)
-}
-
-func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
-	if !s.authLimiter.allow("reg:"+clientIP(r), 10, time.Minute) {
-		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
-		return
-	}
-	var req authRequest
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid_json")
-		return
-	}
-	req.Username = strings.TrimSpace(strings.ToLower(req.Username))
-	if len(req.Username) < 2 || len(req.Password) < 6 {
-		writeErr(w, http.StatusBadRequest, "invalid_username_or_password_min_6")
-		return
-	}
-
-	hash, err := auth.HashPassword(req.Password)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "hash_error")
-		return
-	}
-
-	user, err := s.store.RegisterUser(store.User{
-		ID:           auth.RandomID("usr"),
-		Username:     req.Username,
-		PasswordHash: hash,
-		CreatedAt:    time.Now().Unix(),
-	})
-	if err != nil {
-		if errors.Is(err, store.ErrForbidden) {
-			writeErr(w, http.StatusForbidden, "registration_closed")
-			return
-		}
-		if errors.Is(err, store.ErrConflict) {
-			writeErr(w, http.StatusConflict, "username_already_exists")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, "db_error")
-		return
-	}
-
-	s.issueSessionResponse(w, r, user, req.DeviceName, req.ClientInfo)
-}
-
-func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if !s.authLimiter.allow("login:"+clientIP(r), 20, time.Minute) {
-		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
-		return
-	}
-	var req authRequest
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid_json")
-		return
-	}
-	user, err := s.store.GetUserByUsername(req.Username)
-	if err != nil || !auth.VerifyPassword(user.PasswordHash, req.Password) {
-		writeErr(w, http.StatusUnauthorized, "invalid_credentials")
-		return
-	}
-	s.issueSessionResponse(w, r, user, req.DeviceName, req.ClientInfo)
-}
-
-func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, user store.User, deviceName, clientInfo string) {
-	sessID := auth.RandomID("ses")
-	token, err := s.auth.SignToken(auth.Claims{
-		UserID:    user.ID,
-		SessionID: sessID,
-		Username:  user.Username,
-		IsAdmin:   user.IsAdmin,
-	})
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "token_error")
-		return
-	}
-	if deviceName == "" {
-		deviceName = "Web 控制端"
-	}
-	ua := strings.TrimSpace(clientInfo)
-	if ua == "" {
-		ua = r.UserAgent()
-	}
-	now := time.Now().Unix()
-	_ = s.store.CreateSession(store.Session{
-		ID:         sessID,
-		UserID:     user.ID,
-		TokenHash:  auth.HashToken(token),
-		DeviceName: deviceName,
-		UserAgent:  ua,
-		CreatedAt:  now,
-		LastSeenAt: now,
-	})
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"token":      token,
-		"session_id": sessID,
-		"user":       user,
-	})
-}
-
-func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.FromContext(r.Context())
-	user, err := s.store.GetUserByID(claims.UserID)
-	if err != nil {
-		writeErr(w, http.StatusUnauthorized, "user_not_found")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"user":       user,
-		"session_id": claims.SessionID,
-	})
-}
-
-func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.FromContext(r.Context())
-	var req struct {
-		CurrentPassword string `json:"current_password"`
-		NewPassword     string `json:"new_password"`
-	}
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid_json")
-		return
-	}
-	if len(req.NewPassword) < 6 {
-		writeErr(w, http.StatusBadRequest, "password_min_6")
-		return
-	}
-	user, err := s.store.GetUserByID(claims.UserID)
-	if err != nil || !auth.VerifyPassword(user.PasswordHash, req.CurrentPassword) {
-		writeErr(w, http.StatusUnauthorized, "invalid_current_password")
-		return
-	}
-	hash, err := auth.HashPassword(req.NewPassword)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "hash_error")
-		return
-	}
-	if err := s.store.UpdateUserPassword(claims.UserID, hash); err != nil {
-		writeErr(w, http.StatusInternalServerError, "db_error")
-		return
-	}
-	// Revoke all other active sessions and disconnect their signaling sockets.
-	_ = s.store.DeleteUserSessions(claims.UserID, claims.SessionID)
-	s.hub.DisconnectUser(claims.UserID, claims.SessionID)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.FromContext(r.Context())
-	sessions, err := s.store.ListSessions(claims.UserID)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "db_error")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"sessions":           sessions,
-		"current_session_id": claims.SessionID,
-	})
-}
-
-func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.FromContext(r.Context())
-	id := r.PathValue("id")
-	if err := s.store.DeleteSession(claims.UserID, id); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, "session_not_found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, "db_error")
-		return
-	}
-	s.hub.DisconnectSession(claims.UserID, id)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.FromContext(r.Context())
-	devices, err := s.store.ListDevices(claims.UserID)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "db_error")
-		return
-	}
-	for i := range devices {
-		devices[i].Online = s.hub.IsHostOnline(claims.UserID, devices[i].ID)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": devices})
-}
-
-func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.FromContext(r.Context())
-	var req struct {
-		ID                 string `json:"id"`
-		Name               string `json:"name"`
-		OS                 string `json:"os"`
-		GPU                string `json:"gpu"`
-		Resolution         string `json:"resolution"`
-		RefreshRate        int    `json:"refresh_rate"`
-		Codecs             string `json:"codecs"`
-		AllowRemoteControl *bool  `json:"allow_remote_control"`
-		MACAddress         string `json:"mac_address"`
-		LANIP              string `json:"lan_ip"`
-	}
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid_json")
-		return
-	}
-	if strings.TrimSpace(req.ID) == "" {
-		req.ID = auth.RandomID("dev")
-	}
-	if strings.TrimSpace(req.Name) == "" {
-		req.Name = "未命名设备"
-	}
-	devID := strings.TrimSpace(req.ID)
-	allow := true
-	if req.AllowRemoteControl != nil {
-		allow = *req.AllowRemoteControl
-	} else if existing, gerr := s.store.GetDevice(claims.UserID, devID); gerr == nil {
-		// Preserve existing remote-control preference when caller omits the field.
-		allow = existing.AllowRemoteControl
-	}
-	lanIP := strings.TrimSpace(req.LANIP)
-	if net.ParseIP(lanIP) == nil {
-		lanIP = ""
-	}
-	dev, err := s.store.UpsertDevice(store.Device{
-		ID:                 devID,
-		UserID:             claims.UserID,
-		Name:               strings.TrimSpace(req.Name),
-		OS:                 req.OS,
-		GPU:                req.GPU,
-		Resolution:         req.Resolution,
-		RefreshRate:        req.RefreshRate,
-		Codecs:             req.Codecs,
-		AllowRemoteControl: allow,
-		MACAddress:         req.MACAddress,
-		LANIP:              lanIP,
-	})
-	if err != nil {
-		if errors.Is(err, store.ErrForbidden) {
-			writeErr(w, http.StatusForbidden, "device_owned_by_another_account")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, "db_error")
-		return
-	}
-	dev.Online = s.hub.IsHostOnline(claims.UserID, dev.ID)
-	s.hub.BroadcastDeviceUpdate(claims.UserID, dev.ID)
-	writeJSON(w, http.StatusOK, map[string]any{"device": dev})
-}
-
-func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.FromContext(r.Context())
-	deviceID := r.PathValue("id")
-	var req struct {
-		Name               *string `json:"name"`
-		AllowRemoteControl *bool   `json:"allow_remote_control"`
-		Resolution         *string `json:"resolution"`
-		RefreshRate        *int    `json:"refresh_rate"`
-		GPU                *string `json:"gpu"`
-		Codecs             *string `json:"codecs"`
-	}
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid_json")
-		return
-	}
-	dev, err := s.store.UpdateDevice(claims.UserID, deviceID, store.DevicePatch{
-		Name:               req.Name,
-		AllowRemoteControl: req.AllowRemoteControl,
-		Resolution:         req.Resolution,
-		RefreshRate:        req.RefreshRate,
-		GPU:                req.GPU,
-		Codecs:             req.Codecs,
-	})
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, "device_not_found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, "db_error")
-		return
-	}
-	dev.Online = s.hub.IsHostOnline(claims.UserID, dev.ID)
-	s.hub.BroadcastDeviceUpdate(claims.UserID, dev.ID)
-	writeJSON(w, http.StatusOK, map[string]any{"device": dev})
-}
-
-func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.FromContext(r.Context())
-	deviceID := r.PathValue("id")
-	if err := s.store.DeleteDevice(claims.UserID, deviceID); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, "device_not_found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, "db_error")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleGetAdminSettings(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.FromContext(r.Context())
-	if !claims.IsAdmin {
-		writeErr(w, http.StatusForbidden, "admin_required")
-		return
-	}
-	regOpen, _ := s.store.GetSetting("registration_open", "true")
-	stunURL, turnURL, turnUser, turnPass := s.effectiveICEConfig()
-	turnPublicPort := s.effectiveTURNPublicPort()
-	effSTUN, effTURN, _, _, _, _ := s.resolveEffectiveICE(r)
-	users, _ := s.store.CountUsers()
-	hosts, ctrls := s.hub.Stats()
-
-	relayIP := ""
-	minP, maxP := s.cfg.TURNMinPort, s.cfg.TURNMaxPort
-	if s.relay != nil {
-		relayIP = s.relay.CurrentRelayIP()
-		minP, maxP = s.relay.PortRange()
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"registration_open":  regOpen == "true",
-		"total_users":        users,
-		"online_hosts":       hosts,
-		"online_controllers": ctrls,
-		"stun_url":           stunURL,
-		"turn_url":           turnURL,
-		"turn_user":          turnUser,
-		"turn_pass":          turnPass,
-		"turn_public_port":   turnPublicPort,
-		"effective_stun_url": effSTUN,
-		"effective_turn_url": effTURN,
-		"turn_port":          s.cfg.TURNPort,
-		"relay_ip":           relayIP,
-		"turn_port_range":    fmt.Sprintf("%d-%d", minP, maxP),
-	})
-}
-
-func (s *Server) handlePatchAdminSettings(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.FromContext(r.Context())
-	if !claims.IsAdmin {
-		writeErr(w, http.StatusForbidden, "admin_required")
-		return
-	}
-	var req struct {
-		RegistrationOpen *bool   `json:"registration_open"`
-		STUNURL          *string `json:"stun_url"`
-		TURNURL          *string `json:"turn_url"`
-		TURNUser         *string `json:"turn_user"`
-		TURNPass         *string `json:"turn_pass"`
-		TURNPublicPort   *string `json:"turn_public_port"`
-	}
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid_json")
-		return
-	}
-	if req.RegistrationOpen != nil {
-		val := "false"
-		if *req.RegistrationOpen {
-			val = "true"
-		}
-		if err := s.store.SetSetting("registration_open", val); err != nil {
-			writeErr(w, http.StatusInternalServerError, "db_error")
-			return
-		}
-	}
-	if req.TURNPublicPort != nil {
-		portStr := strings.TrimSpace(*req.TURNPublicPort)
-		if portStr != "" {
-			p, err := strconv.ParseUint(portStr, 10, 16)
-			if err != nil || p == 0 {
-				writeErr(w, http.StatusBadRequest, "invalid_turn_public_port")
-				return
-			}
-			portStr = strconv.FormatUint(p, 10)
-		}
-		if err := s.store.SetSetting("turn_public_port", portStr); err != nil {
-			writeErr(w, http.StatusInternalServerError, "db_error")
-			return
-		}
-	}
-	for _, pair := range []struct {
-		key string
-		val *string
-	}{
-		{"stun_url", req.STUNURL},
-		{"turn_url", req.TURNURL},
-		{"turn_user", req.TURNUser},
-		{"turn_pass", req.TURNPass},
-	} {
-		if pair.val != nil {
-			if err := s.store.SetSetting(pair.key, strings.TrimSpace(*pair.val)); err != nil {
-				writeErr(w, http.StatusInternalServerError, "db_error")
-				return
-			}
-		}
-	}
-	s.handleGetAdminSettings(w, r)
-}
-
-func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.FromContext(r.Context())
-	if !claims.IsAdmin {
-		writeErr(w, http.StatusForbidden, "admin_required")
-		return
-	}
-	users, err := s.store.ListUsers()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "db_error")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"users": users})
-}
-
-func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.FromContext(r.Context())
-	if !claims.IsAdmin {
-		writeErr(w, http.StatusForbidden, "admin_required")
-		return
-	}
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		IsAdmin  bool   `json:"is_admin"`
-	}
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid_json")
-		return
-	}
-	req.Username = strings.TrimSpace(strings.ToLower(req.Username))
-	if len(req.Username) < 2 || len(req.Password) < 6 {
-		writeErr(w, http.StatusBadRequest, "invalid_username_or_password_min_6")
-		return
-	}
-	hash, err := auth.HashPassword(req.Password)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "hash_error")
-		return
-	}
-	user := store.User{
-		ID:           auth.RandomID("usr"),
-		Username:     req.Username,
-		PasswordHash: hash,
-		IsAdmin:      req.IsAdmin,
-		CreatedAt:    time.Now().Unix(),
-	}
-	if err := s.store.CreateUser(user); err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			writeErr(w, http.StatusConflict, "username_already_exists")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, "db_error")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": user})
-}
-
-func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.FromContext(r.Context())
-	if !claims.IsAdmin {
-		writeErr(w, http.StatusForbidden, "admin_required")
-		return
-	}
-	targetID := r.PathValue("id")
-	var req struct {
-		NewPassword string `json:"new_password"`
-	}
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid_json")
-		return
-	}
-	if len(req.NewPassword) < 6 {
-		writeErr(w, http.StatusBadRequest, "password_min_6")
-		return
-	}
-	hash, err := auth.HashPassword(req.NewPassword)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "hash_error")
-		return
-	}
-	if err := s.store.UpdateUserPassword(targetID, hash); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, "user_not_found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, "db_error")
-		return
-	}
-	_ = s.store.DeleteUserSessions(targetID, "")
-	s.hub.DisconnectUser(targetID, "")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
-	claims, _ := auth.FromContext(r.Context())
-	if !claims.IsAdmin {
-		writeErr(w, http.StatusForbidden, "admin_required")
-		return
-	}
-	targetID := r.PathValue("id")
-	if targetID == claims.UserID {
-		writeErr(w, http.StatusBadRequest, "cannot_delete_self")
-		return
-	}
-	if err := s.store.DeleteUser(targetID); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeErr(w, http.StatusNotFound, "user_not_found")
-			return
-		}
-		writeErr(w, http.StatusInternalServerError, "db_error")
-		return
-	}
-	s.hub.DisconnectUser(targetID, "")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func allowCORSOrigin(r *http.Request, origin string) bool {
@@ -959,8 +497,8 @@ func main() {
 			log.Printf("[turn] embedded STUN/TURN skipped: %v", err)
 		} else {
 			srv.SetRelay(turnSrv)
-			if strings.TrimSpace(cfg.PublicHost) != "" {
-				turnSrv.UpdateHost(cfg.PublicHost)
+			if effHost := srv.effectivePublicHost(); effHost != "" {
+				turnSrv.UpdateHost(effHost)
 			}
 			defer turnSrv.Close()
 		}

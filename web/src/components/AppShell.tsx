@@ -21,6 +21,7 @@ import {
   APP_VERSION,
   checkForUpdates,
   installSilentUpdate,
+  openExternalUrl,
   UpdateCheckResult,
 } from "../lib/updater";
 
@@ -67,7 +68,7 @@ export function AppShell({
     setUpdateErrorDetail("");
     if (manual) setUpdateHint("");
     try {
-      const res = await checkForUpdates();
+      const res = await checkForUpdates(mode === "web" ? (health?.version || APP_VERSION) : undefined);
       setUpdateInfo(res);
       if (manual && !res.hasUpdate && !res.isBuilding) {
         setUpdateHint("已是最新");
@@ -180,18 +181,27 @@ export function AppShell({
           )}
           <div className="flex flex-col gap-6">
             {/* Brand Logo */}
-            <div className="flex items-center justify-between px-2 pt-0.5">
-              <div className="flex items-center gap-2">
+            <div className="flex items-center justify-between gap-2 px-2 pt-0.5">
+              <div className="flex items-center gap-2 min-w-0">
                 <XDeskLogo className="w-7 h-7 shrink-0" />
                 <span className="text-[18px] font-semibold tracking-tight text-light-on-surface dark:text-dark-on-surface">
                   XDesk
                 </span>
               </div>
-              {mode === "web" && (
-                <span className="text-[11px] px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text font-medium">
-                  Web 控制端
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span
+                  className="md:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums"
+                  title={health ? `服务端在线 · ${health.rttMs ?? 12}ms` : "服务端离线"}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${health ? "bg-online" : "bg-light-muted-text"}`} />
+                  v{health?.version || APP_VERSION}
                 </span>
-              )}
+                {mode === "web" && (
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text font-medium">
+                    Web 控制端
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* Navigation */}
@@ -204,7 +214,7 @@ export function AppShell({
                     type="button"
                     onClick={() => onTabChange(item.id)}
                     aria-current={active ? "page" : undefined}
-                    className={`flex items-center gap-2.5 px-2.5 py-2 rounded text-[13px] font-medium whitespace-nowrap transition-colors duration-150 ${
+                    className={`flex items-center gap-2.5 px-2.5 py-2 rounded text-[13px] font-medium whitespace-nowrap active:scale-[0.98] transition-all duration-150 ${
                       active
                         ? "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
                         : "text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface"
@@ -232,11 +242,21 @@ export function AppShell({
                   </span>
                 )}
               </div>
-              <span className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text break-all leading-snug">
-                {serverHost}
-              </span>
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text truncate leading-snug">
+                  {serverHost}
+                </span>
+                {mode === "desktop" && health?.version && (
+                  <span
+                    className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums shrink-0"
+                    title={`服务端版本 v${health.version}`}
+                  >
+                    v{health.version}
+                  </span>
+                )}
+              </div>
             </div>
-            {mode === "desktop" && (
+            {mode === "desktop" ? (
               <>
                 <div className="flex items-center gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">
                   <span className={`w-2 h-2 rounded-full shrink-0 ${hostRunning ? "bg-online" : "bg-light-muted-text"}`} />
@@ -301,6 +321,44 @@ export function AppShell({
                   )}
                 </div>
               </>
+            ) : (
+              <div className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">
+                <span
+                  className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums truncate"
+                  title={
+                    health?.version && health.version !== APP_VERSION
+                      ? `服务端 v${health.version} · 浏览器缓存 Web v${APP_VERSION}（可强刷页面）`
+                      : `服务端版本 v${health?.version || APP_VERSION}`
+                  }
+                >
+                  服务端 v{health?.version || APP_VERSION}
+                </span>
+                {checkingUpdate ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text shrink-0">
+                    <RefreshCw className="w-3 h-3 animate-spin" />
+                    检查中
+                  </span>
+                ) : updateInfo?.hasUpdate ? (
+                  <button
+                    type="button"
+                    onClick={() => void openExternalUrl(updateInfo.releaseUrl)}
+                    title={`发现新版本 v${updateInfo.latestVersion}，点击查看 Release`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online text-[11px] font-medium hover:opacity-90 shrink-0"
+                  >
+                    v{updateInfo.latestVersion} · 查看
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void runUpdateCheck(true)}
+                    title={updateErrorDetail || "检查服务端是否有新版本"}
+                    className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors shrink-0"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    {updateHint || "检查更新"}
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </aside>
@@ -322,14 +380,15 @@ export function AppShell({
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                aria-label="搜索设备"
                 onClick={() => setCmdOpen(true)}
-                className="flex items-center justify-between gap-4 px-3 h-8 w-44 sm:w-56 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text hover:border-light-border-strong dark:hover:border-dark-border-strong transition-colors"
+                className="flex items-center justify-center sm:justify-between gap-3 w-8 sm:w-56 sm:px-3 h-8 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text hover:border-light-border-strong dark:hover:border-dark-border-strong transition-colors"
               >
                 <span className="flex items-center gap-1.5 text-[13px]">
-                  <Search className="w-4 h-4" />
-                  <span>搜索设备...</span>
+                  <Search className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">搜索设备...</span>
                 </span>
-                <kbd className="px-1.5 py-0.5 rounded-sm bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle">
+                <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded-sm bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle">
                   {typeof navigator !== "undefined" && /mac/i.test(navigator.userAgent) ? "⌘K" : "Ctrl+K"}
                 </kbd>
               </button>
@@ -377,11 +436,11 @@ export function AppShell({
       {/* ⌘K Command Palette Modal */}
       {cmdOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-start justify-center pt-24 p-4"
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-start justify-center pt-24 p-4 animate-backdrop-enter"
           onClick={() => setCmdOpen(false)}
         >
           <div
-            className="w-full max-w-lg bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl shadow-2xl overflow-hidden"
+            className="w-full max-w-lg bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl shadow-2xl overflow-hidden animate-modal-enter"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-2.5 px-4 py-3 border-b border-light-border dark:border-dark-border">

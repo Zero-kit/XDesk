@@ -12,8 +12,8 @@ import (
 )
 
 func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
-	detector := NewSmartMouseDetector(40)
-	ticker := time.NewTicker(16 * time.Millisecond)
+	detector := NewSmartMouseDetector(24)
+	ticker := time.NewTicker(8 * time.Millisecond)
 	defer ticker.Stop()
 	lastShape := ""
 	lastImgHash := ""
@@ -177,6 +177,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		Text         string  `json:"text"`
 		Hash         string  `json:"hash"`
 		ID           string  `json:"id"`
+		Name         string  `json:"name"`
 		Size         int     `json:"size"`
 		Chunks       int     `json:"chunks"`
 		Index        int     `json:"index"`
@@ -315,6 +316,18 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			ps.clipMu.Unlock()
 			if !same {
 				WriteClipboardImagePNG(pngBytes)
+			}
+		}
+	case "file.start":
+		if err := ps.fileRecv.start(pkt.ID, pkt.Name, pkt.Size, pkt.Chunks); err != nil {
+			a.sendFileAck(ps, pkt.ID, false, "", err.Error())
+		}
+	case "file.chunk":
+		if done, savedPath, err := ps.fileRecv.addChunk(pkt.ID, pkt.Index, pkt.Data); done {
+			if err != nil {
+				a.sendFileAck(ps, pkt.ID, false, "", err.Error())
+			} else {
+				a.sendFileAck(ps, pkt.ID, true, savedPath, "")
 			}
 		}
 	case "mb":

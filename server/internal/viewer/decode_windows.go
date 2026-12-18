@@ -212,11 +212,16 @@ type winRenderer struct {
 
 	// Media Foundation decoder (owned by render goroutine)
 	mft            *comObj
+	mftEventGen    *comObj
 	mftIsHEVC      bool
+	mftIsAsync     bool
+	asyncNeedInput int
 	mftOutInfo     mftOutputStreamInfo
 	awaitingIDR    bool
 	lastKeyframeAt time.Time
 	framePTS       int64
+	presentedCount uint64
+	decodeErrCount uint64
 }
 
 func newWinRenderer(hwnd uintptr, sess *Session, initW, initH uint32) *winRenderer {
@@ -689,6 +694,11 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 		r.releaseMFT()
 		if err := r.initMFT(f.isHEVC); err != nil {
 			log.Printf("[viewer/win] initMFT(hevc=%v) failed: %v", f.isHEVC, err)
+			if f.isHEVC && r.sess != nil && time.Since(r.lastKeyframeAt) >= 2*time.Second {
+				r.lastKeyframeAt = time.Now()
+				log.Printf("[viewer/win] HEVC decoder unavailable; requesting host fallback to H.264")
+				r.sess.RequestCodec("h264")
+			}
 			return
 		}
 		r.awaitingIDR = true
@@ -707,6 +717,10 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 	}
 
 	if err := r.feedMFT(f.data); err != nil {
+		if r.decodeErrCount < 8 {
+			r.decodeErrCount++
+			log.Printf("[viewer/win] feedMFT(hevc=%v, async=%v, len=%d) failed: %v", f.isHEVC, r.mftIsAsync, len(f.data), err)
+		}
 		r.releaseMFT()
 		r.awaitingIDR = true
 		if r.sess != nil {
@@ -714,7 +728,11 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 		}
 		return
 	}
-	r.drainMFT()
+	if r.mftIsAsync {
+		r.pumpAsyncEvents(false)
+	} else {
+		r.drainMFT()
+	}
 }
 
 func (r *winRenderer) initMFT(isHEVC bool) error {
@@ -739,30 +757,57 @@ func (r *winRenderer) initMFT(isHEVC bool) error {
 		}
 	}
 
+	isAsync := false
+	d3dSet := false
 	if attr, err := mft.object("GetAttributes", 8); err == nil {
-		attr.call(21, unsafe.Pointer(&mfTransformAsyncUnlock), 1)
+		var asyncFlag uint32
+		if int32(attr.call(7, unsafe.Pointer(&mfTransformAsync), unsafe.Pointer(&asyncFlag))) >= 0 && asyncFlag != 0 {
+			isAsync = true
+			attr.call(21, unsafe.Pointer(&mfTransformAsyncUnlock), 1)
+		}
 		attr.call(21, unsafe.Pointer(&mfLowLatency), 1)
 		attr.call(21, unsafe.Pointer(&codecAPILowLatencyMode), 1)
 		var aware uint32
 		if r.dxgiMgr != nil && int32(attr.call(7, unsafe.Pointer(&mfSAD3D11Aware), unsafe.Pointer(&aware))) >= 0 && aware != 0 {
-			_ = mft.invoke("MFT_MESSAGE_SET_D3D_MANAGER", 23, 2, r.dxgiMgr)
+			if mft.invoke("MFT_MESSAGE_SET_D3D_MANAGER", 23, 2, r.dxgiMgr) == nil {
+				d3dSet = true
+			}
 		}
 		attr.release()
 	}
 
+	var evGen *comObj
+	if isAsync {
+		var err error
+		evGen, err = mft.queryInterface(&iidIMFMediaEventGen)
+		if err != nil {
+			mft.release()
+			return fmt.Errorf("async MFT missing IMFMediaEventGenerator: %w", err)
+		}
+	}
+
 	inType, err := makeMFVideoType(isHEVC)
 	if err != nil {
+		if evGen != nil {
+			evGen.release()
+		}
 		mft.release()
 		return err
 	}
 	err = mft.invoke("SetInputType", 15, 0, inType, 0)
 	inType.release()
 	if err != nil {
+		if evGen != nil {
+			evGen.release()
+		}
 		mft.release()
 		return err
 	}
 
 	if err := selectNV12Output(mft); err != nil {
+		if evGen != nil {
+			evGen.release()
+		}
 		mft.release()
 		return err
 	}
@@ -772,7 +817,11 @@ func (r *winRenderer) initMFT(isHEVC bool) error {
 	r.updateOutputDimensions(mft)
 
 	r.mft = mft
+	r.mftEventGen = evGen
 	r.mftIsHEVC = isHEVC
+	r.mftIsAsync = isAsync
+	r.asyncNeedInput = 0
+	log.Printf("[viewer/win] MFT ready (hevc=%v, async=%v, d3d11=%v, outFlags=0x%x)", isHEVC, isAsync, d3dSet, r.mftOutInfo.DwFlags)
 	return nil
 }
 
@@ -783,40 +832,49 @@ func enumerateVideoDecoderMFT(isHEVC bool) (*comObj, error) {
 	}
 	in := mftRegisterTypeInfo{mfMediaTypeVideo, subtype}
 	out := mftRegisterTypeInfo{mfMediaTypeVideo, mfVideoFormatNV12}
-	var list **comObj
-	var n uint32
-	// MFT_ENUM_FLAG_SYNCMFT(1) | ASYNCMFT(2) | HARDWARE(4) | SORTANDFILTER(0x40)
-	const flags = 1 | 2 | 4 | 0x40
-	hr, _, _ := procMFTEnum2.Call(
-		uintptr(unsafe.Pointer(&mfCategoryVideoDecoder)),
-		flags,
-		uintptr(unsafe.Pointer(&in)),
-		uintptr(unsafe.Pointer(&out)),
-		0,
-		uintptr(unsafe.Pointer(&list)),
-		uintptr(unsafe.Pointer(&n)),
-	)
-	if err := checkHR("MFTEnum2(decoder)", hr); err != nil {
-		return nil, err
+	// Prefer synchronous MFTs first; fall back to async/hardware MFTs (e.g. HEVC Video Extension).
+	flagOrder := []uint32{
+		1 | 4 | 0x40,     // SYNCMFT | HARDWARE | SORTANDFILTER
+		1 | 2 | 4 | 0x40, // SYNCMFT | ASYNCMFT | HARDWARE | SORTANDFILTER
 	}
-	if list != nil {
-		defer procCoTaskMemFree.Call(uintptr(unsafe.Pointer(list)))
-	}
-	if n == 0 || list == nil {
-		return nil, fmt.Errorf("no MediaFoundation decoder MFT found (hevc=%v)", isHEVC)
-	}
-	cands := unsafe.Slice(list, n)
-	defer func() {
-		for _, a := range cands {
-			a.release()
+	var lastErr error
+	for _, flags := range flagOrder {
+		var list **comObj
+		var n uint32
+		hr, _, _ := procMFTEnum2.Call(
+			uintptr(unsafe.Pointer(&mfCategoryVideoDecoder)),
+			uintptr(flags),
+			uintptr(unsafe.Pointer(&in)),
+			uintptr(unsafe.Pointer(&out)),
+			0,
+			uintptr(unsafe.Pointer(&list)),
+			uintptr(unsafe.Pointer(&n)),
+		)
+		if err := checkHR("MFTEnum2(decoder)", hr); err != nil {
+			lastErr = err
+			continue
 		}
-	}()
-	for _, a := range cands {
-		if mft, err := a.object("ActivateObject", 33, unsafe.Pointer(&iidIMFTransform)); err == nil {
-			return mft, nil
+		if list != nil {
+			cands := unsafe.Slice(list, n)
+			var activated *comObj
+			for _, a := range cands {
+				if activated == nil {
+					if mft, err := a.object("ActivateObject", 33, unsafe.Pointer(&iidIMFTransform)); err == nil {
+						activated = mft
+					}
+				}
+				a.release()
+			}
+			procCoTaskMemFree.Call(uintptr(unsafe.Pointer(list)))
+			if activated != nil {
+				return activated, nil
+			}
 		}
 	}
-	return nil, fmt.Errorf("failed to activate MediaFoundation decoder MFT (hevc=%v)", isHEVC)
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("no MediaFoundation decoder MFT found (hevc=%v)", isHEVC)
 }
 
 func makeMFVideoType(isHEVC bool) (*comObj, error) {
@@ -831,18 +889,19 @@ func makeMFVideoType(isHEVC bool) (*comObj, error) {
 	}
 	mt.call(24, unsafe.Pointer(&mfMtMajorType), unsafe.Pointer(&mfMediaTypeVideo))
 	mt.call(24, unsafe.Pointer(&mfMtSubtype), unsafe.Pointer(&subtype))
-	mt.call(21, unsafe.Pointer(&mfMtInterlaceMode), 2) // Progressive
+	mt.call(22, unsafe.Pointer(&mfMtFrameSize), uint64(1920)<<32|uint64(1080)) // Initial hint; decoder updates via STREAM_CHANGE
+	mt.call(21, unsafe.Pointer(&mfMtInterlaceMode), 2)                        // Progressive
 	return mt, nil
 }
 
 func selectNV12Output(mft *comObj) error {
 	for i := uint32(0); i < 32; i++ {
-		mt, err := mft.object("GetOutputAvailableType", 12, uint32(0), i)
+		mt, err := mft.object("GetOutputAvailableType", 14, uint32(0), i)
 		if err != nil {
 			break
 		}
 		var sub guid
-		hr := mt.call(9, unsafe.Pointer(&mfMtSubtype), unsafe.Pointer(&sub)) // GetGUID = slot 9
+		hr := mt.call(10, unsafe.Pointer(&mfMtSubtype), unsafe.Pointer(&sub)) // GetGUID = slot 10
 		if int32(hr) >= 0 && sub == mfVideoFormatNV12 {
 			err = mft.invoke("SetOutputType(NV12)", 16, uint32(0), mt, uint32(0))
 			mt.release()
@@ -872,7 +931,7 @@ func (r *winRenderer) updateOutputDimensions(mft *comObj) {
 	// Check MF_MT_MINIMUM_DISPLAY_APERTURE (MFVideoArea = 16 bytes: OffsetX[4], OffsetY[4], cx[4], cy[4]).
 	var area [4]int32
 	var cb uint32
-	if int32(mt.call(10, unsafe.Pointer(&mfMtMinDisplayAperture), unsafe.Pointer(&area[0]), uint32(16), unsafe.Pointer(&cb))) >= 0 && cb == 16 {
+	if int32(mt.call(15, unsafe.Pointer(&mfMtMinDisplayAperture), unsafe.Pointer(&area[0]), uint32(16), unsafe.Pointer(&cb))) >= 0 && cb == 16 {
 		if area[2] > 0 && area[3] > 0 {
 			r.visW, r.visH = uint32(area[2]), uint32(area[3])
 		}
@@ -883,7 +942,58 @@ func (r *winRenderer) updateOutputDimensions(mft *comObj) {
 	}
 }
 
+func (r *winRenderer) pumpAsyncEvents(waitNeedInput bool) {
+	if r.mftEventGen == nil {
+		return
+	}
+	const (
+		mfEventFlagNoWait  = uint32(1)
+		meTransformNeedIn  = uint32(601) // METransformNeedInput (METransformUnknown=600)
+		meTransformHaveOut = uint32(602) // METransformHaveOutput
+		mfENoEventsAvail   = uint32(0xc00d3e80)
+	)
+	deadline := time.Now().Add(60 * time.Millisecond)
+	for i := 0; i < 64; i++ {
+		var ev *comObj
+		hr := r.mftEventGen.call(3, mfEventFlagNoWait, unsafe.Pointer(&ev)) // IMFMediaEventGenerator::GetEvent(NO_WAIT)
+		if uint32(hr) == mfENoEventsAvail {
+			if !waitNeedInput || r.asyncNeedInput > 0 || time.Now().After(deadline) {
+				return
+			}
+			select {
+			case <-r.stopCh:
+				return
+			case <-time.After(time.Millisecond):
+			}
+			continue
+		}
+		if int32(hr) < 0 || ev == nil {
+			return
+		}
+		var evType uint32
+		_ = ev.call(33, unsafe.Pointer(&evType)) // IMFMediaEvent::GetType
+		ev.release()
+		switch evType {
+		case meTransformNeedIn:
+			r.asyncNeedInput++
+			if waitNeedInput {
+				return
+			}
+		case meTransformHaveOut:
+			r.drainMFTOnce()
+		}
+	}
+}
+
 func (r *winRenderer) feedMFT(annexB []byte) error {
+	if r.mftIsAsync {
+		r.pumpAsyncEvents(true)
+		if r.asyncNeedInput <= 0 {
+			return fmt.Errorf("async MFT did not emit METransformNeedInput")
+		}
+		r.asyncNeedInput--
+	}
+
 	var sample, buf *comObj
 	hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&sample)))
 	if err := checkHR("MFCreateSample", hr); err != nil {
@@ -914,7 +1024,7 @@ func (r *winRenderer) feedMFT(annexB []byte) error {
 	r.framePTS += 166667
 
 	hr = r.mft.call(24, uint32(0), sample, uint32(0))
-	if uint32(hr) == 0xc00d36b5 { // MF_E_NOTACCEPTING
+	if uint32(hr) == 0xc00d36b5 && !r.mftIsAsync { // MF_E_NOTACCEPTING
 		r.drainMFT()
 		hr = r.mft.call(24, uint32(0), sample, uint32(0))
 	}
@@ -923,63 +1033,80 @@ func (r *winRenderer) feedMFT(annexB []byte) error {
 
 func (r *winRenderer) drainMFT() {
 	for i := 0; i < 8; i++ {
-		var out mftOutputDataBuffer
-		var allocSample *comObj
-		if r.mftOutInfo.DwFlags&0x300 == 0 {
-			size := r.mftOutInfo.CbSize
-			if size < 4<<20 {
-				size = 4 << 20
-			}
-			var s, b *comObj
-			if hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&s))); int32(hr) < 0 || s == nil {
-				return
-			}
-			if hr, _, _ := procMFCreateMemoryBuffer.Call(uintptr(size), uintptr(unsafe.Pointer(&b))); int32(hr) < 0 || b == nil {
-				s.release()
-				return
-			}
-			s.call(42, b)
-			b.release()
-			out.PSample = s
-			allocSample = s
-		}
-
-		var status uint32
-		hr := r.mft.call(25, uint32(0), uint32(1), unsafe.Pointer(&out), unsafe.Pointer(&status))
-		if out.PEvents != nil {
-			out.PEvents.release()
-		}
-
-		switch uint32(hr) {
-		case 0xc00d6d72: // MF_E_TRANSFORM_NEED_MORE_INPUT
-			if allocSample != nil {
-				allocSample.release()
-			}
+		if !r.drainMFTOnce() {
 			return
-		case 0xc00d6d61: // MF_E_TRANSFORM_STREAM_CHANGE
-			if allocSample != nil {
-				allocSample.release()
-			}
-			if selectNV12Output(r.mft) == nil {
-				_ = r.mft.invoke("GetOutputStreamInfo", 7, 0, unsafe.Pointer(&r.mftOutInfo))
-				r.updateOutputDimensions(r.mft)
-			}
-			continue
-		}
-
-		if int32(hr) < 0 {
-			if allocSample != nil {
-				allocSample.release()
-			}
-			return
-		}
-		if out.PSample != nil {
-			r.presentSample(out.PSample)
-			out.PSample.release()
-		} else if allocSample != nil {
-			allocSample.release()
 		}
 	}
+}
+
+func (r *winRenderer) drainMFTOnce() bool {
+	var out mftOutputDataBuffer
+	var allocSample *comObj
+	if r.mftOutInfo.DwFlags&0x300 == 0 {
+		size := r.mftOutInfo.CbSize
+		if size < 4<<20 {
+			size = 4 << 20
+		}
+		var s, b *comObj
+		if hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&s))); int32(hr) < 0 || s == nil {
+			return false
+		}
+		if hr, _, _ := procMFCreateMemoryBuffer.Call(uintptr(size), uintptr(unsafe.Pointer(&b))); int32(hr) < 0 || b == nil {
+			s.release()
+			return false
+		}
+		s.call(42, b)
+		b.release()
+		out.PSample = s
+		allocSample = s
+	}
+
+	var status uint32
+	hr := r.mft.call(25, uint32(0), uint32(1), unsafe.Pointer(&out), unsafe.Pointer(&status))
+	if out.PEvents != nil {
+		out.PEvents.release()
+	}
+
+	switch uint32(hr) {
+	case 0xc00d6d72: // MF_E_TRANSFORM_NEED_MORE_INPUT
+		if allocSample != nil {
+			allocSample.release()
+		}
+		return false
+	case 0xc00d6d61: // MF_E_TRANSFORM_STREAM_CHANGE
+		if allocSample != nil {
+			allocSample.release()
+		}
+		if err := selectNV12Output(r.mft); err != nil {
+			log.Printf("[viewer/win] STREAM_CHANGE selectNV12Output failed: %v", err)
+			return false
+		}
+		_ = r.mft.invoke("GetOutputStreamInfo", 7, 0, unsafe.Pointer(&r.mftOutInfo))
+		r.updateOutputDimensions(r.mft)
+		// For async MFT, a single METransformHaveOutput can signal stream change before the actual sample.
+		if r.mftIsAsync {
+			return r.drainMFTOnce()
+		}
+		return true
+	}
+
+	if int32(hr) < 0 {
+		if allocSample != nil {
+			allocSample.release()
+		}
+		if r.decodeErrCount < 8 {
+			r.decodeErrCount++
+			log.Printf("[viewer/win] ProcessOutput failed: HRESULT=0x%08x", uint32(hr))
+		}
+		return false
+	}
+	if out.PSample != nil {
+		r.presentSample(out.PSample)
+		out.PSample.release()
+	} else if allocSample != nil {
+		allocSample.release()
+	}
+	return true
 }
 
 func (r *winRenderer) presentSample(sample *comObj) {
@@ -1003,6 +1130,10 @@ func (r *winRenderer) presentSample(sample *comObj) {
 					box := d3d11Box{Right: desc.Width, Bottom: desc.Height, Back: 1}
 					r.dc.call(46, r.nv12Tex, uint32(0), uint32(0), uint32(0), uint32(0), tex, subIdx, unsafe.Pointer(&box))
 					r.useSW = false
+					if r.presentedCount == 0 {
+						log.Printf("[viewer/win] first frame presented via D3D11 GPU NV12 (%dx%d)", desc.Width, desc.Height)
+					}
+					r.presentedCount++
 					r.drawNV12()
 					return
 				}
@@ -1133,10 +1264,16 @@ func (r *winRenderer) releaseNV12() {
 }
 
 func (r *winRenderer) releaseMFT() {
+	if r.mftEventGen != nil {
+		r.mftEventGen.release()
+		r.mftEventGen = nil
+	}
 	if r.mft != nil {
 		r.mft.release()
 		r.mft = nil
 	}
+	r.mftIsAsync = false
+	r.asyncNeedInput = 0
 }
 
 func (r *winRenderer) releaseAll() {

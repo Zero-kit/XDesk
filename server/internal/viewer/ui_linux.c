@@ -310,11 +310,26 @@ static void *decode_worker(void *arg) {
         pkt->data = node.data;
         pkt->size = node.len;
 
-        if (avcodec_send_packet(ctx, pkt) == 0) {
+        int send_rc = avcodec_send_packet(ctx, pkt);
+        if (send_rc == AVERROR(EAGAIN)) {
+            // Drain pending decoded frames before retrying send_packet.
             while (avcodec_receive_frame(ctx, frame) == 0) {
                 if (frame->hw_frames_ctx != NULL) {
                     av_frame_unref(sw_frame);
-                    sw_frame->format = AV_PIX_FMT_NV12;
+                    if (av_hwframe_transfer_data(sw_frame, frame, 0) == 0) {
+                        publish_avframe(sw_frame);
+                    }
+                } else {
+                    publish_avframe(frame);
+                }
+                av_frame_unref(frame);
+            }
+            send_rc = avcodec_send_packet(ctx, pkt);
+        }
+        if (send_rc == 0) {
+            while (avcodec_receive_frame(ctx, frame) == 0) {
+                if (frame->hw_frames_ctx != NULL) {
+                    av_frame_unref(sw_frame);
                     if (av_hwframe_transfer_data(sw_frame, frame, 0) == 0) {
                         publish_avframe(sw_frame);
                     }
@@ -397,14 +412,18 @@ static void refresh_window_title(SDL_Window *win) {
     char buf[768];
     pthread_mutex_lock(&g_state.mu);
     const char *base = g_state.base_title[0] ? g_state.base_title : "XDesk";
+    char res_buf[32] = "";
+    if (g_state.video_w > 0 && g_state.video_h > 0) {
+        snprintf(res_buf, sizeof(res_buf), " · %d×%d", g_state.video_w, g_state.video_h);
+    }
     if (g_state.display_name[0] && g_state.status_text[0]) {
         snprintf(buf, sizeof(buf), "%s [%s] — %s", base, g_state.display_name, g_state.status_text);
     } else if (g_state.status_text[0]) {
         snprintf(buf, sizeof(buf), "%s — %s", base, g_state.status_text);
     } else if (g_state.display_name[0] && g_state.stats_text[0]) {
-        snprintf(buf, sizeof(buf), "%s [%s] — %s", base, g_state.display_name, g_state.stats_text);
+        snprintf(buf, sizeof(buf), "%s [%s] — %s%s", base, g_state.display_name, g_state.stats_text, res_buf);
     } else if (g_state.stats_text[0]) {
-        snprintf(buf, sizeof(buf), "%s — %s", base, g_state.stats_text);
+        snprintf(buf, sizeof(buf), "%s — %s%s", base, g_state.stats_text, res_buf);
     } else {
         snprintf(buf, sizeof(buf), "%s", base);
     }
@@ -482,6 +501,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     int tex_w = 0, tex_h = 0, tex_nv12 = -1;
     SDL_Cursor *active_cursor = NULL;
     int cur_lock = 0;
+    int needs_redraw = 0;
 
     while (1) {
         pthread_mutex_lock(&g_state.mu);
@@ -536,10 +556,14 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                     g_state.win_w = ev.window.data1;
                     g_state.win_h = ev.window.data2;
                     pthread_mutex_unlock(&g_state.mu);
+                    needs_redraw = 1;
+                } else if (ev.window.event == SDL_WINDOWEVENT_EXPOSED) {
+                    needs_redraw = 1;
                 } else if (ev.window.event == SDL_WINDOWEVENT_MINIMIZED) {
                     xdeskLinuxHidden(1);
                 } else if (ev.window.event == SDL_WINDOWEVENT_RESTORED) {
                     xdeskLinuxHidden(0);
+                    needs_redraw = 1;
                 } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                     if (cur_lock) {
                         cur_lock = 0;
@@ -592,6 +616,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 if (down && ev.key.keysym.scancode == SDL_SCANCODE_F11) {
                     g_state.fullscreen = !g_state.fullscreen;
                     SDL_SetWindowFullscreen(win, g_state.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+                    needs_redraw = 1;
                     continue;
                 }
                 if (down && ctrl_alt) {
@@ -663,7 +688,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         int rot = g_state.rotation;
         pthread_mutex_unlock(&g_state.mu);
 
-        if (has_frame && tex) {
+        if ((has_frame || needs_redraw) && tex) {
+            needs_redraw = 0;
             int out_w = 0, out_h = 0;
             SDL_GetRendererOutputSize(ren, &out_w, &out_h);
             SDL_SetRenderDrawColor(ren, 7, 9, 14, 255);
@@ -680,7 +706,9 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 SDL_RenderCopyEx(ren, tex, NULL, &dst, (double)rot, NULL, SDL_FLIP_NONE);
             }
             SDL_RenderPresent(ren);
-            xdeskLinuxPresented();
+            if (has_frame) {
+                xdeskLinuxPresented();
+            }
         } else {
             SDL_Delay(2);
         }

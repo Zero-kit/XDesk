@@ -1,7 +1,27 @@
-import React, { useState } from "react";
-import { Contrast, Download, Lock, Moon, Pencil, RefreshCw, Sun } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import {
+  ArrowRight,
+  Check,
+  Contrast,
+  Download,
+  Lock,
+  Moon,
+  Pencil,
+  RefreshCw,
+  Sun,
+} from "lucide-react";
+import { SetupNetworkStep } from "../components/auth/SetupNetworkStep";
 import { XDeskLogo } from "../components/XDeskLogo";
-import { HealthInfo, login, register, setStoredToken, User } from "../lib/api";
+import {
+  AdminSettings,
+  fetchAdminSettings,
+  HealthInfo,
+  login,
+  patchAdminSettings,
+  register,
+  setStoredToken,
+  User,
+} from "../lib/api";
 import {
   clearCustomServerUrl,
   ClientMode,
@@ -35,7 +55,16 @@ export function LoginPage({
   onServerUrlChange,
   onSuccess,
 }: LoginPageProps) {
+  const isFirstSetup = health?.initialized === false;
   const [isRegister, setIsRegister] = useState(false);
+  const [setupStep, setSetupStep] = useState<1 | 2>(1);
+  const [pendingAuth, setPendingAuth] = useState<{ user: User; sessionId: string } | null>(null);
+  const [setupAdminCfg, setSetupAdminCfg] = useState<AdminSettings | null>(null);
+  const [publicHostDraft, setPublicHostDraft] = useState("");
+  const [turnPortDraft, setTurnPortDraft] = useState("");
+  const [closeRegAfterSetup, setCloseRegAfterSetup] = useState(true);
+  const [savingSetup, setSavingSetup] = useState(false);
+
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -46,6 +75,12 @@ export function LoginPage({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [updateHint, setUpdateHint] = useState("");
+
+  useEffect(() => {
+    if (isFirstSetup) {
+      setIsRegister(true);
+    }
+  }, [isFirstSetup]);
 
   const serverUrl = getServerBaseUrl();
 
@@ -133,10 +168,26 @@ export function LoginPage({
           clientInfo = `${info.hostname} · ${info.os} (${info.arch})`;
         }
       }
-      const res = isRegister
+      const registering = isFirstSetup || isRegister;
+      const res = registering
         ? await register(username, password, deviceName, clientInfo)
         : await login(username, password, deviceName, clientInfo);
       setStoredToken(res.token);
+
+      if (registering && res.user.is_admin) {
+        try {
+          const adm = await fetchAdminSettings();
+          setSetupAdminCfg(adm);
+          setPublicHostDraft(adm.public_host || "");
+          setTurnPortDraft(adm.turn_public_port || "");
+          setPendingAuth({ user: res.user, sessionId: res.session_id });
+          setSetupStep(2);
+          return;
+        } catch {
+          // Fall through directly if admin settings cannot be loaded.
+        }
+      }
+
       onSuccess(res.user, res.session_id);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "请求失败";
@@ -149,6 +200,32 @@ export function LoginPage({
       setLoading(false);
     }
   };
+
+  const handleCompleteSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingAuth) return;
+    setError("");
+    setSavingSetup(true);
+    try {
+      await patchAdminSettings({
+        public_host: publicHostDraft,
+        turn_public_port: turnPortDraft,
+        registration_open: !closeRegAfterSetup,
+      });
+      onSuccess(pendingAuth.user, pendingAuth.sessionId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "保存失败";
+      if (msg === "invalid_turn_public_port") {
+        setError("对外 STUN / TURN 端口需为 1–65535 的数字");
+      } else {
+        setError(msg);
+      }
+    } finally {
+      setSavingSetup(false);
+    }
+  };
+
+  const showWizard = isFirstSetup || setupStep === 2;
 
   return (
     <div className="min-h-screen w-full flex flex-col items-center justify-center p-6 relative bg-light-background dark:bg-dark-background">
@@ -188,135 +265,205 @@ export function LoginPage({
       </div>
 
       {/* Centered Crisp Card */}
-      <main className="w-full max-w-[400px] bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-8 flex flex-col gap-6 shadow-sm">
+      <main
+        className={`w-full ${
+          setupStep === 2 ? "max-w-[460px]" : "max-w-[400px]"
+        } bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-8 flex flex-col gap-6 shadow-sm transition-all duration-200 animate-page-enter`}
+      >
         <header className="flex flex-col items-center text-center gap-4">
           <XDeskLogo className="w-11 h-11 shrink-0" />
           <div className="flex flex-col gap-1">
-            <h1 className="text-[24px] font-semibold tracking-tight text-light-on-surface dark:text-dark-on-surface">
-              {mode === "desktop" ? "XDesk 桌面端" : "XDesk Web 控制端"}
+            <h1 className="text-[22px] font-semibold tracking-tight text-light-on-surface dark:text-dark-on-surface">
+              {showWizard
+                ? setupStep === 1
+                  ? "初始化 XDesk 服务端"
+                  : "确认网络与中继配置"
+                : mode === "desktop"
+                  ? "XDesk 桌面端"
+                  : "XDesk Web 控制端"}
             </h1>
             <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
-              {mode === "desktop"
-                ? "零配置自建低延迟串流 · 登录后自动同步设备"
-                : "零配置浏览器直连自托管远程桌面与低延迟串流"}
+              {showWizard
+                ? setupStep === 1
+                  ? "第 1 步：创建首个管理员账号，后续可在后台管理成员与中继"
+                  : "第 2 步：核对自动识别的公网地址与中继端口，反代部署可在此补填"
+                : mode === "desktop"
+                  ? "零配置自建低延迟串流 · 登录后自动同步设备"
+                  : "零配置浏览器直连自托管远程桌面与低延迟串流"}
             </p>
           </div>
 
-          {/* Server Status Pill (Desktop allows optional click-to-edit custom URL) */}
-          <div className="w-full px-3.5 py-2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <Lock className="w-3.5 h-3.5 text-light-on-surface-subtle dark:text-dark-on-surface-subtle shrink-0" />
+          {showWizard && (
+            <div className="w-full flex items-center justify-center gap-2 text-[12px]">
               <span
-                className="font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle truncate"
-                title={serverUrl}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-medium transition-colors ${
+                  setupStep === 1
+                    ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary border-transparent"
+                    : "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                }`}
               >
-                {serverUrl}
+                {setupStep > 1 ? <Check className="w-3.5 h-3.5" /> : <span>1</span>}
+                <span>创建管理员</span>
+              </span>
+              <span className="w-6 h-px bg-light-border dark:bg-dark-border" />
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-medium transition-colors ${
+                  setupStep === 2
+                    ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary border-transparent"
+                    : "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text"
+                }`}
+              >
+                <span>2</span>
+                <span>网络确认</span>
               </span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <span className={`inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums ${health ? "text-emerald-text dark:text-online" : "text-error"}`}>
-                <span className={`w-2 h-2 rounded-full ${health ? "bg-online" : "bg-error"}`} />
-                {health ? `在线 ${health.rttMs ?? 12}ms` : "离线"}
-              </span>
-              {mode === "desktop" && (
-                <button
-                  type="button"
-                  title="自定义自建服务器地址"
-                  aria-label="自定义自建服务器地址"
-                  onClick={() => {
-                    setServerDraft(serverUrl);
-                    setEditingServer((v) => !v);
-                  }}
-                  className="p-1 rounded hover:bg-light-surface dark:hover:bg-dark-surface text-light-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
-                >
-                  <Pencil className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-          </div>
+          )}
 
-          {mode === "desktop" && editingServer && (
-            <div className="w-full p-3 rounded border border-light-border dark:border-dark-border bg-light-background dark:bg-dark-background flex flex-col gap-2 text-left">
-              <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
-                自定义服务端地址（如内网 IP 或新域名）
-              </span>
-              <input
-                type="url"
-                value={serverDraft}
-                onChange={(e) => setServerDraft(e.target.value)}
-                placeholder="https://desk.myserver.io"
-                className="w-full px-2.5 py-1.5 rounded border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface font-mono text-[12px]"
-              />
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={handleResetServerUrl}
-                  className="px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] text-light-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
-                >
-                  恢复默认
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveServerUrl}
-                  className="px-3 py-1 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12px] font-medium"
-                >
-                  保存并测速
-                </button>
+          {setupStep === 1 && (
+            <>
+              {/* Server Status Pill (Desktop allows optional click-to-edit custom URL) */}
+              <div className="w-full px-3.5 py-2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Lock className="w-3.5 h-3.5 text-light-on-surface-subtle dark:text-dark-on-surface-subtle shrink-0" />
+                  <span
+                    className="font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle truncate"
+                    title={serverUrl}
+                  >
+                    {serverUrl}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className={`inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums ${health ? "text-emerald-text dark:text-online" : "text-error"}`}>
+                    <span className={`w-2 h-2 rounded-full ${health ? "bg-online" : "bg-error"}`} />
+                    {health ? `在线 ${health.rttMs ?? 12}ms` : "离线"}
+                  </span>
+                  {mode === "desktop" && (
+                    <button
+                      type="button"
+                      title="自定义自建服务器地址"
+                      aria-label="自定义自建服务器地址"
+                      onClick={() => {
+                        setServerDraft(serverUrl);
+                        setEditingServer((v) => !v);
+                      }}
+                      className="p-1 rounded hover:bg-light-surface dark:hover:bg-dark-surface text-light-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
+
+              {mode === "desktop" && editingServer && (
+                <div className="w-full p-3 rounded border border-light-border dark:border-dark-border bg-light-background dark:bg-dark-background flex flex-col gap-2 text-left animate-panel-enter">
+                  <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
+                    自定义服务端地址（如内网 IP 或新域名）
+                  </span>
+                  <input
+                    type="url"
+                    value={serverDraft}
+                    onChange={(e) => setServerDraft(e.target.value)}
+                    placeholder="https://desk.myserver.io"
+                    className="w-full px-2.5 py-1.5 rounded border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface font-mono text-[12px]"
+                  />
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={handleResetServerUrl}
+                      className="px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] text-light-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                    >
+                      恢复默认
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveServerUrl}
+                      className="px-3 py-1 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12px] font-medium"
+                    >
+                      保存并测速
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </header>
 
-        {/* Clean Form (Zero Checkboxes) */}
-        <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
-          <label className="flex flex-col gap-1.5">
-            <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
-              用户名
-            </span>
-            <input
-              type="text"
-              required
-              minLength={2}
-              autoComplete="username"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="输入用户名"
-              className="w-full px-3.5 py-2 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text text-[14px] focus:outline-none focus:ring-2 focus:ring-light-primary dark:focus:ring-dark-primary"
-            />
-          </label>
+        {setupStep === 1 ? (
+          <form key="step-1" className="flex flex-col gap-4 animate-page-enter" onSubmit={handleSubmit}>
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                {isFirstSetup ? "管理员用户名" : "用户名"}
+              </span>
+              <input
+                type="text"
+                required
+                minLength={2}
+                autoComplete="username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="输入用户名（至少 2 位）"
+                className="w-full px-3.5 py-2 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text text-[14px] focus:outline-none focus:ring-2 focus:ring-light-primary dark:focus:ring-dark-primary"
+              />
+            </label>
 
-          <label className="flex flex-col gap-1.5">
-            <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
-              密码
-            </span>
-            <input
-              type="password"
-              required
-              minLength={6}
-              autoComplete={isRegister ? "new-password" : "current-password"}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="输入访问密码（至少 6 位）"
-              className="w-full px-3.5 py-2 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text text-[14px] focus:outline-none focus:ring-2 focus:ring-light-primary dark:focus:ring-dark-primary"
-            />
-          </label>
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
+                密码
+              </span>
+              <input
+                type="password"
+                required
+                minLength={6}
+                autoComplete={isFirstSetup || isRegister ? "new-password" : "current-password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="输入访问密码（至少 6 位）"
+                className="w-full px-3.5 py-2 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text text-[14px] focus:outline-none focus:ring-2 focus:ring-light-primary dark:focus:ring-dark-primary"
+              />
+            </label>
 
-          {error && (
-            <div className="px-3 py-2 rounded bg-error/10 border border-error/30 text-error text-[12px]">
-              {error}
-            </div>
-          )}
+            {error && (
+              <div className="px-3 py-2 rounded bg-error/10 border border-error/30 text-error text-[12px] animate-panel-enter">
+                {error}
+              </div>
+            )}
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="mt-1 w-full inline-flex items-center justify-center px-4 py-2.5 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[14px] font-medium hover:opacity-90 transition-opacity disabled:opacity-60"
-          >
-            {loading ? "处理中..." : isRegister ? "注册并登录" : "登录"}
-          </button>
-        </form>
+            <button
+              type="submit"
+              disabled={loading}
+              className="mt-1 w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[14px] font-medium hover:opacity-90 active:scale-[0.99] transition-all disabled:opacity-60"
+            >
+              {loading ? (
+                "处理中..."
+              ) : isFirstSetup ? (
+                <>
+                  <span>创建管理员并继续</span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              ) : isRegister ? (
+                "注册并登录"
+              ) : (
+                "登录"
+              )}
+            </button>
+          </form>
+        ) : (
+          <SetupNetworkStep
+            adminCfg={setupAdminCfg}
+            publicHost={publicHostDraft}
+            turnPublicPort={turnPortDraft}
+            closeRegAfterSetup={closeRegAfterSetup}
+            saving={savingSetup}
+            error={error}
+            onPublicHostChange={setPublicHostDraft}
+            onTurnPortChange={setTurnPortDraft}
+            onCloseRegChange={setCloseRegAfterSetup}
+            onSkip={() => pendingAuth && onSuccess(pendingAuth.user, pendingAuth.sessionId)}
+            onSubmit={handleCompleteSetup}
+          />
+        )}
 
-        {(health?.registration_open ?? true) && (
+        {!showWizard && (health?.registration_open ?? true) && (
           <div className="text-center text-[12px] text-light-muted-text dark:text-dark-muted-text">
             <button
               type="button"
@@ -326,41 +473,49 @@ export function LoginPage({
               }}
               className="hover:text-light-on-surface dark:hover:text-dark-on-surface underline underline-offset-4"
             >
-              {isRegister ? "已有账号？返回登录" : "首次使用？创建账号（首个注册自动为管理员）"}
+              {isRegister ? "已有账号？返回登录" : "没有账号？注册新账号"}
             </button>
           </div>
         )}
 
-        {mode === "desktop" && (
-          <div className="pt-3 border-t border-light-border dark:border-dark-border flex items-center justify-between text-[12px] text-light-muted-text dark:text-dark-muted-text">
-            <span className="font-mono tabular-nums">v{APP_VERSION}</span>
-            {updateInfo?.hasUpdate && updateInfo.downloadUrl ? (
-              <button
-                type="button"
-                disabled={updating}
-                onClick={() => void handleInstallUpdate()}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online font-medium hover:opacity-90 disabled:opacity-60"
-              >
-                <Download className="w-3 h-3" />
-                {updating ? "更新中..." : `更新到 ${updateInfo.latestVersion}`}
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={checkingUpdate || updating}
-                onClick={() => void handleCheckUpdate()}
-                className="inline-flex items-center gap-1 hover:text-light-on-surface dark:hover:text-dark-on-surface disabled:opacity-60"
-              >
-                <RefreshCw className={`w-3 h-3 ${checkingUpdate ? "animate-spin" : ""}`} />
-                {checkingUpdate
-                  ? "检查中..."
-                  : updateInfo?.isBuilding
-                    ? `${updateInfo.latestVersion} 构建中`
-                    : updateHint || "检查更新"}
-              </button>
-            )}
-          </div>
-        )}
+        {setupStep === 1 &&
+          (mode === "desktop" ? (
+            <div className="pt-3 border-t border-light-border dark:border-dark-border flex items-center justify-between text-[12px] text-light-muted-text dark:text-dark-muted-text">
+              <span className="font-mono tabular-nums">v{APP_VERSION}</span>
+              {updateInfo?.hasUpdate && updateInfo.downloadUrl ? (
+                <button
+                  type="button"
+                  disabled={updating}
+                  onClick={() => void handleInstallUpdate()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online font-medium hover:opacity-90 disabled:opacity-60"
+                >
+                  <Download className="w-3 h-3" />
+                  {updating ? "更新中..." : `更新到 ${updateInfo.latestVersion}`}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={checkingUpdate || updating}
+                  onClick={() => void handleCheckUpdate()}
+                  className="inline-flex items-center gap-1 hover:text-light-on-surface dark:hover:text-dark-on-surface disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3 h-3 ${checkingUpdate ? "animate-spin" : ""}`} />
+                  {checkingUpdate
+                    ? "检查中..."
+                    : updateInfo?.isBuilding
+                      ? `${updateInfo.latestVersion} 构建中`
+                      : updateHint || "检查更新"}
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="pt-3 border-t border-light-border dark:border-dark-border flex items-center justify-between text-[12px] text-light-muted-text dark:text-dark-muted-text">
+              <span className="font-mono tabular-nums">服务端 v{health?.version || APP_VERSION}</span>
+              {health?.version && health.version !== APP_VERSION && (
+                <span className="font-mono text-[11px] tabular-nums">Web v{APP_VERSION}</span>
+              )}
+            </div>
+          ))}
       </main>
     </div>
   );

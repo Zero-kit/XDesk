@@ -11,6 +11,7 @@ type CursorLockState struct {
 type CursorSample struct {
 	CursorShowing      bool
 	ClippedTinyRect    bool
+	ClippedWindow      bool
 	CenterWarpDetected bool
 	TransparentCursor  bool
 	RecentlyTyped      bool
@@ -43,12 +44,14 @@ func (d *SmartMouseDetector) CurrentState() CursorLockState {
 // Evaluate processes a sample at timestamp nowMs and returns (nextState, changed).
 func (d *SmartMouseDetector) Evaluate(s CursorSample, nowMs int64) (CursorLockState, bool) {
 	// Strong signals always lock immediately (even while typing or stationary).
-	strongLock := s.ClippedTinyRect || s.CenterWarpDetected || s.TransparentCursor
+	// A hidden cursor clipped to a game window is also a definitive 3D lock signal.
+	strongLock := s.ClippedTinyRect || s.CenterWarpDetected || s.TransparentCursor || (!s.CursorShowing && s.ClippedWindow)
 	// Bare !CursorShowing can come from Windows hiding the pointer while typing
-	// (SPI_SETMOUSEVANISH) or from idle video players. Only treat it as a fresh
-	// 3D lock when the pointer actually moved while hidden and the user wasn't typing.
+	// (SPI_SETMOUSEVANISH) or from idle video players. Windows always unhides
+	// SPI_SETMOUSEVANISH on the first mouse move, so any movement while hidden
+	// is a real 3D camera lock even right after WASD/Tab/Esc key presses.
 	movedWhileHidden := d.hasLastPos && (s.X != d.lastX || s.Y != d.lastY)
-	hiddenLock := !s.CursorShowing && (d.locked || (!s.RecentlyTyped && movedWhileHidden))
+	hiddenLock := !s.CursorShowing && (d.locked || movedWhileHidden)
 	shouldLock := strongLock || hiddenLock
 	if shouldLock {
 		d.hasUnlockCand = false
@@ -111,8 +114,8 @@ func (w *centerWarpTracker) observe(x, y, cx, cy int, nowMs int64) bool {
 	if w.hasPrev {
 		prevDist := max(abs(w.prevX-cx), abs(w.prevY-cy))
 		currDist := max(abs(x-cx), abs(y-cy))
-		if prevDist >= 30 && currDist <= 1 {
-			if nowMs-w.lastHit > 800 {
+		if prevDist >= 12 && currDist <= 4 {
+			if nowMs-w.lastHit > 600 {
 				w.hits = 1
 			} else {
 				w.hits++
@@ -128,7 +131,7 @@ func (w *centerWarpTracker) observe(x, y, cx, cy int, nowMs int64) bool {
 	w.prevX = x
 	w.prevY = y
 	w.hasPrev = true
-	return w.hits >= 3 && nowMs-w.lastHit <= 800
+	return w.hits >= 2 && nowMs-w.lastHit <= 600
 }
 
 func (w *centerWarpTracker) reset() {

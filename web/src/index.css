@@ -13,4 +13,91 @@
   body {
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
+
+  button:not(:disabled) {
+    transition-property: color, background-color, border-color, opacity, transform, box-shadow;
+    transition-duration: 150ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@keyframes xdesk-page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes xdesk-panel-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes xdesk-modal-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes xdesk-backdrop-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes xdesk-toast-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@layer utilities {
+  .animate-page-enter {
+    animation: xdesk-page-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .animate-panel-enter {
+    animation: xdesk-panel-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .animate-modal-enter {
+    animation: xdesk-modal-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .animate-backdrop-enter {
+    animation: xdesk-backdrop-enter 160ms ease-out both;
+  }
+  .animate-toast-enter {
+    animation: xdesk-toast-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-page-enter,
+  .animate-panel-enter,
+  .animate-modal-enter,
+  .animate-backdrop-enter,
+  .animate-toast-enter {
+    animation: none !important;
+  }
 }

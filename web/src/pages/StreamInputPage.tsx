@@ -125,7 +125,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
                 onChange={(v) => update("chroma", v)}
                 options={[
                   { value: "420", label: "4:2:0 游戏", mono: true },
-                  { value: "444", label: "4:4:4 (待支持)", mono: true },
+                  { value: "444", label: "4:4:4 (待支持)", mono: true, disabled: true },
                 ]}
               />
             }

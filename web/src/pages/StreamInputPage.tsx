@@ -26,6 +26,22 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
 
         <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
           <SettingRow
+            title="连接模式"
+            description="默认自动优先直连（QUIC / WebRTC P2P），失败后兜底中继；也可强制指定中继路径"
+            control={
+              <SegmentedControl
+                ariaLabel="连接模式"
+                value={prefs.transportMode}
+                onChange={(v) => update("transportMode", v)}
+                options={[
+                  { value: "auto", label: "自动" },
+                  { value: "turn", label: "TURN 中继" },
+                  { value: "ws-relay", label: "WS 中转" },
+                ]}
+              />
+            }
+          />
+          <SettingRow
             title="画质预设"
             control={
               <SegmentedControl

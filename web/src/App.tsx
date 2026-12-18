@@ -292,6 +292,7 @@ export function App() {
         clipboardEnabled: prefs.desktopClipboardMode !== "off",
         abrEnabled: prefs.abrEnabled,
         cmdCtrlSwap,
+        transportMode: prefs.transportMode,
       }).then((nativeOk) => {
         if (nativeOk === true) return;
         void invokeTauri<boolean>("open_stream_window", { deviceId: d.id, deviceName: d.name }).then(

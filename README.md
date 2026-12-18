@@ -28,7 +28,7 @@ docker compose up -d --build
 - `UDP 8080`：内置 STUN / TURN 入口（与 HTTP 共用同一端口号）
 - `UDP 49152-49252`：TURN 中继转发端口段
 
-> 无需配置 `XDESK_PUBLIC_IP`。STUN / TURN 地址和内置中继 IP 会自动跟随客户端连入的服务器地址与端口。
+> STUN / TURN 地址默认跟随客户端连入的服务器地址与端口；如需通过公网域名（含 DDNS）或指定公网 IP 解析内置中继 Relay IP，只需配置 `XDESK_PUBLIC_HOST`。
 
 ### 自定义宿主机端口（例如改用 `18080`）
 
@@ -88,8 +88,7 @@ XDESK_JWT_SECRET="your-secret" ./xdesk-server-linux-amd64
 - `XDESK_TURN_PORT`：单独指定内置 STUN/TURN 监听 UDP 端口（默认跟随 `XDESK_ADDR` 端口）
 - `XDESK_TURN_PUBLIC_PORT`：对外下发的 STUN/TURN 端口覆盖（反代/端口转发场景使用）
 - `XDESK_TURN_MIN_PORT` / `XDESK_TURN_MAX_PORT`：TURN 中继 UDP 端口段（默认 `49152`–`49252`）
-- `XDESK_PUBLIC_HOST`：DDNS 动态域名（每 5 分钟自动解析刷新 TURN 中继公网 IP）
-- `XDESK_PUBLIC_IP`：手动指定 TURN 静态公网 IP（多网卡/特殊 NAT 兜底）
+- `XDESK_PUBLIC_HOST`：公网域名（含 DDNS）或公网 IPv4（启动时及每 5 分钟自动解析刷新 TURN 中继 Relay IP）
 
 ---
 

@@ -28,6 +28,7 @@ type Config struct {
 	ClipboardEnabled    bool
 	ABREnabled          bool
 	CmdCtrlSwap         bool
+	TransportMode       string
 	ServerURL           string
 	Token               string
 	DeviceID            string
@@ -319,7 +320,15 @@ func (s *Session) runAttempt() error {
 		}
 		switch msg.Type {
 		case "ws.ready":
-			s.sendQUICOffer()
+			switch strings.TrimSpace(strings.ToLower(s.cfg.TransportMode)) {
+			case "ws-relay":
+				go s.startWSRelay(a)
+			case "turn":
+				a.decided.Store(true)
+				go s.fallbackToWebRTC(a)
+			default:
+				s.sendQUICOffer()
+			}
 		case "quic.answer":
 			go s.handleQUICAnswer(a, msg.Payload)
 		case "rtc.answer":
@@ -463,7 +472,11 @@ func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
 		return err
 	}
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(i))
-	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
+	rtcCfg := webrtc.Configuration{ICEServers: iceServers}
+	if strings.EqualFold(strings.TrimSpace(s.cfg.TransportMode), "turn") {
+		rtcCfg.ICETransportPolicy = webrtc.ICETransportPolicyRelay
+	}
+	pc, err := api.NewPeerConnection(rtcCfg)
 	if err != nil {
 		return err
 	}
@@ -695,7 +708,11 @@ func (s *Session) sendOffer(a *attempt) error {
 	if s.p2pTimer != nil {
 		s.p2pTimer.Stop()
 	}
-	s.p2pTimer = time.AfterFunc(5*time.Second, func() {
+	wait := 5 * time.Second
+	if strings.EqualFold(strings.TrimSpace(s.cfg.TransportMode), "turn") {
+		wait = 8 * time.Second
+	}
+	s.p2pTimer = time.AfterFunc(wait, func() {
 		if s.live(a) && !s.connected.Load() && s.getMode() == "p2p" {
 			go s.startWSRelay(a)
 		}

@@ -93,6 +93,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const audioEnabled = useRef(audioOn);
   const requestedQuality = useRef<ControllerPreferences["quality"]>(prefs.quality);
   const requestedFps = useRef<ControllerPreferences["fpsCap"]>(prefs.fpsCap);
+  const transportPrefRef = useRef<ControllerPreferences["transportMode"]>(prefs.transportMode);
+  transportPrefRef.current = prefs.transportMode;
   const userCeilingQualityRef = useRef<ControllerPreferences["quality"]>(prefs.quality);
   const abrStateRef = useRef<{
     badStreak: number;
@@ -314,6 +316,13 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     requestedFps.current = f;
     sendStreamPrefs(requestedQuality.current, f);
     onPrefsChange?.({ ...prefs, quality: userCeilingQualityRef.current, fpsCap: f });
+  };
+
+  const handleTransportPrefChange = (next: ControllerPreferences["transportMode"]) => {
+    if (next === transportPrefRef.current) return;
+    transportPrefRef.current = next;
+    onPrefsChange?.({ ...prefs, transportMode: next });
+    startConnection();
   };
 
   const receiveClipboard = async (text: string) => {
@@ -650,7 +659,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     const sock = new SignalingSocket("controller");
     socketRef.current = sock;
 
-    const pc = new RTCPeerConnection({ iceServers });
+    const pc = new RTCPeerConnection({
+      iceServers,
+      ...(transportPrefRef.current === "turn" ? { iceTransportPolicy: "relay" as const } : {}),
+    });
     pcRef.current = pc;
     const remoteStream = new MediaStream();
     const active = () => socketRef.current === sock && pcRef.current === pc;
@@ -757,6 +769,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       try {
         if (msg.type === "ws.ready") {
           signalingReady = true;
+          if (transportPrefRef.current === "ws-relay") {
+            startWSRelayFallback(sock);
+            return;
+          }
           const offer = await pc.createOffer();
           if (!active()) return;
           await pc.setLocalDescription(offer);
@@ -770,11 +786,12 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
           offerSent = true;
           localIce.splice(0).forEach(sendIce);
           clearP2PFallbackTimer();
+          const fallbackMs = transportPrefRef.current === "turn" ? 8000 : 5000;
           p2pFallbackTimerRef.current = window.setTimeout(() => {
             if (pcRef.current === pc && pc.connectionState !== "connected") {
               startWSRelayFallback(sock);
             }
-          }, 5000);
+          }, fallbackMs);
         } else if (msg.type === "rtc.answer" && msg.payload) {
           await pc.setRemoteDescription(
             new RTCSessionDescription(msg.payload as RTCSessionDescriptionInit),
@@ -1763,6 +1780,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
 
           {hudExpanded && (
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-light-border dark:border-dark-border text-[12px] text-light-muted-text dark:text-dark-muted-text">
+              <div className="flex items-center gap-2">
+                连接
+                <SegmentedControl ariaLabel="连接模式" value={prefs.transportMode} onChange={handleTransportPrefChange}
+                  options={[{ value: "auto", label: "自动" }, { value: "turn", label: "TURN" }, { value: "ws-relay", label: "WS 中转" }]} />
+              </div>
               <div className="flex items-center gap-2">
                 鼠标
                 <SegmentedControl ariaLabel="智能鼠标" value={smartMouse} onChange={setSmartMouse}

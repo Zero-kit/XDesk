@@ -90,7 +90,7 @@ jobs:
         if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsdl2-dev libavcodec-dev libavutil-dev pkg-config
 
       - name: Build Web frontend
         working-directory: web
@@ -117,11 +117,29 @@ jobs:
           CGO_ENABLED: "1"
         run: go build -ldflags="-s -w" -o "../client/src-tauri/xdesk-viewer" ./cmd/xdesk-viewer
 
+      - name: Build native xdesk-viewer sidecar (Windows)
+        if: matrix.target == 'windows'
+        working-directory: server
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: go build -ldflags="-s -w -H=windowsgui" -o "../client/src-tauri/xdesk-viewer.exe" ./cmd/xdesk-viewer
+
+      - name: Build native xdesk-viewer sidecar (Linux)
+        if: matrix.target == 'linux'
+        working-directory: server
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "1"
+        run: go build -ldflags="-s -w" -o "../client/src-tauri/xdesk-viewer" ./cmd/xdesk-viewer
+
       - name: Download FFmpeg binary for Windows hardware pipeline
         if: matrix.target == 'windows'
         shell: pwsh
         run: |
-          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip"
           $zip = "$env:TEMP\ffmpeg-win64.zip"
           $ext = "$env:TEMP\ffmpeg-win64"
           Invoke-WebRequest -Uri $url -OutFile $zip
@@ -137,11 +155,11 @@ jobs:
           TARGET_OS: ${{ matrix.target }}
         run: |
           if [ "$TARGET_OS" = "windows" ]; then
-            echo '{"build":{"beforeBuildCommand":""},"bundle":{"resources":["xdesk-host*","ffmpeg.exe"]}}' > tauri.ci.conf.json
+            echo '{"build":{"beforeBuildCommand":""},"bundle":{"resources":["xdesk-host*","xdesk-viewer*","ffmpeg.exe"]}}' > tauri.ci.conf.json
           elif [ "$TARGET_OS" = "macos" ]; then
             echo '{"build":{"beforeBuildCommand":""},"bundle":{"resources":["xdesk-host*","xdesk-viewer*"]}}' > tauri.ci.conf.json
           else
-            echo '{"build":{"beforeBuildCommand":""},"bundle":{"resources":["xdesk-host*"]}}' > tauri.ci.conf.json
+            echo '{"build":{"beforeBuildCommand":""},"bundle":{"resources":["xdesk-host*","xdesk-viewer*"]}}' > tauri.ci.conf.json
           fi
 
       - name: Build Tauri App with baked-in server URL

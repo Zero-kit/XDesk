@@ -261,7 +261,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	regOpen, _ := s.store.GetSetting("registration_open", "true")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":            "ok",
-		"version":           "0.2.23",
+		"version":           "0.3.0",
 		"registration_open": regOpen == "true",
 		"timestamp":         time.Now().UnixMilli(),
 	})

@@ -1,0 +1,244 @@
+package viewer
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/pion/rtcp"
+	"github.com/pion/webrtc/v4"
+)
+
+func (s *Session) sendInputPacket(v any) {
+	s.lastInputUnixMs.Store(time.Now().UnixMilli())
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	if s.getMode() == "quic" {
+		s.quicMu.Lock()
+		qc := s.quicClient
+		s.quicMu.Unlock()
+		if qc != nil && qc.SendInput(raw) == nil {
+			s.inputSent.Add(1)
+		}
+		return
+	}
+	if s.getMode() == "ws-relay" {
+		s.relayMu.Lock()
+		conn := s.relayWS
+		if conn != nil {
+			pkt := make([]byte, 1+len(raw))
+			pkt[0] = 0x04
+			copy(pkt[1:], raw)
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if conn.WriteMessage(websocket.BinaryMessage, pkt) == nil {
+				s.inputSent.Add(1)
+			}
+		}
+		s.relayMu.Unlock()
+		return
+	}
+	s.pcMu.Lock()
+	dc := s.inputDC
+	ctrl := s.ctrlDC
+	s.pcMu.Unlock()
+	if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
+		if dc.SendText(string(raw)) == nil {
+			s.inputSent.Add(1)
+			return
+		}
+	}
+	if ctrl != nil && ctrl.ReadyState() == webrtc.DataChannelStateOpen {
+		if ctrl.SendText(string(raw)) == nil {
+			s.inputSent.Add(1)
+		}
+	}
+}
+
+func (s *Session) sendControlPacket(v any) bool {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return false
+	}
+	if s.getMode() == "quic" {
+		s.quicMu.Lock()
+		qc := s.quicClient
+		s.quicMu.Unlock()
+		if qc != nil && qc.SendCtrl(raw) == nil {
+			s.inputSent.Add(1)
+			return true
+		}
+		return false
+	}
+	if s.getMode() == "ws-relay" {
+		s.relayMu.Lock()
+		defer s.relayMu.Unlock()
+		conn := s.relayWS
+		if conn != nil {
+			pkt := make([]byte, 1+len(raw))
+			pkt[0] = 0x03
+			copy(pkt[1:], raw)
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if conn.WriteMessage(websocket.BinaryMessage, pkt) == nil {
+				s.inputSent.Add(1)
+				return true
+			}
+		}
+		return false
+	}
+	s.pcMu.Lock()
+	dc := s.ctrlDC
+	s.pcMu.Unlock()
+	if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
+		if dc.SendText(string(raw)) == nil {
+			s.inputSent.Add(1)
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Session) SendClipboard(text string) bool {
+	return s.cfg.ClipboardEnabled && text != "" && s.sendControlPacket(map[string]string{"type": "clipboard.text", "text": text})
+}
+
+func (s *Session) sendVisibility() {
+	s.sendControlPacket(map[string]any{"type": "stream.visibility", "hidden": s.hidden.Load()})
+}
+func (s *Session) sendCurrentPrefs() {
+	if s.hidden.Load() {
+		s.sendVisibility()
+	}
+	s.prefsMu.Lock()
+	q := s.quality
+	fps := s.fpsCap
+	s.prefsMu.Unlock()
+	s.SendStreamPrefs(q, fps)
+}
+
+func (s *Session) mouseMoveLoop() {
+	t := time.NewTicker(8 * time.Millisecond)
+	defer t.Stop()
+	var pending bool
+	var latest [2]float64
+	var lastSent time.Time
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case pt := <-s.mouseAbsCh:
+			if time.Since(lastSent) >= 8*time.Millisecond {
+				lastSent = time.Now()
+				pending = false
+				s.sendInputPacket(map[string]any{"t": "ma", "x": pt[0], "y": pt[1]})
+			} else {
+				latest = pt
+				pending = true
+			}
+		case <-t.C:
+			if pending {
+				pending = false
+				lastSent = time.Now()
+				s.sendInputPacket(map[string]any{"t": "ma", "x": latest[0], "y": latest[1]})
+			}
+		}
+	}
+}
+
+func (s *Session) SendMouseAbs(nx, ny float64) {
+	s.lastPtMu.Lock()
+	s.lastPtX = nx
+	s.lastPtY = ny
+	s.lastPtMu.Unlock()
+	pt := [2]float64{nx, ny}
+	select {
+	case s.mouseAbsCh <- pt:
+	default:
+		select {
+		case <-s.mouseAbsCh:
+		default:
+		}
+		select {
+		case s.mouseAbsCh <- pt:
+		default:
+		}
+	}
+}
+
+func (s *Session) SendMouseRel(dx, dy int) {
+	if dx == 0 && dy == 0 {
+		return
+	}
+	s.sendInputPacket(map[string]any{"t": "mr", "dx": dx, "dy": dy})
+}
+
+func (s *Session) SendMouseButton(btn int, down bool, nx, ny float64) {
+	s.sendControlPacket(map[string]any{
+		"type":   "mb",
+		"btn":    btn,
+		"dn":     down,
+		"has_xy": true,
+		"x":      nx,
+		"y":      ny,
+	})
+}
+
+func (s *Session) SendMouseButtonRel(btn int, down bool) {
+	s.sendControlPacket(map[string]any{
+		"type": "mb",
+		"btn":  btn,
+		"dn":   down,
+	})
+}
+
+func (s *Session) SendMouseWheel(delta int) {
+	s.sendInputPacket(map[string]any{"t": "mw", "d": delta})
+}
+
+func (s *Session) SendKey(vk uint16, down bool) {
+	if vk == 0 {
+		return
+	}
+	s.lastInputUnixMs.Store(time.Now().UnixMilli())
+	if s.cfg.CmdCtrlSwap {
+		switch vk {
+		case 0x11:
+			vk = 0x5B
+		case 0x5B, 0x5C:
+			vk = 0x11
+		}
+	}
+	s.sendControlPacket(map[string]any{"type": "key", "vk": vk, "down": down})
+}
+
+func (s *Session) CycleDisplay() bool {
+	id := s.nextDisplay.Load()
+	return id != 0 && s.sendControlPacket(map[string]any{"type": "display.select", "display_id": id})
+}
+
+func (s *Session) SendShortcut(combo string) {
+	s.sendControlPacket(map[string]any{"type": "shortcut", "combo": combo})
+}
+
+func (s *Session) ResetInput() {
+	s.sendControlPacket(map[string]any{"type": "input.reset"})
+}
+
+func (s *Session) RequestKeyframe() {
+	if s.getMode() != "p2p" || s.videoSSRC.Load() == 0 {
+		s.sendControlPacket(map[string]any{"type": "keyframe.req"})
+		return
+	}
+	ssrc := s.videoSSRC.Load()
+	if ssrc == 0 {
+		return
+	}
+	s.pcMu.Lock()
+	pc := s.pc
+	s.pcMu.Unlock()
+	if pc != nil {
+		_ = pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
+	}
+}
+

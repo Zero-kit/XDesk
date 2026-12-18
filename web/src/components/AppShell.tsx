@@ -220,10 +220,20 @@ export function AppShell({
 
           {/* Bottom Compact Status Card */}
           <div className="hidden md:flex rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border p-2.5 flex-col gap-1.5">
-            <div className="flex items-center gap-1.5">
-              <span className={`w-2 h-2 rounded-full shrink-0 ${health ? "bg-online" : "bg-light-muted-text"}`} />
-              <span className="font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle tabular-nums truncate">
-                {serverHost} · {health ? `在线 ${health.rttMs ?? 12}ms` : "离线"}
+            <div className="flex flex-col gap-0.5" title={getServerBaseUrl()}>
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-light-on-surface-subtle dark:text-dark-on-surface-subtle">
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${health ? "bg-online" : "bg-light-muted-text"}`} />
+                  <span>{health ? "服务端在线" : "服务端离线"}</span>
+                </span>
+                {health && (
+                  <span className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums shrink-0">
+                    {health.rttMs ?? 12}ms
+                  </span>
+                )}
+              </div>
+              <span className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text break-all leading-snug">
+                {serverHost}
               </span>
             </div>
             {mode === "desktop" && (
@@ -253,7 +263,7 @@ export function AppShell({
                       type="button"
                       onClick={() => void handleSilentUpdate()}
                       title={updateErrorDetail || undefined}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-hud-danger-bg border border-hud-border text-hud-danger text-[11px] font-medium"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-error-surface border border-error-border text-error-text dark:bg-hud-danger-bg dark:border-hud-danger/30 dark:text-hud-danger text-[11px] font-medium"
                     >
                       <RefreshCw className="w-3 h-3" />
                       更新失败·重试
@@ -263,7 +273,7 @@ export function AppShell({
                       type="button"
                       onClick={() => void handleSilentUpdate()}
                       title={updateErrorDetail || `最新 v${updateInfo.latestVersion} · 点击静默更新并重启`}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text text-[11px] font-medium hover:opacity-90"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online text-[11px] font-medium hover:opacity-90"
                     >
                       <Download className="w-3 h-3" />
                       {updateInfo.isRebuild ? "新版构建 · 更新" : `v${updateInfo.latestVersion} · 更新`}
@@ -415,11 +425,14 @@ export function AppShell({
                       <div className="flex items-center gap-2.5 min-w-0">
                         <Laptop className="w-4 h-4 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
                         <div className="min-w-0">
-                          <div className="text-[13px] font-medium truncate">
+                          <div className="text-[13px] font-medium truncate" title={d.name}>
                             {d.name}
                             {isSelfBlocked ? " (本机)" : ""}
                           </div>
-                          <div className="text-[12px] text-light-muted-text dark:text-dark-muted-text truncate">
+                          <div
+                            className="text-[12px] text-light-muted-text dark:text-dark-muted-text break-words leading-snug"
+                            title={[d.os, d.gpu].filter(Boolean).join(" · ")}
+                          >
                             {[d.os, d.gpu].filter(Boolean).join(" · ")}
                           </div>
                         </div>

@@ -56,6 +56,7 @@ type signalingEnvelope struct {
 	Resolution  string          `json:"resolution,omitempty"`
 	RefreshRate int             `json:"refresh_rate,omitempty"`
 	Codecs      string          `json:"codecs,omitempty"`
+	LANIP       string          `json:"lan_ip,omitempty"`
 	Payload     json.RawMessage `json:"payload,omitempty"`
 }
 
@@ -489,6 +490,35 @@ func screenResolution() string {
 	return fmt.Sprintf("%dx%d", w, h)
 }
 
+func localLANIP() string {
+	if conn, err := net.Dial("udp4", "8.8.8.8:80"); err == nil {
+		defer conn.Close()
+		if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok && addr.IP.To4() != nil {
+			ip := addr.IP.To4()
+			// Skip virtual proxy/TUN benchmark ranges like 198.18.0.0/15.
+			if !(ip[0] == 198 && (ip[1] == 18 || ip[1] == 19)) {
+				return ip.String()
+			}
+		}
+	}
+	if ifaces, err := net.Interfaces(); err == nil {
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			addrs, _ := iface.Addrs()
+			for _, a := range addrs {
+				if ipNet, ok := a.(*net.IPNet); ok {
+					if v4 := ipNet.IP.To4(); v4 != nil && !v4.IsLoopback() && !(v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)) {
+						return v4.String()
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func (a *Agent) registerDevice(ctx context.Context) error {
 	hz := PrimaryRefreshRate()
 	body, _ := json.Marshal(map[string]any{
@@ -498,6 +528,7 @@ func (a *Agent) registerDevice(ctx context.Context) error {
 		"gpu":          displayGPU(),
 		"resolution":   screenResolution(),
 		"refresh_rate": hz,
+		"lan_ip":       localLANIP(),
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.ServerURL+"/api/devices/register", bytes.NewReader(body))
 	if err != nil {
@@ -556,6 +587,7 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 					Type:        "device.heartbeat",
 					Resolution:  screenResolution(),
 					RefreshRate: PrimaryRefreshRate(),
+					LANIP:       localLANIP(),
 				})
 			}
 		}

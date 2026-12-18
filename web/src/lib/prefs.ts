@@ -6,9 +6,11 @@ export type SmartMouseMode = "auto" | "relative" | "absolute";
 export type WebPointerMode = "lock" | "normal";
 export type ClipboardSyncMode = "text_only" | "text_image" | "off";
 export type WebClipboardMode = "auto_focus" | "manual_only" | "off";
+export type CmdCtrlSwapMode = "auto" | "on" | "off";
 
 export interface ControllerPreferences {
   quality: QualityPreset;
+  abrEnabled: boolean;
   fpsCap: FpsCap;
   codec: CodecPref;
   chroma: ChromaMode;
@@ -21,6 +23,7 @@ export interface ControllerPreferences {
   webPointerMode: WebPointerMode;
   unadjustedMovement: boolean;
   keyboardLock: boolean;
+  cmdCtrlSwap: CmdCtrlSwapMode;
   // Audio & Clipboard
   defaultAudioOn: boolean;
   desktopClipboardMode: ClipboardSyncMode;
@@ -45,6 +48,7 @@ const HOST_KEY = "xdesk_local_host_config";
 
 export const DEFAULT_PREFS: ControllerPreferences = {
   quality: "balanced",
+  abrEnabled: true,
   fpsCap: 120,
   codec: "auto",
   chroma: "420",
@@ -55,6 +59,7 @@ export const DEFAULT_PREFS: ControllerPreferences = {
   webPointerMode: "lock",
   unadjustedMovement: true,
   keyboardLock: true,
+  cmdCtrlSwap: "auto",
   defaultAudioOn: true,
   desktopClipboardMode: "text_image",
   webClipboardMode: "auto_focus",

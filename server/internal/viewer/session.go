@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -25,6 +26,8 @@ type Config struct {
 	WaitForPresentation bool
 	AudioEnabled        bool
 	ClipboardEnabled    bool
+	ABREnabled          bool
+	CmdCtrlSwap         bool
 	ServerURL           string
 	Token               string
 	DeviceID            string
@@ -83,10 +86,12 @@ type Session struct {
 
 	modeMu        sync.RWMutex
 	transportMode string // "quic" | "p2p" | "ws-relay"
+	remoteIP      string
 	activeCodec   string
 	hostRates     string
 	pipeline      string
 	rtt           string
+	lastRTTMs     int64
 	pingAt        time.Time
 	connected     atomic.Bool
 	gotFirstFrame atomic.Bool
@@ -110,10 +115,14 @@ type Session struct {
 	lastPtX       float64
 	lastPtY       float64
 
-	audio   audioPlayback
-	prefsMu sync.Mutex
-	quality string
-	fpsCap  int
+	audio          audioPlayback
+	prefsMu        sync.Mutex
+	quality        string
+	ceilingQuality string
+	fpsCap         int
+	abrBadStreak   int
+	abrGoodStreak  int
+	abrLastSwitch  time.Time
 
 	mouseAbsCh  chan [2]float64
 	reconnectCh chan struct{}
@@ -134,12 +143,13 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 		audio: audioPlayback{enabled: cfg.AudioEnabled, play: cb.OnPCM},
 		cb:    cb,
 
-		transportMode: "p2p",
-
-		quality:     cfg.Quality,
-		fpsCap:      cfg.FPSCap,
-		mouseAbsCh:  make(chan [2]float64, 1),
-		reconnectCh: make(chan struct{}, 1),
+		transportMode:  "p2p",
+		lastRTTMs:      -1,
+		quality:        cfg.Quality,
+		ceilingQuality: cfg.Quality,
+		fpsCap:         cfg.FPSCap,
+		mouseAbsCh:     make(chan [2]float64, 1),
+		reconnectCh:    make(chan struct{}, 1),
 	}
 	s.attempt.Store(newAttempt())
 	return s
@@ -233,10 +243,19 @@ func (s *Session) resetAttempt() {
 
 	s.modeMu.Lock()
 	s.transportMode = "p2p"
+	s.remoteIP = ""
 	s.activeCodec = ""
 	s.hostRates, s.pipeline, s.rtt = "", "", ""
+	s.lastRTTMs = -1
 	s.pingAt = time.Time{}
 	s.modeMu.Unlock()
+
+	s.prefsMu.Lock()
+	s.quality = s.ceilingQuality
+	s.abrBadStreak = 0
+	s.abrGoodStreak = 0
+	s.abrLastSwitch = time.Time{}
+	s.prefsMu.Unlock()
 
 	for {
 		select {
@@ -885,6 +904,13 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		return
 	}
 	s.transportMode = "quic"
+	if addr := cc.RemoteAddr(); addr != "" {
+		if host, _, err := net.SplitHostPort(addr); err == nil {
+			s.remoteIP = host
+		} else {
+			s.remoteIP = addr
+		}
+	}
 	s.modeMu.Unlock()
 	s.connected.Store(true)
 	a.watch.start(time.Now())
@@ -1061,7 +1087,9 @@ func (s *Session) handleControlText(raw []byte) {
 	if pkt.Type == "relay.pong" {
 		s.modeMu.Lock()
 		if !s.pingAt.IsZero() && pkt.TS == s.pingAt.UnixMilli() {
-			s.rtt = fmt.Sprintf(" · RTT %d ms", time.Since(s.pingAt).Milliseconds())
+			rttMs := time.Since(s.pingAt).Milliseconds()
+			s.lastRTTMs = rttMs
+			s.rtt = fmt.Sprintf(" · RTT %d ms", rttMs)
 		}
 		s.modeMu.Unlock()
 		return
@@ -1344,13 +1372,31 @@ func (s *Session) SendKey(vk uint16, down bool) {
 	if vk == 0 {
 		return
 	}
+	if s.cfg.CmdCtrlSwap {
+		switch vk {
+		case 0x11:
+			vk = 0x5B
+		case 0x5B, 0x5C:
+			vk = 0x11
+		}
+	}
 	s.sendControlPacket(map[string]any{"type": "key", "vk": vk, "down": down})
 }
 
 func (s *Session) SendStreamPrefs(quality string, fpsCap int) {
+	s.applyStreamPrefs(quality, fpsCap, true)
+}
+
+func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling bool) {
 	s.prefsMu.Lock()
 	if quality != "" {
 		s.quality = quality
+		if updateCeiling {
+			s.ceilingQuality = quality
+			s.abrBadStreak = 0
+			s.abrGoodStreak = 0
+			s.abrLastSwitch = time.Now()
+		}
 	}
 	if fpsCap > 0 {
 		s.fpsCap = fpsCap
@@ -1371,6 +1417,54 @@ func (s *Session) SendStreamPrefs(quality string, fpsCap int) {
 		"bitrate_kbps":  bitrate,
 		"audio_enabled": s.audio.on(),
 	})
+}
+
+func (s *Session) evaluateABR(rttMs int64, droppedDelta int64, now time.Time) {
+	if !s.cfg.ABREnabled || !s.connected.Load() {
+		return
+	}
+	order := []string{"eco", "balanced", "original"}
+	indexOf := func(q string) int {
+		for i, v := range order {
+			if v == q {
+				return i
+			}
+		}
+		return -1
+	}
+	isBad := droppedDelta >= 3 || (rttMs >= 160)
+	isGood := droppedDelta == 0 && rttMs >= 0 && rttMs <= 70
+
+	s.prefsMu.Lock()
+	if isBad {
+		s.abrBadStreak++
+		s.abrGoodStreak = 0
+	} else if isGood {
+		s.abrGoodStreak++
+		s.abrBadStreak = 0
+	} else {
+		s.abrBadStreak = 0
+		s.abrGoodStreak = 0
+	}
+	curIdx := indexOf(s.quality)
+	ceilIdx := indexOf(s.ceilingQuality)
+	nextQ := ""
+	if curIdx > 0 && s.abrBadStreak >= 3 && (s.abrLastSwitch.IsZero() || now.Sub(s.abrLastSwitch) >= 20*time.Second) {
+		nextQ = order[curIdx-1]
+		s.abrBadStreak = 0
+		s.abrGoodStreak = 0
+		s.abrLastSwitch = now
+	} else if curIdx >= 0 && curIdx < ceilIdx && s.abrGoodStreak >= 15 && (s.abrLastSwitch.IsZero() || now.Sub(s.abrLastSwitch) >= 30*time.Second) {
+		nextQ = order[curIdx+1]
+		s.abrBadStreak = 0
+		s.abrGoodStreak = 0
+		s.abrLastSwitch = now
+	}
+	s.prefsMu.Unlock()
+
+	if nextQ != "" {
+		s.applyStreamPrefs(nextQ, 0, false)
+	}
 }
 
 func (s *Session) CycleDisplay() bool {
@@ -1401,6 +1495,7 @@ func (s *Session) RequestKeyframe() {
 
 func (s *Session) statsLoop() {
 	var total uint64
+	var prevDropped int64
 	last := time.Now()
 	t := time.NewTicker(1 * time.Second)
 	defer t.Stop()
@@ -1427,26 +1522,64 @@ func (s *Session) statsLoop() {
 				rate = fmt.Sprintf("%.2f Mbps", kbps/1000)
 			}
 			s.modeMu.RLock()
-			modeLabel := "WebRTC"
-			switch s.transportMode {
-			case "quic":
-				modeLabel = "QUIC"
-			case "ws-relay":
-				modeLabel = "WS中继"
-			}
+			mode := s.transportMode
+			remoteIP := s.remoteIP
 			codec := s.activeCodec
-			rates, pipeline, rtt := s.hostRates, s.pipeline, s.rtt
+			rates, pipeline, rtt, rttMs := s.hostRates, s.pipeline, s.rtt, s.lastRTTMs
 			s.modeMu.RUnlock()
+
+			modeLabel := "直连"
+			switch mode {
+			case "quic":
+				if ip := net.ParseIP(remoteIP); ip != nil && (ip.IsPrivate() || ip.IsLoopback()) {
+					modeLabel = "局域网直连"
+				} else {
+					modeLabel = "P2P 直连"
+				}
+			case "p2p":
+				modeLabel = "P2P 直连"
+				s.pcMu.Lock()
+				pc := s.pc
+				s.pcMu.Unlock()
+				if pc != nil && pc.SCTP() != nil && pc.SCTP().Transport() != nil && pc.SCTP().Transport().ICETransport() != nil {
+					if pair, err := pc.SCTP().Transport().ICETransport().GetSelectedCandidatePair(); err == nil && pair != nil && pair.Remote != nil {
+						if pair.Local != nil && pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay {
+							modeLabel = "TURN 中转"
+						} else if pair.Local != nil && pair.Local.Typ == webrtc.ICECandidateTypeHost && pair.Remote.Typ == webrtc.ICECandidateTypeHost {
+							modeLabel = "局域网直连"
+						}
+						if pair.Remote.Address != "" {
+							remoteIP = pair.Remote.Address
+						}
+					}
+				}
+			case "ws-relay":
+				modeLabel = "WS 中转"
+				remoteIP = ""
+			}
+			curDropped := s.droppedFrames.Load()
+			droppedDelta := curDropped - prevDropped
+			if droppedDelta < 0 {
+				droppedDelta = 0
+			}
+			prevDropped = curDropped
+			s.evaluateABR(rttMs, droppedDelta, now)
+
 			audioBytes := s.audio.bytes.Swap(0)
 			_, _ = s.audio.received.Swap(0), s.audio.missing.Swap(0)
 			s.modeMu.Lock()
 			s.pingAt = time.Now()
 			stamp := s.pingAt.UnixMilli()
 			s.rtt = ""
+			s.lastRTTMs = -1
 			s.modeMu.Unlock()
 			s.sendControlPacket(map[string]any{"type": "relay.ping", "ts": stamp})
 			if s.cb.OnStats != nil {
-				statsLine := modeLabel + rtt
+				statsLine := modeLabel
+				if remoteIP != "" {
+					statsLine += " " + remoteIP
+				}
+				statsLine += rtt
 				statsLine += fmt.Sprintf(" · %.0f FPS · %s", float64(frames)/dt, rate)
 				if codec != "" {
 					statsLine += " · " + codec

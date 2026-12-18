@@ -93,6 +93,18 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const audioEnabled = useRef(audioOn);
   const requestedQuality = useRef<ControllerPreferences["quality"]>(prefs.quality);
   const requestedFps = useRef<ControllerPreferences["fpsCap"]>(prefs.fpsCap);
+  const userCeilingQualityRef = useRef<ControllerPreferences["quality"]>(prefs.quality);
+  const abrStateRef = useRef<{
+    badStreak: number;
+    goodStreak: number;
+    lastSwitchAt: number;
+    activeQuality: ControllerPreferences["quality"];
+  }>({ badStreak: 0, goodStreak: 0, lastSwitchAt: 0, activeQuality: prefs.quality });
+  const latestStatsRef = useRef<{ rttMs: number | null; packetLoss?: number | null }>({
+    rttMs: null,
+    packetLoss: null,
+  });
+  const lastSyncedClipRef = useRef("");
   const [smartMouse, setSmartMouse] = useState<SmartMouseMode>(prefs.smartMouseMode);
   const [pointerLocked, setPointerLocked] = useState(false);
   const [remoteCursorLocked, setRemoteCursorLocked] = useState(false);
@@ -107,6 +119,17 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [displays, setDisplays] = useState<RemoteDisplay[]>([]);
   const [activeDisplayId, setActiveDisplayId] = useState<number | null>(null);
   const [clipToast, setClipToast] = useState("");
+  const clipToastTimerRef = useRef<number | null>(null);
+  const showToast = (msg: string, durationMs = 2500) => {
+    setClipToast(msg);
+    if (clipToastTimerRef.current !== null) {
+      window.clearTimeout(clipToastTimerRef.current);
+    }
+    clipToastTimerRef.current = window.setTimeout(() => {
+      clipToastTimerRef.current = null;
+      setClipToast("");
+    }, durationMs);
+  };
   const [hostPipeline, setHostPipeline] = useState("");
   const relAccumRef = useRef<{ dx: number; dy: number; timer: number }>({
     dx: 0,
@@ -129,10 +152,12 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     audioKbps?: number | null;
     packetLoss?: number | null;
     codec: string;
-  }>({ rttMs: null, fps: null, videoKbps: null, codec: "" });
+    routeType?: "lan" | "p2p" | "turn" | "ws" | "";
+    remoteIP?: string;
+  }>({ rttMs: null, fps: null, videoKbps: null, codec: "", routeType: "", remoteIP: "" });
   const resetReportedState = () => {
     setRates({});
-    setStats({ rttMs: null, fps: null, videoKbps: null, codec: "" });
+    setStats({ rttMs: null, fps: null, videoKbps: null, codec: "", routeType: "", remoteIP: "" });
     setApplied(null);
     setHostPipeline("");
     setActiveDisplayId(null);
@@ -273,7 +298,14 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   };
 
   const handleQualityChange = (q: ControllerPreferences["quality"]) => {
+    userCeilingQualityRef.current = q;
     requestedQuality.current = q;
+    abrStateRef.current = {
+      badStreak: 0,
+      goodStreak: 0,
+      lastSwitchAt: Date.now(),
+      activeQuality: q,
+    };
     sendStreamPrefs(q, requestedFps.current);
     onPrefsChange?.({ ...prefs, quality: q, fpsCap: requestedFps.current });
   };
@@ -281,12 +313,13 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const handleFpsCapChange = (f: ControllerPreferences["fpsCap"]) => {
     requestedFps.current = f;
     sendStreamPrefs(requestedQuality.current, f);
-    onPrefsChange?.({ ...prefs, quality: requestedQuality.current, fpsCap: f });
+    onPrefsChange?.({ ...prefs, quality: userCeilingQualityRef.current, fpsCap: f });
   };
 
   const receiveClipboard = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
+      lastSyncedClipRef.current = text;
       if (pendingClip.current === text) {
         pendingClip.current = "";
         setCanReceive(false);
@@ -594,6 +627,13 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     watch.current = new VideoWatch();
     retryRef.current.cancel();
     clearP2PFallbackTimer();
+    requestedQuality.current = userCeilingQualityRef.current;
+    abrStateRef.current = {
+      badStreak: 0,
+      goodStreak: 0,
+      lastSwitchAt: 0,
+      activeQuality: userCeilingQualityRef.current,
+    };
     socketRef.current?.send({ type: "rtc.hangup", to: device.id, session_id: sessionIdRef.current });
     socketRef.current?.close();
     pcRef.current?.close();
@@ -787,6 +827,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     return () => {
       retryRef.current.reset();
       clearP2PFallbackTimer();
+      if (clipToastTimerRef.current !== null) {
+        window.clearTimeout(clipToastTimerRef.current);
+        clipToastTimerRef.current = null;
+      }
       if (relAccumRef.current.timer) {
         window.clearTimeout(relAccumRef.current.timer);
         relAccumRef.current.timer = 0;
@@ -852,10 +896,20 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         lastPC = pc;
       }
       const codecById = new Map<string, string>();
+      const localCands = new Map<string, { type?: string }>();
+      const remoteCands = new Map<string, { type?: string; address?: string; ip?: string }>();
       report.forEach((stat) => {
         if (stat.type === "codec" && stat.id && typeof stat.mimeType === "string") {
           const label = formatCodec(stat.mimeType);
           if (label) codecById.set(stat.id, label);
+        } else if (stat.type === "local-candidate" && stat.id) {
+          localCands.set(stat.id, { type: stat.candidateType });
+        } else if (stat.type === "remote-candidate" && stat.id) {
+          remoteCands.set(stat.id, {
+            type: stat.candidateType,
+            address: stat.address,
+            ip: stat.ip,
+          });
         }
       });
       report.forEach((stat) => {
@@ -904,16 +958,104 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
             packetLoss,
             codec: codecLabel || prev.codec,
           }));
-        } else if (stat.type === "candidate-pair" && stat.nominated && typeof stat.currentRoundTripTime === "number") {
+        } else if (stat.type === "candidate-pair" && stat.nominated) {
+          const lc = typeof stat.localCandidateId === "string" ? localCands.get(stat.localCandidateId) : undefined;
+          const rc = typeof stat.remoteCandidateId === "string" ? remoteCands.get(stat.remoteCandidateId) : undefined;
+          let routeType: "lan" | "p2p" | "turn" | "" = "";
+          if (lc?.type === "relay" || rc?.type === "relay") {
+            routeType = "turn";
+          } else if (lc?.type === "host" && rc?.type === "host") {
+            routeType = "lan";
+          } else if (rc?.type || lc?.type) {
+            routeType = "p2p";
+          }
+          const remoteIP = rc?.address || rc?.ip || "";
           setStats((prev) => ({
             ...prev,
-            rttMs: Math.round(stat.currentRoundTripTime * 1000),
+            rttMs:
+              typeof stat.currentRoundTripTime === "number"
+                ? Math.round(stat.currentRoundTripTime * 1000)
+                : prev.rttMs,
+            routeType: routeType || prev.routeType,
+            remoteIP: remoteIP || prev.remoteIP,
           }));
         }
       });
     }, 1000);
     return () => clearInterval(timer);
   }, []);
+
+  // Keep latest network stats accessible to the ABR loop without resetting its timer
+  useEffect(() => {
+    latestStatsRef.current = { rttMs: stats.rttMs, packetLoss: stats.packetLoss };
+  }, [stats.rttMs, stats.packetLoss]);
+
+  // Adaptive Bitrate (ABR): step down under sustained packet loss or high RTT, recover up to user ceiling
+  useEffect(() => {
+    if (connState !== "connected") return;
+    if (!prefs.abrEnabled) {
+      const ceiling = userCeilingQualityRef.current;
+      if (abrStateRef.current.activeQuality !== ceiling || requestedQuality.current !== ceiling) {
+        abrStateRef.current = {
+          badStreak: 0,
+          goodStreak: 0,
+          lastSwitchAt: Date.now(),
+          activeQuality: ceiling,
+        };
+        requestedQuality.current = ceiling;
+        sendStreamPrefs(ceiling, requestedFps.current);
+      }
+      return;
+    }
+    const order: ControllerPreferences["quality"][] = ["eco", "balanced", "original"];
+    const labels: Record<ControllerPreferences["quality"], string> = {
+      eco: "省流",
+      balanced: "均衡",
+      original: "原画",
+    };
+    const timer = window.setInterval(() => {
+      const { rttMs, packetLoss } = latestStatsRef.current;
+      if (rttMs == null && packetLoss == null) return;
+      const isBad = (packetLoss != null && packetLoss >= 4) || (rttMs != null && rttMs >= 160);
+      const isGood = (packetLoss == null || packetLoss <= 0.5) && (rttMs != null && rttMs <= 70);
+      const abr = abrStateRef.current;
+      if (isBad) {
+        abr.badStreak += 1;
+        abr.goodStreak = 0;
+      } else if (isGood) {
+        abr.goodStreak += 1;
+        abr.badStreak = 0;
+      } else {
+        abr.badStreak = 0;
+        abr.goodStreak = 0;
+      }
+
+      const now = Date.now();
+      const curIdx = order.indexOf(abr.activeQuality);
+      const ceilingIdx = order.indexOf(userCeilingQualityRef.current);
+
+      if (abr.badStreak >= 3 && curIdx > 0 && now - abr.lastSwitchAt >= 20000) {
+        const nextQ = order[curIdx - 1];
+        abr.activeQuality = nextQ;
+        abr.badStreak = 0;
+        abr.goodStreak = 0;
+        abr.lastSwitchAt = now;
+        requestedQuality.current = nextQ;
+        sendStreamPrefs(nextQ, requestedFps.current);
+        showToast(`网络波动，画质已自动调整为${labels[nextQ]}`, 3000);
+      } else if (abr.goodStreak >= 15 && curIdx < ceilingIdx && now - abr.lastSwitchAt >= 30000) {
+        const nextQ = order[curIdx + 1];
+        abr.activeQuality = nextQ;
+        abr.badStreak = 0;
+        abr.goodStreak = 0;
+        abr.lastSwitchAt = now;
+        requestedQuality.current = nextQ;
+        sendStreamPrefs(nextQ, requestedFps.current);
+        showToast(`网络恢复，画质已恢复为${labels[nextQ]}`, 3000);
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [connState, prefs.abrEnabled]);
 
   // Sync Smart Mouse mode changes immediately across Desktop & Web
   useEffect(() => {
@@ -938,7 +1080,12 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     };
     const localIsMac = /mac/i.test(navigator.userAgent);
     const remoteIsMac = /mac|darwin/i.test(device.os || "");
-    const swapCmdCtrl = localIsMac !== remoteIsMac;
+    const swapCmdCtrl =
+      prefs.cmdCtrlSwap === "on"
+        ? true
+        : prefs.cmdCtrlSwap === "off"
+          ? false
+          : localIsMac !== remoteIsMac;
     let pastePending = false;
     const deferredReleases: string[] = [];
     let pasted = false;
@@ -1006,7 +1153,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
           void (async () => {
             try {
               const text = await navigator.clipboard?.readText();
-              if (text && !pasted) sendCtrl(JSON.stringify({ type: "clipboard.text", text }));
+              if (text && !pasted) {
+                lastSyncedClipRef.current = text;
+                sendCtrl(JSON.stringify({ type: "clipboard.text", text }));
+              }
             } catch {
               // The browser paste event can supply text without read permission.
             } finally {
@@ -1045,7 +1195,28 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         }
       }
       const text = e.clipboardData?.getData("text/plain");
-      if (text) pasted = sendCtrl(JSON.stringify({ type: "clipboard.text", text }));
+      if (text) {
+        lastSyncedClipRef.current = text;
+        pasted = sendCtrl(JSON.stringify({ type: "clipboard.text", text }));
+      }
+    };
+    const onWindowFocus = () => {
+      if (connState !== "connected" || !autoClip) return;
+      if (pendingClip.current) {
+        void receiveClipboard(pendingClip.current);
+        return;
+      }
+      void (async () => {
+        try {
+          const text = await navigator.clipboard?.readText();
+          if (text && text !== lastSyncedClipRef.current) {
+            lastSyncedClipRef.current = text;
+            sendCtrl(JSON.stringify({ type: "clipboard.text", text }));
+          }
+        } catch {
+          // Browser may require a user gesture; Ctrl/Cmd+V will still sync automatically.
+        }
+      })();
     };
     const onVisibilityChange = () => {
       if (document.hidden) {
@@ -1065,6 +1236,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     document.addEventListener("pointerlockchange", onLockChange);
     document.addEventListener("pointerlockerror", onLockError);
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", onWindowFocus);
     window.addEventListener("blur", releaseAllInputs);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -1073,12 +1245,13 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       document.removeEventListener("pointerlockchange", onLockChange);
       document.removeEventListener("pointerlockerror", onLockError);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", onWindowFocus);
       window.removeEventListener("blur", releaseAllInputs);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("paste", onPaste);
     };
-  }, [connState, pointerLocked, autoClip]);
+  }, [connState, pointerLocked, autoClip, prefs.cmdCtrlSwap]);
 
   const requestLockIfNeeded = async () => {
     const shouldLock =
@@ -1411,7 +1584,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1.5 pr-2 border-r border-light-border dark:border-dark-border">
               <span className={`w-2 h-2 rounded-full shrink-0 ${connState === "connected" ? "bg-online" : connState === "error" ? "bg-error" : "bg-warning"}`} />
-              <span className="max-w-[160px] truncate text-[13px] text-light-on-surface dark:text-dark-on-surface font-semibold">{device.name}</span>
+              <span className="max-w-[160px] truncate text-[13px] text-light-on-surface dark:text-dark-on-surface font-semibold" title={device.name}>{device.name}</span>
             </div>
 
             <button
@@ -1479,7 +1652,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
             </button>
             {canReceive && clipMode !== "off" && (
               <button type="button" onClick={() => void receiveClipboard(pendingClip.current)}
-                className="rounded-sm px-2 py-1 text-[12px] bg-emerald-surface text-emerald-text">
+                className="rounded-sm px-2 py-1 text-[12px] bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online">
                 粘贴远端文本
               </button>
             )}
@@ -1678,7 +1851,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
                 >
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? "bg-online" : "bg-transparent"}`} />
-                    <span className="truncate">{d.name}</span>
+                    <span className="truncate" title={d.name}>{d.name}</span>
                     {d.is_main && (
                       <span className="shrink-0 px-1 py-0.2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[10px] font-normal">
                         主屏
@@ -1724,6 +1897,24 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         >
           {metricsExpanded && (
             <div className="bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md shadow-md border border-light-border dark:border-dark-border rounded-lg px-3.5 py-2.5 font-mono text-[11px] text-light-on-surface dark:text-dark-on-surface tabular-nums grid grid-cols-2 gap-x-5 gap-y-1">
+              <span className="text-light-muted-text dark:text-dark-muted-text">连接方式</span>
+              <span>
+                {transportMode === "ws-relay"
+                  ? "WS 中转"
+                  : stats.routeType === "lan"
+                    ? "局域网直连 (WebRTC)"
+                    : stats.routeType === "p2p"
+                      ? "P2P 直连 (WebRTC)"
+                      : stats.routeType === "turn"
+                        ? "TURN 中转 (WebRTC)"
+                        : "WebRTC"}
+              </span>
+              {stats.remoteIP && transportMode !== "ws-relay" && (
+                <>
+                  <span className="text-light-muted-text dark:text-dark-muted-text">对端 IP</span>
+                  <span>{stats.remoteIP}</span>
+                </>
+              )}
               <span className="text-light-muted-text dark:text-dark-muted-text">累计流量</span>
               <span>{(mediaBytes.current / 1048576).toFixed(2)} MiB</span>
               <span className="text-light-muted-text dark:text-dark-muted-text">采集 / 发送</span>
@@ -1753,6 +1944,14 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
                   <span>{stats.codec}</span>
                 </>
               )}
+              <span className="text-light-muted-text dark:text-dark-muted-text">自适应码率</span>
+              <span>
+                {!prefs.abrEnabled
+                  ? "关闭"
+                  : applied?.quality && applied.quality !== userCeilingQualityRef.current
+                    ? `已降档 (${applied.quality === "eco" ? "省流" : "均衡"})`
+                    : "开启"}
+              </span>
               <span className="text-light-muted-text dark:text-dark-muted-text">智能鼠标</span>
               <span>
                 {smartMouse === "absolute"
@@ -1791,7 +1990,15 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
               }`}
             />
             <span className="font-mono text-[12px] text-light-on-surface dark:text-dark-on-surface tabular-nums">
-              {transportMode === "ws-relay" ? "WS中继" : "WebRTC"}
+              {transportMode === "ws-relay"
+                ? "WS 中转"
+                : stats.routeType === "lan"
+                  ? "局域网直连"
+                  : stats.routeType === "p2p"
+                    ? "P2P 直连"
+                    : stats.routeType === "turn"
+                      ? "TURN 中转"
+                      : "直连"}
               {stats.rttMs !== null ? ` · ${stats.rttMs}ms` : ""}
               {` · ${stats.fps !== null ? `${stats.fps} FPS` : "— FPS"}`}
               {stats.videoKbps !== null

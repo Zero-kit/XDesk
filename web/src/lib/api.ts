@@ -27,6 +27,7 @@ export interface Device {
   codecs: string;
   allow_remote_control: boolean;
   mac_address: string;
+  lan_ip?: string;
   last_seen_at: number;
   online: boolean;
 }

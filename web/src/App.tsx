@@ -273,6 +273,14 @@ export function App() {
 
   const handleConnectDevice = (d: Device) => {
     if (mode === "desktop") {
+      const localIsMac = /mac/i.test(navigator.userAgent);
+      const remoteIsMac = /mac|darwin/i.test(d.os || "");
+      const cmdCtrlSwap =
+        prefs.cmdCtrlSwap === "on"
+          ? true
+          : prefs.cmdCtrlSwap === "off"
+            ? false
+            : localIsMac !== remoteIsMac;
       void invokeTauri<boolean>("open_native_viewer", {
         deviceId: d.id,
         deviceName: d.name,
@@ -282,6 +290,8 @@ export function App() {
         fpsCap: prefs.fpsCap,
         audioEnabled: prefs.defaultAudioOn,
         clipboardEnabled: prefs.desktopClipboardMode !== "off",
+        abrEnabled: prefs.abrEnabled,
+        cmdCtrlSwap,
       }).then((nativeOk) => {
         if (nativeOk === true) return;
         void invokeTauri<boolean>("open_stream_window", { deviceId: d.id, deviceName: d.name }).then(

@@ -770,3 +770,10 @@ func (cc *ClientConn) receiveAudio(play func(uint16, []byte)) {
 		}
 	}
 }
+
+func (cc *ClientConn) RemoteAddr() string {
+	if cc == nil || cc.conn == nil || cc.conn.RemoteAddr() == nil {
+		return ""
+	}
+	return cc.conn.RemoteAddr().String()
+}

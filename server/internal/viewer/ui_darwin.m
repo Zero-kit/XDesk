@@ -555,10 +555,22 @@ static void xdeskShowLockToast(BOOL locked);
 }
 
 static BOOL clipboardEnabled;
-static BOOL sendPasteboardText(void) {
+static NSInteger lastSyncedChangeCount = -1;
+static BOOL sendPasteboardTextForce(BOOL force) {
     if (!clipboardEnabled) return NO;
-    NSString *text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
-    return text.length && xdeskViewerOnClipboard((char *)text.UTF8String);
+    NSPasteboard *pb = NSPasteboard.generalPasteboard;
+    NSInteger cnt = pb.changeCount;
+    if (!force && cnt == lastSyncedChangeCount) return NO;
+    NSString *text = [pb stringForType:NSPasteboardTypeString];
+    if (!text.length) return NO;
+    if (xdeskViewerOnClipboard((char *)text.UTF8String)) {
+        lastSyncedChangeCount = cnt;
+        return YES;
+    }
+    return NO;
+}
+static BOOL sendPasteboardText(void) {
+    return sendPasteboardTextForce(YES);
 }
 
 - (void)keyDown:(NSEvent *)event {
@@ -568,8 +580,8 @@ static BOOL sendPasteboardText(void) {
         [self setCursorLockState:!self.cursorLocked];
         return;
     }
-    if (event.keyCode == kVK_ANSI_V && (flags & NSEventModifierFlagControl)) {
-        sendPasteboardText();
+    if (event.keyCode == kVK_ANSI_V && ((flags & NSEventModifierFlagControl) || (flags & NSEventModifierFlagCommand))) {
+        sendPasteboardTextForce(NO);
     }
     uint16_t vk = macKeyCodeToWindowsVK(event.keyCode);
     if (vk > 0) xdeskViewerOnKey(vk, 1);
@@ -942,7 +954,7 @@ static void styleToggleButton(NSButton *btn, BOOL active, BOOL dark) {
     BOOL dark = isDarkAppearance();
     if (self.titleBar) {
         CGColorRef barBg = dark
-            ? CGColorCreateGenericRGB(0.078, 0.086, 0.106, 1.0) // #14161B
+            ? CGColorCreateGenericRGB(0.094, 0.094, 0.106, 1.0) // #18181B
             : CGColorCreateGenericRGB(0.957, 0.957, 0.961, 1.0); // #F4F4F5
         self.titleBar.layer.backgroundColor = barBg;
         CGColorRelease(barBg);
@@ -961,7 +973,7 @@ static void styleToggleButton(NSButton *btn, BOOL active, BOOL dark) {
     }
     if (self.tabPill) {
         CGColorRef tabBg = dark
-            ? CGColorCreateGenericRGB(0.122, 0.137, 0.169, 1.0) // #1F232B
+            ? CGColorCreateGenericRGB(0.153, 0.153, 0.165, 1.0) // #27272A
             : CGColorCreateGenericRGB(1.0, 1.0, 1.0, 1.0);
         CGColorRef tabBd = dark
             ? CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.12)
@@ -1022,6 +1034,10 @@ static void styleToggleButton(NSButton *btn, BOOL active, BOOL dark) {
     NSRect f = self.leftGroup.frame;
     f.origin.x = 78.0;
     self.leftGroup.frame = f;
+}
+
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    sendPasteboardTextForce(NO);
 }
 
 - (void)windowDidResignKey:(NSNotification *)notification {
@@ -1188,6 +1204,7 @@ void xdesk_viewer_set_clipboard(const char *text) {
         NSPasteboard *board = NSPasteboard.generalPasteboard;
         [board clearContents];
         [board setString:value forType:NSPasteboardTypeString];
+        lastSyncedChangeCount = board.changeCount;
     });
 }
 

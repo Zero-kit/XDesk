@@ -7,8 +7,10 @@ import (
 
 type captureControlKey struct{}
 type captureControl struct {
-	display uint32
-	refresh <-chan struct{}
+	display      uint32
+	refresh      <-chan struct{}
+	bitrate      <-chan int
+	remoteCursor bool
 }
 
 func controls(ctx context.Context) captureControl {

@@ -671,6 +671,7 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 	}
 	tr := winUI.transport
 	locked := winUI.cursorLocked
+	remoteCur := winUI.remoteCursor
 	winUI.mu.Unlock()
 
 	switch hit.id {
@@ -706,6 +707,8 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 			procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 			procAppendMenuW.Call(menu, mfString, cmdToggleLock, uintptr(unsafe.Pointer(utf16Ptr("锁定/解锁鼠标 (Ctrl+Alt+L)"))))
 			checkMenu(menu, cmdToggleLock, locked)
+			procAppendMenuW.Call(menu, mfString, cmdRemoteCursor, uintptr(unsafe.Pointer(utf16Ptr("远端光标模式 (防双鼠标)"))))
+			checkMenu(menu, cmdRemoteCursor, remoteCur)
 		})
 	case barHitClip:
 		handleWinCommand(hwnd, cmdSyncClip)

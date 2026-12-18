@@ -39,6 +39,8 @@ var (
 	procSetCursor               = user32DLL.NewProc("SetCursor")
 	procShowCursor              = user32DLL.NewProc("ShowCursor")
 	procClipCursor              = user32DLL.NewProc("ClipCursor")
+	procSetCapture              = user32DLL.NewProc("SetCapture")
+	procReleaseCapture          = user32DLL.NewProc("ReleaseCapture")
 	procClientToScreen          = user32DLL.NewProc("ClientToScreen")
 	procGetKeyState             = user32DLL.NewProc("GetKeyState")
 	procCreatePopupMenu         = user32DLL.NewProc("CreatePopupMenu")
@@ -84,10 +86,11 @@ const (
 	wmRButtonUp     = 0x0205
 	wmMButtonDown   = 0x0207
 	wmMButtonUp     = 0x0208
-	wmMouseWheel    = 0x020A
-	wmXButtonDown   = 0x020B
-	wmXButtonUp     = 0x020C
-	wmAppUpdateUI   = 0x8001
+	wmMouseWheel     = 0x020A
+	wmXButtonDown    = 0x020B
+	wmXButtonUp      = 0x020C
+	wmCaptureChanged = 0x0215
+	wmAppUpdateUI    = 0x8001
 	wmAppCursorLock = 0x8002
 	wmAppStop       = 0x8003
 
@@ -119,6 +122,7 @@ const (
 	cmdWinD         = 1407
 	cmdAltTab       = 1408
 	cmdDisconnect   = 1409
+	cmdRemoteCursor = 1410
 )
 
 type wndClassExW struct {
@@ -210,6 +214,8 @@ type winUIState struct {
 	clipEnabled  bool
 	cursorLocked bool
 	cursorHidden bool
+	remoteCursor bool
+	capturing    bool
 	fullscreen   bool
 	savedStyle   uintptr
 	savedRect    winRect
@@ -679,6 +685,12 @@ func cursorIDForShape(shape string) uintptr {
 		return 32644 // IDC_SIZEWE
 	case "ns-resize", "row-resize":
 		return 32645 // IDC_SIZENS
+	case "nwse-resize":
+		return 32642 // IDC_SIZENWSE
+	case "nesw-resize":
+		return 32643 // IDC_SIZENESW
+	case "wait":
+		return 32514 // IDC_WAIT
 	case "grab", "grabbing", "move", "all-scroll":
 		return 32646 // IDC_SIZEALL
 	case "not-allowed":
@@ -711,7 +723,10 @@ func writeWinClipboardText(text string) {
 	u16 = append(u16, 0)
 	bytesLen := uintptr(len(u16) * 2)
 
-	r, _, _ := procOpenClipboard.Call(0)
+	winUI.mu.Lock()
+	owner := winUI.hwnd
+	winUI.mu.Unlock()
+	r, _, _ := procOpenClipboard.Call(owner)
 	if r == 0 {
 		return
 	}
@@ -803,6 +818,12 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		s.SendShortcut("Win+D")
 	case cmdAltTab:
 		s.SendShortcut("Alt+Tab")
+	case cmdRemoteCursor:
+		winUI.mu.Lock()
+		next := !winUI.remoteCursor
+		winUI.remoteCursor = next
+		winUI.mu.Unlock()
+		s.SetRemoteCursor(next)
 	case cmdDisconnect:
 		procDestroyWindow.Call(hwnd)
 	}
@@ -813,6 +834,7 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	s := winUI.sess
 	mainHwnd := winUI.hwnd
 	locked := winUI.cursorLocked
+	remoteCur := winUI.remoteCursor
 	shape := winUI.cursorShape
 	winUI.mu.Unlock()
 
@@ -821,7 +843,7 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 1
 	case wmSetCursor:
 		if (lParam & 0xffff) == 1 { // HTCLIENT
-			if locked {
+			if locked || remoteCur {
 				procSetCursor.Call(0)
 			} else {
 				cur, _, _ := procLoadCursorW.Call(0, cursorIDForShape(shape))
@@ -863,12 +885,32 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 					btn = 4
 				}
 			}
+			if down {
+				winUI.mu.Lock()
+				winUI.capturing = true
+				winUI.mu.Unlock()
+				procSetCapture.Call(hwnd)
+			} else {
+				winUI.mu.Lock()
+				winUI.capturing = false
+				winUI.mu.Unlock()
+				procReleaseCapture.Call()
+			}
 			if locked {
 				s.SendMouseButtonRel(btn, down)
 			} else {
 				nx, ny := normalizedWinMouse(hwnd, lParam)
 				s.SendMouseButton(btn, down, nx, ny)
 			}
+		}
+		return 0
+	case wmCaptureChanged:
+		winUI.mu.Lock()
+		stolen := winUI.capturing && lParam != hwnd
+		winUI.capturing = false
+		winUI.mu.Unlock()
+		if stolen && !locked && s != nil {
+			go s.ResetInput()
 		}
 		return 0
 	case wmMouseWheel:

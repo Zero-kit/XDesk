@@ -120,7 +120,7 @@ func (p *gpuPool) join(key gpuProfile, sub *gpuSubscriber, run nativeRun) *gpuGr
 		ctx, cancel := context.WithCancel(context.Background())
 		g = &gpuGroup{pool: p, key: key, cancel: cancel, done: make(chan struct{}), refresh: make(chan struct{}, 1), members: make(map[*gpuSubscriber]bool)}
 		p.groups[key] = g
-		ctx = context.WithValue(ctx, captureControlKey{}, captureControl{key.display, g.refresh})
+		ctx = context.WithValue(ctx, captureControlKey{}, captureControl{display: key.display, refresh: g.refresh})
 		ctx = context.WithValue(ctx, captureCounterKey{}, &g.meter)
 		ctx = context.WithValue(ctx, captureCallbackKey{}, g.announce)
 		go func() {

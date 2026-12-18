@@ -81,6 +81,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   });
   const lastSyncedClipRef = useRef("");
   const [smartMouse, setSmartMouse] = useState<SmartMouseMode>(prefs.smartMouseMode);
+  const [remoteCursorMode, setRemoteCursorMode] = useState(false);
+  const remoteCursorModeRef = useRef(false);
   const [pointerLocked, setPointerLocked] = useState(false);
   const [remoteCursorLocked, setRemoteCursorLocked] = useState(false);
   const [remoteCursorShape, setRemoteCursorShape] = useState("default");
@@ -179,9 +181,18 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         fps_cap: fpsCap,
         bitrate_kbps: getTargetBitrateKbps(quality, isRelay),
         audio_enabled: audioEnabled.current,
+        remote_cursor: remoteCursorModeRef.current,
         codec: prefs.codec,
       }),
     );
+  };
+
+  const handleToggleRemoteCursor = () => {
+    const next = !remoteCursorModeRef.current;
+    remoteCursorModeRef.current = next;
+    setRemoteCursorMode(next);
+    sendCtrl(JSON.stringify({ type: "stream.prefs", remote_cursor: next }));
+    showToast(next ? "已开启远端光标模式（无双鼠标）" : "已切回本地零延迟光标");
   };
 
   const handleQualityChange = (q: ControllerPreferences["quality"]) => {
@@ -732,7 +743,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         void sendDroppedFile(files[0]);
       }}
       onContextMenu={(e) => e.preventDefault()}
-      style={{ cursor: pointerLocked ? "none" : remoteCursorCSS || remoteCursorShape }}
+      style={{ cursor: pointerLocked || remoteCursorMode ? "none" : remoteCursorCSS || remoteCursorShape }}
       className="relative h-screen w-screen bg-dark-background overflow-hidden select-none flex flex-col justify-between"
     >
       {dragOverFile && connState === "connected" && (
@@ -872,6 +883,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         onTransportPrefChange={handleTransportPrefChange}
         smartMouse={smartMouse}
         onSmartMouseChange={setSmartMouse}
+        remoteCursorMode={remoteCursorMode}
+        onToggleRemoteCursor={handleToggleRemoteCursor}
         applied={applied}
         onQualityChange={handleQualityChange}
         onFpsCapChange={handleFpsCapChange}

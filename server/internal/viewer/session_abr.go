@@ -176,10 +176,12 @@ func (s *Session) statsLoop() {
 			audioBytes := s.audio.bytes.Swap(0)
 			_, _ = s.audio.received.Swap(0), s.audio.missing.Swap(0)
 			s.modeMu.Lock()
+			if !s.pingAt.IsZero() && now.Sub(s.pingAt) > 3*time.Second {
+				s.rtt = ""
+				s.lastRTTMs = -1
+			}
 			s.pingAt = time.Now()
 			stamp := s.pingAt.UnixMilli()
-			s.rtt = ""
-			s.lastRTTMs = -1
 			s.modeMu.Unlock()
 			s.sendControlPacket(map[string]any{"type": "relay.ping", "ts": stamp})
 			if s.cb.OnStats != nil {

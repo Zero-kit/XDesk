@@ -212,15 +212,17 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 
 	only := nativeWindowsCapture()
 	var err error
-	if pool, _ := ctx.Value(poolKey{}).(*gpuPool); pool != nil {
-		err = pool.stream(ctx, track, fps, bitrateKbps, runNativeGPU)
-	} else {
-		err = runNativeGPU(ctx, track, fps, bitrateKbps)
+	if !controls(ctx).remoteCursor {
+		if pool, _ := ctx.Value(poolKey{}).(*gpuPool); pool != nil {
+			err = pool.stream(ctx, track, fps, bitrateKbps, runNativeGPU)
+		} else {
+			err = runNativeGPU(ctx, track, fps, bitrateKbps)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("[capture] native GPU stopped: %v", err)
 	}
-	if ctx.Err() != nil {
-		return
-	}
-	log.Printf("[capture] native GPU stopped: %v", err)
 	if only {
 		return
 	}

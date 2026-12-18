@@ -38,6 +38,44 @@ func TestSmartMouseAsymmetricDebounce(t *testing.T) {
 	}
 }
 
+func TestSmartMouseIgnoresTypingHide(t *testing.T) {
+	d := NewSmartMouseDetector(40)
+
+	// Bare hidden cursor right after typing (Windows SPI_SETMOUSEVANISH) must NOT lock.
+	st, changed := d.Evaluate(CursorSample{CursorShowing: false, RecentlyTyped: true, X: 500, Y: 100}, 100)
+	if changed || st.Locked {
+		t.Fatalf("expected typing cursor vanish not to lock, got st=%+v changed=%v", st, changed)
+	}
+
+	// Real 3D game lock signal (e.g. ClippedTinyRect while pressing WASD) MUST still lock immediately.
+	st, changed = d.Evaluate(CursorSample{CursorShowing: false, ClippedTinyRect: true, RecentlyTyped: true, X: 960, Y: 540}, 120)
+	if !changed || !st.Locked {
+		t.Fatalf("expected strong lock signal during key input to lock, got st=%+v changed=%v", st, changed)
+	}
+}
+
+func TestSmartMouseIgnoresIdleVideoHide(t *testing.T) {
+	d := NewSmartMouseDetector(40)
+
+	// Normal visible cursor establishes baseline position.
+	st, changed := d.Evaluate(CursorSample{CursorShowing: true, X: 500, Y: 500}, 100)
+	if changed || st.Locked {
+		t.Fatalf("expected unlocked baseline, got st=%+v changed=%v", st, changed)
+	}
+
+	// Video player hides stationary cursor after idle timeout -> MUST NOT lock.
+	st, changed = d.Evaluate(CursorSample{CursorShowing: false, X: 500, Y: 500}, 2500)
+	if changed || st.Locked {
+		t.Fatalf("expected stationary hidden cursor not to lock, got st=%+v changed=%v", st, changed)
+	}
+
+	// Moving cursor while hidden (without recent typing) -> SHOULD lock.
+	st, changed = d.Evaluate(CursorSample{CursorShowing: false, X: 520, Y: 510}, 2520)
+	if !changed || !st.Locked {
+		t.Fatalf("expected moving hidden cursor to lock, got st=%+v changed=%v", st, changed)
+	}
+}
+
 func TestSplitAnnexB(t *testing.T) {
 	stream := []byte{
 		0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1f,

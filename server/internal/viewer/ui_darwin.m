@@ -534,11 +534,13 @@ static void xdeskShowLockToast(BOOL locked);
 
 - (void)otherMouseDown:(NSEvent *)event {
     [self.window makeFirstResponder:self];
-    [self dispatchButton:1 down:1 event:event];
+    int btn = (event.buttonNumber == 3) ? 3 : (event.buttonNumber == 4 ? 4 : 1);
+    [self dispatchButton:btn down:1 event:event];
 }
 
 - (void)otherMouseUp:(NSEvent *)event {
-    [self dispatchButton:1 down:0 event:event];
+    int btn = (event.buttonNumber == 3) ? 3 : (event.buttonNumber == 4 ? 4 : 1);
+    [self dispatchButton:btn down:0 event:event];
 }
 
 - (void)scrollWheel:(NSEvent *)event {
@@ -907,6 +909,34 @@ static void styleActionButton(NSButton *btn, BOOL danger, BOOL dark) {
     }];
 }
 
+static void styleToggleButton(NSButton *btn, BOOL active, BOOL dark) {
+    if (!active) {
+        styleActionButton(btn, NO, dark);
+        return;
+    }
+    btn.wantsLayer = YES;
+    btn.bordered = NO;
+    btn.layer.cornerRadius = 5.5;
+    btn.layer.borderWidth = 1.0;
+    CGColorRef bg = dark
+        ? CGColorCreateGenericRGB(0.063, 0.725, 0.506, 0.16) // emerald #10B981 / 16%
+        : CGColorCreateGenericRGB(0.925, 0.992, 0.961, 1.0); // #ECFDF5
+    CGColorRef bd = dark
+        ? CGColorCreateGenericRGB(0.063, 0.725, 0.506, 0.35)
+        : CGColorCreateGenericRGB(0.655, 0.953, 0.816, 1.0); // #A7F3D0
+    btn.layer.backgroundColor = bg;
+    btn.layer.borderColor = bd;
+    CGColorRelease(bg);
+    CGColorRelease(bd);
+    NSColor *fg = dark
+        ? [NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:1.0]  // #10B981
+        : [NSColor colorWithSRGBRed:0.016 green:0.471 blue:0.341 alpha:1.0]; // #047857
+    btn.attributedTitle = [[NSAttributedString alloc] initWithString:btn.title attributes:@{
+        NSForegroundColorAttributeName: fg,
+        NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold],
+    }];
+}
+
 @implementation XDeskViewerController
 - (void)applyTitleBarTheme {
     BOOL dark = isDarkAppearance();
@@ -962,6 +992,9 @@ static void styleActionButton(NSButton *btn, BOOL danger, BOOL dark) {
     for (NSButton *btn in self.actionButtons) {
         styleActionButton(btn, NO, dark);
     }
+    if (self.soundButton) {
+        styleToggleButton(self.soundButton, self.soundButton.tag != 0, dark);
+    }
     if (self.disconnectButton) {
         styleActionButton(self.disconnectButton, YES, dark);
     }
@@ -993,6 +1026,14 @@ static void styleActionButton(NSButton *btn, BOOL danger, BOOL dark) {
 
 - (void)windowDidResignKey:(NSNotification *)notification {
     [self.videoView setCursorLockState:NO];
+    if (self.videoView && self.videoView.lastFlags != 0) {
+        NSEventModifierFlags flags = self.videoView.lastFlags;
+        self.videoView.lastFlags = 0;
+        if (flags & NSEventModifierFlagShift) xdeskViewerOnKey(0x10, 0);
+        if (flags & NSEventModifierFlagControl) xdeskViewerOnKey(0x11, 0);
+        if (flags & NSEventModifierFlagOption) xdeskViewerOnKey(0x12, 0);
+        if (flags & NSEventModifierFlagCommand) xdeskViewerOnKey(0x5B, 0);
+    }
 }
 - (void)windowDidMiniaturize:(NSNotification *)notification {
     [self.videoView setCursorLockState:NO];
@@ -1028,15 +1069,16 @@ static void styleActionButton(NSButton *btn, BOOL danger, BOOL dark) {
 }
 - (void)toggleAudio:(NSButton *)button {
     button.tag = !button.tag;
-    button.title = button.tag ? @"待音频" : @"声音关";
+    button.toolTip = button.tag ? @"已开启，等待远端音频" : @"点击开启远端声音";
+    [self applyTitleBarTheme];
     xdeskViewerOnAudio((int)button.tag);
 }
 - (void)syncClipboard:(id)sender {
     NSButton *button = sender;
-    button.title = !clipboardEnabled ? @"同步已关闭" : (sendPasteboardText() ? @"已发送文本" : @"未发送文本");
+    button.title = !clipboardEnabled ? @"已关闭" : (sendPasteboardText() ? @"已发送" : @"无文本");
     [self applyTitleBarTheme];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        button.title = @"同步剪贴板";
+        button.title = @"剪贴板";
         [self applyTitleBarTheme];
     });
 }
@@ -1365,17 +1407,17 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         gController.fpsTrack = fpsTrack;
 
         NSButton *bCad = makeChromeBtn(@"Ctrl+Alt+Del", NSMakeRect(272, 7, 84, 26), gController, @selector(sendCtrlAltDel:));
-        NSButton *bClip = makeChromeBtn(@"同步剪贴板", NSMakeRect(362, 7, 72, 26), gController, @selector(syncClipboard:));
+        NSButton *bClip = makeChromeBtn(@"剪贴板", NSMakeRect(362, 7, 72, 26), gController, @selector(syncClipboard:));
         bClip.toolTip = clipboardEnabled ? @"发送本地文本到远端，前台自动接收远端文本" : @"请在串流与输入中开启剪贴板并重新连接";
         [rightGroup addSubview:bClip];
-        NSButton *sound = makeChromeBtn(audio_enabled ? @"待音频" : @"声音关", NSMakeRect(440, 7, 60, 26), gController, @selector(toggleAudio:));
+        NSButton *sound = makeChromeBtn(@"声音", NSMakeRect(440, 7, 60, 26), gController, @selector(toggleAudio:));
         sound.tag = audio_enabled;
         gController.soundButton = sound;
-        sound.toolTip = @"播放或静音远端系统声音";
+        sound.toolTip = audio_enabled ? @"已开启，等待远端音频" : @"点击开启远端声音";
         [rightGroup addSubview:sound];
         NSButton *bFull = makeChromeBtn(@"全屏", NSMakeRect(506, 7, 42, 26), gController, @selector(toggleFullscreen:));
         NSButton *bDisc = makeChromeBtn(@"断开", NSMakeRect(554, 7, 46, 26), gController, @selector(disconnectAndClose:));
-        [gController.actionButtons addObjectsFromArray:@[bCad, bClip, sound, bFull]];
+        [gController.actionButtons addObjectsFromArray:@[bCad, bClip, bFull]];
         gController.disconnectButton = bDisc;
         [rightGroup addSubview:bCad];
         [rightGroup addSubview:bFull];
@@ -1438,7 +1480,7 @@ void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {
         }
         if (hdStr != nil && hdStr.length > 0) {
             if (gController.soundButton.tag) {
-                gController.soundButton.title = xdesk_played_audio() ? @"播放中" : @"待音频";
+                gController.soundButton.toolTip = xdesk_played_audio() ? @"正在播放远端声音（点击静音）" : @"已开启，等待远端音频";
             }
             gController.hudLabel.stringValue = hdStr;
             gController.hudLabel.toolTip = hdStr;

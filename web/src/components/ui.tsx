@@ -53,6 +53,7 @@ export interface SegmentOption<T extends string | number> {
   value: T;
   label: string;
   mono?: boolean;
+  disabled?: boolean;
 }
 
 export function SegmentedControl<T extends string | number>({
@@ -79,14 +80,17 @@ export function SegmentedControl<T extends string | number>({
             key={String(opt.value)}
             role="tab"
             aria-selected={active}
+            disabled={opt.disabled}
             type="button"
-            onClick={() => onChange(opt.value)}
+            onClick={() => !opt.disabled && onChange(opt.value)}
             className={`px-3 py-1 rounded-sm text-[13px] font-medium transition-colors duration-150 ${
               opt.mono ? "font-mono tabular-nums text-[12px]" : ""
             } ${
-              active
-                ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm"
-                : "text-light-on-surface-subtle dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
+              opt.disabled
+                ? "text-light-muted-text dark:text-dark-muted-text opacity-45 cursor-not-allowed"
+                : active
+                  ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm"
+                  : "text-light-on-surface-subtle dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
             }`}
           >
             {opt.label}
@@ -101,19 +105,25 @@ export function SettingRow({
   title,
   description,
   control,
+  wideControl = false,
 }: {
   title: string;
   description?: string;
   control: React.ReactNode;
+  wideControl?: boolean;
 }) {
   return (
-    <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-      <div className="flex flex-col gap-1">
+    <div
+      className={`py-4 flex flex-col ${
+        wideControl ? "lg:flex-row lg:items-center" : "sm:flex-row sm:items-center"
+      } justify-between gap-3 sm:gap-5`}
+    >
+      <div className="flex flex-col gap-1 min-w-0 flex-1">
         <span className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface">
           {title}
         </span>
         {description && (
-          <span className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+          <span className="text-[13px] text-light-muted-text dark:text-dark-muted-text leading-relaxed">
             {description}
           </span>
         )}

@@ -454,3 +454,85 @@ func TestCrossAccountDeviceHijackBlockedAndRemotePrefPreserved(t *testing.T) {
 		t.Fatalf("expected global relay IP unchanged (%s), got %s", beforeIP, afterIP)
 	}
 }
+
+func TestFirstAdminAutoDetectAndEnvDefaultPreservation(t *testing.T) {
+	// Case 1: First admin registers via public host + custom port (no env vars) -> auto-detects both
+	st1, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st1.Close()
+
+	srv1 := NewServer(Config{
+		Addr:      ":8080",
+		JWTSecret: "test-secret-auto",
+	}, st1)
+	ts1 := httptest.NewServer(srv1)
+	defer ts1.Close()
+
+	body, _ := json.Marshal(map[string]any{"username": "admin", "password": "password123"})
+	reqReg, _ := http.NewRequest("POST", ts1.URL+"/api/auth/register", bytes.NewReader(body))
+	reqReg.Header.Set("Content-Type", "application/json")
+	reqReg.Header.Set("X-Forwarded-Host", "203.0.113.20:18080")
+	respReg, err := http.DefaultClient.Do(reqReg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var regOut map[string]any
+	_ = json.NewDecoder(respReg.Body).Decode(&regOut)
+	respReg.Body.Close()
+	token1, _ := regOut["token"].(string)
+
+	code, adm1 := doJSON(t, "GET", ts1.URL+"/api/admin/settings", token1, nil)
+	if code != 200 || adm1["public_host"] != "203.0.113.20" || adm1["turn_public_port"] != "18080" {
+		t.Fatalf("expected auto-detected public_host=203.0.113.20 turn_public_port=18080, got %d %v", code, adm1)
+	}
+
+	// Case 2: Saving unchanged env defaults must store "" in SQLite (not freeze env vars)
+	st2, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+
+	srv2 := NewServer(Config{
+		Addr:           ":8080",
+		JWTSecret:      "test-secret-env",
+		PublicHost:     "desk.example.com",
+		TURNPublicPort: "18080",
+	}, st2)
+	ts2 := httptest.NewServer(srv2)
+	defer ts2.Close()
+
+	_, reg2 := doJSON(t, "POST", ts2.URL+"/api/auth/register", "", map[string]any{
+		"username": "admin",
+		"password": "password123",
+	})
+	token2, _ := reg2["token"].(string)
+
+	code, adm2 := doJSON(t, "PATCH", ts2.URL+"/api/admin/settings", token2, map[string]any{
+		"public_host":      "desk.example.com",
+		"turn_public_port": "18080",
+		"stun_url":         "",
+	})
+	if code != 200 || adm2["public_host"] != "desk.example.com" || adm2["turn_public_port"] != "18080" {
+		t.Fatalf("expected env defaults preserved in response, got %d %v", code, adm2)
+	}
+	if rawHost, _ := st2.GetSetting("public_host", ""); rawHost != "" {
+		t.Fatalf("expected empty public_host in sqlite when matching env default, got %q", rawHost)
+	}
+	if rawPort, _ := st2.GetSetting("turn_public_port", ""); rawPort != "" {
+		t.Fatalf("expected empty turn_public_port in sqlite when matching env default, got %q", rawPort)
+	}
+
+	// Case 3: Device version persisted via register API
+	code, devRes := doJSON(t, "POST", ts2.URL+"/api/devices/register", token2, map[string]any{
+		"id":      "dev_ver_test",
+		"name":    "Mac-Studio",
+		"os":      "darwin",
+		"version": "0.3.1",
+	})
+	if code != 200 || devRes["device"].(map[string]any)["version"] != "0.3.1" {
+		t.Fatalf("expected device version 0.3.1 persisted, got %d %v", code, devRes)
+	}
+}

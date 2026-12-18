@@ -32,14 +32,15 @@ type quicAudioWriter struct{ hc *qstream.HostConn }
 func (w quicAudioWriter) WriteSample(s media.Sample) error { return w.hc.WriteAudio(s.Data) }
 
 type quicSampleWriter struct {
-	sent   *atomic.Uint64
-	hc     *qstream.HostConn
-	isHEVC atomic.Bool
-	isAV1  atomic.Bool
+	sent      *atomic.Uint64
+	hc        *qstream.HostConn
+	forceH264 atomic.Bool
+	isHEVC    atomic.Bool
+	isAV1     atomic.Bool
 }
 
 func (w *quicSampleWriter) PreferHEVC() bool {
-	return true
+	return !w.forceH264.Load()
 }
 
 func (w *quicSampleWriter) SetActiveCodec(v bool) {

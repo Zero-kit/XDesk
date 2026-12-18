@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { Laptop, Monitor, MoreHorizontal, Server, Trash2, Pencil } from "lucide-react";
-import { deleteDevice, Device, updateDevice } from "../lib/api";
+import { Laptop, Monitor, MoreHorizontal, Power, Server, Trash2, Pencil } from "lucide-react";
+import { deleteDevice, Device, updateDevice, wakeDevice } from "../lib/api";
 import { ClientMode } from "../lib/platform";
+import { compareSemver } from "../lib/updater";
 
 interface DevicesPageProps {
   mode: ClientMode;
   devices: Device[];
   localDeviceId: string;
+  serverVersion?: string;
   onRefresh: () => Promise<void>;
   onConnect: (device: Device) => void;
 }
@@ -15,13 +17,17 @@ export function DevicesPage({
   mode,
   devices,
   localDeviceId,
+  serverVersion,
   onRefresh,
   onConnect,
 }: DevicesPageProps) {
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
   const [copiedIpId, setCopiedIpId] = useState<string | null>(null);
+  const [wakingId, setWakingId] = useState<string | null>(null);
+  const [wakeStatus, setWakeStatus] = useState<Record<string, string>>({});
 
   const sortedDevices = useMemo(() => {
     return [...devices].sort((a, b) => {
@@ -53,11 +59,13 @@ export function DevicesPage({
         !e.target.closest(`[data-device-menu="${menuOpenId}"]`)
       ) {
         setMenuOpenId(null);
+        setConfirmDeleteId(null);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setMenuOpenId(null);
+        setConfirmDeleteId(null);
       }
     };
     document.addEventListener("mousedown", onMouseDown);
@@ -80,15 +88,51 @@ export function DevicesPage({
       setRenamingId(null);
       return;
     }
-    await updateDevice(id, { name: renameText.trim() });
-    setRenamingId(null);
-    await onRefresh();
+    try {
+      await updateDevice(id, { name: renameText.trim() });
+      setRenamingId(null);
+      await onRefresh();
+    } catch {
+      setRenamingId(null);
+    }
   };
 
   const handleDelete = async (id: string) => {
     setMenuOpenId(null);
-    await deleteDevice(id);
-    await onRefresh();
+    setConfirmDeleteId(null);
+    try {
+      await deleteDevice(id);
+      await onRefresh();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleWake = async (id: string) => {
+    if (wakingId === id) return;
+    setWakingId(id);
+    try {
+      await wakeDevice(id);
+      setWakeStatus((prev) => ({ ...prev, [id]: "已发送唤醒包" }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "唤醒失败";
+      const label =
+        msg === "no_online_relay_host"
+          ? "需有同账号在线设备代发"
+          : msg === "device_mac_unavailable"
+            ? "设备未上报 MAC"
+            : "唤醒失败";
+      setWakeStatus((prev) => ({ ...prev, [id]: label }));
+    } finally {
+      setWakingId(null);
+      window.setTimeout(() => {
+        setWakeStatus((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      }, 3500);
+    }
   };
 
   const copyTextToClipboard = async (text: string): Promise<boolean> => {
@@ -151,18 +195,18 @@ export function DevicesPage({
             return (
               <article
                 key={d.id}
-                className={`relative h-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-6 flex flex-col justify-between gap-4 transition-colors ${
+                className={`relative h-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-5 flex flex-col justify-between gap-4 transition-all duration-200 ${
                   canConnect
-                    ? "hover:border-light-on-surface/25 dark:hover:border-dark-on-surface/25"
+                    ? "hover:border-light-on-surface/25 dark:hover:border-dark-on-surface/25 hover:-translate-y-0.5 hover:shadow-sm"
                     : !d.online
                       ? "opacity-75"
                       : ""
                 }`}
               >
-                <div className="flex flex-col gap-4">
+                <div className="flex flex-col gap-3.5">
                   <header className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-10 h-10 shrink-0 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex items-center justify-center text-light-on-surface dark:text-dark-on-surface">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="w-9 h-9 mt-0.5 shrink-0 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex items-center justify-center text-light-on-surface dark:text-dark-on-surface">
                         {renderOsIcon(d.os)}
                       </div>
                       <div className="min-w-0">
@@ -176,21 +220,43 @@ export function DevicesPage({
                             className="w-full px-2 py-0.5 text-[14px] font-semibold rounded border border-light-primary bg-transparent"
                           />
                         ) : (
-                          <h2 className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface flex items-center gap-1.5 min-w-0">
-                            <span className="truncate" title={d.name}>{d.name}</span>
-                            {isSelf && (
-                              <span className="shrink-0 px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] font-medium text-light-muted-text dark:text-dark-muted-text">
-                                本机
-                              </span>
-                            )}
+                          <h2 className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate" title={d.name}>
+                            {d.name}
                           </h2>
                         )}
-                        <p
-                          className="text-[13px] text-light-muted-text dark:text-dark-muted-text break-words leading-snug mt-0.5"
-                          title={[d.os, d.gpu].filter(Boolean).join(" · ")}
-                        >
-                          {[d.os, d.gpu].filter(Boolean).join(" · ")}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          {isSelf && (
+                            <span className="shrink-0 px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text leading-none">
+                              本机
+                            </span>
+                          )}
+                          {d.version && (() => {
+                            const outdated =
+                              Boolean(serverVersion) && compareSemver(serverVersion!, d.version) > 0;
+                            return (
+                              <span
+                                title={
+                                  outdated
+                                    ? `客户端 v${d.version} 低于服务端 v${serverVersion}，建议连接后在客户端左下角更新`
+                                    : `客户端版本 v${d.version}`
+                                }
+                                className={`shrink-0 px-1.5 py-0.5 rounded font-mono text-[10px] leading-none ${
+                                  outdated
+                                    ? "bg-warning/15 text-warning-text dark:text-warning"
+                                    : "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
+                                }`}
+                              >
+                                v{d.version}
+                              </span>
+                            );
+                          })()}
+                          <span
+                            className="text-[12px] text-light-muted-text dark:text-dark-muted-text break-words leading-snug"
+                            title={[d.os, d.gpu].filter(Boolean).join(" · ")}
+                          >
+                            {[d.os, d.gpu].filter(Boolean).join(" · ")}
+                          </span>
+                        </div>
                       </div>
                     </div>
 
@@ -225,17 +291,21 @@ export function DevicesPage({
                         <button
                           type="button"
                           aria-label="设备操作"
-                          onClick={() => setMenuOpenId(menuOpenId === d.id ? null : d.id)}
+                          onClick={() => {
+                            setConfirmDeleteId(null);
+                            setMenuOpenId(menuOpenId === d.id ? null : d.id);
+                          }}
                           className="p-1 rounded hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text"
                         >
                           <MoreHorizontal className="w-4 h-4" />
                         </button>
                         {menuOpenId === d.id && (
-                          <div className="absolute right-0 mt-1 w-32 bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-md shadow-lg py-1 z-20 text-[12px]">
+                          <div className="absolute right-0 mt-1 w-36 bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-md shadow-lg py-1 z-20 text-[12px] animate-modal-enter">
                             <button
                               type="button"
                               onClick={() => {
                                 setMenuOpenId(null);
+                                setConfirmDeleteId(null);
                                 setRenamingId(d.id);
                                 setRenameText(d.name);
                               }}
@@ -244,14 +314,25 @@ export function DevicesPage({
                               <Pencil className="w-3.5 h-3.5" />
                               重命名
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(d.id)}
-                              className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-error hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              移除设备
-                            </button>
+                            {confirmDeleteId === d.id ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(d.id)}
+                                className="w-full px-3 py-1.5 text-left flex items-center gap-2 bg-error/10 text-error font-medium hover:bg-error/15"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                确认移除？
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(d.id)}
+                                className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-error hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                移除设备
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -293,10 +374,29 @@ export function DevicesPage({
                     <button
                       type="button"
                       onClick={() => onConnect(d)}
-                      className="w-full inline-flex items-center justify-center px-4 py-2 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[13px] font-medium hover:opacity-90 transition-opacity"
+                      className="w-full inline-flex items-center justify-center px-4 py-2 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[13px] font-medium hover:opacity-90 active:scale-[0.98] transition-all"
                     >
                       {mode === "web" ? "网页直连" : "连接"}
                     </button>
+                  ) : !d.online && !blockSelfConnect && d.mac_address && onlineCount > 0 ? (
+                    <div className="flex items-center gap-2">
+                      <span className="flex-1 truncate text-[12px] text-light-muted-text dark:text-dark-muted-text">
+                        {wakeStatus[d.id] ||
+                          (formatLastSeen(d.last_seen_at)
+                            ? `离线 · ${formatLastSeen(d.last_seen_at)}`
+                            : "设备离线")}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={wakingId === d.id}
+                        onClick={() => void handleWake(d.id)}
+                        title={`通过同局域网在线设备向 ${d.mac_address} 发送 Wake-on-LAN 唤醒包`}
+                        className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-light-border dark:border-dark-border text-[12px] font-medium text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle active:scale-[0.98] disabled:opacity-60"
+                      >
+                        <Power className="w-3.5 h-3.5" />
+                        {wakingId === d.id ? "唤醒中..." : "唤醒开机"}
+                      </button>
+                    </div>
                   ) : (
                     <button
                       type="button"

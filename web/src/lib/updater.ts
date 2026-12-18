@@ -34,7 +34,7 @@ function normalizeVersion(v: string): string {
   return v.trim().replace(/^v/i, "");
 }
 
-function compareSemver(a: string, b: string): number {
+export function compareSemver(a: string, b: string): number {
   const pa = normalizeVersion(a)
     .split("-")[0]
     .split(".")
@@ -84,7 +84,7 @@ function pickPlatformAsset(
   );
 }
 
-export async function checkForUpdates(): Promise<UpdateCheckResult> {
+export async function checkForUpdates(currentVersionOverride?: string): Promise<UpdateCheckResult> {
   let rel: GitHubReleaseResponse;
   if (isTauriRuntime()) {
     rel = await invokeTauriStrict<GitHubReleaseResponse>("check_update");
@@ -106,7 +106,8 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
     }
   }
 
-  const currentVersion = normalizeVersion(APP_VERSION);
+  const isServerCheck = Boolean(currentVersionOverride);
+  const currentVersion = normalizeVersion(currentVersionOverride || APP_VERSION);
   const latestVersion = normalizeVersion(rel.tag_name || currentVersion);
   const releaseUrl =
     rel.release_url || rel.html_url || "https://github.com/Zero-kit/XDesk/releases/latest";
@@ -120,15 +121,16 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
   const buildTimeMs = Date.parse(APP_BUILD_TIME);
   const assetUpdatedMs = Date.parse(publishedAt);
   const isNewerSameTagBuild =
+    !isServerCheck &&
     semverCmp === 0 &&
     Number.isFinite(buildTimeMs) &&
     Number.isFinite(assetUpdatedMs) &&
     assetUpdatedMs > buildTimeMs + 30 * 60 * 1000;
 
   return {
-    hasUpdate: Boolean(matched) && (semverCmp > 0 || isNewerSameTagBuild),
-    isRebuild: Boolean(matched) && semverCmp === 0 && isNewerSameTagBuild,
-    isBuilding: !matched && semverCmp > 0,
+    hasUpdate: isServerCheck ? semverCmp > 0 : Boolean(matched) && (semverCmp > 0 || isNewerSameTagBuild),
+    isRebuild: !isServerCheck && Boolean(matched) && semverCmp === 0 && isNewerSameTagBuild,
+    isBuilding: !isServerCheck && !matched && semverCmp > 0,
     currentVersion,
     latestVersion,
     downloadUrl,

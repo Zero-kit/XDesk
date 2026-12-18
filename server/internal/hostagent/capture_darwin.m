@@ -26,6 +26,8 @@
 @property (nonatomic, assign) AudioConverterRef opusConverter;
 @property (nonatomic, strong) NSMutableData *pcmAccum;
 @property (nonatomic, assign) volatile int forceKeyframe;
+@property (nonatomic, assign) uint64_t encodedFrames;
+@property (nonatomic, assign) uint64_t encodeErrCount;
 @end
 
 typedef struct {
@@ -118,12 +120,14 @@ static void vtOutputCallback(
 ) {
     (void)sourceFrameRefCon;
     (void)infoFlags;
-    if (status != noErr || sampleBuffer == NULL || !CMSampleBufferDataIsReady(sampleBuffer)) {
-        return;
-    }
-
     XDeskMacCapturer *capturer = (__bridge XDeskMacCapturer *)outputCallbackRefCon;
     if (!capturer) {
+        return;
+    }
+    if (status != noErr || sampleBuffer == NULL || !CMSampleBufferDataIsReady(sampleBuffer)) {
+        if (status != noErr && capturer.encodeErrCount++ < 5) {
+            NSLog(@"[xdesk-mac] vtOutputCallback failed: status=%d", (int)status);
+        }
         return;
     }
 
@@ -131,27 +135,15 @@ static void vtOutputCallback(
     CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
     if (attachments != NULL && CFArrayGetCount(attachments) > 0) {
         CFDictionaryRef dict = (CFDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
-        if (dict != NULL && !CFDictionaryContainsKey(dict, kCMSampleAttachmentKey_NotSync)) {
-            isKeyframe = YES;
-        }
-    }
-
-    NSMutableData *annexB = [NSMutableData dataWithCapacity:65536];
-
-    if (isKeyframe) {
-        CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
-        if (fmt != NULL) {
-            size_t paramCount = 0;
-            CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, NULL);
-            for (size_t i = 0; i < paramCount; i++) {
-                const uint8_t *ps = NULL;
-                size_t psLen = 0;
-                if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, i, &ps, &psLen, NULL, NULL) == noErr && ps != NULL && psLen > 0) {
-                    appendAnnexBStartCode(annexB);
-                    [annexB appendBytes:ps length:psLen];
-                }
+        if (dict != NULL) {
+            // VideoToolbox may set kCMSampleAttachmentKey_NotSync to kCFBooleanFalse on IDR frames.
+            CFBooleanRef notSync = (CFBooleanRef)CFDictionaryGetValue(dict, kCMSampleAttachmentKey_NotSync);
+            if (notSync == NULL || !CFBooleanGetValue(notSync)) {
+                isKeyframe = YES;
             }
         }
+    } else {
+        isKeyframe = YES;
     }
 
     CMBlockBufferRef blockBuf = CMSampleBufferGetDataBuffer(sampleBuffer);
@@ -164,6 +156,10 @@ static void vtOutputCallback(
         return;
     }
 
+    NSMutableData *slices = [NSMutableData dataWithCapacity:totalLen + 64];
+    BOOL hasSPS = NO;
+    BOOL hasPPS = NO;
+    BOOL hasIDR = NO;
     size_t offset = 0;
     while (offset + 4 <= totalLen) {
         uint32_t naluLen = 0;
@@ -173,14 +169,49 @@ static void vtOutputCallback(
         if (naluLen == 0 || offset + naluLen > totalLen) {
             break;
         }
-        appendAnnexBStartCode(annexB);
-        [annexB appendBytes:(dataPtr + offset) length:naluLen];
+        uint8_t naluType = ((const uint8_t *)dataPtr)[offset] & 0x1F;
+        if (naluType == 5) hasIDR = YES;
+        else if (naluType == 7) hasSPS = YES;
+        else if (naluType == 8) hasPPS = YES;
+        appendAnnexBStartCode(slices);
+        [slices appendBytes:(dataPtr + offset) length:naluLen];
         offset += naluLen;
     }
-
-    if (annexB.length > 0) {
-        xdeskOnEncodedH264(capturer.handle, (void *)annexB.bytes, (int)annexB.length, isKeyframe ? 1 : 0);
+    if (slices.length == 0) {
+        return;
     }
+    if (hasIDR) {
+        isKeyframe = YES;
+    }
+
+    NSMutableData *annexB = nil;
+    if (isKeyframe && (!hasSPS || !hasPPS)) {
+        CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
+        if (fmt != NULL) {
+            annexB = [NSMutableData dataWithCapacity:slices.length + 128];
+            size_t paramCount = 0;
+            CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, NULL);
+            for (size_t i = 0; i < paramCount; i++) {
+                const uint8_t *ps = NULL;
+                size_t psLen = 0;
+                if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, i, &ps, &psLen, NULL, NULL) == noErr && ps != NULL && psLen > 0) {
+                    appendAnnexBStartCode(annexB);
+                    [annexB appendBytes:ps length:psLen];
+                }
+            }
+            [annexB appendData:slices];
+        }
+    }
+    if (annexB == nil) {
+        annexB = slices;
+    }
+
+    uint64_t frameNum = ++capturer.encodedFrames;
+    if (frameNum == 1) {
+        NSLog(@"[xdesk-mac] first H.264 frame encoded (%lu bytes, key=%d, idr=%d, sps=%d, pps=%d)",
+              (unsigned long)annexB.length, isKeyframe ? 1 : 0, hasIDR ? 1 : 0, hasSPS ? 1 : 0, hasPPS ? 1 : 0);
+    }
+    xdeskOnEncodedH264(capturer.handle, (void *)annexB.bytes, (int)annexB.length, isKeyframe ? 1 : 0);
 }
 
 @implementation XDeskMacCapturer
@@ -274,6 +305,13 @@ static void vtOutputCallback(
         CFNumberRef kfNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &maxKeyframeInterval);
         VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, kfNum);
         CFRelease(kfNum);
+        double maxKfDur = 2.0;
+        CFNumberRef kfDurNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &maxKfDur);
+        VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, kfDurNum);
+        CFRelease(kfDurNum);
+        CFNumberRef fpsNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &fps);
+        VTSessionSetProperty(session, kVTCompressionPropertyKey_ExpectedFrameRate, fpsNum);
+        CFRelease(fpsNum);
 
         int avgBitrate = bitrateKbps * 1000;
         CFNumberRef brNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &avgBitrate);
@@ -502,7 +540,10 @@ static void vtOutputCallback(
             (__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES
         };
     }
-    VTCompressionSessionEncodeFrame(self.vtSession, pixelBuffer, pts, kCMTimeInvalid, frameProps, NULL, NULL);
+    OSStatus encSt = VTCompressionSessionEncodeFrame(self.vtSession, pixelBuffer, pts, kCMTimeInvalid, frameProps, NULL, NULL);
+    if (encSt != noErr && self.encodeErrCount++ < 5) {
+        NSLog(@"[xdesk-mac] VTCompressionSessionEncodeFrame failed: %d", (int)encSt);
+    }
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {

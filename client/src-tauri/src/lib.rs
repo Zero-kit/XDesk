@@ -363,6 +363,49 @@ async fn open_external_url(url: String) -> Result<bool, String> {
     }
 }
 
+#[tauri::command]
+async fn open_log_dir() -> Result<String, String> {
+    let dir = HostProcessManager::state_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path_str = dir.to_string_lossy().to_string();
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .creation_flags(0x08000000)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(path_str)
+}
+
+#[tauri::command]
+fn read_recent_host_log(max_lines: Option<usize>) -> String {
+    let limit = max_lines.unwrap_or(60).clamp(1, 200);
+    let log_path = HostProcessManager::state_dir().join("host.log");
+    let Ok(content) = std::fs::read_to_string(&log_path) else {
+        return String::new();
+    };
+    let lines: Vec<&str> = content.lines().collect();
+    let start = lines.len().saturating_sub(limit);
+    lines[start..].join("\n")
+}
+
 #[cfg(target_os = "windows")]
 fn align_os_cursor(x: i32, y: i32) {
     use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
@@ -441,7 +484,9 @@ pub fn run() {
             close_current_window,
             check_update,
             install_update,
-            open_external_url
+            open_external_url,
+            open_log_dir,
+            read_recent_host_log
         ])
         .build(tauri::generate_context!())
         .expect("error while building XDesk client")

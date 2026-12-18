@@ -1,0 +1,329 @@
+package viewer
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/pion/interceptor"
+	"github.com/pion/rtcp"
+	"github.com/pion/webrtc/v4"
+)
+
+func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
+	a := s.attempt.Load()
+	active := func() bool { return s.live(a) && s.getMode() == "p2p" }
+	m := &webrtc.MediaEngine{}
+	if err := m.RegisterDefaultCodecs(); err != nil {
+		return err
+	}
+	// Register H265/HEVC explicitly so SDP offer supports both H.265 and H.264.
+	_ = m.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:    webrtc.MimeTypeH265,
+			ClockRate:   90000,
+			SDPFmtpLine: "level-id=120;profile-id=1;tier-flag=0",
+		},
+		PayloadType: 108,
+	}, webrtc.RTPCodecTypeVideo)
+
+	i := &interceptor.Registry{}
+	if err := webrtc.RegisterDefaultInterceptors(m, i); err != nil {
+		return err
+	}
+	api := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(i))
+	rtcCfg := webrtc.Configuration{ICEServers: iceServers}
+	if strings.EqualFold(strings.TrimSpace(s.cfg.TransportMode), "turn") {
+		rtcCfg.ICETransportPolicy = webrtc.ICETransportPolicyRelay
+	}
+	pc, err := api.NewPeerConnection(rtcCfg)
+	if err != nil {
+		return err
+	}
+
+	if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	}); err != nil {
+		_ = pc.Close()
+		return err
+	}
+	if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	}); err != nil {
+		_ = pc.Close()
+		return err
+	}
+
+	orderedFalse := false
+	maxRetrans := uint16(0)
+	inputDC, err := pc.CreateDataChannel("input-rt", &webrtc.DataChannelInit{
+		Ordered:        &orderedFalse,
+		MaxRetransmits: &maxRetrans,
+	})
+	if err != nil {
+		_ = pc.Close()
+		return err
+	}
+	inputDC.OnOpen(func() {
+		if !active() {
+			return
+		}
+		s.inputOpen.Store(true)
+	})
+	inputDC.OnClose(func() {
+		if !active() {
+			return
+		}
+		s.inputOpen.Store(false)
+	})
+
+	ctrlDC, err := pc.CreateDataChannel("ctrl-reliable", nil)
+	if err != nil {
+		_ = pc.Close()
+		return err
+	}
+	ctrlDC.OnOpen(func() {
+		if !active() {
+			return
+		}
+		s.ctrlOpen.Store(true)
+		s.sendCurrentPrefs()
+	})
+	ctrlDC.OnClose(func() {
+		if !active() {
+			return
+		}
+		s.ctrlOpen.Store(false)
+	})
+	ctrlDC.OnMessage(func(msg webrtc.DataChannelMessage) {
+		if !active() {
+			return
+		}
+		s.rxCount.Add(1)
+		s.handleControlText(msg.Data)
+	})
+
+	s.pcMu.Lock()
+	s.earlyICE = nil
+	s.pc = pc
+	s.inputDC = inputDC
+	s.ctrlDC = ctrlDC
+	s.pcMu.Unlock()
+
+	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if !active() {
+			return
+		}
+		if c == nil {
+			return
+		}
+		raw, _ := json.Marshal(c.ToJSON())
+		a.sendRTC(signalingMsg{
+			Type:      "rtc.ice",
+			To:        s.cfg.DeviceID,
+			SessionID: a.id,
+			Payload:   raw,
+		}, s.sendSignaling)
+	})
+
+	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		if !active() {
+			return
+		}
+		switch state {
+		case webrtc.PeerConnectionStateConnected:
+			s.clearP2PTimer()
+			s.connected.Store(true)
+			a.watch.start(time.Now())
+			if s.gotFirstFrame.Load() && s.cb.OnStatus != nil && !s.cfg.WaitForPresentation {
+				s.cb.OnStatus("")
+			}
+		case webrtc.PeerConnectionStateFailed:
+			if s.getMode() == "p2p" {
+				go s.startWSRelay(a)
+			} else {
+				s.reconnectAttempt(a, "连接已中断，正在自动重连...")
+			}
+		case webrtc.PeerConnectionStateDisconnected:
+			time.AfterFunc(3*time.Second, func() {
+				if active() && pc.ConnectionState() == webrtc.PeerConnectionStateDisconnected {
+					s.startWSRelay(a)
+				}
+			})
+			if s.getMode() == "p2p" && s.cb.OnStatus != nil {
+				a.watch.mu.Lock()
+				a.watch.presented = false
+				a.watch.mu.Unlock()
+				s.cb.OnStatus("WebRTC 网络波动，正在重连...")
+			}
+		}
+	})
+
+	pc.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		if !active() {
+			return
+		}
+		if track.Kind() == webrtc.RTPCodecTypeVideo {
+			go s.readVideoTrack(pc, track, active)
+		} else if track.Kind() == webrtc.RTPCodecTypeAudio && strings.EqualFold(track.Codec().MimeType, webrtc.MimeTypeOpus) {
+			go s.readOpus(track, active)
+		}
+	})
+
+	return nil
+}
+
+func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackRemote, active func() bool) {
+	ssrc := uint32(track.SSRC())
+	s.videoSSRC.Store(ssrc)
+
+	mime := strings.ToLower(track.Codec().MimeType)
+	isHEVC := strings.Contains(mime, "h265") || strings.Contains(mime, "hevc")
+	codecLabel := "H.264"
+	if isHEVC {
+		codecLabel = "H.265"
+	}
+	s.modeMu.Lock()
+	s.activeCodec = codecLabel
+	s.modeMu.Unlock()
+
+	_ = pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
+	go func() {
+		t := time.NewTicker(1500 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-t.C:
+				if !active() || s.gotFirstFrame.Load() {
+					return
+				}
+				_ = pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
+			}
+		}
+	}()
+
+	asm := newRTPFrameAssembler(isHEVC, 30*time.Millisecond)
+	var lastPLI time.Time
+
+	for {
+		pkt, _, err := track.ReadRTP()
+		if err != nil {
+			return
+		}
+		if !active() {
+			return
+		}
+		frames, needPLI := asm.Push(pkt, time.Now())
+		if asm.droppedFrames != s.droppedFrames.Load() {
+			s.droppedFrames.Store(asm.droppedFrames)
+		}
+		if needPLI && time.Since(lastPLI) >= 350*time.Millisecond {
+			lastPLI = time.Now()
+			_ = pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
+		}
+		for _, frameCopy := range frames {
+			s.gotFirstFrame.Store(true)
+			s.frameCounter.Add(1)
+			s.byteCounter.Add(int64(len(frameCopy)))
+			s.attempt.Load().watch.packet(time.Now())
+			if !s.cfg.WaitForPresentation {
+				s.presented()
+			}
+			if s.cb.OnVideoFrame != nil {
+				s.cb.OnVideoFrame(frameCopy, codecLabel)
+			}
+		}
+	}
+}
+
+func (s *Session) sendOffer(a *attempt) error {
+	s.pcMu.Lock()
+	if !s.live(a) {
+		s.pcMu.Unlock()
+		return nil
+	}
+	pc := s.pc
+	s.pcMu.Unlock()
+	if pc == nil {
+		return fmt.Errorf("PeerConnection 未初始化")
+	}
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		return err
+	}
+	if err := pc.SetLocalDescription(offer); err != nil {
+		return err
+	}
+	raw, _ := json.Marshal(offer)
+	a.sendRTC(signalingMsg{
+		Type:      "rtc.offer",
+		To:        s.cfg.DeviceID,
+		SessionID: a.id,
+		Payload:   raw,
+	}, s.sendSignaling)
+
+	s.p2pTimerMu.Lock()
+	if s.p2pTimer != nil {
+		s.p2pTimer.Stop()
+	}
+	wait := 5 * time.Second
+	if strings.EqualFold(strings.TrimSpace(s.cfg.TransportMode), "turn") {
+		wait = 8 * time.Second
+	}
+	s.p2pTimer = time.AfterFunc(wait, func() {
+		if s.live(a) && !s.connected.Load() && s.getMode() == "p2p" {
+			go s.startWSRelay(a)
+		}
+	})
+	s.p2pTimerMu.Unlock()
+	return nil
+}
+
+func (s *Session) handleAnswer(payload json.RawMessage) {
+	if len(payload) == 0 {
+		return
+	}
+	var ans webrtc.SessionDescription
+	if json.Unmarshal(payload, &ans) != nil {
+		return
+	}
+	s.pcMu.Lock()
+	pc := s.pc
+	s.pcMu.Unlock()
+	if pc != nil && pc.SetRemoteDescription(ans) == nil {
+		s.pcMu.Lock()
+		if s.pc == pc {
+			for _, c := range s.earlyICE {
+				_ = pc.AddICECandidate(c)
+			}
+			s.earlyICE = nil
+		}
+		s.pcMu.Unlock()
+	}
+}
+
+func (s *Session) handleICE(payload json.RawMessage) {
+	if len(payload) == 0 {
+		return
+	}
+	var cand webrtc.ICECandidateInit
+	if json.Unmarshal(payload, &cand) != nil {
+		return
+	}
+	s.pcMu.Lock()
+	pc := s.pc
+	if pc != nil && pc.RemoteDescription() == nil {
+		if len(s.earlyICE) < 64 {
+			s.earlyICE = append(s.earlyICE, cand)
+		}
+		s.pcMu.Unlock()
+		return
+	}
+	s.pcMu.Unlock()
+	if pc != nil {
+		_ = pc.AddICECandidate(cand)
+	}
+}

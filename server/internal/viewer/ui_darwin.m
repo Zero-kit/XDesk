@@ -352,8 +352,6 @@ static void xdeskVTDecodeCallback(
     }
 }
 
-static void xdeskShowLockToast(BOOL locked);
-
 - (void)setCursorLockState:(BOOL)locked {
     BOOL canLock = locked && self.window && self.window.isKeyWindow && NSApp.isActive;
     if (canLock) {
@@ -366,9 +364,7 @@ static void xdeskShowLockToast(BOOL locked);
             [NSCursor hide];
             self.cursorHidden = YES;
         }
-        if (changed) {
-            xdeskShowLockToast(YES);
-        }
+
     } else {
         BOOL changed = self.cursorLocked;
         if (changed) {
@@ -382,9 +378,7 @@ static void xdeskShowLockToast(BOOL locked);
         if (self.pointerInside && self.window) {
             [self.remoteCursor set];
         }
-        if (changed) {
-            xdeskShowLockToast(NO);
-        }
+
     }
 }
 
@@ -828,8 +822,10 @@ static BOOL sendPasteboardText(void) {
 @property (nonatomic, strong) NSTextField *devLabel;
 @property (nonatomic, strong) NSView *tabPill;
 @property (nonatomic, strong) NSTextField *tabLabel;
+@property (nonatomic, strong) NSView *hudPill;
 @property (nonatomic, strong) NSView *statusDot;
 @property (nonatomic, strong) NSTextField *hudLabel;
+@property (nonatomic, strong) NSTextField *hudChevron;
 @property (nonatomic, strong) NSView *qualityTrack;
 @property (nonatomic, strong) NSView *fpsTrack;
 @property (nonatomic, strong) NSMutableArray<NSButton *> *qualityButtons;
@@ -990,10 +986,27 @@ static void styleToggleButton(NSButton *btn, BOOL active, BOOL dark) {
             ? [NSColor colorWithSRGBRed:0.980 green:0.980 blue:0.980 alpha:1.0]
             : [NSColor colorWithSRGBRed:0.094 green:0.094 blue:0.106 alpha:1.0];
     }
+    if (self.hudPill) {
+        CGColorRef pillBg = dark
+            ? CGColorCreateGenericRGB(0.153, 0.153, 0.165, 1.0) // #27272A
+            : CGColorCreateGenericRGB(1.0, 1.0, 1.0, 1.0);
+        CGColorRef pillBd = dark
+            ? CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.12)
+            : CGColorCreateGenericRGB(0.894, 0.894, 0.906, 1.0);
+        self.hudPill.layer.backgroundColor = pillBg;
+        self.hudPill.layer.borderColor = pillBd;
+        CGColorRelease(pillBg);
+        CGColorRelease(pillBd);
+    }
     if (self.hudLabel) {
         self.hudLabel.textColor = dark
+            ? [NSColor colorWithSRGBRed:0.894 green:0.894 blue:0.906 alpha:1.0]
+            : [NSColor colorWithSRGBRed:0.153 green:0.153 blue:0.165 alpha:1.0];
+    }
+    if (self.hudChevron) {
+        self.hudChevron.textColor = dark
             ? [NSColor colorWithSRGBRed:0.631 green:0.631 blue:0.667 alpha:1.0]
-            : [NSColor colorWithSRGBRed:0.322 green:0.322 blue:0.357 alpha:1.0];
+            : [NSColor colorWithSRGBRed:0.443 green:0.443 blue:0.478 alpha:1.0];
     }
     CGColorRef trackBg = dark
         ? CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.08)
@@ -1026,16 +1039,35 @@ static void styleToggleButton(NSButton *btn, BOOL active, BOOL dark) {
     }
 }
 
+- (void)layoutHudPill {
+    if (!self.hudPill || !self.hudLabel || !self.leftGroup) return;
+    CGFloat pillX = self.hudPill.frame.origin.x;
+    CGFloat maxW = MAX(96.0, self.leftGroup.bounds.size.width - pillX);
+    NSSize fit = [self.hudLabel sizeThatFits:NSMakeSize(MAX(40.0, maxW - 41.0), 16.0)];
+    CGFloat pillW = MIN(maxW, MAX(96.0, ceil(fit.width) + 42.0));
+    self.hudPill.frame = NSMakeRect(pillX, 7.0, pillW, 26.0);
+    self.hudLabel.frame = NSMakeRect(21.0, 5.0, MAX(40.0, pillW - 41.0), 16.0);
+    if (self.hudChevron) {
+        self.hudChevron.frame = NSMakeRect(pillW - 18.0, 5.0, 12.0, 16.0);
+    }
+}
+
+- (void)windowDidResize:(NSNotification *)notification {
+    [self layoutHudPill];
+}
+
 - (void)windowWillEnterFullScreen:(NSNotification *)notification {
     NSRect f = self.leftGroup.frame;
     f.origin.x = 16.0;
     self.leftGroup.frame = f;
+    [self layoutHudPill];
 }
 
 - (void)windowWillExitFullScreen:(NSNotification *)notification {
     NSRect f = self.leftGroup.frame;
     f.origin.x = 78.0;
     self.leftGroup.frame = f;
+    [self layoutHudPill];
 }
 
 - (void)windowDidBecomeKey:(NSNotification *)notification {
@@ -1155,14 +1187,14 @@ static void styleToggleButton(NSButton *btn, BOOL active, BOOL dark) {
     [self.window makeFirstResponder:self.videoView];
 }
 - (void)showTransportMenu:(id)sender {
-    if (!self.transportMenu || !self.hudLabel) return;
+    NSView *anchor = self.hudPill ?: self.hudLabel;
+    if (!self.transportMenu || !anchor) return;
     [self refreshTransportMenuStates];
-    [self.transportMenu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -4) inView:self.hudLabel];
+    [self.transportMenu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -4) inView:anchor];
 }
 - (void)toggleMetrics:(id)sender {
-    BOOL hide = !self.hudLabel.hidden;
-    self.hudLabel.hidden = hide;
-    self.statusDot.hidden = hide;
+    BOOL hide = !self.hudPill.hidden;
+    self.hudPill.hidden = hide;
 }
 - (void)toggleFullscreen:(id)sender {
     [self.window toggleFullScreen:nil];
@@ -1170,21 +1202,6 @@ static void styleToggleButton(NSButton *btn, BOOL active, BOOL dark) {
 @end
 
 static XDeskViewerController *gController = nil;
-static uint64_t gLockToastToken = 0;
-static BOOL gStatusBannerActive = NO;
-
-static void xdeskShowLockToast(BOOL locked) {
-    if (!gController || !gController.statusBanner || !gController.statusLabel) return;
-    if (gStatusBannerActive) return;
-    uint64_t token = ++gLockToastToken;
-    NSString *msg = locked ? @"已锁定视角 · Ctrl+Option+L 退出" : @"已解锁鼠标";
-    gController.statusLabel.stringValue = msg;
-    gController.statusBanner.hidden = NO;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        if (!gController || token != gLockToastToken || gStatusBannerActive) return;
-        gController.statusBanner.hidden = YES;
-    });
-}
 
 static NSTextField *makeHudTextField(NSString *text, CGFloat size, NSColor *color) {
     NSTextField *tf = [NSTextField labelWithString:text];
@@ -1424,31 +1441,50 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         gController.tabPill = tabPill;
         gController.tabLabel = tabLbl;
 
-        CGFloat dotX = tabX + 72.0 + 12.0;
-        NSView *dot = [[NSView alloc] initWithFrame:NSMakeRect(dotX, 16.5, 7, 7)];
+        CGFloat pillX = tabX + 72.0 + 10.0;
+        CGFloat rightW = 600.0;
+        leftGroup.frame = NSMakeRect(78, 0, rect.size.width - rightW - 98, titleBarH);
+        leftGroup.autoresizingMask = NSViewWidthSizable;
+
+        NSView *hudPill = [[NSView alloc] initWithFrame:NSMakeRect(pillX, 7, 120, 26)];
+        hudPill.wantsLayer = YES;
+        hudPill.layer.cornerRadius = 6.0;
+        hudPill.layer.borderWidth = 1.0;
+        hudPill.toolTip = @"点击实时切换连接模式（自动 / TURN 中继 / WS 中转）";
+        [hudPill addGestureRecognizer:[[NSClickGestureRecognizer alloc] initWithTarget:gController action:@selector(showTransportMenu:)]];
+
+        NSView *dot = [[NSView alloc] initWithFrame:NSMakeRect(8, 9.5, 7, 7)];
         dot.wantsLayer = YES;
         CGColorRef dotColor = CGColorCreateGenericRGB(0.55, 0.55, 0.55, 1.0);
         dot.layer.backgroundColor = dotColor;
         CGColorRelease(dotColor);
         dot.layer.cornerRadius = 3.5;
-        [leftGroup addSubview:dot];
+        [hudPill addSubview:dot];
         gController.statusDot = dot;
 
         NSTextField *hudLabel = makeHudTextField(@"连接中...", 11.0, [NSColor secondaryLabelColor]);
-        hudLabel.frame = NSMakeRect(dotX + 12.0, 12, 250, 16);
-        hudLabel.toolTip = @"点击实时切换连接模式（自动 / TURN 中继 / WS 中转）";
-        [hudLabel addGestureRecognizer:[[NSClickGestureRecognizer alloc] initWithTarget:gController action:@selector(showTransportMenu:)]];
-        [leftGroup addSubview:hudLabel];
+        hudLabel.frame = NSMakeRect(21, 5, 80, 16);
+        hudLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [hudPill addSubview:hudLabel];
         gController.hudLabel = hudLabel;
+
+        NSTextField *hudChevron = [NSTextField labelWithString:@"▾"];
+        hudChevron.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
+        hudChevron.alignment = NSTextAlignmentCenter;
+        hudChevron.bordered = NO;
+        hudChevron.editable = NO;
+        hudChevron.selectable = NO;
+        hudChevron.backgroundColor = [NSColor clearColor];
+        hudChevron.frame = NSMakeRect(102, 5, 12, 16);
+        [hudPill addSubview:hudChevron];
+        gController.hudChevron = hudChevron;
+
+        gController.hudPill = hudPill;
+        [leftGroup addSubview:hudPill];
+        [gController layoutHudPill];
         [titleBar addSubview:leftGroup];
 
         // Right group: quality segmented pill + FPS segmented pill + actions
-        CGFloat rightW = 600.0;
-        leftGroup.frame = NSMakeRect(78, 0, rect.size.width - rightW - 98, titleBarH);
-        leftGroup.autoresizingMask = NSViewWidthSizable;
-        hudLabel.frame = NSMakeRect(dotX + 12, 12, leftGroup.frame.size.width - dotX - 12, 16);
-        hudLabel.autoresizingMask = NSViewWidthSizable;
-        hudLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         NSView *rightGroup = [[NSView alloc] initWithFrame:NSMakeRect(rect.size.width - rightW - 12.0, 0, rightW, titleBarH)];
         rightGroup.autoresizingMask = NSViewMinXMargin;
         gController.rightGroup = rightGroup;
@@ -1539,13 +1575,11 @@ void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {
         if (!gController) return;
         if (stStr != nil) {
             if (stStr.length == 0) {
-                gStatusBannerActive = NO;
                 gController.statusBanner.hidden = YES;
             } else {
-                gStatusBannerActive = YES;
-                gLockToastToken++;
                 gController.hudLabel.stringValue = @"—";
                 gController.hudLabel.toolTip = nil;
+                [gController layoutHudPill];
                 gController.statusDot.layer.backgroundColor = NSColor.systemGrayColor.CGColor;
                 gController.statusLabel.stringValue = stStr;
                 gController.statusBanner.hidden = NO;
@@ -1555,8 +1589,13 @@ void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {
             if (gController.soundButton.tag) {
                 gController.soundButton.toolTip = xdesk_played_audio() ? @"正在播放远端声音（点击静音）" : @"已开启，等待远端音频";
             }
-            gController.hudLabel.stringValue = hdStr;
-            gController.hudLabel.toolTip = hdStr;
+            NSString *displayHud = hdStr;
+            if (gController.videoView && gController.videoView.videoWidth > 0 && gController.videoView.videoHeight > 0) {
+                displayHud = [NSString stringWithFormat:@"%@ · %d×%d", hdStr, gController.videoView.videoWidth, gController.videoView.videoHeight];
+            }
+            gController.hudLabel.stringValue = displayHud;
+            gController.hudPill.toolTip = [displayHud stringByAppendingString:@"\n点击切换连接模式（自动 / TURN 中继 / WS 中转）"];
+            [gController layoutHudPill];
             gController.statusDot.layer.backgroundColor = NSColor.systemGreenColor.CGColor;
         }
     });

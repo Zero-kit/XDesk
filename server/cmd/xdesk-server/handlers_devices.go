@@ -1,0 +1,166 @@
+package main
+
+import (
+	"errors"
+	"net"
+	"net/http"
+	"strings"
+
+	"xdesk/server/internal/auth"
+	"xdesk/server/internal/store"
+)
+
+func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.FromContext(r.Context())
+	devices, err := s.store.ListDevices(claims.UserID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "db_error")
+		return
+	}
+	for i := range devices {
+		devices[i].Online = s.hub.IsHostOnline(claims.UserID, devices[i].ID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"devices": devices})
+}
+
+func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.FromContext(r.Context())
+	var req struct {
+		ID                 string `json:"id"`
+		Name               string `json:"name"`
+		OS                 string `json:"os"`
+		GPU                string `json:"gpu"`
+		Resolution         string `json:"resolution"`
+		RefreshRate        int    `json:"refresh_rate"`
+		Codecs             string `json:"codecs"`
+		AllowRemoteControl *bool  `json:"allow_remote_control"`
+		MACAddress         string `json:"mac_address"`
+		LANIP              string `json:"lan_ip"`
+		Version            string `json:"version"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_json")
+		return
+	}
+	if strings.TrimSpace(req.ID) == "" {
+		req.ID = auth.RandomID("dev")
+	}
+	if strings.TrimSpace(req.Name) == "" {
+		req.Name = "未命名设备"
+	}
+	devID := strings.TrimSpace(req.ID)
+	allow := true
+	if req.AllowRemoteControl != nil {
+		allow = *req.AllowRemoteControl
+	} else if existing, gerr := s.store.GetDevice(claims.UserID, devID); gerr == nil {
+		// Preserve existing remote-control preference when caller omits the field.
+		allow = existing.AllowRemoteControl
+	}
+	lanIP := strings.TrimSpace(req.LANIP)
+	if net.ParseIP(lanIP) == nil {
+		lanIP = ""
+	}
+	dev, err := s.store.UpsertDevice(store.Device{
+		ID:                 devID,
+		UserID:             claims.UserID,
+		Name:               strings.TrimSpace(req.Name),
+		OS:                 req.OS,
+		GPU:                req.GPU,
+		Resolution:         req.Resolution,
+		RefreshRate:        req.RefreshRate,
+		Codecs:             req.Codecs,
+		AllowRemoteControl: allow,
+		MACAddress:         req.MACAddress,
+		LANIP:              lanIP,
+		Version:            strings.TrimSpace(req.Version),
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrForbidden) {
+			writeErr(w, http.StatusForbidden, "device_owned_by_another_account")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "db_error")
+		return
+	}
+	dev.Online = s.hub.IsHostOnline(claims.UserID, dev.ID)
+	s.hub.BroadcastDeviceUpdate(claims.UserID, dev.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"device": dev})
+}
+
+func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.FromContext(r.Context())
+	deviceID := r.PathValue("id")
+	var req struct {
+		Name               *string `json:"name"`
+		AllowRemoteControl *bool   `json:"allow_remote_control"`
+		Resolution         *string `json:"resolution"`
+		RefreshRate        *int    `json:"refresh_rate"`
+		GPU                *string `json:"gpu"`
+		Codecs             *string `json:"codecs"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_json")
+		return
+	}
+	dev, err := s.store.UpdateDevice(claims.UserID, deviceID, store.DevicePatch{
+		Name:               req.Name,
+		AllowRemoteControl: req.AllowRemoteControl,
+		Resolution:         req.Resolution,
+		RefreshRate:        req.RefreshRate,
+		GPU:                req.GPU,
+		Codecs:             req.Codecs,
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "device_not_found")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "db_error")
+		return
+	}
+	dev.Online = s.hub.IsHostOnline(claims.UserID, dev.ID)
+	s.hub.BroadcastDeviceUpdate(claims.UserID, dev.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"device": dev})
+}
+
+func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.FromContext(r.Context())
+	deviceID := r.PathValue("id")
+	if err := s.store.DeleteDevice(claims.UserID, deviceID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "device_not_found")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "db_error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleWakeDevice(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.FromContext(r.Context())
+	deviceID := r.PathValue("id")
+	dev, err := s.store.GetDevice(claims.UserID, deviceID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "device_not_found")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "db_error")
+		return
+	}
+	mac := strings.TrimSpace(dev.MACAddress)
+	if mac == "" {
+		writeErr(w, http.StatusBadRequest, "device_mac_unavailable")
+		return
+	}
+	relayed := s.hub.SendWakeToOnlineHosts(claims.UserID, dev.ID, mac)
+	if relayed == 0 {
+		writeErr(w, http.StatusBadRequest, "no_online_relay_host")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"relayed_hosts": relayed,
+	})
+}

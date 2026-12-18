@@ -27,6 +27,7 @@ import {
   saveLocalHostFallback,
 } from "./lib/prefs";
 import { applyTheme, getSavedTheme, ThemeMode } from "./lib/theme";
+import { APP_VERSION } from "./lib/updater";
 import { AccountPage } from "./pages/AccountPage";
 import { DevicesPage } from "./pages/DevicesPage";
 import { LocalHostPage } from "./pages/LocalHostPage";
@@ -156,6 +157,7 @@ export function App() {
           id: localDeviceId,
           name: localName,
           os: devInfo?.os,
+          version: APP_VERSION,
           allow_remote_control: hostConfig.allow_remote_control,
         });
         await refreshDevices();
@@ -376,22 +378,38 @@ export function App() {
       health={health}
       hostRunning={hostConfig.allow_remote_control}
     >
-      {activeTab === "devices" && (
-        <DevicesPage
-          mode={mode}
-          devices={devices}
-          localDeviceId={localDeviceId}
-          onRefresh={refreshDevices}
-          onConnect={handleConnectDevice}
-        />
-      )}
-      {activeTab === "stream-input" && (
-        <StreamInputPage mode={mode} prefs={prefs} onChange={handlePrefsChange} />
-      )}
-      {activeTab === "local-host" && mode === "desktop" && (
-        <LocalHostPage config={hostConfig} onChange={handleHostConfigChange} />
-      )}
-      {activeTab === "account" && <AccountPage user={user} onLogout={handleLogout} />}
+      <div key={activeTab} className="animate-page-enter">
+        {activeTab === "devices" && (
+          <DevicesPage
+            mode={mode}
+            devices={devices}
+            localDeviceId={localDeviceId}
+            serverVersion={health?.version}
+            onRefresh={refreshDevices}
+            onConnect={handleConnectDevice}
+          />
+        )}
+        {activeTab === "stream-input" && (
+          <StreamInputPage mode={mode} prefs={prefs} onChange={handlePrefsChange} />
+        )}
+        {activeTab === "local-host" && mode === "desktop" && (
+          <LocalHostPage config={hostConfig} onChange={handleHostConfigChange} />
+        )}
+        {activeTab === "account" && (
+          <AccountPage
+            user={user}
+            serverVersion={health?.version}
+            onIceConfigUpdated={() => {
+              void fetchICE()
+                .then((res) => {
+                  if (res.ice_servers?.length) setIceServers(res.ice_servers);
+                })
+                .catch(() => {});
+            }}
+            onLogout={handleLogout}
+          />
+        )}
+      </div>
     </AppShell>
   );
 }

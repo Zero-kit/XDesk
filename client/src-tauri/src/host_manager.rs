@@ -58,7 +58,7 @@ impl HostProcessManager {
         None
     }
 
-    fn state_dir() -> PathBuf {
+    pub fn state_dir() -> PathBuf {
         std::env::var_os("APPDATA")
             .or_else(|| std::env::var_os("HOME"))
             .map(PathBuf::from)

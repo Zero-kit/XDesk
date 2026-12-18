@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { ExternalLink, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
+import { ClipboardCopy, ExternalLink, FolderOpen, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Card, SegmentedControl, SettingRow, Switch } from "../components/ui";
-import { invokeTauri } from "../lib/platform";
+import { getServerBaseUrl, invokeTauri } from "../lib/platform";
 import { LocalHostConfig } from "../lib/prefs";
+import { APP_VERSION } from "../lib/updater";
 
 interface LocalHostPageProps {
   config: LocalHostConfig;
@@ -18,6 +19,7 @@ interface MacPermissions {
 export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
   const windowsHost = /windows/i.test(navigator.userAgent);
   const [perms, setPerms] = useState<MacPermissions | null>(null);
+  const [diagMsg, setDiagMsg] = useState("");
 
   const refreshPerms = useCallback(async () => {
     const res = await invokeTauri<MacPermissions>("get_macos_permissions");
@@ -299,6 +301,7 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
         <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
           {windowsHost && (
             <SettingRow
+              wideControl
               title="视频编码偏好"
               description={config.encoder === "native"
                 ? "视频仅使用 Windows 原生 GPU 硬编，系统声音通过 WASAPI 采集，无需 FFmpeg。"
@@ -329,13 +332,77 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                 onChange={(v) => update("input_injection", v)}
                 options={[
                   { value: "sendinput", label: "SendInput（默认）" },
-                  { value: "virtual_hid", label: "虚拟 HID 驱动" },
-                  { value: "hardware_hid", label: "硬件 HID" },
+                  { value: "virtual_hid", label: "虚拟 HID 驱动", disabled: true },
+                  { value: "hardware_hid", label: "硬件 HID", disabled: true },
                 ]}
               />
             }
           />
         </div>
+      </Card>
+
+      {/* Card 4: 日志与故障诊断 */}
+      <Card className="flex flex-col gap-4">
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-[15px] font-semibold">日志与故障诊断</h2>
+            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+              遇到黑屏、硬编回退或权限异常时，可快速查看 host.log 或复制诊断摘要
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                void invokeTauri<string>("open_log_dir").then((dir) => {
+                  if (dir) {
+                    setDiagMsg(`已打开 ${dir}`);
+                    window.setTimeout(() => setDiagMsg(""), 3000);
+                  }
+                });
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-light-border dark:border-dark-border text-[12px] font-medium hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle active:scale-[0.98]"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              打开日志目录
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void (async () => {
+                  const [devInfo, recentLog] = await Promise.all([
+                    invokeTauri<{ hostname: string; os: string; arch: string }>("get_device_info"),
+                    invokeTauri<string>("read_recent_host_log", { maxLines: 60 }),
+                  ]);
+                  const report = [
+                    `XDesk v${APP_VERSION}`,
+                    `Server: ${getServerBaseUrl()}`,
+                    `Host: ${devInfo ? `${devInfo.hostname} (${devInfo.os}/${devInfo.arch})` : navigator.userAgent}`,
+                    `Config: encoder=${config.encoder}, allow_remote=${config.allow_remote_control}, virtual_display=${config.virtual_display}`,
+                    "--- host.log (tail 60) ---",
+                    recentLog || "(empty)",
+                  ].join("\n");
+                  try {
+                    await navigator.clipboard.writeText(report);
+                    setDiagMsg("已复制诊断信息到剪贴板");
+                  } catch {
+                    setDiagMsg("复制失败，请点击「打开日志目录」直接查看 host.log");
+                  }
+                  window.setTimeout(() => setDiagMsg(""), 3000);
+                })();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12px] font-medium hover:opacity-90 active:scale-[0.98]"
+            >
+              <ClipboardCopy className="w-3.5 h-3.5" />
+              复制诊断信息
+            </button>
+          </div>
+        </header>
+        {diagMsg && (
+          <p className="text-[12px] font-mono text-light-muted-text dark:text-dark-muted-text animate-panel-enter">
+            {diagMsg}
+          </p>
+        )}
       </Card>
     </div>
   );

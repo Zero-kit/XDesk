@@ -3,7 +3,6 @@
 package viewer
 
 import (
-	"fmt"
 	"runtime"
 	"strings"
 	"sync"
@@ -42,12 +41,9 @@ var (
 	procClipCursor              = user32DLL.NewProc("ClipCursor")
 	procClientToScreen          = user32DLL.NewProc("ClientToScreen")
 	procGetKeyState             = user32DLL.NewProc("GetKeyState")
-	procCreateMenu              = user32DLL.NewProc("CreateMenu")
 	procCreatePopupMenu         = user32DLL.NewProc("CreatePopupMenu")
 	procAppendMenuW             = user32DLL.NewProc("AppendMenuW")
-	procSetMenu                 = user32DLL.NewProc("SetMenu")
 	procCheckMenuItem           = user32DLL.NewProc("CheckMenuItem")
-	procDrawMenuBar             = user32DLL.NewProc("DrawMenuBar")
 	procGetWindowLongPtrW       = user32DLL.NewProc("GetWindowLongPtrW")
 	procSetWindowLongPtrW       = user32DLL.NewProc("SetWindowLongPtrW")
 	procSetWindowPos            = user32DLL.NewProc("SetWindowPos")
@@ -64,6 +60,7 @@ var (
 
 const (
 	wsOverlappedWindow = 0x00CF0000
+	wsClipChildren     = 0x02000000
 	wsVisible          = 0x10000000
 	wsPopup            = 0x80000000
 
@@ -95,7 +92,6 @@ const (
 	wmAppStop       = 0x8003
 
 	mfString    = 0x0000
-	mfPopup     = 0x0010
 	mfSeparator = 0x0800
 	mfChecked   = 0x0008
 	mfUnchecked = 0x0000
@@ -103,7 +99,7 @@ const (
 	cfUnicodeText = 13
 	gmemMoveable  = 0x0002
 
-	// Menu command IDs
+	// Command IDs
 	cmdQualEco      = 1001
 	cmdQualBalanced = 1002
 	cmdQualOriginal = 1003
@@ -198,7 +194,10 @@ type winUIState struct {
 	sess         *Session
 	renderer     *winRenderer
 	hwnd         uintptr
-	menuBar      uintptr
+	videoHwnd    uintptr
+	barItems     []barItem
+	hoverBarID   int
+	trackingBar  bool
 	baseTitle    string
 	statusText   string
 	statsText    string
@@ -222,8 +221,9 @@ var (
 		transport:   "auto",
 		cursorShape: "default",
 	}
-	winWndProcOnce sync.Once
-	winWndProcCB   uintptr
+	winWndProcOnce  sync.Once
+	winWndProcCB    uintptr
+	winVidWndProcCB uintptr
 )
 
 func utf16Ptr(s string) *uint16 {
@@ -328,6 +328,37 @@ func StopNativeUI() {
 	}
 }
 
+func layoutWinChildren(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	winUI.mu.Lock()
+	vhwnd := winUI.videoHwnd
+	r := winUI.renderer
+	fs := winUI.fullscreen
+	winUI.mu.Unlock()
+
+	var rc winRect
+	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	cw := rc.Right - rc.Left
+	ch := rc.Bottom - rc.Top
+	barH := winToolbarHeight(hwnd, fs)
+	vh := ch - barH
+	if vh < 1 {
+		vh = 1
+	}
+	if vhwnd != 0 {
+		procMoveWindow.Call(vhwnd, 0, uintptr(barH), uintptr(cw), uintptr(vh), 1)
+	}
+	if r != nil && cw > 0 && vh > 0 {
+		r.setSize(uint32(cw), uint32(vh))
+	}
+	if barH > 0 {
+		barRC := winRect{Left: 0, Top: 0, Right: cw, Bottom: barH}
+		procInvalidateRect.Call(hwnd, uintptr(unsafe.Pointer(&barRC)), 0)
+	}
+}
+
 func RunNativeUI(title string, s *Session) {
 	if s == nil {
 		return
@@ -360,8 +391,10 @@ func RunNativeUI(title string, s *Session) {
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	className := utf16Ptr("XDeskNativeViewerWindow")
+	vidClassName := utf16Ptr("XDeskNativeViewerVideo")
 	winWndProcOnce.Do(func() {
 		winWndProcCB = syscall.NewCallback(winViewerWndProc)
+		winVidWndProcCB = syscall.NewCallback(winVideoWndProc)
 	})
 	arrowCursor, _, _ := procLoadCursorW.Call(0, 32512) // IDC_ARROW
 
@@ -375,11 +408,19 @@ func RunNativeUI(title string, s *Session) {
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
-	menuBar := buildWinMenuBar()
+	vwc := wndClassExW{
+		Size:      uint32(unsafe.Sizeof(wndClassExW{})),
+		Style:     0x0003,
+		WndProc:   winVidWndProcCB,
+		Instance:  hInst,
+		Cursor:    arrowCursor,
+		ClassName: vidClassName,
+	}
+	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&vwc)))
 
 	sw, _, _ := procGetSystemMetrics.Call(0) // SM_CXSCREEN
 	sh, _, _ := procGetSystemMetrics.Call(1) // SM_CYSCREEN
-	winW, winH := int32(1280), int32(800)
+	winW, winH := int32(1280), int32(840)
 	posX := (int32(sw) - winW) / 2
 	posY := (int32(sh) - winH) / 2
 	if posX < 20 {
@@ -393,31 +434,55 @@ func RunNativeUI(title string, s *Session) {
 		0,
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(utf16Ptr(title))),
-		wsOverlappedWindow|wsVisible,
+		wsOverlappedWindow|wsClipChildren|wsVisible,
 		uintptr(posX), uintptr(posY), uintptr(winW), uintptr(winH),
-		0, menuBar, hInst, 0,
+		0, 0, hInst, 0,
 	)
 	if hwnd == 0 {
 		return
 	}
-
-	// Register Raw Input for 1:1 relative mouse in 3D games.
-	rid := rawInputDevice{UsagePage: 0x01, Usage: 0x02, Flags: 0, Target: hwnd}
-	procRegisterRawInputDevices.Call(uintptr(unsafe.Pointer(&rid)), 1, unsafe.Sizeof(rid))
+	enableWinDarkTitleBar(hwnd)
+	// Force WM_NCCALCSIZE before measuring client area for the video child window.
+	procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, 0x0001|0x0002|0x0004|0x0020) // SWP_NOSIZE|SWP_NOMOVE|SWP_NOZORDER|SWP_FRAMECHANGED
 
 	var rc winRect
 	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-	renderer := newWinRenderer(hwnd, s, uint32(rc.Right-rc.Left), uint32(rc.Bottom-rc.Top))
+	barH := winToolbarHeight(hwnd, false)
+	vw := rc.Right - rc.Left
+	vh := rc.Bottom - rc.Top - barH
+	if vh < 1 {
+		vh = 1
+	}
+
+	videoHwnd, _, _ := procCreateWindowExW.Call(
+		0,
+		uintptr(unsafe.Pointer(vidClassName)),
+		0,
+		wsChild|wsVisible,
+		0, uintptr(barH), uintptr(vw), uintptr(vh),
+		hwnd, 0, hInst, 0,
+	)
+	if videoHwnd == 0 {
+		procDestroyWindow.Call(hwnd)
+		return
+	}
+
+	// Register Raw Input on main window for 1:1 relative mouse in 3D games.
+	rid := rawInputDevice{UsagePage: 0x01, Usage: 0x02, Flags: 0, Target: hwnd}
+	procRegisterRawInputDevices.Call(uintptr(unsafe.Pointer(&rid)), 1, unsafe.Sizeof(rid))
+
+	renderer := newWinRenderer(videoHwnd, s, uint32(vw), uint32(vh))
 
 	winUI.mu.Lock()
 	winUI.hwnd = hwnd
-	winUI.menuBar = menuBar
+	winUI.videoHwnd = videoHwnd
 	winUI.renderer = renderer
 	winUI.mu.Unlock()
 
-	refreshWinTitleAndMenus()
+	refreshWinTitleAndBar()
 	procShowWindow.Call(hwnd, 5) // SW_SHOW
 	procUpdateWindow.Call(hwnd)
+	procSetFocus.Call(hwnd)
 
 	var msg winMsg
 	for {
@@ -431,54 +496,13 @@ func RunNativeUI(title string, s *Session) {
 
 	winUI.mu.Lock()
 	winUI.hwnd = 0
+	winUI.videoHwnd = 0
 	winUI.renderer = nil
 	winUI.mu.Unlock()
 
 	renderer.stop()
 	stopWinAudioLoop()
 	s.Close()
-}
-
-func buildWinMenuBar() uintptr {
-	bar, _, _ := procCreateMenu.Call()
-
-	qualMenu, _, _ := procCreatePopupMenu.Call()
-	procAppendMenuW.Call(qualMenu, mfString, cmdQualEco, uintptr(unsafe.Pointer(utf16Ptr("省流"))))
-	procAppendMenuW.Call(qualMenu, mfString, cmdQualBalanced, uintptr(unsafe.Pointer(utf16Ptr("均衡"))))
-	procAppendMenuW.Call(qualMenu, mfString, cmdQualOriginal, uintptr(unsafe.Pointer(utf16Ptr("原画"))))
-	procAppendMenuW.Call(bar, mfPopup, qualMenu, uintptr(unsafe.Pointer(utf16Ptr("画质"))))
-
-	fpsMenu, _, _ := procCreatePopupMenu.Call()
-	procAppendMenuW.Call(fpsMenu, mfString, cmdFPS60, uintptr(unsafe.Pointer(utf16Ptr("60 FPS"))))
-	procAppendMenuW.Call(fpsMenu, mfString, cmdFPS120, uintptr(unsafe.Pointer(utf16Ptr("120 FPS"))))
-	procAppendMenuW.Call(fpsMenu, mfString, cmdFPS144, uintptr(unsafe.Pointer(utf16Ptr("144 FPS"))))
-	procAppendMenuW.Call(bar, mfPopup, fpsMenu, uintptr(unsafe.Pointer(utf16Ptr("帧率"))))
-
-	transMenu, _, _ := procCreatePopupMenu.Call()
-	procAppendMenuW.Call(transMenu, mfString, cmdTransAuto, uintptr(unsafe.Pointer(utf16Ptr("自动 (优先直连)"))))
-	procAppendMenuW.Call(transMenu, mfString, cmdTransTurn, uintptr(unsafe.Pointer(utf16Ptr("TURN 中继 (UDP)"))))
-	procAppendMenuW.Call(transMenu, mfString, cmdTransWS, uintptr(unsafe.Pointer(utf16Ptr("WS 中转 (单端口)"))))
-	procAppendMenuW.Call(bar, mfPopup, transMenu, uintptr(unsafe.Pointer(utf16Ptr("连接模式"))))
-
-	dispMenu, _, _ := procCreatePopupMenu.Call()
-	procAppendMenuW.Call(dispMenu, mfString, cmdNextDisplay, uintptr(unsafe.Pointer(utf16Ptr("切换下一个显示器"))))
-	procAppendMenuW.Call(bar, mfPopup, dispMenu, uintptr(unsafe.Pointer(utf16Ptr("显示器"))))
-
-	actMenu, _, _ := procCreatePopupMenu.Call()
-	procAppendMenuW.Call(actMenu, mfString, cmdToggleAudio, uintptr(unsafe.Pointer(utf16Ptr("开启远端声音"))))
-	procAppendMenuW.Call(actMenu, mfString, cmdSyncClip, uintptr(unsafe.Pointer(utf16Ptr("发送本地剪贴板"))))
-	procAppendMenuW.Call(actMenu, mfString, cmdToggleLock, uintptr(unsafe.Pointer(utf16Ptr("锁定/解锁鼠标 (Ctrl+Alt+L)"))))
-	procAppendMenuW.Call(actMenu, mfString, cmdFullscreen, uintptr(unsafe.Pointer(utf16Ptr("切换全屏 (F11)"))))
-	procAppendMenuW.Call(actMenu, mfSeparator, 0, 0)
-	procAppendMenuW.Call(actMenu, mfString, cmdCAD, uintptr(unsafe.Pointer(utf16Ptr("发送 Ctrl+Alt+Del"))))
-	procAppendMenuW.Call(actMenu, mfString, cmdCSE, uintptr(unsafe.Pointer(utf16Ptr("发送 Ctrl+Shift+Esc (任务管理器)"))))
-	procAppendMenuW.Call(actMenu, mfString, cmdWinD, uintptr(unsafe.Pointer(utf16Ptr("发送 Win+D (显示桌面)"))))
-	procAppendMenuW.Call(actMenu, mfString, cmdAltTab, uintptr(unsafe.Pointer(utf16Ptr("发送 Alt+Tab (切换窗口)"))))
-	procAppendMenuW.Call(actMenu, mfSeparator, 0, 0)
-	procAppendMenuW.Call(actMenu, mfString, cmdDisconnect, uintptr(unsafe.Pointer(utf16Ptr("断开并关闭"))))
-	procAppendMenuW.Call(bar, mfPopup, actMenu, uintptr(unsafe.Pointer(utf16Ptr("操作"))))
-
-	return bar
 }
 
 func checkMenu(menu uintptr, id uintptr, checked bool) {
@@ -489,48 +513,24 @@ func checkMenu(menu uintptr, id uintptr, checked bool) {
 	procCheckMenuItem.Call(menu, id, flag)
 }
 
-func refreshWinTitleAndMenus() {
+func refreshWinTitleAndBar() {
 	winUI.mu.Lock()
 	hwnd := winUI.hwnd
-	menu := winUI.menuBar
 	base := winUI.baseTitle
-	status := winUI.statusText
-	stats := winUI.statsText
-	disp := winUI.displayName
-	q := winUI.quality
-	fps := winUI.fps
-	tr := winUI.transport
-	audioOn := winUI.audioOn
-	locked := winUI.cursorLocked
+	fs := winUI.fullscreen
 	winUI.mu.Unlock()
 
 	if hwnd == 0 {
 		return
 	}
-	title := base
-	if disp != "" {
-		title += " [" + disp + "]"
-	}
-	if status != "" {
-		title += " — " + status
-	} else if stats != "" {
-		title += " — " + stats
-	}
-	procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(utf16Ptr(title))))
+	procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(utf16Ptr(base))))
 
-	if menu != 0 {
-		checkMenu(menu, cmdQualEco, q == "eco")
-		checkMenu(menu, cmdQualBalanced, q == "balanced")
-		checkMenu(menu, cmdQualOriginal, q == "original")
-		checkMenu(menu, cmdFPS60, fps == 60)
-		checkMenu(menu, cmdFPS120, fps == 120)
-		checkMenu(menu, cmdFPS144, fps == 144)
-		checkMenu(menu, cmdTransAuto, tr == "auto")
-		checkMenu(menu, cmdTransTurn, tr == "turn")
-		checkMenu(menu, cmdTransWS, tr == "ws-relay")
-		checkMenu(menu, cmdToggleAudio, audioOn)
-		checkMenu(menu, cmdToggleLock, locked)
-		procDrawMenuBar.Call(hwnd)
+	barH := winToolbarHeight(hwnd, fs)
+	if barH > 0 {
+		var rc winRect
+		procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+		barRC := winRect{Left: 0, Top: 0, Right: rc.Right - rc.Left, Bottom: barH}
+		procInvalidateRect.Call(hwnd, uintptr(unsafe.Pointer(&barRC)), 0)
 	}
 }
 
@@ -541,15 +541,20 @@ func applyWinCursorLock(hwnd uintptr, lock bool) {
 		return
 	}
 	winUI.cursorLocked = lock
+	vhwnd := winUI.videoHwnd
 	winUI.mu.Unlock()
 
+	target := vhwnd
+	if target == 0 {
+		target = hwnd
+	}
 	if lock {
 		var rc winRect
-		procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+		procGetClientRect.Call(target, uintptr(unsafe.Pointer(&rc)))
 		tl := winPoint{X: rc.Left, Y: rc.Top}
 		br := winPoint{X: rc.Right, Y: rc.Bottom}
-		procClientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&tl)))
-		procClientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&br)))
+		procClientToScreen.Call(target, uintptr(unsafe.Pointer(&tl)))
+		procClientToScreen.Call(target, uintptr(unsafe.Pointer(&br)))
 		clip := winRect{Left: tl.X, Top: tl.Y, Right: br.X, Bottom: br.Y}
 		procClipCursor.Call(uintptr(unsafe.Pointer(&clip)))
 		if !winUI.cursorHidden {
@@ -563,14 +568,13 @@ func applyWinCursorLock(hwnd uintptr, lock bool) {
 			winUI.cursorHidden = false
 		}
 	}
-	refreshWinTitleAndMenus()
+	refreshWinTitleAndBar()
 }
 
 func toggleWinFullscreen(hwnd uintptr) {
 	winUI.mu.Lock()
 	fs := !winUI.fullscreen
 	winUI.fullscreen = fs
-	menu := winUI.menuBar
 	winUI.mu.Unlock()
 
 	gwlStyle := int32(-16)
@@ -588,8 +592,7 @@ func toggleWinFullscreen(hwnd uintptr) {
 		mi.Size = uint32(unsafe.Sizeof(mi))
 		procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi)))
 
-		procSetMenu.Call(hwnd, 0)
-		procSetWindowLongPtrW.Call(hwnd, uintptr(gwlStyle), (style &^ wsOverlappedWindow) | wsPopup | wsVisible)
+		procSetWindowLongPtrW.Call(hwnd, uintptr(gwlStyle), (style&^wsOverlappedWindow)|wsPopup|wsVisible)
 		procSetWindowPos.Call(
 			hwnd, 0,
 			uintptr(mi.Monitor.Left), uintptr(mi.Monitor.Top),
@@ -604,7 +607,6 @@ func toggleWinFullscreen(hwnd uintptr) {
 		if style == 0 {
 			style = wsOverlappedWindow | wsVisible
 		}
-		procSetMenu.Call(hwnd, menu)
 		procSetWindowLongPtrW.Call(hwnd, uintptr(gwlStyle), style)
 		procSetWindowPos.Call(
 			hwnd, 0,
@@ -613,11 +615,12 @@ func toggleWinFullscreen(hwnd uintptr) {
 			0x0020|0x0040,
 		)
 	}
+	layoutWinChildren(hwnd)
 }
 
-func normalizedWinMouse(hwnd uintptr, lParam uintptr) (float64, float64) {
+func normalizedWinMouse(videoHwnd uintptr, lParam uintptr) (float64, float64) {
 	var rc winRect
-	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	procGetClientRect.Call(videoHwnd, uintptr(unsafe.Pointer(&rc)))
 	cw := float64(rc.Right - rc.Left)
 	ch := float64(rc.Bottom - rc.Top)
 	if cw <= 0 || ch <= 0 {
@@ -758,19 +761,19 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		winUI.mu.Lock()
 		winUI.transport = "auto"
 		winUI.mu.Unlock()
-		refreshWinTitleAndMenus()
+		refreshWinTitleAndBar()
 		go s.SetTransportMode("auto")
 	case cmdTransTurn:
 		winUI.mu.Lock()
 		winUI.transport = "turn"
 		winUI.mu.Unlock()
-		refreshWinTitleAndMenus()
+		refreshWinTitleAndBar()
 		go s.SetTransportMode("turn")
 	case cmdTransWS:
 		winUI.mu.Lock()
 		winUI.transport = "ws-relay"
 		winUI.mu.Unlock()
-		refreshWinTitleAndMenus()
+		refreshWinTitleAndBar()
 		go s.SetTransportMode("ws-relay")
 	case cmdNextDisplay:
 		go s.CycleDisplay()
@@ -780,7 +783,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		winUI.audioOn = next
 		winUI.mu.Unlock()
 		s.SetAudio(next)
-		refreshWinTitleAndMenus()
+		refreshWinTitleAndBar()
 	case cmdSyncClip:
 		if txt := readWinClipboardText(); txt != "" {
 			s.SendClipboard(txt)
@@ -805,39 +808,17 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 	}
 }
 
-func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	winUI.mu.Lock()
 	s := winUI.sess
-	r := winUI.renderer
+	mainHwnd := winUI.hwnd
 	locked := winUI.cursorLocked
-	clipOn := winUI.clipEnabled
 	shape := winUI.cursorShape
 	winUI.mu.Unlock()
 
 	switch msg {
-	case wmAppUpdateUI:
-		refreshWinTitleAndMenus()
-		return 0
-	case wmAppCursorLock:
-		applyWinCursorLock(hwnd, wParam != 0)
-		return 0
-	case wmAppStop:
-		procDestroyWindow.Call(hwnd)
-		return 0
-	case wmCommand:
-		handleWinCommand(hwnd, wParam&0xffff)
-		return 0
-	case wmSize:
-		if r != nil {
-			w := uint32(lParam & 0xffff)
-			h := uint32((lParam >> 16) & 0xffff)
-			r.setSize(w, h)
-		}
-		if s != nil {
-			s.hidden.Store(wParam == 1) // SIZE_MINIMIZED = 1
-			go s.sendVisibility()
-		}
-		return 0
+	case wmEraseBkgnd:
+		return 1
 	case wmSetCursor:
 		if (lParam & 0xffff) == 1 { // HTCLIENT
 			if locked {
@@ -848,39 +829,6 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 			}
 			return 1
 		}
-	case wmEraseBkgnd:
-		return 1
-	case wmKillFocus:
-		applyWinCursorLock(hwnd, false)
-		if s != nil {
-			go s.ResetInput()
-		}
-	case wmActivate:
-		if (wParam & 0xffff) != 0 && clipOn && s != nil {
-			if txt := readWinClipboardText(); txt != "" {
-				winUI.mu.Lock()
-				changed := txt != winUI.lastClipText
-				if changed {
-					winUI.lastClipText = txt
-				}
-				winUI.mu.Unlock()
-				if changed {
-					s.SendClipboard(txt)
-				}
-			}
-		}
-	case wmInput:
-		if locked && s != nil {
-			var raw rawInputMouse
-			sz := uint32(unsafe.Sizeof(raw))
-			ret, _, _ := procGetRawInputData.Call(lParam, 0x10000003, uintptr(unsafe.Pointer(&raw)), uintptr(unsafe.Pointer(&sz)), unsafe.Sizeof(raw.Header))
-			if int32(ret) > 0 && raw.Header.Type == 0 && (raw.Mouse.Flags&0x01) == 0 {
-				if raw.Mouse.LastX != 0 || raw.Mouse.LastY != 0 {
-					s.SendMouseRel(int(raw.Mouse.LastX), int(raw.Mouse.LastY))
-				}
-			}
-		}
-		return 0
 	case wmMouseMove:
 		if !locked && s != nil {
 			nx, ny := normalizedWinMouse(hwnd, lParam)
@@ -888,6 +836,9 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		}
 		return 0
 	case wmLButtonDown, wmLButtonUp, wmRButtonDown, wmRButtonUp, wmMButtonDown, wmMButtonUp, wmXButtonDown, wmXButtonUp:
+		if mainHwnd != 0 && (msg == wmLButtonDown || msg == wmRButtonDown || msg == wmMButtonDown) {
+			procSetFocus.Call(mainHwnd)
+		}
 		if s != nil {
 			btn := 0
 			down := false
@@ -928,6 +879,179 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 			}
 		}
 		return 0
+	}
+	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+	return ret
+}
+
+func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	winUI.mu.Lock()
+	s := winUI.sess
+	locked := winUI.cursorLocked
+	clipOn := winUI.clipEnabled
+	hoverID := winUI.hoverBarID
+	tracking := winUI.trackingBar
+	winUI.mu.Unlock()
+
+	switch msg {
+	case wmAppUpdateUI:
+		refreshWinTitleAndBar()
+		return 0
+	case wmAppCursorLock:
+		applyWinCursorLock(hwnd, wParam != 0)
+		return 0
+	case wmAppStop:
+		procDestroyWindow.Call(hwnd)
+		return 0
+	case wmCommand:
+		handleWinCommand(hwnd, wParam&0xffff)
+		return 0
+	case wmNCCalcSize:
+		winUI.mu.Lock()
+		fs := winUI.fullscreen
+		winUI.mu.Unlock()
+		if wParam != 0 && !fs {
+			rc := (*winRect)(unsafe.Pointer(lParam))
+			origTop := rc.Top
+			procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+			if isWinMaximized(hwnd) {
+				rc.Top = origTop + winResizeBorderY(hwnd)
+			} else {
+				rc.Top = origTop
+			}
+			return 0
+		}
+	case wmNCHitTest:
+		winUI.mu.Lock()
+		fs := winUI.fullscreen
+		winUI.mu.Unlock()
+		if !fs {
+			pt := winPoint{
+				X: int32(int16(lParam & 0xffff)),
+				Y: int32(int16((lParam >> 16) & 0xffff)),
+			}
+			procScreenToClient.Call(hwnd, uintptr(unsafe.Pointer(&pt)))
+			var crc winRect
+			procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&crc)))
+			cw := crc.Right - crc.Left
+			dpi := winDPI(hwnd)
+			barH := winToolbarHeight(hwnd, false)
+			resizeTop := scaleDPI(5, dpi)
+			cornerW := scaleDPI(8, dpi)
+			if !isWinMaximized(hwnd) && pt.Y >= 0 && pt.Y < resizeTop {
+				if pt.X < cornerW {
+					return htTopLeft
+				}
+				if pt.X >= cw-cornerW {
+					return htTopRight
+				}
+				return htTop
+			}
+			if pt.Y >= 0 && pt.Y < barH {
+				if hitTestWinBar(pt.X, pt.Y) != barHitNone {
+					return htClient
+				}
+				return htCaption
+			}
+		}
+	case wmPaint:
+		paintWinToolbar(hwnd)
+		return 0
+	case wmEraseBkgnd:
+		return 1
+	case wmSize:
+		layoutWinChildren(hwnd)
+		if s != nil {
+			s.hidden.Store(wParam == 1) // SIZE_MINIMIZED = 1
+			go s.sendVisibility()
+		}
+		return 0
+	case wmSetCursor:
+		if (lParam & 0xffff) == 1 { // HTCLIENT (toolbar area)
+			curID := uintptr(32512) // IDC_ARROW
+			if hoverID != barHitNone && hoverID != barHitWinMin && hoverID != barHitWinMax && hoverID != barHitWinClose {
+				curID = 32649 // IDC_HAND
+			}
+			cur, _, _ := procLoadCursorW.Call(0, curID)
+			procSetCursor.Call(cur)
+			return 1
+		}
+	case wmMouseMove:
+		mx := int32(int16(lParam & 0xffff))
+		my := int32(int16((lParam >> 16) & 0xffff))
+		nextHover := hitTestWinBar(mx, my)
+		if !tracking {
+			tme := trackMouseEventStruct{
+				CbSize:    uint32(unsafe.Sizeof(trackMouseEventStruct{})),
+				DwFlags:   0x00000002, // TME_LEAVE
+				HwndTrack: hwnd,
+			}
+			procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
+			winUI.mu.Lock()
+			winUI.trackingBar = true
+			winUI.mu.Unlock()
+		}
+		if nextHover != hoverID {
+			winUI.mu.Lock()
+			winUI.hoverBarID = nextHover
+			winUI.mu.Unlock()
+			refreshWinTitleAndBar()
+		}
+		return 0
+	case wmMouseLeave:
+		winUI.mu.Lock()
+		changed := winUI.hoverBarID != barHitNone
+		winUI.hoverBarID = barHitNone
+		winUI.trackingBar = false
+		winUI.mu.Unlock()
+		if changed {
+			refreshWinTitleAndBar()
+		}
+		return 0
+	case wmLButtonDown:
+		mx := int32(int16(lParam & 0xffff))
+		my := int32(int16((lParam >> 16) & 0xffff))
+		handleWinBarClick(hwnd, mx, my)
+		return 0
+	case wmKillFocus:
+		applyWinCursorLock(hwnd, false)
+		if s != nil {
+			go s.ResetInput()
+		}
+	case wmActivate:
+		if (wParam & 0xffff) != 0 && clipOn && s != nil {
+			if txt := readWinClipboardText(); txt != "" {
+				winUI.mu.Lock()
+				changed := txt != winUI.lastClipText
+				if changed {
+					winUI.lastClipText = txt
+				}
+				winUI.mu.Unlock()
+				if changed {
+					s.SendClipboard(txt)
+				}
+			}
+		}
+	case wmInput:
+		if locked && s != nil {
+			var raw rawInputMouse
+			sz := uint32(unsafe.Sizeof(raw))
+			ret, _, _ := procGetRawInputData.Call(lParam, 0x10000003, uintptr(unsafe.Pointer(&raw)), uintptr(unsafe.Pointer(&sz)), unsafe.Sizeof(raw.Header))
+			if int32(ret) > 0 && raw.Header.Type == 0 && (raw.Mouse.Flags&0x01) == 0 {
+				if raw.Mouse.LastX != 0 || raw.Mouse.LastY != 0 {
+					s.SendMouseRel(int(raw.Mouse.LastX), int(raw.Mouse.LastY))
+				}
+			}
+		}
+		return 0
+	case wmMouseWheel:
+		if s != nil {
+			delta := int(int16((wParam >> 16) & 0xffff))
+			if delta != 0 {
+				s.SendMouseWheel(delta)
+			}
+		}
+		return 0
 	case wmKeyDown, wmSysKeyDown:
 		vk := uint16(wParam & 0xffff)
 		isRepeat := (lParam & (1 << 30)) != 0
@@ -945,9 +1069,10 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 					s.SendClipboard(txt)
 				}
 			}
-			if s != nil && vk > 0 {
-				s.SendKey(vk, true)
-			}
+		}
+		isMod := vk == 0x10 || vk == 0x11 || vk == 0x12 || vk == 0x5B || vk == 0x5C
+		if s != nil && vk > 0 && (!isRepeat || !isMod) {
+			s.SendKey(vk, true)
 		}
 		return 0
 	case wmKeyUp, wmSysKeyUp:
@@ -968,5 +1093,3 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
 	return ret
 }
-
-var _ = fmt.Sprintf

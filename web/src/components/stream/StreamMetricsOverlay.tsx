@@ -68,7 +68,7 @@ export function StreamMetricsOverlay({
         onMouseMove={(e) => e.stopPropagation()}
       >
         {expanded && (
-          <div className="bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md shadow-md border border-light-border dark:border-dark-border rounded-lg px-3.5 py-2.5 font-mono text-[11px] text-light-on-surface dark:text-dark-on-surface tabular-nums grid grid-cols-2 gap-x-5 gap-y-1">
+          <div className="bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md shadow-md border border-light-border dark:border-dark-border rounded-lg px-3.5 py-2.5 font-mono text-[11px] text-light-on-surface dark:text-dark-on-surface tabular-nums grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 [&>span:nth-child(even)]:text-right animate-panel-enter">
             <span className="text-light-muted-text dark:text-dark-muted-text">连接方式</span>
             <span>
               {transportMode === "ws-relay"

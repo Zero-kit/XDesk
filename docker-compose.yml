@@ -16,7 +16,7 @@ services:
     environment:
       - XDESK_ADDR=:8080
       - XDESK_DB_PATH=/app/data/xdesk.db
-      - XDESK_JWT_SECRET=${XDESK_JWT_SECRET:-change-me-to-a-long-random-secret}
+      - XDESK_JWT_SECRET=${XDESK_JWT_SECRET:-}
       # 仅在套用 Nginx HTTPS 443 反代、或容器外 UDP 映射端口与 HTTP 端口不同步时设置：
       # - XDESK_TURN_PUBLIC_PORT=8080
       # - XDESK_TURN_MIN_PORT=49152

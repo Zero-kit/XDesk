@@ -214,7 +214,7 @@ export function AccountPage({ user, onLogout }: AccountPageProps) {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-[14px] font-medium">STUN / TURN 内置中继</div>
-                <p className="text-[12px] font-mono text-light-muted-text dark:text-dark-muted-text truncate">
+                <p className="text-[12px] font-mono text-light-muted-text dark:text-dark-muted-text break-all leading-snug">
                   {`${adminCfg.effective_stun_url || "自动跟随服务端地址"} · 端口段 UDP ${adminCfg.turn_port_range || "49152-49252"}`}
                 </p>
               </div>
@@ -245,19 +245,19 @@ export function AccountPage({ user, onLogout }: AccountPageProps) {
                 <div className="rounded-lg border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle px-3.5 py-2.5 flex flex-col gap-1 text-[12px]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-light-muted-text dark:text-dark-muted-text">当前生效 STUN</span>
-                    <span className="font-mono text-light-text dark:text-dark-text">
+                    <span className="font-mono text-light-on-surface dark:text-dark-on-surface">
                       {adminCfg.effective_stun_url || "自动跟随客户端连接地址"}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-light-muted-text dark:text-dark-muted-text">当前生效 TURN</span>
-                    <span className="font-mono text-light-text dark:text-dark-text">
+                    <span className="font-mono text-light-on-surface dark:text-dark-on-surface">
                       {adminCfg.effective_turn_url || "自动跟随客户端连接地址"}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-light-muted-text dark:text-dark-muted-text">内置中继状态</span>
-                    <span className="font-mono text-light-text dark:text-dark-text">
+                    <span className="font-mono text-light-on-surface dark:text-dark-on-surface">
                       {`UDP ${adminCfg.turn_port || "8080"} · 中继端口段 ${adminCfg.turn_port_range || "49152-49252"}${adminCfg.relay_ip ? " · Relay IP " + adminCfg.relay_ip : ""}`}
                     </span>
                   </div>
@@ -516,12 +516,19 @@ export function AccountPage({ user, onLogout }: AccountPageProps) {
                 <div className="text-[13px] font-medium flex items-center gap-2">
                   <span>{s.device_name || "未知设备"}</span>
                   {s.id === currentSid && (
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-surface border border-emerald-border text-emerald-text text-[11px]">
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online text-[11px]">
                       当前会话
                     </span>
                   )}
                 </div>
-                <div className="text-[12px] text-light-muted-text dark:text-dark-muted-text truncate">
+                <div
+                  className="text-[12px] text-light-muted-text dark:text-dark-muted-text truncate"
+                  title={
+                    s.id === currentSid && mode === "desktop" && desktopLabel && s.user_agent.startsWith("Mozilla/")
+                      ? desktopLabel
+                      : s.user_agent
+                  }
+                >
                   {s.id === currentSid && mode === "desktop" && desktopLabel && s.user_agent.startsWith("Mozilla/")
                     ? desktopLabel
                     : s.user_agent}

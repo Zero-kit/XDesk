@@ -41,6 +41,17 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
             }
           />
           <SettingRow
+            title="网络自适应码率（ABR）"
+            description="持续丢包或高延迟时自动降低画质档位，网络稳定后自动回升至所选上限"
+            control={
+              <Switch
+                checked={prefs.abrEnabled}
+                onChange={(v) => update("abrEnabled", v)}
+                label="网络自适应码率"
+              />
+            }
+          />
+          <SettingRow
             title="帧率上限"
             control={
               <SegmentedControl
@@ -170,6 +181,22 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
                 />
               }
             />
+            <SettingRow
+              title="跨平台 Cmd / Ctrl 互换"
+              description="Mac 控 Windows 时办公推荐自动互换，玩游戏可切为不互换"
+              control={
+                <SegmentedControl
+                  ariaLabel="跨平台 Cmd / Ctrl 互换"
+                  value={prefs.cmdCtrlSwap}
+                  onChange={(v) => update("cmdCtrlSwap", v)}
+                  options={[
+                    { value: "auto", label: "自动" },
+                    { value: "on", label: "互换" },
+                    { value: "off", label: "不互换" },
+                  ]}
+                />
+              }
+            />
           </div>
         </Card>
       ) : (
@@ -217,6 +244,22 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
                   checked={prefs.keyboardLock}
                   onChange={(v) => update("keyboardLock", v)}
                   label="全屏键盘接管"
+                />
+              }
+            />
+            <SettingRow
+              title="跨平台 Cmd / Ctrl 互换"
+              description="Mac 控 Windows 时办公推荐自动互换，玩游戏可切为不互换"
+              control={
+                <SegmentedControl
+                  ariaLabel="跨平台 Cmd / Ctrl 互换"
+                  value={prefs.cmdCtrlSwap}
+                  onChange={(v) => update("cmdCtrlSwap", v)}
+                  options={[
+                    { value: "auto", label: "自动" },
+                    { value: "on", label: "互换" },
+                    { value: "off", label: "不互换" },
+                  ]}
                 />
               }
             />

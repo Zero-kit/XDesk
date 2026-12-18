@@ -230,6 +230,8 @@ async fn open_native_viewer(
     fps_cap: u32,
     audio_enabled: bool,
     clipboard_enabled: bool,
+    abr_enabled: Option<bool>,
+    cmd_ctrl_swap: Option<bool>,
 ) -> Result<bool, String> {
     let Some(bin) = resolve_sidecar_binary(&app, "xdesk-viewer") else {
         return Ok(false);
@@ -249,7 +251,9 @@ async fn open_native_viewer(
     ])
     .env("XDESK_TOKEN", &token)
     .env("XDESK_AUDIO", if audio_enabled { "1" } else { "0" })
-    .env("XDESK_CLIPBOARD", if clipboard_enabled { "1" } else { "0" });
+    .env("XDESK_CLIPBOARD", if clipboard_enabled { "1" } else { "0" })
+    .env("XDESK_ABR", if abr_enabled.unwrap_or(true) { "1" } else { "0" })
+    .env("XDESK_CMD_CTRL_SWAP", if cmd_ctrl_swap.unwrap_or(false) { "1" } else { "0" });
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;

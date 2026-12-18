@@ -21,6 +21,7 @@ export function DevicesPage({
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
+  const [copiedIpId, setCopiedIpId] = useState<string | null>(null);
 
   const sortedDevices = useMemo(() => {
     return [...devices].sort((a, b) => {
@@ -90,6 +91,31 @@ export function DevicesPage({
     await onRefresh();
   };
 
+  const copyTextToClipboard = async (text: string): Promise<boolean> => {
+    if (!text) return false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fallback for non-HTTPS LAN origins where Clipboard API is unavailable.
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
   const onlineCount = useMemo(() => devices.filter((d) => d.online).length, [devices]);
 
   return (
@@ -116,8 +142,11 @@ export function DevicesPage({
             const isSelf = d.id === localDeviceId;
             const blockSelfConnect = mode === "desktop" && isSelf;
             const canConnect = d.online && d.allow_remote_control && !blockSelfConnect;
-            const details = [d.resolution, d.refresh_rate > 0 ? `${d.refresh_rate} Hz` : "",
-              ...d.codecs.split(",").map((c) => c.trim())].filter(Boolean);
+            const details = [
+              d.resolution,
+              d.refresh_rate > 0 ? `${d.refresh_rate} Hz` : "",
+              ...d.codecs.split(",").map((c) => c.trim()),
+            ].filter(Boolean);
 
             return (
               <article
@@ -148,7 +177,7 @@ export function DevicesPage({
                           />
                         ) : (
                           <h2 className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface flex items-center gap-1.5 min-w-0">
-                            <span className="truncate">{d.name}</span>
+                            <span className="truncate" title={d.name}>{d.name}</span>
                             {isSelf && (
                               <span className="shrink-0 px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] font-medium text-light-muted-text dark:text-dark-muted-text">
                                 本机
@@ -156,7 +185,10 @@ export function DevicesPage({
                             )}
                           </h2>
                         )}
-                        <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text truncate">
+                        <p
+                          className="text-[13px] text-light-muted-text dark:text-dark-muted-text break-words leading-snug mt-0.5"
+                          title={[d.os, d.gpu].filter(Boolean).join(" · ")}
+                        >
                           {[d.os, d.gpu].filter(Boolean).join(" · ")}
                         </p>
                       </div>
@@ -168,7 +200,7 @@ export function DevicesPage({
                           role="status"
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[12px] font-medium ${
                             d.allow_remote_control
-                              ? "bg-emerald-surface border-emerald-border text-emerald-text"
+                              ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
                               : "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text"
                           }`}
                         >
@@ -227,6 +259,24 @@ export function DevicesPage({
                   </header>
 
                   <div className="flex flex-wrap gap-1.5">
+                    {d.lan_ip && (
+                      <button
+                        type="button"
+                        title="点击复制局域网 IP"
+                        onClick={() => {
+                          void copyTextToClipboard(d.lan_ip || "").then((ok) => {
+                            if (!ok) return;
+                            setCopiedIpId(d.id);
+                            window.setTimeout(() => {
+                              setCopiedIpId((cur) => (cur === d.id ? null : cur));
+                            }, 1500);
+                          });
+                        }}
+                        className="px-2 py-1 rounded-sm bg-light-surface-subtle dark:bg-dark-surface-subtle hover:bg-light-border/60 dark:hover:bg-dark-border/60 text-light-on-surface-subtle dark:text-dark-on-surface-subtle font-mono text-[12px] transition-colors"
+                      >
+                        {copiedIpId === d.id ? "已复制 IP" : d.lan_ip}
+                      </button>
+                    )}
                     {details.map((c) => (
                       <span
                         key={c}

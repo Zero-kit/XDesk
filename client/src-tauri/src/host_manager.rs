@@ -70,20 +70,48 @@ impl HostProcessManager {
         Self::state_dir().join("host.pid")
     }
 
+    fn is_xdesk_host_pid(pid: u32) -> bool {
+        #[cfg(unix)]
+        {
+            if let Ok(out) = Command::new("ps")
+                .args(["-p", &pid.to_string(), "-o", "comm="])
+                .output()
+            {
+                let comm = String::from_utf8_lossy(&out.stdout).to_lowercase();
+                return comm.contains("xdesk-host");
+            }
+            false
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(out) = Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            {
+                let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+                return text.contains("xdesk-host");
+            }
+            false
+        }
+    }
+
     fn kill_stale_pid() {
         let pid_path = Self::pid_file_path();
         if let Ok(raw) = std::fs::read_to_string(&pid_path) {
             if let Ok(pid) = raw.trim().parse::<u32>() {
-                #[cfg(unix)]
-                {
-                    let _ = Command::new("kill").arg("-TERM").arg(pid.to_string()).status();
-                }
-                #[cfg(target_os = "windows")]
-                {
-                    let _ = Command::new("taskkill")
-                        .args(["/F", "/PID", &pid.to_string()])
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .status();
+                if Self::is_xdesk_host_pid(pid) {
+                    #[cfg(unix)]
+                    {
+                        let _ = Command::new("kill").arg("-TERM").arg(pid.to_string()).status();
+                    }
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = Command::new("taskkill")
+                            .args(["/F", "/PID", &pid.to_string()])
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .status();
+                    }
                 }
             }
             let _ = std::fs::remove_file(&pid_path);
@@ -114,10 +142,16 @@ impl HostProcessManager {
 
         let log_dir = Self::state_dir();
         let _ = std::fs::create_dir_all(&log_dir);
+        let log_path = log_dir.join("host.log");
+        if let Ok(meta) = std::fs::metadata(&log_path) {
+            if meta.len() > 5 * 1024 * 1024 {
+                let _ = std::fs::rename(&log_path, log_dir.join("host.log.old"));
+            }
+        }
         let log_file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(log_dir.join("host.log"))
+            .open(&log_path)
             .ok();
         let (stdout_cfg, stderr_cfg) = match log_file {
             Some(file) => {

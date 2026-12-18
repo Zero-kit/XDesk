@@ -206,7 +206,10 @@ export function LoginPage({
           <div className="w-full px-3.5 py-2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               <Lock className="w-3.5 h-3.5 text-light-on-surface-subtle dark:text-dark-on-surface-subtle shrink-0" />
-              <span className="font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle truncate">
+              <span
+                className="font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle truncate"
+                title={serverUrl}
+              >
                 {serverUrl}
               </span>
             </div>

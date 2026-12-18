@@ -1,0 +1,44 @@
+#ifndef XDESK_VIEWER_UI_LINUX_H
+#define XDESK_VIEWER_UI_LINUX_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode);
+void xdesk_linux_stop(void);
+void xdesk_linux_enqueue_frame(const uint8_t *data, int len, int is_hevc);
+void xdesk_linux_pcm(const int16_t *samples, int frames);
+void xdesk_linux_set_status(const char *status_text, const char *stats_text);
+void xdesk_linux_set_stream_state(const char *quality, int fps, int bitrate, const char *pipeline);
+void xdesk_linux_set_display(const char *name);
+void xdesk_linux_set_clipboard(const char *text);
+void xdesk_linux_set_cursor_shape(const char *shape);
+void xdesk_linux_set_cursor_lock(int locked);
+void xdesk_linux_set_rotation(int degrees);
+
+extern void xdeskLinuxOnMouseMove(double nx, double ny);
+extern void xdeskLinuxOnMouseRel(int dx, int dy);
+extern void xdeskLinuxOnMouseButton(int btn, int down, double nx, double ny);
+extern void xdeskLinuxOnMouseButtonRel(int btn, int down);
+extern void xdeskLinuxOnWheel(int delta);
+extern void xdeskLinuxOnKey(int vk, int down);
+extern int  xdeskLinuxOnClipboard(char *text);
+extern void xdeskLinuxOnPrefs(char *quality, int fps);
+extern void xdeskLinuxOnTransportMode(char *mode);
+extern void xdeskLinuxNextDisplay(void);
+extern void xdeskLinuxOnAudio(int on);
+extern void xdeskLinuxOnShortcut(char *combo);
+extern void xdeskLinuxResetInput(void);
+extern void xdeskLinuxHidden(int hidden);
+extern void xdeskLinuxPresented(void);
+extern void xdeskLinuxOnRequestKeyframe(void);
+extern void xdeskLinuxOnWindowClosed(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

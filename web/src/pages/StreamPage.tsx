@@ -20,7 +20,9 @@ import { Device, SignalingEnvelope, SignalingSocket } from "../lib/api";
 import { domCodeToWindowsVK } from "../lib/keycodes";
 import { ClientMode, invokeTauri } from "../lib/platform";
 import { ControllerPreferences, SmartMouseMode } from "../lib/prefs";
+import { ABR_THRESHOLDS, getTargetBitrateKbps } from "../lib/streamPresets";
 import { SegmentedControl } from "../components/ui";
+import { StreamMetricsOverlay } from "../components/stream/StreamMetricsOverlay";
 import { WSRelayPlayer } from "../lib/wsRelayPlayer";
 
 interface StreamPageProps {
@@ -283,15 +285,12 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     fpsCap: ControllerPreferences["fpsCap"] = requestedFps.current,
   ) => {
     const isRelay = transportModeRef.current === "ws-relay" || transportPrefRef.current === "turn";
-    const bitrateMap: Record<ControllerPreferences["quality"], number> = isRelay
-      ? { original: 12000, balanced: 6000, eco: 2500 }
-      : { original: 35000, balanced: 15000, eco: 5000 };
     return sendCtrl(
       JSON.stringify({
         type: "stream.prefs",
         quality,
         fps_cap: fpsCap,
-        bitrate_kbps: bitrateMap[quality],
+        bitrate_kbps: getTargetBitrateKbps(quality, isRelay),
         audio_enabled: audioEnabled.current,
         codec: prefs.codec,
       }),
@@ -1032,8 +1031,12 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     const timer = window.setInterval(() => {
       const { rttMs, packetLoss } = latestStatsRef.current;
       if (rttMs == null && packetLoss == null) return;
-      const isBad = (packetLoss != null && packetLoss >= 2.5) || (rttMs != null && rttMs >= 140);
-      const isGood = (packetLoss == null || packetLoss <= 0.5) && (rttMs != null && rttMs <= 70);
+      const isBad =
+        (packetLoss != null && packetLoss >= ABR_THRESHOLDS.badPacketLossPct) ||
+        (rttMs != null && rttMs >= ABR_THRESHOLDS.badRttMs);
+      const isGood =
+        (packetLoss == null || packetLoss <= ABR_THRESHOLDS.goodPacketLossPct) &&
+        (rttMs != null && rttMs <= ABR_THRESHOLDS.goodRttMs);
       const abr = abrStateRef.current;
       if (isBad) {
         abr.badStreak += 1;
@@ -1050,7 +1053,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       const curIdx = order.indexOf(abr.activeQuality);
       const ceilingIdx = order.indexOf(userCeilingQualityRef.current);
 
-      if (abr.badStreak >= 2 && curIdx > 0 && now - abr.lastSwitchAt >= 12000) {
+      if (abr.badStreak >= ABR_THRESHOLDS.downgradeStreak && curIdx > 0 && now - abr.lastSwitchAt >= ABR_THRESHOLDS.downgradeCooldownMs) {
         const nextQ = order[curIdx - 1];
         abr.activeQuality = nextQ;
         abr.badStreak = 0;
@@ -1059,7 +1062,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         requestedQuality.current = nextQ;
         sendStreamPrefs(nextQ, requestedFps.current);
         showToast(`网络波动，画质已自动调整为${labels[nextQ]}`, 3000);
-      } else if (abr.goodStreak >= 12 && curIdx < ceilingIdx && now - abr.lastSwitchAt >= 25000) {
+      } else if (abr.goodStreak >= ABR_THRESHOLDS.upgradeStreak && curIdx < ceilingIdx && now - abr.lastSwitchAt >= ABR_THRESHOLDS.upgradeCooldownMs) {
         const nextQ = order[curIdx + 1];
         abr.activeQuality = nextQ;
         abr.badStreak = 0;
@@ -1908,147 +1911,32 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
 
       {/* Bottom-Left Compact Telemetry Pill (Click to expand debug details) */}
       {showMetrics && connState === "connected" ? (
-      <footer className="relative z-20 p-4 flex items-end justify-between gap-3 pointer-events-none">
-        <div
-          className="pointer-events-auto flex flex-col items-start gap-2"
-          onClick={(e) => e.stopPropagation()}
-          onMouseDown={(e) => e.stopPropagation()}
-          onMouseUp={(e) => e.stopPropagation()}
-          onMouseMove={(e) => e.stopPropagation()}
-        >
-          {metricsExpanded && (
-            <div className="bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md shadow-md border border-light-border dark:border-dark-border rounded-lg px-3.5 py-2.5 font-mono text-[11px] text-light-on-surface dark:text-dark-on-surface tabular-nums grid grid-cols-2 gap-x-5 gap-y-1">
-              <span className="text-light-muted-text dark:text-dark-muted-text">连接方式</span>
-              <span>
-                {transportMode === "ws-relay"
-                  ? "WS 中转"
-                  : stats.routeType === "lan"
-                    ? "局域网直连 (WebRTC)"
-                    : stats.routeType === "p2p"
-                      ? "P2P 直连 (WebRTC)"
-                      : stats.routeType === "turn"
-                        ? "TURN 中转 (WebRTC)"
-                        : "WebRTC"}
-              </span>
-              {stats.remoteIP && transportMode !== "ws-relay" && (
-                <>
-                  <span className="text-light-muted-text dark:text-dark-muted-text">对端 IP</span>
-                  <span>{stats.remoteIP}</span>
-                </>
-              )}
-              <span className="text-light-muted-text dark:text-dark-muted-text">累计流量</span>
-              <span>{(mediaBytes.current / 1048576).toFixed(2)} MiB</span>
-              <span className="text-light-muted-text dark:text-dark-muted-text">采集 / 发送</span>
-              <span>
-                {rates.capture !== undefined ? `${rates.capture}` : "—"} /{" "}
-                {rates.send !== undefined ? `${rates.send}` : "—"} FPS
-              </span>
-              <span className="text-light-muted-text dark:text-dark-muted-text">视频丢包</span>
-              <span>{stats.packetLoss != null ? `${stats.packetLoss.toFixed(1)}%` : "—"}</span>
-              <span className="text-light-muted-text dark:text-dark-muted-text">音频码率</span>
-              <span>
-                {audioOn
-                  ? stats.audioKbps != null
-                    ? `${stats.audioKbps.toFixed(1)} kbps`
-                    : "—"
-                  : "静音"}
-              </span>
-              {hostPipeline && (
-                <>
-                  <span className="text-light-muted-text dark:text-dark-muted-text">编码管线</span>
-                  <span>{hostPipeline}</span>
-                </>
-              )}
-              {stats.codec && (
-                <>
-                  <span className="text-light-muted-text dark:text-dark-muted-text">编码格式</span>
-                  <span>{stats.codec}</span>
-                </>
-              )}
-              <span className="text-light-muted-text dark:text-dark-muted-text">自适应码率</span>
-              <span>
-                {!prefs.abrEnabled
-                  ? "关闭"
-                  : applied?.quality && applied.quality !== userCeilingQualityRef.current
-                    ? `已降档 (${applied.quality === "eco" ? "省流" : "均衡"})`
-                    : "开启"}
-              </span>
-              <span className="text-light-muted-text dark:text-dark-muted-text">智能鼠标</span>
-              <span>
-                {smartMouse === "absolute"
-                  ? "绝对指针"
-                  : smartMouse === "relative" || remoteCursorLocked
-                    ? pointerLocked
-                      ? "3D 锁定"
-                      : "3D 锁定 (点击画面生效)"
-                    : "菜单自由态"}
-              </span>
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={() => setMetricsExpanded((v) => !v)}
-            title={(() => {
-              const rtt = stats.rttMs ?? 0;
-              const loss = stats.packetLoss ?? 0;
-              const health =
-                rtt >= 180 || loss >= 5
-                  ? "网络较差"
-                  : rtt >= 80 || loss >= 1
-                    ? "网络波动"
-                    : "网络良好";
-              return `${health} · ${metricsExpanded ? "收起调试详情" : "点击展开调试详情"}`;
-            })()}
-            className="bg-light-surface/90 dark:bg-dark-surface/90 hover:bg-light-surface dark:hover:bg-dark-surface shadow-sm border border-light-border dark:border-dark-border rounded-full px-3.5 py-1 inline-flex items-center gap-2 transition-colors"
-          >
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                (stats.rttMs ?? 0) >= 180 || (stats.packetLoss ?? 0) >= 5
-                  ? "bg-error"
-                  : (stats.rttMs ?? 0) >= 80 || (stats.packetLoss ?? 0) >= 1
-                    ? "bg-warning"
-                    : "bg-online"
-              }`}
-            />
-            <span className="font-mono text-[12px] text-light-on-surface dark:text-dark-on-surface tabular-nums">
-              {transportMode === "ws-relay"
-                ? "WS 中转"
-                : stats.routeType === "lan"
-                  ? "局域网直连"
-                  : stats.routeType === "p2p"
-                    ? "P2P 直连"
-                    : stats.routeType === "turn"
-                      ? "TURN 中转"
-                      : "直连"}
-              {stats.rttMs !== null ? ` · ${stats.rttMs}ms` : ""}
-              {` · ${stats.fps !== null ? `${stats.fps} FPS` : "— FPS"}`}
-              {stats.videoKbps !== null
-                ? ` · ${
-                    stats.videoKbps >= 1000
-                      ? `${(stats.videoKbps / 1000).toFixed(1)} Mbps`
-                      : `${stats.videoKbps.toFixed(0)} kbps`
-                  }`
-                : ""}
-              {(() => {
-                const w =
-                  transportMode === "ws-relay"
-                    ? canvasRef.current?.width || 0
-                    : videoRef.current?.videoWidth || 0;
-                const h =
-                  transportMode === "ws-relay"
-                    ? canvasRef.current?.height || 0
-                    : videoRef.current?.videoHeight || 0;
-                return w > 0 && h > 0 ? ` · ${w}×${h}` : "";
-              })()}
-            </span>
-            {metricsExpanded ? (
-              <ChevronDown className="w-3.5 h-3.5 text-light-muted-text dark:text-dark-muted-text" />
-            ) : (
-              <ChevronUp className="w-3.5 h-3.5 text-light-muted-text dark:text-dark-muted-text" />
-            )}
-          </button>
-        </div>
-      </footer>
+        <StreamMetricsOverlay
+          expanded={metricsExpanded}
+          onToggleExpanded={() => setMetricsExpanded((v) => !v)}
+          transportMode={transportMode}
+          stats={stats}
+          mediaBytes={mediaBytes.current}
+          rates={rates}
+          audioOn={audioOn}
+          hostPipeline={hostPipeline}
+          abrEnabled={prefs.abrEnabled}
+          appliedQuality={applied?.quality ?? null}
+          ceilingQuality={userCeilingQualityRef.current}
+          smartMouse={smartMouse}
+          remoteCursorLocked={remoteCursorLocked}
+          pointerLocked={pointerLocked}
+          videoWidth={
+            transportMode === "ws-relay"
+              ? canvasRef.current?.width || 0
+              : videoRef.current?.videoWidth || 0
+          }
+          videoHeight={
+            transportMode === "ws-relay"
+              ? canvasRef.current?.height || 0
+              : videoRef.current?.videoHeight || 0
+          }
+        />
       ) : (
         <div />
       )}

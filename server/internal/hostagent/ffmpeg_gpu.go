@@ -208,7 +208,63 @@ func windowsCandidatesForOutputWithCodec(fps, bitrateKbps int, preferHEVC, prefe
 	// Stage-2 fallback: download BGRA from D3D11 and convert to NV12 when a
 	// driver rejects direct D3D11 BGRA frames in h264_amf / h264_nvenc.
 	dlFilter := grab + ",hwdownload,format=bgra,format=nv12"
+	if preferHEVC {
+		all = append(all,
+			ffmpegHWCandidate{
+				name:   "ddagrab+hwdownload+hevc_amf",
+				isHEVC: true,
+				args: []string{
+					"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+					"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+					"-filter_complex", dlFilter,
+					"-c:v", "hevc_amf", "-usage", "ultralowlatency", "-quality", "speed",
+					"-rc", "vbr_peak", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+					"-g", gopStr, "-header_insertion_mode", "gop",
+					"-f", "hevc", "pipe:1",
+				},
+			},
+			ffmpegHWCandidate{
+				name:   "ddagrab+hwdownload+hevc_nvenc",
+				isHEVC: true,
+				args: []string{
+					"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+					"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+					"-filter_complex", dlFilter,
+					"-c:v", "hevc_nvenc", "-preset", "p1", "-tune", "ull",
+					"-rc", "vbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+					"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-aud", "1",
+					"-f", "hevc", "pipe:1",
+				},
+			},
+			ffmpegHWCandidate{
+				name:   "ddagrab+hwdownload+hevc_qsv",
+				isHEVC: true,
+				args: []string{
+					"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+					"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+					"-filter_complex", dlFilter,
+					"-c:v", "hevc_qsv", "-preset", "veryfast", "-async_depth", "1",
+					"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+					"-g", gopStr, "-bf", "0", "-aud", "1",
+					"-f", "hevc", "pipe:1",
+				},
+			},
+		)
+	}
 	all = append(all,
+		ffmpegHWCandidate{
+			name:   "ddagrab+hwdownload+h264_amf_vbr",
+			isHEVC: false,
+			args: []string{
+				"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+				"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+				"-filter_complex", dlFilter,
+				"-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed",
+				"-rc", "vbr_peak", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+				"-g", gopStr, "-bf", "0", "-header_insertion_mode", "gop",
+				"-f", "h264", "pipe:1",
+			},
+		},
 		ffmpegHWCandidate{
 			name:   "ddagrab+hwdownload+h264_amf",
 			isHEVC: false,
@@ -231,6 +287,19 @@ func windowsCandidatesForOutputWithCodec(fps, bitrateKbps int, preferHEVC, prefe
 				"-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull",
 				"-rc", "vbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
 				"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-aud", "1",
+				"-f", "h264", "pipe:1",
+			},
+		},
+		ffmpegHWCandidate{
+			name:   "ddagrab+hwdownload+h264_qsv",
+			isHEVC: false,
+			args: []string{
+				"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+				"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+				"-filter_complex", dlFilter,
+				"-c:v", "h264_qsv", "-preset", "veryfast", "-async_depth", "1",
+				"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+				"-g", gopStr, "-bf", "0", "-aud", "1",
 				"-f", "h264", "pipe:1",
 			},
 		},

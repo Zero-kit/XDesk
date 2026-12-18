@@ -1,0 +1,299 @@
+//go:build linux && cgo
+
+package viewer
+
+/*
+#cgo pkg-config: sdl2 libavcodec libavutil
+#cgo LDFLAGS: -lpthread
+#include <stdlib.h>
+#include "ui_linux.h"
+*/
+import "C"
+
+import (
+	"sync"
+	"unsafe"
+)
+
+var (
+	linuxUIMu   sync.RWMutex
+	linuxUISess *Session
+)
+
+//export xdeskLinuxOnMouseMove
+func xdeskLinuxOnMouseMove(nx, ny C.double) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		s.SendMouseAbs(float64(nx), float64(ny))
+	}
+}
+
+//export xdeskLinuxOnMouseRel
+func xdeskLinuxOnMouseRel(dx, dy C.int) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		s.SendMouseRel(int(dx), int(dy))
+	}
+}
+
+//export xdeskLinuxOnMouseButton
+func xdeskLinuxOnMouseButton(btn, down C.int, nx, ny C.double) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		s.SendMouseButton(int(btn), down != 0, float64(nx), float64(ny))
+	}
+}
+
+//export xdeskLinuxOnMouseButtonRel
+func xdeskLinuxOnMouseButtonRel(btn, down C.int) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		s.SendMouseButtonRel(int(btn), down != 0)
+	}
+}
+
+//export xdeskLinuxOnWheel
+func xdeskLinuxOnWheel(delta C.int) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		s.SendMouseWheel(int(delta))
+	}
+}
+
+//export xdeskLinuxOnKey
+func xdeskLinuxOnKey(vk, down C.int) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		s.SendKey(uint16(vk), down != 0)
+	}
+}
+
+//export xdeskLinuxOnClipboard
+func xdeskLinuxOnClipboard(text *C.char) C.int {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil && s.SendClipboard(C.GoString(text)) {
+		return 1
+	}
+	return 0
+}
+
+//export xdeskLinuxOnPrefs
+func xdeskLinuxOnPrefs(quality *C.char, fps C.int) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		s.SendStreamPrefs(C.GoString(quality), int(fps))
+	}
+}
+
+//export xdeskLinuxOnTransportMode
+func xdeskLinuxOnTransportMode(mode *C.char) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		go s.SetTransportMode(C.GoString(mode))
+	}
+}
+
+//export xdeskLinuxNextDisplay
+func xdeskLinuxNextDisplay() {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		go s.CycleDisplay()
+	}
+}
+
+//export xdeskLinuxOnAudio
+func xdeskLinuxOnAudio(on C.int) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		s.SetAudio(on != 0)
+	}
+}
+
+//export xdeskLinuxOnShortcut
+func xdeskLinuxOnShortcut(combo *C.char) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		s.SendShortcut(C.GoString(combo))
+	}
+}
+
+//export xdeskLinuxResetInput
+func xdeskLinuxResetInput() {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		go s.ResetInput()
+	}
+}
+
+//export xdeskLinuxHidden
+func xdeskLinuxHidden(hidden C.int) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		s.hidden.Store(hidden != 0)
+		go s.sendVisibility()
+	}
+}
+
+//export xdeskLinuxPresented
+func xdeskLinuxPresented() {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		s.presented()
+	}
+}
+
+//export xdeskLinuxOnRequestKeyframe
+func xdeskLinuxOnRequestKeyframe() {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		s.RequestKeyframe()
+	}
+}
+
+//export xdeskLinuxOnWindowClosed
+func xdeskLinuxOnWindowClosed() {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		go s.Close()
+	}
+}
+
+func EnqueueNativeFrame(annexB []byte, isHEVC bool) {
+	if len(annexB) == 0 {
+		return
+	}
+	flag := C.int(0)
+	if isHEVC {
+		flag = 1
+	}
+	C.xdesk_linux_enqueue_frame((*C.uint8_t)(unsafe.Pointer(&annexB[0])), C.int(len(annexB)), flag)
+}
+
+func SetNativeStatus(statusText, statsText string) {
+	var cStatus, cStats *C.char
+	if statusText != "\x00" {
+		cStatus = C.CString(statusText)
+		defer C.free(unsafe.Pointer(cStatus))
+	}
+	if statsText != "\x00" {
+		cStats = C.CString(statsText)
+		defer C.free(unsafe.Pointer(cStats))
+	}
+	C.xdesk_linux_set_status(cStatus, cStats)
+}
+
+func SetNativeStreamState(quality string, fps, bitrate int, pipeline string) {
+	q, p := C.CString(quality), C.CString(pipeline)
+	defer C.free(unsafe.Pointer(q))
+	defer C.free(unsafe.Pointer(p))
+	C.xdesk_linux_set_stream_state(q, C.int(fps), C.int(bitrate), p)
+}
+
+func SetNativeDisplay(name string) {
+	n := C.CString(name)
+	defer C.free(unsafe.Pointer(n))
+	C.xdesk_linux_set_display(n)
+}
+
+func SetNativeClipboard(text string) {
+	v := C.CString(text)
+	defer C.free(unsafe.Pointer(v))
+	C.xdesk_linux_set_clipboard(v)
+}
+
+func SetNativeCursorShape(shape string) {
+	s := C.CString(shape)
+	defer C.free(unsafe.Pointer(s))
+	C.xdesk_linux_set_cursor_shape(s)
+}
+
+func SetNativeCursorImage(_ string, _, _ int) {}
+
+func SetNativeCursorLock(locked bool) {
+	flag := C.int(0)
+	if locked {
+		flag = 1
+	}
+	C.xdesk_linux_set_cursor_lock(flag)
+}
+
+func SetNativeVideoRotation(degrees int) {
+	C.xdesk_linux_set_rotation(C.int(degrees))
+}
+
+func PlayNativePCM(pcm []int16) {
+	if len(pcm) == 0 {
+		C.xdesk_linux_pcm(nil, 0)
+		return
+	}
+	C.xdesk_linux_pcm((*C.int16_t)(unsafe.Pointer(&pcm[0])), C.int(len(pcm)/2))
+}
+
+func RunNativeUI(title string, s *Session) {
+	if s == nil {
+		return
+	}
+	linuxUIMu.Lock()
+	linuxUISess = s
+	linuxUIMu.Unlock()
+	defer func() {
+		linuxUIMu.Lock()
+		if linuxUISess == s {
+			linuxUISess = nil
+		}
+		linuxUIMu.Unlock()
+	}()
+
+	cTitle := C.CString(title)
+	defer C.free(unsafe.Pointer(cTitle))
+	cMode := C.CString(s.cfg.TransportMode)
+	defer C.free(unsafe.Pointer(cMode))
+
+	clip := C.int(0)
+	if s.cfg.ClipboardEnabled {
+		clip = 1
+	}
+	audio := C.int(0)
+	if s.audio.on() {
+		audio = 1
+	}
+	C.xdesk_linux_run(cTitle, clip, audio, cMode)
+}
+
+func StopNativeUI() {
+	C.xdesk_linux_stop()
+}

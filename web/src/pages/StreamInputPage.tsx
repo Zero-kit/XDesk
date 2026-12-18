@@ -91,7 +91,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
           />
           <SettingRow
             title="编码偏好"
-            description="已支持 H.265 / H.264；AV1 为硬编试验（当前仅 WS 中继生效，不支持的显卡自动回退）"
+            description="已支持 H.265 / H.264；AV1 为硬编试验（支持 QUIC 与 WS 中转，不支持的显卡自动回退）"
             control={
               <SegmentedControl
                 ariaLabel="编码偏好"

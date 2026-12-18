@@ -71,14 +71,16 @@ func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitr
 	if cw, ok := track.(CodecAwareSampleWriter); ok && cw.PreferHEVC() {
 		preferHEVC = true
 	}
+	preferAV1, _ := ctx.Value(preferAV1Key{}).(bool)
 
 	var lastErr error
 	d, err := findOutput(controls(ctx).display, nil)
 	if err != nil {
 		return err
 	}
-	candidates := windowsCandidatesForOutput(fps, bitrateKbps, preferHEVC, d.adapter, d.index)
-	cached, _ := workingEncoders.Load(preferHEVC)
+	candidates := windowsCandidatesForOutputWithCodec(fps, bitrateKbps, preferHEVC, preferAV1, d.adapter, d.index)
+	cacheKey := fmt.Sprintf("hevc=%v,av1=%v", preferHEVC, preferAV1)
+	cached, _ := workingEncoders.Load(cacheKey)
 	last, _ := cached.(string)
 	preference := os.Getenv("XDESK_ENCODER")
 	sort.SliceStable(candidates, func(i, j int) bool {
@@ -140,12 +142,23 @@ func runWindowsFFmpegCandidate(
 	if err != nil {
 		return fmt.Errorf("no initial video packet: %w", err)
 	}
+	preferAV1, _ := ctx.Value(preferAV1Key{}).(bool)
+	preferHEVC := false
 	if cw, ok := track.(CodecAwareSampleWriter); ok {
-		cw.SetActiveCodec(cand.isHEVC)
-		workingEncoders.Store(cw.PreferHEVC(), cand.name)
-	} else {
-		workingEncoders.Store(false, cand.name)
+		preferHEVC = cw.PreferHEVC()
+		if cn, ok2 := track.(interface{ SetActiveCodecName(string) }); ok2 {
+			if cand.isAV1 {
+				cn.SetActiveCodecName(codecAV1)
+			} else if cand.isHEVC {
+				cn.SetActiveCodecName(codecHEVC)
+			} else {
+				cn.SetActiveCodecName(codecH264)
+			}
+		} else {
+			cw.SetActiveCodec(cand.isHEVC)
+		}
 	}
+	workingEncoders.Store(fmt.Sprintf("hevc=%v,av1=%v", preferHEVC, preferAV1), cand.name)
 	track = observeCapture(ctx, track, "FFmpeg("+cand.name+")", fps, bitrateKbps, rotation)
 	duration := time.Second / time.Duration(fps)
 	for {

@@ -352,6 +352,7 @@ export class WSRelayPlayer {
     if (bytes.length <= 6) return;
     const isKey = (bytes[1] & 1) !== 0;
     const isHEVC = (bytes[1] & 2) !== 0;
+    const isAV1 = (bytes[1] & 4) !== 0;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const tsMs = view.getUint32(2, false);
     const nalBytes = bytes.subarray(6);
@@ -360,12 +361,14 @@ export class WSRelayPlayer {
       return;
     }
 
-    this.activeCodecLabel = isHEVC ? "H.265" : "H.264";
-    const codec = isHEVC
-      ? "hvc1.1.6.L120.B0"
-      : isKey
-        ? extractAvcCodecFromAnnexB(nalBytes)
-        : this.configuredCodec || "avc1.42e01f";
+    this.activeCodecLabel = isAV1 ? "AV1" : isHEVC ? "H.265" : "H.264";
+    const codec = isAV1
+      ? "av01.0.08M.08"
+      : isHEVC
+        ? "hvc1.1.6.L120.B0"
+        : isKey
+          ? extractAvcCodecFromAnnexB(nalBytes)
+          : this.configuredCodec || "avc1.42e01f";
     const dec = this.ensureVideoDecoder(codec);
     if (!dec) return;
 

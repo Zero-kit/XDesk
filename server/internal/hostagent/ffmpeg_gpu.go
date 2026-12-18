@@ -47,6 +47,7 @@ func readVideoPacket(stats *bufio.Scanner, video io.Reader) ([]byte, error) {
 type ffmpegHWCandidate struct {
 	name   string
 	isHEVC bool
+	isAV1  bool
 	args   []string
 }
 
@@ -142,10 +143,54 @@ func buildZeroCopyCodecCandidates(gopStr, brStr, bufStr, grab string, isHEVC boo
 	return cands
 }
 
+func buildAV1Candidates(gopStr, brStr, bufStr, grab string) []ffmpegHWCandidate {
+	return []ffmpegHWCandidate{
+		{
+			name:  "ddagrab+av1_amf",
+			isAV1: true,
+			args: []string{
+				"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+				"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+				"-filter_complex", grab,
+				"-c:v", "av1_amf", "-usage", "ultralowlatency", "-quality", "speed",
+				"-rc", "vbr_peak", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+				"-g", gopStr, "-f", "obu", "pipe:1",
+			},
+		},
+		{
+			name:  "ddagrab+av1_nvenc",
+			isAV1: true,
+			args: []string{
+				"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+				"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+				"-filter_complex", grab,
+				"-c:v", "av1_nvenc", "-preset", "p1", "-tune", "ull",
+				"-rc", "vbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+				"-g", gopStr, "-bf", "0", "-f", "obu", "pipe:1",
+			},
+		},
+		{
+			name:  "ddagrab+av1_qsv",
+			isAV1: true,
+			args: []string{
+				"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+				"-init_hw_device", "d3d11va=d3d", "-init_hw_device", "qsv=qs@d3d", "-filter_hw_device", "d3d",
+				"-filter_complex", grab + ",hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12:async_depth=1",
+				"-c:v", "av1_qsv", "-preset", "veryfast", "-async_depth", "1",
+				"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+				"-g", gopStr, "-f", "obu", "pipe:1",
+			},
+		},
+	}
+}
+
 func buildWindowsFFmpegCandidates(fps, bitrateKbps int, preferHEVC bool) []ffmpegHWCandidate {
 	return windowsCandidatesForOutput(fps, bitrateKbps, preferHEVC, 0, 0)
 }
 func windowsCandidatesForOutput(fps, bitrateKbps int, preferHEVC bool, adapter, output int) []ffmpegHWCandidate {
+	return windowsCandidatesForOutputWithCodec(fps, bitrateKbps, preferHEVC, false, adapter, output)
+}
+func windowsCandidatesForOutputWithCodec(fps, bitrateKbps int, preferHEVC, preferAV1 bool, adapter, output int) []ffmpegHWCandidate {
 	fpsStr := strconv.Itoa(fps)
 	gopStr := strconv.Itoa(fps)
 	brStr := strconv.Itoa(bitrateKbps) + "k"
@@ -153,6 +198,9 @@ func windowsCandidatesForOutput(fps, bitrateKbps int, preferHEVC bool, adapter, 
 	grab := fmt.Sprintf("ddagrab=output_idx=%d:framerate=%s:draw_mouse=0:dup_frames=0", output, fpsStr)
 
 	var all []ffmpegHWCandidate
+	if preferAV1 {
+		all = append(all, buildAV1Candidates(gopStr, brStr, bufStr, grab)...)
+	}
 	if preferHEVC {
 		all = append(all, buildZeroCopyCodecCandidates(gopStr, brStr, bufStr, grab, true)...)
 	}

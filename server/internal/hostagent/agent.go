@@ -59,6 +59,8 @@ type signalingEnvelope struct {
 	Payload     json.RawMessage `json:"payload,omitempty"`
 }
 
+type preferAV1Key struct{}
+
 type peerSession struct {
 	pc                *webrtc.PeerConnection
 	cancel            context.CancelFunc
@@ -83,6 +85,7 @@ type peerSession struct {
 	switchLock        sync.Mutex
 	applied           captureState
 	targetQuality     string
+	targetCodec       string
 	activeDisplayID   uint32
 	keyframes         chan struct{}
 	lastKey           time.Time
@@ -175,10 +178,30 @@ type wsSampleWriter struct {
 	startTime    time.Time
 	droppedDelta atomic.Bool
 	isHEVC       atomic.Bool
+	isAV1        atomic.Bool
+}
+
+func (w *wsSampleWriter) PreferHEVC() bool {
+	return false
 }
 
 func (w *wsSampleWriter) SetActiveCodec(v bool) {
 	w.isHEVC.Store(v)
+	w.isAV1.Store(false)
+}
+
+func (w *wsSampleWriter) SetActiveCodecName(codec string) {
+	switch codec {
+	case codecAV1:
+		w.isAV1.Store(true)
+		w.isHEVC.Store(false)
+	case codecHEVC:
+		w.isHEVC.Store(true)
+		w.isAV1.Store(false)
+	default:
+		w.isHEVC.Store(false)
+		w.isAV1.Store(false)
+	}
 }
 
 func (w *wsSampleWriter) WriteSample(s media.Sample) error {
@@ -188,20 +211,25 @@ func (w *wsSampleWriter) WriteSample(s media.Sample) error {
 	var pkt []byte
 	isKey := false
 	if w.frameType == 0x01 {
+		av1 := w.isAV1.Load()
 		hevc := w.isHEVC.Load()
-		for _, nalu := range SplitAnnexB(s.Data) {
-			if len(nalu) > 0 {
-				if hevc {
-					nt := (nalu[0] >> 1) & 0x3F
-					if nt == 19 || nt == 20 || nt == 21 || nt == 32 {
-						isKey = true
-						break
-					}
-				} else {
-					nt := nalu[0] & 0x1F
-					if nt == 5 || nt == 7 {
-						isKey = true
-						break
+		if av1 {
+			isKey = IsAV1Keyframe(s.Data)
+		} else {
+			for _, nalu := range SplitAnnexB(s.Data) {
+				if len(nalu) > 0 {
+					if hevc {
+						nt := (nalu[0] >> 1) & 0x3F
+						if nt == 19 || nt == 20 || nt == 21 || nt == 32 {
+							isKey = true
+							break
+						}
+					} else {
+						nt := nalu[0] & 0x1F
+						if nt == 5 || nt == 7 {
+							isKey = true
+							break
+						}
 					}
 				}
 			}
@@ -214,7 +242,9 @@ func (w *wsSampleWriter) WriteSample(s media.Sample) error {
 		if isKey {
 			pkt[1] |= 0x01
 		}
-		if hevc {
+		if av1 {
+			pkt[1] |= 0x04
+		} else if hevc {
 			pkt[1] |= 0x02
 		}
 		elapsedMs := uint32(time.Since(w.startTime).Milliseconds())
@@ -1093,6 +1123,9 @@ func (a *Agent) switchDisplay(ps *peerSession, displayID uint32) {
 	ps.capDone = done
 	ps.applied = captureState{}
 	quality := ps.targetQuality
+	if ps.targetCodec == codecAV1 && ps.relayWS != nil {
+		capCtx = context.WithValue(capCtx, preferAV1Key{}, true)
+	}
 	// A recovery attempt must not rejoin the encoder it is trying to replace.
 	if runtime.GOOS == "windows" && time.Since(ps.lastRestart) > 10*time.Second && os.Getenv("XDESK_DISABLE_SHARED_GPU") != "1" {
 		capCtx = context.WithValue(capCtx, poolKey{}, &a.gpu)
@@ -1170,6 +1203,7 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 	defer ticker.Stop()
 	lastShape := ""
 	lastImgHash := ""
+	var lastImgSent time.Time
 
 	for {
 		select {
@@ -1197,17 +1231,20 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 				a.sendCtrlJSON(ps, payload)
 			}
 			if img, ok := CaptureCursorImage(); ok && !img.Empty && img.Hash != "" && img.Hash != lastImgHash {
-				lastImgHash = img.Hash
-				payload, _ := json.Marshal(map[string]any{
-					"type":  "cursor.image",
-					"png":   img.PNG,
-					"hot_x": img.HotX,
-					"hot_y": img.HotY,
-					"w":     img.W,
-					"h":     img.H,
-					"hash":  img.Hash,
-				})
-				a.sendCtrlJSON(ps, payload)
+				if time.Since(lastImgSent) >= 80*time.Millisecond {
+					lastImgHash = img.Hash
+					lastImgSent = time.Now()
+					payload, _ := json.Marshal(map[string]any{
+						"type":  "cursor.image",
+						"png":   img.PNG,
+						"hot_x": img.HotX,
+						"hot_y": img.HotY,
+						"w":     img.W,
+						"h":     img.H,
+						"hash":  img.Hash,
+					})
+					a.sendCtrlJSON(ps, payload)
+				}
 			}
 		}
 	}
@@ -1333,6 +1370,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		DisplayID    uint32  `json:"display_id"`
 		AudioEnabled *bool   `json:"audio_enabled"`
 		Quality      string  `json:"quality"`
+		Codec        string  `json:"codec"`
 		FPSCap       int     `json:"fps_cap"`
 		BitrateKbps  int     `json:"bitrate_kbps"`
 		Btn          int     `json:"btn"`
@@ -1385,10 +1423,19 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 				quality = pkt.Quality
 			}
 		}
-		if newFPS != ps.targetFPS || newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality {
+		newCodec := ps.targetCodec
+		if pkt.Codec == codecAV1 || pkt.Codec == codecHEVC || pkt.Codec == "h265" || pkt.Codec == codecH264 || pkt.Codec == "auto" {
+			if pkt.Codec == "h265" {
+				newCodec = codecHEVC
+			} else {
+				newCodec = pkt.Codec
+			}
+		}
+		if newFPS != ps.targetFPS || newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality || newCodec != ps.targetCodec {
 			ps.targetQuality = quality
 			ps.targetFPS = newFPS
 			ps.targetBitrateKbps = newBitrate
+			ps.targetCodec = newCodec
 			displayID := ps.activeDisplayID
 			ps.capLock.Unlock()
 			a.switchDisplay(ps, displayID)

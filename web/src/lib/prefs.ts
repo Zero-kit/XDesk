@@ -44,7 +44,7 @@ export const PREFS_KEY = "xdesk_controller_prefs";
 const HOST_KEY = "xdesk_local_host_config";
 
 export const DEFAULT_PREFS: ControllerPreferences = {
-  quality: "original",
+  quality: "balanced",
   fpsCap: 120,
   codec: "auto",
   chroma: "420",
@@ -56,7 +56,7 @@ export const DEFAULT_PREFS: ControllerPreferences = {
   unadjustedMovement: true,
   keyboardLock: true,
   defaultAudioOn: true,
-  desktopClipboardMode: "text_only",
+  desktopClipboardMode: "text_image",
   webClipboardMode: "auto_focus",
 };
 

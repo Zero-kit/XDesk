@@ -28,6 +28,7 @@ type Config struct {
 	ClipboardEnabled    bool
 	ABREnabled          bool
 	CmdCtrlSwap         bool
+	TransportMode       string
 	ServerURL           string
 	Token               string
 	DeviceID            string
@@ -319,7 +320,15 @@ func (s *Session) runAttempt() error {
 		}
 		switch msg.Type {
 		case "ws.ready":
-			s.sendQUICOffer()
+			switch strings.TrimSpace(strings.ToLower(s.cfg.TransportMode)) {
+			case "ws-relay":
+				go s.startWSRelay(a)
+			case "turn":
+				a.decided.Store(true)
+				go s.fallbackToWebRTC(a)
+			default:
+				s.sendQUICOffer()
+			}
 		case "quic.answer":
 			go s.handleQUICAnswer(a, msg.Payload)
 		case "rtc.answer":
@@ -463,7 +472,11 @@ func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
 		return err
 	}
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(i))
-	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
+	rtcCfg := webrtc.Configuration{ICEServers: iceServers}
+	if strings.EqualFold(strings.TrimSpace(s.cfg.TransportMode), "turn") {
+		rtcCfg.ICETransportPolicy = webrtc.ICETransportPolicyRelay
+	}
+	pc, err := api.NewPeerConnection(rtcCfg)
 	if err != nil {
 		return err
 	}
@@ -695,7 +708,11 @@ func (s *Session) sendOffer(a *attempt) error {
 	if s.p2pTimer != nil {
 		s.p2pTimer.Stop()
 	}
-	s.p2pTimer = time.AfterFunc(5*time.Second, func() {
+	wait := 5 * time.Second
+	if strings.EqualFold(strings.TrimSpace(s.cfg.TransportMode), "turn") {
+		wait = 8 * time.Second
+	}
+	s.p2pTimer = time.AfterFunc(wait, func() {
 		if s.live(a) && !s.connected.Load() && s.getMode() == "p2p" {
 			go s.startWSRelay(a)
 		}
@@ -923,6 +940,35 @@ func (s *Session) getMode() string {
 	return s.transportMode
 }
 
+// SetTransportMode updates the preferred transport mode ("auto", "turn", "ws-relay")
+// and immediately reconnects the active session using the new mode.
+func (s *Session) SetTransportMode(mode string) {
+	norm := strings.ToLower(strings.TrimSpace(mode))
+	switch norm {
+	case "turn", "ws-relay":
+	default:
+		norm = "auto"
+	}
+	s.prefsMu.Lock()
+	if s.cfg.TransportMode == norm {
+		s.prefsMu.Unlock()
+		return
+	}
+	s.cfg.TransportMode = norm
+	s.prefsMu.Unlock()
+
+	label := "自动"
+	if norm == "turn" {
+		label = "TURN 中继"
+	} else if norm == "ws-relay" {
+		label = "WS 中转"
+	}
+	a := s.attempt.Load()
+	if a != nil {
+		s.reconnectAttempt(a, "正在切换到 "+label+"...")
+	}
+}
+
 func (s *Session) startWSRelay(a *attempt) {
 	s.modeMu.Lock()
 	if !s.live(a) || s.transportMode != "p2p" {
@@ -955,7 +1001,14 @@ func (s *Session) startWSRelay(a *attempt) {
 	s.audio.reset()
 
 	if s.cb.OnStatus != nil {
-		s.cb.OnStatus("P2P 受限，已切换同端口中继...")
+		switch strings.ToLower(strings.TrimSpace(s.cfg.TransportMode)) {
+		case "ws-relay":
+			s.cb.OnStatus("正在通过 WS 中转连接...")
+		case "turn":
+			s.cb.OnStatus("TURN 中继未连通，已切换 WS 中转...")
+		default:
+			s.cb.OnStatus("P2P 受限，已切换 WS 中转...")
+		}
 	}
 
 	wsBase := strings.Replace(s.cfg.ServerURL, "https://", "wss://", 1)
@@ -1406,6 +1459,11 @@ func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling boo
 	s.prefsMu.Unlock()
 
 	bitrate := stream.PresetBitrate(q)
+	if s.getMode() == "ws-relay" || strings.EqualFold(strings.TrimSpace(s.cfg.TransportMode), "turn") {
+		if capKbps := stream.RelayBitrateCap(q); capKbps > 0 && (bitrate == 0 || capKbps < bitrate) {
+			bitrate = capKbps
+		}
+	}
 	if bitrate == 0 && fps <= 0 {
 		s.sendAudioPrefs()
 		return
@@ -1432,7 +1490,7 @@ func (s *Session) evaluateABR(rttMs int64, droppedDelta int64, now time.Time) {
 		}
 		return -1
 	}
-	isBad := droppedDelta >= 3 || (rttMs >= 160)
+	isBad := droppedDelta >= 2 || (rttMs >= 140)
 	isGood := droppedDelta == 0 && rttMs >= 0 && rttMs <= 70
 
 	s.prefsMu.Lock()
@@ -1449,12 +1507,12 @@ func (s *Session) evaluateABR(rttMs int64, droppedDelta int64, now time.Time) {
 	curIdx := indexOf(s.quality)
 	ceilIdx := indexOf(s.ceilingQuality)
 	nextQ := ""
-	if curIdx > 0 && s.abrBadStreak >= 3 && (s.abrLastSwitch.IsZero() || now.Sub(s.abrLastSwitch) >= 20*time.Second) {
+	if curIdx > 0 && s.abrBadStreak >= 2 && (s.abrLastSwitch.IsZero() || now.Sub(s.abrLastSwitch) >= 12*time.Second) {
 		nextQ = order[curIdx-1]
 		s.abrBadStreak = 0
 		s.abrGoodStreak = 0
 		s.abrLastSwitch = now
-	} else if curIdx >= 0 && curIdx < ceilIdx && s.abrGoodStreak >= 15 && (s.abrLastSwitch.IsZero() || now.Sub(s.abrLastSwitch) >= 30*time.Second) {
+	} else if curIdx >= 0 && curIdx < ceilIdx && s.abrGoodStreak >= 12 && (s.abrLastSwitch.IsZero() || now.Sub(s.abrLastSwitch) >= 25*time.Second) {
 		nextQ = order[curIdx+1]
 		s.abrBadStreak = 0
 		s.abrGoodStreak = 0

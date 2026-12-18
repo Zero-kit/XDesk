@@ -117,9 +117,13 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 }
 
 func TestRelayMediaByteBudget(t *testing.T) {
-	p := &relayPeer{sendCh: make(chan relayMsg, 8), doneCh: make(chan struct{})}
+	p := &relayPeer{
+		hiCh:    make(chan relayMsg, 8),
+		videoCh: make(chan relayMsg, 8),
+		doneCh:  make(chan struct{}),
+	}
 	p.queued.Store(wsRelayMaxQueued - 1)
-	if !p.enqueue(2, []byte{1}) || p.enqueue(2, []byte{2}) {
+	if !p.enqueue(websocket.BinaryMessage, []byte{0x03}, nil) || p.enqueue(websocket.BinaryMessage, []byte{0x03}, nil) {
 		t.Fatal("relay queue exceeded byte budget")
 	}
 	if p.queued.Load() != wsRelayMaxQueued {

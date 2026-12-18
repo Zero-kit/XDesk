@@ -23,7 +23,5 @@ services:
       # - XDESK_TURN_PUBLIC_PORT=18080
       # - XDESK_TURN_MIN_PORT=49152
       # - XDESK_TURN_MAX_PORT=49252
-      # 仅在容器内 DNS 将 XDESK_PUBLIC_HOST 解析成内网 IP（分流 DNS）时才需手动覆盖：
-      # - XDESK_PUBLIC_IP=
     volumes:
       - ./data:/app/data

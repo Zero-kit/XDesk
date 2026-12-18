@@ -841,6 +841,8 @@ static BOOL sendPasteboardText(void) {
 @property (nonatomic, strong) NSTextField *statusLabel;
 @property (nonatomic, copy) NSString *currentQuality;
 @property (nonatomic, assign) int currentFPS;
+@property (nonatomic, copy) NSString *currentTransportMode;
+@property (nonatomic, strong) NSMenu *transportMenu;
 @end
 
 static BOOL isDarkAppearance(void) {
@@ -1134,6 +1136,29 @@ static void styleToggleButton(NSButton *btn, BOOL active, BOOL dark) {
     }
     [self.window makeFirstResponder:self.videoView];
 }
+- (void)refreshTransportMenuStates {
+    NSString *cur = self.currentTransportMode ?: @"auto";
+    NSArray<NSString *> *keys = @[@"auto", @"turn", @"ws-relay"];
+    for (NSMenuItem *item in self.transportMenu.itemArray) {
+        if (item.tag >= 0 && item.tag < (NSInteger)keys.count) {
+            item.state = [cur isEqualToString:keys[item.tag]] ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+    }
+}
+- (void)selectTransportMode:(NSMenuItem *)sender {
+    NSArray<NSString *> *keys = @[@"auto", @"turn", @"ws-relay"];
+    if (sender.tag < 0 || sender.tag >= (NSInteger)keys.count) return;
+    NSString *mode = keys[sender.tag];
+    self.currentTransportMode = mode;
+    [self refreshTransportMenuStates];
+    xdeskViewerOnTransportMode((char *)mode.UTF8String);
+    [self.window makeFirstResponder:self.videoView];
+}
+- (void)showTransportMenu:(id)sender {
+    if (!self.transportMenu || !self.hudLabel) return;
+    [self refreshTransportMenuStates];
+    [self.transportMenu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -4) inView:self.hudLabel];
+}
 - (void)toggleMetrics:(id)sender {
     BOOL hide = !self.hudLabel.hidden;
     self.hudLabel.hidden = hide;
@@ -1230,6 +1255,21 @@ void xdesk_viewer_display(const char *name) {
     });
 }
 
+static NSString *gInitialTransportMode = @"auto";
+
+void xdesk_viewer_set_transport_mode(const char *mode) {
+    NSString *val = mode && mode[0] ? [NSString stringWithUTF8String:mode] : @"auto";
+    if (![val isEqualToString:@"turn"] && ![val isEqualToString:@"ws-relay"]) {
+        val = @"auto";
+    }
+    gInitialTransportMode = val;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!gController) return;
+        gController.currentTransportMode = val;
+        [gController refreshTransportMenuStates];
+    });
+}
+
 void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enabled) {
     clipboardEnabled = clipboard_enabled != 0;
     @autoreleasepool {
@@ -1238,6 +1278,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         applyXDeskAppIcon();
 
         gController = [XDeskViewerController new];
+        gController.currentTransportMode = gInitialTransportMode ?: @"auto";
         gController.qualityButtons = [NSMutableArray array];
         gController.fpsButtons = [NSMutableArray array];
         gController.actionButtons = [NSMutableArray array];
@@ -1284,6 +1325,19 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         }
         [mouseModeItem setSubmenu:mouseModeMenu];
         [actMenu addItem:mouseModeItem];
+
+        NSMenuItem *transportMenuItem = [[NSMenuItem alloc] initWithTitle:@"连接模式" action:nil keyEquivalent:@""];
+        NSMenu *transportMenu = [[NSMenu alloc] initWithTitle:@"连接模式"];
+        NSArray<NSString *> *tTitles = @[@"自动 (优先直连)", @"TURN 中继 (UDP)", @"WS 中转 (单端口)"];
+        for (NSInteger i = 0; i < (NSInteger)tTitles.count; i++) {
+            NSMenuItem *ti = [transportMenu addItemWithTitle:tTitles[i] action:@selector(selectTransportMode:) keyEquivalent:@""];
+            ti.tag = i;
+            ti.target = gController;
+        }
+        gController.transportMenu = transportMenu;
+        [gController refreshTransportMenuStates];
+        [transportMenuItem setSubmenu:transportMenu];
+        [actMenu addItem:transportMenuItem];
         [actMenu addItem:[NSMenuItem separatorItem]];
         [[actMenu addItemWithTitle:@"切换全屏" action:@selector(toggleFullscreen:) keyEquivalent:@"f"] setTarget:gController];
         [[actMenu addItemWithTitle:@"显示/隐藏性能指标" action:@selector(toggleMetrics:) keyEquivalent:@"o"] setTarget:gController];
@@ -1382,6 +1436,8 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
 
         NSTextField *hudLabel = makeHudTextField(@"连接中...", 11.0, [NSColor secondaryLabelColor]);
         hudLabel.frame = NSMakeRect(dotX + 12.0, 12, 250, 16);
+        hudLabel.toolTip = @"点击实时切换连接模式（自动 / TURN 中继 / WS 中转）";
+        [hudLabel addGestureRecognizer:[[NSClickGestureRecognizer alloc] initWithTarget:gController action:@selector(showTransportMenu:)]];
         [leftGroup addSubview:hudLabel];
         gController.hudLabel = hudLabel;
         [titleBar addSubview:leftGroup];

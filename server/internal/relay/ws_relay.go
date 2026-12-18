@@ -37,14 +37,18 @@ func allowRelayOrigin(r *http.Request) bool {
 }
 
 const (
-	wsRelayPairTimeout  = 15 * time.Second
-	wsRelayMaxMessage   = stream.MaxVideoFrameSize + stream.RelayVideoHeader
-	wsRelayPingInterval = 25 * time.Second
-	wsRelayReadWait     = 65 * time.Second
-	wsRelaySendQueueCap = 64
-	wsRelayMaxQueued    = 8 << 20
-	wsRelayCtrlReadMax  = 1 << 20
+	wsRelayPairTimeout     = 15 * time.Second
+	wsRelayMaxMessage      = stream.MaxVideoFrameSize + stream.RelayVideoHeader
+	wsRelayPingInterval    = 25 * time.Second
+	wsRelayReadWait        = 65 * time.Second
+	wsRelayHiQueueCap      = 64
+	wsRelayVideoQueueCap   = 32
+	wsRelayMaxQueued       = 8 << 20
+	wsRelayCtrlReadMax     = 1 << 20
+	wsRelayKeyframeMinGap  = 1 * time.Second
 )
+
+var wsRelayKeyframeReqPkt = []byte("\x03{\"type\":\"keyframe.req\"}")
 
 type relayMsg struct {
 	msgType int
@@ -52,18 +56,21 @@ type relayMsg struct {
 }
 
 type relayPeer struct {
-	conn   *websocket.Conn
-	sendCh chan relayMsg
-	doneCh chan struct{}
-	queued atomic.Int64
-	once   sync.Once
+	conn         *websocket.Conn
+	hiCh         chan relayMsg
+	videoCh      chan relayMsg
+	doneCh       chan struct{}
+	queued       atomic.Int64
+	lastKeyframe atomic.Int64 // unix nano
+	once         sync.Once
 }
 
 func newRelayPeer(conn *websocket.Conn) *relayPeer {
 	p := &relayPeer{
-		conn:   conn,
-		sendCh: make(chan relayMsg, wsRelaySendQueueCap),
-		doneCh: make(chan struct{}),
+		conn:    conn,
+		hiCh:    make(chan relayMsg, wsRelayHiQueueCap),
+		videoCh: make(chan relayMsg, wsRelayVideoQueueCap),
+		doneCh:  make(chan struct{}),
 	}
 	go p.writeLoop()
 	return p
@@ -76,7 +83,62 @@ func (p *relayPeer) close() {
 	})
 }
 
-func (p *relayPeer) enqueue(msgType int, data []byte) bool {
+func (p *relayPeer) isClosed() bool {
+	select {
+	case <-p.doneCh:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *relayPeer) requestKeyframe() {
+	now := time.Now().UnixNano()
+	prev := p.lastKeyframe.Load()
+	if prev != 0 && now-prev < wsRelayKeyframeMinGap.Nanoseconds() {
+		return
+	}
+	if !p.lastKeyframe.CompareAndSwap(prev, now) {
+		return
+	}
+	select {
+	case <-p.doneCh:
+	case p.hiCh <- relayMsg{msgType: websocket.BinaryMessage, data: wsRelayKeyframeReqPkt}:
+	default:
+	}
+}
+
+func (p *relayPeer) enqueue(msgType int, data []byte, sender *relayPeer) bool {
+	if p.isClosed() {
+		return false
+	}
+	// Route video frames to a separate droppable queue so control/input/audio stay responsive.
+	if msgType == websocket.BinaryMessage && len(data) >= 2 && data[0] == 0x01 {
+		isKey := (data[1] & 1) != 0
+		n := int64(len(data))
+		if p.queued.Add(n) > wsRelayMaxQueued {
+			p.queued.Add(-n)
+			if !isKey && sender != nil {
+				sender.requestKeyframe()
+			}
+			return true
+		}
+		select {
+		case <-p.doneCh:
+			p.queued.Add(-n)
+			return false
+		case p.videoCh <- relayMsg{msgType: msgType, data: data}:
+			return true
+		default:
+			p.queued.Add(-n)
+			// Slow receiver: drop non-keyframe and request an IDR instead of killing the session.
+			if sender != nil {
+				sender.requestKeyframe()
+			}
+			return true
+		}
+	}
+
 	n := int64(len(data))
 	if p.queued.Add(n) > wsRelayMaxQueued {
 		p.queued.Add(-n)
@@ -86,13 +148,18 @@ func (p *relayPeer) enqueue(msgType int, data []byte) bool {
 	case <-p.doneCh:
 		p.queued.Add(-n)
 		return false
-	case p.sendCh <- relayMsg{msgType: msgType, data: data}:
+	case p.hiCh <- relayMsg{msgType: msgType, data: data}:
 		return true
 	default:
 		p.queued.Add(-n)
-		// Receiver is too slow to keep up; fail fast instead of stalling sender's read loop.
 		return false
 	}
+}
+
+func (p *relayPeer) writeMsg(msg relayMsg) bool {
+	p.queued.Add(-int64(len(msg.data)))
+	_ = p.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return p.conn.WriteMessage(msg.msgType, msg.data) == nil
 }
 
 func (p *relayPeer) writeLoop() {
@@ -100,13 +167,27 @@ func (p *relayPeer) writeLoop() {
 	defer ticker.Stop()
 	defer p.close()
 	for {
+		// Always drain high-priority control/input/audio frames before video frames.
 		select {
 		case <-p.doneCh:
 			return
-		case msg := <-p.sendCh:
-			p.queued.Add(-int64(len(msg.data)))
-			_ = p.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := p.conn.WriteMessage(msg.msgType, msg.data); err != nil {
+		case msg := <-p.hiCh:
+			if !p.writeMsg(msg) {
+				return
+			}
+			continue
+		default:
+		}
+
+		select {
+		case <-p.doneCh:
+			return
+		case msg := <-p.hiCh:
+			if !p.writeMsg(msg) {
+				return
+			}
+		case msg := <-p.videoCh:
+			if !p.writeMsg(msg) {
 				return
 			}
 		case <-ticker.C:
@@ -274,7 +355,7 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		if role == "controller" {
 			sender, peer = peer, sender
 		}
-		ok := sender == me && peer != nil && peer.enqueue(msgType, data)
+		ok := sender == me && peer != nil && peer.enqueue(msgType, data, sender)
 		sess.mu.Unlock()
 		if !ok {
 			return

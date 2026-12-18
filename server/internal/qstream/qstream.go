@@ -30,6 +30,7 @@ const (
 	ALPN      = "xdesk-quic-v1"
 	CodecH264 = 1
 	CodecH265 = 2
+	CodecAV1  = 3
 
 	MsgAuth   = 0x01
 	MsgAuthOK = 0x02
@@ -360,6 +361,14 @@ func AcceptHost(
 const MaxVideoFrameSize = stream.MaxVideoFrameSize
 
 func (hc *HostConn) WriteVideoFrame(annexB []byte, isHEVC bool) error {
+	codec := byte(CodecH264)
+	if isHEVC {
+		codec = CodecH265
+	}
+	return hc.WriteVideoFrameCodec(annexB, codec, ContainsIDR(annexB, isHEVC))
+}
+
+func (hc *HostConn) WriteVideoFrameCodec(annexB []byte, codec byte, isIDR bool) error {
 	if len(annexB) > MaxVideoFrameSize {
 		return fmt.Errorf("video frame exceeds %d bytes", MaxVideoFrameSize)
 	}
@@ -373,7 +382,6 @@ func (hc *HostConn) WriteVideoFrame(annexB []byte, isHEVC bool) error {
 		return hc.ctx.Err()
 	}
 
-	isIDR := ContainsIDR(annexB, isHEVC)
 	if hc.curStream == nil || isIDR {
 		if hc.curStream != nil {
 			hc.curStream.CancelWrite(0)
@@ -386,10 +394,6 @@ func (hc *HostConn) WriteVideoFrame(annexB []byte, isHEVC bool) error {
 		hc.curStream = s
 	}
 
-	codec := byte(CodecH264)
-	if isHEVC {
-		codec = CodecH265
-	}
 	if err := WriteFramed(hc.curStream, codec, annexB); err != nil {
 		hc.curStream.CancelWrite(0)
 		hc.curStream = nil
@@ -674,8 +678,11 @@ func (cc *ClientConn) readVideoStream(id uint64, stream quic.ReceiveStream) {
 		}
 		if cc.onVideo != nil && len(frame) > 0 {
 			codec := "H.264"
-			if codecByte == CodecH265 {
+			switch codecByte {
+			case CodecH265:
 				codec = "H.265"
+			case CodecAV1:
+				codec = "AV1"
 			}
 			cc.onVideo(frame, codec)
 		}

@@ -1,7 +1,8 @@
 {
   "name": "xdesk-web",
   "private": true,
-  "version": "0.2.23",
+  "version": "0.3.0",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
     "dev": "vite",

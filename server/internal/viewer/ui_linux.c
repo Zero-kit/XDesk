@@ -1,0 +1,828 @@
+#if defined(__linux__)
+
+#include "ui_linux.h"
+
+#include <SDL2/SDL.h>
+#include <libavcodec/avcodec.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/imgutils.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    uint8_t *data;
+    int len;
+    int is_hevc;
+} LinuxFrameNode;
+
+typedef struct {
+    pthread_mutex_t mu;
+    int running;
+    int clipboard_enabled;
+    int audio_enabled;
+    int cursor_locked;
+    int fullscreen;
+    int rotation;
+    int video_w;
+    int video_h;
+    int win_w;
+    int win_h;
+    int transport_idx; // 0=auto, 1=turn, 2=ws-relay
+
+    char base_title[256];
+    char display_name[128];
+    char status_text[256];
+    char stats_text[256];
+    char cursor_shape[32];
+    char pending_clip[65536];
+    int has_pending_clip;
+    int title_dirty;
+    int cursor_dirty;
+    int lock_dirty;
+    int want_lock;
+
+    // Decoded YUV/NV12 frame handoff to SDL main thread
+    int frame_ready;
+    int frame_is_nv12;
+    int frame_w;
+    int frame_h;
+    uint8_t *plane_y;
+    int stride_y;
+    uint8_t *plane_u;
+    int stride_u;
+    uint8_t *plane_v;
+    int stride_v;
+    size_t buf_y_cap;
+    size_t buf_u_cap;
+    size_t buf_v_cap;
+
+    // Decode queue (latest-first bounded ring of 8 frames)
+    pthread_mutex_t q_mu;
+    pthread_cond_t q_cond;
+    LinuxFrameNode q[8];
+    int q_head;
+    int q_tail;
+    int q_count;
+    int q_stop;
+
+    // Audio
+    pthread_mutex_t audio_mu;
+    SDL_AudioDeviceID audio_dev;
+} LinuxViewerState;
+
+static LinuxViewerState g_state;
+static pthread_t g_decode_thread;
+static int g_decode_started = 0;
+
+static uint16_t sdlScancodeToWindowsVK(SDL_Scancode sc) {
+    if (sc >= SDL_SCANCODE_A && sc <= SDL_SCANCODE_Z) {
+        return (uint16_t)(0x41 + (sc - SDL_SCANCODE_A));
+    }
+    if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_9) {
+        return (uint16_t)(0x31 + (sc - SDL_SCANCODE_1));
+    }
+    if (sc == SDL_SCANCODE_0) return 0x30;
+    if (sc >= SDL_SCANCODE_F1 && sc <= SDL_SCANCODE_F12) {
+        return (uint16_t)(0x70 + (sc - SDL_SCANCODE_F1));
+    }
+    switch (sc) {
+        case SDL_SCANCODE_RETURN:
+        case SDL_SCANCODE_KP_ENTER: return 0x0D;
+        case SDL_SCANCODE_ESCAPE: return 0x1B;
+        case SDL_SCANCODE_BACKSPACE: return 0x08;
+        case SDL_SCANCODE_TAB: return 0x09;
+        case SDL_SCANCODE_SPACE: return 0x20;
+        case SDL_SCANCODE_MINUS: return 0xBD;
+        case SDL_SCANCODE_EQUALS: return 0xBB;
+        case SDL_SCANCODE_LEFTBRACKET: return 0xDB;
+        case SDL_SCANCODE_RIGHTBRACKET: return 0xDD;
+        case SDL_SCANCODE_BACKSLASH: return 0xDC;
+        case SDL_SCANCODE_SEMICOLON: return 0xBA;
+        case SDL_SCANCODE_APOSTROPHE: return 0xDE;
+        case SDL_SCANCODE_GRAVE: return 0xC0;
+        case SDL_SCANCODE_COMMA: return 0xBC;
+        case SDL_SCANCODE_PERIOD: return 0xBE;
+        case SDL_SCANCODE_SLASH: return 0xBF;
+        case SDL_SCANCODE_CAPSLOCK: return 0x14;
+        case SDL_SCANCODE_PRINTSCREEN: return 0x2C;
+        case SDL_SCANCODE_INSERT: return 0x2D;
+        case SDL_SCANCODE_HOME: return 0x24;
+        case SDL_SCANCODE_PAGEUP: return 0x21;
+        case SDL_SCANCODE_DELETE: return 0x2E;
+        case SDL_SCANCODE_END: return 0x23;
+        case SDL_SCANCODE_PAGEDOWN: return 0x22;
+        case SDL_SCANCODE_RIGHT: return 0x27;
+        case SDL_SCANCODE_LEFT: return 0x25;
+        case SDL_SCANCODE_DOWN: return 0x28;
+        case SDL_SCANCODE_UP: return 0x26;
+        case SDL_SCANCODE_LCTRL:
+        case SDL_SCANCODE_RCTRL: return 0x11;
+        case SDL_SCANCODE_LSHIFT:
+        case SDL_SCANCODE_RSHIFT: return 0x10;
+        case SDL_SCANCODE_LALT:
+        case SDL_SCANCODE_RALT: return 0x12;
+        case SDL_SCANCODE_LGUI:
+        case SDL_SCANCODE_RGUI: return 0x5B;
+        default: return 0;
+    }
+}
+
+static int annexb_has_idr(const uint8_t *d, int n, int is_hevc) {
+    for (int i = 0; i + 3 < n; i++) {
+        int sc = 0;
+        if (d[i] == 0 && d[i + 1] == 0) {
+            if (d[i + 2] == 1) sc = 3;
+            else if (i + 4 < n && d[i + 2] == 0 && d[i + 3] == 1) sc = 4;
+        }
+        if (sc > 0 && i + sc < n) {
+            uint8_t b = d[i + sc];
+            if (is_hevc) {
+                uint8_t nt = (b >> 1) & 0x3F;
+                if (nt >= 16 && nt <= 21) return 1;
+            } else {
+                if ((b & 0x1F) == 5) return 1;
+            }
+            i += sc;
+        }
+    }
+    return 0;
+}
+
+static void ensure_plane_buf(uint8_t **buf, size_t *cap, size_t need) {
+    if (*cap < need) {
+        uint8_t *p = (uint8_t *)realloc(*buf, need);
+        if (p) {
+            *buf = p;
+            *cap = need;
+        }
+    }
+}
+
+static void publish_avframe(AVFrame *f) {
+    if (!f || f->width <= 0 || f->height <= 0) return;
+    int is_nv12 = (f->format == AV_PIX_FMT_NV12);
+    int is_yuv420 = (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P);
+    if (!is_nv12 && !is_yuv420) return;
+
+    int w = f->width;
+    int h = f->height;
+    int ch_h = (h + 1) / 2;
+    int ch_w = (w + 1) / 2;
+
+    pthread_mutex_lock(&g_state.mu);
+    ensure_plane_buf(&g_state.plane_y, &g_state.buf_y_cap, (size_t)w * (size_t)h);
+    if (is_nv12) {
+        ensure_plane_buf(&g_state.plane_u, &g_state.buf_u_cap, (size_t)w * (size_t)ch_h);
+    } else {
+        ensure_plane_buf(&g_state.plane_u, &g_state.buf_u_cap, (size_t)ch_w * (size_t)ch_h);
+        ensure_plane_buf(&g_state.plane_v, &g_state.buf_v_cap, (size_t)ch_w * (size_t)ch_h);
+    }
+
+    if (g_state.plane_y && g_state.plane_u && (is_nv12 || g_state.plane_v)) {
+        for (int y = 0; y < h; y++) {
+            memcpy(g_state.plane_y + (size_t)y * (size_t)w, f->data[0] + (size_t)y * (size_t)f->linesize[0], (size_t)w);
+        }
+        if (is_nv12) {
+            for (int y = 0; y < ch_h; y++) {
+                memcpy(g_state.plane_u + (size_t)y * (size_t)w, f->data[1] + (size_t)y * (size_t)f->linesize[1], (size_t)w);
+            }
+            g_state.stride_y = w;
+            g_state.stride_u = w;
+            g_state.stride_v = 0;
+        } else {
+            for (int y = 0; y < ch_h; y++) {
+                memcpy(g_state.plane_u + (size_t)y * (size_t)ch_w, f->data[1] + (size_t)y * (size_t)f->linesize[1], (size_t)ch_w);
+                memcpy(g_state.plane_v + (size_t)y * (size_t)ch_w, f->data[2] + (size_t)y * (size_t)f->linesize[2], (size_t)ch_w);
+            }
+            g_state.stride_y = w;
+            g_state.stride_u = ch_w;
+            g_state.stride_v = ch_w;
+        }
+        g_state.frame_is_nv12 = is_nv12;
+        g_state.frame_w = w;
+        g_state.frame_h = h;
+        g_state.video_w = w;
+        g_state.video_h = h;
+        g_state.frame_ready = 1;
+    }
+    pthread_mutex_unlock(&g_state.mu);
+}
+
+static AVCodecContext *open_decoder(int is_hevc, AVBufferRef **hw_dev_out) {
+    const AVCodec *codec = avcodec_find_decoder(is_hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
+    if (!codec) return NULL;
+    AVCodecContext *ctx = avcodec_alloc_context3(codec);
+    if (!ctx) return NULL;
+
+    ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+    ctx->flags2 |= AV_CODEC_FLAG2_FAST;
+    ctx->thread_count = 4;
+    ctx->thread_type = FF_THREAD_SLICE;
+
+    // Try VA-API first, then CUDA (NVDEC), falling back to CPU automatically.
+    AVBufferRef *hw = NULL;
+    if (av_hwdevice_ctx_create(&hw, AV_HWDEVICE_TYPE_VAAPI, NULL, NULL, 0) < 0) {
+        if (av_hwdevice_ctx_create(&hw, AV_HWDEVICE_TYPE_CUDA, NULL, NULL, 0) < 0) {
+            hw = NULL;
+        }
+    }
+    if (hw) {
+        ctx->hw_device_ctx = av_buffer_ref(hw);
+        *hw_dev_out = hw;
+    }
+
+    if (avcodec_open2(ctx, codec, NULL) < 0) {
+        if (hw) {
+            av_buffer_unref(&ctx->hw_device_ctx);
+            av_buffer_unref(hw_dev_out);
+            if (avcodec_open2(ctx, codec, NULL) < 0) {
+                avcodec_free_context(&ctx);
+                return NULL;
+            }
+        } else {
+            avcodec_free_context(&ctx);
+            return NULL;
+        }
+    }
+    return ctx;
+}
+
+static void *decode_worker(void *arg) {
+    (void)arg;
+    AVCodecContext *ctx = NULL;
+    AVBufferRef *hw_dev = NULL;
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *frame = av_frame_alloc();
+    AVFrame *sw_frame = av_frame_alloc();
+    int cur_hevc = -1;
+    int awaiting_idr = 1;
+    uint32_t last_kf_ms = 0;
+
+    for (;;) {
+        pthread_mutex_lock(&g_state.q_mu);
+        while (g_state.q_count == 0 && !g_state.q_stop) {
+            pthread_cond_wait(&g_state.q_cond, &g_state.q_mu);
+        }
+        if (g_state.q_stop) {
+            pthread_mutex_unlock(&g_state.q_mu);
+            break;
+        }
+        LinuxFrameNode node = g_state.q[g_state.q_head];
+        g_state.q[g_state.q_head].data = NULL;
+        g_state.q_head = (g_state.q_head + 1) % 8;
+        g_state.q_count--;
+        pthread_mutex_unlock(&g_state.q_mu);
+
+        if (!node.data || node.len <= 0) {
+            free(node.data);
+            continue;
+        }
+
+        if (!ctx || cur_hevc != node.is_hevc) {
+            if (ctx) avcodec_free_context(&ctx);
+            if (hw_dev) av_buffer_unref(&hw_dev);
+            ctx = open_decoder(node.is_hevc, &hw_dev);
+            cur_hevc = node.is_hevc;
+            awaiting_idr = 1;
+        }
+        if (!ctx) {
+            free(node.data);
+            continue;
+        }
+
+        if (awaiting_idr) {
+            if (!annexb_has_idr(node.data, node.len, node.is_hevc)) {
+                uint32_t now = SDL_GetTicks();
+                if (now - last_kf_ms >= 350) {
+                    last_kf_ms = now;
+                    xdeskLinuxOnRequestKeyframe();
+                }
+                free(node.data);
+                continue;
+            }
+            awaiting_idr = 0;
+        }
+
+        av_packet_unref(pkt);
+        pkt->data = node.data;
+        pkt->size = node.len;
+
+        if (avcodec_send_packet(ctx, pkt) == 0) {
+            while (avcodec_receive_frame(ctx, frame) == 0) {
+                if (frame->hw_frames_ctx != NULL) {
+                    av_frame_unref(sw_frame);
+                    sw_frame->format = AV_PIX_FMT_NV12;
+                    if (av_hwframe_transfer_data(sw_frame, frame, 0) == 0) {
+                        publish_avframe(sw_frame);
+                    }
+                } else {
+                    publish_avframe(frame);
+                }
+                av_frame_unref(frame);
+            }
+        } else {
+            awaiting_idr = 1;
+            xdeskLinuxOnRequestKeyframe();
+        }
+        free(node.data);
+    }
+
+    if (ctx) avcodec_free_context(&ctx);
+    if (hw_dev) av_buffer_unref(&hw_dev);
+    av_packet_free(&pkt);
+    av_frame_free(&frame);
+    av_frame_free(&sw_frame);
+    return NULL;
+}
+
+static void compute_video_rect(int win_w, int win_h, int vid_w, int vid_h, int rot, SDL_Rect *out) {
+    out->x = 0;
+    out->y = 0;
+    out->w = win_w;
+    out->h = win_h;
+    if (win_w <= 0 || win_h <= 0 || vid_w <= 0 || vid_h <= 0) return;
+    int swap = (rot == 90 || rot == 270);
+    double dw = swap ? (double)vid_h : (double)vid_w;
+    double dh = swap ? (double)vid_w : (double)vid_h;
+    double wr = (double)win_w / (double)win_h;
+    double vr = dw / dh;
+    if (wr > vr) {
+        int w = (int)((double)win_h * vr);
+        out->x = (win_w - w) / 2;
+        out->w = w;
+    } else {
+        int h = (int)((double)win_w / vr);
+        out->y = (win_h - h) / 2;
+        out->h = h;
+    }
+}
+
+static void norm_mouse(int mx, int my, double *nx, double *ny) {
+    pthread_mutex_lock(&g_state.mu);
+    int ww = g_state.win_w;
+    int wh = g_state.win_h;
+    int vw = g_state.video_w;
+    int vh = g_state.video_h;
+    int rot = g_state.rotation;
+    pthread_mutex_unlock(&g_state.mu);
+
+    SDL_Rect vr;
+    compute_video_rect(ww, wh, vw, vh, rot, &vr);
+    double x = vr.w > 0 ? (double)(mx - vr.x) / (double)vr.w : 0.5;
+    double y = vr.h > 0 ? (double)(my - vr.y) / (double)vr.h : 0.5;
+    if (x < 0.0) x = 0.0;
+    if (x > 1.0) x = 1.0;
+    if (y < 0.0) y = 0.0;
+    if (y > 1.0) y = 1.0;
+    *nx = x;
+    *ny = y;
+}
+
+static SDL_SystemCursor sdl_cursor_for_shape(const char *shape) {
+    if (!shape) return SDL_SYSTEM_CURSOR_ARROW;
+    if (strcmp(shape, "pointer") == 0) return SDL_SYSTEM_CURSOR_HAND;
+    if (strcmp(shape, "text") == 0) return SDL_SYSTEM_CURSOR_IBEAM;
+    if (strcmp(shape, "crosshair") == 0) return SDL_SYSTEM_CURSOR_CROSSHAIR;
+    if (strcmp(shape, "ew-resize") == 0 || strcmp(shape, "col-resize") == 0) return SDL_SYSTEM_CURSOR_SIZEWE;
+    if (strcmp(shape, "ns-resize") == 0 || strcmp(shape, "row-resize") == 0) return SDL_SYSTEM_CURSOR_SIZENS;
+    if (strcmp(shape, "grab") == 0 || strcmp(shape, "grabbing") == 0 || strcmp(shape, "move") == 0) return SDL_SYSTEM_CURSOR_SIZEALL;
+    if (strcmp(shape, "not-allowed") == 0) return SDL_SYSTEM_CURSOR_NO;
+    return SDL_SYSTEM_CURSOR_ARROW;
+}
+
+static void refresh_window_title(SDL_Window *win) {
+    char buf[768];
+    pthread_mutex_lock(&g_state.mu);
+    const char *base = g_state.base_title[0] ? g_state.base_title : "XDesk";
+    if (g_state.display_name[0] && g_state.status_text[0]) {
+        snprintf(buf, sizeof(buf), "%s [%s] — %s", base, g_state.display_name, g_state.status_text);
+    } else if (g_state.status_text[0]) {
+        snprintf(buf, sizeof(buf), "%s — %s", base, g_state.status_text);
+    } else if (g_state.display_name[0] && g_state.stats_text[0]) {
+        snprintf(buf, sizeof(buf), "%s [%s] — %s", base, g_state.display_name, g_state.stats_text);
+    } else if (g_state.stats_text[0]) {
+        snprintf(buf, sizeof(buf), "%s — %s", base, g_state.stats_text);
+    } else {
+        snprintf(buf, sizeof(buf), "%s", base);
+    }
+    g_state.title_dirty = 0;
+    pthread_mutex_unlock(&g_state.mu);
+    SDL_SetWindowTitle(win, buf);
+}
+
+void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode) {
+    memset(&g_state, 0, sizeof(g_state));
+    pthread_mutex_init(&g_state.mu, NULL);
+    pthread_mutex_init(&g_state.q_mu, NULL);
+    pthread_cond_init(&g_state.q_cond, NULL);
+    pthread_mutex_init(&g_state.audio_mu, NULL);
+
+    g_state.running = 1;
+    g_state.clipboard_enabled = clipboard_enabled != 0;
+    g_state.audio_enabled = audio_enabled != 0;
+    g_state.win_w = 1280;
+    g_state.win_h = 800;
+    if (title) {
+        snprintf(g_state.base_title, sizeof(g_state.base_title), "%s", title);
+    }
+    if (transport_mode && strcmp(transport_mode, "turn") == 0) {
+        g_state.transport_idx = 1;
+    } else if (transport_mode && strcmp(transport_mode, "ws-relay") == 0) {
+        g_state.transport_idx = 2;
+    }
+
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
+        fprintf(stderr, "[viewer/linux] SDL_Init failed: %s\n", SDL_GetError());
+        return;
+    }
+
+    SDL_Window *win = SDL_CreateWindow(
+        g_state.base_title[0] ? g_state.base_title : "XDesk",
+        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+        1280, 800,
+        SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI
+    );
+    if (!win) {
+        fprintf(stderr, "[viewer/linux] SDL_CreateWindow failed: %s\n", SDL_GetError());
+        SDL_Quit();
+        return;
+    }
+
+    SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED);
+    if (!ren) {
+        ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+    }
+    if (!ren) {
+        SDL_DestroyWindow(win);
+        SDL_Quit();
+        return;
+    }
+
+    SDL_AudioSpec want;
+    SDL_zero(want);
+    want.freq = 48000;
+    want.format = AUDIO_S16SYS;
+    want.channels = 2;
+    want.samples = 512;
+    SDL_AudioDeviceID adev = SDL_OpenAudioDevice(NULL, 0, &want, NULL, 0);
+    if (adev != 0) {
+        pthread_mutex_lock(&g_state.audio_mu);
+        g_state.audio_dev = adev;
+        pthread_mutex_unlock(&g_state.audio_mu);
+        SDL_PauseAudioDevice(adev, 0);
+    }
+
+    g_decode_started = (pthread_create(&g_decode_thread, NULL, decode_worker, NULL) == 0);
+
+    SDL_Texture *tex = NULL;
+    int tex_w = 0, tex_h = 0, tex_nv12 = -1;
+    SDL_Cursor *active_cursor = NULL;
+    int cur_lock = 0;
+
+    while (1) {
+        pthread_mutex_lock(&g_state.mu);
+        int run = g_state.running;
+        int dirty_title = g_state.title_dirty;
+        int dirty_clip = g_state.has_pending_clip;
+        int dirty_cursor = g_state.cursor_dirty;
+        int dirty_lock = g_state.lock_dirty;
+        int want_lock = g_state.want_lock;
+        char clip_buf[65536];
+        char shape_buf[32];
+        if (dirty_clip) {
+            memcpy(clip_buf, g_state.pending_clip, sizeof(clip_buf));
+            g_state.has_pending_clip = 0;
+        }
+        if (dirty_cursor) {
+            memcpy(shape_buf, g_state.cursor_shape, sizeof(shape_buf));
+            g_state.cursor_dirty = 0;
+        }
+        if (dirty_lock) {
+            g_state.lock_dirty = 0;
+        }
+        pthread_mutex_unlock(&g_state.mu);
+
+        if (!run) break;
+        if (dirty_title) refresh_window_title(win);
+        if (dirty_clip && g_state.clipboard_enabled) {
+            SDL_SetClipboardText(clip_buf);
+        }
+        if (dirty_cursor && !cur_lock) {
+            SDL_Cursor *nc = SDL_CreateSystemCursor(sdl_cursor_for_shape(shape_buf));
+            if (nc) {
+                SDL_SetCursor(nc);
+                if (active_cursor) SDL_FreeCursor(active_cursor);
+                active_cursor = nc;
+            }
+        }
+        if (dirty_lock && cur_lock != want_lock) {
+            cur_lock = want_lock;
+            SDL_SetRelativeMouseMode(cur_lock ? SDL_TRUE : SDL_FALSE);
+        }
+
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_QUIT) {
+                pthread_mutex_lock(&g_state.mu);
+                g_state.running = 0;
+                pthread_mutex_unlock(&g_state.mu);
+            } else if (ev.type == SDL_WINDOWEVENT) {
+                if (ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
+                    pthread_mutex_lock(&g_state.mu);
+                    g_state.win_w = ev.window.data1;
+                    g_state.win_h = ev.window.data2;
+                    pthread_mutex_unlock(&g_state.mu);
+                } else if (ev.window.event == SDL_WINDOWEVENT_MINIMIZED) {
+                    xdeskLinuxHidden(1);
+                } else if (ev.window.event == SDL_WINDOWEVENT_RESTORED) {
+                    xdeskLinuxHidden(0);
+                } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                    if (cur_lock) {
+                        cur_lock = 0;
+                        SDL_SetRelativeMouseMode(SDL_FALSE);
+                    }
+                    xdeskLinuxResetInput();
+                } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+                    if (g_state.clipboard_enabled && SDL_HasClipboardText()) {
+                        char *txt = SDL_GetClipboardText();
+                        if (txt && txt[0]) {
+                            xdeskLinuxOnClipboard(txt);
+                        }
+                        if (txt) SDL_free(txt);
+                    }
+                }
+            } else if (ev.type == SDL_MOUSEMOTION) {
+                if (cur_lock) {
+                    if (ev.motion.xrel != 0 || ev.motion.yrel != 0) {
+                        xdeskLinuxOnMouseRel(ev.motion.xrel, ev.motion.yrel);
+                    }
+                } else {
+                    double nx, ny;
+                    norm_mouse(ev.motion.x, ev.motion.y, &nx, &ny);
+                    xdeskLinuxOnMouseMove(nx, ny);
+                }
+            } else if (ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEBUTTONUP) {
+                int down = (ev.type == SDL_MOUSEBUTTONDOWN) ? 1 : 0;
+                int btn = 0;
+                if (ev.button.button == SDL_BUTTON_RIGHT) btn = 2;
+                else if (ev.button.button == SDL_BUTTON_MIDDLE) btn = 1;
+                else if (ev.button.button == SDL_BUTTON_X1) btn = 3;
+                else if (ev.button.button == SDL_BUTTON_X2) btn = 4;
+                if (cur_lock) {
+                    xdeskLinuxOnMouseButtonRel(btn, down);
+                } else {
+                    double nx, ny;
+                    norm_mouse(ev.button.x, ev.button.y, &nx, &ny);
+                    xdeskLinuxOnMouseButton(btn, down, nx, ny);
+                }
+            } else if (ev.type == SDL_MOUSEWHEEL) {
+                if (ev.wheel.y != 0) {
+                    xdeskLinuxOnWheel(ev.wheel.y * 120);
+                }
+            } else if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
+                if (ev.key.repeat) continue;
+                int down = (ev.type == SDL_KEYDOWN) ? 1 : 0;
+                SDL_Keymod mod = SDL_GetModState();
+                int ctrl_alt = ((mod & KMOD_CTRL) && (mod & KMOD_ALT));
+
+                if (down && ev.key.keysym.scancode == SDL_SCANCODE_F11) {
+                    g_state.fullscreen = !g_state.fullscreen;
+                    SDL_SetWindowFullscreen(win, g_state.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+                    continue;
+                }
+                if (down && ctrl_alt) {
+                    if (ev.key.keysym.scancode == SDL_SCANCODE_L) {
+                        cur_lock = !cur_lock;
+                        SDL_SetRelativeMouseMode(cur_lock ? SDL_TRUE : SDL_FALSE);
+                        continue;
+                    } else if (ev.key.keysym.scancode == SDL_SCANCODE_1) {
+                        xdeskLinuxOnPrefs((char *)"eco", 0);
+                        continue;
+                    } else if (ev.key.keysym.scancode == SDL_SCANCODE_2) {
+                        xdeskLinuxOnPrefs((char *)"balanced", 0);
+                        continue;
+                    } else if (ev.key.keysym.scancode == SDL_SCANCODE_3) {
+                        xdeskLinuxOnPrefs((char *)"original", 0);
+                        continue;
+                    } else if (ev.key.keysym.scancode == SDL_SCANCODE_M) {
+                        const char *modes[3] = {"auto", "turn", "ws-relay"};
+                        g_state.transport_idx = (g_state.transport_idx + 1) % 3;
+                        xdeskLinuxOnTransportMode((char *)modes[g_state.transport_idx]);
+                        continue;
+                    } else if (ev.key.keysym.scancode == SDL_SCANCODE_D) {
+                        xdeskLinuxNextDisplay();
+                        continue;
+                    } else if (ev.key.keysym.scancode == SDL_SCANCODE_A) {
+                        g_state.audio_enabled = !g_state.audio_enabled;
+                        xdeskLinuxOnAudio(g_state.audio_enabled);
+                        continue;
+                    }
+                }
+                if (down && (mod & KMOD_CTRL) && ev.key.keysym.scancode == SDL_SCANCODE_V && g_state.clipboard_enabled) {
+                    if (SDL_HasClipboardText()) {
+                        char *txt = SDL_GetClipboardText();
+                        if (txt && txt[0]) {
+                            xdeskLinuxOnClipboard(txt);
+                        }
+                        if (txt) SDL_free(txt);
+                    }
+                }
+                uint16_t vk = sdlScancodeToWindowsVK(ev.key.keysym.scancode);
+                if (vk > 0) {
+                    xdeskLinuxOnKey((int)vk, down);
+                }
+            }
+        }
+
+        // Upload & render latest decoded frame if ready
+        int has_frame = 0;
+        pthread_mutex_lock(&g_state.mu);
+        if (g_state.frame_ready && g_state.frame_w > 0 && g_state.frame_h > 0) {
+            if (!tex || tex_w != g_state.frame_w || tex_h != g_state.frame_h || tex_nv12 != g_state.frame_is_nv12) {
+                if (tex) SDL_DestroyTexture(tex);
+                Uint32 fmt = g_state.frame_is_nv12 ? SDL_PIXELFORMAT_NV12 : SDL_PIXELFORMAT_IYUV;
+                tex = SDL_CreateTexture(ren, fmt, SDL_TEXTUREACCESS_STREAMING, g_state.frame_w, g_state.frame_h);
+                tex_w = g_state.frame_w;
+                tex_h = g_state.frame_h;
+                tex_nv12 = g_state.frame_is_nv12;
+            }
+            if (tex) {
+                if (g_state.frame_is_nv12) {
+                    SDL_UpdateNVTexture(tex, NULL, g_state.plane_y, g_state.stride_y, g_state.plane_u, g_state.stride_u);
+                } else {
+                    SDL_UpdateYUVTexture(tex, NULL, g_state.plane_y, g_state.stride_y, g_state.plane_u, g_state.stride_u, g_state.plane_v, g_state.stride_v);
+                }
+                has_frame = 1;
+            }
+            g_state.frame_ready = 0;
+        }
+        int rot = g_state.rotation;
+        pthread_mutex_unlock(&g_state.mu);
+
+        if (has_frame && tex) {
+            int out_w = 0, out_h = 0;
+            SDL_GetRendererOutputSize(ren, &out_w, &out_h);
+            SDL_SetRenderDrawColor(ren, 7, 9, 14, 255);
+            SDL_RenderClear(ren);
+            SDL_Rect dst;
+            compute_video_rect(out_w, out_h, tex_w, tex_h, rot, &dst);
+            if (rot == 90 || rot == 270) {
+                // SDL_RenderCopyEx rotates around center; swap dst dimensions before rotation
+                int cx = dst.x + dst.w / 2;
+                int cy = dst.y + dst.h / 2;
+                SDL_Rect rdst = {cx - dst.h / 2, cy - dst.w / 2, dst.h, dst.w};
+                SDL_RenderCopyEx(ren, tex, NULL, &rdst, (double)rot, NULL, SDL_FLIP_NONE);
+            } else {
+                SDL_RenderCopyEx(ren, tex, NULL, &dst, (double)rot, NULL, SDL_FLIP_NONE);
+            }
+            SDL_RenderPresent(ren);
+            xdeskLinuxPresented();
+        } else {
+            SDL_Delay(2);
+        }
+    }
+
+    // Shutdown worker thread & SDL resources
+    pthread_mutex_lock(&g_state.q_mu);
+    g_state.q_stop = 1;
+    pthread_cond_broadcast(&g_state.q_cond);
+    pthread_mutex_unlock(&g_state.q_mu);
+    if (g_decode_started) {
+        pthread_join(g_decode_thread, NULL);
+        g_decode_started = 0;
+    }
+    for (int i = 0; i < 8; i++) {
+        free(g_state.q[i].data);
+        g_state.q[i].data = NULL;
+    }
+    free(g_state.plane_y);
+    free(g_state.plane_u);
+    free(g_state.plane_v);
+
+    pthread_mutex_lock(&g_state.audio_mu);
+    if (g_state.audio_dev != 0) {
+        SDL_CloseAudioDevice(g_state.audio_dev);
+        g_state.audio_dev = 0;
+    }
+    pthread_mutex_unlock(&g_state.audio_mu);
+
+    if (active_cursor) SDL_FreeCursor(active_cursor);
+    if (tex) SDL_DestroyTexture(tex);
+    SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    xdeskLinuxOnWindowClosed();
+}
+
+void xdesk_linux_stop(void) {
+    pthread_mutex_lock(&g_state.mu);
+    g_state.running = 0;
+    pthread_mutex_unlock(&g_state.mu);
+}
+
+void xdesk_linux_enqueue_frame(const uint8_t *data, int len, int is_hevc) {
+    if (!data || len <= 0) return;
+    uint8_t *cp = (uint8_t *)malloc((size_t)len);
+    if (!cp) return;
+    memcpy(cp, data, (size_t)len);
+
+    pthread_mutex_lock(&g_state.q_mu);
+    if (g_state.q_stop) {
+        pthread_mutex_unlock(&g_state.q_mu);
+        free(cp);
+        return;
+    }
+    if (g_state.q_count == 8) {
+        free(g_state.q[g_state.q_head].data);
+        g_state.q[g_state.q_head].data = NULL;
+        g_state.q_head = (g_state.q_head + 1) % 8;
+        g_state.q_count--;
+    }
+    g_state.q[g_state.q_tail].data = cp;
+    g_state.q[g_state.q_tail].len = len;
+    g_state.q[g_state.q_tail].is_hevc = is_hevc;
+    g_state.q_tail = (g_state.q_tail + 1) % 8;
+    g_state.q_count++;
+    pthread_cond_signal(&g_state.q_cond);
+    pthread_mutex_unlock(&g_state.q_mu);
+}
+
+void xdesk_linux_pcm(const int16_t *samples, int frames) {
+    pthread_mutex_lock(&g_state.audio_mu);
+    SDL_AudioDeviceID dev = g_state.audio_dev;
+    if (dev != 0) {
+        if (!samples || frames <= 0) {
+            SDL_ClearQueuedAudio(dev);
+        } else {
+            // Keep queued audio under ~120ms to avoid drift.
+            if (SDL_GetQueuedAudioSize(dev) > 23040) {
+                SDL_ClearQueuedAudio(dev);
+            }
+            SDL_QueueAudio(dev, samples, (Uint32)(frames * 2 * (int)sizeof(int16_t)));
+        }
+    }
+    pthread_mutex_unlock(&g_state.audio_mu);
+}
+
+void xdesk_linux_set_status(const char *status_text, const char *stats_text) {
+    pthread_mutex_lock(&g_state.mu);
+    if (status_text != NULL) {
+        snprintf(g_state.status_text, sizeof(g_state.status_text), "%s", status_text);
+        g_state.title_dirty = 1;
+    }
+    if (stats_text != NULL) {
+        snprintf(g_state.stats_text, sizeof(g_state.stats_text), "%s", stats_text);
+        g_state.title_dirty = 1;
+    }
+    pthread_mutex_unlock(&g_state.mu);
+}
+
+void xdesk_linux_set_stream_state(const char *quality, int fps, int bitrate, const char *pipeline) {
+    (void)quality;
+    (void)fps;
+    (void)bitrate;
+    (void)pipeline;
+}
+
+void xdesk_linux_set_display(const char *name) {
+    pthread_mutex_lock(&g_state.mu);
+    snprintf(g_state.display_name, sizeof(g_state.display_name), "%s", name ? name : "");
+    g_state.title_dirty = 1;
+    pthread_mutex_unlock(&g_state.mu);
+}
+
+void xdesk_linux_set_clipboard(const char *text) {
+    if (!text || !text[0]) return;
+    pthread_mutex_lock(&g_state.mu);
+    snprintf(g_state.pending_clip, sizeof(g_state.pending_clip), "%s", text);
+    g_state.has_pending_clip = 1;
+    pthread_mutex_unlock(&g_state.mu);
+}
+
+void xdesk_linux_set_cursor_shape(const char *shape) {
+    pthread_mutex_lock(&g_state.mu);
+    snprintf(g_state.cursor_shape, sizeof(g_state.cursor_shape), "%s", shape ? shape : "default");
+    g_state.cursor_dirty = 1;
+    pthread_mutex_unlock(&g_state.mu);
+}
+
+void xdesk_linux_set_cursor_lock(int locked) {
+    pthread_mutex_lock(&g_state.mu);
+    g_state.want_lock = locked != 0;
+    g_state.lock_dirty = 1;
+    pthread_mutex_unlock(&g_state.mu);
+}
+
+void xdesk_linux_set_rotation(int degrees) {
+    int norm = ((degrees % 360) + 360) % 360;
+    if (norm != 90 && norm != 180 && norm != 270) norm = 0;
+    pthread_mutex_lock(&g_state.mu);
+    g_state.rotation = norm;
+    pthread_mutex_unlock(&g_state.mu);
+}
+
+#endif

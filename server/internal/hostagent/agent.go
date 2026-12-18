@@ -97,6 +97,7 @@ type peerSession struct {
 	lastClipHash      string
 	lastClipImgHash   string
 	clipImgAsm        clipboardImageAssembler
+	lastKeyMs         atomic.Int64
 }
 
 // State belongs to one capture generation. A late callback from a stopped
@@ -1211,6 +1212,8 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 			return
 		case now := <-ticker.C:
 			sample := SampleCursor()
+			lastKey := ps.lastKeyMs.Load()
+			sample.RecentlyTyped = lastKey > 0 && now.UnixMilli()-lastKey < 1500
 			next, changed := detector.Evaluate(sample, now.UnixMilli())
 			if changed {
 				payload, _ := json.Marshal(map[string]any{
@@ -1473,6 +1476,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		ps.requestKeyframe()
 	case "key":
 		if pkt.VK > 0 {
+			ps.lastKeyMs.Store(time.Now().UnixMilli())
 			InjectKey(pkt.VK, pkt.Down)
 		}
 	case "clipboard.text":

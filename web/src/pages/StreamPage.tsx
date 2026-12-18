@@ -72,7 +72,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [connError, setConnError] = useState("");
   const [transportMode, setTransportMode] = useState<"p2p" | "ws-relay">("p2p");
   const [hudExpanded, setHudExpanded] = useState(false);
-  const [hudCollapsed, setHudCollapsed] = useState(false);
+  const [hudCollapsed, setHudCollapsed] = useState(true);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [shortcutsPos, setShortcutsPos] = useState<{ top: number; left: number } | null>(null);
   const shortcutsBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -81,7 +81,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [displaysPos, setDisplaysPos] = useState<{ top: number; left: number } | null>(null);
   const displaysBtnRef = useRef<HTMLButtonElement | null>(null);
   const displaysMenuRef = useRef<HTMLDivElement | null>(null);
-  const [showMetrics, setShowMetrics] = useState(true);
+  const [showMetrics, setShowMetrics] = useState(false);
   const [metricsExpanded, setMetricsExpanded] = useState(false);
   const [audioHint, setAudioHint] = useState("");
   const [audioOn, setAudioOn] = useState(prefs.defaultAudioOn);
@@ -994,7 +994,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         setShowMetrics((v) => !v);
         return;
       }
-      if (connState !== "connected") return;
+      if (connState !== "connected" || e.isComposing || e.keyCode === 229) return;
       if (pointerLocked) {
         e.preventDefault();
       }
@@ -1021,7 +1021,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (connState !== "connected") return;
+      if (connState !== "connected" || e.isComposing || e.keyCode === 229) return;
       if (pastePending && /^(KeyV|ControlLeft|ControlRight|MetaLeft|MetaRight)$/.test(e.code)) {
         deferredReleases.push(e.code);
         return;
@@ -1258,6 +1258,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY === 0) return;
     const delta = e.deltaY < 0 ? 120 : -120;
     sendInputRt(JSON.stringify({ t: "mw", d: delta }));
   };
@@ -1267,8 +1268,17 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       ref={stageRef}
       onClick={requestLockIfNeeded}
       onMouseMove={handleMouseMove}
-      onMouseDown={(e) => handleMouseButton(e, true)}
-      onMouseUp={(e) => handleMouseButton(e, false)}
+      onMouseDown={(e) => {
+        if (e.button === 3 || e.button === 4) e.preventDefault();
+        handleMouseButton(e, true);
+      }}
+      onMouseUp={(e) => {
+        if (e.button === 3 || e.button === 4) e.preventDefault();
+        handleMouseButton(e, false);
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 3 || e.button === 4) e.preventDefault();
+      }}
       onWheel={handleWheel}
       onContextMenu={(e) => e.preventDefault()}
       style={{ cursor: pointerLocked ? "none" : remoteCursorCSS || remoteCursorShape }}
@@ -1458,21 +1468,33 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
               onClick={syncClipboardNow}
               disabled={clipMode === "off"}
               title={clipMode === "off" ? "剪贴板同步已关闭" : "发送本地文本到远端"}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
+                clipMode === "off"
+                  ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
+                  : "hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface"
+              }`}
             >
               <ClipboardCheck className="w-3.5 h-3.5" />
-              <span>{clipMode === "off" ? "剪贴板已关闭" : "同步剪贴板"}</span>
+              <span>剪贴板</span>
             </button>
             {canReceive && clipMode !== "off" && (
               <button type="button" onClick={() => void receiveClipboard(pendingClip.current)}
                 className="rounded-sm px-2 py-1 text-[12px] bg-emerald-surface text-emerald-text">
-                接收远端文本
+                粘贴远端文本
               </button>
             )}
 
             <button
               type="button"
-              title={audioHint || "播放远端系统声音"}
+              title={
+                audioOn
+                  ? rates.audioFailed
+                    ? "远端音频不可用"
+                    : stats.audioKbps
+                      ? "点击静音远端声音"
+                      : "已开启，等待远端音频"
+                  : audioHint || "点击开启远端声音"
+              }
               onClick={() => {
                 setAudioHint("");
                 if (!audioOn) {
@@ -1492,10 +1514,14 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
                 }
                 setAudioOn(!audioOn);
               }}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
+                audioOn && !rates.audioFailed
+                  ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                  : "border-transparent hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
+              }`}
             >
               {audioOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-              <span>{audioOn ? (rates.audioFailed ? "远端音频不可用" : stats.audioKbps ? "声音开" : "等待音频") : audioHint || "声音关"}</span>
+              <span>声音</span>
             </button>
 
             <button
@@ -1519,29 +1545,32 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
 
             <button
               type="button"
-              title="显示/隐藏左下角性能指标 (Ctrl/Cmd+Shift+O)"
+              title={showMetrics ? "隐藏左下角性能监控 (Ctrl/Cmd+Shift+O)" : "显示左下角性能监控 (Ctrl/Cmd+Shift+O)"}
               onClick={() => setShowMetrics((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-[12px] font-medium ${
-                showMetrics ? "text-light-on-surface dark:text-dark-on-surface" : "text-light-muted-text dark:text-dark-muted-text"
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
+                showMetrics
+                  ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                  : "border-transparent hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
               }`}
             >
               <Activity className="w-3.5 h-3.5" />
-              <span>指标: {showMetrics ? "显" : "隐"}</span>
+              <span>性能</span>
             </button>
 
             <button
               type="button"
-              title="收起顶部菜单栏 (Ctrl/Cmd+Shift+H)"
+              title="隐藏顶部菜单栏 (Ctrl/Cmd+Shift+H)"
               onClick={() => setHudCollapsed(true)}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface text-[12px] font-medium"
             >
               <EyeOff className="w-3.5 h-3.5" />
-              <span>收起</span>
+              <span>隐藏</span>
             </button>
 
             <button
               type="button"
-              aria-label={hudExpanded ? "隐藏串流设置" : "展开串流设置"}
+              title={hudExpanded ? "收起画质与鼠标设置" : "展开画质与鼠标设置"}
+              aria-label={hudExpanded ? "收起画质与鼠标设置" : "展开画质与鼠标设置"}
               aria-expanded={hudExpanded}
               onClick={() => setHudExpanded((v) => !v)}
               className="inline-flex items-center justify-center w-7 h-7 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
@@ -1555,7 +1584,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-sm bg-error-surface dark:bg-hud-danger-bg border border-error-border dark:border-hud-danger/30 text-error-text dark:text-hud-danger text-[12px] font-medium hover:opacity-90"
             >
               <PhoneOff className="w-3.5 h-3.5" />
-              <span>断开连接</span>
+              <span>断开</span>
             </button>
           </div>
 

@@ -200,14 +200,23 @@ import "C"
 import (
 	"os/exec"
 	"strings"
+	"time"
 )
+
+var macWarpTracker centerWarpTracker
 
 func SampleCursor() CursorSample {
 	pt := C.xdesk_mac_cursor_pos()
+	x, y := int(pt.x), int(pt.y)
+	warp := false
+	if w, h := PrimaryScreenInfo(); w >= 100 && h >= 100 {
+		warp = macWarpTracker.observe(x, y, w/2, h/2, time.Now().UnixMilli())
+	}
 	return CursorSample{
-		CursorShowing: CGCursorIsVisibleCompat(),
-		X:             int(pt.x),
-		Y:             int(pt.y),
+		CursorShowing:      CGCursorIsVisibleCompat(),
+		CenterWarpDetected: warp,
+		X:                  x,
+		Y:                  y,
 	}
 }
 

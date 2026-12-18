@@ -542,10 +542,10 @@ func CaptureCursorImage() (CursorImage, bool) {
 
 func ResetInputState() {
 	_, _, _ = procClipCursor.Call(0)
-	for _, vk := range []uint16{0x10, 0x11, 0x12, 0x5B, 0x5C} {
+	for _, vk := range []uint16{0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5} {
 		InjectKey(vk, false)
 	}
-	for _, btn := range []int{0, 1, 2} {
+	for _, btn := range []int{0, 1, 2, 3, 4} {
 		InjectMouseButton(btn, false)
 	}
 	warpMu.Lock()

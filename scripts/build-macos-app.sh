@@ -88,9 +88,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
   <key>CFBundleDisplayName</key>
   <string>XDesk</string>
   <key>CFBundleVersion</key>
-  <string>0.2.19</string>
+  <string>0.2.20</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.2.19</string>
+  <string>0.2.20</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleIconFile</key>
@@ -99,6 +99,11 @@ cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
   <true/>
   <key>LSMinimumSystemVersion</key>
   <string>12.3</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoads</key>
+    <true/>
+  </dict>
   <key>NSScreenCaptureUsageDescription</key>
   <string>XDesk 需要屏幕录制权限以向同账号控制端串流本机画面。</string>
 </dict>

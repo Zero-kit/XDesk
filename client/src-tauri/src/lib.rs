@@ -55,7 +55,7 @@ fn start_host_agent(
     device_name: String,
     server_url: Option<String>,
 ) -> Result<bool, String> {
-    let cfg = load_host_config();
+    let mut cfg = load_host_config();
     if !cfg.allow_remote_control {
         manager.stop();
         return Ok(false);
@@ -64,6 +64,10 @@ fn start_host_agent(
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| effective_server_url(&cfg));
+    if cfg.custom_server_url.as_deref() != Some(server.as_str()) && server != config::baked_server_url() {
+        cfg.custom_server_url = Some(server.clone());
+        let _ = save_host_config(&cfg);
+    }
     let resource_dir = app.path().resource_dir().ok();
     manager.start(
         &server,
@@ -369,6 +373,8 @@ pub fn run() {
     tauri::Builder::default()
         .manage(HostProcessManager::default())
         .setup(|app| {
+            config::apply_auto_start(load_host_config().auto_start);
+
             let show_item = MenuItem::with_id(app, "show", "显示 XDesk", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 XDesk", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;

@@ -15,8 +15,61 @@ import (
 	"time"
 )
 
+var (
+	linuxWarpTracker   centerWarpTracker
+	linuxCursorLastMs  int64
+	linuxCursorLastX   int
+	linuxCursorLastY   int
+	linuxCursorHasPos  bool
+)
+
 func SampleCursor() CursorSample {
-	return CursorSample{CursorShowing: true}
+	if runtime.GOOS != "linux" || os.Getenv("DISPLAY") == "" {
+		return CursorSample{CursorShowing: true}
+	}
+	nowMs := time.Now().UnixMilli()
+	// Throttle xdotool subprocess polling to ~120ms to avoid high CPU overhead.
+	if nowMs-linuxCursorLastMs >= 120 {
+		linuxCursorLastMs = nowMs
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		out, err := exec.CommandContext(ctx, "xdotool", "getmouselocation", "--shell").Output()
+		cancel()
+		if err == nil {
+			var x, y int
+			gotX, gotY := false, false
+			for _, line := range strings.Split(string(out), "\n") {
+				if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+					switch k {
+					case "X":
+						if n, e := strconv.Atoi(v); e == nil {
+							x, gotX = n, true
+						}
+					case "Y":
+						if n, e := strconv.Atoi(v); e == nil {
+							y, gotY = n, true
+						}
+					}
+				}
+			}
+			if gotX && gotY {
+				linuxCursorLastX, linuxCursorLastY = x, y
+				linuxCursorHasPos = true
+			}
+		}
+	}
+	if !linuxCursorHasPos {
+		return CursorSample{CursorShowing: true}
+	}
+	warp := false
+	if w, h := PrimaryScreenInfo(); w >= 100 && h >= 100 {
+		warp = linuxWarpTracker.observe(linuxCursorLastX, linuxCursorLastY, w/2, h/2, nowMs)
+	}
+	return CursorSample{
+		CursorShowing:      true,
+		CenterWarpDetected: warp,
+		X:                  linuxCursorLastX,
+		Y:                  linuxCursorLastY,
+	}
 }
 
 func xdotool(args ...string) {

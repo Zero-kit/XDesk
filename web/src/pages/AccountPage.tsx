@@ -258,9 +258,23 @@ export function AccountPage({ user, onLogout }: AccountPageProps) {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-light-muted-text dark:text-dark-muted-text">内置中继状态</span>
                     <span className="font-mono text-light-on-surface dark:text-dark-on-surface">
-                      {`UDP ${adminCfg.turn_port || "8080"} · 中继端口段 ${adminCfg.turn_port_range || "49152-49252"}${adminCfg.relay_ip ? " · Relay IP " + adminCfg.relay_ip : ""}`}
+                      {(() => {
+                        const internalPort = adminCfg.turn_port || "8080";
+                        const publicPort = (adminCfg.turn_public_port || "").trim();
+                        const portText =
+                          publicPort && publicPort !== internalPort
+                            ? `内部 UDP ${internalPort} → 对外 ${publicPort}`
+                            : `UDP ${internalPort}`;
+                        return `${portText} · 中继端口段 ${adminCfg.turn_port_range || "49152-49252"}${adminCfg.relay_ip ? " · Relay IP " + adminCfg.relay_ip : ""}`;
+                      })()}
                     </span>
                   </div>
+                  {adminCfg.relay_ip &&
+                    /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(adminCfg.relay_ip) && (
+                      <p className="text-[11px] text-warning-text dark:text-warning">
+                        当前 Relay IP 为内网地址，异地/公网设备若走 TURN 中继将无法连通；请在服务端配置 XDESK_PUBLIC_HOST（支持域名/DDNS 或公网 IP）。
+                      </p>
+                    )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

@@ -282,11 +282,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     quality: ControllerPreferences["quality"] = requestedQuality.current,
     fpsCap: ControllerPreferences["fpsCap"] = requestedFps.current,
   ) => {
-    const bitrateMap: Record<ControllerPreferences["quality"], number> = {
-      original: 35000,
-      balanced: 15000,
-      eco: 5000,
-    };
+    const isRelay = transportModeRef.current === "ws-relay" || transportPrefRef.current === "turn";
+    const bitrateMap: Record<ControllerPreferences["quality"], number> = isRelay
+      ? { original: 12000, balanced: 6000, eco: 2500 }
+      : { original: 35000, balanced: 15000, eco: 5000 };
     return sendCtrl(
       JSON.stringify({
         type: "stream.prefs",
@@ -1033,7 +1032,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     const timer = window.setInterval(() => {
       const { rttMs, packetLoss } = latestStatsRef.current;
       if (rttMs == null && packetLoss == null) return;
-      const isBad = (packetLoss != null && packetLoss >= 4) || (rttMs != null && rttMs >= 160);
+      const isBad = (packetLoss != null && packetLoss >= 2.5) || (rttMs != null && rttMs >= 140);
       const isGood = (packetLoss == null || packetLoss <= 0.5) && (rttMs != null && rttMs <= 70);
       const abr = abrStateRef.current;
       if (isBad) {
@@ -1051,7 +1050,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       const curIdx = order.indexOf(abr.activeQuality);
       const ceilingIdx = order.indexOf(userCeilingQualityRef.current);
 
-      if (abr.badStreak >= 3 && curIdx > 0 && now - abr.lastSwitchAt >= 20000) {
+      if (abr.badStreak >= 2 && curIdx > 0 && now - abr.lastSwitchAt >= 12000) {
         const nextQ = order[curIdx - 1];
         abr.activeQuality = nextQ;
         abr.badStreak = 0;
@@ -1060,7 +1059,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         requestedQuality.current = nextQ;
         sendStreamPrefs(nextQ, requestedFps.current);
         showToast(`网络波动，画质已自动调整为${labels[nextQ]}`, 3000);
-      } else if (abr.goodStreak >= 15 && curIdx < ceilingIdx && now - abr.lastSwitchAt >= 30000) {
+      } else if (abr.goodStreak >= 12 && curIdx < ceilingIdx && now - abr.lastSwitchAt >= 25000) {
         const nextQ = order[curIdx + 1];
         abr.activeQuality = nextQ;
         abr.badStreak = 0;

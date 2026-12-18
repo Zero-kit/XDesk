@@ -27,7 +27,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
         <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
           <SettingRow
             title="连接模式"
-            description="默认自动优先直连（QUIC / WebRTC P2P），失败后兜底中继；也可强制指定中继路径"
+            description="默认自动优先直连（QUIC / WebRTC P2P），失败后兜底中继；也可强制指定 TURN 或 WS 中转"
             control={
               <SegmentedControl
                 ariaLabel="连接模式"

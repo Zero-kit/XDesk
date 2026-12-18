@@ -46,6 +46,66 @@ function extractAvcCodecFromAnnexB(data: Uint8Array): string {
   return "avc1.42e01f";
 }
 
+function stripEmulationPrevention(bytes: Uint8Array, start: number, maxLen: number): number[] {
+  const out: number[] = [];
+  let zeros = 0;
+  for (let i = start; i < bytes.length && out.length < maxLen; i++) {
+    const b = bytes[i];
+    if (zeros >= 2 && b === 3) {
+      zeros = 0;
+      continue;
+    }
+    out.push(b);
+    zeros = b === 0 ? zeros + 1 : 0;
+  }
+  return out;
+}
+
+function reverseBits32(v: number): number {
+  let x = v >>> 0;
+  let r = 0;
+  for (let i = 0; i < 32; i++) {
+    r = (r << 1) | (x & 1);
+    x >>>= 1;
+  }
+  return r >>> 0;
+}
+
+function extractHevcCodecFromAnnexB(data: Uint8Array): string {
+  const len = data.length;
+  for (let i = 0; i + 4 < len; i++) {
+    let scLen = 0;
+    if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) {
+      scLen = 3;
+    } else if (i + 5 < len && data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && data[i + 3] === 1) {
+      scLen = 4;
+    }
+    if (scLen > 0) {
+      const start = i + scLen;
+      if (start + 2 < len) {
+        const nalType = (data[start] >> 1) & 0x3f;
+        // HEVC SPS NAL unit (type 33)
+        if (nalType === 33) {
+          // Skip 2-byte NAL header + 1-byte sps_vps_id / max_sub_layers / temporal_id_nesting
+          const rbsp = stripEmulationPrevention(data, start + 3, 12);
+          if (rbsp.length >= 12) {
+            const profileSpace = (rbsp[0] >> 6) & 0x03;
+            const tierFlag = (rbsp[0] >> 5) & 0x01;
+            const profileIdc = rbsp[0] & 0x1f;
+            const compat = ((rbsp[1] << 24) | (rbsp[2] << 16) | (rbsp[3] << 8) | rbsp[4]) >>> 0;
+            const compatHex = reverseBits32(compat).toString(16);
+            const levelIdc = rbsp[11];
+            const spaceStr = ["", "A", "B", "C"][profileSpace] || "";
+            const tierStr = tierFlag ? "H" : "L";
+            return `hvc1.${spaceStr}${profileIdc}.${compatHex}.${tierStr}${levelIdc}.B0`;
+          }
+        }
+      }
+    }
+  }
+  return "hvc1.1.6.L120.B0";
+}
+
 export class WSRelayPlayer {
   private ws: WebSocket | null = null;
   private canvas: HTMLCanvasElement | null;
@@ -65,6 +125,7 @@ export class WSRelayPlayer {
 
   private encoder = new TextEncoder();
   private textDecoder = new TextDecoder();
+  private sendBuf = new Uint8Array(2048);
 
   private frameCount = 0;
   private byteCount = 0;
@@ -128,23 +189,29 @@ export class WSRelayPlayer {
     this.opts.onAudioBlocked?.(message);
   }
 
-  sendCtrl(jsonText: string): boolean {
+  private sendPacket(kind: number, jsonText: string): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     const body = this.encoder.encode(jsonText);
-    const pkt = new Uint8Array(1 + body.length);
-    pkt[0] = 0x03;
-    pkt.set(body, 1);
-    this.ws.send(pkt);
+    const total = 1 + body.length;
+    if (total <= this.sendBuf.length) {
+      this.sendBuf[0] = kind;
+      this.sendBuf.set(body, 1);
+      this.ws.send(this.sendBuf.subarray(0, total));
+    } else {
+      const pkt = new Uint8Array(total);
+      pkt[0] = kind;
+      pkt.set(body, 1);
+      this.ws.send(pkt);
+    }
     return true;
   }
 
+  sendCtrl(jsonText: string): boolean {
+    return this.sendPacket(0x03, jsonText);
+  }
+
   sendInput(jsonText: string): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    const body = this.encoder.encode(jsonText);
-    const pkt = new Uint8Array(1 + body.length);
-    pkt[0] = 0x04;
-    pkt.set(body, 1);
-    this.ws.send(pkt);
+    void this.sendPacket(0x04, jsonText);
   }
 
   close(): void {
@@ -365,7 +432,9 @@ export class WSRelayPlayer {
     const codec = isAV1
       ? "av01.0.08M.08"
       : isHEVC
-        ? "hvc1.1.6.L120.B0"
+        ? isKey
+          ? extractHevcCodecFromAnnexB(nalBytes)
+          : this.configuredCodec || "hvc1.1.6.L120.B0"
         : isKey
           ? extractAvcCodecFromAnnexB(nalBytes)
           : this.configuredCodec || "avc1.42e01f";
@@ -416,8 +485,10 @@ export class WSRelayPlayer {
             src.buffer = buf;
             src.connect(this.gainNode);
             const now = this.audioCtx.currentTime;
-            if (this.nextAudioTime - now > 0.12) return;
-            if (this.nextAudioTime < now) {
+            if (this.nextAudioTime - now > 0.15) {
+              // Smoothly pull scheduling cursor back instead of dropping packets abruptly.
+              this.nextAudioTime = now + 0.04;
+            } else if (this.nextAudioTime < now) {
               this.nextAudioTime = now + 0.02;
             }
             src.start(this.nextAudioTime);

@@ -177,6 +177,11 @@ export function App() {
       if (msg.type === "ws.ready") {
         void refreshDevices();
         void refreshHealth();
+        void fetchICE()
+          .then((res) => {
+            if (res.ice_servers?.length) setIceServers(res.ice_servers);
+          })
+          .catch(() => {});
       } else if (msg.type === "device.status") {
         void refreshDevices();
       }

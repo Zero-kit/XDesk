@@ -31,6 +31,8 @@ extern void xdeskViewerOnMouseButtonRel(int btn, int down);
 extern void xdeskViewerOnWheel(int delta);
 extern void xdeskViewerOnKey(int vk, int down);
 extern void xdeskViewerOnPrefs(char *quality, int fps);
+extern void xdeskViewerOnTransportMode(char *mode);
+void xdesk_viewer_set_transport_mode(const char *mode);
 extern void xdeskViewerOnShortcut(char *combo);
 extern void xdeskViewerHidden(int hidden);
 extern void xdeskViewerPresented(void);

@@ -69,10 +69,18 @@ func TestSmartMouseIgnoresIdleVideoHide(t *testing.T) {
 		t.Fatalf("expected stationary hidden cursor not to lock, got st=%+v changed=%v", st, changed)
 	}
 
-	// Moving cursor while hidden (without recent typing) -> SHOULD lock.
-	st, changed = d.Evaluate(CursorSample{CursorShowing: false, X: 520, Y: 510}, 2520)
+	// Moving cursor while hidden -> SHOULD lock immediately even right after pressing WASD/Tab/Esc.
+	st, changed = d.Evaluate(CursorSample{CursorShowing: false, RecentlyTyped: true, X: 520, Y: 510}, 2520)
 	if !changed || !st.Locked {
-		t.Fatalf("expected moving hidden cursor to lock, got st=%+v changed=%v", st, changed)
+		t.Fatalf("expected moving hidden cursor to lock even after key press, got st=%+v changed=%v", st, changed)
+	}
+}
+
+func TestSmartMouseLocksOnClippedHiddenWindow(t *testing.T) {
+	d := NewSmartMouseDetector(24)
+	st, changed := d.Evaluate(CursorSample{CursorShowing: false, ClippedWindow: true, RecentlyTyped: true, X: 960, Y: 540}, 100)
+	if !changed || !st.Locked {
+		t.Fatalf("expected clipped hidden window cursor to lock immediately, got st=%+v changed=%v", st, changed)
 	}
 }
 

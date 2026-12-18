@@ -1,0 +1,209 @@
+package main
+
+import (
+	"errors"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"xdesk/server/internal/auth"
+	"xdesk/server/internal/store"
+)
+
+type authRequest struct {
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	DeviceName string `json:"device_name"`
+	ClientInfo string `json:"client_info"`
+}
+
+func clientIP(r *http.Request) string {
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		first := strings.TrimSpace(strings.Split(xff, ",")[0])
+		if first != "" {
+			return first
+		}
+	}
+	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	if !s.authLimiter.allow("reg:"+clientIP(r), 10, time.Minute) {
+		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
+		return
+	}
+	var req authRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_json")
+		return
+	}
+	req.Username = strings.TrimSpace(strings.ToLower(req.Username))
+	if len(req.Username) < 2 || len(req.Password) < 6 {
+		writeErr(w, http.StatusBadRequest, "invalid_username_or_password_min_6")
+		return
+	}
+
+	hash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "hash_error")
+		return
+	}
+
+	user, err := s.store.RegisterUser(store.User{
+		ID:           auth.RandomID("usr"),
+		Username:     req.Username,
+		PasswordHash: hash,
+		CreatedAt:    time.Now().Unix(),
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrForbidden) {
+			writeErr(w, http.StatusForbidden, "registration_closed")
+			return
+		}
+		if errors.Is(err, store.ErrConflict) {
+			writeErr(w, http.StatusConflict, "username_already_exists")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "db_error")
+		return
+	}
+
+	if user.IsAdmin {
+		s.autoDetectNetworkOnFirstAdmin(r)
+	}
+	s.issueSessionResponse(w, r, user, req.DeviceName, req.ClientInfo)
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.authLimiter.allow("login:"+clientIP(r), 20, time.Minute) {
+		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
+		return
+	}
+	var req authRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_json")
+		return
+	}
+	user, err := s.store.GetUserByUsername(req.Username)
+	if err != nil || !auth.VerifyPassword(user.PasswordHash, req.Password) {
+		writeErr(w, http.StatusUnauthorized, "invalid_credentials")
+		return
+	}
+	s.issueSessionResponse(w, r, user, req.DeviceName, req.ClientInfo)
+}
+
+func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, user store.User, deviceName, clientInfo string) {
+	sessID := auth.RandomID("ses")
+	token, err := s.auth.SignToken(auth.Claims{
+		UserID:    user.ID,
+		SessionID: sessID,
+		Username:  user.Username,
+		IsAdmin:   user.IsAdmin,
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "token_error")
+		return
+	}
+	if deviceName == "" {
+		deviceName = "Web 控制端"
+	}
+	ua := strings.TrimSpace(clientInfo)
+	if ua == "" {
+		ua = r.UserAgent()
+	}
+	now := time.Now().Unix()
+	_ = s.store.CreateSession(store.Session{
+		ID:         sessID,
+		UserID:     user.ID,
+		TokenHash:  auth.HashToken(token),
+		DeviceName: deviceName,
+		UserAgent:  ua,
+		CreatedAt:  now,
+		LastSeenAt: now,
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token":      token,
+		"session_id": sessID,
+		"user":       user,
+	})
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.FromContext(r.Context())
+	user, err := s.store.GetUserByID(claims.UserID)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, "user_not_found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user":       user,
+		"session_id": claims.SessionID,
+	})
+}
+
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.FromContext(r.Context())
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_json")
+		return
+	}
+	if len(req.NewPassword) < 6 {
+		writeErr(w, http.StatusBadRequest, "password_min_6")
+		return
+	}
+	user, err := s.store.GetUserByID(claims.UserID)
+	if err != nil || !auth.VerifyPassword(user.PasswordHash, req.CurrentPassword) {
+		writeErr(w, http.StatusUnauthorized, "invalid_current_password")
+		return
+	}
+	hash, err := auth.HashPassword(req.NewPassword)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "hash_error")
+		return
+	}
+	if err := s.store.UpdateUserPassword(claims.UserID, hash); err != nil {
+		writeErr(w, http.StatusInternalServerError, "db_error")
+		return
+	}
+	// Revoke all other active sessions and disconnect their signaling sockets.
+	_ = s.store.DeleteUserSessions(claims.UserID, claims.SessionID)
+	s.hub.DisconnectUser(claims.UserID, claims.SessionID)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.FromContext(r.Context())
+	sessions, err := s.store.ListSessions(claims.UserID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "db_error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sessions":           sessions,
+		"current_session_id": claims.SessionID,
+	})
+}
+
+func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.FromContext(r.Context())
+	id := r.PathValue("id")
+	if err := s.store.DeleteSession(claims.UserID, id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "session_not_found")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "db_error")
+		return
+	}
+	s.hub.DisconnectSession(claims.UserID, id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}

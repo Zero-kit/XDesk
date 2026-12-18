@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"log"
+	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -274,9 +275,15 @@ func buildFFmpegArgs(fps, bitrateKbps int) []string {
 			"-pix_fmt", "yuv420p", "-f", "h264", "pipe:1",
 		}
 	default:
+		disp := os.Getenv("DISPLAY")
+		if disp == "" {
+			disp = ":0.0"
+		}
 		return []string{
-			"-f", "x11grab", "-framerate", fpsStr, "-i", ":0.0",
+			"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+			"-f", "x11grab", "-draw_mouse", "0", "-framerate", fpsStr, "-i", disp,
 			"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+			"-x264-params", "repeat-headers=1",
 			"-bf", "0", "-g", fpsStr, "-b:v", brStr,
 			"-vf", idleFilter(fps), "-vsync", "vfr", "-force_key_frames", idleKeyframes,
 			"-pix_fmt", "yuv420p", "-f", "h264", "pipe:1",

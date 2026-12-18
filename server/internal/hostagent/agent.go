@@ -22,10 +22,10 @@ import (
 	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
-	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
-	"github.com/quic-go/quic-go"
 )
+
+const Version = "0.3.1"
 
 type Config struct {
 	ServerURL            string
@@ -53,6 +53,8 @@ type signalingEnvelope struct {
 	RefreshRate int             `json:"refresh_rate,omitempty"`
 	Codecs      string          `json:"codecs,omitempty"`
 	LANIP       string          `json:"lan_ip,omitempty"`
+	MACAddress  string          `json:"mac_address,omitempty"`
+	Version     string          `json:"version,omitempty"`
 	Payload     json.RawMessage `json:"payload,omitempty"`
 }
 
@@ -94,6 +96,7 @@ type peerSession struct {
 	lastClipHash      string
 	lastClipImgHash   string
 	clipImgAsm        clipboardImageAssembler
+	fileRecv          fileReceiver
 	lastKeyMs         atomic.Int64
 }
 
@@ -124,12 +127,13 @@ func (a *Agent) sendCaptureState(ps *peerSession, state captureState) {
 }
 
 type Agent struct {
-	gpu        gpuPool
-	cfg        Config
-	token      string
-	iceMu      sync.RWMutex
-	iceServers []webrtc.ICEServer
-	wsMu       sync.Mutex
+	gpu          gpuPool
+	cfg          Config
+	token        string
+	iceMu        sync.RWMutex
+	iceServers   []webrtc.ICEServer
+	lastICEFetch time.Time
+	wsMu         sync.Mutex
 	ws         *websocket.Conn
 	peersMu    sync.Mutex
 	peers      map[string]*peerSlot
@@ -261,6 +265,15 @@ func (a *Agent) getICEServers() []webrtc.ICEServer {
 	return out
 }
 
+func (a *Agent) ensureFreshICE(ctx context.Context) {
+	a.iceMu.RLock()
+	stale := len(a.iceServers) == 0 || time.Since(a.lastICEFetch) > 30*time.Second
+	a.iceMu.RUnlock()
+	if stale {
+		a.fetchICE(ctx)
+	}
+}
+
 func (a *Agent) fetchICE(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
@@ -313,6 +326,7 @@ func (a *Agent) fetchICE(ctx context.Context) {
 	if len(fresh) > 0 {
 		a.iceMu.Lock()
 		a.iceServers = fresh
+		a.lastICEFetch = time.Now()
 		a.iceMu.Unlock()
 	}
 }
@@ -356,6 +370,7 @@ func localLANIP() string {
 
 func (a *Agent) registerDevice(ctx context.Context) error {
 	hz := PrimaryRefreshRate()
+	lanIP := localLANIP()
 	body, _ := json.Marshal(map[string]any{
 		"id":           a.cfg.DeviceID,
 		"name":         a.cfg.DeviceName,
@@ -363,7 +378,9 @@ func (a *Agent) registerDevice(ctx context.Context) error {
 		"gpu":          displayGPU(),
 		"resolution":   screenResolution(),
 		"refresh_rate": hz,
-		"lan_ip":       localLANIP(),
+		"lan_ip":       lanIP,
+		"mac_address":  localMACAddress(lanIP),
+		"version":      Version,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.ServerURL+"/api/devices/register", bytes.NewReader(body))
 	if err != nil {
@@ -423,6 +440,7 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 					Resolution:  screenResolution(),
 					RefreshRate: PrimaryRefreshRate(),
 					LANIP:       localLANIP(),
+					Version:     Version,
 				})
 			}
 		}
@@ -450,6 +468,16 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 			a.handleRemoteICE(env)
 		case "rtc.hangup":
 			a.hangup(env)
+		case "device.wake":
+			if mac := strings.TrimSpace(env.MACAddress); mac != "" {
+				go func(targetMAC, targetDev string) {
+					if err := sendWakeOnLAN(targetMAC); err != nil {
+						log.Printf("[wol] failed to wake %s (%s): %v", targetDev, targetMAC, err)
+					} else {
+						log.Printf("[wol] magic packet sent for %s (%s)", targetDev, targetMAC)
+					}
+				}(mac, env.DeviceID)
+			}
 		}
 	}
 }
@@ -465,402 +493,8 @@ func (a *Agent) sendWS(env signalingEnvelope) {
 	}
 }
 
-func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
-	rootCtx := slot.ctx
-
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: a.getICEServers()})
-	if err != nil {
-		log.Printf("[rtc] NewPeerConnection error: %v", err)
-		return
-	}
-
-	videoTrack, err := newRTCWriter(false)
-	if err != nil {
-		_ = pc.Close()
-		return
-	}
-	rtpSender, err := pc.AddTrack(videoTrack)
-	if err != nil {
-		_ = pc.Close()
-		return
-	}
-	var audioTrack SampleWriter
-	if audio, e := newRTCWriter(true); e == nil {
-		if sender, e := pc.AddTrack(audio); e == nil {
-			audioTrack = audio
-			go func() {
-				for {
-					if _, _, err := sender.ReadRTCP(); err != nil {
-						return
-					}
-				}
-			}()
-		}
-	}
-
-	sessCtx, cancel := context.WithCancel(rootCtx)
-	ps := &peerSession{
-		audioChange: make(chan struct{}, 1),
-		pc:          pc,
-		cancel:      cancel,
-		videoTrack:  videoTrack,
-		audioTrack:  audioTrack,
-		rootCtx:     sessCtx,
-	}
-
-	go func() {
-		for {
-			pkts, _, rtcpErr := rtpSender.ReadRTCP()
-			if rtcpErr != nil {
-				return
-			}
-			for _, pkt := range pkts {
-				switch pkt.(type) {
-				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
-					ps.requestKeyframe()
-				}
-			}
-		}
-	}()
-
-	videoTrack.sent = &ps.videoSent
-	if !a.attachPeer(slot, ps) {
-		return
-	}
-
-	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c == nil || sessCtx.Err() != nil {
-			return
-		}
-		raw, _ := json.Marshal(c.ToJSON())
-		a.sendWS(signalingEnvelope{
-			Type:      "rtc.ice",
-			To:        env.From,
-			SessionID: env.SessionID,
-			Payload:   raw,
-		})
-	})
-
-	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		if sessCtx.Err() != nil {
-			return
-		}
-		log.Printf("[rtc] peer=%s state=%s", env.From, state.String())
-		if state == webrtc.PeerConnectionStateConnected {
-			a.muteFor(slot)
-			ps.capLock.Lock()
-			id, started := ps.activeDisplayID, ps.capDone != nil
-			ps.capLock.Unlock()
-			if !started {
-				a.switchDisplay(ps, id)
-			}
-			if audioTrack != nil && runtime.GOOS != "darwin" {
-				ps.audioOnce.Do(func() { go ps.runAudio(sessCtx) })
-			}
-		} else if state == webrtc.PeerConnectionStateClosed || state == webrtc.PeerConnectionStateFailed {
-			a.retirePeer(slot)
-		} else if state == webrtc.PeerConnectionStateDisconnected {
-			time.AfterFunc(6*time.Second, func() {
-				if sessCtx.Err() == nil && pc.ConnectionState() == webrtc.PeerConnectionStateDisconnected {
-					a.retirePeer(slot)
-				}
-			})
-		}
-	})
-
-	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
-		if dc.Label() == "input-rt" {
-			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-				ps.handleInputPacket(msg.Data)
-			})
-		} else if dc.Label() == "ctrl-reliable" {
-			ps.ctrlLock.Lock()
-			ps.ctrlCh = dc
-			ps.ctrlLock.Unlock()
-
-			dc.OnOpen(func() {
-				ps.capLock.Lock()
-				a.sendCaptureState(ps, ps.applied)
-				ps.capLock.Unlock()
-				a.sendDisplayList(ps)
-				go a.runSmartMouseLoop(sessCtx, ps)
-				go a.runClipboardSyncLoop(sessCtx, ps)
-			})
-			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-				a.handleControlPacket(ps, msg.Data)
-			})
-		}
-	})
-
-	var offer webrtc.SessionDescription
-	if err := json.Unmarshal(env.Payload, &offer); err != nil {
-		a.retirePeer(slot)
-		return
-	}
-	if err := pc.SetRemoteDescription(offer); err != nil {
-		a.retirePeer(slot)
-		return
-	}
-	a.enableICE(slot, pc)
-	answer, err := pc.CreateAnswer(nil)
-	if err != nil {
-		a.retirePeer(slot)
-		return
-	}
-	if err := pc.SetLocalDescription(answer); err != nil {
-		a.retirePeer(slot)
-		return
-	}
-
-	if sessCtx.Err() != nil {
-		return
-	}
-	ansRaw, _ := json.Marshal(answer)
-	a.sendWS(signalingEnvelope{
-		Type:      "rtc.answer",
-		To:        env.From,
-		SessionID: env.SessionID,
-		Payload:   ansRaw,
-	})
-}
-
-func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
-	rootCtx := slot.ctx
-
-	wsBase := strings.Replace(a.cfg.ServerURL, "https://", "wss://", 1)
-	wsBase = strings.Replace(wsBase, "http://", "ws://", 1)
-	relayURL := fmt.Sprintf(
-		"%s/ws/relay?token=%s&session_id=%s&role=host",
-		wsBase,
-		url.QueryEscape(a.token),
-		url.QueryEscape(env.SessionID),
-	)
-
-	conn, _, err := websocket.DefaultDialer.DialContext(rootCtx, relayURL, nil)
-	if err != nil {
-		log.Printf("[ws-relay] host dial failed: %v", err)
-		return
-	}
-
-	sessCtx, cancel := context.WithCancel(rootCtx)
-	ctrlCh := make(chan []byte, 64)
-	mediaCh := make(chan []byte, 8)
-	now := time.Now()
-	ps := &peerSession{
-		audioChange:  make(chan struct{}, 1),
-		cancel:       cancel,
-		rootCtx:      sessCtx,
-		relayWS:      conn,
-		relayCtrlCh:  ctrlCh,
-		relayMediaCh: mediaCh,
-		videoTrack:   &wsSampleWriter{ctx: sessCtx, ch: mediaCh, frameType: 0x01, startTime: now},
-		audioTrack:   &wsSampleWriter{ctx: sessCtx, ch: mediaCh, frameType: 0x02, startTime: now},
-	}
-
-	ps.videoTrack.(*wsSampleWriter).refresh = ps.requestKeyframe
-	if !a.attachPeer(slot, ps) {
-		return
-	}
-
-	log.Printf("[ws-relay] host connected peer=%s session=%s", env.From, env.SessionID)
-
-	go func() {
-		writeBin := func(msg []byte) bool {
-			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			ok := conn.WriteMessage(websocket.BinaryMessage, msg) == nil
-			if ok && len(msg) > 6 && msg[0] == 1 {
-				ps.videoSent.Add(1)
-			}
-			return ok
-		}
-		for {
-			// Prioritize control/cursor messages over media frames.
-			select {
-			case msg := <-ctrlCh:
-				if !writeBin(msg) {
-					a.retirePeer(slot)
-					return
-				}
-				continue
-			default:
-			}
-			select {
-			case <-sessCtx.Done():
-				return
-			case msg := <-ctrlCh:
-				if !writeBin(msg) {
-					a.retirePeer(slot)
-					return
-				}
-			case msg := <-mediaCh:
-				if !writeBin(msg) {
-					a.retirePeer(slot)
-					return
-				}
-			}
-		}
-	}()
-
-	a.muteFor(slot)
-	a.switchDisplay(ps, 0)
-	if ps.audioTrack != nil && runtime.GOOS != "darwin" {
-		ps.audioOnce.Do(func() { go ps.runAudio(sessCtx) })
-	}
-	go a.runSmartMouseLoop(sessCtx, ps)
-	go a.runClipboardSyncLoop(sessCtx, ps)
-
-	for {
-		_, data, err := stream.ReadWS(conn)
-		if err != nil {
-			a.retirePeer(slot)
-			return
-		}
-		if len(data) < 2 {
-			continue
-		}
-		switch data[0] {
-		case 0x04:
-			ps.handleInputPacket(data[1:])
-		case 0x03:
-			a.handleControlPacket(ps, data[1:])
-		}
-	}
-}
-
-func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
-	rootCtx := slot.ctx
-
-	var req struct {
-		AuthToken string `json:"auth_token"`
-		Opus      bool   `json:"opus_datagrams"`
-		Audio     bool   `json:"audio_enabled"`
-	}
-	_ = json.Unmarshal(env.Payload, &req)
-	if req.AuthToken == "" {
-		return
-	}
-
-	cert, certHash, err := qstream.GeneratePinnedCert()
-	if err != nil {
-		log.Printf("[quic] cert gen failed: %v", err)
-		return
-	}
-
-	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: 0})
-	if err != nil {
-		log.Printf("[quic] ListenUDP failed: %v", err)
-		return
-	}
-
-	var stunURLs []string
-	for _, srv := range a.getICEServers() {
-		for _, u := range srv.URLs {
-			if strings.HasPrefix(strings.ToLower(u), "stun:") {
-				stunURLs = append(stunURLs, u)
-			}
-		}
-	}
-	endpoints := qstream.DiscoverEndpoints(udpConn, stunURLs)
-
-	tr := &quic.Transport{Conn: udpConn}
-	ln, err := tr.Listen(qstream.ServerTLSConfig(cert), qstream.QUICConfig())
-	if err != nil {
-		_ = tr.Close()
-		_ = udpConn.Close()
-		log.Printf("[quic] Listen failed: %v", err)
-		return
-	}
-
-	var cleanOnce sync.Once
-	cleanup := func() {
-		cleanOnce.Do(func() {
-			_ = ln.Close()
-			_ = tr.Close()
-			_ = udpConn.Close()
-		})
-	}
-
-	if rootCtx.Err() != nil {
-		cleanup()
-		return
-	}
-	ansPayload, _ := json.Marshal(map[string]any{
-		"endpoints":      endpoints,
-		"cert_sha256":    certHash,
-		"auth_token":     req.AuthToken,
-		"opus_datagrams": req.Opus,
-	})
-	a.sendWS(signalingEnvelope{
-		Type:      "quic.answer",
-		To:        env.From,
-		SessionID: env.SessionID,
-		Payload:   ansPayload,
-	})
-
-	sessCtx, cancel := context.WithCancel(rootCtx)
-	ps := &peerSession{
-		audioChange: make(chan struct{}, 1),
-		cancel:      cancel,
-		rootCtx:     sessCtx,
-		quicClose:   cleanup,
-	}
-
-	ps.audioMuted.Store(!req.Audio)
-	acceptCtx, acceptCancel := context.WithTimeout(sessCtx, 8*time.Second)
-	ready := make(chan struct{})
-	active := func() bool {
-		select {
-		case <-ready:
-			return sessCtx.Err() == nil
-		case <-sessCtx.Done():
-			return false
-		}
-	}
-	hc, err := qstream.AcceptHost(
-		acceptCtx,
-		ln,
-		req.AuthToken,
-		func(data []byte) {
-			if active() {
-				a.handleControlPacket(ps, data)
-			}
-		},
-		func(data []byte) {
-			if active() {
-				ps.handleInputPacket(data)
-			}
-		},
-		func() { a.retirePeer(slot) },
-	)
-	acceptCancel()
-	if err != nil {
-		cancel()
-		cleanup()
-		return
-	}
-
-	ps.quicConn = hc
-	ps.videoTrack = &quicSampleWriter{hc: hc, sent: &ps.videoSent}
-	if req.Opus {
-		ps.audioTrack = quicAudioWriter{hc}
-	}
-
-	if !a.attachPeer(slot, ps) {
-		return
-	}
-	close(ready)
-	if ps.audioTrack != nil && runtime.GOOS != "darwin" {
-		ps.audioOnce.Do(func() { go ps.runAudio(sessCtx) })
-	}
-	log.Printf("[quic] host connected peer=%s endpoints=%v", env.From, endpoints)
-	a.sendDisplayList(ps)
-	a.muteFor(slot)
-	a.switchDisplay(ps, 0)
-	go a.runSmartMouseLoop(sessCtx, ps)
-	go a.runClipboardSyncLoop(sessCtx, ps)
-}
-
 func (ps *peerSession) shutdown() {
+	ps.fileRecv.close()
 	ps.cancel()
 	ps.capLock.Lock()
 	prevCancel := ps.capCancel
@@ -993,6 +627,9 @@ func (a *Agent) switchDisplay(ps *peerSession, displayID uint32) {
 	quality := ps.targetQuality
 	if ps.targetCodec == codecAV1 && (ps.relayWS != nil || ps.quicConn != nil) {
 		capCtx = context.WithValue(capCtx, preferAV1Key{}, true)
+	}
+	if qw, ok := ps.videoTrack.(*quicSampleWriter); ok {
+		qw.forceH264.Store(ps.targetCodec == codecH264)
 	}
 	// A recovery attempt must not rejoin the encoder it is trying to replace.
 	if runtime.GOOS == "windows" && time.Since(ps.lastRestart) > 10*time.Second && os.Getenv("XDESK_DISABLE_SHARED_GPU") != "1" {

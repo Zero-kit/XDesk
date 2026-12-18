@@ -47,6 +47,7 @@ type Device struct {
 	AllowRemoteControl bool   `json:"allow_remote_control"`
 	MACAddress         string `json:"mac_address"`
 	LANIP              string `json:"lan_ip"`
+	Version            string `json:"version"`
 	LastSeenAt         int64  `json:"last_seen_at"`
 	Online             bool   `json:"online"`
 	ActiveClients      int    `json:"active_clients"`
@@ -117,6 +118,7 @@ CREATE TABLE IF NOT EXISTS devices (
 	allow_remote_control INTEGER NOT NULL DEFAULT 1,
 	mac_address TEXT NOT NULL DEFAULT '',
 	lan_ip TEXT NOT NULL DEFAULT '',
+	version TEXT NOT NULL DEFAULT '',
 	last_seen_at INTEGER NOT NULL
 );
 
@@ -131,6 +133,9 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', 'true')
 		return err
 	}
 	if _, err := s.db.Exec(`ALTER TABLE devices ADD COLUMN lan_ip TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+		return err
+	}
+	if _, err := s.db.Exec(`ALTER TABLE devices ADD COLUMN version TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 		return err
 	}
 	return nil
@@ -362,8 +367,8 @@ func (s *Store) UpsertDevice(d Device) (Device, error) {
 	}
 
 	_, err = s.db.Exec(`
-INSERT INTO devices (id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, last_seen_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO devices (id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, version, last_seen_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name = CASE WHEN excluded.name != '' THEN excluded.name ELSE devices.name END,
 	os = CASE WHEN excluded.os != '' THEN excluded.os ELSE devices.os END,
@@ -374,8 +379,9 @@ ON CONFLICT(id) DO UPDATE SET
 	allow_remote_control = excluded.allow_remote_control,
 	mac_address = CASE WHEN excluded.mac_address != '' THEN excluded.mac_address ELSE devices.mac_address END,
 	lan_ip = CASE WHEN excluded.lan_ip != '' THEN excluded.lan_ip ELSE devices.lan_ip END,
+	version = CASE WHEN excluded.version != '' THEN excluded.version ELSE devices.version END,
 	last_seen_at = excluded.last_seen_at
-`, d.ID, d.UserID, d.Name, d.OS, d.GPU, d.Resolution, d.RefreshRate, d.Codecs, allowInt, d.MACAddress, d.LANIP, d.LastSeenAt)
+`, d.ID, d.UserID, d.Name, d.OS, d.GPU, d.Resolution, d.RefreshRate, d.Codecs, allowInt, d.MACAddress, d.LANIP, d.Version, d.LastSeenAt)
 	if err != nil {
 		return d, err
 	}
@@ -386,9 +392,9 @@ func (s *Store) GetDevice(userID, deviceID string) (Device, error) {
 	var d Device
 	var allowInt int
 	err := s.db.QueryRow(
-		`SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, last_seen_at FROM devices WHERE id = ? AND user_id = ?`,
+		`SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, version, last_seen_at FROM devices WHERE id = ? AND user_id = ?`,
 		deviceID, userID,
-	).Scan(&d.ID, &d.UserID, &d.Name, &d.OS, &d.GPU, &d.Resolution, &d.RefreshRate, &d.Codecs, &allowInt, &d.MACAddress, &d.LANIP, &d.LastSeenAt)
+	).Scan(&d.ID, &d.UserID, &d.Name, &d.OS, &d.GPU, &d.Resolution, &d.RefreshRate, &d.Codecs, &allowInt, &d.MACAddress, &d.LANIP, &d.Version, &d.LastSeenAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -398,7 +404,7 @@ func (s *Store) GetDevice(userID, deviceID string) (Device, error) {
 
 func (s *Store) ListDevices(userID string) ([]Device, error) {
 	rows, err := s.db.Query(
-		`SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, last_seen_at FROM devices WHERE user_id = ? ORDER BY id ASC`,
+		`SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, version, last_seen_at FROM devices WHERE user_id = ? ORDER BY id ASC`,
 		userID,
 	)
 	if err != nil {
@@ -409,7 +415,7 @@ func (s *Store) ListDevices(userID string) ([]Device, error) {
 	for rows.Next() {
 		var d Device
 		var allowInt int
-		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.OS, &d.GPU, &d.Resolution, &d.RefreshRate, &d.Codecs, &allowInt, &d.MACAddress, &d.LANIP, &d.LastSeenAt); err != nil {
+		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.OS, &d.GPU, &d.Resolution, &d.RefreshRate, &d.Codecs, &allowInt, &d.MACAddress, &d.LANIP, &d.Version, &d.LastSeenAt); err != nil {
 			return nil, err
 		}
 		d.AllowRemoteControl = allowInt == 1
@@ -461,7 +467,7 @@ func (s *Store) UpdateDevice(userID, deviceID string, patch DevicePatch) (Device
 	return cur, err
 }
 
-func (s *Store) TouchDevice(userID, deviceID string, resolution string, refreshRate int, codecs string, lanIP string, allowRemote *bool) error {
+func (s *Store) TouchDevice(userID, deviceID string, resolution string, refreshRate int, codecs string, lanIP string, version string, allowRemote *bool) error {
 	cur, err := s.GetDevice(userID, deviceID)
 	if err != nil {
 		return err
@@ -478,6 +484,9 @@ func (s *Store) TouchDevice(userID, deviceID string, resolution string, refreshR
 	if lanIP != "" {
 		cur.LANIP = lanIP
 	}
+	if version = strings.TrimSpace(version); version != "" {
+		cur.Version = version
+	}
 	if allowRemote != nil {
 		cur.AllowRemoteControl = *allowRemote
 	}
@@ -486,8 +495,8 @@ func (s *Store) TouchDevice(userID, deviceID string, resolution string, refreshR
 		allowInt = 1
 	}
 	_, err = s.db.Exec(
-		`UPDATE devices SET resolution = ?, refresh_rate = ?, codecs = ?, lan_ip = ?, allow_remote_control = ?, last_seen_at = ? WHERE id = ? AND user_id = ?`,
-		cur.Resolution, cur.RefreshRate, cur.Codecs, cur.LANIP, allowInt, time.Now().Unix(), deviceID, userID,
+		`UPDATE devices SET resolution = ?, refresh_rate = ?, codecs = ?, lan_ip = ?, version = ?, allow_remote_control = ?, last_seen_at = ? WHERE id = ? AND user_id = ?`,
+		cur.Resolution, cur.RefreshRate, cur.Codecs, cur.LANIP, cur.Version, allowInt, time.Now().Unix(), deviceID, userID,
 	)
 	return err
 }

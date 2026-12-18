@@ -28,6 +28,7 @@ export interface Device {
   allow_remote_control: boolean;
   mac_address: string;
   lan_ip?: string;
+  version?: string;
   last_seen_at: number;
   online: boolean;
 }
@@ -35,6 +36,7 @@ export interface Device {
 export interface HealthInfo {
   status: string;
   version: string;
+  initialized?: boolean;
   registration_open: boolean;
   timestamp: number;
   rttMs?: number;
@@ -45,6 +47,7 @@ export interface AdminSettings {
   total_users: number;
   online_hosts: number;
   online_controllers: number;
+  public_host?: string;
   stun_url: string;
   turn_url: string;
   turn_user: string;
@@ -55,6 +58,20 @@ export interface AdminSettings {
   relay_ip?: string;
   turn_port?: string;
   turn_port_range?: string;
+}
+
+export interface RelayProbeResult {
+  stun_url: string;
+  turn_url: string;
+  relay_ip: string;
+  relay_ip_private: boolean;
+  resolved_ip: string;
+  stun_ok: boolean;
+  stun_rtt_ms: number;
+  stun_error?: string;
+  turn_ok: boolean;
+  turn_rtt_ms: number;
+  turn_error?: string;
 }
 
 export interface AuthResponse {
@@ -205,12 +222,17 @@ export function deleteDevice(id: string): Promise<{ ok: boolean }> {
   return request(`/api/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
+export function wakeDevice(id: string): Promise<{ ok: boolean; relayed_hosts: number }> {
+  return request(`/api/devices/${encodeURIComponent(id)}/wake`, { method: "POST" });
+}
+
 export function fetchAdminSettings(): Promise<AdminSettings> {
   return request("/api/admin/settings");
 }
 
 export function patchAdminSettings(patch: {
   registration_open?: boolean;
+  public_host?: string;
   stun_url?: string;
   turn_url?: string;
   turn_user?: string;
@@ -221,6 +243,10 @@ export function patchAdminSettings(patch: {
     method: "PATCH",
     body: JSON.stringify(patch),
   });
+}
+
+export function testAdminRelay(): Promise<RelayProbeResult> {
+  return request("/api/admin/test-relay", { method: "POST" });
 }
 
 export function fetchAdminUsers(): Promise<{ users: User[] }> {
@@ -256,6 +282,7 @@ export interface SignalingEnvelope {
   resolution?: string;
   refresh_rate?: number;
   codecs?: string;
+  version?: string;
   payload?: unknown;
   error?: string;
 }

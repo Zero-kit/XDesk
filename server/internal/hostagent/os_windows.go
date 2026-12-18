@@ -200,9 +200,9 @@ func detectCenterWarp(x, y int32) bool {
 	if warpHasPrev {
 		prevDist := max(absI32(warpPrevX-cx), absI32(warpPrevY-cy))
 		currDist := max(absI32(x-cx), absI32(y-cy))
-		// Real 3D camera warps snap back to the exact window center (<=1px) from far away (>=30px).
-		if prevDist >= 30 && currDist <= 1 {
-			if now.Sub(warpLastHit) > 800*time.Millisecond {
+		// 3D camera warps snap back near window center (<=4px) after moving away (>=12px).
+		if prevDist >= 12 && currDist <= 4 {
+			if now.Sub(warpLastHit) > 600*time.Millisecond {
 				warpHits = 1
 			} else {
 				warpHits++
@@ -219,7 +219,7 @@ func detectCenterWarp(x, y int32) bool {
 	warpPrevY = y
 	warpHasPrev = true
 
-	if warpHits >= 3 && now.Sub(warpLastHit) <= 800*time.Millisecond {
+	if warpHits >= 2 && now.Sub(warpLastHit) <= 600*time.Millisecond {
 		return true
 	}
 	return false
@@ -236,6 +236,7 @@ func SampleCursor() CursorSample {
 	var rc rect
 	r2, _, _ := procGetClipCursor.Call(uintptr(unsafe.Pointer(&rc)))
 	clippedTiny := false
+	clippedWindow := false
 	if r2 != 0 {
 		w := rc.Right - rc.Left
 		if w < 0 {
@@ -245,7 +246,12 @@ func SampleCursor() CursorSample {
 		if h < 0 {
 			h = -h
 		}
-		clippedTiny = w > 0 && h > 0 && w <= 4 && h <= 4
+		clippedTiny = w > 0 && h > 0 && w <= 16 && h <= 16
+		vw, _, _ := procGetSystemMetrics.Call(78) // SM_CXVIRTUALSCREEN
+		vh, _, _ := procGetSystemMetrics.Call(79) // SM_CYVIRTUALSCREEN
+		if vw > 0 && vh > 0 && w > 0 && h > 0 && (int32(vw)-w > 4 || int32(vh)-h > 4) {
+			clippedWindow = true
+		}
 	}
 
 	if hwnd, _, _ := procGetForegroundWindow.Call(); hwnd != 0 {
@@ -260,6 +266,7 @@ func SampleCursor() CursorSample {
 			return CursorSample{
 				CursorShowing:      true,
 				ClippedTinyRect:    false,
+				ClippedWindow:      false,
 				CenterWarpDetected: false,
 				X:                  int(ci.PtScreenPos.X),
 				Y:                  int(ci.PtScreenPos.Y),
@@ -278,6 +285,7 @@ func SampleCursor() CursorSample {
 	return CursorSample{
 		CursorShowing:      showing,
 		ClippedTinyRect:    clippedTiny,
+		ClippedWindow:      clippedWindow,
 		CenterWarpDetected: centerWarp,
 		TransparentCursor:  transparent,
 		X:                  int(ci.PtScreenPos.X),

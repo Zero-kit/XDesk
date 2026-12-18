@@ -359,7 +359,10 @@ export class WSRelayPlayer {
     if (typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined") {
       if (!this.unsupportedNotified) {
         this.unsupportedNotified = true;
-        this.opts.onError?.("当前浏览器不支持 WebCodecs 硬件解码，请使用最新版 Chrome / Edge / Safari 或桌面端");
+        const msg = !window.isSecureContext
+          ? "WS 中转需要通过 HTTPS（或 localhost）访问才能启用浏览器 WebCodecs 解码，请切换 HTTPS 地址或改用桌面端"
+          : "当前浏览器不支持 WebCodecs 硬件解码，请使用最新版 Chrome / Edge / Safari 或桌面端";
+        this.opts.onError?.(msg);
       }
       return null;
     }

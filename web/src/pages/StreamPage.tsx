@@ -98,6 +98,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [remoteCursorLocked, setRemoteCursorLocked] = useState(false);
   const [remoteCursorShape, setRemoteCursorShape] = useState("default");
   const [remoteCursorCSS, setRemoteCursorCSS] = useState("");
+  const cursorCacheRef = useRef<Map<string, string>>(new Map());
   const [videoRotation, setVideoRotation] = useState<number>(0);
   const videoRotationRef = useRef<number>(0);
   const [needsLockGesture, setNeedsLockGesture] = useState(false);
@@ -266,6 +267,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         fps_cap: fpsCap,
         bitrate_kbps: bitrateMap[quality],
         audio_enabled: audioEnabled.current,
+        codec: prefs.codec,
       }),
     );
   };
@@ -396,10 +398,46 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         }
       } else if (pkt.type === "cursor.shape" && typeof pkt.shape === "string") {
         setRemoteCursorShape(pkt.shape);
-      } else if (pkt.type === "cursor.image" && typeof pkt.png === "string" && pkt.png) {
-        const hx = Math.max(0, Math.round(pkt.hot_x || 0));
-        const hy = Math.max(0, Math.round(pkt.hot_y || 0));
-        setRemoteCursorCSS(`url(data:image/png;base64,${pkt.png}) ${hx} ${hy}, default`);
+        if (pkt.shape !== "default") {
+          setRemoteCursorCSS("");
+        }
+      } else if (pkt.type === "cursor.image" && typeof pkt.png === "string") {
+        if (!pkt.png) {
+          setRemoteCursorCSS("");
+          return;
+        }
+        const cacheKey = pkt.hash || "";
+        if (cacheKey && cursorCacheRef.current.has(cacheKey)) {
+          setRemoteCursorCSS(cursorCacheRef.current.get(cacheKey) || "");
+          return;
+        }
+        const rawHx = Math.max(0, pkt.hot_x || 0);
+        const rawHy = Math.max(0, pkt.hot_y || 0);
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = Math.max(img.naturalWidth || 0, img.naturalHeight || 0);
+          const scale = maxDim > 28 ? 28 / maxDim : 1;
+          let cssUrl = `url(data:image/png;base64,${pkt.png}) ${Math.round(rawHx * scale)} ${Math.round(rawHy * scale)}, default`;
+          if (scale < 1) {
+            const c = document.createElement("canvas");
+            c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+            c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+            const ctx = c.getContext("2d");
+            if (ctx) {
+              ctx.imageSmoothingEnabled = true;
+              ctx.imageSmoothingQuality = "high";
+              ctx.drawImage(img, 0, 0, c.width, c.height);
+              const scaledPng = c.toDataURL("image/png");
+              cssUrl = `url(${scaledPng}) ${Math.round(rawHx * scale)} ${Math.round(rawHy * scale)}, default`;
+            }
+          }
+          if (cacheKey) {
+            if (cursorCacheRef.current.size > 64) cursorCacheRef.current.clear();
+            cursorCacheRef.current.set(cacheKey, cssUrl);
+          }
+          setRemoteCursorCSS(cssUrl);
+        };
+        img.src = `data:image/png;base64,${pkt.png}`;
       } else if (pkt.type === "video.rotation") {
         const rawDeg = Number(pkt.degrees) || 0;
         const norm = ((rawDeg % 360) + 360) % 360;
@@ -1362,7 +1400,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         >
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1.5 pr-2 border-r border-light-border dark:border-dark-border">
-              <span className={`w-2 h-2 rounded-full shrink-0 ${connState === "connected" ? "bg-online" : connState === "error" ? "bg-error" : "bg-amber-400"}`} />
+              <span className={`w-2 h-2 rounded-full shrink-0 ${connState === "connected" ? "bg-online" : connState === "error" ? "bg-error" : "bg-warning"}`} />
               <span className="max-w-[160px] truncate text-[13px] text-light-on-surface dark:text-dark-on-surface font-semibold">{device.name}</span>
             </div>
 
@@ -1514,7 +1552,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
             <button
               type="button"
               onClick={onDisconnect}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-sm bg-red-50 dark:bg-red-950 border border-light-border dark:border-dark-border text-red-600 dark:text-red-400 text-[12px] font-medium hover:opacity-90"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-sm bg-error-surface dark:bg-hud-danger-bg border border-error-border dark:border-hud-danger/30 text-error-text dark:text-hud-danger text-[12px] font-medium hover:opacity-90"
             >
               <PhoneOff className="w-3.5 h-3.5" />
               <span>断开连接</span>
@@ -1719,7 +1757,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
                 (stats.rttMs ?? 0) >= 180 || (stats.packetLoss ?? 0) >= 5
                   ? "bg-error"
                   : (stats.rttMs ?? 0) >= 80 || (stats.packetLoss ?? 0) >= 1
-                    ? "bg-amber-400"
+                    ? "bg-warning"
                     : "bg-online"
               }`}
             />

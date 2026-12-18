@@ -64,7 +64,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
           />
           <SettingRow
             title="编码偏好"
-            description="当前已实现 H.265 / H.264（AV1 暂未接入，自动回退）"
+            description="已支持 H.265 / H.264；AV1 为硬编试验（当前仅 WS 中继生效，不支持的显卡自动回退）"
             control={
               <SegmentedControl
                 ariaLabel="编码偏好"
@@ -74,12 +74,13 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
                   mode === "desktop"
                     ? [
                         { value: "auto", label: "自动" },
-                        { value: "av1", label: "AV1 (待支持)", mono: true },
+                        { value: "av1", label: "AV1", mono: true },
                         { value: "h265", label: "H.265", mono: true },
                         { value: "h264", label: "H.264", mono: true },
                       ]
                     : [
                         { value: "auto", label: "自动" },
+                        { value: "av1", label: "AV1", mono: true },
                         { value: "h265", label: "H.265", mono: true },
                         { value: "h264", label: "H.264", mono: true },
                       ]
@@ -255,6 +256,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
                   onChange={(v) => update("desktopClipboardMode", v)}
                   options={[
                     { value: "text_only", label: "仅文本" },
+                    { value: "text_image", label: "文本+图片" },
                     { value: "off", label: "关闭" },
                   ]}
                 />

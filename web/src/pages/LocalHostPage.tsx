@@ -72,7 +72,7 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${
                     allPermsReady
                       ? "bg-emerald-surface border-emerald-border text-emerald-text"
-                      : "bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400"
+                      : "bg-warning-surface border-warning-border text-warning-text dark:bg-warning/15 dark:border-warning/30 dark:text-warning"
                   }`}
                 >
                   {allPermsReady ? (
@@ -107,7 +107,7 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                     className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                       perms.screen_recording
                         ? "bg-emerald-surface text-emerald-text border border-emerald-border"
-                        : "bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20"
+                        : "bg-error-surface text-error-text border border-error-border dark:bg-hud-danger-bg dark:text-hud-danger dark:border-hud-danger/30"
                     }`}
                   >
                     {perms.screen_recording ? "已授权" : "未授权"}
@@ -141,7 +141,7 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                     className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                       perms.accessibility
                         ? "bg-emerald-surface text-emerald-text border border-emerald-border"
-                        : "bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20"
+                        : "bg-error-surface text-error-text border border-error-border dark:bg-hud-danger-bg dark:text-hud-danger dark:border-hud-danger/30"
                     }`}
                   >
                     {perms.accessibility ? "已授权" : "未授权"}

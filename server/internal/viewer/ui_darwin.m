@@ -1465,7 +1465,13 @@ void xdesk_viewer_set_cursor_image(const char *png_base64, int hot_x, int hot_y)
         if (!raw.length) return;
         NSImage *img = [[NSImage alloc] initWithData:raw];
         if (!img || img.size.width <= 0 || img.size.height <= 0) return;
-        NSCursor *cursor = [[NSCursor alloc] initWithImage:img hotSpot:NSMakePoint((CGFloat)hot_x, (CGFloat)hot_y)];
+        CGFloat maxDim = MAX(img.size.width, img.size.height);
+        CGFloat scale = (maxDim > 28.0) ? (28.0 / maxDim) : 1.0;
+        if (scale < 1.0) {
+            img.size = NSMakeSize(img.size.width * scale, img.size.height * scale);
+        }
+        NSPoint hotSpot = NSMakePoint((CGFloat)hot_x * scale, (CGFloat)hot_y * scale);
+        NSCursor *cursor = [[NSCursor alloc] initWithImage:img hotSpot:hotSpot];
         gController.videoView.remoteCursor = cursor;
         if (!gController.videoView.cursorLocked && gController.videoView.pointerInside && gController.window) {
             NSPoint loc = [gController.window mouseLocationOutsideOfEventStream];

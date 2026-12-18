@@ -133,7 +133,7 @@ func startFFmpegCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		return
 	}
 
-	args := buildFFmpegArgs(fps, bitrateKbps)
+	args := buildFFmpegArgs(fps, bitrateKbps, controls(ctx).remoteCursor)
 	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -261,14 +261,18 @@ func idleFilter(fps int) string {
 // full image every two seconds can account for nearly all of the video traffic.
 const idleKeyframes = "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+15))"
 
-func buildFFmpegArgs(fps, bitrateKbps int) []string {
+func buildFFmpegArgs(fps, bitrateKbps int, drawMouse bool) []string {
 	fpsStr := strconv.Itoa(fps)
 	brStr := strconv.Itoa(bitrateKbps) + "k"
+	mouseFlag := "0"
+	if drawMouse {
+		mouseFlag = "1"
+	}
 
 	switch runtime.GOOS {
 	case "darwin":
 		return []string{
-			"-f", "avfoundation", "-framerate", fpsStr, "-capture_cursor", "1", "-i", "1:none",
+			"-f", "avfoundation", "-framerate", fpsStr, "-capture_cursor", mouseFlag, "-i", "1:none",
 			"-c:v", "h264_videotoolbox", "-realtime", "1", "-allow_sw", "0",
 			"-bf", "0", "-g", fpsStr, "-b:v", brStr,
 			"-vf", idleFilter(fps), "-vsync", "vfr", "-force_key_frames", idleKeyframes,
@@ -281,7 +285,7 @@ func buildFFmpegArgs(fps, bitrateKbps int) []string {
 		}
 		return []string{
 			"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
-			"-f", "x11grab", "-draw_mouse", "0", "-framerate", fpsStr, "-i", disp,
+			"-f", "x11grab", "-draw_mouse", mouseFlag, "-framerate", fpsStr, "-i", disp,
 			"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
 			"-x264-params", "repeat-headers=1",
 			"-bf", "0", "-g", fpsStr, "-b:v", brStr,

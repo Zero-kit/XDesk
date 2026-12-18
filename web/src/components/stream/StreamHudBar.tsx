@@ -55,6 +55,8 @@ interface StreamHudBarProps {
   onTransportPrefChange: (next: ControllerPreferences["transportMode"]) => void;
   smartMouse: SmartMouseMode;
   onSmartMouseChange: (next: SmartMouseMode) => void;
+  remoteCursorMode: boolean;
+  onToggleRemoteCursor: () => void;
   applied: {
     quality: ControllerPreferences["quality"] | null;
     fps: number;
@@ -95,6 +97,8 @@ export function StreamHudBar({
   onTransportPrefChange,
   smartMouse,
   onSmartMouseChange,
+  remoteCursorMode,
+  onToggleRemoteCursor,
   applied,
   onQualityChange,
   onFpsCapChange,
@@ -235,20 +239,6 @@ export function StreamHudBar({
               <ChevronDown className={`w-3 h-3 opacity-70 transition-transform ${shortcutsOpen ? "rotate-180" : ""}`} />
             </button>
 
-            <button
-              type="button"
-              onClick={onSyncClipboard}
-              disabled={clipMode === "off"}
-              title={clipMode === "off" ? "剪贴板同步已关闭" : "发送本地文本到远端"}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
-                clipMode === "off"
-                  ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                  : "hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface"
-              }`}
-            >
-              <ClipboardCheck className="w-3.5 h-3.5" />
-              <span>剪贴板</span>
-            </button>
             {canReceiveClip && clipMode !== "off" && (
               <button
                 type="button"
@@ -292,30 +282,6 @@ export function StreamHudBar({
 
             <button
               type="button"
-              title="保存当前远端画面截图"
-              onClick={onCaptureScreenshot}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
-            >
-              <Camera className="w-3.5 h-3.5" />
-              <span>截图</span>
-            </button>
-
-            <button
-              type="button"
-              title={showMetrics ? "隐藏左下角性能监控 (Ctrl/Cmd+Shift+O)" : "显示左下角性能监控 (Ctrl/Cmd+Shift+O)"}
-              onClick={onToggleMetrics}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
-                showMetrics
-                  ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                  : "border-transparent hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
-              }`}
-            >
-              <Activity className="w-3.5 h-3.5" />
-              <span>性能</span>
-            </button>
-
-            <button
-              type="button"
               title="隐藏顶部菜单栏 (Ctrl/Cmd+Shift+H)"
               onClick={() => onHudCollapsedChange(true)}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface text-[12px] font-medium"
@@ -324,10 +290,19 @@ export function StreamHudBar({
               <span>隐藏</span>
             </button>
 
+            {needsLockGesture && !pointerLocked && connState === "connected" && (
+              <span
+                title="检测到 3D 视角，点击画面可锁定鼠标"
+                className="px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] text-light-muted-text dark:text-dark-muted-text"
+              >
+                点击锁鼠
+              </span>
+            )}
+
             <button
               type="button"
-              title={hudExpanded ? "收起画质与鼠标设置" : "展开画质与鼠标设置"}
-              aria-label={hudExpanded ? "收起画质与鼠标设置" : "展开画质与鼠标设置"}
+              title={hudExpanded ? "收起更多工具与画质设置" : "展开更多工具与画质设置"}
+              aria-label={hudExpanded ? "收起更多工具与画质设置" : "展开更多工具与画质设置"}
               aria-expanded={hudExpanded}
               onClick={() => setHudExpanded((v) => !v)}
               className="inline-flex items-center justify-center w-7 h-7 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
@@ -347,6 +322,56 @@ export function StreamHudBar({
 
           {hudExpanded && (
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-light-border dark:border-dark-border text-[12px] text-light-muted-text dark:text-dark-muted-text animate-panel-enter">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onSyncClipboard}
+                  disabled={clipMode === "off"}
+                  title={clipMode === "off" ? "剪贴板同步已关闭" : "发送本地文本到远端"}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
+                    clipMode === "off"
+                      ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
+                      : "hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface"
+                  }`}
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5" />
+                  <span>剪贴板</span>
+                </button>
+                <button
+                  type="button"
+                  title="保存当前远端画面截图"
+                  onClick={onCaptureScreenshot}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>截图</span>
+                </button>
+                <button
+                  type="button"
+                  title={showMetrics ? "隐藏左下角性能监控 (Ctrl/Cmd+Shift+O)" : "显示左下角性能监控 (Ctrl/Cmd+Shift+O)"}
+                  onClick={onToggleMetrics}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
+                    showMetrics
+                      ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                      : "border-transparent hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
+                  }`}
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  <span>性能</span>
+                </button>
+                <button
+                  type="button"
+                  title="开启后由远端绘制光标并隐藏本地鼠标，避免拖动窗口时出现双鼠标"
+                  onClick={onToggleRemoteCursor}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
+                    remoteCursorMode
+                      ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                      : "border-transparent hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
+                  }`}
+                >
+                  <span>远端光标</span>
+                </button>
+              </div>
               <div className="flex items-center gap-2">
                 连接
                 <SegmentedControl
@@ -501,11 +526,6 @@ export function StreamHudBar({
       {toast && (
         <div className="bg-light-surface/90 dark:bg-dark-surface/90 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface text-[12px] px-3 py-1 rounded-full pointer-events-none animate-toast-enter">
           {toast}
-        </div>
-      )}
-      {needsLockGesture && !pointerLocked && connState === "connected" && (
-        <div className="bg-light-surface/90 dark:bg-dark-surface/90 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface text-[12px] px-3 py-1 rounded-full pointer-events-none animate-toast-enter">
-          检测到 3D 视角，点击画面锁定鼠标
         </div>
       )}
     </header>

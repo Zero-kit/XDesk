@@ -104,17 +104,17 @@ type mftOutputDataBuffer struct {
 }
 
 type shaderParams struct {
-	UVScaleX float32
-	UVScaleY float32
-	Rotation float32 // 0, 1 (90), 2 (180), 3 (270)
-	_        float32
+	UVScaleX  float32
+	UVScaleY  float32
+	Rotation  float32 // 0, 1 (90), 2 (180), 3 (270)
+	ColorMode float32 // 0: BT.709 video, 1: BT.601 video, 2: BT.709 full, 3: BT.601 full
 }
 
 const nv12HLSL = `
 cbuffer Params : register(b0) {
     float2 uvScale;
     float rotation;
-    float _pad;
+    float colorMode;
 };
 
 struct VSOut {
@@ -146,11 +146,22 @@ float4 PSMain(VSOut i) : SV_Target {
     uv *= uvScale;
     float y = texY.Sample(samp, uv);
     float2 cbcr = texUV.Sample(samp, uv) - float2(0.5, 0.5);
-    // BT.709 video-range YUV -> RGB
-    float yf = 1.164383 * max(y - 0.062745, 0.0);
-    float r = yf + 1.792741 * cbcr.y;
-    float g = yf - 0.213249 * cbcr.x - 0.532909 * cbcr.y;
-    float b = yf + 2.112402 * cbcr.x;
+    bool fullRange = (colorMode >= 1.5);
+    bool bt601 = (colorMode > 0.5 && colorMode < 1.5) || (colorMode >= 2.5);
+    float yf = fullRange ? y : 1.164383 * max(y - 0.062745, 0.0);
+    float2 uvScaleC = fullRange ? float2(1.0, 1.0) : float2(1.138393, 1.138393);
+    float cb = cbcr.x * uvScaleC.x;
+    float cr = cbcr.y * uvScaleC.y;
+    float r, g, b;
+    if (bt601) {
+        r = yf + 1.402000 * cr;
+        g = yf - 0.344136 * cb - 0.714136 * cr;
+        b = yf + 1.772000 * cb;
+    } else {
+        r = yf + 1.574800 * cr;
+        g = yf - 0.187324 * cb - 0.468124 * cr;
+        b = yf + 1.855600 * cb;
+    }
     return float4(saturate(float3(r, g, b)), 1.0);
 }
 `
@@ -209,6 +220,7 @@ type winRenderer struct {
 	visH      uint32
 	swapW     uint32
 	swapH     uint32
+	colorMode float32
 
 	// Media Foundation decoder (owned by render goroutine)
 	mft            *comObj
@@ -632,9 +644,10 @@ func (r *winRenderer) drawNV12() {
 	r.dc.call(44, 1, unsafe.Pointer(&vp))
 
 	params := shaderParams{
-		UVScaleX: float32(visW / float64(texW)),
-		UVScaleY: float32(visH / float64(texH)),
-		Rotation: float32(rot / 90),
+		UVScaleX:  float32(visW / float64(texW)),
+		UVScaleY:  float32(visH / float64(texH)),
+		Rotation:  float32(rot / 90),
+		ColorMode: r.colorMode,
 	}
 	r.dc.call(48, r.cbuf, 0, 0, unsafe.Pointer(&params), 0, 0)
 
@@ -697,7 +710,7 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 			if f.isHEVC && r.sess != nil && time.Since(r.lastKeyframeAt) >= 2*time.Second {
 				r.lastKeyframeAt = time.Now()
 				log.Printf("[viewer/win] HEVC decoder unavailable; requesting host fallback to H.264")
-				r.sess.RequestCodec("h264")
+				r.sess.PreferH264()
 			}
 			return
 		}
@@ -940,6 +953,18 @@ func (r *winRenderer) updateOutputDimensions(mft *comObj) {
 		r.videoW.Store(int32(r.visW))
 		r.videoH.Store(int32(r.visH))
 	}
+	// Detect YUV transfer matrix (BT.709=1, BT.601=2) and nominal range (Full=1, Video=2).
+	var matrix, nomRange uint32
+	isBT601 := int32(mt.call(7, unsafe.Pointer(&mfMtYUVMatrix), unsafe.Pointer(&matrix))) >= 0 && matrix == 2
+	isFull := int32(mt.call(7, unsafe.Pointer(&mfMtNominalRange), unsafe.Pointer(&nomRange))) >= 0 && nomRange == 1
+	cm := float32(0)
+	if isBT601 {
+		cm += 1
+	}
+	if isFull {
+		cm += 2
+	}
+	r.colorMode = cm
 }
 
 func (r *winRenderer) pumpAsyncEvents(waitNeedInput bool) {

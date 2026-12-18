@@ -115,6 +115,12 @@ func (s *Session) sendCurrentPrefs() {
 	fps := s.fpsCap
 	s.prefsMu.Unlock()
 	s.SendStreamPrefs(q, fps)
+	if s.preferH264.Load() {
+		s.RequestCodec("h264")
+	}
+	if s.remoteCursor.Load() {
+		s.SetRemoteCursor(true)
+	}
 }
 
 func (s *Session) mouseMoveLoop() {
@@ -230,6 +236,16 @@ func (s *Session) RequestCodec(codec string) {
 		return
 	}
 	s.sendControlPacket(map[string]any{"type": "stream.prefs", "codec": codec})
+}
+
+func (s *Session) PreferH264() {
+	s.preferH264.Store(true)
+	s.RequestCodec("h264")
+}
+
+func (s *Session) SetRemoteCursor(on bool) {
+	s.remoteCursor.Store(on)
+	s.sendControlPacket(map[string]any{"type": "stream.prefs", "remote_cursor": on})
 }
 
 func (s *Session) RequestKeyframe() {

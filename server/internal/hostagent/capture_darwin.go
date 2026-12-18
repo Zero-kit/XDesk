@@ -130,6 +130,10 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 		return
 	}
 	log.Printf("[capture] started native macOS ScreenCaptureKit + VideoToolbox H.264 (display=%d) at %d fps, %d kbps", displayID, fps, bitrateKbps)
+	ctrl := controls(ctx)
+	if ctrl.remoteCursor {
+		C.xdesk_mac_cursor_toggle(C.uint64_t(handle), 1)
+	}
 
 	var changed <-chan struct{}
 	if w, ok := audioTrack.(sessionAudioWriter); ok {
@@ -140,8 +144,12 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 		case <-ctx.Done():
 			C.xdesk_mac_capture_stop(C.uint64_t(handle))
 			return
-		case <-controls(ctx).refresh:
+		case <-ctrl.refresh:
 			C.xdesk_mac_capture_request_keyframe(C.uint64_t(handle))
+		case kbps := <-ctrl.bitrate:
+			if kbps > 0 {
+				C.xdesk_mac_capture_set_bitrate(C.uint64_t(handle), C.int(kbps))
+			}
 		case <-changed:
 			C.xdesk_mac_audio_toggle(C.uint64_t(handle), xdeskAudioWanted(C.uint64_t(handle)))
 		}

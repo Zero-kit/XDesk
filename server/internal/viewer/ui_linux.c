@@ -218,11 +218,18 @@ static void ensure_plane_buf(uint8_t **buf, size_t *cap, size_t need) {
     }
 }
 
+static inline uint8_t clamp_u8(int v) {
+    if (v < 0) return 0;
+    if (v > 255) return 255;
+    return (uint8_t)v;
+}
+
 static void publish_avframe(AVFrame *f) {
     if (!f || f->width <= 0 || f->height <= 0) return;
     int is_nv12 = (f->format == AV_PIX_FMT_NV12);
     int is_yuv420 = (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P);
-    if (!is_nv12 && !is_yuv420) return;
+    int is_yuv444 = (f->format == AV_PIX_FMT_YUV444P || f->format == AV_PIX_FMT_YUVJ444P);
+    if (!is_nv12 && !is_yuv420 && !is_yuv444) return;
 
     int w = f->width;
     int h = f->height;
@@ -230,6 +237,39 @@ static void publish_avframe(AVFrame *f) {
     int ch_w = (w + 1) / 2;
 
     pthread_mutex_lock(&g_state.mu);
+    if (is_yuv444) {
+        // Convert full-chroma YUV444P directly to RGBA32 (mode=2) so SDL2 renders crisp 4:4:4 text.
+        ensure_plane_buf(&g_state.plane_y, &g_state.buf_y_cap, (size_t)w * (size_t)h * 4);
+        if (g_state.plane_y) {
+            int full_range = (f->format == AV_PIX_FMT_YUVJ444P || f->color_range == AVCOL_RANGE_JPEG);
+            for (int y = 0; y < h; y++) {
+                const uint8_t *py = f->data[0] + (size_t)y * (size_t)f->linesize[0];
+                const uint8_t *pu = f->data[1] + (size_t)y * (size_t)f->linesize[1];
+                const uint8_t *pv = f->data[2] + (size_t)y * (size_t)f->linesize[2];
+                uint8_t *dst = g_state.plane_y + (size_t)y * (size_t)w * 4;
+                for (int x = 0; x < w; x++) {
+                    int Y = full_range ? ((int)py[x] << 8) : (298 * ((int)py[x] - 16));
+                    int U = (int)pu[x] - 128;
+                    int V = (int)pv[x] - 128;
+                    dst[x * 4 + 0] = clamp_u8((Y + 403 * V + 128) >> 8);
+                    dst[x * 4 + 1] = clamp_u8((Y - 48 * U - 120 * V + 128) >> 8);
+                    dst[x * 4 + 2] = clamp_u8((Y + 475 * U + 128) >> 8);
+                    dst[x * 4 + 3] = 255;
+                }
+            }
+            g_state.stride_y = w * 4;
+            g_state.stride_u = 0;
+            g_state.stride_v = 0;
+            g_state.frame_is_nv12 = 2;
+            g_state.frame_w = w;
+            g_state.frame_h = h;
+            g_state.video_w = w;
+            g_state.video_h = h;
+            g_state.frame_ready = 1;
+        }
+        pthread_mutex_unlock(&g_state.mu);
+        return;
+    }
     ensure_plane_buf(&g_state.plane_y, &g_state.buf_y_cap, (size_t)w * (size_t)h);
     if (is_nv12) {
         ensure_plane_buf(&g_state.plane_u, &g_state.buf_u_cap, (size_t)w * (size_t)ch_h);
@@ -764,14 +804,16 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         if (g_state.frame_ready && g_state.frame_w > 0 && g_state.frame_h > 0) {
             if (!tex || tex_w != g_state.frame_w || tex_h != g_state.frame_h || tex_nv12 != g_state.frame_is_nv12) {
                 if (tex) SDL_DestroyTexture(tex);
-                Uint32 fmt = g_state.frame_is_nv12 ? SDL_PIXELFORMAT_NV12 : SDL_PIXELFORMAT_IYUV;
+                Uint32 fmt = g_state.frame_is_nv12 == 2 ? SDL_PIXELFORMAT_RGBA32 : (g_state.frame_is_nv12 == 1 ? SDL_PIXELFORMAT_NV12 : SDL_PIXELFORMAT_IYUV);
                 tex = SDL_CreateTexture(ren, fmt, SDL_TEXTUREACCESS_STREAMING, g_state.frame_w, g_state.frame_h);
                 tex_w = g_state.frame_w;
                 tex_h = g_state.frame_h;
                 tex_nv12 = g_state.frame_is_nv12;
             }
             if (tex) {
-                if (g_state.frame_is_nv12) {
+                if (g_state.frame_is_nv12 == 2) {
+                    SDL_UpdateTexture(tex, NULL, g_state.plane_y, g_state.stride_y);
+                } else if (g_state.frame_is_nv12 == 1) {
                     SDL_UpdateNVTexture(tex, NULL, g_state.plane_y, g_state.stride_y, g_state.plane_u, g_state.stride_u);
                 } else {
                     SDL_UpdateYUVTexture(tex, NULL, g_state.plane_y, g_state.stride_y, g_state.plane_u, g_state.stride_u, g_state.plane_v, g_state.stride_v);

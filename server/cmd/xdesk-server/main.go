@@ -1,25 +1,33 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"xdesk/server/internal/auth"
 	"xdesk/server/internal/relay"
 	"xdesk/server/internal/signaling"
 	"xdesk/server/internal/store"
+	"xdesk/server/internal/stream"
 	"xdesk/server/internal/webui"
 )
+
+// Version can be overridden at build time via -ldflags "-X main.Version=...".
+var Version = "0.3.13"
 
 type Config struct {
 	Addr                string
@@ -261,9 +269,8 @@ func requestHostPort(r *http.Request, publicHost string) (string, string) {
 		return h, p
 	}
 	if r != nil {
-		if xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfh != "" {
-			first := strings.TrimSpace(strings.Split(xfh, ",")[0])
-			if h, p := splitHostPortLoose(first); h != "" {
+		if fwd := stream.ForwardedHost(r); fwd != "" {
+			if h, p := splitHostPortLoose(fwd); h != "" {
 				return h, p
 			}
 		}
@@ -334,7 +341,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	users, _ := s.store.CountUsers()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":            "ok",
-		"version":           "0.3.12",
+		"version":           Version,
 		"initialized":       users > 0,
 		"registration_open": regOpen == "true",
 		"timestamp":         time.Now().UnixMilli(),
@@ -370,24 +377,7 @@ func (s *Server) handleICE(w http.ResponseWriter, r *http.Request) {
 }
 
 func allowCORSOrigin(r *http.Request, origin string) bool {
-	u, err := url.Parse(strings.TrimSpace(origin))
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	if u.Scheme == "tauri" || host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "tauri.localhost" {
-		return true
-	}
-	if strings.EqualFold(u.Host, r.Host) {
-		return true
-	}
-	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" {
-		first := strings.TrimSpace(strings.Split(fwd, ",")[0])
-		if strings.EqualFold(u.Host, first) {
-			return true
-		}
-	}
-	return false
+	return stream.AllowOrigin(r, origin)
 }
 
 func withCORS(next http.Handler) http.Handler {
@@ -505,14 +495,53 @@ func main() {
 		}
 	}
 
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	// Periodically prune expired sessions (>30d inactive) and old audit logs (>90d or >50k rows).
+	go func() {
+		const (
+			sessionMaxAgeSec = 30 * 24 * 3600
+			auditMaxAgeSec   = 90 * 24 * 3600
+			auditMaxRows     = 50000
+		)
+		runPrune := func() {
+			if n, err := st.PruneExpiredSessions(sessionMaxAgeSec); err == nil && n > 0 {
+				log.Printf("[maintenance] pruned %d expired sessions", n)
+			}
+			if n, err := st.PruneAuditLogs(auditMaxAgeSec, auditMaxRows); err == nil && n > 0 {
+				log.Printf("[maintenance] pruned %d old audit log entries", n)
+			}
+		}
+		runPrune()
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sigCtx.Done():
+				return
+			case <-ticker.C:
+				runPrune()
+			}
+		}
+	}()
+
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           srv,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	log.Printf("xdesk-server listening on %s (db=%s)", cfg.Addr, cfg.DBPath)
-	if err := httpSrv.ListenAndServe(); err != nil {
+	go func() {
+		<-sigCtx.Done()
+		log.Printf("shutting down xdesk-server gracefully...")
+		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutCtx)
+	}()
+
+	log.Printf("xdesk-server %s listening on %s (db=%s)", Version, cfg.Addr, cfg.DBPath)
+	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
 	}
 }

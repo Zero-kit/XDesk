@@ -74,9 +74,23 @@ export function useStreamInput({
   });
   const pressedKeysRef = useRef<Set<number>>(new Set());
   const pressedButtonsRef = useRef<Set<number>>(new Set());
+  const cachedRectRef = useRef<{ el: HTMLElement | null; rect: DOMRect | null }>({ el: null, rect: null });
 
   useEffect(() => {
+    const invalidateRect = () => {
+      cachedRectRef.current.rect = null;
+    };
+    window.addEventListener("resize", invalidateRect);
+    document.addEventListener("fullscreenchange", invalidateRect);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(invalidateRect);
+      if (stageRef.current) ro.observe(stageRef.current);
+    }
     return () => {
+      window.removeEventListener("resize", invalidateRect);
+      document.removeEventListener("fullscreenchange", invalidateRect);
+      ro?.disconnect();
       if (relAccumRef.current.timer) {
         window.clearTimeout(relAccumRef.current.timer);
         relAccumRef.current.timer = 0;
@@ -407,7 +421,14 @@ export function useStreamInput({
     const el = isWS ? canvas : video;
     const rot = videoRotationRef.current;
     const swap = rot === 90 || rot === 270;
-    const rect = (swap ? stageRef.current : el || stageRef.current)?.getBoundingClientRect();
+    const targetEl = swap ? stageRef.current : el || stageRef.current;
+    let rect = cachedRectRef.current.el === targetEl ? cachedRectRef.current.rect : null;
+    if (!rect && targetEl) {
+      rect = targetEl.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        cachedRectRef.current = { el: targetEl, rect };
+      }
+    }
     if (!rect || rect.width <= 0 || rect.height <= 0) {
       return { x: 0.5, y: 0.5 };
     }

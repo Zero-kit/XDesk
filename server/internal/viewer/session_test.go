@@ -3,9 +3,12 @@ package viewer
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"sync"
 	"testing"
 	"time"
+
+	"xdesk/server/internal/stream"
 
 	"github.com/pion/opus"
 	"github.com/pion/webrtc/v4"
@@ -173,9 +176,13 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 	for !(initial && changed && seenMA && seenMB && seenClipboard) {
 		select {
 		case raw := <-gotInput:
-			var pkt map[string]any
-			if json.Unmarshal([]byte(raw), &pkt) == nil && pkt["t"] == "ma" {
+			if kind, _, _, nx, ny, ok := stream.DecodeBinaryInput([]byte(raw)); ok && kind == stream.InputBinMouseAbs && math.Abs(nx-0.42) < 0.001 && math.Abs(ny-0.73) < 0.001 {
 				seenMA = true
+			} else {
+				var pkt map[string]any
+				if json.Unmarshal([]byte(raw), &pkt) == nil && pkt["t"] == "ma" {
+					seenMA = true
+				}
 			}
 		case raw := <-gotCtrl:
 			var pkt map[string]any

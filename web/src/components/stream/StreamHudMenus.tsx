@@ -12,26 +12,58 @@ export interface RemoteDisplay {
   is_virtual: boolean;
 }
 
-const SHORTCUT_ITEMS = [
+interface ShortcutItem {
+  combo: string;
+  label: string;
+  hint: string;
+}
+
+const WIN_SHORTCUT_ITEMS: readonly ShortcutItem[] = [
   { combo: "Ctrl+Alt+Del", label: "Ctrl+Alt+Del", hint: "安全界面" },
   { combo: "Ctrl+Shift+Esc", label: "Ctrl+Shift+Esc", hint: "任务管理器" },
   { combo: "Win", label: "Win", hint: "开始菜单" },
   { combo: "Win+D", label: "Win+D", hint: "显示桌面" },
   { combo: "Alt+Tab", label: "Alt+Tab", hint: "切换窗口" },
   { combo: "PrintScreen", label: "PrintScreen", hint: "截屏" },
-] as const;
+];
+
+const MAC_SHORTCUT_ITEMS: readonly ShortcutItem[] = [
+  { combo: "Cmd+Space", label: "⌘+Space", hint: "聚焦搜索" },
+  { combo: "Cmd+Tab", label: "⌘+Tab", hint: "切换应用" },
+  { combo: "Cmd+Option+Esc", label: "⌘+⌥+Esc", hint: "强制退出" },
+  { combo: "Ctrl+Cmd+Q", label: "⌃+⌘+Q", hint: "锁定屏幕" },
+  { combo: "Cmd+Shift+4", label: "⌘+⇧+4", hint: "区域截屏" },
+  { combo: "Cmd+H", label: "⌘+H", hint: "隐藏窗口" },
+];
+
+const LINUX_SHORTCUT_ITEMS: readonly ShortcutItem[] = [
+  { combo: "Super", label: "Super", hint: "应用概览" },
+  { combo: "Super+D", label: "Super+D", hint: "显示桌面" },
+  { combo: "Alt+Tab", label: "Alt+Tab", hint: "切换窗口" },
+  { combo: "Ctrl+Alt+T", label: "Ctrl+Alt+T", hint: "打开终端" },
+  { combo: "PrintScreen", label: "PrintScreen", hint: "截屏" },
+];
+
+function shortcutsForOS(deviceOs?: string): readonly ShortcutItem[] {
+  const norm = (deviceOs || "").toLowerCase();
+  if (norm.includes("mac") || norm.includes("darwin")) return MAC_SHORTCUT_ITEMS;
+  if (norm.includes("linux")) return LINUX_SHORTCUT_ITEMS;
+  return WIN_SHORTCUT_ITEMS;
+}
 
 interface ShortcutsMenuProps {
   menuRef: RefObject<HTMLDivElement>;
   pos: { top: number; left: number };
+  deviceOs?: string;
   onSendShortcut: (combo: string) => void;
   onClose: () => void;
 }
 
-export function ShortcutsMenu({ menuRef, pos, onSendShortcut, onClose }: ShortcutsMenuProps) {
+export function ShortcutsMenu({ menuRef, pos, deviceOs, onSendShortcut, onClose }: ShortcutsMenuProps) {
+  const items = shortcutsForOS(deviceOs);
   return (
     <DropdownMenuContent menuRef={menuRef} style={{ top: pos.top, left: pos.left }} className="fixed min-w-[190px]">
-      {SHORTCUT_ITEMS.map((item) => (
+      {items.map((item) => (
         <DropdownMenuItem
           key={item.combo}
           onClick={() => {

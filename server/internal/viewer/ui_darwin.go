@@ -60,16 +60,6 @@ func xdeskViewerOnMouseButtonRel(btn, down C.int) {
 	}
 }
 
-//export xdeskViewerOnWheel
-func xdeskViewerOnWheel(delta C.int) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
-	if s != nil {
-		s.SendMouseWheel(int(delta))
-	}
-}
-
 //export xdeskViewerOnWheelXY
 func xdeskViewerOnWheelXY(dx, dy C.int) {
 	uiMu.RLock()
@@ -174,26 +164,6 @@ func xdeskViewerOnClipboardImage(png *C.uint8_t, length C.int) C.int {
 	return 0
 }
 
-//export xdeskViewerMatchResolution
-func xdeskViewerMatchResolution(w, h C.int) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
-	if s != nil {
-		go s.MatchResolution(int(w), int(h))
-	}
-}
-
-//export xdeskViewerRestoreResolution
-func xdeskViewerRestoreResolution() {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
-	if s != nil {
-		go s.RestoreResolution()
-	}
-}
-
 //export xdeskViewerOnShortcut
 func xdeskViewerOnShortcut(combo *C.char) {
 	uiMu.RLock()
@@ -201,6 +171,24 @@ func xdeskViewerOnShortcut(combo *C.char) {
 	uiMu.RUnlock()
 	if s != nil {
 		s.SendShortcut(C.GoString(combo))
+	}
+}
+
+//export xdeskViewerRemoteOSCode
+func xdeskViewerRemoteOSCode() C.int {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s == nil {
+		return 0
+	}
+	switch s.RemoteOS() {
+	case "darwin":
+		return 1
+	case "linux":
+		return 2
+	default:
+		return 0
 	}
 }
 

@@ -34,9 +34,10 @@ const (
 
 	MsgAuth   = 0x01
 	MsgAuthOK = 0x02
-	MsgCtrl   = 0x03
-	MsgInput  = 0x04
-	MsgOpus   = 0x05
+	MsgCtrl    = 0x03
+	MsgInput   = 0x04
+	MsgOpus    = 0x05
+	MsgOpusFEC = 0x08
 
 	MaxVideoFrameSize = stream.MaxVideoFrameSize
 )

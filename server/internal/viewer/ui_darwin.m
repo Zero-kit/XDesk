@@ -475,12 +475,31 @@
     BOOL locked = self.videoView ? self.videoView.cursorLocked : NO;
     BOOL remoteCur = self.videoView ? self.videoView.remoteCursorMode : NO;
     BOOL metricsOn = self.metricsOverlay ? !self.metricsOverlay.hidden : NO;
-    NSArray<XDeskMenuItemSpec *> *items = @[
-        [XDeskMenuItemSpec header:@"常用快捷键"],
-        [XDeskMenuItemSpec itemWithTitle:@"发送 Ctrl+Alt+Del" hint:nil checked:NO danger:NO handler:^{ [weakSelf sendCtrlAltDel:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"任务管理器" hint:@"Ctrl+Shift+Esc" checked:NO danger:NO handler:^{ [weakSelf sendCtrlShiftEsc:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"显示桌面" hint:@"Win+D" checked:NO danger:NO handler:^{ [weakSelf sendWinD:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"切换窗口" hint:@"Alt+Tab" checked:NO danger:NO handler:^{ [weakSelf sendAltTab:nil]; }],
+    int remoteOS = xdeskViewerRemoteOSCode();
+    NSMutableArray<XDeskMenuItemSpec *> *items = [NSMutableArray array];
+    [items addObject:[XDeskMenuItemSpec header:@"常用快捷键"]];
+    if (remoteOS == 1) {
+        [items addObjectsFromArray:@[
+            [XDeskMenuItemSpec itemWithTitle:@"聚焦搜索" hint:@"⌘+Space" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Space"); }],
+            [XDeskMenuItemSpec itemWithTitle:@"切换应用" hint:@"⌘+Tab" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Tab"); }],
+            [XDeskMenuItemSpec itemWithTitle:@"强制退出" hint:@"⌘+⌥+Esc" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Option+Esc"); }],
+            [XDeskMenuItemSpec itemWithTitle:@"锁定屏幕" hint:@"⌃+⌘+Q" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Cmd+Q"); }],
+        ]];
+    } else if (remoteOS == 2) {
+        [items addObjectsFromArray:@[
+            [XDeskMenuItemSpec itemWithTitle:@"显示桌面" hint:@"Super+D" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Super+D"); }],
+            [XDeskMenuItemSpec itemWithTitle:@"切换窗口" hint:@"Alt+Tab" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Alt+Tab"); }],
+            [XDeskMenuItemSpec itemWithTitle:@"打开终端" hint:@"Ctrl+Alt+T" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Alt+T"); }],
+        ]];
+    } else {
+        [items addObjectsFromArray:@[
+            [XDeskMenuItemSpec itemWithTitle:@"发送 Ctrl+Alt+Del" hint:nil checked:NO danger:NO handler:^{ [weakSelf sendCtrlAltDel:nil]; }],
+            [XDeskMenuItemSpec itemWithTitle:@"任务管理器" hint:@"Ctrl+Shift+Esc" checked:NO danger:NO handler:^{ [weakSelf sendCtrlShiftEsc:nil]; }],
+            [XDeskMenuItemSpec itemWithTitle:@"显示桌面" hint:@"Win+D" checked:NO danger:NO handler:^{ [weakSelf sendWinD:nil]; }],
+            [XDeskMenuItemSpec itemWithTitle:@"切换窗口" hint:@"Alt+Tab" checked:NO danger:NO handler:^{ [weakSelf sendAltTab:nil]; }],
+        ]];
+    }
+    [items addObjectsFromArray:@[
         [XDeskMenuItemSpec separator],
         [XDeskMenuItemSpec header:@"显示与画面"],
         [XDeskMenuItemSpec itemWithTitle:@"4:4:4 清晰文字模式" hint:nil checked:self.chroma444Mode danger:NO handler:^{ [weakSelf toggleChroma444Mode:nil]; }],
@@ -500,7 +519,7 @@
         [XDeskMenuItemSpec itemWithTitle:@"远端睡眠" hint:nil checked:NO danger:NO handler:^{ [weakSelf powerSleep:nil]; }],
         [XDeskMenuItemSpec itemWithTitle:@"远端重启…" hint:nil checked:NO danger:YES handler:^{ [weakSelf powerRestart:nil]; }],
         [XDeskMenuItemSpec itemWithTitle:@"远端关机…" hint:nil checked:NO danger:YES handler:^{ [weakSelf powerShutdown:nil]; }],
-    ];
+    ]];
     xdeskShowShadcnMenu(self.window, anchor, items);
 }
 - (void)selectMouseMode:(NSMenuItem *)sender {
@@ -551,20 +570,6 @@
         [XDeskMenuItemSpec itemWithTitle:@"WS 中转 (单端口)" hint:nil checked:[cur isEqualToString:@"ws-relay"] danger:NO handler:^{ pick(@"ws-relay"); }],
     ];
     xdeskShowShadcnMenu(self.window, anchor, items);
-}
-- (void)matchLocalResolution:(id)sender {
-    if (!self.videoView || !self.window) return;
-    NSRect backing = [self.videoView convertRectToBacking:self.videoView.bounds];
-    int w = (int)llround(backing.size.width);
-    int h = (int)llround(backing.size.height);
-    if (w > 0 && h > 0) {
-        xdeskViewerMatchResolution(w, h);
-    }
-    [self.window makeFirstResponder:self.videoView];
-}
-- (void)restoreRemoteResolution:(id)sender {
-    xdeskViewerRestoreResolution();
-    [self.window makeFirstResponder:self.videoView];
 }
 - (void)toggleMetricsOverlay:(id)sender {
     if (self.metricsOverlay) {
@@ -1149,6 +1154,26 @@ void xdesk_viewer_set_rotation(int degrees) {
     });
 }
 
+@interface XDeskFMBridge : NSObject <WKScriptMessageHandler>
+@property (nonatomic, weak) NSWindow *window;
+@end
+
+@implementation XDeskFMBridge
+- (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
+    (void)userContentController;
+    if (!self.window || ![message.body isKindOfClass:[NSString class]]) return;
+    NSString *act = (NSString *)message.body;
+    if ([act isEqualToString:@"drag"]) {
+        NSEvent *ev = [NSApp currentEvent];
+        if (ev) {
+            [self.window performWindowDragWithEvent:ev];
+        }
+    } else if ([act isEqualToString:@"zoom"]) {
+        [self.window performZoom:nil];
+    }
+}
+@end
+
 void xdesk_viewer_open_file_manager(const char *url_str, const char *title_str) {
     NSString *urlString = url_str ? [NSString stringWithUTF8String:url_str] : @"";
     NSString *winTitle = title_str ? [NSString stringWithUTF8String:title_str] : @"XDesk 文件传输";
@@ -1171,6 +1196,9 @@ void xdesk_viewer_open_file_manager(const char *url_str, const char *title_str) 
             [fmWin center];
 
             WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+            XDeskFMBridge *bridge = [XDeskFMBridge new];
+            bridge.window = fmWin;
+            [cfg.userContentController addScriptMessageHandler:bridge name:@"xdeskWindow"];
             WKWebView *wv = [[WKWebView alloc] initWithFrame:fmWin.contentView.bounds configuration:cfg];
             wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
             [wv setValue:@NO forKey:@"drawsBackground"];

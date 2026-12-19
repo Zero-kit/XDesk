@@ -225,6 +225,34 @@ jobs:
           XDESK_SERVER_URL: ${{ inputs.server_url || 'http://localhost:8080' }}
         run: npx --yes @tauri-apps/cli@2 build --config src-tauri/tauri.ci.conf.json
 
+      - name: Generate SHA-256 checksums for installers
+        shell: bash
+        env:
+          TARGET_OS: ${{ matrix.target }}
+        run: |
+          python3 - <<'PY'
+          import glob, hashlib, os
+          patterns = [
+              "client/src-tauri/target/release/bundle/nsis/*.exe",
+              "client/src-tauri/target/release/bundle/msi/*.msi",
+              "client/src-tauri/target/release/bundle/dmg/*.dmg",
+              "client/src-tauri/target/release/bundle/deb/*.deb",
+              "client/src-tauri/target/release/bundle/appimage/*.AppImage",
+          ]
+          lines = []
+          for pat in patterns:
+              for path in sorted(glob.glob(pat)):
+                  h = hashlib.sha256()
+                  with open(path, "rb") as f:
+                      for chunk in iter(lambda: f.read(1 << 20), b""):
+                          h.update(chunk)
+                  lines.append(f"{h.hexdigest()}  {os.path.basename(path)}")
+          out = f"client/src-tauri/target/release/bundle/SHA256SUMS-{os.environ['TARGET_OS']}.txt"
+          with open(out, "w", encoding="utf-8") as f:
+              f.write("\n".join(lines) + ("\n" if lines else ""))
+          print(f"Wrote {len(lines)} checksums to {out}")
+          PY
+
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
@@ -242,3 +270,4 @@ jobs:
             client/src-tauri/target/release/bundle/dmg/*.dmg
             client/src-tauri/target/release/bundle/deb/*.deb
             client/src-tauri/target/release/bundle/appimage/*.AppImage
+            client/src-tauri/target/release/bundle/SHA256SUMS-*.txt

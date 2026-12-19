@@ -17,12 +17,16 @@ COPY --from=web-builder /src/server/internal/webui/dist ./internal/webui/dist
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags="-s -w" -o /out/xdesk-server ./cmd/xdesk-server
 
 FROM alpine:3.20
+RUN adduser -D -u 10001 xdesk && mkdir -p /app/data && chown -R xdesk:xdesk /app
 WORKDIR /app
 COPY --from=go-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=go-builder /usr/share/zoneinfo /usr/share/zoneinfo
-COPY --from=go-builder /out/xdesk-server /app/xdesk-server
+COPY --from=go-builder --chown=xdesk:xdesk /out/xdesk-server /app/xdesk-server
+USER xdesk
 VOLUME ["/app/data"]
 EXPOSE 8080/tcp 8080/udp 49152-49252/udp
 ENV XDESK_ADDR=":8080"
 ENV XDESK_DB_PATH="/app/data/xdesk.db"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD nc -z 127.0.0.1 8080 || exit 1
 ENTRYPOINT ["/app/xdesk-server"]

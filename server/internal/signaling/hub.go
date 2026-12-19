@@ -5,7 +5,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -13,28 +12,11 @@ import (
 	"github.com/gorilla/websocket"
 	"xdesk/server/internal/auth"
 	"xdesk/server/internal/store"
+	"xdesk/server/internal/stream"
 )
 
 func allowWSOrigin(r *http.Request) bool {
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if origin == "" {
-		return true
-	}
-	u, err := url.Parse(origin)
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	if u.Scheme == "tauri" || host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "tauri.localhost" {
-		return true
-	}
-	if strings.EqualFold(u.Host, r.Host) {
-		return true
-	}
-	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" && strings.EqualFold(u.Host, fwd) {
-		return true
-	}
-	return false
+	return stream.AllowOrigin(r, r.Header.Get("Origin"))
 }
 
 type Message struct {
@@ -69,18 +51,7 @@ type peer struct {
 }
 
 func wsClientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		if first := strings.TrimSpace(strings.Split(xff, ",")[0]); first != "" {
-			return first
-		}
-	}
-	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-		return xri
-	}
-	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
-		return host
-	}
-	return strings.TrimSpace(r.RemoteAddr)
+	return stream.ClientIP(r)
 }
 
 type userRoom struct {

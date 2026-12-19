@@ -27,6 +27,8 @@
 @property (nonatomic, assign) BOOL isHEVC;
 @property (nonatomic, assign) uint64_t encodedFrames;
 @property (nonatomic, assign) uint64_t encodeErrCount;
+@property (nonatomic, assign) uint64_t audioBuffersSeen;
+@property (nonatomic, assign) uint64_t audioErrCount;
 @end
 
 static inline int16_t xdeskFloatToPCM16(float v) {
@@ -477,28 +479,68 @@ static void vtOutputCallback(
     CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
     const AudioStreamBasicDescription *asbd = fmt ? CMAudioFormatDescriptionGetStreamBasicDescription(fmt) : NULL;
 
-    char ablStorage[sizeof(AudioBufferList) + 4 * sizeof(AudioBuffer)];
-    AudioBufferList *abl = (AudioBufferList *)ablStorage;
+    size_t ablSizeNeeded = 0;
+    OSStatus sizeStatus = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+        sampleBuffer, &ablSizeNeeded, NULL, 0, NULL, NULL, 0, NULL
+    );
+    if (sizeStatus != noErr || ablSizeNeeded == 0) {
+        if (self.audioErrCount++ < 5) {
+            NSLog(@"[xdesk-mac] audio buffer size query failed: status=%d needed=%zu", (int)sizeStatus, ablSizeNeeded);
+        }
+        return;
+    }
+    NSMutableData *ablBuf = [NSMutableData dataWithLength:ablSizeNeeded];
+    AudioBufferList *abl = (AudioBufferList *)ablBuf.mutableBytes;
     CMBlockBufferRef blockBuf = NULL;
     OSStatus ablStatus = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
         sampleBuffer,
         NULL,
         abl,
-        sizeof(ablStorage),
+        ablSizeNeeded,
         kCFAllocatorDefault,
         kCFAllocatorDefault,
         kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
         &blockBuf
     );
     if (ablStatus != noErr) {
+        if (self.audioErrCount++ < 5) {
+            NSLog(@"[xdesk-mac] audio buffer list extract failed: status=%d", (int)ablStatus);
+        }
         if (blockBuf != NULL) CFRelease(blockBuf);
         return;
     }
 
     NSMutableData *pcm16 = nil;
     BOOL isInt16 = (asbd != NULL) && !(asbd->mFormatFlags & kAudioFormatFlagIsFloat) && (asbd->mBitsPerChannel == 16);
-    if (isInt16 && abl->mNumberBuffers == 1 && abl->mBuffers[0].mData != NULL && abl->mBuffers[0].mDataByteSize > 0) {
-        pcm16 = [NSMutableData dataWithBytes:abl->mBuffers[0].mData length:abl->mBuffers[0].mDataByteSize];
+    if (isInt16 && abl->mNumberBuffers >= 2 && abl->mBuffers[0].mData != NULL && abl->mBuffers[1].mData != NULL) {
+        const int16_t *left = (const int16_t *)abl->mBuffers[0].mData;
+        const int16_t *right = (const int16_t *)abl->mBuffers[1].mData;
+        UInt32 framesL = abl->mBuffers[0].mDataByteSize / sizeof(int16_t);
+        UInt32 framesR = abl->mBuffers[1].mDataByteSize / sizeof(int16_t);
+        UInt32 frames = framesL < framesR ? framesL : framesR;
+        if (frames > 0) {
+            pcm16 = [NSMutableData dataWithLength:frames * 2 * sizeof(int16_t)];
+            int16_t *dst = (int16_t *)pcm16.mutableBytes;
+            for (UInt32 i = 0; i < frames; i++) {
+                dst[i * 2] = left[i];
+                dst[i * 2 + 1] = right[i];
+            }
+        }
+    } else if (isInt16 && abl->mNumberBuffers == 1 && abl->mBuffers[0].mData != NULL && abl->mBuffers[0].mDataByteSize > 0) {
+        if (asbd && asbd->mChannelsPerFrame == 1) {
+            const int16_t *src = (const int16_t *)abl->mBuffers[0].mData;
+            UInt32 frames = abl->mBuffers[0].mDataByteSize / sizeof(int16_t);
+            if (frames > 0) {
+                pcm16 = [NSMutableData dataWithLength:frames * 2 * sizeof(int16_t)];
+                int16_t *dst = (int16_t *)pcm16.mutableBytes;
+                for (UInt32 i = 0; i < frames; i++) {
+                    dst[i * 2] = src[i];
+                    dst[i * 2 + 1] = src[i];
+                }
+            }
+        } else {
+            pcm16 = [NSMutableData dataWithBytes:abl->mBuffers[0].mData length:abl->mBuffers[0].mDataByteSize];
+        }
     } else if (abl->mNumberBuffers >= 2 && abl->mBuffers[0].mData != NULL && abl->mBuffers[1].mData != NULL) {
         const float *left = (const float *)abl->mBuffers[0].mData;
         const float *right = (const float *)abl->mBuffers[1].mData;
@@ -525,12 +567,14 @@ static void vtOutputCallback(
                 dst[i * 2 + 1] = s;
             }
         } else {
-            UInt32 frames = totalFloats / 2;
+            UInt32 ch = (asbd && asbd->mChannelsPerFrame >= 2) ? asbd->mChannelsPerFrame : 2;
+            UInt32 frames = totalFloats / ch;
             if (frames > 0) {
                 pcm16 = [NSMutableData dataWithLength:frames * 2 * sizeof(int16_t)];
                 int16_t *dst = (int16_t *)pcm16.mutableBytes;
-                for (UInt32 i = 0; i < frames * 2; i++) {
-                    dst[i] = xdeskFloatToPCM16(src[i]);
+                for (UInt32 i = 0; i < frames; i++) {
+                    dst[i * 2] = xdeskFloatToPCM16(src[i * ch]);
+                    dst[i * 2 + 1] = xdeskFloatToPCM16(src[i * ch + 1]);
                 }
             }
         }
@@ -540,7 +584,41 @@ static void vtOutputCallback(
         CFRelease(blockBuf);
     }
 
+    // Linearly resample to 48 kHz stereo if macOS delivers another rate (e.g. 44.1 kHz Bluetooth audio).
+    if (pcm16.length >= 4 && asbd != NULL && asbd->mSampleRate > 0 && fabs(asbd->mSampleRate - 48000.0) > 1.0) {
+        UInt32 inFrames = (UInt32)(pcm16.length / (2 * sizeof(int16_t)));
+        UInt32 outFrames = (UInt32)llround((double)inFrames * 48000.0 / asbd->mSampleRate);
+        if (outFrames > 0) {
+            NSMutableData *resampled = [NSMutableData dataWithLength:outFrames * 2 * sizeof(int16_t)];
+            const int16_t *src = (const int16_t *)pcm16.bytes;
+            int16_t *dst = (int16_t *)resampled.mutableBytes;
+            double step = (double)inFrames / (double)outFrames;
+            for (UInt32 i = 0; i < outFrames; i++) {
+                double pos = (double)i * step;
+                UInt32 idx = (UInt32)pos;
+                if (idx >= inFrames - 1) {
+                    dst[i * 2] = src[(inFrames - 1) * 2];
+                    dst[i * 2 + 1] = src[(inFrames - 1) * 2 + 1];
+                } else {
+                    double frac = pos - (double)idx;
+                    dst[i * 2] = (int16_t)llround(src[idx * 2] * (1.0 - frac) + src[(idx + 1) * 2] * frac);
+                    dst[i * 2 + 1] = (int16_t)llround(src[idx * 2 + 1] * (1.0 - frac) + src[(idx + 1) * 2 + 1] * frac);
+                }
+            }
+            pcm16 = resampled;
+        }
+    }
+
     if (pcm16.length > 0) {
+        if (++self.audioBuffersSeen == 1) {
+            NSLog(@"[xdesk-mac] first audio buffer captured (rate=%.0f ch=%u bits=%u flags=0x%x bufs=%u pcmBytes=%lu)",
+                  asbd ? asbd->mSampleRate : 0.0,
+                  asbd ? (unsigned)asbd->mChannelsPerFrame : 0,
+                  asbd ? (unsigned)asbd->mBitsPerChannel : 0,
+                  asbd ? (unsigned)asbd->mFormatFlags : 0,
+                  (unsigned)abl->mNumberBuffers,
+                  (unsigned long)pcm16.length);
+        }
         xdeskOnAudioPCM(self.handle, (void *)pcm16.bytes, (int)pcm16.length);
     }
     }

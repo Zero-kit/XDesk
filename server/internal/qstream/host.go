@@ -21,10 +21,15 @@ type HostConn struct {
 	onClose      func()
 	onCongestion func()
 
-	audioSeq    atomic.Uint32
-	streamMu    sync.Mutex
-	curStream   quic.SendStream
-	awaitingIDR bool
+	audioSeq         atomic.Uint32
+	fecMu            sync.Mutex
+	fecPrevSeq       uint32
+	fecPrevData      []byte
+	streamMu         sync.Mutex
+	curStream        quic.SendStream
+	awaitingIDR      bool
+	slowWriteStreak  int
+	lastEarlyCongest time.Time
 
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -136,11 +141,13 @@ func (hc *HostConn) WriteVideoFrameCodec(annexB []byte, codec byte, isIDR bool) 
 	if isIDR {
 		deadline = 250 * time.Millisecond
 	}
-	_ = hc.curStream.SetWriteDeadline(time.Now().Add(deadline))
+	writeStart := time.Now()
+	_ = hc.curStream.SetWriteDeadline(writeStart.Add(deadline))
 	if err := WriteFramed(hc.curStream, codec, annexB); err != nil {
 		hc.curStream.CancelWrite(0)
 		hc.curStream = nil
 		hc.awaitingIDR = true
+		hc.slowWriteStreak = 0
 		cb := hc.onCongestion
 		hc.streamMu.Unlock()
 		if cb != nil {
@@ -153,7 +160,23 @@ func (hc *HostConn) WriteVideoFrameCodec(annexB []byte, codec byte, isIDR bool) 
 		}
 		return err
 	}
+	// Proactive congestion early-warning: if 3 consecutive non-IDR frames stall >20ms
+	// in QUIC flow control, nudge ABR before hitting the 90ms hard GOP reset.
+	var earlyCB func()
+	if !isIDR && time.Since(writeStart) > 20*time.Millisecond {
+		hc.slowWriteStreak++
+		if hc.slowWriteStreak >= 3 && time.Since(hc.lastEarlyCongest) >= 1500*time.Millisecond {
+			hc.slowWriteStreak = 0
+			hc.lastEarlyCongest = time.Now()
+			earlyCB = hc.onCongestion
+		}
+	} else {
+		hc.slowWriteStreak = 0
+	}
 	hc.streamMu.Unlock()
+	if earlyCB != nil {
+		go earlyCB()
+	}
 	return nil
 }
 

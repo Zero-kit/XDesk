@@ -87,6 +87,7 @@ type Session struct {
 	modeMu        sync.RWMutex
 	transportMode string // "quic" | "p2p" | "ws-relay"
 	remoteIP      string
+	remoteOS      string
 	activeCodec   string
 	hostRates     string
 	pipeline         string
@@ -529,11 +530,13 @@ func (s *Session) handleControlText(raw []byte) {
 		AudioFailed bool   `json:"audio_failed"`
 		Capture     *int   `json:"capture_fps"`
 		Send        *int   `json:"send_fps"`
+		OS          string `json:"os"`
 		Quality     string `json:"quality"`
 		FPS         int    `json:"fps_cap"`
 		Bitrate     int    `json:"bitrate_kbps"`
 		Pipeline    string `json:"pipeline"`
 		BinFile     bool   `json:"bin_file"`
+		Chroma444   bool   `json:"chroma_444"`
 		ActiveID    uint32 `json:"active_id"`
 		Displays    []struct {
 			ID          uint32 `json:"id"`
@@ -610,6 +613,14 @@ func (s *Session) handleControlText(raw []byte) {
 		if pkt.BinFile {
 			s.hostBinFile.Store(true)
 		}
+		if pkt.OS != "" {
+			s.modeMu.Lock()
+			s.remoteOS = strings.ToLower(strings.TrimSpace(pkt.OS))
+			s.modeMu.Unlock()
+		}
+		if s.chroma444.Load() && pkt.Pipeline != "" && !pkt.Chroma444 {
+			s.notifyTransientStatus("远端显卡不支持 4:4:4 硬编，已自动回退 4:2:0", 3*time.Second)
+		}
 		w := &s.attempt.Load().watch
 		w.mu.Lock()
 		w.demandOnly = strings.Contains(pkt.Pipeline, "ddagrab")
@@ -662,20 +673,6 @@ func (s *Session) handleControlText(raw []byte) {
 		}
 		return
 	}
-	if pkt.Type == "display.resolution.ack" {
-		if pkt.OK {
-			if pkt.Restored {
-				s.notifyTransientStatus("已恢复远端原始分辨率", 3*time.Second)
-			} else if pkt.Width > 0 && pkt.Height > 0 {
-				s.notifyTransientStatus(fmt.Sprintf("已匹配远端分辨率: %d×%d", pkt.Width, pkt.Height), 3*time.Second)
-			} else {
-				s.notifyTransientStatus("远端分辨率已更新", 3*time.Second)
-			}
-		} else if pkt.Error != "" {
-			s.notifyTransientStatus("分辨率切换失败: "+pkt.Error, 3*time.Second)
-		}
-		return
-	}
 	if pkt.Type == "cursor.shape" && pkt.Shape != "" {
 		if s.cb.OnCursorShape != nil {
 			s.cb.OnCursorShape(pkt.Shape)
@@ -723,6 +720,12 @@ func (s *Session) handleControlText(raw []byte) {
 			s.cb.OnStatus("被控端采集异常: " + pkt.Error)
 		}
 	}
+}
+
+func (s *Session) RemoteOS() string {
+	s.modeMu.RLock()
+	defer s.modeMu.RUnlock()
+	return s.remoteOS
 }
 
 func (s *Session) sendSignaling(msg signalingMsg) {

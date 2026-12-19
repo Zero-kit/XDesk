@@ -1,4 +1,13 @@
 export type QualityPreset = "eco" | "balanced" | "original";
+export const QUALITY_ORDER: readonly QualityPreset[] = ["eco", "balanced", "original"];
+export const QUALITY_LABEL: Record<QualityPreset, string> = {
+  eco: "省流",
+  balanced: "均衡",
+  original: "原画",
+};
+export const QUALITY_OPTIONS: { value: QualityPreset; label: string }[] = QUALITY_ORDER.map(
+  (value) => ({ value, label: QUALITY_LABEL[value] }),
+);
 export type FpsCap = 60 | 120 | 144;
 export type CodecPref = "auto" | "av1" | "h265" | "h264";
 export type ChromaMode = "420" | "444";

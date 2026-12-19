@@ -2,13 +2,13 @@ package main
 
 import (
 	"errors"
-	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"xdesk/server/internal/auth"
 	"xdesk/server/internal/store"
+	"xdesk/server/internal/stream"
 )
 
 type authRequest struct {
@@ -19,16 +19,7 @@ type authRequest struct {
 }
 
 func clientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		first := strings.TrimSpace(strings.Split(xff, ",")[0])
-		if first != "" {
-			return first
-		}
-	}
-	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
-		return host
-	}
-	return strings.TrimSpace(r.RemoteAddr)
+	return stream.ClientIP(r)
 }
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {

@@ -33,6 +33,7 @@ type macCaptureTarget struct {
 	audioTrack SampleWriter
 	audioMu    sync.Mutex
 	audioEnc   *opusPacketizer
+	audioErrs  atomic.Uint32
 	duration   time.Duration
 	sendCh     chan macEncodedFrame
 }
@@ -88,6 +89,11 @@ func xdeskAudioFailed(h C.uint64_t) {
 
 //export xdeskAudioWanted
 func xdeskAudioWanted(handle C.uint64_t) C.int {
+	// When Core Audio Process Tap (macOS 14.2+) is active, disable ScreenCaptureKit
+	// audio to avoid double-capturing and keep audio independent of video restarts.
+	if macCoreAudioTapInUse() {
+		return 0
+	}
 	v, ok := macCaptureTargets.Load(uint64(handle))
 	if !ok {
 		return 0
@@ -117,8 +123,11 @@ func xdeskOnAudioPCM(handle C.uint64_t, data unsafe.Pointer, length C.int) {
 	}
 	buf := C.GoBytes(data, length)
 	target.audioMu.Lock()
-	_ = target.audioEnc.push(buf, target.audioTrack)
+	err := target.audioEnc.push(buf, target.audioTrack)
 	target.audioMu.Unlock()
+	if err != nil && target.audioErrs.Add(1) <= 5 {
+		log.Printf("[audio] macOS Opus push error: %v", err)
+	}
 }
 
 func CurrentCursorShape() string {

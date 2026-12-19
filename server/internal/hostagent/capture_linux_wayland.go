@@ -10,13 +10,10 @@ import (
 	"io"
 	"log"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
-
-var waylandPortalNodeRe = regexp.MustCompile(`uint32\s+(\d+)`)
 
 // tryWaylandNativeCapture attempts native Wayland capture without X11:
 // 1. xdg-desktop-portal ScreenCast + PipeWire via GStreamer (GNOME / KDE / wlroots)
@@ -61,54 +58,46 @@ func openWaylandPortalPipeWire(ctx context.Context) (string, func(), error) {
 	}
 	// Run a lightweight persistent helper that opens a portal ScreenCast session via Gio/GDBus
 	// (preinstalled on Ubuntu/Fedora/GNOME/KDE) and keeps the session open until stdin closes.
-	script := `
-import sys, random
-import gi
-gi.require_version('Gio', '2.0')
-from gi.repository import Gio, GLib
-
-bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-sender = bus.get_unique_name().lstrip(':').replace('.', '_')
-loop = GLib.MainLoop()
-state = {'session': None, 'node': None, 'err': None}
-
-def call_portal(method, params, cb):
-    tok = f"xdesk_{random.randint(100000, 999999)}"
-    req_path = f"/org/freedesktop/portal/desktop/request/{sender}/{tok}"
-    sub_id = [0]
-    def on_resp(conn, s, p, iface, sig, v):
-        bus.signal_unsubscribe(sub_id[0])
-        code, res = v.unpack()
-        if code != 0:
-            state['err'] = f"{method} rejected ({code})"
-            loop.quit()
-            return
-        cb(res)
-    sub_id[0] = bus.signal_subscribe(
-        'org.freedesktop.portal.Desktop', 'org.freedesktop.portal.Request',
-        'Response', req_path, None, Gio.DBusSignalFlags.NONE, on_resp
-    )
-    opts = params[-1]
-    opts['handle_token'] = GLib.Variant('s', tok)
-    bus.call_sync(
-        'org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
-        'org.freedesktop.portal.ScreenCast', method,
-        GLib.Variant(*params[:-1], opts) if False else None,
-        None, Gio.DBusCallFlags.NONE, -1, None
-    )
-`
-	_ = script
-	// Use a clean Gio.DBusProxy script with explicit Variant tuples.
 	portalScript := `
-import sys, random, time
+import os, sys, random
 import gi
 gi.require_version('Gio', '2.0')
 from gi.repository import Gio, GLib
+
+cfg_root = os.environ.get('XDG_CONFIG_HOME') or os.path.join(os.path.expanduser('~'), '.config')
+tok_dir = os.path.join(cfg_root, 'xdesk')
+tok_path = os.path.join(tok_dir, 'wayland_restore_token')
+saved_tok = ''
+try:
+    with open(tok_path, 'r', encoding='utf-8') as f:
+        saved_tok = f.read().strip()
+except Exception:
+    saved_tok = ''
 
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 sender = bus.get_unique_name().lstrip(':').replace('.', '_')
 loop = GLib.MainLoop()
 res_out = {'node': '', 'err': ''}
+
+def clear_saved_token():
+    try:
+        if os.path.exists(tok_path):
+            os.remove(tok_path)
+    except Exception:
+        pass
+
+def save_token(tok):
+    if not tok:
+        return
+    try:
+        os.makedirs(tok_dir, mode=0o700, exist_ok=True)
+        tmp = tok_path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write(tok)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, tok_path)
+    except Exception:
+        pass
 
 def req(method, sig, args_fn, cb):
     tok = f"xdesk_{random.randint(100000, 999999)}"
@@ -118,6 +107,8 @@ def req(method, sig, args_fn, cb):
         bus.signal_unsubscribe(sub[0])
         code, data = val.unpack()
         if code != 0:
+            if saved_tok:
+                clear_saved_token()
             res_out['err'] = f"{method}:{code}"
             loop.quit()
             return
@@ -126,6 +117,9 @@ def req(method, sig, args_fn, cb):
     bus.call_sync('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop', 'org.freedesktop.portal.ScreenCast', method, GLib.Variant(sig, args_fn(tok)), None, Gio.DBusCallFlags.NONE, 15000, None)
 
 def on_start(data):
+    new_tok = data.get('restore_token')
+    if isinstance(new_tok, str) and new_tok:
+        save_token(new_tok)
     streams = data.get('streams') or []
     if streams:
         res_out['node'] = str(streams[0][0])
@@ -142,7 +136,17 @@ def on_create(data):
         res_out['err'] = 'no_session'
         loop.quit()
         return
-    req('SelectSources', '(oa{sv})', lambda t: (sess, {'handle_token': GLib.Variant('s', t), 'types': GLib.Variant('u', 1), 'cursor_mode': GLib.Variant('u', 2), 'persist_mode': GLib.Variant('u', 2)}), lambda _: on_select(sess))
+    def build_opts(t):
+        opts = {
+            'handle_token': GLib.Variant('s', t),
+            'types': GLib.Variant('u', 1),
+            'cursor_mode': GLib.Variant('u', 2),
+            'persist_mode': GLib.Variant('u', 2),
+        }
+        if saved_tok:
+            opts['restore_token'] = GLib.Variant('s', saved_tok)
+        return (sess, opts)
+    req('SelectSources', '(oa{sv})', build_opts, lambda _: on_select(sess))
 
 req('CreateSession', '(a{sv})', lambda t: ({'handle_token': GLib.Variant('s', t), 'session_handle_token': GLib.Variant('s', t + '_s')},), on_create)
 GLib.timeout_add_seconds(20, lambda: (res_out.__setitem__('err', 'timeout'), loop.quit(), False)[2])

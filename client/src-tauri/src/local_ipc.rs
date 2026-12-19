@@ -1,4 +1,6 @@
 use serde::Deserialize;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,16 +18,29 @@ struct OpenFileManagerReq {
 }
 
 fn generate_token() -> String {
+    let mut bytes = [0u8; 32];
+    #[cfg(unix)]
+    {
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut bytes).is_ok() {
+                return bytes.iter().map(|b| format!("{:02x}", b)).collect();
+            }
+        }
+    }
+    // Each RandomState::new() seeds from the OS CSPRNG (BCryptGenRandom on Windows, getrandom on Unix).
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let pid = std::process::id() as u128;
-    let mixed1 = nanos
-        .wrapping_mul(6364136223846793005)
-        .wrapping_add(pid ^ 0x9e3779b97f4a7c15);
-    let mixed2 = mixed1.rotate_left(37).wrapping_mul(2862933555777941757);
-    format!("{:016x}{:016x}", mixed1 as u64, mixed2 as u64)
+    let pid = std::process::id();
+    for (i, chunk) in bytes.chunks_exact_mut(8).enumerate() {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u128(nanos);
+        h.write_u32(pid);
+        h.write_usize(i);
+        chunk.copy_from_slice(&h.finish().to_ne_bytes());
+    }
+    bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
 pub fn start_local_ipc(app: AppHandle) -> LocalIpcState {

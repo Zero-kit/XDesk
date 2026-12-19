@@ -210,6 +210,26 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
 
     pc.ontrack = (ev) => {
       if (!active()) return;
+      const receiver = ev.receiver as RTCRtpReceiver & {
+        playoutDelayHint?: number;
+        jitterBufferTarget?: number;
+      };
+      if (receiver) {
+        if ("playoutDelayHint" in receiver) {
+          try {
+            receiver.playoutDelayHint = 0;
+          } catch {
+            // ignore unsupported hint
+          }
+        }
+        if ("jitterBufferTarget" in receiver) {
+          try {
+            receiver.jitterBufferTarget = 0;
+          } catch {
+            // ignore unsupported hint
+          }
+        }
+      }
       if (!remoteStream.getTracks().some((t) => t.id === ev.track.id)) {
         remoteStream.addTrack(ev.track);
       }

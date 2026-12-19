@@ -753,7 +753,7 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 			procAppendMenuW.Call(menu, mfString, cmdPrivacyBlackout, uintptr(unsafe.Pointer(utf16Ptr("远端隐私黑屏"))))
 			checkMenu(menu, cmdPrivacyBlackout, privacyOn)
 			procAppendMenuW.Call(menu, mfSeparator, 0, 0)
-			procAppendMenuW.Call(menu, mfString, cmdSendFile, uintptr(unsafe.Pointer(utf16Ptr("发送文件到远端…"))))
+			procAppendMenuW.Call(menu, mfString, cmdSendFile, uintptr(unsafe.Pointer(utf16Ptr("文件传输…"))))
 			procAppendMenuW.Call(menu, mfString, cmdRefreshStream, uintptr(unsafe.Pointer(utf16Ptr("刷新画面"))))
 			procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 			procAppendMenuW.Call(menu, mfString, cmdPowerLock, uintptr(unsafe.Pointer(utf16Ptr("远端锁屏"))))

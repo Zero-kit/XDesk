@@ -3,20 +3,24 @@ pub mod host;
 pub mod host_manager;
 pub mod macos_permissions;
 pub mod smart_mouse;
+pub mod system_ops;
+pub mod tray;
 pub mod updater;
 
 use config::{effective_server_url, load_host_config, save_host_config, HostConfig};
 use host::{collect_host_status, HostStatus};
-use host_manager::HostProcessManager;
+use host_manager::{HostProcessManager, WinServiceStatus};
 use macos_permissions::{
-    check_permissions, open_privacy_settings, request_permission, MacPermissions,
+    check_local_sign_status, check_permissions, open_privacy_settings, request_permission,
+    setup_local_sign, MacLocalSignStatus, MacPermissions,
 };
 use smart_mouse::{sample_os_cursor, CursorSample};
-use tauri::{
-    menu::{Menu, MenuItem},
-    tray::TrayIconBuilder,
-    Manager, State, WindowEvent,
+use system_ops::{
+    align_os_cursor, collect_device_info, open_external_url_os, open_log_dir_os,
+    read_recent_log_file, resolve_sidecar_binary, restart_app_os, DeviceInfo,
 };
+use tauri::{Manager, State, WindowEvent};
+use tray::{setup_tray, show_main_window};
 
 #[tauri::command]
 fn get_server_url() -> String {
@@ -64,7 +68,9 @@ fn start_host_agent(
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| effective_server_url(&cfg));
-    if cfg.custom_server_url.as_deref() != Some(server.as_str()) && server != config::baked_server_url() {
+    if cfg.custom_server_url.as_deref() != Some(server.as_str())
+        && server != config::baked_server_url()
+    {
         cfg.custom_server_url = Some(server.clone());
         let _ = save_host_config(&cfg);
     }
@@ -89,6 +95,25 @@ fn stop_host_agent(manager: State<'_, HostProcessManager>) {
 }
 
 #[tauri::command]
+fn get_windows_service_status() -> WinServiceStatus {
+    HostProcessManager::query_windows_service_status()
+}
+
+#[tauri::command]
+fn install_windows_service(
+    manager: State<'_, HostProcessManager>,
+) -> Result<WinServiceStatus, String> {
+    manager.install_windows_service()
+}
+
+#[tauri::command]
+fn uninstall_windows_service(
+    manager: State<'_, HostProcessManager>,
+) -> Result<WinServiceStatus, String> {
+    manager.uninstall_windows_service()
+}
+
+#[tauri::command]
 fn get_macos_permissions() -> MacPermissions {
     check_permissions()
 }
@@ -98,72 +123,34 @@ fn request_macos_permission(kind: String) -> MacPermissions {
     request_permission(&kind)
 }
 
-#[derive(serde::Serialize)]
-struct DeviceInfo {
-    hostname: String,
-    os: String,
-    arch: String,
+#[tauri::command]
+fn open_macos_privacy_settings(kind: String) -> Result<(), String> {
+    open_privacy_settings(&kind)
+}
+
+#[tauri::command]
+fn get_macos_local_sign_status() -> MacLocalSignStatus {
+    check_local_sign_status()
+}
+
+#[tauri::command]
+async fn setup_macos_local_sign() -> Result<MacLocalSignStatus, String> {
+    tauri::async_runtime::spawn_blocking(setup_local_sign)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn restart_app(
+    app: tauri::AppHandle,
+    manager: State<'_, HostProcessManager>,
+) -> Result<(), String> {
+    restart_app_os(&app, &manager)
 }
 
 #[tauri::command]
 fn get_device_info() -> DeviceInfo {
-    let os = match std::env::consts::OS {
-        "macos" => "macOS",
-        "windows" => "Windows",
-        other => other,
-    }
-    .to_string();
-    let arch = std::env::consts::ARCH.to_string();
-
-    #[cfg(target_os = "macos")]
-    let hostname = std::process::Command::new("scutil")
-        .args(["--get", "ComputerName"])
-        .output()
-        .ok()
-        .and_then(|o| {
-            if o.status.success() {
-                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                if !s.is_empty() {
-                    return Some(s);
-                }
-            }
-            None
-        })
-        .or_else(|| {
-            std::process::Command::new("hostname")
-                .output()
-                .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_else(|| "Mac".to_string());
-
-    #[cfg(not(target_os = "macos"))]
-    let hostname = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            let mut cmd = std::process::Command::new("hostname");
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x08000000);
-            }
-            cmd.output()
-                .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_else(|| "Desktop".to_string());
-
-    DeviceInfo { hostname, os, arch }
-}
-
-#[tauri::command]
-fn open_macos_privacy_settings(kind: String) -> Result<(), String> {
-    open_privacy_settings(&kind)
+    collect_device_info()
 }
 
 #[tauri::command]
@@ -181,47 +168,6 @@ fn set_native_cursor_lock(
         }
     }
     Ok(())
-}
-
-fn resolve_sidecar_binary(app: &tauri::AppHandle, base_name: &str) -> Option<std::path::PathBuf> {
-    let bin_name = if cfg!(target_os = "windows") {
-        format!("{}.exe", base_name)
-    } else {
-        base_name.to_string()
-    };
-    if let Ok(res_dir) = app.path().resource_dir() {
-        let p = res_dir.join(&bin_name);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let p1 = dir.join(&bin_name);
-            if p1.exists() {
-                return Some(p1);
-            }
-            let p2 = dir.join("resources").join(&bin_name);
-            if p2.exists() {
-                return Some(p2);
-            }
-            if let Some(contents_dir) = dir.parent() {
-                let p3 = contents_dir.join("Resources").join(&bin_name);
-                if p3.exists() {
-                    return Some(p3);
-                }
-            }
-        }
-    }
-    let dev_bin = std::path::PathBuf::from("../../bin").join(&bin_name);
-    if dev_bin.exists() {
-        return Some(dev_bin);
-    }
-    let local_bin = std::path::PathBuf::from("./bin").join(&bin_name);
-    if local_bin.exists() {
-        return Some(local_bin);
-    }
-    None
 }
 
 #[tauri::command]
@@ -282,7 +228,10 @@ async fn open_native_viewer(
     .env("XDESK_AUDIO", if audio_enabled { "1" } else { "0" })
     .env("XDESK_CLIPBOARD", if clipboard_enabled { "1" } else { "0" })
     .env("XDESK_ABR", if abr_enabled.unwrap_or(true) { "1" } else { "0" })
-    .env("XDESK_CMD_CTRL_SWAP", if cmd_ctrl_swap.unwrap_or(false) { "1" } else { "0" })
+    .env(
+        "XDESK_CMD_CTRL_SWAP",
+        if cmd_ctrl_swap.unwrap_or(false) { "1" } else { "0" },
+    )
     .env("XDESK_TRANSPORT", transport_mode.as_deref().unwrap_or("auto"))
     .stdin(std::process::Stdio::null())
     .stdout(stdout_cfg)
@@ -362,126 +311,34 @@ async fn install_update(
 
 #[tauri::command]
 async fn open_external_url(url: String) -> Result<bool, String> {
-    let clean = url.trim();
-    if !clean.starts_with("https://") && !clean.starts_with("http://") {
-        return Err("unsupported URL scheme".to_string());
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(clean)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        return Ok(true);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", clean])
-            .creation_flags(0x08000000)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        return Ok(true);
-    }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(clean)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        return Ok(true);
-    }
+    open_external_url_os(&url)
 }
 
 #[tauri::command]
 async fn open_log_dir() -> Result<String, String> {
-    let dir = HostProcessManager::state_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let path_str = dir.to_string_lossy().to_string();
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(&dir)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("explorer")
-            .arg(&dir)
-            .creation_flags(0x08000000)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(&dir)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(path_str)
+    open_log_dir_os()
 }
 
 #[tauri::command]
 fn read_recent_host_log(max_lines: Option<usize>) -> String {
-    let limit = max_lines.unwrap_or(60).clamp(1, 200);
-    let log_path = HostProcessManager::state_dir().join("host.log");
-    let Ok(content) = std::fs::read_to_string(&log_path) else {
-        return String::new();
-    };
-    let lines: Vec<&str> = content.lines().collect();
-    let start = lines.len().saturating_sub(limit);
-    lines[start..].join("\n")
+    read_recent_log_file("host.log", max_lines)
 }
 
-#[cfg(target_os = "windows")]
-fn align_os_cursor(x: i32, y: i32) {
-    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
-    unsafe {
-        let _ = SetCursorPos(x, y);
-    }
+#[tauri::command]
+fn read_recent_viewer_log(max_lines: Option<usize>) -> String {
+    read_recent_log_file("viewer.log", max_lines)
 }
-
-#[cfg(not(target_os = "windows"))]
-fn align_os_cursor(_x: i32, _y: i32) {}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
         .manage(HostProcessManager::default())
         .setup(|app| {
             config::apply_auto_start(load_host_config().auto_start);
-
-            let show_item = MenuItem::with_id(app, "show", "显示 XDesk", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "退出 XDesk", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
-
-            let mut tray = TrayIconBuilder::new()
-                .menu(&menu)
-                .tooltip("XDesk — 低延迟远程桌面与被控服务");
-            if let Some(icon) = app.default_window_icon() {
-                tray = tray.icon(icon.clone());
-            }
-            tray.on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        #[cfg(target_os = "macos")]
-                        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
-                    }
-                    "quit" => {
-                        app.state::<HostProcessManager>().stop();
-                        app.exit(0);
-                    }
-                    _ => {}
-                })
-                .build(app)?;
-
+            setup_tray(app)?;
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -505,10 +362,16 @@ pub fn run() {
             poll_smart_mouse_cursor,
             start_host_agent,
             stop_host_agent,
+            get_windows_service_status,
+            install_windows_service,
+            uninstall_windows_service,
             set_native_cursor_lock,
             get_macos_permissions,
             request_macos_permission,
             open_macos_privacy_settings,
+            get_macos_local_sign_status,
+            setup_macos_local_sign,
+            restart_app,
             get_device_info,
             open_native_viewer,
             open_stream_window,
@@ -517,7 +380,8 @@ pub fn run() {
             install_update,
             open_external_url,
             open_log_dir,
-            read_recent_host_log
+            read_recent_host_log,
+            read_recent_viewer_log
         ])
         .build(tauri::generate_context!())
         .expect("error while building XDesk client")
@@ -527,11 +391,7 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {
-                let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                }
+                show_main_window(app);
             }
             _ => {}
         });

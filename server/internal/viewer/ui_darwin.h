@@ -12,6 +12,7 @@ int xdesk_played_audio(void);
 void xdesk_viewer_pcm(const int16_t *samples, int frames);
 extern void xdeskViewerNextDisplay(void);
 extern void xdeskViewerOnAudio(int on);
+extern void xdeskViewerOnRemoteCursor(int on);
 void xdesk_viewer_stream_state(const char *quality,int fps,int bitrate,const char *pipeline);
 void xdesk_viewer_display(const char *name);
 void xdesk_viewer_set_clipboard(const char *text);
@@ -38,6 +39,7 @@ extern void xdeskViewerHidden(int hidden);
 extern void xdeskViewerPresented(void);
 extern void xdeskViewerOnRequestKeyframe(void);
 extern void xdeskViewerOnWindowClosed(void);
+extern void xdeskViewerOnDropFile(char *path);
 
 #ifdef __cplusplus
 }

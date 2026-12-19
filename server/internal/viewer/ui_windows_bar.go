@@ -348,6 +348,7 @@ func paintWinToolbar(hwnd uintptr) {
 	fps := winUI.fps
 	audioOn := winUI.audioOn
 	hoverID := winUI.hoverBarID
+	iconSm := winUI.iconSm
 	r := winUI.renderer
 	winUI.mu.Unlock()
 
@@ -534,6 +535,12 @@ func paintWinToolbar(hwnd uintptr) {
 
 	// --- Left group layout ---
 	lx := sc(12)
+	if iconSm != 0 {
+		iconS := sc(16)
+		iconY := (h - iconS) / 2
+		procDrawIconEx.Call(memDC, uintptr(lx), uintptr(iconY), iconSm, uintptr(iconS), uintptr(iconS), 0, 0, 0x0003) // DI_NORMAL
+		lx += iconS + sc(8)
+	}
 	shortName := strings.TrimSpace(strings.TrimPrefix(baseTitle, "XDesk — "))
 	if shortName == "" {
 		shortName = "XDesk"

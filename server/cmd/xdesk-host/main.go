@@ -29,7 +29,64 @@ func main() {
 	virtualRes := flag.String("virtual-res", "2560x1440", "Virtual display resolution WxH (e.g. 2560x1440, 3840x2160)")
 	privacyScreen := flag.Bool("privacy-screen", false, "Mute local speakers while remote viewer is connected")
 	ppid := flag.Int("ppid", 0, "Parent PID to monitor; exit automatically if parent dies")
+	serviceInstall := flag.Bool("service-install", false, "Install and start Windows SYSTEM host service")
+	serviceUninstall := flag.Bool("service-uninstall", false, "Stop and uninstall Windows SYSTEM host service")
+	serviceRun := flag.Bool("service-run", false, "Run as Windows Service Control Manager entrypoint")
+	serviceWorker := flag.Bool("service-worker", false, "Internal flag: run as SYSTEM session worker with UAC/Lock Screen desktop access")
 	flag.Parse()
+
+	if *serviceUninstall {
+		if err := hostagent.UninstallWindowsService(); err != nil {
+			log.Fatalf("[service] uninstall failed: %v", err)
+		}
+		return
+	}
+
+	buildWorkerArgs := func() []string {
+		args := []string{"-server", *serverURL}
+		if *token != "" {
+			args = append(args, "-token", *token)
+		}
+		if *deviceID != "" {
+			args = append(args, "-id", *deviceID)
+		}
+		if *deviceName != "" {
+			args = append(args, "-name", *deviceName)
+		}
+		if *fps > 0 {
+			args = append(args, "-fps", strconv.Itoa(*fps))
+		}
+		if *bitrate > 0 && *bitrate != 8000 {
+			args = append(args, "-bitrate", strconv.Itoa(*bitrate))
+		}
+		if *lockOnDisconnect {
+			args = append(args, "-lock-on-disconnect")
+		}
+		if *privacyScreen {
+			args = append(args, "-privacy-screen")
+		}
+		return args
+	}
+
+	if *serviceInstall {
+		exePath, err := os.Executable()
+		if err != nil {
+			log.Fatalf("[service] resolve executable failed: %v", err)
+		}
+		if err := hostagent.InstallWindowsService(exePath, buildWorkerArgs()); err != nil {
+			log.Fatalf("[service] install failed: %v", err)
+		}
+		return
+	}
+	if *serviceRun {
+		if err := hostagent.RunAsWindowsService(buildWorkerArgs()); err != nil {
+			log.Fatalf("[service] run failed: %v", err)
+		}
+		return
+	}
+	if *serviceWorker {
+		hostagent.EnableServiceInputDesktop(true)
+	}
 
 	if *token == "" && (*username == "" || *password == "") {
 		log.Fatal("usage: xdesk-host -server http://your-server:8080 (-token <jwt> | -username <user> -password <pass>)")

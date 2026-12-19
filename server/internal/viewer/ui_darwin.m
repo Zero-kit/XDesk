@@ -1,4 +1,5 @@
 #import "ui_darwin.h"
+#import "ui_darwin_internal.h"
 
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
@@ -9,94 +10,6 @@
 #import <VideoToolbox/VideoToolbox.h>
 #include <stdlib.h>
 #include <string.h>
-
-static uint16_t macKeyCodeToWindowsVK(unsigned short kc) {
-    switch (kc) {
-        case kVK_ANSI_A: return 0x41;
-        case kVK_ANSI_B: return 0x42;
-        case kVK_ANSI_C: return 0x43;
-        case kVK_ANSI_D: return 0x44;
-        case kVK_ANSI_E: return 0x45;
-        case kVK_ANSI_F: return 0x46;
-        case kVK_ANSI_G: return 0x47;
-        case kVK_ANSI_H: return 0x48;
-        case kVK_ANSI_I: return 0x49;
-        case kVK_ANSI_J: return 0x4A;
-        case kVK_ANSI_K: return 0x4B;
-        case kVK_ANSI_L: return 0x4C;
-        case kVK_ANSI_M: return 0x4D;
-        case kVK_ANSI_N: return 0x4E;
-        case kVK_ANSI_O: return 0x4F;
-        case kVK_ANSI_P: return 0x50;
-        case kVK_ANSI_Q: return 0x51;
-        case kVK_ANSI_R: return 0x52;
-        case kVK_ANSI_S: return 0x53;
-        case kVK_ANSI_T: return 0x54;
-        case kVK_ANSI_U: return 0x55;
-        case kVK_ANSI_V: return 0x56;
-        case kVK_ANSI_W: return 0x57;
-        case kVK_ANSI_X: return 0x58;
-        case kVK_ANSI_Y: return 0x59;
-        case kVK_ANSI_Z: return 0x5A;
-        case kVK_ANSI_0: return 0x30;
-        case kVK_ANSI_1: return 0x31;
-        case kVK_ANSI_2: return 0x32;
-        case kVK_ANSI_3: return 0x33;
-        case kVK_ANSI_4: return 0x34;
-        case kVK_ANSI_5: return 0x35;
-        case kVK_ANSI_6: return 0x36;
-        case kVK_ANSI_7: return 0x37;
-        case kVK_ANSI_8: return 0x38;
-        case kVK_ANSI_9: return 0x39;
-        case kVK_Return: return 0x0D;
-        case kVK_Tab: return 0x09;
-        case kVK_Space: return 0x20;
-        case kVK_Delete: return 0x08;
-        case kVK_ForwardDelete: return 0x2E;
-        case kVK_Escape: return 0x1B;
-        case kVK_UpArrow: return 0x26;
-        case kVK_DownArrow: return 0x28;
-        case kVK_LeftArrow: return 0x25;
-        case kVK_RightArrow: return 0x27;
-        case kVK_Home: return 0x24;
-        case kVK_End: return 0x23;
-        case kVK_PageUp: return 0x21;
-        case kVK_PageDown: return 0x22;
-        case kVK_F1: return 0x70;
-        case kVK_F2: return 0x71;
-        case kVK_F3: return 0x72;
-        case kVK_F4: return 0x73;
-        case kVK_F5: return 0x74;
-        case kVK_F6: return 0x75;
-        case kVK_F7: return 0x76;
-        case kVK_F8: return 0x77;
-        case kVK_F9: return 0x78;
-        case kVK_F10: return 0x79;
-        case kVK_F11: return 0x7A;
-        case kVK_F12: return 0x7B;
-        case kVK_ANSI_Minus: return 0xBD;
-        case kVK_ANSI_Equal: return 0xBB;
-        case kVK_ANSI_LeftBracket: return 0xDB;
-        case kVK_ANSI_RightBracket: return 0xDD;
-        case kVK_ANSI_Backslash: return 0xDC;
-        case kVK_ANSI_Semicolon: return 0xBA;
-        case kVK_ANSI_Quote: return 0xDE;
-        case kVK_ANSI_Comma: return 0xBC;
-        case kVK_ANSI_Period: return 0xBE;
-        case kVK_ANSI_Slash: return 0xBF;
-        case kVK_ANSI_Grave: return 0xC0;
-        case kVK_Shift:
-        case kVK_RightShift: return 0x10;
-        case kVK_Control:
-        case kVK_RightControl: return 0x11;
-        case kVK_Option:
-        case kVK_RightOption: return 0x12;
-        case kVK_Command:
-        case kVK_RightCommand: return 0x5B;
-        case kVK_CapsLock: return 0x14;
-        default: return 0;
-    }
-}
 
 @interface XDeskPassthroughBox : NSView
 @end
@@ -148,77 +61,9 @@ static uint16_t macKeyCodeToWindowsVK(unsigned short kc) {
 - (void)scrollWheel:(NSEvent *)event {}
 @end
 
-static NSCursor *cursorForRemoteShape(NSString *shape) {
-    if (!shape) return [NSCursor arrowCursor];
-    if ([shape isEqualToString:@"pointer"]) return [NSCursor pointingHandCursor];
-    if ([shape isEqualToString:@"text"]) return [NSCursor IBeamCursor];
-    if ([shape isEqualToString:@"crosshair"]) return [NSCursor crosshairCursor];
-    if ([shape isEqualToString:@"ew-resize"] || [shape isEqualToString:@"col-resize"]) return [NSCursor resizeLeftRightCursor];
-    if ([shape isEqualToString:@"ns-resize"] || [shape isEqualToString:@"row-resize"]) return [NSCursor resizeUpDownCursor];
-    if ([shape isEqualToString:@"grab"] || [shape isEqualToString:@"move"] || [shape isEqualToString:@"all-scroll"]) return [NSCursor openHandCursor];
-    if ([shape isEqualToString:@"grabbing"]) return [NSCursor closedHandCursor];
-    if ([shape isEqualToString:@"not-allowed"]) return [NSCursor operationNotAllowedCursor];
-    return [NSCursor arrowCursor];
-}
 
-@interface XDeskVideoView : NSView
-@property (nonatomic, strong) CALayer *videoLayer;
-@property (nonatomic, assign) int videoRotation;
-@property (nonatomic, assign) VTDecompressionSessionRef vtSession;
-@property (nonatomic, assign) CVPixelBufferRef latestPixelBuffer;
-@property (nonatomic, assign) CFTimeInterval lastKeyframeReqTime;
-@property (nonatomic, assign) BOOL awaitingIDR;
-@property (nonatomic, assign) int consecutiveDecodeErrors;
-@property (nonatomic, assign) int videoWidth;
-@property (nonatomic, assign) int videoHeight;
-@property (nonatomic, assign) CMVideoFormatDescriptionRef formatDesc;
-@property (nonatomic, strong) NSData *cachedVPS;
-@property (nonatomic, strong) NSData *cachedSPS;
-@property (nonatomic, strong) NSData *cachedPPS;
-@property (nonatomic, assign) BOOL cachedIsHEVC;
-@property (nonatomic, strong) dispatch_queue_t decodeQueue;
-@property (nonatomic, assign) NSEventModifierFlags lastFlags;
-@property (nonatomic, strong) NSTrackingArea *trackingArea;
-@property (nonatomic, strong) NSCursor *remoteCursor;
-@property (nonatomic, assign) BOOL pointerInside;
-@property (nonatomic, assign) BOOL cursorLocked;
-@property (nonatomic, assign) BOOL cursorHidden;
-@property (nonatomic, assign) NSInteger mouseMode;
-@property (nonatomic, assign) BOOL remoteWantsLock;
-- (void)enqueueAnnexB:(NSData *)data isHEVC:(BOOL)isHEVC;
-- (void)applyRemoteCursorShape:(NSString *)shape;
-- (void)setCursorLockState:(BOOL)locked;
-- (void)applyMouseMode:(NSInteger)mode;
-- (void)applyVideoRotation:(int)degrees;
-- (void)updateVideoLayerLayout;
-@end
 
-static void xdeskVTDecodeCallback(
-    void *decompressionOutputRefCon,
-    void *sourceFrameRefCon,
-    OSStatus status,
-    VTDecodeInfoFlags infoFlags,
-    CVImageBufferRef imageBuffer,
-    CMTime presentationTimeStamp,
-    CMTime presentationDuration
-) {
-    if (status != noErr || imageBuffer == NULL) return;
-    IOSurfaceRef surface = CVPixelBufferGetIOSurface(imageBuffer);
-    if (!surface) return;
-    CVPixelBufferRetain(imageBuffer);
-    XDeskVideoView *view = (__bridge XDeskVideoView *)decompressionOutputRefCon;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        view.videoLayer.contents = (__bridge id)surface;
-        [CATransaction commit];
-        if (view.latestPixelBuffer) {
-            CVPixelBufferRelease(view.latestPixelBuffer);
-        }
-        view.latestPixelBuffer = imageBuffer;
-        xdeskViewerPresented();
-    });
-}
+
 
 @implementation XDeskVideoView
 
@@ -242,8 +87,29 @@ static void xdeskVTDecodeCallback(
         _decodeQueue = dispatch_queue_create("io.xdesk.viewer.decode", DISPATCH_QUEUE_SERIAL);
         _remoteCursor = [NSCursor arrowCursor];
         _awaitingIDR = YES;
+        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     }
     return self;
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    NSPasteboard *pb = [sender draggingPasteboard];
+    if ([pb canReadObjectForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}]) {
+        return NSDragOperationCopy;
+    }
+    return NSDragOperationNone;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    NSPasteboard *pb = [sender draggingPasteboard];
+    NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    if (!urls.count) return NO;
+    for (NSURL *u in urls) {
+        if (u.isFileURL && u.path.length > 0) {
+            xdeskViewerOnDropFile((char *)u.path.UTF8String);
+        }
+    }
+    return YES;
 }
 
 - (void)dealloc {
@@ -266,43 +132,7 @@ static void xdeskVTDecodeCallback(
     return [CALayer layer];
 }
 
-- (void)rebuildVTSession {
-    if (self.vtSession) {
-        VTDecompressionSessionInvalidate(self.vtSession);
-        CFRelease(self.vtSession);
-        self.vtSession = NULL;
-    }
-    if (!self.formatDesc) return;
 
-    NSDictionary *decoderSpec = @{
-        (id)kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: @YES,
-    };
-    NSDictionary *destAttrs = @{
-        (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
-        (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
-    };
-    VTDecompressionOutputCallbackRecord cbRec = {
-        .decompressionOutputCallback = xdeskVTDecodeCallback,
-        .decompressionOutputRefCon = (__bridge void *)self,
-    };
-    VTDecompressionSessionRef sess = NULL;
-    OSStatus st = VTDecompressionSessionCreate(
-        kCFAllocatorDefault,
-        self.formatDesc,
-        (__bridge CFDictionaryRef)decoderSpec,
-        (__bridge CFDictionaryRef)destAttrs,
-        &cbRec,
-        &sess
-    );
-    if (st == noErr && sess != NULL) {
-        VTSessionSetProperty(sess, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
-        self.vtSession = sess;
-        self.consecutiveDecodeErrors = 0;
-        self.awaitingIDR = YES;
-    } else {
-        NSLog(@"[viewer] VTDecompressionSessionCreate failed: %d", (int)st);
-    }
-}
 
 - (BOOL)acceptsFirstResponder {
     return YES;
@@ -326,9 +156,23 @@ static void xdeskVTDecodeCallback(
     [self addTrackingArea:self.trackingArea];
 }
 
+static NSCursor *xdeskInvisibleCursor(void) {
+    static NSCursor *cur = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(1, 1)];
+        cur = [[NSCursor alloc] initWithImage:img hotSpot:NSZeroPoint];
+    });
+    return cur;
+}
+
+- (NSCursor *)effectiveVideoCursor {
+    return self.remoteCursorMode ? xdeskInvisibleCursor() : (self.remoteCursor ?: [NSCursor arrowCursor]);
+}
+
 - (void)mouseEntered:(NSEvent *)event {
     self.pointerInside = YES;
-    [self.remoteCursor set];
+    [[self effectiveVideoCursor] set];
 }
 
 - (void)mouseExited:(NSEvent *)event {
@@ -338,7 +182,7 @@ static void xdeskVTDecodeCallback(
 
 - (void)cursorUpdate:(NSEvent *)event {
     self.pointerInside = YES;
-    [self.remoteCursor set];
+    [[self effectiveVideoCursor] set];
 }
 
 - (void)applyRemoteCursorShape:(NSString *)shape {
@@ -347,7 +191,7 @@ static void xdeskVTDecodeCallback(
         NSPoint loc = [self.window mouseLocationOutsideOfEventStream];
         NSView *hit = [self.window.contentView hitTest:loc];
         if (hit == self) {
-            [self.remoteCursor set];
+            [[self effectiveVideoCursor] set];
         }
     }
 }
@@ -376,7 +220,7 @@ static void xdeskVTDecodeCallback(
             self.cursorHidden = NO;
         }
         if (self.pointerInside && self.window) {
-            [self.remoteCursor set];
+            [[self effectiveVideoCursor] set];
         }
 
     }
@@ -568,17 +412,21 @@ static BOOL sendPasteboardText(void) {
 }
 
 - (void)keyDown:(NSEvent *)event {
-    if (event.isARepeat) return;
     NSEventModifierFlags flags = event.modifierFlags;
-    if (event.keyCode == kVK_ANSI_L && (flags & NSEventModifierFlagControl) && (flags & NSEventModifierFlagOption)) {
-        [self setCursorLockState:!self.cursorLocked];
-        return;
-    }
-    if (event.keyCode == kVK_ANSI_V && ((flags & NSEventModifierFlagControl) || (flags & NSEventModifierFlagCommand))) {
-        sendPasteboardTextForce(NO);
+    if (!event.isARepeat) {
+        if (event.keyCode == kVK_ANSI_L && (flags & NSEventModifierFlagControl) && (flags & NSEventModifierFlagOption)) {
+            [self setCursorLockState:!self.cursorLocked];
+            return;
+        }
+        if (event.keyCode == kVK_ANSI_V && ((flags & NSEventModifierFlagControl) || (flags & NSEventModifierFlagCommand))) {
+            sendPasteboardTextForce(NO);
+        }
     }
     uint16_t vk = macKeyCodeToWindowsVK(event.keyCode);
-    if (vk > 0) xdeskViewerOnKey(vk, 1);
+    BOOL isMod = (vk == 0x10 || vk == 0x11 || vk == 0x12 || vk == 0x5B || vk == 0x5C);
+    if (vk > 0 && (!event.isARepeat || !isMod)) {
+        xdeskViewerOnKey(vk, 1);
+    }
 }
 
 - (void)keyUp:(NSEvent *)event {
@@ -604,211 +452,7 @@ static BOOL sendPasteboardText(void) {
     }
 }
 
-- (void)enqueueAnnexB:(NSData *)data isHEVC:(BOOL)isHEVC {
-    dispatch_async(self.decodeQueue, ^{
-        const uint8_t *bytes = (const uint8_t *)data.bytes;
-        NSUInteger len = data.length;
-        if (!bytes || len < 4) return;
 
-        NSMutableArray<NSData *> *vcls = [NSMutableArray array];
-        NSData *newVPS = nil;
-        NSData *newSPS = nil;
-        NSData *newPPS = nil;
-        BOOL hasIDR = NO;
-
-        NSUInteger i = 0;
-        NSUInteger naluStart = NSNotFound;
-        while (i < len) {
-            int scLen = 0;
-            if (i + 3 < len && bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 0 && bytes[i + 3] == 1) {
-                scLen = 4;
-            } else if (i + 2 < len && bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 1) {
-                scLen = 3;
-            }
-            if (scLen > 0) {
-                if (naluStart != NSNotFound && i > naluStart) {
-                    NSData *nal = [NSData dataWithBytes:bytes + naluStart length:(i - naluStart)];
-                    const uint8_t *nb = (const uint8_t *)nal.bytes;
-                    if (isHEVC) {
-                        uint8_t nt = (nb[0] >> 1) & 0x3F;
-                        if (nt == 32) newVPS = nal;
-                        else if (nt == 33) newSPS = nal;
-                        else if (nt == 34) newPPS = nal;
-                        else if (nt <= 21) {
-                            if (nt >= 16 && nt <= 21) hasIDR = YES;
-                            [vcls addObject:nal];
-                        }
-                    } else {
-                        uint8_t nt = nb[0] & 0x1F;
-                        if (nt == 7) newSPS = nal;
-                        else if (nt == 8) newPPS = nal;
-                        else if (nt >= 1 && nt <= 5) {
-                            if (nt == 5) hasIDR = YES;
-                            [vcls addObject:nal];
-                        }
-                    }
-                }
-                i += (NSUInteger)scLen;
-                naluStart = i;
-                continue;
-            }
-            i++;
-        }
-        if (naluStart != NSNotFound && len > naluStart) {
-            NSData *nal = [NSData dataWithBytes:bytes + naluStart length:(len - naluStart)];
-            const uint8_t *nb = (const uint8_t *)nal.bytes;
-            if (isHEVC) {
-                uint8_t nt = (nb[0] >> 1) & 0x3F;
-                if (nt == 32) newVPS = nal;
-                else if (nt == 33) newSPS = nal;
-                else if (nt == 34) newPPS = nal;
-                else if (nt <= 21) {
-                    if (nt >= 16 && nt <= 21) hasIDR = YES;
-                    [vcls addObject:nal];
-                }
-            } else {
-                uint8_t nt = nb[0] & 0x1F;
-                if (nt == 7) newSPS = nal;
-                else if (nt == 8) newPPS = nal;
-                else if (nt >= 1 && nt <= 5) {
-                    if (nt == 5) hasIDR = YES;
-                    [vcls addObject:nal];
-                }
-            }
-        }
-
-        BOOL vpsChanged = (newVPS != nil && (!self.cachedVPS || ![self.cachedVPS isEqualToData:newVPS]));
-        BOOL spsChanged = (newSPS != nil && (!self.cachedSPS || ![self.cachedSPS isEqualToData:newSPS]));
-        BOOL ppsChanged = (newPPS != nil && (!self.cachedPPS || ![self.cachedPPS isEqualToData:newPPS]));
-        if (vpsChanged) self.cachedVPS = newVPS;
-        if (spsChanged) self.cachedSPS = newSPS;
-        if (ppsChanged) self.cachedPPS = newPPS;
-
-        BOOL formatUpdated = NO;
-        BOOL needFormatUpdate = !self.formatDesc || self.cachedIsHEVC != isHEVC || spsChanged || ppsChanged || (isHEVC && vpsChanged);
-        if (needFormatUpdate &&
-            ((!isHEVC && self.cachedSPS && self.cachedPPS) ||
-             (isHEVC && self.cachedVPS && self.cachedSPS && self.cachedPPS))) {
-            CMVideoFormatDescriptionRef desc = NULL;
-            OSStatus st = -1;
-            if (isHEVC) {
-                const uint8_t *ptrs[3] = {
-                    (const uint8_t *)self.cachedVPS.bytes,
-                    (const uint8_t *)self.cachedSPS.bytes,
-                    (const uint8_t *)self.cachedPPS.bytes,
-                };
-                size_t sizes[3] = {self.cachedVPS.length, self.cachedSPS.length, self.cachedPPS.length};
-                if (@available(macOS 10.13, *)) {
-                    st = CMVideoFormatDescriptionCreateFromHEVCParameterSets(kCFAllocatorDefault, 3, ptrs, sizes, 4, NULL, &desc);
-                }
-            } else {
-                const uint8_t *ptrs[2] = {
-                    (const uint8_t *)self.cachedSPS.bytes,
-                    (const uint8_t *)self.cachedPPS.bytes,
-                };
-                size_t sizes[2] = {self.cachedSPS.length, self.cachedPPS.length};
-                st = CMVideoFormatDescriptionCreateFromH264ParameterSets(kCFAllocatorDefault, 2, ptrs, sizes, 4, &desc);
-            }
-            if (st == noErr && desc != NULL) {
-                if (self.formatDesc) CFRelease(self.formatDesc);
-                self.formatDesc = desc;
-                self.cachedIsHEVC = isHEVC;
-                formatUpdated = YES;
-                CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(desc);
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    self.videoWidth = dims.width;
-                    self.videoHeight = dims.height;
-                    [self updateVideoLayerLayout];
-                });
-            }
-        }
-
-        if (formatUpdated || (self.formatDesc && !self.vtSession)) {
-            [self rebuildVTSession];
-        }
-        if (!self.formatDesc || !self.vtSession || vcls.count == 0) return;
-
-        if (self.awaitingIDR) {
-            if (!hasIDR) {
-                CFTimeInterval now = CACurrentMediaTime();
-                if (now - self.lastKeyframeReqTime >= 0.35) {
-                    self.lastKeyframeReqTime = now;
-                    xdeskViewerOnRequestKeyframe();
-                }
-                return;
-            }
-            self.awaitingIDR = NO;
-        }
-
-        size_t totalSize = 0;
-        for (NSData *nal in vcls) {
-            totalSize += 4 + nal.length;
-        }
-        uint8_t *avccBuf = (uint8_t *)malloc(totalSize);
-        if (!avccBuf) return;
-        size_t off = 0;
-        for (NSData *nal in vcls) {
-            uint32_t nlen = (uint32_t)nal.length;
-            avccBuf[off] = (uint8_t)((nlen >> 24) & 0xFF);
-            avccBuf[off + 1] = (uint8_t)((nlen >> 16) & 0xFF);
-            avccBuf[off + 2] = (uint8_t)((nlen >> 8) & 0xFF);
-            avccBuf[off + 3] = (uint8_t)(nlen & 0xFF);
-            memcpy(avccBuf + off + 4, nal.bytes, nlen);
-            off += 4 + nlen;
-        }
-
-        CMBlockBufferRef blockBuf = NULL;
-        OSStatus bSt = CMBlockBufferCreateWithMemoryBlock(
-            kCFAllocatorDefault, avccBuf, totalSize, kCFAllocatorDefault, NULL, 0, totalSize, 0, &blockBuf
-        );
-        if (bSt != noErr || blockBuf == NULL) {
-            free(avccBuf);
-            return;
-        }
-
-        CMSampleBufferRef sampleBuf = NULL;
-        size_t sampleSize = totalSize;
-        CMTime pts = CMClockGetTime(CMClockGetHostTimeClock());
-        CMSampleTimingInfo timing = {
-            .duration = kCMTimeInvalid,
-            .presentationTimeStamp = pts,
-            .decodeTimeStamp = kCMTimeInvalid,
-        };
-        OSStatus sSt = CMSampleBufferCreateReady(
-            kCFAllocatorDefault, blockBuf, self.formatDesc, 1, 1, &timing, 1, &sampleSize, &sampleBuf
-        );
-        CFRelease(blockBuf);
-        if (sSt != noErr || sampleBuf == NULL) return;
-
-        CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuf, true);
-        if (attachments && CFArrayGetCount(attachments) > 0) {
-            CFMutableDictionaryRef dict = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
-            CFDictionarySetValue(dict, kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
-            CFDictionarySetValue(dict, kCMSampleAttachmentKey_NotSync, hasIDR ? kCFBooleanFalse : kCFBooleanTrue);
-        }
-
-        VTDecodeFrameFlags flags = kVTDecodeFrame_1xRealTimePlayback;
-        VTDecodeInfoFlags flagsOut = 0;
-        OSStatus dSt = VTDecompressionSessionDecodeFrame(self.vtSession, sampleBuf, flags, NULL, &flagsOut);
-        CFRelease(sampleBuf);
-        if (dSt == noErr) {
-            self.consecutiveDecodeErrors = 0;
-        } else {
-            NSLog(@"[viewer] VTDecompressionSessionDecodeFrame err=%d", (int)dSt);
-            self.consecutiveDecodeErrors++;
-            if (dSt == kVTInvalidSessionErr || dSt == kVTVideoDecoderMalfunctionErr || self.consecutiveDecodeErrors >= 2) {
-                [self rebuildVTSession];
-            } else {
-                self.awaitingIDR = YES;
-            }
-            CFTimeInterval now = CACurrentMediaTime();
-            if (now - self.lastKeyframeReqTime >= 0.35) {
-                self.lastKeyframeReqTime = now;
-                xdeskViewerOnRequestKeyframe();
-            }
-        }
-    });
-}
 
 @end
 
@@ -841,111 +485,7 @@ static BOOL sendPasteboardText(void) {
 @property (nonatomic, strong) NSMenu *transportMenu;
 @end
 
-static BOOL isDarkAppearance(void) {
-    if (@available(macOS 10.14, *)) {
-        NSAppearanceName best = [[NSApp effectiveAppearance] bestMatchFromAppearancesWithNames:@[
-            NSAppearanceNameAqua,
-            NSAppearanceNameDarkAqua,
-        ]];
-        return [best isEqualToString:NSAppearanceNameDarkAqua];
-    }
-    return NO;
-}
 
-static void styleSegmentButton(NSButton *btn, BOOL active, BOOL dark) {
-    btn.wantsLayer = YES;
-    btn.bordered = NO;
-    btn.layer.cornerRadius = 4.5;
-    NSColor *fg = nil;
-    if (active) {
-        CGColorRef bg = dark
-            ? CGColorCreateGenericRGB(0.980, 0.980, 0.980, 1.0)  // #FAFAFA
-            : CGColorCreateGenericRGB(0.094, 0.094, 0.106, 1.0); // #18181B
-        btn.layer.backgroundColor = bg;
-        CGColorRelease(bg);
-        fg = dark
-            ? [NSColor colorWithSRGBRed:0.035 green:0.035 blue:0.043 alpha:1.0]
-            : [NSColor whiteColor];
-    } else {
-        btn.layer.backgroundColor = [NSColor clearColor].CGColor;
-        fg = dark
-            ? [NSColor colorWithSRGBRed:0.631 green:0.631 blue:0.667 alpha:1.0]  // #A1A1AA
-            : [NSColor colorWithSRGBRed:0.322 green:0.322 blue:0.357 alpha:1.0]; // #52525B
-    }
-    btn.attributedTitle = [[NSAttributedString alloc] initWithString:btn.title attributes:@{
-        NSForegroundColorAttributeName: fg,
-        NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:(active ? NSFontWeightSemibold : NSFontWeightMedium)],
-    }];
-}
-
-static void styleActionButton(NSButton *btn, BOOL danger, BOOL dark) {
-    btn.wantsLayer = YES;
-    btn.bordered = NO;
-    btn.layer.cornerRadius = 5.5;
-    btn.layer.borderWidth = 1.0;
-    NSColor *fg = nil;
-    if (danger) {
-        CGColorRef bg = dark
-            ? CGColorCreateGenericRGB(0.863, 0.149, 0.149, 0.20)
-            : CGColorCreateGenericRGB(0.996, 0.949, 0.949, 1.0); // #FEF2F2
-        CGColorRef bd = dark
-            ? CGColorCreateGenericRGB(0.973, 0.443, 0.443, 0.30)
-            : CGColorCreateGenericRGB(0.996, 0.792, 0.792, 1.0); // #FECACA
-        btn.layer.backgroundColor = bg;
-        btn.layer.borderColor = bd;
-        CGColorRelease(bg);
-        CGColorRelease(bd);
-        fg = dark
-            ? [NSColor colorWithSRGBRed:0.988 green:0.647 blue:0.647 alpha:1.0]  // #FCA5A5
-            : [NSColor colorWithSRGBRed:0.863 green:0.149 blue:0.149 alpha:1.0]; // #DC2626
-    } else {
-        CGColorRef bg = dark
-            ? CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.08)
-            : CGColorCreateGenericRGB(1.0, 1.0, 1.0, 1.0);
-        CGColorRef bd = dark
-            ? CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.12)
-            : CGColorCreateGenericRGB(0.894, 0.894, 0.906, 1.0); // #E4E4E7
-        btn.layer.backgroundColor = bg;
-        btn.layer.borderColor = bd;
-        CGColorRelease(bg);
-        CGColorRelease(bd);
-        fg = dark
-            ? [NSColor colorWithSRGBRed:0.894 green:0.894 blue:0.906 alpha:1.0]  // #E4E4E7
-            : [NSColor colorWithSRGBRed:0.153 green:0.153 blue:0.165 alpha:1.0]; // #27272A
-    }
-    btn.attributedTitle = [[NSAttributedString alloc] initWithString:btn.title attributes:@{
-        NSForegroundColorAttributeName: fg,
-        NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium],
-    }];
-}
-
-static void styleToggleButton(NSButton *btn, BOOL active, BOOL dark) {
-    if (!active) {
-        styleActionButton(btn, NO, dark);
-        return;
-    }
-    btn.wantsLayer = YES;
-    btn.bordered = NO;
-    btn.layer.cornerRadius = 5.5;
-    btn.layer.borderWidth = 1.0;
-    CGColorRef bg = dark
-        ? CGColorCreateGenericRGB(0.063, 0.725, 0.506, 0.16) // emerald #10B981 / 16%
-        : CGColorCreateGenericRGB(0.925, 0.992, 0.961, 1.0); // #ECFDF5
-    CGColorRef bd = dark
-        ? CGColorCreateGenericRGB(0.063, 0.725, 0.506, 0.35)
-        : CGColorCreateGenericRGB(0.655, 0.953, 0.816, 1.0); // #A7F3D0
-    btn.layer.backgroundColor = bg;
-    btn.layer.borderColor = bd;
-    CGColorRelease(bg);
-    CGColorRelease(bd);
-    NSColor *fg = dark
-        ? [NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:1.0]  // #10B981
-        : [NSColor colorWithSRGBRed:0.016 green:0.471 blue:0.341 alpha:1.0]; // #047857
-    btn.attributedTitle = [[NSAttributedString alloc] initWithString:btn.title attributes:@{
-        NSForegroundColorAttributeName: fg,
-        NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold],
-    }];
-}
 
 @implementation XDeskViewerController
 - (void)applyTitleBarTheme {
@@ -1155,6 +695,17 @@ static void styleToggleButton(NSButton *btn, BOOL active, BOOL dark) {
     }
     [self.window makeFirstResponder:self.videoView];
 }
+- (void)toggleRemoteCursorMode:(NSMenuItem *)sender {
+    if (!self.videoView) return;
+    BOOL next = !self.videoView.remoteCursorMode;
+    self.videoView.remoteCursorMode = next;
+    sender.state = next ? NSControlStateValueOn : NSControlStateValueOff;
+    xdeskViewerOnRemoteCursor(next ? 1 : 0);
+    if (!self.videoView.cursorLocked && self.videoView.pointerInside && self.window) {
+        [[self.videoView effectiveVideoCursor] set];
+    }
+    [self.window makeFirstResponder:self.videoView];
+}
 - (void)selectMouseMode:(NSMenuItem *)sender {
     NSInteger mode = sender.tag;
     if (self.videoView) {
@@ -1203,41 +754,7 @@ static void styleToggleButton(NSButton *btn, BOOL active, BOOL dark) {
 
 static XDeskViewerController *gController = nil;
 
-static NSTextField *makeHudTextField(NSString *text, CGFloat size, NSColor *color) {
-    NSTextField *tf = [NSTextField labelWithString:text];
-    tf.font = [NSFont monospacedSystemFontOfSize:size weight:NSFontWeightMedium];
-    tf.textColor = color;
-    tf.backgroundColor = [NSColor clearColor];
-    tf.bordered = NO;
-    tf.editable = NO;
-    tf.selectable = NO;
-    return tf;
-}
 
-static NSButton *makeChromeBtn(NSString *title, NSRect frame, id target, SEL action) {
-    NSButton *btn = [[NSButton alloc] initWithFrame:frame];
-    btn.title = title;
-    btn.target = target;
-    btn.action = action;
-    btn.focusRingType = NSFocusRingTypeNone;
-    return btn;
-}
-
-static void applyXDeskAppIcon(void) {
-    NSString *exeDir = [[NSBundle mainBundle].executablePath stringByDeletingLastPathComponent];
-    NSArray<NSString *> *candidates = @[
-        [exeDir stringByAppendingPathComponent:@"icon.icns"],
-        [exeDir stringByAppendingPathComponent:@"../client/src-tauri/icons/icon.icns"],
-        @"client/src-tauri/icons/icon.icns",
-    ];
-    for (NSString *path in candidates) {
-        NSImage *img = [[NSImage alloc] initWithContentsOfFile:path];
-        if (img) {
-            [NSApp setApplicationIconImage:img];
-            break;
-        }
-    }
-}
 
 void xdesk_viewer_set_clipboard(const char *text) {
     NSString *value = [NSString stringWithUTF8String:text];
@@ -1331,6 +848,9 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         [[actMenu addItemWithTitle:@"发送 Win+D (显示桌面)" action:@selector(sendWinD:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:@"发送 Alt+Tab (切换窗口)" action:@selector(sendAltTab:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:@"锁定/解锁鼠标 (Ctrl+Option+L)" action:@selector(toggleCursorLock:) keyEquivalent:@""] setTarget:gController];
+        NSMenuItem *remoteCurItem = [actMenu addItemWithTitle:@"远端光标模式 (防双鼠标)" action:@selector(toggleRemoteCursorMode:) keyEquivalent:@""];
+        remoteCurItem.state = NSControlStateValueOff;
+        remoteCurItem.target = gController;
         NSMenuItem *mouseModeItem = [[NSMenuItem alloc] initWithTitle:@"鼠标模式" action:nil keyEquivalent:@""];
         NSMenu *mouseModeMenu = [[NSMenu alloc] initWithTitle:@"鼠标模式"];
         NSArray<NSString *> *modeTitles = @[@"自动 (跟随远端)", @"相对 (3D 游戏锁定)", @"绝对 (桌面指针)"];
@@ -1631,7 +1151,7 @@ void xdesk_viewer_set_cursor_image(const char *png_base64, int hot_x, int hot_y)
             NSPoint loc = [gController.window mouseLocationOutsideOfEventStream];
             NSView *hit = [gController.window.contentView hitTest:loc];
             if (hit == gController.videoView) {
-                [cursor set];
+                [[gController.videoView effectiveVideoCursor] set];
             }
         }
     });

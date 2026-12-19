@@ -134,6 +134,7 @@ func injectMouseOnDisplay(id uint32, nx, ny float64) {
 	x := absoluteAxis(nx, d.left, d.Width, metric(76), metric(78))
 	y := absoluteAxis(ny, d.top, d.Height, metric(77), metric(79))
 	const virtualDesk = 0x4000
+	syncInputDesktop()
 	in := mouseInputStruct{Type: inputMouse, Mi: mouseInput{Dx: x, Dy: y, DwFlags: mouseEventMove | mouseEventAbsolute | virtualDesk}}
 	procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 }

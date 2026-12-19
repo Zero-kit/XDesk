@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"log"
 	"runtime"
-
+	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -199,6 +200,19 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, _ Samp
 	StartScreenCapture(context.WithValue(ctx, captureControlKey{}, c), track, fps, bitrateKbps)
 }
 
+func isDesktopSwitchError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "0x887a0026") || // DXGI_ERROR_ACCESS_LOST
+		strings.Contains(s, "0x80070005") || // E_ACCESSDENIED (UAC / Winlogon secure desktop)
+		strings.Contains(s, "access_lost") ||
+		strings.Contains(s, "access denied") ||
+		strings.Contains(s, "0x887a0005") || // DXGI_ERROR_DEVICE_REMOVED
+		strings.Contains(s, "0x887a0007")    // DXGI_ERROR_DEVICE_RESET
+}
+
 func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrateKbps int) {
 	if fps <= 0 {
 		fps = 60
@@ -211,24 +225,51 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	}
 
 	only := nativeWindowsCapture()
-	var err error
-	if !controls(ctx).remoteCursor {
-		if pool, _ := ctx.Value(poolKey{}).(*gpuPool); pool != nil {
-			err = pool.stream(ctx, track, fps, bitrateKbps, runNativeGPU)
-		} else {
-			err = runNativeGPU(ctx, track, fps, bitrateKbps)
+	for ctx.Err() == nil {
+		var nativeErr error
+		if !controls(ctx).remoteCursor {
+			if pool, _ := ctx.Value(poolKey{}).(*gpuPool); pool != nil {
+				nativeErr = pool.stream(ctx, track, fps, bitrateKbps, runNativeGPU)
+			} else {
+				nativeErr = runNativeGPU(ctx, track, fps, bitrateKbps)
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			log.Printf("[capture] native GPU stopped: %v", nativeErr)
 		}
+
+		// During UAC / Lock Screen / secure desktop switches, DXGI returns ACCESS_LOST or E_ACCESSDENIED.
+		// Wait and retry instead of burning through FFmpeg candidates and permanently aborting capture.
+		if isDesktopSwitchError(nativeErr) {
+			notifyCapture(ctx, captureState{Error: "系统已切换至安全桌面（UAC 弹窗/锁屏），关闭后将自动恢复…"})
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(1 * time.Second):
+				continue
+			}
+		}
+
+		if only {
+			return
+		}
+		log.Print("[capture] trying FFmpeg GPU encoders")
+		ffErr := runWindowsFFmpegHardware(ctx, track, fps, bitrateKbps)
 		if ctx.Err() != nil {
 			return
 		}
-		log.Printf("[capture] native GPU stopped: %v", err)
-	}
-	if only {
+		if isDesktopSwitchError(ffErr) {
+			notifyCapture(ctx, captureState{Error: "系统已切换至安全桌面（UAC 弹窗/锁屏），关闭后将自动恢复…"})
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(1 * time.Second):
+				continue
+			}
+		}
+		log.Printf("[capture] no GPU pipeline available: %v", ffErr)
 		return
-	}
-	log.Print("[capture] trying FFmpeg GPU encoders")
-	if err := runWindowsFFmpegHardware(ctx, track, fps, bitrateKbps); err != nil && ctx.Err() == nil {
-		log.Printf("[capture] no GPU pipeline available: %v", err)
 	}
 }
 

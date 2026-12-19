@@ -1,0 +1,576 @@
+//go:build windows
+
+package viewer
+
+import (
+	"unsafe"
+)
+
+type dxgiSwapChainDesc1 struct {
+	Width       uint32
+	Height      uint32
+	Format      uint32
+	Stereo      int32
+	SampleCount uint32
+	SampleQual  uint32
+	BufferUsage uint32
+	BufferCount uint32
+	Scaling     uint32
+	SwapEffect  uint32
+	AlphaMode   uint32
+	Flags       uint32
+}
+
+type d3d11Texture2DDesc struct {
+	Width          uint32
+	Height         uint32
+	MipLevels      uint32
+	ArraySize      uint32
+	Format         uint32
+	SampleCount    uint32
+	SampleQuality  uint32
+	Usage          uint32
+	BindFlags      uint32
+	CPUAccessFlags uint32
+	MiscFlags      uint32
+}
+
+type d3d11SRVDesc struct {
+	Format        uint32
+	ViewDimension uint32
+	MostDetailed  uint32
+	MipLevels     uint32
+	_             [2]uint32
+}
+
+type d3d11SamplerDesc struct {
+	Filter         uint32
+	AddressU       uint32
+	AddressV       uint32
+	AddressW       uint32
+	MipLODBias     float32
+	MaxAnisotropy  uint32
+	ComparisonFunc uint32
+	BorderColor    [4]float32
+	MinLOD         float32
+	MaxLOD         float32
+}
+
+type d3d11BufferDesc struct {
+	ByteWidth           uint32
+	Usage               uint32
+	BindFlags           uint32
+	CPUAccessFlags      uint32
+	MiscFlags           uint32
+	StructureByteStride uint32
+}
+
+type d3d11Viewport struct {
+	TopLeftX float32
+	TopLeftY float32
+	Width    float32
+	Height   float32
+	MinDepth float32
+	MaxDepth float32
+}
+
+type d3d11Box struct {
+	Left, Top, Front    uint32
+	Right, Bottom, Back uint32
+}
+
+type shaderParams struct {
+	UVScaleX  float32
+	UVScaleY  float32
+	Rotation  float32 // 0, 1 (90), 2 (180), 3 (270)
+	ColorMode float32 // 0: BT.709 video, 1: BT.601 video, 2: BT.709 full, 3: BT.601 full
+}
+
+const nv12HLSL = `
+cbuffer Params : register(b0) {
+    float2 uvScale;
+    float rotation;
+    float colorMode;
+};
+
+struct VSOut {
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+VSOut VSMain(uint id : SV_VertexID) {
+    VSOut o;
+    float2 uv = float2((id << 1) & 2, id & 2);
+    o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    o.uv = uv;
+    return o;
+}
+
+Texture2D<float>  texY  : register(t0);
+Texture2D<float2> texUV : register(t1);
+SamplerState      samp  : register(s0);
+
+float4 PSMain(VSOut i) : SV_Target {
+    float2 uv = i.uv;
+    if (rotation > 0.5 && rotation < 1.5) {
+        uv = float2(uv.y, 1.0 - uv.x);
+    } else if (rotation > 1.5 && rotation < 2.5) {
+        uv = float2(1.0 - uv.x, 1.0 - uv.y);
+    } else if (rotation > 2.5) {
+        uv = float2(1.0 - uv.y, uv.x);
+    }
+    uv *= uvScale;
+    float y = texY.Sample(samp, uv);
+    float2 cbcr = texUV.Sample(samp, uv) - float2(0.5, 0.5);
+    bool fullRange = (colorMode >= 1.5);
+    bool bt601 = (colorMode > 0.5 && colorMode < 1.5) || (colorMode >= 2.5);
+    float yf = fullRange ? y : 1.164383 * max(y - 0.062745, 0.0);
+    float2 uvScaleC = fullRange ? float2(1.0, 1.0) : float2(1.138393, 1.138393);
+    float cb = cbcr.x * uvScaleC.x;
+    float cr = cbcr.y * uvScaleC.y;
+    float r, g, b;
+    if (bt601) {
+        r = yf + 1.402000 * cr;
+        g = yf - 0.344136 * cb - 0.714136 * cr;
+        b = yf + 1.772000 * cb;
+    } else {
+        r = yf + 1.574800 * cr;
+        g = yf - 0.187324 * cb - 0.468124 * cr;
+        b = yf + 1.855600 * cb;
+    }
+    return float4(saturate(float3(r, g, b)), 1.0);
+}
+`
+
+func (r *winRenderer) initD3D11() error {
+	// D3D_DRIVER_TYPE_HARDWARE=1, D3D11_CREATE_DEVICE_BGRA_SUPPORT=0x20 | VIDEO_SUPPORT=0x800
+	flags := uint32(0x820)
+	hr, _, _ := procD3D11CreateDevice.Call(
+		0, 1, 0, uintptr(flags), 0, 0, 7,
+		uintptr(unsafe.Pointer(&r.dev)), 0, uintptr(unsafe.Pointer(&r.dc)),
+	)
+	if int32(hr) < 0 {
+		// Retry without VIDEO_SUPPORT if driver rejects it.
+		hr, _, _ = procD3D11CreateDevice.Call(
+			0, 1, 0, 0x20, 0, 0, 7,
+			uintptr(unsafe.Pointer(&r.dev)), 0, uintptr(unsafe.Pointer(&r.dc)),
+		)
+	}
+	if err := checkHR("D3D11CreateDevice", hr); err != nil {
+		return err
+	}
+
+	if mt, err := r.dev.queryInterface(&iidMultithread); err == nil {
+		mt.call(5, 1) // SetMultithreadProtected(TRUE)
+		mt.release()
+	}
+
+	var token uint32
+	hr, _, _ = procMFCreateDXGIManager.Call(uintptr(unsafe.Pointer(&token)), uintptr(unsafe.Pointer(&r.dxgiMgr)))
+	if checkHR("MFCreateDXGIDeviceManager", hr) == nil && r.dxgiMgr != nil {
+		_ = r.dxgiMgr.invoke("ResetDevice", 7, r.dev, token)
+	}
+
+	dxgiDev, err := r.dev.queryInterface(&iidIDXGIDevice)
+	if err != nil {
+		return err
+	}
+	defer dxgiDev.release()
+
+	adapter, err := dxgiDev.object("GetAdapter", 7)
+	if err != nil {
+		return err
+	}
+	defer adapter.release()
+
+	factory, err := adapter.object("GetParent(IDXGIFactory2)", 6, unsafe.Pointer(&iidIDXGIFactory2))
+	if err != nil {
+		return err
+	}
+	defer factory.release()
+
+	r.resizeMu.Lock()
+	w, h := r.wantW, r.wantH
+	r.resized = false
+	r.resizeMu.Unlock()
+
+	desc := dxgiSwapChainDesc1{
+		Width:       w,
+		Height:      h,
+		Format:      87, // DXGI_FORMAT_B8G8R8A8_UNORM
+		SampleCount: 1,
+		BufferUsage: 0x20, // DXGI_USAGE_RENDER_TARGET_OUTPUT
+		BufferCount: 2,
+		Scaling:     0, // DXGI_SCALING_STRETCH
+		SwapEffect:  4, // DXGI_SWAP_EFFECT_FLIP_DISCARD
+		AlphaMode:   3, // DXGI_ALPHA_MODE_IGNORE
+	}
+	r.swapChain, err = factory.object("CreateSwapChainForHwnd", 15, r.dev, r.hwnd, unsafe.Pointer(&desc), 0, 0)
+	if err != nil {
+		return err
+	}
+	r.swapW, r.swapH = w, h
+
+	if err := r.createRTV(); err != nil {
+		return err
+	}
+	return r.initShaders()
+}
+
+func (r *winRenderer) createRTV() error {
+	if r.rtv != nil {
+		r.rtv.release()
+		r.rtv = nil
+	}
+	bb, err := r.swapChain.object("GetBuffer", 9, uint32(0), unsafe.Pointer(&iidID3D11Texture2))
+	if err != nil {
+		return err
+	}
+	defer bb.release()
+	r.rtv, err = r.dev.object("CreateRenderTargetView", 9, bb, 0)
+	return err
+}
+
+func compileHLSL(entry, target string) (*comObj, error) {
+	src := []byte(nv12HLSL)
+	ep := append([]byte(entry), 0)
+	tg := append([]byte(target), 0)
+	var blob, errBlob *comObj
+	hr, _, _ := procD3DCompile.Call(
+		uintptr(unsafe.Pointer(&src[0])),
+		uintptr(len(src)),
+		0, 0, 0,
+		uintptr(unsafe.Pointer(&ep[0])),
+		uintptr(unsafe.Pointer(&tg[0])),
+		0, 0,
+		uintptr(unsafe.Pointer(&blob)),
+		uintptr(unsafe.Pointer(&errBlob)),
+	)
+	if errBlob != nil {
+		errBlob.release()
+	}
+	if err := checkHR("D3DCompile("+entry+")", hr); err != nil {
+		return nil, err
+	}
+	return blob, nil
+}
+
+func (r *winRenderer) initShaders() error {
+	vsBlob, err := compileHLSL("VSMain", "vs_5_0")
+	if err != nil {
+		return err
+	}
+	defer vsBlob.release()
+	vsPtr := vsBlob.call(3)
+	vsLen := vsBlob.call(4)
+	r.vs, err = r.dev.object("CreateVertexShader", 12, vsPtr, vsLen, 0)
+	if err != nil {
+		return err
+	}
+
+	psBlob, err := compileHLSL("PSMain", "ps_5_0")
+	if err != nil {
+		return err
+	}
+	defer psBlob.release()
+	psPtr := psBlob.call(3)
+	psLen := psBlob.call(4)
+	r.ps, err = r.dev.object("CreatePixelShader", 15, psPtr, psLen, 0)
+	if err != nil {
+		return err
+	}
+
+	sampDesc := d3d11SamplerDesc{
+		Filter:         0x15, // MIN_MAG_MIP_LINEAR
+		AddressU:       3,    // CLAMP
+		AddressV:       3,
+		AddressW:       3,
+		MaxAnisotropy:  1,
+		ComparisonFunc: 1,
+		MaxLOD:         3.402823466e+38,
+	}
+	r.sampler, err = r.dev.object("CreateSamplerState", 23, unsafe.Pointer(&sampDesc))
+	if err != nil {
+		return err
+	}
+
+	cbDesc := d3d11BufferDesc{
+		ByteWidth: 16,
+		Usage:     0,
+		BindFlags: 4, // D3D11_BIND_CONSTANT_BUFFER
+	}
+	r.cbuf, err = r.dev.object("CreateBuffer", 3, unsafe.Pointer(&cbDesc), 0)
+	return err
+}
+
+func (r *winRenderer) applyPendingResize() bool {
+	r.resizeMu.Lock()
+	if !r.resized {
+		r.resizeMu.Unlock()
+		return false
+	}
+	w, h := r.wantW, r.wantH
+	r.resized = false
+	r.resizeMu.Unlock()
+
+	if w == 0 || h == 0 || (w == r.swapW && h == r.swapH) || r.swapChain == nil {
+		return false
+	}
+	if r.rtv != nil {
+		r.rtv.release()
+		r.rtv = nil
+	}
+	// Unbind RTVs before ResizeBuffers.
+	var nullRTV uintptr
+	r.dc.call(33, 1, unsafe.Pointer(&nullRTV), 0)
+	if err := r.swapChain.invoke("ResizeBuffers", 13, uint32(2), w, h, uint32(87), uint32(0)); err != nil {
+		return false
+	}
+	if err := r.createRTV(); err != nil {
+		return false
+	}
+	r.swapW, r.swapH = w, h
+	return true
+}
+
+func (r *winRenderer) ensureNV12Texture(w, h uint32) error {
+	if r.nv12Tex != nil && r.nv12W == w && r.nv12H == h {
+		return nil
+	}
+	r.releaseNV12()
+	desc := d3d11Texture2DDesc{
+		Width:       w,
+		Height:      h,
+		MipLevels:   1,
+		ArraySize:   1,
+		Format:      103, // DXGI_FORMAT_NV12
+		SampleCount: 1,
+		Usage:       0, // DEFAULT
+		BindFlags:   8, // SHADER_RESOURCE
+	}
+	var err error
+	r.nv12Tex, err = r.dev.object("CreateTexture2D(NV12)", 5, unsafe.Pointer(&desc), 0)
+	if err != nil {
+		return err
+	}
+	yDesc := d3d11SRVDesc{Format: 61, ViewDimension: 4, MipLevels: 1}  // R8_UNORM
+	uvDesc := d3d11SRVDesc{Format: 49, ViewDimension: 4, MipLevels: 1} // R8G8_UNORM
+	r.srvY, err = r.dev.object("CreateSRV(Y)", 7, r.nv12Tex, unsafe.Pointer(&yDesc))
+	if err != nil {
+		r.releaseNV12()
+		return err
+	}
+	r.srvUV, err = r.dev.object("CreateSRV(UV)", 7, r.nv12Tex, unsafe.Pointer(&uvDesc))
+	if err != nil {
+		r.releaseNV12()
+		return err
+	}
+	r.nv12W, r.nv12H = w, h
+	if r.visW == 0 || r.visW > w {
+		r.visW = w
+	}
+	if r.visH == 0 || r.visH > h {
+		r.visH = h
+	}
+	return nil
+}
+
+func (r *winRenderer) clearBlack() {
+	if r.rtv == nil || r.swapChain == nil {
+		return
+	}
+	bg := [4]float32{0.027, 0.035, 0.055, 1.0}
+	r.dc.call(50, r.rtv, unsafe.Pointer(&bg[0]))
+	r.swapChain.call(8, 0, 0)
+}
+
+func (r *winRenderer) drawNV12() {
+	srvY, srvUV := r.srvY, r.srvUV
+	texW, texH := r.nv12W, r.nv12H
+	if r.useSW {
+		srvY, srvUV = r.swSrvY, r.swSrvUV
+		texW, texH = r.swW, r.swH
+	}
+	if r.rtv == nil || srvY == nil || srvUV == nil || texW == 0 || texH == 0 || r.swapW == 0 || r.swapH == 0 {
+		return
+	}
+	bg := [4]float32{0.027, 0.035, 0.055, 1.0}
+	r.dc.call(50, r.rtv, unsafe.Pointer(&bg[0]))
+
+	rtvs := [1]*comObj{r.rtv}
+	r.dc.call(33, 1, unsafe.Pointer(&rtvs[0]), 0)
+
+	rot := int(r.rotation.Load())
+	swap := rot == 90 || rot == 270
+	visW := float64(r.visW)
+	visH := float64(r.visH)
+	if visW <= 0 || visW > float64(texW) {
+		visW = float64(texW)
+	}
+	if visH <= 0 || visH > float64(texH) {
+		visH = float64(texH)
+	}
+	dispW, dispH := visW, visH
+	if swap {
+		dispW, dispH = visH, visW
+	}
+	vp := d3d11Viewport{Width: float32(r.swapW), Height: float32(r.swapH), MaxDepth: 1.0}
+	if dispW > 0 && dispH > 0 {
+		viewRatio := float64(r.swapW) / float64(r.swapH)
+		vidRatio := dispW / dispH
+		if viewRatio > vidRatio {
+			w := float64(r.swapH) * vidRatio
+			vp.TopLeftX = float32((float64(r.swapW) - w) * 0.5)
+			vp.Width = float32(w)
+		} else {
+			h := float64(r.swapW) / vidRatio
+			vp.TopLeftY = float32((float64(r.swapH) - h) * 0.5)
+			vp.Height = float32(h)
+		}
+	}
+	r.dc.call(44, 1, unsafe.Pointer(&vp))
+
+	params := shaderParams{
+		UVScaleX:  float32(visW / float64(texW)),
+		UVScaleY:  float32(visH / float64(texH)),
+		Rotation:  float32(rot / 90),
+		ColorMode: r.colorMode,
+	}
+	r.dc.call(48, r.cbuf, 0, 0, unsafe.Pointer(&params), 0, 0)
+
+	srvs := [2]*comObj{srvY, srvUV}
+	samps := [1]*comObj{r.sampler}
+	cbs := [1]*comObj{r.cbuf}
+	r.dc.call(17, 0)                               // IASetInputLayout(nil)
+	r.dc.call(24, 4)                               // PRIMITIVE_TOPOLOGY_TRIANGLELIST
+	r.dc.call(11, r.vs, 0, 0)                      // VSSetShader
+	r.dc.call(9, r.ps, 0, 0)                       // PSSetShader
+	r.dc.call(16, 0, 1, unsafe.Pointer(&cbs[0]))   // PSSetConstantBuffers
+	r.dc.call(8, 0, 2, unsafe.Pointer(&srvs[0]))   // PSSetShaderResources
+	r.dc.call(10, 0, 1, unsafe.Pointer(&samps[0])) // PSSetSamplers
+	r.dc.call(13, 3, 0)                            // Draw fullscreen triangle
+
+	// Unbind SRVs so the NV12 texture can be safely updated on the next frame.
+	var nullSRVs [2]uintptr
+	r.dc.call(8, 0, 2, unsafe.Pointer(&nullSRVs[0]))
+
+	r.swapChain.call(8, 0, 0)
+	if r.sess != nil {
+		r.sess.presented()
+	}
+}
+
+func (r *winRenderer) ensureSWTextures(w, h uint32) error {
+	if r.swTexY != nil && r.swTexUV != nil && r.swW == w && r.swH == h {
+		return nil
+	}
+	r.releaseSW()
+	yDesc := d3d11Texture2DDesc{
+		Width: w, Height: h, MipLevels: 1, ArraySize: 1,
+		Format: 61, SampleCount: 1, Usage: 2, BindFlags: 8, CPUAccessFlags: 0x10000, // DYNAMIC | SRV | WRITE
+	}
+	uvDesc := d3d11Texture2DDesc{
+		Width: w / 2, Height: h / 2, MipLevels: 1, ArraySize: 1,
+		Format: 49, SampleCount: 1, Usage: 2, BindFlags: 8, CPUAccessFlags: 0x10000,
+	}
+	var err error
+	r.swTexY, err = r.dev.object("CreateTexture2D(SW_Y)", 5, unsafe.Pointer(&yDesc), 0)
+	if err != nil {
+		return err
+	}
+	r.swTexUV, err = r.dev.object("CreateTexture2D(SW_UV)", 5, unsafe.Pointer(&uvDesc), 0)
+	if err != nil {
+		r.releaseSW()
+		return err
+	}
+	ySRV := d3d11SRVDesc{Format: 61, ViewDimension: 4, MipLevels: 1}
+	uvSRV := d3d11SRVDesc{Format: 49, ViewDimension: 4, MipLevels: 1}
+	r.swSrvY, err = r.dev.object("CreateSRV(SW_Y)", 7, r.swTexY, unsafe.Pointer(&ySRV))
+	if err != nil {
+		r.releaseSW()
+		return err
+	}
+	r.swSrvUV, err = r.dev.object("CreateSRV(SW_UV)", 7, r.swTexUV, unsafe.Pointer(&uvSRV))
+	if err != nil {
+		r.releaseSW()
+		return err
+	}
+	r.swW, r.swH = w, h
+	return nil
+}
+
+func (r *winRenderer) releaseSW() {
+	if r.swSrvY != nil {
+		r.swSrvY.release()
+		r.swSrvY = nil
+	}
+	if r.swSrvUV != nil {
+		r.swSrvUV.release()
+		r.swSrvUV = nil
+	}
+	if r.swTexY != nil {
+		r.swTexY.release()
+		r.swTexY = nil
+	}
+	if r.swTexUV != nil {
+		r.swTexUV.release()
+		r.swTexUV = nil
+	}
+}
+
+func (r *winRenderer) releaseNV12() {
+	if r.srvY != nil {
+		r.srvY.release()
+		r.srvY = nil
+	}
+	if r.srvUV != nil {
+		r.srvUV.release()
+		r.srvUV = nil
+	}
+	if r.nv12Tex != nil {
+		r.nv12Tex.release()
+		r.nv12Tex = nil
+	}
+}
+
+func (r *winRenderer) releaseAll() {
+	r.releaseMFT()
+	r.releaseNV12()
+	r.releaseSW()
+	if r.cbuf != nil {
+		r.cbuf.release()
+		r.cbuf = nil
+	}
+	if r.sampler != nil {
+		r.sampler.release()
+		r.sampler = nil
+	}
+	if r.ps != nil {
+		r.ps.release()
+		r.ps = nil
+	}
+	if r.vs != nil {
+		r.vs.release()
+		r.vs = nil
+	}
+	if r.rtv != nil {
+		r.rtv.release()
+		r.rtv = nil
+	}
+	if r.swapChain != nil {
+		r.swapChain.release()
+		r.swapChain = nil
+	}
+	if r.dxgiMgr != nil {
+		r.dxgiMgr.release()
+		r.dxgiMgr = nil
+	}
+	if r.dc != nil {
+		r.dc.release()
+		r.dc = nil
+	}
+	if r.dev != nil {
+		r.dev.release()
+		r.dev = nil
+	}
+}

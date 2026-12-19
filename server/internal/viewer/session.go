@@ -493,6 +493,8 @@ func (s *Session) handleControlText(raw []byte) {
 		Type    string `json:"type"`
 		Status  string `json:"status"`
 		Error   string `json:"error"`
+		OK      bool   `json:"ok"`
+		Path    string `json:"path"`
 		Shape   string `json:"shape"`
 		PNG     string `json:"png"`
 		HotX    int    `json:"hot_x"`
@@ -594,6 +596,18 @@ func (s *Session) handleControlText(raw []byte) {
 	if pkt.Type == "host.status" && pkt.Status == "ok" && strings.Contains(pkt.Error, "跳过") {
 		if s.cb.OnStatus != nil {
 			s.cb.OnStatus("H.265 编码未启用，已回退: " + pkt.Error)
+		}
+		return
+	}
+	if pkt.Type == "file.ack" {
+		if pkt.OK {
+			msg := "文件已发送至远端 Downloads/XDesk"
+			if pkt.Path != "" {
+				msg = "已发送至远端: " + pkt.Path
+			}
+			s.notifyTransientStatus(msg, 3*time.Second)
+		} else if pkt.Error != "" {
+			s.notifyTransientStatus("文件传输失败: "+pkt.Error, 3*time.Second)
 		}
 		return
 	}

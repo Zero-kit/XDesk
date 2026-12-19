@@ -100,6 +100,61 @@ jobs:
           npm ci
           npm run build
 
+      - name: Generate Windows icon & version resources (.syso)
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          $windres = Get-Command windres -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $windres) {
+            foreach ($cand in @("C:\msys64\mingw64\bin\windres.exe", "C:\mingw64\bin\windres.exe", "C:\ProgramData\chocolatey\bin\windres.exe")) {
+              if (Test-Path $cand) { $windres = $cand; break }
+            }
+          }
+          if (-not $windres) {
+            Write-Warning "windres not found; skipping Windows .syso icon/version resource generation"
+            exit 0
+          }
+          $ver = (Get-Content "client/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
+          $parts = $ver.Split('.')
+          $vComma = "$($parts[0]),$($parts[1]),$($parts[2]),0"
+          $iconPath = (Resolve-Path "client/src-tauri/icons/icon.ico").Path.Replace('\', '/')
+
+          $targets = @(
+            @{ dir = "server/cmd/xdesk-host"; desc = "XDesk Remote Host"; orig = "xdesk-host.exe" },
+            @{ dir = "server/cmd/xdesk-viewer"; desc = "XDesk Remote Viewer"; orig = "xdesk-viewer.exe" }
+          )
+          foreach ($t in $targets) {
+            $rcPath = Join-Path $t.dir "rsrc.rc"
+            $sysoPath = Join-Path $t.dir "rsrc_windows_amd64.syso"
+            $rcLines = @(
+              "1 ICON ""$iconPath""",
+              "",
+              "1 VERSIONINFO",
+              "FILEVERSION $vComma",
+              "PRODUCTVERSION $vComma",
+              "BEGIN",
+              "  BLOCK ""StringFileInfo""",
+              "  BEGIN",
+              "    BLOCK ""040904B0""",
+              "    BEGIN",
+              "      VALUE ""FileDescription"", ""$($t.desc)""",
+              "      VALUE ""ProductName"", ""XDesk""",
+              "      VALUE ""FileVersion"", ""$ver""",
+              "      VALUE ""ProductVersion"", ""$ver""",
+              "      VALUE ""OriginalFilename"", ""$($t.orig)""",
+              "    END",
+              "  END",
+              "  BLOCK ""VarFileInfo""",
+              "  BEGIN",
+              "    VALUE ""Translation"", 0x0409, 0x04B0",
+              "  END",
+              "END"
+            )
+            Set-Content -Path $rcPath -Value ($rcLines -join "`r`n") -Encoding ASCII
+            & $windres --target=pe-x86-64 -i $rcPath -o $sysoPath
+            Remove-Item $rcPath -Force
+          }
+
       - name: Build native xdesk-host sidecar
         working-directory: server
         env:
@@ -115,7 +170,7 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "1"
-        run: go build -ldflags="-s -w" -o "../client/src-tauri/xdesk-viewer" ./cmd/xdesk-viewer
+        run: go build -ldflags="-s -w -extldflags '-Wl,-sectcreate,__TEXT,__info_plist,$(pwd)/cmd/xdesk-viewer/Info.plist'" -o "../client/src-tauri/xdesk-viewer" ./cmd/xdesk-viewer
 
       - name: Build native xdesk-viewer sidecar (Windows)
         if: matrix.target == 'windows'

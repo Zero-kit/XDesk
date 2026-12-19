@@ -94,7 +94,7 @@ type activeDownload struct {
 }
 
 // FileManager hosts a loopback-only HTTP API + embedded dual-pane UI so native
-// viewers on macOS and Windows get a standalone UU-Remote-style file transfer window.
+// viewers on macOS and Windows get a standalone dual-pane file transfer window.
 type FileManager struct {
 	sess   *Session
 	token  string

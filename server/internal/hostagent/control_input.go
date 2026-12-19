@@ -11,12 +11,28 @@ import (
 	"xdesk/server/internal/stream"
 )
 
+const maxHostCursorCache = 64
+
+func touchCursorLRU(order []string, hash string) ([]string, bool) {
+	for i, h := range order {
+		if h == hash {
+			order = append(append(order[:i], order[i+1:]...), hash)
+			return order, true
+		}
+	}
+	if len(order) >= maxHostCursorCache {
+		order = order[1:]
+	}
+	return append(order, hash), false
+}
+
 func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 	detector := NewSmartMouseDetector(24)
 	ticker := time.NewTicker(8 * time.Millisecond)
 	defer ticker.Stop()
 	lastShape := ""
 	lastImgHash := ""
+	var sentHashes []string
 	var lastImgSent time.Time
 
 	for {
@@ -24,10 +40,14 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
+			nowMs := now.UnixMilli()
 			sample := SampleCursor()
 			lastKey := ps.lastKeyMs.Load()
-			sample.RecentlyTyped = lastKey > 0 && now.UnixMilli()-lastKey < 1500
-			next, changed := detector.Evaluate(sample, now.UnixMilli())
+			sample.RecentlyTyped = lastKey > 0 && nowMs-lastKey < 1500
+			lastMenu := ps.lastMenuKeyMs.Load()
+			sample.MenuKeyFastUnlock = lastMenu > 0 && nowMs-lastMenu < 300
+			sample.PrivacyActive = IsPrivacyBlackoutActive()
+			next, changed := detector.Evaluate(sample, nowMs)
 			if changed {
 				payload, _ := json.Marshal(map[string]any{
 					"type":   "cursor.state",
@@ -47,7 +67,19 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 				a.sendCtrlJSON(ps, payload)
 			}
 			if img, ok := CaptureCursorImage(); ok && !img.Empty && img.Hash != "" && img.Hash != lastImgHash {
-				if time.Since(lastImgSent) >= 80*time.Millisecond {
+				var hit bool
+				sentHashes, hit = touchCursorLRU(sentHashes, img.Hash)
+				if hit {
+					lastImgHash = img.Hash
+					payload, _ := json.Marshal(map[string]any{
+						"type":   "cursor.image",
+						"hash":   img.Hash,
+						"cached": true,
+						"hot_x":  img.HotX,
+						"hot_y":  img.HotY,
+					})
+					a.sendCtrlJSON(ps, payload)
+				} else if time.Since(lastImgSent) >= 60*time.Millisecond {
 					lastImgHash = img.Hash
 					lastImgSent = time.Now()
 					payload, _ := json.Marshal(map[string]any{
@@ -60,6 +92,9 @@ func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
 						"hash":  img.Hash,
 					})
 					a.sendCtrlJSON(ps, payload)
+				} else {
+					// Rate-limited miss: remove from sentHashes so the next tick sends the full PNG.
+					sentHashes = sentHashes[:len(sentHashes)-1]
 				}
 			}
 		}

@@ -25,7 +25,7 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-const Version = "0.3.13"
+const Version = "0.3.14"
 
 type Config struct {
 	ServerURL            string
@@ -104,6 +104,7 @@ type peerSession struct {
 	fsCancelMu        sync.Mutex
 	fsCancels         map[string]context.CancelFunc
 	lastKeyMs         atomic.Int64
+	lastMenuKeyMs     atomic.Int64
 }
 
 // State belongs to one capture generation. A late callback from a stopped

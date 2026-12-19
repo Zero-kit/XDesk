@@ -103,8 +103,9 @@ const (
 	mouseEventXDown      = 0x0080
 	mouseEventXUp        = 0x0100
 	mouseEventWheel      = 0x0800
-	mouseEventHWheel     = 0x1000
-	mouseEventAbsolute   = 0x8000
+	mouseEventHWheel         = 0x1000
+	mouseEventMoveNoCoalesce = 0x2000
+	mouseEventAbsolute       = 0x8000
 	xButton1             = 0x0001
 	xButton2             = 0x0002
 	keyeventfExtendedKey = 0x0001
@@ -302,7 +303,7 @@ func InjectMouseRelative(dx, dy int) {
 		Mi: mouseInput{
 			Dx:      int32(dx),
 			Dy:      int32(dy),
-			DwFlags: mouseEventMove,
+			DwFlags: mouseEventMove | mouseEventMoveNoCoalesce,
 		},
 	}
 	withInputDesktop(func() {

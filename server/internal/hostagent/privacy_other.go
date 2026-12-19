@@ -20,6 +20,12 @@ func SleepSystem() error {
 	return exec.Command("systemctl", "suspend").Start()
 }
 
+func IsPrivacyBlackoutActive() bool {
+	privacyMu.Lock()
+	defer privacyMu.Unlock()
+	return privacyActive
+}
+
 func SetPrivacyBlackout(on bool) {
 	privacyMu.Lock()
 	defer privacyMu.Unlock()

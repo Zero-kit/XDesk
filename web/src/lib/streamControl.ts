@@ -33,6 +33,7 @@ export interface StreamControlPacket {
   locked?: boolean;
   shape?: string;
   png?: string;
+  cached?: boolean;
   hot_x?: number;
   hot_y?: number;
   x?: number;
@@ -129,12 +130,19 @@ export async function dispatchControlMessage(
       if (pkt.shape !== "default") {
         ctx.setRemoteCursorCSS("");
       }
-    } else if (pkt.type === "cursor.image" && typeof pkt.png === "string") {
-      if (!pkt.png) {
+    } else if (pkt.type === "cursor.image") {
+      const cacheKey = pkt.hash || "";
+      if (pkt.cached && cacheKey) {
+        const hit = ctx.cursorCacheRef.current.get(cacheKey);
+        if (hit) {
+          ctx.setRemoteCursorCSS(hit);
+        }
+        return;
+      }
+      if (typeof pkt.png !== "string" || !pkt.png) {
         ctx.setRemoteCursorCSS("");
         return;
       }
-      const cacheKey = pkt.hash || "";
       if (cacheKey && ctx.cursorCacheRef.current.has(cacheKey)) {
         ctx.setRemoteCursorCSS(ctx.cursorCacheRef.current.get(cacheKey) || "");
         return;

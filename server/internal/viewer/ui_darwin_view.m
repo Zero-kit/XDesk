@@ -114,6 +114,11 @@ static NSCursor *xdeskInvisibleCursor(void) {
     return self.remoteCursorMode ? xdeskInvisibleCursor() : (self.remoteCursor ?: [NSCursor arrowCursor]);
 }
 
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    [self addCursorRect:self.bounds cursor:[self effectiveVideoCursor]];
+}
+
 - (void)mouseEntered:(NSEvent *)event {
     self.pointerInside = YES;
     [[self effectiveVideoCursor] set];
@@ -277,14 +282,23 @@ static NSCursor *xdeskInvisibleCursor(void) {
 }
 
 - (void)mouseDragged:(NSEvent *)event {
+    if (!self.cursorLocked) {
+        [[self effectiveVideoCursor] set];
+    }
     [self dispatchMoveEvent:event];
 }
 
 - (void)rightMouseDragged:(NSEvent *)event {
+    if (!self.cursorLocked) {
+        [[self effectiveVideoCursor] set];
+    }
     [self dispatchMoveEvent:event];
 }
 
 - (void)otherMouseDragged:(NSEvent *)event {
+    if (!self.cursorLocked) {
+        [[self effectiveVideoCursor] set];
+    }
     [self dispatchMoveEvent:event];
 }
 
@@ -294,6 +308,9 @@ static NSCursor *xdeskInvisibleCursor(void) {
     }
     [self.window makeKeyAndOrderFront:nil];
     [self.window makeFirstResponder:self];
+    if (!self.cursorLocked) {
+        [[self effectiveVideoCursor] set];
+    }
     [self dispatchButton:0 down:1 event:event];
 }
 
@@ -307,6 +324,9 @@ static NSCursor *xdeskInvisibleCursor(void) {
     }
     [self.window makeKeyAndOrderFront:nil];
     [self.window makeFirstResponder:self];
+    if (!self.cursorLocked) {
+        [[self effectiveVideoCursor] set];
+    }
     [self dispatchButton:2 down:1 event:event];
 }
 
@@ -316,6 +336,9 @@ static NSCursor *xdeskInvisibleCursor(void) {
 
 - (void)otherMouseDown:(NSEvent *)event {
     [self.window makeFirstResponder:self];
+    if (!self.cursorLocked) {
+        [[self effectiveVideoCursor] set];
+    }
     int btn = (event.buttonNumber == 3) ? 3 : (event.buttonNumber == 4 ? 4 : 1);
     [self dispatchButton:btn down:1 event:event];
 }

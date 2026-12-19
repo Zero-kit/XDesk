@@ -214,8 +214,31 @@
     }
 }
 
+- (void)layoutStatusBanner {
+    if (!self.statusBanner || !self.videoView) return;
+    NSRect vb = self.videoView.bounds;
+    CGFloat bw = MIN(500.0, MAX(280.0, vb.size.width - 48.0));
+    CGFloat bh = 38.0;
+    CGFloat bx = floor((vb.size.width - bw) / 2.0);
+    CGFloat by = floor((vb.size.height - bh) / 2.0);
+    self.statusBanner.frame = NSMakeRect(bx, by, bw, bh);
+    if (self.statusLabel) {
+        self.statusLabel.frame = NSMakeRect(12.0, 9.0, MAX(40.0, bw - 24.0), 20.0);
+    }
+}
+
 - (void)windowDidResize:(NSNotification *)notification {
     [self layoutHudPill];
+    [self layoutStatusBanner];
+    if (self.window && self.videoView) {
+        [self.window invalidateCursorRectsForView:self.videoView];
+    }
+}
+
+- (void)windowDidMove:(NSNotification *)notification {
+    if (self.window && self.videoView) {
+        [self.window invalidateCursorRectsForView:self.videoView];
+    }
 }
 
 - (void)windowWillEnterFullScreen:(NSNotification *)notification {
@@ -228,6 +251,7 @@
     }
     xdeskViewerNotifyStatus((char *)"已进入全屏 · 按 ⌃⌘F 或移至顶部退出");
     [self layoutHudPill];
+    [self layoutStatusBanner];
 }
 
 - (void)windowWillExitFullScreen:(NSNotification *)notification {
@@ -239,6 +263,7 @@
         [self applyTitleBarTheme];
     }
     [self layoutHudPill];
+    [self layoutStatusBanner];
 }
 
 - (void)windowDidBecomeKey:(NSNotification *)notification {
@@ -353,6 +378,9 @@
         self.remoteCursorMenuItem.state = next ? NSControlStateValueOn : NSControlStateValueOff;
     }
     xdeskViewerOnRemoteCursor(next ? 1 : 0);
+    if (self.window) {
+        [self.window invalidateCursorRectsForView:self.videoView];
+    }
     if (!self.videoView.cursorLocked && self.videoView.pointerInside && self.window) {
         [[self.videoView effectiveVideoCursor] set];
     }
@@ -862,7 +890,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         gController.videoView = videoView;
         [rootView addSubview:videoView];
 
-        // Custom integrated 40px titlebar (UU layout + XDesk Web zinc palette)
+        // Custom integrated 40px titlebar (compact layout + XDesk Web zinc palette)
         XDeskTitleBar *titleBar = [[XDeskTitleBar alloc] initWithFrame:NSMakeRect(0, rect.size.height - titleBarH, rect.size.width, titleBarH)];
         titleBar.wantsLayer = YES;
         titleBar.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
@@ -1019,7 +1047,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         for (NSButton *button in gController.fpsButtons) button.toolTip = @"等待主机确认";
 
         // Click-through centered status banner (hidden once frames arrive)
-        XDeskPassthroughBox *banner = [[XDeskPassthroughBox alloc] initWithFrame:NSMakeRect(390, 380, 500, 38)];
+        XDeskPassthroughBox *banner = [[XDeskPassthroughBox alloc] initWithFrame:NSMakeRect(0, 0, 500, 38)];
         banner.wantsLayer = YES;
         CGColorRef banBg = CGColorCreateGenericRGB(0.094, 0.094, 0.106, 0.94); // #18181B
         CGColorRef banBd = CGColorCreateGenericRGB(0.247, 0.247, 0.275, 1.0); // #3F3F46
@@ -1033,11 +1061,11 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
 
         NSTextField *stLabel = makeHudTextField(@"等待视频流…", 12.5, [NSColor colorWithSRGBRed:0.980 green:0.980 blue:0.980 alpha:1.0]);
         stLabel.alignment = NSTextAlignmentCenter;
-        stLabel.frame = NSMakeRect(12, 9, 476, 20);
         [banner addSubview:stLabel];
         [videoView addSubview:banner];
         gController.statusBanner = banner;
         gController.statusLabel = stLabel;
+        [gController layoutStatusBanner];
 
         XDeskMetricsCardView *metricsBox = [[XDeskMetricsCardView alloc] initWithFrame:NSMakeRect(14, videoView.bounds.size.height - 210, 326, 196)];
         metricsBox.autoresizingMask = NSViewMaxXMargin | NSViewMinYMargin;
@@ -1075,6 +1103,7 @@ void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {
                     [gController layoutHudPill];
                     gController.statusDot.layer.backgroundColor = [NSColor colorWithSRGBRed:0.443 green:0.443 blue:0.478 alpha:1.0].CGColor;
                     gController.statusLabel.stringValue = stStr;
+                    [gController layoutStatusBanner];
                     gController.statusBanner.hidden = NO;
                 }
             }

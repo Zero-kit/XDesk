@@ -15,12 +15,14 @@ type CursorSample struct {
 	CenterWarpDetected bool
 	TransparentCursor  bool
 	RecentlyTyped      bool
+	MenuKeyFastUnlock  bool
+	PrivacyActive      bool
 	X                  int
 	Y                  int
 }
 
 // SmartMouseDetector implements asymmetric debounce (0ms lock, ~40ms unlock)
-// to mirror UU GameViewer's seamless FPS 3D camera <-> UI menu switching.
+// for seamless FPS 3D camera <-> UI menu switching.
 type SmartMouseDetector struct {
 	unlockDebounceMs  int64
 	locked            bool
@@ -43,6 +45,13 @@ func (d *SmartMouseDetector) CurrentState() CursorLockState {
 
 // Evaluate processes a sample at timestamp nowMs and returns (nextState, changed).
 func (d *SmartMouseDetector) Evaluate(s CursorSample, nowMs int64) (CursorLockState, bool) {
+	// While local privacy blackout is active, ignore bare hidden-cursor glitches
+	// unless an explicit 3D lock signal (tiny clip or center warp) is observed.
+	if s.PrivacyActive && !s.ClippedTinyRect && !s.CenterWarpDetected {
+		s.CursorShowing = true
+		s.TransparentCursor = false
+	}
+
 	// Strong signals always lock immediately (even while typing or stationary).
 	// A hidden cursor clipped to a game window is also a definitive 3D lock signal.
 	strongLock := s.ClippedTinyRect || s.CenterWarpDetected || s.TransparentCursor || (!s.CursorShowing && s.ClippedWindow)
@@ -71,6 +80,16 @@ func (d *SmartMouseDetector) Evaluate(s CursorSample, nowMs int64) (CursorLockSt
 		d.lastY = s.Y
 		d.hasLastPos = true
 		return CursorLockState{Locked: false, X: s.X, Y: s.Y}, false
+	}
+
+	// Fast-path 0ms unlock when the user just pressed a menu key (Esc/Tab/Alt/M/I)
+	// and the cursor reappeared.
+	if s.MenuKeyFastUnlock {
+		d.locked = false
+		d.hasUnlockCand = false
+		d.lastX = s.X
+		d.lastY = s.Y
+		return CursorLockState{Locked: false, X: s.X, Y: s.Y}, true
 	}
 
 	if !d.hasUnlockCand {

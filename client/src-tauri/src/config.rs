@@ -83,14 +83,21 @@ pub fn save_host_config(cfg: &HostConfig) -> Result<(), String> {
     fs::write(path, json).map_err(|e| e.to_string())
 }
 
+pub fn is_silent_launch() -> bool {
+    std::env::args()
+        .skip(1)
+        .any(|a| a == "--autostart" || a == "--silent" || a == "--minimized")
+}
+
 pub fn apply_auto_start(enabled: bool) {
     #[cfg(target_os = "macos")]
     {
         let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
             return;
         };
+        const APP_IDENTIFIER: &str = "io.xdesk.client";
         let plist_dir = home.join("Library").join("LaunchAgents");
-        let plist_path = plist_dir.join("io.xdesk.client.plist");
+        let plist_path = plist_dir.join(format!("{APP_IDENTIFIER}.plist"));
         if !enabled {
             let _ = fs::remove_file(plist_path);
             return;
@@ -110,16 +117,16 @@ pub fn apply_auto_start(enabled: bool) {
 <plist version=\"1.0\">\n\
 <dict>\n\
   <key>Label</key>\n\
-  <string>io.xdesk.client</string>\n\
+  <string>{APP_IDENTIFIER}</string>\n\
   <key>ProgramArguments</key>\n\
   <array>\n\
-    <string>{}</string>\n\
+    <string>{escaped}</string>\n\
+    <string>--autostart</string>\n\
   </array>\n\
   <key>RunAtLoad</key>\n\
   <true/>\n\
 </dict>\n\
-</plist>\n",
-            escaped
+</plist>\n"
         );
         let _ = fs::write(plist_path, plist);
     }
@@ -140,7 +147,7 @@ pub fn apply_auto_start(enabled: bool) {
 
         if enabled {
             if let Ok(exe) = std::env::current_exe() {
-                let tr = format!("\"{}\"", exe.to_string_lossy());
+                let tr = format!("\"{}\" --autostart", exe.to_string_lossy());
                 let _ = Command::new("schtasks")
                     .args([
                         "/Create",
@@ -187,7 +194,7 @@ pub fn apply_auto_start(enabled: bool) {
             "[Desktop Entry]\n\
 Type=Application\n\
 Name=XDesk\n\
-Exec=\"{}\"\n\
+Exec=\"{}\" --autostart\n\
 Terminal=false\n\
 X-GNOME-Autostart-enabled=true\n",
             exe.to_string_lossy()

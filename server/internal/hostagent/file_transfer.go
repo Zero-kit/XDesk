@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"xdesk/server/internal/stream"
 )
 
 const (
-	maxTransferFileBytes = 512 * 1024 * 1024 // 512 MiB (streamed directly to disk)
+	maxTransferFileBytes = stream.MaxTransferFileBytes
 	transferChunkAlign   = 32 * 1024
 )
 

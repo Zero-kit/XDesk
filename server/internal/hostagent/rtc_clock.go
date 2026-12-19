@@ -60,16 +60,22 @@ func newRTCWriter(audio bool) (*rtcWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &rtcWriter{TrackLocalStaticRTP: track, clock: mediaClock{rate: rate}, packets: rtp.NewPacketizer(1200, 0, 0, payloader, rtp.NewRandomSequencer(), rate)}, nil
+	return &rtcWriter{TrackLocalStaticRTP: track, clock: mediaClock{rate: rate}, packets: rtp.NewPacketizer(1024, 0, 0, payloader, rtp.NewRandomSequencer(), rate)}, nil
 }
 func (w *rtcWriter) WriteSample(s media.Sample) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.packets.SkipSamples(w.clock.advance(time.Now()))
 	packets := w.packets.Packetize(s.Data, 0)
-	for _, pkt := range packets {
+	// Pace large video bursts (e.g. 150-400 packet IDR frames on LAN) so back-to-back
+	// UDP writes don't overflow the OS socket ring buffer and trigger NACK/PLI stutter loops.
+	pace := w.clock.rate == 90000 && len(packets) > 20
+	for i, pkt := range packets {
 		if err := w.WriteRTP(pkt); err != nil {
 			return err
+		}
+		if pace && (i+1)%16 == 0 && i+1 < len(packets) {
+			time.Sleep(150 * time.Microsecond)
 		}
 	}
 	if len(packets) > 0 && w.sent != nil {

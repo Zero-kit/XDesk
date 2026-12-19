@@ -822,6 +822,16 @@ if (FRAMELESS) {
   document.getElementById("winClose").onclick = () => winPost("close");
 } else if (params.get("mac_inset") === "1" || (/Mac/i.test(navigator.platform || "") && window.webkit)) {
   document.body.classList.add("mac-inset");
+  const tb = document.getElementById("topbar");
+  tb.addEventListener("mousedown", (ev) => {
+    if (ev.button !== 0 || ev.detail >= 2) return;
+    if (ev.target.closest("button, input, a, .win-controls")) return;
+    window.webkit?.messageHandlers?.xdeskWindow?.postMessage("drag");
+  });
+  tb.addEventListener("dblclick", (ev) => {
+    if (ev.target.closest("button, input, a, .win-controls")) return;
+    window.webkit?.messageHandlers?.xdeskWindow?.postMessage("zoom");
+  });
 }
 
 const FOLDER_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';

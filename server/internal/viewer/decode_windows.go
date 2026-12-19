@@ -61,6 +61,7 @@ type winRenderer struct {
 	dxgiMgr   *comObj
 	vs        *comObj
 	ps        *comObj
+	psAYUV    *comObj
 	sampler   *comObj
 	cbuf      *comObj
 
@@ -69,6 +70,12 @@ type winRenderer struct {
 	srvUV     *comObj
 	nv12W     uint32
 	nv12H     uint32
+
+	ayuvTex   *comObj
+	srvAYUV   *comObj
+	ayuvW     uint32
+	ayuvH     uint32
+	useAYUV   bool
 
 	swTexY    *comObj
 	swTexUV   *comObj
@@ -467,6 +474,10 @@ func makeMFVideoType(isHEVC bool) (*comObj, error) {
 }
 
 func selectNV12Output(mft *comObj) error {
+	winUI.mu.Lock()
+	want444 := winUI.chroma444
+	winUI.mu.Unlock()
+	var nv12Fallback *comObj
 	for i := uint32(0); i < 32; i++ {
 		mt, err := mft.object("GetOutputAvailableType", 14, uint32(0), i)
 		if err != nil {
@@ -474,14 +485,32 @@ func selectNV12Output(mft *comObj) error {
 		}
 		var sub guid
 		hr := mt.call(10, unsafe.Pointer(&mfMtSubtype), unsafe.Pointer(&sub)) // GetGUID = slot 10
-		if int32(hr) >= 0 && sub == mfVideoFormatNV12 {
-			err = mft.invoke("SetOutputType(NV12)", 16, uint32(0), mt, uint32(0))
-			mt.release()
-			return err
+		if int32(hr) >= 0 {
+			if want444 && sub == mfVideoFormatAYUV {
+				if err := mft.invoke("SetOutputType(AYUV)", 16, uint32(0), mt, uint32(0)); err == nil {
+					mt.release()
+					if nv12Fallback != nil {
+						nv12Fallback.release()
+					}
+					return nil
+				}
+			}
+			if sub == mfVideoFormatNV12 && nv12Fallback == nil {
+				nv12Fallback = mt
+				if !want444 {
+					break
+				}
+				continue
+			}
 		}
 		mt.release()
 	}
-	return fmt.Errorf("decoder MFT does not expose NV12 output")
+	if nv12Fallback != nil {
+		err := mft.invoke("SetOutputType(NV12)", 16, uint32(0), nv12Fallback, uint32(0))
+		nv12Fallback.release()
+		return err
+	}
+	return fmt.Errorf("decoder MFT does not expose AYUV or NV12 output")
 }
 
 func (r *winRenderer) updateOutputDimensions(mft *comObj) {
@@ -716,11 +745,26 @@ func (r *winRenderer) presentSample(sample *comObj) {
 			_ = dxgiBuf.invoke("GetSubresourceIndex", 4, unsafe.Pointer(&subIdx))
 			var desc d3d11Texture2DDesc
 			tex.call(10, unsafe.Pointer(&desc))
+			if desc.Format == 100 && desc.Width > 0 && desc.Height > 0 {
+				if r.ensureAYUVTexture(desc.Width, desc.Height) == nil {
+					box := d3d11Box{Right: desc.Width, Bottom: desc.Height, Back: 1}
+					r.dc.call(46, r.ayuvTex, uint32(0), uint32(0), uint32(0), uint32(0), tex, subIdx, unsafe.Pointer(&box))
+					r.useSW = false
+					r.useAYUV = true
+					if r.presentedCount == 0 {
+						log.Printf("[viewer/win] first frame presented via D3D11 GPU AYUV 4:4:4 (%dx%d)", desc.Width, desc.Height)
+					}
+					r.presentedCount++
+					r.drawNV12()
+					return
+				}
+			}
 			if desc.Format == 103 && desc.Width > 0 && desc.Height > 0 {
 				if r.ensureNV12Texture(desc.Width, desc.Height) == nil {
 					box := d3d11Box{Right: desc.Width, Bottom: desc.Height, Back: 1}
 					r.dc.call(46, r.nv12Tex, uint32(0), uint32(0), uint32(0), uint32(0), tex, subIdx, unsafe.Pointer(&box))
 					r.useSW = false
+					r.useAYUV = false
 					if r.presentedCount == 0 {
 						log.Printf("[viewer/win] first frame presented via D3D11 GPU NV12 (%dx%d)", desc.Width, desc.Height)
 					}

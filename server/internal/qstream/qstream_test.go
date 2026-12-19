@@ -153,6 +153,41 @@ func TestAudioFragments(t *testing.T) {
 	}
 }
 
+func TestAudioFECSinglePacketLoss(t *testing.T) {
+	var a audioAssembler
+	frameA := []byte{0x11, 0x22, 0x33, 0x44, 0x55}
+	frameB := []byte{0xAA, 0xBB, 0xCC}
+	// Build XOR parity for baseSeq=10 (covers seq=10 and seq=11).
+	xor := make([]byte, len(frameA))
+	copy(xor, frameA)
+	for i := range frameB {
+		xor[i] ^= frameB[i]
+	}
+	fecPkt := []byte{MsgOpusFEC, 0, 0, 0, 10, 0, byte(len(frameA)), 0, byte(len(frameB))}
+	fecPkt = append(fecPkt, xor...)
+
+	// Case 1: seq=10 arrived, seq=11 dropped -> FEC recovers seq=11.
+	pktA := append([]byte{MsgOpus, 0, 0, 0, 10}, frameA...)
+	if s, got := a.accept(pktA); s != 10 || !bytes.Equal(got, frameA) {
+		t.Fatalf("unexpected frameA: seq=%d got=%x", s, got)
+	}
+	if s, got := a.accept(fecPkt); s != 11 || !bytes.Equal(got, frameB) {
+		t.Fatalf("expected FEC recovery of seq=11: seq=%d got=%x", s, got)
+	}
+
+	// Case 2: seq=12 dropped, seq=13 arrived -> FEC recovers seq=12.
+	var b audioAssembler
+	fecPkt2 := []byte{MsgOpusFEC, 0, 0, 0, 12, 0, byte(len(frameA)), 0, byte(len(frameB))}
+	fecPkt2 = append(fecPkt2, xor...)
+	pktB := append([]byte{MsgOpus, 0, 0, 0, 13}, frameB...)
+	if s, got := b.accept(pktB); s != 13 || !bytes.Equal(got, frameB) {
+		t.Fatalf("unexpected frameB: seq=%d got=%x", s, got)
+	}
+	if s, got := b.accept(fecPkt2); s != 12 || !bytes.Equal(got, frameA) {
+		t.Fatalf("expected FEC recovery of seq=12: seq=%d got=%x", s, got)
+	}
+}
+
 func TestVideoFrameBounds(t *testing.T) {
 	var buf bytes.Buffer
 	large := make([]byte, (8<<20)+1)

@@ -81,9 +81,9 @@ func Open(dbPath string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Single connection avoids SQLITE_BUSY under concurrent writes.
+	// Single connection + busy_timeout avoids SQLITE_BUSY under concurrent writes or external backups.
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;`); err != nil {
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;`); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -602,4 +602,41 @@ func (s *Store) ListAuditLogs(userID string, limit int) ([]AuditLog, error) {
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+// PruneExpiredSessions removes sessions inactive for more than maxAgeSec.
+func (s *Store) PruneExpiredSessions(maxAgeSec int64) (int64, error) {
+	if maxAgeSec <= 0 {
+		return 0, nil
+	}
+	cutoff := time.Now().Unix() - maxAgeSec
+	res, err := s.db.Exec(`DELETE FROM sessions WHERE last_seen_at < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// PruneAuditLogs removes audit entries older than maxAgeSec and caps total rows to maxRows.
+func (s *Store) PruneAuditLogs(maxAgeSec int64, maxRows int) (int64, error) {
+	var total int64
+	if maxAgeSec > 0 {
+		cutoff := time.Now().Unix() - maxAgeSec
+		if res, err := s.db.Exec(`DELETE FROM audit_logs WHERE created_at < ?`, cutoff); err == nil {
+			n, _ := res.RowsAffected()
+			total += n
+		} else {
+			return total, err
+		}
+	}
+	if maxRows > 0 {
+		res, err := s.db.Exec(`DELETE FROM audit_logs WHERE id NOT IN (SELECT id FROM audit_logs ORDER BY id DESC LIMIT ?)`, maxRows)
+		if err != nil {
+			return total, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
+	}
+	return total, nil
 }

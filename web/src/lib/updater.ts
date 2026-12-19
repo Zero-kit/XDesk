@@ -1,5 +1,6 @@
 import { invokeTauri, invokeTauriStrict, isTauriRuntime } from "./platform";
 
+export const GITHUB_REPO = "Zero-kit/XDesk";
 export const APP_VERSION = typeof __XDESK_VERSION__ === "string" ? __XDESK_VERSION__ : "0.1.0";
 export const APP_BUILD_TIME =
   typeof __XDESK_BUILD_TIME__ === "string" ? __XDESK_BUILD_TIME__ : "";
@@ -92,7 +93,7 @@ export async function checkForUpdates(currentVersionOverride?: string): Promise<
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 8000);
     try {
-      const res = await fetch("https://api.github.com/repos/Zero-kit/XDesk/releases/latest", {
+      const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
         headers: { Accept: "application/vnd.github+json" },
         cache: "no-store",
         signal: controller.signal,
@@ -110,7 +111,7 @@ export async function checkForUpdates(currentVersionOverride?: string): Promise<
   const currentVersion = normalizeVersion(currentVersionOverride || APP_VERSION);
   const latestVersion = normalizeVersion(rel.tag_name || currentVersion);
   const releaseUrl =
-    rel.release_url || rel.html_url || "https://github.com/Zero-kit/XDesk/releases/latest";
+    rel.release_url || rel.html_url || `https://github.com/${GITHUB_REPO}/releases/latest`;
   const assets = Array.isArray(rel.assets) ? rel.assets : [];
   const matched = pickPlatformAsset(assets);
   const downloadUrl =

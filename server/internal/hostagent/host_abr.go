@@ -13,22 +13,6 @@ const (
 	abrChangeRatioDelta = 0.15
 )
 
-// drsTier maps bitrate (kbps) to a Dynamic Resolution Scaling bucket so ABR can
-// decide when to trigger a resolution rescale vs. a zero-restart bitrate update.
-func drsTier(bitrateKbps int) int {
-	if bitrateKbps <= 0 {
-		return 2
-	}
-	switch {
-	case bitrateKbps <= 3500:
-		return 0 // 720p cap
-	case bitrateKbps <= 6000:
-		return 1 // 1080p cap
-	default:
-		return 2 // native
-	}
-}
-
 // ScaledEncodeSize computes hardware-friendly even dimensions for Dynamic Resolution Scaling (DRS).
 // Under constrained bandwidth, downscaling in GPU before encoding avoids macroblock artifacts
 // while keeping normalized (0..1) mouse coordinates invariant.

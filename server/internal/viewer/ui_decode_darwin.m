@@ -60,8 +60,9 @@ static void xdeskVTDecodeCallback(
     NSDictionary *decoderSpec = @{
         (id)kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: @YES,
     };
+    // Let VideoToolbox select its native IOSurface pixel format so 4:4:4 streams preserve full chroma
+    // instead of being downsampled to 4:2:0.
     NSDictionary *destAttrs = @{
-        (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
         (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
     };
     VTDecompressionOutputCallbackRecord cbRec = {

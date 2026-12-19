@@ -699,6 +699,7 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 			break
 		}
 	}
+	s := winUI.sess
 	tr := winUI.transport
 	locked := winUI.cursorLocked
 	remoteCur := winUI.remoteCursor
@@ -731,12 +732,35 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 	case barHitFPS144:
 		handleWinCommand(hwnd, cmdFPS144)
 	case barHitShortcut:
-		showShadcnWinMenu(hwnd, hit.rect, []winMenuItem{
-			{Label: "常用快捷键", Header: true},
-			{Label: "发送 Ctrl+Alt+Del", Cmd: cmdCAD},
-			{Label: "任务管理器", Hint: "Ctrl+Shift+Esc", Cmd: cmdCSE},
-			{Label: "显示桌面", Hint: "Win+D", Cmd: cmdWinD},
-			{Label: "切换窗口", Hint: "Alt+Tab", Cmd: cmdAltTab},
+		remoteOS := ""
+		if s != nil {
+			remoteOS = s.RemoteOS()
+		}
+		var shortcutItems []winMenuItem
+		shortcutItems = append(shortcutItems, winMenuItem{Label: "常用快捷键", Header: true})
+		switch remoteOS {
+		case "darwin":
+			shortcutItems = append(shortcutItems,
+				winMenuItem{Label: "聚焦搜索", Hint: "⌘+Space", Cmd: cmdMacSpotlight},
+				winMenuItem{Label: "切换应用", Hint: "⌘+Tab", Cmd: cmdMacCmdTab},
+				winMenuItem{Label: "强制退出", Hint: "⌘+⌥+Esc", Cmd: cmdMacForceQuit},
+				winMenuItem{Label: "锁定屏幕", Hint: "⌃+⌘+Q", Cmd: cmdMacLock},
+			)
+		case "linux":
+			shortcutItems = append(shortcutItems,
+				winMenuItem{Label: "显示桌面", Hint: "Super+D", Cmd: cmdWinD},
+				winMenuItem{Label: "切换窗口", Hint: "Alt+Tab", Cmd: cmdAltTab},
+				winMenuItem{Label: "打开终端", Hint: "Ctrl+Alt+T", Cmd: cmdLinuxTerm},
+			)
+		default:
+			shortcutItems = append(shortcutItems,
+				winMenuItem{Label: "发送 Ctrl+Alt+Del", Cmd: cmdCAD},
+				winMenuItem{Label: "任务管理器", Hint: "Ctrl+Shift+Esc", Cmd: cmdCSE},
+				winMenuItem{Label: "显示桌面", Hint: "Win+D", Cmd: cmdWinD},
+				winMenuItem{Label: "切换窗口", Hint: "Alt+Tab", Cmd: cmdAltTab},
+			)
+		}
+		menuItems := append(shortcutItems, []winMenuItem{
 			{Separator: true},
 			{Label: "显示与画面", Header: true},
 			{Label: "4:4:4 清晰文字模式", Cmd: cmdChroma444, Checked: chroma444},
@@ -757,7 +781,8 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 			{Label: "远端睡眠", Cmd: cmdPowerSleep},
 			{Label: "远端重启", Cmd: cmdPowerRestart, Danger: true},
 			{Label: "远端关机", Cmd: cmdPowerShutdown, Danger: true},
-		})
+		}...)
+		showShadcnWinMenu(hwnd, hit.rect, menuItems)
 	case barHitClip:
 		handleWinCommand(hwnd, cmdSendFile)
 	case barHitAudio:

@@ -7,7 +7,6 @@ import (
 	"log"
 	"net"
 	"net/url"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +15,9 @@ import (
 	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
+	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/cc"
+	"github.com/pion/interceptor/pkg/gcc"
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 	"github.com/quic-go/quic-go"
@@ -50,13 +52,8 @@ func (a *Agent) pushHotBitrate(ps *peerSession, kbps int) {
 		ps.capLock.Unlock()
 		return
 	}
-	prevKbps := ps.applied.Bitrate
-	displayID := ps.activeDisplayID
-	if prevKbps > 0 && drsTier(prevKbps) != drsTier(kbps) {
-		ps.capLock.Unlock()
-		go a.switchDisplay(ps, displayID)
-		return
-	}
+	// Always apply ABR bitrate adjustments hot in-place; tearing down capture/encoder via
+	// switchDisplay on REMB fluctuations causes 0.5-1.5s freeze stutters on WebRTC LAN.
 	ps.applied.Bitrate = kbps
 	sendLatestBitrate(ps.bitrateCh, kbps)
 	applied := ps.applied
@@ -68,7 +65,31 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	rootCtx := slot.ctx
 	a.ensureFreshICE(rootCtx)
 
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: a.getICEServers()})
+	me := &webrtc.MediaEngine{}
+	_ = me.RegisterDefaultCodecs()
+	ir := &interceptor.Registry{}
+	initBps := max(a.cfg.BitrateKbps, 5000) * 1000
+	bweCh := make(chan cc.BandwidthEstimator, 1)
+	if ccf, cerr := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
+		return gcc.NewSendSideBWE(
+			gcc.SendSideBWEInitialBitrate(initBps),
+			gcc.SendSideBWEMinBitrate(1_000_000),
+			gcc.SendSideBWEMaxBitrate(50_000_000),
+			gcc.SendSideBWEPacer(gcc.NewNoOpPacer()),
+		)
+	}); cerr == nil {
+		ccf.OnNewPeerConnection(func(_ string, estimator cc.BandwidthEstimator) {
+			select {
+			case bweCh <- estimator:
+			default:
+			}
+		})
+		ir.Add(ccf)
+		_ = webrtc.ConfigureTWCCHeaderExtensionSender(me, ir)
+	}
+	_ = webrtc.RegisterDefaultInterceptors(me, ir)
+	api := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithInterceptorRegistry(ir))
+	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: a.getICEServers()})
 	if err != nil {
 		log.Printf("[rtc] NewPeerConnection error: %v", err)
 		return
@@ -109,6 +130,26 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		abr:         newHostABR(a.cfg.BitrateKbps),
 	}
 
+	startedAt := time.Now()
+	go func() {
+		select {
+		case <-sessCtx.Done():
+			return
+		case est := <-bweCh:
+			est.OnTargetBitrateChange(func(bps int) {
+				if sessCtx.Err() != nil || ps.abr == nil || bps <= 0 {
+					return
+				}
+				now := time.Now()
+				if now.Sub(startedAt) < 3*time.Second {
+					return
+				}
+				if next, ok := ps.abr.ObserveBandwidth(bps/1000, now); ok {
+					a.pushHotBitrate(ps, next)
+				}
+			})
+		}
+	}()
 	go func() {
 		for {
 			pkts, _, rtcpErr := rtpSender.ReadRTCP()
@@ -121,7 +162,8 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 					ps.requestKeyframe()
 				case *rtcp.ReceiverEstimatedMaximumBitrate:
-					if ps.abr != nil && p.Bitrate > 0 {
+					// Ignore browser WebRTC cold-start REMB estimates during the first 4s ramp-up.
+					if ps.abr != nil && p.Bitrate > 0 && now.Sub(startedAt) >= 4*time.Second {
 						if next, ok := ps.abr.ObserveBandwidth(int(p.Bitrate/1000), now); ok {
 							a.pushHotBitrate(ps, next)
 						}
@@ -169,7 +211,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 			if !started {
 				a.switchDisplay(ps, id)
 			}
-			if audioTrack != nil && runtime.GOOS != "darwin" {
+			if audioTrack != nil {
 				ps.audioOnce.Do(func() { go ps.runAudio(sessCtx) })
 			}
 		} else if state == webrtc.PeerConnectionStateClosed || state == webrtc.PeerConnectionStateFailed {
@@ -318,7 +360,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 
 	a.muteFor(slot)
 	a.switchDisplay(ps, 0)
-	if ps.audioTrack != nil && runtime.GOOS != "darwin" {
+	if ps.audioTrack != nil {
 		ps.audioOnce.Do(func() { go ps.runAudio(sessCtx) })
 	}
 	go a.runSmartMouseLoop(sessCtx, ps)
@@ -477,7 +519,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 	close(ready)
-	if ps.audioTrack != nil && runtime.GOOS != "darwin" {
+	if ps.audioTrack != nil {
 		ps.audioOnce.Do(func() { go ps.runAudio(sessCtx) })
 	}
 	log.Printf("[quic] host connected peer=%s endpoints=%v", env.From, endpoints)

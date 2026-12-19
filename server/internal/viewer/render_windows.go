@@ -106,12 +106,12 @@ VSOut VSMain(uint id : SV_VertexID) {
     return o;
 }
 
-Texture2D<float>  texY  : register(t0);
-Texture2D<float2> texUV : register(t1);
-SamplerState      samp  : register(s0);
+Texture2D<float>  texY    : register(t0);
+Texture2D<float2> texUV   : register(t1);
+Texture2D<float4> texAYUV : register(t2);
+SamplerState      samp    : register(s0);
 
-float4 PSMain(VSOut i) : SV_Target {
-    float2 uv = i.uv;
+float2 mapUV(float2 uv) {
     if (rotation > 0.5 && rotation < 1.5) {
         uv = float2(uv.y, 1.0 - uv.x);
     } else if (rotation > 1.5 && rotation < 2.5) {
@@ -119,9 +119,10 @@ float4 PSMain(VSOut i) : SV_Target {
     } else if (rotation > 2.5) {
         uv = float2(1.0 - uv.y, uv.x);
     }
-    uv *= uvScale;
-    float y = texY.Sample(samp, uv);
-    float2 cbcr = texUV.Sample(samp, uv) - float2(0.5, 0.5);
+    return uv * uvScale;
+}
+
+float4 yuvToRGBA(float y, float2 cbcr) {
     bool fullRange = (colorMode >= 1.5);
     bool bt601 = (colorMode > 0.5 && colorMode < 1.5) || (colorMode >= 2.5);
     float yf = fullRange ? y : 1.164383 * max(y - 0.062745, 0.0);
@@ -139,6 +140,20 @@ float4 PSMain(VSOut i) : SV_Target {
         b = yf + 1.855600 * cb;
     }
     return float4(saturate(float3(r, g, b)), 1.0);
+}
+
+float4 PSMain(VSOut i) : SV_Target {
+    float2 uv = mapUV(i.uv);
+    float y = texY.Sample(samp, uv);
+    float2 cbcr = texUV.Sample(samp, uv) - float2(0.5, 0.5);
+    return yuvToRGBA(y, cbcr);
+}
+
+float4 PSMainAYUV(VSOut i) : SV_Target {
+    float2 uv = mapUV(i.uv);
+    // DXGI_FORMAT_AYUV viewed as R8G8B8A8_UNORM stores (V, U, Y, A) in (r, g, b, a).
+    float4 s = texAYUV.Sample(samp, uv);
+    return yuvToRGBA(s.b, float2(s.g - 0.5, s.r - 0.5));
 }
 `
 
@@ -279,6 +294,10 @@ func (r *winRenderer) initShaders() error {
 	if err != nil {
 		return err
 	}
+	if ps444Blob, err444 := compileHLSL("PSMainAYUV", "ps_5_0"); err444 == nil {
+		r.psAYUV, _ = r.dev.object("CreatePixelShader(AYUV)", 15, ps444Blob.call(3), ps444Blob.call(4), 0)
+		ps444Blob.release()
+	}
 
 	sampDesc := d3d11SamplerDesc{
 		Filter:         0x15, // MIN_MAG_MIP_LINEAR
@@ -384,14 +403,53 @@ func (r *winRenderer) clearBlack() {
 	r.swapChain.call(8, 0, 0)
 }
 
+func (r *winRenderer) ensureAYUVTexture(w, h uint32) error {
+	if r.ayuvTex != nil && r.ayuvW == w && r.ayuvH == h {
+		return nil
+	}
+	r.releaseAYUV()
+	desc := d3d11Texture2DDesc{
+		Width:       w,
+		Height:      h,
+		MipLevels:   1,
+		ArraySize:   1,
+		Format:      100, // DXGI_FORMAT_AYUV
+		SampleCount: 1,
+		Usage:       0, // DEFAULT
+		BindFlags:   8, // SHADER_RESOURCE
+	}
+	var err error
+	r.ayuvTex, err = r.dev.object("CreateTexture2D(AYUV)", 5, unsafe.Pointer(&desc), 0)
+	if err != nil {
+		return err
+	}
+	srvDesc := d3d11SRVDesc{Format: 28, ViewDimension: 4, MipLevels: 1} // DXGI_FORMAT_R8G8B8A8_UNORM
+	r.srvAYUV, err = r.dev.object("CreateSRV(AYUV)", 7, r.ayuvTex, unsafe.Pointer(&srvDesc))
+	if err != nil {
+		r.releaseAYUV()
+		return err
+	}
+	r.ayuvW, r.ayuvH = w, h
+	if r.visW == 0 || r.visW > w {
+		r.visW = w
+	}
+	if r.visH == 0 || r.visH > h {
+		r.visH = h
+	}
+	return nil
+}
+
 func (r *winRenderer) drawNV12() {
+	useAYUV := r.useAYUV && r.srvAYUV != nil && r.psAYUV != nil
 	srvY, srvUV := r.srvY, r.srvUV
 	texW, texH := r.nv12W, r.nv12H
-	if r.useSW {
+	if useAYUV {
+		texW, texH = r.ayuvW, r.ayuvH
+	} else if r.useSW {
 		srvY, srvUV = r.swSrvY, r.swSrvUV
 		texW, texH = r.swW, r.swH
 	}
-	if r.rtv == nil || srvY == nil || srvUV == nil || texW == 0 || texH == 0 || r.swapW == 0 || r.swapH == 0 {
+	if r.rtv == nil || texW == 0 || texH == 0 || r.swapW == 0 || r.swapH == 0 || (!useAYUV && (srvY == nil || srvUV == nil)) {
 		return
 	}
 	bg := [4]float32{0.027, 0.035, 0.055, 1.0}
@@ -438,21 +496,28 @@ func (r *winRenderer) drawNV12() {
 	}
 	r.dc.call(48, r.cbuf, 0, 0, unsafe.Pointer(&params), 0, 0)
 
-	srvs := [2]*comObj{srvY, srvUV}
 	samps := [1]*comObj{r.sampler}
 	cbs := [1]*comObj{r.cbuf}
 	r.dc.call(17, 0)                               // IASetInputLayout(nil)
 	r.dc.call(24, 4)                               // PRIMITIVE_TOPOLOGY_TRIANGLELIST
 	r.dc.call(11, r.vs, 0, 0)                      // VSSetShader
-	r.dc.call(9, r.ps, 0, 0)                       // PSSetShader
 	r.dc.call(16, 0, 1, unsafe.Pointer(&cbs[0]))   // PSSetConstantBuffers
-	r.dc.call(8, 0, 2, unsafe.Pointer(&srvs[0]))   // PSSetShaderResources
 	r.dc.call(10, 0, 1, unsafe.Pointer(&samps[0])) // PSSetSamplers
-	r.dc.call(13, 3, 0)                            // Draw fullscreen triangle
-
-	// Unbind SRVs so the NV12 texture can be safely updated on the next frame.
-	var nullSRVs [2]uintptr
-	r.dc.call(8, 0, 2, unsafe.Pointer(&nullSRVs[0]))
+	if useAYUV {
+		srvs := [3]*comObj{nil, nil, r.srvAYUV}
+		r.dc.call(9, r.psAYUV, 0, 0)
+		r.dc.call(8, 0, 3, unsafe.Pointer(&srvs[0]))
+		r.dc.call(13, 3, 0)
+		var nullSRVs [3]uintptr
+		r.dc.call(8, 0, 3, unsafe.Pointer(&nullSRVs[0]))
+	} else {
+		srvs := [2]*comObj{srvY, srvUV}
+		r.dc.call(9, r.ps, 0, 0)
+		r.dc.call(8, 0, 2, unsafe.Pointer(&srvs[0]))
+		r.dc.call(13, 3, 0)
+		var nullSRVs [2]uintptr
+		r.dc.call(8, 0, 2, unsafe.Pointer(&nullSRVs[0]))
+	}
 
 	r.swapChain.call(8, 0, 0)
 	if r.sess != nil {
@@ -533,9 +598,21 @@ func (r *winRenderer) releaseNV12() {
 	}
 }
 
+func (r *winRenderer) releaseAYUV() {
+	if r.srvAYUV != nil {
+		r.srvAYUV.release()
+		r.srvAYUV = nil
+	}
+	if r.ayuvTex != nil {
+		r.ayuvTex.release()
+		r.ayuvTex = nil
+	}
+}
+
 func (r *winRenderer) releaseAll() {
 	r.releaseMFT()
 	r.releaseNV12()
+	r.releaseAYUV()
 	r.releaseSW()
 	if r.cbuf != nil {
 		r.cbuf.release()
@@ -544,6 +621,10 @@ func (r *winRenderer) releaseAll() {
 	if r.sampler != nil {
 		r.sampler.release()
 		r.sampler = nil
+	}
+	if r.psAYUV != nil {
+		r.psAYUV.release()
+		r.psAYUV = nil
 	}
 	if r.ps != nil {
 		r.ps.release()

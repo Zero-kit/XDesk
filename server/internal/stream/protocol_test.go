@@ -1,0 +1,31 @@
+package stream
+
+import (
+	"math"
+	"testing"
+)
+
+func TestBinaryInputRoundTrip(t *testing.T) {
+	rel := EncodeMouseRel(-42, 137)
+	kind, dx, dy, _, _, ok := DecodeBinaryInput(rel[:])
+	if !ok || kind != InputBinMouseRel || dx != -42 || dy != 137 {
+		t.Fatalf("mouse rel roundtrip failed: ok=%v kind=%x dx=%d dy=%d", ok, kind, dx, dy)
+	}
+
+	abs := EncodeMouseAbs(0.25, 0.75)
+	kind, _, _, nx, ny, ok := DecodeBinaryInput(abs[:])
+	if !ok || kind != InputBinMouseAbs || math.Abs(nx-0.25) > 0.0001 || math.Abs(ny-0.75) > 0.0001 {
+		t.Fatalf("mouse abs roundtrip failed: ok=%v kind=%x nx=%f ny=%f", ok, kind, nx, ny)
+	}
+
+	whl := EncodeMouseWheel(120, -240)
+	kind, wx, wy, _, _, ok := DecodeBinaryInput(whl[:])
+	if !ok || kind != InputBinMouseWheel || wx != 120 || wy != -240 {
+		t.Fatalf("mouse wheel roundtrip failed: ok=%v kind=%x wx=%d wy=%d", ok, kind, wx, wy)
+	}
+
+	// Legacy JSON must not be treated as binary.
+	if _, _, _, _, _, ok := DecodeBinaryInput([]byte(`{"t":"mr","dx":1,"dy":2}`)); ok {
+		t.Fatalf("JSON packet should not decode as binary")
+	}
+}

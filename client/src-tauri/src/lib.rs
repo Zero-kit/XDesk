@@ -1,32 +1,23 @@
 pub mod config;
-pub mod host;
 pub mod host_manager;
 pub mod local_ipc;
 pub mod macos_permissions;
-pub mod smart_mouse;
 pub mod system_ops;
 pub mod tray;
 pub mod updater;
 
 use config::{effective_server_url, load_host_config, save_host_config, HostConfig};
-use host::{collect_host_status, HostStatus};
 use host_manager::{HostProcessManager, WinServiceStatus};
 use macos_permissions::{
     check_local_sign_status, check_permissions, open_privacy_settings, request_permission,
     setup_local_sign, MacLocalSignStatus, MacPermissions,
 };
-use smart_mouse::{sample_os_cursor, CursorSample};
 use system_ops::{
     align_os_cursor, collect_device_info, open_external_url_os, open_log_dir_os,
     read_recent_log_file, resolve_sidecar_binary, restart_app_os, DeviceInfo,
 };
 use tauri::{Manager, State, WindowEvent};
 use tray::{setup_tray, show_main_window};
-
-#[tauri::command]
-fn get_server_url() -> String {
-    effective_server_url(&load_host_config())
-}
 
 #[tauri::command]
 fn get_host_config() -> HostConfig {
@@ -37,18 +28,6 @@ fn get_host_config() -> HostConfig {
 fn update_host_config(config: HostConfig) -> Result<(), String> {
     config::apply_auto_start(config.auto_start);
     save_host_config(&config)
-}
-
-#[tauri::command]
-fn get_host_status() -> HostStatus {
-    collect_host_status(effective_server_url(&load_host_config()))
-}
-
-#[tauri::command]
-fn poll_smart_mouse_cursor() -> (bool, i32, i32) {
-    let sample: CursorSample = sample_os_cursor();
-    let locked = !sample.cursor_showing || sample.clipped_tiny_rect;
-    (locked, sample.x, sample.y)
 }
 
 #[tauri::command]
@@ -360,8 +339,14 @@ fn read_recent_viewer_log(max_lines: Option<usize>) -> String {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            let silent = args
+                .iter()
+                .skip(1)
+                .any(|a| a == "--autostart" || a == "--silent" || a == "--minimized");
+            if !silent {
+                show_main_window(app);
+            }
         }))
         .manage(HostProcessManager::default())
         .setup(|app| {
@@ -373,6 +358,12 @@ pub fn run() {
                 let _ = win.set_decorations(false);
             }
             setup_tray(app)?;
+            if config::is_silent_launch() {
+                #[cfg(target_os = "macos")]
+                let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            } else {
+                show_main_window(app.handle());
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -389,11 +380,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            get_server_url,
             get_host_config,
             update_host_config,
-            get_host_status,
-            poll_smart_mouse_cursor,
             start_host_agent,
             stop_host_agent,
             get_windows_service_status,

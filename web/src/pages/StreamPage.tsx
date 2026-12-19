@@ -617,6 +617,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       <StreamHudBar
         mode={mode}
         deviceName={device.name}
+        deviceOs={device.os}
         connState={connState}
         hudCollapsed={hudCollapsed}
         onHudCollapsedChange={setHudCollapsed}

@@ -38,7 +38,7 @@ func hasVAAPIDevice() string {
 	return ""
 }
 
-func buildLinuxCandidates(fps, bitrateKbps int, drawMouse bool) []linuxCaptureCandidate {
+func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444 bool) []linuxCaptureCandidate {
 	fpsStr := strconv.Itoa(fps)
 	brStr := strconv.Itoa(bitrateKbps) + "k"
 	bufStr := strconv.Itoa(bitrateKbps*2) + "k"
@@ -58,6 +58,28 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse bool) []linuxCaptureCa
 		baseIn := []string{
 			"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
 			"-f", "x11grab", "-draw_mouse", mouseFlag, "-framerate", fpsStr, "-i", disp,
+		}
+		if chroma444 {
+			cands = append(cands, linuxCaptureCandidate{
+				name: "x11grab+h264_nvenc_444",
+				args: append(append([]string{}, baseIn...),
+					"-c:v", "h264_nvenc", "-profile:v", "high444p", "-preset", "p1", "-tune", "ull",
+					"-rc", "vbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+					"-g", fpsStr, "-bf", "0", "-zerolatency", "1", "-aud", "1",
+					"-vf", idleFilter(fps), "-vsync", "vfr", "-force_key_frames", idleKeyframes,
+					"-pix_fmt", "yuv444p", "-f", "h264", "pipe:1",
+				),
+			})
+			cands = append(cands, linuxCaptureCandidate{
+				name: "x11grab+libx264_444",
+				args: append(append([]string{}, baseIn...),
+					"-c:v", "libx264", "-profile:v", "high444", "-preset", "ultrafast", "-tune", "zerolatency",
+					"-x264-params", "repeat-headers=1",
+					"-bf", "0", "-g", fpsStr, "-b:v", brStr,
+					"-vf", idleFilter(fps), "-vsync", "vfr", "-force_key_frames", idleKeyframes,
+					"-pix_fmt", "yuv444p", "-f", "h264", "pipe:1",
+				),
+			})
 		}
 		// 1. NVIDIA NVENC
 		cands = append(cands, linuxCaptureCandidate{
@@ -136,7 +158,8 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		return
 	}
 
-	cands := buildLinuxCandidates(fps, bitrateKbps, controls(ctx).remoteCursor)
+	ctrl := controls(ctx)
+	cands := buildLinuxCandidates(fps, bitrateKbps, ctrl.remoteCursor, ctrl.chroma444)
 	linuxEncMu.Lock()
 	last := linuxLastEnc
 	linuxEncMu.Unlock()

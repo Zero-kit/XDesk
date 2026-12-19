@@ -3,7 +3,6 @@ package relay
 import (
 	"log"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,25 +14,7 @@ import (
 )
 
 func allowRelayOrigin(r *http.Request) bool {
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if origin == "" {
-		return true
-	}
-	u, err := url.Parse(origin)
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	if u.Scheme == "tauri" || host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "tauri.localhost" {
-		return true
-	}
-	if strings.EqualFold(u.Host, r.Host) {
-		return true
-	}
-	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fwd != "" && strings.EqualFold(u.Host, fwd) {
-		return true
-	}
-	return false
+	return stream.AllowOrigin(r, r.Header.Get("Origin"))
 }
 
 const (

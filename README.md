@@ -23,7 +23,11 @@
 - **全系显卡硬编硬解与网络自适应码率（ABR）**
   完整覆盖 Apple VideoToolbox、NVIDIA NVENC、AMD AMF、Intel QSV，支持 H.264 / H.265 / AV1（QUIC & WS 中转试验）；持续丢包或高延迟时自动平滑降档（`原画 → 均衡 → 省流`），网络恢复后自动回升。
 - **游戏与办公级输入体验**
-  原生 Raw Input 1:1 追踪、3D 视角智能鼠标自动锁定/解锁、远端真实光标同步、跨平台 `Cmd / Ctrl` 自动互换、多显示器切换与双向剪贴板（文本 + PNG 图片）。
+  原生 Raw Input 1:1 追踪、3D 视角智能鼠标自动锁定/解锁、远端真实光标同步、跨平台 `Cmd / Ctrl` 自动互换、多显示器切换、双向剪贴板（文本 + PNG 图片）、Web 移动端触控手势与虚拟快捷键栏，以及双向麦克风音频透传。
+- **双栏文件传输与断点续传**
+  Windows（Tauri 无边框独立窗口）与 macOS（原生 `WKWebView` 窗口）内置双栏文件传输管理器，支持拖拽互传、文件夹自动打包 ZIP、传输队列取消/重试、断点续传与端到端 SHA-256 校验（单文件上限 512 MB）。
+- **全端统一性能监控、隐私黑屏与审计日志**
+  Windows / macOS / Linux / Web 四端统一 shadcn 风格实时性能监控卡片（帧率、延迟、码率、分辨率、丢帧与 30 秒 FPS 趋势图，支持 `Ctrl/Cmd+Shift+I` 呼出）、全端 Light/Dark/System 主题同步与全局窗口位置记忆；支持 Windows（`WDA_EXCLUDEFROMCAPTURE` 穿透遮罩）/ macOS（CoreGraphics Gamma LUT）/ Linux X11（`xrandr`）无感隐私黑屏（物理屏变黑且不阻断远控）与独立审计日志页。
 - **极简自建、单容器开箱即用**
   服务端为纯 Go 单二进制，内嵌 Web 控制端、SQLite 数据库及与 HTTP 共用同端口的内置 STUN/TURN 中继；即使仅映射 1 个 TCP 端口（如 frp 穿透），也能自动降级为单端口 WS 中转稳定可用。
 
@@ -33,9 +37,9 @@
 
 | 平台 | 控制端（Viewer） | 被控端（Host） | 视频硬编 / 硬解 | 音频 | 剪贴板 |
 | --- | --- | --- | --- | --- | --- |
-| **macOS** | 原生 Cocoa + VideoToolbox | ScreenCaptureKit + VideoToolbox | H.264 / H.265 | AudioToolbox / AVAudioEngine (Opus) | 文本 + 图片 |
+| **macOS** | 原生 Cocoa + VideoToolbox | ScreenCaptureKit + VideoToolbox | H.264 / H.265 | CoreAudio AudioQueue (Opus) | 文本 + 图片 |
 | **Windows** | 原生 Win32 + D3D11 + MediaFoundation | DXGI + Hardware MFT / FFmpeg 硬编 | H.264 / H.265 / AV1（A / N / I 三卡） | WASAPI 回环与播放 (Opus) | 文本 + 图片 |
-| **Linux** | 原生 SDL2 + FFmpeg | X11 + xdotool + FFmpeg | VA-API / NVDEC 硬解（自动回退软解） | PulseAudio / SDL2 (Opus) | 文本 + 图片 |
+| **Linux** | 原生 SDL2 + FFmpeg | X11 / Wayland (PipeWire) + FFmpeg | VA-API / NVDEC 硬解（自动回退软解） | PulseAudio / SDL2 (Opus) | 文本 + 图片 |
 | **Web 浏览器** | WebRTC + WebCodecs | — | H.264 / H.265 / AV1（依赖浏览器） | WebRTC / WebCodecs Opus | 文本 + 图片 |
 
 ---
@@ -119,6 +123,7 @@ XDESK_JWT_SECRET="your-secret" ./xdesk-server-linux-amd64
 | `XDESK_TURN_PORT` | 跟随 `XDESK_ADDR` | 内置 STUN / TURN 容器内监听 UDP 端口 |
 | `XDESK_TURN_PUBLIC_PORT` | 留空 | 对外下发的 STUN / TURN 端口覆盖（反代 / 端口映射场景使用） |
 | `XDESK_TURN_MIN_PORT` / `MAX_PORT` | `49152` / `49252` | TURN 中继 UDP 转发端口段 |
+| `XDESK_TRUSTED_PROXIES` | `loopback` | 允许采信 `X-Forwarded-For/Host` 的反代来源（支持 `loopback` / `private` / `none` / `all` 或逗号分隔 IP/CIDR） |
 
 </details>
 
@@ -152,7 +157,7 @@ flowchart LR
 ./scripts/build-macos-app.sh
 ```
 
-脚本会编译前端、原生 `xdesk-host`、`xdesk-viewer` 与 Tauri 应用，并在 `bin/XDesk.app` 生成安装包（检测到本机证书 `"XDesk Local Dev"` 时自动签名）。
+脚本会编译前端、原生 `xdesk-host`、`xdesk-viewer` 与 Tauri 应用，并在 `bin/XDesk.app` 生成安装包（检测到本机证书 `"XDesk Local Sign"` 时自动签名）。
 
 ### 回归测试
 
@@ -174,7 +179,7 @@ node --test web/tests/*.mjs
 <summary><b>展开查看串流画质、显卡编码、音频、剪贴板与多会话排查细节</b></summary>
 
 - **画质与 ABR**：直连下省流 / 均衡 / 原画目标码率为 `5 / 15 / 35 Mbps`，中继场景自动收敛为 `2.5 / 6 / 12 Mbps`。开启 ABR 后，连续 2 秒出现丢包（`>= 2.5%`）或高延迟（`>= 140ms`）会自动降档，网络恢复稳定后自动回升。主机刷新率会限制最高帧率。
-- **实时切换连接模式**：macOS 原生窗口可点击顶部状态栏文字或在菜单栏「操作 → 连接模式」切换；Windows 原生窗口在菜单栏「连接模式」切换；Linux 原生窗口按 `Ctrl+Alt+M` 循环切换（`F11` 全屏、`Ctrl+Alt+L` 锁定鼠标、`Ctrl+Alt+1/2/3` 切换画质）；Web 串流页展开顶部控制栏即可切换。
+- **实时切换连接模式与常用快捷键**：macOS 原生窗口可点击顶部状态栏或在菜单栏切换（`⌃⌘F` / `⌃⌥F` 全屏、`⌘⇧I` 性能监控）；Windows 原生窗口可在顶部工具栏切换（`F11` / `Ctrl+Alt+F` 全屏、`Ctrl+Shift+I` 性能监控）；Linux 原生窗口支持 `Ctrl+Alt+M` 切连接模式、`Ctrl+Shift+I` 性能监控、`F11` / `Ctrl+Alt+F` 全屏、`Ctrl+Alt+L` 锁定鼠标、`Ctrl+Alt+1/2/3` 切换画质；Web 串流页展开顶部控制栏即可切换（`Ctrl/Cmd+Shift+I` 或 `O` 性能监控）。
 - **静态降帧检查**：Windows 和 macOS 原生路径静止时目标约为 `1 FPS`，Windows FFmpeg 硬编路径完全静止时可能为 `0 FPS`；时钟、光标闪烁或移动窗口时会立刻恢复。
 - **Windows 显卡编码路径**：在「本机被控设置 → 视频编码偏好」可指定优先 AMD AMF / NVIDIA NVENC / Intel QSV。查看 `%APPDATA%\.xdesk\host.log` 中的 `[capture] active pipeline=` 确认实际路径。运行 `xdesk-gpu-check.exe`（加 `-hevc` 或 `-audio`）可单独压测原生 GPU 编码与 WASAPI 音频采集。
 - **剪贴板**：三端被控端均支持文本 + 图片（PNG，上限 4 MiB）同步（macOS `NSPasteboard`、Windows Win32 API、Linux `wl-clipboard` / `xclip`）。纯浏览器通过非 HTTPS 访问时受限于浏览器权限，可按 `Ctrl/Cmd+V` 发送或点击顶部「粘贴远端文本」接收。

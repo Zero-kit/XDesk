@@ -117,6 +117,8 @@ export class WSRelayPlayer {
   private firstFrameFired = false;
   private unsupportedNotified = false;
   private closed = false;
+  private pendingFrame: VideoFrame | null = null;
+  private rafId: number | null = null;
 
   private audioDecoder: AudioDecoder | null = null;
   private audioCtx: AudioContext | null = null;
@@ -138,14 +140,14 @@ export class WSRelayPlayer {
 
   constructor(private opts: WSRelayPlayerOptions) {
     this.canvas = opts.canvas;
-    this.ctx = opts.canvas?.getContext("2d", { alpha: false }) ?? null;
+    this.ctx = opts.canvas?.getContext("2d", { alpha: false, desynchronized: true }) ?? null;
     this.audioEnabled = opts.audioEnabled;
     this.connect();
   }
 
   setCanvas(canvas: HTMLCanvasElement | null): void {
     this.canvas = canvas;
-    this.ctx = canvas?.getContext("2d", { alpha: false }) ?? null;
+    this.ctx = canvas?.getContext("2d", { alpha: false, desynchronized: true }) ?? null;
   }
 
   setAudioEnabled(on: boolean): void {
@@ -217,6 +219,18 @@ export class WSRelayPlayer {
 
   close(): void {
     this.closed = true;
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.pendingFrame) {
+      try {
+        this.pendingFrame.close();
+      } catch {
+        // ignore
+      }
+      this.pendingFrame = null;
+    }
     if (this.statsTimer !== null) {
       window.clearInterval(this.statsTimer);
       this.statsTimer = null;
@@ -384,24 +398,41 @@ export class WSRelayPlayer {
 
     const dec = new VideoDecoder({
       output: (frame) => {
-        try {
-          if (this.canvas && this.ctx) {
-            const w = frame.displayWidth || frame.codedWidth;
-            const h = frame.displayHeight || frame.codedHeight;
-            if (w > 0 && h > 0 && (this.canvas.width !== w || this.canvas.height !== h)) {
-              this.canvas.width = w;
-              this.canvas.height = h;
-            }
-            this.ctx.drawImage(frame, 0, 0, this.canvas.width, this.canvas.height);
-          }
-          this.frameCount++;
-          this.opts.onFrame?.();
-          if (!this.firstFrameFired) {
-            this.firstFrameFired = true;
-            this.opts.onFirstFrame?.();
-          }
-        } finally {
+        if (this.closed) {
           frame.close();
+          return;
+        }
+        // Coalesce burst-decoded frames into a single paint per display vsync.
+        if (this.pendingFrame) {
+          this.pendingFrame.close();
+        }
+        this.pendingFrame = frame;
+        this.frameCount++;
+        this.opts.onFrame?.();
+        if (!this.firstFrameFired) {
+          this.firstFrameFired = true;
+          this.opts.onFirstFrame?.();
+        }
+        if (this.rafId === null) {
+          this.rafId = window.requestAnimationFrame(() => {
+            this.rafId = null;
+            const latest = this.pendingFrame;
+            this.pendingFrame = null;
+            if (!latest) return;
+            try {
+              if (this.canvas && this.ctx) {
+                const w = latest.displayWidth || latest.codedWidth;
+                const h = latest.displayHeight || latest.codedHeight;
+                if (w > 0 && h > 0 && (this.canvas.width !== w || this.canvas.height !== h)) {
+                  this.canvas.width = w;
+                  this.canvas.height = h;
+                }
+                this.ctx.drawImage(latest, 0, 0, this.canvas.width, this.canvas.height);
+              }
+            } finally {
+              latest.close();
+            }
+          });
         }
       },
       error: () => {
@@ -445,14 +476,23 @@ export class WSRelayPlayer {
     const dec = this.ensureVideoDecoder(codec);
     if (!dec) return;
 
-    if (!isKey && dec.decodeQueueSize > 3) {
+    if (!isKey && dec.decodeQueueSize > 16) {
+      // Severe decode backlog: drop to next IDR.
       this.gotKeyframe = false;
       const now = performance.now();
-      if (now - this.lastKeyframeReqAt >= 350) {
+      if (now - this.lastKeyframeReqAt >= 500) {
         this.lastKeyframeReqAt = now;
         this.sendCtrl(JSON.stringify({ type: "keyframe.req" }));
       }
       return;
+    }
+    if (!isKey && dec.decodeQueueSize > 6) {
+      // Mild TCP burst backlog: request a fresh IDR without freezing current GOP playback.
+      const now = performance.now();
+      if (now - this.lastKeyframeReqAt >= 800) {
+        this.lastKeyframeReqAt = now;
+        this.sendCtrl(JSON.stringify({ type: "keyframe.req" }));
+      }
     }
 
     if (isKey) {
@@ -486,10 +526,7 @@ export class WSRelayPlayer {
             const channels = Math.min(2, data.numberOfChannels || 2);
             const buf = this.audioCtx.createBuffer(channels, frames, data.sampleRate || 48000);
             for (let ch = 0; ch < channels; ch++) {
-              const out = buf.getChannelData(ch);
-              const tmp = new Float32Array(frames);
-              data.copyTo(tmp, { planeIndex: ch, format: "f32-planar" });
-              out.set(tmp);
+              data.copyTo(buf.getChannelData(ch), { planeIndex: ch, format: "f32-planar" });
             }
             const src = this.audioCtx.createBufferSource();
             src.buffer = buf;

@@ -2,6 +2,7 @@ import { RefObject } from "react";
 import { Monitor, RefreshCw } from "lucide-react";
 import { Button } from "../ui";
 import { ConnState } from "../../hooks/useStreamConnection";
+import { MAX_TRANSFER_FILE_MB } from "../../lib/streamTransfer";
 
 interface StreamStageOverlayProps {
   deviceName: string;
@@ -61,7 +62,7 @@ export function StreamStageOverlay({
               松开即可传输文件到远端
             </div>
             <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text mt-1">
-              自动保存至远端 Downloads/XDesk 目录（单个最大 50 MB）
+              自动保存至远端 Downloads/XDesk 目录（单个最大 {MAX_TRANSFER_FILE_MB} MB）
             </p>
           </div>
         </div>

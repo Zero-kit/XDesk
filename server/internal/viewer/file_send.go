@@ -14,11 +14,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"xdesk/server/internal/stream"
 )
 
 const (
-	maxViewerFileBytes = 512 * 1024 * 1024 // 512 MiB (matches hostagent maxTransferFileBytes)
-	fileSendChunkBytes = 32 * 1024         // 32 KiB raw per chunk
+	maxViewerFileBytes = stream.MaxTransferFileBytes
+	fileSendChunkBytes = 32 * 1024 // 32 KiB raw per chunk
 )
 
 var fileSendMu sync.Mutex

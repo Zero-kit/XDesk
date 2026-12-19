@@ -33,7 +33,6 @@ extern void xdeskLinuxOnPrefs(char *quality, int fps);
 extern void xdeskLinuxOnTransportMode(char *mode);
 extern void xdeskLinuxNextDisplay(void);
 extern void xdeskLinuxOnAudio(int on);
-extern void xdeskLinuxOnShortcut(char *combo);
 extern void xdeskLinuxResetInput(void);
 extern void xdeskLinuxHidden(int hidden);
 extern void xdeskLinuxPresented(void);

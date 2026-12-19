@@ -148,6 +148,10 @@ func (enc *gpuEncoder) configure(g *desktopGPU, fps, kbps int, codec guid) error
 	enc.set(&mfLowLatency, 11, 0xffff)
 	enc.set(&codecApiAVEncMPVDefaultBP, 19, 0)
 	enc.set(&codecApiAVEncMPVGOPSize, 19, uint32(fps))
+	if kbps > 0 {
+		enc.set(&codecApiAVEncCommonMeanBitRate, 19, uint32(kbps*1000))
+		enc.set(&codecApiAVEncCommonMaxBitRate, 19, uint32(kbps*1500))
+	}
 	profiles := []uint32{100, 77, 66}
 	if codec == mfVideoFormatHEVC {
 		profiles = []uint32{1}
@@ -317,10 +321,41 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 	start := time.Now()
 	progress := start
 	period := time.Second / time.Duration(fps)
+	isHEVC := subtype == mfVideoFormatHEVC
+	type outFrame struct {
+		data  []byte
+		isKey bool
+	}
+	sendCh := make(chan outFrame, 4)
+	sendErrCh := make(chan error, 1)
+	sendCtx, sendCancel := context.WithCancel(ctx)
+	defer sendCancel()
+	go func() {
+		for {
+			select {
+			case <-sendCtx.Done():
+				return
+			case f := <-sendCh:
+				if err := writer.WriteSample(media.Sample{Data: f.data, Duration: period}); err != nil {
+					select {
+					case sendErrCh <- err:
+					default:
+					}
+					return
+				}
+			}
+		}
+	}()
+
 	var sent time.Time
 	var ready, pending int
 	first := true
 	for ctx.Err() == nil {
+		select {
+		case err := <-sendErrCh:
+			return err
+		default:
+		}
 		kind, err := enc.event()
 		if err != nil {
 			return err
@@ -333,18 +368,32 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 			if err != nil {
 				return err
 			}
+			isKey := decoderReady(data, isHEVC)
 			if first {
-				if !decoderReady(data, subtype == mfVideoFormatHEVC) {
+				if !isKey {
 					return fmt.Errorf("first sample lacks Annex B codec headers or keyframe")
 				}
 				if cw, ok := track.(CodecAwareSampleWriter); ok {
-					cw.SetActiveCodec(subtype == mfVideoFormatHEVC)
+					cw.SetActiveCodec(isHEVC)
 				}
 				log.Printf("[capture] %s first frame %d bytes in %v", name, len(data), time.Since(start))
 				first = false
 			}
-			if err = writer.WriteSample(media.Sample{Data: data, Duration: period}); err != nil {
-				return err
+			// Non-blocking enqueue so transient network stalls never block DXGI/MFT capture.
+			f := outFrame{data: data, isKey: isKey}
+			select {
+			case sendCh <- f:
+			default:
+				if f.isKey {
+					select {
+					case <-sendCh:
+					default:
+					}
+					select {
+					case sendCh <- f:
+					default:
+					}
+				}
 			}
 			pending = max(0, pending-1)
 			progress = time.Now()
@@ -386,7 +435,7 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 		case nextKbps := <-ctrl.bitrate:
 			if nextKbps > 0 {
 				enc.set(&codecApiAVEncCommonMeanBitRate, 19, uint32(nextKbps*1000))
-				force = true
+				enc.set(&codecApiAVEncCommonMaxBitRate, 19, uint32(nextKbps*1500))
 			}
 		default:
 		}

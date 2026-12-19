@@ -895,6 +895,17 @@ void xdesk_viewer_set_max_fps(int max_fps) {
         BOOL allow144 = (max_fps <= 0 || max_fps + 5 >= 144);
         gController.fpsButtons[1].hidden = !allow120;
         gController.fpsButtons[2].hidden = !allow144;
+        if (gController.fpsTrack) {
+            CGFloat trackW = 40.0; // 60 only (3 + 34 + 3)
+            if (allow144) {
+                trackW = 118.0;
+            } else if (allow120) {
+                trackW = 80.0; // 60 + 120 (3 + 34 + 3 + 37 + 3)
+            }
+            NSRect f = gController.fpsTrack.frame;
+            f.size.width = trackW;
+            gController.fpsTrack.frame = f;
+        }
     });
 }
 

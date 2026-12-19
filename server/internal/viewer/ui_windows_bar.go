@@ -5,6 +5,7 @@ package viewer
 import (
 	"fmt"
 	"strings"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -13,6 +14,7 @@ import (
 var (
 	dwmapiDLL                      = windows.NewLazySystemDLL("dwmapi.dll")
 	gdi32DLL                       = windows.NewLazySystemDLL("gdi32.dll")
+	uxthemeDLL                     = windows.NewLazySystemDLL("uxtheme.dll")
 	procDwmSetWindowAttribute      = dwmapiDLL.NewProc("DwmSetWindowAttribute")
 	procDwmExtendFrameIntoClient   = dwmapiDLL.NewProc("DwmExtendFrameIntoClientArea")
 
@@ -173,10 +175,27 @@ func winResizeBorderY(hwnd uintptr) int32 {
 	return winMetricDPI(33, dpi) + winMetricDPI(92, dpi)
 }
 
+func enableWinDarkMenus() {
+	// uxtheme.dll undocumented ordinals on Win10 1903+ / Win11:
+	// #135 SetPreferredAppMode(ForceDark=2), #136 FlushMenuThemes()
+	if uxthemeDLL.Load() != nil {
+		return
+	}
+	if h := uxthemeDLL.Handle(); h != 0 {
+		if p135, err := windows.GetProcAddressByOrdinal(windows.Handle(h), 135); err == nil && p135 != 0 {
+			_, _, _ = syscall.SyscallN(p135, 2)
+		}
+		if p136, err := windows.GetProcAddressByOrdinal(windows.Handle(h), 136); err == nil && p136 != 0 {
+			_, _, _ = syscall.SyscallN(p136)
+		}
+	}
+}
+
 func enableWinDarkTitleBar(hwnd uintptr) {
 	if hwnd == 0 {
 		return
 	}
+	enableWinDarkMenus()
 	if procDwmSetWindowAttribute.Find() == nil {
 		dark := int32(1)
 		r, _, _ := procDwmSetWindowAttribute.Call(hwnd, 20, uintptr(unsafe.Pointer(&dark)), 4)

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ExternalLink, KeyRound, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
-import { Card, SettingRow } from "../ui";
+import { Button, Card, SettingRow } from "../ui";
 import { invokeTauri, invokeTauriStrict } from "../../lib/platform";
 
 export interface MacPermissions {
@@ -84,14 +84,10 @@ export function MacPermissionsCard({
             本机作为被控端采集屏幕并接收键鼠操作前，需授权屏幕录制与辅助功能
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onRefresh}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-light-border dark:border-dark-border text-[12px] font-medium hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
-        >
+        <Button variant="secondary" size="sm" onClick={onRefresh}>
           <RefreshCw className="w-3.5 h-3.5" />
           刷新状态
-        </button>
+        </Button>
       </header>
 
       <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
@@ -110,22 +106,14 @@ export function MacPermissionsCard({
                 {perms.screen_recording ? "已授权" : "未授权"}
               </span>
               {!perms.screen_recording && (
-                <button
-                  type="button"
-                  onClick={() => onRequestPerm("screen")}
-                  className="px-2.5 py-1 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12px] font-medium hover:opacity-90"
-                >
+                <Button variant="primary" size="sm" onClick={() => onRequestPerm("screen")}>
                   请求授权
-                </button>
+                </Button>
               )}
-              <button
-                type="button"
-                onClick={() => void openSettings("screen")}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
-              >
+              <Button variant="secondary" size="sm" onClick={() => void openSettings("screen")}>
                 <ExternalLink className="w-3 h-3" />
                 系统设置
-              </button>
+              </Button>
             </div>
           }
         />
@@ -144,22 +132,14 @@ export function MacPermissionsCard({
                 {perms.accessibility ? "已授权" : "未授权"}
               </span>
               {!perms.accessibility && (
-                <button
-                  type="button"
-                  onClick={() => onRequestPerm("accessibility")}
-                  className="px-2.5 py-1 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12px] font-medium hover:opacity-90"
-                >
+                <Button variant="primary" size="sm" onClick={() => onRequestPerm("accessibility")}>
                   请求授权
-                </button>
+                </Button>
               )}
-              <button
-                type="button"
-                onClick={() => void openSettings("accessibility")}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
-              >
+              <Button variant="secondary" size="sm" onClick={() => void openSettings("accessibility")}>
                 <ExternalLink className="w-3 h-3" />
                 系统设置
-              </button>
+              </Button>
             </div>
           }
         />
@@ -185,15 +165,10 @@ export function MacPermissionsCard({
                   {signStatus.app_signed ? "已固定" : "未固定"}
                 </span>
                 {!signStatus.app_signed && signStatus.can_sign_app && (
-                  <button
-                    type="button"
-                    disabled={signing}
-                    onClick={() => void handleSetupLocalSign()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12px] font-medium hover:opacity-90 disabled:opacity-50"
-                  >
+                  <Button variant="primary" size="sm" disabled={signing} onClick={() => void handleSetupLocalSign()}>
                     <KeyRound className="w-3 h-3" />
                     {signing ? "签名中…" : signStatus.has_cert ? "重新签名" : "一键固定签名"}
-                  </button>
+                  </Button>
                 )}
               </div>
             }
@@ -206,13 +181,9 @@ export function MacPermissionsCard({
             {signMsg}
           </p>
           {signDone && (
-            <button
-              type="button"
-              onClick={() => void invokeTauri("restart_app")}
-              className="shrink-0 px-2.5 py-1 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12px] font-medium hover:opacity-90"
-            >
+            <Button variant="primary" size="sm" className="shrink-0" onClick={() => void invokeTauri("restart_app")}>
               立即重启 XDesk
-            </button>
+            </Button>
           )}
         </div>
       )}

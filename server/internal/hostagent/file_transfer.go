@@ -48,9 +48,13 @@ func sanitizeTransferFilename(name string) string {
 }
 
 func resolveTransferDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		home = os.TempDir()
+	home := activeUserHomeDir()
+	if home == "" {
+		var err error
+		home, err = os.UserHomeDir()
+		if err != nil || home == "" {
+			home = os.TempDir()
+		}
 	}
 	dir := filepath.Join(home, "Downloads", "XDesk")
 	if err := os.MkdirAll(dir, 0o755); err != nil {

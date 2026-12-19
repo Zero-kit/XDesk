@@ -795,8 +795,13 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		go s.SendPowerAction("shutdown")
 	case cmdSendFile:
 		go func() {
-			if p := pickWinFileToSend(); p != "" {
-				s.SendFile(p)
+			u, err := s.OpenFileManager()
+			if err != nil {
+				s.notifyTransientStatus("无法打开文件传输窗口: "+err.Error(), 3000000000)
+				return
+			}
+			if err := openFileManagerWindow(u); err != nil {
+				s.notifyTransientStatus("打开文件传输窗口失败: "+err.Error(), 3000000000)
 			}
 		}()
 	case cmdRefreshStream:

@@ -3,6 +3,7 @@
 
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <IOSurface/IOSurface.h>
@@ -502,6 +503,8 @@ static BOOL sendPasteboardText(void) {
 @property (nonatomic, strong) NSMenuItem *chroma444MenuItem;
 @property (nonatomic, assign) BOOL privacyBlackoutMode;
 @property (nonatomic, strong) NSMenuItem *privacyMenuItem;
+@property (nonatomic, strong) NSWindow *fileManagerWindow;
+@property (nonatomic, strong) WKWebView *fileManagerWebView;
 @end
 
 
@@ -737,25 +740,7 @@ static BOOL sendPasteboardText(void) {
     [self.window makeFirstResponder:self.videoView];
 }
 - (void)sendFileFromPanel:(id)sender {
-    NSOpenPanel *panel = [NSOpenPanel openPanel];
-    panel.title = @"选择要发送到远端的文件";
-    panel.canChooseFiles = YES;
-    panel.canChooseDirectories = NO;
-    panel.allowsMultipleSelection = YES;
-    __weak typeof(self) weakSelf = self;
-    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
-        if (result == NSModalResponseOK) {
-            for (NSURL *u in panel.URLs) {
-                if (u.isFileURL && u.path.length > 0) {
-                    xdeskViewerOnDropFile((char *)u.path.UTF8String);
-                }
-            }
-        }
-        __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (strongSelf && strongSelf.window && strongSelf.videoView) {
-            [strongSelf.window makeFirstResponder:strongSelf.videoView];
-        }
-    }];
+    xdeskViewerOpenFileManager();
 }
 - (void)refreshStream:(id)sender {
     xdeskViewerRefreshStream();
@@ -1007,7 +992,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         privItem.state = NSControlStateValueOff;
         privItem.target = gController;
         gController.privacyMenuItem = privItem;
-        [[actMenu addItemWithTitle:@"发送文件到远端…" action:@selector(sendFileFromPanel:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:@"文件传输…" action:@selector(sendFileFromPanel:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:@"刷新画面" action:@selector(refreshStream:) keyEquivalent:@""] setTarget:gController];
         NSMenuItem *powerSubItem = [[NSMenuItem alloc] initWithTitle:@"远端电源" action:nil keyEquivalent:@""];
         NSMenu *powerSubMenu = [[NSMenu alloc] initWithTitle:@"远端电源"];
@@ -1196,7 +1181,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         NSMenuItem *popPriv = [actionsMenu addItemWithTitle:@"远端隐私黑屏" action:@selector(togglePrivacyBlackout:) keyEquivalent:@""];
         popPriv.tag = 104;
         popPriv.target = gController;
-        [[actionsMenu addItemWithTitle:@"发送文件到远端…" action:@selector(sendFileFromPanel:) keyEquivalent:@""] setTarget:gController];
+        [[actionsMenu addItemWithTitle:@"文件传输…" action:@selector(sendFileFromPanel:) keyEquivalent:@""] setTarget:gController];
         [[actionsMenu addItemWithTitle:@"刷新画面" action:@selector(refreshStream:) keyEquivalent:@""] setTarget:gController];
         [actionsMenu addItem:[NSMenuItem separatorItem]];
         NSMenuItem *popPowerItem = [[NSMenuItem alloc] initWithTitle:@"远端电源" action:nil keyEquivalent:@""];
@@ -1351,8 +1336,49 @@ void xdesk_viewer_set_rotation(int degrees) {
     });
 }
 
+void xdesk_viewer_open_file_manager(const char *url_str, const char *title_str) {
+    NSString *urlString = url_str ? [NSString stringWithUTF8String:url_str] : @"";
+    NSString *winTitle = title_str ? [NSString stringWithUTF8String:title_str] : @"XDesk 文件传输";
+    if (!urlString.length) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!gController) return;
+        if (!gController.fileManagerWindow) {
+            NSRect frame = NSMakeRect(0, 0, 980, 660);
+            NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+            NSWindow *fmWin = [[NSWindow alloc] initWithContentRect:frame styleMask:mask backing:NSBackingStoreBuffered defer:NO];
+            fmWin.title = winTitle;
+            fmWin.minSize = NSMakeSize(760, 480);
+            fmWin.releasedWhenClosed = NO;
+            fmWin.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+            fmWin.backgroundColor = [NSColor colorWithSRGBRed:0.035 green:0.035 blue:0.043 alpha:1.0];
+            [fmWin center];
+
+            WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+            WKWebView *wv = [[WKWebView alloc] initWithFrame:fmWin.contentView.bounds configuration:cfg];
+            wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            [wv setValue:@NO forKey:@"drawsBackground"];
+            [fmWin.contentView addSubview:wv];
+
+            gController.fileManagerWindow = fmWin;
+            gController.fileManagerWebView = wv;
+
+            NSURL *nsURL = [NSURL URLWithString:urlString];
+            if (nsURL) {
+                [wv loadRequest:[NSURLRequest requestWithURL:nsURL]];
+            }
+        } else {
+            gController.fileManagerWindow.title = winTitle;
+        }
+        [gController.fileManagerWindow makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    });
+}
+
 void xdesk_viewer_stop(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (gController && gController.fileManagerWindow) {
+            [gController.fileManagerWindow close];
+        }
         [NSApp terminate:nil];
     });
 }

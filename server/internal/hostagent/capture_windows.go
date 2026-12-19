@@ -220,6 +220,17 @@ func isDesktopSwitchError(err error) bool {
 		strings.Contains(s, "no longer attached")
 }
 
+func isNativeGPUUnsupported(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "0x80070057") || // E_INVALIDARG (AMD CreateVideoProcessorInputView)
+		strings.Contains(s, "does not match preferred vendor") ||
+		strings.Contains(s, "no h.264 hardware mft") ||
+		strings.Contains(s, "lacks d3d11 surface input")
+}
+
 func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrateKbps int) {
 	if fps <= 0 {
 		fps = 60
@@ -232,11 +243,13 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	}
 
 	only := nativeWindowsCapture()
-	hadSuccess := false
+	hadNativeSuccess := false
+	hadFFmpegSuccess := false
+	nativeUnsupported := false
 	for ctx.Err() == nil {
 		var nativeErr error
 		ctrl := controls(ctx)
-		if !ctrl.remoteCursor && !ctrl.chroma444 {
+		if !nativeUnsupported && !ctrl.remoteCursor && !ctrl.chroma444 {
 			startedAt := time.Now()
 			if pool, _ := ctx.Value(poolKey{}).(*gpuPool); pool != nil {
 				nativeErr = pool.stream(ctx, track, fps, bitrateKbps, runNativeGPU)
@@ -247,15 +260,16 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 				return
 			}
 			if time.Since(startedAt) > 2*time.Second {
-				hadSuccess = true
+				hadNativeSuccess = true
 			}
 			log.Printf("[capture] native GPU stopped: %v", nativeErr)
+			if isNativeGPUUnsupported(nativeErr) {
+				nativeUnsupported = true
+			}
 		}
 
-		// During UAC / Lock Screen / secure desktop switches, DXGI returns ACCESS_LOST, E_ACCESSDENIED,
-		// DuplicateOutput failure, or transient display detachment. Retry on a fresh OS thread without
-		// falling through to FFmpeg or emitting a fatal GPU error to the viewer.
-		if isDesktopSwitchError(nativeErr) || (hadSuccess && nativeErr != nil) {
+		// Retry native GPU directly on desktop switch only when native GPU is actually supported.
+		if !nativeUnsupported && (isDesktopSwitchError(nativeErr) || (hadNativeSuccess && nativeErr != nil)) {
 			retryDelay := 400 * time.Millisecond
 			if serviceWorkerMode.Load() {
 				retryDelay = 150 * time.Millisecond
@@ -277,10 +291,10 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		if ctx.Err() != nil {
 			return
 		}
-		if time.Since(ffStarted) > 2*time.Second {
-			hadSuccess = true
+		if time.Since(ffStarted) > 2*time.Second || (ffErr != nil && strings.Contains(ffErr.Error(), "video stream ended")) {
+			hadFFmpegSuccess = true
 		}
-		if isDesktopSwitchError(ffErr) || hadSuccess {
+		if isDesktopSwitchError(ffErr) || hadFFmpegSuccess {
 			retryDelay := 400 * time.Millisecond
 			if serviceWorkerMode.Load() {
 				retryDelay = 150 * time.Millisecond

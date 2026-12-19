@@ -21,14 +21,7 @@ func executePowerAction(action string) error {
 		LockWorkstation()
 		return nil
 	case "sleep":
-		switch runtime.GOOS {
-		case "windows":
-			return exec.CommandContext(ctx, "rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0").Start()
-		case "darwin":
-			return exec.CommandContext(ctx, "pmset", "sleepnow").Start()
-		default:
-			return exec.CommandContext(ctx, "systemctl", "suspend").Start()
-		}
+		return SleepSystem()
 	case "restart":
 		switch runtime.GOOS {
 		case "windows":

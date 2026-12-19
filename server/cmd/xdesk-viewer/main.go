@@ -47,9 +47,10 @@ func main() {
 		Quality:             *quality,
 		FPSCap:              *fps,
 	}, viewer.Callbacks{
-		OnPCM:         viewer.PlayNativePCM,
-		OnClipboard:   viewer.SetNativeClipboard,
-		OnStreamState: viewer.SetNativeStreamState,
+		OnPCM:            viewer.PlayNativePCM,
+		OnClipboard:      viewer.SetNativeClipboard,
+		OnClipboardImage: viewer.SetNativeClipboardImage,
+		OnStreamState:    viewer.SetNativeStreamState,
 		OnDisplay:     viewer.SetNativeDisplay,
 		OnVideoFrame: func(annexB []byte, codec string) {
 			viewer.EnqueueNativeFrame(annexB, codec == "H.265")

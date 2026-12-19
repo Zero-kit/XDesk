@@ -255,6 +255,8 @@ func SetNativeClipboard(text string) {
 	C.xdesk_linux_set_clipboard(v)
 }
 
+func SetNativeClipboardImage(_ []byte) {}
+
 func SetNativeCursorShape(shape string) {
 	s := C.CString(shape)
 	defer C.free(unsafe.Pointer(s))

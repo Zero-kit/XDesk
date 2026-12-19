@@ -43,14 +43,26 @@ var (
 	lastLoggedDesktop           atomic.Value
 )
 
-// InitServiceLog routes service/worker logs to %ProgramData%\XDesk\service.log so UAC/desktop transitions are observable.
+// InitServiceLog routes service/worker logs into the active user's %APPDATA%\.xdesk\service.log
+// (the same folder opened by the app's log button), falling back to %ProgramData%\XDesk\service.log
+// when no console user is logged in yet.
 func InitServiceLog() {
-	dir := filepath.Join(os.Getenv("ProgramData"), "XDesk")
-	if dir == "XDesk" {
-		dir = filepath.Join(os.TempDir(), "XDesk")
+	var dir string
+	if home := queryActiveConsoleUserHomeDir(); home != "" {
+		dir = filepath.Join(home, "AppData", "Roaming", ".xdesk")
+	}
+	if dir == "" {
+		dir = filepath.Join(os.Getenv("ProgramData"), "XDesk")
+		if dir == "XDesk" {
+			dir = filepath.Join(os.TempDir(), "XDesk")
+		}
 	}
 	_ = os.MkdirAll(dir, 0o755)
-	f, err := os.OpenFile(filepath.Join(dir, "service.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	logPath := filepath.Join(dir, "service.log")
+	if info, err := os.Stat(logPath); err == nil && info.Size() > 5*1024*1024 {
+		_ = os.Rename(logPath, filepath.Join(dir, "service.log.old"))
+	}
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err == nil {
 		log.SetOutput(f)
 	}
@@ -209,12 +221,7 @@ func startProcessOnDesktop(ctx context.Context, exe string, args []string, deskt
 	return stdoutR, stderrR, wait, nil
 }
 
-// activeUserHomeDir resolves the active console user's real profile directory
-// (e.g. C:\Users\Alice) instead of LocalSystem's systemprofile directory.
-func activeUserHomeDir() string {
-	if !serviceWorkerMode.Load() {
-		return ""
-	}
+func queryActiveConsoleUserHomeDir() string {
 	sidRaw, _, _ := procWTSGetActiveConsole.Call()
 	sid := uint32(sidRaw)
 	if sid == 0xFFFFFFFF {
@@ -232,6 +239,15 @@ func activeUserHomeDir() string {
 		return ""
 	}
 	return strings.TrimSpace(syscall.UTF16ToString(buf[:]))
+}
+
+// activeUserHomeDir resolves the active console user's real profile directory
+// (e.g. C:\Users\Alice) instead of LocalSystem's systemprofile directory.
+func activeUserHomeDir() string {
+	if !serviceWorkerMode.Load() {
+		return ""
+	}
+	return queryActiveConsoleUserHomeDir()
 }
 
 // lockActiveUserWorkstation locks the active console user's desktop when running

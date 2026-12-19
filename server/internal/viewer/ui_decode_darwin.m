@@ -2,8 +2,11 @@
 #import "ui_darwin_internal.h"
 
 #import <IOSurface/IOSurface.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+
+static _Atomic(void *) gPendingPixelBuffer = NULL;
 
 static void xdeskVTDecodeCallback(
     void *decompressionOutputRefCon,
@@ -18,17 +21,29 @@ static void xdeskVTDecodeCallback(
     IOSurfaceRef surface = CVPixelBufferGetIOSurface(imageBuffer);
     if (!surface) return;
     CVPixelBufferRetain(imageBuffer);
+    CVPixelBufferRef prev = (CVPixelBufferRef)atomic_exchange(&gPendingPixelBuffer, (void *)imageBuffer);
+    if (prev != NULL) {
+        CVPixelBufferRelease(prev);
+        return;
+    }
     XDeskVideoView *view = (__bridge XDeskVideoView *)decompressionOutputRefCon;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        view.videoLayer.contents = (__bridge id)surface;
-        [CATransaction commit];
-        if (view.latestPixelBuffer) {
-            CVPixelBufferRelease(view.latestPixelBuffer);
+        @autoreleasepool {
+            CVPixelBufferRef buf = (CVPixelBufferRef)atomic_exchange(&gPendingPixelBuffer, NULL);
+            if (buf == NULL) return;
+            IOSurfaceRef surf = CVPixelBufferGetIOSurface(buf);
+            if (surf) {
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                view.videoLayer.contents = (__bridge id)surf;
+                [CATransaction commit];
+            }
+            if (view.latestPixelBuffer) {
+                CVPixelBufferRelease(view.latestPixelBuffer);
+            }
+            view.latestPixelBuffer = buf;
+            xdeskViewerPresented();
         }
-        view.latestPixelBuffer = imageBuffer;
-        xdeskViewerPresented();
     });
 }
 
@@ -77,6 +92,7 @@ static volatile int32_t gPendingDecodeCount = 0;
 - (void)enqueueAnnexB:(NSData *)data isHEVC:(BOOL)isHEVC {
     __sync_add_and_fetch(&gPendingDecodeCount, 1);
     dispatch_async(self.decodeQueue, ^{
+        @autoreleasepool {
         int32_t queuedBehind = __sync_sub_and_fetch(&gPendingDecodeCount, 1);
         const uint8_t *bytes = (const uint8_t *)data.bytes;
         NSUInteger len = data.length;
@@ -288,6 +304,7 @@ static volatile int32_t gPendingDecodeCount = 0;
                 self.lastKeyframeReqTime = now;
                 xdeskViewerOnRequestKeyframe();
             }
+        }
         }
     });
 }

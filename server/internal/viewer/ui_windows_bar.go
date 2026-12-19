@@ -147,7 +147,12 @@ func scaleDPI(px int32, dpi int32) int32 {
 
 func winToolbarHeight(hwnd uintptr, fullscreen bool) int32 {
 	if fullscreen {
-		return 0
+		winUI.mu.Lock()
+		show := winUI.fsShowBar
+		winUI.mu.Unlock()
+		if !show {
+			return 0
+		}
 	}
 	return scaleDPI(40, winDPI(hwnd))
 }
@@ -480,7 +485,7 @@ func paintWinToolbar(hwnd uintptr) {
 	} else {
 		addRightBtn(barHitAudio, "声音", sc(48), cPillBg, cPillHover, cPillBorder, cTextMuted, false)
 	}
-	addRightBtn(barHitClip, "剪贴板", sc(56), cPillBg, cPillHover, cPillBorder, cTextMain, false)
+	addRightBtn(barHitClip, "文件", sc(48), cPillBg, cPillHover, cPillBorder, cTextMain, false)
 	addRightBtn(barHitShortcut, "操作 ▾", sc(60), cPillBg, cPillHover, cPillBorder, cTextMain, false)
 
 	// FPS segmented control (hide options above the active display's refresh rate)
@@ -709,6 +714,8 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 	chroma444 := winUI.chroma444
 	capSysKeys := winUI.captureSysKeys
 	privacyOn := winUI.privacyBlackout
+	swapOn := winUI.cmdCtrlSwap
+	metricsOn := winUI.showMetrics
 	winUI.mu.Unlock()
 
 	switch hit.id {
@@ -752,8 +759,16 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 			checkMenu(menu, cmdCaptureSysKeys, capSysKeys)
 			procAppendMenuW.Call(menu, mfString, cmdPrivacyBlackout, uintptr(unsafe.Pointer(utf16Ptr("远端隐私黑屏"))))
 			checkMenu(menu, cmdPrivacyBlackout, privacyOn)
+			procAppendMenuW.Call(menu, mfString, cmdCmdCtrlSwap, uintptr(unsafe.Pointer(utf16Ptr("Cmd / Ctrl 键互换"))))
+			checkMenu(menu, cmdCmdCtrlSwap, swapOn)
+			procAppendMenuW.Call(menu, mfString, cmdMetricsHUD, uintptr(unsafe.Pointer(utf16Ptr("性能监控面板 (Ctrl+Shift+I)"))))
+			checkMenu(menu, cmdMetricsHUD, metricsOn)
 			procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+			procAppendMenuW.Call(menu, mfString, cmdMatchRes, uintptr(unsafe.Pointer(utf16Ptr("匹配本地分辨率"))))
+			procAppendMenuW.Call(menu, mfString, cmdRestoreRes, uintptr(unsafe.Pointer(utf16Ptr("恢复远端分辨率"))))
+			procAppendMenuW.Call(menu, mfString, cmdScreenshot, uintptr(unsafe.Pointer(utf16Ptr("一键截图 (存至桌面并复制)"))))
 			procAppendMenuW.Call(menu, mfString, cmdSendFile, uintptr(unsafe.Pointer(utf16Ptr("文件传输…"))))
+			procAppendMenuW.Call(menu, mfString, cmdSyncClip, uintptr(unsafe.Pointer(utf16Ptr("同步本地剪贴板"))))
 			procAppendMenuW.Call(menu, mfString, cmdRefreshStream, uintptr(unsafe.Pointer(utf16Ptr("刷新画面"))))
 			procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 			procAppendMenuW.Call(menu, mfString, cmdPowerLock, uintptr(unsafe.Pointer(utf16Ptr("远端锁屏"))))
@@ -762,7 +777,7 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 			procAppendMenuW.Call(menu, mfString, cmdPowerShutdown, uintptr(unsafe.Pointer(utf16Ptr("远端关机"))))
 		})
 	case barHitClip:
-		handleWinCommand(hwnd, cmdSyncClip)
+		handleWinCommand(hwnd, cmdSendFile)
 	case barHitAudio:
 		handleWinCommand(hwnd, cmdToggleAudio)
 	case barHitFullscreen:

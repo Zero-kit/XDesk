@@ -127,6 +127,9 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	if bitrateKbps <= 0 {
 		bitrateKbps = 8000
 	}
+	if tryWaylandNativeCapture(ctx, track, fps, bitrateKbps) {
+		return
+	}
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		log.Printf("[capture] linux ffmpeg unavailable; streaming DataChannel-only")

@@ -235,6 +235,25 @@
     cursor: pointer;
     transition: background 0.1s;
   }
+  .row-actions {
+    display: none;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+  .row:hover .row-actions { display: inline-flex; }
+  .row-act-btn {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 10.5px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .row-act-btn:hover { background: var(--surface-hover); color: var(--text); border-color: var(--border-strong); }
+  .row-act-btn.del:hover { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border-color: rgba(239, 68, 68, 0.45); }
   .row:hover { background: rgba(255, 255, 255, 0.04); }
   .row.selected { background: var(--accent-soft); }
   .row-name {
@@ -494,6 +513,12 @@
     background: var(--accent); color: #052e16; font-weight: 600; font-size: 12px; cursor: pointer;
   }
   .btn-ok:hover { background: var(--accent-hover); color: #fff; }
+  .btn-danger {
+    height: 28px; padding: 0 12px; border-radius: 6px; border: none;
+    background: var(--danger); color: #fff; font-weight: 600; font-size: 12px; cursor: pointer;
+  }
+  .btn-danger:hover { background: #dc2626; }
+  .modal-desc { font-size: 12px; color: var(--text-muted); line-height: 1.5; word-break: break-all; }
 </style>
 </head>
 <body>
@@ -503,7 +528,7 @@
       <span>XDesk 文件传输</span>
       <span class="badge"><span class="dot"></span><span id="deviceName">远端设备</span></span>
     </div>
-    <div class="topbar-hint">勾选或拖拽文件即可双向传输 · 单文件上限 512 MB</div>
+    <div class="topbar-hint">勾选或拖拽文件/文件夹即可双向传输（文件夹自动打包 ZIP） · 单项上限 512 MB</div>
   </div>
 
   <div class="main">
@@ -599,6 +624,28 @@
   </div>
 </div>
 
+<div class="modal-backdrop" id="renameModal">
+  <div class="modal">
+    <div class="modal-title" id="renameTitle">重命名</div>
+    <input class="path-input" id="renameInput" placeholder="请输入新名称" spellcheck="false" />
+    <div class="modal-actions">
+      <button class="icon-btn" id="renameCancel">取消</button>
+      <button class="btn-ok" id="renameConfirm">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="deleteModal">
+  <div class="modal">
+    <div class="modal-title" id="deleteTitle">确认删除</div>
+    <div class="modal-desc" id="deleteDesc"></div>
+    <div class="modal-actions">
+      <button class="icon-btn" id="deleteCancel">取消</button>
+      <button class="btn-danger" id="deleteConfirm">永久删除</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -669,18 +716,20 @@ function renderPane(side) {
     return;
   }
 
-  const fileEntries = st.entries.filter(e => !e.is_dir);
-  chkAll.checked = fileEntries.length > 0 && fileEntries.every(e => st.selected.has(e.path));
+  const isDriveRoot = st.path === "/" && st.entries.every(e => e.is_dir && /^[A-Z]:\\$/i.test(e.name));
+  const selectableEntries = isDriveRoot ? [] : st.entries;
+  chkAll.checked = selectableEntries.length > 0 && selectableEntries.every(e => st.selected.has(e.path));
 
   const frag = document.createDocumentFragment();
   for (const entry of st.entries) {
     const row = document.createElement("div");
-    const isSel = !entry.is_dir && st.selected.has(entry.path);
+    const canSelect = !isDriveRoot;
+    const isSel = canSelect && st.selected.has(entry.path);
     row.className = "row" + (isSel ? " selected" : "");
-    row.draggable = !entry.is_dir;
+    row.draggable = canSelect;
 
     const chkCell = document.createElement("div");
-    if (!entry.is_dir) {
+    if (canSelect) {
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.className = "chk";
@@ -695,6 +744,20 @@ function renderPane(side) {
     const nameCell = document.createElement("div");
     nameCell.className = "row-name";
     nameCell.innerHTML = `<span class="ico">${entry.is_dir ? "📁" : "📄"}</span><span title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</span>`;
+    if (canSelect) {
+      const acts = document.createElement("span");
+      acts.className = "row-actions";
+      const renBtn = document.createElement("button");
+      renBtn.className = "row-act-btn";
+      renBtn.textContent = "改名";
+      renBtn.onclick = (ev) => { ev.stopPropagation(); openRenameModal(side, entry); };
+      const delBtn = document.createElement("button");
+      delBtn.className = "row-act-btn del";
+      delBtn.textContent = "删除";
+      delBtn.onclick = (ev) => { ev.stopPropagation(); openDeleteModal(side, entry); };
+      acts.appendChild(renBtn); acts.appendChild(delBtn);
+      nameCell.appendChild(acts);
+    }
 
     const sizeCell = document.createElement("div");
     sizeCell.className = "row-size";
@@ -705,7 +768,7 @@ function renderPane(side) {
     row.appendChild(sizeCell);
 
     row.onclick = (ev) => {
-      if (entry.is_dir) return;
+      if (!canSelect) return;
       if (ev.metaKey || ev.ctrlKey) {
         toggleSelect(side, entry.path);
       } else {
@@ -726,7 +789,7 @@ function renderPane(side) {
       }
     };
 
-    if (!entry.is_dir) {
+    if (canSelect) {
       row.ondragstart = (ev) => {
         if (!st.selected.has(entry.path)) {
           st.selected.clear();
@@ -743,13 +806,20 @@ function renderPane(side) {
   listEl.appendChild(frag);
 
   countEl.textContent = `${st.entries.length} 项`;
-  let selBytes = 0;
+  let selBytes = 0, selDirs = 0;
   for (const e of st.entries) {
-    if (st.selected.has(e.path)) selBytes += e.size || 0;
+    if (st.selected.has(e.path)) {
+      if (e.is_dir) selDirs++;
+      else selBytes += e.size || 0;
+    }
   }
-  selEl.textContent = st.selected.size > 0
-    ? `已选 ${st.selected.size} 个文件 (${fmtBytes(selBytes)})`
-    : "未选择文件";
+  if (st.selected.size > 0) {
+    selEl.textContent = selDirs > 0
+      ? `已选 ${st.selected.size} 项（含 ${selDirs} 个文件夹将自动打包 ZIP）`
+      : `已选 ${st.selected.size} 个文件 (${fmtBytes(selBytes)})`;
+  } else {
+    selEl.textContent = "未选择";
+  }
   updateCenterButtons();
 }
 
@@ -895,6 +965,84 @@ document.getElementById("mkdirInput").addEventListener("keydown", (e) => {
 });
 function createFolder(side) { openMkdirModal(side); }
 
+let renameCtx = null;
+function openRenameModal(side, entry) {
+  renameCtx = { side, entry };
+  document.getElementById("renameTitle").textContent = (side === "local" ? "重命名本机" : "重命名远端") + (entry.is_dir ? "文件夹" : "文件");
+  const inp = document.getElementById("renameInput");
+  inp.value = entry.name;
+  document.getElementById("renameModal").classList.add("show");
+  setTimeout(() => { inp.focus(); inp.select(); }, 30);
+}
+function closeRenameModal() {
+  renameCtx = null;
+  document.getElementById("renameModal").classList.remove("show");
+}
+async function submitRenameModal() {
+  if (!renameCtx) return;
+  const { side, entry } = renameCtx;
+  const newName = document.getElementById("renameInput").value.trim();
+  if (!newName || newName === entry.name) { closeRenameModal(); return; }
+  closeRenameModal();
+  try {
+    const res = await api(`/api/${side}/rename`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: entry.path, new_name: newName }),
+    });
+    if (res.ok) {
+      showToast("已重命名");
+      loadDir(side, state[side].path);
+    } else {
+      showToast("重命名失败: " + (res.error || "未知错误"));
+    }
+  } catch (e) {
+    showToast("重命名失败: " + e.message);
+  }
+}
+document.getElementById("renameCancel").onclick = closeRenameModal;
+document.getElementById("renameConfirm").onclick = submitRenameModal;
+document.getElementById("renameModal").onclick = (e) => { if (e.target.id === "renameModal") closeRenameModal(); };
+document.getElementById("renameInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") submitRenameModal();
+  if (e.key === "Escape") closeRenameModal();
+});
+
+let deleteCtx = null;
+function openDeleteModal(side, entry) {
+  deleteCtx = { side, entry };
+  document.getElementById("deleteTitle").textContent = (side === "local" ? "删除本机" : "删除远端") + (entry.is_dir ? "文件夹" : "文件");
+  document.getElementById("deleteDesc").textContent = `确定要永久删除 “${entry.name}” 吗？${entry.is_dir ? "该文件夹内的所有内容也会被一并删除，" : ""}此操作无法撤销。`;
+  document.getElementById("deleteModal").classList.add("show");
+}
+function closeDeleteModal() {
+  deleteCtx = null;
+  document.getElementById("deleteModal").classList.remove("show");
+}
+async function submitDeleteModal() {
+  if (!deleteCtx) return;
+  const { side, entry } = deleteCtx;
+  closeDeleteModal();
+  try {
+    const res = await api(`/api/${side}/delete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: entry.path }),
+    });
+    if (res.ok) {
+      showToast("已删除");
+      loadDir(side, state[side].path);
+    } else {
+      showToast("删除失败: " + (res.error || "未知错误"));
+    }
+  } catch (e) {
+    showToast("删除失败: " + e.message);
+  }
+}
+document.getElementById("deleteCancel").onclick = closeDeleteModal;
+document.getElementById("deleteConfirm").onclick = submitDeleteModal;
+document.getElementById("deleteModal").onclick = (e) => { if (e.target.id === "deleteModal") closeDeleteModal(); };
+
 async function revealPath(p) {
   try {
     await api("/api/local/reveal", {
@@ -931,10 +1079,10 @@ function renderTransfers() {
       }
     } else if (t.status === "error") {
       rightHtml = `<span class="status-err" title="${escapeHtml(t.error || "")}">失败</span>`;
-    } else if (t.status === "queued") {
-      rightHtml = `<span class="status-wait">排队中</span>`;
-    } else {
-      rightHtml = `<span class="status-wait">传输中</span>`;
+    } else if (t.status === "canceled") {
+      rightHtml = `<span class="status-wait">已取消</span>`;
+    } else if (t.status === "queued" || t.status === "running") {
+      rightHtml = `<button class="link-btn" style="color:#f87171" data-cancel="${escapeHtml(t.id)}">取消</button>`;
     }
 
     const speedText = t.status === "running" && t.speed_bps > 0
@@ -954,6 +1102,19 @@ function renderTransfers() {
     const btn = row.querySelector("[data-reveal]");
     if (btn) {
       btn.onclick = () => revealPath(btn.getAttribute("data-reveal"));
+    }
+    const cancelBtn = row.querySelector("[data-cancel]");
+    if (cancelBtn) {
+      cancelBtn.onclick = async () => {
+        try {
+          await api("/api/transfers/cancel", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: cancelBtn.getAttribute("data-cancel") }),
+          });
+          pollTransfers();
+        } catch (_) {}
+      };
     }
     frag.appendChild(row);
   }
@@ -1003,7 +1164,7 @@ document.getElementById("localCheckAll").onchange = (e) => {
   state.local.selected.clear();
   if (e.target.checked) {
     for (const item of state.local.entries) {
-      if (!item.is_dir) state.local.selected.add(item.path);
+      state.local.selected.add(item.path);
     }
   }
   renderPane("local");
@@ -1012,7 +1173,7 @@ document.getElementById("remoteCheckAll").onchange = (e) => {
   state.remote.selected.clear();
   if (e.target.checked) {
     for (const item of state.remote.entries) {
-      if (!item.is_dir) state.remote.selected.add(item.path);
+      state.remote.selected.add(item.path);
     }
   }
   renderPane("remote");
@@ -1031,6 +1192,37 @@ document.getElementById("btnClearQueue").onclick = async () => {
 };
 
 // Cross-pane drag & drop
+async function uploadDroppedOSFiles(fileList) {
+  if (!state.remote.path || state.remote.path === "/") {
+    showToast("请先在右侧进入具体的远端文件夹后再拖入文件");
+    return;
+  }
+  let queued = 0;
+  for (const file of Array.from(fileList)) {
+    if (!file || file.size <= 0) continue;
+    try {
+      const res = await fetch("/api/transfer/upload-stream", {
+        method: "POST",
+        headers: {
+          "X-XDesk-Token": TOKEN,
+          "X-Filename": encodeURIComponent(file.name),
+          "X-Remote-Dir": encodeURIComponent(state.remote.path),
+        },
+        body: file,
+      });
+      const data = await res.json();
+      if (data.ok) queued++;
+      else showToast(`拖入上传失败 (${file.name}): ` + (data.error || ""));
+    } catch (e) {
+      showToast(`拖入上传失败 (${file.name}): ` + e.message);
+    }
+  }
+  if (queued > 0) {
+    showToast(`已将 ${queued} 个拖入文件加入上传队列`);
+    pollTransfers();
+  }
+}
+
 function bindDrop(paneEl, targetSide) {
   paneEl.ondragover = (ev) => {
     ev.preventDefault();
@@ -1040,6 +1232,10 @@ function bindDrop(paneEl, targetSide) {
   paneEl.ondrop = (ev) => {
     ev.preventDefault();
     paneEl.classList.remove("drop-active");
+    if (targetSide === "remote" && ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
+      uploadDroppedOSFiles(ev.dataTransfer.files);
+      return;
+    }
     const from = ev.dataTransfer.getData("text/plain");
     if (from === "local" && targetSide === "remote") {
       startUpload(Array.from(state.local.selected));

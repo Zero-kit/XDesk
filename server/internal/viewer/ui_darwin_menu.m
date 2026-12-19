@@ -1,0 +1,353 @@
+#import "ui_darwin_internal.h"
+#import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
+
+@implementation XDeskMenuItemSpec
++ (instancetype)itemWithTitle:(NSString *)title hint:(NSString *)hint checked:(BOOL)checked danger:(BOOL)danger handler:(void (^)(void))handler {
+    XDeskMenuItemSpec *s = [XDeskMenuItemSpec new];
+    s.title = title ?: @"";
+    s.hint = hint;
+    s.checked = checked;
+    s.danger = danger;
+    s.handler = handler;
+    return s;
+}
++ (instancetype)separator {
+    XDeskMenuItemSpec *s = [XDeskMenuItemSpec new];
+    s.isSeparator = YES;
+    return s;
+}
+@end
+
+@interface XDeskShadcnMenuRow : NSView
+@property (nonatomic, strong) XDeskMenuItemSpec *spec;
+@property (nonatomic, assign) BOOL hovered;
+@property (nonatomic, assign) BOOL dark;
+@property (nonatomic, strong) NSTrackingArea *trackArea;
+@property (nonatomic, copy) void (^onSelect)(XDeskMenuItemSpec *spec);
+@end
+
+@implementation XDeskShadcnMenuRow
+- (instancetype)initWithFrame:(NSRect)frame spec:(XDeskMenuItemSpec *)spec dark:(BOOL)dark {
+    self = [super initWithFrame:frame];
+    if (self) {
+        _spec = spec;
+        _dark = dark;
+        self.wantsLayer = YES;
+        self.layer.cornerRadius = 5.0;
+
+        if (spec.checked) {
+            NSTextField *chk = [NSTextField labelWithString:@"✓"];
+            chk.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
+            chk.textColor = [NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:1.0]; // #10B981
+            chk.alignment = NSTextAlignmentCenter;
+            chk.frame = NSMakeRect(4, 5, 16, 16);
+            [self addSubview:chk];
+        }
+
+        CGFloat rightMargin = 10.0;
+        if (spec.hint.length > 0) {
+            NSTextField *hintLbl = [NSTextField labelWithString:spec.hint];
+            hintLbl.font = [NSFont monospacedSystemFontOfSize:10.5 weight:NSFontWeightRegular];
+            hintLbl.textColor = dark
+                ? [NSColor colorWithSRGBRed:0.631 green:0.631 blue:0.667 alpha:1.0]
+                : [NSColor colorWithSRGBRed:0.443 green:0.443 blue:0.478 alpha:1.0];
+            NSSize hsz = [hintLbl sizeThatFits:NSMakeSize(120, 16)];
+            CGFloat hw = ceil(hsz.width) + 4.0;
+            hintLbl.frame = NSMakeRect(frame.size.width - hw - 8.0, 5.5, hw, 15.0);
+            [self addSubview:hintLbl];
+            rightMargin = hw + 14.0;
+        }
+
+        NSTextField *lbl = [NSTextField labelWithString:spec.title ?: @""];
+        lbl.font = [NSFont systemFontOfSize:12.0 weight:spec.danger ? NSFontWeightMedium : NSFontWeightRegular];
+        lbl.lineBreakMode = NSLineBreakByTruncatingTail;
+        if (spec.danger) {
+            lbl.textColor = dark
+                ? [NSColor colorWithSRGBRed:0.973 green:0.443 blue:0.443 alpha:1.0] // #F87171
+                : [NSColor colorWithSRGBRed:0.863 green:0.149 blue:0.149 alpha:1.0]; // #DC2626
+        } else {
+            lbl.textColor = dark
+                ? [NSColor colorWithSRGBRed:0.980 green:0.980 blue:0.980 alpha:1.0] // #FAFAFA
+                : [NSColor colorWithSRGBRed:0.094 green:0.094 blue:0.106 alpha:1.0]; // #18181B
+        }
+        lbl.frame = NSMakeRect(22.0, 5.0, MAX(40.0, frame.size.width - 22.0 - rightMargin), 16.0);
+        [self addSubview:lbl];
+    }
+    return self;
+}
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (self.trackArea) [self removeTrackingArea:self.trackArea];
+    self.trackArea = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                                  options:(NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways)
+                                                    owner:self
+                                                 userInfo:nil];
+    [self addTrackingArea:self.trackArea];
+}
+
+- (void)applyHoverColor {
+    if (!self.hovered) {
+        self.layer.backgroundColor = [NSColor clearColor].CGColor;
+        return;
+    }
+    CGColorRef bg = NULL;
+    if (self.spec.danger) {
+        bg = self.dark
+            ? CGColorCreateGenericRGB(0.231, 0.094, 0.110, 1.0) // #3B181C
+            : CGColorCreateGenericRGB(0.996, 0.949, 0.949, 1.0); // #FEF2F2
+    } else {
+        bg = self.dark
+            ? CGColorCreateGenericRGB(0.153, 0.153, 0.165, 1.0) // #27272A
+            : CGColorCreateGenericRGB(0.957, 0.957, 0.961, 1.0); // #F4F4F5
+    }
+    self.layer.backgroundColor = bg;
+    CGColorRelease(bg);
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    self.hovered = YES;
+    [self applyHoverColor];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    self.hovered = NO;
+    [self applyHoverColor];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    if (self.onSelect) {
+        self.onSelect(self.spec);
+    }
+}
+@end
+
+static NSPanel *gShadcnMenuPanel = nil;
+static id gShadcnMenuLocalMon = nil;
+static id gShadcnMenuGlobalMon = nil;
+static CFAbsoluteTime gLastMenuDismissAt = 0;
+
+void xdeskDismissShadcnMenu(void) {
+    if (gShadcnMenuLocalMon) {
+        [NSEvent removeMonitor:gShadcnMenuLocalMon];
+        gShadcnMenuLocalMon = nil;
+    }
+    if (gShadcnMenuGlobalMon) {
+        [NSEvent removeMonitor:gShadcnMenuGlobalMon];
+        gShadcnMenuGlobalMon = nil;
+    }
+    if (gShadcnMenuPanel) {
+        [gShadcnMenuPanel orderOut:nil];
+        gShadcnMenuPanel = nil;
+        gLastMenuDismissAt = CFAbsoluteTimeGetCurrent();
+    }
+}
+
+void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDeskMenuItemSpec *> *items) {
+    if (!parentWindow || !anchorView || !items.count) return;
+    if (gShadcnMenuPanel) {
+        xdeskDismissShadcnMenu();
+        return;
+    }
+    if (CFAbsoluteTimeGetCurrent() - gLastMenuDismissAt < 0.18) {
+        return;
+    }
+
+    BOOL dark = isDarkAppearance();
+    CGFloat pad = 5.0;
+    CGFloat rowH = 26.0;
+    CGFloat sepH = 9.0;
+    CGFloat menuW = 240.0;
+    CGFloat totalH = pad * 2.0;
+    for (XDeskMenuItemSpec *sp in items) {
+        totalH += sp.isSeparator ? sepH : rowH;
+    }
+
+    NSRect anchorInWin = [anchorView convertRect:anchorView.bounds toView:nil];
+    NSRect anchorOnScreen = [parentWindow convertRectToScreen:anchorInWin];
+    CGFloat px = anchorOnScreen.origin.x;
+    CGFloat py = anchorOnScreen.origin.y - totalH - 4.0;
+
+    NSScreen *scr = parentWindow.screen ?: NSScreen.mainScreen;
+    if (scr) {
+        NSRect vf = scr.visibleFrame;
+        if (px + menuW > NSMaxX(vf) - 8.0) px = NSMaxX(vf) - menuW - 8.0;
+        if (px < NSMinX(vf) + 8.0) px = NSMinX(vf) + 8.0;
+        if (py < NSMinY(vf) + 8.0) py = NSMaxY(anchorOnScreen) + 4.0;
+    }
+
+    NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(px, py, menuW, totalH)
+                                                styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
+                                                  backing:NSBackingStoreBuffered
+                                                    defer:NO];
+    panel.opaque = NO;
+    panel.backgroundColor = [NSColor clearColor];
+    panel.hasShadow = YES;
+    panel.level = NSPopUpMenuWindowLevel;
+    panel.hidesOnDeactivate = YES;
+
+    NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, menuW, totalH)];
+    box.wantsLayer = YES;
+    CGColorRef bg = dark
+        ? CGColorCreateGenericRGB(0.094, 0.094, 0.106, 0.98) // #18181B
+        : CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.98);
+    CGColorRef bd = dark
+        ? CGColorCreateGenericRGB(0.247, 0.247, 0.275, 1.0) // #3F3F46
+        : CGColorCreateGenericRGB(0.894, 0.894, 0.906, 1.0); // #E4E4E7
+    box.layer.backgroundColor = bg;
+    box.layer.borderColor = bd;
+    box.layer.borderWidth = 1.0;
+    box.layer.cornerRadius = 8.0;
+    CGColorRelease(bg);
+    CGColorRelease(bd);
+
+    CGFloat curY = totalH - pad;
+    for (XDeskMenuItemSpec *sp in items) {
+        if (sp.isSeparator) {
+            curY -= sepH;
+            NSView *line = [[NSView alloc] initWithFrame:NSMakeRect(1.0, curY + 4.0, menuW - 2.0, 1.0)];
+            line.wantsLayer = YES;
+            CGColorRef sc = dark
+                ? CGColorCreateGenericRGB(0.153, 0.153, 0.165, 1.0)
+                : CGColorCreateGenericRGB(0.894, 0.894, 0.906, 1.0);
+            line.layer.backgroundColor = sc;
+            CGColorRelease(sc);
+            [box addSubview:line];
+            continue;
+        }
+        curY -= rowH;
+        XDeskShadcnMenuRow *row = [[XDeskShadcnMenuRow alloc] initWithFrame:NSMakeRect(pad, curY, menuW - pad * 2.0, rowH) spec:sp dark:dark];
+        row.onSelect = ^(XDeskMenuItemSpec *chosen) {
+            void (^fn)(void) = chosen.handler;
+            xdeskDismissShadcnMenu();
+            if (fn) fn();
+        };
+        [box addSubview:row];
+    }
+
+    panel.contentView = box;
+    gShadcnMenuPanel = panel;
+    [panel orderFront:nil];
+
+    gShadcnMenuLocalMon = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskKeyDown)
+                                                                handler:^NSEvent *(NSEvent *ev) {
+        if (!gShadcnMenuPanel) return ev;
+        if (ev.type == NSEventTypeKeyDown) {
+            if (ev.keyCode == 53) { // Escape
+                xdeskDismissShadcnMenu();
+                return nil;
+            }
+            return ev;
+        }
+        if (ev.window != gShadcnMenuPanel) {
+            xdeskDismissShadcnMenu();
+        }
+        return ev;
+    }];
+    gShadcnMenuGlobalMon = [NSEvent addGlobalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)
+                                                                  handler:^(__unused NSEvent *ev) {
+        xdeskDismissShadcnMenu();
+    }];
+}
+
+@interface XDeskKeyPanel : NSPanel
+@end
+
+@implementation XDeskKeyPanel
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+
+@interface XDeskShadcnConfirmTarget : NSObject
+@property (nonatomic, strong) NSPanel *panel;
+@property (nonatomic, copy) void (^onConfirm)(void);
+@end
+
+static XDeskShadcnConfirmTarget *gConfirmTarget = nil;
+
+@implementation XDeskShadcnConfirmTarget
+- (void)cancelAction:(id)sender {
+    [self closeDialog];
+}
+- (void)confirmAction:(id)sender {
+    void (^fn)(void) = self.onConfirm;
+    [self closeDialog];
+    if (fn) fn();
+}
+- (void)closeDialog {
+    if (self.panel) {
+        [self.panel orderOut:nil];
+        self.panel = nil;
+    }
+    gConfirmTarget = nil;
+}
+@end
+
+void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *message, NSString *confirmTitle, BOOL danger, void (^onConfirm)(void)) {
+    if (!parentWindow) return;
+    if (gConfirmTarget) [gConfirmTarget closeDialog];
+
+    BOOL dark = isDarkAppearance();
+    CGFloat w = 360.0, h = 148.0;
+    NSRect pf = parentWindow.frame;
+    NSRect frame = NSMakeRect(NSMidX(pf) - w * 0.5, NSMidY(pf) - h * 0.5, w, h);
+
+    NSPanel *panel = [[XDeskKeyPanel alloc] initWithContentRect:frame
+                                                      styleMask:NSWindowStyleMaskBorderless
+                                                        backing:NSBackingStoreBuffered
+                                                          defer:NO];
+    panel.opaque = NO;
+    panel.backgroundColor = [NSColor clearColor];
+    panel.hasShadow = YES;
+    panel.level = NSFloatingWindowLevel;
+
+    XDeskShadcnConfirmTarget *target = [XDeskShadcnConfirmTarget new];
+    target.panel = panel;
+    target.onConfirm = onConfirm;
+    gConfirmTarget = target;
+
+    NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+    box.wantsLayer = YES;
+    CGColorRef bg = dark
+        ? CGColorCreateGenericRGB(0.094, 0.094, 0.106, 1.0)
+        : CGColorCreateGenericRGB(1.0, 1.0, 1.0, 1.0);
+    CGColorRef bd = dark
+        ? CGColorCreateGenericRGB(0.247, 0.247, 0.275, 1.0)
+        : CGColorCreateGenericRGB(0.894, 0.894, 0.906, 1.0);
+    box.layer.backgroundColor = bg;
+    box.layer.borderColor = bd;
+    box.layer.borderWidth = 1.0;
+    box.layer.cornerRadius = 12.0;
+    CGColorRelease(bg);
+    CGColorRelease(bd);
+
+    NSTextField *tLbl = [NSTextField labelWithString:title ?: @""];
+    tLbl.font = [NSFont systemFontOfSize:14.5 weight:NSFontWeightSemibold];
+    tLbl.textColor = dark
+        ? [NSColor colorWithSRGBRed:0.980 green:0.980 blue:0.980 alpha:1.0]
+        : [NSColor colorWithSRGBRed:0.094 green:0.094 blue:0.106 alpha:1.0];
+    tLbl.frame = NSMakeRect(20, h - 42, w - 40, 20);
+    [box addSubview:tLbl];
+
+    NSTextField *mLbl = [NSTextField wrappingLabelWithString:message ?: @""];
+    mLbl.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
+    mLbl.textColor = dark
+        ? [NSColor colorWithSRGBRed:0.631 green:0.631 blue:0.667 alpha:1.0]
+        : [NSColor colorWithSRGBRed:0.443 green:0.443 blue:0.478 alpha:1.0];
+    mLbl.frame = NSMakeRect(20, 56, w - 40, 44);
+    [box addSubview:mLbl];
+
+    NSButton *cancelBtn = makeChromeBtn(@"取消", NSMakeRect(w - 172, 16, 70, 30), target, @selector(cancelAction:));
+    styleActionButton(cancelBtn, NO, dark);
+    cancelBtn.keyEquivalent = @"\033";
+    [box addSubview:cancelBtn];
+
+    NSButton *okBtn = makeChromeBtn(confirmTitle ?: @"确认", NSMakeRect(w - 94, 16, 74, 30), target, @selector(confirmAction:));
+    styleActionButton(okBtn, danger, dark);
+    okBtn.keyEquivalent = @"\r";
+    [box addSubview:okBtn];
+
+    panel.contentView = box;
+    [panel makeKeyAndOrderFront:nil];
+}

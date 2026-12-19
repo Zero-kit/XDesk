@@ -4,7 +4,7 @@ import { deleteDevice, Device, updateDevice, wakeDevice } from "../lib/api";
 import { ClientMode } from "../lib/platform";
 import { compareSemver } from "../lib/updater";
 import { AuditLogsModal } from "../components/devices/AuditLogsModal";
-import { Button } from "../components/ui";
+import { Button, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, Input } from "../components/ui";
 
 interface DevicesPageProps {
   mode: ClientMode;
@@ -248,13 +248,13 @@ export function DevicesPage({
                       </div>
                       <div className="min-w-0">
                         {renamingId === d.id ? (
-                          <input
+                          <Input
                             autoFocus
                             value={renameText}
                             onChange={(e) => setRenameText(e.target.value)}
                             onBlur={() => handleRenameSubmit(d.id)}
                             onKeyDown={(e) => e.key === "Enter" && handleRenameSubmit(d.id)}
-                            className="w-full px-2 py-0.5 text-[14px] font-semibold rounded border border-light-primary bg-transparent"
+                            className="h-7 px-2 text-[14px] font-semibold"
                           />
                         ) : (
                           <h2 className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate" title={d.name}>
@@ -342,22 +342,20 @@ export function DevicesPage({
                           <MoreHorizontal className="w-4 h-4" />
                         </button>
                         {menuOpenId === d.id && (
-                          <div className="absolute right-0 mt-1 w-36 bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-md shadow-lg py-1 z-20 text-[12px] animate-modal-enter">
-                            <button
-                              type="button"
+                          <DropdownMenuContent className="absolute right-0 mt-1 w-36 min-w-0">
+                            <DropdownMenuItem
                               onClick={() => {
                                 setMenuOpenId(null);
                                 setConfirmDeleteId(null);
                                 setRenamingId(d.id);
                                 setRenameText(d.name);
                               }}
-                              className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
+                              className="justify-start gap-2"
                             >
                               <Pencil className="w-3.5 h-3.5" />
-                              重命名
-                            </button>
-                            <button
-                              type="button"
+                              <span>重命名</span>
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
                               onClick={() => {
                                 setMenuOpenId(null);
                                 setConfirmDeleteId(null);
@@ -365,49 +363,50 @@ export function DevicesPage({
                                 setMetaGroup(d.group_name || "");
                                 setMetaNotes(d.notes || "");
                               }}
-                              className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
+                              className="justify-start gap-2"
                             >
                               <Tag className="w-3.5 h-3.5" />
-                              分组与备注
-                            </button>
+                              <span>分组与备注</span>
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
                             {confirmDeleteId === d.id ? (
-                              <button
-                                type="button"
+                              <DropdownMenuItem
+                                danger
                                 onClick={() => void handleDelete(d.id)}
-                                className="w-full px-3 py-1.5 text-left flex items-center gap-2 bg-error/10 text-error font-medium hover:bg-error/15"
+                                className="justify-start gap-2 bg-error-surface dark:bg-hud-danger-bg"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
-                                确认移除？
-                              </button>
+                                <span>确认移除？</span>
+                              </DropdownMenuItem>
                             ) : (
-                              <button
-                                type="button"
+                              <DropdownMenuItem
+                                danger
                                 onClick={() => setConfirmDeleteId(d.id)}
-                                className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-error hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
+                                className="justify-start gap-2"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
-                                移除设备
-                              </button>
+                                <span>移除设备</span>
+                              </DropdownMenuItem>
                             )}
-                          </div>
+                          </DropdownMenuContent>
                         )}
                       </div>
                     </div>
                   </header>
 
                   {editingMetaId === d.id ? (
-                    <div className="flex flex-col gap-1.5 p-2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[12px]">
-                      <input
+                    <div className="flex flex-col gap-1.5 p-2.5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[12px]">
+                      <Input
                         placeholder="分组（如：公司、家里、服务器）"
                         value={metaGroup}
                         onChange={(e) => setMetaGroup(e.target.value)}
-                        className="px-2 py-1 rounded border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface"
+                        className="h-8 text-[12px]"
                       />
-                      <input
+                      <Input
                         placeholder="备注说明"
                         value={metaNotes}
                         onChange={(e) => setMetaNotes(e.target.value)}
-                        className="px-2 py-1 rounded border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface"
+                        className="h-8 text-[12px]"
                       />
                       <div className="flex justify-end gap-1.5">
                         <Button variant="secondary" size="xs" onClick={() => setEditingMetaId(null)}>

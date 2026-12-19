@@ -1,0 +1,117 @@
+import { RefObject } from "react";
+import { Monitor, RefreshCw } from "lucide-react";
+import { Button } from "../ui";
+import { ConnState } from "../../hooks/useStreamConnection";
+
+interface StreamStageOverlayProps {
+  deviceName: string;
+  connState: ConnState;
+  connStage: string;
+  connError: string;
+  dragOverFile: boolean;
+  transportMode: "p2p" | "ws-relay";
+  videoRotation: number;
+  audioOn: boolean;
+  videoRef: RefObject<HTMLVideoElement>;
+  canvasRef: RefObject<HTMLCanvasElement>;
+  onVideoLoadedData: () => void;
+  onRetry: () => void;
+  onDisconnect: () => void;
+}
+
+export function StreamStageOverlay({
+  deviceName,
+  connState,
+  connStage,
+  connError,
+  dragOverFile,
+  transportMode,
+  videoRotation,
+  audioOn,
+  videoRef,
+  canvasRef,
+  onVideoLoadedData,
+  onRetry,
+  onDisconnect,
+}: StreamStageOverlayProps) {
+  const rotatedStyle =
+    videoRotation === 90 || videoRotation === 270
+      ? {
+          width: "100vh",
+          height: "100vw",
+          left: "50%",
+          top: "50%",
+          transform: `translate(-50%, -50%) rotate(${videoRotation}deg)`,
+        }
+      : videoRotation === 180
+        ? { transform: "rotate(180deg)" }
+        : undefined;
+
+  const mediaClassName =
+    videoRotation === 90 || videoRotation === 270
+      ? "absolute object-contain bg-dark-background pointer-events-none select-none"
+      : "absolute inset-0 w-full h-full object-contain bg-dark-background pointer-events-none select-none";
+
+  return (
+    <>
+      {dragOverFile && connState === "connected" && (
+        <div className="absolute inset-0 z-40 bg-black/50 backdrop-blur-sm flex items-center justify-center pointer-events-none animate-backdrop-enter">
+          <div className="px-6 py-4 rounded-xl bg-light-surface/95 dark:bg-dark-surface/95 border border-light-border dark:border-dark-border shadow-lg text-center animate-modal-enter">
+            <div className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+              松开即可传输文件到远端
+            </div>
+            <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text mt-1">
+              自动保存至远端 Downloads/XDesk 目录（单个最大 50 MB）
+            </p>
+          </div>
+        </div>
+      )}
+
+      {transportMode === "ws-relay" ? (
+        <canvas ref={canvasRef} style={rotatedStyle} className={mediaClassName} />
+      ) : (
+        <video
+          ref={videoRef}
+          onLoadedData={onVideoLoadedData}
+          autoPlay
+          playsInline
+          muted={!audioOn}
+          style={rotatedStyle}
+          className={mediaClassName}
+        />
+      )}
+
+      {connState !== "connected" && (
+        <div
+          className="absolute inset-0 z-10 flex items-center justify-center bg-light-background dark:bg-dark-background p-6"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="max-w-sm w-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-6 text-center text-light-on-surface dark:text-dark-on-surface flex flex-col items-center gap-4 shadow-sm">
+            <div className="w-10 h-10 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex items-center justify-center">
+              <Monitor className="w-5 h-5 text-online" />
+            </div>
+            <div className="flex flex-col gap-1">
+              <div className="text-[15px] font-semibold">
+                {connState === "connecting" ? `正在连接 ${deviceName}...` : "连接未建立"}
+              </div>
+              <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+                {connState === "connecting" ? connStage : connError}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {connState === "error" && (
+                <Button variant="primary" size="md" onClick={onRetry}>
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  重试连接
+                </Button>
+              )}
+              <Button variant="secondary" size="md" onClick={onDisconnect}>
+                返回设备列表
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

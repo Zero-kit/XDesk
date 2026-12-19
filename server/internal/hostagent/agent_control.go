@@ -3,6 +3,7 @@ package hostagent
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -215,9 +216,12 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		Enabled      *bool   `json:"enabled"`
 		Width        int     `json:"width"`
 		Height       int     `json:"height"`
-		Size         int     `json:"size"`
+		Size         int64   `json:"size"`
 		Chunks       int     `json:"chunks"`
 		Index        int     `json:"index"`
+		Offset       int64   `json:"offset"`
+		SHA256       string  `json:"sha256"`
+		Rate         int     `json:"rate"`
 		Data         string  `json:"data"`
 		TS           float64 `json:"ts"`
 		Combo        string  `json:"combo"`
@@ -430,7 +434,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			WriteClipboardText(pkt.Text)
 		}
 	case "clipboard.image.start":
-		ps.clipImgAsm.start(pkt.ID, pkt.Hash, pkt.Size, pkt.Chunks)
+		ps.clipImgAsm.start(pkt.ID, pkt.Hash, int(pkt.Size), pkt.Chunks)
 	case "clipboard.image.chunk":
 		if pngBytes, hash, done := ps.clipImgAsm.addChunk(pkt.ID, pkt.Index, pkt.Data); done {
 			ps.clipMu.Lock()
@@ -443,8 +447,16 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 				WriteClipboardImagePNG(pngBytes)
 			}
 		}
+	case "file.probe":
+		off := ps.fileRecv.probe(pkt.Name, pkt.Dir, pkt.Size, pkt.SHA256)
+		resp, _ := json.Marshal(map[string]any{
+			"type":   "file.probe.res",
+			"id":     pkt.ID,
+			"offset": off,
+		})
+		a.sendCtrlJSON(ps, resp)
 	case "file.start":
-		if err := ps.fileRecv.start(pkt.ID, pkt.Name, pkt.Dir, pkt.Size, pkt.Chunks); err != nil {
+		if err := ps.fileRecv.start(pkt.ID, pkt.Name, pkt.Dir, pkt.Size, pkt.Chunks, pkt.Offset, pkt.SHA256); err != nil {
 			a.sendFileAck(ps, pkt.ID, false, "", err.Error())
 		}
 	case "file.cancel":
@@ -452,7 +464,19 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	case "fs.list":
 		go a.handleFSList(ps, pkt.Path)
 	case "fs.get":
-		go a.handleFSGet(ps, pkt.ID, pkt.Path, pkt.Bin)
+		go a.handleFSGet(ps, pkt.ID, pkt.Path, pkt.Bin, pkt.Offset)
+	case "mic.pcm":
+		if pkt.Data != "" {
+			if pcm, err := base64.StdEncoding.DecodeString(pkt.Data); err == nil && len(pcm) >= 2 {
+				rate := pkt.Rate
+				if rate <= 0 {
+					rate = 16000
+				}
+				FeedHostMicPCM(pcm, rate)
+			}
+		}
+	case "mic.stop":
+		StopHostMic()
 	case "fs.get.cancel":
 		ps.cancelFSGet(pkt.ID)
 	case "fs.mkdir":

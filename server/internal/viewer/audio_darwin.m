@@ -64,7 +64,10 @@ void xdesk_viewer_pcm(const int16_t *samples, int frames) {
                 } else
 #endif
                 {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
                     [engine connect:player to:engine.mainMixerNode format:format];
+#pragma clang diagnostic pop
                 }
             }
             if (!engine.running && ![engine startAndReturnError:&error]) {
@@ -88,7 +91,10 @@ void xdesk_viewer_pcm(const int16_t *samples, int frames) {
                 } else
 #endif
                 {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
                     [player play];
+#pragma clang diagnostic pop
                 }
             }
         });

@@ -67,444 +67,6 @@
 
 
 
-@implementation XDeskVideoView
-
-- (instancetype)initWithFrame:(NSRect)frameRect {
-    self = [super initWithFrame:frameRect];
-    if (self) {
-        self.wantsLayer = YES;
-        self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
-        CALayer *layer = self.layer;
-        CGColorRef bg = CGColorCreateGenericRGB(0.027, 0.035, 0.055, 1.0);
-        layer.backgroundColor = bg;
-        CGColorRelease(bg);
-
-        CALayer *vLayer = [CALayer layer];
-        vLayer.contentsGravity = kCAGravityResize;
-        vLayer.magnificationFilter = kCAFilterLinear;
-        vLayer.minificationFilter = kCAFilterLinear;
-        [layer insertSublayer:vLayer atIndex:0];
-        _videoLayer = vLayer;
-
-        _decodeQueue = dispatch_queue_create("io.xdesk.viewer.decode", DISPATCH_QUEUE_SERIAL);
-        _remoteCursor = [NSCursor arrowCursor];
-        _awaitingIDR = YES;
-        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
-    }
-    return self;
-}
-
-- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
-    NSPasteboard *pb = [sender draggingPasteboard];
-    if ([pb canReadObjectForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}]) {
-        return NSDragOperationCopy;
-    }
-    return NSDragOperationNone;
-}
-
-- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
-    NSPasteboard *pb = [sender draggingPasteboard];
-    NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
-    if (!urls.count) return NO;
-    for (NSURL *u in urls) {
-        if (u.isFileURL && u.path.length > 0) {
-            xdeskViewerOnDropFile((char *)u.path.UTF8String);
-        }
-    }
-    return YES;
-}
-
-- (void)dealloc {
-    if (_vtSession) {
-        VTDecompressionSessionInvalidate(_vtSession);
-        CFRelease(_vtSession);
-        _vtSession = NULL;
-    }
-    if (_formatDesc) {
-        CFRelease(_formatDesc);
-        _formatDesc = NULL;
-    }
-    if (_latestPixelBuffer) {
-        CVPixelBufferRelease(_latestPixelBuffer);
-        _latestPixelBuffer = NULL;
-    }
-}
-
-- (CALayer *)makeBackingLayer {
-    return [CALayer layer];
-}
-
-
-
-- (BOOL)acceptsFirstResponder {
-    return YES;
-}
-
-- (BOOL)becomeFirstResponder {
-    return YES;
-}
-
-- (BOOL)acceptsFirstMouse:(NSEvent *)event {
-    return YES;
-}
-
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    if (self.trackingArea) {
-        [self removeTrackingArea:self.trackingArea];
-    }
-    NSTrackingAreaOptions opts = NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingCursorUpdate | NSTrackingActiveAlways | NSTrackingInVisibleRect;
-    self.trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds options:opts owner:self userInfo:nil];
-    [self addTrackingArea:self.trackingArea];
-}
-
-static NSCursor *xdeskInvisibleCursor(void) {
-    static NSCursor *cur = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(1, 1)];
-        cur = [[NSCursor alloc] initWithImage:img hotSpot:NSZeroPoint];
-    });
-    return cur;
-}
-
-- (NSCursor *)effectiveVideoCursor {
-    return self.remoteCursorMode ? xdeskInvisibleCursor() : (self.remoteCursor ?: [NSCursor arrowCursor]);
-}
-
-- (void)mouseEntered:(NSEvent *)event {
-    self.pointerInside = YES;
-    [[self effectiveVideoCursor] set];
-}
-
-- (void)mouseExited:(NSEvent *)event {
-    self.pointerInside = NO;
-    [[NSCursor arrowCursor] set];
-}
-
-- (void)cursorUpdate:(NSEvent *)event {
-    self.pointerInside = YES;
-    [[self effectiveVideoCursor] set];
-}
-
-- (void)applyRemoteCursorShape:(NSString *)shape {
-    self.remoteCursor = cursorForRemoteShape(shape);
-    if (!self.cursorLocked && self.pointerInside && self.window) {
-        NSPoint loc = [self.window mouseLocationOutsideOfEventStream];
-        NSView *hit = [self.window.contentView hitTest:loc];
-        if (hit == self) {
-            [[self effectiveVideoCursor] set];
-        }
-    }
-}
-
-- (void)setCursorLockState:(BOOL)locked {
-    BOOL canLock = locked && self.window && self.window.isKeyWindow && NSApp.isActive;
-    if (canLock) {
-        BOOL changed = !self.cursorLocked;
-        if (changed) {
-            self.cursorLocked = YES;
-            CGAssociateMouseAndMouseCursorPosition(false);
-        }
-        if (!self.cursorHidden) {
-            [NSCursor hide];
-            self.cursorHidden = YES;
-        }
-
-    } else {
-        BOOL changed = self.cursorLocked;
-        if (changed) {
-            self.cursorLocked = NO;
-            CGAssociateMouseAndMouseCursorPosition(true);
-        }
-        if (self.cursorHidden) {
-            [NSCursor unhide];
-            self.cursorHidden = NO;
-        }
-        if (self.pointerInside && self.window) {
-            [[self effectiveVideoCursor] set];
-        }
-
-    }
-}
-
-- (void)applyMouseMode:(NSInteger)mode {
-    self.mouseMode = mode;
-    if (mode == 2) {
-        [self setCursorLockState:NO];
-    } else if (mode == 1) {
-        [self setCursorLockState:YES];
-    } else {
-        [self setCursorLockState:self.remoteWantsLock];
-    }
-}
-
-- (void)layout {
-    [super layout];
-    [self updateVideoLayerLayout];
-}
-
-- (void)applyVideoRotation:(int)degrees {
-    int norm = ((degrees % 360) + 360) % 360;
-    if (norm != 90 && norm != 180 && norm != 270) {
-        norm = 0;
-    }
-    self.videoRotation = norm;
-    [self updateVideoLayerLayout];
-}
-
-- (void)updateVideoLayerLayout {
-    NSRect b = self.bounds;
-    if (b.size.width <= 0 || b.size.height <= 0 || !self.videoLayer) return;
-    BOOL swap = (self.videoRotation == 90 || self.videoRotation == 270);
-    double dispW = swap ? (double)self.videoHeight : (double)self.videoWidth;
-    double dispH = swap ? (double)self.videoWidth : (double)self.videoHeight;
-    NSRect vr = b;
-    if (dispW > 0 && dispH > 0) {
-        double viewRatio = b.size.width / b.size.height;
-        double vidRatio = dispW / dispH;
-        if (viewRatio > vidRatio) {
-            double w = b.size.height * vidRatio;
-            vr = NSMakeRect(b.origin.x + (b.size.width - w) * 0.5, b.origin.y, w, b.size.height);
-        } else {
-            double h = b.size.width / vidRatio;
-            vr = NSMakeRect(b.origin.x, b.origin.y + (b.size.height - h) * 0.5, b.size.width, h);
-        }
-    }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    self.videoLayer.position = CGPointMake(NSMidX(vr), NSMidY(vr));
-    self.videoLayer.bounds = swap ? CGRectMake(0, 0, vr.size.height, vr.size.width) : CGRectMake(0, 0, vr.size.width, vr.size.height);
-    CGFloat rad = -(CGFloat)self.videoRotation * (M_PI / 180.0);
-    self.videoLayer.transform = CATransform3DMakeRotation(rad, 0, 0, 1);
-    [CATransaction commit];
-}
-
-- (NSPoint)normalizedPointForEvent:(NSEvent *)event {
-    NSRect b = self.bounds;
-    NSRect vr = b;
-    BOOL swap = (self.videoRotation == 90 || self.videoRotation == 270);
-    double dispW = swap ? (double)self.videoHeight : (double)self.videoWidth;
-    double dispH = swap ? (double)self.videoWidth : (double)self.videoHeight;
-    if (dispW > 0 && dispH > 0 && b.size.width > 0 && b.size.height > 0) {
-        double viewRatio = b.size.width / b.size.height;
-        double vidRatio = dispW / dispH;
-        if (viewRatio > vidRatio) {
-            double w = b.size.height * vidRatio;
-            vr = NSMakeRect(b.origin.x + (b.size.width - w) * 0.5, b.origin.y, w, b.size.height);
-        } else {
-            double h = b.size.width / vidRatio;
-            vr = NSMakeRect(b.origin.x, b.origin.y + (b.size.height - h) * 0.5, b.size.width, h);
-        }
-    }
-    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    double nx = vr.size.width > 0 ? (p.x - vr.origin.x) / vr.size.width : 0.5;
-    double ny = vr.size.height > 0 ? 1.0 - (p.y - vr.origin.y) / vr.size.height : 0.5;
-    if (nx < 0.0) nx = 0.0;
-    if (nx > 1.0) nx = 1.0;
-    if (ny < 0.0) ny = 0.0;
-    if (ny > 1.0) ny = 1.0;
-    return NSMakePoint(nx, ny);
-}
-
-- (void)dispatchMoveEvent:(NSEvent *)event {
-    if (self.cursorLocked) {
-        int dx = (int)llround(event.deltaX);
-        int dy = (int)llround(event.deltaY);
-        if (dx != 0 || dy != 0) {
-            xdeskViewerOnMouseRel(dx, dy);
-        }
-        return;
-    }
-    NSPoint pt = [self normalizedPointForEvent:event];
-    xdeskViewerOnMouseMove(pt.x, pt.y);
-}
-
-- (void)dispatchButton:(int)btn down:(int)down event:(NSEvent *)event {
-    if (self.cursorLocked) {
-        xdeskViewerOnMouseButtonRel(btn, down);
-        return;
-    }
-    NSPoint pt = [self normalizedPointForEvent:event];
-    xdeskViewerOnMouseButton(btn, down, pt.x, pt.y);
-}
-
-- (void)mouseMoved:(NSEvent *)event {
-    self.pointerInside = YES;
-    [self dispatchMoveEvent:event];
-}
-
-- (void)mouseDragged:(NSEvent *)event {
-    [self dispatchMoveEvent:event];
-}
-
-- (void)rightMouseDragged:(NSEvent *)event {
-    [self dispatchMoveEvent:event];
-}
-
-- (void)otherMouseDragged:(NSEvent *)event {
-    [self dispatchMoveEvent:event];
-}
-
-- (void)mouseDown:(NSEvent *)event {
-    if (!NSApp.isActive) {
-        [NSApp activateIgnoringOtherApps:YES];
-    }
-    [self.window makeKeyAndOrderFront:nil];
-    [self.window makeFirstResponder:self];
-    [self dispatchButton:0 down:1 event:event];
-}
-
-- (void)mouseUp:(NSEvent *)event {
-    [self dispatchButton:0 down:0 event:event];
-}
-
-- (void)rightMouseDown:(NSEvent *)event {
-    if (!NSApp.isActive) {
-        [NSApp activateIgnoringOtherApps:YES];
-    }
-    [self.window makeKeyAndOrderFront:nil];
-    [self.window makeFirstResponder:self];
-    [self dispatchButton:2 down:1 event:event];
-}
-
-- (void)rightMouseUp:(NSEvent *)event {
-    [self dispatchButton:2 down:0 event:event];
-}
-
-- (void)otherMouseDown:(NSEvent *)event {
-    [self.window makeFirstResponder:self];
-    int btn = (event.buttonNumber == 3) ? 3 : (event.buttonNumber == 4 ? 4 : 1);
-    [self dispatchButton:btn down:1 event:event];
-}
-
-- (void)otherMouseUp:(NSEvent *)event {
-    int btn = (event.buttonNumber == 3) ? 3 : (event.buttonNumber == 4 ? 4 : 1);
-    [self dispatchButton:btn down:0 event:event];
-}
-
-- (void)scrollWheel:(NSEvent *)event {
-    CGFloat dy = event.scrollingDeltaY;
-    CGFloat dx = event.scrollingDeltaX;
-    if (dy == 0 && dx == 0) return;
-    int deltaY = 0;
-    int deltaX = 0;
-    if (dy != 0) {
-        deltaY = dy > 0 ? 120 : -120;
-        if (event.hasPreciseScrollingDeltas) {
-            deltaY = (int)(dy * 4.0);
-            if (deltaY == 0) deltaY = dy > 0 ? 20 : -20;
-        }
-    }
-    if (dx != 0) {
-        deltaX = dx > 0 ? -120 : 120;
-        if (event.hasPreciseScrollingDeltas) {
-            deltaX = (int)(-dx * 4.0);
-            if (deltaX == 0) deltaX = dx > 0 ? -20 : 20;
-        }
-    }
-    xdeskViewerOnWheelXY(deltaX, deltaY);
-}
-
-static BOOL clipboardEnabled;
-static NSInteger lastSyncedChangeCount = -1;
-static BOOL sendPasteboardTextForce(BOOL force) {
-    if (!clipboardEnabled) return NO;
-    NSPasteboard *pb = NSPasteboard.generalPasteboard;
-    NSInteger cnt = pb.changeCount;
-    if (!force && cnt == lastSyncedChangeCount) return NO;
-    NSString *text = [pb stringForType:NSPasteboardTypeString];
-    if (text.length) {
-        if (xdeskViewerOnClipboard((char *)text.UTF8String)) {
-            lastSyncedChangeCount = cnt;
-            return YES;
-        }
-        return NO;
-    }
-    NSData *pngData = [pb dataForType:NSPasteboardTypePNG];
-    if (!pngData.length) {
-        NSData *tiffData = [pb dataForType:NSPasteboardTypeTIFF];
-        if (tiffData.length) {
-            NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiffData];
-            if (rep) {
-                pngData = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-            }
-        }
-    }
-    if (pngData.length > 0 && pngData.length <= (4 << 20)) {
-        if (xdeskViewerOnClipboardImage((uint8_t *)pngData.bytes, (int)pngData.length)) {
-            lastSyncedChangeCount = cnt;
-            return YES;
-        }
-    }
-    return NO;
-}
-static BOOL sendPasteboardText(void) {
-    return sendPasteboardTextForce(YES);
-}
-
-- (BOOL)performKeyEquivalent:(NSEvent *)event {
-    if (self.window && self.window.isKeyWindow && (event.modifierFlags & NSEventModifierFlagCommand)) {
-        // Keep Ctrl+Option+Q for local disconnect; forward all other Cmd+key shortcuts to the remote host.
-        NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
-        if (event.keyCode == kVK_ANSI_Q && (mods & NSEventModifierFlagControl) && (mods & NSEventModifierFlagOption)) {
-            return NO;
-        }
-        [self keyDown:event];
-        return YES;
-    }
-    return [super performKeyEquivalent:event];
-}
-
-- (void)keyDown:(NSEvent *)event {
-    NSEventModifierFlags flags = event.modifierFlags;
-    if (!event.isARepeat) {
-        if (event.keyCode == kVK_ANSI_L && (flags & NSEventModifierFlagControl) && (flags & NSEventModifierFlagOption)) {
-            [self setCursorLockState:!self.cursorLocked];
-            return;
-        }
-        if (event.keyCode == kVK_ANSI_I && (flags & NSEventModifierFlagShift) && ((flags & NSEventModifierFlagControl) || (flags & NSEventModifierFlagCommand))) {
-            [NSApp sendAction:@selector(toggleMetricsOverlay:) to:nil from:self];
-            return;
-        }
-        if (event.keyCode == kVK_ANSI_V && ((flags & NSEventModifierFlagControl) || (flags & NSEventModifierFlagCommand))) {
-            sendPasteboardTextForce(NO);
-        }
-    }
-    uint16_t vk = macKeyCodeToWindowsVK(event.keyCode);
-    BOOL isMod = (vk == 0x10 || vk == 0x11 || vk == 0x12 || vk == 0x5B || vk == 0x5C);
-    if (vk > 0 && (!event.isARepeat || !isMod)) {
-        xdeskViewerOnKey(vk, 1);
-    }
-}
-
-- (void)keyUp:(NSEvent *)event {
-    uint16_t vk = macKeyCodeToWindowsVK(event.keyCode);
-    if (vk > 0) xdeskViewerOnKey(vk, 0);
-}
-
-- (void)flagsChanged:(NSEvent *)event {
-    NSEventModifierFlags flags = event.modifierFlags;
-    NSEventModifierFlags diff = flags ^ self.lastFlags;
-    self.lastFlags = flags;
-    if (diff & NSEventModifierFlagShift) {
-        xdeskViewerOnKey(0x10, (flags & NSEventModifierFlagShift) ? 1 : 0);
-    }
-    if (diff & NSEventModifierFlagControl) {
-        xdeskViewerOnKey(0x11, (flags & NSEventModifierFlagControl) ? 1 : 0);
-    }
-    if (diff & NSEventModifierFlagOption) {
-        xdeskViewerOnKey(0x12, (flags & NSEventModifierFlagOption) ? 1 : 0);
-    }
-    if (diff & NSEventModifierFlagCommand) {
-        xdeskViewerOnKey(0x5B, (flags & NSEventModifierFlagCommand) ? 1 : 0);
-    }
-}
-
-
-
-@end
-
 @interface XDeskViewerController : NSObject <NSWindowDelegate>
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, strong) XDeskVideoView *videoView;
@@ -532,7 +94,6 @@ static BOOL sendPasteboardText(void) {
 @property (nonatomic, assign) int currentFPS;
 @property (nonatomic, copy) NSString *currentTransportMode;
 @property (nonatomic, strong) NSMenu *transportMenu;
-@property (nonatomic, strong) NSMenu *actionsMenu;
 @property (nonatomic, strong) NSMenuItem *remoteCursorMenuItem;
 @property (nonatomic, assign) BOOL chroma444Mode;
 @property (nonatomic, strong) NSMenuItem *chroma444MenuItem;
@@ -672,10 +233,11 @@ static BOOL sendPasteboardText(void) {
 }
 
 - (void)windowDidBecomeKey:(NSNotification *)notification {
-    sendPasteboardTextForce(NO);
+    xdeskSendPasteboardTextForce(NO);
 }
 
 - (void)windowDidResignKey:(NSNotification *)notification {
+    xdeskDismissShadcnMenu();
     [self.videoView setCursorLockState:NO];
     if (self.videoView && self.videoView.lastFlags != 0) {
         NSEventModifierFlags flags = self.videoView.lastFlags;
@@ -694,6 +256,7 @@ static BOOL sendPasteboardText(void) {
     xdeskViewerHidden(0);
 }
 - (void)windowWillClose:(NSNotification *)notification {
+    xdeskDismissShadcnMenu();
     [self.videoView setCursorLockState:NO];
     xdeskViewerOnWindowClosed();
     [NSApp terminate:nil];
@@ -725,12 +288,12 @@ static BOOL sendPasteboardText(void) {
     xdeskViewerOnAudio((int)button.tag);
 }
 - (void)syncClipboard:(id)sender {
-    if (clipboardEnabled) {
-        sendPasteboardText();
+    if (xdeskClipboardEnabled) {
+        xdeskSendPasteboardText();
     }
     if ([sender isKindOfClass:[NSButton class]]) {
         NSButton *button = (NSButton *)sender;
-        button.title = !clipboardEnabled ? @"已关闭" : @"已发送";
+        button.title = !xdeskClipboardEnabled ? @"已关闭" : @"已发送";
         [self applyTitleBarTheme];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             button.title = @"剪贴板";
@@ -862,16 +425,21 @@ static BOOL sendPasteboardText(void) {
     [self.window makeFirstResponder:self.videoView];
 }
 - (void)triggerPowerAction:(const char *)action confirmLabel:(NSString *)confirmLabel {
-    if (confirmLabel.length > 0) {
-        NSAlert *alert = [NSAlert new];
-        alert.messageText = [NSString stringWithFormat:@"确认%@远端设备？", confirmLabel];
-        alert.informativeText = @"该操作会立即在远端主机生效。";
-        [alert addButtonWithTitle:confirmLabel];
-        [alert addButtonWithTitle:@"取消"];
-        if ([alert runModal] != NSAlertFirstButtonReturn) {
-            [self.window makeFirstResponder:self.videoView];
-            return;
-        }
+    NSString *actStr = [NSString stringWithUTF8String:action];
+    if (confirmLabel.length > 0 && self.window) {
+        __weak typeof(self) weakSelf = self;
+        xdeskShowShadcnConfirm(
+            self.window,
+            [NSString stringWithFormat:@"确认%@远端设备？", confirmLabel],
+            @"该操作会立即在远端主机生效，未保存的工作可能会丢失。",
+            [NSString stringWithFormat:@"立即%@", confirmLabel],
+            YES,
+            ^{
+                xdeskViewerPowerAction((char *)actStr.UTF8String);
+                [weakSelf.window makeFirstResponder:weakSelf.videoView];
+            }
+        );
+        return;
     }
     xdeskViewerPowerAction((char *)action);
     [self.window makeFirstResponder:self.videoView];
@@ -882,21 +450,37 @@ static BOOL sendPasteboardText(void) {
 - (void)powerShutdown:(id)sender { [self triggerPowerAction:"shutdown" confirmLabel:@"关机"]; }
 - (void)showActionsMenu:(id)sender {
     NSView *anchor = [sender isKindOfClass:[NSView class]] ? (NSView *)sender : nil;
-    if (!self.actionsMenu || !anchor) return;
-    for (NSMenuItem *item in self.actionsMenu.itemArray) {
-        if (item.tag == 101 && self.videoView) {
-            item.state = self.videoView.cursorLocked ? NSControlStateValueOn : NSControlStateValueOff;
-        } else if (item.tag == 102 && self.videoView) {
-            item.state = self.videoView.remoteCursorMode ? NSControlStateValueOn : NSControlStateValueOff;
-        } else if (item.tag == 103) {
-            item.state = self.chroma444Mode ? NSControlStateValueOn : NSControlStateValueOff;
-        } else if (item.tag == 104) {
-            item.state = self.privacyBlackoutMode ? NSControlStateValueOn : NSControlStateValueOff;
-        } else if (item.tag == 105) {
-            item.state = self.cmdCtrlSwapMode ? NSControlStateValueOn : NSControlStateValueOff;
-        }
-    }
-    [self.actionsMenu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -4) inView:anchor];
+    if (!anchor || !self.window) return;
+    __weak typeof(self) weakSelf = self;
+    BOOL locked = self.videoView ? self.videoView.cursorLocked : NO;
+    BOOL remoteCur = self.videoView ? self.videoView.remoteCursorMode : NO;
+    BOOL metricsOn = self.metricsOverlay ? !self.metricsOverlay.hidden : NO;
+    NSArray<XDeskMenuItemSpec *> *items = @[
+        [XDeskMenuItemSpec itemWithTitle:@"发送 Ctrl+Alt+Del" hint:nil checked:NO danger:NO handler:^{ [weakSelf sendCtrlAltDel:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"任务管理器" hint:@"Ctrl+Shift+Esc" checked:NO danger:NO handler:^{ [weakSelf sendCtrlShiftEsc:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"显示桌面" hint:@"Win+D" checked:NO danger:NO handler:^{ [weakSelf sendWinD:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"切换窗口" hint:@"Alt+Tab" checked:NO danger:NO handler:^{ [weakSelf sendAltTab:nil]; }],
+        [XDeskMenuItemSpec separator],
+        [XDeskMenuItemSpec itemWithTitle:@"锁定/解锁鼠标" hint:@"⌃⌥L" checked:locked danger:NO handler:^{ [weakSelf toggleCursorLock:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"远端光标模式 (防双鼠标)" hint:nil checked:remoteCur danger:NO handler:^{ [weakSelf toggleRemoteCursorMode:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"4:4:4 清晰文字模式" hint:nil checked:self.chroma444Mode danger:NO handler:^{ [weakSelf toggleChroma444Mode:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"远端隐私黑屏" hint:nil checked:self.privacyBlackoutMode danger:NO handler:^{ [weakSelf togglePrivacyBlackout:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"Cmd / Ctrl 键互换" hint:nil checked:self.cmdCtrlSwapMode danger:NO handler:^{ [weakSelf toggleCmdCtrlSwap:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"性能监控面板" hint:@"⌘⇧I" checked:metricsOn danger:NO handler:^{ [weakSelf toggleMetricsOverlay:nil]; }],
+        [XDeskMenuItemSpec separator],
+        [XDeskMenuItemSpec itemWithTitle:@"匹配本地分辨率" hint:nil checked:NO danger:NO handler:^{ [weakSelf matchLocalResolution:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"恢复远端分辨率" hint:nil checked:NO danger:NO handler:^{ [weakSelf restoreRemoteResolution:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"一键截图 (存至桌面并复制)" hint:nil checked:NO danger:NO handler:^{ [weakSelf takeScreenshot:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"文件传输…" hint:nil checked:NO danger:NO handler:^{ [weakSelf sendFileFromPanel:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"同步本地剪贴板" hint:nil checked:NO danger:NO handler:^{ [weakSelf syncClipboard:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"刷新画面" hint:nil checked:NO danger:NO handler:^{ [weakSelf refreshStream:nil]; }],
+        [XDeskMenuItemSpec separator],
+        [XDeskMenuItemSpec itemWithTitle:@"远端锁屏" hint:nil checked:NO danger:NO handler:^{ [weakSelf powerLock:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"远端睡眠" hint:nil checked:NO danger:NO handler:^{ [weakSelf powerSleep:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"远端重启…" hint:nil checked:NO danger:YES handler:^{ [weakSelf powerRestart:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"远端关机…" hint:nil checked:NO danger:YES handler:^{ [weakSelf powerShutdown:nil]; }],
+    ];
+    xdeskShowShadcnMenu(self.window, anchor, items);
 }
 - (void)selectMouseMode:(NSMenuItem *)sender {
     NSInteger mode = sender.tag;
@@ -931,9 +515,21 @@ static BOOL sendPasteboardText(void) {
 }
 - (void)showTransportMenu:(id)sender {
     NSView *anchor = self.hudPill ?: self.hudLabel;
-    if (!self.transportMenu || !anchor) return;
-    [self refreshTransportMenuStates];
-    [self.transportMenu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -4) inView:anchor];
+    if (!anchor || !self.window) return;
+    __weak typeof(self) weakSelf = self;
+    NSString *cur = self.currentTransportMode ?: @"auto";
+    void (^pick)(NSString *) = ^(NSString *mode) {
+        weakSelf.currentTransportMode = mode;
+        [weakSelf refreshTransportMenuStates];
+        xdeskViewerOnTransportMode((char *)mode.UTF8String);
+        [weakSelf.window makeFirstResponder:weakSelf.videoView];
+    };
+    NSArray<XDeskMenuItemSpec *> *items = @[
+        [XDeskMenuItemSpec itemWithTitle:@"自动 (优先直连)" hint:nil checked:[cur isEqualToString:@"auto"] danger:NO handler:^{ pick(@"auto"); }],
+        [XDeskMenuItemSpec itemWithTitle:@"TURN 中继 (UDP)" hint:nil checked:[cur isEqualToString:@"turn"] danger:NO handler:^{ pick(@"turn"); }],
+        [XDeskMenuItemSpec itemWithTitle:@"WS 中转 (单端口)" hint:nil checked:[cur isEqualToString:@"ws-relay"] danger:NO handler:^{ pick(@"ws-relay"); }],
+    ];
+    xdeskShowShadcnMenu(self.window, anchor, items);
 }
 - (void)matchLocalResolution:(id)sender {
     if (!self.videoView || !self.window) return;
@@ -972,11 +568,11 @@ void xdesk_viewer_set_clipboard(const char *text) {
     @autoreleasepool {
         NSString *value = [NSString stringWithUTF8String:text];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!clipboardEnabled || !gController.window.isKeyWindow || !value.length) return;
+            if (!xdeskClipboardEnabled || !gController.window.isKeyWindow || !value.length) return;
             NSPasteboard *board = NSPasteboard.generalPasteboard;
             [board clearContents];
             [board setString:value forType:NSPasteboardTypeString];
-            lastSyncedChangeCount = board.changeCount;
+            xdeskLastSyncedChangeCount = board.changeCount;
         });
     }
 }
@@ -986,11 +582,11 @@ void xdesk_viewer_set_clipboard_image(const uint8_t *png, int len) {
     @autoreleasepool {
         NSData *data = [NSData dataWithBytes:png length:(NSUInteger)len];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!clipboardEnabled || !gController.window.isKeyWindow || !data.length) return;
+            if (!xdeskClipboardEnabled || !gController.window.isKeyWindow || !data.length) return;
             NSPasteboard *board = NSPasteboard.generalPasteboard;
             [board clearContents];
             [board setData:data forType:NSPasteboardTypePNG];
-            lastSyncedChangeCount = board.changeCount;
+            xdeskLastSyncedChangeCount = board.changeCount;
         });
     }
 }
@@ -1073,7 +669,7 @@ void xdesk_viewer_set_transport_mode(const char *mode) {
 }
 
 void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enabled) {
-    clipboardEnabled = clipboard_enabled != 0;
+    xdeskClipboardEnabled = clipboard_enabled != 0;
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -1334,46 +930,6 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         [rightGroup addSubview:fpsTrack];
         gController.fpsTrack = fpsTrack;
 
-        NSMenu *actionsMenu = [[NSMenu alloc] initWithTitle:@"操作"];
-        [[actionsMenu addItemWithTitle:@"发送 Ctrl+Alt+Del" action:@selector(sendCtrlAltDel:) keyEquivalent:@""] setTarget:gController];
-        [[actionsMenu addItemWithTitle:@"发送 Ctrl+Shift+Esc (任务管理器)" action:@selector(sendCtrlShiftEsc:) keyEquivalent:@""] setTarget:gController];
-        [[actionsMenu addItemWithTitle:@"发送 Win+D (显示桌面)" action:@selector(sendWinD:) keyEquivalent:@""] setTarget:gController];
-        [[actionsMenu addItemWithTitle:@"发送 Alt+Tab (切换窗口)" action:@selector(sendAltTab:) keyEquivalent:@""] setTarget:gController];
-        [actionsMenu addItem:[NSMenuItem separatorItem]];
-        NSMenuItem *popLock = [actionsMenu addItemWithTitle:@"锁定/解锁鼠标 (Ctrl+Option+L)" action:@selector(toggleCursorLock:) keyEquivalent:@""];
-        popLock.tag = 101;
-        popLock.target = gController;
-        NSMenuItem *popRemoteCur = [actionsMenu addItemWithTitle:@"远端光标模式 (防双鼠标)" action:@selector(toggleRemoteCursorMode:) keyEquivalent:@""];
-        popRemoteCur.tag = 102;
-        popRemoteCur.target = gController;
-        NSMenuItem *popChroma444 = [actionsMenu addItemWithTitle:@"4:4:4 清晰文字模式" action:@selector(toggleChroma444Mode:) keyEquivalent:@""];
-        popChroma444.tag = 103;
-        popChroma444.target = gController;
-        [actionsMenu addItem:[NSMenuItem separatorItem]];
-        NSMenuItem *popPriv = [actionsMenu addItemWithTitle:@"远端隐私黑屏" action:@selector(togglePrivacyBlackout:) keyEquivalent:@""];
-        popPriv.tag = 104;
-        popPriv.target = gController;
-        NSMenuItem *popSwap = [actionsMenu addItemWithTitle:@"Cmd / Ctrl 键互换" action:@selector(toggleCmdCtrlSwap:) keyEquivalent:@""];
-        popSwap.tag = 105;
-        popSwap.target = gController;
-        [[actionsMenu addItemWithTitle:@"匹配本地分辨率" action:@selector(matchLocalResolution:) keyEquivalent:@""] setTarget:gController];
-        [[actionsMenu addItemWithTitle:@"恢复远端分辨率" action:@selector(restoreRemoteResolution:) keyEquivalent:@""] setTarget:gController];
-        [[actionsMenu addItemWithTitle:@"一键截图 (存至桌面并复制)" action:@selector(takeScreenshot:) keyEquivalent:@""] setTarget:gController];
-        [[actionsMenu addItemWithTitle:@"性能监控面板 (⌘⇧I)" action:@selector(toggleMetricsOverlay:) keyEquivalent:@""] setTarget:gController];
-        [[actionsMenu addItemWithTitle:@"文件传输…" action:@selector(sendFileFromPanel:) keyEquivalent:@""] setTarget:gController];
-        [[actionsMenu addItemWithTitle:@"同步本地剪贴板" action:@selector(syncClipboard:) keyEquivalent:@""] setTarget:gController];
-        [[actionsMenu addItemWithTitle:@"刷新画面" action:@selector(refreshStream:) keyEquivalent:@""] setTarget:gController];
-        [actionsMenu addItem:[NSMenuItem separatorItem]];
-        NSMenuItem *popPowerItem = [[NSMenuItem alloc] initWithTitle:@"远端电源" action:nil keyEquivalent:@""];
-        NSMenu *popPowerMenu = [[NSMenu alloc] initWithTitle:@"远端电源"];
-        [[popPowerMenu addItemWithTitle:@"锁屏" action:@selector(powerLock:) keyEquivalent:@""] setTarget:gController];
-        [[popPowerMenu addItemWithTitle:@"睡眠" action:@selector(powerSleep:) keyEquivalent:@""] setTarget:gController];
-        [[popPowerMenu addItemWithTitle:@"重启…" action:@selector(powerRestart:) keyEquivalent:@""] setTarget:gController];
-        [[popPowerMenu addItemWithTitle:@"关机…" action:@selector(powerShutdown:) keyEquivalent:@""] setTarget:gController];
-        [popPowerItem setSubmenu:popPowerMenu];
-        [actionsMenu addItem:popPowerItem];
-        gController.actionsMenu = actionsMenu;
-
         NSButton *bAct = makeChromeBtn(@"操作 ▾", NSMakeRect(272, 7, 72, 26), gController, @selector(showActionsMenu:));
         bAct.toolTip = @"快捷键、鼠标模式、剪贴板与刷新画面";
         NSButton *bClip = makeChromeBtn(@"文件", NSMakeRect(350, 7, 72, 26), gController, @selector(sendFileFromPanel:));
@@ -1401,13 +957,17 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         // Click-through centered status banner (hidden once frames arrive)
         XDeskPassthroughBox *banner = [[XDeskPassthroughBox alloc] initWithFrame:NSMakeRect(390, 380, 500, 38)];
         banner.wantsLayer = YES;
-        CGColorRef banBg = CGColorCreateGenericRGB(0.08, 0.10, 0.15, 0.90);
+        CGColorRef banBg = CGColorCreateGenericRGB(0.094, 0.094, 0.106, 0.94); // #18181B
+        CGColorRef banBd = CGColorCreateGenericRGB(0.247, 0.247, 0.275, 1.0); // #3F3F46
         banner.layer.backgroundColor = banBg;
+        banner.layer.borderColor = banBd;
+        banner.layer.borderWidth = 1.0;
         CGColorRelease(banBg);
-        banner.layer.cornerRadius = 10.0;
+        CGColorRelease(banBd);
+        banner.layer.cornerRadius = 8.0;
         banner.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
 
-        NSTextField *stLabel = makeHudTextField(@"等待视频流…", 13.0, [NSColor whiteColor]);
+        NSTextField *stLabel = makeHudTextField(@"等待视频流…", 12.5, [NSColor colorWithSRGBRed:0.980 green:0.980 blue:0.980 alpha:1.0]);
         stLabel.alignment = NSTextAlignmentCenter;
         stLabel.frame = NSMakeRect(12, 9, 476, 20);
         [banner addSubview:stLabel];
@@ -1417,8 +977,8 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
 
         XDeskPassthroughBox *metricsBox = [[XDeskPassthroughBox alloc] initWithFrame:NSMakeRect(14, videoView.bounds.size.height - 134, 300, 120)];
         metricsBox.wantsLayer = YES;
-        CGColorRef mBg = CGColorCreateGenericRGB(0.06, 0.06, 0.08, 0.84);
-        CGColorRef mBd = CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.14);
+        CGColorRef mBg = CGColorCreateGenericRGB(0.094, 0.094, 0.106, 0.90); // #18181B
+        CGColorRef mBd = CGColorCreateGenericRGB(0.247, 0.247, 0.275, 1.0); // #3F3F46
         metricsBox.layer.backgroundColor = mBg;
         metricsBox.layer.borderColor = mBd;
         metricsBox.layer.borderWidth = 1.0;
@@ -1429,7 +989,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         metricsBox.hidden = YES;
         NSTextField *mLabel = [NSTextField wrappingLabelWithString:@"等待性能数据…"];
         mLabel.font = [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightRegular];
-        mLabel.textColor = [NSColor colorWithSRGBRed:0.88 green:0.95 blue:0.90 alpha:1.0];
+        mLabel.textColor = [NSColor colorWithSRGBRed:0.957 green:0.957 blue:0.961 alpha:1.0]; // #F4F4F5
         mLabel.backgroundColor = [NSColor clearColor];
         mLabel.bordered = NO;
         mLabel.editable = NO;
@@ -1468,7 +1028,7 @@ void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {
                     gController.hudLabel.stringValue = @"—";
                     gController.hudLabel.toolTip = nil;
                     [gController layoutHudPill];
-                    gController.statusDot.layer.backgroundColor = NSColor.systemGrayColor.CGColor;
+                    gController.statusDot.layer.backgroundColor = [NSColor colorWithSRGBRed:0.443 green:0.443 blue:0.478 alpha:1.0].CGColor;
                     gController.statusLabel.stringValue = stStr;
                     gController.statusBanner.hidden = NO;
                 }
@@ -1484,7 +1044,7 @@ void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {
                 gController.hudLabel.stringValue = displayHud;
                 gController.hudPill.toolTip = [displayHud stringByAppendingString:@"\n点击切换连接模式（自动 / TURN 中继 / WS 中转）"];
                 [gController layoutHudPill];
-                gController.statusDot.layer.backgroundColor = NSColor.systemGreenColor.CGColor;
+                gController.statusDot.layer.backgroundColor = [NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:1.0].CGColor;
             }
         });
     }
@@ -1557,13 +1117,17 @@ void xdesk_viewer_open_file_manager(const char *url_str, const char *title_str) 
         if (!gController) return;
         if (!gController.fileManagerWindow) {
             NSRect frame = NSMakeRect(0, 0, 980, 660);
-            NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+            NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView;
             NSWindow *fmWin = [[NSWindow alloc] initWithContentRect:frame styleMask:mask backing:NSBackingStoreBuffered defer:NO];
             fmWin.title = winTitle;
+            fmWin.titleVisibility = NSWindowTitleHidden;
+            fmWin.titlebarAppearsTransparent = YES;
+            fmWin.movableByWindowBackground = YES;
             fmWin.minSize = NSMakeSize(760, 480);
             fmWin.releasedWhenClosed = NO;
-            fmWin.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-            fmWin.backgroundColor = [NSColor colorWithSRGBRed:0.035 green:0.035 blue:0.043 alpha:1.0];
+            fmWin.backgroundColor = isDarkAppearance()
+                ? [NSColor colorWithSRGBRed:0.035 green:0.035 blue:0.043 alpha:1.0]
+                : [NSColor colorWithSRGBRed:0.980 green:0.980 blue:0.980 alpha:1.0];
             [fmWin center];
 
             WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];

@@ -6,26 +6,24 @@ import {
   ChevronUp,
   ClipboardCheck,
   EyeOff,
+  FolderOpen,
   Keyboard,
   Maximize2,
   Monitor,
   PhoneOff,
+  Power,
+  RefreshCw,
+  ShieldOff,
+  Upload,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import { ClientMode } from "../../lib/platform";
 import { ControllerPreferences, SmartMouseMode } from "../../lib/prefs";
 import { SegmentedControl } from "../ui";
+import { DisplaysMenu, RemoteDisplay, ShortcutsMenu } from "./StreamHudMenus";
 
-export interface RemoteDisplay {
-  id: number;
-  name: string;
-  width: number;
-  height: number;
-  refresh_rate: number;
-  is_main: boolean;
-  is_virtual: boolean;
-}
+export type { RemoteDisplay } from "./StreamHudMenus";
 
 interface StreamHudBarProps {
   mode: ClientMode;
@@ -48,6 +46,8 @@ interface StreamHudBarProps {
   onToggleAudio: () => void;
   onToggleFullscreen: () => void;
   onCaptureScreenshot: () => void;
+  onSendFiles: (files: FileList) => void;
+  onRefreshStream: () => void;
   showMetrics: boolean;
   onToggleMetrics: () => void;
   onDisconnect: () => void;
@@ -57,6 +57,15 @@ interface StreamHudBarProps {
   onSmartMouseChange: (next: SmartMouseMode) => void;
   remoteCursorMode: boolean;
   onToggleRemoteCursor: () => void;
+  chroma444: boolean;
+  onToggleChroma444: () => void;
+  privacyBlackout: boolean;
+  onTogglePrivacyBlackout: () => void;
+  onOpenFileBrowser: () => void;
+  onPowerAction: (action: "lock" | "sleep" | "restart" | "shutdown") => void;
+  onOpenDisplayWindow?: (displayId: number) => void;
+  onMatchResolution?: () => void;
+  onRestoreResolution?: () => void;
   applied: {
     quality: ControllerPreferences["quality"] | null;
     fps: number;
@@ -90,6 +99,8 @@ export function StreamHudBar({
   onToggleAudio,
   onToggleFullscreen,
   onCaptureScreenshot,
+  onSendFiles,
+  onRefreshStream,
   showMetrics,
   onToggleMetrics,
   onDisconnect,
@@ -99,6 +110,15 @@ export function StreamHudBar({
   onSmartMouseChange,
   remoteCursorMode,
   onToggleRemoteCursor,
+  chroma444,
+  onToggleChroma444,
+  privacyBlackout,
+  onTogglePrivacyBlackout,
+  onOpenFileBrowser,
+  onPowerAction,
+  onOpenDisplayWindow,
+  onMatchResolution,
+  onRestoreResolution,
   applied,
   onQualityChange,
   onFpsCapChange,
@@ -115,6 +135,7 @@ export function StreamHudBar({
   const [displaysPos, setDisplaysPos] = useState<{ top: number; left: number } | null>(null);
   const displaysBtnRef = useRef<HTMLButtonElement | null>(null);
   const displaysMenuRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!shortcutsOpen && !displaysOpen) return;
@@ -346,6 +367,46 @@ export function StreamHudBar({
                   <Camera className="w-3.5 h-3.5" />
                   <span>截图</span>
                 </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files && e.target.files.length > 0) {
+                      onSendFiles(e.target.files);
+                      e.target.value = "";
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={connState !== "connected"}
+                  title="选择文件发送到远端 Downloads/XDesk（也支持直接拖拽，单个最大 50 MB）"
+                  onClick={() => fileInputRef.current?.click()}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
+                    connState !== "connected"
+                      ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
+                      : "hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface"
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>传文件</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={connState !== "connected"}
+                  title="请求关键帧并重启远端画面采集"
+                  onClick={onRefreshStream}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
+                    connState !== "connected"
+                      ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
+                      : "hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface"
+                  }`}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>刷新画面</span>
+                </button>
                 <button
                   type="button"
                   title={showMetrics ? "隐藏左下角性能监控 (Ctrl/Cmd+Shift+O)" : "显示左下角性能监控 (Ctrl/Cmd+Shift+O)"}
@@ -371,6 +432,65 @@ export function StreamHudBar({
                 >
                   <span>远端光标</span>
                 </button>
+                <button
+                  type="button"
+                  title="开启 4:4:4 全色度采样以提升代码与细小文字锐度（高带宽推荐，不支持时自动回退 4:2:0）"
+                  onClick={onToggleChroma444}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
+                    chroma444
+                      ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                      : "border-transparent hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
+                  }`}
+                >
+                  <span>4:4:4 文字</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={connState !== "connected"}
+                  title="浏览远端目录、下载远端文件或上传到指定文件夹（最大 512 MB）"
+                  onClick={onOpenFileBrowser}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
+                    connState !== "connected"
+                      ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
+                      : "hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface"
+                  }`}
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>文件管理</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={connState !== "connected"}
+                  title="关闭远端物理显示器并屏蔽本地实体键鼠（Windows 需管理员/服务模式）"
+                  onClick={onTogglePrivacyBlackout}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
+                    privacyBlackout
+                      ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                      : "border-transparent hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
+                  }`}
+                >
+                  <ShieldOff className="w-3.5 h-3.5" />
+                  <span>隐私黑屏</span>
+                </button>
+                <div className="inline-flex items-center gap-0.5 rounded-sm border border-light-border dark:border-dark-border px-1 py-0.5">
+                  <Power className="w-3 h-3 text-light-muted-text dark:text-dark-muted-text ml-1 mr-0.5" />
+                  {([
+                    { action: "lock", label: "锁屏" },
+                    { action: "sleep", label: "睡眠" },
+                    { action: "restart", label: "重启" },
+                    { action: "shutdown", label: "关机" },
+                  ] as const).map((item) => (
+                    <button
+                      key={item.action}
+                      type="button"
+                      disabled={connState !== "connected"}
+                      onClick={() => onPowerAction(item.action)}
+                      className="px-1.5 py-0.5 rounded-sm text-[11px] text-light-on-surface dark:text-dark-on-surface hover:bg-light-border/60 dark:hover:bg-dark-border/60 disabled:opacity-40"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 连接
@@ -417,11 +537,13 @@ export function StreamHudBar({
                   ariaLabel="帧率上限"
                   value={applied?.fps === 60 || applied?.fps === 120 || applied?.fps === 144 ? applied.fps : null}
                   onChange={onFpsCapChange}
-                  options={(mode === "desktop" ? ([60, 120, 144] as const) : ([60, 120] as const)).map((value) => ({
-                    value,
-                    label: String(value),
-                    mono: true,
-                  }))}
+                  options={(mode === "desktop" ? ([60, 120, 144] as const) : ([60, 120] as const))
+                    .filter((value) => value === 60 || !activeDisplay?.refresh_rate || value <= activeDisplay.refresh_rate + 5)
+                    .map((value) => ({
+                      value,
+                      label: String(value),
+                      mono: true,
+                    }))}
                 />
               </div>
             </div>
@@ -430,97 +552,26 @@ export function StreamHudBar({
       )}
 
       {shortcutsOpen && shortcutsPos && !hudCollapsed && (
-        <div
-          ref={shortcutsMenuRef}
-          role="menu"
-          style={{ top: shortcutsPos.top, left: shortcutsPos.left }}
-          onClick={(e) => e.stopPropagation()}
-          onMouseDown={(e) => e.stopPropagation()}
-          onMouseUp={(e) => e.stopPropagation()}
-          onMouseMove={(e) => e.stopPropagation()}
-          onWheel={(e) => e.stopPropagation()}
-          className="fixed z-30 min-w-[180px] py-1 rounded-lg bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md border border-light-border dark:border-dark-border shadow-lg pointer-events-auto cursor-default animate-modal-enter"
-        >
-          {(
-            [
-              { combo: "Ctrl+Alt+Del", label: "Ctrl+Alt+Del", hint: "安全界面" },
-              { combo: "Ctrl+Shift+Esc", label: "Ctrl+Shift+Esc", hint: "任务管理器" },
-              { combo: "Win", label: "Win", hint: "开始菜单" },
-              { combo: "Win+D", label: "Win+D", hint: "显示桌面" },
-              { combo: "Alt+Tab", label: "Alt+Tab", hint: "切换窗口" },
-              { combo: "PrintScreen", label: "PrintScreen", hint: "截屏" },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.combo}
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onSendShortcut(item.combo);
-                setShortcutsOpen(false);
-              }}
-              className="w-full px-3 py-1.5 flex items-center justify-between gap-4 text-left text-[12px] text-light-on-surface dark:text-dark-on-surface hover:bg-light-border/60 dark:hover:bg-dark-border/60 transition-colors"
-            >
-              <span className="font-mono font-medium">{item.label}</span>
-              <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{item.hint}</span>
-            </button>
-          ))}
-        </div>
+        <ShortcutsMenu
+          menuRef={shortcutsMenuRef}
+          pos={shortcutsPos}
+          onSendShortcut={onSendShortcut}
+          onClose={() => setShortcutsOpen(false)}
+        />
       )}
 
       {displaysOpen && displaysPos && !hudCollapsed && displays.length > 0 && (
-        <div
-          ref={displaysMenuRef}
-          role="menu"
-          style={{ top: displaysPos.top, left: displaysPos.left }}
-          onClick={(e) => e.stopPropagation()}
-          onMouseDown={(e) => e.stopPropagation()}
-          onMouseUp={(e) => e.stopPropagation()}
-          onMouseMove={(e) => e.stopPropagation()}
-          onWheel={(e) => e.stopPropagation()}
-          className="fixed z-30 min-w-[210px] py-1 rounded-lg bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md border border-light-border dark:border-dark-border shadow-lg pointer-events-auto cursor-default animate-modal-enter"
-        >
-          {displays.map((d) => {
-            const isActive = d.id === activeDisplayId;
-            return (
-              <button
-                key={d.id}
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onSelectDisplay(d.id);
-                  setDisplaysOpen(false);
-                }}
-                className={`w-full px-3 py-1.5 flex items-center justify-between gap-3 text-left text-[12px] hover:bg-light-border/60 dark:hover:bg-dark-border/60 transition-colors ${
-                  isActive
-                    ? "text-light-on-surface dark:text-dark-on-surface font-semibold"
-                    : "text-light-muted-text dark:text-dark-muted-text"
-                }`}
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? "bg-online" : "bg-transparent"}`} />
-                  <span className="truncate" title={d.name}>
-                    {d.name}
-                  </span>
-                  {d.is_main && (
-                    <span className="shrink-0 px-1 py-0.2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[10px] font-normal">
-                      主屏
-                    </span>
-                  )}
-                  {d.is_virtual && (
-                    <span className="shrink-0 px-1 py-0.2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[10px] font-normal">
-                      虚拟
-                    </span>
-                  )}
-                </div>
-                <span className="font-mono text-[11px] shrink-0 text-light-muted-text dark:text-dark-muted-text">
-                  {d.width}×{d.height}
-                  {d.refresh_rate > 0 ? `@${d.refresh_rate}` : ""}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        <DisplaysMenu
+          menuRef={displaysMenuRef}
+          pos={displaysPos}
+          displays={displays}
+          activeDisplayId={activeDisplayId}
+          onSelectDisplay={onSelectDisplay}
+          onOpenDisplayWindow={onOpenDisplayWindow}
+          onMatchResolution={onMatchResolution}
+          onRestoreResolution={onRestoreResolution}
+          onClose={() => setDisplaysOpen(false)}
+        />
       )}
 
       {toast && (

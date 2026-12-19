@@ -193,7 +193,45 @@ func windowsCandidatesForOutput(fps, bitrateKbps int, preferHEVC bool, adapter, 
 func windowsCandidatesForOutputWithCodec(fps, bitrateKbps int, preferHEVC, preferAV1 bool, adapter, output int) []ffmpegHWCandidate {
 	return windowsCandidatesForOutputFull(fps, bitrateKbps, preferHEVC, preferAV1, false, adapter, output)
 }
+func buildChroma444Candidates(gopStr, brStr, bufStr, grab string, preferHEVC bool) []ffmpegHWCandidate {
+	dl444 := grab + ",hwdownload,format=bgra,format=yuv444p"
+	var cands []ffmpegHWCandidate
+	if preferHEVC {
+		cands = append(cands, ffmpegHWCandidate{
+			name:   "ddagrab+hwdownload+hevc_nvenc_444",
+			isHEVC: true,
+			args: []string{
+				"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+				"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+				"-filter_complex", dl444,
+				"-c:v", "hevc_nvenc", "-profile:v", "rext", "-preset", "p1", "-tune", "ull",
+				"-rc", "vbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+				"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-aud", "1",
+				"-f", "hevc", "pipe:1",
+			},
+		})
+	}
+	cands = append(cands, ffmpegHWCandidate{
+		name:   "ddagrab+hwdownload+h264_nvenc_444",
+		isHEVC: false,
+		args: []string{
+			"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+			"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+			"-filter_complex", dl444,
+			"-c:v", "h264_nvenc", "-profile:v", "high444p", "-preset", "p1", "-tune", "ull",
+			"-rc", "vbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+			"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-aud", "1",
+			"-f", "h264", "pipe:1",
+		},
+	})
+	return cands
+}
+
 func windowsCandidatesForOutputFull(fps, bitrateKbps int, preferHEVC, preferAV1, drawMouse bool, adapter, output int) []ffmpegHWCandidate {
+	return windowsCandidatesForOutputChroma(fps, bitrateKbps, preferHEVC, preferAV1, drawMouse, false, adapter, output)
+}
+
+func windowsCandidatesForOutputChroma(fps, bitrateKbps int, preferHEVC, preferAV1, drawMouse, chroma444 bool, adapter, output int) []ffmpegHWCandidate {
 	fpsStr := strconv.Itoa(fps)
 	gopStr := strconv.Itoa(fps)
 	brStr := strconv.Itoa(bitrateKbps) + "k"
@@ -205,6 +243,9 @@ func windowsCandidatesForOutputFull(fps, bitrateKbps int, preferHEVC, preferAV1,
 	grab := fmt.Sprintf("ddagrab=output_idx=%d:framerate=%s:draw_mouse=%d:dup_frames=0", output, fpsStr, dm)
 
 	var all []ffmpegHWCandidate
+	if chroma444 {
+		all = append(all, buildChroma444Candidates(gopStr, brStr, bufStr, grab, preferHEVC)...)
+	}
 	if preferAV1 {
 		all = append(all, buildAV1Candidates(gopStr, brStr, bufStr, grab)...)
 	}

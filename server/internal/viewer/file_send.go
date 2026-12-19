@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	maxViewerFileBytes = 50 * 1024 * 1024 // 50 MiB (matches hostagent maxTransferFileBytes)
+	maxViewerFileBytes = 512 * 1024 * 1024 // 512 MiB (matches hostagent maxTransferFileBytes)
 	fileSendChunkBytes = 32 * 1024        // 32 KiB raw per chunk (<= 1600 chunks for 50 MiB)
 )
 
@@ -67,7 +67,7 @@ func (s *Session) SendFile(filePath string) {
 		return
 	}
 	if size > maxViewerFileBytes {
-		s.notifyTransientStatus("文件超过 50 MB 上限: "+info.Name(), 3*time.Second)
+		s.notifyTransientStatus("文件超过 512 MB 上限: "+info.Name(), 3*time.Second)
 		return
 	}
 

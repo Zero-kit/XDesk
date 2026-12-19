@@ -13,8 +13,10 @@ void xdesk_viewer_pcm(const int16_t *samples, int frames);
 extern void xdeskViewerNextDisplay(void);
 extern void xdeskViewerOnAudio(int on);
 extern void xdeskViewerOnRemoteCursor(int on);
+extern void xdeskViewerOnChroma444(int on);
 void xdesk_viewer_stream_state(const char *quality,int fps,int bitrate,const char *pipeline);
 void xdesk_viewer_display(const char *name);
+void xdesk_viewer_set_max_fps(int max_fps);
 void xdesk_viewer_set_clipboard(const char *text);
 extern int xdeskViewerOnClipboard(char *text);
 void xdesk_viewer_enqueue_frame(const uint8_t *data, int len, int is_hevc);
@@ -40,6 +42,9 @@ extern void xdeskViewerPresented(void);
 extern void xdeskViewerOnRequestKeyframe(void);
 extern void xdeskViewerOnWindowClosed(void);
 extern void xdeskViewerOnDropFile(char *path);
+extern void xdeskViewerRefreshStream(void);
+extern void xdeskViewerSetPrivacyBlackout(int on);
+extern void xdeskViewerPowerAction(char *action);
 
 #ifdef __cplusplus
 }

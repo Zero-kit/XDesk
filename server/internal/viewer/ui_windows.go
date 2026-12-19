@@ -45,6 +45,10 @@ var (
 	procReleaseCapture          = user32DLL.NewProc("ReleaseCapture")
 	procClientToScreen          = user32DLL.NewProc("ClientToScreen")
 	procGetKeyState             = user32DLL.NewProc("GetKeyState")
+	procGetForegroundWindow     = user32DLL.NewProc("GetForegroundWindow")
+	procSetWindowsHookExW       = user32DLL.NewProc("SetWindowsHookExW")
+	procUnhookWindowsHookEx     = user32DLL.NewProc("UnhookWindowsHookEx")
+	procCallNextHookEx          = user32DLL.NewProc("CallNextHookEx")
 	procCreatePopupMenu         = user32DLL.NewProc("CreatePopupMenu")
 	procAppendMenuW             = user32DLL.NewProc("AppendMenuW")
 	procCheckMenuItem           = user32DLL.NewProc("CheckMenuItem")
@@ -131,8 +135,17 @@ const (
 	cmdCSE          = 1406
 	cmdWinD         = 1407
 	cmdAltTab       = 1408
-	cmdDisconnect   = 1409
-	cmdRemoteCursor = 1410
+	cmdDisconnect    = 1409
+	cmdRemoteCursor  = 1410
+	cmdSendFile       = 1411
+	cmdRefreshStream  = 1412
+	cmdChroma444       = 1413
+	cmdCaptureSysKeys  = 1414
+	cmdPrivacyBlackout = 1415
+	cmdPowerLock       = 1416
+	cmdPowerSleep      = 1417
+	cmdPowerRestart    = 1418
+	cmdPowerShutdown   = 1419
 )
 
 type wndClassExW struct {
@@ -227,6 +240,7 @@ type winUIState struct {
 	statsText    string
 	quality      string
 	fps          int
+	maxFPS       int
 	transport    string
 	displayName  string
 	cursorShape  string
@@ -234,22 +248,35 @@ type winUIState struct {
 	clipEnabled  bool
 	cursorLocked bool
 	cursorHidden bool
-	remoteCursor bool
-	capturing    bool
-	fullscreen   bool
-	savedStyle   uintptr
-	savedRect    winRect
-	lastClipText string
+	remoteCursor    bool
+	chroma444       bool
+	captureSysKeys  bool
+	privacyBlackout bool
+	capturing      bool
+	fullscreen     bool
+	savedStyle     uintptr
+	savedRect      winRect
+	lastClipText   string
+}
+
+type kbdLLHookStruct struct {
+	VkCode      uint32
+	ScanCode    uint32
+	Flags       uint32
+	Time        uint32
+	DwExtraInfo uintptr
 }
 
 var (
 	winUI = &winUIState{
-		transport:   "auto",
-		cursorShape: "default",
+		transport:      "auto",
+		cursorShape:    "default",
+		captureSysKeys: true,
 	}
 	winWndProcOnce  sync.Once
 	winWndProcCB    uintptr
 	winVidWndProcCB uintptr
+	winKBHookCB     uintptr
 )
 
 
@@ -292,6 +319,16 @@ func SetNativeStreamState(quality string, fps, _ int, _ string) {
 func SetNativeDisplay(name string) {
 	winUI.mu.Lock()
 	winUI.displayName = name
+	hwnd := winUI.hwnd
+	winUI.mu.Unlock()
+	if hwnd != 0 {
+		procPostMessageW.Call(hwnd, wmAppUpdateUI, 0, 0)
+	}
+}
+
+func SetNativeMaxFPS(hz int) {
+	winUI.mu.Lock()
+	winUI.maxFPS = hz
 	hwnd := winUI.hwnd
 	winUI.mu.Unlock()
 	if hwnd != 0 {
@@ -418,6 +455,7 @@ func RunNativeUI(title string, s *Session) {
 	winWndProcOnce.Do(func() {
 		winWndProcCB = syscall.NewCallback(winViewerWndProc)
 		winVidWndProcCB = syscall.NewCallback(winVideoWndProc)
+		winKBHookCB = syscall.NewCallback(winLowLevelKeyHook)
 	})
 	arrowCursor, _, _ := procLoadCursorW.Call(0, 32512) // IDC_ARROW
 	iconBig, iconSm := loadWinViewerIcons(hInst)
@@ -517,6 +555,12 @@ func RunNativeUI(title string, s *Session) {
 	winUI.videoHwnd = videoHwnd
 	winUI.renderer = renderer
 	winUI.mu.Unlock()
+
+	// Install WH_KEYBOARD_LL (13) so Win / Alt+Tab / Alt+Esc / Ctrl+Esc stay inside the remote session when focused.
+	kbHook, _, _ := procSetWindowsHookExW.Call(13, winKBHookCB, hInst, 0)
+	if kbHook != 0 {
+		defer procUnhookWindowsHookEx.Call(kbHook)
+	}
 
 	refreshWinTitleAndBar()
 	procShowWindow.Call(hwnd, 5) // SW_SHOW
@@ -725,6 +769,38 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		winUI.remoteCursor = next
 		winUI.mu.Unlock()
 		s.SetRemoteCursor(next)
+	case cmdChroma444:
+		winUI.mu.Lock()
+		next := !winUI.chroma444
+		winUI.chroma444 = next
+		winUI.mu.Unlock()
+		s.SetChroma444(next)
+	case cmdCaptureSysKeys:
+		winUI.mu.Lock()
+		winUI.captureSysKeys = !winUI.captureSysKeys
+		winUI.mu.Unlock()
+	case cmdPrivacyBlackout:
+		winUI.mu.Lock()
+		next := !winUI.privacyBlackout
+		winUI.privacyBlackout = next
+		winUI.mu.Unlock()
+		s.SetPrivacyBlackout(next)
+	case cmdPowerLock:
+		go s.SendPowerAction("lock")
+	case cmdPowerSleep:
+		go s.SendPowerAction("sleep")
+	case cmdPowerRestart:
+		go s.SendPowerAction("restart")
+	case cmdPowerShutdown:
+		go s.SendPowerAction("shutdown")
+	case cmdSendFile:
+		go func() {
+			if p := pickWinFileToSend(); p != "" {
+				s.SendFile(p)
+			}
+		}()
+	case cmdRefreshStream:
+		go s.RefreshStream()
 	case cmdDisconnect:
 		procDestroyWindow.Call(hwnd)
 	}

@@ -29,8 +29,21 @@ export interface Device {
   mac_address: string;
   lan_ip?: string;
   version?: string;
+  group_name?: string;
+  notes?: string;
   last_seen_at: number;
   online: boolean;
+}
+
+export interface AuditLog {
+  id: number;
+  user_id: string;
+  device_id: string;
+  device_name: string;
+  action: string;
+  remote_ip: string;
+  detail: string;
+  created_at: number;
 }
 
 export interface HealthInfo {
@@ -210,7 +223,7 @@ export function registerDevice(payload: Partial<Device> & { id: string; name: st
 
 export function updateDevice(
   id: string,
-  patch: Partial<Pick<Device, "name" | "allow_remote_control" | "resolution" | "refresh_rate" | "gpu" | "codecs">>,
+  patch: Partial<Pick<Device, "name" | "allow_remote_control" | "resolution" | "refresh_rate" | "gpu" | "codecs" | "group_name" | "notes">>,
 ): Promise<{ device: Device }> {
   return request(`/api/devices/${encodeURIComponent(id)}`, {
     method: "PATCH",
@@ -224,6 +237,10 @@ export function deleteDevice(id: string): Promise<{ ok: boolean }> {
 
 export function wakeDevice(id: string): Promise<{ ok: boolean; relayed_hosts: number }> {
   return request(`/api/devices/${encodeURIComponent(id)}/wake`, { method: "POST" });
+}
+
+export function listAuditLogs(): Promise<{ logs: AuditLog[] }> {
+  return request("/api/audit-logs");
 }
 
 export function fetchAdminSettings(): Promise<AdminSettings> {

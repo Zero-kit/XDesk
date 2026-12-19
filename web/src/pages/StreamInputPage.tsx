@@ -117,7 +117,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
           />
           <SettingRow
             title="色度采样"
-            description="当前编码管线使用 4:2:0 (NV12)，4:4:4 暂未接入"
+            description="4:2:0 适合游戏与低延迟，4:4:4 全色度采样可显著提升代码与细小文字锐度（不支持的硬件自动回退 4:2:0）"
             control={
               <SegmentedControl
                 ariaLabel="色度采样"
@@ -125,7 +125,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
                 onChange={(v) => update("chroma", v)}
                 options={[
                   { value: "420", label: "4:2:0 游戏", mono: true },
-                  { value: "444", label: "4:4:4 (待支持)", mono: true, disabled: true },
+                  { value: "444", label: "4:4:4 文字", mono: true },
                 ]}
               />
             }
@@ -159,44 +159,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
                 />
               }
             />
-            <SettingRow
-              title="原生 Raw Input"
-              description="绕过本地系统鼠标加速，1:1 FPS 跟手追踪"
-              control={
-                <Switch
-                  checked={prefs.nativeRawInput}
-                  onChange={(v) => update("nativeRawInput", v)}
-                  label="原生 Raw Input"
-                />
-              }
-            />
-            <SettingRow
-              title="高回报率微聚合"
-              description="合并 1000Hz+ 鼠标微小位移防抖动"
-              control={
-                <SegmentedControl
-                  ariaLabel="高回报率微聚合"
-                  value={prefs.pollingAggregationMs}
-                  onChange={(v) => update("pollingAggregationMs", v)}
-                  options={[
-                    { value: 2, label: "2ms", mono: true },
-                    { value: 3, label: "3ms", mono: true },
-                    { value: 4, label: "4ms", mono: true },
-                  ]}
-                />
-              }
-            />
-            <SettingRow
-              title="退出锁定自动对齐光标"
-              description="退出 3D 视角时自动同步本地与远端光标坐标"
-              control={
-                <Switch
-                  checked={prefs.autoAlignCursor}
-                  onChange={(v) => update("autoAlignCursor", v)}
-                  label="退出锁定自动对齐光标"
-                />
-              }
-            />
+
             <SettingRow
               title="跨平台 Cmd / Ctrl 互换"
               description="Mac 控 Windows 时办公推荐自动互换，玩游戏可切为不互换"
@@ -249,6 +212,22 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
                   checked={prefs.unadjustedMovement}
                   onChange={(v) => update("unadjustedMovement", v)}
                   label="原始位移采集"
+                />
+              }
+            />
+            <SettingRow
+              title="高回报率微聚合"
+              description="合并 1000Hz+ 鼠标微小相对位移以降低浏览器事件抖动"
+              control={
+                <SegmentedControl
+                  ariaLabel="高回报率微聚合"
+                  value={prefs.pollingAggregationMs}
+                  onChange={(v) => update("pollingAggregationMs", v)}
+                  options={[
+                    { value: 2, label: "2ms", mono: true },
+                    { value: 3, label: "3ms", mono: true },
+                    { value: 4, label: "4ms", mono: true },
+                  ]}
                 />
               }
             />

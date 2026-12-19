@@ -10,7 +10,7 @@ import (
 	"sync"
 )
 
-const maxTransferFileBytes = 50 * 1024 * 1024 // 50 MiB
+const maxTransferFileBytes = 512 * 1024 * 1024 // 512 MiB (streamed directly to disk)
 
 type fileReceiver struct {
 	mu       sync.Mutex
@@ -95,15 +95,22 @@ func (fr *fileReceiver) close() {
 	fr.abortLocked()
 }
 
-func (fr *fileReceiver) start(id, name string, size, chunks int) error {
+func (fr *fileReceiver) start(id, name, targetDir string, size, chunks int) error {
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 	fr.abortLocked()
 
-	if id == "" || size <= 0 || size > maxTransferFileBytes || chunks <= 0 || chunks > 2048 {
-		return fmt.Errorf("文件大小超出限制（最大 50 MB）或参数无效")
+	if id == "" || size <= 0 || size > maxTransferFileBytes || chunks <= 0 || chunks > 32768 {
+		return fmt.Errorf("文件大小超出限制（最大 512 MB）或参数无效")
 	}
-	dir, err := resolveTransferDir()
+	var dir string
+	var err error
+	if cleanDir := strings.TrimSpace(targetDir); cleanDir != "" {
+		dir = filepath.Clean(cleanDir)
+		err = os.MkdirAll(dir, 0o755)
+	} else {
+		dir, err = resolveTransferDir()
+	}
 	if err != nil {
 		return err
 	}
@@ -139,7 +146,7 @@ func (fr *fileReceiver) addChunk(id string, index int, b64 string) (done bool, s
 	}
 	if fr.written+int64(len(raw)) > maxTransferFileBytes {
 		fr.abortLocked()
-		return true, "", fmt.Errorf("文件超过 50 MB 上限")
+		return true, "", fmt.Errorf("文件超过 512 MB 上限")
 	}
 	if _, err := fr.file.Write(raw); err != nil {
 		fr.abortLocked()

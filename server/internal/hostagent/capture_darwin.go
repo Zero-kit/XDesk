@@ -124,13 +124,17 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 	})
 	defer macCaptureTargets.Delete(handle)
 
-	rc := C.xdesk_mac_capture_start(C.uint64_t(handle), C.uint32_t(displayID), C.int(fps), C.int(bitrateKbps))
+	ctrl := controls(ctx)
+	chroma444Flag := C.int(0)
+	if ctrl.chroma444 {
+		chroma444Flag = 1
+	}
+	rc := C.xdesk_mac_capture_start(C.uint64_t(handle), C.uint32_t(displayID), C.int(fps), C.int(bitrateKbps), chroma444Flag)
 	if rc != 0 {
 		log.Printf("[capture] macOS native ScreenCaptureKit start failed (code=%d); ensure Screen Recording permission is granted and hardware encoding is available", rc)
 		return
 	}
-	log.Printf("[capture] started native macOS ScreenCaptureKit + VideoToolbox H.264 (display=%d) at %d fps, %d kbps", displayID, fps, bitrateKbps)
-	ctrl := controls(ctx)
+	log.Printf("[capture] started native macOS ScreenCaptureKit + VideoToolbox H.264 (display=%d, chroma444=%v) at %d fps, %d kbps", displayID, ctrl.chroma444, fps, bitrateKbps)
 	if ctrl.remoteCursor {
 		C.xdesk_mac_cursor_toggle(C.uint64_t(handle), 1)
 	}

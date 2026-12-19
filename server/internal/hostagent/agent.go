@@ -25,7 +25,7 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-const Version = "0.3.3"
+const Version = "0.3.4"
 
 type Config struct {
 	ServerURL            string
@@ -88,7 +88,9 @@ type peerSession struct {
 	activeDisplayID   uint32
 	keyframes         chan struct{}
 	bitrateCh         chan int
+	abr               *hostABR
 	remoteCursor      bool
+	chroma444         bool
 	lastKey           time.Time
 	lastRestart       time.Time
 	background        bool
@@ -627,6 +629,7 @@ func (a *Agent) switchDisplay(ps *peerSession, displayID uint32) {
 		refresh:      ps.keyframes,
 		bitrate:      ps.bitrateCh,
 		remoteCursor: ps.remoteCursor,
+		chroma444:    ps.chroma444,
 	})
 	done := make(chan struct{})
 	ps.capCancel = capCancel
@@ -651,6 +654,11 @@ func (a *Agent) switchDisplay(ps *peerSession, displayID uint32) {
 	bitrate := ps.targetBitrateKbps
 	if bitrate <= 0 {
 		bitrate = a.cfg.BitrateKbps
+	}
+	if ps.abr != nil {
+		if cur := ps.abr.Current(); cur > 0 && cur < bitrate {
+			bitrate = cur
+		}
 	}
 	ps.capLock.Unlock()
 

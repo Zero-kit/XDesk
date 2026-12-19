@@ -45,12 +45,14 @@ func (a *Agent) muteFor(slot *peerSlot) {
 	defer a.peersMu.Unlock()
 	if a.peers[slot.id] == slot && slot.ctx.Err() == nil {
 		a.mute.begin(muteOutput)
+		SetPrivacyBlackout(true)
 	}
 }
 func (a *Agent) restoreOutput() {
 	a.peersMu.Lock()
 	defer a.peersMu.Unlock()
 	a.mute.end()
+	SetPrivacyBlackout(false)
 }
 
 func audioCommand(name string, args ...string) (string, error) {

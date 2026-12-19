@@ -234,3 +234,92 @@ func handleWinDropFiles(hDrop uintptr, s *Session) {
 		}(paths)
 	}
 }
+
+var (
+	comdlg32DLL         = windows.NewLazySystemDLL("comdlg32.dll")
+	procGetOpenFileName = comdlg32DLL.NewProc("GetOpenFileNameW")
+)
+
+type openFileNameW struct {
+	StructSize    uint32
+	HwndOwner     uintptr
+	HInstance     uintptr
+	Filter        *uint16
+	CustomFilter  *uint16
+	MaxCustFilter uint32
+	FilterIndex   uint32
+	File          *uint16
+	MaxFile       uint32
+	FileTitle     *uint16
+	MaxFileTitle  uint32
+	InitialDir    *uint16
+	Title         *uint16
+	Flags         uint32
+	FileOffset    uint16
+	FileExtension uint16
+	DefExt        *uint16
+	CustData      uintptr
+	Hook          uintptr
+	TemplateName  *uint16
+	PvReserved    uintptr
+	DwReserved    uint32
+	FlagsEx       uint32
+}
+
+// pickWinFileToSend opens a native Windows file picker without blocking the viewer message loop.
+func pickWinFileToSend() string {
+	const (
+		ofnPathMustExist = 0x00000800
+		ofnFileMustExist = 0x00001000
+		ofnNoChangeDir   = 0x00000008
+		ofnExplorer      = 0x00080000
+	)
+	fileBuf := make([]uint16, 4096)
+	filter := utf16.Encode([]rune("所有文件 (*.*)\x00*.*\x00\x00"))
+	title := utf16Ptr("选择要发送到远端的文件")
+	ofn := openFileNameW{
+		StructSize: uint32(unsafe.Sizeof(openFileNameW{})),
+		Filter:     &filter[0],
+		File:       &fileBuf[0],
+		MaxFile:    uint32(len(fileBuf)),
+		Title:      title,
+		Flags:      ofnPathMustExist | ofnFileMustExist | ofnNoChangeDir | ofnExplorer,
+	}
+	ret, _, _ := procGetOpenFileName.Call(uintptr(unsafe.Pointer(&ofn)))
+	if ret == 0 {
+		return ""
+	}
+	return windows.UTF16ToString(fileBuf)
+}
+
+// winLowLevelKeyHook intercepts Win / Alt+Tab / Alt+Esc / Ctrl+Esc when the viewer
+// window is focused so system shortcuts go to the remote host instead of local Windows.
+func winLowLevelKeyHook(nCode, wParam, lParam uintptr) uintptr {
+	if int32(nCode) == 0 && lParam != 0 {
+		winUI.mu.Lock()
+		s := winUI.sess
+		hwnd := winUI.hwnd
+		capture := winUI.captureSysKeys
+		winUI.mu.Unlock()
+		if capture && s != nil && hwnd != 0 {
+			fg, _, _ := procGetForegroundWindow.Call()
+			if fg == hwnd {
+				kb := (*kbdLLHookStruct)(unsafe.Pointer(lParam))
+				if (kb.Flags & 0x10) == 0 { // skip LLKHF_INJECTED
+					vk := uint16(kb.VkCode & 0xffff)
+					altDown := (kb.Flags & 0x20) != 0
+					intercept := vk == 0x5B || vk == 0x5C || // VK_LWIN / VK_RWIN
+						(vk == 0x09 && altDown) || // Alt+Tab
+						(vk == 0x1B && (altDown || keyDown(0x11))) // Alt+Esc / Ctrl+Esc
+					if intercept {
+						down := wParam == wmKeyDown || wParam == wmSysKeyDown
+						s.SendKey(vk, down)
+						return 1
+					}
+				}
+			}
+		}
+	}
+	ret, _, _ := procCallNextHookEx.Call(0, nCode, wParam, lParam)
+	return ret
+}

@@ -43,8 +43,12 @@ func syncInputDesktop() {
 	if !serviceWorkerMode.Load() {
 		return
 	}
-	const desktopGenericAll = 0x01FF
-	hDesk, _, _ := procOpenInputDesktop.Call(0, 0, desktopGenericAll)
+	const maximumAllowed = 0x02000000
+	const desktopAllAccess = 0x01FF
+	hDesk, _, _ := procOpenInputDesktop.Call(0, 0, maximumAllowed)
+	if hDesk == 0 {
+		hDesk, _, _ = procOpenInputDesktop.Call(0, 0, desktopAllAccess)
+	}
 	if hDesk != 0 {
 		procSetThreadDesktop.Call(hDesk)
 		procCloseDesktop.Call(hDesk)
@@ -156,7 +160,7 @@ func spawnWorkerInSession(sessionID uint32, exePath string, workerArgs []string)
 	defer curTok.Close()
 
 	var dupTok windows.Token
-	if err := windows.DuplicateTokenEx(curTok, windows.MAXIMUM_ALLOWED, nil, windows.SecurityIdentification, windows.TokenPrimary, &dupTok); err != nil {
+	if err := windows.DuplicateTokenEx(curTok, windows.MAXIMUM_ALLOWED, nil, windows.SecurityImpersonation, windows.TokenPrimary, &dupTok); err != nil {
 		return 0, err
 	}
 	defer dupTok.Close()

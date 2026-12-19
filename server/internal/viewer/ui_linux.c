@@ -59,10 +59,11 @@ typedef struct {
     size_t buf_u_cap;
     size_t buf_v_cap;
 
-    // Decode queue (latest-first bounded ring of 8 frames)
+    // Decode queue (latest-first bounded ring of 3 frames)
+    #define LINUX_FRAME_Q_CAP 3
     pthread_mutex_t q_mu;
     pthread_cond_t q_cond;
-    LinuxFrameNode q[8];
+    LinuxFrameNode q[LINUX_FRAME_Q_CAP];
     int q_head;
     int q_tail;
     int q_count;
@@ -289,7 +290,7 @@ static void *decode_worker(void *arg) {
         }
         LinuxFrameNode node = g_state.q[g_state.q_head];
         g_state.q[g_state.q_head].data = NULL;
-        g_state.q_head = (g_state.q_head + 1) % 8;
+        g_state.q_head = (g_state.q_head + 1) % LINUX_FRAME_Q_CAP;
         g_state.q_count--;
         pthread_mutex_unlock(&g_state.q_mu);
 
@@ -760,7 +761,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         pthread_join(g_decode_thread, NULL);
         g_decode_started = 0;
     }
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < LINUX_FRAME_Q_CAP; i++) {
         free(g_state.q[i].data);
         g_state.q[i].data = NULL;
     }
@@ -801,16 +802,16 @@ void xdesk_linux_enqueue_frame(const uint8_t *data, int len, int is_hevc) {
         free(cp);
         return;
     }
-    if (g_state.q_count == 8) {
+    if (g_state.q_count == LINUX_FRAME_Q_CAP) {
         free(g_state.q[g_state.q_head].data);
         g_state.q[g_state.q_head].data = NULL;
-        g_state.q_head = (g_state.q_head + 1) % 8;
+        g_state.q_head = (g_state.q_head + 1) % LINUX_FRAME_Q_CAP;
         g_state.q_count--;
     }
     g_state.q[g_state.q_tail].data = cp;
     g_state.q[g_state.q_tail].len = len;
     g_state.q[g_state.q_tail].is_hevc = is_hevc;
-    g_state.q_tail = (g_state.q_tail + 1) % 8;
+    g_state.q_tail = (g_state.q_tail + 1) % LINUX_FRAME_Q_CAP;
     g_state.q_count++;
     pthread_cond_signal(&g_state.q_cond);
     pthread_mutex_unlock(&g_state.q_mu);

@@ -33,13 +33,16 @@
 @property (nonatomic, assign) BOOL remoteCursorMode;
 @property (nonatomic, assign) NSInteger mouseMode;
 @property (nonatomic, assign) BOOL remoteWantsLock;
-- (void)enqueueAnnexB:(NSData *)data isHEVC:(BOOL)isHEVC;
-- (void)rebuildVTSession;
 - (void)applyRemoteCursorShape:(NSString *)shape;
 - (void)setCursorLockState:(BOOL)locked;
 - (void)applyMouseMode:(NSInteger)mode;
 - (void)applyVideoRotation:(int)degrees;
 - (void)updateVideoLayerLayout;
+@end
+
+@interface XDeskVideoView (Decode)
+- (void)enqueueAnnexB:(NSData *)data isHEVC:(BOOL)isHEVC;
+- (void)rebuildVTSession;
 @end
 
 uint16_t macKeyCodeToWindowsVK(unsigned short kc);

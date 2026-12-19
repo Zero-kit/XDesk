@@ -99,6 +99,9 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 	a.peersMu.Unlock()
 	if shouldCleanup {
 		ResetInputState()
+		ReleaseGamepads()
+		SetPrivacyBlackout(false)
+		_, _ = RestoreDisplayResolutions()
 		if a.cfg.PrivacyScreen {
 			a.mute.end()
 		}

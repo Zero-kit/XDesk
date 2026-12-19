@@ -3,7 +3,6 @@ export type FpsCap = 60 | 120 | 144;
 export type CodecPref = "auto" | "av1" | "h265" | "h264";
 export type ChromaMode = "420" | "444";
 export type SmartMouseMode = "auto" | "relative" | "absolute";
-export type WebPointerMode = "lock" | "normal";
 export type ClipboardSyncMode = "text_only" | "text_image" | "off";
 export type WebClipboardMode = "auto_focus" | "manual_only" | "off";
 export type CmdCtrlSwapMode = "auto" | "on" | "off";
@@ -16,13 +15,9 @@ export interface ControllerPreferences {
   fpsCap: FpsCap;
   codec: CodecPref;
   chroma: ChromaMode;
-  // Desktop-exclusive native controller settings
+  // Pointer & keyboard settings
   smartMouseMode: SmartMouseMode;
-  nativeRawInput: boolean;
   pollingAggregationMs: 2 | 3 | 4;
-  autoAlignCursor: boolean;
-  // Web-only pointer settings
-  webPointerMode: WebPointerMode;
   unadjustedMovement: boolean;
   keyboardLock: boolean;
   cmdCtrlSwap: CmdCtrlSwapMode;
@@ -56,10 +51,7 @@ export const DEFAULT_PREFS: ControllerPreferences = {
   codec: "auto",
   chroma: "420",
   smartMouseMode: "auto",
-  nativeRawInput: true,
   pollingAggregationMs: 3,
-  autoAlignCursor: true,
-  webPointerMode: "lock",
   unadjustedMovement: true,
   keyboardLock: true,
   cmdCtrlSwap: "auto",

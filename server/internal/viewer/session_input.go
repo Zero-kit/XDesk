@@ -121,6 +121,9 @@ func (s *Session) sendCurrentPrefs() {
 	if s.remoteCursor.Load() {
 		s.SetRemoteCursor(true)
 	}
+	if s.chroma444.Load() {
+		s.SetChroma444(true)
+	}
 }
 
 func (s *Session) mouseMoveLoop() {
@@ -248,6 +251,11 @@ func (s *Session) SetRemoteCursor(on bool) {
 	s.sendControlPacket(map[string]any{"type": "stream.prefs", "remote_cursor": on})
 }
 
+func (s *Session) SetChroma444(on bool) {
+	s.chroma444.Store(on)
+	s.sendControlPacket(map[string]any{"type": "stream.prefs", "chroma_444": on})
+}
+
 func (s *Session) RequestKeyframe() {
 	if s.getMode() != "p2p" || s.videoSSRC.Load() == 0 {
 		s.sendControlPacket(map[string]any{"type": "keyframe.req"})
@@ -262,6 +270,27 @@ func (s *Session) RequestKeyframe() {
 	s.pcMu.Unlock()
 	if pc != nil {
 		_ = pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
+	}
+}
+
+// RefreshStream requests an immediate keyframe and asks the host to restart capture if needed.
+func (s *Session) RefreshStream() {
+	s.RequestKeyframe()
+	s.sendControlPacket(map[string]any{"type": "capture.restart"})
+	s.notifyTransientStatus("已请求刷新画面", 2*time.Second)
+}
+
+func (s *Session) SendPowerAction(action string) {
+	s.sendControlPacket(map[string]any{"type": "system.power", "action": action})
+	s.notifyTransientStatus("已发送电源指令: "+action, 2*time.Second)
+}
+
+func (s *Session) SetPrivacyBlackout(on bool) {
+	s.sendControlPacket(map[string]any{"type": "privacy.toggle", "enabled": on})
+	if on {
+		s.notifyTransientStatus("已开启远端隐私黑屏", 2*time.Second)
+	} else {
+		s.notifyTransientStatus("已关闭远端隐私黑屏", 2*time.Second)
 	}
 }
 

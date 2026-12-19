@@ -26,4 +26,5 @@ func StopNativeUI() {}
 
 func SetNativeStreamState(_ string, _, _ int, _ string) {}
 func SetNativeDisplay(_ string)                         {}
+func SetNativeMaxFPS(_ int)                             {}
 func PlayNativePCM(_ []int16)                           {}

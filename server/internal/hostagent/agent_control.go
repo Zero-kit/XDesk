@@ -145,6 +145,14 @@ func (ps *peerSession) handleInputPacket(raw []byte) {
 		Btn int     `json:"btn"`
 		Dn  bool    `json:"dn"`
 		D   int     `json:"d"`
+		I   int     `json:"i"`
+		B   uint16  `json:"b"`
+		LT  uint8   `json:"lt"`
+		RT  uint8   `json:"rt"`
+		LX  int16   `json:"lx"`
+		LY  int16   `json:"ly"`
+		RX  int16   `json:"rx"`
+		RY  int16   `json:"ry"`
 	}
 	if err := json.Unmarshal(raw, &pkt); err != nil {
 		return
@@ -162,6 +170,8 @@ func (ps *peerSession) handleInputPacket(raw []byte) {
 		InjectMouseButton(pkt.Btn, pkt.Dn)
 	case "mw":
 		InjectMouseWheel(pkt.D)
+	case "gp":
+		InjectGamepadState(pkt.I, pkt.B, pkt.LT, pkt.RT, pkt.LX, pkt.LY, pkt.RX, pkt.RY)
 	}
 }
 
@@ -178,6 +188,12 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		Hash         string  `json:"hash"`
 		ID           string  `json:"id"`
 		Name         string  `json:"name"`
+		Dir          string  `json:"dir"`
+		Path         string  `json:"path"`
+		Action       string  `json:"action"`
+		Enabled      *bool   `json:"enabled"`
+		Width        int     `json:"width"`
+		Height       int     `json:"height"`
 		Size         int     `json:"size"`
 		Chunks       int     `json:"chunks"`
 		Index        int     `json:"index"`
@@ -187,6 +203,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		DisplayID    uint32  `json:"display_id"`
 		AudioEnabled *bool   `json:"audio_enabled"`
 		RemoteCursor *bool   `json:"remote_cursor"`
+		Chroma444    *bool   `json:"chroma_444"`
 		Quality      string  `json:"quality"`
 		Codec        string  `json:"codec"`
 		FPSCap       int     `json:"fps_cap"`
@@ -253,35 +270,56 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		if pkt.RemoteCursor != nil {
 			newRemoteCursor = *pkt.RemoteCursor
 		}
-		onlyBitrateChanged := newFPS == ps.targetFPS &&
+		newChroma444 := ps.chroma444
+		if pkt.Chroma444 != nil {
+			newChroma444 = *pkt.Chroma444
+		}
+		if ps.abr != nil && newBitrate > 0 {
+			ps.abr.SetCeiling(newBitrate)
+		}
+		// Avoid restarting capture/encoder when a requested higher FPS clamps to the same effective display Hz.
+		activeHz := 0
+		if ps.activeDisplayID == 0 {
+			activeHz = PrimaryRefreshRate()
+		} else {
+			for _, d := range ListDisplays() {
+				if d.ID == ps.activeDisplayID {
+					activeHz = d.RefreshRate
+					break
+				}
+			}
+		}
+		effFPS := captureFPS(newFPS, activeHz)
+		if ps.background {
+			effFPS = min(effFPS, 5)
+		}
+		fpsEffectivelyChanged := newFPS != ps.targetFPS && (ps.applied.FPS <= 0 || effFPS != ps.applied.FPS)
+		if !fpsEffectivelyChanged {
+			ps.targetFPS = newFPS
+		}
+		onlyBitrateChanged := !fpsEffectivelyChanged &&
 			newCodec == ps.targetCodec &&
 			newRemoteCursor == ps.remoteCursor &&
+			newChroma444 == ps.chroma444 &&
 			(newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality)
-		if onlyBitrateChanged && ps.bitrateCh != nil && ps.applied.FPS > 0 && ps.applied.Pipeline == "ScreenCaptureKit + VideoToolbox" {
+		if onlyBitrateChanged && ps.bitrateCh != nil && ps.applied.FPS > 0 && supportsHotBitrate(ps.applied.Pipeline) {
 			ps.targetQuality = quality
 			ps.targetBitrateKbps = newBitrate
 			ps.applied.Quality = quality
 			ps.applied.Bitrate = newBitrate
-			select {
-			case ps.bitrateCh <- newBitrate:
-			default:
-				select {
-				case <-ps.bitrateCh:
-				default:
-				}
-				ps.bitrateCh <- newBitrate
-			}
+			sendLatestBitrate(ps.bitrateCh, newBitrate)
 			applied := ps.applied
 			ps.capLock.Unlock()
 			a.sendCaptureState(ps, applied)
 			return
 		}
-		if newFPS != ps.targetFPS || newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality || newCodec != ps.targetCodec || newRemoteCursor != ps.remoteCursor {
+		if fpsEffectivelyChanged || newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality || newCodec != ps.targetCodec || newRemoteCursor != ps.remoteCursor || newChroma444 != ps.chroma444 {
 			ps.targetQuality = quality
 			ps.targetFPS = newFPS
 			ps.targetBitrateKbps = newBitrate
 			ps.targetCodec = newCodec
 			ps.remoteCursor = newRemoteCursor
+			ps.chroma444 = newChroma444
 			displayID := ps.activeDisplayID
 			ps.capLock.Unlock()
 			a.switchDisplay(ps, displayID)
@@ -297,6 +335,43 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			}
 		}
 		a.sendDisplayList(ps)
+	case "display.match_resolution":
+		ps.capLock.Lock()
+		id := ps.activeDisplayID
+		ps.capLock.Unlock()
+		go func(displayID uint32, w, h int) {
+			aw, ah, err := MatchDisplayResolution(displayID, w, h)
+			payload, _ := json.Marshal(map[string]any{
+				"type":   "display.resolution.ack",
+				"ok":     err == nil,
+				"width":  aw,
+				"height": ah,
+				"error":  errString(err),
+			})
+			a.sendCtrlJSON(ps, payload)
+			if err == nil {
+				time.Sleep(350 * time.Millisecond)
+				a.switchDisplay(ps, displayID)
+			}
+		}(id, pkt.Width, pkt.Height)
+	case "display.restore_resolution":
+		ps.capLock.Lock()
+		id := ps.activeDisplayID
+		ps.capLock.Unlock()
+		go func(displayID uint32) {
+			restored, err := RestoreDisplayResolutions()
+			payload, _ := json.Marshal(map[string]any{
+				"type":     "display.resolution.ack",
+				"ok":       err == nil,
+				"restored": restored,
+				"error":    errString(err),
+			})
+			a.sendCtrlJSON(ps, payload)
+			if err == nil && restored {
+				time.Sleep(350 * time.Millisecond)
+				a.switchDisplay(ps, displayID)
+			}
+		}(id)
 	case "capture.restart", "stream.visibility":
 		ps.capLock.Lock()
 		id := ps.activeDisplayID
@@ -348,8 +423,25 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			}
 		}
 	case "file.start":
-		if err := ps.fileRecv.start(pkt.ID, pkt.Name, pkt.Size, pkt.Chunks); err != nil {
+		if err := ps.fileRecv.start(pkt.ID, pkt.Name, pkt.Dir, pkt.Size, pkt.Chunks); err != nil {
 			a.sendFileAck(ps, pkt.ID, false, "", err.Error())
+		}
+	case "fs.list":
+		go a.handleFSList(ps, pkt.Path)
+	case "fs.get":
+		go a.handleFSGet(ps, pkt.ID, pkt.Path)
+	case "system.power":
+		go a.handlePowerAction(ps, pkt.Action)
+	case "privacy.toggle":
+		if pkt.Enabled != nil {
+			SetPrivacyBlackout(*pkt.Enabled)
+			if *pkt.Enabled {
+				a.peersMu.Lock()
+				a.mute.begin(muteOutput)
+				a.peersMu.Unlock()
+			} else {
+				a.restoreOutput()
+			}
 		}
 	case "file.chunk":
 		if done, savedPath, err := ps.fileRecv.addChunk(pkt.ID, pkt.Index, pkt.Data); done {

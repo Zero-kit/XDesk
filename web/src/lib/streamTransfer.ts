@@ -48,27 +48,37 @@ export async function sendDroppedFilePayload(
   file: File,
   sendCtrl: (jsonText: string) => boolean,
   notify: (msg: string, durationMs?: number) => void,
+  targetDir?: string,
 ): Promise<void> {
-  const maxBytes = 50 * 1024 * 1024;
+  const maxBytes = 512 * 1024 * 1024;
   if (file.size <= 0) {
     notify("无法传输空文件");
     return;
   }
   if (file.size > maxBytes) {
-    notify("单个文件最大支持 50 MB");
+    notify("单个文件最大支持 512 MB");
     return;
   }
-  const chunkSize = 48 * 1024;
-  const buf = new Uint8Array(await file.arrayBuffer());
-  const chunks = Math.ceil(buf.length / chunkSize);
+  const chunkSize = 32 * 1024;
+  const chunks = Math.ceil(file.size / chunkSize);
   const id = `f_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-  if (!sendCtrl(JSON.stringify({ type: "file.start", id, name: file.name, size: buf.length, chunks }))) {
+  const startPayload: Record<string, unknown> = {
+    type: "file.start",
+    id,
+    name: file.name,
+    size: file.size,
+    chunks,
+  };
+  if (targetDir) startPayload.dir = targetDir;
+  if (!sendCtrl(JSON.stringify(startPayload))) {
     notify("控制通道未连接，无法传输文件");
     return;
   }
   notify(`正在传输 ${file.name}…`, 15000);
   for (let i = 0; i < chunks; i++) {
-    const slice = buf.subarray(i * chunkSize, Math.min((i + 1) * chunkSize, buf.length));
+    const start = i * chunkSize;
+    const end = Math.min(start + chunkSize, file.size);
+    const slice = new Uint8Array(await file.slice(start, end).arrayBuffer());
     let bin = "";
     for (let j = 0; j < slice.length; j++) bin += String.fromCharCode(slice[j]);
     if (!sendCtrl(JSON.stringify({ type: "file.chunk", id, index: i, data: btoa(bin) }))) {

@@ -97,6 +97,8 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		RefreshRate        *int    `json:"refresh_rate"`
 		GPU                *string `json:"gpu"`
 		Codecs             *string `json:"codecs"`
+		GroupName          *string `json:"group_name"`
+		Notes              *string `json:"notes"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
@@ -109,6 +111,8 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		RefreshRate:        req.RefreshRate,
 		GPU:                req.GPU,
 		Codecs:             req.Codecs,
+		GroupName:          req.GroupName,
+		Notes:              req.Notes,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -118,6 +122,14 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "db_error")
 		return
 	}
+	_ = s.store.AddAuditLog(store.AuditLog{
+		UserID:     claims.UserID,
+		DeviceID:   dev.ID,
+		DeviceName: dev.Name,
+		Action:     "device.update",
+		RemoteIP:   r.RemoteAddr,
+		Detail:     "更新设备名称/分组/备注或被控配置",
+	})
 	dev.Online = s.hub.IsHostOnline(claims.UserID, dev.ID)
 	s.hub.BroadcastDeviceUpdate(claims.UserID, dev.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"device": dev})
@@ -126,6 +138,7 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.FromContext(r.Context())
 	deviceID := r.PathValue("id")
+	dev, _ := s.store.GetDevice(claims.UserID, deviceID)
 	if err := s.store.DeleteDevice(claims.UserID, deviceID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "device_not_found")
@@ -134,6 +147,14 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "db_error")
 		return
 	}
+	_ = s.store.AddAuditLog(store.AuditLog{
+		UserID:     claims.UserID,
+		DeviceID:   deviceID,
+		DeviceName: dev.Name,
+		Action:     "device.delete",
+		RemoteIP:   r.RemoteAddr,
+		Detail:     "移除设备",
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -159,8 +180,26 @@ func (s *Server) handleWakeDevice(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "no_online_relay_host")
 		return
 	}
+	_ = s.store.AddAuditLog(store.AuditLog{
+		UserID:     claims.UserID,
+		DeviceID:   dev.ID,
+		DeviceName: dev.Name,
+		Action:     "device.wake",
+		RemoteIP:   r.RemoteAddr,
+		Detail:     "WoL 唤醒包已发送",
+	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"relayed_hosts": relayed,
 	})
+}
+
+func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.FromContext(r.Context())
+	logs, err := s.store.ListAuditLogs(claims.UserID, 100)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "db_error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
 }

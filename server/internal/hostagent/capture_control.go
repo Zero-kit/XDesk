@@ -11,6 +11,7 @@ type captureControl struct {
 	refresh      <-chan struct{}
 	bitrate      <-chan int
 	remoteCursor bool
+	chroma444    bool
 }
 
 func controls(ctx context.Context) captureControl {

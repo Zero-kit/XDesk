@@ -8,10 +8,12 @@ import { dispatchControlMessage } from "../lib/streamControl";
 import { ControllerPreferences, SmartMouseMode } from "../lib/prefs";
 import { getTargetBitrateKbps } from "../lib/streamPresets";
 import { RemoteDisplay, StreamHudBar } from "../components/stream/StreamHudBar";
+import { RemoteFileBrowser } from "../components/stream/RemoteFileBrowser";
 import { StreamMetricsOverlay } from "../components/stream/StreamMetricsOverlay";
 import { ConnState, useStreamConnection } from "../hooks/useStreamConnection";
 import { AbrState, StreamStats, useStreamStatsAndAbr } from "../hooks/useStreamStatsAndAbr";
 import { useStreamInput } from "../hooks/useStreamInput";
+import { useRemoteFileBrowser } from "../hooks/useRemoteFileBrowser";
 import {
   captureStageScreenshot,
   sendClipboardImagePayload,
@@ -81,6 +83,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [smartMouse, setSmartMouse] = useState<SmartMouseMode>(prefs.smartMouseMode);
   const [remoteCursorMode, setRemoteCursorMode] = useState(false);
   const remoteCursorModeRef = useRef(false);
+  const [chroma444, setChroma444] = useState(prefs.chroma === "444");
+  const chroma444Ref = useRef(prefs.chroma === "444");
+  const [privacyBlackout, setPrivacyBlackout] = useState(false);
   const [pointerLocked, setPointerLocked] = useState(false);
   const [remoteCursorLocked, setRemoteCursorLocked] = useState(false);
   const [remoteCursorShape, setRemoteCursorShape] = useState("default");
@@ -124,6 +129,19 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     setActiveDisplayId(null);
     setDisplays([]);
   };
+
+  const initialDisplayAppliedRef = useRef(false);
+  useEffect(() => {
+    if (initialDisplayAppliedRef.current || connState !== "connected" || displays.length === 0) return;
+    const raw = new URLSearchParams(window.location.search).get("display");
+    const wanted = raw ? Number(raw) : NaN;
+    if (Number.isFinite(wanted) && wanted > 0 && displays.some((d) => d.id === wanted)) {
+      initialDisplayAppliedRef.current = true;
+      if (activeDisplayId !== wanted) {
+        sendCtrl(JSON.stringify({ type: "display.select", display_id: wanted }));
+      }
+    }
+  }, [connState, displays, activeDisplayId]);
 
   useEffect(() => {
     document.title = device.name ? `${device.name} · XDesk` : "XDesk";
@@ -180,6 +198,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         bitrate_kbps: getTargetBitrateKbps(quality, isRelay),
         audio_enabled: audioEnabled.current,
         remote_cursor: remoteCursorModeRef.current,
+        chroma_444: chroma444Ref.current,
         codec: prefs.codec,
       }),
     );
@@ -191,6 +210,15 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     setRemoteCursorMode(next);
     sendCtrl(JSON.stringify({ type: "stream.prefs", remote_cursor: next }));
     showToast(next ? "已开启远端光标模式（无双鼠标）" : "已切回本地零延迟光标");
+  };
+
+  const handleToggleChroma444 = () => {
+    const next = !chroma444Ref.current;
+    chroma444Ref.current = next;
+    setChroma444(next);
+    sendCtrl(JSON.stringify({ type: "stream.prefs", chroma_444: next }));
+    onPrefsChange?.({ ...prefs, chroma: next ? "444" : "420" });
+    showToast(next ? "已请求 4:4:4 清晰文字模式（不支持时自动回退 4:2:0）" : "已切回 4:2:0 标准色彩模式");
   };
 
   const handleQualityChange = (q: ControllerPreferences["quality"]) => {
@@ -235,7 +263,59 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
 
   const sendClipboardImageFile = (file: Blob) => sendClipboardImagePayload(file, sendCtrl, showToast);
 
-  const sendDroppedFile = (file: File) => sendDroppedFilePayload(file, sendCtrl, showToast);
+  const sendDroppedFile = (file: File, targetDir?: string) =>
+    sendDroppedFilePayload(file, sendCtrl, showToast, targetDir);
+
+  const {
+    fsOpen,
+    setFsOpen,
+    fsPath,
+    fsParent,
+    fsEntries,
+    fsError,
+    fsLoading,
+    requestFSList,
+    handleOpenFileBrowser,
+    handleDownloadRemoteFile,
+    handleUploadToDir,
+    handleFSListPacket,
+    handleFSFilePacket,
+  } = useRemoteFileBrowser({ sendCtrl, sendDroppedFile, showToast });
+
+  const handleTogglePrivacyBlackout = () => {
+    const next = !privacyBlackout;
+    setPrivacyBlackout(next);
+    sendCtrl(JSON.stringify({ type: "privacy.toggle", enabled: next }));
+    showToast(next ? "已开启远端隐私黑屏与键鼠锁定" : "已关闭远端隐私黑屏");
+  };
+
+  const handlePowerAction = (action: "lock" | "sleep" | "restart" | "shutdown") => {
+    const labels = { lock: "锁屏", sleep: "睡眠", restart: "重启", shutdown: "关机" };
+    if ((action === "restart" || action === "shutdown") && !window.confirm(`确定要立即对远端设备「${device.name}」执行${labels[action]}吗？`)) {
+      return;
+    }
+    sendCtrl(JSON.stringify({ type: "system.power", action }));
+    showToast(`已发送远端${labels[action]}指令`);
+  };
+
+  const handleOpenDisplayWindow = (displayId: number) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set("device", device.id);
+    url.searchParams.set("display", String(displayId));
+    window.open(url.toString(), "_blank", "noopener,noreferrer");
+  };
+
+  const handleMatchResolution = () => {
+    const dpr = window.devicePixelRatio || 1;
+    const width = Math.round(window.screen.width * dpr);
+    const height = Math.round(window.screen.height * dpr);
+    sendCtrl(JSON.stringify({ type: "display.match_resolution", width, height }));
+    showToast(`正在匹配远端分辨率至 ${width}×${height}…`);
+  };
+
+  const handleRestoreResolution = () => {
+    sendCtrl(JSON.stringify({ type: "display.restore_resolution" }));
+  };
 
   const {
     applyPointerLock,
@@ -299,6 +379,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       receiveClipboard,
       showToast,
       applyPointerLock,
+      onFSList: handleFSListPacket,
+      onFSFilePacket: handleFSFilePacket,
     });
 
   const { startConnection } = useStreamConnection({
@@ -402,6 +484,21 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
 
   const sendShortcut = (combo: string) => {
     sendCtrl(JSON.stringify({ type: "shortcut", combo }));
+  };
+
+  const handleRefreshStream = () => {
+    sendCtrl(JSON.stringify({ type: "keyframe.req" }));
+    sendCtrl(JSON.stringify({ type: "capture.restart" }));
+    showToast("已请求刷新画面");
+  };
+
+  const handlePickFiles = (files: FileList) => {
+    if (connState !== "connected" || files.length === 0) return;
+    void (async () => {
+      for (let i = 0; i < files.length; i++) {
+        await sendDroppedFile(files[i]);
+      }
+    })();
   };
 
   const toggleFullscreen = async () => {
@@ -583,6 +680,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         onToggleAudio={handleToggleAudio}
         onToggleFullscreen={() => void toggleFullscreen()}
         onCaptureScreenshot={captureScreenshot}
+        onSendFiles={handlePickFiles}
+        onRefreshStream={handleRefreshStream}
         showMetrics={showMetrics}
         onToggleMetrics={() => setShowMetrics((v) => !v)}
         onDisconnect={onDisconnect}
@@ -592,6 +691,15 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         onSmartMouseChange={setSmartMouse}
         remoteCursorMode={remoteCursorMode}
         onToggleRemoteCursor={handleToggleRemoteCursor}
+        chroma444={chroma444}
+        onToggleChroma444={handleToggleChroma444}
+        privacyBlackout={privacyBlackout}
+        onTogglePrivacyBlackout={handleTogglePrivacyBlackout}
+        onOpenFileBrowser={handleOpenFileBrowser}
+        onPowerAction={handlePowerAction}
+        onOpenDisplayWindow={handleOpenDisplayWindow}
+        onMatchResolution={handleMatchResolution}
+        onRestoreResolution={handleRestoreResolution}
         applied={applied}
         onQualityChange={handleQualityChange}
         onFpsCapChange={handleFpsCapChange}
@@ -631,6 +739,18 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       ) : (
         <div />
       )}
+      <RemoteFileBrowser
+        open={fsOpen}
+        currentPath={fsPath}
+        parentPath={fsParent}
+        entries={fsEntries}
+        error={fsError}
+        loading={fsLoading}
+        onClose={() => setFsOpen(false)}
+        onNavigate={requestFSList}
+        onDownload={handleDownloadRemoteFile}
+        onUploadToDir={handleUploadToDir}
+      />
     </div>
   );
 }

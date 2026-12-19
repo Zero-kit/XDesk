@@ -6,6 +6,8 @@ import "errors"
 
 const WindowsServiceName = "XDeskHostService"
 
+func InitServiceLog() {}
+
 func EnableServiceInputDesktop(_ bool) {}
 
 func SendCtrlAltDel() bool { return false }

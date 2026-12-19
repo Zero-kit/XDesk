@@ -212,10 +212,12 @@ func isDesktopSwitchError(err error) bool {
 		strings.Contains(s, "0x80070005") || // E_ACCESSDENIED (UAC / Winlogon secure desktop)
 		strings.Contains(s, "0x887a0004") || // DXGI_ERROR_UNSUPPORTED (transient during desktop switch)
 		strings.Contains(s, "0x80004005") || // E_FAIL (transient DuplicateOutput during UAC transition)
+		strings.Contains(s, "0x887a0005") || // DXGI_ERROR_DEVICE_REMOVED
+		strings.Contains(s, "0x887a0007") || // DXGI_ERROR_DEVICE_RESET
 		strings.Contains(s, "access_lost") ||
 		strings.Contains(s, "access denied") ||
-		strings.Contains(s, "0x887a0005") || // DXGI_ERROR_DEVICE_REMOVED
-		strings.Contains(s, "0x887a0007")    // DXGI_ERROR_DEVICE_RESET
+		strings.Contains(s, "duplicateoutput") ||
+		strings.Contains(s, "no longer attached")
 }
 
 func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrateKbps int) {
@@ -230,10 +232,12 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	}
 
 	only := nativeWindowsCapture()
+	hadSuccess := false
 	for ctx.Err() == nil {
 		var nativeErr error
 		ctrl := controls(ctx)
 		if !ctrl.remoteCursor && !ctrl.chroma444 {
+			startedAt := time.Now()
 			if pool, _ := ctx.Value(poolKey{}).(*gpuPool); pool != nil {
 				nativeErr = pool.stream(ctx, track, fps, bitrateKbps, runNativeGPU)
 			} else {
@@ -242,14 +246,17 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 			if ctx.Err() != nil {
 				return
 			}
+			if time.Since(startedAt) > 2*time.Second {
+				hadSuccess = true
+			}
 			log.Printf("[capture] native GPU stopped: %v", nativeErr)
 		}
 
-		// During UAC / Lock Screen / secure desktop switches, DXGI returns ACCESS_LOST or E_ACCESSDENIED.
-		// Never emit captureState{Error} (which tears down the viewer UI); retry cleanly so SYSTEM service
-		// workers immediately re-attach to Winlogon, and user-mode hosts stay connected until UAC closes.
-		if isDesktopSwitchError(nativeErr) {
-			retryDelay := 500 * time.Millisecond
+		// During UAC / Lock Screen / secure desktop switches, DXGI returns ACCESS_LOST, E_ACCESSDENIED,
+		// DuplicateOutput failure, or transient display detachment. Retry on a fresh OS thread without
+		// falling through to FFmpeg or emitting a fatal GPU error to the viewer.
+		if isDesktopSwitchError(nativeErr) || (hadSuccess && nativeErr != nil) {
+			retryDelay := 400 * time.Millisecond
 			if serviceWorkerMode.Load() {
 				retryDelay = 150 * time.Millisecond
 			}
@@ -265,12 +272,16 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 			return
 		}
 		log.Print("[capture] trying FFmpeg GPU encoders")
+		ffStarted := time.Now()
 		ffErr := runWindowsFFmpegHardware(ctx, track, fps, bitrateKbps)
 		if ctx.Err() != nil {
 			return
 		}
-		if isDesktopSwitchError(ffErr) {
-			retryDelay := 500 * time.Millisecond
+		if time.Since(ffStarted) > 2*time.Second {
+			hadSuccess = true
+		}
+		if isDesktopSwitchError(ffErr) || hadSuccess {
+			retryDelay := 400 * time.Millisecond
 			if serviceWorkerMode.Load() {
 				retryDelay = 150 * time.Millisecond
 			}

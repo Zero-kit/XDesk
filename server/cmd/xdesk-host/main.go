@@ -79,12 +79,14 @@ func main() {
 		return
 	}
 	if *serviceRun {
+		hostagent.InitServiceLog()
 		if err := hostagent.RunAsWindowsService(buildWorkerArgs()); err != nil {
 			log.Fatalf("[service] run failed: %v", err)
 		}
 		return
 	}
 	if *serviceWorker {
+		hostagent.InitServiceLog()
 		hostagent.EnableServiceInputDesktop(true)
 	}
 

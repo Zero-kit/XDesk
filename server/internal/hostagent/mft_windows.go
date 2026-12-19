@@ -23,20 +23,32 @@ func runNativeGPU(ctx context.Context, track SampleWriter, fps, kbps int) error 
 			return e
 		}
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	syncInputDesktop()
-	procSetProcessDPIAware.Call()
-	hr, _, _ := procCoInitializeEx.Call(0, 0)
-	if e := checkHR("CoInitializeEx", hr); e != nil {
-		return e
-	}
-	defer procCoUninitialize.Call()
-	hr, _, _ = procMFStartup.Call(0x00020070, 0)
-	if e := checkHR("MFStartup", hr); e != nil {
-		return e
-	}
-	defer procMFShutdown.Call()
+	// Run on a dedicated OS thread and exit WITHOUT calling UnlockOSThread so Go destroys
+	// the COM/DXGI thread instead of reusing a dirty thread where SetThreadDesktop(Winlogon)
+	// would fail with ERROR_BUSY (170).
+	errCh := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		syncInputDesktop()
+		procSetProcessDPIAware.Call()
+		hr, _, _ := procCoInitializeEx.Call(0, 0)
+		if e := checkHR("CoInitializeEx", hr); e != nil {
+			errCh <- e
+			return
+		}
+		defer procCoUninitialize.Call()
+		hr, _, _ = procMFStartup.Call(0x00020070, 0)
+		if e := checkHR("MFStartup", hr); e != nil {
+			errCh <- e
+			return
+		}
+		defer procMFShutdown.Call()
+		errCh <- runNativeGPUOnThread(ctx, track, fps, kbps)
+	}()
+	return <-errCh
+}
+
+func runNativeGPUOnThread(ctx context.Context, track SampleWriter, fps, kbps int) error {
 	var g desktopGPU
 	defer g.close()
 	if e := g.open(fps, kbps, controls(ctx).display); e != nil {

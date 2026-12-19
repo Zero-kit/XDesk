@@ -48,9 +48,22 @@ type Device struct {
 	MACAddress         string `json:"mac_address"`
 	LANIP              string `json:"lan_ip"`
 	Version            string `json:"version"`
+	GroupName          string `json:"group_name"`
+	Notes              string `json:"notes"`
 	LastSeenAt         int64  `json:"last_seen_at"`
 	Online             bool   `json:"online"`
 	ActiveClients      int    `json:"active_clients"`
+}
+
+type AuditLog struct {
+	ID         int64  `json:"id"`
+	UserID     string `json:"user_id"`
+	DeviceID   string `json:"device_id"`
+	DeviceName string `json:"device_name"`
+	Action     string `json:"action"`
+	RemoteIP   string `json:"remote_ip"`
+	Detail     string `json:"detail"`
+	CreatedAt  int64  `json:"created_at"`
 }
 
 type Store struct {
@@ -127,16 +140,32 @@ CREATE TABLE IF NOT EXISTS settings (
 	value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS audit_logs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	device_id TEXT NOT NULL DEFAULT '',
+	device_name TEXT NOT NULL DEFAULT '',
+	action TEXT NOT NULL,
+	remote_ip TEXT NOT NULL DEFAULT '',
+	detail TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_user_time ON audit_logs(user_id, created_at DESC);
+
 INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', 'true');
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return err
 	}
-	if _, err := s.db.Exec(`ALTER TABLE devices ADD COLUMN lan_ip TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
-		return err
-	}
-	if _, err := s.db.Exec(`ALTER TABLE devices ADD COLUMN version TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
-		return err
+	for _, stmt := range []string{
+		`ALTER TABLE devices ADD COLUMN lan_ip TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE devices ADD COLUMN version TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE devices ADD COLUMN group_name TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE devices ADD COLUMN notes TEXT NOT NULL DEFAULT ''`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return err
+		}
 	}
 	return nil
 }
@@ -392,9 +421,9 @@ func (s *Store) GetDevice(userID, deviceID string) (Device, error) {
 	var d Device
 	var allowInt int
 	err := s.db.QueryRow(
-		`SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, version, last_seen_at FROM devices WHERE id = ? AND user_id = ?`,
+		`SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, version, group_name, notes, last_seen_at FROM devices WHERE id = ? AND user_id = ?`,
 		deviceID, userID,
-	).Scan(&d.ID, &d.UserID, &d.Name, &d.OS, &d.GPU, &d.Resolution, &d.RefreshRate, &d.Codecs, &allowInt, &d.MACAddress, &d.LANIP, &d.Version, &d.LastSeenAt)
+	).Scan(&d.ID, &d.UserID, &d.Name, &d.OS, &d.GPU, &d.Resolution, &d.RefreshRate, &d.Codecs, &allowInt, &d.MACAddress, &d.LANIP, &d.Version, &d.GroupName, &d.Notes, &d.LastSeenAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
 	}
@@ -404,7 +433,7 @@ func (s *Store) GetDevice(userID, deviceID string) (Device, error) {
 
 func (s *Store) ListDevices(userID string) ([]Device, error) {
 	rows, err := s.db.Query(
-		`SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, version, last_seen_at FROM devices WHERE user_id = ? ORDER BY id ASC`,
+		`SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, version, group_name, notes, last_seen_at FROM devices WHERE user_id = ? ORDER BY group_name ASC, id ASC`,
 		userID,
 	)
 	if err != nil {
@@ -415,7 +444,7 @@ func (s *Store) ListDevices(userID string) ([]Device, error) {
 	for rows.Next() {
 		var d Device
 		var allowInt int
-		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.OS, &d.GPU, &d.Resolution, &d.RefreshRate, &d.Codecs, &allowInt, &d.MACAddress, &d.LANIP, &d.Version, &d.LastSeenAt); err != nil {
+		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.OS, &d.GPU, &d.Resolution, &d.RefreshRate, &d.Codecs, &allowInt, &d.MACAddress, &d.LANIP, &d.Version, &d.GroupName, &d.Notes, &d.LastSeenAt); err != nil {
 			return nil, err
 		}
 		d.AllowRemoteControl = allowInt == 1
@@ -431,6 +460,8 @@ type DevicePatch struct {
 	RefreshRate        *int
 	GPU                *string
 	Codecs             *string
+	GroupName          *string
+	Notes              *string
 }
 
 func (s *Store) UpdateDevice(userID, deviceID string, patch DevicePatch) (Device, error) {
@@ -456,13 +487,19 @@ func (s *Store) UpdateDevice(userID, deviceID string, patch DevicePatch) (Device
 	if patch.Codecs != nil && *patch.Codecs != "" {
 		cur.Codecs = *patch.Codecs
 	}
+	if patch.GroupName != nil {
+		cur.GroupName = strings.TrimSpace(*patch.GroupName)
+	}
+	if patch.Notes != nil {
+		cur.Notes = strings.TrimSpace(*patch.Notes)
+	}
 	allowInt := 0
 	if cur.AllowRemoteControl {
 		allowInt = 1
 	}
 	_, err = s.db.Exec(
-		`UPDATE devices SET name = ?, allow_remote_control = ?, resolution = ?, refresh_rate = ?, gpu = ?, codecs = ? WHERE id = ? AND user_id = ?`,
-		cur.Name, allowInt, cur.Resolution, cur.RefreshRate, cur.GPU, cur.Codecs, deviceID, userID,
+		`UPDATE devices SET name = ?, allow_remote_control = ?, resolution = ?, refresh_rate = ?, gpu = ?, codecs = ?, group_name = ?, notes = ? WHERE id = ? AND user_id = ?`,
+		cur.Name, allowInt, cur.Resolution, cur.RefreshRate, cur.GPU, cur.Codecs, cur.GroupName, cur.Notes, deviceID, userID,
 	)
 	return cur, err
 }
@@ -531,4 +568,38 @@ func (s *Store) SetSetting(key, value string) error {
 		key, value,
 	)
 	return err
+}
+
+func (s *Store) AddAuditLog(entry AuditLog) error {
+	if entry.CreatedAt == 0 {
+		entry.CreatedAt = time.Now().Unix()
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO audit_logs (user_id, device_id, device_name, action, remote_ip, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		entry.UserID, entry.DeviceID, entry.DeviceName, entry.Action, entry.RemoteIP, entry.Detail, entry.CreatedAt,
+	)
+	return err
+}
+
+func (s *Store) ListAuditLogs(userID string, limit int) ([]AuditLog, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.db.Query(
+		`SELECT id, user_id, device_id, device_name, action, remote_ip, detail, created_at FROM audit_logs WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+		userID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]AuditLog, 0)
+	for rows.Next() {
+		var item AuditLog
+		if err := rows.Scan(&item.ID, &item.UserID, &item.DeviceID, &item.DeviceName, &item.Action, &item.RemoteIP, &item.Detail, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }

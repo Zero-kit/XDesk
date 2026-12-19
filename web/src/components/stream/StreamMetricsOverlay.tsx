@@ -1,4 +1,5 @@
 import { ChevronDown, ChevronUp } from "lucide-react";
+import { getServerBaseUrl } from "../../lib/platform";
 import { ControllerPreferences, SmartMouseMode } from "../../lib/prefs";
 
 export interface StreamTelemetryStats {
@@ -57,6 +58,22 @@ export function StreamMetricsOverlay({
       : rtt >= 80 || loss >= 1
         ? "网络波动"
         : "网络良好";
+  const relayHost = (() => {
+    try {
+      return new URL(getServerBaseUrl()).host;
+    } catch {
+      return "";
+    }
+  })();
+  const connectedEndpoint = transportMode === "ws-relay" ? relayHost : stats.remoteIP || "";
+  const endpointLabel =
+    transportMode === "ws-relay"
+      ? "中转节点"
+      : stats.routeType === "turn"
+        ? "TURN 节点"
+        : stats.routeType === "lan"
+          ? "远端内网 IP"
+          : "远端公网 IP";
 
   return (
     <footer className="relative z-20 p-4 flex items-end justify-between gap-3 pointer-events-none">
@@ -78,13 +95,13 @@ export function StreamMetricsOverlay({
                   : stats.routeType === "p2p"
                     ? "P2P 直连 (WebRTC)"
                     : stats.routeType === "turn"
-                      ? "TURN 中转 (WebRTC)"
+                      ? "TURN 中继 (WebRTC)"
                       : "WebRTC"}
             </span>
-            {stats.remoteIP && transportMode !== "ws-relay" && (
+            {connectedEndpoint && (
               <>
-                <span className="text-light-muted-text dark:text-dark-muted-text">对端 IP</span>
-                <span>{stats.remoteIP}</span>
+                <span className="text-light-muted-text dark:text-dark-muted-text">{endpointLabel}</span>
+                <span>{connectedEndpoint}</span>
               </>
             )}
             <span className="text-light-muted-text dark:text-dark-muted-text">累计流量</span>
@@ -155,12 +172,13 @@ export function StreamMetricsOverlay({
             {transportMode === "ws-relay"
               ? "WS 中转"
               : stats.routeType === "lan"
-                ? "局域网直连"
+                ? "局域网"
                 : stats.routeType === "p2p"
-                  ? "P2P 直连"
+                  ? "P2P"
                   : stats.routeType === "turn"
-                    ? "TURN 中转"
+                    ? "TURN 中继"
                     : "直连"}
+            {connectedEndpoint ? ` · ${connectedEndpoint}` : ""}
             {stats.rttMs !== null ? ` · ${stats.rttMs}ms` : ""}
             {` · ${stats.fps !== null ? `${stats.fps} FPS` : "— FPS"}`}
             {stats.videoKbps !== null

@@ -118,6 +118,10 @@ func SetNativeDisplay(name string) {
 	C.xdesk_viewer_display(n)
 }
 
+func SetNativeMaxFPS(hz int) {
+	C.xdesk_viewer_set_max_fps(C.int(hz))
+}
+
 func SetNativeClipboard(text string) {
 	value := C.CString(text)
 	defer C.free(unsafe.Pointer(value))
@@ -290,6 +294,16 @@ func xdeskViewerOnRemoteCursor(on C.int) {
 	}
 }
 
+//export xdeskViewerOnChroma444
+func xdeskViewerOnChroma444(on C.int) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		s.SetChroma444(on != 0)
+	}
+}
+
 func PlayNativePCM(pcm []int16) {
 	if len(pcm) == 0 {
 		C.xdesk_viewer_pcm(nil, 0)
@@ -315,6 +329,36 @@ func xdeskViewerOnDropFile(path *C.char) {
 	uiMu.RUnlock()
 	if s != nil && path != nil {
 		go s.SendFile(C.GoString(path))
+	}
+}
+
+//export xdeskViewerRefreshStream
+func xdeskViewerRefreshStream() {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		go s.RefreshStream()
+	}
+}
+
+//export xdeskViewerSetPrivacyBlackout
+func xdeskViewerSetPrivacyBlackout(on C.int) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		s.SetPrivacyBlackout(on != 0)
+	}
+}
+
+//export xdeskViewerPowerAction
+func xdeskViewerPowerAction(action *C.char) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil && action != nil {
+		go s.SendPowerAction(C.GoString(action))
 	}
 }
 

@@ -241,6 +241,8 @@ func SetNativeStreamState(quality string, fps, bitrate int, pipeline string) {
 	C.xdesk_linux_set_stream_state(q, C.int(fps), C.int(bitrate), p)
 }
 
+func SetNativeMaxFPS(_ int) {}
+
 func SetNativeDisplay(name string) {
 	n := C.CString(name)
 	defer C.free(unsafe.Pointer(n))

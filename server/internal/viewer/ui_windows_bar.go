@@ -346,6 +346,7 @@ func paintWinToolbar(hwnd uintptr) {
 	statsText := winUI.statsText
 	qual := winUI.quality
 	fps := winUI.fps
+	maxFPS := winUI.maxFPS
 	audioOn := winUI.audioOn
 	hoverID := winUI.hoverBarID
 	iconSm := winUI.iconSm
@@ -461,14 +462,10 @@ func paintWinToolbar(hwnd uintptr) {
 		addRightBtn(barHitAudio, "声音", sc(48), cPillBg, cPillHover, cPillBorder, cTextMuted, false)
 	}
 	addRightBtn(barHitClip, "剪贴板", sc(56), cPillBg, cPillHover, cPillBorder, cTextMain, false)
-	addRightBtn(barHitShortcut, "快捷键 ▾", sc(68), cPillBg, cPillHover, cPillBorder, cTextMain, false)
+	addRightBtn(barHitShortcut, "操作 ▾", sc(60), cPillBg, cPillHover, cPillBorder, cTextMain, false)
 
-	// FPS segmented control
-	fpsTrackW := sc(116)
-	rx -= fpsTrackW
-	fpsTrack := winRect{Left: rx, Top: pillY, Right: rx + fpsTrackW, Bottom: pillY + pillH}
-	drawWinRoundBox(memDC, fpsTrack, rad, cTrackBg, cPillBorder, true)
-	fpsDefs := []struct {
+	// FPS segmented control (hide options above the active display's refresh rate)
+	allFpsDefs := []struct {
 		id  int
 		val int
 		lbl string
@@ -478,6 +475,17 @@ func paintWinToolbar(hwnd uintptr) {
 		{barHitFPS120, 120, "120", sc(38)},
 		{barHitFPS144, 144, "144", sc(38)},
 	}
+	fpsDefs := allFpsDefs[:0]
+	var fpsTrackW int32 = sc(6)
+	for _, fd := range allFpsDefs {
+		if fd.val == 60 || maxFPS <= 0 || fd.val <= maxFPS+5 {
+			fpsDefs = append(fpsDefs, fd)
+			fpsTrackW += fd.w
+		}
+	}
+	rx -= fpsTrackW
+	fpsTrack := winRect{Left: rx, Top: pillY, Right: rx + fpsTrackW, Bottom: pillY + pillH}
+	drawWinRoundBox(memDC, fpsTrack, rad, cTrackBg, cPillBorder, true)
 	fx := fpsTrack.Left + sc(3)
 	for _, fd := range fpsDefs {
 		rc := winRect{Left: fx, Top: pillY + sc(3), Right: fx + fd.w, Bottom: pillY + pillH - sc(3)}
@@ -679,6 +687,9 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 	tr := winUI.transport
 	locked := winUI.cursorLocked
 	remoteCur := winUI.remoteCursor
+	chroma444 := winUI.chroma444
+	capSysKeys := winUI.captureSysKeys
+	privacyOn := winUI.privacyBlackout
 	winUI.mu.Unlock()
 
 	switch hit.id {
@@ -716,6 +727,20 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 			checkMenu(menu, cmdToggleLock, locked)
 			procAppendMenuW.Call(menu, mfString, cmdRemoteCursor, uintptr(unsafe.Pointer(utf16Ptr("远端光标模式 (防双鼠标)"))))
 			checkMenu(menu, cmdRemoteCursor, remoteCur)
+			procAppendMenuW.Call(menu, mfString, cmdChroma444, uintptr(unsafe.Pointer(utf16Ptr("4:4:4 清晰文字模式"))))
+			checkMenu(menu, cmdChroma444, chroma444)
+			procAppendMenuW.Call(menu, mfString, cmdCaptureSysKeys, uintptr(unsafe.Pointer(utf16Ptr("拦截系统键 (Win / Alt+Tab)"))))
+			checkMenu(menu, cmdCaptureSysKeys, capSysKeys)
+			procAppendMenuW.Call(menu, mfString, cmdPrivacyBlackout, uintptr(unsafe.Pointer(utf16Ptr("远端隐私黑屏"))))
+			checkMenu(menu, cmdPrivacyBlackout, privacyOn)
+			procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+			procAppendMenuW.Call(menu, mfString, cmdSendFile, uintptr(unsafe.Pointer(utf16Ptr("发送文件到远端…"))))
+			procAppendMenuW.Call(menu, mfString, cmdRefreshStream, uintptr(unsafe.Pointer(utf16Ptr("刷新画面"))))
+			procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+			procAppendMenuW.Call(menu, mfString, cmdPowerLock, uintptr(unsafe.Pointer(utf16Ptr("远端锁屏"))))
+			procAppendMenuW.Call(menu, mfString, cmdPowerSleep, uintptr(unsafe.Pointer(utf16Ptr("远端睡眠"))))
+			procAppendMenuW.Call(menu, mfString, cmdPowerRestart, uintptr(unsafe.Pointer(utf16Ptr("远端重启"))))
+			procAppendMenuW.Call(menu, mfString, cmdPowerShutdown, uintptr(unsafe.Pointer(utf16Ptr("远端关机"))))
 		})
 	case barHitClip:
 		handleWinCommand(hwnd, cmdSyncClip)

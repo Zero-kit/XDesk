@@ -213,61 +213,65 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
         </header>
 
         <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
-          <SettingRow
-            title="无显示器时自动启用虚拟屏"
-            description="息屏或未插显示器时自动创建匹配客户端分辨率的高刷虚拟屏"
-            control={
-              <Switch
-                checked={config.virtual_display}
-                onChange={(v) => update("virtual_display", v)}
-                label="无显示器时自动启用虚拟屏"
+          {perms?.supported && (
+            <>
+              <SettingRow
+                title="无显示器时自动启用虚拟屏"
+                description="macOS 原生虚拟显示器（CGVirtualDisplay），合盖或未插显示器时自动创建高刷虚拟屏"
+                control={
+                  <Switch
+                    checked={config.virtual_display}
+                    onChange={(v) => update("virtual_display", v)}
+                    label="无显示器时自动启用虚拟屏"
+                  />
+                }
               />
-            }
-          />
-          {config.virtual_display && (
-            <SettingRow
-              title="虚拟屏默认分辨率"
-              description="支持 1080p / 2K / 4K / 21:9（已开启 120Hz 与 HiDPI，也可在系统设置→显示器里微调）"
-              control={
-                <SegmentedControl
-                  ariaLabel="虚拟屏默认分辨率"
-                  value={config.virtual_display_res}
-                  onChange={(v) => update("virtual_display_res", v)}
-                  options={[
-                    { value: "1920x1080", label: "1080p", mono: true },
-                    { value: "2560x1440", label: "2K", mono: true },
-                    { value: "3840x2160", label: "4K", mono: true },
-                    { value: "3440x1440", label: "21:9", mono: true },
-                  ]}
+              {config.virtual_display && (
+                <SettingRow
+                  title="虚拟屏默认分辨率"
+                  description="支持 1080p / 2K / 4K / 21:9（已开启 120Hz 与 HiDPI，也可在系统设置→显示器里微调）"
+                  control={
+                    <SegmentedControl
+                      ariaLabel="虚拟屏默认分辨率"
+                      value={config.virtual_display_res}
+                      onChange={(v) => update("virtual_display_res", v)}
+                      options={[
+                        { value: "1920x1080", label: "1080p", mono: true },
+                        { value: "2560x1440", label: "2K", mono: true },
+                        { value: "3840x2160", label: "4K", mono: true },
+                        { value: "3440x1440", label: "21:9", mono: true },
+                      ]}
+                    />
+                  }
                 />
-              }
-            />
+              )}
+            </>
           )}
           <SettingRow
-            title="被控时静音本机扬声器"
-            description="最后一个连接断开后恢复原静音状态。屏幕仍可见，Linux 需要 pactl。"
+            title="被控时自动启用隐私保护"
+            description="远端连入时自动静音本机扬声器并尝试熄屏/屏蔽实体键鼠，所有连接断开后自动恢复。"
             control={
               <Switch
                 checked={config.privacy_screen}
                 onChange={(v) => update("privacy_screen", v)}
-                label="被控时静音本机扬声器"
+                label="被控时自动启用隐私保护"
               />
             }
           />
         </div>
       </Card>
 
-      {/* Card 3: 底层硬件 */}
-      <Card className="flex flex-col gap-4">
-        <header>
-          <h2 className="text-[15px] font-semibold">底层硬件</h2>
-          <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
-            {windowsHost ? "设置本机编码偏好与远端输入方式" : "设置远端输入方式"}
-          </p>
-        </header>
+      {/* Card 3: 底层硬件（仅 Windows 展示编码器偏好，移除未实现的占位死选项） */}
+      {windowsHost && (
+        <Card className="flex flex-col gap-4">
+          <header>
+            <h2 className="text-[15px] font-semibold">底层硬件</h2>
+            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+              设置本机视频硬件编码器优先级
+            </p>
+          </header>
 
-        <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
-          {windowsHost && (
+          <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
             <SettingRow
               wideControl
               title="视频编码偏好"
@@ -289,25 +293,9 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                 />
               }
             />
-          )}
-          <SettingRow
-            title="输入注入方式"
-            description="常规游戏使用 SendInput / CGEvent；虚拟或硬件 HID 驱动模式开发中"
-            control={
-              <SegmentedControl
-                ariaLabel="输入注入方式"
-                value={config.input_injection}
-                onChange={(v) => update("input_injection", v)}
-                options={[
-                  { value: "sendinput", label: "SendInput（默认）" },
-                  { value: "virtual_hid", label: "虚拟 HID 驱动", disabled: true },
-                  { value: "hardware_hid", label: "硬件 HID", disabled: true },
-                ]}
-              />
-            }
-          />
-        </div>
-      </Card>
+          </div>
+        </Card>
+      )}
 
       {/* Card 4: 日志与故障诊断 */}
       <Card className="flex flex-col gap-4">

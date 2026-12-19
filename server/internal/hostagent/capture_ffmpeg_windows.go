@@ -78,9 +78,9 @@ func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitr
 	if err != nil {
 		return err
 	}
-	drawMouse := controls(ctx).remoteCursor
-	candidates := windowsCandidatesForOutputFull(fps, bitrateKbps, preferHEVC, preferAV1, drawMouse, d.adapter, d.index)
-	cacheKey := fmt.Sprintf("hevc=%v,av1=%v", preferHEVC, preferAV1)
+	ctrl := controls(ctx)
+	candidates := windowsCandidatesForOutputChroma(fps, bitrateKbps, preferHEVC, preferAV1, ctrl.remoteCursor, ctrl.chroma444, d.adapter, d.index)
+	cacheKey := fmt.Sprintf("hevc=%v,av1=%v,c444=%v", preferHEVC, preferAV1, ctrl.chroma444)
 	cached, _ := workingEncoders.Load(cacheKey)
 	last, _ := cached.(string)
 	preference := os.Getenv("XDESK_ENCODER")
@@ -159,7 +159,7 @@ func runWindowsFFmpegCandidate(
 			cw.SetActiveCodec(cand.isHEVC)
 		}
 	}
-	workingEncoders.Store(fmt.Sprintf("hevc=%v,av1=%v", preferHEVC, preferAV1), cand.name)
+	workingEncoders.Store(fmt.Sprintf("hevc=%v,av1=%v,c444=%v", preferHEVC, preferAV1, controls(ctx).chroma444), cand.name)
 	track = observeCapture(ctx, track, "FFmpeg("+cand.name+")", fps, bitrateKbps, rotation)
 	duration := time.Second / time.Duration(fps)
 	for {

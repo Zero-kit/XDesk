@@ -62,10 +62,12 @@ type desktopGPU struct {
 	dev, dc, dup, manager                     *comObj
 	video, vc, enum, processor, source, input *comObj
 	w, h                                      uint32
+	encW, encH                                uint32
+	sourceFmt                                 uint32
 	serial                                    uint32
 }
 
-func (g *desktopGPU) open(fps int, id uint32) error {
+func (g *desktopGPU) open(fps, kbps int, id uint32) error {
 	d, e := findOutput(id, g)
 	if e != nil {
 		return e
@@ -103,6 +105,8 @@ func (g *desktopGPU) open(fps int, id uint32) error {
 	if g.w == 0 || g.h == 0 || g.w%2 != 0 || g.h%2 != 0 {
 		return fmt.Errorf("unsupported NV12 dimensions %dx%d", g.w, g.h)
 	}
+	ew, eh := ScaledEncodeSize(int(g.w), int(g.h), kbps)
+	g.encW, g.encH = uint32(ew), uint32(eh)
 	var token uint32
 	hr, _, _ = procManager.Call(uintptr(unsafe.Pointer(&token)), uintptr(unsafe.Pointer(&g.manager)))
 	if e = checkHR("MFCreateDXGIDeviceManager", hr); e != nil {
@@ -118,8 +122,8 @@ func (g *desktopGPU) open(fps int, id uint32) error {
 	if g.vc, e = g.query(g.dc, &iidVideoContext); e != nil {
 		return e
 	}
-	// Progressive input/output, D3D11_VIDEO_USAGE_OPTIMAL_SPEED.
-	spec := [10]uint32{0, uint32(fps), 1, g.w, g.h, uint32(fps), 1, g.w, g.h, 1}
+	// Progressive input -> scaled output, D3D11_VIDEO_USAGE_OPTIMAL_SPEED.
+	spec := [10]uint32{0, uint32(fps), 1, g.w, g.h, uint32(fps), 1, g.encW, g.encH, 1}
 	if g.enum, e = g.video.object("CreateVideoProcessorEnumerator", 10, unsafe.Pointer(&spec)); e != nil {
 		return e
 	}
@@ -129,20 +133,41 @@ func (g *desktopGPU) open(fps int, id uint32) error {
 	}
 	g.keep(g.processor)
 	g.vc.call(37, g.processor, 0, 0) // Disable automatic image enhancement.
+	return g.setupSourceFormat(87)
+}
+
+func (g *desktopGPU) setupSourceFormat(format uint32) error {
 	// Cache only on the GPU. DXGI owns the acquired texture until ReleaseFrame.
 	// Note: BindFlags=0x20|0x08 bypasses AMD's E_INVALIDARG (0x80070057) but
 	// produces 1 KB solid-black frames in VideoProcessorBlt on AMD Radeon;
 	// keep SRV(8) so AMD falls back cleanly to the FFmpeg hardware pipeline.
-	tex := d3d11Texture2DDesc{Width: g.w, Height: g.h, MipLevels: 1, ArraySize: 1, Format: 87, SampleCount: 1, BindFlags: 8}
-	if g.source, e = g.dev.object("CreateTexture2D(BGRA)", 5, unsafe.Pointer(&tex), 0); e != nil {
+	tex := d3d11Texture2DDesc{Width: g.w, Height: g.h, MipLevels: 1, ArraySize: 1, Format: format, SampleCount: 1, BindFlags: 8}
+	src, e := g.dev.object("CreateTexture2D(desktop)", 5, unsafe.Pointer(&tex), 0)
+	if e != nil {
 		return e
 	}
-	g.keep(g.source)
+	g.keep(src)
 	iv := [4]uint32{0, 1, 0, 0}
-	if g.input, e = g.video.object("CreateVideoProcessorInputView", 8, g.source, g.enum, unsafe.Pointer(&iv)); e != nil {
+	inp, e := g.video.object("CreateVideoProcessorInputView", 8, src, g.enum, unsafe.Pointer(&iv))
+	if e != nil {
 		return e
 	}
-	g.keep(g.input)
+	g.keep(inp)
+	g.source = src
+	g.input = inp
+	g.sourceFmt = format
+	// Enable GPU hardware HDR->SDR tone mapping when capturing 16-bit FP16 (scRGB) or 10-bit HDR10 desktops.
+	if format == 10 || format == 24 {
+		if vc1, err := g.query(g.dc, &iidVideoContext1); err == nil {
+			inCS := uint32(10) // DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 (Windows scRGB HDR)
+			if format == 24 {
+				inCS = 12 // DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 (HDR10)
+			}
+			const outCS = uint32(6) // DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709 (SDR BT.709)
+			vc1.call(72, g.processor, 0, inCS)
+			vc1.call(70, g.processor, outCS)
+		}
+	}
 	return nil
 }
 func (g *desktopGPU) name() string { return syscall.UTF16ToString(g.desc.Name[:]) }
@@ -170,8 +195,16 @@ func (g *desktopGPU) acquire(wait int, first bool) (bool, error) {
 	if g.serial == 0 {
 		var sd d3d11Texture2DDesc
 		tex.call(10, unsafe.Pointer(&sd))
-		if sd.Format != 87 || sd.Width != g.w || sd.Height != g.h {
-			return false, fmt.Errorf("DXGI desktop %dx%d fmt=%d does not match BGRA source %dx%d fmt=87", sd.Width, sd.Height, sd.Format, g.w, g.h)
+		if sd.Width != g.w || sd.Height != g.h {
+			return false, fmt.Errorf("DXGI desktop %dx%d does not match %dx%d", sd.Width, sd.Height, g.w, g.h)
+		}
+		if sd.Format != g.sourceFmt {
+			if sd.Format != 87 && sd.Format != 10 && sd.Format != 24 {
+				return false, fmt.Errorf("DXGI desktop fmt=%d unsupported", sd.Format)
+			}
+			if err := g.setupSourceFormat(sd.Format); err != nil {
+				return false, err
+			}
 		}
 	}
 	g.dc.call(47, g.source, tex) // CopyResource, no staging texture or CPU mapping.

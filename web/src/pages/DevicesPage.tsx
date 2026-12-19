@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { Laptop, Monitor, MoreHorizontal, Power, Server, Trash2, Pencil } from "lucide-react";
+import { ClipboardList, Laptop, Monitor, MoreHorizontal, Power, Server, Tag, Trash2, Pencil } from "lucide-react";
 import { deleteDevice, Device, updateDevice, wakeDevice } from "../lib/api";
 import { ClientMode } from "../lib/platform";
 import { compareSemver } from "../lib/updater";
+import { AuditLogsModal } from "../components/devices/AuditLogsModal";
 
 interface DevicesPageProps {
   mode: ClientMode;
@@ -25,12 +26,25 @@ export function DevicesPage({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
-  const [copiedIpId, setCopiedIpId] = useState<string | null>(null);
   const [wakingId, setWakingId] = useState<string | null>(null);
   const [wakeStatus, setWakeStatus] = useState<Record<string, string>>({});
+  const [activeGroup, setActiveGroup] = useState<string>("ALL");
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [editingMetaId, setEditingMetaId] = useState<string | null>(null);
+  const [metaGroup, setMetaGroup] = useState("");
+  const [metaNotes, setMetaNotes] = useState("");
+
+  const groups = useMemo(() => {
+    const set = new Set<string>();
+    for (const d of devices) {
+      if (d.group_name?.trim()) set.add(d.group_name.trim());
+    }
+    return Array.from(set).sort();
+  }, [devices]);
 
   const sortedDevices = useMemo(() => {
-    return [...devices].sort((a, b) => {
+    const filtered = activeGroup === "ALL" ? devices : devices.filter((d) => (d.group_name || "") === activeGroup);
+    return [...filtered].sort((a, b) => {
       if (localDeviceId) {
         if (a.id === localDeviceId && b.id !== localDeviceId) return -1;
         if (b.id === localDeviceId && a.id !== localDeviceId) return 1;
@@ -40,7 +54,7 @@ export function DevicesPage({
       }
       return a.id.localeCompare(b.id);
     });
-  }, [devices, localDeviceId]);
+  }, [devices, localDeviceId, activeGroup]);
 
   const formatLastSeen = (ts?: number) => {
     if (!ts || ts <= 0) return "";
@@ -97,6 +111,16 @@ export function DevicesPage({
     }
   };
 
+  const handleMetaSubmit = async (id: string) => {
+    try {
+      await updateDevice(id, { group_name: metaGroup.trim(), notes: metaNotes.trim() });
+      setEditingMetaId(null);
+      await onRefresh();
+    } catch {
+      setEditingMetaId(null);
+    }
+  };
+
   const handleDelete = async (id: string) => {
     setMenuOpenId(null);
     setConfirmDeleteId(null);
@@ -135,41 +159,56 @@ export function DevicesPage({
     }
   };
 
-  const copyTextToClipboard = async (text: string): Promise<boolean> => {
-    if (!text) return false;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-        return true;
-      }
-    } catch {
-      // Fallback for non-HTTPS LAN origins where Clipboard API is unavailable.
-    }
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand("copy");
-      document.body.removeChild(ta);
-      return ok;
-    } catch {
-      return false;
-    }
-  };
 
   const onlineCount = useMemo(() => devices.filter((d) => d.online).length, [devices]);
 
   return (
     <div className="flex flex-col gap-5">
       {devices.length > 0 && (
-        <div className="flex items-center justify-between text-[12px] text-light-muted-text dark:text-dark-muted-text">
-          <span>
-            共 <span className="font-mono font-medium text-light-on-surface dark:text-dark-on-surface">{devices.length}</span> 台设备 ·{" "}
-            <span className="font-mono font-medium text-online">{onlineCount}</span> 台在线
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-light-muted-text dark:text-dark-muted-text">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>
+              共 <span className="font-mono font-medium text-light-on-surface dark:text-dark-on-surface">{devices.length}</span> 台设备 ·{" "}
+              <span className="font-mono font-medium text-online">{onlineCount}</span> 台在线
+            </span>
+            {groups.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1 ml-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveGroup("ALL")}
+                  className={`px-2 py-0.5 rounded-full text-[11px] border ${
+                    activeGroup === "ALL"
+                      ? "bg-light-on-surface dark:bg-dark-on-surface text-light-surface dark:text-dark-surface border-transparent"
+                      : "border-light-border dark:border-dark-border hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
+                  }`}
+                >
+                  全部
+                </button>
+                {groups.map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setActiveGroup(g)}
+                    className={`px-2 py-0.5 rounded-full text-[11px] border ${
+                      activeGroup === g
+                        ? "bg-light-on-surface dark:bg-dark-on-surface text-light-surface dark:text-dark-surface border-transparent"
+                        : "border-light-border dark:border-dark-border hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
+                    }`}
+                  >
+                    {g}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setAuditOpen(true)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
+          >
+            <ClipboardList className="w-3.5 h-3.5" />
+            <span>审计日志</span>
+          </button>
         </div>
       )}
       {devices.length === 0 ? (
@@ -182,7 +221,7 @@ export function DevicesPage({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
-          {sortedDevices.map((d) => {
+          {sortedDevices.map((d, idx) => {
             const isSelf = d.id === localDeviceId;
             const blockSelfConnect = mode === "desktop" && isSelf;
             const canConnect = d.online && d.allow_remote_control && !blockSelfConnect;
@@ -195,7 +234,8 @@ export function DevicesPage({
             return (
               <article
                 key={d.id}
-                className={`relative h-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-5 flex flex-col justify-between gap-4 transition-all duration-200 ${
+                style={{ animationDelay: `${Math.min(idx, 8) * 35}ms` }}
+                className={`animate-card-enter relative h-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-5 flex flex-col justify-between gap-4 transition-all duration-200 ${
                   canConnect
                     ? "hover:border-light-on-surface/25 dark:hover:border-dark-on-surface/25 hover:-translate-y-0.5 hover:shadow-sm"
                     : !d.online
@@ -270,11 +310,16 @@ export function DevicesPage({
                               : "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text"
                           }`}
                         >
-                          <span
-                            className={`w-2 h-2 rounded-full ${
-                              d.allow_remote_control ? "bg-online" : "bg-light-muted-text"
-                            }`}
-                          />
+                          <span className="relative flex w-2 h-2">
+                            {d.allow_remote_control && (
+                              <span className="absolute inline-flex h-full w-full rounded-full bg-online opacity-60 animate-pulse-ring" />
+                            )}
+                            <span
+                              className={`relative inline-flex w-2 h-2 rounded-full ${
+                                d.allow_remote_control ? "bg-online" : "bg-light-muted-text"
+                              }`}
+                            />
+                          </span>
                           {d.allow_remote_control ? "在线" : "未开启被控"}
                         </span>
                       ) : (
@@ -314,6 +359,20 @@ export function DevicesPage({
                               <Pencil className="w-3.5 h-3.5" />
                               重命名
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMenuOpenId(null);
+                                setConfirmDeleteId(null);
+                                setEditingMetaId(d.id);
+                                setMetaGroup(d.group_name || "");
+                                setMetaNotes(d.notes || "");
+                              }}
+                              className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
+                            >
+                              <Tag className="w-3.5 h-3.5" />
+                              分组与备注
+                            </button>
                             {confirmDeleteId === d.id ? (
                               <button
                                 type="button"
@@ -339,25 +398,48 @@ export function DevicesPage({
                     </div>
                   </header>
 
+                  {editingMetaId === d.id ? (
+                    <div className="flex flex-col gap-1.5 p-2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[12px]">
+                      <input
+                        placeholder="分组（如：公司、家里、服务器）"
+                        value={metaGroup}
+                        onChange={(e) => setMetaGroup(e.target.value)}
+                        className="px-2 py-1 rounded border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface"
+                      />
+                      <input
+                        placeholder="备注说明"
+                        value={metaNotes}
+                        onChange={(e) => setMetaNotes(e.target.value)}
+                        className="px-2 py-1 rounded border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface"
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingMetaId(null)}
+                          className="px-2 py-0.5 rounded border border-light-border dark:border-dark-border text-light-muted-text"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleMetaSubmit(d.id)}
+                          className="px-2 py-0.5 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary"
+                        >
+                          保存
+                        </button>
+                      </div>
+                    </div>
+                  ) : (d.group_name || d.notes) ? (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-light-muted-text dark:text-dark-muted-text">
+                      {d.group_name && (
+                        <span className="px-1.5 py-0.5 rounded bg-online/10 text-online font-medium">
+                          {d.group_name}
+                        </span>
+                      )}
+                      {d.notes && <span className="truncate" title={d.notes}>{d.notes}</span>}
+                    </div>
+                  ) : null}
                   <div className="flex flex-wrap gap-1.5">
-                    {d.lan_ip && (
-                      <button
-                        type="button"
-                        title="点击复制局域网 IP"
-                        onClick={() => {
-                          void copyTextToClipboard(d.lan_ip || "").then((ok) => {
-                            if (!ok) return;
-                            setCopiedIpId(d.id);
-                            window.setTimeout(() => {
-                              setCopiedIpId((cur) => (cur === d.id ? null : cur));
-                            }, 1500);
-                          });
-                        }}
-                        className="px-2 py-1 rounded-sm bg-light-surface-subtle dark:bg-dark-surface-subtle hover:bg-light-border/60 dark:hover:bg-dark-border/60 text-light-on-surface-subtle dark:text-dark-on-surface-subtle font-mono text-[12px] transition-colors"
-                      >
-                        {copiedIpId === d.id ? "已复制 IP" : d.lan_ip}
-                      </button>
-                    )}
                     {details.map((c) => (
                       <span
                         key={c}
@@ -418,6 +500,7 @@ export function DevicesPage({
           })}
         </div>
       )}
+      <AuditLogsModal open={auditOpen} onClose={() => setAuditOpen(false)} />
     </div>
   );
 }

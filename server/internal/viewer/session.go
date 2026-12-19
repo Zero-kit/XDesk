@@ -101,6 +101,7 @@ type Session struct {
 	hidden           atomic.Bool
 	preferH264       atomic.Bool
 	remoteCursor     atomic.Bool
+	chroma444        atomic.Bool
 
 	nextDisplay atomic.Uint32
 	videoSSRC   atomic.Uint32
@@ -486,8 +487,9 @@ func (s *Session) handleControlText(raw []byte) {
 		Pipeline    string `json:"pipeline"`
 		ActiveID    uint32 `json:"active_id"`
 		Displays    []struct {
-			ID   uint32 `json:"id"`
-			Name string `json:"name"`
+			ID          uint32 `json:"id"`
+			Name        string `json:"name"`
+			RefreshRate int    `json:"refresh_rate"`
 		} `json:"displays"`
 		Text    string `json:"text"`
 		Type    string `json:"type"`
@@ -562,16 +564,19 @@ func (s *Session) handleControlText(raw []byte) {
 	}
 	if pkt.Type == "displays.list" && s.cb.OnDisplay != nil {
 		name := ""
+		maxHz := 0
 		s.nextDisplay.Store(0)
 		for i, d := range pkt.Displays {
 			if d.ID == pkt.ActiveID {
 				name = d.Name
+				maxHz = d.RefreshRate
 				if len(pkt.Displays) > 1 {
 					s.nextDisplay.Store(pkt.Displays[(i+1)%len(pkt.Displays)].ID)
 				}
 				break
 			}
 		}
+		SetNativeMaxFPS(maxHz)
 		s.cb.OnDisplay(name)
 		return
 	}

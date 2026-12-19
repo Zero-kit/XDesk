@@ -39,10 +39,10 @@ func runNativeGPU(ctx context.Context, track SampleWriter, fps, kbps int) error 
 	defer procMFShutdown.Call()
 	var g desktopGPU
 	defer g.close()
-	if e := g.open(fps, controls(ctx).display); e != nil {
+	if e := g.open(fps, kbps, controls(ctx).display); e != nil {
 		return e
 	}
-	log.Printf("[capture] DXGI %dx%d adapter=%q LUID=%016x", g.w, g.h, g.name(), g.desc.LUID)
+	log.Printf("[capture] DXGI %dx%d (enc %dx%d) adapter=%q LUID=%016x", g.w, g.h, g.encW, g.encH, g.name(), g.desc.LUID)
 	if !nativeWindowsCapture() && !matchesVendor(os.Getenv("XDESK_ENCODER"), g.desc.Vendor) {
 		return fmt.Errorf("desktop GPU does not match preferred vendor")
 	}
@@ -153,7 +153,7 @@ func (enc *gpuEncoder) configure(g *desktopGPU, fps, kbps int, codec guid) error
 		profiles = []uint32{1}
 	}
 	for _, p := range profiles {
-		out, err := buildVideoMediaType(codec, int(g.w), int(g.h), fps, kbps, p)
+		out, err := buildVideoMediaType(codec, int(g.encW), int(g.encH), fps, kbps, p)
 		if err != nil {
 			return err
 		}
@@ -166,7 +166,7 @@ func (enc *gpuEncoder) configure(g *desktopGPU, fps, kbps int, codec guid) error
 	if e != nil {
 		return e
 	}
-	in, e := buildVideoMediaType(mfVideoFormatNV12, int(g.w), int(g.h), fps, 0, 0)
+	in, e := buildVideoMediaType(mfVideoFormatNV12, int(g.encW), int(g.encH), fps, 0, 0)
 	if e != nil {
 		return e
 	}
@@ -376,9 +376,18 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 		}
 		now = time.Now()
 		force := false
+		ctrl := controls(ctx)
 		select {
-		case <-controls(ctx).refresh:
+		case <-ctrl.refresh:
 			force = true
+		default:
+		}
+		select {
+		case nextKbps := <-ctrl.bitrate:
+			if nextKbps > 0 {
+				enc.set(&codecApiAVEncCommonMeanBitRate, 19, uint32(nextKbps*1000))
+				force = true
+			}
 		default:
 		}
 		if !desktopDue(sent, now, changed, force) {

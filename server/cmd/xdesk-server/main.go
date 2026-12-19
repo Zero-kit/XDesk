@@ -147,6 +147,7 @@ func (s *Server) routes() http.Handler {
 	authed.HandleFunc("PATCH /api/devices/{id}", s.handleUpdateDevice)
 	authed.HandleFunc("DELETE /api/devices/{id}", s.handleDeleteDevice)
 	authed.HandleFunc("POST /api/devices/{id}/wake", s.handleWakeDevice)
+	authed.HandleFunc("GET /api/audit-logs", s.handleListAuditLogs)
 
 	authed.HandleFunc("GET /api/admin/settings", s.handleGetAdminSettings)
 	authed.HandleFunc("PATCH /api/admin/settings", s.handlePatchAdminSettings)
@@ -333,7 +334,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	users, _ := s.store.CountUsers()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":            "ok",
-		"version":           "0.3.3",
+		"version":           "0.3.4",
 		"initialized":       users > 0,
 		"registration_open": regOpen == "true",
 		"timestamp":         time.Now().UnixMilli(),

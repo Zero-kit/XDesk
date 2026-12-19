@@ -216,7 +216,7 @@ static void vtOutputCallback(
 
 @implementation XDeskMacCapturer
 
-- (int)startWithDisplayID:(uint32_t)displayID fps:(int)fps bitrateKbps:(int)bitrateKbps {
+- (int)startWithDisplayID:(uint32_t)displayID fps:(int)fps bitrateKbps:(int)bitrateKbps chroma444:(BOOL)chroma444 {
     if (@available(macOS 12.3, *)) {
         __block SCShareableContent *content = nil;
         __block NSError *contentErr = nil;
@@ -271,9 +271,17 @@ static void vtOutputCallback(
             width = 1920;
             height = 1080;
         }
-        if (width > 3840) {
-            height = height * 3840 / width;
-            width = 3840;
+        int maxLong = 3840;
+        if (bitrateKbps > 0 && bitrateKbps <= 3500) {
+            maxLong = 1280;
+        } else if (bitrateKbps > 0 && bitrateKbps <= 6000) {
+            maxLong = 1920;
+        }
+        int longSide = width > height ? width : height;
+        if (longSide > maxLong) {
+            double scale = (double)maxLong / (double)longSide;
+            width = (int)llround((double)width * scale);
+            height = (int)llround((double)height * scale);
         }
         // Ensure even dimensions for H.264 4:2:0
         width &= ~1;
@@ -300,7 +308,15 @@ static void vtOutputCallback(
         self.vtSession = session;
         VTSessionSetProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
         VTSessionSetProperty(session, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-        VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
+        BOOL applied444 = NO;
+        if (chroma444) {
+            if (VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, CFSTR("H264_High444Predictive_AutoLevel")) == noErr) {
+                applied444 = YES;
+            }
+        }
+        if (!applied444) {
+            VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
+        }
         int maxKeyframeInterval = fps * 2;
         CFNumberRef kfNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &maxKeyframeInterval);
         VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, kfNum);
@@ -325,7 +341,7 @@ static void vtOutputCallback(
         SCStreamConfiguration *cfg = [SCStreamConfiguration new];
         cfg.width = (size_t)width;
         cfg.height = (size_t)height;
-        cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+        cfg.pixelFormat = applied444 ? kCVPixelFormatType_444YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
         cfg.minimumFrameInterval = CMTimeMake(1, fps);
         cfg.showsCursor = NO;
         cfg.queueDepth = 3;
@@ -606,7 +622,7 @@ const char *xdesk_mac_cursor_shape(void) {
     return "default";
 }
 
-int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int bitrate_kbps) {
+int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int bitrate_kbps, int chroma_444) {
     initCapturerRegistry();
     XDeskMacCapturer *capturer = [XDeskMacCapturer new];
     capturer.handle = handle;
@@ -615,7 +631,7 @@ int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int b
     gCapturers[@(handle)] = capturer;
     [gCapturersLock unlock];
 
-    int rc = [capturer startWithDisplayID:display_id fps:fps bitrateKbps:bitrate_kbps];
+    int rc = [capturer startWithDisplayID:display_id fps:fps bitrateKbps:bitrate_kbps chroma444:(chroma_444 != 0)];
     if (rc != 0) {
         [gCapturersLock lock];
         [gCapturers removeObjectForKey:@(handle)];
@@ -834,6 +850,10 @@ void xdesk_mac_capture_set_bitrate(uint64_t handle, int bitrate_kbps) {
                 VTSessionSetProperty(capturer.vtSession, kVTCompressionPropertyKey_AverageBitRate, brNum);
                 CFRelease(brNum);
             }
+            int peakBytesPerSec = (avgBitrate / 8) * 3 / 2;
+            double oneSec = 1.0;
+            NSArray *limits = @[@(peakBytesPerSec), @(oneSec)];
+            VTSessionSetProperty(capturer.vtSession, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFArrayRef)limits);
             capturer.forceKeyframe = 1;
             if (capturer.lastImage) [capturer encodeLatestImage];
         });

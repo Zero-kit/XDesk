@@ -411,6 +411,19 @@ static BOOL sendPasteboardText(void) {
     return sendPasteboardTextForce(YES);
 }
 
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (self.window && self.window.isKeyWindow && (event.modifierFlags & NSEventModifierFlagCommand)) {
+        // Keep Ctrl+Option+Q for local disconnect; forward all other Cmd+key shortcuts to the remote host.
+        NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+        if (event.keyCode == kVK_ANSI_Q && (mods & NSEventModifierFlagControl) && (mods & NSEventModifierFlagOption)) {
+            return NO;
+        }
+        [self keyDown:event];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+
 - (void)keyDown:(NSEvent *)event {
     NSEventModifierFlags flags = event.modifierFlags;
     if (!event.isARepeat) {
@@ -483,6 +496,12 @@ static BOOL sendPasteboardText(void) {
 @property (nonatomic, assign) int currentFPS;
 @property (nonatomic, copy) NSString *currentTransportMode;
 @property (nonatomic, strong) NSMenu *transportMenu;
+@property (nonatomic, strong) NSMenu *actionsMenu;
+@property (nonatomic, strong) NSMenuItem *remoteCursorMenuItem;
+@property (nonatomic, assign) BOOL chroma444Mode;
+@property (nonatomic, strong) NSMenuItem *chroma444MenuItem;
+@property (nonatomic, assign) BOOL privacyBlackoutMode;
+@property (nonatomic, strong) NSMenuItem *privacyMenuItem;
 @end
 
 
@@ -699,12 +718,92 @@ static BOOL sendPasteboardText(void) {
     if (!self.videoView) return;
     BOOL next = !self.videoView.remoteCursorMode;
     self.videoView.remoteCursorMode = next;
-    sender.state = next ? NSControlStateValueOn : NSControlStateValueOff;
+    if (self.remoteCursorMenuItem) {
+        self.remoteCursorMenuItem.state = next ? NSControlStateValueOn : NSControlStateValueOff;
+    }
     xdeskViewerOnRemoteCursor(next ? 1 : 0);
     if (!self.videoView.cursorLocked && self.videoView.pointerInside && self.window) {
         [[self.videoView effectiveVideoCursor] set];
     }
     [self.window makeFirstResponder:self.videoView];
+}
+- (void)toggleChroma444Mode:(id)sender {
+    BOOL next = !self.chroma444Mode;
+    self.chroma444Mode = next;
+    if (self.chroma444MenuItem) {
+        self.chroma444MenuItem.state = next ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    xdeskViewerOnChroma444(next ? 1 : 0);
+    [self.window makeFirstResponder:self.videoView];
+}
+- (void)sendFileFromPanel:(id)sender {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.title = @"选择要发送到远端的文件";
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = NO;
+    panel.allowsMultipleSelection = YES;
+    __weak typeof(self) weakSelf = self;
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        if (result == NSModalResponseOK) {
+            for (NSURL *u in panel.URLs) {
+                if (u.isFileURL && u.path.length > 0) {
+                    xdeskViewerOnDropFile((char *)u.path.UTF8String);
+                }
+            }
+        }
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf && strongSelf.window && strongSelf.videoView) {
+            [strongSelf.window makeFirstResponder:strongSelf.videoView];
+        }
+    }];
+}
+- (void)refreshStream:(id)sender {
+    xdeskViewerRefreshStream();
+    [self.window makeFirstResponder:self.videoView];
+}
+- (void)togglePrivacyBlackout:(id)sender {
+    BOOL next = !self.privacyBlackoutMode;
+    self.privacyBlackoutMode = next;
+    if (self.privacyMenuItem) {
+        self.privacyMenuItem.state = next ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    xdeskViewerSetPrivacyBlackout(next ? 1 : 0);
+    [self.window makeFirstResponder:self.videoView];
+}
+- (void)triggerPowerAction:(const char *)action confirmLabel:(NSString *)confirmLabel {
+    if (confirmLabel.length > 0) {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = [NSString stringWithFormat:@"确认%@远端设备？", confirmLabel];
+        alert.informativeText = @"该操作会立即在远端主机生效。";
+        [alert addButtonWithTitle:confirmLabel];
+        [alert addButtonWithTitle:@"取消"];
+        if ([alert runModal] != NSAlertFirstButtonReturn) {
+            [self.window makeFirstResponder:self.videoView];
+            return;
+        }
+    }
+    xdeskViewerPowerAction((char *)action);
+    [self.window makeFirstResponder:self.videoView];
+}
+- (void)powerLock:(id)sender { [self triggerPowerAction:"lock" confirmLabel:nil]; }
+- (void)powerSleep:(id)sender { [self triggerPowerAction:"sleep" confirmLabel:nil]; }
+- (void)powerRestart:(id)sender { [self triggerPowerAction:"restart" confirmLabel:@"重启"]; }
+- (void)powerShutdown:(id)sender { [self triggerPowerAction:"shutdown" confirmLabel:@"关机"]; }
+- (void)showActionsMenu:(id)sender {
+    NSView *anchor = [sender isKindOfClass:[NSView class]] ? (NSView *)sender : nil;
+    if (!self.actionsMenu || !anchor) return;
+    for (NSMenuItem *item in self.actionsMenu.itemArray) {
+        if (item.tag == 101 && self.videoView) {
+            item.state = self.videoView.cursorLocked ? NSControlStateValueOn : NSControlStateValueOff;
+        } else if (item.tag == 102 && self.videoView) {
+            item.state = self.videoView.remoteCursorMode ? NSControlStateValueOn : NSControlStateValueOff;
+        } else if (item.tag == 103) {
+            item.state = self.chroma444Mode ? NSControlStateValueOn : NSControlStateValueOff;
+        } else if (item.tag == 104) {
+            item.state = self.privacyBlackoutMode ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+    }
+    [self.actionsMenu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -4) inView:anchor];
 }
 - (void)selectMouseMode:(NSMenuItem *)sender {
     NSInteger mode = sender.tag;
@@ -789,6 +888,16 @@ void xdesk_viewer_display(const char *name) {
     });
 }
 
+void xdesk_viewer_set_max_fps(int max_fps) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!gController || gController.fpsButtons.count < 3) return;
+        BOOL allow120 = (max_fps <= 0 || max_fps + 5 >= 120);
+        BOOL allow144 = (max_fps <= 0 || max_fps + 5 >= 144);
+        gController.fpsButtons[1].hidden = !allow120;
+        gController.fpsButtons[2].hidden = !allow144;
+    });
+}
+
 static NSString *gInitialTransportMode = @"auto";
 
 void xdesk_viewer_set_transport_mode(const char *mode) {
@@ -821,7 +930,9 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         NSMenuItem *appMenuItem = [NSMenuItem new];
         [menubar addItem:appMenuItem];
         NSMenu *appMenu = [NSMenu new];
-        [[appMenu addItemWithTitle:@"断开并关闭串流窗口" action:@selector(disconnectAndClose:) keyEquivalent:@"q"] setTarget:gController];
+        NSMenuItem *quitItem = [appMenu addItemWithTitle:@"断开并关闭串流窗口" action:@selector(disconnectAndClose:) keyEquivalent:@"q"];
+        quitItem.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagOption;
+        quitItem.target = gController;
         [appMenuItem setSubmenu:appMenu];
 
         NSMenuItem *qualItem = [NSMenuItem new];
@@ -851,6 +962,11 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         NSMenuItem *remoteCurItem = [actMenu addItemWithTitle:@"远端光标模式 (防双鼠标)" action:@selector(toggleRemoteCursorMode:) keyEquivalent:@""];
         remoteCurItem.state = NSControlStateValueOff;
         remoteCurItem.target = gController;
+        gController.remoteCursorMenuItem = remoteCurItem;
+        NSMenuItem *chromaItem = [actMenu addItemWithTitle:@"4:4:4 清晰文字模式" action:@selector(toggleChroma444Mode:) keyEquivalent:@""];
+        chromaItem.state = NSControlStateValueOff;
+        chromaItem.target = gController;
+        gController.chroma444MenuItem = chromaItem;
         NSMenuItem *mouseModeItem = [[NSMenuItem alloc] initWithTitle:@"鼠标模式" action:nil keyEquivalent:@""];
         NSMenu *mouseModeMenu = [[NSMenu alloc] initWithTitle:@"鼠标模式"];
         NSArray<NSString *> *modeTitles = @[@"自动 (跟随远端)", @"相对 (3D 游戏锁定)", @"绝对 (桌面指针)"];
@@ -876,8 +992,23 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         [transportMenuItem setSubmenu:transportMenu];
         [actMenu addItem:transportMenuItem];
         [actMenu addItem:[NSMenuItem separatorItem]];
-        [[actMenu addItemWithTitle:@"切换全屏" action:@selector(toggleFullscreen:) keyEquivalent:@"f"] setTarget:gController];
-        [[actMenu addItemWithTitle:@"显示/隐藏性能指标" action:@selector(toggleMetrics:) keyEquivalent:@"o"] setTarget:gController];
+        NSMenuItem *privItem = [actMenu addItemWithTitle:@"远端隐私黑屏" action:@selector(togglePrivacyBlackout:) keyEquivalent:@""];
+        privItem.state = NSControlStateValueOff;
+        privItem.target = gController;
+        gController.privacyMenuItem = privItem;
+        [[actMenu addItemWithTitle:@"发送文件到远端…" action:@selector(sendFileFromPanel:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:@"刷新画面" action:@selector(refreshStream:) keyEquivalent:@""] setTarget:gController];
+        NSMenuItem *powerSubItem = [[NSMenuItem alloc] initWithTitle:@"远端电源" action:nil keyEquivalent:@""];
+        NSMenu *powerSubMenu = [[NSMenu alloc] initWithTitle:@"远端电源"];
+        [[powerSubMenu addItemWithTitle:@"锁屏" action:@selector(powerLock:) keyEquivalent:@""] setTarget:gController];
+        [[powerSubMenu addItemWithTitle:@"睡眠" action:@selector(powerSleep:) keyEquivalent:@""] setTarget:gController];
+        [[powerSubMenu addItemWithTitle:@"重启…" action:@selector(powerRestart:) keyEquivalent:@""] setTarget:gController];
+        [[powerSubMenu addItemWithTitle:@"关机…" action:@selector(powerShutdown:) keyEquivalent:@""] setTarget:gController];
+        [powerSubItem setSubmenu:powerSubMenu];
+        [actMenu addItem:powerSubItem];
+        [actMenu addItem:[NSMenuItem separatorItem]];
+        [[actMenu addItemWithTitle:@"切换全屏" action:@selector(toggleFullscreen:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:@"显示/隐藏性能指标" action:@selector(toggleMetrics:) keyEquivalent:@""] setTarget:gController];
         [actItem setSubmenu:actMenu];
 
         [NSApp setMainMenu:menubar];
@@ -962,7 +1093,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         gController.tabLabel = tabLbl;
 
         CGFloat pillX = tabX + 72.0 + 10.0;
-        CGFloat rightW = 600.0;
+        CGFloat rightW = 588.0;
         leftGroup.frame = NSMakeRect(78, 0, rect.size.width - rightW - 98, titleBarH);
         leftGroup.autoresizingMask = NSViewWidthSizable;
 
@@ -1035,20 +1166,53 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         [rightGroup addSubview:fpsTrack];
         gController.fpsTrack = fpsTrack;
 
-        NSButton *bCad = makeChromeBtn(@"Ctrl+Alt+Del", NSMakeRect(272, 7, 84, 26), gController, @selector(sendCtrlAltDel:));
-        NSButton *bClip = makeChromeBtn(@"剪贴板", NSMakeRect(362, 7, 72, 26), gController, @selector(syncClipboard:));
+        NSMenu *actionsMenu = [[NSMenu alloc] initWithTitle:@"操作"];
+        [[actionsMenu addItemWithTitle:@"发送 Ctrl+Alt+Del" action:@selector(sendCtrlAltDel:) keyEquivalent:@""] setTarget:gController];
+        [[actionsMenu addItemWithTitle:@"发送 Ctrl+Shift+Esc (任务管理器)" action:@selector(sendCtrlShiftEsc:) keyEquivalent:@""] setTarget:gController];
+        [[actionsMenu addItemWithTitle:@"发送 Win+D (显示桌面)" action:@selector(sendWinD:) keyEquivalent:@""] setTarget:gController];
+        [[actionsMenu addItemWithTitle:@"发送 Alt+Tab (切换窗口)" action:@selector(sendAltTab:) keyEquivalent:@""] setTarget:gController];
+        [actionsMenu addItem:[NSMenuItem separatorItem]];
+        NSMenuItem *popLock = [actionsMenu addItemWithTitle:@"锁定/解锁鼠标 (Ctrl+Option+L)" action:@selector(toggleCursorLock:) keyEquivalent:@""];
+        popLock.tag = 101;
+        popLock.target = gController;
+        NSMenuItem *popRemoteCur = [actionsMenu addItemWithTitle:@"远端光标模式 (防双鼠标)" action:@selector(toggleRemoteCursorMode:) keyEquivalent:@""];
+        popRemoteCur.tag = 102;
+        popRemoteCur.target = gController;
+        NSMenuItem *popChroma444 = [actionsMenu addItemWithTitle:@"4:4:4 清晰文字模式" action:@selector(toggleChroma444Mode:) keyEquivalent:@""];
+        popChroma444.tag = 103;
+        popChroma444.target = gController;
+        [actionsMenu addItem:[NSMenuItem separatorItem]];
+        NSMenuItem *popPriv = [actionsMenu addItemWithTitle:@"远端隐私黑屏" action:@selector(togglePrivacyBlackout:) keyEquivalent:@""];
+        popPriv.tag = 104;
+        popPriv.target = gController;
+        [[actionsMenu addItemWithTitle:@"发送文件到远端…" action:@selector(sendFileFromPanel:) keyEquivalent:@""] setTarget:gController];
+        [[actionsMenu addItemWithTitle:@"刷新画面" action:@selector(refreshStream:) keyEquivalent:@""] setTarget:gController];
+        [actionsMenu addItem:[NSMenuItem separatorItem]];
+        NSMenuItem *popPowerItem = [[NSMenuItem alloc] initWithTitle:@"远端电源" action:nil keyEquivalent:@""];
+        NSMenu *popPowerMenu = [[NSMenu alloc] initWithTitle:@"远端电源"];
+        [[popPowerMenu addItemWithTitle:@"锁屏" action:@selector(powerLock:) keyEquivalent:@""] setTarget:gController];
+        [[popPowerMenu addItemWithTitle:@"睡眠" action:@selector(powerSleep:) keyEquivalent:@""] setTarget:gController];
+        [[popPowerMenu addItemWithTitle:@"重启…" action:@selector(powerRestart:) keyEquivalent:@""] setTarget:gController];
+        [[popPowerMenu addItemWithTitle:@"关机…" action:@selector(powerShutdown:) keyEquivalent:@""] setTarget:gController];
+        [popPowerItem setSubmenu:popPowerMenu];
+        [actionsMenu addItem:popPowerItem];
+        gController.actionsMenu = actionsMenu;
+
+        NSButton *bAct = makeChromeBtn(@"操作 ▾", NSMakeRect(272, 7, 72, 26), gController, @selector(showActionsMenu:));
+        bAct.toolTip = @"快捷键、鼠标模式、发送文件与刷新画面";
+        NSButton *bClip = makeChromeBtn(@"剪贴板", NSMakeRect(350, 7, 72, 26), gController, @selector(syncClipboard:));
         bClip.toolTip = clipboardEnabled ? @"发送本地文本到远端，前台自动接收远端文本" : @"请在串流与输入中开启剪贴板并重新连接";
         [rightGroup addSubview:bClip];
-        NSButton *sound = makeChromeBtn(@"声音", NSMakeRect(440, 7, 60, 26), gController, @selector(toggleAudio:));
+        NSButton *sound = makeChromeBtn(@"声音", NSMakeRect(428, 7, 60, 26), gController, @selector(toggleAudio:));
         sound.tag = audio_enabled;
         gController.soundButton = sound;
         sound.toolTip = audio_enabled ? @"已开启，等待远端音频" : @"点击开启远端声音";
         [rightGroup addSubview:sound];
-        NSButton *bFull = makeChromeBtn(@"全屏", NSMakeRect(506, 7, 42, 26), gController, @selector(toggleFullscreen:));
-        NSButton *bDisc = makeChromeBtn(@"断开", NSMakeRect(554, 7, 46, 26), gController, @selector(disconnectAndClose:));
-        [gController.actionButtons addObjectsFromArray:@[bCad, bClip, bFull]];
+        NSButton *bFull = makeChromeBtn(@"全屏", NSMakeRect(494, 7, 42, 26), gController, @selector(toggleFullscreen:));
+        NSButton *bDisc = makeChromeBtn(@"断开", NSMakeRect(542, 7, 46, 26), gController, @selector(disconnectAndClose:));
+        [gController.actionButtons addObjectsFromArray:@[bAct, bClip, bFull]];
         gController.disconnectButton = bDisc;
-        [rightGroup addSubview:bCad];
+        [rightGroup addSubview:bAct];
         [rightGroup addSubview:bFull];
         [rightGroup addSubview:bDisc];
         [titleBar addSubview:rightGroup];

@@ -16,6 +16,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -111,7 +112,7 @@ func ServerTLSConfig(cert tls.Certificate) *tls.Config {
 	}
 }
 
-// DiscoverEndpoints collects all active LAN IPv4 addresses plus a quick STUN server-reflexive endpoint.
+// DiscoverEndpoints collects active LAN IPv4, public global IPv6, and STUN server-reflexive endpoints.
 func DiscoverEndpoints(udpConn *net.UDPConn, stunURLs []string) []string {
 	if udpConn == nil {
 		return nil
@@ -121,9 +122,11 @@ func DiscoverEndpoints(udpConn *net.UDPConn, stunURLs []string) []string {
 		return nil
 	}
 	port := localUDP.Port
+	portStr := strconv.Itoa(port)
 
 	seen := make(map[string]struct{})
 	var endpoints []string
+	var ipv6Endpoints []string
 	add := func(addr string) {
 		if addr == "" {
 			return
@@ -145,16 +148,23 @@ func DiscoverEndpoints(udpConn *net.UDPConn, stunURLs []string) []string {
 			}
 			for _, a := range addrs {
 				ipNet, ok := a.(*net.IPNet)
-				if !ok {
+				if !ok || ipNet.IP == nil || ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() {
 					continue
 				}
-				ip4 := ipNet.IP.To4()
-				if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
-					continue
+				if ip4 := ipNet.IP.To4(); ip4 != nil {
+					// Skip virtual proxy/TUN benchmark ranges like 198.18.0.0/15.
+					if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
+						continue
+					}
+					add(net.JoinHostPort(ip4.String(), portStr))
+				} else if ipNet.IP.IsGlobalUnicast() && !ipNet.IP.IsPrivate() {
+					ipv6Endpoints = append(ipv6Endpoints, net.JoinHostPort(ipNet.IP.String(), portStr))
 				}
-				add(fmt.Sprintf("%s:%d", ip4.String(), port))
 			}
 		}
+	}
+	for _, ep := range ipv6Endpoints {
+		add(ep)
 	}
 
 	for _, raw := range stunURLs {

@@ -16,13 +16,15 @@ type HostConn struct {
 	conn       quic.Connection
 	ctrlStream quic.Stream
 	ctrlCh     chan []byte
-	onCtrl     func([]byte)
-	onInput    func([]byte)
-	onClose    func()
+	onCtrl       func([]byte)
+	onInput      func([]byte)
+	onClose      func()
+	onCongestion func()
 
-	audioSeq  atomic.Uint32
-	streamMu  sync.Mutex
-	curStream quic.SendStream
+	audioSeq    atomic.Uint32
+	streamMu    sync.Mutex
+	curStream   quic.SendStream
+	awaitingIDR bool
 
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -83,6 +85,12 @@ func AcceptHost(
 	}
 }
 
+func (hc *HostConn) SetOnCongestion(fn func()) {
+	hc.streamMu.Lock()
+	hc.onCongestion = fn
+	hc.streamMu.Unlock()
+}
+
 func (hc *HostConn) WriteVideoFrame(annexB []byte, isHEVC bool) error {
 	codec := byte(CodecH264)
 	if isHEVC {
@@ -99,10 +107,14 @@ func (hc *HostConn) WriteVideoFrameCodec(annexB []byte, codec byte, isIDR bool) 
 		return nil
 	}
 	hc.streamMu.Lock()
-	defer hc.streamMu.Unlock()
 
 	if hc.ctx.Err() != nil {
+		hc.streamMu.Unlock()
 		return hc.ctx.Err()
+	}
+	if !isIDR && hc.awaitingIDR {
+		hc.streamMu.Unlock()
+		return nil
 	}
 
 	if hc.curStream == nil || isIDR {
@@ -112,16 +124,36 @@ func (hc *HostConn) WriteVideoFrameCodec(annexB []byte, codec byte, isIDR bool) 
 		}
 		s, err := hc.conn.OpenUniStream()
 		if err != nil {
+			hc.streamMu.Unlock()
 			return err
 		}
 		hc.curStream = s
+		hc.awaitingIDR = false
 	}
 
+	// Bound write stall per frame to prevent GOP-internal head-of-line queue buildup.
+	deadline := 90 * time.Millisecond
+	if isIDR {
+		deadline = 250 * time.Millisecond
+	}
+	_ = hc.curStream.SetWriteDeadline(time.Now().Add(deadline))
 	if err := WriteFramed(hc.curStream, codec, annexB); err != nil {
 		hc.curStream.CancelWrite(0)
 		hc.curStream = nil
+		hc.awaitingIDR = true
+		cb := hc.onCongestion
+		hc.streamMu.Unlock()
+		if cb != nil {
+			go cb()
+		}
+		// Swallow transient per-frame write deadline timeout so the capture loop
+		// keeps running and cuts a fresh IDR on the next frame.
+		if ne, ok := err.(interface{ Timeout() bool }); ok && ne.Timeout() {
+			return nil
+		}
 		return err
 	}
+	hc.streamMu.Unlock()
 	return nil
 }
 

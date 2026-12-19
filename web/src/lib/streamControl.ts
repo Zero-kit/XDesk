@@ -42,6 +42,13 @@ export interface StreamControlPacket {
   degrees?: number;
   ok?: boolean;
   path?: string;
+  parent?: string;
+  name?: string;
+  action?: string;
+  width?: number;
+  height?: number;
+  restored?: boolean;
+  entries?: Array<{ name: string; path: string; is_dir: boolean; size: number; mod_time: number }>;
 }
 
 export interface StreamControlContext {
@@ -76,6 +83,8 @@ export interface StreamControlContext {
   receiveClipboard: (text: string) => Promise<void>;
   showToast: (msg: string, durationMs?: number) => void;
   applyPointerLock: (shouldLock: boolean) => Promise<void>;
+  onFSList?: (pkt: StreamControlPacket) => void;
+  onFSFilePacket?: (pkt: StreamControlPacket) => void;
 }
 
 export async function dispatchControlMessage(
@@ -224,6 +233,25 @@ export async function dispatchControlMessage(
         ctx.showToast(`文件已保存到远端：${pkt.path || "Downloads/XDesk"}`, 4000);
       } else {
         ctx.showToast(`文件传输失败：${pkt.error || "未知错误"}`, 3500);
+      }
+    } else if (pkt.type === "fs.list.res") {
+      ctx.onFSList?.(pkt);
+    } else if (pkt.type === "fs.file.start" || pkt.type === "fs.file.chunk" || pkt.type === "fs.file.ack") {
+      ctx.onFSFilePacket?.(pkt);
+    } else if (pkt.type === "system.power.ack") {
+      ctx.showToast(pkt.ok ? `已执行远端电源操作：${pkt.action || ""}` : `电源操作失败：${pkt.error || ""}`, 3500);
+    } else if (pkt.type === "display.resolution.ack") {
+      if (pkt.ok) {
+        ctx.showToast(
+          pkt.restored
+            ? "已还原远端显示器原分辨率"
+            : pkt.width && pkt.height
+              ? `已匹配远端分辨率为 ${pkt.width}×${pkt.height}（断开后自动还原）`
+              : "远端分辨率已更新",
+          3500,
+        );
+      } else {
+        ctx.showToast(pkt.error || "分辨率切换失败", 3500);
       }
     } else if (pkt.type === "cursor.state" && typeof pkt.locked === "boolean") {
       ctx.setRemoteCursorLocked(pkt.locked);

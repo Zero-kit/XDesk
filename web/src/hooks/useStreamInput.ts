@@ -90,10 +90,14 @@ export function useStreamInput({
 
   const applyPointerLock = async (shouldLock: boolean) => {
     const stage = stageRef.current;
+    const navKb = (navigator as Navigator & { keyboard?: { lock: (keys?: string[]) => Promise<void>; unlock?: () => void } }).keyboard;
     if (!shouldLock) {
       setNeedsLockGesture(false);
       if (document.pointerLockElement) {
         document.exitPointerLock();
+      }
+      if (!document.fullscreenElement) {
+        navKb?.unlock?.();
       }
       if (mode === "desktop") {
         void invokeTauri("set_native_cursor_lock", {
@@ -114,8 +118,7 @@ export function useStreamInput({
       } as PointerLockOptions);
       setNeedsLockGesture(false);
       if (mode === "web" && prefs.keyboardLock) {
-        const nav = navigator as Navigator & { keyboard?: { lock: (keys?: string[]) => Promise<void> } };
-        await nav.keyboard?.lock(["Tab", "Escape"]).catch(() => {});
+        await navKb?.lock().catch(() => {});
       }
     } catch {
       try {
@@ -212,11 +215,14 @@ export function useStreamInput({
         return;
       }
       if (connState !== "connected" || e.isComposing || e.keyCode === 229) return;
-      if (pointerLocked) {
+      const isPasteCombo = autoClip && (e.ctrlKey || e.metaKey) && e.code === "KeyV";
+      // Prevent local browser / OS shortcuts (Tab, Alt, F1-F12, Meta/Win, Ctrl+S/F/R/W) from leaking.
+      if (!isPasteCombo) {
         e.preventDefault();
       }
-      if (!e.repeat) {
-        if (autoClip && (e.ctrlKey || e.metaKey) && e.code === "KeyV") {
+      const isMod = /^(Shift|Control|Alt|Meta)(Left|Right)$/.test(e.code);
+      if (!e.repeat || !isMod) {
+        if (!e.repeat && isPasteCombo) {
           if (pastePending) return;
           pastePending = true;
           pasted = false;
@@ -303,8 +309,17 @@ export function useStreamInput({
       setPointerLocked(false);
       setNeedsLockGesture(true);
     };
+    const onFullscreenChange = () => {
+      const navKb = (navigator as Navigator & { keyboard?: { lock: (keys?: string[]) => Promise<void>; unlock?: () => void } }).keyboard;
+      if (document.fullscreenElement && prefs.keyboardLock) {
+        void navKb?.lock().catch(() => {});
+      } else if (!document.pointerLockElement) {
+        navKb?.unlock?.();
+      }
+    };
     document.addEventListener("pointerlockchange", onLockChange);
     document.addEventListener("pointerlockerror", onLockError);
+    document.addEventListener("fullscreenchange", onFullscreenChange);
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("focus", onWindowFocus);
     window.addEventListener("blur", releaseAllInputs);
@@ -314,14 +329,61 @@ export function useStreamInput({
     return () => {
       document.removeEventListener("pointerlockchange", onLockChange);
       document.removeEventListener("pointerlockerror", onLockError);
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("focus", onWindowFocus);
       window.removeEventListener("blur", releaseAllInputs);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("paste", onPaste);
+      const navKb = (navigator as Navigator & { keyboard?: { unlock?: () => void } }).keyboard;
+      navKb?.unlock?.();
     };
-  }, [connState, pointerLocked, autoClip, prefs.cmdCtrlSwap]);
+  }, [connState, pointerLocked, autoClip, prefs.cmdCtrlSwap, prefs.keyboardLock]);
+
+  // Poll connected Gamepads at ~60Hz and forward compact Xbox 360 reports over input-rt
+  useEffect(() => {
+    if (connState !== "connected" || typeof navigator.getGamepads !== "function") return;
+    const prevHash = new Map<number, string>();
+    const toI16 = (v: number) => Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
+    const toU8 = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
+    const timer = window.setInterval(() => {
+      const pads = navigator.getGamepads();
+      if (!pads) return;
+      for (let i = 0; i < Math.min(4, pads.length); i++) {
+        const gp = pads[i];
+        if (!gp || !gp.connected) continue;
+        const b = gp.buttons;
+        let mask = 0;
+        if (b[12]?.pressed) mask |= 0x0001;
+        if (b[13]?.pressed) mask |= 0x0002;
+        if (b[14]?.pressed) mask |= 0x0004;
+        if (b[15]?.pressed) mask |= 0x0008;
+        if (b[9]?.pressed) mask |= 0x0010;
+        if (b[8]?.pressed) mask |= 0x0020;
+        if (b[10]?.pressed) mask |= 0x0040;
+        if (b[11]?.pressed) mask |= 0x0080;
+        if (b[4]?.pressed) mask |= 0x0100;
+        if (b[5]?.pressed) mask |= 0x0200;
+        if (b[16]?.pressed) mask |= 0x0400;
+        if (b[0]?.pressed) mask |= 0x1000;
+        if (b[1]?.pressed) mask |= 0x2000;
+        if (b[2]?.pressed) mask |= 0x4000;
+        if (b[3]?.pressed) mask |= 0x8000;
+        const lt = toU8(b[6]?.value ?? 0);
+        const rt = toU8(b[7]?.value ?? 0);
+        const lx = toI16(gp.axes[0] ?? 0);
+        const ly = toI16(-(gp.axes[1] ?? 0));
+        const rx = toI16(gp.axes[2] ?? 0);
+        const ry = toI16(-(gp.axes[3] ?? 0));
+        const sig = `${mask},${lt},${rt},${lx},${ly},${rx},${ry}`;
+        if (prevHash.get(i) === sig) continue;
+        prevHash.set(i, sig);
+        sendInputRt(JSON.stringify({ t: "gp", i, b: mask, lt, rt, lx, ly, rx, ry }));
+      }
+    }, 16);
+    return () => window.clearInterval(timer);
+  }, [connState]);
 
   const requestLockIfNeeded = async () => {
     const shouldLock =

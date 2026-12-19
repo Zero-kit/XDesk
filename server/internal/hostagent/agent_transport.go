@@ -21,6 +21,49 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
+func supportsHotBitrate(pipeline string) bool {
+	return pipeline == "ScreenCaptureKit + VideoToolbox" ||
+		strings.HasPrefix(pipeline, "DXGI + D3D11 + Hardware MFT")
+}
+
+func sendLatestBitrate(ch chan int, kbps int) {
+	if ch == nil || kbps <= 0 {
+		return
+	}
+	select {
+	case ch <- kbps:
+	default:
+		select {
+		case <-ch:
+		default:
+		}
+		select {
+		case ch <- kbps:
+		default:
+		}
+	}
+}
+
+func (a *Agent) pushHotBitrate(ps *peerSession, kbps int) {
+	ps.capLock.Lock()
+	if ps.bitrateCh == nil || ps.applied.FPS <= 0 || !supportsHotBitrate(ps.applied.Pipeline) {
+		ps.capLock.Unlock()
+		return
+	}
+	prevKbps := ps.applied.Bitrate
+	displayID := ps.activeDisplayID
+	if prevKbps > 0 && drsTier(prevKbps) != drsTier(kbps) {
+		ps.capLock.Unlock()
+		go a.switchDisplay(ps, displayID)
+		return
+	}
+	ps.applied.Bitrate = kbps
+	sendLatestBitrate(ps.bitrateCh, kbps)
+	applied := ps.applied
+	ps.capLock.Unlock()
+	a.sendCaptureState(ps, applied)
+}
+
 func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	rootCtx := slot.ctx
 	a.ensureFreshICE(rootCtx)
@@ -63,6 +106,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		videoTrack:  videoTrack,
 		audioTrack:  audioTrack,
 		rootCtx:     sessCtx,
+		abr:         newHostABR(a.cfg.BitrateKbps),
 	}
 
 	go func() {
@@ -71,10 +115,24 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 			if rtcpErr != nil {
 				return
 			}
+			now := time.Now()
 			for _, pkt := range pkts {
-				switch pkt.(type) {
+				switch p := pkt.(type) {
 				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 					ps.requestKeyframe()
+				case *rtcp.ReceiverEstimatedMaximumBitrate:
+					if ps.abr != nil && p.Bitrate > 0 {
+						if next, ok := ps.abr.ObserveBandwidth(int(p.Bitrate/1000), now); ok {
+							a.pushHotBitrate(ps, next)
+						}
+					}
+				case *rtcp.ReceiverReport:
+					if ps.abr != nil && len(p.Reports) > 0 {
+						lossPct := float64(p.Reports[0].FractionLost) * 100.0 / 256.0
+						if next, ok := ps.abr.ObserveLoss(lossPct, now); ok {
+							a.pushHotBitrate(ps, next)
+						}
+					}
 				}
 			}
 		}
@@ -303,7 +361,10 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 
-	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: 0})
+	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{Port: 0})
+	if err != nil {
+		udpConn, err = net.ListenUDP("udp4", &net.UDPAddr{Port: 0})
+	}
 	if err != nil {
 		log.Printf("[quic] ListenUDP failed: %v", err)
 		return
@@ -361,6 +422,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		cancel:      cancel,
 		rootCtx:     sessCtx,
 		quicClose:   cleanup,
+		abr:         newHostABR(a.cfg.BitrateKbps),
 	}
 
 	ps.audioMuted.Store(!req.Audio)
@@ -398,6 +460,14 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 	}
 
 	ps.quicConn = hc
+	hc.SetOnCongestion(func() {
+		ps.requestKeyframe()
+		if ps.abr != nil {
+			if next, ok := ps.abr.OnCongestionDrop(time.Now()); ok {
+				a.pushHotBitrate(ps, next)
+			}
+		}
+	})
 	ps.videoTrack = &quicSampleWriter{hc: hc, sent: &ps.videoSent}
 	if req.Opus {
 		ps.audioTrack = quicAudioWriter{hc}

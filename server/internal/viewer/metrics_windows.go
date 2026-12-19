@@ -48,9 +48,9 @@ func paintWinMetricsHUD(hwnd uintptr) {
 	dpi := winDPI(hwnd)
 	sc := func(v int32) int32 { return scaleDPI(v, dpi) }
 
-	bg := rgbColor(18, 18, 22)
+	bg := rgbColor(24, 24, 27)
 	bd := rgbColor(63, 63, 70)
-	drawWinRoundBox(hdc, rc, sc(6), bg, bd, true)
+	drawWinRoundBox(hdc, rc, sc(8), bg, bd, true)
 
 	winUI.mu.Lock()
 	text := winUI.metricsText
@@ -67,7 +67,7 @@ func paintWinMetricsHUD(hwnd uintptr) {
 
 	pad := sc(10)
 	txtRC := winRect{Left: rc.Left + pad, Top: rc.Top + sc(8), Right: rc.Right - pad, Bottom: rc.Bottom - sc(8)}
-	drawWinText(hdc, text, txtRC, rgbColor(224, 242, 232), dtLeft|dtNoPrefix)
+	drawWinText(hdc, text, txtRC, rgbColor(244, 244, 245), dtLeft|dtNoPrefix)
 }
 
 func ensureWinMetricsHUD(ownerHwnd uintptr) uintptr {

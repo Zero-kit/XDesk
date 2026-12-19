@@ -13,6 +13,7 @@ import {
   Contrast,
   X,
 } from "lucide-react";
+import { WindowControls } from "./ui";
 import { XDeskLogo } from "./XDeskLogo";
 import { Device, HealthInfo } from "../lib/api";
 import { ClientMode, getServerBaseUrl } from "../lib/platform";
@@ -424,6 +425,7 @@ export function AppShell({
                   );
                 })}
               </div>
+              {mode === "desktop" && <WindowControls />}
             </div>
           </header>
 
@@ -450,7 +452,7 @@ export function AppShell({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="输入设备名、系统或显卡型号快速连接..."
-                className="flex-1 bg-transparent text-[14px] focus:outline-none text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text"
+                className="flex-1 bg-transparent text-[14px] focus:outline-none focus-visible:!shadow-none text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text"
               />
               <button
                 type="button"

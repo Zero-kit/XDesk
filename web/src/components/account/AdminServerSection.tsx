@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Activity, ChevronDown, ChevronUp, KeyRound, Trash2, UserPlus } from "lucide-react";
-import { Card, SettingRow, Switch } from "../ui";
+import { Button, Card, Input, SettingRow, Switch } from "../ui";
 import {
   adminCreateUser,
   adminDeleteUser,
@@ -189,11 +189,7 @@ export function AdminServerSection({
                   {`${adminCfg.effective_stun_url || "自动跟随服务端地址"} · 端口段 UDP ${adminCfg.turn_port_range || "49152-49252"}`}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setRelayExpanded((prev) => !prev)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-light-border dark:border-dark-border text-[12px] font-medium hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
-              >
+              <Button variant="secondary" size="sm" onClick={() => setRelayExpanded((prev) => !prev)}>
                 {relayExpanded ? (
                   <>
                     <ChevronUp className="w-3.5 h-3.5" />
@@ -205,7 +201,7 @@ export function AdminServerSection({
                     高级配置
                   </>
                 )}
-              </button>
+              </Button>
             </div>
 
             {relayExpanded && (
@@ -253,49 +249,49 @@ export function AdminServerSection({
                     <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
                       公网域名 / IP（可选）
                     </span>
-                    <input
+                    <Input
                       type="text"
                       value={publicHost}
                       onChange={(e) => setPublicHost(e.target.value)}
                       placeholder="留空自动跟随访问地址，首次注册自动识别"
-                      className="px-3 py-1.5 rounded border border-light-border dark:border-dark-border bg-transparent font-mono text-[12px]"
+                      className="h-8 font-mono text-[12px]"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
                     <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
                       对外 STUN / TURN 端口（可选）
                     </span>
-                    <input
+                    <Input
                       type="text"
                       inputMode="numeric"
                       value={turnPublicPort}
                       onChange={(e) => setTurnPublicPort(e.target.value)}
                       placeholder="留空跟随客户端端口（反代时填映射 UDP 端口）"
-                      className="px-3 py-1.5 rounded border border-light-border dark:border-dark-border bg-transparent font-mono text-[12px]"
+                      className="h-8 font-mono text-[12px]"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
                     <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
                       STUN 地址覆盖（可选）
                     </span>
-                    <input
+                    <Input
                       type="text"
                       value={stunUrl}
                       onChange={(e) => setStunUrl(e.target.value)}
                       placeholder="留空自动跟随客户端连接地址"
-                      className="px-3 py-1.5 rounded border border-light-border dark:border-dark-border bg-transparent font-mono text-[12px]"
+                      className="h-8 font-mono text-[12px]"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
                     <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
                       外部 TURN 地址（可选）
                     </span>
-                    <input
+                    <Input
                       type="text"
                       value={turnUrl}
                       onChange={(e) => setTurnUrl(e.target.value)}
                       placeholder="留空自动使用本机内置中继；独立部署中继时填写"
-                      className="px-3 py-1.5 rounded border border-light-border dark:border-dark-border bg-transparent font-mono text-[12px]"
+                      className="h-8 font-mono text-[12px]"
                     />
                   </label>
                   {turnUrl.trim() !== "" && (
@@ -304,22 +300,22 @@ export function AdminServerSection({
                         <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
                           外部 TURN 用户名
                         </span>
-                        <input
+                        <Input
                           type="text"
                           value={turnUser}
                           onChange={(e) => setTurnUser(e.target.value)}
-                          className="px-3 py-1.5 rounded border border-light-border dark:border-dark-border bg-transparent font-mono text-[12px]"
+                          className="h-8 font-mono text-[12px]"
                         />
                       </label>
                       <label className="flex flex-col gap-1">
                         <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
                           外部 TURN 密钥
                         </span>
-                        <input
+                        <Input
                           type="password"
                           value={turnPass}
                           onChange={(e) => setTurnPass(e.target.value)}
-                          className="px-3 py-1.5 rounded border border-light-border dark:border-dark-border bg-transparent font-mono text-[12px]"
+                          className="h-8 font-mono text-[12px]"
                         />
                       </label>
                     </>
@@ -363,21 +359,13 @@ export function AdminServerSection({
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">{iceMsg}</span>
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={probingRelay}
-                      onClick={() => void handleProbeRelay()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-light-border dark:border-dark-border text-[13px] font-medium hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle active:scale-[0.98] disabled:opacity-60"
-                    >
+                    <Button variant="secondary" size="sm" disabled={probingRelay} onClick={() => void handleProbeRelay()}>
                       <Activity className={`w-3.5 h-3.5 ${probingRelay ? "animate-pulse" : ""}`} />
                       {probingRelay ? "检测中..." : "检测连通性"}
-                    </button>
-                    <button
-                      type="submit"
-                      className="px-4 py-1.5 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[13px] font-medium hover:opacity-90 active:scale-[0.98]"
-                    >
+                    </Button>
+                    <Button type="submit" variant="primary" size="sm">
                       保存中继配置
-                    </button>
+                    </Button>
                   </div>
                 </div>
               </form>
@@ -397,35 +385,30 @@ export function AdminServerSection({
         <form onSubmit={handleCreateUser} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
           <label className="flex flex-col gap-1">
             <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">新用户名</span>
-            <input
+            <Input
               type="text"
               required
               minLength={2}
               value={newUsername}
               onChange={(e) => setNewUsername(e.target.value)}
               placeholder="至少 2 位字符"
-              className="px-3 py-1.5 rounded border border-light-border dark:border-dark-border bg-transparent text-[13px]"
             />
           </label>
           <label className="flex flex-col gap-1">
             <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">初始密码</span>
-            <input
+            <Input
               type="password"
               required
               minLength={6}
               value={newUserPw}
               onChange={(e) => setNewUserPw(e.target.value)}
               placeholder="至少 6 位"
-              className="px-3 py-1.5 rounded border border-light-border dark:border-dark-border bg-transparent text-[13px]"
             />
           </label>
-          <button
-            type="submit"
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[13px] font-medium hover:opacity-90 active:scale-[0.98]"
-          >
+          <Button type="submit" variant="primary" size="md">
             <UserPlus className="w-4 h-4" />
             创建用户
-          </button>
+          </Button>
         </form>
 
         {userMsg && <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text">{userMsg}</p>}
@@ -445,72 +428,61 @@ export function AdminServerSection({
               <div className="flex items-center gap-2">
                 {resetUserId === u.id ? (
                   <>
-                    <input
+                    <Input
                       type="password"
                       value={resetPwDraft}
                       onChange={(e) => setResetPwDraft(e.target.value)}
                       placeholder="新密码（≥6位）"
-                      className="px-2.5 py-1 rounded border border-light-border dark:border-dark-border bg-transparent text-[12px] w-32"
+                      className="h-7 w-32 text-[12px]"
                     />
-                    <button
-                      type="button"
-                      onClick={() => void handleResetUserPw(u.id)}
-                      className="px-2.5 py-1 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12px]"
-                    >
+                    <Button variant="primary" size="xs" onClick={() => void handleResetUserPw(u.id)}>
                       确认
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="xs"
                       onClick={() => {
                         setResetUserId(null);
                         setResetPwDraft("");
                       }}
-                      className="px-2 py-1 text-[12px] text-light-muted-text"
                     >
                       取消
-                    </button>
+                    </Button>
                   </>
                 ) : (
                   <>
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="xs"
                       onClick={() => {
                         setConfirmDeleteUserId(null);
                         setResetUserId(u.id);
                         setResetPwDraft("");
                       }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
                     >
                       <KeyRound className="w-3.5 h-3.5" />
                       改密
-                    </button>
+                    </Button>
                     {u.id !== currentUserId &&
                       (confirmDeleteUserId === u.id ? (
                         <>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteUser(u.id)}
-                            className="px-2.5 py-1 rounded bg-error/10 border border-error/30 text-error text-[12px] font-medium"
-                          >
+                          <Button variant="danger" size="xs" onClick={() => void handleDeleteUser(u.id)}>
                             确认删除
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteUserId(null)}
-                            className="px-2 py-1 text-[12px] text-light-muted-text"
-                          >
+                          </Button>
+                          <Button variant="ghost" size="xs" onClick={() => setConfirmDeleteUserId(null)}>
                             取消
-                          </button>
+                          </Button>
                         </>
                       ) : (
-                        <button
-                          type="button"
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          className="!text-error-text dark:!text-hud-danger"
                           onClick={() => setConfirmDeleteUserId(u.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] text-error hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           删除
-                        </button>
+                        </Button>
                       ))}
                   </>
                 )}

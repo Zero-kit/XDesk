@@ -144,6 +144,9 @@ type Session struct {
 	fmMu sync.Mutex
 	fm   *FileManager
 
+	probeMu      sync.Mutex
+	probeWaiters map[string]chan int64
+
 	closedOnce sync.Once
 }
 
@@ -554,6 +557,7 @@ func (s *Session) handleControlText(raw []byte) {
 		Chunks   int    `json:"chunks"`
 		Index    int    `json:"index"`
 		Data     string `json:"data"`
+		Offset   int64  `json:"offset"`
 	}
 	if json.Unmarshal(raw, &pkt) != nil {
 		return
@@ -681,6 +685,18 @@ func (s *Session) handleControlText(raw []byte) {
 	if pkt.Type == "host.status" && pkt.Status == "ok" && strings.Contains(pkt.Error, "跳过") {
 		if s.cb.OnStatus != nil {
 			s.cb.OnStatus("H.265 编码未启用，已回退: " + pkt.Error)
+		}
+		return
+	}
+	if pkt.Type == "file.probe.res" && pkt.ID != "" {
+		s.probeMu.Lock()
+		ch := s.probeWaiters[pkt.ID]
+		s.probeMu.Unlock()
+		if ch != nil {
+			select {
+			case ch <- pkt.Offset:
+			default:
+			}
 		}
 		return
 	}

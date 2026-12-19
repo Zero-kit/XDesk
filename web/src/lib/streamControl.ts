@@ -85,6 +85,7 @@ export interface StreamControlContext {
   applyPointerLock: (shouldLock: boolean) => Promise<void>;
   onFSList?: (pkt: StreamControlPacket) => void;
   onFSFilePacket?: (pkt: StreamControlPacket) => void;
+  onFSOpResult?: (pkt: StreamControlPacket) => void;
 }
 
 export async function dispatchControlMessage(
@@ -238,6 +239,8 @@ export async function dispatchControlMessage(
       ctx.onFSList?.(pkt);
     } else if (pkt.type === "fs.file.start" || pkt.type === "fs.file.chunk" || pkt.type === "fs.file.ack") {
       ctx.onFSFilePacket?.(pkt);
+    } else if (pkt.type === "fs.mkdir.res" || pkt.type === "fs.op.res") {
+      ctx.onFSOpResult?.(pkt);
     } else if (pkt.type === "system.power.ack") {
       ctx.showToast(pkt.ok ? `已执行远端电源操作：${pkt.action || ""}` : `电源操作失败：${pkt.error || ""}`, 3500);
     } else if (pkt.type === "display.resolution.ack") {

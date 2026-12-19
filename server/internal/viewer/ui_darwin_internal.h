@@ -33,6 +33,7 @@
 @property (nonatomic, assign) BOOL remoteCursorMode;
 @property (nonatomic, assign) NSInteger mouseMode;
 @property (nonatomic, assign) BOOL remoteWantsLock;
+- (NSCursor *)effectiveVideoCursor;
 - (void)applyRemoteCursorShape:(NSString *)shape;
 - (void)setCursorLockState:(BOOL)locked;
 - (void)applyMouseMode:(NSInteger)mode;
@@ -54,5 +55,25 @@ void styleToggleButton(NSButton *btn, BOOL active, BOOL dark);
 NSTextField *makeHudTextField(NSString *text, CGFloat size, NSColor *color);
 NSButton *makeChromeBtn(NSString *title, NSRect frame, id target, SEL action);
 void applyXDeskAppIcon(void);
+
+@interface XDeskMenuItemSpec : NSObject
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *hint;
+@property (nonatomic, assign) BOOL checked;
+@property (nonatomic, assign) BOOL danger;
+@property (nonatomic, assign) BOOL isSeparator;
+@property (nonatomic, copy) void (^handler)(void);
++ (instancetype)itemWithTitle:(NSString *)title hint:(NSString *)hint checked:(BOOL)checked danger:(BOOL)danger handler:(void (^)(void))handler;
++ (instancetype)separator;
+@end
+
+void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDeskMenuItemSpec *> *items);
+void xdeskDismissShadcnMenu(void);
+void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *message, NSString *confirmTitle, BOOL danger, void (^onConfirm)(void));
+
+extern BOOL xdeskClipboardEnabled;
+extern NSInteger xdeskLastSyncedChangeCount;
+BOOL xdeskSendPasteboardTextForce(BOOL force);
+BOOL xdeskSendPasteboardText(void);
 
 #endif

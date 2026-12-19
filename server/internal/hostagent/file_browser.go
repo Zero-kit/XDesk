@@ -220,7 +220,7 @@ func (ps *peerSession) cancelFSGet(id string) {
 	ps.fsCancelMu.Unlock()
 }
 
-func (a *Agent) handleFSGet(ps *peerSession, id, filePath string, useBinary bool) {
+func (a *Agent) handleFSGet(ps *peerSession, id, filePath string, useBinary bool, reqOffset int64) {
 	dlCtx, cleanup := ps.registerFSGet(id)
 	defer cleanup()
 
@@ -246,7 +246,8 @@ func (a *Agent) handleFSGet(ps *peerSession, id, filePath string, useBinary bool
 	targetPath := filePath
 	sendName := info.Name()
 	size := info.Size()
-	if info.IsDir() {
+	isDir := info.IsDir()
+	if isDir {
 		tmpZip, zipSize, zerr := zipDirToTempFile(filePath, maxTransferFileBytes)
 		if zerr != nil {
 			sendErr("打包文件夹失败: " + zerr.Error())
@@ -265,6 +266,13 @@ func (a *Agent) handleFSGet(ps *peerSession, id, filePath string, useBinary bool
 		sendErr("文件超过 512 MB 上限")
 		return
 	}
+	shaDigest, _ := computeFileSHA256(targetPath)
+
+	offset := reqOffset
+	if isDir || offset < 0 || offset >= size {
+		offset = 0
+	}
+
 	f, err := os.Open(targetPath)
 	if err != nil {
 		sendErr("打开文件失败: " + err.Error())
@@ -272,13 +280,23 @@ func (a *Agent) handleFSGet(ps *peerSession, id, filePath string, useBinary bool
 	}
 	defer f.Close()
 
-	chunks := int((size + fsChunkBytes - 1) / fsChunkBytes)
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			offset = 0
+			_, _ = f.Seek(0, io.SeekStart)
+		}
+	}
+
+	remaining := size - offset
+	chunks := int((remaining + fsChunkBytes - 1) / fsChunkBytes)
 	startMsg, _ := json.Marshal(map[string]any{
 		"type":   "fs.file.start",
 		"id":     id,
 		"name":   sendName,
 		"size":   size,
 		"chunks": chunks,
+		"offset": offset,
+		"sha256": shaDigest,
 	})
 	a.sendCtrlJSON(ps, startMsg)
 

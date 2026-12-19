@@ -1,5 +1,5 @@
 import React from "react";
-import { Switch } from "../ui";
+import { Button, Input, Switch } from "../ui";
 import { AdminSettings } from "../../lib/api";
 
 interface SetupNetworkStepProps {
@@ -64,12 +64,12 @@ export function SetupNetworkStep({
         <span className="text-[12px] font-medium text-light-on-surface dark:text-dark-on-surface">
           公网域名 / IP（可选）
         </span>
-        <input
+        <Input
           type="text"
           value={publicHost}
           onChange={(e) => onPublicHostChange(e.target.value)}
           placeholder="已自动识别，支持域名 / DDNS 或公网 IP"
-          className="w-full px-3 py-2 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border font-mono text-[12px] focus:outline-none focus:ring-2 focus:ring-light-primary dark:focus:ring-dark-primary"
+          className="font-mono text-[12px]"
         />
       </label>
 
@@ -77,13 +77,13 @@ export function SetupNetworkStep({
         <span className="text-[12px] font-medium text-light-on-surface dark:text-dark-on-surface">
           对外 STUN / TURN 端口（可选）
         </span>
-        <input
+        <Input
           type="text"
           inputMode="numeric"
           value={turnPublicPort}
           onChange={(e) => onTurnPortChange(e.target.value)}
           placeholder="直连映射可留空；若套用 443 反代请填 Docker 映射的 UDP 端口"
-          className="w-full px-3 py-2 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border font-mono text-[12px] focus:outline-none focus:ring-2 focus:ring-light-primary dark:focus:ring-dark-primary"
+          className="font-mono text-[12px]"
         />
       </label>
 
@@ -104,27 +104,18 @@ export function SetupNetworkStep({
       </div>
 
       {error && (
-        <div className="px-3 py-2 rounded bg-error/10 border border-error/30 text-error text-[12px] animate-panel-enter">
+        <div className="px-3 py-2 rounded-md bg-error/10 border border-error/30 text-error text-[12px] animate-panel-enter">
           {error}
         </div>
       )}
 
       <div className="flex items-center gap-2.5 pt-1">
-        <button
-          type="button"
-          disabled={saving}
-          onClick={onSkip}
-          className="px-3.5 py-2.5 rounded border border-light-border dark:border-dark-border text-[13px] font-medium text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle active:scale-[0.98] disabled:opacity-60"
-        >
+        <Button variant="secondary" size="md" disabled={saving} onClick={onSkip}>
           跳过
-        </button>
-        <button
-          type="submit"
-          disabled={saving}
-          className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[14px] font-medium hover:opacity-90 active:scale-[0.99] disabled:opacity-60"
-        >
+        </Button>
+        <Button type="submit" variant="primary" size="md" disabled={saving} className="flex-1">
           {saving ? "保存中..." : "完成初始化并进入"}
-        </button>
+        </Button>
       </div>
     </form>
   );

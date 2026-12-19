@@ -1,5 +1,6 @@
 import { RefObject } from "react";
 import { ExternalLink } from "lucide-react";
+import { DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "../ui";
 
 export interface RemoteDisplay {
   id: number;
@@ -29,33 +30,20 @@ interface ShortcutsMenuProps {
 
 export function ShortcutsMenu({ menuRef, pos, onSendShortcut, onClose }: ShortcutsMenuProps) {
   return (
-    <div
-      ref={menuRef}
-      role="menu"
-      style={{ top: pos.top, left: pos.left }}
-      onClick={(e) => e.stopPropagation()}
-      onMouseDown={(e) => e.stopPropagation()}
-      onMouseUp={(e) => e.stopPropagation()}
-      onMouseMove={(e) => e.stopPropagation()}
-      onWheel={(e) => e.stopPropagation()}
-      className="fixed z-30 min-w-[180px] py-1 rounded-lg bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md border border-light-border dark:border-dark-border shadow-lg pointer-events-auto cursor-default animate-modal-enter"
-    >
+    <DropdownMenuContent menuRef={menuRef} style={{ top: pos.top, left: pos.left }} className="fixed min-w-[190px]">
       {SHORTCUT_ITEMS.map((item) => (
-        <button
+        <DropdownMenuItem
           key={item.combo}
-          type="button"
-          role="menuitem"
           onClick={() => {
             onSendShortcut(item.combo);
             onClose();
           }}
-          className="w-full px-3 py-1.5 flex items-center justify-between gap-4 text-left text-[12px] text-light-on-surface dark:text-dark-on-surface hover:bg-light-border/60 dark:hover:bg-dark-border/60 transition-colors"
         >
           <span className="font-mono font-medium">{item.label}</span>
           <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{item.hint}</span>
-        </button>
+        </DropdownMenuItem>
       ))}
-    </div>
+    </DropdownMenuContent>
   );
 }
 
@@ -83,21 +71,11 @@ export function DisplaysMenu({
   onClose,
 }: DisplaysMenuProps) {
   return (
-    <div
-      ref={menuRef}
-      role="menu"
-      style={{ top: pos.top, left: pos.left }}
-      onClick={(e) => e.stopPropagation()}
-      onMouseDown={(e) => e.stopPropagation()}
-      onMouseUp={(e) => e.stopPropagation()}
-      onMouseMove={(e) => e.stopPropagation()}
-      onWheel={(e) => e.stopPropagation()}
-      className="fixed z-30 min-w-[210px] py-1 rounded-lg bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md border border-light-border dark:border-dark-border shadow-lg pointer-events-auto cursor-default animate-modal-enter"
-    >
+    <DropdownMenuContent menuRef={menuRef} style={{ top: pos.top, left: pos.left }} className="fixed min-w-[220px]">
       {displays.map((d) => {
         const isActive = d.id === activeDisplayId;
         return (
-          <div key={d.id} className="flex items-center hover:bg-light-border/60 dark:hover:bg-dark-border/60 transition-colors">
+          <div key={d.id} className="flex items-center rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle transition-colors">
             <button
               type="button"
               role="menuitem"
@@ -105,7 +83,7 @@ export function DisplaysMenu({
                 onSelectDisplay(d.id);
                 onClose();
               }}
-              className={`flex-1 px-3 py-1.5 flex items-center justify-between gap-3 text-left text-[12px] ${
+              className={`flex-1 px-2 py-1.5 flex items-center justify-between gap-3 text-left text-[12px] ${
                 isActive
                   ? "text-light-on-surface dark:text-dark-on-surface font-semibold"
                   : "text-light-muted-text dark:text-dark-muted-text"
@@ -140,7 +118,7 @@ export function DisplaysMenu({
                   onOpenDisplayWindow(d.id);
                   onClose();
                 }}
-                className="p-1.5 mr-1 rounded hover:bg-light-border dark:hover:bg-dark-border text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                className="p-1.5 mr-0.5 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
               >
                 <ExternalLink className="w-3 h-3" />
               </button>
@@ -149,34 +127,37 @@ export function DisplaysMenu({
         );
       })}
       {(onMatchResolution || onRestoreResolution) && (
-        <div className="mt-1 pt-1 px-2 pb-1 border-t border-light-border dark:border-dark-border flex items-center gap-1.5">
-          {onMatchResolution && (
-            <button
-              type="button"
-              onClick={() => {
-                onMatchResolution();
-                onClose();
-              }}
-              className="flex-1 px-2 py-1 rounded text-[11px] font-medium bg-light-surface-subtle dark:bg-dark-surface-subtle hover:bg-light-border/70 dark:hover:bg-dark-border/70 text-light-on-surface dark:text-dark-on-surface"
-            >
-              一键匹配本机分辨率
-            </button>
-          )}
-          {onRestoreResolution && (
-            <button
-              type="button"
-              onClick={() => {
-                onRestoreResolution();
-                onClose();
-              }}
-              className="px-2 py-1 rounded text-[11px] text-light-muted-text dark:text-dark-muted-text hover:bg-light-border/60 dark:hover:bg-dark-border/60"
-            >
-              还原
-            </button>
-          )}
-        </div>
+        <>
+          <DropdownMenuSeparator />
+          <div className="px-1 py-0.5 flex items-center gap-1">
+            {onMatchResolution && (
+              <button
+                type="button"
+                onClick={() => {
+                  onMatchResolution();
+                  onClose();
+                }}
+                className="flex-1 px-2 py-1 rounded-sm text-[11px] font-medium bg-light-surface-subtle dark:bg-dark-surface-subtle hover:opacity-85 text-light-on-surface dark:text-dark-on-surface"
+              >
+                一键匹配本机分辨率
+              </button>
+            )}
+            {onRestoreResolution && (
+              <button
+                type="button"
+                onClick={() => {
+                  onRestoreResolution();
+                  onClose();
+                }}
+                className="px-2 py-1 rounded-sm text-[11px] text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
+              >
+                还原
+              </button>
+            )}
+          </div>
+        </>
       )}
-    </div>
+    </DropdownMenuContent>
   );
 }
 
@@ -196,36 +177,22 @@ interface PowerMenuProps {
 
 export function PowerMenu({ menuRef, pos, onPowerAction, onClose }: PowerMenuProps) {
   return (
-    <div
-      ref={menuRef}
-      role="menu"
-      style={{ top: pos.top, left: pos.left }}
-      onClick={(e) => e.stopPropagation()}
-      onMouseDown={(e) => e.stopPropagation()}
-      onMouseUp={(e) => e.stopPropagation()}
-      onMouseMove={(e) => e.stopPropagation()}
-      onWheel={(e) => e.stopPropagation()}
-      className="fixed z-30 min-w-[170px] py-1 rounded-lg bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md border border-light-border dark:border-dark-border shadow-lg pointer-events-auto cursor-default animate-modal-enter"
-    >
-      {POWER_ITEMS.map((item) => (
-        <button
-          key={item.action}
-          type="button"
-          role="menuitem"
-          onClick={() => {
-            onPowerAction(item.action);
-            onClose();
-          }}
-          className={`w-full px-3 py-1.5 flex items-center justify-between gap-4 text-left text-[12px] hover:bg-light-border/60 dark:hover:bg-dark-border/60 transition-colors ${
-            item.danger
-              ? "text-error-text dark:text-hud-danger font-medium"
-              : "text-light-on-surface dark:text-dark-on-surface"
-          }`}
-        >
-          <span>{item.label}</span>
-          <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{item.hint}</span>
-        </button>
+    <DropdownMenuContent menuRef={menuRef} style={{ top: pos.top, left: pos.left }} className="fixed min-w-[180px]">
+      {POWER_ITEMS.map((item, idx) => (
+        <div key={item.action}>
+          {idx === 2 && <DropdownMenuSeparator />}
+          <DropdownMenuItem
+            danger={item.danger}
+            onClick={() => {
+              onPowerAction(item.action);
+              onClose();
+            }}
+          >
+            <span>{item.label}</span>
+            <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{item.hint}</span>
+          </DropdownMenuItem>
+        </div>
       ))}
-    </div>
+    </DropdownMenuContent>
   );
 }

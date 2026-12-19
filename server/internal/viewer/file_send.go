@@ -1,8 +1,10 @@
 package viewer
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -53,8 +55,12 @@ func (s *Session) SendFile(filePath string) {
 }
 
 // SendFileToDir streams a local file to a specific remote directory (or default Downloads/XDesk when targetDir == "").
-// If id is empty, a random transfer ID is generated.
 func (s *Session) SendFileToDir(id, filePath, targetDir string, onProgress func(sent, total int64)) (string, error) {
+	return s.SendFileToDirCtx(context.Background(), id, filePath, targetDir, onProgress)
+}
+
+// SendFileToDirCtx streams a local file with cancellation and zero-overhead binary chunk support.
+func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir string, onProgress func(sent, total int64)) (string, error) {
 	clean := strings.TrimSpace(filePath)
 	if clean == "" {
 		return "", fmt.Errorf("文件路径为空")
@@ -77,6 +83,10 @@ func (s *Session) SendFileToDir(id, filePath, targetDir string, onProgress func(
 	// Serialize file transfers because hostagent tracks one active fileReceiver per session.
 	fileSendMu.Lock()
 	defer fileSendMu.Unlock()
+
+	if ctx != nil && ctx.Err() != nil {
+		return id, ctx.Err()
+	}
 
 	f, err := os.Open(clean)
 	if err != nil {
@@ -108,10 +118,15 @@ func (s *Session) SendFileToDir(id, filePath, targetDir string, onProgress func(
 		s.cb.OnStatus(fmt.Sprintf("正在传输 %s…", name))
 	}
 
+	useBinary := s.hostBinFile.Load() && len(id) > 0 && len(id) < 255
 	buf := make([]byte, fileSendChunkBytes)
 	var sent int64
 	lastPct := -1
 	for idx := 0; idx < chunks; idx++ {
+		if ctx != nil && ctx.Err() != nil {
+			s.sendControlPacket(map[string]any{"type": "file.cancel", "id": id})
+			return id, context.Canceled
+		}
 		if s.ctx != nil && s.ctx.Err() != nil {
 			return id, fmt.Errorf("会话已断开")
 		}
@@ -122,12 +137,24 @@ func (s *Session) SendFileToDir(id, filePath, targetDir string, onProgress func(
 		if n == 0 {
 			break
 		}
-		if !s.sendControlPacket(map[string]any{
-			"type":  "file.chunk",
-			"id":    id,
-			"index": idx,
-			"data":  base64.StdEncoding.EncodeToString(buf[:n]),
-		}) {
+		var ok bool
+		if useBinary {
+			frame := make([]byte, 6+len(id)+n)
+			frame[0] = 0x01
+			frame[1] = byte(len(id))
+			copy(frame[2:2+len(id)], id)
+			binary.BigEndian.PutUint32(frame[2+len(id):6+len(id)], uint32(idx))
+			copy(frame[6+len(id):], buf[:n])
+			ok = s.sendControlRaw(frame)
+		} else {
+			ok = s.sendControlPacket(map[string]any{
+				"type":  "file.chunk",
+				"id":    id,
+				"index": idx,
+				"data":  base64.StdEncoding.EncodeToString(buf[:n]),
+			})
+		}
+		if !ok {
 			return id, fmt.Errorf("传输中断: %s", name)
 		}
 		sent += int64(n)

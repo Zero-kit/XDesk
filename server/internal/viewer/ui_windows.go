@@ -68,6 +68,9 @@ var (
 	procDragAcceptFiles         = shell32DLL.NewProc("DragAcceptFiles")
 	procDragQueryFileW          = shell32DLL.NewProc("DragQueryFileW")
 	procDragFinish              = shell32DLL.NewProc("DragFinish")
+	imm32DLL                    = windows.NewLazySystemDLL("imm32.dll")
+	procImmAssociateContext     = imm32DLL.NewProc("ImmAssociateContext")
+	procMapVirtualKeyW          = user32DLL.NewProc("MapVirtualKeyW")
 )
 
 const (
@@ -100,6 +103,7 @@ const (
 	wmMButtonUp     = 0x0208
 	wmMouseWheel     = 0x020A
 	wmXButtonDown    = 0x020B
+	wmMouseHWheel    = 0x020E
 	wmXButtonUp      = 0x020C
 	wmCaptureChanged = 0x0215
 	wmDropFiles      = 0x0233
@@ -146,6 +150,11 @@ const (
 	cmdPowerSleep      = 1417
 	cmdPowerRestart    = 1418
 	cmdPowerShutdown   = 1419
+	cmdCmdCtrlSwap     = 1420
+	cmdScreenshot      = 1421
+	cmdMatchRes        = 1422
+	cmdRestoreRes      = 1423
+	cmdMetricsHUD      = 1424
 )
 
 type wndClassExW struct {
@@ -252,9 +261,15 @@ type winUIState struct {
 	chroma444       bool
 	captureSysKeys  bool
 	privacyBlackout bool
-	capturing      bool
-	fullscreen     bool
-	savedStyle     uintptr
+	cmdCtrlSwap     bool
+	fsShowBar       bool
+	showMetrics     bool
+	metricsHwnd     uintptr
+	metricsText     string
+	customCursor    uintptr
+	capturing       bool
+	fullscreen      bool
+	savedStyle      uintptr
 	savedRect      winRect
 	lastClipText   string
 }
@@ -349,13 +364,40 @@ func SetNativeClipboard(text string) {
 	writeWinClipboardText(text)
 }
 
+func SetNativeClipboardImage(pngBytes []byte) {
+	winUI.mu.Lock()
+	enabled := winUI.clipEnabled
+	winUI.mu.Unlock()
+	if !enabled || len(pngBytes) == 0 {
+		return
+	}
+	writeWinClipboardPNG(pngBytes)
+}
+
 func SetNativeCursorShape(shape string) {
 	winUI.mu.Lock()
 	winUI.cursorShape = shape
+	old := winUI.customCursor
+	winUI.customCursor = 0
 	winUI.mu.Unlock()
+	if old != 0 {
+		destroyWinCursor(old)
+	}
 }
 
-func SetNativeCursorImage(_ string, _, _ int) {}
+func SetNativeCursorImage(pngBase64 string, hotX, hotY int) {
+	hcur := buildWinCursorFromPNG(pngBase64, hotX, hotY)
+	if hcur == 0 {
+		return
+	}
+	winUI.mu.Lock()
+	old := winUI.customCursor
+	winUI.customCursor = hcur
+	winUI.mu.Unlock()
+	if old != 0 {
+		destroyWinCursor(old)
+	}
+}
 
 func SetNativeCursorLock(locked bool) {
 	winUI.mu.Lock()
@@ -510,6 +552,10 @@ func RunNativeUI(title string, s *Session) {
 	if hwnd == 0 {
 		return
 	}
+	// Disable local IME on the viewer window so Chinese/CJK IME never hijacks keys (VK_PROCESSKEY 0xE5).
+	if procImmAssociateContext.Find() == nil {
+		procImmAssociateContext.Call(hwnd, 0)
+	}
 	procDragAcceptFiles.Call(hwnd, 1)
 	if iconBig != 0 {
 		procSendMessageW.Call(hwnd, wmSetIcon, 1, iconBig) // ICON_BIG
@@ -541,6 +587,9 @@ func RunNativeUI(title string, s *Session) {
 	if videoHwnd == 0 {
 		procDestroyWindow.Call(hwnd)
 		return
+	}
+	if procImmAssociateContext.Find() == nil {
+		procImmAssociateContext.Call(videoHwnd, 0)
 	}
 	procDragAcceptFiles.Call(videoHwnd, 1)
 
@@ -652,6 +701,7 @@ func toggleWinFullscreen(hwnd uintptr) {
 	winUI.mu.Lock()
 	fs := !winUI.fullscreen
 	winUI.fullscreen = fs
+	winUI.fsShowBar = false
 	winUI.mu.Unlock()
 
 	gwlStyle := int32(-16)
@@ -747,6 +797,8 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 	case cmdSyncClip:
 		if txt := readWinClipboardText(); txt != "" {
 			s.SendClipboard(txt)
+		} else if pngBytes := readWinClipboardPNG(); len(pngBytes) > 0 {
+			go s.SendClipboardImage(pngBytes)
 		}
 	case cmdToggleLock:
 		winUI.mu.Lock()
@@ -785,6 +837,46 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		winUI.privacyBlackout = next
 		winUI.mu.Unlock()
 		s.SetPrivacyBlackout(next)
+	case cmdCmdCtrlSwap:
+		winUI.mu.Lock()
+		next := !winUI.cmdCtrlSwap
+		winUI.cmdCtrlSwap = next
+		winUI.mu.Unlock()
+		s.SetCmdCtrlSwap(next)
+	case cmdScreenshot:
+		winUI.mu.Lock()
+		vhwnd := winUI.videoHwnd
+		winUI.mu.Unlock()
+		go func() {
+			name, err := captureWinScreenshot(vhwnd)
+			if err != nil {
+				s.notifyTransientStatus("截图失败: "+err.Error(), 3000000000)
+			} else {
+				s.notifyTransientStatus("已截图并复制: "+name, 3000000000)
+			}
+		}()
+	case cmdMatchRes:
+		winUI.mu.Lock()
+		vhwnd := winUI.videoHwnd
+		winUI.mu.Unlock()
+		if vhwnd != 0 {
+			var rc winRect
+			procGetClientRect.Call(vhwnd, uintptr(unsafe.Pointer(&rc)))
+			go s.MatchResolution(int(rc.Right-rc.Left), int(rc.Bottom-rc.Top))
+		}
+	case cmdRestoreRes:
+		go s.RestoreResolution()
+	case cmdMetricsHUD:
+		ensureWinMetricsHUD(hwnd)
+		winUI.mu.Lock()
+		winUI.showMetrics = !winUI.showMetrics
+		show := winUI.showMetrics
+		winUI.mu.Unlock()
+		if show {
+			updateWinMetricsHUD()
+		} else {
+			positionWinMetricsHUD()
+		}
 	case cmdPowerLock:
 		go s.SendPowerAction("lock")
 	case cmdPowerSleep:
@@ -818,6 +910,9 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	locked := winUI.cursorLocked
 	remoteCur := winUI.remoteCursor
 	shape := winUI.cursorShape
+	customCur := winUI.customCursor
+	fs := winUI.fullscreen
+	fsShowBar := winUI.fsShowBar
 	winUI.mu.Unlock()
 
 	switch msg {
@@ -827,6 +922,8 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if (lParam & 0xffff) == 1 { // HTCLIENT
 			if locked || remoteCur {
 				procSetCursor.Call(0)
+			} else if customCur != 0 {
+				procSetCursor.Call(customCur)
 			} else {
 				cur, _, _ := procLoadCursorW.Call(0, cursorIDForShape(shape))
 				procSetCursor.Call(cur)
@@ -834,6 +931,21 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			return 1
 		}
 	case wmMouseMove:
+		if fs && !locked && mainHwnd != 0 {
+			my := int32(int16((lParam >> 16) & 0xffff))
+			if my <= 4 && !fsShowBar {
+				winUI.mu.Lock()
+				winUI.fsShowBar = true
+				winUI.mu.Unlock()
+				layoutWinChildren(mainHwnd)
+				refreshWinTitleAndBar()
+			} else if fsShowBar && my > 12 {
+				winUI.mu.Lock()
+				winUI.fsShowBar = false
+				winUI.mu.Unlock()
+				layoutWinChildren(mainHwnd)
+			}
+		}
 		if !locked && s != nil {
 			nx, ny := normalizedWinMouse(hwnd, lParam)
 			s.SendMouseAbs(nx, ny)
@@ -906,6 +1018,14 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			}
 		}
 		return 0
+	case wmMouseHWheel:
+		if s != nil {
+			delta := int(int16((wParam >> 16) & 0xffff))
+			if delta != 0 {
+				s.SendMouseWheelXY(delta, 0)
+			}
+		}
+		return 0
 	}
 	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
 	return ret
@@ -923,6 +1043,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	switch msg {
 	case wmAppUpdateUI:
 		refreshWinTitleAndBar()
+		updateWinMetricsHUD()
 		return 0
 	case wmAppCursorLock:
 		applyWinCursorLock(hwnd, wParam != 0)
@@ -1100,8 +1221,22 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 			}
 		}
 		return 0
+	case wmMouseHWheel:
+		if s != nil {
+			delta := int(int16((wParam >> 16) & 0xffff))
+			if delta != 0 {
+				s.SendMouseWheelXY(delta, 0)
+			}
+		}
+		return 0
 	case wmKeyDown, wmSysKeyDown:
 		vk := uint16(wParam & 0xffff)
+		if vk == 0xE5 { // VK_PROCESSKEY fallback if an IME still intercepts
+			scan := (lParam >> 16) & 0xFF
+			if mapped, _, _ := procMapVirtualKeyW.Call(scan, 3); mapped != 0 {
+				vk = uint16(mapped)
+			}
+		}
 		isRepeat := (lParam & (1 << 30)) != 0
 		if !isRepeat {
 			if vk == 0x7A { // F11
@@ -1112,20 +1247,32 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 				applyWinCursorLock(hwnd, !locked)
 				return 0
 			}
+			if vk == 0x49 && keyDown(0x11) && keyDown(0x10) { // Ctrl+Shift+I
+				handleWinCommand(hwnd, cmdMetricsHUD)
+				return 0
+			}
 			if vk == 0x56 && keyDown(0x11) && clipOn && s != nil { // Ctrl+V
 				if txt := readWinClipboardText(); txt != "" {
 					s.SendClipboard(txt)
+				} else if pngBytes := readWinClipboardPNG(); len(pngBytes) > 0 {
+					go s.SendClipboardImage(pngBytes)
 				}
 			}
 		}
 		isMod := vk == 0x10 || vk == 0x11 || vk == 0x12 || vk == 0x5B || vk == 0x5C
-		if s != nil && vk > 0 && (!isRepeat || !isMod) {
+		if s != nil && vk > 0 && vk != 0xE5 && (!isRepeat || !isMod) {
 			s.SendKey(vk, true)
 		}
 		return 0
 	case wmKeyUp, wmSysKeyUp:
 		vk := uint16(wParam & 0xffff)
-		if s != nil && vk > 0 {
+		if vk == 0xE5 {
+			scan := (lParam >> 16) & 0xFF
+			if mapped, _, _ := procMapVirtualKeyW.Call(scan, 3); mapped != 0 {
+				vk = uint16(mapped)
+			}
+		}
+		if s != nil && vk > 0 && vk != 0xE5 {
 			s.SendKey(vk, false)
 		}
 		return 0
@@ -1138,6 +1285,16 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		return 0
 	case wmDestroy:
 		applyWinCursorLock(hwnd, false)
+		winUI.mu.Lock()
+		oldCur := winUI.customCursor
+		winUI.customCursor = 0
+		mh := winUI.metricsHwnd
+		winUI.metricsHwnd = 0
+		winUI.mu.Unlock()
+		destroyWinCursor(oldCur)
+		if mh != 0 {
+			procDestroyWindow.Call(mh)
+		}
 		procPostQuitMessage.Call(0)
 		return 0
 	}

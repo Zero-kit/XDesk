@@ -25,7 +25,7 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-const Version = "0.3.9"
+const Version = "0.3.10"
 
 type Config struct {
 	ServerURL            string
@@ -101,6 +101,8 @@ type peerSession struct {
 	lastClipImgHash   string
 	clipImgAsm        clipboardImageAssembler
 	fileRecv          fileReceiver
+	fsCancelMu        sync.Mutex
+	fsCancels         map[string]context.CancelFunc
 	lastKeyMs         atomic.Int64
 }
 
@@ -114,10 +116,12 @@ type captureState struct {
 	Bitrate  int    `json:"bitrate_kbps,omitempty"`
 	Pipeline string `json:"pipeline,omitempty"`
 	Rotation int    `json:"degrees"`
+	BinFile  bool   `json:"bin_file,omitempty"`
 }
 
 func (a *Agent) sendCaptureState(ps *peerSession, state captureState) {
 	state.Type = "stream.state"
+	state.BinFile = true
 	raw, _ := json.Marshal(state)
 	a.sendCtrlJSON(ps, raw)
 	if state.Error != "" {
@@ -551,6 +555,29 @@ func (a *Agent) sendCtrlJSON(ps *peerSession, payload []byte) {
 	ps.ctrlLock.Unlock()
 	if ch != nil {
 		_ = ch.SendText(string(payload))
+	}
+}
+
+func (a *Agent) sendCtrlBinary(ps *peerSession, payload []byte) {
+	if ps.quicConn != nil {
+		ps.quicConn.SendCtrl(payload)
+		return
+	}
+	if ps.relayCtrlCh != nil {
+		pkt := make([]byte, 1+len(payload))
+		pkt[0] = 0x03
+		copy(pkt[1:], payload)
+		select {
+		case <-ps.rootCtx.Done():
+		case ps.relayCtrlCh <- pkt:
+		}
+		return
+	}
+	ps.ctrlLock.Lock()
+	ch := ps.ctrlCh
+	ps.ctrlLock.Unlock()
+	if ch != nil {
+		_ = ch.Send(payload)
 	}
 }
 

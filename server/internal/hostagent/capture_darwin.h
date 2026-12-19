@@ -23,7 +23,7 @@ extern void xdeskOnEncodedH264(uint64_t handle, void *data, int length, int isKe
 extern void xdeskAudioFailed(uint64_t handle);
 extern int xdeskAudioWanted(uint64_t handle);
 void xdesk_mac_audio_toggle(uint64_t handle, int enabled);
-extern void xdeskOnEncodedOpus(uint64_t handle, void *data, int length);
+extern void xdeskOnAudioPCM(uint64_t handle, void *data, int length);
 
 // Starts ScreenCaptureKit + VideoToolbox H.264/HEVC capture on display_id (0 = main display).
 // Returns 0 on success, non-zero error code on failure.

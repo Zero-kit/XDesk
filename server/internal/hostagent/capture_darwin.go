@@ -31,6 +31,8 @@ type macCaptureTarget struct {
 	track      SampleWriter
 	codecSet   func(bool)
 	audioTrack SampleWriter
+	audioMu    sync.Mutex
+	audioEnc   *opusPacketizer
 	duration   time.Duration
 	sendCh     chan macEncodedFrame
 }
@@ -100,21 +102,23 @@ func xdeskAudioWanted(handle C.uint64_t) C.int {
 	return 1
 }
 
-//export xdeskOnEncodedOpus
-func xdeskOnEncodedOpus(handle C.uint64_t, data unsafe.Pointer, length C.int) {
+//export xdeskOnAudioPCM
+func xdeskOnAudioPCM(handle C.uint64_t, data unsafe.Pointer, length C.int) {
+	if data == nil || length <= 0 {
+		return
+	}
 	v, ok := macCaptureTargets.Load(uint64(handle))
 	if !ok {
 		return
 	}
 	target := v.(*macCaptureTarget)
-	if target.audioTrack == nil {
+	if target.audioTrack == nil || target.audioEnc == nil {
 		return
 	}
 	buf := C.GoBytes(data, length)
-	_ = target.audioTrack.WriteSample(media.Sample{
-		Data:     buf,
-		Duration: 20 * time.Millisecond,
-	})
+	target.audioMu.Lock()
+	_ = target.audioEnc.push(buf, target.audioTrack)
+	target.audioMu.Unlock()
 }
 
 func CurrentCursorShape() string {
@@ -155,12 +159,22 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 	if useHEVC {
 		pipeLabel = "ScreenCaptureKit + VideoToolbox HEVC"
 	}
+	var audioEnc *opusPacketizer
+	if audioTrack != nil {
+		var encErr error
+		audioEnc, encErr = newOpusPacketizer()
+		if encErr != nil {
+			log.Printf("[audio] macOS Opus encoder init failed: %v", encErr)
+			markAudioError(audioTrack, true)
+		}
+	}
 	sendCh := make(chan macEncodedFrame, 4)
 	target := &macCaptureTarget{
 		meter:      meter,
 		track:      observeCapture(ctx, track, pipeLabel, fps, bitrateKbps, 0),
 		codecSet:   codecSetter,
 		audioTrack: audioTrack,
+		audioEnc:   audioEnc,
 		duration:   time.Second / time.Duration(fps),
 		sendCh:     sendCh,
 	}

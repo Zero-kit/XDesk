@@ -18,7 +18,12 @@ void xdesk_viewer_stream_state(const char *quality,int fps,int bitrate,const cha
 void xdesk_viewer_display(const char *name);
 void xdesk_viewer_set_max_fps(int max_fps);
 void xdesk_viewer_set_clipboard(const char *text);
+void xdesk_viewer_set_clipboard_image(const uint8_t *png, int len);
 extern int xdeskViewerOnClipboard(char *text);
+extern int xdeskViewerOnClipboardImage(uint8_t *png, int len);
+extern void xdeskViewerMatchResolution(int w, int h);
+extern void xdeskViewerRestoreResolution(void);
+void xdesk_viewer_set_metrics_text(const char *text);
 void xdesk_viewer_enqueue_frame(const uint8_t *data, int len, int is_hevc);
 void xdesk_viewer_set_status(const char *status_text, const char *stats_text);
 void xdesk_viewer_set_cursor_shape(const char *shape);
@@ -32,6 +37,7 @@ extern void xdeskViewerOnMouseRel(int dx, int dy);
 extern void xdeskViewerOnMouseButton(int btn, int down, double nx, double ny);
 extern void xdeskViewerOnMouseButtonRel(int btn, int down);
 extern void xdeskViewerOnWheel(int delta);
+extern void xdeskViewerOnWheelXY(int dx, int dy);
 extern void xdeskViewerOnKey(int vk, int down);
 extern void xdeskViewerOnPrefs(char *quality, int fps);
 extern void xdeskViewerOnTransportMode(char *mode);
@@ -46,6 +52,8 @@ extern void xdeskViewerOpenFileManager(void);
 void xdesk_viewer_open_file_manager(const char *url, const char *title);
 extern void xdeskViewerRefreshStream(void);
 extern void xdeskViewerSetPrivacyBlackout(int on);
+extern void xdeskViewerSetCmdCtrlSwap(int on);
+extern void xdeskViewerNotifyStatus(char *msg);
 extern void xdeskViewerPowerAction(char *action);
 
 #ifdef __cplusplus

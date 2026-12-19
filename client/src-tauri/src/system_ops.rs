@@ -169,7 +169,21 @@ pub fn open_log_dir_os() -> Result<String, String> {
 
 pub fn read_recent_log_file(filename: &str, max_lines: Option<usize>) -> String {
     let limit = max_lines.unwrap_or(60).clamp(1, 200);
-    let log_path = HostProcessManager::state_dir().join(filename);
+    let state_dir = HostProcessManager::state_dir();
+    #[allow(unused_mut)]
+    let mut log_path = state_dir.join(filename);
+    #[cfg(target_os = "windows")]
+    if filename == "host.log" && HostProcessManager::query_windows_service_status().running {
+        let unified = state_dir.join("service.log");
+        if unified.exists() {
+            log_path = unified;
+        } else if let Ok(pd) = std::env::var("ProgramData") {
+            let fallback = std::path::PathBuf::from(pd).join("XDesk").join("service.log");
+            if fallback.exists() {
+                log_path = fallback;
+            }
+        }
+    }
     let Ok(content) = std::fs::read_to_string(&log_path) else {
         return String::new();
     };

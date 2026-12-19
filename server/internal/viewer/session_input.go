@@ -2,6 +2,7 @@ package viewer
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -92,6 +93,48 @@ func (s *Session) sendControlPacket(v any) bool {
 	s.pcMu.Unlock()
 	if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
 		if dc.SendText(string(raw)) == nil {
+			s.inputSent.Add(1)
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Session) sendControlRaw(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	if s.getMode() == "quic" {
+		s.quicMu.Lock()
+		qc := s.quicClient
+		s.quicMu.Unlock()
+		if qc != nil && qc.SendCtrl(raw) == nil {
+			s.inputSent.Add(1)
+			return true
+		}
+		return false
+	}
+	if s.getMode() == "ws-relay" {
+		s.relayMu.Lock()
+		defer s.relayMu.Unlock()
+		conn := s.relayWS
+		if conn != nil {
+			pkt := make([]byte, 1+len(raw))
+			pkt[0] = 0x03
+			copy(pkt[1:], raw)
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if conn.WriteMessage(websocket.BinaryMessage, pkt) == nil {
+				s.inputSent.Add(1)
+				return true
+			}
+		}
+		return false
+	}
+	s.pcMu.Lock()
+	dc := s.ctrlDC
+	s.pcMu.Unlock()
+	if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
+		if dc.Send(raw) == nil {
 			s.inputSent.Add(1)
 			return true
 		}
@@ -228,7 +271,30 @@ func (s *Session) SendMouseButtonRel(btn int, down bool) {
 }
 
 func (s *Session) SendMouseWheel(delta int) {
-	s.sendInputPacket(map[string]any{"t": "mw", "d": delta})
+	s.SendMouseWheelXY(0, delta)
+}
+
+func (s *Session) SendMouseWheelXY(dx, dy int) {
+	if dx == 0 && dy == 0 {
+		return
+	}
+	pkt := map[string]any{"t": "mw"}
+	if dy != 0 {
+		pkt["d"] = dy
+	}
+	if dx != 0 {
+		pkt["h"] = dx
+	}
+	s.sendInputPacket(pkt)
+}
+
+func (s *Session) SetCmdCtrlSwap(on bool) {
+	s.cmdCtrlSwap.Store(on)
+	if on {
+		s.notifyTransientStatus("已开启 Cmd / Ctrl 键互换", 2*time.Second)
+	} else {
+		s.notifyTransientStatus("已关闭 Cmd / Ctrl 键互换", 2*time.Second)
+	}
 }
 
 func (s *Session) SendKey(vk uint16, down bool) {
@@ -236,7 +302,7 @@ func (s *Session) SendKey(vk uint16, down bool) {
 		return
 	}
 	s.lastInputUnixMs.Store(time.Now().UnixMilli())
-	if s.cfg.CmdCtrlSwap {
+	if s.cmdCtrlSwap.Load() {
 		switch vk {
 		case 0x11:
 			vk = 0x5B
@@ -318,5 +384,55 @@ func (s *Session) SetPrivacyBlackout(on bool) {
 	} else {
 		s.notifyTransientStatus("已关闭远端隐私黑屏", 2*time.Second)
 	}
+}
+
+func (s *Session) MatchResolution(w, h int) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	s.sendControlPacket(map[string]any{"type": "display.match_resolution", "width": w, "height": h})
+	s.notifyTransientStatus("正在请求匹配远端分辨率…", 2*time.Second)
+}
+
+func (s *Session) RestoreResolution() {
+	s.sendControlPacket(map[string]any{"type": "display.restore_resolution"})
+	s.notifyTransientStatus("正在恢复远端原始分辨率…", 2*time.Second)
+}
+
+func (s *Session) MetricsSnapshot(videoW, videoH int) string {
+	s.modeMu.RLock()
+	mode := s.transportMode
+	remoteIP := s.remoteIP
+	codec := s.activeCodec
+	pipeline := s.pipeline
+	rates := s.hostRates
+	rttMs := s.lastRTTMs
+	s.modeMu.RUnlock()
+	s.prefsMu.Lock()
+	q := s.quality
+	fpsCap := s.fpsCap
+	s.prefsMu.Unlock()
+	if codec == "" {
+		codec = "—"
+	}
+	if pipeline == "" {
+		pipeline = "—"
+	}
+	rttStr := "—"
+	if rttMs >= 0 {
+		rttStr = fmt.Sprintf("%d ms", rttMs)
+	}
+	audioStr := "静音"
+	if s.audio.on() {
+		audioStr = "开启"
+	}
+	resStr := "—"
+	if videoW > 0 && videoH > 0 {
+		resStr = fmt.Sprintf("%d×%d", videoW, videoH)
+	}
+	return fmt.Sprintf(
+		"传输: %s (%s)\n编码: %s · %s\n画质: %s · 上限 %d FPS\n延迟: %s · 丢帧: %d\n管线: %s\n音频: %s%s",
+		mode, remoteIP, codec, resStr, q, fpsCap, rttStr, s.droppedFrames.Load(), pipeline, audioStr, rates,
+	)
 }
 

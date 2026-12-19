@@ -4,6 +4,7 @@
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <CoreImage/CoreImage.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <IOSurface/IOSurface.h>
@@ -384,13 +385,25 @@ static NSCursor *xdeskInvisibleCursor(void) {
 
 - (void)scrollWheel:(NSEvent *)event {
     CGFloat dy = event.scrollingDeltaY;
-    if (dy == 0) return;
-    int delta = dy > 0 ? 120 : -120;
-    if (event.hasPreciseScrollingDeltas) {
-        delta = (int)(dy * 4.0);
-        if (delta == 0) delta = dy > 0 ? 20 : -20;
+    CGFloat dx = event.scrollingDeltaX;
+    if (dy == 0 && dx == 0) return;
+    int deltaY = 0;
+    int deltaX = 0;
+    if (dy != 0) {
+        deltaY = dy > 0 ? 120 : -120;
+        if (event.hasPreciseScrollingDeltas) {
+            deltaY = (int)(dy * 4.0);
+            if (deltaY == 0) deltaY = dy > 0 ? 20 : -20;
+        }
     }
-    xdeskViewerOnWheel(delta);
+    if (dx != 0) {
+        deltaX = dx > 0 ? -120 : 120;
+        if (event.hasPreciseScrollingDeltas) {
+            deltaX = (int)(-dx * 4.0);
+            if (deltaX == 0) deltaX = dx > 0 ? -20 : 20;
+        }
+    }
+    xdeskViewerOnWheelXY(deltaX, deltaY);
 }
 
 static BOOL clipboardEnabled;
@@ -401,10 +414,28 @@ static BOOL sendPasteboardTextForce(BOOL force) {
     NSInteger cnt = pb.changeCount;
     if (!force && cnt == lastSyncedChangeCount) return NO;
     NSString *text = [pb stringForType:NSPasteboardTypeString];
-    if (!text.length) return NO;
-    if (xdeskViewerOnClipboard((char *)text.UTF8String)) {
-        lastSyncedChangeCount = cnt;
-        return YES;
+    if (text.length) {
+        if (xdeskViewerOnClipboard((char *)text.UTF8String)) {
+            lastSyncedChangeCount = cnt;
+            return YES;
+        }
+        return NO;
+    }
+    NSData *pngData = [pb dataForType:NSPasteboardTypePNG];
+    if (!pngData.length) {
+        NSData *tiffData = [pb dataForType:NSPasteboardTypeTIFF];
+        if (tiffData.length) {
+            NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiffData];
+            if (rep) {
+                pngData = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+            }
+        }
+    }
+    if (pngData.length > 0 && pngData.length <= (4 << 20)) {
+        if (xdeskViewerOnClipboardImage((uint8_t *)pngData.bytes, (int)pngData.length)) {
+            lastSyncedChangeCount = cnt;
+            return YES;
+        }
     }
     return NO;
 }
@@ -430,6 +461,10 @@ static BOOL sendPasteboardText(void) {
     if (!event.isARepeat) {
         if (event.keyCode == kVK_ANSI_L && (flags & NSEventModifierFlagControl) && (flags & NSEventModifierFlagOption)) {
             [self setCursorLockState:!self.cursorLocked];
+            return;
+        }
+        if (event.keyCode == kVK_ANSI_I && (flags & NSEventModifierFlagShift) && ((flags & NSEventModifierFlagControl) || (flags & NSEventModifierFlagCommand))) {
+            [NSApp sendAction:@selector(toggleMetricsOverlay:) to:nil from:self];
             return;
         }
         if (event.keyCode == kVK_ANSI_V && ((flags & NSEventModifierFlagControl) || (flags & NSEventModifierFlagCommand))) {
@@ -503,6 +538,10 @@ static BOOL sendPasteboardText(void) {
 @property (nonatomic, strong) NSMenuItem *chroma444MenuItem;
 @property (nonatomic, assign) BOOL privacyBlackoutMode;
 @property (nonatomic, strong) NSMenuItem *privacyMenuItem;
+@property (nonatomic, assign) BOOL cmdCtrlSwapMode;
+@property (nonatomic, strong) NSMenuItem *cmdCtrlSwapMenuItem;
+@property (nonatomic, strong) XDeskPassthroughBox *metricsOverlay;
+@property (nonatomic, strong) NSTextField *metricsLabel;
 @property (nonatomic, strong) NSWindow *fileManagerWindow;
 @property (nonatomic, strong) WKWebView *fileManagerWebView;
 @end
@@ -686,13 +725,19 @@ static BOOL sendPasteboardText(void) {
     xdeskViewerOnAudio((int)button.tag);
 }
 - (void)syncClipboard:(id)sender {
-    NSButton *button = sender;
-    button.title = !clipboardEnabled ? @"已关闭" : (sendPasteboardText() ? @"已发送" : @"无文本");
-    [self applyTitleBarTheme];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        button.title = @"剪贴板";
+    if (clipboardEnabled) {
+        sendPasteboardText();
+    }
+    if ([sender isKindOfClass:[NSButton class]]) {
+        NSButton *button = (NSButton *)sender;
+        button.title = !clipboardEnabled ? @"已关闭" : @"已发送";
         [self applyTitleBarTheme];
-    });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            button.title = @"剪贴板";
+            [self applyTitleBarTheme];
+        });
+    }
+    [self.window makeFirstResponder:self.videoView];
 }
 
 - (void)sendCtrlAltDel:(id)sender {
@@ -755,6 +800,67 @@ static BOOL sendPasteboardText(void) {
     xdeskViewerSetPrivacyBlackout(next ? 1 : 0);
     [self.window makeFirstResponder:self.videoView];
 }
+- (void)toggleCmdCtrlSwap:(id)sender {
+    BOOL next = !self.cmdCtrlSwapMode;
+    self.cmdCtrlSwapMode = next;
+    if (self.cmdCtrlSwapMenuItem) {
+        self.cmdCtrlSwapMenuItem.state = next ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    xdeskViewerSetCmdCtrlSwap(next ? 1 : 0);
+    [self.window makeFirstResponder:self.videoView];
+}
+- (void)takeScreenshot:(id)sender {
+    if (!self.videoView || !self.videoView.latestPixelBuffer) {
+        xdeskViewerNotifyStatus((char *)"暂无可截取的视频画面");
+        return;
+    }
+    CVPixelBufferRef pb = CVPixelBufferRetain(self.videoView.latestPixelBuffer);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            CIImage *ci = [CIImage imageWithCVPixelBuffer:pb];
+            CVPixelBufferRelease(pb);
+            NSCIImageRep *ciRep = [NSCIImageRep imageRepWithCIImage:ci];
+            NSSize sz = ciRep.size;
+            if (sz.width <= 0 || sz.height <= 0) {
+                xdeskViewerNotifyStatus((char *)"截图失败");
+                return;
+            }
+            NSBitmapImageRep *bmp = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                                            pixelsWide:(NSInteger)sz.width
+                                                                            pixelsHigh:(NSInteger)sz.height
+                                                                         bitsPerSample:8
+                                                                       samplesPerPixel:4
+                                                                              hasAlpha:YES
+                                                                              isPlanar:NO
+                                                                        colorSpaceName:NSCalibratedRGBColorSpace
+                                                                           bytesPerRow:0
+                                                                          bitsPerPixel:0];
+            [NSGraphicsContext saveGraphicsState];
+            [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:bmp]];
+            [ciRep drawInRect:NSMakeRect(0, 0, sz.width, sz.height)];
+            [NSGraphicsContext restoreGraphicsState];
+            NSData *pngData = [bmp representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+            if (!pngData.length) {
+                xdeskViewerNotifyStatus((char *)"截图编码失败");
+                return;
+            }
+            NSDateFormatter *df = [NSDateFormatter new];
+            df.dateFormat = @"yyyyMMdd_HHmmss";
+            NSString *fileName = [NSString stringWithFormat:@"XDesk_%@.png", [df stringFromDate:[NSDate date]]];
+            NSString *desktop = [NSSearchPathForDirectoriesInDomains(NSDesktopDirectory, NSUserDomainMask, YES) firstObject] ?: NSHomeDirectory();
+            NSString *dest = [desktop stringByAppendingPathComponent:fileName];
+            [pngData writeToFile:dest atomically:YES];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSPasteboard *board = NSPasteboard.generalPasteboard;
+                [board clearContents];
+                [board setData:pngData forType:NSPasteboardTypePNG];
+                NSString *msg = [NSString stringWithFormat:@"已截图并复制: %@", fileName];
+                xdeskViewerNotifyStatus((char *)msg.UTF8String);
+            });
+        }
+    });
+    [self.window makeFirstResponder:self.videoView];
+}
 - (void)triggerPowerAction:(const char *)action confirmLabel:(NSString *)confirmLabel {
     if (confirmLabel.length > 0) {
         NSAlert *alert = [NSAlert new];
@@ -786,6 +892,8 @@ static BOOL sendPasteboardText(void) {
             item.state = self.chroma444Mode ? NSControlStateValueOn : NSControlStateValueOff;
         } else if (item.tag == 104) {
             item.state = self.privacyBlackoutMode ? NSControlStateValueOn : NSControlStateValueOff;
+        } else if (item.tag == 105) {
+            item.state = self.cmdCtrlSwapMode ? NSControlStateValueOn : NSControlStateValueOff;
         }
     }
     [self.actionsMenu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -4) inView:anchor];
@@ -827,9 +935,28 @@ static BOOL sendPasteboardText(void) {
     [self refreshTransportMenuStates];
     [self.transportMenu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -4) inView:anchor];
 }
+- (void)matchLocalResolution:(id)sender {
+    if (!self.videoView || !self.window) return;
+    NSRect backing = [self.videoView convertRectToBacking:self.videoView.bounds];
+    int w = (int)llround(backing.size.width);
+    int h = (int)llround(backing.size.height);
+    if (w > 0 && h > 0) {
+        xdeskViewerMatchResolution(w, h);
+    }
+    [self.window makeFirstResponder:self.videoView];
+}
+- (void)restoreRemoteResolution:(id)sender {
+    xdeskViewerRestoreResolution();
+    [self.window makeFirstResponder:self.videoView];
+}
+- (void)toggleMetricsOverlay:(id)sender {
+    if (self.metricsOverlay) {
+        self.metricsOverlay.hidden = !self.metricsOverlay.hidden;
+    }
+    [self.window makeFirstResponder:self.videoView];
+}
 - (void)toggleMetrics:(id)sender {
-    BOOL hide = !self.hudPill.hidden;
-    self.hudPill.hidden = hide;
+    [self toggleMetricsOverlay:sender];
 }
 - (void)toggleFullscreen:(id)sender {
     [self.window toggleFullScreen:nil];
@@ -841,36 +968,72 @@ static XDeskViewerController *gController = nil;
 
 
 void xdesk_viewer_set_clipboard(const char *text) {
-    NSString *value = [NSString stringWithUTF8String:text];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!clipboardEnabled || !gController.window.isKeyWindow || !value.length) return;
-        NSPasteboard *board = NSPasteboard.generalPasteboard;
-        [board clearContents];
-        [board setString:value forType:NSPasteboardTypeString];
-        lastSyncedChangeCount = board.changeCount;
-    });
+    if (!text) return;
+    @autoreleasepool {
+        NSString *value = [NSString stringWithUTF8String:text];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!clipboardEnabled || !gController.window.isKeyWindow || !value.length) return;
+            NSPasteboard *board = NSPasteboard.generalPasteboard;
+            [board clearContents];
+            [board setString:value forType:NSPasteboardTypeString];
+            lastSyncedChangeCount = board.changeCount;
+        });
+    }
+}
+
+void xdesk_viewer_set_clipboard_image(const uint8_t *png, int len) {
+    if (!png || len <= 0) return;
+    @autoreleasepool {
+        NSData *data = [NSData dataWithBytes:png length:(NSUInteger)len];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!clipboardEnabled || !gController.window.isKeyWindow || !data.length) return;
+            NSPasteboard *board = NSPasteboard.generalPasteboard;
+            [board clearContents];
+            [board setData:data forType:NSPasteboardTypePNG];
+            lastSyncedChangeCount = board.changeCount;
+        });
+    }
+}
+
+void xdesk_viewer_set_metrics_text(const char *text) {
+    if (!text) return;
+    @autoreleasepool {
+        NSString *str = [NSString stringWithUTF8String:text];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!gController || !gController.metricsLabel) return;
+            NSString *out = str;
+            if (gController.videoView && gController.videoView.videoWidth > 0 && gController.videoView.videoHeight > 0) {
+                out = [out stringByReplacingOccurrencesOfString:@"· —" withString:[NSString stringWithFormat:@"· %d×%d", gController.videoView.videoWidth, gController.videoView.videoHeight]];
+            }
+            gController.metricsLabel.stringValue = out;
+        });
+    }
 }
 
 void xdesk_viewer_stream_state(const char *quality, int fps, int bitrate, const char *pipeline) {
-    NSString *preset = [NSString stringWithUTF8String:quality];
-    NSString *backend = [NSString stringWithUTF8String:pipeline];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        gController.currentQuality = fps > 0 ? preset : nil;
-        gController.currentFPS = fps;
-        NSString *info = fps > 0 ?
-            [NSString stringWithFormat:@"%@ · 上限 %d FPS · 目标 %d kbps", backend, fps, bitrate] : @"等待主机确认";
-        for (NSButton *button in gController.qualityButtons) button.toolTip = info;
-        for (NSButton *button in gController.fpsButtons) button.toolTip = info;
-        [gController refreshHudSelections];
-    });
+    @autoreleasepool {
+        NSString *preset = quality ? [NSString stringWithUTF8String:quality] : @"";
+        NSString *backend = pipeline ? [NSString stringWithUTF8String:pipeline] : @"";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gController.currentQuality = fps > 0 ? preset : nil;
+            gController.currentFPS = fps;
+            NSString *info = fps > 0 ?
+                [NSString stringWithFormat:@"%@ · 上限 %d FPS · 目标 %d kbps", backend, fps, bitrate] : @"等待主机确认";
+            for (NSButton *button in gController.qualityButtons) button.toolTip = info;
+            for (NSButton *button in gController.fpsButtons) button.toolTip = info;
+            [gController refreshHudSelections];
+        });
+    }
 }
 
 void xdesk_viewer_display(const char *name) {
-    NSString *display = [NSString stringWithUTF8String:name];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        gController.tabLabel.stringValue = display.length ? display : @"—";
-        gController.tabLabel.toolTip = [display stringByAppendingString:@" · 点击切换显示器"];
-    });
+    @autoreleasepool {
+        NSString *display = name ? [NSString stringWithUTF8String:name] : @"";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gController.tabLabel.stringValue = display.length ? display : @"—";
+            gController.tabLabel.toolTip = [display stringByAppendingString:@" · 点击切换显示器"];
+        });
+    }
 }
 
 void xdesk_viewer_set_max_fps(int max_fps) {
@@ -992,7 +1155,16 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         privItem.state = NSControlStateValueOff;
         privItem.target = gController;
         gController.privacyMenuItem = privItem;
+        NSMenuItem *swapItem = [actMenu addItemWithTitle:@"Cmd / Ctrl 键互换" action:@selector(toggleCmdCtrlSwap:) keyEquivalent:@""];
+        swapItem.state = NSControlStateValueOff;
+        swapItem.target = gController;
+        gController.cmdCtrlSwapMenuItem = swapItem;
+        [[actMenu addItemWithTitle:@"匹配本地分辨率" action:@selector(matchLocalResolution:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:@"恢复远端分辨率" action:@selector(restoreRemoteResolution:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:@"一键截图 (存至桌面并复制)" action:@selector(takeScreenshot:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:@"性能监控面板 (⌘⇧I)" action:@selector(toggleMetricsOverlay:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:@"文件传输…" action:@selector(sendFileFromPanel:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:@"同步本地剪贴板" action:@selector(syncClipboard:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:@"刷新画面" action:@selector(refreshStream:) keyEquivalent:@""] setTarget:gController];
         NSMenuItem *powerSubItem = [[NSMenuItem alloc] initWithTitle:@"远端电源" action:nil keyEquivalent:@""];
         NSMenu *powerSubMenu = [[NSMenu alloc] initWithTitle:@"远端电源"];
@@ -1181,7 +1353,15 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         NSMenuItem *popPriv = [actionsMenu addItemWithTitle:@"远端隐私黑屏" action:@selector(togglePrivacyBlackout:) keyEquivalent:@""];
         popPriv.tag = 104;
         popPriv.target = gController;
+        NSMenuItem *popSwap = [actionsMenu addItemWithTitle:@"Cmd / Ctrl 键互换" action:@selector(toggleCmdCtrlSwap:) keyEquivalent:@""];
+        popSwap.tag = 105;
+        popSwap.target = gController;
+        [[actionsMenu addItemWithTitle:@"匹配本地分辨率" action:@selector(matchLocalResolution:) keyEquivalent:@""] setTarget:gController];
+        [[actionsMenu addItemWithTitle:@"恢复远端分辨率" action:@selector(restoreRemoteResolution:) keyEquivalent:@""] setTarget:gController];
+        [[actionsMenu addItemWithTitle:@"一键截图 (存至桌面并复制)" action:@selector(takeScreenshot:) keyEquivalent:@""] setTarget:gController];
+        [[actionsMenu addItemWithTitle:@"性能监控面板 (⌘⇧I)" action:@selector(toggleMetricsOverlay:) keyEquivalent:@""] setTarget:gController];
         [[actionsMenu addItemWithTitle:@"文件传输…" action:@selector(sendFileFromPanel:) keyEquivalent:@""] setTarget:gController];
+        [[actionsMenu addItemWithTitle:@"同步本地剪贴板" action:@selector(syncClipboard:) keyEquivalent:@""] setTarget:gController];
         [[actionsMenu addItemWithTitle:@"刷新画面" action:@selector(refreshStream:) keyEquivalent:@""] setTarget:gController];
         [actionsMenu addItem:[NSMenuItem separatorItem]];
         NSMenuItem *popPowerItem = [[NSMenuItem alloc] initWithTitle:@"远端电源" action:nil keyEquivalent:@""];
@@ -1195,9 +1375,9 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         gController.actionsMenu = actionsMenu;
 
         NSButton *bAct = makeChromeBtn(@"操作 ▾", NSMakeRect(272, 7, 72, 26), gController, @selector(showActionsMenu:));
-        bAct.toolTip = @"快捷键、鼠标模式、发送文件与刷新画面";
-        NSButton *bClip = makeChromeBtn(@"剪贴板", NSMakeRect(350, 7, 72, 26), gController, @selector(syncClipboard:));
-        bClip.toolTip = clipboardEnabled ? @"发送本地文本到远端，前台自动接收远端文本" : @"请在串流与输入中开启剪贴板并重新连接";
+        bAct.toolTip = @"快捷键、鼠标模式、剪贴板与刷新画面";
+        NSButton *bClip = makeChromeBtn(@"文件", NSMakeRect(350, 7, 72, 26), gController, @selector(sendFileFromPanel:));
+        bClip.toolTip = @"打开双栏文件传输窗口";
         [rightGroup addSubview:bClip];
         NSButton *sound = makeChromeBtn(@"声音", NSMakeRect(428, 7, 60, 26), gController, @selector(toggleAudio:));
         sound.tag = audio_enabled;
@@ -1235,6 +1415,31 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         gController.statusBanner = banner;
         gController.statusLabel = stLabel;
 
+        XDeskPassthroughBox *metricsBox = [[XDeskPassthroughBox alloc] initWithFrame:NSMakeRect(14, videoView.bounds.size.height - 134, 300, 120)];
+        metricsBox.wantsLayer = YES;
+        CGColorRef mBg = CGColorCreateGenericRGB(0.06, 0.06, 0.08, 0.84);
+        CGColorRef mBd = CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.14);
+        metricsBox.layer.backgroundColor = mBg;
+        metricsBox.layer.borderColor = mBd;
+        metricsBox.layer.borderWidth = 1.0;
+        metricsBox.layer.cornerRadius = 8.0;
+        CGColorRelease(mBg);
+        CGColorRelease(mBd);
+        metricsBox.autoresizingMask = NSViewMaxXMargin | NSViewMinYMargin;
+        metricsBox.hidden = YES;
+        NSTextField *mLabel = [NSTextField wrappingLabelWithString:@"等待性能数据…"];
+        mLabel.font = [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightRegular];
+        mLabel.textColor = [NSColor colorWithSRGBRed:0.88 green:0.95 blue:0.90 alpha:1.0];
+        mLabel.backgroundColor = [NSColor clearColor];
+        mLabel.bordered = NO;
+        mLabel.editable = NO;
+        mLabel.selectable = NO;
+        mLabel.frame = NSMakeRect(10, 8, 280, 104);
+        [metricsBox addSubview:mLabel];
+        [videoView addSubview:metricsBox];
+        gController.metricsOverlay = metricsBox;
+        gController.metricsLabel = mLabel;
+
         [win makeFirstResponder:videoView];
         [win makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
@@ -1244,77 +1449,85 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
 
 void xdesk_viewer_enqueue_frame(const uint8_t *data, int len, int is_hevc) {
     if (!gController || !gController.videoView || !data || len <= 0) return;
-    NSData *copied = [NSData dataWithBytes:data length:(NSUInteger)len];
-    [gController.videoView enqueueAnnexB:copied isHEVC:(is_hevc != 0)];
+    @autoreleasepool {
+        NSData *copied = [NSData dataWithBytes:data length:(NSUInteger)len];
+        [gController.videoView enqueueAnnexB:copied isHEVC:(is_hevc != 0)];
+    }
 }
 
 void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {
-    NSString *stStr = status_text ? [NSString stringWithUTF8String:status_text] : nil;
-    NSString *hdStr = stats_text ? [NSString stringWithUTF8String:stats_text] : nil;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!gController) return;
-        if (stStr != nil) {
-            if (stStr.length == 0) {
-                gController.statusBanner.hidden = YES;
-            } else {
-                gController.hudLabel.stringValue = @"—";
-                gController.hudLabel.toolTip = nil;
+    @autoreleasepool {
+        NSString *stStr = status_text ? [NSString stringWithUTF8String:status_text] : nil;
+        NSString *hdStr = stats_text ? [NSString stringWithUTF8String:stats_text] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!gController) return;
+            if (stStr != nil) {
+                if (stStr.length == 0) {
+                    gController.statusBanner.hidden = YES;
+                } else {
+                    gController.hudLabel.stringValue = @"—";
+                    gController.hudLabel.toolTip = nil;
+                    [gController layoutHudPill];
+                    gController.statusDot.layer.backgroundColor = NSColor.systemGrayColor.CGColor;
+                    gController.statusLabel.stringValue = stStr;
+                    gController.statusBanner.hidden = NO;
+                }
+            }
+            if (hdStr != nil && hdStr.length > 0) {
+                if (gController.soundButton.tag) {
+                    gController.soundButton.toolTip = xdesk_played_audio() ? @"正在播放远端声音（点击静音）" : @"已开启，等待远端音频";
+                }
+                NSString *displayHud = hdStr;
+                if (gController.videoView && gController.videoView.videoWidth > 0 && gController.videoView.videoHeight > 0) {
+                    displayHud = [NSString stringWithFormat:@"%@ · %d×%d", hdStr, gController.videoView.videoWidth, gController.videoView.videoHeight];
+                }
+                gController.hudLabel.stringValue = displayHud;
+                gController.hudPill.toolTip = [displayHud stringByAppendingString:@"\n点击切换连接模式（自动 / TURN 中继 / WS 中转）"];
                 [gController layoutHudPill];
-                gController.statusDot.layer.backgroundColor = NSColor.systemGrayColor.CGColor;
-                gController.statusLabel.stringValue = stStr;
-                gController.statusBanner.hidden = NO;
+                gController.statusDot.layer.backgroundColor = NSColor.systemGreenColor.CGColor;
             }
-        }
-        if (hdStr != nil && hdStr.length > 0) {
-            if (gController.soundButton.tag) {
-                gController.soundButton.toolTip = xdesk_played_audio() ? @"正在播放远端声音（点击静音）" : @"已开启，等待远端音频";
-            }
-            NSString *displayHud = hdStr;
-            if (gController.videoView && gController.videoView.videoWidth > 0 && gController.videoView.videoHeight > 0) {
-                displayHud = [NSString stringWithFormat:@"%@ · %d×%d", hdStr, gController.videoView.videoWidth, gController.videoView.videoHeight];
-            }
-            gController.hudLabel.stringValue = displayHud;
-            gController.hudPill.toolTip = [displayHud stringByAppendingString:@"\n点击切换连接模式（自动 / TURN 中继 / WS 中转）"];
-            [gController layoutHudPill];
-            gController.statusDot.layer.backgroundColor = NSColor.systemGreenColor.CGColor;
-        }
-    });
+        });
+    }
 }
 
 void xdesk_viewer_set_cursor_shape(const char *shape) {
-    NSString *s = shape ? [NSString stringWithUTF8String:shape] : @"default";
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (gController && gController.videoView) {
-            [gController.videoView applyRemoteCursorShape:s];
-        }
-    });
+    @autoreleasepool {
+        NSString *s = shape ? [NSString stringWithUTF8String:shape] : @"default";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (gController && gController.videoView) {
+                [gController.videoView applyRemoteCursorShape:s];
+            }
+        });
+    }
 }
 
 void xdesk_viewer_set_cursor_image(const char *png_base64, int hot_x, int hot_y) {
     if (!png_base64 || png_base64[0] == '\0') return;
-    NSString *b64 = [NSString stringWithUTF8String:png_base64];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!gController || !gController.videoView || !b64.length) return;
-        NSData *raw = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
-        if (!raw.length) return;
-        NSImage *img = [[NSImage alloc] initWithData:raw];
-        if (!img || img.size.width <= 0 || img.size.height <= 0) return;
-        CGFloat maxDim = MAX(img.size.width, img.size.height);
-        CGFloat scale = (maxDim > 28.0) ? (28.0 / maxDim) : 1.0;
-        if (scale < 1.0) {
-            img.size = NSMakeSize(img.size.width * scale, img.size.height * scale);
-        }
-        NSPoint hotSpot = NSMakePoint((CGFloat)hot_x * scale, (CGFloat)hot_y * scale);
-        NSCursor *cursor = [[NSCursor alloc] initWithImage:img hotSpot:hotSpot];
-        gController.videoView.remoteCursor = cursor;
-        if (!gController.videoView.cursorLocked && gController.videoView.pointerInside && gController.window) {
-            NSPoint loc = [gController.window mouseLocationOutsideOfEventStream];
-            NSView *hit = [gController.window.contentView hitTest:loc];
-            if (hit == gController.videoView) {
-                [[gController.videoView effectiveVideoCursor] set];
+    @autoreleasepool {
+        NSString *b64 = [NSString stringWithUTF8String:png_base64];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!gController || !gController.videoView || !b64.length) return;
+            NSData *raw = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
+            if (!raw.length) return;
+            NSImage *img = [[NSImage alloc] initWithData:raw];
+            if (!img || img.size.width <= 0 || img.size.height <= 0) return;
+            CGFloat maxDim = MAX(img.size.width, img.size.height);
+            CGFloat scale = (maxDim > 28.0) ? (28.0 / maxDim) : 1.0;
+            if (scale < 1.0) {
+                img.size = NSMakeSize(img.size.width * scale, img.size.height * scale);
             }
-        }
-    });
+            NSPoint hotSpot = NSMakePoint((CGFloat)hot_x * scale, (CGFloat)hot_y * scale);
+            NSCursor *cursor = [[NSCursor alloc] initWithImage:img hotSpot:hotSpot];
+            gController.videoView.remoteCursor = cursor;
+            if (!gController.videoView.cursorLocked && gController.videoView.pointerInside && gController.window) {
+                NSPoint loc = [gController.window mouseLocationOutsideOfEventStream];
+                NSView *hit = [gController.window.contentView hitTest:loc];
+                if (hit == gController.videoView) {
+                    [[gController.videoView effectiveVideoCursor] set];
+                }
+            }
+        });
+    }
 }
 
 void xdesk_viewer_set_cursor_lock(int locked) {

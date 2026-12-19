@@ -118,13 +118,19 @@ func InjectMouseButton(button int, down bool) {
 }
 
 func InjectMouseWheel(delta int) {
-	if delta == 0 {
-		return
-	}
-	if delta > 0 {
+	InjectMouseWheelXY(0, delta)
+}
+
+func InjectMouseWheelXY(dx, dy int) {
+	if dy > 0 {
 		xdotool("click", "4")
-	} else {
+	} else if dy < 0 {
 		xdotool("click", "5")
+	}
+	if dx < 0 {
+		xdotool("click", "6")
+	} else if dx > 0 {
+		xdotool("click", "7")
 	}
 }
 
@@ -170,6 +176,21 @@ func vkToX11Keysym(vk uint16) string {
 		return "Super_L"
 	case 0x5C:
 		return "Super_R"
+	case 0x6A:
+		return "KP_Multiply"
+	case 0x6B:
+		return "KP_Add"
+	case 0x6D:
+		return "KP_Subtract"
+	case 0x6E:
+		return "KP_Decimal"
+	case 0x6F:
+		return "KP_Divide"
+	case 0x90:
+		return "Num_Lock"
+	}
+	if vk >= 0x60 && vk <= 0x69 {
+		return fmt.Sprintf("KP_%d", vk-0x60)
 	}
 	if vk >= 0x70 && vk <= 0x7B {
 		return fmt.Sprintf("F%d", vk-0x6F)

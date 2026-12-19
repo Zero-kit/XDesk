@@ -1,10 +1,14 @@
 package hostagent
 
 import (
+	"archive/zip"
+	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -112,7 +116,114 @@ func (a *Agent) handleFSList(ps *peerSession, reqPath string) {
 	a.sendCtrlJSON(ps, payload)
 }
 
-func (a *Agent) handleFSGet(ps *peerSession, id, filePath string) {
+func zipDirToTempFile(srcDir string, maxBytes int64) (string, int64, error) {
+	tmp, err := os.CreateTemp("", "xdesk-dir-*.zip")
+	if err != nil {
+		return "", 0, err
+	}
+	tmpPath := tmp.Name()
+	zw := zip.NewWriter(tmp)
+	baseName := filepath.Base(srcDir)
+	var totalRaw int64
+
+	walkErr := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, err := filepath.Rel(srcDir, path)
+		if err != nil || rel == "." {
+			return nil
+		}
+		zipName := filepath.ToSlash(filepath.Join(baseName, rel))
+		if d.IsDir() {
+			_, err = zw.Create(zipName + "/")
+			return err
+		}
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		totalRaw += info.Size()
+		if totalRaw > maxBytes*2 {
+			return fmt.Errorf("文件夹体积过大（超过上限）")
+		}
+		hdr, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return err
+		}
+		hdr.Name = zipName
+		hdr.Method = zip.Deflate
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return err
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return nil
+		}
+		_, copyErr := io.Copy(w, f)
+		_ = f.Close()
+		return copyErr
+	})
+
+	closeErr := zw.Close()
+	_ = tmp.Close()
+	if walkErr != nil {
+		_ = os.Remove(tmpPath)
+		return "", 0, walkErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return "", 0, closeErr
+	}
+	fi, err := os.Stat(tmpPath)
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return "", 0, err
+	}
+	if fi.Size() > maxBytes {
+		_ = os.Remove(tmpPath)
+		return "", 0, fmt.Errorf("压缩后超过 512 MB 上限")
+	}
+	return tmpPath, fi.Size(), nil
+}
+
+func (ps *peerSession) registerFSGet(id string) (context.Context, func()) {
+	parent := ps.rootCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	ps.fsCancelMu.Lock()
+	if ps.fsCancels == nil {
+		ps.fsCancels = make(map[string]context.CancelFunc)
+	}
+	if old := ps.fsCancels[id]; old != nil {
+		old()
+	}
+	ps.fsCancels[id] = cancel
+	ps.fsCancelMu.Unlock()
+	return ctx, func() {
+		cancel()
+		ps.fsCancelMu.Lock()
+		delete(ps.fsCancels, id)
+		ps.fsCancelMu.Unlock()
+	}
+}
+
+func (ps *peerSession) cancelFSGet(id string) {
+	ps.fsCancelMu.Lock()
+	if fn := ps.fsCancels[id]; fn != nil {
+		fn()
+		delete(ps.fsCancels, id)
+	}
+	ps.fsCancelMu.Unlock()
+}
+
+func (a *Agent) handleFSGet(ps *peerSession, id, filePath string, useBinary bool) {
+	dlCtx, cleanup := ps.registerFSGet(id)
+	defer cleanup()
+
 	filePath = filepath.Clean(strings.TrimSpace(filePath))
 	sendErr := func(msg string) {
 		payload, _ := json.Marshal(map[string]any{
@@ -132,11 +243,20 @@ func (a *Agent) handleFSGet(ps *peerSession, id, filePath string) {
 		sendErr("无法读取文件: " + err.Error())
 		return
 	}
-	if info.IsDir() {
-		sendErr("暂不支持直接下载文件夹")
-		return
-	}
+	targetPath := filePath
+	sendName := info.Name()
 	size := info.Size()
+	if info.IsDir() {
+		tmpZip, zipSize, zerr := zipDirToTempFile(filePath, maxTransferFileBytes)
+		if zerr != nil {
+			sendErr("打包文件夹失败: " + zerr.Error())
+			return
+		}
+		defer os.Remove(tmpZip)
+		targetPath = tmpZip
+		sendName = info.Name() + ".zip"
+		size = zipSize
+	}
 	if size <= 0 {
 		sendErr("空文件无法下载")
 		return
@@ -145,7 +265,7 @@ func (a *Agent) handleFSGet(ps *peerSession, id, filePath string) {
 		sendErr("文件超过 512 MB 上限")
 		return
 	}
-	f, err := os.Open(filePath)
+	f, err := os.Open(targetPath)
 	if err != nil {
 		sendErr("打开文件失败: " + err.Error())
 		return
@@ -156,15 +276,16 @@ func (a *Agent) handleFSGet(ps *peerSession, id, filePath string) {
 	startMsg, _ := json.Marshal(map[string]any{
 		"type":   "fs.file.start",
 		"id":     id,
-		"name":   info.Name(),
+		"name":   sendName,
 		"size":   size,
 		"chunks": chunks,
 	})
 	a.sendCtrlJSON(ps, startMsg)
 
 	buf := make([]byte, fsChunkBytes)
+	canBin := useBinary && len(id) > 0 && len(id) < 255
 	for idx := 0; idx < chunks; idx++ {
-		if ps.rootCtx != nil && ps.rootCtx.Err() != nil {
+		if dlCtx.Err() != nil {
 			return
 		}
 		n, readErr := io.ReadFull(f, buf)
@@ -175,17 +296,35 @@ func (a *Agent) handleFSGet(ps *peerSession, id, filePath string) {
 		if n == 0 {
 			break
 		}
-		chunkMsg, _ := json.Marshal(map[string]any{
-			"type":  "fs.file.chunk",
-			"id":    id,
-			"index": idx,
-			"data":  base64.StdEncoding.EncodeToString(buf[:n]),
-		})
-		a.sendCtrlJSON(ps, chunkMsg)
+		if canBin {
+			frame := make([]byte, 6+len(id)+n)
+			frame[0] = 0x02
+			frame[1] = byte(len(id))
+			copy(frame[2:2+len(id)], id)
+			binary.BigEndian.PutUint32(frame[2+len(id):6+len(id)], uint32(idx))
+			copy(frame[6+len(id):], buf[:n])
+			a.sendCtrlBinary(ps, frame)
+		} else {
+			chunkMsg, _ := json.Marshal(map[string]any{
+				"type":  "fs.file.chunk",
+				"id":    id,
+				"index": idx,
+				"data":  base64.StdEncoding.EncodeToString(buf[:n]),
+			})
+			a.sendCtrlJSON(ps, chunkMsg)
+		}
 		if idx%8 == 7 {
 			time.Sleep(2 * time.Millisecond)
 		}
 	}
+}
+
+func isRootPath(p string) bool {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if clean == "" || clean == "." || clean == "/" || clean == "\\" {
+		return true
+	}
+	return filepath.Dir(clean) == clean
 }
 
 func (a *Agent) handleFSMkdir(ps *peerSession, dir, name string) {
@@ -214,3 +353,44 @@ func (a *Agent) handleFSMkdir(ps *peerSession, dir, name string) {
 	a.sendCtrlJSON(ps, payload)
 }
 
+func (a *Agent) handleFSDelete(ps *peerSession, reqPath string) {
+	clean := filepath.Clean(strings.TrimSpace(reqPath))
+	if isRootPath(clean) {
+		payload, _ := json.Marshal(map[string]any{
+			"type":  "fs.op.res",
+			"ok":    false,
+			"error": "禁止删除根目录或磁盘根路径",
+		})
+		a.sendCtrlJSON(ps, payload)
+		return
+	}
+	err := os.RemoveAll(clean)
+	res := map[string]any{"type": "fs.op.res", "ok": err == nil}
+	if err != nil {
+		res["error"] = err.Error()
+	}
+	payload, _ := json.Marshal(res)
+	a.sendCtrlJSON(ps, payload)
+}
+
+func (a *Agent) handleFSRename(ps *peerSession, reqPath, newName string) {
+	clean := filepath.Clean(strings.TrimSpace(reqPath))
+	safeName := sanitizeTransferFilename(newName)
+	if isRootPath(clean) || safeName == "" || safeName == "." || safeName == ".." {
+		payload, _ := json.Marshal(map[string]any{
+			"type":  "fs.op.res",
+			"ok":    false,
+			"error": "无效的路径或新名称",
+		})
+		a.sendCtrlJSON(ps, payload)
+		return
+	}
+	dst := filepath.Join(filepath.Dir(clean), safeName)
+	err := os.Rename(clean, dst)
+	res := map[string]any{"type": "fs.op.res", "ok": err == nil, "path": dst}
+	if err != nil {
+		res["error"] = err.Error()
+	}
+	payload, _ := json.Marshal(res)
+	a.sendCtrlJSON(ps, payload)
+}

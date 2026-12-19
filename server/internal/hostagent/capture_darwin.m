@@ -298,14 +298,14 @@ static void vtOutputCallback(
             width = 1920;
             height = 1080;
         }
-        int maxLong = 3840;
+        int maxLong = 2880;
         if (bitrateKbps > 0 && bitrateKbps <= 3500) {
             maxLong = 1280;
         } else if (bitrateKbps > 0 && bitrateKbps <= 6000) {
             maxLong = 1920;
         } else if (bitrateKbps > 0 && bitrateKbps <= 16000) {
-            // Cap Retina 2x capture to 2560px on Balanced to keep Windows DXVA/MFT decoding smooth.
-            maxLong = 2560;
+            // Cap Retina 2x capture to 2048px on Balanced for crisp text and smooth decoding.
+            maxLong = 2048;
         }
         int longSide = width > height ? width : height;
         if (longSide > maxLong) {

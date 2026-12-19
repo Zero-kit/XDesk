@@ -70,6 +70,9 @@ func xdeskOnEncodedH264(handle C.uint64_t, data unsafe.Pointer, length C.int, is
 			case target.sendCh <- f:
 			default:
 			}
+		} else {
+			// A dropped P-frame breaks the receiver's reference chain; request an immediate IDR.
+			C.xdesk_mac_capture_request_keyframe(handle)
 		}
 	}
 }

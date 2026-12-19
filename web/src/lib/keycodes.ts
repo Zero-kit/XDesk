@@ -36,12 +36,19 @@ const CODE_TO_VK: Record<string, number> = {
   Backslash: 0xdc,
   BracketRight: 0xdd,
   Quote: 0xde,
+  NumpadMultiply: 0x6a,
+  NumpadAdd: 0x6b,
+  NumpadSubtract: 0x6d,
+  NumpadDecimal: 0x6e,
+  NumpadDivide: 0x6f,
+  NumLock: 0x90,
 };
 
 export function domCodeToWindowsVK(code: string): number {
   if (CODE_TO_VK[code]) return CODE_TO_VK[code];
   if (/^Key[A-Z]$/.test(code)) return code.charCodeAt(3);
   if (/^Digit[0-9]$/.test(code)) return code.charCodeAt(5);
+  if (/^Numpad[0-9]$/.test(code)) return 0x60 + parseInt(code.slice(6), 10);
   if (/^F([1-9]|1[0-2])$/.test(code)) return 0x6f + parseInt(code.slice(1), 10);
   return 0;
 }

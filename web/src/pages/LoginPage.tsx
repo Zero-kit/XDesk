@@ -11,7 +11,7 @@ import {
   Sun,
 } from "lucide-react";
 import { SetupNetworkStep } from "../components/auth/SetupNetworkStep";
-import { Button } from "../components/ui";
+import { Button, Input, WindowControls } from "../components/ui";
 import { XDeskLogo } from "../components/XDeskLogo";
 import {
   AdminSettings,
@@ -230,8 +230,14 @@ export function LoginPage({
 
   return (
     <div className="min-h-screen w-full flex flex-col items-center justify-center p-6 relative bg-light-background dark:bg-dark-background">
-      {/* Subtle Top-Right Theme Toggle */}
-      <div className="absolute top-6 right-6">
+      {mode === "desktop" && (
+        <div
+          data-tauri-drag-region
+          className="fixed top-0 left-0 right-0 h-11 z-10"
+        />
+      )}
+      {/* Subtle Top-Right Theme Toggle + Windows Window Controls */}
+      <div className="absolute top-3 right-4 z-20 flex items-center gap-1.5">
         <div
           role="group"
           aria-label="主题切换"
@@ -263,6 +269,7 @@ export function LoginPage({
             );
           })}
         </div>
+        {mode === "desktop" && <WindowControls />}
       </div>
 
       {/* Centered Crisp Card */}
@@ -360,12 +367,12 @@ export function LoginPage({
                   <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
                     自定义服务端地址（如内网 IP 或新域名）
                   </span>
-                  <input
+                  <Input
                     type="url"
                     value={serverDraft}
                     onChange={(e) => setServerDraft(e.target.value)}
                     placeholder="https://desk.myserver.io"
-                    className="w-full px-2.5 py-1.5 rounded border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface font-mono text-[12px]"
+                    className="h-8 font-mono text-[12px]"
                   />
                   <div className="flex items-center justify-end gap-2">
                     <Button variant="secondary" size="sm" onClick={handleResetServerUrl}>
@@ -387,7 +394,7 @@ export function LoginPage({
               <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
                 {isFirstSetup ? "管理员用户名" : "用户名"}
               </span>
-              <input
+              <Input
                 type="text"
                 required
                 minLength={2}
@@ -395,7 +402,7 @@ export function LoginPage({
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="输入用户名（至少 2 位）"
-                className="w-full px-3.5 py-2 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text text-[14px] focus:outline-none focus:ring-2 focus:ring-light-primary dark:focus:ring-dark-primary"
+                className="h-10 text-[14px]"
               />
             </label>
 
@@ -403,7 +410,7 @@ export function LoginPage({
               <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
                 密码
               </span>
-              <input
+              <Input
                 type="password"
                 required
                 minLength={6}
@@ -411,7 +418,7 @@ export function LoginPage({
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="输入访问密码（至少 6 位）"
-                className="w-full px-3.5 py-2 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text text-[14px] focus:outline-none focus:ring-2 focus:ring-light-primary dark:focus:ring-dark-primary"
+                className="h-10 text-[14px]"
               />
             </label>
 

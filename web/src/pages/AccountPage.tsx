@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { LogOut, Trash2 } from "lucide-react";
 import { AdminServerSection } from "../components/account/AdminServerSection";
-import { Button, Card } from "../components/ui";
+import { Button, Card, Input } from "../components/ui";
 import {
   changePassword,
   deleteSession,
@@ -118,23 +118,21 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
         <form onSubmit={handlePasswordSubmit} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
           <label className="flex flex-col gap-1">
             <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">当前密码</span>
-            <input
+            <Input
               type="password"
               required
               value={curPw}
               onChange={(e) => setCurPw(e.target.value)}
-              className="px-3 py-2 rounded border border-light-border dark:border-dark-border bg-transparent text-[13px]"
             />
           </label>
           <label className="flex flex-col gap-1">
             <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">新密码（至少 6 位）</span>
-            <input
+            <Input
               type="password"
               required
               minLength={6}
               value={newPw}
               onChange={(e) => setNewPw(e.target.value)}
-              className="px-3 py-2 rounded border border-light-border dark:border-dark-border bg-transparent text-[13px]"
             />
           </label>
           <Button type="submit" variant="primary" size="md">

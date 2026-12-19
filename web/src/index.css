@@ -19,6 +19,51 @@
     transition-duration: 150ms;
     transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
   }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px #fafafa, 0 0 0 4px #18181b;
+  }
+
+  .dark button:focus-visible,
+  .dark a:focus-visible,
+  .dark input:focus-visible,
+  .dark textarea:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px #09090b, 0 0 0 4px #d4d4d8;
+  }
+
+  /* Slim shadcn Zinc scrollbars (replaces thick native Windows scrollbars) */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(113, 113, 122, 0.35) transparent;
+  }
+  .dark * {
+    scrollbar-color: rgba(161, 161, 170, 0.25) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    background-color: rgba(113, 113, 122, 0.32);
+    border-radius: 9999px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(113, 113, 122, 0.55);
+  }
+  .dark *::-webkit-scrollbar-thumb {
+    background-color: rgba(161, 161, 170, 0.22);
+  }
+  .dark *::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(161, 161, 170, 0.42);
+  }
 }
 
 @keyframes xdesk-page-enter {

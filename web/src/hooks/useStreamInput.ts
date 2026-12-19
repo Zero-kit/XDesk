@@ -514,6 +514,7 @@ export function useStreamInput({
   return {
     applyPointerLock,
     requestLockIfNeeded,
+    getNormalizedVideoPoint,
     handleMouseMove,
     handleMouseButton,
     handleWheel,

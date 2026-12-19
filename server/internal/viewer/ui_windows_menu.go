@@ -1,0 +1,352 @@
+//go:build windows
+
+package viewer
+
+import (
+	"sync"
+	"syscall"
+	"unsafe"
+)
+
+type winMenuItem struct {
+	Label     string
+	Hint      string
+	Cmd       uintptr
+	Checked   bool
+	Danger    bool
+	Separator bool
+}
+
+const (
+	wsExTopmost  = 0x00000008
+	wsExToolWin  = 0x00000080
+	csDropShadow = 0x00020000
+)
+
+type winShadcnMenuState struct {
+	mu       sync.Mutex
+	hwnd     uintptr
+	parent   uintptr
+	items    []winMenuItem
+	rects    []winRect
+	hoverIdx int
+	selected uintptr
+	done     bool
+}
+
+var (
+	winMenuClassOnce sync.Once
+	winMenuState     winShadcnMenuState
+)
+
+func registerWinShadcnMenuClass() {
+	winMenuClassOnce.Do(func() {
+		inst, _, _ := procGetModuleHandleW.Call(0)
+		clsName := utf16Ptr("XDeskShadcnMenu")
+		curArrow, _, _ := procLoadCursorW.Call(0, 32512)
+		wc := wndClassExW{
+			Size:       uint32(unsafe.Sizeof(wndClassExW{})),
+			Style:      csDropShadow,
+			WndProc:    syscall.NewCallback(winShadcnMenuProc),
+			Instance:   inst,
+			Cursor:     curArrow,
+			ClassName:  clsName,
+		}
+		procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+	})
+}
+
+func paintWinShadcnMenu(hwnd uintptr) {
+	var ps paintStruct
+	hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+	if hdc == 0 {
+		return
+	}
+	defer procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+
+	var rc winRect
+	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	w := rc.Right - rc.Left
+	h := rc.Bottom - rc.Top
+	if w <= 0 || h <= 0 {
+		return
+	}
+
+	dpi := winDPI(hwnd)
+	sc := func(v int32) int32 { return scaleDPI(v, dpi) }
+
+	memDC, _, _ := procCreateCompatibleDC.Call(hdc)
+	bmp, _, _ := procCreateCompatibleBitmap.Call(hdc, uintptr(w), uintptr(h))
+	oldBmp, _, _ := procSelectObject.Call(memDC, bmp)
+	defer func() {
+		procSelectObject.Call(memDC, oldBmp)
+		procDeleteObject.Call(bmp)
+		procDeleteDC.Call(memDC)
+	}()
+
+	cBg := rgbColor(24, 24, 27)          // #18181B
+	cBorder := rgbColor(39, 39, 42)      // #27272A
+	cHover := rgbColor(39, 39, 42)       // #27272A
+	cText := rgbColor(250, 250, 250)     // #FAFAFA
+	cMuted := rgbColor(161, 161, 170)    // #A1A1AA
+	cGreen := rgbColor(16, 185, 129)     // #10B981
+	cDanger := rgbColor(248, 113, 113)   // #F87171
+	cDangerBg := rgbColor(59, 24, 28)    // #3B181C
+
+	bgBrush, _, _ := procCreateSolidBrush.Call(cBg)
+	procFillRect.Call(memDC, uintptr(unsafe.Pointer(&rc)), bgBrush)
+	procDeleteObject.Call(bgBrush)
+
+	// 1px outer border
+	borderPen, _, _ := procCreatePen.Call(0, 1, cBorder)
+	nullBrush, _, _ := procGetStockObject.Call(5)
+	oldP, _, _ := procSelectObject.Call(memDC, borderPen)
+	oldB, _, _ := procSelectObject.Call(memDC, nullBrush)
+	procRectangle.Call(memDC, 0, 0, uintptr(w), uintptr(h))
+	procSelectObject.Call(memDC, oldP)
+	procSelectObject.Call(memDC, oldB)
+	procDeleteObject.Call(borderPen)
+
+	procSetBkMode.Call(memDC, 1) // TRANSPARENT
+	fontReg := makeWinFont(sc(12), 400, "Microsoft YaHei UI")
+	fontHint := makeWinFont(sc(11), 400, "Consolas")
+	defer func() {
+		procDeleteObject.Call(fontReg)
+		procDeleteObject.Call(fontHint)
+	}()
+
+	winMenuState.mu.Lock()
+	items := winMenuState.items
+	rects := winMenuState.rects
+	hoverIdx := winMenuState.hoverIdx
+	winMenuState.mu.Unlock()
+
+	for i, it := range items {
+		if i >= len(rects) {
+			break
+		}
+		irc := rects[i]
+		if it.Separator {
+			sepY := (irc.Top + irc.Bottom) / 2
+			sepRC := winRect{Left: sc(1), Top: sepY, Right: w - sc(1), Bottom: sepY + 1}
+			sb, _, _ := procCreateSolidBrush.Call(cBorder)
+			procFillRect.Call(memDC, uintptr(unsafe.Pointer(&sepRC)), sb)
+			procDeleteObject.Call(sb)
+			continue
+		}
+		if i == hoverIdx {
+			fill := cHover
+			if it.Danger {
+				fill = cDangerBg
+			}
+			drawWinRoundBox(memDC, irc, sc(4), fill, 0, false)
+		}
+		if it.Checked {
+			procSelectObject.Call(memDC, fontReg)
+			chkRC := winRect{Left: irc.Left + sc(6), Top: irc.Top, Right: irc.Left + sc(22), Bottom: irc.Bottom}
+			drawWinText(memDC, "✓", chkRC, cGreen, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+		}
+		fg := cText
+		if it.Danger {
+			fg = cDanger
+		}
+		procSelectObject.Call(memDC, fontReg)
+		lblRight := irc.Right - sc(10)
+		if it.Hint != "" {
+			procSelectObject.Call(memDC, fontHint)
+			hw := measureWinText(memDC, it.Hint) + sc(12)
+			hintRC := winRect{Left: irc.Right - hw - sc(6), Top: irc.Top, Right: irc.Right - sc(8), Bottom: irc.Bottom}
+			drawWinText(memDC, it.Hint, hintRC, cMuted, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
+			lblRight = hintRC.Left - sc(6)
+			procSelectObject.Call(memDC, fontReg)
+		}
+		lblRC := winRect{Left: irc.Left + sc(24), Top: irc.Top, Right: lblRight, Bottom: irc.Bottom}
+		drawWinText(memDC, it.Label, lblRC, fg, dtSingleLine|dtVCenter|dtLeft|dtEndEllipsis|dtNoPrefix)
+	}
+
+	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, 0x00CC0020)
+}
+
+func winShadcnMenuProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	switch msg {
+	case wmSetCursor:
+		cur, _, _ := procLoadCursorW.Call(0, 32649) // IDC_HAND
+		procSetCursor.Call(cur)
+		return 1
+	case wmPaint:
+		paintWinShadcnMenu(hwnd)
+		return 0
+	case wmMouseMove:
+		x := int32(int16(lParam & 0xFFFF))
+		y := int32(int16((lParam >> 16) & 0xFFFF))
+		winMenuState.mu.Lock()
+		next := -1
+		for i, rc := range winMenuState.rects {
+			if !winMenuState.items[i].Separator && ptInRect(rc, x, y) {
+				next = i
+				break
+			}
+		}
+		changed := next != winMenuState.hoverIdx
+		winMenuState.hoverIdx = next
+		winMenuState.mu.Unlock()
+		if changed {
+			procInvalidateRect.Call(hwnd, 0, 0)
+		}
+		tme := trackMouseEventStruct{
+			CbSize:    uint32(unsafe.Sizeof(trackMouseEventStruct{})),
+			DwFlags:   0x00000002,
+			HwndTrack: hwnd,
+		}
+		procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
+		return 0
+	case wmMouseLeave:
+		winMenuState.mu.Lock()
+		changed := winMenuState.hoverIdx != -1
+		winMenuState.hoverIdx = -1
+		winMenuState.mu.Unlock()
+		if changed {
+			procInvalidateRect.Call(hwnd, 0, 0)
+		}
+		return 0
+	case wmLButtonUp:
+		x := int32(int16(lParam & 0xFFFF))
+		y := int32(int16((lParam >> 16) & 0xFFFF))
+		winMenuState.mu.Lock()
+		for i, rc := range winMenuState.rects {
+			if !winMenuState.items[i].Separator && ptInRect(rc, x, y) {
+				winMenuState.selected = winMenuState.items[i].Cmd
+				break
+			}
+		}
+		winMenuState.done = true
+		winMenuState.mu.Unlock()
+		return 0
+	case wmKeyDown:
+		if wParam == 0x1B { // VK_ESCAPE
+			winMenuState.mu.Lock()
+			winMenuState.done = true
+			winMenuState.mu.Unlock()
+			return 0
+		}
+	case wmKillFocus:
+		winMenuState.mu.Lock()
+		winMenuState.done = true
+		winMenuState.mu.Unlock()
+		return 0
+	case wmActivate:
+		if (wParam & 0xFFFF) == 0 { // WA_INACTIVE
+			winMenuState.mu.Lock()
+			winMenuState.done = true
+			winMenuState.mu.Unlock()
+		}
+		return 0
+	}
+	r, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
+	return r
+}
+
+func showShadcnWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) {
+	registerWinShadcnMenuClass()
+	dpi := winDPI(parentHwnd)
+	sc := func(v int32) int32 { return scaleDPI(v, dpi) }
+
+	pad := sc(5)
+	rowH := sc(28)
+	sepH := sc(9)
+	menuW := sc(236)
+
+	y := pad
+	rects := make([]winRect, len(items))
+	for i, it := range items {
+		if it.Separator {
+			rects[i] = winRect{Left: pad, Top: y, Right: menuW - pad, Bottom: y + sepH}
+			y += sepH
+		} else {
+			rects[i] = winRect{Left: pad, Top: y, Right: menuW - pad, Bottom: y + rowH}
+			y += rowH
+		}
+	}
+	menuH := y + pad
+
+	pt := winPoint{X: anchor.Left, Y: anchor.Bottom + sc(4)}
+	procClientToScreen.Call(parentHwnd, uintptr(unsafe.Pointer(&pt)))
+
+	// Clamp to work area so menu never clips off screen right/bottom
+	screenW, _, _ := procGetSystemMetrics.Call(0)
+	screenH, _, _ := procGetSystemMetrics.Call(1)
+	if pt.X+menuW > int32(screenW)-8 {
+		pt.X = int32(screenW) - menuW - 8
+	}
+	if pt.X < 8 {
+		pt.X = 8
+	}
+	if pt.Y+menuH > int32(screenH)-8 {
+		pt.Y = int32(screenH) - menuH - 8
+	}
+
+	winMenuState.mu.Lock()
+	winMenuState.parent = parentHwnd
+	winMenuState.items = items
+	winMenuState.rects = rects
+	winMenuState.hoverIdx = -1
+	winMenuState.selected = 0
+	winMenuState.done = false
+	winMenuState.mu.Unlock()
+
+	inst, _, _ := procGetModuleHandleW.Call(0)
+	hwnd, _, _ := procCreateWindowExW.Call(
+		wsExTopmost|wsExToolWin,
+		uintptr(unsafe.Pointer(utf16Ptr("XDeskShadcnMenu"))),
+		0,
+		wsPopup|wsVisible,
+		uintptr(pt.X), uintptr(pt.Y), uintptr(menuW), uintptr(menuH),
+		parentHwnd, 0, inst, 0,
+	)
+	if hwnd == 0 {
+		return
+	}
+
+	// Win11 rounded corners + dark border
+	if procDwmSetWindowAttribute.Find() == nil {
+		corner := int32(2) // DWMWCP_ROUND
+		procDwmSetWindowAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&corner)), 4)
+		borderCol := uint32(rgbColor(39, 39, 42))
+		procDwmSetWindowAttribute.Call(hwnd, 34, uintptr(unsafe.Pointer(&borderCol)), 4)
+	}
+
+	winMenuState.mu.Lock()
+	winMenuState.hwnd = hwnd
+	winMenuState.mu.Unlock()
+
+	procSetFocus.Call(hwnd)
+	procInvalidateRect.Call(hwnd, 0, 1)
+
+	var m winMsg
+	for {
+		winMenuState.mu.Lock()
+		done := winMenuState.done
+		winMenuState.mu.Unlock()
+		if done {
+			break
+		}
+		ret, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		if int32(ret) <= 0 {
+			break
+		}
+		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+	}
+
+	procDestroyWindow.Call(hwnd)
+	winMenuState.mu.Lock()
+	sel := winMenuState.selected
+	winMenuState.hwnd = 0
+	winMenuState.mu.Unlock()
+
+	procSetFocus.Call(parentHwnd)
+	if sel != 0 {
+		handleWinCommand(parentHwnd, sel)
+	}
+}
+

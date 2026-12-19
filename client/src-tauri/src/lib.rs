@@ -265,19 +265,39 @@ async fn open_stream_window(
         "window.__XDESK_STREAM_DEVICE_ID__ = {};",
         serde_json::to_string(&device_id).unwrap_or_else(|_| "\"\"".to_string())
     );
-    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+    let builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
         .title(format!("XDesk — {}", device_name))
         .inner_size(1280.0, 800.0)
         .min_inner_size(800.0, 500.0)
         .resizable(true)
-        .initialization_script(&init_js)
-        .build()
-        .map_err(|e| e.to_string())?;
+        .initialization_script(&init_js);
+    #[cfg(target_os = "windows")]
+    let builder = builder.decorations(false);
+    builder.build().map_err(|e| e.to_string())?;
     Ok(true)
 }
 
 #[tauri::command]
 async fn close_current_window(window: tauri::WebviewWindow) {
+    let _ = window.close();
+}
+
+#[tauri::command]
+async fn window_minimize(window: tauri::WebviewWindow) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+async fn window_toggle_maximize(window: tauri::WebviewWindow) {
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    } else {
+        let _ = window.maximize();
+    }
+}
+
+#[tauri::command]
+async fn window_close(window: tauri::WebviewWindow) {
     let _ = window.close();
 }
 
@@ -338,6 +358,10 @@ pub fn run() {
         .manage(HostProcessManager::default())
         .setup(|app| {
             config::apply_auto_start(load_host_config().auto_start);
+            #[cfg(target_os = "windows")]
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_decorations(false);
+            }
             setup_tray(app)?;
             Ok(())
         })
@@ -376,6 +400,9 @@ pub fn run() {
             open_native_viewer,
             open_stream_window,
             close_current_window,
+            window_minimize,
+            window_toggle_maximize,
+            window_close,
             check_update,
             install_update,
             open_external_url,

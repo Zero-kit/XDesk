@@ -1,4 +1,6 @@
 import React from "react";
+import { Minus, Square, X } from "lucide-react";
+import { invokeTauri } from "../lib/platform";
 
 export function Card({
   children,
@@ -9,10 +11,159 @@ export function Card({
 }) {
   return (
     <section
-      className={`bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-6 ${className}`}
+      className={`bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-6 shadow-sm ${className}`}
     >
       {children}
     </section>
+  );
+}
+
+export const Input = React.forwardRef<
+  HTMLInputElement,
+  React.InputHTMLAttributes<HTMLInputElement>
+>(function Input({ className = "", ...props }, ref) {
+  return (
+    <input
+      ref={ref}
+      className={`h-9 w-full rounded-md border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface px-3 py-1.5 text-[13px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text dark:placeholder:text-dark-muted-text transition-colors hover:border-light-border-strong dark:hover:border-dark-border-strong focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
+      {...props}
+    />
+  );
+});
+
+export type BadgeVariant = "default" | "success" | "warning" | "danger";
+
+const BADGE_VARIANT_CLASS: Record<BadgeVariant, string> = {
+  default:
+    "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text",
+  success:
+    "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online",
+  warning:
+    "bg-warning-surface border-warning-border text-warning-text dark:bg-warning/15 dark:border-warning/30 dark:text-warning",
+  danger:
+    "bg-error-surface border-error-border text-error-text dark:bg-hud-danger-bg dark:border-hud-danger/30 dark:text-hud-danger",
+};
+
+export function Badge({
+  children,
+  variant = "default",
+  className = "",
+  title,
+}: {
+  children: React.ReactNode;
+  variant?: BadgeVariant;
+  className?: string;
+  title?: string;
+}) {
+  return (
+    <span
+      title={title}
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium leading-tight ${BADGE_VARIANT_CLASS[variant]} ${className}`}
+    >
+      {children}
+    </span>
+  );
+}
+
+export function DropdownMenuContent({
+  children,
+  menuRef,
+  style,
+  className = "",
+}: {
+  children: React.ReactNode;
+  menuRef?: React.RefObject<HTMLDivElement>;
+  style?: React.CSSProperties;
+  className?: string;
+}) {
+  return (
+    <div
+      ref={menuRef}
+      role="menu"
+      style={style}
+      onClick={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      onMouseUp={(e) => e.stopPropagation()}
+      onMouseMove={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+      className={`z-30 min-w-[160px] p-1 rounded-md bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md border border-light-border dark:border-dark-border shadow-md pointer-events-auto cursor-default animate-modal-enter ${className}`}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function DropdownMenuItem({
+  children,
+  onClick,
+  danger = false,
+  active = false,
+  className = "",
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  danger?: boolean;
+  active?: boolean;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={onClick}
+      className={`w-full px-2 py-1.5 rounded-sm flex items-center justify-between gap-3 text-left text-[12px] transition-colors ${
+        danger
+          ? "text-error-text dark:text-hud-danger hover:bg-error-surface dark:hover:bg-hud-danger-bg font-medium"
+          : active
+            ? "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface font-medium"
+            : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
+      } ${className}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function DropdownMenuSeparator() {
+  return <div className="-mx-1 my-1 h-px bg-light-border dark:bg-dark-border" />;
+}
+
+export function WindowControls({ className = "" }: { className?: string }) {
+  const isWinDesktop =
+    typeof navigator !== "undefined" &&
+    /windows/i.test(navigator.userAgent) &&
+    typeof window !== "undefined" &&
+    "__TAURI_INTERNALS__" in window;
+
+  if (!isWinDesktop) return null;
+
+  return (
+    <div className={`inline-flex items-center gap-0.5 ml-1 pl-2 border-l border-light-border dark:border-dark-border ${className}`}>
+      <button
+        type="button"
+        aria-label="最小化"
+        onClick={() => void invokeTauri("window_minimize")}
+        className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface"
+      >
+        <Minus className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        aria-label="最大化或还原"
+        onClick={() => void invokeTauri("window_toggle_maximize")}
+        className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface"
+      >
+        <Square className="w-3 h-3" />
+      </button>
+      <button
+        type="button"
+        aria-label="关闭窗口"
+        onClick={() => void invokeTauri("window_close")}
+        className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-error hover:text-white"
+      >
+        <X className="w-3.5 h-3.5" />
+      </button>
+    </div>
   );
 }
 
@@ -32,16 +183,16 @@ export function Switch({
       aria-checked={checked}
       aria-label={label}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 ${
+      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 ${
         checked
           ? "bg-light-primary dark:bg-dark-primary"
           : "bg-light-border-strong dark:bg-dark-border-strong"
       }`}
     >
       <span
-        className={`pointer-events-none inline-block h-5 w-5 rounded-full shadow-sm transition-transform duration-150 ${
+        className={`pointer-events-none inline-block h-4 w-4 rounded-full shadow-sm transition-transform duration-150 ${
           checked
-            ? "translate-x-5 bg-light-on-primary dark:bg-dark-on-primary"
+            ? "translate-x-4 bg-light-on-primary dark:bg-dark-on-primary"
             : "translate-x-0 bg-light-surface dark:bg-dark-muted-text"
         }`}
       />
@@ -71,7 +222,7 @@ export function SegmentedControl<T extends string | number>({
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className="inline-flex flex-wrap items-center p-1 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border gap-1"
+      className="inline-flex flex-wrap items-center p-0.5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border gap-0.5"
     >
       {options.map((opt) => {
         const active = opt.value === value;
@@ -83,7 +234,7 @@ export function SegmentedControl<T extends string | number>({
             disabled={opt.disabled}
             type="button"
             onClick={() => !opt.disabled && onChange(opt.value)}
-            className={`px-3 py-1 rounded-sm text-[13px] font-medium transition-colors duration-150 ${
+            className={`px-2.5 py-1 rounded-sm text-[12px] font-medium transition-colors duration-150 ${
               opt.mono ? "font-mono tabular-nums text-[12px]" : ""
             } ${
               opt.disabled
@@ -143,7 +294,7 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
 
 const BUTTON_VARIANT_CLASS: Record<ButtonVariant, string> = {
   primary:
-    "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary border border-transparent hover:opacity-90",
+    "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary border border-transparent hover:opacity-90 shadow-sm",
   secondary:
     "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface border border-light-border dark:border-dark-border hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle",
   ghost:
@@ -153,9 +304,9 @@ const BUTTON_VARIANT_CLASS: Record<ButtonVariant, string> = {
 };
 
 const BUTTON_SIZE_CLASS: Record<ButtonSize, string> = {
-  xs: "px-2 py-1 rounded text-[11px] gap-1",
-  sm: "px-2.5 py-1.5 rounded text-[12px] gap-1.5",
-  md: "px-4 py-2 rounded text-[13px] gap-1.5",
+  xs: "h-7 px-2 rounded-sm text-[11px] gap-1",
+  sm: "h-8 px-3 rounded-md text-[12px] gap-1.5",
+  md: "h-9 px-4 rounded-md text-[13px] gap-1.5",
 };
 
 export function Button({
@@ -218,7 +369,7 @@ export function ConfirmDialog({
       <div
         role="dialog"
         aria-modal="true"
-        className="w-full max-w-sm bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl shadow-xl p-5 flex flex-col gap-4 animate-modal-enter"
+        className="w-full max-w-sm bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg shadow-xl p-6 flex flex-col gap-4 animate-modal-enter"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex flex-col gap-1.5">

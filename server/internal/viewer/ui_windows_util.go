@@ -62,13 +62,6 @@ func loadWinViewerIcons(hInst uintptr) (uintptr, uintptr) {
 	return 0, 0
 }
 
-func checkMenu(menu uintptr, id uintptr, checked bool) {
-	flag := uintptr(mfUnchecked)
-	if checked {
-		flag = mfChecked
-	}
-	procCheckMenuItem.Call(menu, id, flag)
-}
 
 func normalizedWinMouse(videoHwnd uintptr, lParam uintptr) (float64, float64) {
 	var rc winRect
@@ -235,62 +228,6 @@ func handleWinDropFiles(hDrop uintptr, s *Session) {
 	}
 }
 
-var (
-	comdlg32DLL         = windows.NewLazySystemDLL("comdlg32.dll")
-	procGetOpenFileName = comdlg32DLL.NewProc("GetOpenFileNameW")
-)
-
-type openFileNameW struct {
-	StructSize    uint32
-	HwndOwner     uintptr
-	HInstance     uintptr
-	Filter        *uint16
-	CustomFilter  *uint16
-	MaxCustFilter uint32
-	FilterIndex   uint32
-	File          *uint16
-	MaxFile       uint32
-	FileTitle     *uint16
-	MaxFileTitle  uint32
-	InitialDir    *uint16
-	Title         *uint16
-	Flags         uint32
-	FileOffset    uint16
-	FileExtension uint16
-	DefExt        *uint16
-	CustData      uintptr
-	Hook          uintptr
-	TemplateName  *uint16
-	PvReserved    uintptr
-	DwReserved    uint32
-	FlagsEx       uint32
-}
-
-// pickWinFileToSend opens a native Windows file picker without blocking the viewer message loop.
-func pickWinFileToSend() string {
-	const (
-		ofnPathMustExist = 0x00000800
-		ofnFileMustExist = 0x00001000
-		ofnNoChangeDir   = 0x00000008
-		ofnExplorer      = 0x00080000
-	)
-	fileBuf := make([]uint16, 4096)
-	filter := utf16.Encode([]rune("所有文件 (*.*)\x00*.*\x00\x00"))
-	title := utf16Ptr("选择要发送到远端的文件")
-	ofn := openFileNameW{
-		StructSize: uint32(unsafe.Sizeof(openFileNameW{})),
-		Filter:     &filter[0],
-		File:       &fileBuf[0],
-		MaxFile:    uint32(len(fileBuf)),
-		Title:      title,
-		Flags:      ofnPathMustExist | ofnFileMustExist | ofnNoChangeDir | ofnExplorer,
-	}
-	ret, _, _ := procGetOpenFileName.Call(uintptr(unsafe.Pointer(&ofn)))
-	if ret == 0 {
-		return ""
-	}
-	return windows.UTF16ToString(fileBuf)
-}
 
 // winLowLevelKeyHook intercepts Win / Alt+Tab / Alt+Esc / Ctrl+Esc when the viewer
 // window is focused so system shortcuts go to the remote host instead of local Windows.

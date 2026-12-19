@@ -9,7 +9,10 @@ import {
   FolderOpen,
   Keyboard,
   Maximize2,
+  Mic,
+  MicOff,
   Monitor,
+  Smartphone,
   PhoneOff,
   Power,
   RefreshCw,
@@ -20,7 +23,7 @@ import {
 } from "lucide-react";
 import { ClientMode } from "../../lib/platform";
 import { ControllerPreferences, SmartMouseMode } from "../../lib/prefs";
-import { SegmentedControl } from "../ui";
+import { SegmentedControl, WindowControls } from "../ui";
 import { DisplaysMenu, PowerMenu, RemoteDisplay, ShortcutsMenu } from "./StreamHudMenus";
 
 export type { RemoteDisplay } from "./StreamHudMenus";
@@ -44,6 +47,10 @@ interface StreamHudBarProps {
   audioKbps?: number | null;
   audioHint: string;
   onToggleAudio: () => void;
+  micOn: boolean;
+  onToggleMic: () => void;
+  touchBarOpen: boolean;
+  onToggleTouchBar: () => void;
   onToggleFullscreen: () => void;
   onCaptureScreenshot: () => void;
   onSendFiles: (files: FileList) => void;
@@ -97,6 +104,10 @@ export function StreamHudBar({
   audioKbps,
   audioHint,
   onToggleAudio,
+  micOn,
+  onToggleMic,
+  touchBarOpen,
+  onToggleTouchBar,
   onToggleFullscreen,
   onCaptureScreenshot,
   onSendFiles,
@@ -238,8 +249,8 @@ export function StreamHudBar({
                 setDisplaysOpen((v) => !v);
               }}
               disabled={!activeDisplay || displays.length < 1}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
-                displaysOpen ? "bg-light-border/50 dark:bg-dark-border/50" : ""
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
+                displaysOpen ? "bg-light-surface-subtle dark:bg-dark-surface-subtle" : ""
               }`}
             >
               <Monitor className="w-3.5 h-3.5" />
@@ -263,8 +274,8 @@ export function StreamHudBar({
                 }
                 setShortcutsOpen((v) => !v);
               }}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
-                shortcutsOpen ? "bg-light-border/50 dark:bg-dark-border/50" : ""
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
+                shortcutsOpen ? "bg-light-surface-subtle dark:bg-dark-surface-subtle" : ""
               }`}
             >
               <Keyboard className="w-3.5 h-3.5" />
@@ -297,7 +308,7 @@ export function StreamHudBar({
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
                 audioOn && !audioFailed
                   ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                  : "border-transparent hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
+                  : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
               }`}
             >
               {audioOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
@@ -306,8 +317,25 @@ export function StreamHudBar({
 
             <button
               type="button"
+              disabled={connState !== "connected"}
+              title={micOn ? "点击关闭麦克风透传" : "开启麦克风透传到远端（装有 VB-Cable / BlackHole 时自动优先接入）"}
+              onClick={onToggleMic}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
+                connState !== "connected"
+                  ? "border-transparent text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
+                  : micOn
+                    ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                    : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
+              }`}
+            >
+              {micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+              <span>麦克风</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onToggleFullscreen}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
             >
               <Maximize2 className="w-3.5 h-3.5" />
               <span>全屏</span>
@@ -317,7 +345,7 @@ export function StreamHudBar({
               type="button"
               title="隐藏顶部菜单栏 (Ctrl/Cmd+Shift+H)"
               onClick={() => onHudCollapsedChange(true)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface text-[12px] font-medium"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface text-[12px] font-medium"
             >
               <EyeOff className="w-3.5 h-3.5" />
               <span>隐藏</span>
@@ -338,7 +366,7 @@ export function StreamHudBar({
               aria-label={hudExpanded ? "收起更多工具与画质设置" : "展开更多工具与画质设置"}
               aria-expanded={hudExpanded}
               onClick={() => setHudExpanded((v) => !v)}
-              className="inline-flex items-center justify-center w-7 h-7 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
+              className="inline-flex items-center justify-center w-7 h-7 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
             >
               {hudExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
             </button>
@@ -346,11 +374,12 @@ export function StreamHudBar({
             <button
               type="button"
               onClick={onDisconnect}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-sm bg-error-surface dark:bg-hud-danger-bg border border-error-border dark:border-hud-danger/30 text-error-text dark:text-hud-danger text-[12px] font-medium hover:opacity-90"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-error-surface dark:bg-hud-danger-bg border border-error-border dark:border-hud-danger/30 text-error-text dark:text-hud-danger text-[12px] font-medium hover:opacity-90"
             >
               <PhoneOff className="w-3.5 h-3.5" />
               <span>断开</span>
             </button>
+            {mode === "desktop" && <WindowControls />}
           </div>
 
           {hudExpanded && (
@@ -364,7 +393,7 @@ export function StreamHudBar({
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
                     clipMode === "off"
                       ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                      : "hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface"
+                      : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
                   }`}
                 >
                   <ClipboardCheck className="w-3.5 h-3.5" />
@@ -374,7 +403,7 @@ export function StreamHudBar({
                   type="button"
                   title="保存当前远端画面截图"
                   onClick={onCaptureScreenshot}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
                 >
                   <Camera className="w-3.5 h-3.5" />
                   <span>截图</span>
@@ -399,7 +428,7 @@ export function StreamHudBar({
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
                     connState !== "connected"
                       ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                      : "hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface"
+                      : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
                   }`}
                 >
                   <Upload className="w-3.5 h-3.5" />
@@ -413,7 +442,7 @@ export function StreamHudBar({
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
                     connState !== "connected"
                       ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                      : "hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface"
+                      : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
                   }`}
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -426,11 +455,24 @@ export function StreamHudBar({
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
                     showMetrics
                       ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                      : "border-transparent hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
+                      : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
                   }`}
                 >
                   <Activity className="w-3.5 h-3.5" />
                   <span>性能</span>
+                </button>
+                <button
+                  type="button"
+                  title={touchBarOpen ? "隐藏触控快捷虚拟按键栏" : "显示触控快捷虚拟按键栏与软键盘输入"}
+                  onClick={onToggleTouchBar}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
+                    touchBarOpen
+                      ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                      : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>虚拟按键</span>
                 </button>
                 <button
                   type="button"
@@ -439,7 +481,7 @@ export function StreamHudBar({
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
                     remoteCursorMode
                       ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                      : "border-transparent hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
+                      : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
                   }`}
                 >
                   <span>远端光标</span>
@@ -451,7 +493,7 @@ export function StreamHudBar({
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
                     chroma444
                       ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                      : "border-transparent hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
+                      : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
                   }`}
                 >
                   <span>4:4:4 文字</span>
@@ -464,7 +506,7 @@ export function StreamHudBar({
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
                     connState !== "connected"
                       ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                      : "hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface"
+                      : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
                   }`}
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
@@ -478,7 +520,7 @@ export function StreamHudBar({
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
                     privacyBlackout
                       ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                      : "border-transparent hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-muted-text dark:text-dark-muted-text"
+                      : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
                   }`}
                 >
                   <ShieldOff className="w-3.5 h-3.5" />
@@ -504,8 +546,8 @@ export function StreamHudBar({
                     connState !== "connected"
                       ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
                       : powerOpen
-                        ? "bg-light-border/50 dark:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface"
-                        : "hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface"
+                        ? "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
+                        : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
                   }`}
                 >
                   <Power className="w-3.5 h-3.5" />

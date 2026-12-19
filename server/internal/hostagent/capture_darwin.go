@@ -20,11 +20,19 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
+type macEncodedFrame struct {
+	data       []byte
+	isKeyframe bool
+	isHEVC     bool
+}
+
 type macCaptureTarget struct {
 	meter      *captureCounters
 	track      SampleWriter
+	codecSet   func(bool)
 	audioTrack SampleWriter
 	duration   time.Duration
+	sendCh     chan macEncodedFrame
 }
 
 var (
@@ -41,17 +49,29 @@ func xdeskFreshFrame(h C.uint64_t) {
 }
 
 //export xdeskOnEncodedH264
-func xdeskOnEncodedH264(handle C.uint64_t, data unsafe.Pointer, length C.int, isKeyframe C.int) {
+func xdeskOnEncodedH264(handle C.uint64_t, data unsafe.Pointer, length C.int, isKeyframe C.int, isHEVC C.int) {
 	v, ok := macCaptureTargets.Load(uint64(handle))
 	if !ok {
 		return
 	}
 	target := v.(*macCaptureTarget)
 	buf := C.GoBytes(data, length)
-	_ = target.track.WriteSample(media.Sample{
-		Data:     buf,
-		Duration: target.duration,
-	})
+	f := macEncodedFrame{data: buf, isKeyframe: isKeyframe != 0, isHEVC: isHEVC != 0}
+	// Non-blocking enqueue so slow network writes never stall VideoToolbox's encoder thread.
+	select {
+	case target.sendCh <- f:
+	default:
+		if f.isKeyframe {
+			select {
+			case <-target.sendCh:
+			default:
+			}
+			select {
+			case target.sendCh <- f:
+			default:
+			}
+		}
+	}
 }
 
 //export xdeskAudioFailed
@@ -116,25 +136,65 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 	handle := macCaptureSeq.Add(1)
 	meter := captureMeter(ctx)
 	meter.supported.Store(true)
-	macCaptureTargets.Store(handle, &macCaptureTarget{
+	ctrl := controls(ctx)
+	useHEVC := false
+	var codecSetter func(bool)
+	if cw, ok := track.(interface {
+		PreferHEVC() bool
+		SetActiveCodec(bool)
+	}); ok {
+		codecSetter = cw.SetActiveCodec
+		if !ctrl.chroma444 && cw.PreferHEVC() {
+			useHEVC = true
+		}
+	}
+	pipeLabel := "ScreenCaptureKit + VideoToolbox H.264"
+	if useHEVC {
+		pipeLabel = "ScreenCaptureKit + VideoToolbox HEVC"
+	}
+	sendCh := make(chan macEncodedFrame, 4)
+	target := &macCaptureTarget{
 		meter:      meter,
-		track:      observeCapture(ctx, track, "ScreenCaptureKit + VideoToolbox", fps, bitrateKbps, 0),
+		track:      observeCapture(ctx, track, pipeLabel, fps, bitrateKbps, 0),
+		codecSet:   codecSetter,
 		audioTrack: audioTrack,
 		duration:   time.Second / time.Duration(fps),
-	})
+		sendCh:     sendCh,
+	}
+	macCaptureTargets.Store(handle, target)
 	defer macCaptureTargets.Delete(handle)
 
-	ctrl := controls(ctx)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case f := <-sendCh:
+				if target.codecSet != nil {
+					target.codecSet(f.isHEVC)
+				}
+				_ = target.track.WriteSample(media.Sample{
+					Data:     f.data,
+					Duration: target.duration,
+				})
+			}
+		}
+	}()
+
 	chroma444Flag := C.int(0)
 	if ctrl.chroma444 {
 		chroma444Flag = 1
 	}
-	rc := C.xdesk_mac_capture_start(C.uint64_t(handle), C.uint32_t(displayID), C.int(fps), C.int(bitrateKbps), chroma444Flag)
+	hevcFlag := C.int(0)
+	if useHEVC {
+		hevcFlag = 1
+	}
+	rc := C.xdesk_mac_capture_start(C.uint64_t(handle), C.uint32_t(displayID), C.int(fps), C.int(bitrateKbps), chroma444Flag, hevcFlag)
 	if rc != 0 {
 		log.Printf("[capture] macOS native ScreenCaptureKit start failed (code=%d); ensure Screen Recording permission is granted and hardware encoding is available", rc)
 		return
 	}
-	log.Printf("[capture] started native macOS ScreenCaptureKit + VideoToolbox H.264 (display=%d, chroma444=%v) at %d fps, %d kbps", displayID, ctrl.chroma444, fps, bitrateKbps)
+	log.Printf("[capture] started native macOS %s (display=%d, chroma444=%v) at %d fps, %d kbps", pipeLabel, displayID, ctrl.chroma444, fps, bitrateKbps)
 	if ctrl.remoteCursor {
 		C.xdesk_mac_cursor_toggle(C.uint64_t(handle), 1)
 	}

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { LogOut, Trash2 } from "lucide-react";
 import { AdminServerSection } from "../components/account/AdminServerSection";
-import { Card } from "../components/ui";
+import { Button, Card } from "../components/ui";
 import {
   changePassword,
   deleteSession,
@@ -95,14 +95,10 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onLogout}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded border border-light-border dark:border-dark-border text-[13px] font-medium hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle active:scale-[0.98] transition-colors"
-        >
+        <Button variant="secondary" size="md" onClick={onLogout}>
           <LogOut className="w-4 h-4" />
           退出当前账号
-        </button>
+        </Button>
       </Card>
 
       {user.is_admin && (
@@ -141,12 +137,9 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
               className="px-3 py-2 rounded border border-light-border dark:border-dark-border bg-transparent text-[13px]"
             />
           </label>
-          <button
-            type="submit"
-            className="px-4 py-2 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[13px] font-medium hover:opacity-90 active:scale-[0.98]"
-          >
+          <Button type="submit" variant="primary" size="md">
             更新密码
-          </button>
+          </Button>
         </form>
         {pwMsg && <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text">{pwMsg}</p>}
       </Card>
@@ -186,27 +179,25 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
               </div>
               {s.id === currentSid && confirmKickSessionId === s.id ? (
                 <div className="shrink-0 flex items-center gap-1.5">
-                  <button
-                    type="button"
+                  <Button
+                    variant="danger"
+                    size="sm"
                     onClick={() => {
                       setConfirmKickSessionId(null);
                       void handleKick(s.id);
                     }}
-                    className="px-2.5 py-1 rounded bg-error/10 border border-error/30 text-error text-[12px] font-medium"
                   >
                     确认退出
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmKickSessionId(null)}
-                    className="px-2 py-1 text-[12px] text-light-muted-text"
-                  >
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => setConfirmKickSessionId(null)}>
                     取消
-                  </button>
+                  </Button>
                 </div>
               ) : (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="shrink-0 !text-error"
                   onClick={() => {
                     if (s.id === currentSid) {
                       setConfirmKickSessionId(s.id);
@@ -214,11 +205,10 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
                     }
                     void handleKick(s.id);
                   }}
-                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] text-error hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   下线
-                </button>
+                </Button>
               )}
             </div>
           ))}

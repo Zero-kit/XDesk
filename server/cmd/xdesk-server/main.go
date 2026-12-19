@@ -334,7 +334,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	users, _ := s.store.CountUsers()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":            "ok",
-		"version":           "0.3.4",
+		"version":           "0.3.5",
 		"initialized":       users > 0,
 		"registration_open": regOpen == "true",
 		"timestamp":         time.Now().UnixMilli(),

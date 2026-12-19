@@ -10,6 +10,7 @@ import { getTargetBitrateKbps } from "../lib/streamPresets";
 import { RemoteDisplay, StreamHudBar } from "../components/stream/StreamHudBar";
 import { RemoteFileBrowser } from "../components/stream/RemoteFileBrowser";
 import { StreamMetricsOverlay } from "../components/stream/StreamMetricsOverlay";
+import { Button, ConfirmDialog } from "../components/ui";
 import { ConnState, useStreamConnection } from "../hooks/useStreamConnection";
 import { AbrState, StreamStats, useStreamStatsAndAbr } from "../hooks/useStreamStatsAndAbr";
 import { useStreamInput } from "../hooks/useStreamInput";
@@ -86,6 +87,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [chroma444, setChroma444] = useState(prefs.chroma === "444");
   const chroma444Ref = useRef(prefs.chroma === "444");
   const [privacyBlackout, setPrivacyBlackout] = useState(false);
+  const [pendingPowerAction, setPendingPowerAction] = useState<"restart" | "shutdown" | null>(null);
   const [pointerLocked, setPointerLocked] = useState(false);
   const [remoteCursorLocked, setRemoteCursorLocked] = useState(false);
   const [remoteCursorShape, setRemoteCursorShape] = useState("default");
@@ -289,13 +291,18 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     showToast(next ? "已开启远端隐私黑屏与键鼠锁定" : "已关闭远端隐私黑屏");
   };
 
-  const handlePowerAction = (action: "lock" | "sleep" | "restart" | "shutdown") => {
+  const executePowerAction = (action: "lock" | "sleep" | "restart" | "shutdown") => {
     const labels = { lock: "锁屏", sleep: "睡眠", restart: "重启", shutdown: "关机" };
-    if ((action === "restart" || action === "shutdown") && !window.confirm(`确定要立即对远端设备「${device.name}」执行${labels[action]}吗？`)) {
-      return;
-    }
     sendCtrl(JSON.stringify({ type: "system.power", action }));
     showToast(`已发送远端${labels[action]}指令`);
+  };
+
+  const handlePowerAction = (action: "lock" | "sleep" | "restart" | "shutdown") => {
+    if (action === "restart" || action === "shutdown") {
+      setPendingPowerAction(action);
+      return;
+    }
+    executePowerAction(action);
   };
 
   const handleOpenDisplayWindow = (displayId: number) => {
@@ -637,22 +644,14 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
             </div>
             <div className="flex items-center gap-2">
               {connState === "error" && (
-                <button
-                  type="button"
-                  onClick={startConnection}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-light-on-surface dark:bg-dark-on-surface text-light-surface dark:text-dark-surface text-[13px] font-medium"
-                >
+                <Button variant="primary" size="md" onClick={startConnection}>
                   <RefreshCw className="w-3.5 h-3.5" />
                   重试连接
-                </button>
+                </Button>
               )}
-              <button
-                type="button"
-                onClick={onDisconnect}
-                className="px-3.5 py-2 rounded border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface text-[13px]"
-              >
+              <Button variant="secondary" size="md" onClick={onDisconnect}>
                 返回设备列表
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -750,6 +749,18 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         onNavigate={requestFSList}
         onDownload={handleDownloadRemoteFile}
         onUploadToDir={handleUploadToDir}
+      />
+      <ConfirmDialog
+        open={pendingPowerAction !== null}
+        title={pendingPowerAction === "shutdown" ? "确认远端关机？" : "确认远端重启？"}
+        description={`将立即对远端设备「${device.name}」执行${pendingPowerAction === "shutdown" ? "关机" : "重启"}操作，未保存的工作可能会丢失。`}
+        confirmLabel={pendingPowerAction === "shutdown" ? "立即关机" : "立即重启"}
+        danger
+        onCancel={() => setPendingPowerAction(null)}
+        onConfirm={() => {
+          if (pendingPowerAction) executePowerAction(pendingPowerAction);
+          setPendingPowerAction(null);
+        }}
       />
     </div>
   );

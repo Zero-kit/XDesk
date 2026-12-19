@@ -26,6 +26,7 @@
 @property (nonatomic, assign) AudioConverterRef opusConverter;
 @property (nonatomic, strong) NSMutableData *pcmAccum;
 @property (nonatomic, assign) volatile int forceKeyframe;
+@property (nonatomic, assign) BOOL isHEVC;
 @property (nonatomic, assign) uint64_t encodedFrames;
 @property (nonatomic, assign) uint64_t encodeErrCount;
 @end
@@ -157,6 +158,8 @@ static void vtOutputCallback(
     }
 
     NSMutableData *slices = [NSMutableData dataWithCapacity:totalLen + 64];
+    BOOL isHEVC = capturer.isHEVC;
+    BOOL hasVPS = !isHEVC;
     BOOL hasSPS = NO;
     BOOL hasPPS = NO;
     BOOL hasIDR = NO;
@@ -169,10 +172,19 @@ static void vtOutputCallback(
         if (naluLen == 0 || offset + naluLen > totalLen) {
             break;
         }
-        uint8_t naluType = ((const uint8_t *)dataPtr)[offset] & 0x1F;
-        if (naluType == 5) hasIDR = YES;
-        else if (naluType == 7) hasSPS = YES;
-        else if (naluType == 8) hasPPS = YES;
+        uint8_t b0 = ((const uint8_t *)dataPtr)[offset];
+        if (isHEVC) {
+            uint8_t nt = (b0 >> 1) & 0x3F;
+            if (nt >= 16 && nt <= 21) hasIDR = YES;
+            else if (nt == 32) hasVPS = YES;
+            else if (nt == 33) hasSPS = YES;
+            else if (nt == 34) hasPPS = YES;
+        } else {
+            uint8_t naluType = b0 & 0x1F;
+            if (naluType == 5) hasIDR = YES;
+            else if (naluType == 7) hasSPS = YES;
+            else if (naluType == 8) hasPPS = YES;
+        }
         appendAnnexBStartCode(slices);
         [slices appendBytes:(dataPtr + offset) length:naluLen];
         offset += naluLen;
@@ -185,18 +197,32 @@ static void vtOutputCallback(
     }
 
     NSMutableData *annexB = nil;
-    if (isKeyframe && (!hasSPS || !hasPPS)) {
+    if (isKeyframe && (!hasVPS || !hasSPS || !hasPPS)) {
         CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
         if (fmt != NULL) {
             annexB = [NSMutableData dataWithCapacity:slices.length + 128];
             size_t paramCount = 0;
-            CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, NULL);
-            for (size_t i = 0; i < paramCount; i++) {
-                const uint8_t *ps = NULL;
-                size_t psLen = 0;
-                if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, i, &ps, &psLen, NULL, NULL) == noErr && ps != NULL && psLen > 0) {
-                    appendAnnexBStartCode(annexB);
-                    [annexB appendBytes:ps length:psLen];
+            if (isHEVC) {
+                if (@available(macOS 10.13, *)) {
+                    CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, NULL);
+                    for (size_t i = 0; i < paramCount; i++) {
+                        const uint8_t *ps = NULL;
+                        size_t psLen = 0;
+                        if (CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, i, &ps, &psLen, NULL, NULL) == noErr && ps != NULL && psLen > 0) {
+                            appendAnnexBStartCode(annexB);
+                            [annexB appendBytes:ps length:psLen];
+                        }
+                    }
+                }
+            } else {
+                CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, NULL);
+                for (size_t i = 0; i < paramCount; i++) {
+                    const uint8_t *ps = NULL;
+                    size_t psLen = 0;
+                    if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, i, &ps, &psLen, NULL, NULL) == noErr && ps != NULL && psLen > 0) {
+                        appendAnnexBStartCode(annexB);
+                        [annexB appendBytes:ps length:psLen];
+                    }
                 }
             }
             [annexB appendData:slices];
@@ -208,15 +234,16 @@ static void vtOutputCallback(
 
     uint64_t frameNum = ++capturer.encodedFrames;
     if (frameNum == 1) {
-        NSLog(@"[xdesk-mac] first H.264 frame encoded (%lu bytes, key=%d, idr=%d, sps=%d, pps=%d)",
+        NSLog(@"[xdesk-mac] first %s frame encoded (%lu bytes, key=%d, idr=%d, sps=%d, pps=%d)",
+              isHEVC ? "HEVC" : "H.264",
               (unsigned long)annexB.length, isKeyframe ? 1 : 0, hasIDR ? 1 : 0, hasSPS ? 1 : 0, hasPPS ? 1 : 0);
     }
-    xdeskOnEncodedH264(capturer.handle, (void *)annexB.bytes, (int)annexB.length, isKeyframe ? 1 : 0);
+    xdeskOnEncodedH264(capturer.handle, (void *)annexB.bytes, (int)annexB.length, isKeyframe ? 1 : 0, isHEVC ? 1 : 0);
 }
 
 @implementation XDeskMacCapturer
 
-- (int)startWithDisplayID:(uint32_t)displayID fps:(int)fps bitrateKbps:(int)bitrateKbps chroma444:(BOOL)chroma444 {
+- (int)startWithDisplayID:(uint32_t)displayID fps:(int)fps bitrateKbps:(int)bitrateKbps chroma444:(BOOL)chroma444 useHEVC:(BOOL)useHEVC {
     if (@available(macOS 12.3, *)) {
         __block SCShareableContent *content = nil;
         __block NSError *contentErr = nil;
@@ -276,6 +303,9 @@ static void vtOutputCallback(
             maxLong = 1280;
         } else if (bitrateKbps > 0 && bitrateKbps <= 6000) {
             maxLong = 1920;
+        } else if (bitrateKbps > 0 && bitrateKbps <= 16000) {
+            // Cap Retina 2x capture to 2560px on Balanced to keep Windows DXVA/MFT decoding smooth.
+            maxLong = 2560;
         }
         int longSide = width > height ? width : height;
         if (longSide > maxLong) {
@@ -288,34 +318,69 @@ static void vtOutputCallback(
         height &= ~1;
 
         VTCompressionSessionRef session = NULL;
-        OSStatus vtStatus = VTCompressionSessionCreate(
-            kCFAllocatorDefault,
-            width,
-            height,
-            kCMVideoCodecType_H264,
-            (__bridge CFDictionaryRef)@{(__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES},
-            NULL,
-            NULL,
-            vtOutputCallback,
-            (__bridge void *)self,
-            &session
-        );
+        NSDictionary *encSpec = @{(__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES};
+        BOOL activeHEVC = NO;
+        OSStatus vtStatus = -1;
+        if (useHEVC && !chroma444) {
+            vtStatus = VTCompressionSessionCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                kCMVideoCodecType_HEVC,
+                (__bridge CFDictionaryRef)encSpec,
+                NULL,
+                NULL,
+                vtOutputCallback,
+                (__bridge void *)self,
+                &session
+            );
+            if (vtStatus == noErr && session != NULL) {
+                activeHEVC = YES;
+            } else {
+                session = NULL;
+            }
+        }
+        if (!activeHEVC) {
+            vtStatus = VTCompressionSessionCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                kCMVideoCodecType_H264,
+                (__bridge CFDictionaryRef)encSpec,
+                NULL,
+                NULL,
+                vtOutputCallback,
+                (__bridge void *)self,
+                &session
+            );
+        }
         if (vtStatus != noErr || session == NULL) {
             NSLog(@"[xdesk-mac] VTCompressionSessionCreate failed: %d", (int)vtStatus);
             return -2;
         }
 
+        self.isHEVC = activeHEVC;
         self.vtSession = session;
         VTSessionSetProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
         VTSessionSetProperty(session, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-        BOOL applied444 = NO;
-        if (chroma444) {
-            if (VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, CFSTR("H264_High444Predictive_AutoLevel")) == noErr) {
-                applied444 = YES;
-            }
+        int zeroDelay = 0;
+        CFNumberRef zeroDelayNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &zeroDelay);
+        if (zeroDelayNum != NULL) {
+            VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxFrameDelayCount, zeroDelayNum);
+            CFRelease(zeroDelayNum);
         }
-        if (!applied444) {
-            VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
+        BOOL applied444 = NO;
+        if (activeHEVC) {
+            VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel);
+        } else {
+            if (chroma444) {
+                if (VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, CFSTR("H264_High444Predictive_AutoLevel")) == noErr) {
+                    applied444 = YES;
+                }
+            }
+            if (!applied444) {
+                VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
+            }
         }
         int maxKeyframeInterval = fps * 2;
         CFNumberRef kfNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &maxKeyframeInterval);
@@ -334,6 +399,11 @@ static void vtOutputCallback(
         OSStatus rateStatus = VTSessionSetProperty(session, kVTCompressionPropertyKey_AverageBitRate, brNum);
         CFRelease(brNum);
         if (rateStatus != noErr) { [self stop]; return -6; }
+        // Enforce peak rate cap at startup so VideoToolbox does not burst 40-100Mbps spikes on Retina.
+        int peakBytesPerSec = (avgBitrate / 8) * 3 / 2;
+        double oneSec = 1.0;
+        NSArray *initLimits = @[@(peakBytesPerSec), @(oneSec)];
+        VTSessionSetProperty(session, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFArrayRef)initLimits);
 
         VTCompressionSessionPrepareToEncodeFrames(session);
 
@@ -344,7 +414,7 @@ static void vtOutputCallback(
         cfg.pixelFormat = applied444 ? kCVPixelFormatType_444YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
         cfg.minimumFrameInterval = CMTimeMake(1, fps);
         cfg.showsCursor = NO;
-        cfg.queueDepth = 3;
+        cfg.queueDepth = 6;
         if (@available(macOS 13.0, *)) {
             self.audioEnabled = xdeskAudioWanted(self.handle);
             cfg.capturesAudio = self.audioEnabled;
@@ -622,7 +692,7 @@ const char *xdesk_mac_cursor_shape(void) {
     return "default";
 }
 
-int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int bitrate_kbps, int chroma_444) {
+int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int bitrate_kbps, int chroma_444, int use_hevc) {
     initCapturerRegistry();
     XDeskMacCapturer *capturer = [XDeskMacCapturer new];
     capturer.handle = handle;
@@ -631,7 +701,7 @@ int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int b
     gCapturers[@(handle)] = capturer;
     [gCapturersLock unlock];
 
-    int rc = [capturer startWithDisplayID:display_id fps:fps bitrateKbps:bitrate_kbps chroma444:(chroma_444 != 0)];
+    int rc = [capturer startWithDisplayID:display_id fps:fps bitrateKbps:bitrate_kbps chroma444:(chroma_444 != 0) useHEVC:(use_hevc != 0)];
     if (rc != 0) {
         [gCapturersLock lock];
         [gCapturers removeObjectForKey:@(handle)];
@@ -854,8 +924,6 @@ void xdesk_mac_capture_set_bitrate(uint64_t handle, int bitrate_kbps) {
             double oneSec = 1.0;
             NSArray *limits = @[@(peakBytesPerSec), @(oneSec)];
             VTSessionSetProperty(capturer.vtSession, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFArrayRef)limits);
-            capturer.forceKeyframe = 1;
-            if (capturer.lastImage) [capturer encodeLatestImage];
         });
     }
 }

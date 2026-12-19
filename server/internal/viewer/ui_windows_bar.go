@@ -5,6 +5,7 @@ package viewer
 import (
 	"fmt"
 	"strings"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -182,10 +183,10 @@ func enableWinDarkMenus() {
 	}
 	if h := uxthemeDLL.Handle(); h != 0 {
 		if p135, err := windows.GetProcAddressByOrdinal(windows.Handle(h), 135); err == nil && p135 != 0 {
-			_, _, _ = windows.SyscallN(p135, 2)
+			_, _, _ = syscall.SyscallN(p135, 2)
 		}
 		if p136, err := windows.GetProcAddressByOrdinal(windows.Handle(h), 136); err == nil && p136 != 0 {
-			_, _, _ = windows.SyscallN(p136)
+			_, _, _ = syscall.SyscallN(p136)
 		}
 	}
 }

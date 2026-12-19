@@ -280,6 +280,16 @@ func xdeskViewerOnAudio(on C.int) {
 	}
 }
 
+//export xdeskViewerOnRemoteCursor
+func xdeskViewerOnRemoteCursor(on C.int) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		s.SetRemoteCursor(on != 0)
+	}
+}
+
 func PlayNativePCM(pcm []int16) {
 	if len(pcm) == 0 {
 		C.xdesk_viewer_pcm(nil, 0)
@@ -297,3 +307,15 @@ func xdeskViewerNextDisplay() {
 		go s.CycleDisplay()
 	}
 }
+
+//export xdeskViewerOnDropFile
+func xdeskViewerOnDropFile(path *C.char) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil && path != nil {
+		go s.SendFile(C.GoString(path))
+	}
+}
+
+

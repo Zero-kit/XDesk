@@ -294,6 +294,7 @@ func SampleCursor() CursorSample {
 }
 
 func InjectMouseRelative(dx, dy int) {
+	syncInputDesktop()
 	in := mouseInputStruct{
 		Type: inputMouse,
 		Mi: mouseInput{
@@ -306,6 +307,7 @@ func InjectMouseRelative(dx, dy int) {
 }
 
 func InjectMouseButton(button int, down bool) {
+	syncInputDesktop()
 	var flags uint32
 	var mouseData uint32
 	switch button {
@@ -355,6 +357,7 @@ func InjectMouseButton(button int, down bool) {
 }
 
 func InjectMouseWheel(delta int) {
+	syncInputDesktop()
 	in := mouseInputStruct{
 		Type: inputMouse,
 		Mi: mouseInput{
@@ -380,6 +383,7 @@ func isExtendedVK(vk uint16) bool {
 }
 
 func InjectKey(vk uint16, down bool) {
+	syncInputDesktop()
 	var flags uint32
 	if !down {
 		flags = keyeventfKeyup

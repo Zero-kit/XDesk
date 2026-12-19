@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -36,6 +35,9 @@ var (
 	procGetWindowRect           = user32DLL.NewProc("GetWindowRect")
 	procGetSystemMetrics        = user32DLL.NewProc("GetSystemMetrics")
 	procLoadCursorW             = user32DLL.NewProc("LoadCursorW")
+	procLoadImageW              = user32DLL.NewProc("LoadImageW")
+	procDrawIconEx              = user32DLL.NewProc("DrawIconEx")
+	procSendMessageW            = user32DLL.NewProc("SendMessageW")
 	procSetCursor               = user32DLL.NewProc("SetCursor")
 	procShowCursor              = user32DLL.NewProc("ShowCursor")
 	procClipCursor              = user32DLL.NewProc("ClipCursor")
@@ -58,6 +60,10 @@ var (
 	procEmptyClipboard          = user32DLL.NewProc("EmptyClipboard")
 	procGetClipboardData        = user32DLL.NewProc("GetClipboardData")
 	procSetClipboardData        = user32DLL.NewProc("SetClipboardData")
+	shell32DLL                  = windows.NewLazySystemDLL("shell32.dll")
+	procDragAcceptFiles         = shell32DLL.NewProc("DragAcceptFiles")
+	procDragQueryFileW          = shell32DLL.NewProc("DragQueryFileW")
+	procDragFinish              = shell32DLL.NewProc("DragFinish")
 )
 
 const (
@@ -73,6 +79,8 @@ const (
 	wmClose         = 0x0010
 	wmEraseBkgnd    = 0x0014
 	wmSetCursor     = 0x0020
+	wmGetMinMaxInfo = 0x0024
+	wmSetIcon       = 0x0080
 	wmInput         = 0x00FF
 	wmKeyDown       = 0x0100
 	wmKeyUp         = 0x0101
@@ -90,6 +98,8 @@ const (
 	wmXButtonDown    = 0x020B
 	wmXButtonUp      = 0x020C
 	wmCaptureChanged = 0x0215
+	wmDropFiles      = 0x0233
+	wmDpiChanged     = 0x02E0
 	wmAppUpdateUI    = 0x8001
 	wmAppCursorLock = 0x8002
 	wmAppStop       = 0x8003
@@ -148,6 +158,14 @@ type winPoint struct {
 	X, Y int32
 }
 
+type minMaxInfo struct {
+	PtReserved     winPoint
+	PtMaxSize      winPoint
+	PtMaxPosition  winPoint
+	PtMinTrackSize winPoint
+	PtMaxTrackSize winPoint
+}
+
 type winMsg struct {
 	Hwnd    uintptr
 	Message uint32
@@ -199,6 +217,8 @@ type winUIState struct {
 	renderer     *winRenderer
 	hwnd         uintptr
 	videoHwnd    uintptr
+	iconBig      uintptr
+	iconSm       uintptr
 	barItems     []barItem
 	hoverBarID   int
 	trackingBar  bool
@@ -232,10 +252,7 @@ var (
 	winVidWndProcCB uintptr
 )
 
-func utf16Ptr(s string) *uint16 {
-	p, _ := windows.UTF16PtrFromString(s)
-	return p
-}
+
 
 func EnqueueNativeFrame(annexB []byte, isHEVC bool) {
 	winUI.mu.Lock()
@@ -403,14 +420,21 @@ func RunNativeUI(title string, s *Session) {
 		winVidWndProcCB = syscall.NewCallback(winVideoWndProc)
 	})
 	arrowCursor, _, _ := procLoadCursorW.Call(0, 32512) // IDC_ARROW
+	iconBig, iconSm := loadWinViewerIcons(hInst)
+	winUI.mu.Lock()
+	winUI.iconBig = iconBig
+	winUI.iconSm = iconSm
+	winUI.mu.Unlock()
 
 	wc := wndClassExW{
 		Size:      uint32(unsafe.Sizeof(wndClassExW{})),
 		Style:     0x0003, // CS_HREDRAW | CS_VREDRAW
 		WndProc:   winWndProcCB,
 		Instance:  hInst,
+		Icon:      iconBig,
 		Cursor:    arrowCursor,
 		ClassName: className,
+		IconSm:    iconSm,
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
@@ -436,6 +460,7 @@ func RunNativeUI(title string, s *Session) {
 		posY = 20
 	}
 
+
 	hwnd, _, _ := procCreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(className)),
@@ -446,6 +471,13 @@ func RunNativeUI(title string, s *Session) {
 	)
 	if hwnd == 0 {
 		return
+	}
+	procDragAcceptFiles.Call(hwnd, 1)
+	if iconBig != 0 {
+		procSendMessageW.Call(hwnd, wmSetIcon, 1, iconBig) // ICON_BIG
+	}
+	if iconSm != 0 {
+		procSendMessageW.Call(hwnd, wmSetIcon, 0, iconSm) // ICON_SMALL
 	}
 	enableWinDarkTitleBar(hwnd)
 	// Force WM_NCCALCSIZE before measuring client area for the video child window.
@@ -472,6 +504,7 @@ func RunNativeUI(title string, s *Session) {
 		procDestroyWindow.Call(hwnd)
 		return
 	}
+	procDragAcceptFiles.Call(videoHwnd, 1)
 
 	// Register Raw Input on main window for 1:1 relative mouse in 3D games.
 	rid := rawInputDevice{UsagePage: 0x01, Usage: 0x02, Flags: 0, Target: hwnd}
@@ -511,13 +544,7 @@ func RunNativeUI(title string, s *Session) {
 	s.Close()
 }
 
-func checkMenu(menu uintptr, id uintptr, checked bool) {
-	flag := uintptr(mfUnchecked)
-	if checked {
-		flag = mfChecked
-	}
-	procCheckMenuItem.Call(menu, id, flag)
-}
+
 
 func refreshWinTitleAndBar() {
 	winUI.mu.Lock()
@@ -624,133 +651,7 @@ func toggleWinFullscreen(hwnd uintptr) {
 	layoutWinChildren(hwnd)
 }
 
-func normalizedWinMouse(videoHwnd uintptr, lParam uintptr) (float64, float64) {
-	var rc winRect
-	procGetClientRect.Call(videoHwnd, uintptr(unsafe.Pointer(&rc)))
-	cw := float64(rc.Right - rc.Left)
-	ch := float64(rc.Bottom - rc.Top)
-	if cw <= 0 || ch <= 0 {
-		return 0.5, 0.5
-	}
-	mx := float64(int16(lParam & 0xffff))
-	my := float64(int16((lParam >> 16) & 0xffff))
 
-	vx, vy, vw, vh := 0.0, 0.0, cw, ch
-	winUI.mu.Lock()
-	r := winUI.renderer
-	winUI.mu.Unlock()
-	if r != nil {
-		rawW := float64(r.videoW.Load())
-		rawH := float64(r.videoH.Load())
-		rot := int(r.rotation.Load())
-		if rot == 90 || rot == 270 {
-			rawW, rawH = rawH, rawW
-		}
-		if rawW > 0 && rawH > 0 {
-			viewRatio := cw / ch
-			vidRatio := rawW / rawH
-			if viewRatio > vidRatio {
-				vw = ch * vidRatio
-				vx = (cw - vw) * 0.5
-			} else {
-				vh = cw / vidRatio
-				vy = (ch - vh) * 0.5
-			}
-		}
-	}
-	nx := (mx - vx) / vw
-	ny := (my - vy) / vh
-	if nx < 0 {
-		nx = 0
-	} else if nx > 1 {
-		nx = 1
-	}
-	if ny < 0 {
-		ny = 0
-	} else if ny > 1 {
-		ny = 1
-	}
-	return nx, ny
-}
-
-func cursorIDForShape(shape string) uintptr {
-	switch shape {
-	case "pointer":
-		return 32649 // IDC_HAND
-	case "text":
-		return 32513 // IDC_IBEAM
-	case "crosshair":
-		return 32515 // IDC_CROSS
-	case "ew-resize", "col-resize":
-		return 32644 // IDC_SIZEWE
-	case "ns-resize", "row-resize":
-		return 32645 // IDC_SIZENS
-	case "nwse-resize":
-		return 32642 // IDC_SIZENWSE
-	case "nesw-resize":
-		return 32643 // IDC_SIZENESW
-	case "wait":
-		return 32514 // IDC_WAIT
-	case "grab", "grabbing", "move", "all-scroll":
-		return 32646 // IDC_SIZEALL
-	case "not-allowed":
-		return 32648 // IDC_NO
-	default:
-		return 32512 // IDC_ARROW
-	}
-}
-
-func readWinClipboardText() string {
-	r, _, _ := procOpenClipboard.Call(0)
-	if r == 0 {
-		return ""
-	}
-	defer procCloseClipboard.Call()
-	h, _, _ := procGetClipboardData.Call(cfUnicodeText)
-	if h == 0 {
-		return ""
-	}
-	ptr, _, _ := procGlobalLock.Call(h)
-	if ptr == 0 {
-		return ""
-	}
-	defer procGlobalUnlock.Call(h)
-	return windows.UTF16PtrToString((*uint16)(unsafe.Pointer(ptr)))
-}
-
-func writeWinClipboardText(text string) {
-	u16 := utf16.Encode([]rune(text))
-	u16 = append(u16, 0)
-	bytesLen := uintptr(len(u16) * 2)
-
-	winUI.mu.Lock()
-	owner := winUI.hwnd
-	winUI.mu.Unlock()
-	r, _, _ := procOpenClipboard.Call(owner)
-	if r == 0 {
-		return
-	}
-	defer procCloseClipboard.Call()
-	procEmptyClipboard.Call()
-
-	h, _, _ := procGlobalAlloc.Call(gmemMoveable, bytesLen)
-	if h == 0 {
-		return
-	}
-	ptr, _, _ := procGlobalLock.Call(h)
-	if ptr == 0 {
-		return
-	}
-	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(u16))
-	copy(dst, u16)
-	procGlobalUnlock.Call(h)
-	procSetClipboardData.Call(cfUnicodeText, h)
-}
-
-func keyDown(vk uintptr) bool {
-	st, _, _ := procGetKeyState.Call(vk)
-	return (uint16(st) & 0x8000) != 0
-}
 
 func handleWinCommand(hwnd uintptr, id uintptr) {
 	winUI.mu.Lock()
@@ -913,6 +814,9 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			go s.ResetInput()
 		}
 		return 0
+	case wmDropFiles:
+		handleWinDropFiles(wParam, s)
+		return 0
 	case wmMouseWheel:
 		if s != nil {
 			delta := int(int16((wParam >> 16) & 0xffff))
@@ -947,6 +851,27 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		return 0
 	case wmCommand:
 		handleWinCommand(hwnd, wParam&0xffff)
+		return 0
+	case wmGetMinMaxInfo:
+		if lParam != 0 {
+			mmi := (*minMaxInfo)(unsafe.Pointer(lParam))
+			dpi := winDPI(hwnd)
+			mmi.PtMinTrackSize.X = scaleDPI(760, dpi)
+			mmi.PtMinTrackSize.Y = scaleDPI(460, dpi)
+			return 0
+		}
+	case wmDpiChanged:
+		if lParam != 0 {
+			rc := (*winRect)(unsafe.Pointer(lParam))
+			procSetWindowPos.Call(
+				hwnd, 0,
+				uintptr(rc.Left), uintptr(rc.Top),
+				uintptr(rc.Right-rc.Left), uintptr(rc.Bottom-rc.Top),
+				0x0004|0x0010, // SWP_NOZORDER | SWP_NOACTIVATE
+			)
+		}
+		layoutWinChildren(hwnd)
+		refreshWinTitleAndBar()
 		return 0
 	case wmNCCalcSize:
 		winUI.mu.Lock()
@@ -1123,6 +1048,9 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 			s.SendKey(vk, false)
 		}
 		return 0
+	case wmDropFiles:
+		handleWinDropFiles(wParam, s)
+		return 0
 	case wmClose:
 		applyWinCursorLock(hwnd, false)
 		procDestroyWindow.Call(hwnd)
@@ -1135,3 +1063,5 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
 	return ret
 }
+
+

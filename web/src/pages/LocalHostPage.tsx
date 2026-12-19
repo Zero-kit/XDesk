@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { ClipboardCopy, ExternalLink, FolderOpen, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
+import { ClipboardCopy, FolderOpen } from "lucide-react";
+import {
+  MacLocalSignStatus,
+  MacPermissions,
+  MacPermissionsCard,
+} from "../components/host/MacPermissionsCard";
 import { Card, SegmentedControl, SettingRow, Switch } from "../components/ui";
-import { getServerBaseUrl, invokeTauri } from "../lib/platform";
+import { getServerBaseUrl, invokeTauri, invokeTauriStrict } from "../lib/platform";
 import { LocalHostConfig } from "../lib/prefs";
 import { APP_VERSION } from "../lib/updater";
 
@@ -10,21 +15,35 @@ interface LocalHostPageProps {
   onChange: (next: LocalHostConfig) => void;
 }
 
-interface MacPermissions {
+interface WinServiceStatus {
   supported: boolean;
-  screen_recording: boolean;
-  accessibility: boolean;
+  installed: boolean;
+  running: boolean;
 }
 
 export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
   const windowsHost = /windows/i.test(navigator.userAgent);
   const [perms, setPerms] = useState<MacPermissions | null>(null);
+  const [signStatus, setSignStatus] = useState<MacLocalSignStatus | null>(null);
+  const [winSvc, setWinSvc] = useState<WinServiceStatus | null>(null);
+  const [svcBusy, setSvcBusy] = useState(false);
+  const [svcMsg, setSvcMsg] = useState("");
   const [diagMsg, setDiagMsg] = useState("");
 
   const refreshPerms = useCallback(async () => {
-    const res = await invokeTauri<MacPermissions>("get_macos_permissions");
-    if (res) {
-      setPerms(res);
+    const [permRes, signRes, svcRes] = await Promise.all([
+      invokeTauri<MacPermissions>("get_macos_permissions"),
+      invokeTauri<MacLocalSignStatus>("get_macos_local_sign_status"),
+      invokeTauri<WinServiceStatus>("get_windows_service_status"),
+    ]);
+    if (permRes) {
+      setPerms(permRes);
+    }
+    if (signRes) {
+      setSignStatus(signRes);
+    }
+    if (svcRes) {
+      setWinSvc(svcRes);
     }
   }, []);
 
@@ -44,8 +63,25 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
     }
   };
 
-  const openSettings = async (kind: "screen" | "accessibility") => {
-    await invokeTauri("open_macos_privacy_settings", { kind });
+  const handleToggleWinService = async (install: boolean) => {
+    if (svcBusy) return;
+    setSvcBusy(true);
+    setSvcMsg(install ? "正在安装并启动 Windows 系统服务…" : "正在停止并卸载 Windows 系统服务…");
+    try {
+      const next = await invokeTauriStrict<WinServiceStatus>(
+        install ? "install_windows_service" : "uninstall_windows_service",
+      );
+      setWinSvc(next);
+      setSvcMsg(
+        install
+          ? "已启用 Windows 系统服务模式，现支持远程操作 UAC 弹窗与锁屏界面。"
+          : "已卸载系统服务，已切回普通后台托管模式。",
+      );
+    } catch (err) {
+      setSvcMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSvcBusy(false);
+    }
   };
 
   const update = <K extends keyof LocalHostConfig>(key: K, val: LocalHostConfig[K]) => {
@@ -60,116 +96,16 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
     }
   };
 
-  const allPermsReady = perms ? perms.screen_recording && perms.accessibility : true;
-
   return (
     <div className="max-w-[920px] mx-auto flex flex-col gap-4">
       {perms?.supported && (
-        <Card className="flex flex-col gap-4">
-          <header className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-[15px] font-semibold">macOS 系统权限</h2>
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${
-                    allPermsReady
-                      ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                      : "bg-warning-surface border-warning-border text-warning-text dark:bg-warning/15 dark:border-warning/30 dark:text-warning"
-                  }`}
-                >
-                  {allPermsReady ? (
-                    <ShieldCheck className="w-3 h-3" />
-                  ) : (
-                    <ShieldAlert className="w-3 h-3" />
-                  )}
-                  {allPermsReady ? "权限完整" : "缺少受控权限"}
-                </span>
-              </div>
-              <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text mt-0.5">
-                本机作为被控端采集屏幕并接收键鼠操作前，需授权屏幕录制与辅助功能
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void refreshPerms()}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-light-border dark:border-dark-border text-[12px] font-medium hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              刷新状态
-            </button>
-          </header>
-
-          <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
-            <SettingRow
-              title="屏幕录制（Screen Recording）"
-              description="允许 ScreenCaptureKit 捕获桌面画面并硬件编码推流"
-              control={
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`px-2 py-0.5 rounded text-[11px] font-medium ${
-                      perms.screen_recording
-                        ? "bg-emerald-surface text-emerald-text border border-emerald-border dark:bg-online/15 dark:border-online/30 dark:text-online"
-                        : "bg-error-surface text-error-text border border-error-border dark:bg-hud-danger-bg dark:text-hud-danger dark:border-hud-danger/30"
-                    }`}
-                  >
-                    {perms.screen_recording ? "已授权" : "未授权"}
-                  </span>
-                  {!perms.screen_recording && (
-                    <button
-                      type="button"
-                      onClick={() => void requestPerm("screen")}
-                      className="px-2.5 py-1 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12px] font-medium hover:opacity-90"
-                    >
-                      请求授权
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void openSettings("screen")}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                    系统设置
-                  </button>
-                </div>
-              }
-            />
-            <SettingRow
-              title="辅助功能（Accessibility）"
-              description="允许将控制端的鼠标移动、点击与键盘按键注入本机"
-              control={
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`px-2 py-0.5 rounded text-[11px] font-medium ${
-                      perms.accessibility
-                        ? "bg-emerald-surface text-emerald-text border border-emerald-border dark:bg-online/15 dark:border-online/30 dark:text-online"
-                        : "bg-error-surface text-error-text border border-error-border dark:bg-hud-danger-bg dark:text-hud-danger dark:border-hud-danger/30"
-                    }`}
-                  >
-                    {perms.accessibility ? "已授权" : "未授权"}
-                  </span>
-                  {!perms.accessibility && (
-                    <button
-                      type="button"
-                      onClick={() => void requestPerm("accessibility")}
-                      className="px-2.5 py-1 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12px] font-medium hover:opacity-90"
-                    >
-                      请求授权
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void openSettings("accessibility")}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                    系统设置
-                  </button>
-                </div>
-              }
-            />
-          </div>
-        </Card>
+        <MacPermissionsCard
+          perms={perms}
+          signStatus={signStatus}
+          onRefresh={() => void refreshPerms()}
+          onRequestPerm={(kind) => void requestPerm(kind)}
+          onSignStatusChange={setSignStatus}
+        />
       )}
 
       {/* Card 1: 被控安全与无人值守 */}
@@ -232,7 +168,39 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
               />
             }
           />
+          {winSvc?.supported && (
+            <SettingRow
+              title="Windows 系统服务模式（支持 UAC 与锁屏操作）"
+              description="以 LocalSystem 服务托管被控端，支持远程直接操作 UAC 管理员弹窗、锁屏输入密码与发送 Ctrl+Alt+Del"
+              control={
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium ${
+                      winSvc.running
+                        ? "bg-emerald-surface text-emerald-text border border-emerald-border dark:bg-online/15 dark:border-online/30 dark:text-online"
+                        : "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text border border-light-border dark:border-dark-border"
+                    }`}
+                  >
+                    {winSvc.running ? "服务运行中" : winSvc.installed ? "已安装" : "未安装"}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={svcBusy}
+                    onClick={() => void handleToggleWinService(!winSvc.installed)}
+                    className="px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] font-medium hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle disabled:opacity-50"
+                  >
+                    {svcBusy ? "处理中…" : winSvc.installed ? "卸载服务" : "安装系统服务"}
+                  </button>
+                </div>
+              }
+            />
+          )}
         </div>
+        {svcMsg && (
+          <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text animate-panel-enter">
+            {svcMsg}
+          </p>
+        )}
       </Card>
 
       {/* Card 2: 显示与隐私 */}
@@ -347,7 +315,7 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
           <div>
             <h2 className="text-[15px] font-semibold">日志与故障诊断</h2>
             <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
-              遇到黑屏、硬编回退或权限异常时，可快速查看 host.log 或复制诊断摘要
+              遇到黑屏、硬编回退或权限异常时，可快速查看 host.log / viewer.log 或复制完整诊断摘要
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -370,9 +338,10 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
               type="button"
               onClick={() => {
                 void (async () => {
-                  const [devInfo, recentLog] = await Promise.all([
+                  const [devInfo, recentHostLog, recentViewerLog] = await Promise.all([
                     invokeTauri<{ hostname: string; os: string; arch: string }>("get_device_info"),
                     invokeTauri<string>("read_recent_host_log", { maxLines: 60 }),
+                    invokeTauri<string>("read_recent_viewer_log", { maxLines: 60 }),
                   ]);
                   const report = [
                     `XDesk v${APP_VERSION}`,
@@ -380,13 +349,15 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                     `Host: ${devInfo ? `${devInfo.hostname} (${devInfo.os}/${devInfo.arch})` : navigator.userAgent}`,
                     `Config: encoder=${config.encoder}, allow_remote=${config.allow_remote_control}, virtual_display=${config.virtual_display}`,
                     "--- host.log (tail 60) ---",
-                    recentLog || "(empty)",
+                    recentHostLog || "(empty)",
+                    "--- viewer.log (tail 60) ---",
+                    recentViewerLog || "(empty)",
                   ].join("\n");
                   try {
                     await navigator.clipboard.writeText(report);
-                    setDiagMsg("已复制诊断信息到剪贴板");
+                    setDiagMsg("已复制 host.log + viewer.log 诊断信息到剪贴板");
                   } catch {
-                    setDiagMsg("复制失败，请点击「打开日志目录」直接查看 host.log");
+                    setDiagMsg("复制失败，请点击「打开日志目录」直接查看日志文件");
                   }
                   window.setTimeout(() => setDiagMsg(""), 3000);
                 })();

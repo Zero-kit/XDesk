@@ -378,8 +378,18 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			InjectKey(m, false)
 		}
 		switch pkt.Combo {
-		case "Ctrl+Alt+Del", "Ctrl+Shift+Esc":
-			// Ctrl + Shift + Esc opens Task Manager safely on user-mode Windows hosts.
+		case "Ctrl+Alt+Del":
+			if hostagentSendCAD := SendCtrlAltDel(); hostagentSendCAD {
+				return
+			}
+			// Fall back to Ctrl + Shift + Esc (Task Manager) on user-mode Windows hosts.
+			InjectKey(0x11, true)
+			InjectKey(0x10, true)
+			InjectKey(0x1B, true)
+			InjectKey(0x1B, false)
+			InjectKey(0x10, false)
+			InjectKey(0x11, false)
+		case "Ctrl+Shift+Esc":
 			InjectKey(0x11, true)
 			InjectKey(0x10, true)
 			InjectKey(0x1B, true)

@@ -1,3 +1,4 @@
+use serde::Serialize;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -8,9 +9,32 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+#[derive(Debug, Clone, Serialize)]
+pub struct WinServiceStatus {
+    pub supported: bool,
+    pub installed: bool,
+    pub running: bool,
+}
+
+#[derive(Clone)]
+#[allow(dead_code)]
+struct HostLaunchParams {
+    server_url: String,
+    token: String,
+    device_id: String,
+    device_name: String,
+    lock_on_disconnect: bool,
+    virtual_display: bool,
+    virtual_display_res: String,
+    privacy_screen: bool,
+    encoder: String,
+    resource_dir: Option<PathBuf>,
+}
+
 #[derive(Default)]
 pub struct HostProcessManager {
     child: Mutex<Option<Child>>,
+    last_params: Mutex<Option<HostLaunchParams>>,
 }
 
 impl HostProcessManager {
@@ -118,6 +142,137 @@ impl HostProcessManager {
         }
     }
 
+    pub fn query_windows_service_status() -> WinServiceStatus {
+        #[cfg(target_os = "windows")]
+        {
+            let out = Command::new("sc")
+                .args(["query", "XDeskHostService"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            match out {
+                Ok(o) if o.status.success() => {
+                    let text = String::from_utf8_lossy(&o.stdout).to_ascii_uppercase();
+                    let running = text.contains("RUNNING");
+                    WinServiceStatus {
+                        supported: true,
+                        installed: true,
+                        running,
+                    }
+                }
+                _ => WinServiceStatus {
+                    supported: true,
+                    installed: false,
+                    running: false,
+                },
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            WinServiceStatus {
+                supported: false,
+                installed: false,
+                running: false,
+            }
+        }
+    }
+
+    pub fn install_windows_service(&self) -> Result<WinServiceStatus, String> {
+        #[cfg(not(target_os = "windows"))]
+        {
+            Err("仅 Windows 支持系统服务模式".to_string())
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let params = self
+                .last_params
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .ok_or_else(|| "请先登录并开启「允许同账号控制本设备」后再安装系统服务".to_string())?;
+            let bin = Self::resolve_binary(params.resource_dir.clone())
+                .ok_or_else(|| "未找到 xdesk-host.exe".to_string())?;
+
+            self.stop();
+            Self::kill_stale_pid();
+
+            let mut cmd = Command::new(bin);
+            cmd.arg("-service-install")
+                .arg("-server")
+                .arg(&params.server_url)
+                .arg("-token")
+                .arg(&params.token)
+                .arg("-id")
+                .arg(&params.device_id)
+                .arg("-name")
+                .arg(&params.device_name)
+                .creation_flags(CREATE_NO_WINDOW);
+            if params.lock_on_disconnect {
+                cmd.arg("-lock-on-disconnect");
+            }
+            if params.privacy_screen {
+                cmd.arg("-privacy-screen");
+            }
+            let out = cmd.output().map_err(|e| format!("启动服务安装失败: {e}"))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let detail = if !err.is_empty() { err } else { stdout };
+                return Err(if detail.is_empty() {
+                    "安装 Windows 服务失败（请以管理员权限运行 XDesk）".to_string()
+                } else {
+                    detail
+                });
+            }
+            Ok(Self::query_windows_service_status())
+        }
+    }
+
+    pub fn uninstall_windows_service(&self) -> Result<WinServiceStatus, String> {
+        #[cfg(not(target_os = "windows"))]
+        {
+            Err("仅 Windows 支持系统服务模式".to_string())
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let res_dir = self
+                .last_params
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().and_then(|p| p.resource_dir.clone()));
+            let bin = Self::resolve_binary(res_dir)
+                .ok_or_else(|| "未找到 xdesk-host.exe".to_string())?;
+            let out = Command::new(bin)
+                .arg("-service-uninstall")
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("卸载服务失败: {e}"))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(if err.is_empty() {
+                    "卸载 Windows 服务失败（请以管理员权限运行 XDesk）".to_string()
+                } else {
+                    err
+                });
+            }
+            let status = Self::query_windows_service_status();
+            if let Some(params) = self.last_params.lock().ok().and_then(|g| g.clone()) {
+                let _ = self.start(
+                    &params.server_url,
+                    &params.token,
+                    &params.device_id,
+                    &params.device_name,
+                    params.lock_on_disconnect,
+                    params.virtual_display,
+                    &params.virtual_display_res,
+                    params.privacy_screen,
+                    &params.encoder,
+                    params.resource_dir,
+                );
+            }
+            Ok(status)
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn start(
         &self,
@@ -132,6 +287,25 @@ impl HostProcessManager {
         encoder: &str,
         resource_dir: Option<PathBuf>,
     ) -> Result<bool, String> {
+        if let Ok(mut guard) = self.last_params.lock() {
+            *guard = Some(HostLaunchParams {
+                server_url: server_url.to_string(),
+                token: token.to_string(),
+                device_id: device_id.to_string(),
+                device_name: device_name.to_string(),
+                lock_on_disconnect,
+                virtual_display,
+                virtual_display_res: virtual_display_res.to_string(),
+                privacy_screen,
+                encoder: encoder.to_string(),
+                resource_dir: resource_dir.clone(),
+            });
+        }
+        #[cfg(target_os = "windows")]
+        if Self::query_windows_service_status().running {
+            self.stop();
+            return Ok(true);
+        }
         self.stop();
         Self::kill_stale_pid();
 

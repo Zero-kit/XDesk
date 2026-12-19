@@ -1,3 +1,5 @@
+//go:build darwin && cgo
+
 #import "ui_darwin_internal.h"
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>

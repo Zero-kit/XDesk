@@ -1,3 +1,5 @@
+//go:build darwin && cgo
+
 #import "ui_darwin.h"
 #import "ui_darwin_internal.h"
 

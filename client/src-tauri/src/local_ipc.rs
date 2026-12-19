@@ -156,15 +156,15 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
                 );
                 return;
             };
-            let target_url = req.url;
-            #[cfg(target_os = "windows")]
-            if !target_url.contains("frameless=") {
-                if target_url.contains('?') {
-                    target_url.push_str("&frameless=1");
+            let target_url = if cfg!(target_os = "windows") && !req.url.contains("frameless=") {
+                if req.url.contains('?') {
+                    format!("{}&frameless=1", req.url)
                 } else {
-                    target_url.push_str("?frameless=1");
+                    format!("{}?frameless=1", req.url)
                 }
-            }
+            } else {
+                req.url
+            };
             let Ok(parsed) = tauri::Url::parse(&target_url) else {
                 write_response(
                     &mut stream,

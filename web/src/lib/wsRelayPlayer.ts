@@ -113,6 +113,7 @@ export class WSRelayPlayer {
   private videoDecoder: VideoDecoder | null = null;
   private configuredCodec = "";
   private gotKeyframe = false;
+  private lastKeyframeReqAt = 0;
   private firstFrameFired = false;
   private unsupportedNotified = false;
   private closed = false;
@@ -445,6 +446,12 @@ export class WSRelayPlayer {
     if (!dec) return;
 
     if (!isKey && dec.decodeQueueSize > 3) {
+      this.gotKeyframe = false;
+      const now = performance.now();
+      if (now - this.lastKeyframeReqAt >= 350) {
+        this.lastKeyframeReqAt = now;
+        this.sendCtrl(JSON.stringify({ type: "keyframe.req" }));
+      }
       return;
     }
 

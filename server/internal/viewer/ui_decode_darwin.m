@@ -72,8 +72,12 @@ static void xdeskVTDecodeCallback(
     }
 }
 
+static volatile int32_t gPendingDecodeCount = 0;
+
 - (void)enqueueAnnexB:(NSData *)data isHEVC:(BOOL)isHEVC {
+    __sync_add_and_fetch(&gPendingDecodeCount, 1);
     dispatch_async(self.decodeQueue, ^{
+        int32_t queuedBehind = __sync_sub_and_fetch(&gPendingDecodeCount, 1);
         const uint8_t *bytes = (const uint8_t *)data.bytes;
         NSUInteger len = data.length;
         if (!bytes || len < 4) return;
@@ -196,6 +200,16 @@ static void xdeskVTDecodeCallback(
         }
         if (!self.formatDesc || !self.vtSession || vcls.count == 0) return;
 
+        // Drop stale non-IDR frames when 3+ newer frames are already queued behind us.
+        if (!hasIDR && queuedBehind >= 3) {
+            self.awaitingIDR = YES;
+            CFTimeInterval now = CACurrentMediaTime();
+            if (now - self.lastKeyframeReqTime >= 0.35) {
+                self.lastKeyframeReqTime = now;
+                xdeskViewerOnRequestKeyframe();
+            }
+            return;
+        }
         if (self.awaitingIDR) {
             if (!hasIDR) {
                 CFTimeInterval now = CACurrentMediaTime();

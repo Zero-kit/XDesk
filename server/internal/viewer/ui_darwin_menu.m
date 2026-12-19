@@ -17,6 +17,12 @@
     s.isSeparator = YES;
     return s;
 }
++ (instancetype)header:(NSString *)title {
+    XDeskMenuItemSpec *s = [XDeskMenuItemSpec new];
+    s.isHeader = YES;
+    s.title = title ?: @"";
+    return s;
+}
 @end
 
 @interface XDeskShadcnMenuRow : NSView
@@ -156,12 +162,15 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
 
     BOOL dark = isDarkAppearance();
     CGFloat pad = 5.0;
-    CGFloat rowH = 26.0;
-    CGFloat sepH = 9.0;
-    CGFloat menuW = 240.0;
+    CGFloat rowH = 24.0;
+    CGFloat hdrH = 19.0;
+    CGFloat sepH = 7.0;
+    CGFloat menuW = 246.0;
     CGFloat totalH = pad * 2.0;
     for (XDeskMenuItemSpec *sp in items) {
-        totalH += sp.isSeparator ? sepH : rowH;
+        if (sp.isSeparator) totalH += sepH;
+        else if (sp.isHeader) totalH += hdrH;
+        else totalH += rowH;
     }
 
     NSRect anchorInWin = [anchorView convertRect:anchorView.bounds toView:nil];
@@ -214,6 +223,17 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
             line.layer.backgroundColor = sc;
             CGColorRelease(sc);
             [box addSubview:line];
+            continue;
+        }
+        if (sp.isHeader) {
+            curY -= hdrH;
+            NSTextField *hdr = [NSTextField labelWithString:sp.title ?: @""];
+            hdr.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightSemibold];
+            hdr.textColor = dark
+                ? [NSColor colorWithSRGBRed:0.443 green:0.443 blue:0.478 alpha:1.0]
+                : [NSColor colorWithSRGBRed:0.443 green:0.443 blue:0.478 alpha:1.0];
+            hdr.frame = NSMakeRect(pad + 8.0, curY + 3.0, menuW - pad * 2.0 - 16.0, 14.0);
+            [box addSubview:hdr];
             continue;
         }
         curY -= rowH;

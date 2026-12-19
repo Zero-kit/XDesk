@@ -129,9 +129,27 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     routeType: "",
     remoteIP: "",
   });
+  const [fpsHistory, setFpsHistory] = useState<number[]>([]);
+  const statsFpsRef = useRef<number | null>(null);
+  statsFpsRef.current = stats.fps;
+  useEffect(() => {
+    if (connState !== "connected") return;
+    const timer = window.setInterval(() => {
+      const cur = statsFpsRef.current;
+      if (cur === null) return;
+      const v = Math.max(0, Math.round(cur));
+      setFpsHistory((prev) => {
+        const next = [...prev, v];
+        return next.length > 30 ? next.slice(next.length - 30) : next;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [connState]);
   const resetReportedState = () => {
     setRates({});
     setStats({ rttMs: null, fps: null, videoKbps: null, codec: "", routeType: "", remoteIP: "" });
+    setFpsHistory([]);
+    setPrivacyBlackout(false);
     setApplied(null);
     setHostPipeline("");
     setActiveDisplayId(null);
@@ -300,7 +318,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     const next = !privacyBlackout;
     setPrivacyBlackout(next);
     sendCtrl(JSON.stringify({ type: "privacy.toggle", enabled: next }));
-    showToast(next ? "已开启远端隐私黑屏与键鼠锁定" : "已关闭远端隐私黑屏");
+    showToast(next ? "已开启远端隐私黑屏（物理屏幕已黑，远程操控正常）" : "已关闭远端隐私黑屏");
   };
 
   const executePowerAction = (action: "lock" | "sleep" | "restart" | "shutdown") => {
@@ -324,17 +342,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     window.open(url.toString(), "_blank", "noopener,noreferrer");
   };
 
-  const handleMatchResolution = () => {
-    const dpr = window.devicePixelRatio || 1;
-    const width = Math.round(window.screen.width * dpr);
-    const height = Math.round(window.screen.height * dpr);
-    sendCtrl(JSON.stringify({ type: "display.match_resolution", width, height }));
-    showToast(`正在匹配远端分辨率至 ${width}×${height}…`);
-  };
 
-  const handleRestoreResolution = () => {
-    sendCtrl(JSON.stringify({ type: "display.restore_resolution" }));
-  };
 
   const {
     applyPointerLock,
@@ -649,8 +657,6 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         onOpenFileBrowser={handleOpenFileBrowser}
         onPowerAction={handlePowerAction}
         onOpenDisplayWindow={handleOpenDisplayWindow}
-        onMatchResolution={handleMatchResolution}
-        onRestoreResolution={handleRestoreResolution}
         applied={applied}
         onQualityChange={handleQualityChange}
         onFpsCapChange={handleFpsCapChange}
@@ -666,6 +672,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
           onToggleExpanded={() => setMetricsExpanded((v) => !v)}
           transportMode={transportMode}
           stats={stats}
+          fpsHistory={fpsHistory}
+          fpsCap={applied?.fps ?? prefs.fpsCap}
           mediaBytes={mediaBytes.current}
           rates={rates}
           audioOn={audioOn}

@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux && (!darwin || !cgo)
 
 package hostagent
 
@@ -27,18 +27,11 @@ func SetPrivacyBlackout(on bool) {
 		return
 	}
 	privacyActive = on
-	switch runtime.GOOS {
-	case "darwin":
+	if runtime.GOOS == "darwin" {
 		if on {
 			_ = exec.Command("pmset", "displaysleepnow").Start()
 		} else {
 			_ = exec.Command("caffeinate", "-u", "-t", "1").Start()
-		}
-	case "linux":
-		if on {
-			_ = exec.Command("xset", "dpms", "force", "off").Start()
-		} else {
-			_ = exec.Command("xset", "dpms", "force", "on").Start()
 		}
 	}
 }

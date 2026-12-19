@@ -26,6 +26,7 @@ type Config struct {
 	ABREnabled          bool
 	CmdCtrlSwap         bool
 	TransportMode       string
+	Theme               string
 	ServerURL           string
 	Token               string
 	DeviceID            string
@@ -88,9 +89,14 @@ type Session struct {
 	remoteIP      string
 	activeCodec   string
 	hostRates     string
-	pipeline      string
-	rtt           string
+	pipeline         string
+	rtt              string
 	lastRTTMs        int64
+	lastFPS          int
+	lastBitrateKbps  int
+	lastModeLabel    string
+	fpsHistory       []int
+	rttHistory       []int
 	pingAt           time.Time
 	wsRelaySince     time.Time
 	lastDirectProbe  time.Time

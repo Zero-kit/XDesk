@@ -86,6 +86,7 @@
 @property (nonatomic, strong) NSMutableArray<NSButton *> *qualityButtons;
 @property (nonatomic, strong) NSMutableArray<NSButton *> *fpsButtons;
 @property (nonatomic, strong) NSButton *soundButton;
+@property (nonatomic, strong) NSButton *fullscreenButton;
 @property (nonatomic, strong) NSMutableArray<NSButton *> *actionButtons;
 @property (nonatomic, strong) NSButton *disconnectButton;
 @property (nonatomic, strong) XDeskPassthroughBox *statusBanner;
@@ -101,8 +102,7 @@
 @property (nonatomic, strong) NSMenuItem *privacyMenuItem;
 @property (nonatomic, assign) BOOL cmdCtrlSwapMode;
 @property (nonatomic, strong) NSMenuItem *cmdCtrlSwapMenuItem;
-@property (nonatomic, strong) XDeskPassthroughBox *metricsOverlay;
-@property (nonatomic, strong) NSTextField *metricsLabel;
+@property (nonatomic, strong) XDeskMetricsCardView *metricsOverlay;
 @property (nonatomic, strong) NSWindow *fileManagerWindow;
 @property (nonatomic, strong) WKWebView *fileManagerWebView;
 @end
@@ -222,6 +222,11 @@
     NSRect f = self.leftGroup.frame;
     f.origin.x = 16.0;
     self.leftGroup.frame = f;
+    if (self.fullscreenButton) {
+        self.fullscreenButton.title = @"退出全屏";
+        [self applyTitleBarTheme];
+    }
+    xdeskViewerNotifyStatus((char *)"已进入全屏 · 按 ⌃⌘F 或移至顶部退出");
     [self layoutHudPill];
 }
 
@@ -229,6 +234,10 @@
     NSRect f = self.leftGroup.frame;
     f.origin.x = 78.0;
     self.leftGroup.frame = f;
+    if (self.fullscreenButton) {
+        self.fullscreenButton.title = @"全屏";
+        [self applyTitleBarTheme];
+    }
     [self layoutHudPill];
 }
 
@@ -255,13 +264,24 @@
 - (void)windowDidDeminiaturize:(NSNotification *)notification {
     xdeskViewerHidden(0);
 }
+- (void)saveCurrentWindowGeometry {
+    if (!self.window) return;
+    BOOL isFS = (self.window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    if (isFS) return;
+    NSRect f = self.window.frame;
+    if (f.size.width >= 760 && f.size.height >= 460) {
+        xdeskViewerSaveWindowState((int)llround(f.origin.x), (int)llround(f.origin.y), (int)llround(f.size.width), (int)llround(f.size.height), self.window.isZoomed ? 1 : 0);
+    }
+}
 - (void)windowWillClose:(NSNotification *)notification {
+    [self saveCurrentWindowGeometry];
     xdeskDismissShadcnMenu();
     [self.videoView setCursorLockState:NO];
     xdeskViewerOnWindowClosed();
     [NSApp terminate:nil];
 }
 - (void)disconnectAndClose:(id)sender {
+    [self saveCurrentWindowGeometry];
     [self.videoView setCursorLockState:NO];
     xdeskViewerOnWindowClosed();
     [NSApp terminate:nil];
@@ -456,25 +476,26 @@
     BOOL remoteCur = self.videoView ? self.videoView.remoteCursorMode : NO;
     BOOL metricsOn = self.metricsOverlay ? !self.metricsOverlay.hidden : NO;
     NSArray<XDeskMenuItemSpec *> *items = @[
+        [XDeskMenuItemSpec header:@"常用快捷键"],
         [XDeskMenuItemSpec itemWithTitle:@"发送 Ctrl+Alt+Del" hint:nil checked:NO danger:NO handler:^{ [weakSelf sendCtrlAltDel:nil]; }],
         [XDeskMenuItemSpec itemWithTitle:@"任务管理器" hint:@"Ctrl+Shift+Esc" checked:NO danger:NO handler:^{ [weakSelf sendCtrlShiftEsc:nil]; }],
         [XDeskMenuItemSpec itemWithTitle:@"显示桌面" hint:@"Win+D" checked:NO danger:NO handler:^{ [weakSelf sendWinD:nil]; }],
         [XDeskMenuItemSpec itemWithTitle:@"切换窗口" hint:@"Alt+Tab" checked:NO danger:NO handler:^{ [weakSelf sendAltTab:nil]; }],
         [XDeskMenuItemSpec separator],
-        [XDeskMenuItemSpec itemWithTitle:@"锁定/解锁鼠标" hint:@"⌃⌥L" checked:locked danger:NO handler:^{ [weakSelf toggleCursorLock:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"远端光标模式 (防双鼠标)" hint:nil checked:remoteCur danger:NO handler:^{ [weakSelf toggleRemoteCursorMode:nil]; }],
+        [XDeskMenuItemSpec header:@"显示与画面"],
         [XDeskMenuItemSpec itemWithTitle:@"4:4:4 清晰文字模式" hint:nil checked:self.chroma444Mode danger:NO handler:^{ [weakSelf toggleChroma444Mode:nil]; }],
         [XDeskMenuItemSpec itemWithTitle:@"远端隐私黑屏" hint:nil checked:self.privacyBlackoutMode danger:NO handler:^{ [weakSelf togglePrivacyBlackout:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"Cmd / Ctrl 键互换" hint:nil checked:self.cmdCtrlSwapMode danger:NO handler:^{ [weakSelf toggleCmdCtrlSwap:nil]; }],
         [XDeskMenuItemSpec itemWithTitle:@"性能监控面板" hint:@"⌘⇧I" checked:metricsOn danger:NO handler:^{ [weakSelf toggleMetricsOverlay:nil]; }],
-        [XDeskMenuItemSpec separator],
-        [XDeskMenuItemSpec itemWithTitle:@"匹配本地分辨率" hint:nil checked:NO danger:NO handler:^{ [weakSelf matchLocalResolution:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"恢复远端分辨率" hint:nil checked:NO danger:NO handler:^{ [weakSelf restoreRemoteResolution:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"一键截图 (存至桌面并复制)" hint:nil checked:NO danger:NO handler:^{ [weakSelf takeScreenshot:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"文件传输…" hint:nil checked:NO danger:NO handler:^{ [weakSelf sendFileFromPanel:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"同步本地剪贴板" hint:nil checked:NO danger:NO handler:^{ [weakSelf syncClipboard:nil]; }],
         [XDeskMenuItemSpec itemWithTitle:@"刷新画面" hint:nil checked:NO danger:NO handler:^{ [weakSelf refreshStream:nil]; }],
         [XDeskMenuItemSpec separator],
+        [XDeskMenuItemSpec header:@"键鼠与工具"],
+        [XDeskMenuItemSpec itemWithTitle:@"锁定/解锁鼠标" hint:@"⌃⌥L" checked:locked danger:NO handler:^{ [weakSelf toggleCursorLock:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"远端光标模式 (防双鼠标)" hint:nil checked:remoteCur danger:NO handler:^{ [weakSelf toggleRemoteCursorMode:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"Cmd / Ctrl 键互换" hint:nil checked:self.cmdCtrlSwapMode danger:NO handler:^{ [weakSelf toggleCmdCtrlSwap:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"一键截图 (存至桌面)" hint:nil checked:NO danger:NO handler:^{ [weakSelf takeScreenshot:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:@"同步本地剪贴板" hint:nil checked:NO danger:NO handler:^{ [weakSelf syncClipboard:nil]; }],
+        [XDeskMenuItemSpec separator],
+        [XDeskMenuItemSpec header:@"远端电源"],
         [XDeskMenuItemSpec itemWithTitle:@"远端锁屏" hint:nil checked:NO danger:NO handler:^{ [weakSelf powerLock:nil]; }],
         [XDeskMenuItemSpec itemWithTitle:@"远端睡眠" hint:nil checked:NO danger:NO handler:^{ [weakSelf powerSleep:nil]; }],
         [XDeskMenuItemSpec itemWithTitle:@"远端重启…" hint:nil checked:NO danger:YES handler:^{ [weakSelf powerRestart:nil]; }],
@@ -596,12 +617,10 @@ void xdesk_viewer_set_metrics_text(const char *text) {
     @autoreleasepool {
         NSString *str = [NSString stringWithUTF8String:text];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!gController || !gController.metricsLabel) return;
-            NSString *out = str;
-            if (gController.videoView && gController.videoView.videoWidth > 0 && gController.videoView.videoHeight > 0) {
-                out = [out stringByReplacingOccurrencesOfString:@"· —" withString:[NSString stringWithFormat:@"· %d×%d", gController.videoView.videoWidth, gController.videoView.videoHeight]];
-            }
-            gController.metricsLabel.stringValue = out;
+            if (!gController || !gController.metricsOverlay) return;
+            int vw = gController.videoView ? gController.videoView.videoWidth : 0;
+            int vh = gController.videoView ? gController.videoView.videoHeight : 0;
+            [gController.metricsOverlay updateWithJSON:str videoWidth:vw videoHeight:vh];
         });
     }
 }
@@ -654,6 +673,19 @@ void xdesk_viewer_set_max_fps(int max_fps) {
 }
 
 static NSString *gInitialTransportMode = @"auto";
+static BOOL gHasInitWin = NO;
+static BOOL gInitWinHasPos = NO;
+static BOOL gInitWinMax = NO;
+static NSRect gInitWinFrame;
+
+void xdesk_viewer_set_initial_window(int x, int y, int w, int h, int has_pos, int maximized) {
+    if (w >= 760 && h >= 460) {
+        gHasInitWin = YES;
+        gInitWinHasPos = (has_pos != 0);
+        gInitWinMax = (maximized != 0);
+        gInitWinFrame = NSMakeRect((CGFloat)x, (CGFloat)y, (CGFloat)w, (CGFloat)h);
+    }
+}
 
 void xdesk_viewer_set_transport_mode(const char *mode) {
     NSString *val = mode && mode[0] ? [NSString stringWithUTF8String:mode] : @"auto";
@@ -673,6 +705,16 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        if (@available(macOS 10.14, *)) {
+            const char *envTheme = getenv("XDESK_THEME");
+            if (envTheme) {
+                if (strcmp(envTheme, "dark") == 0) {
+                    NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+                } else if (strcmp(envTheme, "light") == 0) {
+                    NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+                }
+            }
+        }
         applyXDeskAppIcon();
 
         gController = [XDeskViewerController new];
@@ -755,8 +797,6 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         swapItem.state = NSControlStateValueOff;
         swapItem.target = gController;
         gController.cmdCtrlSwapMenuItem = swapItem;
-        [[actMenu addItemWithTitle:@"匹配本地分辨率" action:@selector(matchLocalResolution:) keyEquivalent:@""] setTarget:gController];
-        [[actMenu addItemWithTitle:@"恢复远端分辨率" action:@selector(restoreRemoteResolution:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:@"一键截图 (存至桌面并复制)" action:@selector(takeScreenshot:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:@"性能监控面板 (⌘⇧I)" action:@selector(toggleMetricsOverlay:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:@"文件传输…" action:@selector(sendFileFromPanel:) keyEquivalent:@""] setTarget:gController];
@@ -778,7 +818,9 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         [NSApp setMainMenu:menubar];
 
         CGFloat titleBarH = 40.0;
-        NSRect rect = NSMakeRect(0, 0, 1280, 800 + titleBarH);
+        NSRect rect = gHasInitWin
+            ? NSMakeRect(0, 0, MAX(920.0, gInitWinFrame.size.width), MAX(520.0, gInitWinFrame.size.height))
+            : NSMakeRect(0, 0, 1280, 800 + titleBarH);
         NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView;
         NSWindow *win = [[NSWindow alloc] initWithContentRect:rect styleMask:mask backing:NSBackingStoreBuffered defer:NO];
         win.title = title ? [NSString stringWithUTF8String:title] : @"XDesk";
@@ -788,7 +830,22 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         win.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
         win.acceptsMouseMovedEvents = YES;
         win.delegate = gController;
-        [win center];
+        BOOL placed = NO;
+        if (gHasInitWin && gInitWinHasPos) {
+            for (NSScreen *scr in [NSScreen screens]) {
+                if (NSIntersectsRect(scr.visibleFrame, gInitWinFrame)) {
+                    [win setFrame:gInitWinFrame display:NO];
+                    placed = YES;
+                    break;
+                }
+            }
+        }
+        if (!placed) {
+            [win center];
+        }
+        if (gHasInitWin && gInitWinMax) {
+            [win zoom:nil];
+        }
         gController.window = win;
 
         NSView *rootView = [[NSView alloc] initWithFrame:rect];
@@ -857,7 +914,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         gController.tabLabel = tabLbl;
 
         CGFloat pillX = tabX + 72.0 + 10.0;
-        CGFloat rightW = 588.0;
+        CGFloat rightW = 566.0;
         leftGroup.frame = NSMakeRect(78, 0, rect.size.width - rightW - 98, titleBarH);
         leftGroup.autoresizingMask = NSViewWidthSizable;
 
@@ -930,18 +987,20 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         [rightGroup addSubview:fpsTrack];
         gController.fpsTrack = fpsTrack;
 
-        NSButton *bAct = makeChromeBtn(@"操作 ▾", NSMakeRect(272, 7, 72, 26), gController, @selector(showActionsMenu:));
-        bAct.toolTip = @"快捷键、鼠标模式、剪贴板与刷新画面";
-        NSButton *bClip = makeChromeBtn(@"文件", NSMakeRect(350, 7, 72, 26), gController, @selector(sendFileFromPanel:));
+        NSButton *bAct = makeChromeBtn(@"操作 ▾", NSMakeRect(272, 7, 66, 26), gController, @selector(showActionsMenu:));
+        bAct.toolTip = @"快捷键、显示、键鼠与电源操作";
+        NSButton *bClip = makeChromeBtn(@"文件", NSMakeRect(344, 7, 48, 26), gController, @selector(sendFileFromPanel:));
         bClip.toolTip = @"打开双栏文件传输窗口";
         [rightGroup addSubview:bClip];
-        NSButton *sound = makeChromeBtn(@"声音", NSMakeRect(428, 7, 60, 26), gController, @selector(toggleAudio:));
+        NSButton *sound = makeChromeBtn(@"声音", NSMakeRect(398, 7, 48, 26), gController, @selector(toggleAudio:));
         sound.tag = audio_enabled;
         gController.soundButton = sound;
         sound.toolTip = audio_enabled ? @"已开启，等待远端音频" : @"点击开启远端声音";
         [rightGroup addSubview:sound];
-        NSButton *bFull = makeChromeBtn(@"全屏", NSMakeRect(494, 7, 42, 26), gController, @selector(toggleFullscreen:));
-        NSButton *bDisc = makeChromeBtn(@"断开", NSMakeRect(542, 7, 46, 26), gController, @selector(disconnectAndClose:));
+        NSButton *bFull = makeChromeBtn(@"全屏", NSMakeRect(452, 7, 62, 26), gController, @selector(toggleFullscreen:));
+        bFull.toolTip = @"切换全屏 (⌃⌘F / ⌃⌥F)";
+        gController.fullscreenButton = bFull;
+        NSButton *bDisc = makeChromeBtn(@"断开", NSMakeRect(520, 7, 46, 26), gController, @selector(disconnectAndClose:));
         [gController.actionButtons addObjectsFromArray:@[bAct, bClip, bFull]];
         gController.disconnectButton = bDisc;
         [rightGroup addSubview:bAct];
@@ -975,30 +1034,11 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         gController.statusBanner = banner;
         gController.statusLabel = stLabel;
 
-        XDeskPassthroughBox *metricsBox = [[XDeskPassthroughBox alloc] initWithFrame:NSMakeRect(14, videoView.bounds.size.height - 134, 300, 120)];
-        metricsBox.wantsLayer = YES;
-        CGColorRef mBg = CGColorCreateGenericRGB(0.094, 0.094, 0.106, 0.90); // #18181B
-        CGColorRef mBd = CGColorCreateGenericRGB(0.247, 0.247, 0.275, 1.0); // #3F3F46
-        metricsBox.layer.backgroundColor = mBg;
-        metricsBox.layer.borderColor = mBd;
-        metricsBox.layer.borderWidth = 1.0;
-        metricsBox.layer.cornerRadius = 8.0;
-        CGColorRelease(mBg);
-        CGColorRelease(mBd);
+        XDeskMetricsCardView *metricsBox = [[XDeskMetricsCardView alloc] initWithFrame:NSMakeRect(14, videoView.bounds.size.height - 210, 326, 196)];
         metricsBox.autoresizingMask = NSViewMaxXMargin | NSViewMinYMargin;
         metricsBox.hidden = YES;
-        NSTextField *mLabel = [NSTextField wrappingLabelWithString:@"等待性能数据…"];
-        mLabel.font = [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightRegular];
-        mLabel.textColor = [NSColor colorWithSRGBRed:0.957 green:0.957 blue:0.961 alpha:1.0]; // #F4F4F5
-        mLabel.backgroundColor = [NSColor clearColor];
-        mLabel.bordered = NO;
-        mLabel.editable = NO;
-        mLabel.selectable = NO;
-        mLabel.frame = NSMakeRect(10, 8, 280, 104);
-        [metricsBox addSubview:mLabel];
         [videoView addSubview:metricsBox];
         gController.metricsOverlay = metricsBox;
-        gController.metricsLabel = mLabel;
 
         [win makeFirstResponder:videoView];
         [win makeKeyAndOrderFront:nil];

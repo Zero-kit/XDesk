@@ -43,6 +43,11 @@ typedef struct {
     int cursor_dirty;
     int lock_dirty;
     int want_lock;
+    int show_metrics;
+    int metrics_dirty;
+    uint8_t *metrics_rgba;
+    int metrics_w;
+    int metrics_h;
 
     // Decoded YUV/NV12 frame handoff to SDL main thread
     int frame_ready;
@@ -80,6 +85,40 @@ static int g_decode_started = 0;
 static uint8_t *g_icon_rgba = NULL;
 static int g_icon_w = 0;
 static int g_icon_h = 0;
+static int g_init_win_set = 0;
+static int g_init_win_x = 0;
+static int g_init_win_y = 0;
+static int g_init_win_w = 1280;
+static int g_init_win_h = 800;
+static int g_init_win_has_pos = 0;
+static int g_init_win_max = 0;
+
+void xdesk_linux_set_initial_window(int x, int y, int w, int h, int has_pos, int maximized) {
+    if (w >= 760 && h >= 460) {
+        g_init_win_set = 1;
+        g_init_win_x = x;
+        g_init_win_y = y;
+        g_init_win_w = w;
+        g_init_win_h = h;
+        g_init_win_has_pos = has_pos != 0;
+        g_init_win_max = maximized != 0;
+    }
+}
+
+void xdesk_linux_set_metrics_rgba(const uint8_t *rgba, int w, int h) {
+    if (!rgba || w <= 0 || h <= 0) return;
+    size_t sz = (size_t)w * (size_t)h * 4;
+    pthread_mutex_lock(&g_state.mu);
+    uint8_t *buf = (uint8_t *)realloc(g_state.metrics_rgba, sz);
+    if (buf) {
+        memcpy(buf, rgba, sz);
+        g_state.metrics_rgba = buf;
+        g_state.metrics_w = w;
+        g_state.metrics_h = h;
+        g_state.metrics_dirty = 1;
+    }
+    pthread_mutex_unlock(&g_state.mu);
+}
 
 void xdesk_linux_set_icon(const uint8_t *rgba, int w, int h) {
     free(g_icon_rgba);
@@ -480,11 +519,20 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         return;
     }
 
+    int init_w = g_init_win_set ? g_init_win_w : 1280;
+    int init_h = g_init_win_set ? g_init_win_h : 800;
+    int init_x = (g_init_win_set && g_init_win_has_pos) ? g_init_win_x : SDL_WINDOWPOS_CENTERED;
+    int init_y = (g_init_win_set && g_init_win_has_pos) ? g_init_win_y : SDL_WINDOWPOS_CENTERED;
+    Uint32 win_flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+    if (g_init_win_set && g_init_win_max) {
+        win_flags |= SDL_WINDOW_MAXIMIZED;
+    }
+    g_state.win_w = init_w;
+    g_state.win_h = init_h;
     SDL_Window *win = SDL_CreateWindow(
         g_state.base_title[0] ? g_state.base_title : "XDesk",
-        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        1280, 800,
-        SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI
+        init_x, init_y, init_w, init_h,
+        win_flags
     );
     if (!win) {
         fprintf(stderr, "[viewer/linux] SDL_CreateWindow failed: %s\n", SDL_GetError());
@@ -529,6 +577,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
 
     SDL_Texture *tex = NULL;
     int tex_w = 0, tex_h = 0, tex_nv12 = -1;
+    SDL_Texture *metrics_tex = NULL;
+    int metrics_tw = 0, metrics_th = 0;
     SDL_Cursor *active_cursor = NULL;
     int cur_lock = 0;
     int needs_redraw = 0;
@@ -649,9 +699,16 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 int ctrl_alt = ((mod & KMOD_CTRL) && (mod & KMOD_ALT));
 
                 if (!is_repeat) {
-                    if (down && ev.key.keysym.scancode == SDL_SCANCODE_F11) {
+                    if (down && (ev.key.keysym.scancode == SDL_SCANCODE_F11 || (ctrl_alt && ev.key.keysym.scancode == SDL_SCANCODE_F))) {
                         g_state.fullscreen = !g_state.fullscreen;
                         SDL_SetWindowFullscreen(win, g_state.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+                        needs_redraw = 1;
+                        continue;
+                    }
+                    if (down && (mod & KMOD_CTRL) && (mod & KMOD_SHIFT) && ev.key.keysym.scancode == SDL_SCANCODE_I) {
+                        pthread_mutex_lock(&g_state.mu);
+                        g_state.show_metrics = !g_state.show_metrics;
+                        pthread_mutex_unlock(&g_state.mu);
                         needs_redraw = 1;
                         continue;
                     }
@@ -724,13 +781,32 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             g_state.frame_ready = 0;
         }
         int rot = g_state.rotation;
+        int cur_win_w = g_state.win_w;
+        int cur_win_h = g_state.win_h;
+        int show_metrics = g_state.show_metrics;
+        if (show_metrics && g_state.metrics_dirty && g_state.metrics_rgba && g_state.metrics_w > 0 && g_state.metrics_h > 0) {
+            if (!metrics_tex || metrics_tw != g_state.metrics_w || metrics_th != g_state.metrics_h) {
+                if (metrics_tex) SDL_DestroyTexture(metrics_tex);
+                metrics_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, g_state.metrics_w, g_state.metrics_h);
+                if (metrics_tex) {
+                    SDL_SetTextureBlendMode(metrics_tex, SDL_BLENDMODE_BLEND);
+                }
+                metrics_tw = g_state.metrics_w;
+                metrics_th = g_state.metrics_h;
+            }
+            if (metrics_tex) {
+                SDL_UpdateTexture(metrics_tex, NULL, g_state.metrics_rgba, metrics_tw * 4);
+                needs_redraw = 1;
+            }
+            g_state.metrics_dirty = 0;
+        }
         pthread_mutex_unlock(&g_state.mu);
 
         if ((has_frame || needs_redraw) && tex) {
             needs_redraw = 0;
             int out_w = 0, out_h = 0;
             SDL_GetRendererOutputSize(ren, &out_w, &out_h);
-            SDL_SetRenderDrawColor(ren, 7, 9, 14, 255);
+            SDL_SetRenderDrawColor(ren, 9, 9, 11, 255);
             SDL_RenderClear(ren);
             SDL_Rect dst;
             compute_video_rect(out_w, out_h, tex_w, tex_h, rot, &dst);
@@ -743,12 +819,33 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             } else {
                 SDL_RenderCopyEx(ren, tex, NULL, &dst, (double)rot, NULL, SDL_FLIP_NONE);
             }
+            if (show_metrics && metrics_tex && metrics_tw > 0 && metrics_th > 0) {
+                double sx = (cur_win_w > 0 && out_w > cur_win_w) ? ((double)out_w / (double)cur_win_w) : 1.0;
+                double sy = (cur_win_h > 0 && out_h > cur_win_h) ? ((double)out_h / (double)cur_win_h) : 1.0;
+                SDL_Rect mrc = {
+                    (int)(14.0 * sx),
+                    (int)(14.0 * sy),
+                    (int)((double)metrics_tw * sx),
+                    (int)((double)metrics_th * sy),
+                };
+                SDL_RenderCopy(ren, metrics_tex, NULL, &mrc);
+            }
             SDL_RenderPresent(ren);
             if (has_frame) {
                 xdeskLinuxPresented();
             }
         } else {
             SDL_Delay(2);
+        }
+    }
+
+    if (!g_state.fullscreen) {
+        int sx = 0, sy = 0, sw = 0, sh = 0;
+        SDL_GetWindowPosition(win, &sx, &sy);
+        SDL_GetWindowSize(win, &sw, &sh);
+        int maxed = (SDL_GetWindowFlags(win) & SDL_WINDOW_MAXIMIZED) ? 1 : 0;
+        if (sw >= 760 && sh >= 460) {
+            xdeskLinuxSaveWindowState(sx, sy, sw, sh, maxed);
         }
     }
 
@@ -768,6 +865,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     free(g_state.plane_y);
     free(g_state.plane_u);
     free(g_state.plane_v);
+    free(g_state.metrics_rgba);
 
     pthread_mutex_lock(&g_state.audio_mu);
     if (g_state.audio_dev != 0) {
@@ -777,6 +875,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     pthread_mutex_unlock(&g_state.audio_mu);
 
     if (active_cursor) SDL_FreeCursor(active_cursor);
+    if (metrics_tex) SDL_DestroyTexture(metrics_tex);
     if (tex) SDL_DestroyTexture(tex);
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);

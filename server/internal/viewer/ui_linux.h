@@ -8,6 +8,8 @@ extern "C" {
 #endif
 
 void xdesk_linux_set_icon(const uint8_t *rgba, int w, int h);
+void xdesk_linux_set_initial_window(int x, int y, int w, int h, int has_pos, int maximized);
+void xdesk_linux_set_metrics_rgba(const uint8_t *rgba, int w, int h);
 void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode);
 void xdesk_linux_stop(void);
 void xdesk_linux_enqueue_frame(const uint8_t *data, int len, int is_hevc);
@@ -37,6 +39,7 @@ extern void xdeskLinuxHidden(int hidden);
 extern void xdeskLinuxPresented(void);
 extern void xdeskLinuxOnRequestKeyframe(void);
 extern void xdeskLinuxOnWindowClosed(void);
+extern void xdeskLinuxSaveWindowState(int x, int y, int w, int h, int maximized);
 extern void xdeskLinuxOnDropFile(char *path);
 
 #ifdef __cplusplus

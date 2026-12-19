@@ -54,8 +54,6 @@ interface DisplaysMenuProps {
   activeDisplayId: number | null;
   onSelectDisplay: (id: number) => void;
   onOpenDisplayWindow?: (displayId: number) => void;
-  onMatchResolution?: () => void;
-  onRestoreResolution?: () => void;
   onClose: () => void;
 }
 
@@ -66,8 +64,6 @@ export function DisplaysMenu({
   activeDisplayId,
   onSelectDisplay,
   onOpenDisplayWindow,
-  onMatchResolution,
-  onRestoreResolution,
   onClose,
 }: DisplaysMenuProps) {
   return (
@@ -126,37 +122,6 @@ export function DisplaysMenu({
           </div>
         );
       })}
-      {(onMatchResolution || onRestoreResolution) && (
-        <>
-          <DropdownMenuSeparator />
-          <div className="px-1 py-0.5 flex items-center gap-1">
-            {onMatchResolution && (
-              <button
-                type="button"
-                onClick={() => {
-                  onMatchResolution();
-                  onClose();
-                }}
-                className="flex-1 px-2 py-1 rounded-sm text-[11px] font-medium bg-light-surface-subtle dark:bg-dark-surface-subtle hover:opacity-85 text-light-on-surface dark:text-dark-on-surface"
-              >
-                一键匹配本机分辨率
-              </button>
-            )}
-            {onRestoreResolution && (
-              <button
-                type="button"
-                onClick={() => {
-                  onRestoreResolution();
-                  onClose();
-                }}
-                className="px-2 py-1 rounded-sm text-[11px] text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
-              >
-                还原
-              </button>
-            )}
-          </div>
-        </>
-      )}
     </DropdownMenuContent>
   );
 }

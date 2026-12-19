@@ -3,6 +3,7 @@
 package viewer
 
 import (
+	"fmt"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -21,6 +22,8 @@ var (
 	winMetricsOnce                 sync.Once
 	winMetricsCB                   uintptr
 	winMetricsClass                = "XDeskWinMetricsHUD"
+	winMetricsMu                   sync.Mutex
+	winMetricsSnap                 ViewerMetrics
 )
 
 func winMetricsWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
@@ -35,6 +38,16 @@ func winMetricsWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr
 	return ret
 }
 
+func formatMetricsBitrate(kbps int) string {
+	if kbps <= 0 {
+		return "—"
+	}
+	if kbps >= 1000 {
+		return fmt.Sprintf("%.1f Mbps", float64(kbps)/1000.0)
+	}
+	return fmt.Sprintf("%d kbps", kbps)
+}
+
 func paintWinMetricsHUD(hwnd uintptr) {
 	var ps paintStruct
 	hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
@@ -45,29 +58,226 @@ func paintWinMetricsHUD(hwnd uintptr) {
 
 	var rc winRect
 	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	w := rc.Right - rc.Left
+	h := rc.Bottom - rc.Top
+	if w <= 0 || h <= 0 {
+		return
+	}
+
 	dpi := winDPI(hwnd)
 	sc := func(v int32) int32 { return scaleDPI(v, dpi) }
 
-	bg := rgbColor(24, 24, 27)
-	bd := rgbColor(63, 63, 70)
-	drawWinRoundBox(hdc, rc, sc(8), bg, bd, true)
+	memDC, _, _ := procCreateCompatibleDC.Call(hdc)
+	bmp, _, _ := procCreateCompatibleBitmap.Call(hdc, uintptr(w), uintptr(h))
+	oldBmp, _, _ := procSelectObject.Call(memDC, bmp)
+	defer func() {
+		procSelectObject.Call(memDC, oldBmp)
+		procDeleteObject.Call(bmp)
+		procDeleteDC.Call(memDC)
+	}()
 
-	winUI.mu.Lock()
-	text := winUI.metricsText
-	winUI.mu.Unlock()
-	if text == "" {
-		text = "等待性能数据…"
+	pal := curWinPalette()
+	cAmber := rgbColor(245, 158, 11) // #F59E0B
+	if !pal.Dark {
+		cAmber = rgbColor(180, 83, 9) // #B45309
 	}
 
-	procSetBkMode.Call(hdc, 1)
-	font := makeWinFont(sc(11), 500, "Consolas")
-	defer procDeleteObject.Call(font)
-	oldF, _, _ := procSelectObject.Call(hdc, font)
-	defer procSelectObject.Call(hdc, oldF)
+	// Card background + 1px border
+	bgBrush, _, _ := procCreateSolidBrush.Call(pal.HudBg)
+	procFillRect.Call(memDC, uintptr(unsafe.Pointer(&rc)), bgBrush)
+	procDeleteObject.Call(bgBrush)
+	drawWinRoundBox(memDC, rc, sc(10), pal.HudBg, pal.HudBorder, true)
 
-	pad := sc(10)
-	txtRC := winRect{Left: rc.Left + pad, Top: rc.Top + sc(8), Right: rc.Right - pad, Bottom: rc.Bottom - sc(8)}
-	drawWinText(hdc, text, txtRC, rgbColor(244, 244, 245), dtLeft|dtNoPrefix)
+	winMetricsMu.Lock()
+	m := winMetricsSnap
+	winMetricsMu.Unlock()
+
+	procSetBkMode.Call(memDC, 1) // TRANSPARENT
+	fontTitle := makeWinFont(sc(12), 600, "Microsoft YaHei UI")
+	fontLbl := makeWinFont(sc(10), 500, "Microsoft YaHei UI")
+	fontVal := makeWinFont(sc(13), 600, "Consolas")
+	fontPill := makeWinFont(sc(10), 600, "Consolas")
+	defer func() {
+		procDeleteObject.Call(fontTitle)
+		procDeleteObject.Call(fontLbl)
+		procDeleteObject.Call(fontVal)
+		procDeleteObject.Call(fontPill)
+	}()
+
+	pad := sc(12)
+	// --- Header Row (32px) ---
+	hdrH := sc(32)
+	dotS := sc(7)
+	dotX := pad
+	dotY := (hdrH - dotS) / 2
+	dotBrush, _, _ := procCreateSolidBrush.Call(pal.Green)
+	dotPen, _, _ := procCreatePen.Call(5, 0, 0)
+	oldB, _, _ := procSelectObject.Call(memDC, dotBrush)
+	oldP, _, _ := procSelectObject.Call(memDC, dotPen)
+	procEllipse.Call(memDC, uintptr(dotX), uintptr(dotY), uintptr(dotX+dotS), uintptr(dotY+dotS))
+	procSelectObject.Call(memDC, oldB)
+	procSelectObject.Call(memDC, oldP)
+	procDeleteObject.Call(dotBrush)
+	procDeleteObject.Call(dotPen)
+
+	procSelectObject.Call(memDC, fontTitle)
+	drawWinText(memDC, "性能监控", winRect{Left: dotX + dotS + sc(7), Top: 0, Right: sc(120), Bottom: hdrH}, pal.HudText, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
+
+	// Right-aligned Codec + Mode badges
+	rx := w - pad
+	codecStr := m.Codec
+	if codecStr == "" {
+		codecStr = "—"
+	}
+	procSelectObject.Call(memDC, fontPill)
+	cw := measureWinText(memDC, codecStr) + sc(12)
+	if cw < sc(36) {
+		cw = sc(36)
+	}
+	rx -= cw
+	codecRC := winRect{Left: rx, Top: sc(7), Right: rx + cw, Bottom: hdrH - sc(7)}
+	drawWinRoundBox(memDC, codecRC, sc(4), pal.PillBg, pal.PillBorder, true)
+	drawWinText(memDC, codecStr, codecRC, pal.HudText, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+
+	modeStr := m.Mode
+	if modeStr == "" {
+		modeStr = "连接中"
+	}
+	procSelectObject.Call(memDC, fontLbl)
+	mw := measureWinText(memDC, modeStr) + sc(14)
+	if mw > sc(110) {
+		mw = sc(110)
+	}
+	rx -= mw + sc(6)
+	modeRC := winRect{Left: rx, Top: sc(7), Right: rx + mw, Bottom: hdrH - sc(7)}
+	drawWinRoundBox(memDC, modeRC, sc(4), pal.GreenBg, pal.GreenBd, true)
+	drawWinText(memDC, modeStr, modeRC, pal.Green, dtSingleLine|dtVCenter|dtCenter|dtEndEllipsis|dtNoPrefix)
+
+	// Header divider
+	sepRC := winRect{Left: sc(1), Top: hdrH, Right: w - sc(1), Bottom: hdrH + 1}
+	sepB, _, _ := procCreateSolidBrush.Call(pal.Sep)
+	procFillRect.Call(memDC, uintptr(unsafe.Pointer(&sepRC)), sepB)
+	procDeleteObject.Call(sepB)
+
+	// --- 2x3 Structured Metric Grid ---
+	gridTop := hdrH + sc(10)
+	colW := (w - pad*2) / 3
+	rowH := sc(42)
+
+	fpsVal := "—"
+	if m.FPS > 0 {
+		fpsVal = fmt.Sprintf("%d FPS", m.FPS)
+	}
+	rttVal := "—"
+	rttCol := pal.HudText
+	if m.RTTMs >= 0 {
+		rttVal = fmt.Sprintf("%d ms", m.RTTMs)
+		if m.RTTMs <= 35 {
+			rttCol = pal.Green
+		} else if m.RTTMs <= 80 {
+			rttCol = cAmber
+		} else {
+			rttCol = pal.RedFg
+		}
+	}
+	brVal := formatMetricsBitrate(m.BitrateKbps)
+	resVal := "—"
+	if m.Width > 0 && m.Height > 0 {
+		resVal = fmt.Sprintf("%d×%d", m.Width, m.Height)
+	}
+	dropVal := fmt.Sprintf("%d", m.Dropped)
+	dropCol := pal.HudText
+	if m.Dropped > 0 {
+		dropCol = pal.RedFg
+	}
+	audioVal := "静音"
+	audioCol := pal.TextMuted
+	if m.AudioOn {
+		audioVal = "开启"
+		audioCol = pal.Green
+	}
+
+	cells := [6]struct {
+		lbl string
+		val string
+		col uintptr
+	}{
+		{"实时帧率", fpsVal, pal.HudText},
+		{"网络延迟", rttVal, rttCol},
+		{"实时码率", brVal, pal.HudText},
+		{"画面分辨率", resVal, pal.HudText},
+		{"累计丢帧", dropVal, dropCol},
+		{"远端音频", audioVal, audioCol},
+	}
+
+	for i, c := range cells {
+		col := int32(i % 3)
+		row := int32(i / 3)
+		cx := pad + col*colW
+		cy := gridTop + row*rowH
+		procSelectObject.Call(memDC, fontLbl)
+		drawWinText(memDC, c.lbl, winRect{Left: cx, Top: cy, Right: cx + colW - sc(4), Bottom: cy + sc(14)}, pal.TextMuted, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
+		procSelectObject.Call(memDC, fontVal)
+		drawWinText(memDC, c.val, winRect{Left: cx, Top: cy + sc(15), Right: cx + colW - sc(4), Bottom: cy + sc(35)}, c.col, dtSingleLine|dtVCenter|dtLeft|dtEndEllipsis|dtNoPrefix)
+	}
+
+	// --- 30s Live FPS Sparkline Chart ---
+	chartTop := gridTop + rowH*2 + sc(4)
+	chartRC := winRect{Left: pad, Top: chartTop, Right: w - pad, Bottom: h - sc(10)}
+	drawWinRoundBox(memDC, chartRC, sc(6), pal.TrackBg, pal.PillBorder, true)
+
+	procSelectObject.Call(memDC, fontLbl)
+	drawWinText(memDC, "FPS 趋势 (30s)", winRect{Left: chartRC.Left + sc(7), Top: chartRC.Top + sc(3), Right: chartRC.Right - sc(60), Bottom: chartRC.Top + sc(16)}, pal.TextMuted, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
+	if m.FPSCap > 0 {
+		capLbl := fmt.Sprintf("上限 %d", m.FPSCap)
+		drawWinText(memDC, capLbl, winRect{Left: chartRC.Right - sc(60), Top: chartRC.Top + sc(3), Right: chartRC.Right - sc(7), Bottom: chartRC.Top + sc(16)}, pal.TextMuted, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
+	}
+
+	if len(m.FPSHistory) >= 2 {
+		maxV := 60
+		if m.FPSCap > maxV {
+			maxV = m.FPSCap
+		}
+		for _, v := range m.FPSHistory {
+			if v > maxV {
+				maxV = v
+			}
+		}
+		plotL := chartRC.Left + sc(8)
+		plotR := chartRC.Right - sc(8)
+		plotT := chartRC.Top + sc(18)
+		plotB := chartRC.Bottom - sc(6)
+		plotW := plotR - plotL
+		plotH := plotB - plotT
+		if plotW > 4 && plotH > 4 {
+			penW := sc(2)
+			if penW < 1 {
+				penW = 1
+			}
+			linePen, _, _ := procCreatePen.Call(0, uintptr(penW), pal.Green)
+			oldLP, _, _ := procSelectObject.Call(memDC, linePen)
+			n := len(m.FPSHistory)
+			for i, v := range m.FPSHistory {
+				px := plotL + (plotW*int32(i))/int32(n-1)
+				if v < 0 {
+					v = 0
+				}
+				if v > maxV {
+					v = maxV
+				}
+				py := plotB - (plotH*int32(v))/int32(maxV)
+				if i == 0 {
+					procMoveToEx.Call(memDC, uintptr(px), uintptr(py), 0)
+				} else {
+					procLineTo.Call(memDC, uintptr(px), uintptr(py))
+				}
+			}
+			procSelectObject.Call(memDC, oldLP)
+			procDeleteObject.Call(linePen)
+		}
+	}
+
+	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, 0x00CC0020)
 }
 
 func ensureWinMetricsHUD(ownerHwnd uintptr) uintptr {
@@ -93,8 +303,8 @@ func ensureWinMetricsHUD(ownerHwnd uintptr) uintptr {
 	})
 
 	dpi := winDPI(ownerHwnd)
-	w := scaleDPI(310, dpi)
-	h := scaleDPI(122, dpi)
+	w := scaleDPI(326, dpi)
+	h := scaleDPI(196, dpi)
 	hwnd, _, _ := procCreateWindowExW.Call(
 		wsExLayered|wsExTransparent|wsExToolWindow|wsExNoActivate,
 		uintptr(unsafe.Pointer(className)),
@@ -104,7 +314,11 @@ func ensureWinMetricsHUD(ownerHwnd uintptr) uintptr {
 		ownerHwnd, 0, hInst, 0,
 	)
 	if hwnd != 0 {
-		procSetLayeredWindowAttributes.Call(hwnd, 0, 218, lwaAlpha)
+		procSetLayeredWindowAttributes.Call(hwnd, 0, 232, lwaAlpha)
+		if procDwmSetWindowAttribute.Find() == nil {
+			corner := int32(2) // DWMWCP_ROUND
+			procDwmSetWindowAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&corner)), 4)
+		}
 		winUI.mu.Lock()
 		winUI.metricsHwnd = hwnd
 		winUI.mu.Unlock()
@@ -128,10 +342,10 @@ func positionWinMetricsHUD() {
 	var rc winRect
 	procGetWindowRect.Call(vh, uintptr(unsafe.Pointer(&rc)))
 	dpi := winDPI(vh)
-	x := rc.Left + scaleDPI(12, dpi)
-	y := rc.Top + scaleDPI(12, dpi)
-	w := scaleDPI(310, dpi)
-	h := scaleDPI(122, dpi)
+	x := rc.Left + scaleDPI(14, dpi)
+	y := rc.Top + scaleDPI(14, dpi)
+	w := scaleDPI(326, dpi)
+	h := scaleDPI(196, dpi)
 	procSetWindowPos.Call(mh, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0x0010|0x0040) // SWP_NOACTIVATE|SWP_SHOWWINDOW
 }
 
@@ -150,10 +364,10 @@ func updateWinMetricsHUD() {
 		vw = int(r.videoW.Load())
 		vh = int(r.videoH.Load())
 	}
-	snap := s.MetricsSnapshot(vw, vh)
-	winUI.mu.Lock()
-	winUI.metricsText = snap
-	winUI.mu.Unlock()
+	data := s.MetricsData(vw, vh)
+	winMetricsMu.Lock()
+	winMetricsSnap = data
+	winMetricsMu.Unlock()
 	positionWinMetricsHUD()
 	procInvalidateRect.Call(mh, 0, 0)
 }

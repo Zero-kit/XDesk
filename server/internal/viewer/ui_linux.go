@@ -232,6 +232,17 @@ func SetNativeStatus(statusText, statsText string) {
 		defer C.free(unsafe.Pointer(cStats))
 	}
 	C.xdesk_linux_set_status(cStatus, cStats)
+	if statsText != "\x00" && statsText != "" {
+		linuxUIMu.RLock()
+		s := linuxUISess
+		linuxUIMu.RUnlock()
+		if s != nil {
+			pix, mw, mh := renderLinuxMetricsRGBA(s.MetricsData(0, 0), isLinuxDarkTheme())
+			if len(pix) > 0 && mw > 0 && mh > 0 {
+				C.xdesk_linux_set_metrics_rgba((*C.uint8_t)(unsafe.Pointer(&pix[0])), C.int(mw), C.int(mh))
+			}
+		}
+	}
 }
 
 func SetNativeStreamState(quality string, fps, bitrate int, pipeline string) {
@@ -322,7 +333,30 @@ func RunNativeUI(title string, s *Session) {
 	if s.audio.on() {
 		audio = 1
 	}
+	if st, ok := loadViewerWindowState(); ok {
+		hasPos := C.int(0)
+		if st.HasPos {
+			hasPos = 1
+		}
+		maxFlag := C.int(0)
+		if st.Maximized {
+			maxFlag = 1
+		}
+		C.xdesk_linux_set_initial_window(C.int(st.X), C.int(st.Y), C.int(st.Width), C.int(st.Height), hasPos, maxFlag)
+	}
 	C.xdesk_linux_run(cTitle, clip, audio, cMode)
+}
+
+//export xdeskLinuxSaveWindowState
+func xdeskLinuxSaveWindowState(x, y, w, h, maximized C.int) {
+	saveViewerWindowState(viewerWindowState{
+		X:         int(x),
+		Y:         int(y),
+		Width:     int(w),
+		Height:    int(h),
+		HasPos:    true,
+		Maximized: maximized != 0,
+	})
 }
 
 func StopNativeUI() {

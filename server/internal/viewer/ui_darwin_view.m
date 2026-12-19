@@ -385,10 +385,14 @@ BOOL xdeskSendPasteboardText(void) {
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (self.window && self.window.isKeyWindow && (event.modifierFlags & NSEventModifierFlagCommand)) {
-        // Keep Ctrl+Option+Q for local disconnect; forward all other Cmd+key shortcuts to the remote host.
         NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+        // Keep Ctrl+Option+Q for local disconnect and Ctrl+Cmd+F for local fullscreen toggle.
         if (event.keyCode == kVK_ANSI_Q && (mods & NSEventModifierFlagControl) && (mods & NSEventModifierFlagOption)) {
             return NO;
+        }
+        if (event.keyCode == kVK_ANSI_F && (mods & NSEventModifierFlagControl) && !(mods & NSEventModifierFlagOption)) {
+            [self.window toggleFullScreen:nil];
+            return YES;
         }
         [self keyDown:event];
         return YES;
@@ -399,6 +403,10 @@ BOOL xdeskSendPasteboardText(void) {
 - (void)keyDown:(NSEvent *)event {
     NSEventModifierFlags flags = event.modifierFlags;
     if (!event.isARepeat) {
+        if (event.keyCode == kVK_ANSI_F && (flags & NSEventModifierFlagControl) && (flags & NSEventModifierFlagOption)) {
+            [self.window toggleFullScreen:nil];
+            return;
+        }
         if (event.keyCode == kVK_ANSI_L && (flags & NSEventModifierFlagControl) && (flags & NSEventModifierFlagOption)) {
             [self setCursorLockState:!self.cursorLocked];
             return;

@@ -62,14 +62,20 @@ void applyXDeskAppIcon(void);
 @property (nonatomic, assign) BOOL checked;
 @property (nonatomic, assign) BOOL danger;
 @property (nonatomic, assign) BOOL isSeparator;
+@property (nonatomic, assign) BOOL isHeader;
 @property (nonatomic, copy) void (^handler)(void);
 + (instancetype)itemWithTitle:(NSString *)title hint:(NSString *)hint checked:(BOOL)checked danger:(BOOL)danger handler:(void (^)(void))handler;
 + (instancetype)separator;
++ (instancetype)header:(NSString *)title;
 @end
 
 void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDeskMenuItemSpec *> *items);
 void xdeskDismissShadcnMenu(void);
 void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *message, NSString *confirmTitle, BOOL danger, void (^onConfirm)(void));
+
+@interface XDeskMetricsCardView : NSView
+- (void)updateWithJSON:(NSString *)jsonStr videoWidth:(int)vw videoHeight:(int)vh;
+@end
 
 extern BOOL xdeskClipboardEnabled;
 extern NSInteger xdeskLastSyncedChangeCount;

@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { ClipboardList, Laptop, Monitor, MoreHorizontal, Power, Server, Tag, Trash2, Pencil } from "lucide-react";
+import { Laptop, Monitor, MoreHorizontal, Power, Server, Tag, Trash2, Pencil } from "lucide-react";
 import { deleteDevice, Device, updateDevice, wakeDevice } from "../lib/api";
 import { ClientMode } from "../lib/platform";
 import { compareSemver } from "../lib/updater";
-import { AuditLogsModal } from "../components/devices/AuditLogsModal";
 import { Button, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, Input } from "../components/ui";
 
 interface DevicesPageProps {
@@ -30,7 +29,6 @@ export function DevicesPage({
   const [wakingId, setWakingId] = useState<string | null>(null);
   const [wakeStatus, setWakeStatus] = useState<Record<string, string>>({});
   const [activeGroup, setActiveGroup] = useState<string>("ALL");
-  const [auditOpen, setAuditOpen] = useState(false);
   const [editingMetaId, setEditingMetaId] = useState<string | null>(null);
   const [metaGroup, setMetaGroup] = useState("");
   const [metaNotes, setMetaNotes] = useState("");
@@ -202,10 +200,6 @@ export function DevicesPage({
               </div>
             )}
           </div>
-          <Button variant="secondary" size="sm" onClick={() => setAuditOpen(true)}>
-            <ClipboardList className="w-3.5 h-3.5" />
-            <span>审计日志</span>
-          </Button>
         </div>
       )}
       {devices.length === 0 ? (
@@ -481,7 +475,6 @@ export function DevicesPage({
           })}
         </div>
       )}
-      <AuditLogsModal open={auditOpen} onClose={() => setAuditOpen(false)} />
     </div>
   );
 }

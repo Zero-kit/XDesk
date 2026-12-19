@@ -71,8 +71,6 @@ interface StreamHudBarProps {
   onOpenFileBrowser: () => void;
   onPowerAction: (action: "lock" | "sleep" | "restart" | "shutdown") => void;
   onOpenDisplayWindow?: (displayId: number) => void;
-  onMatchResolution?: () => void;
-  onRestoreResolution?: () => void;
   applied: {
     quality: ControllerPreferences["quality"] | null;
     fps: number;
@@ -128,8 +126,6 @@ export function StreamHudBar({
   onOpenFileBrowser,
   onPowerAction,
   onOpenDisplayWindow,
-  onMatchResolution,
-  onRestoreResolution,
   applied,
   onQualityChange,
   onFpsCapChange,
@@ -450,7 +446,7 @@ export function StreamHudBar({
                 </button>
                 <button
                   type="button"
-                  title={showMetrics ? "隐藏左下角性能监控 (Ctrl/Cmd+Shift+O)" : "显示左下角性能监控 (Ctrl/Cmd+Shift+O)"}
+                  title={showMetrics ? "隐藏性能监控面板 (Ctrl/Cmd+Shift+I)" : "显示性能监控面板 (Ctrl/Cmd+Shift+I)"}
                   onClick={onToggleMetrics}
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
                     showMetrics
@@ -515,7 +511,7 @@ export function StreamHudBar({
                 <button
                   type="button"
                   disabled={connState !== "connected"}
-                  title="关闭远端物理显示器并屏蔽本地实体键鼠（Windows 需管理员/服务模式）"
+                  title="使远端物理屏幕变黑以保护隐私，远程操控不受影响（支持 Windows / macOS / Linux X11）"
                   onClick={onTogglePrivacyBlackout}
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
                     privacyBlackout
@@ -631,8 +627,6 @@ export function StreamHudBar({
           activeDisplayId={activeDisplayId}
           onSelectDisplay={onSelectDisplay}
           onOpenDisplayWindow={onOpenDisplayWindow}
-          onMatchResolution={onMatchResolution}
-          onRestoreResolution={onRestoreResolution}
           onClose={() => setDisplaysOpen(false)}
         />
       )}

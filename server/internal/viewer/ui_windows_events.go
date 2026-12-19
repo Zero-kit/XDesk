@@ -160,6 +160,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 	case cmdRefreshStream:
 		go s.RefreshStream()
 	case cmdDisconnect:
+		saveWinViewerGeometry(hwnd)
 		procDestroyWindow.Call(hwnd)
 	}
 }
@@ -500,7 +501,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		}
 		isRepeat := (lParam & (1 << 30)) != 0
 		if !isRepeat {
-			if vk == 0x7A { // F11
+			if vk == 0x7A || (vk == 0x46 && keyDown(0x11) && keyDown(0x12)) { // F11 or Ctrl+Alt+F
 				toggleWinFullscreen(hwnd)
 				return 0
 			}
@@ -541,6 +542,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		handleWinDropFiles(wParam, s)
 		return 0
 	case wmClose:
+		saveWinViewerGeometry(hwnd)
 		applyWinCursorLock(hwnd, false)
 		procDestroyWindow.Call(hwnd)
 		return 0

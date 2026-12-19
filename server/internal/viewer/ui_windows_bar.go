@@ -196,19 +196,25 @@ func enableWinDarkTitleBar(hwnd uintptr) {
 	if hwnd == 0 {
 		return
 	}
-	enableWinDarkMenus()
+	pal := curWinPalette()
+	if pal.Dark {
+		enableWinDarkMenus()
+	}
 	if procDwmSetWindowAttribute.Find() == nil {
-		dark := int32(1)
+		dark := int32(0)
+		if pal.Dark {
+			dark = 1
+		}
 		r, _, _ := procDwmSetWindowAttribute.Call(hwnd, 20, uintptr(unsafe.Pointer(&dark)), 4)
 		if r != 0 {
 			procDwmSetWindowAttribute.Call(hwnd, 19, uintptr(unsafe.Pointer(&dark)), 4)
 		}
-		// Win11 native rounded corners (DWMWCP_ROUND = 2) + matching dark border/caption color.
+		// Win11 native rounded corners (DWMWCP_ROUND = 2) + matching border/caption color.
 		corner := int32(2)
 		procDwmSetWindowAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&corner)), 4)
-		borderCol := uint32(rgbColor(42, 42, 46))
+		borderCol := pal.DwmBorder
 		procDwmSetWindowAttribute.Call(hwnd, 34, uintptr(unsafe.Pointer(&borderCol)), 4)
-		captionCol := uint32(rgbColor(24, 24, 27))
+		captionCol := pal.DwmCaption
 		procDwmSetWindowAttribute.Call(hwnd, 35, uintptr(unsafe.Pointer(&captionCol)), 4)
 	}
 	// Extend 1px top DWM frame so borderless custom titlebar keeps native drop shadow.
@@ -218,18 +224,18 @@ func enableWinDarkTitleBar(hwnd uintptr) {
 	}
 }
 
-func drawWinCaptionButton(hdc uintptr, rc winRect, id int, hoverID int, maximized bool, sc func(int32) int32) {
+func drawWinCaptionButton(hdc uintptr, rc winRect, id int, hoverID int, maximized bool, pal winThemePalette, sc func(int32) int32) {
 	var bg uintptr
 	hasBg := false
-	fg := rgbColor(212, 212, 216) // #D4D4D8
+	fg := pal.CapFg
 	if hoverID == id {
 		hasBg = true
 		if id == barHitWinClose {
 			bg = rgbColor(232, 17, 35) // #E81123 Windows close red
 			fg = rgbColor(255, 255, 255)
 		} else {
-			bg = rgbColor(46, 46, 52) // #2E2E34
-			fg = rgbColor(250, 250, 250)
+			bg = pal.CapHoverBg
+			fg = pal.CapHoverFg
 		}
 	}
 	if hasBg {
@@ -390,25 +396,26 @@ func paintWinToolbar(hwnd uintptr) {
 		procDeleteDC.Call(memDC)
 	}()
 
-	// Palette (matches macOS ui_darwin.m & Web dark zinc theme)
-	cBarBg := rgbColor(24, 24, 27)        // #18181B
-	cSep := rgbColor(42, 42, 46)          // #2A2A2E
-	cPillBg := rgbColor(39, 39, 42)       // #27272A
-	cPillHover := rgbColor(52, 52, 58)    // #34343A
-	cPillBorder := rgbColor(63, 63, 70)   // #3F3F46
-	cTrackBg := rgbColor(36, 36, 40)      // #242428
-	cActiveBg := rgbColor(250, 250, 250)  // #FAFAFA
-	cActiveFg := rgbColor(9, 9, 11)       // #09090B
-	cTextMain := rgbColor(244, 244, 245)  // #F4F4F5
-	cTextMuted := rgbColor(161, 161, 170) // #A1A1AA
-	cGreen := rgbColor(16, 185, 129)      // #10B981
-	cGreenBg := rgbColor(16, 56, 44)      // emerald tint
-	cGreenBd := rgbColor(20, 120, 88)
-	cRedBg := rgbColor(64, 24, 26)
-	cRedHover := rgbColor(84, 28, 30)
-	cRedBd := rgbColor(153, 45, 45)
-	cRedFg := rgbColor(252, 165, 165) // #FCA5A5
-	cGrayDot := rgbColor(113, 113, 122)
+	// Dynamic shadcn Zinc palette (syncs with main client Light/Dark/System theme)
+	pal := curWinPalette()
+	cBarBg := pal.BarBg
+	cSep := pal.Sep
+	cPillBg := pal.PillBg
+	cPillHover := pal.PillHover
+	cPillBorder := pal.PillBorder
+	cTrackBg := pal.TrackBg
+	cActiveBg := pal.ActiveBg
+	cActiveFg := pal.ActiveFg
+	cTextMain := pal.TextMain
+	cTextMuted := pal.TextMuted
+	cGreen := pal.Green
+	cGreenBg := pal.GreenBg
+	cGreenBd := pal.GreenBd
+	cRedBg := pal.RedBg
+	cRedHover := pal.RedHover
+	cRedBd := pal.RedBd
+	cRedFg := pal.RedFg
+	cGrayDot := pal.GrayDot
 
 	barRect := winRect{Left: 0, Top: 0, Right: w, Bottom: h}
 	bgBrush, _, _ := procCreateSolidBrush.Call(cBarBg)
@@ -444,7 +451,7 @@ func paintWinToolbar(hwnd uintptr) {
 	for _, cid := range []int{barHitWinClose, barHitWinMax, barHitWinMin} {
 		rx -= capW
 		rc := winRect{Left: rx, Top: 0, Right: rx + capW, Bottom: capH}
-		drawWinCaptionButton(memDC, rc, cid, hoverID, maximized, sc)
+		drawWinCaptionButton(memDC, rc, cid, hoverID, maximized, pal, sc)
 		items = append(items, barItem{id: cid, rect: rc})
 	}
 	// Subtle vertical divider between XDesk controls and native window buttons
@@ -475,7 +482,11 @@ func paintWinToolbar(hwnd uintptr) {
 	}
 
 	addRightBtn(barHitDisconnect, "断开", sc(46), cRedBg, cRedHover, cRedBd, cRedFg, false)
-	addRightBtn(barHitFullscreen, "全屏", sc(46), cPillBg, cPillHover, cPillBorder, cTextMain, false)
+	if fs {
+		addRightBtn(barHitFullscreen, "退出全屏", sc(64), cPillBg, cPillHover, cPillBorder, cTextMain, false)
+	} else {
+		addRightBtn(barHitFullscreen, "全屏", sc(46), cPillBg, cPillHover, cPillBorder, cTextMain, false)
+	}
 	if audioOn {
 		addRightBtn(barHitAudio, "声音", sc(48), cGreenBg, cGreenBg, cGreenBd, cGreen, true)
 	} else {
@@ -721,26 +732,27 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 		handleWinCommand(hwnd, cmdFPS144)
 	case barHitShortcut:
 		showShadcnWinMenu(hwnd, hit.rect, []winMenuItem{
+			{Label: "常用快捷键", Header: true},
 			{Label: "发送 Ctrl+Alt+Del", Cmd: cmdCAD},
 			{Label: "任务管理器", Hint: "Ctrl+Shift+Esc", Cmd: cmdCSE},
 			{Label: "显示桌面", Hint: "Win+D", Cmd: cmdWinD},
 			{Label: "切换窗口", Hint: "Alt+Tab", Cmd: cmdAltTab},
 			{Separator: true},
-			{Label: "锁定/解锁鼠标", Hint: "Ctrl+Alt+L", Cmd: cmdToggleLock, Checked: locked},
-			{Label: "远端光标模式 (防双鼠标)", Cmd: cmdRemoteCursor, Checked: remoteCur},
+			{Label: "显示与画面", Header: true},
 			{Label: "4:4:4 清晰文字模式", Cmd: cmdChroma444, Checked: chroma444},
-			{Label: "拦截系统键 (Win / Alt+Tab)", Cmd: cmdCaptureSysKeys, Checked: capSysKeys},
 			{Label: "远端隐私黑屏", Cmd: cmdPrivacyBlackout, Checked: privacyOn},
-			{Label: "Cmd / Ctrl 键互换", Cmd: cmdCmdCtrlSwap, Checked: swapOn},
 			{Label: "性能监控面板", Hint: "Ctrl+Shift+I", Cmd: cmdMetricsHUD, Checked: metricsOn},
-			{Separator: true},
-			{Label: "匹配本地分辨率", Cmd: cmdMatchRes},
-			{Label: "恢复远端分辨率", Cmd: cmdRestoreRes},
-			{Label: "一键截图 (存至桌面并复制)", Cmd: cmdScreenshot},
-			{Label: "文件传输…", Cmd: cmdSendFile},
-			{Label: "同步本地剪贴板", Cmd: cmdSyncClip},
 			{Label: "刷新画面", Cmd: cmdRefreshStream},
 			{Separator: true},
+			{Label: "键鼠与工具", Header: true},
+			{Label: "锁定/解锁鼠标", Hint: "Ctrl+Alt+L", Cmd: cmdToggleLock, Checked: locked},
+			{Label: "远端光标模式 (防双鼠标)", Cmd: cmdRemoteCursor, Checked: remoteCur},
+			{Label: "拦截系统键 (Win / Alt+Tab)", Cmd: cmdCaptureSysKeys, Checked: capSysKeys},
+			{Label: "Cmd / Ctrl 键互换", Cmd: cmdCmdCtrlSwap, Checked: swapOn},
+			{Label: "一键截图 (存至桌面)", Cmd: cmdScreenshot},
+			{Label: "同步本地剪贴板", Cmd: cmdSyncClip},
+			{Separator: true},
+			{Label: "远端电源", Header: true},
 			{Label: "远端锁屏", Cmd: cmdPowerLock},
 			{Label: "远端睡眠", Cmd: cmdPowerSleep},
 			{Label: "远端重启", Cmd: cmdPowerRestart, Danger: true},

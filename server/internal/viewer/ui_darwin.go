@@ -4,7 +4,7 @@ package viewer
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework AVFoundation -framework Cocoa -framework WebKit -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon
+#cgo LDFLAGS: -framework AudioToolbox -framework Cocoa -framework WebKit -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon
 #include <stdlib.h>
 #include "ui_darwin.h"
 */
@@ -332,7 +332,30 @@ func RunNativeUI(title string, s *Session) {
 		audio = 1
 	}
 	SetNativeTransportMode(s.cfg.TransportMode)
+	if st, ok := loadViewerWindowState(); ok {
+		hasPos := C.int(0)
+		if st.HasPos {
+			hasPos = 1
+		}
+		maxFlag := C.int(0)
+		if st.Maximized {
+			maxFlag = 1
+		}
+		C.xdesk_viewer_set_initial_window(C.int(st.X), C.int(st.Y), C.int(st.Width), C.int(st.Height), hasPos, maxFlag)
+	}
 	C.xdesk_viewer_run(cTitle, enabled, audio)
+}
+
+//export xdeskViewerSaveWindowState
+func xdeskViewerSaveWindowState(x, y, w, h, maximized C.int) {
+	saveViewerWindowState(viewerWindowState{
+		X:         int(x),
+		Y:         int(y),
+		Width:     int(w),
+		Height:    int(h),
+		HasPos:    true,
+		Maximized: maximized != 0,
+	})
 }
 
 func StopNativeUI() {

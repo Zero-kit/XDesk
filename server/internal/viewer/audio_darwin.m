@@ -1,102 +1,139 @@
 //go:build darwin && cgo
 
-#import <AVFoundation/AVFoundation.h>
+#import <AudioToolbox/AudioToolbox.h>
+#import <Foundation/Foundation.h>
 #import "ui_darwin.h"
 #import <stdatomic.h>
+#import <string.h>
 #import <time.h>
 
+// Lock-free playback heartbeat + CoreAudio AudioQueue output.
+// AudioQueue natively handles 48 kHz stereo PCM16, hardware sample-rate
+// conversion, and live output device changes (AirPods / Bluetooth / HDMI)
+// without AVAudioEngine graph invalidation or semaphore leaks.
 static _Atomic uint64_t lastOutput;
+static _Atomic int32_t queuedCount;
+static _Atomic uint64_t queueGen;
+
 int xdesk_played_audio(void) {
     uint64_t last = atomic_load(&lastOutput);
     return last && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - last < 1500000000ULL;
 }
 
-// Keep engine setup and device changes off the UI and transport threads.
-// Bound outstanding 20 ms packets so a stalled output cannot accumulate a
-// delayed soundtrack. Each scheduled buffer owns a copy of its PCM.
+static AudioQueueRef gAudioQueue = NULL;
+static BOOL gAudioStarted = NO;
+static BOOL gLoggedStart = NO;
+
+static void xdeskAudioQueueCallback(void *inUserData, AudioQueueRef inAQ, AudioQueueBufferRef inBuffer) {
+    uint64_t bufGen = (uint64_t)(uintptr_t)inUserData;
+    AudioQueueFreeBuffer(inAQ, inBuffer);
+    if (bufGen == atomic_load(&queueGen)) {
+        int32_t prev = atomic_fetch_sub(&queuedCount, 1);
+        if (prev <= 0) {
+            atomic_store(&queuedCount, 0);
+        }
+        atomic_store(&lastOutput, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+    }
+}
+
+static void xdeskAudioTeardownLocked(void) {
+    atomic_fetch_add(&queueGen, 1);
+    atomic_store(&queuedCount, 0);
+    atomic_store(&lastOutput, 0);
+    if (gAudioQueue != NULL) {
+        AudioQueueStop(gAudioQueue, true);
+        AudioQueueDispose(gAudioQueue, true);
+        gAudioQueue = NULL;
+    }
+    gAudioStarted = NO;
+}
+
+static BOOL xdeskAudioEnsureLocked(void) {
+    if (gAudioQueue != NULL) {
+        return YES;
+    }
+    AudioStreamBasicDescription fmt;
+    memset(&fmt, 0, sizeof(fmt));
+    fmt.mSampleRate = 48000.0;
+    fmt.mFormatID = kAudioFormatLinearPCM;
+    fmt.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
+    fmt.mFramesPerPacket = 1;
+    fmt.mChannelsPerFrame = 2;
+    fmt.mBitsPerChannel = 16;
+    fmt.mBytesPerFrame = 4;
+    fmt.mBytesPerPacket = 4;
+
+    uint64_t gen = atomic_load(&queueGen);
+    OSStatus st = AudioQueueNewOutput(&fmt, xdeskAudioQueueCallback, (void *)(uintptr_t)gen, NULL, NULL, 0, &gAudioQueue);
+    if (st != noErr || gAudioQueue == NULL) {
+        NSLog(@"[viewer] AudioQueueNewOutput failed: %d", (int)st);
+        gAudioQueue = NULL;
+        return NO;
+    }
+    AudioQueueSetParameter(gAudioQueue, kAudioQueueParam_Volume, 1.0f);
+    gAudioStarted = NO;
+    return YES;
+}
+
 void xdesk_viewer_pcm(const int16_t *samples, int frames) {
     static dispatch_once_t once;
     static dispatch_queue_t queue;
-    static dispatch_semaphore_t slots;
-    static AVAudioEngine *engine;
-    static AVAudioPlayerNode *player;
-    static AVAudioFormat *format;
     dispatch_once(&once, ^{
         queue = dispatch_queue_create("io.xdesk.viewer.audio", DISPATCH_QUEUE_SERIAL);
-        slots = dispatch_semaphore_create(6);
-        format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:48000 channels:2];
     });
+
     if (!samples || frames <= 0) {
         dispatch_async(queue, ^{
-            [player stop];
-            atomic_store(&lastOutput, 0);
-            [engine stop];
-            player = nil;
-            engine = nil;
+            xdeskAudioTeardownLocked();
         });
         return;
     }
-    if (dispatch_semaphore_wait(slots, DISPATCH_TIME_NOW) != 0) return;
-    @autoreleasepool {
-        AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:frames];
-        buffer.frameLength = frames;
-        float *const *channels = buffer.floatChannelData;
-        if (!channels) { dispatch_semaphore_signal(slots); return; }
-        for (int i = 0; i < frames; ++i) {
-            channels[0][i] = samples[2*i] / 32768.0f;
-            channels[1][i] = samples[2*i+1] / 32768.0f;
+
+    // Drop excess packets if output stalls so latency stays bounded (~160 ms max).
+    if (atomic_load(&queuedCount) >= 8) {
+        return;
+    }
+
+    UInt32 byteSize = (UInt32)(frames * 2 * (int)sizeof(int16_t));
+    NSData *pcmCopy = [NSData dataWithBytes:samples length:byteSize];
+    if (!pcmCopy) {
+        return;
+    }
+
+    dispatch_async(queue, ^{
+        if (!xdeskAudioEnsureLocked()) {
+            return;
         }
-        dispatch_async(queue, ^{
-            NSError *error = nil;
-            if (!engine) {
-                engine = [AVAudioEngine new];
-                player = [AVAudioPlayerNode new];
-                [engine attachNode:player];
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
-                if (@available(macOS 27.0, *)) {
-                    if (![engine connect:player to:engine.mainMixerNode format:format error:&error]) {
-                        NSLog(@"[viewer] audio mixer unavailable: %@", error);
-                        player = nil;
-                        engine = nil;
-                        dispatch_semaphore_signal(slots);
-                        return;
-                    }
-                } else
-#endif
-                {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-                    [engine connect:player to:engine.mainMixerNode format:format];
-#pragma clang diagnostic pop
-                }
-            }
-            if (!engine.running && ![engine startAndReturnError:&error]) {
-                NSLog(@"[viewer] audio output unavailable: %@", error);
-                dispatch_semaphore_signal(slots);
+        AudioQueueBufferRef buf = NULL;
+        OSStatus st = AudioQueueAllocateBuffer(gAudioQueue, byteSize, &buf);
+        if (st != noErr || buf == NULL) {
+            NSLog(@"[viewer] AudioQueueAllocateBuffer failed: %d", (int)st);
+            xdeskAudioTeardownLocked();
+            return;
+        }
+        memcpy(buf->mAudioData, pcmCopy.bytes, byteSize);
+        buf->mAudioDataByteSize = byteSize;
+
+        atomic_fetch_add(&queuedCount, 1);
+        st = AudioQueueEnqueueBuffer(gAudioQueue, buf, 0, NULL);
+        if (st != noErr) {
+            NSLog(@"[viewer] AudioQueueEnqueueBuffer failed: %d", (int)st);
+            AudioQueueFreeBuffer(gAudioQueue, buf);
+            xdeskAudioTeardownLocked();
+            return;
+        }
+        if (!gAudioStarted) {
+            st = AudioQueueStart(gAudioQueue, NULL);
+            if (st != noErr) {
+                NSLog(@"[viewer] AudioQueueStart failed: %d", (int)st);
+                xdeskAudioTeardownLocked();
                 return;
             }
-            [player scheduleBuffer:buffer completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
-                completionHandler:^(AVAudioPlayerNodeCompletionCallbackType type) {
-                    if (type == AVAudioPlayerNodeCompletionDataPlayedBack)
-                        atomic_store(&lastOutput, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
-                    dispatch_semaphore_signal(slots);
-                }];
-            if (!player.playing) {
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
-                if (@available(macOS 27.0, *)) {
-                    if (![player playAndReturnError:&error]) {
-                        NSLog(@"[viewer] audio playback unavailable: %@", error);
-                        [player stop];
-                    }
-                } else
-#endif
-                {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-                    [player play];
-#pragma clang diagnostic pop
-                }
+            gAudioStarted = YES;
+            if (!gLoggedStart) {
+                gLoggedStart = YES;
+                NSLog(@"[viewer] macOS AudioQueue playback started (48 kHz stereo PCM16)");
             }
-        });
-    }
+        }
+    });
 }

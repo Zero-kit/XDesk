@@ -127,7 +127,7 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		DeviceID:   dev.ID,
 		DeviceName: dev.Name,
 		Action:     "device.update",
-		RemoteIP:   r.RemoteAddr,
+		RemoteIP:   clientIP(r),
 		Detail:     "更新设备名称/分组/备注或被控配置",
 	})
 	dev.Online = s.hub.IsHostOnline(claims.UserID, dev.ID)
@@ -152,7 +152,7 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 		DeviceID:   deviceID,
 		DeviceName: dev.Name,
 		Action:     "device.delete",
-		RemoteIP:   r.RemoteAddr,
+		RemoteIP:   clientIP(r),
 		Detail:     "移除设备",
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -185,7 +185,7 @@ func (s *Server) handleWakeDevice(w http.ResponseWriter, r *http.Request) {
 		DeviceID:   dev.ID,
 		DeviceName: dev.Name,
 		Action:     "device.wake",
-		RemoteIP:   r.RemoteAddr,
+		RemoteIP:   clientIP(r),
 		Detail:     "WoL 唤醒包已发送",
 	})
 	writeJSON(w, http.StatusOK, map[string]any{

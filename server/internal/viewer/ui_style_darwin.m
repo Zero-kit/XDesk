@@ -1,5 +1,7 @@
 #import "ui_darwin_internal.h"
 #import <Carbon/Carbon.h>
+#include <stdlib.h>
+#include <string.h>
 
 uint16_t macKeyCodeToWindowsVK(unsigned short kc) {
     switch (kc) {
@@ -121,6 +123,11 @@ NSCursor *cursorForRemoteShape(NSString *shape) {
 }
 
 BOOL isDarkAppearance(void) {
+    const char *envTheme = getenv("XDESK_THEME");
+    if (envTheme) {
+        if (strcmp(envTheme, "dark") == 0) return YES;
+        if (strcmp(envTheme, "light") == 0) return NO;
+    }
     if (@available(macOS 10.14, *)) {
         NSAppearanceName best = [[NSApp effectiveAppearance] bestMatchFromAppearancesWithNames:@[
             NSAppearanceNameAqua,

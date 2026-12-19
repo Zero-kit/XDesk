@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="theme-color" id="metaThemeColor" content="#09090b" />
 <title>XDesk 文件传输</title>
 <style>
   :root {
@@ -28,8 +29,29 @@
     --mono: "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --sans: "Inter", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   }
+  :root.light {
+    --bg: #fafafa;
+    --surface: #ffffff;
+    --surface-subtle: #f4f4f5;
+    --surface-hover: #e4e4e7;
+    --border: #e4e4e7;
+    --border-strong: #d4d4d8;
+    --text: #18181b;
+    --text-muted: #52525b;
+    --text-dim: #71717a;
+    --primary: #18181b;
+    --on-primary: #ffffff;
+    --online: #047857;
+    --online-soft: #ecfdf5;
+    --online-border: #a7f3d0;
+    --danger: #dc2626;
+    --danger-bg: #fef2f2;
+    --danger-border: #fecaca;
+    --input-bg: #ffffff;
+    --ring: rgba(24, 24, 27, 0.35);
+  }
   @media (prefers-color-scheme: light) {
-    :root {
+    :root:not(.dark) {
       --bg: #fafafa;
       --surface: #ffffff;
       --surface-subtle: #f4f4f5;
@@ -67,9 +89,12 @@
     flex-direction: column;
     height: 100vh;
   }
+  body.frameless .app {
+    border: 1px solid var(--border);
+  }
   .topbar {
-    height: 44px;
-    padding: 0 16px;
+    height: 42px;
+    padding: 0 14px;
     background: var(--surface);
     border-bottom: 1px solid var(--border);
     display: flex;
@@ -80,13 +105,62 @@
   body.mac-inset .topbar {
     padding-left: 82px;
   }
+  body.frameless .topbar {
+    padding-right: 0;
+  }
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    height: 100%;
+    gap: 12px;
+  }
+  .win-controls {
+    display: none;
+    align-items: stretch;
+    height: 100%;
+    border-left: 1px solid var(--border);
+  }
+  body.frameless .win-controls {
+    display: flex;
+  }
+  .win-btn {
+    width: 42px;
+    height: 100%;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+  }
+  .win-btn:hover {
+    background: var(--surface-subtle);
+    color: var(--text);
+  }
+  .win-btn.close:hover {
+    background: #e81123;
+    color: #ffffff;
+  }
   .topbar-title {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 9px;
     font-weight: 600;
-    font-size: 13.5px;
+    font-size: 13px;
     letter-spacing: -0.01em;
+  }
+  .topbar-icon {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text);
   }
   .badge {
     display: inline-flex;
@@ -571,12 +645,20 @@
 </head>
 <body>
 <div class="app">
-  <div class="topbar">
+  <div class="topbar" id="topbar">
     <div class="topbar-title">
+      <span class="topbar-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></span>
       <span>XDesk 文件传输</span>
       <span class="badge"><span class="dot"></span><span id="deviceName">远端设备</span></span>
     </div>
-    <div class="topbar-hint">勾选或拖拽即可双向传输（文件夹自动打包 ZIP · 支持断点续传与 SHA-256 校验）</div>
+    <div class="topbar-right">
+      <div class="topbar-hint">勾选或拖拽即可双向传输（自动打包 ZIP · 断点续传）</div>
+      <div class="win-controls">
+        <button class="win-btn" id="winMin" title="最小化"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
+        <button class="win-btn" id="winMax" title="最大化 / 还原"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="16" x="4" y="4" rx="2"/></svg></button>
+        <button class="win-btn close" id="winClose" title="关闭"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+    </div>
   </div>
 
   <div class="main">
@@ -584,16 +666,17 @@
       <div class="pane-header">
         <div class="pane-title-row">
           <div class="pane-title">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/></svg>
             <span>本机电脑</span>
             <span class="pane-tag">本地</span>
           </div>
           <div class="shortcuts" id="localShortcuts"></div>
         </div>
         <div class="path-row">
-          <button class="icon-btn" id="localUp" title="上一级">↑</button>
+          <button class="icon-btn" id="localUp" title="上一级"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button>
           <input class="path-input" id="localPath" spellcheck="false" />
-          <button class="icon-btn" id="localMkdir" title="新建文件夹">+ 目录</button>
-          <button class="icon-btn" id="localRefresh" title="刷新">↻</button>
+          <button class="icon-btn" id="localMkdir" title="新建文件夹"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span>新建</span></button>
+          <button class="icon-btn" id="localRefresh" title="刷新"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
         </div>
       </div>
       <div class="list-head">
@@ -609,8 +692,8 @@
     </div>
 
     <div class="center-actions">
-      <button class="xfer-btn primary" id="btnUpload" disabled>上传 →</button>
-      <button class="xfer-btn secondary" id="btnDownload" disabled>← 下载</button>
+      <button class="xfer-btn primary" id="btnUpload" disabled><span>上传</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+      <button class="xfer-btn secondary" id="btnDownload" disabled><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg><span>下载</span></button>
       <div class="center-tip">双击文件夹进入<br/>拖拽行可互传</div>
     </div>
 
@@ -618,6 +701,7 @@
       <div class="pane-header">
         <div class="pane-title-row">
           <div class="pane-title">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
             <span id="remoteTitle">远端设备</span>
             <span class="pane-tag">远端</span>
           </div>
@@ -627,10 +711,10 @@
           </div>
         </div>
         <div class="path-row">
-          <button class="icon-btn" id="remoteUp" title="上一级">↑</button>
+          <button class="icon-btn" id="remoteUp" title="上一级"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button>
           <input class="path-input" id="remotePath" spellcheck="false" />
-          <button class="icon-btn" id="remoteMkdir" title="远端新建文件夹">+ 目录</button>
-          <button class="icon-btn" id="remoteRefresh" title="刷新">↻</button>
+          <button class="icon-btn" id="remoteMkdir" title="远端新建文件夹"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span>新建</span></button>
+          <button class="icon-btn" id="remoteRefresh" title="刷新"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
         </div>
       </div>
       <div class="list-head">
@@ -693,15 +777,55 @@
 <div class="toast" id="toast"></div>
 
 <script>
-if (/Mac/i.test(navigator.platform || "") && window.webkit) {
-  document.body.classList.add("mac-inset");
-}
-const FOLDER_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
-const FILE_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>';
-
 const params = new URLSearchParams(location.search);
 const TOKEN = params.get("token") || "";
 const DEVICE = params.get("device") || "远端设备";
+const THEME_PARAM = (params.get("theme") || "system").toLowerCase();
+const FRAMELESS = params.get("frameless") === "1";
+
+function applyFMTheme() {
+  const root = document.documentElement;
+  root.classList.remove("light", "dark");
+  let isLight = false;
+  if (THEME_PARAM === "light") {
+    root.classList.add("light");
+    isLight = true;
+  } else if (THEME_PARAM === "dark") {
+    root.classList.add("dark");
+    isLight = false;
+  } else {
+    isLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
+  }
+  const meta = document.getElementById("metaThemeColor");
+  if (meta) meta.setAttribute("content", isLight ? "#ffffff" : "#18181b");
+}
+applyFMTheme();
+if (THEME_PARAM === "system" && window.matchMedia) {
+  window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyFMTheme);
+}
+
+if (FRAMELESS) {
+  document.body.classList.add("frameless");
+  const winPost = (act) => fetch("/api/window/" + act, { method: "POST", headers: { "X-XDesk-Token": TOKEN } }).catch(() => {});
+  const tb = document.getElementById("topbar");
+  tb.addEventListener("mousedown", (ev) => {
+    if (ev.button !== 0) return;
+    if (ev.target.closest("button, input, .win-controls")) return;
+    winPost("drag");
+  });
+  tb.addEventListener("dblclick", (ev) => {
+    if (ev.target.closest("button, input, .win-controls")) return;
+    winPost("maximize");
+  });
+  document.getElementById("winMin").onclick = () => winPost("minimize");
+  document.getElementById("winMax").onclick = () => winPost("maximize");
+  document.getElementById("winClose").onclick = () => winPost("close");
+} else if (params.get("mac_inset") === "1" || (/Mac/i.test(navigator.platform || "") && window.webkit)) {
+  document.body.classList.add("mac-inset");
+}
+
+const FOLDER_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
+const FILE_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>';
 document.getElementById("deviceName").textContent = DEVICE;
 document.getElementById("remoteTitle").textContent = DEVICE;
 document.title = `XDesk 文件传输 — ${DEVICE}`;

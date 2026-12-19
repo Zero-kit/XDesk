@@ -3,13 +3,50 @@
 package viewer
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
+	"time"
 )
 
+func openFileManagerViaTauriIPC(rawURL string) bool {
+	ipcBase := strings.TrimRight(strings.TrimSpace(os.Getenv("XDESK_TAURI_IPC")), "/")
+	ipcTok := strings.TrimSpace(os.Getenv("XDESK_TAURI_IPC_TOKEN"))
+	if ipcBase == "" || ipcTok == "" {
+		return false
+	}
+	payload, err := json.Marshal(map[string]string{
+		"url":   rawURL,
+		"title": "XDesk 文件传输",
+	})
+	if err != nil {
+		return false
+	}
+	req, err := http.NewRequest(http.MethodPost, ipcBase+"/open-file-manager", bytes.NewReader(payload))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-XDesk-IPC-Token", ipcTok)
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil || resp == nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
 func openFileManagerWindow(rawURL string) error {
+	if openFileManagerViaTauriIPC(rawURL) {
+		return nil
+	}
+
 	appArg := "--app=" + rawURL
 	winSize := "--window-size=980,660"
 

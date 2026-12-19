@@ -176,6 +176,21 @@ func (s *Session) statsLoop() {
 			audioBytes := s.audio.bytes.Swap(0)
 			_, _ = s.audio.received.Swap(0), s.audio.missing.Swap(0)
 			s.modeMu.Lock()
+			s.lastFPS = int(float64(frames)/dt + 0.5)
+			s.lastBitrateKbps = int(kbps + 0.5)
+			s.lastModeLabel = modeLabel
+			s.fpsHistory = append(s.fpsHistory, s.lastFPS)
+			if len(s.fpsHistory) > 30 {
+				s.fpsHistory = s.fpsHistory[len(s.fpsHistory)-30:]
+			}
+			rttSample := -1
+			if rttMs >= 0 {
+				rttSample = int(rttMs)
+			}
+			s.rttHistory = append(s.rttHistory, rttSample)
+			if len(s.rttHistory) > 30 {
+				s.rttHistory = s.rttHistory[len(s.rttHistory)-30:]
+			}
 			if !s.pingAt.IsZero() && now.Sub(s.pingAt) > 3*time.Second {
 				s.rtt = ""
 				s.lastRTTMs = -1

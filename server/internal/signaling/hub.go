@@ -56,14 +56,31 @@ type Message struct {
 }
 
 type peer struct {
-	id        string
-	userID    string
-	sessionID string
-	role      string // "host" | "controller"
-	deviceID  string
-	conn      *websocket.Conn
-	sendCh    chan []byte
-	done      chan struct{}
+	id              string
+	userID          string
+	sessionID       string
+	role            string // "host" | "controller"
+	deviceID        string
+	remoteIP        string
+	lastAuditSessID string
+	conn            *websocket.Conn
+	sendCh          chan []byte
+	done            chan struct{}
+}
+
+func wsClientIP(r *http.Request) string {
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		if first := strings.TrimSpace(strings.Split(xff, ",")[0]); first != "" {
+			return first
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		return xri
+	}
+	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
 }
 
 type userRoom struct {
@@ -246,6 +263,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		sessionID: claims.SessionID,
 		role:      role,
 		deviceID:  deviceID,
+		remoteIP:  wsClientIP(r),
 		conn:      conn,
 		sendCh:    make(chan []byte, 64),
 		done:      make(chan struct{}),
@@ -384,7 +402,9 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 	}
 
 	// Enforce single-direction remote control guard when a controller initiates or signals a host.
-	if sender.role == "controller" && (msg.Type == "rtc.offer" || msg.Type == "relay.request" || msg.Type == "quic.offer") {
+	isConnectReq := sender.role == "controller" && (msg.Type == "rtc.offer" || msg.Type == "relay.request" || msg.Type == "quic.offer")
+	var targetDev store.Device
+	if isConnectReq {
 		dev, err := h.store.GetDevice(sender.userID, msg.To)
 		if err != nil {
 			h.sendError(sender, msg.SessionID, "device_not_found")
@@ -394,6 +414,7 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 			h.sendError(sender, msg.SessionID, "host_remote_control_disabled")
 			return
 		}
+		targetDev = dev
 	}
 
 	h.mu.RLock()
@@ -409,10 +430,34 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 	h.mu.RUnlock()
 
 	if target == nil {
-		if msg.Type == "rtc.offer" || msg.Type == "relay.request" || msg.Type == "quic.offer" {
+		if isConnectReq {
 			h.sendError(sender, msg.SessionID, "target_offline")
 		}
 		return
+	}
+
+	if isConnectReq {
+		key := msg.SessionID
+		if key == "" {
+			key = msg.To + ":" + msg.Type
+		}
+		if sender.lastAuditSessID != key {
+			sender.lastAuditSessID = key
+			modeDesc := "WebRTC"
+			if msg.Type == "quic.offer" {
+				modeDesc = "QUIC 直连"
+			} else if msg.Type == "relay.request" {
+				modeDesc = "WS 中转"
+			}
+			_ = h.store.AddAuditLog(store.AuditLog{
+				UserID:     sender.userID,
+				DeviceID:   targetDev.ID,
+				DeviceName: targetDev.Name,
+				Action:     "session.connect",
+				RemoteIP:   sender.remoteIP,
+				Detail:     "发起远程桌面连接 (" + modeDesc + ")",
+			})
+		}
 	}
 
 	msg.From = sender.id

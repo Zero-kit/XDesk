@@ -69,16 +69,17 @@ func paintWinShadcnConfirm(hwnd uintptr) {
 		procDeleteDC.Call(memDC)
 	}()
 
-	cBg := rgbColor(24, 24, 27)
-	cBorder := rgbColor(63, 63, 70)
-	cBtnBg := rgbColor(39, 39, 42)
-	cBtnHover := rgbColor(52, 52, 58)
-	cText := rgbColor(250, 250, 250)
-	cMuted := rgbColor(161, 161, 170)
-	cDangerBg := rgbColor(64, 24, 26)
-	cDangerHover := rgbColor(84, 28, 30)
-	cDangerBd := rgbColor(153, 45, 45)
-	cDangerFg := rgbColor(252, 165, 165)
+	pal := curWinPalette()
+	cBg := pal.ConfirmBg
+	cBorder := pal.ConfirmBorder
+	cBtnBg := pal.ConfirmBtnBg
+	cBtnHover := pal.ConfirmBtnHover
+	cText := pal.TextMain
+	cMuted := pal.TextMuted
+	cDangerBg := pal.RedBg
+	cDangerHover := pal.RedHover
+	cDangerBd := pal.RedBd
+	cDangerFg := pal.RedFg
 
 	bgBrush, _, _ := procCreateSolidBrush.Call(cBg)
 	procFillRect.Call(memDC, uintptr(unsafe.Pointer(&rc)), bgBrush)
@@ -267,7 +268,7 @@ func showShadcnWinConfirm(parentHwnd uintptr, title, desc, confirmLabel string) 
 	if procDwmSetWindowAttribute.Find() == nil {
 		corner := int32(2)
 		procDwmSetWindowAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&corner)), 4)
-		borderCol := uint32(rgbColor(63, 63, 70))
+		borderCol := curWinPalette().DwmBorder
 		procDwmSetWindowAttribute.Call(hwnd, 34, uintptr(unsafe.Pointer(&borderCol)), 4)
 	}
 

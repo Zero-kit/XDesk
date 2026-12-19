@@ -41,6 +41,7 @@ func main() {
 		ABREnabled:          os.Getenv("XDESK_ABR") == "1",
 		CmdCtrlSwap:         os.Getenv("XDESK_CMD_CTRL_SWAP") == "1",
 		TransportMode:       os.Getenv("XDESK_TRANSPORT"),
+		Theme:               os.Getenv("XDESK_THEME"),
 		Token:               *token,
 		DeviceID:            *deviceID,
 		DeviceName:          *deviceName,

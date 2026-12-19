@@ -215,7 +215,7 @@ export function useStreamInput({
         setHudCollapsed((v) => !v);
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === "KeyO") {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === "KeyI" || e.code === "KeyO")) {
         e.preventDefault();
         setShowMetrics((v) => !v);
         return;

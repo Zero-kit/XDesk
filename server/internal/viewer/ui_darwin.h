@@ -7,6 +7,8 @@
 extern "C" {
 #endif
 
+void xdesk_viewer_set_initial_window(int x, int y, int w, int h, int has_pos, int maximized);
+extern void xdeskViewerSaveWindowState(int x, int y, int w, int h, int maximized);
 void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enabled);
 int xdesk_played_audio(void);
 void xdesk_viewer_pcm(const int16_t *samples, int frames);

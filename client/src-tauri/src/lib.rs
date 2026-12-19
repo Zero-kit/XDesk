@@ -1,6 +1,7 @@
 pub mod config;
 pub mod host;
 pub mod host_manager;
+pub mod local_ipc;
 pub mod macos_permissions;
 pub mod smart_mouse;
 pub mod system_ops;
@@ -173,6 +174,7 @@ fn set_native_cursor_lock(
 #[tauri::command]
 async fn open_native_viewer(
     app: tauri::AppHandle,
+    ipc: State<'_, local_ipc::LocalIpcState>,
     device_id: String,
     device_name: String,
     token: String,
@@ -184,6 +186,7 @@ async fn open_native_viewer(
     abr_enabled: Option<bool>,
     cmd_ctrl_swap: Option<bool>,
     transport_mode: Option<String>,
+    theme: Option<String>,
 ) -> Result<bool, String> {
     let Some(bin) = resolve_sidecar_binary(&app, "xdesk-viewer") else {
         return Ok(false);
@@ -233,9 +236,14 @@ async fn open_native_viewer(
         if cmd_ctrl_swap.unwrap_or(false) { "1" } else { "0" },
     )
     .env("XDESK_TRANSPORT", transport_mode.as_deref().unwrap_or("auto"))
+    .env("XDESK_THEME", theme.as_deref().unwrap_or("system"))
     .stdin(std::process::Stdio::null())
     .stdout(stdout_cfg)
     .stderr(stderr_cfg);
+    if !ipc.addr.is_empty() {
+        cmd.env("XDESK_TAURI_IPC", format!("http://{}", ipc.addr))
+            .env("XDESK_TAURI_IPC_TOKEN", &ipc.token);
+    }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -358,6 +366,8 @@ pub fn run() {
         .manage(HostProcessManager::default())
         .setup(|app| {
             config::apply_auto_start(load_host_config().auto_start);
+            let ipc = local_ipc::start_local_ipc(app.handle().clone());
+            app.manage(ipc);
             #[cfg(target_os = "windows")]
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_decorations(false);

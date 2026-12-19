@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  ClipboardList,
   Download,
   Laptop,
   Monitor,
@@ -26,7 +27,7 @@ import {
   UpdateCheckResult,
 } from "../lib/updater";
 
-export type NavTab = "devices" | "stream-input" | "local-host" | "account";
+export type NavTab = "devices" | "stream-input" | "local-host" | "audit" | "account";
 
 interface AppShellProps {
   mode: ClientMode;
@@ -145,6 +146,7 @@ export function AppShell({
     { id: "devices", label: "我的设备", icon: <Monitor className="w-[18px] h-[18px]" /> },
     { id: "stream-input", label: "串流与输入", icon: <SlidersHorizontal className="w-[18px] h-[18px]" /> },
     { id: "local-host", label: "本机被控", icon: <Server className="w-[18px] h-[18px]" />, desktopOnly: true },
+    { id: "audit", label: "审计日志", icon: <ClipboardList className="w-[18px] h-[18px]" /> },
     { id: "account", label: "账号与安全", icon: <ShieldCheck className="w-[18px] h-[18px]" /> },
   ];
 

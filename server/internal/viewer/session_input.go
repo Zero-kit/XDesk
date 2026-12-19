@@ -2,7 +2,6 @@ package viewer
 
 import (
 	"encoding/json"
-	"fmt"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -399,40 +398,79 @@ func (s *Session) RestoreResolution() {
 	s.notifyTransientStatus("正在恢复远端原始分辨率…", 2*time.Second)
 }
 
-func (s *Session) MetricsSnapshot(videoW, videoH int) string {
+type ViewerMetrics struct {
+	Mode        string `json:"mode"`
+	RemoteIP    string `json:"remote_ip"`
+	Codec       string `json:"codec"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	FPS         int    `json:"fps"`
+	FPSCap      int    `json:"fps_cap"`
+	BitrateKbps int    `json:"bitrate_kbps"`
+	RTTMs       int64  `json:"rtt_ms"`
+	Dropped     int64  `json:"dropped"`
+	Quality     string `json:"quality"`
+	AudioOn     bool   `json:"audio_on"`
+	Pipeline    string `json:"pipeline"`
+	FPSHistory  []int  `json:"fps_history"`
+	RTTHistory  []int  `json:"rtt_history"`
+}
+
+func (s *Session) MetricsData(videoW, videoH int) ViewerMetrics {
 	s.modeMu.RLock()
-	mode := s.transportMode
+	modeLabel := s.lastModeLabel
+	if modeLabel == "" {
+		modeLabel = s.transportMode
+	}
 	remoteIP := s.remoteIP
 	codec := s.activeCodec
 	pipeline := s.pipeline
-	rates := s.hostRates
 	rttMs := s.lastRTTMs
+	curFPS := s.lastFPS
+	curKbps := s.lastBitrateKbps
+	fpsHist := append([]int(nil), s.fpsHistory...)
+	rttHist := append([]int(nil), s.rttHistory...)
 	s.modeMu.RUnlock()
+
 	s.prefsMu.Lock()
 	q := s.quality
 	fpsCap := s.fpsCap
 	s.prefsMu.Unlock()
+
 	if codec == "" {
 		codec = "—"
 	}
-	if pipeline == "" {
-		pipeline = "—"
+	if modeLabel == "" {
+		modeLabel = "连接中"
 	}
-	rttStr := "—"
-	if rttMs >= 0 {
-		rttStr = fmt.Sprintf("%d ms", rttMs)
+	return ViewerMetrics{
+		Mode:        modeLabel,
+		RemoteIP:    remoteIP,
+		Codec:       codec,
+		Width:       videoW,
+		Height:      videoH,
+		FPS:         curFPS,
+		FPSCap:      fpsCap,
+		BitrateKbps: curKbps,
+		RTTMs:       rttMs,
+		Dropped:     s.droppedFrames.Load(),
+		Quality:     q,
+		AudioOn:     s.audio.on(),
+		Pipeline:    pipeline,
+		FPSHistory:  fpsHist,
+		RTTHistory:  rttHist,
 	}
-	audioStr := "静音"
-	if s.audio.on() {
-		audioStr = "开启"
+}
+
+func (s *Session) MetricsJSON(videoW, videoH int) string {
+	b, err := json.Marshal(s.MetricsData(videoW, videoH))
+	if err != nil {
+		return "{}"
 	}
-	resStr := "—"
-	if videoW > 0 && videoH > 0 {
-		resStr = fmt.Sprintf("%d×%d", videoW, videoH)
-	}
-	return fmt.Sprintf(
-		"传输: %s (%s)\n编码: %s · %s\n画质: %s · 上限 %d FPS\n延迟: %s · 丢帧: %d\n管线: %s\n音频: %s%s",
-		mode, remoteIP, codec, resStr, q, fpsCap, rttStr, s.droppedFrames.Load(), pipeline, audioStr, rates,
-	)
+	return string(b)
+}
+
+func (s *Session) MetricsSnapshot(videoW, videoH int) string {
+	return s.MetricsJSON(videoW, videoH)
 }
 

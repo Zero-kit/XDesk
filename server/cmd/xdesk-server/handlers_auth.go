@@ -93,6 +93,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "invalid_credentials")
 		return
 	}
+	devLabel := strings.TrimSpace(req.DeviceName)
+	if devLabel == "" {
+		devLabel = "Web 控制端"
+	}
+	_ = s.store.AddAuditLog(store.AuditLog{
+		UserID:     user.ID,
+		DeviceName: devLabel,
+		Action:     "auth.login",
+		RemoteIP:   clientIP(r),
+		Detail:     "账号登录成功",
+	})
 	s.issueSessionResponse(w, r, user, req.DeviceName, req.ClientInfo)
 }
 
@@ -177,6 +188,12 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	// Revoke all other active sessions and disconnect their signaling sockets.
 	_ = s.store.DeleteUserSessions(claims.UserID, claims.SessionID)
 	s.hub.DisconnectUser(claims.UserID, claims.SessionID)
+	_ = s.store.AddAuditLog(store.AuditLog{
+		UserID:   claims.UserID,
+		Action:   "auth.password",
+		RemoteIP: clientIP(r),
+		Detail:   "修改账号密码并注销其他会话",
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

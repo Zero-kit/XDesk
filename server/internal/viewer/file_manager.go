@@ -173,6 +173,10 @@ func newFileManager(s *Session) (*FileManager, error) {
 	mux.HandleFunc("/api/transfers", fm.withAuth(fm.handleTransfers))
 	mux.HandleFunc("/api/transfers/cancel", fm.withAuth(fm.handleTransfersCancel))
 	mux.HandleFunc("/api/transfers/clear", fm.withAuth(fm.handleTransfersClear))
+	mux.HandleFunc("/api/window/drag", fm.withAuth(fm.handleWindowAction("drag")))
+	mux.HandleFunc("/api/window/minimize", fm.withAuth(fm.handleWindowAction("minimize")))
+	mux.HandleFunc("/api/window/maximize", fm.withAuth(fm.handleWindowAction("maximize")))
+	mux.HandleFunc("/api/window/close", fm.withAuth(fm.handleWindowAction("close")))
 
 	fm.srv = &http.Server{
 		Handler:           mux,
@@ -185,12 +189,47 @@ func newFileManager(s *Session) (*FileManager, error) {
 	return fm, nil
 }
 
+func (fm *FileManager) handleWindowAction(action string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		ipcBase := strings.TrimRight(strings.TrimSpace(os.Getenv("XDESK_TAURI_IPC")), "/")
+		ipcTok := strings.TrimSpace(os.Getenv("XDESK_TAURI_IPC_TOKEN"))
+		if ipcBase == "" || ipcTok == "" {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false})
+			return
+		}
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, ipcBase+"/window/"+action, strings.NewReader("{}"))
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false})
+			return
+		}
+		req.Header.Set("X-XDesk-IPC-Token", ipcTok)
+		req.Header.Set("Content-Type", "application/json")
+		client := &http.Client{Timeout: 2 * time.Second}
+		resp, err := client.Do(req)
+		if err == nil && resp != nil {
+			_ = resp.Body.Close()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": err == nil})
+	}
+}
+
 func (fm *FileManager) URL() string {
 	dev := fm.sess.cfg.DeviceName
 	if dev == "" {
 		dev = "远端设备"
 	}
-	return fmt.Sprintf("http://%s/?token=%s&device=%s", fm.addr, url.QueryEscape(fm.token), url.QueryEscape(dev))
+	theme := strings.ToLower(strings.TrimSpace(fm.sess.cfg.Theme))
+	if theme == "" {
+		theme = strings.ToLower(strings.TrimSpace(os.Getenv("XDESK_THEME")))
+	}
+	if theme != "light" && theme != "dark" {
+		theme = "system"
+	}
+	return fmt.Sprintf("http://%s/?token=%s&device=%s&theme=%s", fm.addr, url.QueryEscape(fm.token), url.QueryEscape(dev), url.QueryEscape(theme))
 }
 
 func (fm *FileManager) Close() {
@@ -217,6 +256,18 @@ func (fm *FileManager) Close() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = fm.srv.Shutdown(ctx)
+	if ipcBase := strings.TrimRight(strings.TrimSpace(os.Getenv("XDESK_TAURI_IPC")), "/"); ipcBase != "" {
+		if ipcTok := strings.TrimSpace(os.Getenv("XDESK_TAURI_IPC_TOKEN")); ipcTok != "" {
+			if req, err := http.NewRequest(http.MethodPost, ipcBase+"/window/close", strings.NewReader("{}")); err == nil {
+				req.Header.Set("X-XDesk-IPC-Token", ipcTok)
+				req.Header.Set("Content-Type", "application/json")
+				client := &http.Client{Timeout: 800 * time.Millisecond}
+				if resp, err := client.Do(req); err == nil && resp != nil {
+					_ = resp.Body.Close()
+				}
+			}
+		}
+	}
 }
 
 func (fm *FileManager) checkToken(r *http.Request) bool {

@@ -526,10 +526,27 @@ func RunNativeUI(title string, s *Session) {
 	winW, winH := int32(1280), int32(840)
 	posX := (int32(sw) - winW) / 2
 	posY := (int32(sh) - winH) / 2
-	if posX < 20 {
+	startMax := false
+	if st, ok := loadViewerWindowState(); ok {
+		winW = int32(st.Width)
+		winH = int32(st.Height)
+		startMax = st.Maximized
+		vx, _, _ := procGetSystemMetrics.Call(76) // SM_XVIRTUALSCREEN
+		vy, _, _ := procGetSystemMetrics.Call(77) // SM_YVIRTUALSCREEN
+		vw, _, _ := procGetSystemMetrics.Call(78) // SM_CXVIRTUALSCREEN
+		vh, _, _ := procGetSystemMetrics.Call(79) // SM_CYVIRTUALSCREEN
+		if st.HasPos && int32(st.X) >= int32(vx)-winW/2 && int32(st.X) < int32(vx)+int32(vw)-80 && int32(st.Y) >= int32(vy) && int32(st.Y) < int32(vy)+int32(vh)-80 {
+			posX = int32(st.X)
+			posY = int32(st.Y)
+		} else {
+			posX = (int32(sw) - winW) / 2
+			posY = (int32(sh) - winH) / 2
+		}
+	}
+	if posX < 20 && !startMax {
 		posX = 20
 	}
-	if posY < 20 {
+	if posY < 20 && !startMax {
 		posY = 20
 	}
 
@@ -605,7 +622,11 @@ func RunNativeUI(title string, s *Session) {
 	}
 
 	refreshWinTitleAndBar()
-	procShowWindow.Call(hwnd, 5) // SW_SHOW
+	if startMax {
+		procShowWindow.Call(hwnd, 3) // SW_MAXIMIZE
+	} else {
+		procShowWindow.Call(hwnd, 5) // SW_SHOW
+	}
 	procUpdateWindow.Call(hwnd)
 	procSetFocus.Call(hwnd)
 
@@ -690,11 +711,46 @@ func applyWinCursorLock(hwnd uintptr, lock bool) {
 	refreshWinTitleAndBar()
 }
 
+func saveWinViewerGeometry(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	winUI.mu.Lock()
+	fs := winUI.fullscreen
+	winUI.mu.Unlock()
+	if fs {
+		return
+	}
+	maxed := isWinMaximized(hwnd)
+	if maxed {
+		if prev, ok := loadViewerWindowState(); ok {
+			prev.Maximized = true
+			saveViewerWindowState(prev)
+			return
+		}
+	}
+	var rc winRect
+	procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	w := int(rc.Right - rc.Left)
+	h := int(rc.Bottom - rc.Top)
+	if w >= 760 && h >= 460 {
+		saveViewerWindowState(viewerWindowState{
+			X:         int(rc.Left),
+			Y:         int(rc.Top),
+			Width:     w,
+			Height:    h,
+			HasPos:    true,
+			Maximized: maxed,
+		})
+	}
+}
+
 func toggleWinFullscreen(hwnd uintptr) {
 	winUI.mu.Lock()
 	fs := !winUI.fullscreen
 	winUI.fullscreen = fs
 	winUI.fsShowBar = false
+	s := winUI.sess
 	winUI.mu.Unlock()
 
 	gwlStyle := int32(-16)
@@ -719,6 +775,9 @@ func toggleWinFullscreen(hwnd uintptr) {
 			uintptr(mi.Monitor.Right-mi.Monitor.Left), uintptr(mi.Monitor.Bottom-mi.Monitor.Top),
 			0x0020|0x0040, // SWP_FRAMECHANGED | SWP_SHOWWINDOW
 		)
+		if s != nil {
+			s.notifyTransientStatus("已进入全屏 · 按 F11 / Ctrl+Alt+F 或移至顶部退出", 3000000000)
+		}
 	} else {
 		winUI.mu.Lock()
 		style := winUI.savedStyle

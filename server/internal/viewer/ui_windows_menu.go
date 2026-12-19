@@ -15,6 +15,7 @@ type winMenuItem struct {
 	Checked   bool
 	Danger    bool
 	Separator bool
+	Header    bool
 }
 
 const (
@@ -32,6 +33,13 @@ type winShadcnMenuState struct {
 	hoverIdx int
 	selected uintptr
 	done     bool
+}
+
+type winMonitorInfo struct {
+	CbSize    uint32
+	RcMonitor winRect
+	RcWork    winRect
+	DwFlags   uint32
 }
 
 var (
@@ -84,14 +92,15 @@ func paintWinShadcnMenu(hwnd uintptr) {
 		procDeleteDC.Call(memDC)
 	}()
 
-	cBg := rgbColor(24, 24, 27)          // #18181B
-	cBorder := rgbColor(39, 39, 42)      // #27272A
-	cHover := rgbColor(39, 39, 42)       // #27272A
-	cText := rgbColor(250, 250, 250)     // #FAFAFA
-	cMuted := rgbColor(161, 161, 170)    // #A1A1AA
-	cGreen := rgbColor(16, 185, 129)     // #10B981
-	cDanger := rgbColor(248, 113, 113)   // #F87171
-	cDangerBg := rgbColor(59, 24, 28)    // #3B181C
+	pal := curWinPalette()
+	cBg := pal.MenuBg
+	cBorder := pal.MenuBorder
+	cHover := pal.MenuHover
+	cText := pal.TextMain
+	cMuted := pal.TextMuted
+	cGreen := pal.Green
+	cDanger := pal.MenuDangerFg
+	cDangerBg := pal.MenuDangerBg
 
 	bgBrush, _, _ := procCreateSolidBrush.Call(cBg)
 	procFillRect.Call(memDC, uintptr(unsafe.Pointer(&rc)), bgBrush)
@@ -109,9 +118,11 @@ func paintWinShadcnMenu(hwnd uintptr) {
 
 	procSetBkMode.Call(memDC, 1) // TRANSPARENT
 	fontReg := makeWinFont(sc(12), 400, "Microsoft YaHei UI")
+	fontHdr := makeWinFont(sc(10), 600, "Microsoft YaHei UI")
 	fontHint := makeWinFont(sc(11), 400, "Consolas")
 	defer func() {
 		procDeleteObject.Call(fontReg)
+		procDeleteObject.Call(fontHdr)
 		procDeleteObject.Call(fontHint)
 	}()
 
@@ -132,6 +143,12 @@ func paintWinShadcnMenu(hwnd uintptr) {
 			sb, _, _ := procCreateSolidBrush.Call(cBorder)
 			procFillRect.Call(memDC, uintptr(unsafe.Pointer(&sepRC)), sb)
 			procDeleteObject.Call(sb)
+			continue
+		}
+		if it.Header {
+			procSelectObject.Call(memDC, fontHdr)
+			hdrRC := winRect{Left: irc.Left + sc(8), Top: irc.Top + sc(2), Right: irc.Right - sc(8), Bottom: irc.Bottom}
+			drawWinText(memDC, it.Label, hdrRC, cMuted, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
 			continue
 		}
 		if i == hoverIdx {
@@ -182,7 +199,7 @@ func winShadcnMenuProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		winMenuState.mu.Lock()
 		next := -1
 		for i, rc := range winMenuState.rects {
-			if !winMenuState.items[i].Separator && ptInRect(rc, x, y) {
+			if !winMenuState.items[i].Separator && !winMenuState.items[i].Header && ptInRect(rc, x, y) {
 				next = i
 				break
 			}
@@ -214,7 +231,7 @@ func winShadcnMenuProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		y := int32(int16((lParam >> 16) & 0xFFFF))
 		winMenuState.mu.Lock()
 		for i, rc := range winMenuState.rects {
-			if !winMenuState.items[i].Separator && ptInRect(rc, x, y) {
+			if !winMenuState.items[i].Separator && !winMenuState.items[i].Header && ptInRect(rc, x, y) {
 				winMenuState.selected = winMenuState.items[i].Cmd
 				break
 			}
@@ -252,9 +269,10 @@ func showShadcnWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) 
 	sc := func(v int32) int32 { return scaleDPI(v, dpi) }
 
 	pad := sc(5)
-	rowH := sc(28)
-	sepH := sc(9)
-	menuW := sc(236)
+	rowH := sc(24)
+	hdrH := sc(19)
+	sepH := sc(7)
+	menuW := sc(244)
 
 	y := pad
 	rects := make([]winRect, len(items))
@@ -262,6 +280,9 @@ func showShadcnWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) 
 		if it.Separator {
 			rects[i] = winRect{Left: pad, Top: y, Right: menuW - pad, Bottom: y + sepH}
 			y += sepH
+		} else if it.Header {
+			rects[i] = winRect{Left: pad, Top: y, Right: menuW - pad, Bottom: y + hdrH}
+			y += hdrH
 		} else {
 			rects[i] = winRect{Left: pad, Top: y, Right: menuW - pad, Bottom: y + rowH}
 			y += rowH
@@ -272,17 +293,32 @@ func showShadcnWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) 
 	pt := winPoint{X: anchor.Left, Y: anchor.Bottom + sc(4)}
 	procClientToScreen.Call(parentHwnd, uintptr(unsafe.Pointer(&pt)))
 
-	// Clamp to work area so menu never clips off screen right/bottom
-	screenW, _, _ := procGetSystemMetrics.Call(0)
-	screenH, _, _ := procGetSystemMetrics.Call(1)
-	if pt.X+menuW > int32(screenW)-8 {
-		pt.X = int32(screenW) - menuW - 8
+	// Clamp to the current monitor's work area (supports multi-monitor & negative coordinates)
+	work := winRect{Left: 0, Top: 0}
+	if hMon, _, _ := procMonitorFromWindow.Call(parentHwnd, 2); hMon != 0 { // MONITOR_DEFAULTTONEAREST
+		var mi winMonitorInfo
+		mi.CbSize = uint32(unsafe.Sizeof(mi))
+		if ok, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); ok != 0 {
+			work = mi.RcWork
+		}
 	}
-	if pt.X < 8 {
-		pt.X = 8
+	if work.Right <= work.Left || work.Bottom <= work.Top {
+		sw, _, _ := procGetSystemMetrics.Call(0)
+		sh, _, _ := procGetSystemMetrics.Call(1)
+		work = winRect{Left: 0, Top: 0, Right: int32(sw), Bottom: int32(sh)}
 	}
-	if pt.Y+menuH > int32(screenH)-8 {
-		pt.Y = int32(screenH) - menuH - 8
+	margin := sc(8)
+	if pt.X+menuW > work.Right-margin {
+		pt.X = work.Right - menuW - margin
+	}
+	if pt.X < work.Left+margin {
+		pt.X = work.Left + margin
+	}
+	if pt.Y+menuH > work.Bottom-margin {
+		pt.Y = work.Bottom - menuH - margin
+	}
+	if pt.Y < work.Top+margin {
+		pt.Y = work.Top + margin
 	}
 
 	winMenuState.mu.Lock()
@@ -307,11 +343,11 @@ func showShadcnWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) 
 		return
 	}
 
-	// Win11 rounded corners + dark border
+	// Win11 rounded corners + theme-matched border
 	if procDwmSetWindowAttribute.Find() == nil {
 		corner := int32(2) // DWMWCP_ROUND
 		procDwmSetWindowAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&corner)), 4)
-		borderCol := uint32(rgbColor(39, 39, 42))
+		borderCol := curWinPalette().DwmBorder
 		procDwmSetWindowAttribute.Call(hwnd, 34, uintptr(unsafe.Pointer(&borderCol)), 4)
 	}
 

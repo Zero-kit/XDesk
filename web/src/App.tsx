@@ -29,6 +29,7 @@ import {
 import { applyTheme, getSavedTheme, ThemeMode } from "./lib/theme";
 import { APP_VERSION } from "./lib/updater";
 import { AccountPage } from "./pages/AccountPage";
+import { AuditLogsPage } from "./pages/AuditLogsPage";
 import { DevicesPage } from "./pages/DevicesPage";
 import { LocalHostPage } from "./pages/LocalHostPage";
 import { LoginPage } from "./pages/LoginPage";
@@ -300,6 +301,7 @@ export function App() {
         abrEnabled: prefs.abrEnabled,
         cmdCtrlSwap,
         transportMode: prefs.transportMode,
+        theme,
       }).then((nativeOk) => {
         if (nativeOk === true) return;
         void invokeTauri<boolean>("open_stream_window", { deviceId: d.id, deviceName: d.name }).then(
@@ -395,6 +397,7 @@ export function App() {
         {activeTab === "local-host" && mode === "desktop" && (
           <LocalHostPage config={hostConfig} onChange={handleHostConfigChange} />
         )}
+        {activeTab === "audit" && <AuditLogsPage />}
         {activeTab === "account" && (
           <AccountPage
             user={user}

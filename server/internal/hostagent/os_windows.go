@@ -408,6 +408,9 @@ func InjectKey(vk uint16, down bool) {
 }
 
 func LockWorkstation() {
+	if lockActiveUserWorkstation() {
+		return
+	}
 	_, _, _ = procLockWorkStation.Call()
 }
 
@@ -682,48 +685,61 @@ const (
 	gmemMoveable  = 0x0002
 )
 
+// runIsolatedClipboardThread runs fn on a dedicated OS thread that exits without
+// UnlockOSThread so the thread (which creates a hidden STATIC HWND) is never reused
+// by goroutines calling SetThreadDesktop(Winlogon).
+func runIsolatedClipboardThread(fn func()) {
+	done := make(chan struct{})
+	go func() {
+		runtime.LockOSThread()
+		defer close(done)
+		fn()
+	}()
+	<-done
+}
+
 func WriteClipboardText(text string) {
 	u16, err := syscall.UTF16FromString(text)
 	if err != nil || len(u16) == 0 {
 		return
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	// EmptyClipboard needs a real owner for the following SetClipboardData.
-	class, _ := syscall.UTF16PtrFromString("STATIC")
-	const hwndMessage = ^uintptr(2)
-	hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(class)), 0, 0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
-	if hwnd == 0 {
-		return
-	}
-	defer procDestroyWindow.Call(hwnd)
-	if r, _, _ := procOpenClipboard.Call(hwnd); r == 0 {
-		return
-	}
-	defer procCloseClipboard.Call()
+	runIsolatedClipboardThread(func() {
+		// EmptyClipboard needs a real owner for the following SetClipboardData.
+		class, _ := syscall.UTF16PtrFromString("STATIC")
+		const hwndMessage = ^uintptr(2)
+		hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(class)), 0, 0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
+		if hwnd == 0 {
+			return
+		}
+		defer procDestroyWindow.Call(hwnd)
+		if r, _, _ := procOpenClipboard.Call(hwnd); r == 0 {
+			return
+		}
+		defer procCloseClipboard.Call()
 
-	byteLen := uintptr(len(u16) * 2)
-	hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, byteLen)
-	if hMem == 0 {
-		return
-	}
-	ptr, _, _ := procGlobalLock.Call(hMem)
-	if ptr == 0 {
-		procGlobalFree.Call(hMem)
-		return
-	}
-	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(u16))
-	copy(dst, u16)
-	procGlobalUnlock.Call(hMem)
+		byteLen := uintptr(len(u16) * 2)
+		hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, byteLen)
+		if hMem == 0 {
+			return
+		}
+		ptr, _, _ := procGlobalLock.Call(hMem)
+		if ptr == 0 {
+			procGlobalFree.Call(hMem)
+			return
+		}
+		dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(u16))
+		copy(dst, u16)
+		procGlobalUnlock.Call(hMem)
 
-	if ok, _, _ := procEmptyClipboard.Call(); ok == 0 {
-		procGlobalFree.Call(hMem)
-		return
-	}
-	// Ownership transfers to the system on success; free only on failure.
-	if r, _, _ := procSetClipboardData.Call(cfUnicodeText, hMem); r == 0 {
-		procGlobalFree.Call(hMem)
-	}
+		if ok, _, _ := procEmptyClipboard.Call(); ok == 0 {
+			procGlobalFree.Call(hMem)
+			return
+		}
+		// Ownership transfers to the system on success; free only on failure.
+		if r, _, _ := procSetClipboardData.Call(cfUnicodeText, hMem); r == 0 {
+			procGlobalFree.Call(hMem)
+		}
+	})
 }
 
 func ReadClipboardText() string {
@@ -801,40 +817,42 @@ func WriteClipboardImagePNG(pngBytes []byte) bool {
 	if fmtID == 0 {
 		return false
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	class, _ := syscall.UTF16PtrFromString("STATIC")
-	const hwndMessage = ^uintptr(2)
-	hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(class)), 0, 0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
-	if hwnd == 0 {
-		return false
-	}
-	defer procDestroyWindow.Call(hwnd)
-	if r, _, _ := procOpenClipboard.Call(hwnd); r == 0 {
-		return false
-	}
-	defer procCloseClipboard.Call()
+	okOut := false
+	runIsolatedClipboardThread(func() {
+		class, _ := syscall.UTF16PtrFromString("STATIC")
+		const hwndMessage = ^uintptr(2)
+		hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(class)), 0, 0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
+		if hwnd == 0 {
+			return
+		}
+		defer procDestroyWindow.Call(hwnd)
+		if r, _, _ := procOpenClipboard.Call(hwnd); r == 0 {
+			return
+		}
+		defer procCloseClipboard.Call()
 
-	hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, uintptr(len(pngBytes)))
-	if hMem == 0 {
-		return false
-	}
-	ptr, _, _ := procGlobalLock.Call(hMem)
-	if ptr == 0 {
-		procGlobalFree.Call(hMem)
-		return false
-	}
-	dst := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), len(pngBytes))
-	copy(dst, pngBytes)
-	procGlobalUnlock.Call(hMem)
+		hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, uintptr(len(pngBytes)))
+		if hMem == 0 {
+			return
+		}
+		ptr, _, _ := procGlobalLock.Call(hMem)
+		if ptr == 0 {
+			procGlobalFree.Call(hMem)
+			return
+		}
+		dst := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), len(pngBytes))
+		copy(dst, pngBytes)
+		procGlobalUnlock.Call(hMem)
 
-	if ok, _, _ := procEmptyClipboard.Call(); ok == 0 {
-		procGlobalFree.Call(hMem)
-		return false
-	}
-	if r, _, _ := procSetClipboardData.Call(fmtID, hMem); r == 0 {
-		procGlobalFree.Call(hMem)
-		return false
-	}
-	return true
+		if ok, _, _ := procEmptyClipboard.Call(); ok == 0 {
+			procGlobalFree.Call(hMem)
+			return
+		}
+		if r, _, _ := procSetClipboardData.Call(fmtID, hMem); r == 0 {
+			procGlobalFree.Call(hMem)
+			return
+		}
+		okOut = true
+	})
+	return okOut
 }

@@ -41,7 +41,9 @@ func listWindowsDrives() []remoteFSEntry {
 func (a *Agent) handleFSList(ps *peerSession, reqPath string) {
 	reqPath = strings.TrimSpace(reqPath)
 	if reqPath == "" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if home := activeUserHomeDir(); home != "" {
+			reqPath = home
+		} else if home, err := os.UserHomeDir(); err == nil && home != "" {
 			reqPath = home
 		} else {
 			reqPath = "."
@@ -185,3 +187,30 @@ func (a *Agent) handleFSGet(ps *peerSession, id, filePath string) {
 		}
 	}
 }
+
+func (a *Agent) handleFSMkdir(ps *peerSession, dir, name string) {
+	dir = strings.TrimSpace(dir)
+	cleanName := sanitizeTransferFilename(name)
+	if dir == "" || cleanName == "" || cleanName == "." || cleanName == ".." {
+		payload, _ := json.Marshal(map[string]any{
+			"type":  "fs.mkdir.res",
+			"ok":    false,
+			"error": "无效的文件夹名称或路径",
+		})
+		a.sendCtrlJSON(ps, payload)
+		return
+	}
+	target := filepath.Join(filepath.Clean(dir), cleanName)
+	err := os.MkdirAll(target, 0o755)
+	res := map[string]any{
+		"type": "fs.mkdir.res",
+		"ok":   err == nil,
+		"path": target,
+	}
+	if err != nil {
+		res["error"] = err.Error()
+	}
+	payload, _ := json.Marshal(res)
+	a.sendCtrlJSON(ps, payload)
+}
+

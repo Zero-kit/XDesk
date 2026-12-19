@@ -137,6 +137,9 @@ type Session struct {
 	mouseRelCh  chan struct{}
 	reconnectCh chan struct{}
 
+	fmMu sync.Mutex
+	fm   *FileManager
+
 	closedOnce sync.Once
 }
 
@@ -365,8 +368,28 @@ func (s *Session) runAttempt() error {
 	}
 }
 
+func (s *Session) OpenFileManager() (string, error) {
+	s.fmMu.Lock()
+	defer s.fmMu.Unlock()
+	if s.fm == nil {
+		fm, err := newFileManager(s)
+		if err != nil {
+			return "", err
+		}
+		s.fm = fm
+	}
+	return s.fm.URL(), nil
+}
+
 func (s *Session) Close() {
 	s.closedOnce.Do(func() {
+		s.fmMu.Lock()
+		fm := s.fm
+		s.fm = nil
+		s.fmMu.Unlock()
+		if fm != nil {
+			fm.Close()
+		}
 		s.audio.set(false)
 		s.clearQUICTimer()
 		s.clearP2PTimer()
@@ -481,6 +504,12 @@ func (s *Session) clearQUICTimer() {
 }
 
 func (s *Session) handleControlText(raw []byte) {
+	s.fmMu.Lock()
+	fm := s.fm
+	s.fmMu.Unlock()
+	if fm != nil && fm.handleControlPacket(raw) {
+		return
+	}
 	var pkt struct {
 		TS          int64  `json:"ts"`
 		AudioFailed bool   `json:"audio_failed"`

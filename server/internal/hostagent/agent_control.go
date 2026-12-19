@@ -430,6 +430,8 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		go a.handleFSList(ps, pkt.Path)
 	case "fs.get":
 		go a.handleFSGet(ps, pkt.ID, pkt.Path)
+	case "fs.mkdir":
+		go a.handleFSMkdir(ps, pkt.Dir, pkt.Name)
 	case "system.power":
 		go a.handlePowerAction(ps, pkt.Action)
 	case "privacy.toggle":

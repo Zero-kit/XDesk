@@ -99,6 +99,14 @@ func (fr *fileReceiver) close() {
 	fr.abortLocked()
 }
 
+func (fr *fileReceiver) cancel(id string) {
+	fr.mu.Lock()
+	defer fr.mu.Unlock()
+	if id == "" || fr.id == id {
+		fr.abortLocked()
+	}
+}
+
 func (fr *fileReceiver) start(id, name, targetDir string, size, chunks int) error {
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
@@ -137,16 +145,24 @@ func (fr *fileReceiver) start(id, name, targetDir string, size, chunks int) erro
 }
 
 func (fr *fileReceiver) addChunk(id string, index int, b64 string) (done bool, savedPath string, err error) {
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		fr.mu.Lock()
+		if fr.id == id {
+			fr.abortLocked()
+		}
+		fr.mu.Unlock()
+		return true, "", err
+	}
+	return fr.addChunkRaw(id, index, raw)
+}
+
+func (fr *fileReceiver) addChunkRaw(id string, index int, raw []byte) (done bool, savedPath string, err error) {
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 
 	if fr.file == nil || fr.id != id || index != fr.received {
 		return false, "", nil
-	}
-	raw, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		fr.abortLocked()
-		return true, "", err
 	}
 	if fr.written+int64(len(raw)) > maxTransferFileBytes {
 		fr.abortLocked()

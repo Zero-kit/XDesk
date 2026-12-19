@@ -37,9 +37,10 @@ type Config struct {
 type Callbacks struct {
 	OnPCM           func([]int16)
 	OnStreamState   func(quality string, fps, bitrate int, pipeline string)
-	OnDisplay       func(string)
-	OnClipboard     func(string)
-	OnVideoFrame    func(annexB []byte, codec string)
+	OnDisplay        func(string)
+	OnClipboard      func(string)
+	OnClipboardImage func([]byte)
+	OnVideoFrame     func(annexB []byte, codec string)
 	OnStatus        func(status string)
 	OnStats         func(statsLine string)
 	OnCursorShape   func(shape string)
@@ -102,6 +103,9 @@ type Session struct {
 	preferH264       atomic.Bool
 	remoteCursor     atomic.Bool
 	chroma444        atomic.Bool
+	cmdCtrlSwap      atomic.Bool
+	hostBinFile      atomic.Bool
+	clipImgAsm       viewerClipImageAssembler
 
 	nextDisplay atomic.Uint32
 	videoSSRC   atomic.Uint32
@@ -165,6 +169,7 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 		mouseRelCh:     make(chan struct{}, 1),
 		reconnectCh:    make(chan struct{}, 1),
 	}
+	s.cmdCtrlSwap.Store(cfg.CmdCtrlSwap)
 	s.attempt.Store(newAttempt())
 	return s
 }
@@ -519,26 +524,36 @@ func (s *Session) handleControlText(raw []byte) {
 		FPS         int    `json:"fps_cap"`
 		Bitrate     int    `json:"bitrate_kbps"`
 		Pipeline    string `json:"pipeline"`
+		BinFile     bool   `json:"bin_file"`
 		ActiveID    uint32 `json:"active_id"`
 		Displays    []struct {
 			ID          uint32 `json:"id"`
 			Name        string `json:"name"`
 			RefreshRate int    `json:"refresh_rate"`
 		} `json:"displays"`
-		Text    string `json:"text"`
-		Type    string `json:"type"`
-		Status  string `json:"status"`
-		Error   string `json:"error"`
-		OK      bool   `json:"ok"`
-		Path    string `json:"path"`
-		Shape   string `json:"shape"`
-		PNG     string `json:"png"`
-		HotX    int    `json:"hot_x"`
-		HotY    int    `json:"hot_y"`
-		Locked  *bool  `json:"locked"`
-		X       int    `json:"x"`
-		Y       int    `json:"y"`
-		Degrees int    `json:"degrees"`
+		Text     string `json:"text"`
+		Type     string `json:"type"`
+		Status   string `json:"status"`
+		Error    string `json:"error"`
+		OK       bool   `json:"ok"`
+		Path     string `json:"path"`
+		Shape    string `json:"shape"`
+		PNG      string `json:"png"`
+		HotX     int    `json:"hot_x"`
+		HotY     int    `json:"hot_y"`
+		Locked   *bool  `json:"locked"`
+		X        int    `json:"x"`
+		Y        int    `json:"y"`
+		Degrees  int    `json:"degrees"`
+		Width    int    `json:"width"`
+		Height   int    `json:"height"`
+		Restored bool   `json:"restored"`
+		ID       string `json:"id"`
+		Hash     string `json:"hash"`
+		Size     int    `json:"size"`
+		Chunks   int    `json:"chunks"`
+		Index    int    `json:"index"`
+		Data     string `json:"data"`
 	}
 	if json.Unmarshal(raw, &pkt) != nil {
 		return
@@ -582,6 +597,9 @@ func (s *Session) handleControlText(raw []byte) {
 		return
 	}
 	if pkt.Type == "stream.state" {
+		if pkt.BinFile {
+			s.hostBinFile.Store(true)
+		}
 		w := &s.attempt.Load().watch
 		w.mu.Lock()
 		w.demandOnly = strings.Contains(pkt.Pipeline, "ddagrab")
@@ -617,6 +635,34 @@ func (s *Session) handleControlText(raw []byte) {
 	if pkt.Type == "clipboard.text" {
 		if s.cfg.ClipboardEnabled && s.cb.OnClipboard != nil && pkt.Text != "" && !strings.ContainsRune(pkt.Text, 0) {
 			s.cb.OnClipboard(pkt.Text)
+		}
+		return
+	}
+	if pkt.Type == "clipboard.image.start" {
+		if s.cfg.ClipboardEnabled {
+			s.clipImgAsm.start(pkt.ID, pkt.Hash, pkt.Size, pkt.Chunks)
+		}
+		return
+	}
+	if pkt.Type == "clipboard.image.chunk" {
+		if s.cfg.ClipboardEnabled {
+			if pngBytes, done := s.clipImgAsm.addChunk(pkt.ID, pkt.Index, pkt.Data); done && s.cb.OnClipboardImage != nil {
+				s.cb.OnClipboardImage(pngBytes)
+			}
+		}
+		return
+	}
+	if pkt.Type == "display.resolution.ack" {
+		if pkt.OK {
+			if pkt.Restored {
+				s.notifyTransientStatus("已恢复远端原始分辨率", 3*time.Second)
+			} else if pkt.Width > 0 && pkt.Height > 0 {
+				s.notifyTransientStatus(fmt.Sprintf("已匹配远端分辨率: %d×%d", pkt.Width, pkt.Height), 3*time.Second)
+			} else {
+				s.notifyTransientStatus("远端分辨率已更新", 3*time.Second)
+			}
+		} else if pkt.Error != "" {
+			s.notifyTransientStatus("分辨率切换失败: "+pkt.Error, 3*time.Second)
 		}
 		return
 	}

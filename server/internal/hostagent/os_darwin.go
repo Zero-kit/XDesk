@@ -152,8 +152,8 @@ static void xdesk_mac_mouse_button(int btn, int down) {
     }
 }
 
-static void xdesk_mac_mouse_wheel(int delta) {
-    CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, (int32_t)(delta / 10));
+static void xdesk_mac_mouse_wheel(int dx, int dy) {
+    CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, (int32_t)(dy / 10), (int32_t)(dx / 10));
     if (ev != NULL) {
         CGEventSetFlags(ev, gModFlags);
         CGEventPost(kCGHIDEventTap, ev);
@@ -259,7 +259,14 @@ func InjectMouseButton(button int, down bool) {
 }
 
 func InjectMouseWheel(delta int) {
-	C.xdesk_mac_mouse_wheel(C.int(delta))
+	InjectMouseWheelXY(0, delta)
+}
+
+func InjectMouseWheelXY(dx, dy int) {
+	if dx == 0 && dy == 0 {
+		return
+	}
+	C.xdesk_mac_mouse_wheel(C.int(dx), C.int(dy))
 }
 
 func InjectKey(vk uint16, down bool) {

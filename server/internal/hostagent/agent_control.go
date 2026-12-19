@@ -3,6 +3,7 @@ package hostagent
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"math"
@@ -145,6 +146,7 @@ func (ps *peerSession) handleInputPacket(raw []byte) {
 		Btn int     `json:"btn"`
 		Dn  bool    `json:"dn"`
 		D   int     `json:"d"`
+		H   int     `json:"h"`
 		I   int     `json:"i"`
 		B   uint16  `json:"b"`
 		LT  uint8   `json:"lt"`
@@ -169,7 +171,7 @@ func (ps *peerSession) handleInputPacket(raw []byte) {
 	case "mb":
 		InjectMouseButton(pkt.Btn, pkt.Dn)
 	case "mw":
-		InjectMouseWheel(pkt.D)
+		InjectMouseWheelXY(pkt.H, pkt.D)
 	case "gp":
 		InjectGamepadState(pkt.I, pkt.B, pkt.LT, pkt.RT, pkt.LX, pkt.LY, pkt.RX, pkt.RY)
 	}
@@ -177,6 +179,23 @@ func (ps *peerSession) handleInputPacket(raw []byte) {
 
 func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	if ps.rootCtx != nil && ps.rootCtx.Err() != nil {
+		return
+	}
+	// Binary upload chunk frame: [0x01][idLen:1][id:idLen][index:4 BE][rawBytes...]
+	if len(raw) > 6 && raw[0] == 0x01 {
+		idLen := int(raw[1])
+		if len(raw) >= 2+idLen+4 {
+			id := string(raw[2 : 2+idLen])
+			idx := int(binary.BigEndian.Uint32(raw[2+idLen : 6+idLen]))
+			data := raw[6+idLen:]
+			if done, savedPath, err := ps.fileRecv.addChunkRaw(id, idx, data); done {
+				if err != nil {
+					a.sendFileAck(ps, id, false, "", err.Error())
+				} else {
+					a.sendFileAck(ps, id, true, savedPath, "")
+				}
+			}
+		}
 		return
 	}
 	var pkt struct {
@@ -188,8 +207,10 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		Hash         string  `json:"hash"`
 		ID           string  `json:"id"`
 		Name         string  `json:"name"`
+		NewName      string  `json:"new_name"`
 		Dir          string  `json:"dir"`
 		Path         string  `json:"path"`
+		Bin          bool    `json:"bin"`
 		Action       string  `json:"action"`
 		Enabled      *bool   `json:"enabled"`
 		Width        int     `json:"width"`
@@ -426,12 +447,24 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		if err := ps.fileRecv.start(pkt.ID, pkt.Name, pkt.Dir, pkt.Size, pkt.Chunks); err != nil {
 			a.sendFileAck(ps, pkt.ID, false, "", err.Error())
 		}
+	case "file.cancel":
+		ps.fileRecv.cancel(pkt.ID)
 	case "fs.list":
 		go a.handleFSList(ps, pkt.Path)
 	case "fs.get":
-		go a.handleFSGet(ps, pkt.ID, pkt.Path)
+		go a.handleFSGet(ps, pkt.ID, pkt.Path, pkt.Bin)
+	case "fs.get.cancel":
+		ps.cancelFSGet(pkt.ID)
 	case "fs.mkdir":
 		go a.handleFSMkdir(ps, pkt.Dir, pkt.Name)
+	case "fs.delete":
+		go a.handleFSDelete(ps, pkt.Path)
+	case "fs.rename":
+		newName := pkt.NewName
+		if newName == "" {
+			newName = pkt.Name
+		}
+		go a.handleFSRename(ps, pkt.Path, newName)
 	case "system.power":
 		go a.handlePowerAction(ps, pkt.Action)
 	case "privacy.toggle":

@@ -101,6 +101,7 @@ const (
 	mouseEventXDown      = 0x0080
 	mouseEventXUp        = 0x0100
 	mouseEventWheel      = 0x0800
+	mouseEventHWheel     = 0x1000
 	mouseEventAbsolute   = 0x8000
 	xButton1             = 0x0001
 	xButton2             = 0x0002
@@ -359,15 +360,34 @@ func InjectMouseButton(button int, down bool) {
 }
 
 func InjectMouseWheel(delta int) {
-	in := mouseInputStruct{
-		Type: inputMouse,
-		Mi: mouseInput{
-			MouseData: uint32(int32(delta)),
-			DwFlags:   mouseEventWheel,
-		},
+	InjectMouseWheelXY(0, delta)
+}
+
+func InjectMouseWheelXY(dx, dy int) {
+	if dx == 0 && dy == 0 {
+		return
 	}
 	withInputDesktop(func() {
-		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+		if dy != 0 {
+			in := mouseInputStruct{
+				Type: inputMouse,
+				Mi: mouseInput{
+					MouseData: uint32(int32(dy)),
+					DwFlags:   mouseEventWheel,
+				},
+			}
+			_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+		}
+		if dx != 0 {
+			in := mouseInputStruct{
+				Type: inputMouse,
+				Mi: mouseInput{
+					MouseData: uint32(int32(dx)),
+					DwFlags:   mouseEventHWheel,
+				},
+			}
+			_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+		}
 	})
 }
 

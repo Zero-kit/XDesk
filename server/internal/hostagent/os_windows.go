@@ -294,7 +294,6 @@ func SampleCursor() CursorSample {
 }
 
 func InjectMouseRelative(dx, dy int) {
-	syncInputDesktop()
 	in := mouseInputStruct{
 		Type: inputMouse,
 		Mi: mouseInput{
@@ -303,11 +302,12 @@ func InjectMouseRelative(dx, dy int) {
 			DwFlags: mouseEventMove,
 		},
 	}
-	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	withInputDesktop(func() {
+		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	})
 }
 
 func InjectMouseButton(button int, down bool) {
-	syncInputDesktop()
 	var flags uint32
 	var mouseData uint32
 	switch button {
@@ -353,11 +353,12 @@ func InjectMouseButton(button int, down bool) {
 			DwFlags:   flags,
 		},
 	}
-	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	withInputDesktop(func() {
+		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	})
 }
 
 func InjectMouseWheel(delta int) {
-	syncInputDesktop()
 	in := mouseInputStruct{
 		Type: inputMouse,
 		Mi: mouseInput{
@@ -365,7 +366,9 @@ func InjectMouseWheel(delta int) {
 			DwFlags:   mouseEventWheel,
 		},
 	}
-	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	withInputDesktop(func() {
+		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	})
 }
 
 func isExtendedVK(vk uint16) bool {
@@ -383,7 +386,6 @@ func isExtendedVK(vk uint16) bool {
 }
 
 func InjectKey(vk uint16, down bool) {
-	syncInputDesktop()
 	var flags uint32
 	if !down {
 		flags = keyeventfKeyup
@@ -400,7 +402,9 @@ func InjectKey(vk uint16, down bool) {
 			DwFlags: flags,
 		},
 	}
-	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	withInputDesktop(func() {
+		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	})
 }
 
 func LockWorkstation() {

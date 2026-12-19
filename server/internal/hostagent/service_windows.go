@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -25,18 +27,43 @@ var (
 	advapi32Svc                = windows.NewLazySystemDLL("advapi32.dll")
 	kernel32Svc                = windows.NewLazySystemDLL("kernel32.dll")
 	sasDLL                     = windows.NewLazySystemDLL("sas.dll")
-	procWTSGetActiveConsole    = kernel32Svc.NewProc("WTSGetActiveConsoleSessionId")
-	procOpenInputDesktop       = user32.NewProc("OpenInputDesktop")
-	procSetThreadDesktop       = user32.NewProc("SetThreadDesktop")
-	procCloseDesktop           = user32.NewProc("CloseDesktop")
-	procSendSAS                = sasDLL.NewProc("SendSAS")
-	procCreateProcessAsUserW   = advapi32Svc.NewProc("CreateProcessAsUserW")
+	procWTSGetActiveConsole     = kernel32Svc.NewProc("WTSGetActiveConsoleSessionId")
+	procOpenInputDesktop        = user32.NewProc("OpenInputDesktop")
+	procSetThreadDesktop        = user32.NewProc("SetThreadDesktop")
+	procCloseDesktop            = user32.NewProc("CloseDesktop")
+	procGetUserObjectInfoW      = user32.NewProc("GetUserObjectInformationW")
+	procSendSAS                 = sasDLL.NewProc("SendSAS")
+	procCreateProcessAsUserW    = advapi32Svc.NewProc("CreateProcessAsUserW")
+	lastLoggedDesktop           atomic.Value
 )
+
+// InitServiceLog routes service/worker logs to %ProgramData%\XDesk\service.log so UAC/desktop transitions are observable.
+func InitServiceLog() {
+	dir := filepath.Join(os.Getenv("ProgramData"), "XDesk")
+	if dir == "XDesk" {
+		dir = filepath.Join(os.TempDir(), "XDesk")
+	}
+	_ = os.MkdirAll(dir, 0o755)
+	f, err := os.OpenFile(filepath.Join(dir, "service.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err == nil {
+		log.SetOutput(f)
+	}
+}
 
 // EnableServiceInputDesktop enables automatic switching to the active input desktop
 // (including Winlogon / UAC Secure Desktop) when running as a SYSTEM service worker.
 func EnableServiceInputDesktop(on bool) {
 	serviceWorkerMode.Store(on)
+}
+
+func desktopNameOf(hDesk uintptr) string {
+	var buf [128]uint16
+	var need uint32
+	const uoiName = 2
+	if r, _, _ := procGetUserObjectInfoW.Call(hDesk, uoiName, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)*2), uintptr(unsafe.Pointer(&need))); r != 0 {
+		return syscall.UTF16ToString(buf[:])
+	}
+	return ""
 }
 
 func syncInputDesktop() {
@@ -45,14 +72,37 @@ func syncInputDesktop() {
 	}
 	const maximumAllowed = 0x02000000
 	const desktopAllAccess = 0x01FF
-	hDesk, _, _ := procOpenInputDesktop.Call(0, 0, maximumAllowed)
+	hDesk, _, err1 := procOpenInputDesktop.Call(0, 0, maximumAllowed)
 	if hDesk == 0 {
-		hDesk, _, _ = procOpenInputDesktop.Call(0, 0, desktopAllAccess)
+		hDesk, _, err1 = procOpenInputDesktop.Call(0, 0, desktopAllAccess)
 	}
-	if hDesk != 0 {
-		procSetThreadDesktop.Call(hDesk)
-		procCloseDesktop.Call(hDesk)
+	if hDesk == 0 {
+		log.Printf("[service] OpenInputDesktop failed: %v", err1)
+		return
 	}
+	defer procCloseDesktop.Call(hDesk)
+	name := desktopNameOf(hDesk)
+	r, _, err2 := procSetThreadDesktop.Call(hDesk)
+	if r == 0 {
+		log.Printf("[service] SetThreadDesktop(%s) failed: %v", name, err2)
+		return
+	}
+	if prev, _ := lastLoggedDesktop.Load().(string); name != "" && prev != name {
+		lastLoggedDesktop.Store(name)
+		log.Printf("[service] switched thread desktop to %s", name)
+	}
+}
+
+// withInputDesktop runs fn on a locked OS thread attached to the current input desktop (including Winlogon UAC).
+func withInputDesktop(fn func()) {
+	if !serviceWorkerMode.Load() {
+		fn()
+		return
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	syncInputDesktop()
+	fn()
 }
 
 // SendCtrlAltDel triggers the real Windows Secure Attention Sequence (Ctrl+Alt+Del)

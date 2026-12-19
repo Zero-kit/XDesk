@@ -74,7 +74,7 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse bool) []linuxCaptureCa
 		if vaapiDev != "" {
 			cands = append(cands, linuxCaptureCandidate{
 				name: "x11grab+h264_vaapi",
-				args: append([]string{
+				args: []string{
 					"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
 					"-vaapi_device", vaapiDev,
 					"-f", "x11grab", "-draw_mouse", mouseFlag, "-framerate", fpsStr, "-i", disp,
@@ -84,7 +84,7 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse bool) []linuxCaptureCa
 					"-g", fpsStr, "-bf", "0",
 					"-vsync", "vfr", "-force_key_frames", idleKeyframes,
 					"-f", "h264", "pipe:1",
-				}),
+				},
 			})
 		}
 		// 3. Software libx264 fallback

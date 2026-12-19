@@ -34,6 +34,11 @@ jobs:
           go-version: "1.24"
           cache-dependency-path: server/go.sum
 
+      - name: Install Linux viewer CGO dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsdl2-dev libavcodec-dev libavutil-dev pkg-config
+
       - name: Go vet & unit tests (with race detector)
         working-directory: server
         run: |

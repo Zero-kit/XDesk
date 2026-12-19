@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -99,6 +100,12 @@ func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitr
 		}
 		lastErr = err
 		log.Printf("[capture] ffmpeg candidate %s failed: %v", cand.name, err)
+		// If a working candidate stopped mid-stream (e.g. UAC desktop switch), return immediately
+		// so the outer loop re-runs the preferred encoder on the newly active desktop instead of
+		// wasting seconds probing incompatible vendor encoders.
+		if err != nil && strings.Contains(err.Error(), "video stream ended") {
+			return err
+		}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no ffmpeg hardware pipeline succeeded")
@@ -116,21 +123,32 @@ func runWindowsFFmpegCandidate(
 	candCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	cmd := exec.CommandContext(candCtx, ffmpegPath, cand.args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
+	var stdout, stderr io.ReadCloser
+	var waitProc func()
+	var err error
+	if desk := activeInputDesktopName(); desk != "" {
+		log.Printf("[capture] launching ffmpeg (%s) on winsta0\\%s", cand.name, desk)
+		stdout, stderr, waitProc, err = startProcessOnDesktop(candCtx, ffmpegPath, cand.args, desk)
+		if err != nil {
+			return err
+		}
+	} else {
+		cmd := exec.CommandContext(candCtx, ffmpegPath, cand.args...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		stdout, err = cmd.StdoutPipe()
+		if err != nil {
+			return err
+		}
+		stderr, err = cmd.StderrPipe()
+		if err != nil {
+			return err
+		}
+		if err = cmd.Start(); err != nil {
+			return err
+		}
+		waitProc = func() { cancel(); _ = cmd.Wait() }
 	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return err
-	}
-	if err = cmd.Start(); err != nil {
-		return err
-	}
-	defer func() { cancel(); _ = cmd.Wait() }()
+	defer func() { cancel(); waitProc() }()
 
 	stats := bufio.NewScanner(stderr)
 	// Stop candidates that cannot produce a first frame. Canceling the process

@@ -4,7 +4,7 @@ package viewer
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework AVFoundation -framework Cocoa -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon
+#cgo LDFLAGS: -framework AVFoundation -framework Cocoa -framework WebKit -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon
 #include <stdlib.h>
 #include "ui_darwin.h"
 */
@@ -330,6 +330,32 @@ func xdeskViewerOnDropFile(path *C.char) {
 	if s != nil && path != nil {
 		go s.SendFile(C.GoString(path))
 	}
+}
+
+//export xdeskViewerOpenFileManager
+func xdeskViewerOpenFileManager() {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s == nil {
+		return
+	}
+	go func() {
+		u, err := s.OpenFileManager()
+		if err != nil {
+			s.notifyTransientStatus("无法打开文件传输窗口: "+err.Error(), 3000000000)
+			return
+		}
+		title := "XDesk 文件传输"
+		if s.cfg.DeviceName != "" {
+			title = "XDesk 文件传输 — " + s.cfg.DeviceName
+		}
+		cURL := C.CString(u)
+		cTitle := C.CString(title)
+		defer C.free(unsafe.Pointer(cURL))
+		defer C.free(unsafe.Pointer(cTitle))
+		C.xdesk_viewer_open_file_manager(cURL, cTitle)
+	}()
 }
 
 //export xdeskViewerRefreshStream

@@ -148,6 +148,10 @@ type Session struct {
 	mouseRelCh  chan struct{}
 	reconnectCh chan struct{}
 
+	cursorCacheMu sync.Mutex
+	cursorCache   map[string]cachedCursorImg
+	cursorOrder   []string
+
 	fmMu sync.Mutex
 	fm   *FileManager
 
@@ -280,6 +284,11 @@ func (s *Session) resetAttempt() {
 	s.wsRelaySince = time.Time{}
 	s.lastDirectProbe = time.Time{}
 	s.modeMu.Unlock()
+
+	s.cursorCacheMu.Lock()
+	s.cursorCache = nil
+	s.cursorOrder = nil
+	s.cursorCacheMu.Unlock()
 
 	s.prefsMu.Lock()
 	s.quality = s.ceilingQuality
@@ -551,6 +560,7 @@ func (s *Session) handleControlText(raw []byte) {
 		Path     string `json:"path"`
 		Shape    string `json:"shape"`
 		PNG      string `json:"png"`
+		Cached   bool   `json:"cached"`
 		HotX     int    `json:"hot_x"`
 		HotY     int    `json:"hot_y"`
 		Locked   *bool  `json:"locked"`
@@ -571,11 +581,22 @@ func (s *Session) handleControlText(raw []byte) {
 	if json.Unmarshal(raw, &pkt) != nil {
 		return
 	}
-	if pkt.Type == "cursor.image" && pkt.PNG != "" {
-		if s.cb.OnCursorImage != nil {
-			s.cb.OnCursorImage(pkt.PNG, pkt.HotX, pkt.HotY)
+	if pkt.Type == "cursor.image" {
+		if pkt.PNG != "" {
+			if pkt.Hash != "" {
+				s.putCursorCache(pkt.Hash, cachedCursorImg{PNG: pkt.PNG, HotX: pkt.HotX, HotY: pkt.HotY})
+			}
+			if s.cb.OnCursorImage != nil {
+				s.cb.OnCursorImage(pkt.PNG, pkt.HotX, pkt.HotY)
+			}
+			return
 		}
-		return
+		if pkt.Cached && pkt.Hash != "" {
+			if entry, ok := s.getCursorCache(pkt.Hash); ok && s.cb.OnCursorImage != nil {
+				s.cb.OnCursorImage(entry.PNG, entry.HotX, entry.HotY)
+			}
+			return
+		}
 	}
 	if pkt.Type == "cursor.state" && pkt.Locked != nil {
 		if s.cb.OnCursorState != nil {

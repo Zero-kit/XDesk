@@ -19,6 +19,7 @@ void xdesk_linux_set_stream_state(const char *quality, int fps, int bitrate, con
 void xdesk_linux_set_display(const char *name);
 void xdesk_linux_set_clipboard(const char *text);
 void xdesk_linux_set_cursor_shape(const char *shape);
+void xdesk_linux_set_cursor_image(const uint8_t *rgba, int w, int h, int hot_x, int hot_y);
 void xdesk_linux_set_cursor_lock(int locked);
 void xdesk_linux_set_rotation(int degrees);
 

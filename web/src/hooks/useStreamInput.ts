@@ -67,6 +67,7 @@ export function useStreamInput({
     timer: 0,
   });
   const relFracRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+  const lockEnteredAtRef = useRef<number>(0);
   const absMoveRef = useRef<{ x: number; y: number; raf: number }>({
     x: 0.5,
     y: 0.5,
@@ -162,6 +163,9 @@ export function useStreamInput({
       const locked = document.pointerLockElement === stageRef.current;
       setPointerLocked(locked);
       if (locked) {
+        lockEnteredAtRef.current = performance.now();
+        relFracRef.current.dx = 0;
+        relFracRef.current.dy = 0;
         setNeedsLockGesture(false);
       }
     };
@@ -460,9 +464,19 @@ export function useStreamInput({
     const isLocked = document.pointerLockElement === stageRef.current || pointerLocked;
     const useRelative = isLocked && smartMouseRef.current !== "absolute";
     if (useRelative) {
+      // Guard against Chromium/WebView2 delta spikes right after Pointer Lock entry
+      // or high-polling-rate mouse glitches.
+      const mx = e.movementX;
+      const my = e.movementY;
+      if (performance.now() - lockEnteredAtRef.current < 60 && (Math.abs(mx) > 180 || Math.abs(my) > 180)) {
+        return;
+      }
+      if (Math.abs(mx) > 800 || Math.abs(my) > 800) {
+        return;
+      }
       // Accumulate fractional movementX/Y from high-DPI/trackpad browsers and send integers.
-      relFracRef.current.dx += e.movementX;
-      relFracRef.current.dy += e.movementY;
+      relFracRef.current.dx += mx;
+      relFracRef.current.dy += my;
       const intDx = Math.trunc(relFracRef.current.dx);
       const intDy = Math.trunc(relFracRef.current.dy);
       if (intDx === 0 && intDy === 0) return;

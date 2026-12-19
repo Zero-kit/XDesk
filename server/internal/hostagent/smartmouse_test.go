@@ -84,6 +84,28 @@ func TestSmartMouseLocksOnClippedHiddenWindow(t *testing.T) {
 	}
 }
 
+func TestSmartMouseMenuKeyFastUnlock(t *testing.T) {
+	d := NewSmartMouseDetector(80)
+	st, changed := d.Evaluate(CursorSample{CursorShowing: false, ClippedTinyRect: true, X: 960, Y: 540}, 100)
+	if !changed || !st.Locked {
+		t.Fatalf("expected lock, got st=%+v changed=%v", st, changed)
+	}
+	// Menu key pressed + cursor reappears -> 0ms immediate unlock without waiting 80ms.
+	st, changed = d.Evaluate(CursorSample{CursorShowing: true, MenuKeyFastUnlock: true, X: 640, Y: 360}, 108)
+	if !changed || st.Locked || st.X != 640 || st.Y != 360 {
+		t.Fatalf("expected immediate menu-key unlock, got st=%+v changed=%v", st, changed)
+	}
+}
+
+func TestSmartMouseIgnoresPrivacyBlackoutGlitch(t *testing.T) {
+	d := NewSmartMouseDetector(40)
+	_, _ = d.Evaluate(CursorSample{CursorShowing: true, X: 400, Y: 400}, 100)
+	st, changed := d.Evaluate(CursorSample{CursorShowing: false, PrivacyActive: true, X: 420, Y: 410}, 120)
+	if changed || st.Locked {
+		t.Fatalf("expected privacy blackout hidden cursor not to lock, got st=%+v changed=%v", st, changed)
+	}
+}
+
 func TestSplitAnnexB(t *testing.T) {
 	stream := []byte{
 		0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1f,

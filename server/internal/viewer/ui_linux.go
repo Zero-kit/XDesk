@@ -13,9 +13,10 @@ import "C"
 import (
 	"bytes"
 	_ "embed"
+	"encoding/base64"
 	"image"
 	"image/draw"
-	_ "image/png"
+	"image/png"
 	"sync"
 	"unsafe"
 )
@@ -264,7 +265,37 @@ func SetNativeCursorShape(shape string) {
 	C.xdesk_linux_set_cursor_shape(s)
 }
 
-func SetNativeCursorImage(_ string, _, _ int) {}
+func SetNativeCursorImage(pngBase64 string, hotX, hotY int) {
+	if pngBase64 == "" {
+		return
+	}
+	raw, err := base64.StdEncoding.DecodeString(pngBase64)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	decoded, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return
+	}
+	b := decoded.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 || w > 128 || h > 128 {
+		return
+	}
+	rgba := image.NewNRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(rgba, rgba.Bounds(), decoded, b.Min, draw.Src)
+	if hotX < 0 {
+		hotX = 0
+	} else if hotX >= w {
+		hotX = w - 1
+	}
+	if hotY < 0 {
+		hotY = 0
+	} else if hotY >= h {
+		hotY = h - 1
+	}
+	C.xdesk_linux_set_cursor_image((*C.uint8_t)(unsafe.Pointer(&rgba.Pix[0])), C.int(w), C.int(h), C.int(hotX), C.int(hotY))
+}
 
 func SetNativeCursorLock(locked bool) {
 	flag := C.int(0)

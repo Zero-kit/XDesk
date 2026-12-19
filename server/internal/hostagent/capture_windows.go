@@ -66,6 +66,7 @@ var (
 	codecApiAVEncMPVGOPSize         = guid{0x95f31b26, 0x95a4, 0x41aa, [8]byte{0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1}}
 	codecApiAVEncVideoForceKeyFrame = guid{0x398c1b98, 0x8353, 0x475a, [8]byte{0x9e, 0xf2, 0x8f, 0x26, 0x5d, 0x26, 0x03, 0x45}}
 	codecApiAVEncCommonMeanBitRate  = guid{0xf7222374, 0x2144, 0x4815, [8]byte{0xb5, 0x50, 0xdd, 0x90, 0x43, 0x16, 0x1e, 0x89}}
+	codecApiAVEncCommonMaxBitRate   = guid{0x9651eae4, 0x39b9, 0x4ebf, [8]byte{0x85, 0xef, 0xd7, 0xf4, 0x44, 0xec, 0x74, 0x65}}
 	iidFactory                      = guid{0x770aae78, 0xf26f, 0x4dba, [8]byte{0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}}
 	iidVideoDevice                  = guid{0x10ec4d5b, 0x975a, 0x4689, [8]byte{0xb9, 0xe4, 0xd0, 0xaa, 0xc3, 0x0f, 0xe3, 0x33}}
 	iidVideoContext                 = guid{0x61f21c45, 0x3c0e, 0x4a74, [8]byte{0x9c, 0xea, 0x67, 0x10, 0x0d, 0x9a, 0xd5, 0xe4}}
@@ -209,6 +210,8 @@ func isDesktopSwitchError(err error) bool {
 	s := strings.ToLower(err.Error())
 	return strings.Contains(s, "0x887a0026") || // DXGI_ERROR_ACCESS_LOST
 		strings.Contains(s, "0x80070005") || // E_ACCESSDENIED (UAC / Winlogon secure desktop)
+		strings.Contains(s, "0x887a0004") || // DXGI_ERROR_UNSUPPORTED (transient during desktop switch)
+		strings.Contains(s, "0x80004005") || // E_FAIL (transient DuplicateOutput during UAC transition)
 		strings.Contains(s, "access_lost") ||
 		strings.Contains(s, "access denied") ||
 		strings.Contains(s, "0x887a0005") || // DXGI_ERROR_DEVICE_REMOVED
@@ -243,13 +246,17 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		}
 
 		// During UAC / Lock Screen / secure desktop switches, DXGI returns ACCESS_LOST or E_ACCESSDENIED.
-		// Wait and retry instead of burning through FFmpeg candidates and permanently aborting capture.
+		// Never emit captureState{Error} (which tears down the viewer UI); retry cleanly so SYSTEM service
+		// workers immediately re-attach to Winlogon, and user-mode hosts stay connected until UAC closes.
 		if isDesktopSwitchError(nativeErr) {
-			notifyCapture(ctx, captureState{Error: "系统已切换至安全桌面（UAC 弹窗/锁屏），关闭后将自动恢复…"})
+			retryDelay := 500 * time.Millisecond
+			if serviceWorkerMode.Load() {
+				retryDelay = 150 * time.Millisecond
+			}
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(1 * time.Second):
+			case <-time.After(retryDelay):
 				continue
 			}
 		}
@@ -263,11 +270,14 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 			return
 		}
 		if isDesktopSwitchError(ffErr) {
-			notifyCapture(ctx, captureState{Error: "系统已切换至安全桌面（UAC 弹窗/锁屏），关闭后将自动恢复…"})
+			retryDelay := 500 * time.Millisecond
+			if serviceWorkerMode.Load() {
+				retryDelay = 150 * time.Millisecond
+			}
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(1 * time.Second):
+			case <-time.After(retryDelay):
 				continue
 			}
 		}

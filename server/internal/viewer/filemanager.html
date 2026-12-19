@@ -820,7 +820,7 @@ if (FRAMELESS) {
   document.getElementById("winMin").onclick = () => winPost("minimize");
   document.getElementById("winMax").onclick = () => winPost("maximize");
   document.getElementById("winClose").onclick = () => winPost("close");
-} else if (/Mac/i.test(navigator.platform || "") && window.webkit) {
+} else if (params.get("mac_inset") === "1" || (/Mac/i.test(navigator.platform || "") && window.webkit)) {
   document.body.classList.add("mac-inset");
 }
 

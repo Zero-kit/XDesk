@@ -4,6 +4,7 @@ package hostagent
 
 import (
 	"log"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -19,8 +20,16 @@ func SleepSystem() error {
 	return exec.Command("systemctl", "suspend").Start()
 }
 
+func xrandrCmd(args ...string) *exec.Cmd {
+	cmd := exec.Command("xrandr", args...)
+	if os.Getenv("DISPLAY") == "" {
+		cmd.Env = append(os.Environ(), "DISPLAY=:0")
+	}
+	return cmd
+}
+
 func connectedXrandrOutputs() []string {
-	out, err := exec.Command("xrandr", "--query").Output()
+	out, err := xrandrCmd("--query").Output()
 	if err != nil {
 		return nil
 	}
@@ -46,14 +55,28 @@ func SetPrivacyBlackout(on bool) {
 	}
 	privacyActive = on
 	if on {
+		if strings.EqualFold(os.Getenv("XDG_SESSION_TYPE"), "wayland") {
+			log.Printf("[privacy] linux Wayland session detected: xrandr brightness blackout is only supported on X11")
+		}
 		outputs := connectedXrandrOutputs()
 		if len(outputs) == 0 {
-			log.Printf("[privacy] linux blackout skipped: no connected xrandr outputs (Wayland or headless?)")
+			log.Printf("[privacy] linux blackout skipped: no connected xrandr outputs")
+			privacyActive = false
 			return
 		}
 		blackoutOutputs = outputs
+		applied := 0
 		for _, name := range outputs {
-			_ = exec.Command("xrandr", "--output", name, "--brightness", "0").Run()
+			if out, err := xrandrCmd("--output", name, "--brightness", "0").CombinedOutput(); err != nil {
+				log.Printf("[privacy] xrandr blackout failed on %s: %v (%s)", name, err, strings.TrimSpace(string(out)))
+			} else {
+				applied++
+			}
+		}
+		if applied == 0 {
+			privacyActive = false
+			blackoutOutputs = nil
+			return
 		}
 		log.Printf("[privacy] linux xrandr brightness blackout enabled on %v", outputs)
 		return
@@ -64,7 +87,9 @@ func SetPrivacyBlackout(on bool) {
 	}
 	blackoutOutputs = nil
 	for _, name := range outputs {
-		_ = exec.Command("xrandr", "--output", name, "--brightness", "1").Run()
+		if out, err := xrandrCmd("--output", name, "--brightness", "1").CombinedOutput(); err != nil {
+			log.Printf("[privacy] xrandr restore failed on %s: %v (%s)", name, err, strings.TrimSpace(string(out)))
+		}
 	}
 	log.Printf("[privacy] linux xrandr brightness restored on %v", outputs)
 }

@@ -31,7 +31,15 @@ var (
 	procPrivacyDispatchMsg    = privacyUser32.NewProc("DispatchMessageW")
 	procPrivacyPostMessage    = privacyUser32.NewProc("PostMessageW")
 	procPrivacyPostQuit       = privacyUser32.NewProc("PostQuitMessage")
-	procPrivacyShowWindow     = privacyUser32.NewProc("ShowWindow")
+	procPrivacySetWindowPos   = privacyUser32.NewProc("SetWindowPos")
+	procPrivacyUpdateWindow   = privacyUser32.NewProc("UpdateWindow")
+	procPrivacyInvalidateRect = privacyUser32.NewProc("InvalidateRect")
+	procPrivacyBeginPaint     = privacyUser32.NewProc("BeginPaint")
+	procPrivacyEndPaint       = privacyUser32.NewProc("EndPaint")
+	procPrivacyFillRect       = privacyUser32.NewProc("FillRect")
+	procPrivacyGetClientRect  = privacyUser32.NewProc("GetClientRect")
+	procPrivacySetTimer       = privacyUser32.NewProc("SetTimer")
+	procPrivacyKillTimer      = privacyUser32.NewProc("KillTimer")
 	procPrivacyGetSysMetrics  = privacyUser32.NewProc("GetSystemMetrics")
 	procPrivacySetLayered     = privacyUser32.NewProc("SetLayeredWindowAttributes")
 	procPrivacySetAffinity    = privacyUser32.NewProc("SetWindowDisplayAffinity")
@@ -42,7 +50,6 @@ var (
 
 const (
 	privacyWSPopup          = 0x80000000
-	privacyWSVisible        = 0x10000000
 	privacyWSExTopmost      = 0x00000008
 	privacyWSExTransparent  = 0x00000020
 	privacyWSExToolWindow   = 0x00000080
@@ -52,8 +59,31 @@ const (
 	privacyWDAExcludeCap    = 0x00000011 // WDA_EXCLUDEFROMCAPTURE (Win10 2004+ / Win11)
 	privacyWMClose          = 0x0010
 	privacyWMDestroy        = 0x0002
+	privacyWMPaint          = 0x000F
+	privacyWMEraseBkgnd     = 0x0014
+	privacyWMNCHitTest      = 0x0084
+	privacyWMTimer          = 0x0113
 	privacyBlackBrush       = 4 // BLACK_BRUSH
+	privacySWPNoActivate    = 0x0010
+	privacySWPShowWindow    = 0x0040
+	privacyTopmostTimerID   = 1
 )
+
+type privacyRect struct {
+	Left   int32
+	Top    int32
+	Right  int32
+	Bottom int32
+}
+
+type privacyPaintStruct struct {
+	HDC       uintptr
+	FErase    int32
+	RcPaint   privacyRect
+	FRestore  int32
+	FIncUpd   int32
+	RgbRes    [32]byte
+}
 
 type privacyWndClassExW struct {
 	Size       uint32
@@ -92,9 +122,50 @@ func SleepSystem() error {
 	return nil
 }
 
+func virtualScreenBounds() (vx, vy, vw, vh int32) {
+	x, _, _ := procPrivacyGetSysMetrics.Call(76) // SM_XVIRTUALSCREEN
+	y, _, _ := procPrivacyGetSysMetrics.Call(77) // SM_YVIRTUALSCREEN
+	w, _, _ := procPrivacyGetSysMetrics.Call(78) // SM_CXVIRTUALSCREEN
+	h, _, _ := procPrivacyGetSysMetrics.Call(79) // SM_CYVIRTUALSCREEN
+	vx, vy, vw, vh = int32(x), int32(y), int32(w), int32(h)
+	if vw <= 0 || vh <= 0 {
+		w0, _, _ := procPrivacyGetSysMetrics.Call(0)
+		h0, _, _ := procPrivacyGetSysMetrics.Call(1)
+		return 0, 0, int32(w0), int32(h0)
+	}
+	return vx, vy, vw, vh
+}
+
 func privacyOverlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	switch msg {
+	case privacyWMNCHitTest:
+		return ^uintptr(0) // HTTRANSPARENT (-1): 100% click-through
+	case privacyWMEraseBkgnd:
+		var rc privacyRect
+		procPrivacyGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+		brush, _, _ := procPrivacyGetStockObject.Call(privacyBlackBrush)
+		procPrivacyFillRect.Call(wParam, uintptr(unsafe.Pointer(&rc)), brush)
+		return 1
+	case privacyWMPaint:
+		var ps privacyPaintStruct
+		hdc, _, _ := procPrivacyBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		if hdc != 0 {
+			var rc privacyRect
+			procPrivacyGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+			brush, _, _ := procPrivacyGetStockObject.Call(privacyBlackBrush)
+			procPrivacyFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), brush)
+			procPrivacyEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		}
+		return 0
+	case privacyWMTimer:
+		if wParam == privacyTopmostTimerID {
+			vx, vy, vw, vh := virtualScreenBounds()
+			hwndTopmost := ^uintptr(0) // HWND_TOPMOST (-1)
+			procPrivacySetWindowPos.Call(hwnd, hwndTopmost, uintptr(vx), uintptr(vy), uintptr(vw), uintptr(vh), privacySWPNoActivate|privacySWPShowWindow)
+		}
+		return 0
 	case privacyWMClose:
+		procPrivacyKillTimer.Call(hwnd, privacyTopmostTimerID)
 		procPrivacyDestroyWindow.Call(hwnd)
 		return 0
 	case privacyWMDestroy:
@@ -144,6 +215,10 @@ func runWindowsPrivacyOverlay(done chan struct{}) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
+	if procSetProcessDPIAware.Find() == nil {
+		procSetProcessDPIAware.Call()
+	}
+
 	withInputDesktop(func() {
 		hInst, _, _ := procPrivacyGetModule.Call(0)
 		clsName, _ := syscall.UTF16PtrFromString("XDeskPrivacyBlackout")
@@ -161,27 +236,21 @@ func runWindowsPrivacyOverlay(done chan struct{}) {
 			procPrivacyRegisterClass.Call(uintptr(unsafe.Pointer(&wc)))
 		})
 
-		vx, _, _ := procPrivacyGetSysMetrics.Call(76) // SM_XVIRTUALSCREEN
-		vy, _, _ := procPrivacyGetSysMetrics.Call(77) // SM_YVIRTUALSCREEN
-		vw, _, _ := procPrivacyGetSysMetrics.Call(78) // SM_CXVIRTUALSCREEN
-		vh, _, _ := procPrivacyGetSysMetrics.Call(79) // SM_CYVIRTUALSCREEN
-		if int32(vw) <= 0 || int32(vh) <= 0 {
-			vw, _, _ = procPrivacyGetSysMetrics.Call(0)
-			vh, _, _ = procPrivacyGetSysMetrics.Call(1)
-			vx, vy = 0, 0
-		}
+		vx, vy, vw, vh := virtualScreenBounds()
 
+		// Create hidden first so SetLayeredWindowAttributes + SetWindowDisplayAffinity
+		// take effect BEFORE the first frame is ever composited or captured.
 		exStyle := uintptr(privacyWSExTopmost | privacyWSExTransparent | privacyWSExToolWindow | privacyWSExLayered | privacyWSExNoActivate)
-		hwnd, _, _ := procPrivacyCreateWindow.Call(
+		hwnd, _, createErr := procPrivacyCreateWindow.Call(
 			exStyle,
 			uintptr(unsafe.Pointer(clsName)),
 			0,
-			uintptr(privacyWSPopup|privacyWSVisible),
-			vx, vy, vw, vh,
+			uintptr(privacyWSPopup),
+			uintptr(vx), uintptr(vy), uintptr(vw), uintptr(vh),
 			0, 0, hInst, 0,
 		)
 		if hwnd == 0 {
-			log.Printf("[privacy] failed to create blackout overlay window")
+			log.Printf("[privacy] failed to create blackout overlay window: %v", createErr)
 			privacyMu.Lock()
 			privacyActive = false
 			privacyDoneCh = nil
@@ -193,9 +262,9 @@ func runWindowsPrivacyOverlay(done chan struct{}) {
 		// and excluded from DXGI/WGC screen capture so the remote viewer sees the real desktop.
 		procPrivacySetLayered.Call(hwnd, 0, 255, privacyLWAAlpha)
 		if procPrivacySetAffinity.Find() == nil {
-			r, _, _ := procPrivacySetAffinity.Call(hwnd, privacyWDAExcludeCap)
+			r, _, affErr := procPrivacySetAffinity.Call(hwnd, privacyWDAExcludeCap)
 			if r == 0 {
-				log.Printf("[privacy] WDA_EXCLUDEFROMCAPTURE unsupported on this OS build; closing overlay to avoid black stream")
+				log.Printf("[privacy] SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed (%v); closing overlay to avoid black stream", affErr)
 				procPrivacyDestroyWindow.Call(hwnd)
 				privacyMu.Lock()
 				privacyActive = false
@@ -216,8 +285,12 @@ func runWindowsPrivacyOverlay(done chan struct{}) {
 			return
 		}
 
-		procPrivacyShowWindow.Call(hwnd, 4) // SW_SHOWNOACTIVATE
-		log.Printf("[privacy] Windows click-through capture-excluded blackout overlay enabled (%dx%d)", int32(vw), int32(vh))
+		hwndTopmost := ^uintptr(0) // HWND_TOPMOST (-1)
+		procPrivacySetWindowPos.Call(hwnd, hwndTopmost, uintptr(vx), uintptr(vy), uintptr(vw), uintptr(vh), privacySWPNoActivate|privacySWPShowWindow)
+		procPrivacyInvalidateRect.Call(hwnd, 0, 1)
+		procPrivacyUpdateWindow.Call(hwnd)
+		procPrivacySetTimer.Call(hwnd, privacyTopmostTimerID, 1000, 0)
+		log.Printf("[privacy] Windows click-through capture-excluded blackout overlay enabled (%d,%d %dx%d)", vx, vy, vw, vh)
 
 		var m privacyMsg
 		for {

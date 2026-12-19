@@ -1179,7 +1179,13 @@ void xdesk_viewer_open_file_manager(const char *url_str, const char *title_str) 
             gController.fileManagerWindow = fmWin;
             gController.fileManagerWebView = wv;
 
-            NSURL *nsURL = [NSURL URLWithString:urlString];
+            NSString *finalURL = urlString;
+            if (![finalURL containsString:@"mac_inset="]) {
+                finalURL = [finalURL containsString:@"?"]
+                    ? [finalURL stringByAppendingString:@"&mac_inset=1"]
+                    : [finalURL stringByAppendingString:@"?mac_inset=1"];
+            }
+            NSURL *nsURL = [NSURL URLWithString:finalURL];
             if (nsURL) {
                 [wv loadRequest:[NSURLRequest requestWithURL:nsURL]];
             }

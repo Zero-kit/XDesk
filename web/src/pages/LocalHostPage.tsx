@@ -5,7 +5,7 @@ import {
   MacPermissions,
   MacPermissionsCard,
 } from "../components/host/MacPermissionsCard";
-import { Card, SegmentedControl, SettingRow, Switch } from "../components/ui";
+import { Button, Card, SegmentedControl, SettingRow, Switch } from "../components/ui";
 import { getServerBaseUrl, invokeTauri, invokeTauriStrict } from "../lib/platform";
 import { LocalHostConfig } from "../lib/prefs";
 import { APP_VERSION } from "../lib/updater";
@@ -183,14 +183,14 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                   >
                     {winSvc.running ? "服务运行中" : winSvc.installed ? "已安装" : "未安装"}
                   </span>
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     disabled={svcBusy}
                     onClick={() => void handleToggleWinService(!winSvc.installed)}
-                    className="px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] font-medium hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle disabled:opacity-50"
                   >
                     {svcBusy ? "处理中…" : winSvc.installed ? "卸载服务" : "安装系统服务"}
-                  </button>
+                  </Button>
                 </div>
               }
             />
@@ -307,8 +307,9 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => {
                 void invokeTauri<string>("open_log_dir").then((dir) => {
                   if (dir) {
@@ -317,13 +318,13 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                   }
                 });
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-light-border dark:border-dark-border text-[12px] font-medium hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle active:scale-[0.98]"
             >
               <FolderOpen className="w-3.5 h-3.5" />
               打开日志目录
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
               onClick={() => {
                 void (async () => {
                   const [devInfo, recentHostLog, recentViewerLog] = await Promise.all([
@@ -350,11 +351,10 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                   window.setTimeout(() => setDiagMsg(""), 3000);
                 })();
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12px] font-medium hover:opacity-90 active:scale-[0.98]"
             >
               <ClipboardCopy className="w-3.5 h-3.5" />
               复制诊断信息
-            </button>
+            </Button>
           </div>
         </header>
         {diagMsg && (

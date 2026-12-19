@@ -219,8 +219,38 @@ NSTextField *makeHudTextField(NSString *text, CGFloat size, NSColor *color) {
     return tf;
 }
 
+@interface XDeskChromeButton : NSButton
+@property (nonatomic, strong) NSTrackingArea *hoverArea;
+@property (nonatomic, assign) BOOL hovered;
+@end
+
+@implementation XDeskChromeButton
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (self.hoverArea) {
+        [self removeTrackingArea:self.hoverArea];
+    }
+    NSTrackingAreaOptions opts = NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect;
+    self.hoverArea = [[NSTrackingArea alloc] initWithRect:self.bounds options:opts owner:self userInfo:nil];
+    [self addTrackingArea:self.hoverArea];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    self.hovered = YES;
+    self.alphaValue = 0.86;
+}
+- (void)mouseExited:(NSEvent *)event {
+    self.hovered = NO;
+    self.alphaValue = 1.0;
+}
+- (void)mouseDown:(NSEvent *)event {
+    self.alphaValue = 0.72;
+    [super mouseDown:event];
+    self.alphaValue = self.hovered ? 0.86 : 1.0;
+}
+@end
+
 NSButton *makeChromeBtn(NSString *title, NSRect frame, id target, SEL action) {
-    NSButton *btn = [[NSButton alloc] initWithFrame:frame];
+    XDeskChromeButton *btn = [[XDeskChromeButton alloc] initWithFrame:frame];
     btn.title = title;
     btn.target = target;
     btn.action = action;

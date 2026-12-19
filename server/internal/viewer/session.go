@@ -131,6 +131,10 @@ type Session struct {
 	abrLastSwitch  time.Time
 
 	mouseAbsCh  chan [2]float64
+	mouseRelMu  sync.Mutex
+	mouseRelDX  int
+	mouseRelDY  int
+	mouseRelCh  chan struct{}
 	reconnectCh chan struct{}
 
 	closedOnce sync.Once
@@ -155,6 +159,7 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 		ceilingQuality: cfg.Quality,
 		fpsCap:         cfg.FPSCap,
 		mouseAbsCh:     make(chan [2]float64, 1),
+		mouseRelCh:     make(chan struct{}, 1),
 		reconnectCh:    make(chan struct{}, 1),
 	}
 	s.attempt.Store(newAttempt())

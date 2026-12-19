@@ -21,7 +21,7 @@ import {
 import { ClientMode } from "../../lib/platform";
 import { ControllerPreferences, SmartMouseMode } from "../../lib/prefs";
 import { SegmentedControl } from "../ui";
-import { DisplaysMenu, RemoteDisplay, ShortcutsMenu } from "./StreamHudMenus";
+import { DisplaysMenu, PowerMenu, RemoteDisplay, ShortcutsMenu } from "./StreamHudMenus";
 
 export type { RemoteDisplay } from "./StreamHudMenus";
 
@@ -135,10 +135,14 @@ export function StreamHudBar({
   const [displaysPos, setDisplaysPos] = useState<{ top: number; left: number } | null>(null);
   const displaysBtnRef = useRef<HTMLButtonElement | null>(null);
   const displaysMenuRef = useRef<HTMLDivElement | null>(null);
+  const [powerOpen, setPowerOpen] = useState(false);
+  const [powerPos, setPowerPos] = useState<{ top: number; left: number } | null>(null);
+  const powerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const powerMenuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!shortcutsOpen && !displaysOpen) return;
+    if (!shortcutsOpen && !displaysOpen && !powerOpen) return;
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
       if (
@@ -155,11 +159,19 @@ export function StreamHudBar({
       ) {
         setDisplaysOpen(false);
       }
+      if (
+        powerOpen &&
+        !powerBtnRef.current?.contains(target) &&
+        !powerMenuRef.current?.contains(target)
+      ) {
+        setPowerOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setShortcutsOpen(false);
         setDisplaysOpen(false);
+        setPowerOpen(false);
       }
     };
     window.addEventListener("mousedown", onDown);
@@ -168,7 +180,7 @@ export function StreamHudBar({
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
     };
-  }, [shortcutsOpen, displaysOpen]);
+  }, [shortcutsOpen, displaysOpen, powerOpen]);
 
   const activeDisplay = displays.find((d) => d.id === activeDisplayId);
   const activeDisplayLabel = activeDisplay
@@ -472,25 +484,34 @@ export function StreamHudBar({
                   <ShieldOff className="w-3.5 h-3.5" />
                   <span>隐私黑屏</span>
                 </button>
-                <div className="inline-flex items-center gap-0.5 rounded-sm border border-light-border dark:border-dark-border px-1 py-0.5">
-                  <Power className="w-3 h-3 text-light-muted-text dark:text-dark-muted-text ml-1 mr-0.5" />
-                  {([
-                    { action: "lock", label: "锁屏" },
-                    { action: "sleep", label: "睡眠" },
-                    { action: "restart", label: "重启" },
-                    { action: "shutdown", label: "关机" },
-                  ] as const).map((item) => (
-                    <button
-                      key={item.action}
-                      type="button"
-                      disabled={connState !== "connected"}
-                      onClick={() => onPowerAction(item.action)}
-                      className="px-1.5 py-0.5 rounded-sm text-[11px] text-light-on-surface dark:text-dark-on-surface hover:bg-light-border/60 dark:hover:bg-dark-border/60 disabled:opacity-40"
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
+                <button
+                  ref={powerBtnRef}
+                  type="button"
+                  disabled={connState !== "connected"}
+                  aria-expanded={powerOpen}
+                  aria-haspopup="menu"
+                  title="远端锁屏、睡眠、重启或关机"
+                  onClick={() => {
+                    if (!powerOpen) {
+                      const rect = powerBtnRef.current?.getBoundingClientRect();
+                      if (rect) {
+                        setPowerPos({ top: rect.bottom + 6, left: rect.left });
+                      }
+                    }
+                    setPowerOpen((v) => !v);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
+                    connState !== "connected"
+                      ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
+                      : powerOpen
+                        ? "bg-light-border/50 dark:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface"
+                        : "hover:bg-light-border/50 dark:hover:bg-dark-border/50 text-light-on-surface dark:text-dark-on-surface"
+                  }`}
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  <span>电源</span>
+                  <ChevronDown className={`w-3 h-3 opacity-70 transition-transform ${powerOpen ? "rotate-180" : ""}`} />
+                </button>
               </div>
               <div className="flex items-center gap-2">
                 连接
@@ -571,6 +592,15 @@ export function StreamHudBar({
           onMatchResolution={onMatchResolution}
           onRestoreResolution={onRestoreResolution}
           onClose={() => setDisplaysOpen(false)}
+        />
+      )}
+
+      {powerOpen && powerPos && !hudCollapsed && (
+        <PowerMenu
+          menuRef={powerMenuRef}
+          pos={powerPos}
+          onPowerAction={onPowerAction}
+          onClose={() => setPowerOpen(false)}
         />
       )}
 

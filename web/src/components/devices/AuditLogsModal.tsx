@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ClipboardList, RefreshCw, X } from "lucide-react";
 import { AuditLog, listAuditLogs } from "../../lib/api";
+import { Button } from "../ui";
 
 interface AuditLogsModalProps {
   open: boolean;
@@ -38,11 +39,11 @@ export function AuditLogsModal({ open, onClose }: AuditLogsModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 animate-backdrop-enter"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[75vh] bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl shadow-xl flex flex-col overflow-hidden"
+        className="w-full max-w-2xl max-h-[75vh] bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl shadow-xl flex flex-col overflow-hidden animate-modal-enter"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-4 py-3 border-b border-light-border dark:border-dark-border flex items-center justify-between">
@@ -51,21 +52,12 @@ export function AuditLogsModal({ open, onClose }: AuditLogsModalProps) {
             <span>操作审计日志</span>
           </div>
           <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => void load()}
-              className="p-1.5 rounded hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text"
-              title="刷新"
-            >
+            <Button variant="ghost" size="xs" onClick={() => void load()} className="!p-1.5" title="刷新">
               <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text"
-            >
+            </Button>
+            <Button variant="ghost" size="xs" onClick={onClose} className="!p-1.5" title="关闭">
               <X className="w-4 h-4" />
-            </button>
+            </Button>
           </div>
         </div>
         <div className="flex-1 overflow-y-auto divide-y divide-light-border/60 dark:divide-dark-border/60">

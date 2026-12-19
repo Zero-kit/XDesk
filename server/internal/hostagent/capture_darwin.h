@@ -19,15 +19,15 @@ typedef struct {
 
 // Exported from Go (capture_darwin.go)
 extern void xdeskFreshFrame(uint64_t handle);
-extern void xdeskOnEncodedH264(uint64_t handle, void *data, int length, int isKeyframe);
+extern void xdeskOnEncodedH264(uint64_t handle, void *data, int length, int isKeyframe, int isHEVC);
 extern void xdeskAudioFailed(uint64_t handle);
 extern int xdeskAudioWanted(uint64_t handle);
 void xdesk_mac_audio_toggle(uint64_t handle, int enabled);
 extern void xdeskOnEncodedOpus(uint64_t handle, void *data, int length);
 
-// Starts ScreenCaptureKit + VideoToolbox H.264 capture on display_id (0 = main display).
+// Starts ScreenCaptureKit + VideoToolbox H.264/HEVC capture on display_id (0 = main display).
 // Returns 0 on success, non-zero error code on failure.
-int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int bitrate_kbps, int chroma_444);
+int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int bitrate_kbps, int chroma_444, int use_hevc);
 void xdesk_mac_capture_stop(uint64_t handle);
 void xdesk_mac_capture_request_keyframe(uint64_t handle);
 void xdesk_mac_capture_set_bitrate(uint64_t handle, int bitrate_kbps);

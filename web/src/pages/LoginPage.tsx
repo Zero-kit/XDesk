@@ -11,6 +11,7 @@ import {
   Sun,
 } from "lucide-react";
 import { SetupNetworkStep } from "../components/auth/SetupNetworkStep";
+import { Button } from "../components/ui";
 import { XDeskLogo } from "../components/XDeskLogo";
 import {
   AdminSettings,
@@ -367,20 +368,12 @@ export function LoginPage({
                     className="w-full px-2.5 py-1.5 rounded border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface font-mono text-[12px]"
                   />
                   <div className="flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={handleResetServerUrl}
-                      className="px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-[12px] text-light-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
-                    >
+                    <Button variant="secondary" size="sm" onClick={handleResetServerUrl}>
                       恢复默认
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSaveServerUrl}
-                      className="px-3 py-1 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12px] font-medium"
-                    >
+                    </Button>
+                    <Button variant="primary" size="sm" onClick={handleSaveServerUrl}>
                       保存并测速
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )}
@@ -428,11 +421,7 @@ export function LoginPage({
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="mt-1 w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[14px] font-medium hover:opacity-90 active:scale-[0.99] transition-all disabled:opacity-60"
-            >
+            <Button type="submit" variant="primary" size="md" disabled={loading} className="mt-1 w-full !py-2.5 !text-[14px]">
               {loading ? (
                 "处理中..."
               ) : isFirstSetup ? (
@@ -445,7 +434,7 @@ export function LoginPage({
               ) : (
                 "登录"
               )}
-            </button>
+            </Button>
           </form>
         ) : (
           <SetupNetworkStep

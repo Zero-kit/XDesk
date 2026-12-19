@@ -23,45 +23,16 @@
 @property (nonatomic, strong) id lastImage;
 @property (nonatomic, assign) CMTime lastPTS;
 @property (nonatomic, strong) dispatch_queue_t audioQueue;
-@property (nonatomic, assign) AudioConverterRef opusConverter;
-@property (nonatomic, strong) NSMutableData *pcmAccum;
 @property (nonatomic, assign) volatile int forceKeyframe;
 @property (nonatomic, assign) BOOL isHEVC;
 @property (nonatomic, assign) uint64_t encodedFrames;
 @property (nonatomic, assign) uint64_t encodeErrCount;
 @end
 
-typedef struct {
-    const void *ptr;
-    UInt32 bytes;
-    bool consumed;
-} XDeskOpusFeed;
-
-static OSStatus xdeskAudioInputProc(
-    AudioConverterRef inAudioConverter,
-    UInt32 *ioNumberDataPackets,
-    AudioBufferList *ioData,
-    AudioStreamPacketDescription **outDataPacketDescription,
-    void *inUserData
-) {
-    (void)inAudioConverter;
-    (void)outDataPacketDescription;
-    XDeskOpusFeed *feed = (XDeskOpusFeed *)inUserData;
-    if (!feed || feed->consumed || feed->bytes < 960 * 8) {
-        *ioNumberDataPackets = 0;
-        ioData->mNumberBuffers = 1;
-        ioData->mBuffers[0].mNumberChannels = 2;
-        ioData->mBuffers[0].mDataByteSize = 0;
-        ioData->mBuffers[0].mData = NULL;
-        return noErr;
-    }
-    ioData->mNumberBuffers = 1;
-    ioData->mBuffers[0].mNumberChannels = 2;
-    ioData->mBuffers[0].mDataByteSize = 960 * 8;
-    ioData->mBuffers[0].mData = (void *)feed->ptr;
-    *ioNumberDataPackets = 960;
-    feed->consumed = true;
-    return noErr;
+static inline int16_t xdeskFloatToPCM16(float v) {
+    if (v > 1.0f) v = 1.0f;
+    else if (v < -1.0f) v = -1.0f;
+    return (int16_t)(v * 32767.0f);
 }
 
 @protocol XDeskVirtualDisplayDesc
@@ -119,6 +90,7 @@ static void vtOutputCallback(
     VTEncodeInfoFlags infoFlags,
     CMSampleBufferRef sampleBuffer
 ) {
+    @autoreleasepool {
     (void)sourceFrameRefCon;
     (void)infoFlags;
     XDeskMacCapturer *capturer = (__bridge XDeskMacCapturer *)outputCallbackRefCon;
@@ -239,6 +211,7 @@ static void vtOutputCallback(
               (unsigned long)annexB.length, isKeyframe ? 1 : 0, hasIDR ? 1 : 0, hasSPS ? 1 : 0, hasPPS ? 1 : 0);
     }
     xdeskOnEncodedH264(capturer.handle, (void *)annexB.bytes, (int)annexB.length, isKeyframe ? 1 : 0, isHEVC ? 1 : 0);
+    }
 }
 
 @implementation XDeskMacCapturer
@@ -416,8 +389,10 @@ static void vtOutputCallback(
         cfg.showsCursor = NO;
         cfg.queueDepth = 6;
         if (@available(macOS 13.0, *)) {
-            self.audioEnabled = xdeskAudioWanted(self.handle);
-            cfg.capturesAudio = self.audioEnabled;
+            self.audioEnabled = xdeskAudioWanted(self.handle) != 0;
+            // Always enable SCStream audio capture on macOS 13+ so toggling audio on/off later is instant
+            // without hitting macOS dynamic updateConfiguration audio failures.
+            cfg.capturesAudio = YES;
             self.configuration = cfg;
             cfg.excludesCurrentProcessAudio = YES;
             cfg.sampleRate = 48000;
@@ -435,35 +410,12 @@ static void vtOutputCallback(
         }
 
         if (@available(macOS 13.0, *)) {
-            AudioStreamBasicDescription inDesc = {0};
-            inDesc.mSampleRate = 48000;
-            inDesc.mFormatID = kAudioFormatLinearPCM;
-            inDesc.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
-            inDesc.mBitsPerChannel = 32;
-            inDesc.mChannelsPerFrame = 2;
-            inDesc.mBytesPerFrame = 8;
-            inDesc.mFramesPerPacket = 1;
-            inDesc.mBytesPerPacket = 8;
-
-            AudioStreamBasicDescription outDesc = {0};
-            outDesc.mSampleRate = 48000;
-            outDesc.mFormatID = kAudioFormatOpus;
-            outDesc.mChannelsPerFrame = 2;
-            outDesc.mFramesPerPacket = 960;
-
-            AudioConverterRef conv = NULL;
-            if (AudioConverterNew(&inDesc, &outDesc, &conv) == noErr && conv != NULL) {
-                UInt32 opusBitrate = 128000;
-                AudioConverterSetProperty(conv, kAudioConverterEncodeBitRate, sizeof(opusBitrate), &opusBitrate);
-                self.opusConverter = conv;
-                self.pcmAccum = [NSMutableData dataWithCapacity:32768];
-                self.audioQueue = dispatch_queue_create("io.xdesk.audio.mac", DISPATCH_QUEUE_SERIAL);
-                NSError *audioErr = nil;
-                if (![self.stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:self.audioQueue error:&audioErr]) {
-                    xdeskAudioFailed(self.handle);
-                    NSLog(@"[xdesk-mac] addStreamOutput audio skipped: %@", audioErr);
-                }
-            } else { xdeskAudioFailed(self.handle); }
+            self.audioQueue = dispatch_queue_create("io.xdesk.audio.mac", DISPATCH_QUEUE_SERIAL);
+            NSError *audioErr = nil;
+            if (![self.stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:self.audioQueue error:&audioErr]) {
+                xdeskAudioFailed(self.handle);
+                NSLog(@"[xdesk-mac] addStreamOutput audio skipped: %@", audioErr);
+            }
         } else { xdeskAudioFailed(self.handle); }
 
         // The timer and frame callbacks share a serial queue. Keep one image for
@@ -485,6 +437,29 @@ static void vtOutputCallback(
         }];
         dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
         if (startErr != nil) {
+            // If system audio capture caused startCapture to fail (e.g. SCStreamErrorDomain -3805),
+            // fall back to video-only so screen streaming never breaks.
+            if (@available(macOS 13.0, *)) {
+                if (cfg.capturesAudio) {
+                    NSLog(@"[xdesk-mac] startCapture with audio failed (%@); retrying video-only", startErr);
+                    xdeskAudioFailed(self.handle);
+                    self.audioEnabled = NO;
+                    cfg.capturesAudio = NO;
+                    self.stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
+                    NSError *reAddErr = nil;
+                    if ([self.stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:self.sampleQueue error:&reAddErr]) {
+                        startErr = nil;
+                        dispatch_semaphore_t retrySem = dispatch_semaphore_create(0);
+                        [self.stream startCaptureWithCompletionHandler:^(NSError * _Nullable error) {
+                            startErr = error;
+                            dispatch_semaphore_signal(retrySem);
+                        }];
+                        dispatch_semaphore_wait(retrySem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+                    }
+                }
+            }
+        }
+        if (startErr != nil) {
             NSLog(@"[xdesk-mac] startCapture failed: %@", startErr);
             [self stop];
             return -4;
@@ -495,7 +470,8 @@ static void vtOutputCallback(
 }
 
 - (void)handleAudioSampleBuffer:(CMSampleBufferRef)sampleBuffer {
-    if (!self.audioEnabled || self.opusConverter == NULL || !CMSampleBufferDataIsReady(sampleBuffer)) {
+    @autoreleasepool {
+    if (!self.audioEnabled || !CMSampleBufferDataIsReady(sampleBuffer)) {
         return;
     }
     CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
@@ -519,34 +495,44 @@ static void vtOutputCallback(
         return;
     }
 
-    if (abl->mNumberBuffers >= 2 && abl->mBuffers[0].mData != NULL && abl->mBuffers[1].mData != NULL) {
+    NSMutableData *pcm16 = nil;
+    BOOL isInt16 = (asbd != NULL) && !(asbd->mFormatFlags & kAudioFormatFlagIsFloat) && (asbd->mBitsPerChannel == 16);
+    if (isInt16 && abl->mNumberBuffers == 1 && abl->mBuffers[0].mData != NULL && abl->mBuffers[0].mDataByteSize > 0) {
+        pcm16 = [NSMutableData dataWithBytes:abl->mBuffers[0].mData length:abl->mBuffers[0].mDataByteSize];
+    } else if (abl->mNumberBuffers >= 2 && abl->mBuffers[0].mData != NULL && abl->mBuffers[1].mData != NULL) {
         const float *left = (const float *)abl->mBuffers[0].mData;
         const float *right = (const float *)abl->mBuffers[1].mData;
         UInt32 framesL = abl->mBuffers[0].mDataByteSize / sizeof(float);
         UInt32 framesR = abl->mBuffers[1].mDataByteSize / sizeof(float);
         UInt32 frames = framesL < framesR ? framesL : framesR;
         if (frames > 0) {
-            NSMutableData *tmp = [NSMutableData dataWithLength:frames * 2 * sizeof(float)];
-            float *dst = (float *)tmp.mutableBytes;
+            pcm16 = [NSMutableData dataWithLength:frames * 2 * sizeof(int16_t)];
+            int16_t *dst = (int16_t *)pcm16.mutableBytes;
             for (UInt32 i = 0; i < frames; i++) {
-                dst[i * 2] = left[i];
-                dst[i * 2 + 1] = right[i];
+                dst[i * 2] = xdeskFloatToPCM16(left[i]);
+                dst[i * 2 + 1] = xdeskFloatToPCM16(right[i]);
             }
-            [self.pcmAccum appendData:tmp];
         }
     } else if (abl->mNumberBuffers == 1 && abl->mBuffers[0].mData != NULL && abl->mBuffers[0].mDataByteSize > 0) {
+        const float *src = (const float *)abl->mBuffers[0].mData;
+        UInt32 totalFloats = abl->mBuffers[0].mDataByteSize / sizeof(float);
         if (asbd && asbd->mChannelsPerFrame == 1) {
-            const float *mono = (const float *)abl->mBuffers[0].mData;
-            UInt32 frames = abl->mBuffers[0].mDataByteSize / sizeof(float);
-            NSMutableData *tmp = [NSMutableData dataWithLength:frames * 2 * sizeof(float)];
-            float *dst = (float *)tmp.mutableBytes;
-            for (UInt32 i = 0; i < frames; i++) {
-                dst[i * 2] = mono[i];
-                dst[i * 2 + 1] = mono[i];
+            pcm16 = [NSMutableData dataWithLength:totalFloats * 2 * sizeof(int16_t)];
+            int16_t *dst = (int16_t *)pcm16.mutableBytes;
+            for (UInt32 i = 0; i < totalFloats; i++) {
+                int16_t s = xdeskFloatToPCM16(src[i]);
+                dst[i * 2] = s;
+                dst[i * 2 + 1] = s;
             }
-            [self.pcmAccum appendData:tmp];
         } else {
-            [self.pcmAccum appendBytes:abl->mBuffers[0].mData length:abl->mBuffers[0].mDataByteSize];
+            UInt32 frames = totalFloats / 2;
+            if (frames > 0) {
+                pcm16 = [NSMutableData dataWithLength:frames * 2 * sizeof(int16_t)];
+                int16_t *dst = (int16_t *)pcm16.mutableBytes;
+                for (UInt32 i = 0; i < frames * 2; i++) {
+                    dst[i] = xdeskFloatToPCM16(src[i]);
+                }
+            }
         }
     }
 
@@ -554,35 +540,14 @@ static void vtOutputCallback(
         CFRelease(blockBuf);
     }
 
-    const NSUInteger frameBytes = 960 * 8; // 960 frames * 2 channels * float32
-    while (self.pcmAccum.length >= frameBytes) {
-        XDeskOpusFeed feed = { self.pcmAccum.bytes, (UInt32)frameBytes, false };
-        uint8_t outBuf[4000];
-        AudioBufferList outABL;
-        outABL.mNumberBuffers = 1;
-        outABL.mBuffers[0].mNumberChannels = 2;
-        outABL.mBuffers[0].mDataByteSize = sizeof(outBuf);
-        outABL.mBuffers[0].mData = outBuf;
-        UInt32 ioPackets = 1;
-        AudioStreamPacketDescription outPktDesc[1];
-        memset(outPktDesc, 0, sizeof(outPktDesc));
-
-        OSStatus encSt = AudioConverterFillComplexBuffer(
-            self.opusConverter,
-            xdeskAudioInputProc,
-            &feed,
-            &ioPackets,
-            &outABL,
-            outPktDesc
-        );
-        [self.pcmAccum replaceBytesInRange:NSMakeRange(0, frameBytes) withBytes:NULL length:0];
-        if (encSt == noErr && ioPackets > 0 && outABL.mBuffers[0].mDataByteSize > 0) {
-            xdeskOnEncodedOpus(self.handle, outBuf, (int)outABL.mBuffers[0].mDataByteSize);
-        }
+    if (pcm16.length > 0) {
+        xdeskOnAudioPCM(self.handle, (void *)pcm16.bytes, (int)pcm16.length);
+    }
     }
 }
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
+    @autoreleasepool {
     (void)stream;
     if (@available(macOS 13.0, *)) {
         if (type == SCStreamOutputTypeAudio) {
@@ -606,6 +571,7 @@ static void vtOutputCallback(
     xdeskFreshFrame(self.handle);
     self.lastImage = (__bridge id)pixelBuffer;
     [self encodeLatestImage];
+    }
 }
 
 - (void)scheduleIdleRefresh {
@@ -664,32 +630,30 @@ static void vtOutputCallback(
     }
     self.audioEnabled = NO;
     if (self.audioQueue) {
-        dispatch_sync(self.audioQueue, ^{
-            if (self.opusConverter) AudioConverterDispose(self.opusConverter);
-            self.opusConverter = NULL;
-            self.pcmAccum = nil;
-        });
+        dispatch_sync(self.audioQueue, ^{});
     }
 }
 
 @end
 
 const char *xdesk_mac_cursor_shape(void) {
-    @try {
-        NSCursor *cur = [NSCursor currentSystemCursor];
-        if (!cur) cur = [NSCursor currentCursor];
-        if (!cur) return "default";
-        if ([cur isEqual:[NSCursor IBeamCursor]]) return "text";
-        if ([cur isEqual:[NSCursor pointingHandCursor]]) return "pointer";
-        if ([cur isEqual:[NSCursor crosshairCursor]]) return "crosshair";
-        if ([cur isEqual:[NSCursor resizeLeftRightCursor]]) return "ew-resize";
-        if ([cur isEqual:[NSCursor resizeUpDownCursor]]) return "ns-resize";
-        if ([cur isEqual:[NSCursor openHandCursor]]) return "grab";
-        if ([cur isEqual:[NSCursor closedHandCursor]]) return "grabbing";
-    } @catch (NSException *ex) {
-        (void)ex;
+    @autoreleasepool {
+        @try {
+            NSCursor *cur = [NSCursor currentSystemCursor];
+            if (!cur) cur = [NSCursor currentCursor];
+            if (!cur) return "default";
+            if ([cur isEqual:[NSCursor IBeamCursor]]) return "text";
+            if ([cur isEqual:[NSCursor pointingHandCursor]]) return "pointer";
+            if ([cur isEqual:[NSCursor crosshairCursor]]) return "crosshair";
+            if ([cur isEqual:[NSCursor resizeLeftRightCursor]]) return "ew-resize";
+            if ([cur isEqual:[NSCursor resizeUpDownCursor]]) return "ns-resize";
+            if ([cur isEqual:[NSCursor openHandCursor]]) return "grab";
+            if ([cur isEqual:[NSCursor closedHandCursor]]) return "grabbing";
+        } @catch (NSException *ex) {
+            (void)ex;
+        }
+        return "default";
     }
-    return "default";
 }
 
 int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int bitrate_kbps, int chroma_444, int use_hevc) {
@@ -949,16 +913,7 @@ void xdesk_mac_audio_toggle(uint64_t handle, int enabled) {
         [gCapturersLock lock];
         XDeskMacCapturer *c = gCapturers[@(handle)];
         [gCapturersLock unlock];
-        if (!c.audioQueue || !c.stream) return;
-        c.audioEnabled = NO;
-        dispatch_sync(c.audioQueue, ^{
-            [c.pcmAccum setLength:0];
-            if (c.opusConverter) AudioConverterReset(c.opusConverter);
-        });
-        c.audioEnabled = enabled != 0;
-        c.configuration.capturesAudio = c.audioEnabled;
-        [c.stream updateConfiguration:c.configuration completionHandler:^(NSError *error) {
-            if (error) { xdeskAudioFailed(handle); NSLog(@"[capture] audio configuration: %@", error); }
-        }];
+        if (!c) return;
+        c.audioEnabled = (enabled != 0);
     }
 }

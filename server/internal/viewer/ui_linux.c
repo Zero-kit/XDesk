@@ -792,9 +792,11 @@ void xdesk_linux_stop(void) {
 
 void xdesk_linux_enqueue_frame(const uint8_t *data, int len, int is_hevc) {
     if (!data || len <= 0) return;
-    uint8_t *cp = (uint8_t *)malloc((size_t)len);
+    // Allocate AV_INPUT_BUFFER_PADDING_SIZE zeroed tail bytes as required by FFmpeg bitstream readers.
+    uint8_t *cp = (uint8_t *)malloc((size_t)len + AV_INPUT_BUFFER_PADDING_SIZE);
     if (!cp) return;
     memcpy(cp, data, (size_t)len);
+    memset(cp + len, 0, AV_INPUT_BUFFER_PADDING_SIZE);
 
     pthread_mutex_lock(&g_state.q_mu);
     if (g_state.q_stop) {

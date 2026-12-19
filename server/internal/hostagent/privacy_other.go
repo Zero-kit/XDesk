@@ -3,17 +3,22 @@
 package hostagent
 
 import (
-	"context"
 	"os/exec"
 	"runtime"
 	"sync"
-	"time"
 )
 
 var (
 	privacyMu     sync.Mutex
 	privacyActive bool
 )
+
+func SleepSystem() error {
+	if runtime.GOOS == "darwin" {
+		return exec.Command("pmset", "sleepnow").Start()
+	}
+	return exec.Command("systemctl", "suspend").Start()
+}
 
 func SetPrivacyBlackout(on bool) {
 	privacyMu.Lock()
@@ -22,20 +27,18 @@ func SetPrivacyBlackout(on bool) {
 		return
 	}
 	privacyActive = on
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
 	switch runtime.GOOS {
 	case "darwin":
 		if on {
-			_ = exec.CommandContext(ctx, "pmset", "displaysleepnow").Start()
+			_ = exec.Command("pmset", "displaysleepnow").Start()
 		} else {
-			_ = exec.CommandContext(ctx, "caffeinate", "-u", "-t", "1").Start()
+			_ = exec.Command("caffeinate", "-u", "-t", "1").Start()
 		}
 	case "linux":
 		if on {
-			_ = exec.CommandContext(ctx, "xset", "dpms", "force", "off").Start()
+			_ = exec.Command("xset", "dpms", "force", "off").Start()
 		} else {
-			_ = exec.CommandContext(ctx, "xset", "dpms", "force", "on").Start()
+			_ = exec.Command("xset", "dpms", "force", "on").Start()
 		}
 	}
 }

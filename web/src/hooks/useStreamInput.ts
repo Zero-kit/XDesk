@@ -203,7 +203,13 @@ export function useStreamInput({
       relFracRef.current.dy = 0;
       sendCtrl(JSON.stringify({ type: "input.reset" }));
     };
+    const isLocalEditableTarget = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
+    };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isLocalEditableTarget(e.target)) return;
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === "KeyH") {
         e.preventDefault();
         setHudCollapsed((v) => !v);
@@ -214,9 +220,10 @@ export function useStreamInput({
         setShowMetrics((v) => !v);
         return;
       }
-      if (connState !== "connected" || e.isComposing || e.keyCode === 229) return;
+      if (connState !== "connected") return;
       const isPasteCombo = autoClip && (e.ctrlKey || e.metaKey) && e.code === "KeyV";
-      // Prevent local browser / OS shortcuts (Tab, Alt, F1-F12, Meta/Win, Ctrl+S/F/R/W) from leaking.
+      // Always preventDefault (even when local CJK IME sets isComposing/keyCode=229) so physical e.code
+      // goes straight to the remote host's IME without popping up a local candidate window.
       if (!isPasteCombo) {
         e.preventDefault();
       }
@@ -247,7 +254,8 @@ export function useStreamInput({
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (connState !== "connected" || e.isComposing || e.keyCode === 229) return;
+      if (isLocalEditableTarget(e.target)) return;
+      if (connState !== "connected") return;
       if (pastePending && /^(KeyV|ControlLeft|ControlRight|MetaLeft|MetaRight)$/.test(e.code)) {
         deferredReleases.push(e.code);
         return;
@@ -497,9 +505,10 @@ export function useStreamInput({
   };
 
   const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
-    if (e.deltaY === 0) return;
-    const delta = e.deltaY < 0 ? 120 : -120;
-    sendInputRt(JSON.stringify({ t: "mw", d: delta }));
+    if (e.deltaY === 0 && e.deltaX === 0) return;
+    const dy = e.deltaY === 0 ? 0 : e.deltaY < 0 ? 120 : -120;
+    const dx = e.deltaX === 0 ? 0 : e.deltaX > 0 ? 120 : -120;
+    sendInputRt(JSON.stringify({ t: "mw", d: dy, h: dx }));
   };
 
   return {

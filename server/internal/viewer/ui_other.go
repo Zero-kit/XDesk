@@ -8,6 +8,8 @@ func SetNativeStatus(_, _ string) {}
 
 func SetNativeClipboard(_ string) {}
 
+func SetNativeClipboardImage(_ []byte) {}
+
 func SetNativeCursorShape(_ string) {}
 
 func SetNativeCursorImage(_ string, _, _ int) {}

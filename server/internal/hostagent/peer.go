@@ -102,9 +102,7 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 		ReleaseGamepads()
 		SetPrivacyBlackout(false)
 		_, _ = RestoreDisplayResolutions()
-		if a.cfg.PrivacyScreen {
-			a.mute.end()
-		}
+		a.restoreOutput()
 		if a.cfg.LockOnDisconnect {
 			LockWorkstation()
 		}

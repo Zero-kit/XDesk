@@ -70,6 +70,16 @@ func xdeskViewerOnWheel(delta C.int) {
 	}
 }
 
+//export xdeskViewerOnWheelXY
+func xdeskViewerOnWheelXY(dx, dy C.int) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		s.SendMouseWheelXY(int(dx), int(dy))
+	}
+}
+
 //export xdeskViewerOnKey
 func xdeskViewerOnKey(vk, down C.int) {
 	uiMu.RLock()
@@ -128,6 +138,13 @@ func SetNativeClipboard(text string) {
 	C.xdesk_viewer_set_clipboard(value)
 }
 
+func SetNativeClipboardImage(pngBytes []byte) {
+	if len(pngBytes) == 0 {
+		return
+	}
+	C.xdesk_viewer_set_clipboard_image((*C.uint8_t)(unsafe.Pointer(&pngBytes[0])), C.int(len(pngBytes)))
+}
+
 //export xdeskViewerOnClipboard
 func xdeskViewerOnClipboard(text *C.char) C.int {
 	uiMu.RLock()
@@ -137,6 +154,44 @@ func xdeskViewerOnClipboard(text *C.char) C.int {
 		return 1
 	}
 	return 0
+}
+
+//export xdeskViewerOnClipboardImage
+func xdeskViewerOnClipboardImage(png *C.uint8_t, length C.int) C.int {
+	if png == nil || length <= 0 {
+		return 0
+	}
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s == nil {
+		return 0
+	}
+	raw := C.GoBytes(unsafe.Pointer(png), length)
+	if s.SendClipboardImage(raw) {
+		return 1
+	}
+	return 0
+}
+
+//export xdeskViewerMatchResolution
+func xdeskViewerMatchResolution(w, h C.int) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		go s.MatchResolution(int(w), int(h))
+	}
+}
+
+//export xdeskViewerRestoreResolution
+func xdeskViewerRestoreResolution() {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		go s.RestoreResolution()
+	}
 }
 
 //export xdeskViewerOnShortcut
@@ -212,6 +267,16 @@ func SetNativeStatus(statusText, statsText string) {
 		defer C.free(unsafe.Pointer(cStats))
 	}
 	C.xdesk_viewer_set_status(cStatus, cStats)
+	if statsText != "\x00" && statsText != "" {
+		uiMu.RLock()
+		s := uiSession
+		uiMu.RUnlock()
+		if s != nil {
+			cm := C.CString(s.MetricsSnapshot(0, 0))
+			defer C.free(unsafe.Pointer(cm))
+			C.xdesk_viewer_set_metrics_text(cm)
+		}
+	}
 }
 
 func SetNativeCursorShape(shape string) {
@@ -375,6 +440,26 @@ func xdeskViewerSetPrivacyBlackout(on C.int) {
 	uiMu.RUnlock()
 	if s != nil {
 		s.SetPrivacyBlackout(on != 0)
+	}
+}
+
+//export xdeskViewerSetCmdCtrlSwap
+func xdeskViewerSetCmdCtrlSwap(on C.int) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		s.SetCmdCtrlSwap(on != 0)
+	}
+}
+
+//export xdeskViewerNotifyStatus
+func xdeskViewerNotifyStatus(msg *C.char) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil && msg != nil {
+		s.notifyTransientStatus(C.GoString(msg), 2500000000)
 	}
 }
 

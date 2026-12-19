@@ -105,9 +105,10 @@ const (
 	wmCaptureChanged = 0x0215
 	wmDropFiles      = 0x0233
 	wmDpiChanged     = 0x02E0
-	wmAppUpdateUI    = 0x8001
-	wmAppCursorLock = 0x8002
-	wmAppStop       = 0x8003
+	wmAppUpdateUI      = 0x8001
+	wmAppCursorLock    = 0x8002
+	wmAppStop          = 0x8003
+	wmAppRefreshCursor = 0x8004
 
 
 	cfUnicodeText = 13
@@ -373,11 +374,11 @@ func SetNativeClipboardImage(pngBytes []byte) {
 func SetNativeCursorShape(shape string) {
 	winUI.mu.Lock()
 	winUI.cursorShape = shape
-	old := winUI.customCursor
 	winUI.customCursor = 0
+	hwnd := winUI.hwnd
 	winUI.mu.Unlock()
-	if old != 0 {
-		destroyWinCursor(old)
+	if hwnd != 0 {
+		procPostMessageW.Call(hwnd, wmAppRefreshCursor, 0, 0)
 	}
 }
 
@@ -387,11 +388,11 @@ func SetNativeCursorImage(pngBase64 string, hotX, hotY int) {
 		return
 	}
 	winUI.mu.Lock()
-	old := winUI.customCursor
 	winUI.customCursor = hcur
+	hwnd := winUI.hwnd
 	winUI.mu.Unlock()
-	if old != 0 {
-		destroyWinCursor(old)
+	if hwnd != 0 {
+		procPostMessageW.Call(hwnd, wmAppRefreshCursor, 0, 0)
 	}
 }
 
@@ -514,12 +515,13 @@ func RunNativeUI(title string, s *Session) {
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
+	// Leave video class cursor nil so Win32 never flashes the default arrow over the stream during drags.
 	vwc := wndClassExW{
 		Size:      uint32(unsafe.Sizeof(wndClassExW{})),
 		Style:     0x0003,
 		WndProc:   winVidWndProcCB,
 		Instance:  hInst,
-		Cursor:    arrowCursor,
+		Cursor:    0,
 		ClassName: vidClassName,
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&vwc)))
@@ -647,7 +649,9 @@ func RunNativeUI(title string, s *Session) {
 	winUI.hwnd = 0
 	winUI.videoHwnd = 0
 	winUI.renderer = nil
+	winUI.customCursor = 0
 	winUI.mu.Unlock()
+	clearWinCursorCache()
 
 	renderer.stop()
 	stopWinAudioLoop()

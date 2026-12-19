@@ -88,6 +88,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		winUI.remoteCursor = next
 		winUI.mu.Unlock()
 		s.SetRemoteCursor(next)
+		applyWinVideoCursor()
 	case cmdChroma444:
 		winUI.mu.Lock()
 		next := !winUI.chroma444
@@ -164,14 +165,29 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 	}
 }
 
+func applyWinVideoCursor() {
+	winUI.mu.Lock()
+	locked := winUI.cursorLocked
+	remoteCur := winUI.remoteCursor
+	shape := winUI.cursorShape
+	customCur := winUI.customCursor
+	winUI.mu.Unlock()
+	if locked || remoteCur {
+		procSetCursor.Call(0)
+	} else if customCur != 0 {
+		procSetCursor.Call(customCur)
+	} else {
+		cur, _, _ := procLoadCursorW.Call(0, cursorIDForShape(shape))
+		procSetCursor.Call(cur)
+	}
+}
+
 func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	winUI.mu.Lock()
 	s := winUI.sess
 	mainHwnd := winUI.hwnd
 	locked := winUI.cursorLocked
-	remoteCur := winUI.remoteCursor
-	shape := winUI.cursorShape
-	customCur := winUI.customCursor
+	capturing := winUI.capturing
 	fs := winUI.fullscreen
 	fsShowBar := winUI.fsShowBar
 	winUI.mu.Unlock()
@@ -181,17 +197,14 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 1
 	case wmSetCursor:
 		if (lParam & 0xffff) == 1 { // HTCLIENT
-			if locked || remoteCur {
-				procSetCursor.Call(0)
-			} else if customCur != 0 {
-				procSetCursor.Call(customCur)
-			} else {
-				cur, _, _ := procLoadCursorW.Call(0, cursorIDForShape(shape))
-				procSetCursor.Call(cur)
-			}
+			applyWinVideoCursor()
 			return 1
 		}
 	case wmMouseMove:
+		if capturing {
+			// Win32 suppresses WM_SETCURSOR while SetCapture is active during drags.
+			applyWinVideoCursor()
+		}
 		if fs && !locked && mainHwnd != 0 {
 			my := int32(int16((lParam >> 16) & 0xffff))
 			if my <= 4 && !fsShowBar {
@@ -245,6 +258,7 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				winUI.capturing = true
 				winUI.mu.Unlock()
 				procSetCapture.Call(hwnd)
+				applyWinVideoCursor()
 			} else {
 				winUI.mu.Lock()
 				winUI.capturing = false
@@ -308,6 +322,9 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		return 0
 	case wmAppCursorLock:
 		applyWinCursorLock(hwnd, wParam != 0)
+		return 0
+	case wmAppRefreshCursor:
+		applyWinVideoCursor()
 		return 0
 	case wmAppStop:
 		procDestroyWindow.Call(hwnd)
@@ -548,12 +565,11 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	case wmDestroy:
 		applyWinCursorLock(hwnd, false)
 		winUI.mu.Lock()
-		oldCur := winUI.customCursor
 		winUI.customCursor = 0
 		mh := winUI.metricsHwnd
 		winUI.metricsHwnd = 0
 		winUI.mu.Unlock()
-		destroyWinCursor(oldCur)
+		clearWinCursorCache()
 		if mh != 0 {
 			procDestroyWindow.Call(mh)
 		}

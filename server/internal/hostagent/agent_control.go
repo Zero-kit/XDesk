@@ -211,7 +211,11 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		ps.requestKeyframe()
 	case "key":
 		if pkt.VK > 0 {
-			ps.lastKeyMs.Store(time.Now().UnixMilli())
+			nowMs := time.Now().UnixMilli()
+			ps.lastKeyMs.Store(nowMs)
+			if pkt.Down && (pkt.VK == 0x1B || pkt.VK == 0x09 || pkt.VK == 0x12 || pkt.VK == 0x4D || pkt.VK == 0x49) {
+				ps.lastMenuKeyMs.Store(nowMs)
+			}
 			InjectKey(pkt.VK, pkt.Down)
 		}
 	case "clipboard.text":

@@ -35,32 +35,65 @@ import (
 	"log"
 	"os/exec"
 	"sync"
+	"time"
 )
 
 var (
 	privacyMu     sync.Mutex
 	privacyActive bool
+	privacyStopCh chan struct{}
 )
 
 func SleepSystem() error {
 	return exec.Command("pmset", "sleepnow").Start()
 }
 
-// SetPrivacyBlackout blanks all active macOS physical displays at the hardware
-// gamma LUT stage so ScreenCaptureKit streaming and remote input continue working
-// uninterrupted, and restores ColorSync settings immediately when disabled or on exit.
-func SetPrivacyBlackout(on bool) {
+func IsPrivacyBlackoutActive() bool {
 	privacyMu.Lock()
 	defer privacyMu.Unlock()
+	return privacyActive
+}
+
+// SetPrivacyBlackout blanks all active macOS physical displays at the hardware
+// gamma LUT stage so ScreenCaptureKit streaming and remote input continue working
+// uninterrupted, re-applying periodically so Night Shift/True Tone/HDR transitions
+// do not re-illuminate the screen, and restoring ColorSync settings on exit.
+func SetPrivacyBlackout(on bool) {
+	privacyMu.Lock()
 	if privacyActive == on {
+		privacyMu.Unlock()
 		return
 	}
 	privacyActive = on
 	if on {
+		stop := make(chan struct{})
+		privacyStopCh = stop
+		privacyMu.Unlock()
+
 		C.xdeskMacPrivacyBlackout(1)
 		log.Printf("[privacy] macOS hardware gamma LUT blackout enabled")
-	} else {
-		C.xdeskMacPrivacyBlackout(0)
-		log.Printf("[privacy] macOS display ColorSync settings restored")
+		go func() {
+			ticker := time.NewTicker(1500 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-ticker.C:
+					if IsPrivacyBlackoutActive() {
+						C.xdeskMacPrivacyBlackout(1)
+					}
+				}
+			}
+		}()
+		return
 	}
+	stop := privacyStopCh
+	privacyStopCh = nil
+	privacyMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+	C.xdeskMacPrivacyBlackout(0)
+	log.Printf("[privacy] macOS display ColorSync settings restored")
 }

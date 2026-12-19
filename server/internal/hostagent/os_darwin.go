@@ -12,6 +12,21 @@ package hostagent
 #include <stdbool.h>
 #include <stdlib.h>
 #include "clipboard_darwin.h"
+#include "cursor_darwin.h"
+
+static CGEventSourceRef xdesk_mac_event_source(void) {
+    static CGEventSourceRef src = NULL;
+    static int inited = 0;
+    if (!inited) {
+        inited = 1;
+        src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+        if (src != NULL) {
+            // Zero the default 250ms local event suppression interval after cursor warps.
+            CGEventSourceSetLocalEventsSuppressionInterval(src, 0.0);
+        }
+    }
+    return src;
+}
 
 typedef bool (*xdesk_cgs_cursor_visible_fn)(void);
 static int xdesk_mac_cursor_is_visible(void) {
@@ -82,7 +97,7 @@ static void xdesk_mac_mouse_move_rel(int dx, int dy) {
     if (nx >= maxW) nx = maxW - 1;
     if (ny >= maxH) ny = maxH - 1;
 
-    CGEventRef ev = CGEventCreateMouseEvent(NULL, xdesk_mac_move_type(), CGPointMake(nx, ny), gRightDown ? kCGMouseButtonRight : kCGMouseButtonLeft);
+    CGEventRef ev = CGEventCreateMouseEvent(xdesk_mac_event_source(), xdesk_mac_move_type(), CGPointMake(nx, ny), gRightDown ? kCGMouseButtonRight : kCGMouseButtonLeft);
     if (ev != NULL) {
         CGEventSetIntegerValueField(ev, kCGMouseEventDeltaX, dx);
         CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, dy);
@@ -108,7 +123,7 @@ static void xdesk_mac_mouse_move_abs(uint32_t display_id, double normX, double n
     gLastAbsX = px;
     gLastAbsY = py;
     gHasAbsPos = 1;
-    CGEventRef ev = CGEventCreateMouseEvent(NULL, xdesk_mac_move_type(), CGPointMake(px, py), gRightDown ? kCGMouseButtonRight : kCGMouseButtonLeft);
+    CGEventRef ev = CGEventCreateMouseEvent(xdesk_mac_event_source(), xdesk_mac_move_type(), CGPointMake(px, py), gRightDown ? kCGMouseButtonRight : kCGMouseButtonLeft);
     if (ev != NULL) {
         CGEventSetFlags(ev, gModFlags);
         CGEventPost(kCGHIDEventTap, ev);
@@ -200,6 +215,12 @@ static void xdesk_mac_key(uint16_t keycode, int down) {
 import "C"
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"image"
+	"image/png"
 	"os/exec"
 	"sync"
 	"time"
@@ -285,8 +306,82 @@ func ResetInputState() {
 	C.xdesk_mac_reset_input_state()
 }
 
+var (
+	macCursorMu       sync.Mutex
+	macLastCursorHash string
+	macLastCursorImg  CursorImage
+	macLastCursorAt   time.Time
+)
+
 func CaptureCursorImage() (CursorImage, bool) {
-	return CursorImage{}, false
+	macCursorMu.Lock()
+	if !macLastCursorAt.IsZero() && time.Since(macLastCursorAt) < 40*time.Millisecond {
+		img := macLastCursorImg
+		macCursorMu.Unlock()
+		return img, img.Hash != "" || img.Empty
+	}
+	macCursorMu.Unlock()
+
+	var w, h, hx, hy C.int
+	ptr := C.xdesk_mac_capture_cursor_rgba(&w, &h, &hx, &hy)
+	if ptr == nil || w <= 0 || h <= 0 {
+		if ptr != nil {
+			C.free(unsafe.Pointer(ptr))
+		}
+		return CursorImage{}, false
+	}
+	byteLen := int(w) * int(h) * 4
+	raw := C.GoBytes(unsafe.Pointer(ptr), C.int(byteLen))
+	C.free(unsafe.Pointer(ptr))
+
+	hasVisible := false
+	for i := 3; i < len(raw); i += 4 {
+		if raw[i] > 0 {
+			hasVisible = true
+			break
+		}
+	}
+
+	hasher := sha256.New()
+	hasher.Write(raw)
+	hasher.Write([]byte{byte(hx), byte(hy), byte(w), byte(h)})
+	hash := hex.EncodeToString(hasher.Sum(nil)[:8])
+
+	macCursorMu.Lock()
+	macLastCursorAt = time.Now()
+	if hash == macLastCursorHash {
+		img := macLastCursorImg
+		macCursorMu.Unlock()
+		return img, img.Hash != "" || img.Empty
+	}
+	macCursorMu.Unlock()
+
+	out := CursorImage{
+		HotX:  int(hx),
+		HotY:  int(hy),
+		W:     int(w),
+		H:     int(h),
+		Hash:  hash,
+		Empty: !hasVisible,
+	}
+	if hasVisible {
+		img := &image.NRGBA{
+			Pix:    raw,
+			Stride: int(w) * 4,
+			Rect:   image.Rect(0, 0, int(w), int(h)),
+		}
+		var pngBuf bytes.Buffer
+		if err := png.Encode(&pngBuf, img); err != nil {
+			return CursorImage{}, false
+		}
+		out.PNG = base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+	}
+
+	macCursorMu.Lock()
+	macLastCursorHash = hash
+	macLastCursorImg = out
+	macCursorMu.Unlock()
+	return out, true
 }
 
 func LockWorkstation() {

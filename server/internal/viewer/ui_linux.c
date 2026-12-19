@@ -41,6 +41,12 @@ typedef struct {
     int has_pending_clip;
     int title_dirty;
     int cursor_dirty;
+    int cursor_img_dirty;
+    uint8_t *cursor_rgba;
+    int cursor_w;
+    int cursor_h;
+    int cursor_hot_x;
+    int cursor_hot_y;
     int lock_dirty;
     int want_lock;
     int show_metrics;
@@ -629,6 +635,9 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         int dirty_title = g_state.title_dirty;
         int dirty_clip = g_state.has_pending_clip;
         int dirty_cursor = g_state.cursor_dirty;
+        int dirty_cursor_img = g_state.cursor_img_dirty;
+        uint8_t *c_rgba = NULL;
+        int c_w = 0, c_h = 0, c_hx = 0, c_hy = 0;
         int dirty_lock = g_state.lock_dirty;
         int want_lock = g_state.want_lock;
         char clip_buf[65536];
@@ -641,17 +650,45 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             memcpy(shape_buf, g_state.cursor_shape, sizeof(shape_buf));
             g_state.cursor_dirty = 0;
         }
+        if (dirty_cursor_img && g_state.cursor_rgba && g_state.cursor_w > 0 && g_state.cursor_h > 0) {
+            size_t csz = (size_t)g_state.cursor_w * (size_t)g_state.cursor_h * 4;
+            c_rgba = (uint8_t *)malloc(csz);
+            if (c_rgba) {
+                memcpy(c_rgba, g_state.cursor_rgba, csz);
+                c_w = g_state.cursor_w;
+                c_h = g_state.cursor_h;
+                c_hx = g_state.cursor_hot_x;
+                c_hy = g_state.cursor_hot_y;
+            }
+            g_state.cursor_img_dirty = 0;
+        }
         if (dirty_lock) {
             g_state.lock_dirty = 0;
         }
         pthread_mutex_unlock(&g_state.mu);
 
-        if (!run) break;
+        if (!run) {
+            free(c_rgba);
+            break;
+        }
         if (dirty_title) refresh_window_title(win);
         if (dirty_clip && g_state.clipboard_enabled) {
             SDL_SetClipboardText(clip_buf);
         }
-        if (dirty_cursor && !cur_lock) {
+        if (c_rgba && !cur_lock) {
+            SDL_Surface *csurf = SDL_CreateRGBSurfaceWithFormatFrom(
+                c_rgba, c_w, c_h, 32, c_w * 4, SDL_PIXELFORMAT_RGBA32
+            );
+            if (csurf) {
+                SDL_Cursor *nc = SDL_CreateColorCursor(csurf, c_hx, c_hy);
+                if (nc) {
+                    SDL_SetCursor(nc);
+                    if (active_cursor) SDL_FreeCursor(active_cursor);
+                    active_cursor = nc;
+                }
+                SDL_FreeSurface(csurf);
+            }
+        } else if (dirty_cursor && !cur_lock) {
             SDL_Cursor *nc = SDL_CreateSystemCursor(sdl_cursor_for_shape(shape_buf));
             if (nc) {
                 SDL_SetCursor(nc);
@@ -659,6 +696,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 active_cursor = nc;
             }
         }
+        free(c_rgba);
         if (dirty_lock && cur_lock != want_lock) {
             cur_lock = want_lock;
             SDL_SetRelativeMouseMode(cur_lock ? SDL_TRUE : SDL_FALSE);
@@ -681,7 +719,10 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                     g_state.win_w = ev.window.data1;
                     g_state.win_h = ev.window.data2;
                     pthread_mutex_unlock(&g_state.mu);
+                    if (!cur_lock && active_cursor) SDL_SetCursor(active_cursor);
                     needs_redraw = 1;
+                } else if (ev.window.event == SDL_WINDOWEVENT_MOVED || ev.window.event == SDL_WINDOWEVENT_ENTER) {
+                    if (!cur_lock && active_cursor) SDL_SetCursor(active_cursor);
                 } else if (ev.window.event == SDL_WINDOWEVENT_EXPOSED) {
                     needs_redraw = 1;
                 } else if (ev.window.event == SDL_WINDOWEVENT_MINIMIZED) {
@@ -908,6 +949,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     free(g_state.plane_u);
     free(g_state.plane_v);
     free(g_state.metrics_rgba);
+    free(g_state.cursor_rgba);
 
     pthread_mutex_lock(&g_state.audio_mu);
     if (g_state.audio_dev != 0) {
@@ -1016,6 +1058,23 @@ void xdesk_linux_set_cursor_shape(const char *shape) {
     pthread_mutex_lock(&g_state.mu);
     snprintf(g_state.cursor_shape, sizeof(g_state.cursor_shape), "%s", shape ? shape : "default");
     g_state.cursor_dirty = 1;
+    pthread_mutex_unlock(&g_state.mu);
+}
+
+void xdesk_linux_set_cursor_image(const uint8_t *rgba, int w, int h, int hot_x, int hot_y) {
+    if (!rgba || w <= 0 || h <= 0 || w > 128 || h > 128) return;
+    size_t sz = (size_t)w * (size_t)h * 4;
+    pthread_mutex_lock(&g_state.mu);
+    uint8_t *buf = (uint8_t *)realloc(g_state.cursor_rgba, sz);
+    if (buf) {
+        memcpy(buf, rgba, sz);
+        g_state.cursor_rgba = buf;
+        g_state.cursor_w = w;
+        g_state.cursor_h = h;
+        g_state.cursor_hot_x = hot_x;
+        g_state.cursor_hot_y = hot_y;
+        g_state.cursor_img_dirty = 1;
+    }
     pthread_mutex_unlock(&g_state.mu);
 }
 

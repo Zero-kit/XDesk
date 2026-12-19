@@ -135,7 +135,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
           <header>
             <h2 className="text-[15px] font-semibold">智能鼠标与原生输入（桌面端）</h2>
             <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
-              桌面端独占底层输入通道，实现 UU 同款 3D 视角无感自动切换与 1:1 追踪
+              桌面端独占底层输入通道，实现 3D 视角无感自动切换与 1:1 精准追踪
             </p>
           </header>
 

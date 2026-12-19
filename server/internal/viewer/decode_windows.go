@@ -94,6 +94,7 @@ type winRenderer struct {
 	asyncNeedInput int
 	mftOutInfo     mftOutputStreamInfo
 	awaitingIDR    bool
+	droppedQueued  atomic.Bool
 	lastKeyframeAt time.Time
 	framePTS       int64
 	presentedCount uint64
@@ -132,14 +133,16 @@ func (r *winRenderer) enqueue(data []byte, isHEVC bool) {
 		return
 	case r.frameCh <- encodedFrame{data: cp, isHEVC: isHEVC}:
 	default:
-		// Drop oldest queued frame to keep decode latency minimal.
+		// Drop oldest queued frame to keep decode latency minimal, and mark broken reference chain.
 		select {
 		case <-r.frameCh:
+			r.droppedQueued.Store(true)
 		default:
 		}
 		select {
 		case r.frameCh <- encodedFrame{data: cp, isHEVC: isHEVC}:
 		default:
+			r.droppedQueued.Store(true)
 		}
 	}
 }
@@ -201,7 +204,7 @@ func (r *winRenderer) run() {
 
 	r.clearBlack()
 
-	resizeTick := time.NewTicker(30 * time.Millisecond)
+	resizeTick := time.NewTicker(12 * time.Millisecond)
 	defer resizeTick.Stop()
 
 	for {
@@ -209,6 +212,9 @@ func (r *winRenderer) run() {
 		case <-r.stopCh:
 			return
 		case <-resizeTick.C:
+			if r.mftIsAsync {
+				r.pumpAsyncEvents(false, false)
+			}
 			if r.applyPendingResize() && (r.nv12Tex != nil || r.swTexY != nil) {
 				r.drawNV12()
 			}
@@ -264,6 +270,9 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 		}
 		r.awaitingIDR = true
 	}
+	if r.droppedQueued.Swap(false) && !annexBHasIDR(f.data, f.isHEVC) {
+		r.awaitingIDR = true
+	}
 	if r.awaitingIDR {
 		if !annexBHasIDR(f.data, f.isHEVC) {
 			if time.Since(r.lastKeyframeAt) >= 350*time.Millisecond {
@@ -290,7 +299,9 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 		return
 	}
 	if r.mftIsAsync {
-		r.pumpAsyncEvents(false)
+		// Wait briefly for the GPU to finish decoding this frame so interactive desktop frames
+		// (especially from on-demand macOS ScreenCaptureKit) present immediately instead of stalling.
+		r.pumpAsyncEvents(false, true)
 	} else {
 		r.drainMFT()
 	}
@@ -515,7 +526,7 @@ func (r *winRenderer) updateOutputDimensions(mft *comObj) {
 	r.colorMode = cm
 }
 
-func (r *winRenderer) pumpAsyncEvents(waitNeedInput bool) {
+func (r *winRenderer) pumpAsyncEvents(waitNeedInput, waitOutput bool) {
 	if r.mftEventGen == nil {
 		return
 	}
@@ -525,12 +536,20 @@ func (r *winRenderer) pumpAsyncEvents(waitNeedInput bool) {
 		meTransformHaveOut = uint32(602) // METransformHaveOutput
 		mfENoEventsAvail   = uint32(0xc00d3e80)
 	)
-	deadline := time.Now().Add(60 * time.Millisecond)
+	maxWait := 12 * time.Millisecond
+	if waitNeedInput {
+		maxWait = 60 * time.Millisecond
+	}
+	deadline := time.Now().Add(maxWait)
+	gotOutput := false
 	for i := 0; i < 64; i++ {
 		var ev *comObj
 		hr := r.mftEventGen.call(3, mfEventFlagNoWait, unsafe.Pointer(&ev)) // IMFMediaEventGenerator::GetEvent(NO_WAIT)
 		if uint32(hr) == mfENoEventsAvail {
-			if !waitNeedInput || r.asyncNeedInput > 0 || time.Now().After(deadline) {
+			needWaitIn := waitNeedInput && r.asyncNeedInput <= 0
+			// Don't block waiting for output if newer frames are already queued in frameCh.
+			needWaitOut := waitOutput && !gotOutput && len(r.frameCh) == 0
+			if (!needWaitIn && !needWaitOut) || time.Now().After(deadline) {
 				return
 			}
 			select {
@@ -549,18 +568,17 @@ func (r *winRenderer) pumpAsyncEvents(waitNeedInput bool) {
 		switch evType {
 		case meTransformNeedIn:
 			r.asyncNeedInput++
-			if waitNeedInput {
-				return
-			}
 		case meTransformHaveOut:
-			r.drainMFTOnce()
+			if r.drainMFTOnce() {
+				gotOutput = true
+			}
 		}
 	}
 }
 
 func (r *winRenderer) feedMFT(annexB []byte) error {
 	if r.mftIsAsync {
-		r.pumpAsyncEvents(true)
+		r.pumpAsyncEvents(true, false)
 		if r.asyncNeedInput <= 0 {
 			return fmt.Errorf("async MFT did not emit METransformNeedInput")
 		}

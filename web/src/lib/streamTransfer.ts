@@ -1,3 +1,6 @@
+export const MAX_TRANSFER_FILE_MB = 512;
+export const MAX_TRANSFER_FILE_BYTES = MAX_TRANSFER_FILE_MB * 1024 * 1024;
+
 export async function sendClipboardImagePayload(
   file: Blob,
   sendCtrl: (jsonText: string) => boolean,
@@ -50,13 +53,12 @@ export async function sendDroppedFilePayload(
   notify: (msg: string, durationMs?: number) => void,
   targetDir?: string,
 ): Promise<void> {
-  const maxBytes = 512 * 1024 * 1024;
   if (file.size <= 0) {
     notify("无法传输空文件");
     return;
   }
-  if (file.size > maxBytes) {
-    notify("单个文件最大支持 512 MB");
+  if (file.size > MAX_TRANSFER_FILE_BYTES) {
+    notify(`单个文件最大支持 ${MAX_TRANSFER_FILE_MB} MB`);
     return;
   }
   const chunkSize = 32 * 1024;

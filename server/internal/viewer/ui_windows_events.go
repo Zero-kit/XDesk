@@ -72,6 +72,16 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		s.SendShortcut("Win+D")
 	case cmdAltTab:
 		s.SendShortcut("Alt+Tab")
+	case cmdMacSpotlight:
+		s.SendShortcut("Cmd+Space")
+	case cmdMacCmdTab:
+		s.SendShortcut("Cmd+Tab")
+	case cmdMacForceQuit:
+		s.SendShortcut("Cmd+Option+Esc")
+	case cmdMacLock:
+		s.SendShortcut("Ctrl+Cmd+Q")
+	case cmdLinuxTerm:
+		s.SendShortcut("Ctrl+Alt+T")
 	case cmdRemoteCursor:
 		winUI.mu.Lock()
 		next := !winUI.remoteCursor
@@ -112,17 +122,6 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 				s.notifyTransientStatus("已截图并复制: "+name, 3000000000)
 			}
 		}()
-	case cmdMatchRes:
-		winUI.mu.Lock()
-		vhwnd := winUI.videoHwnd
-		winUI.mu.Unlock()
-		if vhwnd != 0 {
-			var rc winRect
-			procGetClientRect.Call(vhwnd, uintptr(unsafe.Pointer(&rc)))
-			go s.MatchResolution(int(rc.Right-rc.Left), int(rc.Bottom-rc.Top))
-		}
-	case cmdRestoreRes:
-		go s.RestoreResolution()
 	case cmdMetricsHUD:
 		ensureWinMetricsHUD(hwnd)
 		winUI.mu.Lock()

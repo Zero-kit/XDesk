@@ -31,40 +31,6 @@ export const Input = React.forwardRef<
   );
 });
 
-export type BadgeVariant = "default" | "success" | "warning" | "danger";
-
-const BADGE_VARIANT_CLASS: Record<BadgeVariant, string> = {
-  default:
-    "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text",
-  success:
-    "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online",
-  warning:
-    "bg-warning-surface border-warning-border text-warning-text dark:bg-warning/15 dark:border-warning/30 dark:text-warning",
-  danger:
-    "bg-error-surface border-error-border text-error-text dark:bg-hud-danger-bg dark:border-hud-danger/30 dark:text-hud-danger",
-};
-
-export function Badge({
-  children,
-  variant = "default",
-  className = "",
-  title,
-}: {
-  children: React.ReactNode;
-  variant?: BadgeVariant;
-  className?: string;
-  title?: string;
-}) {
-  return (
-    <span
-      title={title}
-      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium leading-tight ${BADGE_VARIANT_CLASS[variant]} ${className}`}
-    >
-      {children}
-    </span>
-  );
-}
-
 export function DropdownMenuContent({
   children,
   menuRef,

@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"xdesk/server/internal/stream"
 )
 
 func (fm *FileManager) workerLoop() {
@@ -50,7 +52,7 @@ func zipLocalDirToTemp(dirPath string) (string, string, int64, error) {
 		return "", "", 0, err
 	}
 	zw := zip.NewWriter(f)
-	const maxZipBytes = 512 * 1024 * 1024
+	const maxZipBytes = stream.MaxTransferFileBytes
 	var totalWritten int64
 	walkErr := filepath.Walk(dirPath, func(p string, info os.FileInfo, werr error) error {
 		if werr != nil {

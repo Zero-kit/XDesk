@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+const GITHUB_REPO: &str = "Zero-kit/XDesk";
+
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
@@ -269,8 +271,9 @@ fn release_tag(headers: &str) -> Option<&str> {
         }
         let value = value.trim();
         let path = value.strip_prefix("https://github.com").unwrap_or(value);
+        let tag_prefix = format!("/{GITHUB_REPO}/releases/tag/");
         let tag = path
-            .strip_prefix("/Zero-kit/XDesk/releases/tag/")?
+            .strip_prefix(&tag_prefix)?
             .split(['?', '#', '/'])
             .next()?;
         (!tag.is_empty()).then_some(tag)
@@ -313,7 +316,7 @@ pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
             "10",
             "--max-time",
             "15",
-            "https://github.com/Zero-kit/XDesk/releases/latest",
+            &format!("https://github.com/{GITHUB_REPO}/releases/latest"),
         ]),
     )
     .map_err(|e| format!("检查更新启动 curl 失败: {e}"))?;
@@ -339,10 +342,10 @@ pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
             "未找到 GitHub Release 版本重定向".to_string()
         })?
         .to_owned();
-    let final_url = format!("https://github.com/Zero-kit/XDesk/releases/tag/{tag_name}");
+    let final_url = format!("https://github.com/{GITHUB_REPO}/releases/tag/{tag_name}");
 
     let assets_url =
-        format!("https://github.com/Zero-kit/XDesk/releases/expanded_assets/{tag_name}");
+        format!("https://github.com/{GITHUB_REPO}/releases/expanded_assets/{tag_name}");
     let html_out = run_curl(
         "expanded_assets",
         new_curl_command().args([
@@ -375,11 +378,11 @@ pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
     }
 
     let html = String::from_utf8_lossy(&html_out.stdout);
-    let prefix = "/Zero-kit/XDesk/releases/download/";
+    let prefix = format!("/{GITHUB_REPO}/releases/download/");
     let mut assets = Vec::new();
     let mut cursor = 0;
 
-    while let Some(rel_idx) = html[cursor..].find(prefix) {
+    while let Some(rel_idx) = html[cursor..].find(&prefix) {
         let abs_start = cursor + rel_idx;
         let after_start = &html[abs_start..];
         let end_quote = match after_start.find('"') {
@@ -390,7 +393,7 @@ pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
         let filename = href.rsplit('/').next().unwrap_or("").trim().to_string();
 
         let next_href_rel = after_start[end_quote..]
-            .find(prefix)
+            .find(&prefix)
             .map(|n| end_quote + n)
             .unwrap_or(after_start.len().min(end_quote + 1500));
         let window = &after_start[end_quote..next_href_rel];
@@ -523,7 +526,99 @@ pub fn download_update(url: &str) -> Result<PathBuf, String> {
         }
     }
 
+    verify_release_sha256(clean_base, &dest)?;
+
     Ok(dest)
+}
+
+fn compute_file_sha256(path: &Path) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    let out = Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("调用 shasum 失败: {e}"))?;
+
+    #[cfg(target_os = "linux")]
+    let out = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .map_err(|e| format!("调用 sha256sum 失败: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    let out = {
+        let mut c = Command::new("certutil");
+        c.creation_flags(CREATE_NO_WINDOW);
+        c.args(["-hashfile"]).arg(path).arg("SHA256").output()
+            .map_err(|e| format!("调用 certutil 失败: {e}"))?
+    };
+
+    if !out.status.success() {
+        return Err(format!("计算 SHA-256 失败 (exit {:?})", out.status.code()));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for token in stdout.split_whitespace() {
+        let cleaned = token.trim();
+        if cleaned.len() == 64 && cleaned.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(cleaned.to_ascii_lowercase());
+        }
+    }
+    Err("未能解析安装包 SHA-256 摘要".to_string())
+}
+
+fn verify_release_sha256(download_url: &str, dest: &Path) -> Result<(), String> {
+    let Some((dir_url, raw_name)) = download_url.rsplit_once('/') else {
+        return Ok(());
+    };
+    let target_os = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    let sums_url = format!("{dir_url}/SHA256SUMS-{target_os}.txt");
+    let Ok(out) = run_curl(
+        "checksums",
+        new_curl_command().args([
+            "-fsSL",
+            "--connect-timeout",
+            "8",
+            "--max-time",
+            "15",
+            &sums_url,
+        ]),
+    ) else {
+        return Ok(());
+    };
+    if !out.status.success() {
+        // Older releases may not publish per-platform SHA256SUMS files.
+        return Ok(());
+    }
+    let body = String::from_utf8_lossy(&out.stdout);
+    let expected = body.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        if hash.len() == 64 && name.eq_ignore_ascii_case(raw_name) {
+            Some(hash.to_ascii_lowercase())
+        } else {
+            None
+        }
+    });
+    let Some(expected_hash) = expected else {
+        return Ok(());
+    };
+    let actual_hash = compute_file_sha256(dest)?;
+    if actual_hash != expected_hash {
+        let _ = fs::remove_file(dest);
+        update_log(&format!(
+            "sha256 mismatch file={raw_name} expected={expected_hash} actual={actual_hash}"
+        ));
+        return Err("安装包 SHA-256 校验不匹配，已取消安装".to_string());
+    }
+    update_log(&format!("sha256 verified file={raw_name}"));
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]

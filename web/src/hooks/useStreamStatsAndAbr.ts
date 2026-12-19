@@ -1,5 +1,5 @@
 import { Dispatch, MutableRefObject, SetStateAction, useEffect, useRef } from "react";
-import { ControllerPreferences } from "../lib/prefs";
+import { ControllerPreferences, QUALITY_LABEL, QUALITY_ORDER } from "../lib/prefs";
 import { ABR_THRESHOLDS } from "../lib/streamPresets";
 import { VideoWatch } from "../lib/videoWatch";
 
@@ -112,6 +112,8 @@ export function useStreamStatsAndAbr({
           });
         }
       });
+      const patch: Partial<StreamStats> = {};
+      let hasPatch = false;
       report.forEach((stat) => {
         if (stat.type === "inbound-rtp" && stat.kind === "audio" && typeof stat.bytesReceived === "number") {
           const ts = performance.now();
@@ -122,7 +124,8 @@ export function useStreamStatsAndAbr({
               : null;
           mediaBytesRef.current += Math.max(0, bytes - (audioPrev?.bytes ?? 0));
           audioPrev = { bytes, ts };
-          setStats((prev) => ({ ...prev, audioKbps }));
+          patch.audioKbps = audioKbps;
+          hasPatch = true;
         } else if (stat.type === "inbound-rtp" && stat.kind === "video") {
           let packetLoss: number | null = null;
           if (typeof stat.packetsLost === "number" && typeof stat.packetsReceived === "number") {
@@ -156,13 +159,11 @@ export function useStreamStatsAndAbr({
           lastBytes = bytes;
           lastTs = now;
           const codecLabel = typeof stat.codecId === "string" ? codecById.get(stat.codecId) || "" : "";
-          setStats((prev) => ({
-            ...prev,
-            fps,
-            videoKbps,
-            packetLoss,
-            codec: codecLabel || prev.codec,
-          }));
+          patch.fps = fps;
+          patch.videoKbps = videoKbps;
+          patch.packetLoss = packetLoss;
+          if (codecLabel) patch.codec = codecLabel;
+          hasPatch = true;
         } else if (stat.type === "candidate-pair" && stat.nominated) {
           const lc =
             typeof stat.localCandidateId === "string" ? localCands.get(stat.localCandidateId) : undefined;
@@ -177,17 +178,17 @@ export function useStreamStatsAndAbr({
             routeType = "p2p";
           }
           const remoteIP = rc?.address || rc?.ip || "";
-          setStats((prev) => ({
-            ...prev,
-            rttMs:
-              typeof stat.currentRoundTripTime === "number"
-                ? Math.round(stat.currentRoundTripTime * 1000)
-                : prev.rttMs,
-            routeType: routeType || prev.routeType,
-            remoteIP: remoteIP || prev.remoteIP,
-          }));
+          if (typeof stat.currentRoundTripTime === "number") {
+            patch.rttMs = Math.round(stat.currentRoundTripTime * 1000);
+          }
+          if (routeType) patch.routeType = routeType;
+          if (remoteIP) patch.remoteIP = remoteIP;
+          hasPatch = true;
         }
       });
+      if (hasPatch) {
+        setStats((prev) => ({ ...prev, ...patch }));
+      }
     }, 1000);
     return () => clearInterval(timer);
   }, []);
@@ -214,12 +215,8 @@ export function useStreamStatsAndAbr({
       }
       return;
     }
-    const order: ControllerPreferences["quality"][] = ["eco", "balanced", "original"];
-    const labels: Record<ControllerPreferences["quality"], string> = {
-      eco: "省流",
-      balanced: "均衡",
-      original: "原画",
-    };
+    const order = QUALITY_ORDER;
+    const labels = QUALITY_LABEL;
     const timer = window.setInterval(() => {
       const { rttMs, packetLoss } = latestStatsRef.current;
       if (rttMs == null && packetLoss == null) return;

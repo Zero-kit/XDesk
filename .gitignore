@@ -4,6 +4,12 @@ data/
 *.db-wal
 *.db-shm
 bin/
+server/xdesk-server
+server/xdesk-server.exe
+server/xdesk-host
+server/xdesk-host.exe
+server/xdesk-viewer
+server/xdesk-viewer.exe
 .env
 *.log
 .DS_Store

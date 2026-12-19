@@ -224,6 +224,20 @@ func buildChroma444Candidates(gopStr, brStr, bufStr, grab string, preferHEVC boo
 			"-f", "h264", "pipe:1",
 		},
 	})
+	if preferHEVC {
+		cands = append(cands, ffmpegHWCandidate{
+			name:   "ddagrab+hwdownload+hevc_qsv_444",
+			isHEVC: true,
+			args: []string{
+				"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+				"-init_hw_device", "d3d11va=dx", "-filter_hw_device", "dx",
+				"-filter_complex", grab + ",hwdownload,format=bgra,format=vuyx",
+				"-c:v", "hevc_qsv", "-profile:v", "rext", "-preset", "veryfast", "-async_depth", "1",
+				"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
+				"-g", gopStr, "-bf", "0", "-f", "hevc", "pipe:1",
+			},
+		})
+	}
 	return cands
 }
 

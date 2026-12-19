@@ -1,6 +1,6 @@
 import { Card, SegmentedControl, SettingRow, Switch } from "../components/ui";
 import { ClientMode } from "../lib/platform";
-import { ControllerPreferences } from "../lib/prefs";
+import { ControllerPreferences, QUALITY_OPTIONS } from "../lib/prefs";
 
 interface StreamInputPageProps {
   mode: ClientMode;
@@ -48,11 +48,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
                 ariaLabel="画质预设"
                 value={prefs.quality}
                 onChange={(v) => update("quality", v)}
-                options={[
-                  { value: "eco", label: "省流" },
-                  { value: "balanced", label: "均衡" },
-                  { value: "original", label: "原画" },
-                ]}
+                options={QUALITY_OPTIONS}
               />
             }
           />

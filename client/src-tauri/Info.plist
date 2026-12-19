@@ -9,5 +9,9 @@
   </dict>
   <key>NSScreenCaptureUsageDescription</key>
   <string>XDesk 需要屏幕录制权限以向同账号控制端串流本机画面。</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>XDesk 需要系统音频录制权限以将本机声音同步到远端控制端。</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>XDesk 需要麦克风权限以支持远控音频透传。</string>
 </dict>
 </plist>

@@ -20,38 +20,8 @@ mkdir -p "$ROOT_DIR/bin"
 echo "==> Building native macOS xdesk-viewer..."
 (cd "$ROOT_DIR/server" && CGO_ENABLED=1 go build -ldflags="-s -w" -o ../bin/xdesk-viewer ./cmd/xdesk-viewer)
 
-ICON_SRC="$ROOT_DIR/client/src-tauri/icons/icon.png"
 ICON_ICNS="$ROOT_DIR/client/src-tauri/icons/icon.icns"
-if [[ -f "$ICON_SRC" ]] && command -v sips >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
-  TMP_ICONSET_PARENT="$(mktemp -d)"
-  for sz in 16 32 64 128 256 512 1024; do
-    sips -s format png -z "$sz" "$sz" "$ICON_SRC" --out "$TMP_ICONSET_PARENT/${sz}.png" >/dev/null
-  done
-  python3 - "$TMP_ICONSET_PARENT" "$ICON_ICNS" <<'PY'
-import struct, sys
-tmp_dir, out_path = sys.argv[1], sys.argv[2]
-mapping = [
-    (b"icp4", 16),
-    (b"icp5", 32),
-    (b"icp6", 64),
-    (b"ic07", 128),
-    (b"ic08", 256),
-    (b"ic09", 512),
-    (b"ic10", 1024),
-    (b"ic11", 32),
-    (b"ic12", 64),
-    (b"ic13", 256),
-    (b"ic14", 512),
-]
-chunks = bytearray()
-for tag, sz in mapping:
-    blob = open(f"{tmp_dir}/{sz}.png", "rb").read()
-    chunks += tag + struct.pack(">I", 8 + len(blob)) + blob
-with open(out_path, "wb") as f:
-    f.write(b"icns" + struct.pack(">I", 8 + len(chunks)) + chunks)
-PY
-  rm -rf "$TMP_ICONSET_PARENT"
-fi
+bash "$ROOT_DIR/scripts/sync-icons.sh"
 
 export XDESK_SERVER_URL="${XDESK_SERVER_URL:-http://localhost:8080}"
 echo "==> Building XDesk desktop binary (XDESK_SERVER_URL=$XDESK_SERVER_URL)..."
@@ -74,45 +44,38 @@ if [[ -f "$ICON_ICNS" ]]; then
   cp "$ICON_ICNS" "$APP_DIR/Contents/Resources/icon.icns"
 fi
 
-cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleExecutable</key>
-  <string>xdesk-client</string>
-  <key>CFBundleIdentifier</key>
-  <string>io.xdesk.client</string>
-  <key>CFBundleName</key>
-  <string>XDesk</string>
-  <key>CFBundleDisplayName</key>
-  <string>XDesk</string>
-  <key>CFBundleVersion</key>
-  <string>0.2.20</string>
-  <key>CFBundleShortVersionString</key>
-  <string>0.2.20</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleIconFile</key>
-  <string>icon</string>
-  <key>NSHighResolutionCapable</key>
-  <true/>
-  <key>LSMinimumSystemVersion</key>
-  <string>12.3</string>
-  <key>NSAppTransportSecurity</key>
-  <dict>
-    <key>NSAllowsArbitraryLoads</key>
-    <true/>
-  </dict>
-  <key>NSScreenCaptureUsageDescription</key>
-  <string>XDesk 需要屏幕录制权限以向同账号控制端串流本机画面。</string>
-</dict>
-</plist>
-EOF
+APP_VERSION="$(python3 -c 'import json; print(json.load(open("client/src-tauri/tauri.conf.json"))["version"])' 2>/dev/null || echo '0.3.13')"
+python3 - "$ROOT_DIR/client/src-tauri/Info.plist" "$ROOT_DIR/client/src-tauri/tauri.conf.json" "$APP_DIR/Contents/Info.plist" "$APP_VERSION" <<'PY'
+import json, plistlib, sys
+base_plist, tauri_conf, out_plist, version = sys.argv[1:5]
+with open(base_plist, "rb") as f:
+    data = plistlib.load(f)
+with open(tauri_conf, "r", encoding="utf-8") as f:
+    conf = json.load(f)
+data.update({
+    "CFBundleExecutable": "xdesk-client",
+    "CFBundleIdentifier": conf.get("identifier", "io.xdesk.client"),
+    "CFBundleName": conf.get("productName", "XDesk"),
+    "CFBundleDisplayName": conf.get("productName", "XDesk"),
+    "CFBundleVersion": version,
+    "CFBundleShortVersionString": version,
+    "CFBundlePackageType": "APPL",
+    "CFBundleIconFile": "icon",
+    "NSHighResolutionCapable": True,
+    "LSMinimumSystemVersion": "12.3",
+})
+with open(out_plist, "wb") as f:
+    plistlib.dump(data, f)
+PY
 
 SIGN_ID="${CODESIGN_IDENTITY:-}"
-if [[ -z "$SIGN_ID" ]] && security find-identity -v -p codesigning 2>/dev/null | grep -q '"XDesk Local Dev"'; then
-  SIGN_ID="XDesk Local Dev"
+if [[ -z "$SIGN_ID" ]]; then
+  IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  if grep -q '"XDesk Local Sign"' <<<"$IDENTITIES"; then
+    SIGN_ID="XDesk Local Sign"
+  elif grep -q '"XDesk Local Dev"' <<<"$IDENTITIES"; then
+    SIGN_ID="XDesk Local Dev"
+  fi
 fi
 if [[ -n "$SIGN_ID" ]]; then
   echo "==> Signing $APP_DIR with '$SIGN_ID'..."

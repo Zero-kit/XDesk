@@ -101,7 +101,6 @@ func (s *Session) evaluateABR(rttMs int64, droppedDelta int64, now time.Time) {
 }
 
 func (s *Session) statsLoop() {
-	var total uint64
 	var prevDropped int64
 	last := time.Now()
 	t := time.NewTicker(1 * time.Second)
@@ -118,7 +117,8 @@ func (s *Session) statsLoop() {
 				continue
 			}
 			if !s.gotFirstFrame.Load() {
-				total += uint64(s.byteCounter.Swap(0)) + s.audio.bytes.Swap(0)
+				s.byteCounter.Swap(0)
+				s.audio.bytes.Swap(0)
 				continue
 			}
 			frames := s.frameCounter.Swap(0)
@@ -132,7 +132,7 @@ func (s *Session) statsLoop() {
 			mode := s.transportMode
 			remoteIP := s.remoteIP
 			codec := s.activeCodec
-			rates, pipeline, rtt, rttMs := s.hostRates, s.pipeline, s.rtt, s.lastRTTMs
+			rates, rtt, rttMs := s.hostRates, s.rtt, s.lastRTTMs
 			s.modeMu.RUnlock()
 
 			modeLabel := "直连"
@@ -173,7 +173,7 @@ func (s *Session) statsLoop() {
 			prevDropped = curDropped
 			s.evaluateABR(rttMs, droppedDelta, now)
 
-			audioBytes := s.audio.bytes.Swap(0)
+			s.audio.bytes.Swap(0)
 			_, _ = s.audio.received.Swap(0), s.audio.missing.Swap(0)
 			s.modeMu.Lock()
 			s.lastFPS = int(float64(frames)/dt + 0.5)
@@ -217,9 +217,6 @@ func (s *Session) statsLoop() {
 				} else if !s.audio.on() {
 					statsLine += " · 静音"
 				}
-				_ = pipeline
-				_ = audioBytes
-				_ = total
 				s.cb.OnStats(statsLine)
 			}
 		}

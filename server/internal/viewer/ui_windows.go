@@ -132,10 +132,10 @@ const (
 	cmdCSE          = 1406
 	cmdWinD         = 1407
 	cmdAltTab       = 1408
-	cmdDisconnect    = 1409
-	cmdRemoteCursor  = 1410
-	cmdSendFile       = 1411
-	cmdRefreshStream  = 1412
+	cmdDisconnect      = 1409
+	cmdRemoteCursor    = 1410
+	cmdSendFile        = 1411
+	cmdRefreshStream   = 1412
 	cmdChroma444       = 1413
 	cmdCaptureSysKeys  = 1414
 	cmdPrivacyBlackout = 1415
@@ -145,9 +145,12 @@ const (
 	cmdPowerShutdown   = 1419
 	cmdCmdCtrlSwap     = 1420
 	cmdScreenshot      = 1421
-	cmdMatchRes        = 1422
-	cmdRestoreRes      = 1423
 	cmdMetricsHUD      = 1424
+	cmdMacSpotlight    = 1430
+	cmdMacCmdTab       = 1431
+	cmdMacForceQuit    = 1432
+	cmdMacLock         = 1433
+	cmdLinuxTerm       = 1434
 )
 
 type wndClassExW struct {

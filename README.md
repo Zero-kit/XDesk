@@ -123,6 +123,7 @@ XDESK_JWT_SECRET="your-secret" ./xdesk-server-linux-amd64
 | `XDESK_TURN_PORT` | 跟随 `XDESK_ADDR` | 内置 STUN / TURN 容器内监听 UDP 端口 |
 | `XDESK_TURN_PUBLIC_PORT` | 留空 | 对外下发的 STUN / TURN 端口覆盖（反代 / 端口映射场景使用） |
 | `XDESK_TURN_MIN_PORT` / `MAX_PORT` | `49152` / `49252` | TURN 中继 UDP 转发端口段 |
+| `XDESK_TRUSTED_PROXIES` | `loopback` | 允许采信 `X-Forwarded-For/Host` 的反代来源（支持 `loopback` / `private` / `none` / `all` 或逗号分隔 IP/CIDR） |
 
 </details>
 
@@ -156,7 +157,7 @@ flowchart LR
 ./scripts/build-macos-app.sh
 ```
 
-脚本会编译前端、原生 `xdesk-host`、`xdesk-viewer` 与 Tauri 应用，并在 `bin/XDesk.app` 生成安装包（检测到本机证书 `"XDesk Local Dev"` 时自动签名）。
+脚本会编译前端、原生 `xdesk-host`、`xdesk-viewer` 与 Tauri 应用，并在 `bin/XDesk.app` 生成安装包（检测到本机证书 `"XDesk Local Sign"` 时自动签名）。
 
 ### 回归测试
 

@@ -22,7 +22,8 @@ import {
   VolumeX,
 } from "lucide-react";
 import { ClientMode } from "../../lib/platform";
-import { ControllerPreferences, SmartMouseMode } from "../../lib/prefs";
+import { ControllerPreferences, QUALITY_OPTIONS, SmartMouseMode } from "../../lib/prefs";
+import { MAX_TRANSFER_FILE_MB } from "../../lib/streamTransfer";
 import { SegmentedControl, WindowControls } from "../ui";
 import { DisplaysMenu, PowerMenu, RemoteDisplay, ShortcutsMenu } from "./StreamHudMenus";
 
@@ -31,6 +32,7 @@ export type { RemoteDisplay } from "./StreamHudMenus";
 interface StreamHudBarProps {
   mode: ClientMode;
   deviceName: string;
+  deviceOs?: string;
   connState: "connecting" | "connected" | "error";
   hudCollapsed: boolean;
   onHudCollapsedChange: (v: boolean) => void;
@@ -86,6 +88,7 @@ interface StreamHudBarProps {
 export function StreamHudBar({
   mode,
   deviceName,
+  deviceOs,
   connState,
   hudCollapsed,
   onHudCollapsedChange,
@@ -419,7 +422,7 @@ export function StreamHudBar({
                 <button
                   type="button"
                   disabled={connState !== "connected"}
-                  title="选择文件发送到远端 Downloads/XDesk（也支持直接拖拽，单个最大 50 MB）"
+                  title={`选择文件发送到远端 Downloads/XDesk（也支持直接拖拽，单个最大 ${MAX_TRANSFER_FILE_MB} MB）`}
                   onClick={() => fileInputRef.current?.click()}
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
                     connState !== "connected"
@@ -497,7 +500,7 @@ export function StreamHudBar({
                 <button
                   type="button"
                   disabled={connState !== "connected"}
-                  title="浏览远端目录、下载远端文件或上传到指定文件夹（最大 512 MB）"
+                  title={`浏览远端目录、下载远端文件或上传到指定文件夹（最大 ${MAX_TRANSFER_FILE_MB} MB）`}
                   onClick={onOpenFileBrowser}
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
                     connState !== "connected"
@@ -583,11 +586,7 @@ export function StreamHudBar({
                   ariaLabel="画质预设"
                   value={applied?.quality ?? null}
                   onChange={onQualityChange}
-                  options={[
-                    { value: "eco", label: "省流" },
-                    { value: "balanced", label: "均衡" },
-                    { value: "original", label: "原画" },
-                  ]}
+                  options={QUALITY_OPTIONS}
                 />
               </div>
               <div className="flex items-center gap-2">
@@ -614,6 +613,7 @@ export function StreamHudBar({
         <ShortcutsMenu
           menuRef={shortcutsMenuRef}
           pos={shortcutsPos}
+          deviceOs={deviceOs}
           onSendShortcut={onSendShortcut}
           onClose={() => setShortcutsOpen(false)}
         />

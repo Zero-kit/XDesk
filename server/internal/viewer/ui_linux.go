@@ -139,16 +139,6 @@ func xdeskLinuxOnAudio(on C.int) {
 	}
 }
 
-//export xdeskLinuxOnShortcut
-func xdeskLinuxOnShortcut(combo *C.char) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
-	if s != nil {
-		s.SendShortcut(C.GoString(combo))
-	}
-}
-
 //export xdeskLinuxResetInput
 func xdeskLinuxResetInput() {
 	linuxUIMu.RLock()

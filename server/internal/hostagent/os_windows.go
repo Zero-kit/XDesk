@@ -7,9 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"hash/crc32"
 	"image"
 	"image/png"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -696,7 +698,89 @@ func PrimaryDisplayOrientation() uint32 {
 	return 0
 }
 
-func SetVirtualDisplay(_ bool, _, _, _ int) uint32 {
+var (
+	winVDDMu     sync.Mutex
+	winVDDAdded  bool
+)
+
+func findWindowsVirtualDisplayID() uint32 {
+	enum := user32.NewProc("EnumDisplayDevicesW")
+	var d struct {
+		Size        uint32
+		Name        [32]uint16
+		Description [128]uint16
+		Flags       uint32
+		ID, Key     [128]uint16
+	}
+	for i := uintptr(0); ; i++ {
+		d.Size = uint32(unsafe.Sizeof(d))
+		if ok, _, _ := enum.Call(0, i, uintptr(unsafe.Pointer(&d)), 0); ok == 0 {
+			return 0
+		}
+		// DISPLAY_DEVICE_ATTACHED_TO_DESKTOP = 0x1
+		if d.Flags&1 == 0 {
+			continue
+		}
+		desc := strings.ToLower(syscall.UTF16ToString(d.Description[:]))
+		if strings.Contains(desc, "virtual display") ||
+			strings.Contains(desc, "mttvdd") ||
+			strings.Contains(desc, "sudovda") ||
+			strings.Contains(desc, "iddsample") ||
+			strings.Contains(desc, "parsec virtual") ||
+			strings.Contains(desc, "rustdesk") {
+			name := syscall.UTF16ToString(d.Name[:])
+			id := crc32.ChecksumIEEE([]byte(name))
+			if id == 0 {
+				id = 1
+			}
+			return id
+		}
+	}
+}
+
+func sendVDDPipeCommand(cmd string) bool {
+	pipeName, err := syscall.UTF16PtrFromString(`\\.\pipe\MTTVirtualDisplayPipe`)
+	if err != nil {
+		return false
+	}
+	h, err := syscall.CreateFile(
+		pipeName,
+		syscall.GENERIC_READ|syscall.GENERIC_WRITE,
+		0, nil, syscall.OPEN_EXISTING, 0, 0,
+	)
+	if err != nil || h == syscall.InvalidHandle {
+		return false
+	}
+	defer syscall.CloseHandle(h)
+	var written uint32
+	err = syscall.WriteFile(h, []byte(cmd), &written, nil)
+	return err == nil && written > 0
+}
+
+// SetVirtualDisplay detects an installed Windows Virtual Display Driver (VDD / SudoVDA / IddSample)
+// and optionally attaches/removes a virtual monitor via the MTTVirtualDisplayPipe named pipe.
+func SetVirtualDisplay(enabled bool, _, _, _ int) uint32 {
+	winVDDMu.Lock()
+	defer winVDDMu.Unlock()
+	if !enabled {
+		if winVDDAdded {
+			_ = sendVDDPipeCommand("REMOVE\n")
+			winVDDAdded = false
+		}
+		return 0
+	}
+	if id := findWindowsVirtualDisplayID(); id != 0 {
+		return id
+	}
+	if sendVDDPipeCommand("ADD\n") {
+		winVDDAdded = true
+		for i := 0; i < 15; i++ {
+			time.Sleep(100 * time.Millisecond)
+			if id := findWindowsVirtualDisplayID(); id != 0 {
+				return id
+			}
+		}
+	}
 	return 0
 }
 

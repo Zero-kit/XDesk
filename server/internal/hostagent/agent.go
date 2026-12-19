@@ -25,7 +25,7 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-const Version = "0.3.12"
+const Version = "0.3.13"
 
 type Config struct {
 	ServerURL            string
@@ -109,19 +109,25 @@ type peerSession struct {
 // State belongs to one capture generation. A late callback from a stopped
 // encoder must never overwrite the settings of another capture or peer.
 type captureState struct {
-	Error    string `json:"error,omitempty"`
-	Type     string `json:"type"`
-	Quality  string `json:"quality,omitempty"`
-	FPS      int    `json:"fps_cap,omitempty"`
-	Bitrate  int    `json:"bitrate_kbps,omitempty"`
-	Pipeline string `json:"pipeline,omitempty"`
-	Rotation int    `json:"degrees"`
-	BinFile  bool   `json:"bin_file,omitempty"`
+	Error     string `json:"error,omitempty"`
+	Type      string `json:"type"`
+	OS        string `json:"os,omitempty"`
+	Quality   string `json:"quality,omitempty"`
+	FPS       int    `json:"fps_cap,omitempty"`
+	Bitrate   int    `json:"bitrate_kbps,omitempty"`
+	Pipeline  string `json:"pipeline,omitempty"`
+	Rotation  int    `json:"degrees"`
+	BinFile   bool   `json:"bin_file,omitempty"`
+	Chroma444 bool   `json:"chroma_444,omitempty"`
 }
 
 func (a *Agent) sendCaptureState(ps *peerSession, state captureState) {
 	state.Type = "stream.state"
+	state.OS = runtime.GOOS
 	state.BinFile = true
+	if !state.Chroma444 && strings.Contains(strings.ToLower(state.Pipeline), "444") {
+		state.Chroma444 = true
+	}
 	raw, _ := json.Marshal(state)
 	a.sendCtrlJSON(ps, raw)
 	if state.Error != "" {

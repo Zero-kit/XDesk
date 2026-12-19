@@ -243,19 +243,6 @@ export async function dispatchControlMessage(
       ctx.onFSOpResult?.(pkt);
     } else if (pkt.type === "system.power.ack") {
       ctx.showToast(pkt.ok ? `已执行远端电源操作：${pkt.action || ""}` : `电源操作失败：${pkt.error || ""}`, 3500);
-    } else if (pkt.type === "display.resolution.ack") {
-      if (pkt.ok) {
-        ctx.showToast(
-          pkt.restored
-            ? "已还原远端显示器原分辨率"
-            : pkt.width && pkt.height
-              ? `已匹配远端分辨率为 ${pkt.width}×${pkt.height}（断开后自动还原）`
-              : "远端分辨率已更新",
-          3500,
-        );
-      } else {
-        ctx.showToast(pkt.error || "分辨率切换失败", 3500);
-      }
     } else if (pkt.type === "cursor.state" && typeof pkt.locked === "boolean") {
       ctx.setRemoteCursorLocked(pkt.locked);
       ctx.remoteCursorLockedRef.current = pkt.locked;

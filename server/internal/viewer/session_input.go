@@ -4,142 +4,9 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/pion/rtcp"
-	"github.com/pion/webrtc/v4"
+	"xdesk/server/internal/stream"
 )
-
-func (s *Session) sendInputPacket(v any) {
-	s.lastInputUnixMs.Store(time.Now().UnixMilli())
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return
-	}
-	if s.getMode() == "quic" {
-		s.quicMu.Lock()
-		qc := s.quicClient
-		s.quicMu.Unlock()
-		if qc != nil && qc.SendInput(raw) == nil {
-			s.inputSent.Add(1)
-		}
-		return
-	}
-	if s.getMode() == "ws-relay" {
-		s.relayMu.Lock()
-		conn := s.relayWS
-		if conn != nil {
-			pkt := make([]byte, 1+len(raw))
-			pkt[0] = 0x04
-			copy(pkt[1:], raw)
-			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if conn.WriteMessage(websocket.BinaryMessage, pkt) == nil {
-				s.inputSent.Add(1)
-			}
-		}
-		s.relayMu.Unlock()
-		return
-	}
-	s.pcMu.Lock()
-	dc := s.inputDC
-	ctrl := s.ctrlDC
-	s.pcMu.Unlock()
-	if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
-		if dc.SendText(string(raw)) == nil {
-			s.inputSent.Add(1)
-			return
-		}
-	}
-	if ctrl != nil && ctrl.ReadyState() == webrtc.DataChannelStateOpen {
-		if ctrl.SendText(string(raw)) == nil {
-			s.inputSent.Add(1)
-		}
-	}
-}
-
-func (s *Session) sendControlPacket(v any) bool {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return false
-	}
-	if s.getMode() == "quic" {
-		s.quicMu.Lock()
-		qc := s.quicClient
-		s.quicMu.Unlock()
-		if qc != nil && qc.SendCtrl(raw) == nil {
-			s.inputSent.Add(1)
-			return true
-		}
-		return false
-	}
-	if s.getMode() == "ws-relay" {
-		s.relayMu.Lock()
-		defer s.relayMu.Unlock()
-		conn := s.relayWS
-		if conn != nil {
-			pkt := make([]byte, 1+len(raw))
-			pkt[0] = 0x03
-			copy(pkt[1:], raw)
-			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if conn.WriteMessage(websocket.BinaryMessage, pkt) == nil {
-				s.inputSent.Add(1)
-				return true
-			}
-		}
-		return false
-	}
-	s.pcMu.Lock()
-	dc := s.ctrlDC
-	s.pcMu.Unlock()
-	if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
-		if dc.SendText(string(raw)) == nil {
-			s.inputSent.Add(1)
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Session) sendControlRaw(raw []byte) bool {
-	if len(raw) == 0 {
-		return false
-	}
-	if s.getMode() == "quic" {
-		s.quicMu.Lock()
-		qc := s.quicClient
-		s.quicMu.Unlock()
-		if qc != nil && qc.SendCtrl(raw) == nil {
-			s.inputSent.Add(1)
-			return true
-		}
-		return false
-	}
-	if s.getMode() == "ws-relay" {
-		s.relayMu.Lock()
-		defer s.relayMu.Unlock()
-		conn := s.relayWS
-		if conn != nil {
-			pkt := make([]byte, 1+len(raw))
-			pkt[0] = 0x03
-			copy(pkt[1:], raw)
-			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if conn.WriteMessage(websocket.BinaryMessage, pkt) == nil {
-				s.inputSent.Add(1)
-				return true
-			}
-		}
-		return false
-	}
-	s.pcMu.Lock()
-	dc := s.ctrlDC
-	s.pcMu.Unlock()
-	if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
-		if dc.Send(raw) == nil {
-			s.inputSent.Add(1)
-			return true
-		}
-	}
-	return false
-}
 
 func (s *Session) SendClipboard(text string) bool {
 	return s.cfg.ClipboardEnabled && text != "" && s.sendControlPacket(map[string]string{"type": "clipboard.text", "text": text})
@@ -184,7 +51,8 @@ func (s *Session) mouseMoveLoop() {
 		s.mouseRelMu.Unlock()
 		if dx != 0 || dy != 0 {
 			lastRelSent = time.Now()
-			s.sendInputPacket(map[string]any{"t": "mr", "dx": dx, "dy": dy})
+			pkt := stream.EncodeMouseRel(dx, dy)
+			s.sendInputBinary(pkt[:])
 		}
 	}
 	for {
@@ -195,7 +63,8 @@ func (s *Session) mouseMoveLoop() {
 			if time.Since(lastAbsSent) >= 8*time.Millisecond {
 				lastAbsSent = time.Now()
 				pending = false
-				s.sendInputPacket(map[string]any{"t": "ma", "x": pt[0], "y": pt[1]})
+				pkt := stream.EncodeMouseAbs(pt[0], pt[1])
+				s.sendInputBinary(pkt[:])
 			} else {
 				latest = pt
 				pending = true
@@ -204,7 +73,8 @@ func (s *Session) mouseMoveLoop() {
 			if pending {
 				pending = false
 				lastAbsSent = time.Now()
-				s.sendInputPacket(map[string]any{"t": "ma", "x": latest[0], "y": latest[1]})
+				pkt := stream.EncodeMouseAbs(latest[0], latest[1])
+				s.sendInputBinary(pkt[:])
 			}
 		case <-s.mouseRelCh:
 			if time.Since(lastRelSent) >= 2*time.Millisecond {
@@ -277,14 +147,8 @@ func (s *Session) SendMouseWheelXY(dx, dy int) {
 	if dx == 0 && dy == 0 {
 		return
 	}
-	pkt := map[string]any{"t": "mw"}
-	if dy != 0 {
-		pkt["d"] = dy
-	}
-	if dx != 0 {
-		pkt["h"] = dx
-	}
-	s.sendInputPacket(pkt)
+	pkt := stream.EncodeMouseWheel(dx, dy)
+	s.sendInputBinary(pkt[:])
 }
 
 func (s *Session) SetCmdCtrlSwap(on bool) {
@@ -383,19 +247,6 @@ func (s *Session) SetPrivacyBlackout(on bool) {
 	} else {
 		s.notifyTransientStatus("已关闭远端隐私黑屏", 2*time.Second)
 	}
-}
-
-func (s *Session) MatchResolution(w, h int) {
-	if w <= 0 || h <= 0 {
-		return
-	}
-	s.sendControlPacket(map[string]any{"type": "display.match_resolution", "width": w, "height": h})
-	s.notifyTransientStatus("正在请求匹配远端分辨率…", 2*time.Second)
-}
-
-func (s *Session) RestoreResolution() {
-	s.sendControlPacket(map[string]any{"type": "display.restore_resolution"})
-	s.notifyTransientStatus("正在恢复远端原始分辨率…", 2*time.Second)
 }
 
 type ViewerMetrics struct {

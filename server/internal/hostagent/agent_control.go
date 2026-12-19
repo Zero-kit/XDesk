@@ -1,182 +1,13 @@
 package hostagent
 
 import (
-	"context"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
-	"math"
 	"time"
 
 	"xdesk/server/internal/stream"
 )
-
-func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
-	detector := NewSmartMouseDetector(24)
-	ticker := time.NewTicker(8 * time.Millisecond)
-	defer ticker.Stop()
-	lastShape := ""
-	lastImgHash := ""
-	var lastImgSent time.Time
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-ticker.C:
-			sample := SampleCursor()
-			lastKey := ps.lastKeyMs.Load()
-			sample.RecentlyTyped = lastKey > 0 && now.UnixMilli()-lastKey < 1500
-			next, changed := detector.Evaluate(sample, now.UnixMilli())
-			if changed {
-				payload, _ := json.Marshal(map[string]any{
-					"type":   "cursor.state",
-					"locked": next.Locked,
-					"x":      next.X,
-					"y":      next.Y,
-				})
-				a.sendCtrlJSON(ps, payload)
-			}
-			shape := CurrentCursorShape()
-			if shape != "" && shape != lastShape {
-				lastShape = shape
-				payload, _ := json.Marshal(map[string]any{
-					"type":  "cursor.shape",
-					"shape": shape,
-				})
-				a.sendCtrlJSON(ps, payload)
-			}
-			if img, ok := CaptureCursorImage(); ok && !img.Empty && img.Hash != "" && img.Hash != lastImgHash {
-				if time.Since(lastImgSent) >= 80*time.Millisecond {
-					lastImgHash = img.Hash
-					lastImgSent = time.Now()
-					payload, _ := json.Marshal(map[string]any{
-						"type":  "cursor.image",
-						"png":   img.PNG,
-						"hot_x": img.HotX,
-						"hot_y": img.HotY,
-						"w":     img.W,
-						"h":     img.H,
-						"hash":  img.Hash,
-					})
-					a.sendCtrlJSON(ps, payload)
-				}
-			}
-		}
-	}
-}
-
-func sha256Hex(text string) string {
-	sum := sha256.Sum256([]byte(text))
-	return hex.EncodeToString(sum[:])
-}
-
-func (a *Agent) runClipboardSyncLoop(ctx context.Context, ps *peerSession) {
-	// Seed initial clipboard hash so connecting does not immediately push stale content.
-	if initText := ReadClipboardText(); initText != "" {
-		ps.clipMu.Lock()
-		ps.lastClipHash = sha256Hex(initText)
-		ps.clipMu.Unlock()
-	}
-	if initImg, ok := ReadClipboardImagePNG(); ok && len(initImg) > 0 {
-		ps.clipMu.Lock()
-		ps.lastClipImgHash = sha256Hex(string(initImg))
-		ps.clipMu.Unlock()
-	}
-
-	ticker := time.NewTicker(400 * time.Millisecond)
-	defer ticker.Stop()
-	tickCount := 0
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			tickCount++
-			text := ReadClipboardText()
-			if text != "" {
-				hash := sha256Hex(text)
-				ps.clipMu.Lock()
-				same := hash == ps.lastClipHash
-				if !same {
-					ps.lastClipHash = hash
-				}
-				ps.clipMu.Unlock()
-				if !same {
-					payload, _ := json.Marshal(map[string]any{
-						"type": "clipboard.text",
-						"text": text,
-						"hash": hash,
-					})
-					a.sendCtrlJSON(ps, payload)
-				}
-			}
-			// Check image clipboard every ~1.2s to keep polling overhead low.
-			if tickCount%3 == 0 {
-				if pngBytes, ok := ReadClipboardImagePNG(); ok && len(pngBytes) > 0 {
-					sum := sha256.Sum256(pngBytes)
-					hash := hex.EncodeToString(sum[:])
-					ps.clipMu.Lock()
-					same := hash == ps.lastClipImgHash
-					if !same {
-						ps.lastClipImgHash = hash
-					}
-					ps.clipMu.Unlock()
-					if !same {
-						sendClipboardImage(func(p []byte) { a.sendCtrlJSON(ps, p) }, pngBytes, hash)
-					}
-				}
-			}
-		}
-	}
-}
-
-func (ps *peerSession) handleInputPacket(raw []byte) {
-	if ps.rootCtx.Err() != nil {
-		return
-	}
-	var pkt struct {
-		T   string  `json:"t"`
-		Dx  float64 `json:"dx"`
-		Dy  float64 `json:"dy"`
-		X   float64 `json:"x"`
-		Y   float64 `json:"y"`
-		Btn int     `json:"btn"`
-		Dn  bool    `json:"dn"`
-		D   int     `json:"d"`
-		H   int     `json:"h"`
-		I   int     `json:"i"`
-		B   uint16  `json:"b"`
-		LT  uint8   `json:"lt"`
-		RT  uint8   `json:"rt"`
-		LX  int16   `json:"lx"`
-		LY  int16   `json:"ly"`
-		RX  int16   `json:"rx"`
-		RY  int16   `json:"ry"`
-	}
-	if err := json.Unmarshal(raw, &pkt); err != nil {
-		return
-	}
-	switch pkt.T {
-	case "mr":
-		dx := int(math.Round(pkt.Dx))
-		dy := int(math.Round(pkt.Dy))
-		if dx != 0 || dy != 0 {
-			InjectMouseRelative(dx, dy)
-		}
-	case "ma":
-		ps.mouseAbsolute(pkt.X, pkt.Y)
-	case "mb":
-		InjectMouseButton(pkt.Btn, pkt.Dn)
-	case "mw":
-		InjectMouseWheelXY(pkt.H, pkt.D)
-	case "gp":
-		InjectGamepadState(pkt.I, pkt.B, pkt.LT, pkt.RT, pkt.LX, pkt.LY, pkt.RX, pkt.RY)
-	}
-}
 
 func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	if ps.rootCtx != nil && ps.rootCtx.Err() != nil {
@@ -214,8 +45,6 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		Bin          bool    `json:"bin"`
 		Action       string  `json:"action"`
 		Enabled      *bool   `json:"enabled"`
-		Width        int     `json:"width"`
-		Height       int     `json:"height"`
 		Size         int64   `json:"size"`
 		Chunks       int     `json:"chunks"`
 		Index        int     `json:"index"`
@@ -360,43 +189,6 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			}
 		}
 		a.sendDisplayList(ps)
-	case "display.match_resolution":
-		ps.capLock.Lock()
-		id := ps.activeDisplayID
-		ps.capLock.Unlock()
-		go func(displayID uint32, w, h int) {
-			aw, ah, err := MatchDisplayResolution(displayID, w, h)
-			payload, _ := json.Marshal(map[string]any{
-				"type":   "display.resolution.ack",
-				"ok":     err == nil,
-				"width":  aw,
-				"height": ah,
-				"error":  errString(err),
-			})
-			a.sendCtrlJSON(ps, payload)
-			if err == nil {
-				time.Sleep(350 * time.Millisecond)
-				a.switchDisplay(ps, displayID)
-			}
-		}(id, pkt.Width, pkt.Height)
-	case "display.restore_resolution":
-		ps.capLock.Lock()
-		id := ps.activeDisplayID
-		ps.capLock.Unlock()
-		go func(displayID uint32) {
-			restored, err := RestoreDisplayResolutions()
-			payload, _ := json.Marshal(map[string]any{
-				"type":     "display.resolution.ack",
-				"ok":       err == nil,
-				"restored": restored,
-				"error":    errString(err),
-			})
-			a.sendCtrlJSON(ps, payload)
-			if err == nil && restored {
-				time.Sleep(350 * time.Millisecond)
-				a.switchDisplay(ps, displayID)
-			}
-		}(id)
 	case "capture.restart", "stream.visibility":
 		ps.capLock.Lock()
 		id := ps.activeDisplayID
@@ -518,43 +310,6 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	case "input.reset":
 		ResetInputState()
 	case "shortcut":
-		tap := func(vk uint16) {
-			InjectKey(vk, true)
-			InjectKey(vk, false)
-		}
-		combo2 := func(m, k uint16) {
-			InjectKey(m, true)
-			InjectKey(k, true)
-			InjectKey(k, false)
-			InjectKey(m, false)
-		}
-		switch pkt.Combo {
-		case "Ctrl+Alt+Del":
-			if hostagentSendCAD := SendCtrlAltDel(); hostagentSendCAD {
-				return
-			}
-			// Fall back to Ctrl + Shift + Esc (Task Manager) on user-mode Windows hosts.
-			InjectKey(0x11, true)
-			InjectKey(0x10, true)
-			InjectKey(0x1B, true)
-			InjectKey(0x1B, false)
-			InjectKey(0x10, false)
-			InjectKey(0x11, false)
-		case "Ctrl+Shift+Esc":
-			InjectKey(0x11, true)
-			InjectKey(0x10, true)
-			InjectKey(0x1B, true)
-			InjectKey(0x1B, false)
-			InjectKey(0x10, false)
-			InjectKey(0x11, false)
-		case "Win":
-			tap(0x5B)
-		case "Win+D":
-			combo2(0x5B, 0x44)
-		case "Alt+Tab":
-			combo2(0x12, 0x09)
-		case "PrintScreen":
-			tap(0x2C)
-		}
+		handleShortcutCombo(pkt.Combo)
 	}
 }

@@ -421,6 +421,30 @@ func vkToMacKeyCode(vk uint16) (uint16, bool) {
 		0x37: 26,  // 7
 		0x38: 28,  // 8
 		0x39: 25,  // 9
+		// Numpad keys
+		0x60: 82, // Numpad 0
+		0x61: 83, // Numpad 1
+		0x62: 84, // Numpad 2
+		0x63: 85, // Numpad 3
+		0x64: 86, // Numpad 4
+		0x65: 87, // Numpad 5
+		0x66: 88, // Numpad 6
+		0x67: 89, // Numpad 7
+		0x68: 91, // Numpad 8
+		0x69: 92, // Numpad 9
+		0x6A: 67, // Numpad *
+		0x6B: 69, // Numpad +
+		0x6D: 78, // Numpad -
+		0x6E: 65, // Numpad .
+		0x6F: 75, // Numpad /
+		0x90: 71, // NumLock / Clear
+		// Left/Right modifier variants
+		0xA0: 56, // LShift
+		0xA1: 60, // RShift
+		0xA2: 59, // LCtrl
+		0xA3: 62, // RCtrl
+		0xA4: 58, // LAlt/Option
+		0xA5: 61, // RAlt/Option
 	}
 	kc, ok := m[vk]
 	return kc, ok

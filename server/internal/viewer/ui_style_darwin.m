@@ -85,6 +85,24 @@ uint16_t macKeyCodeToWindowsVK(unsigned short kc) {
         case kVK_Command:
         case kVK_RightCommand: return 0x5B;
         case kVK_CapsLock: return 0x14;
+        case kVK_ANSI_Keypad0: return 0x60;
+        case kVK_ANSI_Keypad1: return 0x61;
+        case kVK_ANSI_Keypad2: return 0x62;
+        case kVK_ANSI_Keypad3: return 0x63;
+        case kVK_ANSI_Keypad4: return 0x64;
+        case kVK_ANSI_Keypad5: return 0x65;
+        case kVK_ANSI_Keypad6: return 0x66;
+        case kVK_ANSI_Keypad7: return 0x67;
+        case kVK_ANSI_Keypad8: return 0x68;
+        case kVK_ANSI_Keypad9: return 0x69;
+        case kVK_ANSI_KeypadMultiply: return 0x6A;
+        case kVK_ANSI_KeypadPlus: return 0x6B;
+        case kVK_ANSI_KeypadMinus: return 0x6D;
+        case kVK_ANSI_KeypadDecimal: return 0x6E;
+        case kVK_ANSI_KeypadDivide: return 0x6F;
+        case kVK_ANSI_KeypadEnter: return 0x0D;
+        case kVK_ANSI_KeypadEquals: return 0xBB;
+        case kVK_ANSI_KeypadClear: return 0x90;
         default: return 0;
     }
 }

@@ -1,7 +1,6 @@
 import { VideoWatch } from "../lib/videoWatch";
 import { StreamRetry } from "../lib/streamRetry";
 import { useEffect, useRef, useState } from "react";
-import { Monitor, RefreshCw } from "lucide-react";
 import { Device, SignalingSocket } from "../lib/api";
 import { ClientMode } from "../lib/platform";
 import { dispatchControlMessage } from "../lib/streamControl";
@@ -10,10 +9,14 @@ import { getTargetBitrateKbps } from "../lib/streamPresets";
 import { RemoteDisplay, StreamHudBar } from "../components/stream/StreamHudBar";
 import { RemoteFileBrowser } from "../components/stream/RemoteFileBrowser";
 import { StreamMetricsOverlay } from "../components/stream/StreamMetricsOverlay";
-import { Button, ConfirmDialog } from "../components/ui";
+import { StreamStageOverlay } from "../components/stream/StreamStageOverlay";
+import { TouchControlBar } from "../components/stream/TouchControlBar";
+import { ConfirmDialog } from "../components/ui";
 import { ConnState, useStreamConnection } from "../hooks/useStreamConnection";
 import { AbrState, StreamStats, useStreamStatsAndAbr } from "../hooks/useStreamStatsAndAbr";
 import { useStreamInput } from "../hooks/useStreamInput";
+import { useTouchInput } from "../hooks/useTouchInput";
+import { useMicPassthrough } from "../hooks/useMicPassthrough";
 import { useRemoteFileBrowser } from "../hooks/useRemoteFileBrowser";
 import {
   captureStageScreenshot,
@@ -87,6 +90,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [chroma444, setChroma444] = useState(prefs.chroma === "444");
   const chroma444Ref = useRef(prefs.chroma === "444");
   const [privacyBlackout, setPrivacyBlackout] = useState(false);
+  const [touchBarOpen, setTouchBarOpen] = useState(() =>
+    typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches,
+  );
   const [pendingPowerAction, setPendingPowerAction] = useState<"restart" | "shutdown" | null>(null);
   const [pointerLocked, setPointerLocked] = useState(false);
   const [remoteCursorLocked, setRemoteCursorLocked] = useState(false);
@@ -279,10 +285,16 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     requestFSList,
     handleOpenFileBrowser,
     handleDownloadRemoteFile,
+    handleCreateFolder,
+    handleRenameEntry,
+    handleDeleteEntry,
     handleUploadToDir,
     handleFSListPacket,
+    handleFSOpPacket,
     handleFSFilePacket,
   } = useRemoteFileBrowser({ sendCtrl, sendDroppedFile, showToast });
+
+  const { micOn, toggleMic } = useMicPassthrough({ connState, sendCtrl, showToast });
 
   const handleTogglePrivacyBlackout = () => {
     const next = !privacyBlackout;
@@ -327,6 +339,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const {
     applyPointerLock,
     requestLockIfNeeded,
+    getNormalizedVideoPoint,
     handleMouseMove,
     handleMouseButton,
     handleWheel,
@@ -388,7 +401,20 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       applyPointerLock,
       onFSList: handleFSListPacket,
       onFSFilePacket: handleFSFilePacket,
+      onFSOpResult: handleFSOpPacket,
     });
+
+  const {
+    handleTouchStart,
+    handleTouchMove,
+    handleTouchEnd,
+    handleTouchCancel,
+  } = useTouchInput({
+    connState,
+    getNormalizedVideoPoint,
+    sendCtrl,
+    sendInputRt,
+  });
 
   const { startConnection } = useStreamConnection({
     deviceId: device.id,
@@ -534,6 +560,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         if (e.button === 3 || e.button === 4) e.preventDefault();
       }}
       onWheel={handleWheel}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchCancel}
       onDragOver={(e) => {
         if (connState !== "connected") return;
         if (e.dataTransfer?.types?.includes("Files")) {
@@ -555,107 +585,25 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       }}
       onContextMenu={(e) => e.preventDefault()}
       style={{ cursor: pointerLocked || remoteCursorMode ? "none" : remoteCursorCSS || remoteCursorShape }}
-      className="relative h-screen w-screen bg-dark-background overflow-hidden select-none flex flex-col justify-between"
+      className="relative h-screen w-screen bg-dark-background overflow-hidden select-none touch-none flex flex-col justify-between"
     >
-      {dragOverFile && connState === "connected" && (
-        <div className="absolute inset-0 z-40 bg-black/50 backdrop-blur-sm flex items-center justify-center pointer-events-none animate-backdrop-enter">
-          <div className="px-6 py-4 rounded-xl bg-light-surface/95 dark:bg-dark-surface/95 border border-light-border dark:border-dark-border shadow-lg text-center animate-modal-enter">
-            <div className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface">
-              松开即可传输文件到远端
-            </div>
-            <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text mt-1">
-              自动保存至远端 Downloads/XDesk 目录（单个最大 50 MB）
-            </p>
-          </div>
-        </div>
-      )}
-      {/* Live Stream Video / WebCodecs Canvas */}
-      {transportMode === "ws-relay" ? (
-        <canvas
-          ref={canvasRef}
-          style={
-            videoRotation === 90 || videoRotation === 270
-              ? {
-                  width: "100vh",
-                  height: "100vw",
-                  left: "50%",
-                  top: "50%",
-                  transform: `translate(-50%, -50%) rotate(${videoRotation}deg)`,
-                }
-              : videoRotation === 180
-                ? { transform: "rotate(180deg)" }
-                : undefined
-          }
-          className={
-            videoRotation === 90 || videoRotation === 270
-              ? "absolute object-contain bg-dark-background pointer-events-none select-none"
-              : "absolute inset-0 w-full h-full object-contain bg-dark-background pointer-events-none select-none"
-          }
-        />
-      ) : (
-        <video
-          ref={videoRef}
-          onLoadedData={() => {
-            if (pcRef.current && videoRef.current?.videoWidth) presented();
-          }}
-          autoPlay
-          playsInline
-          muted={!audioOn}
-          style={
-            videoRotation === 90 || videoRotation === 270
-              ? {
-                  width: "100vh",
-                  height: "100vw",
-                  left: "50%",
-                  top: "50%",
-                  transform: `translate(-50%, -50%) rotate(${videoRotation}deg)`,
-                }
-              : videoRotation === 180
-                ? { transform: "rotate(180deg)" }
-                : undefined
-          }
-          className={
-            videoRotation === 90 || videoRotation === 270
-              ? "absolute object-contain bg-dark-background pointer-events-none select-none"
-              : "absolute inset-0 w-full h-full object-contain bg-dark-background pointer-events-none select-none"
-          }
-        />
-      )}
-
-      {/* Connecting / Error Overlay */}
-      {connState !== "connected" && (
-        <div
-          className="absolute inset-0 z-10 flex items-center justify-center bg-light-background dark:bg-dark-background p-6"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="max-w-sm w-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-6 text-center text-light-on-surface dark:text-dark-on-surface flex flex-col items-center gap-4 shadow-sm">
-            <div className="w-10 h-10 rounded-full bg-light-border/70 dark:bg-dark-border/70 flex items-center justify-center">
-              <Monitor className="w-5 h-5 text-online" />
-            </div>
-            <div className="flex flex-col gap-1">
-              <div className="text-[15px] font-semibold">
-                {connState === "connecting" ? `正在连接 ${device.name}...` : "连接未建立"}
-              </div>
-              <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
-                {connState === "connecting"
-                  ? connStage
-                  : connError}
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              {connState === "error" && (
-                <Button variant="primary" size="md" onClick={startConnection}>
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  重试连接
-                </Button>
-              )}
-              <Button variant="secondary" size="md" onClick={onDisconnect}>
-                返回设备列表
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
+      <StreamStageOverlay
+        deviceName={device.name}
+        connState={connState}
+        connStage={connStage}
+        connError={connError}
+        dragOverFile={dragOverFile}
+        transportMode={transportMode}
+        videoRotation={videoRotation}
+        audioOn={audioOn}
+        videoRef={videoRef}
+        canvasRef={canvasRef}
+        onVideoLoadedData={() => {
+          if (pcRef.current && videoRef.current?.videoWidth) presented();
+        }}
+        onRetry={startConnection}
+        onDisconnect={onDisconnect}
+      />
 
       {/* Stream controls */}
       <StreamHudBar
@@ -677,6 +625,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         audioKbps={stats.audioKbps}
         audioHint={audioHint}
         onToggleAudio={handleToggleAudio}
+        micOn={micOn}
+        onToggleMic={() => void toggleMic()}
+        touchBarOpen={touchBarOpen}
+        onToggleTouchBar={() => setTouchBarOpen((v) => !v)}
         onToggleFullscreen={() => void toggleFullscreen()}
         onCaptureScreenshot={captureScreenshot}
         onSendFiles={handlePickFiles}
@@ -738,6 +690,14 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       ) : (
         <div />
       )}
+      {connState === "connected" && (
+        <TouchControlBar
+          visible={touchBarOpen}
+          deviceOs={device.os}
+          sendCtrl={sendCtrl}
+          onClose={() => setTouchBarOpen(false)}
+        />
+      )}
       <RemoteFileBrowser
         open={fsOpen}
         currentPath={fsPath}
@@ -749,6 +709,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         onNavigate={requestFSList}
         onDownload={handleDownloadRemoteFile}
         onUploadToDir={handleUploadToDir}
+        onCreateFolder={handleCreateFolder}
+        onRename={handleRenameEntry}
+        onDelete={handleDeleteEntry}
       />
       <ConfirmDialog
         open={pendingPowerAction !== null}

@@ -23,8 +23,7 @@ var (
 	procInvalidateRect    = user32DLL.NewProc("InvalidateRect")
 	procFillRect          = user32DLL.NewProc("FillRect")
 	procDrawTextW         = user32DLL.NewProc("DrawTextW")
-	procTrackPopupMenu    = user32DLL.NewProc("TrackPopupMenu")
-	procDestroyMenu       = user32DLL.NewProc("DestroyMenu")
+
 	procGetDpiForWindow   = user32DLL.NewProc("GetDpiForWindow")
 	procTrackMouseEvent   = user32DLL.NewProc("TrackMouseEvent")
 	procMoveWindow        = user32DLL.NewProc("MoveWindow")
@@ -74,10 +73,7 @@ const (
 	dtEndEllipsis = 0x00008000
 	dtNoPrefix    = 0x00000800
 
-	tpmLeftAlign   = 0x0000
-	tpmTopAlign    = 0x0000
-	tpmReturnCmd   = 0x0100
-	tpmRightButton = 0x0002
+
 
 	barHitNone = iota
 	barHitDisplay
@@ -683,22 +679,6 @@ func paintWinToolbar(hwnd uintptr) {
 	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, 0x00CC0020) // SRCCOPY
 }
 
-func showWinPopupMenu(hwnd uintptr, anchor winRect, build func(menu uintptr)) {
-	menu, _, _ := procCreatePopupMenu.Call()
-	if menu == 0 {
-		return
-	}
-	defer procDestroyMenu.Call(menu)
-	build(menu)
-
-	pt := winPoint{X: anchor.Left, Y: anchor.Bottom + 2}
-	procClientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&pt)))
-	cmd, _, _ := procTrackPopupMenu.Call(menu, tpmLeftAlign|tpmTopAlign|tpmReturnCmd|tpmRightButton, uintptr(pt.X), uintptr(pt.Y), 0, hwnd, 0)
-	if cmd != 0 {
-		handleWinCommand(hwnd, cmd)
-	}
-}
-
 func handleWinBarClick(hwnd uintptr, x, y int32) {
 	winUI.mu.Lock()
 	var hit barItem
@@ -722,13 +702,10 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 	case barHitDisplay:
 		handleWinCommand(hwnd, cmdNextDisplay)
 	case barHitTransport:
-		showWinPopupMenu(hwnd, hit.rect, func(menu uintptr) {
-			procAppendMenuW.Call(menu, mfString, cmdTransAuto, uintptr(unsafe.Pointer(utf16Ptr("自动 (优先直连)"))))
-			procAppendMenuW.Call(menu, mfString, cmdTransTurn, uintptr(unsafe.Pointer(utf16Ptr("TURN 中继 (UDP)"))))
-			procAppendMenuW.Call(menu, mfString, cmdTransWS, uintptr(unsafe.Pointer(utf16Ptr("WS 中转 (单端口)"))))
-			checkMenu(menu, cmdTransAuto, tr == "auto")
-			checkMenu(menu, cmdTransTurn, tr == "turn")
-			checkMenu(menu, cmdTransWS, tr == "ws-relay")
+		showShadcnWinMenu(hwnd, hit.rect, []winMenuItem{
+			{Label: "自动 (优先直连)", Cmd: cmdTransAuto, Checked: tr == "auto"},
+			{Label: "TURN 中继 (UDP)", Cmd: cmdTransTurn, Checked: tr == "turn"},
+			{Label: "WS 中转 (单端口)", Cmd: cmdTransWS, Checked: tr == "ws-relay"},
 		})
 	case barHitQualEco:
 		handleWinCommand(hwnd, cmdQualEco)
@@ -743,38 +720,31 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 	case barHitFPS144:
 		handleWinCommand(hwnd, cmdFPS144)
 	case barHitShortcut:
-		showWinPopupMenu(hwnd, hit.rect, func(menu uintptr) {
-			procAppendMenuW.Call(menu, mfString, cmdCAD, uintptr(unsafe.Pointer(utf16Ptr("发送 Ctrl+Alt+Del"))))
-			procAppendMenuW.Call(menu, mfString, cmdCSE, uintptr(unsafe.Pointer(utf16Ptr("发送 Ctrl+Shift+Esc (任务管理器)"))))
-			procAppendMenuW.Call(menu, mfString, cmdWinD, uintptr(unsafe.Pointer(utf16Ptr("发送 Win+D (显示桌面)"))))
-			procAppendMenuW.Call(menu, mfString, cmdAltTab, uintptr(unsafe.Pointer(utf16Ptr("发送 Alt+Tab (切换窗口)"))))
-			procAppendMenuW.Call(menu, mfSeparator, 0, 0)
-			procAppendMenuW.Call(menu, mfString, cmdToggleLock, uintptr(unsafe.Pointer(utf16Ptr("锁定/解锁鼠标 (Ctrl+Alt+L)"))))
-			checkMenu(menu, cmdToggleLock, locked)
-			procAppendMenuW.Call(menu, mfString, cmdRemoteCursor, uintptr(unsafe.Pointer(utf16Ptr("远端光标模式 (防双鼠标)"))))
-			checkMenu(menu, cmdRemoteCursor, remoteCur)
-			procAppendMenuW.Call(menu, mfString, cmdChroma444, uintptr(unsafe.Pointer(utf16Ptr("4:4:4 清晰文字模式"))))
-			checkMenu(menu, cmdChroma444, chroma444)
-			procAppendMenuW.Call(menu, mfString, cmdCaptureSysKeys, uintptr(unsafe.Pointer(utf16Ptr("拦截系统键 (Win / Alt+Tab)"))))
-			checkMenu(menu, cmdCaptureSysKeys, capSysKeys)
-			procAppendMenuW.Call(menu, mfString, cmdPrivacyBlackout, uintptr(unsafe.Pointer(utf16Ptr("远端隐私黑屏"))))
-			checkMenu(menu, cmdPrivacyBlackout, privacyOn)
-			procAppendMenuW.Call(menu, mfString, cmdCmdCtrlSwap, uintptr(unsafe.Pointer(utf16Ptr("Cmd / Ctrl 键互换"))))
-			checkMenu(menu, cmdCmdCtrlSwap, swapOn)
-			procAppendMenuW.Call(menu, mfString, cmdMetricsHUD, uintptr(unsafe.Pointer(utf16Ptr("性能监控面板 (Ctrl+Shift+I)"))))
-			checkMenu(menu, cmdMetricsHUD, metricsOn)
-			procAppendMenuW.Call(menu, mfSeparator, 0, 0)
-			procAppendMenuW.Call(menu, mfString, cmdMatchRes, uintptr(unsafe.Pointer(utf16Ptr("匹配本地分辨率"))))
-			procAppendMenuW.Call(menu, mfString, cmdRestoreRes, uintptr(unsafe.Pointer(utf16Ptr("恢复远端分辨率"))))
-			procAppendMenuW.Call(menu, mfString, cmdScreenshot, uintptr(unsafe.Pointer(utf16Ptr("一键截图 (存至桌面并复制)"))))
-			procAppendMenuW.Call(menu, mfString, cmdSendFile, uintptr(unsafe.Pointer(utf16Ptr("文件传输…"))))
-			procAppendMenuW.Call(menu, mfString, cmdSyncClip, uintptr(unsafe.Pointer(utf16Ptr("同步本地剪贴板"))))
-			procAppendMenuW.Call(menu, mfString, cmdRefreshStream, uintptr(unsafe.Pointer(utf16Ptr("刷新画面"))))
-			procAppendMenuW.Call(menu, mfSeparator, 0, 0)
-			procAppendMenuW.Call(menu, mfString, cmdPowerLock, uintptr(unsafe.Pointer(utf16Ptr("远端锁屏"))))
-			procAppendMenuW.Call(menu, mfString, cmdPowerSleep, uintptr(unsafe.Pointer(utf16Ptr("远端睡眠"))))
-			procAppendMenuW.Call(menu, mfString, cmdPowerRestart, uintptr(unsafe.Pointer(utf16Ptr("远端重启"))))
-			procAppendMenuW.Call(menu, mfString, cmdPowerShutdown, uintptr(unsafe.Pointer(utf16Ptr("远端关机"))))
+		showShadcnWinMenu(hwnd, hit.rect, []winMenuItem{
+			{Label: "发送 Ctrl+Alt+Del", Cmd: cmdCAD},
+			{Label: "任务管理器", Hint: "Ctrl+Shift+Esc", Cmd: cmdCSE},
+			{Label: "显示桌面", Hint: "Win+D", Cmd: cmdWinD},
+			{Label: "切换窗口", Hint: "Alt+Tab", Cmd: cmdAltTab},
+			{Separator: true},
+			{Label: "锁定/解锁鼠标", Hint: "Ctrl+Alt+L", Cmd: cmdToggleLock, Checked: locked},
+			{Label: "远端光标模式 (防双鼠标)", Cmd: cmdRemoteCursor, Checked: remoteCur},
+			{Label: "4:4:4 清晰文字模式", Cmd: cmdChroma444, Checked: chroma444},
+			{Label: "拦截系统键 (Win / Alt+Tab)", Cmd: cmdCaptureSysKeys, Checked: capSysKeys},
+			{Label: "远端隐私黑屏", Cmd: cmdPrivacyBlackout, Checked: privacyOn},
+			{Label: "Cmd / Ctrl 键互换", Cmd: cmdCmdCtrlSwap, Checked: swapOn},
+			{Label: "性能监控面板", Hint: "Ctrl+Shift+I", Cmd: cmdMetricsHUD, Checked: metricsOn},
+			{Separator: true},
+			{Label: "匹配本地分辨率", Cmd: cmdMatchRes},
+			{Label: "恢复远端分辨率", Cmd: cmdRestoreRes},
+			{Label: "一键截图 (存至桌面并复制)", Cmd: cmdScreenshot},
+			{Label: "文件传输…", Cmd: cmdSendFile},
+			{Label: "同步本地剪贴板", Cmd: cmdSyncClip},
+			{Label: "刷新画面", Cmd: cmdRefreshStream},
+			{Separator: true},
+			{Label: "远端锁屏", Cmd: cmdPowerLock},
+			{Label: "远端睡眠", Cmd: cmdPowerSleep},
+			{Label: "远端重启", Cmd: cmdPowerRestart, Danger: true},
+			{Label: "远端关机", Cmd: cmdPowerShutdown, Danger: true},
 		})
 	case barHitClip:
 		handleWinCommand(hwnd, cmdSendFile)

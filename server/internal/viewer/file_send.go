@@ -3,6 +3,7 @@ package viewer
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -28,6 +29,19 @@ func randomTransferID() string {
 	return "f_" + hex.EncodeToString(b[:])
 }
 
+func computeLocalFileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 func (s *Session) notifyTransientStatus(msg string, clearAfter time.Duration) {
 	if s.cb.OnStatus == nil {
 		return
@@ -47,6 +61,52 @@ func (s *Session) notifyTransientStatus(msg string, clearAfter time.Duration) {
 	}
 }
 
+func (s *Session) probeUploadOffset(ctx context.Context, id, name, targetDir string, size int64, shaHex string) int64 {
+	if shaHex == "" {
+		return 0
+	}
+	ch := make(chan int64, 1)
+	s.probeMu.Lock()
+	if s.probeWaiters == nil {
+		s.probeWaiters = make(map[string]chan int64)
+	}
+	s.probeWaiters[id] = ch
+	s.probeMu.Unlock()
+	defer func() {
+		s.probeMu.Lock()
+		delete(s.probeWaiters, id)
+		s.probeMu.Unlock()
+	}()
+
+	pkt := map[string]any{
+		"type":   "file.probe",
+		"id":     id,
+		"name":   name,
+		"size":   size,
+		"sha256": shaHex,
+	}
+	if dir := strings.TrimSpace(targetDir); dir != "" {
+		pkt["dir"] = dir
+	}
+	if !s.sendControlPacket(pkt) {
+		return 0
+	}
+
+	timer := time.NewTimer(1200 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case off := <-ch:
+		if off > 0 && off < size {
+			return off
+		}
+		return 0
+	case <-timer.C:
+		return 0
+	case <-ctx.Done():
+		return 0
+	}
+}
+
 // SendFile streams a local file to the remote host's default Downloads/XDesk directory.
 func (s *Session) SendFile(filePath string) {
 	if _, err := s.SendFileToDir("", filePath, "", nil); err != nil {
@@ -59,7 +119,7 @@ func (s *Session) SendFileToDir(id, filePath, targetDir string, onProgress func(
 	return s.SendFileToDirCtx(context.Background(), id, filePath, targetDir, onProgress)
 }
 
-// SendFileToDirCtx streams a local file with cancellation and zero-overhead binary chunk support.
+// SendFileToDirCtx streams a local file with resumable offset probing, SHA-256 verification, cancellation, and binary chunk support.
 func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir string, onProgress func(sent, total int64)) (string, error) {
 	clean := strings.TrimSpace(filePath)
 	if clean == "" {
@@ -88,17 +148,40 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		return id, ctx.Err()
 	}
 
+	if id == "" {
+		id = randomTransferID()
+	}
+	name := info.Name()
+
+	shaHex, _ := computeLocalFileSHA256(clean)
+	if ctx != nil && ctx.Err() != nil {
+		return id, ctx.Err()
+	}
+
+	var offset int64
+	if size >= fileSendChunkBytes*4 && shaHex != "" {
+		probeCtx := ctx
+		if probeCtx == nil {
+			probeCtx = context.Background()
+		}
+		offset = s.probeUploadOffset(probeCtx, id, name, targetDir, size, shaHex)
+	}
+
 	f, err := os.Open(clean)
 	if err != nil {
 		return "", fmt.Errorf("打开文件失败: %s", info.Name())
 	}
 	defer f.Close()
 
-	chunks := int((size + fileSendChunkBytes - 1) / fileSendChunkBytes)
-	if id == "" {
-		id = randomTransferID()
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			offset = 0
+			_, _ = f.Seek(0, io.SeekStart)
+		}
 	}
-	name := info.Name()
+
+	remaining := size - offset
+	chunks := int((remaining + fileSendChunkBytes - 1) / fileSendChunkBytes)
 
 	startPkt := map[string]any{
 		"type":   "file.start",
@@ -106,6 +189,8 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		"name":   name,
 		"size":   size,
 		"chunks": chunks,
+		"offset": offset,
+		"sha256": shaHex,
 	}
 	if dir := strings.TrimSpace(targetDir); dir != "" {
 		startPkt["dir"] = dir
@@ -115,12 +200,19 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 	}
 
 	if onProgress == nil && s.cb.OnStatus != nil {
-		s.cb.OnStatus(fmt.Sprintf("正在传输 %s…", name))
+		if offset > 0 {
+			s.cb.OnStatus(fmt.Sprintf("断点续传 %s…", name))
+		} else {
+			s.cb.OnStatus(fmt.Sprintf("正在传输 %s…", name))
+		}
 	}
 
 	useBinary := s.hostBinFile.Load() && len(id) > 0 && len(id) < 255
 	buf := make([]byte, fileSendChunkBytes)
-	var sent int64
+	sent := offset
+	if onProgress != nil && offset > 0 {
+		onProgress(sent, size)
+	}
 	lastPct := -1
 	for idx := 0; idx < chunks; idx++ {
 		if ctx != nil && ctx.Err() != nil {
@@ -161,7 +253,7 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		if onProgress != nil {
 			onProgress(sent, size)
 		} else {
-			pct := ((idx + 1) * 100) / chunks
+			pct := int((sent * 100) / size)
 			if pct != lastPct && (pct%10 == 0 || idx == chunks-1) {
 				lastPct = pct
 				if s.cb.OnStatus != nil {

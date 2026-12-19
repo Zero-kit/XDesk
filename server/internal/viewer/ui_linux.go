@@ -11,9 +11,17 @@ package viewer
 import "C"
 
 import (
+	"bytes"
+	_ "embed"
+	"image"
+	"image/draw"
+	_ "image/png"
 	"sync"
 	"unsafe"
 )
+
+//go:embed icon_32.png
+var linuxViewerIconPNG []byte
 
 var (
 	linuxUIMu   sync.RWMutex
@@ -192,6 +200,16 @@ func xdeskLinuxOnWindowClosed() {
 	}
 }
 
+//export xdeskLinuxOnDropFile
+func xdeskLinuxOnDropFile(path *C.char) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil && path != nil {
+		go s.SendFile(C.GoString(path))
+	}
+}
+
 func EnqueueNativeFrame(annexB []byte, isHEVC bool) {
 	if len(annexB) == 0 {
 		return
@@ -282,6 +300,15 @@ func RunNativeUI(title string, s *Session) {
 	defer C.free(unsafe.Pointer(cTitle))
 	cMode := C.CString(s.cfg.TransportMode)
 	defer C.free(unsafe.Pointer(cMode))
+
+	if img, _, err := image.Decode(bytes.NewReader(linuxViewerIconPNG)); err == nil {
+		b := img.Bounds()
+		rgba := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+		draw.Draw(rgba, rgba.Bounds(), img, b.Min, draw.Src)
+		if len(rgba.Pix) > 0 {
+			C.xdesk_linux_set_icon((*C.uint8_t)(unsafe.Pointer(&rgba.Pix[0])), C.int(b.Dx()), C.int(b.Dy()))
+		}
+	}
 
 	clip := C.int(0)
 	if s.cfg.ClipboardEnabled {

@@ -2,13 +2,14 @@ import { VideoWatch } from "../lib/videoWatch";
 import { StreamRetry } from "../lib/streamRetry";
 import { useEffect, useRef, useState } from "react";
 import { Monitor, RefreshCw } from "lucide-react";
-import { Device, SignalingEnvelope, SignalingSocket } from "../lib/api";
+import { Device, SignalingSocket } from "../lib/api";
 import { ClientMode } from "../lib/platform";
 import { dispatchControlMessage } from "../lib/streamControl";
 import { ControllerPreferences, SmartMouseMode } from "../lib/prefs";
 import { getTargetBitrateKbps } from "../lib/streamPresets";
 import { RemoteDisplay, StreamHudBar } from "../components/stream/StreamHudBar";
 import { StreamMetricsOverlay } from "../components/stream/StreamMetricsOverlay";
+import { ConnState, useStreamConnection } from "../hooks/useStreamConnection";
 import { AbrState, StreamStats, useStreamStatsAndAbr } from "../hooks/useStreamStatsAndAbr";
 import { useStreamInput } from "../hooks/useStreamInput";
 import {
@@ -27,8 +28,6 @@ interface StreamPageProps {
   onDisconnect: () => void;
 }
 
-type ConnState = "connecting" | "connected" | "error";
-
 export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onDisconnect }: StreamPageProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -39,7 +38,6 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const socketRef = useRef<SignalingSocket | null>(null);
   const wsRelayRef = useRef<WSRelayPlayer | null>(null);
   const retryRef = useRef(new StreamRetry());
-  const p2pFallbackTimerRef = useRef<number | null>(null);
   const transportModeRef = useRef<"p2p" | "ws-relay">("p2p");
   const clipMode = mode === "desktop" ? prefs.desktopClipboardMode : prefs.webClipboardMode;
   const autoClip = clipMode === "text_only" || clipMode === "text_image" || clipMode === "auto_focus";
@@ -303,333 +301,42 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       applyPointerLock,
     });
 
-  const clearP2PFallbackTimer = () => {
-    if (p2pFallbackTimerRef.current !== null) {
-      window.clearTimeout(p2pFallbackTimerRef.current);
-      p2pFallbackTimerRef.current = null;
-    }
-  };
-
-  const retryConnection = (sock: SignalingSocket, message: string) => {
-    if (socketRef.current !== sock) return;
-    setConnState("error");
-    setConnError(message + "，正在自动重连…");
-    retryRef.current.schedule(() => {
-      if (socketRef.current === sock) startConnection();
-    });
-  };
-
-  const startWSRelayFallback = (sock: SignalingSocket, reason = "正在建立 WS 中转连接…") => {
-    if (socketRef.current !== sock || transportModeRef.current === "ws-relay") return;
-    clearP2PFallbackTimer();
-    pcRef.current?.close();
-    pcRef.current = null;
-    inputRtRef.current = null;
-    ctrlChRef.current = null;
-
-    transportModeRef.current = "ws-relay";
-    resetReportedState();
-    setTransportMode("ws-relay");
-    setConnStage(reason);
-
-    wsRelayRef.current?.close();
-    watch.current = new VideoWatch();
-    const relayWatch = watch.current;
-    wsRelayRef.current = new WSRelayPlayer({
-      sessionId: sessionIdRef.current,
-      canvas: canvasRef.current,
-      audioEnabled: audioEnabled.current,
-      onAudioBlocked: (message) => {
-        setAudioHint(message);
-        setAudioOn(false);
-      },
-      onPacket: (bytes, video) => {
-        if (watch.current !== relayWatch) return;
-        mediaBytes.current += bytes;
-        if (video) relayWatch.packet(performance.now());
-      },
-      onFrame: () => { if (watch.current === relayWatch) presented(); },
-      onOpen: () => {
-        relayWatch.start(performance.now());
-        if (document.hidden) sendCtrl(JSON.stringify({ type: "stream.visibility", hidden: true }));
-        sendStreamPrefs();
-      },
-      onFirstFrame: () => {
-        sendStreamPrefs();
-      },
-      onControlMessage: (text) => {
-        void handleControlMessage(text);
-      },
-      onStats: (nextStats) => {
-        setStats(nextStats);
-      },
-      onError: (msg) => {
-        if (watch.current !== relayWatch) return;
-        relayWatch.failed = true;
-        setConnState("error");
-        setConnError(msg);
-      },
-      onClose: () => {
-        if (watch.current === relayWatch && transportModeRef.current === "ws-relay") {
-          retryConnection(sock, "单端口中继连接已断开");
-        }
-      },
-    });
-
-    sock.send({
-      type: "relay.request",
-      to: device.id,
-      session_id: sessionIdRef.current,
-    });
-  };
-
-  const startConnection = () => {
-    watch.current = new VideoWatch();
-    retryRef.current.cancel();
-    clearP2PFallbackTimer();
-    requestedQuality.current = userCeilingQualityRef.current;
-    abrStateRef.current = {
-      badStreak: 0,
-      goodStreak: 0,
-      lastSwitchAt: 0,
-      activeQuality: userCeilingQualityRef.current,
-    };
-    socketRef.current?.send({ type: "rtc.hangup", to: device.id, session_id: sessionIdRef.current });
-    socketRef.current?.close();
-    pcRef.current?.close();
-    if (videoRef.current) videoRef.current.srcObject = null;
-    sessionIdRef.current = "rtc_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
-    wsRelayRef.current?.close();
-    wsRelayRef.current = null;
-    transportModeRef.current = "p2p";
-    resetReportedState();
-    setTransportMode("p2p");
-    setConnState("connecting");
-    setConnStage(
-      transportPrefRef.current === "ws-relay"
-        ? "正在建立 WS 中转连接…"
-        : transportPrefRef.current === "turn"
-          ? "正在通过 TURN 中继连接…"
-          : "正在尝试直连（P2P / TURN）…",
-    );
-    setConnError("");
-
-    const sock = new SignalingSocket("controller");
-    socketRef.current = sock;
-
-    const pc = new RTCPeerConnection({
-      iceServers,
-      ...(transportPrefRef.current === "turn" ? { iceTransportPolicy: "relay" as const } : {}),
-    });
-    pcRef.current = pc;
-    const remoteStream = new MediaStream();
-    const active = () => socketRef.current === sock && pcRef.current === pc;
-    const earlyIce: RTCIceCandidateInit[] = [];
-    let signalingReady = false;
-
-    pc.addTransceiver("video", { direction: "recvonly" });
-    pc.addTransceiver("audio", { direction: "recvonly" });
-
-    // Low-latency unreliable mouse delta channel
-    const inputRt = pc.createDataChannel("input-rt", {
-      ordered: false,
-      maxRetransmits: 0,
-    });
-    inputRtRef.current = inputRt;
-    inputRt.onclose = () => {
-      if (active() && transportModeRef.current === "p2p" && pc.connectionState === "connected") {
-        startWSRelayFallback(sock);
-      }
-    };
-
-    // Reliable control + keyboard + clipboard + cursor state channel
-    const ctrlCh = pc.createDataChannel("ctrl-reliable", { ordered: true });
-    ctrlChRef.current = ctrlCh;
-
-    ctrlCh.onopen = () => {
-      if (!active()) return;
-      if (document.hidden) sendCtrl(JSON.stringify({ type: "stream.visibility", hidden: true }));
-      sendStreamPrefs();
-    };
-
-    ctrlCh.onclose = () => {
-      if (active() && transportModeRef.current === "p2p" && pc.connectionState === "connected") {
-        startWSRelayFallback(sock);
-      }
-    };
-
-    ctrlCh.onmessage = async (ev) => {
-      if (!active()) return;
-      await handleControlMessage(ev.data as string);
-    };
-
-    pc.ontrack = (ev) => {
-      if (!active()) return;
-      if (!remoteStream.getTracks().some((t) => t.id === ev.track.id)) {
-        remoteStream.addTrack(ev.track);
-      }
-      if (videoRef.current) {
-        if (videoRef.current.srcObject !== remoteStream) {
-          videoRef.current.srcObject = remoteStream;
-        }
-        void videoRef.current.play().catch(() => {
-          if (active() && videoRef.current?.srcObject === remoteStream && audioEnabled.current) {
-            setAudioHint("点击开启声音");
-            videoRef.current.muted = true;
-            setAudioOn(false);
-            void videoRef.current.play().catch(() => {});
-          }
-        });
-      }
-    };
-
-    pc.onconnectionstatechange = () => {
-      if (!active()) return;
-      if (pc.connectionState === "connected") {
-        clearP2PFallbackTimer();
-        retryRef.current.reset();
-        setConnState("connected");
-        setConnError("");
-        watch.current.start(performance.now());
-      } else if (pc.connectionState === "failed") {
-        if (transportModeRef.current === "p2p") {
-          startWSRelayFallback(sock);
-        } else {
-          setConnState("error");
-          setConnError("连接已中断，请检查目标主机是否在线");
-        }
-      } else if (pc.connectionState === "disconnected" && transportModeRef.current === "p2p") {
-        clearP2PFallbackTimer();
-        p2pFallbackTimerRef.current = window.setTimeout(() => {
-          if (active() && pc.connectionState === "disconnected") startWSRelayFallback(sock);
-        }, 3000);
-      }
-    };
-
-    let offerSent = false;
-    const localIce: RTCIceCandidateInit[] = [];
-    const sendIce = (payload: RTCIceCandidateInit) =>
-      sock.send({ type: "rtc.ice", to: device.id, session_id: sessionIdRef.current, payload });
-    pc.onicecandidate = (ev) => {
-      if (!active() || !ev.candidate) return;
-      const candidate = ev.candidate.toJSON();
-      if (offerSent) sendIce(candidate);
-      else if (localIce.length < 64) localIce.push(candidate);
-    };
-
-    sock.onMessage(async (msg: SignalingEnvelope) => {
-      if (socketRef.current !== sock || (msg.session_id && msg.session_id !== sessionIdRef.current)) return;
-      if (msg.type === "ws.ready" && signalingReady) {
-        if (pc.connectionState !== "connected" && transportModeRef.current !== "ws-relay") startConnection();
-        return;
-      }
-      if (!active() && msg.type !== "rtc.error") return;
-      try {
-        if (msg.type === "ws.ready") {
-          signalingReady = true;
-          if (transportPrefRef.current === "ws-relay") {
-            startWSRelayFallback(sock, "正在建立 WS 中转连接…");
-            return;
-          }
-          const offer = await pc.createOffer();
-          if (!active()) return;
-          await pc.setLocalDescription(offer);
-          if (!active()) return;
-          sock.send({
-            type: "rtc.offer",
-            to: device.id,
-            session_id: sessionIdRef.current,
-            payload: offer,
-          });
-          offerSent = true;
-          localIce.splice(0).forEach(sendIce);
-          clearP2PFallbackTimer();
-          const fallbackMs = transportPrefRef.current === "turn" ? 8000 : 5000;
-          p2pFallbackTimerRef.current = window.setTimeout(() => {
-            if (pcRef.current === pc && pc.connectionState !== "connected") {
-              startWSRelayFallback(sock, "直连超时，正在切换 WS 中转…");
-            }
-          }, fallbackMs);
-        } else if (msg.type === "rtc.answer" && msg.payload) {
-          await pc.setRemoteDescription(
-            new RTCSessionDescription(msg.payload as RTCSessionDescriptionInit),
-          );
-          for (const candidate of earlyIce.splice(0)) {
-            if (!active()) return;
-            await pc.addIceCandidate(candidate);
-          }
-        } else if (msg.type === "rtc.ice" && msg.payload) {
-          const candidate = msg.payload as RTCIceCandidateInit;
-          if (pc.remoteDescription) await pc.addIceCandidate(candidate);
-          else if (earlyIce.length < 64) earlyIce.push(candidate);
-        } else if (msg.type === "rtc.error") {
-          clearP2PFallbackTimer();
-          watch.current.failed = true;
-          setConnState("error");
-          wsRelayRef.current?.close();
-          retryRef.current.cancel();
-          if (msg.error === "host_remote_control_disabled") {
-            setConnError("目标设备已开启单向隔离（不允许被控）");
-          } else if (msg.error === "target_offline") {
-            retryConnection(sock, "目标设备当前不在线");
-          } else {
-            setConnError(msg.error || "连接建立失败");
-          }
-        }
-      } catch {
-        if (active() && msg.type !== "rtc.ice") startWSRelayFallback(sock);
-      }
-    });
-
-    sock.connect();
-  };
-
-  useEffect(() => {
-    if (transportMode === "ws-relay") {
-      wsRelayRef.current?.setCanvas(canvasRef.current);
-    }
-  }, [transportMode]);
-
-  useEffect(() => {
-    audioEnabled.current = audioOn;
-    wsRelayRef.current?.setAudioEnabled(audioOn);
-    sendCtrl(JSON.stringify({ type: "audio.prefs", audio_enabled: audioOn }));
-  }, [audioOn]);
-
-  useEffect(() => {
-    mediaBytes.current = 0;
-    startConnection();
-    return () => {
-      retryRef.current.reset();
-      clearP2PFallbackTimer();
-      if (clipToastTimerRef.current !== null) {
-        window.clearTimeout(clipToastTimerRef.current);
-        clipToastTimerRef.current = null;
-      }
-      socketRef.current?.send({
-        type: "rtc.hangup",
-        to: device.id,
-        session_id: sessionIdRef.current,
-      });
-      socketRef.current?.close();
-      socketRef.current = null;
-      wsRelayRef.current?.close();
-      pcRef.current?.close();
-      if (document.pointerLockElement) {
-        document.exitPointerLock();
-      }
-    };
-  }, [device.id]);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.hidden || !socketRef.current) return;
-      const action = watch.current.next(performance.now());
-      if (action === "reconnect") retryConnection(socketRef.current, "未收到可显示的视频帧");
-      else if (action) sendCtrl(JSON.stringify({ type: action }));
-    }, 500);
-    return () => clearInterval(timer);
-  }, []);
+  const { startConnection } = useStreamConnection({
+    deviceId: device.id,
+    iceServers,
+    transportPrefRef,
+    userCeilingQualityRef,
+    requestedQualityRef: requestedQuality,
+    abrStateRef,
+    audioEnabledRef: audioEnabled,
+    audioOn,
+    transportMode,
+    transportModeRef,
+    videoRef,
+    canvasRef,
+    pcRef,
+    inputRtRef,
+    ctrlChRef,
+    socketRef,
+    wsRelayRef,
+    sessionIdRef,
+    watchRef: watch,
+    retryRef,
+    mediaBytesRef: mediaBytes,
+    clipToastTimerRef,
+    setTransportMode,
+    setConnState,
+    setConnStage,
+    setConnError,
+    setAudioHint,
+    setAudioOn,
+    setStats,
+    resetReportedState,
+    presented,
+    sendCtrl,
+    sendStreamPrefs,
+    handleControlMessage,
+  });
 
   useStreamStatsAndAbr({
     connState,

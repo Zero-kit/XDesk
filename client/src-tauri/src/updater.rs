@@ -550,6 +550,12 @@ pub fn launch_silent_installer(installer: &Path, current_exe: &Path) -> Result<(
 chcp 65001 >nul\r\n\
 echo [%date% %time%] update started >> \"{log_str}\"\r\n\
 ping -n 3 127.0.0.1 >nul\r\n\
+set \"SVC_WAS_RUNNING=0\"\r\n\
+sc query XDeskHostService 2>nul | find /I \"RUNNING\" >nul && set \"SVC_WAS_RUNNING=1\"\r\n\
+if \"%SVC_WAS_RUNNING%\"==\"1\" (\r\n\
+  sc stop XDeskHostService >> \"{log_str}\" 2>&1\r\n\
+  ping -n 2 127.0.0.1 >nul\r\n\
+)\r\n\
 taskkill /F /T /IM xdesk-host.exe >> \"{log_str}\" 2>&1\r\n\
 taskkill /F /IM xdesk-viewer.exe >> \"{log_str}\" 2>&1\r\n\
 taskkill /F /IM ffmpeg.exe >> \"{log_str}\" 2>&1\r\n\
@@ -560,6 +566,9 @@ set \"INSTALL_RC=%ERRORLEVEL%\"\r\n\
 echo [%date% %time%] installer exit code=%INSTALL_RC% >> \"{log_str}\"\r\n\
 if \"%INSTALL_RC%\"==\"0\" (\r\n\
   del /f /q \"{inst_str}\" >nul 2>&1\r\n\
+)\r\n\
+if \"%SVC_WAS_RUNNING%\"==\"1\" (\r\n\
+  sc start XDeskHostService >> \"{log_str}\" 2>&1\r\n\
 )\r\n\
 start \"\" \"{exe_str}\"\r\n\
 del /f /q \"%~f0\" >nul 2>&1\r\n"
@@ -618,6 +627,11 @@ if hdiutil attach -nobrowse -quiet -mountpoint \"$MNT\" \"$DMG\"; then\n\
     rm -rf \"$NEW_APP\" \"$BAK_APP\"\n\
     if ditto \"$SRC_APP\" \"$NEW_APP\"; then\n\
       xattr -dr com.apple.quarantine \"$NEW_APP\" >/dev/null 2>&1 || true\n\
+      if security find-identity -v -p codesigning 2>/dev/null | grep -q \"XDesk Local Sign\"; then\n\
+        codesign --force --sign \"XDesk Local Sign\" \"$NEW_APP/Contents/Resources/xdesk-host\" >/dev/null 2>&1 || true\n\
+        codesign --force --sign \"XDesk Local Sign\" \"$NEW_APP/Contents/Resources/xdesk-viewer\" >/dev/null 2>&1 || true\n\
+        codesign --force --sign \"XDesk Local Sign\" \"$NEW_APP\" >/dev/null 2>&1 || true\n\
+      fi\n\
       if [ -e \"$TARGET_APP\" ]; then\n\
         mv \"$TARGET_APP\" \"$BAK_APP\" || true\n\
       fi\n\

@@ -19,4 +19,8 @@ client/src-tauri/target/
 client/src-tauri/gen/
 client/src-tauri/xdesk-host
 client/src-tauri/xdesk-host.exe
+client/src-tauri/xdesk-viewer
+client/src-tauri/xdesk-viewer.exe
+client/src-tauri/ffmpeg.exe
 client/src-tauri/tauri.ci.conf.json
+*.syso

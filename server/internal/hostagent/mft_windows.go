@@ -25,6 +25,7 @@ func runNativeGPU(ctx context.Context, track SampleWriter, fps, kbps int) error 
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	syncInputDesktop()
 	procSetProcessDPIAware.Call()
 	hr, _, _ := procCoInitializeEx.Call(0, 0)
 	if e := checkHR("CoInitializeEx", hr); e != nil {

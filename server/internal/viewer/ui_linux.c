@@ -76,6 +76,23 @@ typedef struct {
 static LinuxViewerState g_state;
 static pthread_t g_decode_thread;
 static int g_decode_started = 0;
+static uint8_t *g_icon_rgba = NULL;
+static int g_icon_w = 0;
+static int g_icon_h = 0;
+
+void xdesk_linux_set_icon(const uint8_t *rgba, int w, int h) {
+    free(g_icon_rgba);
+    g_icon_rgba = NULL;
+    g_icon_w = 0;
+    g_icon_h = 0;
+    if (!rgba || w <= 0 || h <= 0) return;
+    size_t sz = (size_t)w * (size_t)h * 4;
+    g_icon_rgba = (uint8_t *)malloc(sz);
+    if (!g_icon_rgba) return;
+    memcpy(g_icon_rgba, rgba, sz);
+    g_icon_w = w;
+    g_icon_h = h;
+}
 
 static uint16_t sdlScancodeToWindowsVK(SDL_Scancode sc) {
     if (sc >= SDL_SCANCODE_A && sc <= SDL_SCANCODE_Z) {
@@ -473,6 +490,15 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         SDL_Quit();
         return;
     }
+    if (g_icon_rgba && g_icon_w > 0 && g_icon_h > 0) {
+        SDL_Surface *iconSurf = SDL_CreateRGBSurfaceWithFormatFrom(
+            g_icon_rgba, g_icon_w, g_icon_h, 32, g_icon_w * 4, SDL_PIXELFORMAT_RGBA32
+        );
+        if (iconSurf) {
+            SDL_SetWindowIcon(win, iconSurf);
+            SDL_FreeSurface(iconSurf);
+        }
+    }
 
     SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED);
     if (!ren) {
@@ -553,6 +579,11 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 pthread_mutex_lock(&g_state.mu);
                 g_state.running = 0;
                 pthread_mutex_unlock(&g_state.mu);
+            } else if (ev.type == SDL_DROPFILE) {
+                if (ev.drop.file) {
+                    xdeskLinuxOnDropFile(ev.drop.file);
+                    SDL_free(ev.drop.file);
+                }
             } else if (ev.type == SDL_WINDOWEVENT) {
                 if (ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
                     pthread_mutex_lock(&g_state.mu);
@@ -611,56 +642,59 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                     xdeskLinuxOnWheel(ev.wheel.y * 120);
                 }
             } else if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
-                if (ev.key.repeat) continue;
                 int down = (ev.type == SDL_KEYDOWN) ? 1 : 0;
+                int is_repeat = ev.key.repeat ? 1 : 0;
                 SDL_Keymod mod = SDL_GetModState();
                 int ctrl_alt = ((mod & KMOD_CTRL) && (mod & KMOD_ALT));
 
-                if (down && ev.key.keysym.scancode == SDL_SCANCODE_F11) {
-                    g_state.fullscreen = !g_state.fullscreen;
-                    SDL_SetWindowFullscreen(win, g_state.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
-                    needs_redraw = 1;
-                    continue;
-                }
-                if (down && ctrl_alt) {
-                    if (ev.key.keysym.scancode == SDL_SCANCODE_L) {
-                        cur_lock = !cur_lock;
-                        SDL_SetRelativeMouseMode(cur_lock ? SDL_TRUE : SDL_FALSE);
-                        continue;
-                    } else if (ev.key.keysym.scancode == SDL_SCANCODE_1) {
-                        xdeskLinuxOnPrefs((char *)"eco", 0);
-                        continue;
-                    } else if (ev.key.keysym.scancode == SDL_SCANCODE_2) {
-                        xdeskLinuxOnPrefs((char *)"balanced", 0);
-                        continue;
-                    } else if (ev.key.keysym.scancode == SDL_SCANCODE_3) {
-                        xdeskLinuxOnPrefs((char *)"original", 0);
-                        continue;
-                    } else if (ev.key.keysym.scancode == SDL_SCANCODE_M) {
-                        const char *modes[3] = {"auto", "turn", "ws-relay"};
-                        g_state.transport_idx = (g_state.transport_idx + 1) % 3;
-                        xdeskLinuxOnTransportMode((char *)modes[g_state.transport_idx]);
-                        continue;
-                    } else if (ev.key.keysym.scancode == SDL_SCANCODE_D) {
-                        xdeskLinuxNextDisplay();
-                        continue;
-                    } else if (ev.key.keysym.scancode == SDL_SCANCODE_A) {
-                        g_state.audio_enabled = !g_state.audio_enabled;
-                        xdeskLinuxOnAudio(g_state.audio_enabled);
+                if (!is_repeat) {
+                    if (down && ev.key.keysym.scancode == SDL_SCANCODE_F11) {
+                        g_state.fullscreen = !g_state.fullscreen;
+                        SDL_SetWindowFullscreen(win, g_state.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+                        needs_redraw = 1;
                         continue;
                     }
-                }
-                if (down && (mod & KMOD_CTRL) && ev.key.keysym.scancode == SDL_SCANCODE_V && g_state.clipboard_enabled) {
-                    if (SDL_HasClipboardText()) {
-                        char *txt = SDL_GetClipboardText();
-                        if (txt && txt[0]) {
-                            xdeskLinuxOnClipboard(txt);
+                    if (down && ctrl_alt) {
+                        if (ev.key.keysym.scancode == SDL_SCANCODE_L) {
+                            cur_lock = !cur_lock;
+                            SDL_SetRelativeMouseMode(cur_lock ? SDL_TRUE : SDL_FALSE);
+                            continue;
+                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_1) {
+                            xdeskLinuxOnPrefs((char *)"eco", 0);
+                            continue;
+                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_2) {
+                            xdeskLinuxOnPrefs((char *)"balanced", 0);
+                            continue;
+                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_3) {
+                            xdeskLinuxOnPrefs((char *)"original", 0);
+                            continue;
+                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_M) {
+                            const char *modes[3] = {"auto", "turn", "ws-relay"};
+                            g_state.transport_idx = (g_state.transport_idx + 1) % 3;
+                            xdeskLinuxOnTransportMode((char *)modes[g_state.transport_idx]);
+                            continue;
+                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_D) {
+                            xdeskLinuxNextDisplay();
+                            continue;
+                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_A) {
+                            g_state.audio_enabled = !g_state.audio_enabled;
+                            xdeskLinuxOnAudio(g_state.audio_enabled);
+                            continue;
                         }
-                        if (txt) SDL_free(txt);
+                    }
+                    if (down && (mod & KMOD_CTRL) && ev.key.keysym.scancode == SDL_SCANCODE_V && g_state.clipboard_enabled) {
+                        if (SDL_HasClipboardText()) {
+                            char *txt = SDL_GetClipboardText();
+                            if (txt && txt[0]) {
+                                xdeskLinuxOnClipboard(txt);
+                            }
+                            if (txt) SDL_free(txt);
+                        }
                     }
                 }
                 uint16_t vk = sdlScancodeToWindowsVK(ev.key.keysym.scancode);
-                if (vk > 0) {
+                int is_mod = (vk == 0x10 || vk == 0x11 || vk == 0x12 || vk == 0x5B || vk == 0x5C);
+                if (vk > 0 && (!is_repeat || (down && !is_mod))) {
                     xdeskLinuxOnKey((int)vk, down);
                 }
             }

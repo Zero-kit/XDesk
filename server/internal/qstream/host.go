@@ -119,7 +119,7 @@ func (hc *HostConn) WriteVideoFrameCodec(annexB []byte, codec byte, isIDR bool) 
 
 	if hc.curStream == nil || isIDR {
 		if hc.curStream != nil {
-			hc.curStream.CancelWrite(0)
+			_ = hc.curStream.Close()
 			hc.curStream = nil
 		}
 		s, err := hc.conn.OpenUniStream()

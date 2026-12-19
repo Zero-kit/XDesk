@@ -127,30 +127,49 @@ func (s *Session) sendCurrentPrefs() {
 }
 
 func (s *Session) mouseMoveLoop() {
-	t := time.NewTicker(8 * time.Millisecond)
-	defer t.Stop()
+	absTick := time.NewTicker(8 * time.Millisecond)
+	relTick := time.NewTicker(2 * time.Millisecond)
+	defer absTick.Stop()
+	defer relTick.Stop()
 	var pending bool
 	var latest [2]float64
-	var lastSent time.Time
+	var lastAbsSent time.Time
+	var lastRelSent time.Time
+	flushRel := func() {
+		s.mouseRelMu.Lock()
+		dx, dy := s.mouseRelDX, s.mouseRelDY
+		s.mouseRelDX, s.mouseRelDY = 0, 0
+		s.mouseRelMu.Unlock()
+		if dx != 0 || dy != 0 {
+			lastRelSent = time.Now()
+			s.sendInputPacket(map[string]any{"t": "mr", "dx": dx, "dy": dy})
+		}
+	}
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case pt := <-s.mouseAbsCh:
-			if time.Since(lastSent) >= 8*time.Millisecond {
-				lastSent = time.Now()
+			if time.Since(lastAbsSent) >= 8*time.Millisecond {
+				lastAbsSent = time.Now()
 				pending = false
 				s.sendInputPacket(map[string]any{"t": "ma", "x": pt[0], "y": pt[1]})
 			} else {
 				latest = pt
 				pending = true
 			}
-		case <-t.C:
+		case <-absTick.C:
 			if pending {
 				pending = false
-				lastSent = time.Now()
+				lastAbsSent = time.Now()
 				s.sendInputPacket(map[string]any{"t": "ma", "x": latest[0], "y": latest[1]})
 			}
+		case <-s.mouseRelCh:
+			if time.Since(lastRelSent) >= 2*time.Millisecond {
+				flushRel()
+			}
+		case <-relTick.C:
+			flushRel()
 		}
 	}
 }
@@ -179,7 +198,14 @@ func (s *Session) SendMouseRel(dx, dy int) {
 	if dx == 0 && dy == 0 {
 		return
 	}
-	s.sendInputPacket(map[string]any{"t": "mr", "dx": dx, "dy": dy})
+	s.mouseRelMu.Lock()
+	s.mouseRelDX += dx
+	s.mouseRelDY += dy
+	s.mouseRelMu.Unlock()
+	select {
+	case s.mouseRelCh <- struct{}{}:
+	default:
+	}
 }
 
 func (s *Session) SendMouseButton(btn int, down bool, nx, ny float64) {

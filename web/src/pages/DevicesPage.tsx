@@ -4,6 +4,7 @@ import { deleteDevice, Device, updateDevice, wakeDevice } from "../lib/api";
 import { ClientMode } from "../lib/platform";
 import { compareSemver } from "../lib/updater";
 import { AuditLogsModal } from "../components/devices/AuditLogsModal";
+import { Button } from "../components/ui";
 
 interface DevicesPageProps {
   mode: ClientMode;
@@ -201,14 +202,10 @@ export function DevicesPage({
               </div>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => setAuditOpen(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
-          >
+          <Button variant="secondary" size="sm" onClick={() => setAuditOpen(true)}>
             <ClipboardList className="w-3.5 h-3.5" />
             <span>审计日志</span>
-          </button>
+          </Button>
         </div>
       )}
       {devices.length === 0 ? (
@@ -413,20 +410,12 @@ export function DevicesPage({
                         className="px-2 py-1 rounded border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface"
                       />
                       <div className="flex justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setEditingMetaId(null)}
-                          className="px-2 py-0.5 rounded border border-light-border dark:border-dark-border text-light-muted-text"
-                        >
+                        <Button variant="secondary" size="xs" onClick={() => setEditingMetaId(null)}>
                           取消
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleMetaSubmit(d.id)}
-                          className="px-2 py-0.5 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary"
-                        >
+                        </Button>
+                        <Button variant="primary" size="xs" onClick={() => void handleMetaSubmit(d.id)}>
                           保存
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   ) : (d.group_name || d.notes) ? (
@@ -453,13 +442,9 @@ export function DevicesPage({
 
                 <footer className="pt-4 border-t border-light-border dark:border-dark-border">
                   {canConnect ? (
-                    <button
-                      type="button"
-                      onClick={() => onConnect(d)}
-                      className="w-full inline-flex items-center justify-center px-4 py-2 rounded bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[13px] font-medium hover:opacity-90 active:scale-[0.98] transition-all"
-                    >
+                    <Button variant="primary" size="md" className="w-full" onClick={() => onConnect(d)}>
                       {mode === "web" ? "网页直连" : "连接"}
-                    </button>
+                    </Button>
                   ) : !d.online && !blockSelfConnect && d.mac_address && onlineCount > 0 ? (
                     <div className="flex items-center gap-2">
                       <span className="flex-1 truncate text-[12px] text-light-muted-text dark:text-dark-muted-text">
@@ -468,23 +453,20 @@ export function DevicesPage({
                             ? `离线 · ${formatLastSeen(d.last_seen_at)}`
                             : "设备离线")}
                       </span>
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="shrink-0"
                         disabled={wakingId === d.id}
                         onClick={() => void handleWake(d.id)}
                         title={`通过同局域网在线设备向 ${d.mac_address} 发送 Wake-on-LAN 唤醒包`}
-                        className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-light-border dark:border-dark-border text-[12px] font-medium text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle active:scale-[0.98] disabled:opacity-60"
                       >
                         <Power className="w-3.5 h-3.5" />
                         {wakingId === d.id ? "唤醒中..." : "唤醒开机"}
-                      </button>
+                      </Button>
                     </div>
                   ) : (
-                    <button
-                      type="button"
-                      disabled
-                      className="w-full inline-flex items-center justify-center px-4 py-2 rounded border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text text-[13px] font-medium opacity-70 cursor-not-allowed"
-                    >
+                    <Button variant="secondary" size="md" className="w-full" disabled>
                       {blockSelfConnect
                         ? "当前本机（不可自连）"
                         : !d.online
@@ -492,7 +474,7 @@ export function DevicesPage({
                             ? `离线 · ${formatLastSeen(d.last_seen_at)}`
                             : "设备离线"
                           : "该设备禁止被控"}
-                    </button>
+                    </Button>
                   )}
                 </footer>
               </article>

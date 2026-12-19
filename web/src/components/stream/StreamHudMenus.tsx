@@ -179,3 +179,53 @@ export function DisplaysMenu({
     </div>
   );
 }
+
+const POWER_ITEMS = [
+  { action: "lock", label: "锁屏", hint: "锁定远端桌面", danger: false },
+  { action: "sleep", label: "睡眠", hint: "进入低功耗休眠", danger: false },
+  { action: "restart", label: "重启…", hint: "需要二次确认", danger: true },
+  { action: "shutdown", label: "关机…", hint: "需要二次确认", danger: true },
+] as const;
+
+interface PowerMenuProps {
+  menuRef: RefObject<HTMLDivElement>;
+  pos: { top: number; left: number };
+  onPowerAction: (action: "lock" | "sleep" | "restart" | "shutdown") => void;
+  onClose: () => void;
+}
+
+export function PowerMenu({ menuRef, pos, onPowerAction, onClose }: PowerMenuProps) {
+  return (
+    <div
+      ref={menuRef}
+      role="menu"
+      style={{ top: pos.top, left: pos.left }}
+      onClick={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      onMouseUp={(e) => e.stopPropagation()}
+      onMouseMove={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+      className="fixed z-30 min-w-[170px] py-1 rounded-lg bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md border border-light-border dark:border-dark-border shadow-lg pointer-events-auto cursor-default animate-modal-enter"
+    >
+      {POWER_ITEMS.map((item) => (
+        <button
+          key={item.action}
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onPowerAction(item.action);
+            onClose();
+          }}
+          className={`w-full px-3 py-1.5 flex items-center justify-between gap-4 text-left text-[12px] hover:bg-light-border/60 dark:hover:bg-dark-border/60 transition-colors ${
+            item.danger
+              ? "text-error-text dark:text-hud-danger font-medium"
+              : "text-light-on-surface dark:text-dark-on-surface"
+          }`}
+        >
+          <span>{item.label}</span>
+          <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{item.hint}</span>
+        </button>
+      ))}
+    </div>
+  );
+}

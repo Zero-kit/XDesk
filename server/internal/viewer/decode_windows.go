@@ -110,7 +110,7 @@ func newWinRenderer(hwnd uintptr, sess *Session, initW, initH uint32) *winRender
 	r := &winRenderer{
 		hwnd:        hwnd,
 		sess:        sess,
-		frameCh:     make(chan encodedFrame, 8),
+		frameCh:     make(chan encodedFrame, 3),
 		stopCh:      make(chan struct{}),
 		doneCh:      make(chan struct{}),
 		wantW:       initW,
@@ -744,8 +744,12 @@ func (r *winRenderer) presentSample(sample *comObj) {
 	// Map Y plane (D3D11_MAP_WRITE_DISCARD = 4)
 	if int32(r.dc.call(14, r.swTexY, uint32(0), uint32(4), uint32(0), unsafe.Pointer(&mp))) >= 0 && mp.Data != nil {
 		dst := unsafe.Slice(mp.Data, uint64(mp.RowPitch)*uint64(h))
-		for row := uint32(0); row < h; row++ {
-			copy(dst[row*mp.RowPitch:row*mp.RowPitch+w], src[row*w:(row+1)*w])
+		if mp.RowPitch == w {
+			copy(dst[:uint64(w)*uint64(h)], src[:uint64(w)*uint64(h)])
+		} else {
+			for row := uint32(0); row < h; row++ {
+				copy(dst[row*mp.RowPitch:row*mp.RowPitch+w], src[row*w:(row+1)*w])
+			}
 		}
 		r.dc.call(15, r.swTexY, uint32(0))
 	}
@@ -754,8 +758,12 @@ func (r *winRenderer) presentSample(sample *comObj) {
 	uvOff := w * h
 	if int32(r.dc.call(14, r.swTexUV, uint32(0), uint32(4), uint32(0), unsafe.Pointer(&mp))) >= 0 && mp.Data != nil {
 		dst := unsafe.Slice(mp.Data, uint64(mp.RowPitch)*uint64(uvH))
-		for row := uint32(0); row < uvH; row++ {
-			copy(dst[row*mp.RowPitch:row*mp.RowPitch+w], src[uvOff+row*w:uvOff+(row+1)*w])
+		if mp.RowPitch == w {
+			copy(dst[:uint64(w)*uint64(uvH)], src[uvOff:uvOff+w*uvH])
+		} else {
+			for row := uint32(0); row < uvH; row++ {
+				copy(dst[row*mp.RowPitch:row*mp.RowPitch+w], src[uvOff+row*w:uvOff+(row+1)*w])
+			}
 		}
 		r.dc.call(15, r.swTexUV, uint32(0))
 	}

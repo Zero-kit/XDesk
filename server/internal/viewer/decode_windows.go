@@ -301,7 +301,12 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 		r.releaseMFT()
 		r.awaitingIDR = true
 		if r.sess != nil {
-			r.sess.RequestKeyframe()
+			if f.isHEVC && r.presentedCount == 0 && r.decodeErrCount >= 2 {
+				log.Printf("[viewer/win] HEVC decode failed before first frame; falling back to H.264")
+				r.sess.PreferH264()
+			} else {
+				r.sess.RequestKeyframe()
+			}
 		}
 		return
 	}

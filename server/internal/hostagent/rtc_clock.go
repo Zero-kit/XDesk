@@ -2,6 +2,7 @@ package hostagent
 
 import (
 	"context"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -128,7 +129,7 @@ func newRTCWriter(ctx context.Context, audio bool, useHEVC bool) (*rtcWriter, er
 		mime = webrtc.MimeTypeH265
 		payloader = &h265Payloader{}
 	}
-	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: mime}, id, "xdesk-stream")
+	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: mime, ClockRate: rate}, id, "xdesk-stream")
 	if err != nil {
 		return nil, err
 	}
@@ -154,11 +155,16 @@ func (w *rtcWriter) PreferHEVC() bool {
 	return w.preferHEVC
 }
 
+func (w *rtcWriter) IsLockedHEVC() bool {
+	return w.isHEVC
+}
+
 func (w *rtcWriter) SetActiveCodec(hevc bool) {
 	w.activeHEVC.Store(hevc)
 }
 
 func (w *rtcWriter) paceLoop() {
+	loggedErr := false
 	for {
 		select {
 		case <-w.ctx.Done():
@@ -168,18 +174,24 @@ func (w *rtcWriter) paceLoop() {
 			// Pace large video bursts (e.g. 150-400 packet IDR frames) asynchronously
 			// so UDP socket buffers don't overflow without blocking the encoder thread.
 			pace := len(packets) > 20
+			wrote := false
 			for i, pkt := range packets {
 				if w.ctx.Err() != nil {
 					return
 				}
 				if err := w.WriteRTP(pkt); err != nil {
+					if !loggedErr {
+						loggedErr = true
+						log.Printf("[rtc] WriteRTP failed (hevc=%v): %v", w.isHEVC, err)
+					}
 					break
 				}
+				wrote = true
 				if pace && (i+1)%16 == 0 && i+1 < len(packets) {
 					time.Sleep(120 * time.Microsecond)
 				}
 			}
-			if len(packets) > 0 && w.sent != nil {
+			if wrote && w.sent != nil {
 				w.sent.Add(1)
 			}
 		}

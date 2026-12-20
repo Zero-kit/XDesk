@@ -68,6 +68,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [metricsExpanded, setMetricsExpanded] = useState(false);
   const [audioHint, setAudioHint] = useState("");
   const [audioOn, setAudioOn] = useState(prefs.defaultAudioOn);
+  const autoplayMutedRef = useRef(false);
   const [applied, setApplied] = useState<{
     quality: ControllerPreferences["quality"] | null;
     fps: number;
@@ -484,6 +485,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     setConnError,
     setAudioHint,
     setAudioOn,
+    onAutoplayAudioBlocked: () => {
+      autoplayMutedRef.current = true;
+      showToast("浏览器拦截了自动发声，点击画面即可恢复声音", 3500);
+    },
     setStats: handleRelayStats,
     resetReportedState,
     presented,
@@ -521,7 +526,27 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     captureStageScreenshot(src, w, h, videoRotationRef.current, device.name, showToast);
   };
 
+  const unlockAutoplayAudio = () => {
+    if (!autoplayMutedRef.current) return;
+    autoplayMutedRef.current = false;
+    setAudioHint("");
+    if (transportModeRef.current === "ws-relay") {
+      if (!wsRelayRef.current?.unlockAudio()) return;
+    } else if (videoRef.current) {
+      const video = videoRef.current;
+      video.muted = false;
+      void video.play().catch(() => {
+        if (video !== videoRef.current || transportModeRef.current !== "p2p") return;
+        video.muted = true;
+        setAudioOn(false);
+        void video.play().catch(() => {});
+      });
+    }
+    setAudioOn(true);
+  };
+
   const handleToggleAudio = () => {
+    autoplayMutedRef.current = false;
     setAudioHint("");
     if (!audioOn) {
       if (transportModeRef.current === "ws-relay") {
@@ -591,6 +616,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       onClick={requestLockIfNeeded}
       onMouseMove={handleMouseMove}
       onMouseDown={(e) => {
+        unlockAutoplayAudio();
         if (e.button === 3 || e.button === 4) e.preventDefault();
         handleMouseButton(e, true);
       }}
@@ -602,7 +628,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         if (e.button === 3 || e.button === 4) e.preventDefault();
       }}
       onWheel={handleWheel}
-      onTouchStart={handleTouchStart}
+      onTouchStart={(e) => {
+        unlockAutoplayAudio();
+        handleTouchStart(e);
+      }}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchCancel}

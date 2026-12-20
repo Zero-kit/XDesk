@@ -25,7 +25,7 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-const Version = "0.3.16"
+const Version = "0.3.17"
 
 type Config struct {
 	ServerURL            string

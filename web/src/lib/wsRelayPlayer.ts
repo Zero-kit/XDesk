@@ -243,7 +243,12 @@ function ensureDecoder(codec) {
         else setTimeout(paintFrame, 0);
       }
     },
-    error: () => { gotKeyframe = false; }
+    error: () => {
+      gotKeyframe = false;
+      if (configuredCodec.startsWith("hvc1.")) {
+        self.postMessage({ type: "hevc.failed" });
+      }
+    }
   });
   dec.configure({ codec, optimizeForLatency: true, hardwareAcceleration: "prefer-hardware" });
   decoder = dec;
@@ -543,6 +548,8 @@ export class WSRelayPlayer {
             }
           } else if (m.type === "keyframe.req") {
             this.sendCtrl(JSON.stringify({ type: "keyframe.req" }));
+          } else if (m.type === "hevc.failed") {
+            this.sendCtrl(JSON.stringify({ type: "stream.prefs", ws_hevc: false }));
           } else if (m.type === "unsupported" && !this.unsupportedNotified) {
             this.unsupportedNotified = true;
             const msg = !window.isSecureContext
@@ -559,6 +566,8 @@ export class WSRelayPlayer {
         // fall back to main-thread WebGL2 / 2D rendering
       }
     }
+
+    if (transferredCanvases.has(canvas)) return;
 
     try {
       const gl = canvas.getContext("webgl2", {

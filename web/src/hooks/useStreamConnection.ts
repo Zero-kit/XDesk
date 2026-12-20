@@ -38,6 +38,7 @@ interface UseStreamConnectionParams {
   setConnError: (s: string) => void;
   setAudioHint: (s: string) => void;
   setAudioOn: (v: boolean) => void;
+  onAutoplayAudioBlocked?: () => void;
   setStats: (s: StreamStats) => void;
   resetReportedState: () => void;
   presented: () => void;
@@ -88,6 +89,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       onAudioBlocked: (message) => {
         p.setAudioHint(message);
         p.setAudioOn(false);
+        if (message === "点击开启声音") p.onAutoplayAudioBlocked?.();
       },
       onPacket: (bytes, video) => {
         if (p.watchRef.current !== relayWatch) return;
@@ -268,6 +270,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
             p.setAudioHint("点击开启声音");
             p.videoRef.current.muted = true;
             p.setAudioOn(false);
+            p.onAutoplayAudioBlocked?.();
             void p.videoRef.current.play().catch(() => {});
           }
         });

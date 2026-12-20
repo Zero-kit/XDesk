@@ -2,10 +2,14 @@ package relay
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base64"
 	"fmt"
 	"log"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -132,7 +136,24 @@ func Start(addr, publicIP, realm string, minPort, maxPort uint16, credsFn func()
 		LoggerFactory: logging.NewDefaultLoggerFactory(),
 		AuthHandler: func(username, rlm string, srcAddr net.Addr) ([]byte, bool) {
 			u, p := credsFn()
-			if u == "" || username != u {
+			if u == "" || p == "" {
+				return nil, false
+			}
+			// Support RFC 8489 time-limited HMAC-SHA1 credentials (<unix_expiry>:<baseUser>)
+			// while keeping legacy static credentials accepted for older clients.
+			if idx := strings.IndexByte(username, ':'); idx > 0 {
+				expStr, base := username[:idx], username[idx+1:]
+				if base != u {
+					return nil, false
+				}
+				exp, err := strconv.ParseInt(expStr, 10, 64)
+				if err != nil || time.Now().Unix() > exp {
+					return nil, false
+				}
+				pass := computeTURNHMAC(p, username)
+				return turn.GenerateAuthKey(username, rlm, pass), true
+			}
+			if username != u {
 				return nil, false
 			}
 			return turn.GenerateAuthKey(u, rlm, p), true
@@ -322,4 +343,20 @@ func allowTURNPeerIP(_ net.Addr, peerIP net.IP) bool {
 		}
 	}
 	return true
+}
+
+func computeTURNHMAC(secret, username string) string {
+	mac := hmac.New(sha1.New, []byte(secret))
+	_, _ = mac.Write([]byte(username))
+	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// IssueTempCredentials creates a time-limited RFC 8489 TURN REST credential pair.
+func IssueTempCredentials(baseUser, secret string, ttl time.Duration) (username, password string) {
+	if ttl <= 0 {
+		ttl = 12 * time.Hour
+	}
+	username = fmt.Sprintf("%d:%s", time.Now().Add(ttl).Unix(), baseUser)
+	password = computeTURNHMAC(secret, username)
+	return username, password
 }

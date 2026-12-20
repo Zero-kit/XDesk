@@ -25,7 +25,7 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-const Version = "0.3.15"
+const Version = "0.3.16"
 
 type Config struct {
 	ServerURL            string
@@ -55,6 +55,8 @@ type signalingEnvelope struct {
 	LANIP       string          `json:"lan_ip,omitempty"`
 	MACAddress  string          `json:"mac_address,omitempty"`
 	Version     string          `json:"version,omitempty"`
+	CPUPercent  int             `json:"cpu_percent,omitempty"`
+	MemPercent  int             `json:"mem_percent,omitempty"`
 	Payload     json.RawMessage `json:"payload,omitempty"`
 }
 
@@ -92,6 +94,7 @@ type peerSession struct {
 	abr               *hostABR
 	remoteCursor      bool
 	chroma444         bool
+	wsHEVC            bool
 	lastKey           time.Time
 	lastRestart       time.Time
 	background        bool
@@ -151,10 +154,12 @@ type Agent struct {
 	lastICEFetch time.Time
 	wsMu         sync.Mutex
 	ws         *websocket.Conn
-	peersMu    sync.Mutex
-	peers      map[string]*peerSlot
-	hadPeer    bool
-	mute       localMute
+	peersMu       sync.Mutex
+	peers         map[string]*peerSlot
+	hadPeer       bool
+	mute          localMute
+	privacyActive atomic.Bool
+	previewBusy   atomic.Bool
 }
 
 func NewAgent(cfg Config) *Agent {
@@ -451,12 +456,15 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 			case <-hbCtx.Done():
 				return
 			case <-t.C:
+				cpuPct, memPct := CollectSystemMetrics()
 				a.sendWS(signalingEnvelope{
 					Type:        "device.heartbeat",
 					Resolution:  screenResolution(),
 					RefreshRate: PrimaryRefreshRate(),
 					LANIP:       localLANIP(),
 					Version:     Version,
+					CPUPercent:  cpuPct,
+					MemPercent:  memPct,
 				})
 			}
 		}
@@ -474,6 +482,9 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 		switch env.Type {
 		case "ws.ready":
 			log.Printf("[host] signaling ready, waiting for controller connections")
+			go func() { _, _ = CollectSystemMetrics() }()
+		case "device.preview.req":
+			go a.handlePreviewRequest(ctx)
 		case "rtc.offer", "quic.offer", "relay.request":
 			if env.From == "" || env.SessionID == "" {
 				continue
@@ -676,6 +687,9 @@ func (a *Agent) switchDisplay(ps *peerSession, displayID uint32) {
 	}
 	if qw, ok := ps.videoTrack.(*quicSampleWriter); ok {
 		qw.forceH264.Store(ps.targetCodec == codecH264)
+	}
+	if ww, ok := ps.videoTrack.(*wsSampleWriter); ok {
+		ww.preferHEVC.Store(ps.wsHEVC && ps.targetCodec != codecH264)
 	}
 	// A recovery attempt must not rejoin the encoder it is trying to replace.
 	if runtime.GOOS == "windows" && time.Since(ps.lastRestart) > 10*time.Second && os.Getenv("XDESK_DISABLE_SHARED_GPU") != "1" {

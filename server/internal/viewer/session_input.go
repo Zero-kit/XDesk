@@ -176,6 +176,15 @@ func (s *Session) SendKey(vk uint16, down bool) {
 	s.sendControlPacket(map[string]any{"type": "key", "vk": vk, "down": down})
 }
 
+// SendGamepadState forwards an XUSB-compatible controller report as a compact 14-byte binary frame.
+func (s *Session) SendGamepadState(index int, buttons uint16, lt, rt uint8, lx, ly, rx, ry int16) {
+	if index < 0 || index > 3 || !s.connected.Load() {
+		return
+	}
+	pkt := stream.EncodeGamepad(index, buttons, lt, rt, lx, ly, rx, ry)
+	s.sendInputBinary(pkt[:])
+}
+
 func (s *Session) CycleDisplay() bool {
 	id := s.nextDisplay.Load()
 	return id != 0 && s.sendControlPacket(map[string]any{"type": "display.select", "display_id": id})

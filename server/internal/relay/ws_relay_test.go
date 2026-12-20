@@ -43,21 +43,23 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 	defer ts.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/relay"
+	hdrA := http.Header{"Authorization": {"Bearer " + tokA}}
+	hdrB := http.Header{"Authorization": {"Bearer " + tokB}}
 
-	hostConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?token="+tokA+"&session_id=rel_1&role=host", nil)
+	hostConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?session_id=rel_1&role=host", hdrA)
 	if err != nil {
 		t.Fatalf("host dial: %v", err)
 	}
 	defer hostConn.Close()
 
-	ctrlConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?token="+tokA+"&session_id=rel_1&role=controller", nil)
+	ctrlConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?session_id=rel_1&role=controller", hdrA)
 	if err != nil {
 		t.Fatalf("controller dial: %v", err)
 	}
 	defer ctrlConn.Close()
 
 	// Cross-user connection with same session_id goes to separate user namespace and cannot steal usr_a's session.
-	otherConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?token="+tokB+"&session_id=rel_1&role=controller", nil)
+	otherConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?session_id=rel_1&role=controller", hdrB)
 	if err != nil {
 		t.Fatalf("other user dial: %v", err)
 	}
@@ -90,7 +92,7 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 		t.Fatalf("unexpected relayed input: mt=%d got=%v", mt2, got2)
 	}
 
-	replacement, _, err := websocket.DefaultDialer.Dial(wsURL+"?token="+tokA+"&session_id=rel_1&role=controller", nil)
+	replacement, _, err := websocket.DefaultDialer.Dial(wsURL+"?session_id=rel_1&role=controller", hdrA)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-import { fetchWSTicket, getStoredToken } from "./api";
+import { fetchWSTicket } from "./api";
 import { getWsBaseUrl } from "./platform";
 import { WSRelayAudioOutput } from "./wsRelayAudio";
 import {
@@ -192,8 +192,19 @@ export class WSRelayPlayer {
     return this.sendPacket(0x03, jsonText);
   }
 
-  sendInput(jsonText: string): void {
-    void this.sendPacket(0x04, jsonText);
+  sendInputBinary(payload: Uint8Array): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || payload.byteLength === 0) return;
+    const total = 1 + payload.byteLength;
+    if (total <= this.sendBuf.length) {
+      this.sendBuf[0] = 0x04;
+      this.sendBuf.set(payload, 1);
+      this.ws.send(this.sendBuf.subarray(0, total));
+    } else {
+      const pkt = new Uint8Array(total);
+      pkt[0] = 0x04;
+      pkt.set(payload, 1);
+      this.ws.send(pkt);
+    }
   }
 
   close(): void {
@@ -248,18 +259,21 @@ export class WSRelayPlayer {
   }
 
   private async openSocket(): Promise<void> {
-    let authParam = "";
+    let ticket = "";
     try {
-      const { ticket } = await fetchWSTicket();
-      if (ticket) authParam = `ticket=${encodeURIComponent(ticket)}`;
+      const res = await fetchWSTicket();
+      ticket = res.ticket || "";
     } catch {
-      // fall back to legacy token query for older servers
+      ticket = "";
     }
     if (this.closed) return;
-    if (!authParam) {
-      authParam = `token=${encodeURIComponent(getStoredToken())}`;
+    if (!ticket) {
+      this.opts.onError?.("无法获取中继连接票据，请检查登录状态");
+      this.close();
+      this.opts.onClose?.();
+      return;
     }
-    const url = `${getWsBaseUrl()}/ws/relay?${authParam}&session_id=${encodeURIComponent(this.opts.sessionId)}&role=controller`;
+    const url = `${getWsBaseUrl()}/ws/relay?ticket=${encodeURIComponent(ticket)}&session_id=${encodeURIComponent(this.opts.sessionId)}&role=controller`;
     const ws = new WebSocket(url);
     ws.binaryType = "arraybuffer";
     this.ws = ws;

@@ -49,6 +49,10 @@ export interface StreamControlPacket {
   width?: number;
   height?: number;
   restored?: boolean;
+  i?: number;
+  large?: number;
+  small?: number;
+  message?: string;
   entries?: Array<{ name: string; path: string; is_dir: boolean; size: number; mod_time: number }>;
 }
 
@@ -251,6 +255,34 @@ export async function dispatchControlMessage(
       ctx.onFSOpResult?.(pkt);
     } else if (pkt.type === "system.power.ack") {
       ctx.showToast(pkt.ok ? `已执行远端电源操作：${pkt.action || ""}` : `电源操作失败：${pkt.error || ""}`, 3500);
+    } else if (pkt.type === "gp.rumble" && typeof pkt.i === "number") {
+      if (typeof navigator.getGamepads === "function") {
+        const gp = navigator.getGamepads()[pkt.i] as (Gamepad & {
+          vibrationActuator?: {
+            playEffect?: (type: string, params: Record<string, number>) => Promise<unknown>;
+            reset?: () => Promise<unknown>;
+          };
+        }) | null;
+        const actuator = gp?.vibrationActuator;
+        if (actuator) {
+          const strong = Math.max(0, Math.min(1, (pkt.large || 0) / 255));
+          const weak = Math.max(0, Math.min(1, (pkt.small || 0) / 255));
+          if (strong === 0 && weak === 0) {
+            void actuator.reset?.().catch(() => {});
+          } else {
+            void actuator
+              .playEffect?.("dual-rumble", {
+                startDelay: 0,
+                duration: 500,
+                strongMagnitude: strong,
+                weakMagnitude: weak,
+              })
+              .catch(() => {});
+          }
+        }
+      }
+    } else if (pkt.type === "gp.notice" && pkt.message) {
+      ctx.showToast(pkt.message, 5000);
     } else if (pkt.type === "cursor.state" && typeof pkt.locked === "boolean") {
       ctx.setRemoteCursorLocked(pkt.locked);
       ctx.remoteCursorLockedRef.current = pkt.locked;

@@ -10,14 +10,13 @@ import (
 // Callbacks capture the attempt that installed them. A timer or a dial from
 // an old signaling socket must never take ownership of its replacement.
 type attempt struct {
-	watch       videoWatch
-	id, token   string
-	decided     atomic.Bool
-	legacyAudio atomic.Bool
-	rtcOnce     sync.Once
-	offerMu     sync.Mutex
-	offerSent   bool
-	localICE    []signalingMsg
+	watch     videoWatch
+	id, token string
+	decided   atomic.Bool
+	rtcOnce   sync.Once
+	offerMu   sync.Mutex
+	offerSent bool
+	localICE  []signalingMsg
 }
 
 func newAttempt() *attempt {
@@ -47,8 +46,6 @@ func (s *Session) reconnectAttempt(a *attempt, msg string) {
 		s.cb.OnStatus(msg)
 	}
 }
-
-func supportsQUICAudio(want, negotiated bool) bool { return !want || negotiated }
 
 // Candidate callbacks can run before SetLocalDescription returns.
 func (a *attempt) sendRTC(msg signalingMsg, send func(signalingMsg)) {

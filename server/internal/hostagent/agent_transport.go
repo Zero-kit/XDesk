@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -305,13 +306,13 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	wsBase := strings.Replace(a.cfg.ServerURL, "https://", "wss://", 1)
 	wsBase = strings.Replace(wsBase, "http://", "ws://", 1)
 	relayURL := fmt.Sprintf(
-		"%s/ws/relay?token=%s&session_id=%s&role=host",
+		"%s/ws/relay?session_id=%s&role=host",
 		wsBase,
-		url.QueryEscape(a.token),
 		url.QueryEscape(env.SessionID),
 	)
+	hdr := http.Header{"Authorization": {"Bearer " + a.token}}
 
-	conn, _, err := websocket.DefaultDialer.DialContext(rootCtx, relayURL, nil)
+	conn, _, err := websocket.DefaultDialer.DialContext(rootCtx, relayURL, hdr)
 	if err != nil {
 		log.Printf("[ws-relay] host dial failed: %v", err)
 		return

@@ -268,19 +268,6 @@ func TestReconnectRejectsOldCallbacks(t *testing.T) {
 	}
 }
 
-func TestQUICAudioNegotiation(t *testing.T) {
-	if supportsQUICAudio(true, false) || !supportsQUICAudio(false, false) || !supportsQUICAudio(true, true) {
-		t.Fatal("incorrect audio negotiation")
-	}
-	s := NewSession(Config{AudioEnabled: false}, Callbacks{OnPCM: func([]int16) {}})
-	s.attempt.Load().legacyAudio.Store(true)
-	s.transportMode = "quic"
-	s.SetAudio(true)
-	if len(s.reconnectCh) != 1 {
-		t.Fatal("enabling audio on legacy QUIC must renegotiate")
-	}
-}
-
 func TestOfferPrecedesLocalICE(t *testing.T) {
 	a := newAttempt()
 	var sent []string

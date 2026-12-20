@@ -1,4 +1,5 @@
 import { Dispatch, MouseEvent as ReactMouseEvent, MutableRefObject, SetStateAction, useEffect, useRef, WheelEvent as ReactWheelEvent } from "react";
+import { encodeGamepad, encodeMouseAbs, encodeMouseRel, encodeMouseWheel } from "../lib/inputBinary";
 import { domCodeToWindowsVK } from "../lib/keycodes";
 import { ClientMode, invokeTauri } from "../lib/platform";
 import { ControllerPreferences, SmartMouseMode } from "../lib/prefs";
@@ -26,7 +27,7 @@ interface UseStreamInputOptions {
   pendingClipRef: MutableRefObject<string>;
   lastSyncedClipRef: MutableRefObject<string>;
   sendCtrl: (jsonText: string) => boolean;
-  sendInputRt: (jsonText: string) => boolean;
+  sendInputRt: (payload: Uint8Array) => boolean;
   receiveClipboard: (text: string) => Promise<void>;
   sendClipboardImageFile: (file: Blob) => Promise<void>;
   setHudCollapsed: Dispatch<SetStateAction<boolean>>;
@@ -367,18 +368,26 @@ export function useStreamInput({
     };
   }, [connState, pointerLocked, autoClip, prefs.cmdCtrlSwap, prefs.keyboardLock]);
 
-  // Poll connected Gamepads at ~60Hz and forward compact Xbox 360 reports over input-rt
+  // Poll connected Gamepads at ~125Hz and forward compact 14-byte binary XUSB reports over input-rt
   useEffect(() => {
     if (connState !== "connected" || typeof navigator.getGamepads !== "function") return;
     const prevHash = new Map<number, string>();
+    const activeSlots = new Set<number>();
     const toI16 = (v: number) => Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
     const toU8 = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
     const timer = window.setInterval(() => {
       const pads = navigator.getGamepads();
       if (!pads) return;
-      for (let i = 0; i < Math.min(4, pads.length); i++) {
+      for (let i = 0; i < 4; i++) {
         const gp = pads[i];
-        if (!gp || !gp.connected) continue;
+        if (!gp || !gp.connected) {
+          if (activeSlots.delete(i)) {
+            prevHash.delete(i);
+            sendInputRt(encodeGamepad(i, 0, 0, 0, 0, 0, 0, 0));
+          }
+          continue;
+        }
+        activeSlots.add(i);
         const b = gp.buttons;
         let mask = 0;
         if (b[12]?.pressed) mask |= 0x0001;
@@ -405,9 +414,9 @@ export function useStreamInput({
         const sig = `${mask},${lt},${rt},${lx},${ly},${rx},${ry}`;
         if (prevHash.get(i) === sig) continue;
         prevHash.set(i, sig);
-        sendInputRt(JSON.stringify({ t: "gp", i, b: mask, lt, rt, lx, ly, rx, ry }));
+        sendInputRt(encodeGamepad(i, mask, lt, rt, lx, ly, rx, ry));
       }
-    }, 16);
+    }, 8);
     return () => window.clearInterval(timer);
   }, [connState]);
 
@@ -485,12 +494,12 @@ export function useStreamInput({
 
       const aggMs = prefs.pollingAggregationMs;
       if (aggMs <= 0) {
-        sendInputRt(JSON.stringify({ t: "mr", dx: intDx, dy: intDy }));
+        sendInputRt(encodeMouseRel(intDx, intDy));
         return;
       }
       // Send the first delta immediately for crisp response, then coalesce rapid follow-ups.
       if (!relAccumRef.current.timer) {
-        sendInputRt(JSON.stringify({ t: "mr", dx: intDx, dy: intDy }));
+        sendInputRt(encodeMouseRel(intDx, intDy));
         relAccumRef.current.timer = window.setTimeout(() => {
           const dx = relAccumRef.current.dx;
           const dy = relAccumRef.current.dy;
@@ -498,7 +507,7 @@ export function useStreamInput({
           relAccumRef.current.dy = 0;
           relAccumRef.current.timer = 0;
           if (dx !== 0 || dy !== 0) {
-            sendInputRt(JSON.stringify({ t: "mr", dx, dy }));
+            sendInputRt(encodeMouseRel(dx, dy));
           }
         }, aggMs);
         return;
@@ -512,9 +521,7 @@ export function useStreamInput({
       if (!absMoveRef.current.raf) {
         absMoveRef.current.raf = window.requestAnimationFrame(() => {
           absMoveRef.current.raf = 0;
-          sendInputRt(
-            JSON.stringify({ t: "ma", x: absMoveRef.current.x, y: absMoveRef.current.y }),
-          );
+          sendInputRt(encodeMouseAbs(absMoveRef.current.x, absMoveRef.current.y));
         });
       }
     }
@@ -543,7 +550,7 @@ export function useStreamInput({
     if (e.deltaY === 0 && e.deltaX === 0) return;
     const dy = e.deltaY === 0 ? 0 : e.deltaY < 0 ? 120 : -120;
     const dx = e.deltaX === 0 ? 0 : e.deltaX > 0 ? 120 : -120;
-    sendInputRt(JSON.stringify({ t: "mw", d: dy, h: dx }));
+    sendInputRt(encodeMouseWheel(dx, dy));
   };
 
   return {

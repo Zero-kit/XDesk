@@ -122,14 +122,12 @@ type captureState struct {
 	Bitrate   int    `json:"bitrate_kbps,omitempty"`
 	Pipeline  string `json:"pipeline,omitempty"`
 	Rotation  int    `json:"degrees"`
-	BinFile   bool   `json:"bin_file,omitempty"`
 	Chroma444 bool   `json:"chroma_444,omitempty"`
 }
 
 func (a *Agent) sendCaptureState(ps *peerSession, state captureState) {
 	state.Type = "stream.state"
 	state.OS = runtime.GOOS
-	state.BinFile = true
 	if !state.Chroma444 && strings.Contains(strings.ToLower(state.Pipeline), "444") {
 		state.Chroma444 = true
 	}
@@ -212,6 +210,12 @@ func captureFPS(requested, hz int) int {
 }
 
 func (a *Agent) Run(ctx context.Context) error {
+	SetGamepadRumbleHandler(a.broadcastGamepadRumble)
+	SetGamepadNoticeHandler(a.broadcastGamepadNotice)
+	defer func() {
+		SetGamepadRumbleHandler(nil)
+		SetGamepadNoticeHandler(nil)
+	}()
 	if a.cfg.PrivacyScreen {
 		defer a.restoreOutput()
 	}
@@ -425,12 +429,12 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 	wsURL := strings.Replace(a.cfg.ServerURL, "https://", "wss://", 1)
 	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
 	wsURL += fmt.Sprintf(
-		"/ws?token=%s&role=host&device_id=%s",
-		url.QueryEscape(a.token),
+		"/ws?role=host&device_id=%s",
 		url.QueryEscape(a.cfg.DeviceID),
 	)
+	hdr := http.Header{"Authorization": {"Bearer " + a.token}}
 
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, wsURL, nil)
+	conn, _, err := websocket.DefaultDialer.DialContext(ctx, wsURL, hdr)
 	if err != nil {
 		return err
 	}
@@ -550,6 +554,47 @@ func (ps *peerSession) shutdown() {
 	}
 	if ps.quicClose != nil {
 		ps.quicClose()
+	}
+}
+
+func (a *Agent) broadcastGamepadRumble(index int, large, small uint8) {
+	payload, err := json.Marshal(map[string]any{
+		"type":  "gp.rumble",
+		"i":     index,
+		"large": large,
+		"small": small,
+	})
+	if err != nil {
+		return
+	}
+	a.broadcastCtrlJSON(payload)
+}
+
+func (a *Agent) broadcastGamepadNotice(msg string) {
+	if msg == "" {
+		return
+	}
+	payload, err := json.Marshal(map[string]any{
+		"type":    "gp.notice",
+		"message": msg,
+	})
+	if err != nil {
+		return
+	}
+	a.broadcastCtrlJSON(payload)
+}
+
+func (a *Agent) broadcastCtrlJSON(payload []byte) {
+	a.peersMu.Lock()
+	peers := make([]*peerSession, 0, len(a.peers))
+	for _, slot := range a.peers {
+		if slot != nil && slot.peer != nil {
+			peers = append(peers, slot.peer)
+		}
+	}
+	a.peersMu.Unlock()
+	for _, ps := range peers {
+		a.sendCtrlJSON(ps, payload)
 	}
 }
 

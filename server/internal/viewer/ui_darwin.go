@@ -4,7 +4,7 @@ package viewer
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework AudioToolbox -framework Cocoa -framework WebKit -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon
+#cgo LDFLAGS: -framework AudioToolbox -framework Cocoa -framework WebKit -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon -framework GameController -framework CoreHaptics
 #include <stdlib.h>
 #include "ui_darwin.h"
 */

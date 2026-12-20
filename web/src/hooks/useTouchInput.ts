@@ -1,10 +1,11 @@
 import { TouchEvent as ReactTouchEvent, useEffect, useRef } from "react";
+import { encodeMouseAbs, encodeMouseWheel } from "../lib/inputBinary";
 
 interface UseTouchInputOptions {
   connState: "connecting" | "connected" | "error";
   getNormalizedVideoPoint: (clientX: number, clientY: number) => { x: number; y: number };
   sendCtrl: (jsonText: string) => boolean;
-  sendInputRt: (jsonText: string) => boolean;
+  sendInputRt: (payload: Uint8Array) => boolean;
 }
 
 interface TouchState {
@@ -86,7 +87,7 @@ export function useTouchInput({
       st.scrollAccumY = 0;
 
       const norm = getNormalizedVideoPoint(pt.x, pt.y);
-      sendInputRt(JSON.stringify({ t: "ma", x: norm.x, y: norm.y }));
+      sendInputRt(encodeMouseAbs(norm.x, norm.y));
 
       st.longPressTimer = window.setTimeout(() => {
         if (stRef.current.mode === "pending" && stRef.current.fingerCount === 1) {
@@ -145,7 +146,7 @@ export function useTouchInput({
           wheelX = -steps * 120;
         }
         if (wheelY !== 0 || wheelX !== 0) {
-          sendInputRt(JSON.stringify({ t: "mw", d: wheelY, h: wheelX }));
+          sendInputRt(encodeMouseWheel(wheelX, wheelY));
         }
       }
       return;
@@ -162,7 +163,7 @@ export function useTouchInput({
     }
     if (st.mode === "drag") {
       const norm = getNormalizedVideoPoint(pt.x, pt.y);
-      sendInputRt(JSON.stringify({ t: "ma", x: norm.x, y: norm.y }));
+      sendInputRt(encodeMouseAbs(norm.x, norm.y));
     }
     st.lastX = pt.x;
     st.lastY = pt.y;

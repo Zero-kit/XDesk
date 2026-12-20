@@ -344,8 +344,7 @@ export class SignalingSocket {
   ) {}
 
   connect(): void {
-    const token = getStoredToken();
-    if (!token) return;
+    if (!getStoredToken()) return;
     this.closedByUser = false;
     const seq = ++this.connectSeq;
     void (async () => {
@@ -353,14 +352,25 @@ export class SignalingSocket {
       if (this.deviceId) qs.set("device_id", this.deviceId);
       try {
         const res = await fetchWSTicket();
-        if (res.ticket) qs.set("ticket", res.ticket);
-        else qs.set("token", token);
+        if (!res.ticket) {
+          this.scheduleReconnect();
+          return;
+        }
+        qs.set("ticket", res.ticket);
       } catch {
-        qs.set("token", token);
+        this.scheduleReconnect();
+        return;
       }
       if (this.closedByUser || seq !== this.connectSeq) return;
       this.openSocket(`${getWsBaseUrl()}/ws?${qs.toString()}`);
     })();
+  }
+
+  private scheduleReconnect(): void {
+    if (this.closedByUser) return;
+    const delay = Math.min(30000, 2500 * Math.pow(2, this.reconnectAttempt));
+    this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 4);
+    this.reconnectTimer = window.setTimeout(() => this.connect(), delay);
   }
 
   private openSocket(url: string): void {

@@ -139,24 +139,21 @@ func Start(addr, publicIP, realm string, minPort, maxPort uint16, credsFn func()
 			if u == "" || p == "" {
 				return nil, false
 			}
-			// Support RFC 8489 time-limited HMAC-SHA1 credentials (<unix_expiry>:<baseUser>)
-			// while keeping legacy static credentials accepted for older clients.
-			if idx := strings.IndexByte(username, ':'); idx > 0 {
-				expStr, base := username[:idx], username[idx+1:]
-				if base != u {
-					return nil, false
-				}
-				exp, err := strconv.ParseInt(expStr, 10, 64)
-				if err != nil || time.Now().Unix() > exp {
-					return nil, false
-				}
-				pass := computeTURNHMAC(p, username)
-				return turn.GenerateAuthKey(username, rlm, pass), true
-			}
-			if username != u {
+			// Enforce RFC 8489 time-limited HMAC-SHA1 credentials (<unix_expiry>:<baseUser>).
+			idx := strings.IndexByte(username, ':')
+			if idx <= 0 {
 				return nil, false
 			}
-			return turn.GenerateAuthKey(u, rlm, p), true
+			expStr, base := username[:idx], username[idx+1:]
+			if base != u {
+				return nil, false
+			}
+			exp, err := strconv.ParseInt(expStr, 10, 64)
+			if err != nil || time.Now().Unix() > exp {
+				return nil, false
+			}
+			pass := computeTURNHMAC(p, username)
+			return turn.GenerateAuthKey(username, rlm, pass), true
 		},
 		PacketConnConfigs: []turn.PacketConnConfig{
 			{

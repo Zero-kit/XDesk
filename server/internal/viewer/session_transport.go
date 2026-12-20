@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -66,12 +67,11 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		AuthToken  string   `json:"auth_token"`
 		Opus       bool     `json:"opus_datagrams"`
 	}
-	if json.Unmarshal(payload, &ans) != nil || len(ans.Endpoints) == 0 || ans.CertSHA256 == "" || ans.AuthToken != a.token || !supportsQUICAudio(s.audio.on(), ans.Opus) {
+	if json.Unmarshal(payload, &ans) != nil || len(ans.Endpoints) == 0 || ans.CertSHA256 == "" || ans.AuthToken != a.token || !ans.Opus {
 		s.fallbackToWebRTC(a)
 		return
 	}
 
-	a.legacyAudio.Store(!ans.Opus)
 	dialCtx, dialCancel := context.WithTimeout(s.ctx, 1200*time.Millisecond)
 	cc, err := qstream.DialHappyEyeballs(
 		dialCtx,
@@ -244,10 +244,11 @@ func (s *Session) startWSRelay(a *attempt) {
 
 	wsBase := strings.Replace(s.cfg.ServerURL, "https://", "wss://", 1)
 	wsBase = strings.Replace(wsBase, "http://", "ws://", 1)
-	relayURL := fmt.Sprintf("%s/ws/relay?token=%s&session_id=%s&role=controller",
-		wsBase, url.QueryEscape(s.cfg.Token), url.QueryEscape(a.id))
+	relayURL := fmt.Sprintf("%s/ws/relay?session_id=%s&role=controller",
+		wsBase, url.QueryEscape(a.id))
+	hdr := http.Header{"Authorization": {"Bearer " + s.cfg.Token}}
 
-	conn, _, err := websocket.DefaultDialer.DialContext(s.ctx, relayURL, nil)
+	conn, _, err := websocket.DefaultDialer.DialContext(s.ctx, relayURL, hdr)
 	if err != nil {
 		s.reconnectAttempt(a, "中继连接失败，正在自动重连...")
 		return

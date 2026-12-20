@@ -77,6 +77,9 @@ func main() {
 		OnVideoRotation: func(degrees int) {
 			viewer.SetNativeVideoRotation(degrees)
 		},
+		OnGamepadRumble: func(index int, large, small uint8) {
+			viewer.SetNativeGamepadRumble(index, large, small)
+		},
 		OnError: func(msg string) {
 			log.Printf("[viewer] error: %s", msg)
 			viewer.SetNativeStatus("连接异常: "+msg, "\x00")

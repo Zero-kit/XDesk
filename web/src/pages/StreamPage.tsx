@@ -217,15 +217,15 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   };
   const sessionIdRef = useRef("");
 
-  const sendInputRt = (jsonText: string): boolean => {
+  const sendInputRt = (payload: Uint8Array): boolean => {
     if (transportModeRef.current === "ws-relay") {
       if (!wsRelayRef.current) return false;
-      wsRelayRef.current.sendInput(jsonText);
+      wsRelayRef.current.sendInputBinary(payload);
       return true;
     }
     const ch = inputRtRef.current;
     if (!ch || ch.readyState !== "open") return false;
-    ch.send(jsonText);
+    ch.send(payload as Uint8Array<ArrayBuffer>);
     return true;
   };
 

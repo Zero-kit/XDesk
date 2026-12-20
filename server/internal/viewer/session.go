@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,6 +50,7 @@ type Callbacks struct {
 	OnCursorImage   func(pngBase64 string, hotX, hotY int)
 	OnCursorState   func(locked bool, x, y int)
 	OnVideoRotation func(degrees int)
+	OnGamepadRumble func(index int, large, small uint8)
 	OnError         func(msg string)
 }
 
@@ -114,7 +114,6 @@ type Session struct {
 	remoteCursor     atomic.Bool
 	chroma444        atomic.Bool
 	cmdCtrlSwap      atomic.Bool
-	hostBinFile      atomic.Bool
 	clipImgAsm       viewerClipImageAssembler
 
 	nextDisplay atomic.Uint32
@@ -197,6 +196,7 @@ func (s *Session) Start(parentCtx context.Context) error {
 	s.ctx, s.cancel = context.WithCancel(parentCtx)
 	go s.mouseMoveLoop()
 	go s.statsLoop()
+	go s.gamepadLoop()
 
 	for {
 		if s.ctx.Err() != nil {
@@ -325,9 +325,10 @@ func (s *Session) runAttempt() error {
 
 	wsBase := strings.Replace(s.cfg.ServerURL, "https://", "wss://", 1)
 	wsBase = strings.Replace(wsBase, "http://", "ws://", 1)
-	wsURL := fmt.Sprintf("%s/ws?token=%s&role=controller", wsBase, url.QueryEscape(s.cfg.Token))
+	wsURL := fmt.Sprintf("%s/ws?role=controller", wsBase)
+	hdr := http.Header{"Authorization": {"Bearer " + s.cfg.Token}}
 
-	conn, _, err := websocket.DefaultDialer.DialContext(s.ctx, wsURL, nil)
+	conn, _, err := websocket.DefaultDialer.DialContext(s.ctx, wsURL, hdr)
 	if err != nil {
 		return fmt.Errorf("信令连接失败: %w", err)
 	}
@@ -549,7 +550,6 @@ func (s *Session) handleControlText(raw []byte) {
 		FPS         int    `json:"fps_cap"`
 		Bitrate     int    `json:"bitrate_kbps"`
 		Pipeline    string `json:"pipeline"`
-		BinFile     bool   `json:"bin_file"`
 		Chroma444   bool   `json:"chroma_444"`
 		ActiveID    uint32 `json:"active_id"`
 		Displays    []struct {
@@ -582,8 +582,22 @@ func (s *Session) handleControlText(raw []byte) {
 		Index    int    `json:"index"`
 		Data     string `json:"data"`
 		Offset   int64  `json:"offset"`
+		I        int    `json:"i"`
+		Large    uint8  `json:"large"`
+		Small    uint8  `json:"small"`
+		Message  string `json:"message"`
 	}
 	if json.Unmarshal(raw, &pkt) != nil {
+		return
+	}
+	if pkt.Type == "gp.rumble" {
+		if s.cb.OnGamepadRumble != nil {
+			s.cb.OnGamepadRumble(pkt.I, pkt.Large, pkt.Small)
+		}
+		return
+	}
+	if pkt.Type == "gp.notice" && pkt.Message != "" {
+		s.notifyTransientStatus(pkt.Message, 5*time.Second)
 		return
 	}
 	if pkt.Type == "cursor.image" {
@@ -636,9 +650,6 @@ func (s *Session) handleControlText(raw []byte) {
 		return
 	}
 	if pkt.Type == "stream.state" {
-		if pkt.BinFile {
-			s.hostBinFile.Store(true)
-		}
 		if pkt.OS != "" {
 			s.modeMu.Lock()
 			s.remoteOS = strings.ToLower(strings.TrimSpace(pkt.OS))

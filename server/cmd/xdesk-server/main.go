@@ -27,7 +27,7 @@ import (
 )
 
 // Version can be overridden at build time via -ldflags "-X main.Version=...".
-var Version = "0.3.18"
+var Version = "0.3.19"
 
 type Config struct {
 	Addr                string

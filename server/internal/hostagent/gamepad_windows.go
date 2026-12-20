@@ -21,24 +21,71 @@ type xusbReport struct {
 }
 
 var (
-	vigemOnce   sync.Once
-	vigemDLL    *syscall.LazyDLL
-	vigemAlloc  *syscall.LazyProc
-	vigemConn   *syscall.LazyProc
-	vigemDiscon *syscall.LazyProc
-	vigemFree   *syscall.LazyProc
-	vigemTAlloc *syscall.LazyProc
-	vigemTAdd   *syscall.LazyProc
-	vigemTRem   *syscall.LazyProc
-	vigemTFree  *syscall.LazyProc
-	vigemTUpd   *syscall.LazyProc
-	vigemReady  bool
+	vigemOnce     sync.Once
+	vigemDLL      *syscall.LazyDLL
+	vigemAlloc    *syscall.LazyProc
+	vigemConn     *syscall.LazyProc
+	vigemDiscon   *syscall.LazyProc
+	vigemFree     *syscall.LazyProc
+	vigemTAlloc   *syscall.LazyProc
+	vigemTAdd     *syscall.LazyProc
+	vigemTRem     *syscall.LazyProc
+	vigemTFree    *syscall.LazyProc
+	vigemTUpd     *syscall.LazyProc
+	vigemRegNotif *syscall.LazyProc
+	vigemUnregNot *syscall.LazyProc
+	vigemReady    bool
 
-	gamepadMu     sync.Mutex
-	vigemClient   uintptr
-	vigemTargets  = map[int]uintptr{}
-	vigemWarnOnce sync.Once
+	gamepadMu        sync.Mutex
+	vigemClient      uintptr
+	vigemTargets     = map[int]uintptr{}
+	vigemNotifyReg   = map[int]bool{}
+	vigemWarnOnce    sync.Once
+	vigemNotifyCB    uintptr
+	rumbleMu        sync.RWMutex
+	rumbleHandler   func(index int, large, small uint8)
+	noticeHandler   func(msg string)
+	lastRumbleState [4][2]uint8
 )
+
+// SetGamepadRumbleHandler registers a callback invoked when a virtual controller receives vibration feedback.
+func SetGamepadRumbleHandler(fn func(index int, large, small uint8)) {
+	rumbleMu.Lock()
+	rumbleHandler = fn
+	rumbleMu.Unlock()
+}
+
+// SetGamepadNoticeHandler registers a callback invoked once when virtual gamepad support is unavailable.
+func SetGamepadNoticeHandler(fn func(msg string)) {
+	rumbleMu.Lock()
+	noticeHandler = fn
+	rumbleMu.Unlock()
+}
+
+func vigemX360Notify(_, _, largeMotor, smallMotor, _, userData uintptr) uintptr {
+	idx := int(userData)
+	if idx < 0 || idx > 3 {
+		return 0
+	}
+	large := uint8(largeMotor)
+	small := uint8(smallMotor)
+
+	rumbleMu.Lock()
+	prev := lastRumbleState[idx]
+	if prev[0] == large && prev[1] == small {
+		rumbleMu.Unlock()
+		return 0
+	}
+	lastRumbleState[idx] = [2]uint8{large, small}
+	fn := rumbleHandler
+	rumbleMu.Unlock()
+
+	if fn != nil {
+		// Dispatch asynchronously so we never block ViGEmBus notification threads.
+		go fn(idx, large, small)
+	}
+	return 0
+}
 
 func initViGEm() bool {
 	vigemOnce.Do(func() {
@@ -60,6 +107,13 @@ func initViGEm() bool {
 				return
 			}
 		}
+		reg := vigemDLL.NewProc("vigem_target_x360_register_notification")
+		unreg := vigemDLL.NewProc("vigem_target_x360_unregister_notification")
+		if reg.Find() == nil && unreg.Find() == nil {
+			vigemRegNotif = reg
+			vigemUnregNot = unreg
+			vigemNotifyCB = syscall.NewCallback(vigemX360Notify)
+		}
 		vigemReady = true
 	})
 	return vigemReady
@@ -73,6 +127,12 @@ func InjectGamepadState(index int, buttons uint16, lt, rt uint8, lx, ly, rx, ry 
 	if !initViGEm() {
 		vigemWarnOnce.Do(func() {
 			log.Printf("[gamepad] ViGEmClient.dll not found; install ViGEmBus driver for Windows virtual gamepad support")
+			rumbleMu.RLock()
+			fn := noticeHandler
+			rumbleMu.RUnlock()
+			if fn != nil {
+				go fn("被控端未安装 ViGEmBus 驱动，远程手柄暂不可用")
+			}
 		})
 		return
 	}
@@ -102,6 +162,11 @@ func InjectGamepadState(index int, buttons uint16, lt, rt uint8, lx, ly, rx, ry 
 			vigemTFree.Call(t)
 			return
 		}
+		if vigemRegNotif != nil && vigemNotifyCB != 0 {
+			if nres, _, _ := vigemRegNotif.Call(vigemClient, t, vigemNotifyCB, uintptr(index)); uint32(nres) == 0x20000000 {
+				vigemNotifyReg[index] = true
+			}
+		}
 		vigemTargets[index] = t
 		tgt = t
 		log.Printf("[gamepad] virtual Xbox 360 controller #%d connected via ViGEmBus", index)
@@ -127,6 +192,10 @@ func ReleaseGamepads() {
 	}
 	for idx, tgt := range vigemTargets {
 		if tgt != 0 {
+			if vigemNotifyReg[idx] && vigemUnregNot != nil {
+				vigemUnregNot.Call(tgt)
+			}
+			delete(vigemNotifyReg, idx)
 			vigemTRem.Call(vigemClient, tgt)
 			vigemTFree.Call(tgt)
 		}
@@ -135,4 +204,8 @@ func ReleaseGamepads() {
 	vigemDiscon.Call(vigemClient)
 	vigemFree.Call(vigemClient)
 	vigemClient = 0
+
+	rumbleMu.Lock()
+	lastRumbleState = [4][2]uint8{}
+	rumbleMu.Unlock()
 }

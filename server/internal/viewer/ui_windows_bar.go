@@ -225,28 +225,25 @@ func enableWinDarkTitleBar(hwnd uintptr) {
 }
 
 func drawWinCaptionButton(hdc uintptr, rc winRect, id int, hoverID int, maximized bool, pal winThemePalette, sc func(int32) int32) {
-	var bg uintptr
-	hasBg := false
 	fg := pal.CapFg
 	if hoverID == id {
-		hasBg = true
+		var bg uintptr
 		if id == barHitWinClose {
-			bg = rgbColor(232, 17, 35) // #E81123 Windows close red
+			bg = rgbColor(239, 68, 68) // Tailwind red-500 matching web WindowControls hover:bg-error
 			fg = rgbColor(255, 255, 255)
 		} else {
 			bg = pal.CapHoverBg
 			fg = pal.CapHoverFg
 		}
-	}
-	if hasBg {
-		b, _, _ := procCreateSolidBrush.Call(bg)
-		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), b)
-		procDeleteObject.Call(b)
+		drawWinRoundBox(hdc, rc, sc(4), bg, 0, false)
 	}
 
 	cx := (rc.Left + rc.Right) / 2
 	cy := (rc.Top + rc.Bottom) / 2
-	s := sc(5) // half-size of 10px icon
+	s := sc(4) // compact crisp icon matching Lucide w-3.5 / w-3 in main WindowControls
+	if id == barHitWinMin || id == barHitWinClose {
+		s = sc(5)
+	}
 	penW := sc(1)
 	if penW < 1 {
 		penW = 1
@@ -443,24 +440,27 @@ func paintWinToolbar(hwnd uintptr) {
 	pillH := sc(26)
 	rad := sc(6)
 
-	// --- Native Windows caption buttons on far right (minimize / maximize / close) ---
-	capW := sc(42)
-	capH := h - 1
+	// --- Rounded window control buttons matching main app WindowControls ---
+	capW := sc(28)
+	capGap := sc(2)
 	maximized := isWinMaximized(hwnd)
-	rx := w
-	for _, cid := range []int{barHitWinClose, barHitWinMax, barHitWinMin} {
+	rx := w - sc(8)
+	for i, cid := range []int{barHitWinClose, barHitWinMax, barHitWinMin} {
 		rx -= capW
-		rc := winRect{Left: rx, Top: 0, Right: rx + capW, Bottom: capH}
+		rc := winRect{Left: rx, Top: pillY, Right: rx + capW, Bottom: pillY + pillH}
 		drawWinCaptionButton(memDC, rc, cid, hoverID, maximized, pal, sc)
 		items = append(items, barItem{id: cid, rect: rc})
+		if i < 2 {
+			rx -= capGap
+		}
 	}
-	// Subtle vertical divider between XDesk controls and native window buttons
-	rx -= sc(6)
+	// Subtle vertical divider between XDesk controls and window buttons
+	rx -= sc(8)
 	divRC := winRect{Left: rx, Top: pillY + sc(4), Right: rx + 1, Bottom: pillY + pillH - sc(4)}
 	divBrush, _, _ := procCreateSolidBrush.Call(cSep)
 	procFillRect.Call(memDC, uintptr(unsafe.Pointer(&divRC)), divBrush)
 	procDeleteObject.Call(divBrush)
-	rx -= sc(10)
+	rx -= sc(8)
 
 	// --- Right group layout (right-to-left) ---
 	addRightBtn := func(id int, label string, bw int32, bg, hover, bd, fg uintptr, bold bool) {

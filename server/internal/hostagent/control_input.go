@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"math"
 	"time"
 
 	"xdesk/server/internal/stream"
@@ -171,7 +170,10 @@ func (ps *peerSession) handleInputPacket(raw []byte) {
 	if ps.rootCtx.Err() != nil {
 		return
 	}
-	// Fast path: 5-byte compact binary input frame (zero JSON reflection/allocation).
+	if idx, btn, lt, rt, lx, ly, rx, ry, ok := stream.DecodeBinaryGamepad(raw); ok {
+		InjectGamepadState(idx, btn, lt, rt, lx, ly, rx, ry)
+		return
+	}
 	if kind, a, b, nx, ny, ok := stream.DecodeBinaryInput(raw); ok {
 		switch kind {
 		case stream.InputBinMouseRel:
@@ -183,45 +185,6 @@ func (ps *peerSession) handleInputPacket(raw []byte) {
 		case stream.InputBinMouseWheel:
 			InjectMouseWheelXY(a, b)
 		}
-		return
-	}
-	var pkt struct {
-		T   string  `json:"t"`
-		Dx  float64 `json:"dx"`
-		Dy  float64 `json:"dy"`
-		X   float64 `json:"x"`
-		Y   float64 `json:"y"`
-		Btn int     `json:"btn"`
-		Dn  bool    `json:"dn"`
-		D   int     `json:"d"`
-		H   int     `json:"h"`
-		I   int     `json:"i"`
-		B   uint16  `json:"b"`
-		LT  uint8   `json:"lt"`
-		RT  uint8   `json:"rt"`
-		LX  int16   `json:"lx"`
-		LY  int16   `json:"ly"`
-		RX  int16   `json:"rx"`
-		RY  int16   `json:"ry"`
-	}
-	if err := json.Unmarshal(raw, &pkt); err != nil {
-		return
-	}
-	switch pkt.T {
-	case "mr":
-		dx := int(math.Round(pkt.Dx))
-		dy := int(math.Round(pkt.Dy))
-		if dx != 0 || dy != 0 {
-			InjectMouseRelative(dx, dy)
-		}
-	case "ma":
-		ps.mouseAbsolute(pkt.X, pkt.Y)
-	case "mb":
-		InjectMouseButton(pkt.Btn, pkt.Dn)
-	case "mw":
-		InjectMouseWheelXY(pkt.H, pkt.D)
-	case "gp":
-		InjectGamepadState(pkt.I, pkt.B, pkt.LT, pkt.RT, pkt.LX, pkt.LY, pkt.RX, pkt.RY)
 	}
 }
 

@@ -44,7 +44,7 @@ if [[ -f "$ICON_ICNS" ]]; then
   cp "$ICON_ICNS" "$APP_DIR/Contents/Resources/icon.icns"
 fi
 
-APP_VERSION="$(python3 -c 'import json; print(json.load(open("client/src-tauri/tauri.conf.json"))["version"])' 2>/dev/null || echo '0.3.16')"
+APP_VERSION="$(python3 -c 'import json; print(json.load(open("client/src-tauri/tauri.conf.json"))["version"])' 2>/dev/null || echo '0.3.17')"
 python3 - "$ROOT_DIR/client/src-tauri/Info.plist" "$ROOT_DIR/client/src-tauri/tauri.conf.json" "$APP_DIR/Contents/Info.plist" "$APP_VERSION" <<'PY'
 import json, plistlib, sys
 base_plist, tauri_conf, out_plist, version = sys.argv[1:5]

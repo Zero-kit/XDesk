@@ -148,12 +148,19 @@ func (a *hostABR) ObserveBandwidth(estKbps int, now time.Time) (int, bool) {
 	}
 
 	if target > cur {
-		ratio := float64(target-cur) / float64(cur)
-		if ratio < abrChangeRatioDelta || (!a.lastChange.IsZero() && now.Sub(a.lastChange) < abrRecoverCooldown) {
+		if !a.lastChange.IsZero() && now.Sub(a.lastChange) < abrRecoverCooldown {
 			return 0, false
 		}
-		// Ramp up conservatively (halfway toward target) to avoid oscillation.
+		ratio := float64(target-cur) / float64(cur)
+		// Allow snapping all the way back to ceiling even when remaining gap < 15%,
+		// avoiding Zeno's-paradox stall below the user's chosen quality cap.
+		if ratio < abrChangeRatioDelta && target < a.ceilingKbps {
+			return 0, false
+		}
 		next := cur + (target-cur)/2
+		if target == a.ceilingKbps && float64(a.ceilingKbps-cur)/float64(a.ceilingKbps) <= abrChangeRatioDelta {
+			next = a.ceilingKbps
+		}
 		if next > a.ceilingKbps {
 			next = a.ceilingKbps
 		}
@@ -229,7 +236,7 @@ func (a *hostABR) ObserveTelemetry(rttMs int64, lossPct float64, droppedDelta in
 		return 0, false
 	}
 	isBad := lossPct >= 3.0 || droppedDelta >= 2 || rttMs >= 140
-	isGood := lossPct <= 0.5 && droppedDelta == 0 && (rttMs < 0 || rttMs <= 70)
+	isGood := lossPct <= 0.5 && droppedDelta == 0 && (rttMs < 0 || rttMs <= 100)
 	if isBad {
 		a.badStreak++
 		a.goodStreak = 0

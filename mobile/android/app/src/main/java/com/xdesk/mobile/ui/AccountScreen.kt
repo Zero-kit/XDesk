@@ -9,10 +9,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material3.*
@@ -37,6 +37,9 @@ import com.xdesk.mobile.data.SessionItem
 import com.xdesk.mobile.data.StreamPrefs
 import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.share.ScreenShareState
+import com.xdesk.mobile.ui.components.ZincDialog
+import com.xdesk.mobile.ui.components.ZincInput
+import com.xdesk.mobile.ui.components.ZincSwitch
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -78,6 +81,13 @@ fun AccountScreen(
     var pwdErr by remember { mutableStateOf("") }
     var savingPwd by remember { mutableStateOf(false) }
 
+    var adminRegOpen by remember { mutableStateOf(true) }
+    var adminPublicHost by remember { mutableStateOf("") }
+    var adminTurnPort by remember { mutableStateOf("") }
+    var adminLoaded by remember { mutableStateOf(false) }
+    var adminSaving by remember { mutableStateOf(false) }
+    var adminErr by remember { mutableStateOf("") }
+
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var updateHint by remember { mutableStateOf("") }
@@ -106,7 +116,26 @@ fun AccountScreen(
         }
     }
 
-    LaunchedEffect(session.token) { loadSessions() }
+    fun loadAdminSettings() {
+        if (!session.isAdmin) return
+        scope.launch {
+            api.fetchAdminSettings(session)
+                .onSuccess { cfg ->
+                    adminRegOpen = cfg.registrationOpen
+                    adminPublicHost = cfg.publicHost
+                    adminTurnPort = cfg.turnPublicPort
+                    adminLoaded = true
+                }
+                .onFailure {
+                    if (it is SecurityException) onLogout()
+                }
+        }
+    }
+
+    LaunchedEffect(session.token) {
+        loadSessions()
+        loadAdminSettings()
+    }
 
     Column(
         modifier = modifier
@@ -127,7 +156,27 @@ fun AccountScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(session.username, color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(session.username, color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        if (session.isAdmin) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = colors.onlineSurface,
+                                border = BorderStroke(1.dp, colors.onlineBorder),
+                            ) {
+                                Text(
+                                    "管理员",
+                                    color = colors.online,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
                     Text(
                         session.serverUrl,
                         color = colors.muted,
@@ -368,6 +417,65 @@ fun AccountScreen(
             ZincSwitchRow("剪贴板同步", prefs.clipboardEnabled) { updatePrefs(prefs.copy(clipboardEnabled = it)) }
         }
 
+        // Admin Server Settings Card (mirrors Web AdminServerSection)
+        if (session.isAdmin && adminLoaded) {
+            SectionCard {
+                Text("服务端管理", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                ZincSwitchRow("开放新用户注册", adminRegOpen) { checked ->
+                    adminRegOpen = checked
+                    scope.launch {
+                        api.patchAdminSettings(session, registrationOpen = checked)
+                            .onSuccess { Toast.makeText(context, "已更新注册开关", Toast.LENGTH_SHORT).show() }
+                            .onFailure {
+                                adminRegOpen = !checked
+                                Toast.makeText(context, it.message ?: "保存失败", Toast.LENGTH_SHORT).show()
+                            }
+                    }
+                }
+                ZincInput(
+                    value = adminPublicHost,
+                    onValueChange = { adminPublicHost = it },
+                    label = "公网地址 / 域名",
+                    placeholder = "如 desk.example.com",
+                )
+                ZincInput(
+                    value = adminTurnPort,
+                    onValueChange = { adminTurnPort = it },
+                    label = "对外 STUN / TURN 端口",
+                    placeholder = "留空则默认使用服务端口",
+                )
+                if (adminErr.isNotEmpty()) {
+                    Text(adminErr, color = colors.danger, fontSize = 11.sp)
+                }
+                Button(
+                    enabled = !adminSaving,
+                    onClick = {
+                        adminSaving = true
+                        adminErr = ""
+                        scope.launch {
+                            api.patchAdminSettings(
+                                session = session,
+                                publicHost = adminPublicHost,
+                                turnPublicPort = adminTurnPort,
+                            ).onSuccess { cfg ->
+                                adminPublicHost = cfg.publicHost
+                                adminTurnPort = cfg.turnPublicPort
+                                Toast.makeText(context, "服务端配置已保存", Toast.LENGTH_SHORT).show()
+                            }.onFailure {
+                                adminErr = it.message ?: "保存失败"
+                            }
+                            adminSaving = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(38.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                ) {
+                    Text(if (adminSaving) "保存中…" else "保存服务端配置", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+
         // Security & Active Sessions Card
         SectionCard {
             Row(
@@ -418,8 +526,9 @@ fun AccountScreen(
                                             color = colors.text,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
                                         )
                                         if (isCur) {
                                             Surface(
@@ -436,8 +545,23 @@ fun AccountScreen(
                                             }
                                         }
                                     }
-                                    val ts = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(s.lastSeenAt * 1000L))
-                                    Text("最近活跃 $ts", color = colors.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                    if (s.userAgent.isNotBlank()) {
+                                        Text(
+                                            s.userAgent,
+                                            color = colors.muted,
+                                            fontSize = 11.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+                                    val lastTs = fmt.format(Date(s.lastSeenAt * 1000L))
+                                    val timeMeta = if (s.createdAt > 0L) {
+                                        "登录 ${fmt.format(Date(s.createdAt * 1000L))} · 活跃 $lastTs"
+                                    } else {
+                                        "最近活跃 $lastTs"
+                                    }
+                                    Text(timeMeta, color = colors.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                                 }
                                 if (!isCur) {
                                     TextButton(
@@ -473,7 +597,7 @@ fun AccountScreen(
             border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.45f)),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
         ) {
-            Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text("退出当前账号", fontSize = 13.sp, fontWeight = FontWeight.Medium)
         }
@@ -482,70 +606,55 @@ fun AccountScreen(
     }
 
     if (pwdDialogOpen) {
-        AlertDialog(
-            onDismissRequest = { if (!savingPwd) pwdDialogOpen = false },
-            containerColor = colors.surface,
-            title = { Text("修改账号密码", color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("修改密码后将自动注销其他设备会话。", color = colors.muted, fontSize = 12.sp)
-                    OutlinedTextField(
-                        value = curPwd,
-                        onValueChange = { curPwd = it },
-                        label = { Text("当前密码") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = newPwd,
-                        onValueChange = { newPwd = it },
-                        label = { Text("新密码（至少 6 位）") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (pwdErr.isNotEmpty()) {
-                        Text(pwdErr, color = colors.danger, fontSize = 12.sp)
-                    }
+        ZincDialog(
+            title = "修改账号密码",
+            onDismiss = { pwdDialogOpen = false },
+            confirmText = if (savingPwd) "保存中…" else "确认修改",
+            confirmEnabled = !savingPwd,
+            dismissEnabled = !savingPwd,
+            onConfirm = {
+                if (newPwd.length < 6) {
+                    pwdErr = "新密码长度至少 6 位"
+                    return@ZincDialog
                 }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !savingPwd,
-                    onClick = {
-                        if (newPwd.length < 6) {
-                            pwdErr = "新密码长度至少 6 位"
-                            return@Button
+                savingPwd = true
+                pwdErr = ""
+                scope.launch {
+                    api.changePassword(session, curPwd, newPwd)
+                        .onSuccess {
+                            savingPwd = false
+                            pwdDialogOpen = false
+                            curPwd = ""
+                            newPwd = ""
+                            Toast.makeText(context, "密码已修改", Toast.LENGTH_SHORT).show()
+                            loadSessions()
                         }
-                        savingPwd = true
-                        pwdErr = ""
-                        scope.launch {
-                            api.changePassword(session, curPwd, newPwd)
-                                .onSuccess {
-                                    savingPwd = false
-                                    pwdDialogOpen = false
-                                    curPwd = ""
-                                    newPwd = ""
-                                    Toast.makeText(context, "密码已修改", Toast.LENGTH_SHORT).show()
-                                    loadSessions()
-                                }
-                                .onFailure {
-                                    savingPwd = false
-                                    pwdErr = it.message ?: "修改失败"
-                                }
+                        .onFailure {
+                            savingPwd = false
+                            pwdErr = it.message ?: "修改失败"
                         }
-                    },
-                ) {
-                    Text(if (savingPwd) "保存中…" else "确认修改")
                 }
             },
-            dismissButton = {
-                if (!savingPwd) {
-                    TextButton(onClick = { pwdDialogOpen = false }) { Text("取消", color = colors.muted) }
-                }
-            },
-        )
+        ) {
+            Text("修改密码后将自动注销其他设备会话。", color = colors.muted, fontSize = 12.sp)
+            ZincInput(
+                value = curPwd,
+                onValueChange = { curPwd = it },
+                label = "当前密码",
+                placeholder = "请输入当前密码",
+                isPassword = true,
+            )
+            ZincInput(
+                value = newPwd,
+                onValueChange = { newPwd = it },
+                label = "新密码（至少 6 位）",
+                placeholder = "请输入新密码",
+                isPassword = true,
+            )
+            if (pwdErr.isNotEmpty()) {
+                Text(pwdErr, color = colors.danger, fontSize = 12.sp)
+            }
+        }
     }
 }
 
@@ -619,13 +728,9 @@ private fun ZincSwitchRow(label: String, checked: Boolean, onCheckedChange: (Boo
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(label, color = colors.text, fontSize = 13.sp)
-        Switch(
+        ZincSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = colors.online,
-            ),
         )
     }
 }

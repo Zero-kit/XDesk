@@ -41,12 +41,24 @@ class XDeskApi {
                         status = obj.optString("status", "ok"),
                         version = obj.optString("version", ""),
                         rttMs = rtt,
+                        registrationOpen = obj.optBoolean("registration_open", true),
                     )
                 }
             }
         }
 
     suspend fun login(serverUrl: String, username: String, password: String): Result<AuthSession> =
+        authenticate(serverUrl, "/api/auth/login", username, password)
+
+    suspend fun register(serverUrl: String, username: String, password: String): Result<AuthSession> =
+        authenticate(serverUrl, "/api/auth/register", username, password)
+
+    private suspend fun authenticate(
+        serverUrl: String,
+        path: String,
+        username: String,
+        password: String,
+    ): Result<AuthSession> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val base = normalizeUrl(serverUrl)
@@ -59,7 +71,7 @@ class XDeskApi {
                     .toRequestBody(jsonMedia)
 
                 val req = Request.Builder()
-                    .url("$base/api/auth/login")
+                    .url("$base$path")
                     .post(body)
                     .build()
 
@@ -69,16 +81,82 @@ class XDeskApi {
                         val err = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
                         throw IllegalStateException(
                             when (err) {
-                                "invalid_credentials" -> "账号或密码错误"
+                                "invalid_credentials" -> "用户名或密码不正确"
+                                "registration_closed" -> "管理员已关闭新用户注册"
+                                "username_already_exists" -> "该用户名已注册"
+                                "invalid_username_or_password_min_6" -> "请输入至少 2 位用户名且密码不少于 6 位"
                                 "too_many_requests" -> "请求过于频繁，请稍后再试"
-                                else -> "登录失败 (${resp.code})"
+                                else -> "请求失败 (${resp.code})"
                             }
                         )
                     }
                     val obj = JSONObject(text)
                     val token = obj.getString("token")
-                    val uname = obj.optJSONObject("user")?.optString("username").orEmpty().ifBlank { username.trim() }
-                    AuthSession(serverUrl = base, token = token, username = uname)
+                    val userObj = obj.optJSONObject("user")
+                    val uname = userObj?.optString("username").orEmpty().ifBlank { username.trim() }
+                    val isAdmin = userObj?.optBoolean("is_admin", false) ?: false
+                    AuthSession(serverUrl = base, token = token, username = uname, isAdmin = isAdmin)
+                }
+            }
+        }
+
+    suspend fun fetchAdminSettings(session: AuthSession): Result<AdminSettings> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("${session.serverUrl}/api/admin/settings")
+                    .header("Authorization", "Bearer ${session.token}")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) throw SecurityException("unauthorized")
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) throw IllegalStateException("获取管理设置失败 (${resp.code})")
+                    val o = JSONObject(text)
+                    AdminSettings(
+                        registrationOpen = o.optBoolean("registration_open", true),
+                        publicHost = o.optString("public_host"),
+                        turnPublicPort = o.optString("turn_public_port"),
+                    )
+                }
+            }
+        }
+
+    suspend fun patchAdminSettings(
+        session: AuthSession,
+        registrationOpen: Boolean? = null,
+        publicHost: String? = null,
+        turnPublicPort: String? = null,
+    ): Result<AdminSettings> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val bodyObj = JSONObject()
+                if (registrationOpen != null) bodyObj.put("registration_open", registrationOpen)
+                if (publicHost != null) bodyObj.put("public_host", publicHost.trim())
+                if (turnPublicPort != null) bodyObj.put("turn_public_port", turnPublicPort.trim())
+                val req = Request.Builder()
+                    .url("${session.serverUrl}/api/admin/settings")
+                    .header("Authorization", "Bearer ${session.token}")
+                    .patch(bodyObj.toString().toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) throw SecurityException("unauthorized")
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val err = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
+                        throw IllegalStateException(
+                            when (err) {
+                                "invalid_turn_public_port" -> "对外 STUN / TURN 端口需为 1–65535 的数字"
+                                else -> "保存管理设置失败 (${resp.code})"
+                            }
+                        )
+                    }
+                    val o = JSONObject(text)
+                    AdminSettings(
+                        registrationOpen = o.optBoolean("registration_open", true),
+                        publicHost = o.optString("public_host"),
+                        turnPublicPort = o.optString("turn_public_port"),
+                    )
                 }
             }
         }

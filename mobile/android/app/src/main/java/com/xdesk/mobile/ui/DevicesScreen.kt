@@ -49,6 +49,8 @@ import com.xdesk.mobile.data.DeviceItem
 import com.xdesk.mobile.data.HealthInfo
 import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.share.ScreenShareState
+import com.xdesk.mobile.ui.components.ZincDialog
+import com.xdesk.mobile.ui.components.ZincInput
 import com.xdesk.mobile.ui.theme.PulseOnlineDot
 import com.xdesk.mobile.ui.theme.XDeskColors
 import com.xdesk.mobile.ui.theme.staggeredCardEnter
@@ -168,6 +170,19 @@ fun DevicesScreen(
     }
 
     val onlineCount = remember(devices) { devices.count { it.online } }
+    val serverVersion = health?.version.orEmpty()
+    val outdatedOnlineDesktops = remember(devices, serverVersion, localDeviceId) {
+        if (serverVersion.isBlank()) emptyList()
+        else devices.filter { d ->
+            val isMobile = d.os.contains("android", ignoreCase = true) ||
+                d.os.contains("ios", ignoreCase = true) ||
+                d.os.contains("iphone", ignoreCase = true) ||
+                d.os.contains("ipad", ignoreCase = true)
+            d.online && d.allowRemoteControl && d.id != localDeviceId && !isMobile &&
+                d.version.isNotBlank() && compareSemver(serverVersion, d.version) > 0
+        }
+    }
+    var batchUpdating by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -287,28 +302,77 @@ fun DevicesScreen(
             }
         }
 
+        // Batch remote update banner when 2+ outdated online desktop devices exist
+        if (outdatedOnlineDesktops.size >= 2) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                shape = RoundedCornerShape(8.dp),
+                color = colors.warningSurface,
+                border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.35f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "检测到 ${outdatedOnlineDesktops.size} 台在线设备有新版本",
+                        color = colors.warning,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Surface(
+                        onClick = {
+                            if (batchUpdating) return@Surface
+                            batchUpdating = true
+                            scope.launch {
+                                var okCount = 0
+                                outdatedOnlineDesktops.forEach { d ->
+                                    if (api.sendDeviceCommand(session, d.id, "update").isSuccess) okCount++
+                                }
+                                batchUpdating = false
+                                Toast.makeText(context, "已向 $okCount 台设备下发更新指令", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        enabled = !batchUpdating,
+                        shape = RoundedCornerShape(6.dp),
+                        color = colors.warning,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                            Text(
+                                if (batchUpdating) "下发中…" else "一键更新全部 (${outdatedOnlineDesktops.size})",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Search input
-        OutlinedTextField(
+        ZincInput(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("搜索设备名、分组或备注…", color = colors.muted, fontSize = 12.sp) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
-            trailingIcon = if (searchQuery.isNotEmpty()) {
+            placeholder = "搜索设备名、分组或备注…",
+            leadingIcon = Icons.Default.Search,
+            height = 38.dp,
+            trailing = if (searchQuery.isNotEmpty()) {
                 {
-                    IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(24.dp)) {
                         Icon(Icons.Default.Close, contentDescription = "清空", tint = colors.muted, modifier = Modifier.size(14.dp))
                     }
                 }
             } else null,
-            singleLine = true,
-            shape = RoundedCornerShape(8.dp),
-            textStyle = LocalTextStyle.current.copy(color = colors.text, fontSize = 13.sp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = colors.text.copy(alpha = 0.5f),
-                unfocusedBorderColor = colors.border,
-                focusedContainerColor = colors.surface,
-                unfocusedContainerColor = colors.surface,
-            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = if (groups.isNotEmpty()) 8.dp else 10.dp),
@@ -411,74 +475,61 @@ fun DevicesScreen(
 
     // Rename dialog
     renameTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { renameTarget = null },
-            containerColor = colors.surface,
-            title = { Text("重命名设备", color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-            text = {
-                OutlinedTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    singleLine = true,
-                    label = { Text("设备名称") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val nextName = renameText.trim()
-                    renameTarget = null
-                    if (nextName.isNotEmpty()) {
-                        scope.launch {
-                            api.updateDevice(session, target.id, name = nextName)
-                                .onSuccess { refresh() }
-                                .onFailure { Toast.makeText(context, it.message ?: "重命名失败", Toast.LENGTH_SHORT).show() }
-                        }
+        ZincDialog(
+            title = "重命名设备",
+            onDismiss = { renameTarget = null },
+            confirmText = "保存",
+            onConfirm = {
+                val nextName = renameText.trim()
+                renameTarget = null
+                if (nextName.isNotEmpty()) {
+                    scope.launch {
+                        api.updateDevice(session, target.id, name = nextName)
+                            .onSuccess { refresh() }
+                            .onFailure { Toast.makeText(context, it.message ?: "重命名失败", Toast.LENGTH_SHORT).show() }
                     }
-                }) { Text("保存") }
+                }
             },
-            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("取消", color = colors.muted) } },
-        )
+        ) {
+            ZincInput(
+                value = renameText,
+                onValueChange = { renameText = it },
+                label = "设备名称",
+                placeholder = "请输入设备名称",
+            )
+        }
     }
 
     // Group & Notes dialog
     metaTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { metaTarget = null },
-            containerColor = colors.surface,
-            title = { Text("分组与备注", color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = metaGroup,
-                        onValueChange = { metaGroup = it },
-                        singleLine = true,
-                        label = { Text("分组（如：公司、家里、服务器）") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = metaNotes,
-                        onValueChange = { metaNotes = it },
-                        singleLine = true,
-                        label = { Text("备注说明") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+        ZincDialog(
+            title = "分组与备注",
+            onDismiss = { metaTarget = null },
+            confirmText = "保存",
+            onConfirm = {
+                val g = metaGroup.trim()
+                val n = metaNotes.trim()
+                metaTarget = null
+                scope.launch {
+                    api.updateDevice(session, target.id, groupName = g, notes = n)
+                        .onSuccess { refresh() }
+                        .onFailure { Toast.makeText(context, it.message ?: "保存失败", Toast.LENGTH_SHORT).show() }
                 }
             },
-            confirmButton = {
-                Button(onClick = {
-                    val g = metaGroup.trim()
-                    val n = metaNotes.trim()
-                    metaTarget = null
-                    scope.launch {
-                        api.updateDevice(session, target.id, groupName = g, notes = n)
-                            .onSuccess { refresh() }
-                            .onFailure { Toast.makeText(context, it.message ?: "保存失败", Toast.LENGTH_SHORT).show() }
-                    }
-                }) { Text("保存") }
-            },
-            dismissButton = { TextButton(onClick = { metaTarget = null }) { Text("取消", color = colors.muted) } },
-        )
+        ) {
+            ZincInput(
+                value = metaGroup,
+                onValueChange = { metaGroup = it },
+                label = "分组",
+                placeholder = "如：公司、家里、服务器",
+            )
+            ZincInput(
+                value = metaNotes,
+                onValueChange = { metaNotes = it },
+                label = "备注说明",
+                placeholder = "可选备注",
+            )
+        }
     }
 
     // Confirmation dialog for reboot / shutdown / delete
@@ -488,38 +539,35 @@ fun DevicesScreen(
             "shutdown" -> Triple("确认关闭设备？", "将向「${target.name}」发送远程关机指令，关机后需通过 WoL 唤醒或现场开机。", "确认关机")
             else -> Triple("确认移除设备？", "将从当前账号移除「${target.name}」。", "确认移除")
         }
-        AlertDialog(
-            onDismissRequest = { confirmAction = null },
-            containerColor = colors.surface,
-            title = { Text(title, color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-            text = { Text(body, color = colors.muted, fontSize = 13.sp) },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.danger, contentColor = Color.White),
-                    onClick = {
-                        confirmAction = null
-                        scope.launch {
-                            if (act == "delete") {
-                                api.deleteDevice(session, target.id)
-                                    .onSuccess { refresh() }
-                                    .onFailure { Toast.makeText(context, it.message ?: "移除失败", Toast.LENGTH_SHORT).show() }
-                            } else {
-                                api.sendDeviceCommand(session, target.id, act)
-                                    .onSuccess {
-                                        val msg = if (act == "reboot") "已下发重启指令" else "已下发关机指令"
-                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                    }
-                                    .onFailure { Toast.makeText(context, it.message ?: "指令下发失败", Toast.LENGTH_SHORT).show() }
+        ZincDialog(
+            title = title,
+            onDismiss = { confirmAction = null },
+            confirmText = btnText,
+            danger = true,
+            onConfirm = {
+                confirmAction = null
+                scope.launch {
+                    if (act == "delete") {
+                        api.deleteDevice(session, target.id)
+                            .onSuccess { refresh() }
+                            .onFailure { Toast.makeText(context, it.message ?: "移除失败", Toast.LENGTH_SHORT).show() }
+                    } else {
+                        api.sendDeviceCommand(session, target.id, act)
+                            .onSuccess {
+                                val msg = if (act == "reboot") "已下发重启指令" else "已下发关机指令"
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             }
-                        }
-                    },
-                ) { Text(btnText) }
+                            .onFailure { Toast.makeText(context, it.message ?: "指令下发失败", Toast.LENGTH_SHORT).show() }
+                    }
+                }
             },
-            dismissButton = { TextButton(onClick = { confirmAction = null }) { Text("取消", color = colors.muted) } },
-        )
+        ) {
+            Text(body, color = colors.muted, fontSize = 13.sp)
+        }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ZincDeviceCard(
     session: AuthSession,
@@ -723,7 +771,7 @@ private fun ZincDeviceCard(
                                     osGpu,
                                     color = colors.muted,
                                     fontSize = 11.sp,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -774,6 +822,9 @@ private fun ZincDeviceCard(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false },
                             containerColor = colors.surface,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, colors.border),
+                            shadowElevation = 4.dp,
                         ) {
                             DropdownMenuItem(
                                 text = { Text("重命名", color = colors.text, fontSize = 13.sp) },
@@ -816,20 +867,23 @@ private fun ZincDeviceCard(
 
             // Group & Notes
             if (device.groupName.isNotBlank() || device.notes.isNotBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (device.groupName.isNotBlank()) {
-                        MiniTag(device.groupName, colors.onlineSurface, colors.onlineBorder, colors.online)
+                        Box(modifier = Modifier.align(Alignment.CenterVertically)) {
+                            MiniTag(device.groupName, colors.onlineSurface, colors.onlineBorder, colors.online)
+                        }
                     }
                     if (device.notes.isNotBlank()) {
                         Text(
                             device.notes,
                             color = colors.muted,
                             fontSize = 11.sp,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
                     }
                 }
@@ -837,9 +891,9 @@ private fun ZincDeviceCard(
 
             // Monospace hardware chips
             if (hardwareChips.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     hardwareChips.forEach { chip ->
                         Surface(

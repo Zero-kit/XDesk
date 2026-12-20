@@ -8,11 +8,10 @@ val defaultServerUrl: String = (System.getenv("XDESK_DEFAULT_SERVER_URL") ?: "")
 val releaseKeystorePath: String = (System.getenv("ANDROID_KEYSTORE_PATH") ?: "").trim()
 val releaseKeystorePassword: String = (System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "").trim()
 val releaseKeyAlias: String = (System.getenv("ANDROID_KEY_ALIAS") ?: "").trim()
-val releaseKeyPassword: String = (System.getenv("ANDROID_KEY_PASSWORD") ?: "").trim()
+val releaseKeyPassword: String = (System.getenv("ANDROID_KEY_PASSWORD") ?: "").trim().ifEmpty { releaseKeystorePassword }
 val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
     releaseKeystorePassword.isNotEmpty() &&
     releaseKeyAlias.isNotEmpty() &&
-    releaseKeyPassword.isNotEmpty() &&
     file(releaseKeystorePath).exists()
 
 android {

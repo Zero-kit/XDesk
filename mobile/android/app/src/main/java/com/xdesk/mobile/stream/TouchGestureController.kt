@@ -17,6 +17,7 @@ import kotlin.math.truncate
  */
 class TouchGestureController(
     private val mainHandler: Handler,
+    private val density: Float = 1f,
     private val getTouchMode: () -> String,
     private val isRemoteLocked: () -> Boolean,
     private val getStageSize: () -> Pair<Float, Float>,
@@ -32,6 +33,9 @@ class TouchGestureController(
     private val onThreeFingerTap: () -> Unit,
     private val onHaptic: (ms: Long) -> Unit,
 ) {
+    private val directDragSlop = (10f * density).coerceAtLeast(10f)
+    private val trackpadMoveSlop = (5f * density).coerceAtLeast(5f)
+    private val lockedMoveSlop = (4f * density).coerceAtLeast(4f)
     private enum class Mode { NONE, PENDING, MOVE, DRAG, SCROLL, PINCH, LONG_PRESS, THREE_FINGER }
 
     var cursorNx = 0.5f
@@ -172,7 +176,7 @@ class TouchGestureController(
                 lastMoveAt = now
 
                 if (isRemoteLocked()) {
-                    if (mode == Mode.PENDING && hypot((ev.x - startX).toDouble(), (ev.y - startY).toDouble()) >= 4.0) {
+                    if (mode == Mode.PENDING && hypot((ev.x - startX).toDouble(), (ev.y - startY).toDouble()) >= lockedMoveSlop) {
                         mainHandler.removeCallbacks(longPressRunnable)
                         mode = Mode.MOVE
                     }
@@ -184,7 +188,7 @@ class TouchGestureController(
                 }
 
                 if (getTouchMode() == "direct") {
-                    if (mode == Mode.PENDING && hypot((ev.x - startX).toDouble(), (ev.y - startY).toDouble()) >= 10.0) {
+                    if (mode == Mode.PENDING && hypot((ev.x - startX).toDouble(), (ev.y - startY).toDouble()) >= directDragSlop) {
                         mainHandler.removeCallbacks(longPressRunnable)
                         mode = Mode.DRAG
                         val (snx, sny) = screenToVideoNorm(startX, startY)
@@ -198,7 +202,7 @@ class TouchGestureController(
                 }
 
                 // Trackpad mode
-                if (mode == Mode.PENDING && hypot((ev.x - startX).toDouble(), (ev.y - startY).toDouble()) >= 5.0) {
+                if (mode == Mode.PENDING && hypot((ev.x - startX).toDouble(), (ev.y - startY).toDouble()) >= trackpadMoveSlop) {
                     mainHandler.removeCallbacks(longPressRunnable)
                     if (tapDragArmed) {
                         mode = Mode.DRAG
@@ -243,7 +247,7 @@ class TouchGestureController(
                     onMouseButton(0, false, nx, ny)
                     cursorDragging = false
                     if (getTouchMode() == "trackpad") onCursorUpdate(cursorNx, cursorNy, false, true)
-                } else if (mode == Mode.PENDING && elapsed <= 280L) {
+                } else if (mode == Mode.PENDING && ev.actionMasked == MotionEvent.ACTION_UP) {
                     val btn = if (maxFingers >= 2) 2 else 0
                     if (isRemoteLocked()) {
                         onMouseButtonRel(btn, true)

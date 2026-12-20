@@ -103,6 +103,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         touchController = TouchGestureController(
             mainHandler = mainHandler,
+            density = resources.displayMetrics.density,
             getTouchMode = { touchMode },
             isRemoteLocked = { remoteCursorLocked },
             getStageSize = { stageContainer.width.toFloat() to stageContainer.height.toFloat() },
@@ -164,6 +165,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                             touchMode = next
                             prefsStore.saveStreamPrefs(prefsStore.loadStreamPrefs().copy(touchMode = next))
                             cursorOverlay.visibility = if (next == "trackpad" && !remoteCursorLocked) View.VISIBLE else View.GONE
+                            val tip = when {
+                                next == "direct" && remoteCursorLocked -> "已切到直触（远端当前锁定光标，暂保持相对移动）"
+                                next == "direct" -> "已切换到直触模式"
+                                else -> "已切换到触控板模式"
+                            }
+                            Toast.makeText(this@StreamActivity, tip, Toast.LENGTH_SHORT).show()
                         },
                         onResetZoom = { applyViewportTransform(ViewportState()) },
                         onToggleMod = { toggleMod(it) },

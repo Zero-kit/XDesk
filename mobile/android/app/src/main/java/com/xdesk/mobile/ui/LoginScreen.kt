@@ -1,104 +1,580 @@
 package com.xdesk.mobile.ui
 
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Contrast
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xdesk.mobile.BuildConfig
+import com.xdesk.mobile.data.AppUpdateInfo
+import com.xdesk.mobile.data.AppUpdater
 import com.xdesk.mobile.data.AuthSession
+import com.xdesk.mobile.data.HealthInfo
 import com.xdesk.mobile.data.XDeskApi
-import com.xdesk.mobile.ui.theme.*
+import com.xdesk.mobile.ui.components.XDeskBrandMark
+import com.xdesk.mobile.ui.components.ZincInput
+import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
 
 @Composable
 fun LoginScreen(
     initialServerUrl: String,
+    themeMode: String,
+    onThemeModeChange: (String) -> Unit,
     api: XDeskApi,
+    onServerUrlChange: (String) -> Unit = {},
     onLoginSuccess: (AuthSession) -> Unit,
 ) {
-    var serverUrl by remember { mutableStateOf(initialServerUrl) }
+    val colors = XDeskColors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val updater = remember { AppUpdater() }
+
+    var serverUrl by remember { mutableStateOf(initialServerUrl.trim().trimEnd('/')) }
+    var serverDraft by remember { mutableStateOf(serverUrl) }
+    var editingServer by remember { mutableStateOf(serverUrl.isBlank()) }
+    var health by remember { mutableStateOf<HealthInfo?>(null) }
+    var checkingHealth by remember { mutableStateOf(false) }
+
+    var isRegister by remember { mutableStateOf(false) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
 
-    val colors = XDeskColors
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var updateHint by remember { mutableStateOf("") }
+    var downloading by remember { mutableStateOf(false) }
+    var downloadPct by remember { mutableStateOf(0) }
+    var downloadedBytes by remember { mutableStateOf(0L) }
+    var totalBytes by remember { mutableStateOf(-1L) }
+
+    fun probeHealth(url: String) {
+        if (url.isBlank()) {
+            health = null
+            return
+        }
+        checkingHealth = true
+        scope.launch {
+            health = api.fetchHealth(url).getOrNull()
+            checkingHealth = false
+        }
+    }
+
+    LaunchedEffect(serverUrl) {
+        probeHealth(serverUrl)
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bg)
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
+            .statusBarsPadding()
+            .navigationBarsPadding(),
     ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
-            shape = RoundedCornerShape(12.dp),
-            color = colors.surface,
-            border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+        // Top-right theme switcher matching Desktop/Web LoginPage.tsx
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 12.dp, end = 16.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.surfaceSubtle)
+                .padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Text("XDesk", color = colors.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Text("登录自建服务端以同步并远控你的设备", color = colors.muted, fontSize = 13.sp)
-
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("服务端地址") },
-                    placeholder = { Text("输入自建服务端地址（含端口）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = { Text("账号") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("密码") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                if (errorMsg.isNotEmpty()) {
-                    Text(errorMsg, color = colors.danger, fontSize = 12.sp)
-                }
-
-                Button(
-                    onClick = {
-                        if (serverUrl.isBlank() || username.isBlank() || password.isBlank()) {
-                            errorMsg = "请填写完整服务端地址、账号与密码"
-                            return@Button
-                        }
-                        loading = true
-                        errorMsg = ""
-                        scope.launch {
-                            val res = api.login(serverUrl, username, password)
-                            loading = false
-                            res.onSuccess(onLoginSuccess)
-                                .onFailure { errorMsg = it.message ?: "登录失败" }
-                        }
-                    },
-                    enabled = !loading,
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
-                    shape = RoundedCornerShape(8.dp),
+            listOf(
+                Triple("light", "浅色模式", Icons.Default.LightMode),
+                Triple("dark", "深色模式", Icons.Default.DarkMode),
+                Triple("system", "跟随系统", Icons.Default.Contrast),
+            ).forEach { (id, desc, icon) ->
+                val active = themeMode == id
+                Surface(
+                    onClick = { onThemeModeChange(id) },
+                    shape = RoundedCornerShape(4.dp),
+                    color = if (active) colors.surface else Color.Transparent,
+                    shadowElevation = if (active) 1.dp else 0.dp,
                 ) {
-                    Text(if (loading) "登录中…" else "登录", fontWeight = FontWeight.SemiBold)
+                    Box(
+                        modifier = Modifier.size(28.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = desc,
+                            tint = if (active) colors.text else colors.muted,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Centered crisp Zinc card matching LoginPage.tsx
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 64.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 400.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.border),
+            ) {
+                Column(
+                    modifier = Modifier.padding(28.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    // Centered header: Logo + title + subtitle
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        XDeskBrandMark(size = 44.dp)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                "XDesk 移动端",
+                                color = colors.text,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "零配置自建低延迟串流 · 登录后自动同步设备",
+                                color = colors.muted,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+
+                        // Server status pill with inline edit toggle
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(6.dp),
+                            color = colors.surfaceSubtle,
+                            border = BorderStroke(1.dp, colors.border),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Lock,
+                                        contentDescription = null,
+                                        tint = colors.muted,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        serverUrl.ifBlank { "未设置服务端地址" },
+                                        color = colors.muted,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    val h = health
+                                    val online = h != null
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .background(
+                                                    when {
+                                                        checkingHealth -> colors.warning
+                                                        online -> colors.online
+                                                        else -> colors.danger
+                                                    },
+                                                    CircleShape,
+                                                ),
+                                        )
+                                        Text(
+                                            when {
+                                                checkingHealth -> "测速"
+                                                online -> "在线 ${h.rttMs}ms"
+                                                else -> "离线"
+                                            },
+                                            color = when {
+                                                checkingHealth -> colors.muted
+                                                online -> colors.online
+                                                else -> colors.danger
+                                            },
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable {
+                                                serverDraft = serverUrl
+                                                editingServer = !editingServer
+                                            }
+                                            .padding(3.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Edit,
+                                            contentDescription = "自定义自建服务器地址",
+                                            tint = colors.muted,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Collapsible server URL editor
+                        if (editingServer) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.bg,
+                                border = BorderStroke(1.dp, colors.border),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        "自定义服务端地址（如内网 IP 或新域名）",
+                                        color = colors.muted,
+                                        fontSize = 11.sp,
+                                    )
+                                    ZincInput(
+                                        value = serverDraft,
+                                        onValueChange = { serverDraft = it },
+                                        placeholder = "https://desk.myserver.io",
+                                        height = 34.dp,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                    ) {
+                                        if (BuildConfig.DEFAULT_SERVER_URL.isNotBlank()) {
+                                            Surface(
+                                                onClick = {
+                                                    val def = BuildConfig.DEFAULT_SERVER_URL.trim().trimEnd('/')
+                                                    serverDraft = def
+                                                    serverUrl = def
+                                                    onServerUrlChange(def)
+                                                    editingServer = false
+                                                },
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = colors.surfaceSubtle,
+                                                border = BorderStroke(1.dp, colors.border),
+                                            ) {
+                                                Text(
+                                                    "恢复默认",
+                                                    color = colors.text,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                val clean = serverDraft.trim().trimEnd('/')
+                                                serverUrl = clean
+                                                onServerUrlChange(clean)
+                                                editingServer = false
+                                            },
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = colors.primary,
+                                        ) {
+                                            Text(
+                                                "保存并测速",
+                                                color = colors.onPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Form fields matching LoginPage.tsx labels & placeholders
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ZincInput(
+                            value = username,
+                            onValueChange = { username = it },
+                            label = "用户名",
+                            placeholder = "输入用户名（至少 2 位）",
+                        )
+                        ZincInput(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = "密码",
+                            placeholder = "输入访问密码（至少 6 位）",
+                            isPassword = true,
+                        )
+
+                        if (errorMsg.isNotEmpty()) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.dangerSurface,
+                                border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.35f)),
+                            ) {
+                                Text(
+                                    errorMsg,
+                                    color = colors.danger,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                if (serverUrl.isBlank()) {
+                                    editingServer = true
+                                    errorMsg = "请先填写服务端地址"
+                                    return@Button
+                                }
+                                if (username.trim().length < 2 || password.length < 6) {
+                                    errorMsg = "请输入至少 2 位用户名且密码不少于 6 位"
+                                    return@Button
+                                }
+                                loading = true
+                                errorMsg = ""
+                                scope.launch {
+                                    val res = if (isRegister) {
+                                        api.register(serverUrl, username, password)
+                                    } else {
+                                        api.login(serverUrl, username, password)
+                                    }
+                                    loading = false
+                                    res.onSuccess(onLoginSuccess)
+                                        .onFailure { errorMsg = it.message ?: "请求失败" }
+                                }
+                            },
+                            enabled = !loading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp)
+                                .height(42.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.primary,
+                                contentColor = colors.onPrimary,
+                            ),
+                        ) {
+                            Text(
+                                when {
+                                    loading -> "处理中..."
+                                    isRegister -> "注册并登录"
+                                    else -> "登录"
+                                },
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+
+                    // Register / Login toggle
+                    if (health?.registrationOpen != false) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (isRegister) "已有账号？返回登录" else "没有账号？注册新账号",
+                                color = colors.muted,
+                                fontSize = 12.sp,
+                                textDecoration = TextDecoration.Underline,
+                                modifier = Modifier
+                                    .clickable {
+                                        errorMsg = ""
+                                        isRegister = !isRegister
+                                    }
+                                    .padding(vertical = 2.dp),
+                            )
+                        }
+                    }
+
+                    // Footer: version & check update matching LoginPage.tsx
+                    HorizontalDivider(color = colors.border)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                "v${BuildConfig.VERSION_NAME}",
+                                color = colors.muted,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                            val upd = updateInfo
+                            if (upd != null && upd.hasUpdate) {
+                                Surface(
+                                    onClick = {
+                                        if (downloading) return@Surface
+                                        downloading = true
+                                        downloadPct = 0
+                                        downloadedBytes = 0L
+                                        totalBytes = -1L
+                                        scope.launch {
+                                            updater.downloadApk(context, upd.downloadUrl, upd.latestVersion) { pct, dl, tot ->
+                                                downloadPct = pct
+                                                downloadedBytes = dl
+                                                totalBytes = tot
+                                            }.onSuccess { file ->
+                                                downloading = false
+                                                updater.launchInstaller(context, file)
+                                            }.onFailure { err ->
+                                                downloading = false
+                                                Toast.makeText(context, err.message ?: "下载失败", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = colors.onlineSurface,
+                                    border = BorderStroke(1.dp, colors.onlineBorder),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Download,
+                                            contentDescription = null,
+                                            tint = colors.online,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                        Text(
+                                            if (downloading && downloadPct >= 0) "下载 $downloadPct%" else if (downloading) "下载中..." else "更新到 ${upd.latestVersion}",
+                                            color = colors.online,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .clickable(enabled = !checkingUpdate && !downloading) {
+                                            checkingUpdate = true
+                                            updateHint = ""
+                                            scope.launch {
+                                                updater.checkForUpdates()
+                                                    .onSuccess { info ->
+                                                        updateInfo = info
+                                                        if (!info.hasUpdate) updateHint = "已是最新"
+                                                    }
+                                                    .onFailure { updateHint = "检查失败" }
+                                                checkingUpdate = false
+                                            }
+                                        }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        tint = colors.muted,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Text(
+                                        when {
+                                            checkingUpdate -> "检查中..."
+                                            updateHint.isNotEmpty() -> updateHint
+                                            else -> "检查更新"
+                                        },
+                                        color = colors.muted,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (downloading) {
+                            if (totalBytes > 0 && downloadPct >= 0) {
+                                LinearProgressIndicator(
+                                    progress = { downloadPct / 100f },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(999.dp)),
+                                    color = colors.online,
+                                    trackColor = colors.border,
+                                )
+                                Text(
+                                    String.format("%.1f / %.1f MB", downloadedBytes / 1048576f, totalBytes / 1048576f),
+                                    color = colors.muted,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(999.dp)),
+                                    color = colors.online,
+                                    trackColor = colors.border,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -19,8 +19,9 @@ class PrefsStore(context: Context) {
         val url = getServerUrl()
         val token = sp.getString("token", "") ?: ""
         val user = sp.getString("username", "") ?: ""
+        val isAdmin = sp.getBoolean("is_admin", false)
         if (url.isBlank() || token.isBlank()) return null
-        return AuthSession(serverUrl = url, token = token, username = user)
+        return AuthSession(serverUrl = url, token = token, username = user, isAdmin = isAdmin)
     }
 
     fun saveSession(session: AuthSession) {
@@ -28,6 +29,7 @@ class PrefsStore(context: Context) {
             .putString("server_url", session.serverUrl.trimEnd('/'))
             .putString("token", session.token)
             .putString("username", session.username)
+            .putBoolean("is_admin", session.isAdmin)
             .apply()
     }
 
@@ -35,6 +37,7 @@ class PrefsStore(context: Context) {
         sp.edit()
             .remove("token")
             .remove("username")
+            .remove("is_admin")
             .apply()
     }
 

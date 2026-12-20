@@ -1,5 +1,7 @@
 package com.xdesk.mobile.ui
 
+import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -10,8 +12,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -19,18 +22,23 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import com.xdesk.mobile.data.AuditLogItem
 import com.xdesk.mobile.data.AuthSession
 import com.xdesk.mobile.data.XDeskApi
+import com.xdesk.mobile.ui.components.ZincInput
 import com.xdesk.mobile.ui.theme.XDeskColors
 import com.xdesk.mobile.ui.theme.staggeredCardEnter
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -69,6 +77,14 @@ private fun formatAuditTime(unixSec: Long): String {
     return SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(unixSec * 1000L))
 }
 
+private fun formatCsvTime(unixSec: Long): String {
+    if (unixSec <= 0L) return ""
+    return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(unixSec * 1000L))
+}
+
+private fun csvEscape(raw: String): String =
+    "\"" + raw.replace("\"", "\"\"") + "\""
+
 @Composable
 fun AuditLogsScreen(
     session: AuthSession,
@@ -77,11 +93,13 @@ fun AuditLogsScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = XDeskColors
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var logs by remember { mutableStateOf<List<AuditLogItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var filter by remember { mutableStateOf("all") }
+    var dateRange by remember { mutableStateOf("all") } // "all" | "today" | "7d" | "30d"
     var query by remember { mutableStateOf("") }
 
     fun load() {
@@ -98,17 +116,64 @@ fun AuditLogsScreen(
 
     LaunchedEffect(session.token) { load() }
 
-    val filtered = remember(logs, filter, query) {
+    val filtered = remember(logs, filter, dateRange, query) {
         val q = query.trim().lowercase()
+        val nowSec = System.currentTimeMillis() / 1000L
+        val minCreatedAt = when (dateRange) {
+            "today" -> {
+                val cal = Calendar.getInstance()
+                cal.set(Calendar.HOUR_OF_DAY, 0)
+                cal.set(Calendar.MINUTE, 0)
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+                cal.timeInMillis / 1000L
+            }
+            "7d" -> nowSec - 7L * 86400L
+            "30d" -> nowSec - 30L * 86400L
+            else -> 0L
+        }
         logs.filter { item ->
             val meta = auditMetaFor(item.action)
             if (filter != "all" && meta.category != filter) return@filter false
+            if (minCreatedAt > 0L && item.createdAt < minCreatedAt) return@filter false
             if (q.isEmpty()) return@filter true
             meta.label.lowercase().contains(q) ||
                 item.sourceDevice.lowercase().contains(q) ||
                 item.deviceName.lowercase().contains(q) ||
                 item.detail.lowercase().contains(q) ||
                 item.remoteIp.lowercase().contains(q)
+        }
+    }
+
+    fun exportCsv() {
+        if (filtered.isEmpty()) return
+        runCatching {
+            val header = "时间,操作,来源设备,目标设备,详情,来源IP"
+            val rows = filtered.map { item ->
+                listOf(
+                    csvEscape(formatCsvTime(item.createdAt)),
+                    csvEscape(auditMetaFor(item.action).label),
+                    csvEscape(item.sourceDevice),
+                    csvEscape(item.deviceName),
+                    csvEscape(item.detail),
+                    csvEscape(item.remoteIp),
+                ).joinToString(",")
+            }
+            val csv = "\uFEFF" + (listOf(header) + rows).joinToString("\r\n")
+            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+            val outFile = File(dir, "xdesk-audit-$dateStr.csv")
+            outFile.writeText(csv, Charsets.UTF_8)
+
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/csv"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "导出审计日志 CSV"))
+        }.onFailure {
+            Toast.makeText(context, it.message ?: "导出失败", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -126,33 +191,51 @@ fun AuditLogsScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text("审计日志", color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 Text("最近 100 条安全与远程连接记录 · 共 ${filtered.size} 条", color = colors.muted, fontSize = 11.sp)
             }
-            Surface(
-                onClick = { if (!loading) load() },
-                shape = RoundedCornerShape(8.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.border),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    onClick = { exportCsv() },
+                    enabled = filtered.isNotEmpty(),
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.border),
                 ) {
-                    Icon(Icons.Default.Refresh, contentDescription = "刷新", tint = colors.text, modifier = Modifier.size(14.dp))
-                    Text("刷新", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = "导出 CSV", tint = if (filtered.isNotEmpty()) colors.text else colors.muted, modifier = Modifier.size(14.dp))
+                        Text("CSV", color = if (filtered.isNotEmpty()) colors.text else colors.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                Surface(
+                    onClick = { if (!loading) load() },
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.border),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = "刷新", tint = colors.text, modifier = Modifier.size(14.dp))
+                        Text("刷新", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
         }
 
-        // Filter pills
+        // Category filter pills
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(bottom = 10.dp),
+                .padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             listOf(
@@ -179,28 +262,52 @@ fun AuditLogsScreen(
             }
         }
 
+        // Date-range filter pills matching Web AuditLogsPage.tsx
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(
+                "all" to "全部时间",
+                "today" to "今天",
+                "7d" to "近 7 天",
+                "30d" to "近 30 天",
+            ).forEach { (id, label) ->
+                val active = dateRange == id
+                Surface(
+                    onClick = { dateRange = id },
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (active) colors.surfaceSubtle else Color.Transparent,
+                    border = BorderStroke(1.dp, if (active) colors.text.copy(alpha = 0.25f) else colors.border),
+                ) {
+                    Text(
+                        label,
+                        color = if (active) colors.text else colors.muted,
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+
         // Search input
-        OutlinedTextField(
+        ZincInput(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("搜索设备名、来源端、IP 或详情…", color = colors.muted, fontSize = 12.sp) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
-            trailingIcon = if (query.isNotEmpty()) {
+            placeholder = "搜索设备名、来源端、IP 或详情…",
+            leadingIcon = Icons.Default.Search,
+            height = 38.dp,
+            trailing = if (query.isNotEmpty()) {
                 {
-                    IconButton(onClick = { query = "" }, modifier = Modifier.size(28.dp)) {
+                    IconButton(onClick = { query = "" }, modifier = Modifier.size(24.dp)) {
                         Icon(Icons.Default.Close, contentDescription = "清空", tint = colors.muted, modifier = Modifier.size(14.dp))
                     }
                 }
             } else null,
-            singleLine = true,
-            shape = RoundedCornerShape(8.dp),
-            textStyle = LocalTextStyle.current.copy(color = colors.text, fontSize = 13.sp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = colors.text.copy(alpha = 0.5f),
-                unfocusedBorderColor = colors.border,
-                focusedContainerColor = colors.surface,
-                unfocusedContainerColor = colors.surface,
-            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 10.dp),
@@ -213,7 +320,7 @@ fun AuditLogsScreen(
         } else if (filtered.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.Assignment, contentDescription = null, tint = colors.muted, modifier = Modifier.size(32.dp))
+                    Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = null, tint = colors.muted, modifier = Modifier.size(32.dp))
                     Text("暂无匹配的审计记录", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     Text("远程连接、登录与设备操作均会自动记录在此", color = colors.muted, fontSize = 12.sp)
                 }
@@ -233,6 +340,7 @@ fun AuditLogsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AuditRowCard(item: AuditLogItem) {
     val colors = XDeskColors
@@ -293,21 +401,22 @@ private fun AuditRowCard(item: AuditLogItem) {
             }
 
             if (item.sourceDevice.isNotBlank() && item.deviceName.isNotBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Surface(
                         shape = RoundedCornerShape(4.dp),
                         color = colors.surfaceSubtle,
                         border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.align(Alignment.CenterVertically),
                     ) {
                         Text(
                             item.sourceDevice,
                             color = colors.text,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
@@ -316,16 +425,18 @@ private fun AuditRowCard(item: AuditLogItem) {
                         Icons.AutoMirrored.Filled.ArrowForward,
                         contentDescription = null,
                         tint = colors.muted,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier
+                            .size(14.dp)
+                            .align(Alignment.CenterVertically),
                     )
                     Text(
                         item.deviceName,
                         color = colors.text,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = Modifier.align(Alignment.CenterVertically),
                     )
                 }
             } else if (item.sourceDevice.isNotBlank() || item.deviceName.isNotBlank()) {
@@ -334,7 +445,7 @@ private fun AuditRowCard(item: AuditLogItem) {
                     color = colors.text,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

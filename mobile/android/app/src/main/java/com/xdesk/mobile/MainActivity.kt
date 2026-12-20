@@ -16,12 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Assignment
-import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -38,6 +33,7 @@ import com.xdesk.mobile.ui.AccountScreen
 import com.xdesk.mobile.ui.AuditLogsScreen
 import com.xdesk.mobile.ui.DevicesScreen
 import com.xdesk.mobile.ui.LoginScreen
+import com.xdesk.mobile.ui.components.ZincBottomNavBar
 import com.xdesk.mobile.ui.theme.XDeskColors
 import com.xdesk.mobile.ui.theme.XDeskTheme
 import kotlinx.coroutines.launch
@@ -131,7 +127,13 @@ class MainActivity : ComponentActivity() {
                 if (current == null) {
                     LoginScreen(
                         initialServerUrl = prefsStore.getServerUrl(),
+                        themeMode = themeMode,
+                        onThemeModeChange = { next ->
+                            themeMode = next
+                            prefsStore.setThemeMode(next)
+                        },
                         api = api,
+                        onServerUrlChange = { prefsStore.setServerUrl(it) },
                         onLoginSuccess = { s ->
                             prefsStore.saveSession(s)
                             session = s
@@ -143,53 +145,10 @@ class MainActivity : ComponentActivity() {
                     Scaffold(
                         containerColor = colors.bg,
                         bottomBar = {
-                            Column {
-                                HorizontalDivider(color = colors.border)
-                                NavigationBar(
-                                    containerColor = colors.surface,
-                                    tonalElevation = 0.dp,
-                                ) {
-                                    NavigationBarItem(
-                                        selected = activeTab == "devices",
-                                        onClick = { activeTab = "devices" },
-                                        icon = { Icon(Icons.Default.Computer, contentDescription = "设备") },
-                                        label = { Text("设备", fontSize = 11.sp) },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = colors.text,
-                                            selectedTextColor = colors.text,
-                                            unselectedIconColor = colors.muted,
-                                            unselectedTextColor = colors.muted,
-                                            indicatorColor = colors.surfaceSubtle,
-                                        ),
-                                    )
-                                    NavigationBarItem(
-                                        selected = activeTab == "audit",
-                                        onClick = { activeTab = "audit" },
-                                        icon = { Icon(Icons.Default.Assignment, contentDescription = "审计") },
-                                        label = { Text("审计", fontSize = 11.sp) },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = colors.text,
-                                            selectedTextColor = colors.text,
-                                            unselectedIconColor = colors.muted,
-                                            unselectedTextColor = colors.muted,
-                                            indicatorColor = colors.surfaceSubtle,
-                                        ),
-                                    )
-                                    NavigationBarItem(
-                                        selected = activeTab == "account",
-                                        onClick = { activeTab = "account" },
-                                        icon = { Icon(Icons.Default.Person, contentDescription = "我的") },
-                                        label = { Text("我的", fontSize = 11.sp) },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = colors.text,
-                                            selectedTextColor = colors.text,
-                                            unselectedIconColor = colors.muted,
-                                            unselectedTextColor = colors.muted,
-                                            indicatorColor = colors.surfaceSubtle,
-                                        ),
-                                    )
-                                }
-                            }
+                            ZincBottomNavBar(
+                                activeTab = activeTab,
+                                onSelectTab = { activeTab = it },
+                            )
                         },
                     ) { innerPadding ->
                         val handleLogout = {

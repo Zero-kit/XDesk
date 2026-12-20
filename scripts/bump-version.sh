@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Single-command version bump across all XDesk packages and scripts.
-# Usage: bash scripts/bump-version.sh 0.3.14
+# Usage: bash scripts/bump-version.sh 0.4.1
 set -euo pipefail
 
 VER="${1:-}"
 if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-  echo "Usage: bash scripts/bump-version.sh <semver>  (e.g. 0.3.14)" >&2
+  echo "Usage: bash scripts/bump-version.sh <semver>  (e.g. 0.4.1)" >&2
   exit 1
 fi
 

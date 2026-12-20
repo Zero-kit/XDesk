@@ -4,6 +4,13 @@ data class AuthSession(
     val serverUrl: String,
     val token: String,
     val username: String,
+    val isAdmin: Boolean = false,
+)
+
+data class AdminSettings(
+    val registrationOpen: Boolean = true,
+    val publicHost: String = "",
+    val turnPublicPort: String = "",
 )
 
 data class DeviceItem(
@@ -48,6 +55,7 @@ data class HealthInfo(
     val status: String,
     val version: String,
     val rttMs: Long,
+    val registrationOpen: Boolean = true,
 )
 
 data class StreamPrefs(

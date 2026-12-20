@@ -34,6 +34,7 @@ interface StreamHudBarProps {
   mode: ClientMode;
   deviceName: string;
   deviceOs?: string;
+  viewOnly?: boolean;
   connState: "connecting" | "connected" | "error";
   hudCollapsed: boolean;
   onHudCollapsedChange: (v: boolean) => void;
@@ -91,6 +92,7 @@ export function StreamHudBar({
   mode,
   deviceName,
   deviceOs,
+  viewOnly = false,
   connState,
   hudCollapsed,
   onHudCollapsedChange,
@@ -236,56 +238,64 @@ export function StreamHudBar({
               </span>
             </div>
 
-            <button
-              ref={displaysBtnRef}
-              type="button"
-              aria-expanded={displaysOpen}
-              aria-haspopup="menu"
-              onClick={() => {
-                if (!displaysOpen) {
-                  const rect = displaysBtnRef.current?.getBoundingClientRect();
-                  if (rect) {
-                    setDisplaysPos({ top: rect.bottom + 6, left: rect.left });
-                  }
-                }
-                setDisplaysOpen((v) => !v);
-              }}
-              disabled={!activeDisplay || displays.length < 1}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
-                displaysOpen ? "bg-light-surface-subtle dark:bg-dark-surface-subtle" : ""
-              }`}
-            >
-              <Monitor className="w-3.5 h-3.5" />
-              <span>{activeDisplayLabel}</span>
-              {displays.length > 1 && (
-                <ChevronDown className={`w-3 h-3 opacity-70 transition-transform ${displaysOpen ? "rotate-180" : ""}`} />
-              )}
-            </button>
+            {viewOnly ? (
+              <span className="px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] font-medium text-light-muted-text dark:text-dark-muted-text">
+                仅观看模式
+              </span>
+            ) : (
+              <>
+                <button
+                  ref={displaysBtnRef}
+                  type="button"
+                  aria-expanded={displaysOpen}
+                  aria-haspopup="menu"
+                  onClick={() => {
+                    if (!displaysOpen) {
+                      const rect = displaysBtnRef.current?.getBoundingClientRect();
+                      if (rect) {
+                        setDisplaysPos({ top: rect.bottom + 6, left: rect.left });
+                      }
+                    }
+                    setDisplaysOpen((v) => !v);
+                  }}
+                  disabled={!activeDisplay || displays.length < 1}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
+                    displaysOpen ? "bg-light-surface-subtle dark:bg-dark-surface-subtle" : ""
+                  }`}
+                >
+                  <Monitor className="w-3.5 h-3.5" />
+                  <span>{activeDisplayLabel}</span>
+                  {displays.length > 1 && (
+                    <ChevronDown className={`w-3 h-3 opacity-70 transition-transform ${displaysOpen ? "rotate-180" : ""}`} />
+                  )}
+                </button>
 
-            <button
-              ref={shortcutsBtnRef}
-              type="button"
-              aria-expanded={shortcutsOpen}
-              aria-haspopup="menu"
-              onClick={() => {
-                if (!shortcutsOpen) {
-                  const rect = shortcutsBtnRef.current?.getBoundingClientRect();
-                  if (rect) {
-                    setShortcutsPos({ top: rect.bottom + 6, left: rect.left });
-                  }
-                }
-                setShortcutsOpen((v) => !v);
-              }}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
-                shortcutsOpen ? "bg-light-surface-subtle dark:bg-dark-surface-subtle" : ""
-              }`}
-            >
-              <Keyboard className="w-3.5 h-3.5" />
-              <span>快捷键</span>
-              <ChevronDown className={`w-3 h-3 opacity-70 transition-transform ${shortcutsOpen ? "rotate-180" : ""}`} />
-            </button>
+                <button
+                  ref={shortcutsBtnRef}
+                  type="button"
+                  aria-expanded={shortcutsOpen}
+                  aria-haspopup="menu"
+                  onClick={() => {
+                    if (!shortcutsOpen) {
+                      const rect = shortcutsBtnRef.current?.getBoundingClientRect();
+                      if (rect) {
+                        setShortcutsPos({ top: rect.bottom + 6, left: rect.left });
+                      }
+                    }
+                    setShortcutsOpen((v) => !v);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
+                    shortcutsOpen ? "bg-light-surface-subtle dark:bg-dark-surface-subtle" : ""
+                  }`}
+                >
+                  <Keyboard className="w-3.5 h-3.5" />
+                  <span>快捷键</span>
+                  <ChevronDown className={`w-3 h-3 opacity-70 transition-transform ${shortcutsOpen ? "rotate-180" : ""}`} />
+                </button>
+              </>
+            )}
 
-            {canReceiveClip && clipMode !== "off" && (
+            {!viewOnly && canReceiveClip && clipMode !== "off" && (
               <button
                 type="button"
                 onClick={onReceiveClipboard}
@@ -317,22 +327,24 @@ export function StreamHudBar({
               <span>声音</span>
             </button>
 
-            <button
-              type="button"
-              disabled={connState !== "connected"}
-              title={micOn ? "点击关闭麦克风透传" : "开启麦克风透传到远端（装有 VB-Cable / BlackHole 时自动优先接入）"}
-              onClick={onToggleMic}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
-                connState !== "connected"
-                  ? "border-transparent text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                  : micOn
-                    ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                    : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
-              }`}
-            >
-              {micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
-              <span>麦克风</span>
-            </button>
+            {!viewOnly && (
+              <button
+                type="button"
+                disabled={connState !== "connected"}
+                title={micOn ? "点击关闭麦克风透传" : "开启麦克风透传到远端（装有 VB-Cable / BlackHole 时自动优先接入）"}
+                onClick={onToggleMic}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
+                  connState !== "connected"
+                    ? "border-transparent text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
+                    : micOn
+                      ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                      : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
+                }`}
+              >
+                {micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+                <span>麦克风</span>
+              </button>
+            )}
 
             <button
               type="button"

@@ -134,6 +134,11 @@ export function AppShell({
   useEffect(() => {
     if (mode === "desktop") {
       void runUpdateCheck(false);
+      const onRemoteUpdate = () => {
+        void handleSilentUpdate();
+      };
+      window.addEventListener("xdesk:remote-update", onRemoteUpdate);
+      return () => window.removeEventListener("xdesk:remote-update", onRemoteUpdate);
     }
   }, [mode]);
 

@@ -68,6 +68,46 @@ cp "$TMP_DIR/128.png" "$ICON_DIR/128x128.png"
 cp "$TMP_DIR/128.png" "$ROOT_DIR/web/public/favicon.png"
 cp "$TMP_DIR/32.png" "$ROOT_DIR/server/internal/viewer/icon_32.png"
 
+# 0. Sync Android launcher icons (legacy mipmap + adaptive foreground)
+ANDROID_RES="$ROOT_DIR/mobile/android/app/src/main/res"
+if [[ -d "$ANDROID_RES" ]]; then
+  python3 - "$ICON_SRC" "$ANDROID_RES" <<'PY'
+import os, sys
+from PIL import Image, ImageDraw
+
+src_path, res_dir = sys.argv[1], sys.argv[2]
+src = Image.open(src_path).convert("RGBA")
+
+mipmaps = {
+    "mipmap-mdpi": 48,
+    "mipmap-hdpi": 72,
+    "mipmap-xhdpi": 96,
+    "mipmap-xxhdpi": 144,
+    "mipmap-xxxhdpi": 192,
+}
+for folder, sz in mipmaps.items():
+    out_dir = os.path.join(res_dir, folder)
+    os.makedirs(out_dir, exist_ok=True)
+    resized = src.resize((sz, sz), Image.LANCZOS)
+    resized.save(os.path.join(out_dir, "ic_launcher.png"), "PNG")
+    # Round variant with circular mask
+    mask = Image.new("L", (sz, sz), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, sz - 1, sz - 1), fill=255)
+    round_img = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+    round_img.paste(resized, (0, 0), mask)
+    round_img.save(os.path.join(out_dir, "ic_launcher_round.png"), "PNG")
+
+fg_dir = os.path.join(res_dir, "drawable-nodpi")
+os.makedirs(fg_dir, exist_ok=True)
+canvas_sz = 432
+icon_sz = 288  # ~66% safe zone for Android adaptive icons
+fg = Image.new("RGBA", (canvas_sz, canvas_sz), (0, 0, 0, 0))
+offset = (canvas_sz - icon_sz) // 2
+fg.paste(src.resize((icon_sz, icon_sz), Image.LANCZOS), (offset, offset))
+fg.save(os.path.join(fg_dir, "ic_launcher_foreground_img.png"), "PNG")
+PY
+fi
+
 python3 - "$TMP_DIR" "$ICON_DIR/icon.icns" "$ICON_DIR/icon.ico" <<'PY'
 import struct, sys
 
@@ -110,4 +150,4 @@ with open(ico_path, "wb") as f:
     f.write(header + entries + payload)
 PY
 
-echo "==> Synced icons from $ICON_SRC -> 32x32.png, 128x128.png, icon.ico, icon.icns, server/internal/viewer/icon_32.png"
+echo "==> Synced icons from $ICON_SRC -> Desktop (icns/ico/png), Web favicon.png, Linux viewer icon_32.png, Android mipmaps + adaptive foreground"

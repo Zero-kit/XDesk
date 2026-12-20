@@ -5,6 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -56,6 +59,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var videoDecoder: HardwareVideoDecoder? = null
     private var session: Session? = null
     private var vibrator: Vibrator? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private var videoW = 0
     private var videoH = 0
@@ -65,7 +70,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var statusText by mutableStateOf("正在连接…")
     private var statsText by mutableStateOf("")
     private var showMetrics by mutableStateOf(false)
-    private var toolbarVisible by mutableStateOf(true)
+    private var toolbarVisible by mutableStateOf(false)
     private var touchMode by mutableStateOf("trackpad")
     private var audioOn by mutableStateOf(true)
     private var isPortrait by mutableStateOf(false)
@@ -98,6 +103,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         touchController = TouchGestureController(
             mainHandler = mainHandler,
+            density = resources.displayMetrics.density,
             getTouchMode = { touchMode },
             isRemoteLocked = { remoteCursorLocked },
             getStageSize = { stageContainer.width.toFloat() to stageContainer.height.toFloat() },
@@ -141,6 +147,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             setContent {
                 XDeskTheme {
                     StreamHudOverlay(
+                        deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME).orEmpty(),
                         deviceOs = deviceOs,
                         statusText = statusText,
                         statsText = statsText,
@@ -158,6 +165,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                             touchMode = next
                             prefsStore.saveStreamPrefs(prefsStore.loadStreamPrefs().copy(touchMode = next))
                             cursorOverlay.visibility = if (next == "trackpad" && !remoteCursorLocked) View.VISIBLE else View.GONE
+                            val tip = when {
+                                next == "direct" && remoteCursorLocked -> "已切到直触（远端当前锁定光标，暂保持相对移动）"
+                                next == "direct" -> "已切换到直触模式"
+                                else -> "已切换到触控板模式"
+                            }
+                            Toast.makeText(this@StreamActivity, tip, Toast.LENGTH_SHORT).show()
                         },
                         onResetZoom = { applyViewportTransform(ViewportState()) },
                         onToggleMod = { toggleMod(it) },
@@ -167,6 +180,10 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         onCloseKeyboard = { keyboardDialogOpen = false },
                         onSubmitText = { session?.sendTypeText(it) },
                         onToggleVirtualMouse = { virtualMouseOpen = !virtualMouseOpen },
+                        onCycleDisplay = {
+                            val ok = session?.cycleDisplay() ?: false
+                            if (!ok) Toast.makeText(this@StreamActivity, "当前仅有单个显示器", Toast.LENGTH_SHORT).show()
+                        },
                         onToggleOrientation = {
                             isPortrait = !isPortrait
                             requestedOrientation = if (isPortrait) {
@@ -181,6 +198,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                             if (audioOn) audioPlayer.start() else audioPlayer.write(null)
                         },
                         onToggleMetrics = { showMetrics = !showMetrics },
+                        onShowToolbar = { toolbarVisible = true },
                         onHideToolbar = { toolbarVisible = false },
                         onDisconnect = { finish() },
                         onVirtualMouseDrag = { dx, dy ->
@@ -258,12 +276,33 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        videoDecoder = HardwareVideoDecoder(holder.surface) { w, h ->
-            videoW = w
-            videoH = h
-            mainHandler.post { updateVideoAspectLayout() }
-        }
+        videoDecoder = HardwareVideoDecoder(
+            surface = holder.surface,
+            onSizeChanged = { w, h ->
+                videoW = w
+                videoH = h
+                mainHandler.post { updateVideoAspectLayout() }
+            },
+            onRequestKeyframe = { session?.requestKeyframe() },
+        )
         startSessionIfNeeded()
+        registerNetworkHandover()
+    }
+
+    private fun registerNetworkHandover() {
+        if (networkCallback != null) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        connectivityManager = cm
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                mainHandler.post {
+                    session?.requestKeyframe()
+                    session?.refreshStream()
+                }
+            }
+        }
+        networkCallback = cb
+        runCatching { cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb) }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
@@ -364,6 +403,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        networkCallback?.let { cb -> runCatching { connectivityManager?.unregisterNetworkCallback(cb) } }
+        networkCallback = null
         StreamKeepAliveService.stop(this)
         touchController.cleanup()
         releaseLatchedModifiers()

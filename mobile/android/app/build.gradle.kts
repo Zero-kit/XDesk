@@ -5,6 +5,14 @@ plugins {
 }
 
 val defaultServerUrl: String = (System.getenv("XDESK_DEFAULT_SERVER_URL") ?: "").trim()
+val releaseKeystorePath: String = (System.getenv("ANDROID_KEYSTORE_PATH") ?: "").trim()
+val releaseKeystorePassword: String = (System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "").trim()
+val releaseKeyAlias: String = (System.getenv("ANDROID_KEY_ALIAS") ?: "").trim()
+val releaseKeyPassword: String = (System.getenv("ANDROID_KEY_PASSWORD") ?: "").trim().ifEmpty { releaseKeystorePassword }
+val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
+    releaseKeystorePassword.isNotEmpty() &&
+    releaseKeyAlias.isNotEmpty() &&
+    file(releaseKeystorePath).exists()
 
 android {
     namespace = "com.xdesk.mobile"
@@ -14,8 +22,8 @@ android {
         applicationId = "com.xdesk.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.4.0"
+        versionCode = 2
+        versionName = "0.4.1"
 
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"${defaultServerUrl.replace("\"", "\\\"")}\"")
 
@@ -24,9 +32,23 @@ android {
         }
     }
 
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
     }

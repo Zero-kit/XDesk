@@ -4,6 +4,13 @@ data class AuthSession(
     val serverUrl: String,
     val token: String,
     val username: String,
+    val isAdmin: Boolean = false,
+)
+
+data class AdminSettings(
+    val registrationOpen: Boolean = true,
+    val publicHost: String = "",
+    val turnPublicPort: String = "",
 )
 
 data class DeviceItem(
@@ -13,11 +20,42 @@ data class DeviceItem(
     val gpu: String,
     val resolution: String,
     val refreshRate: Int,
+    val codecs: String = "",
+    val version: String = "",
+    val notes: String = "",
+    val macAddress: String = "",
+    val lastSeenAt: Long = 0L,
     val online: Boolean,
     val allowRemoteControl: Boolean,
     val cpuPercent: Double?,
     val memPercent: Double?,
     val groupName: String,
+)
+
+data class AuditLogItem(
+    val id: Long,
+    val deviceId: String,
+    val deviceName: String,
+    val sourceDevice: String,
+    val action: String,
+    val remoteIp: String,
+    val detail: String,
+    val createdAt: Long,
+)
+
+data class SessionItem(
+    val id: String,
+    val deviceName: String,
+    val userAgent: String,
+    val createdAt: Long,
+    val lastSeenAt: Long,
+)
+
+data class HealthInfo(
+    val status: String,
+    val version: String,
+    val rttMs: Long,
+    val registrationOpen: Boolean = true,
 )
 
 data class StreamPrefs(

@@ -170,11 +170,12 @@ export function LoginPage({
     setError("");
     setLoading(true);
     try {
-      const deviceName = mode === "desktop" ? "XDesk 桌面客户端" : "XDesk Web 控制端";
+      let deviceName = mode === "desktop" ? "XDesk 桌面客户端" : "XDesk Web 控制端";
       let clientInfo: string | undefined;
       if (mode === "desktop") {
         const info = await invokeTauri<{ hostname: string; os: string; arch: string }>("get_device_info");
         if (info?.hostname) {
+          deviceName = info.hostname;
           clientInfo = `${info.hostname} · ${info.os} (${info.arch})`;
         }
       }

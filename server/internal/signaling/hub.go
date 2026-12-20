@@ -60,17 +60,22 @@ type devicePreview struct {
 }
 
 type peer struct {
-	id              string
-	userID          string
-	sessionID       string
-	role            string // "host" | "controller"
-	deviceID        string
-	remoteIP        string
-	lastAuditSessID string
-	lastHBSig       string
-	conn            *websocket.Conn
-	sendCh          chan []byte
-	done            chan struct{}
+	id               string
+	userID           string
+	sessionID        string
+	role             string // "host" | "controller"
+	deviceID         string
+	sourceDevice     string
+	remoteIP         string
+	lastAuditSessID  string
+	activeTargetID   string
+	activeTargetName string
+	activeMode       string
+	activeSince      time.Time
+	lastHBSig        string
+	conn             *websocket.Conn
+	sendCh           chan []byte
+	done             chan struct{}
 }
 
 func wsClientIP(r *http.Request) string {
@@ -315,6 +320,42 @@ func (h *Hub) SendWakeToOnlineHosts(userID, targetDeviceID, mac string) int {
 	return len(targets)
 }
 
+// SendDeviceCommand sends a remote management command ("update", "restart", "shutdown")
+// to an online host device. For "update", it also notifies controller sockets in the user room
+// so the desktop Tauri shell owning targetDeviceID can trigger its built-in silent updater.
+func (h *Hub) SendDeviceCommand(userID, targetDeviceID, action string) bool {
+	payload, err := json.Marshal(map[string]string{"action": action})
+	if err != nil {
+		return false
+	}
+	msg := Message{
+		Type:     "device.command",
+		DeviceID: targetDeviceID,
+		Payload:  payload,
+	}
+	out, err := json.Marshal(msg)
+	if err != nil {
+		return false
+	}
+
+	h.mu.RLock()
+	room := h.rooms[userID]
+	var hostPeer *peer
+	if room != nil {
+		hostPeer = room.hosts[targetDeviceID]
+	}
+	h.mu.RUnlock()
+
+	if hostPeer == nil {
+		return false
+	}
+	h.trySend(hostPeer, out)
+	if action == "update" {
+		h.broadcastToRoom(userID, msg)
+	}
+	return true
+}
+
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	claims, err := h.authMgr.VerifyRequestToken(r)
 	if err != nil {
@@ -342,16 +383,27 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		peerID = deviceID
 	}
 
+	sourceDevice := ""
+	if role == "controller" && claims.SessionID != "" {
+		if sess, serr := h.store.GetSession(claims.SessionID); serr == nil {
+			sourceDevice = strings.TrimSpace(sess.DeviceName)
+		}
+		if sourceDevice == "" {
+			sourceDevice = "Web 控制端"
+		}
+	}
+
 	p := &peer{
-		id:        peerID,
-		userID:    claims.UserID,
-		sessionID: claims.SessionID,
-		role:      role,
-		deviceID:  deviceID,
-		remoteIP:  wsClientIP(r),
-		conn:      conn,
-		sendCh:    make(chan []byte, 64),
-		done:      make(chan struct{}),
+		id:           peerID,
+		userID:       claims.UserID,
+		sessionID:    claims.SessionID,
+		role:         role,
+		deviceID:     deviceID,
+		sourceDevice: sourceDevice,
+		remoteIP:     wsClientIP(r),
+		conn:         conn,
+		sendCh:       make(chan []byte, 64),
+		done:         make(chan struct{}),
 	}
 
 	h.registerPeer(p)
@@ -419,7 +471,58 @@ func (h *Hub) unregisterPeer(p *peer) {
 
 	if p.role == "host" {
 		h.BroadcastDeviceUpdate(p.userID, p.deviceID)
+	} else {
+		h.logControllerDisconnect(p, "远程连接已断开")
 	}
+}
+
+func formatAuditDuration(d time.Duration) string {
+	sec := int(d.Seconds())
+	if sec < 1 {
+		sec = 1
+	}
+	if sec < 60 {
+		return fmt.Sprintf("%d 秒", sec)
+	}
+	min := sec / 60
+	remSec := sec % 60
+	if min < 60 {
+		if remSec == 0 {
+			return fmt.Sprintf("%d 分钟", min)
+		}
+		return fmt.Sprintf("%d 分 %d 秒", min, remSec)
+	}
+	hour := min / 60
+	remMin := min % 60
+	if remMin == 0 {
+		return fmt.Sprintf("%d 小时", hour)
+	}
+	return fmt.Sprintf("%d 小时 %d 分", hour, remMin)
+}
+
+func (h *Hub) logControllerDisconnect(p *peer, reason string) {
+	if p.role != "controller" || p.activeTargetID == "" || p.activeSince.IsZero() {
+		return
+	}
+	dur := formatAuditDuration(time.Since(p.activeSince))
+	detail := reason + " · 耗时 " + dur
+	if p.activeMode != "" {
+		detail = reason + " (" + p.activeMode + ") · 耗时 " + dur
+	}
+	_ = h.store.AddAuditLog(store.AuditLog{
+		UserID:       p.userID,
+		DeviceID:     p.activeTargetID,
+		DeviceName:   p.activeTargetName,
+		SourceDevice: p.sourceDevice,
+		Action:       "session.disconnect",
+		RemoteIP:     p.remoteIP,
+		Detail:       detail,
+	})
+	p.activeTargetID = ""
+	p.activeTargetName = ""
+	p.activeMode = ""
+	p.activeSince = time.Time{}
+	p.lastAuditSessID = ""
 }
 
 func (h *Hub) writeLoop(p *peer) {
@@ -547,6 +650,9 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 			key = msg.To + ":" + msg.Type
 		}
 		if sender.lastAuditSessID != key {
+			if sender.activeTargetID != "" && sender.activeTargetID != targetDev.ID {
+				h.logControllerDisconnect(sender, "切换目标断开")
+			}
 			sender.lastAuditSessID = key
 			modeDesc := "WebRTC"
 			if msg.Type == "quic.offer" {
@@ -554,15 +660,22 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 			} else if msg.Type == "relay.request" {
 				modeDesc = "WS 中转"
 			}
+			sender.activeTargetID = targetDev.ID
+			sender.activeTargetName = targetDev.Name
+			sender.activeMode = modeDesc
+			sender.activeSince = time.Now()
 			_ = h.store.AddAuditLog(store.AuditLog{
-				UserID:     sender.userID,
-				DeviceID:   targetDev.ID,
-				DeviceName: targetDev.Name,
-				Action:     "session.connect",
-				RemoteIP:   sender.remoteIP,
-				Detail:     "发起远程桌面连接 (" + modeDesc + ")",
+				UserID:       sender.userID,
+				DeviceID:     targetDev.ID,
+				DeviceName:   targetDev.Name,
+				SourceDevice: sender.sourceDevice,
+				Action:       "session.connect",
+				RemoteIP:     sender.remoteIP,
+				Detail:       "发起远程桌面连接 (" + modeDesc + ")",
 			})
 		}
+	} else if sender.role == "controller" && msg.Type == "rtc.hangup" {
+		h.logControllerDisconnect(sender, "主动断开远程连接")
 	}
 
 	msg.From = sender.id

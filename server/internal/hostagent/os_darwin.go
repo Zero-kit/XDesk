@@ -211,6 +211,23 @@ static void xdesk_mac_key(uint16_t keycode, int down) {
         CFRelease(ev);
     }
 }
+
+static void xdesk_mac_type_unicode(const uint16_t *chars, int count) {
+    if (chars == NULL || count <= 0) return;
+    CGEventSourceRef src = xdesk_mac_event_source();
+    CGEventRef down = CGEventCreateKeyboardEvent(src, 0, true);
+    if (down != NULL) {
+        CGEventKeyboardSetUnicodeString(down, (UniCharCount)count, (const UniChar *)chars);
+        CGEventPost(kCGHIDEventTap, down);
+        CFRelease(down);
+    }
+    CGEventRef up = CGEventCreateKeyboardEvent(src, 0, false);
+    if (up != NULL) {
+        CGEventKeyboardSetUnicodeString(up, (UniCharCount)count, (const UniChar *)chars);
+        CGEventPost(kCGHIDEventTap, up);
+        CFRelease(up);
+    }
+}
 */
 import "C"
 
@@ -224,6 +241,7 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 )
 
@@ -300,6 +318,30 @@ func InjectKey(vk uint16, down bool) {
 		d = 1
 	}
 	C.xdesk_mac_key(C.uint16_t(kc), C.int(d))
+}
+
+var macTypeTextMu sync.Mutex
+
+// InjectText types arbitrary Unicode text as keystrokes via CGEventKeyboardSetUnicodeString.
+func InjectText(text string) {
+	macTypeTextMu.Lock()
+	defer macTypeTextMu.Unlock()
+	for _, r := range text {
+		switch r {
+		case '\n':
+			InjectKey(0x0D, true)
+			InjectKey(0x0D, false)
+		case '\t':
+			InjectKey(0x09, true)
+			InjectKey(0x09, false)
+		default:
+			units := utf16.Encode([]rune{r})
+			if len(units) > 0 {
+				C.xdesk_mac_type_unicode((*C.uint16_t)(unsafe.Pointer(&units[0])), C.int(len(units)))
+			}
+		}
+		time.Sleep(4 * time.Millisecond)
+	}
 }
 
 func ResetInputState() {

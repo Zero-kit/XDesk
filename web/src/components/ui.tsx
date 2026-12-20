@@ -109,7 +109,7 @@ export function WindowControls({ className = "" }: { className?: string }) {
         type="button"
         aria-label="最小化"
         onClick={() => void invokeTauri("window_minimize")}
-        className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface"
+        className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
       >
         <Minus className="w-3.5 h-3.5" />
       </button>
@@ -117,7 +117,7 @@ export function WindowControls({ className = "" }: { className?: string }) {
         type="button"
         aria-label="最大化或还原"
         onClick={() => void invokeTauri("window_toggle_maximize")}
-        className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface"
+        className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
       >
         <Square className="w-3 h-3" />
       </button>
@@ -125,7 +125,7 @@ export function WindowControls({ className = "" }: { className?: string }) {
         type="button"
         aria-label="关闭窗口"
         onClick={() => void invokeTauri("window_close")}
-        className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-error hover:text-white"
+        className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-error hover:text-white transition-colors"
       >
         <X className="w-3.5 h-3.5" />
       </button>

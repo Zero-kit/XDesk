@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -214,6 +215,21 @@ func InjectKey(vk uint16, down bool) {
 		action = "keydown"
 	}
 	xdotool(action, ks)
+}
+
+var linuxTypeTextMu sync.Mutex
+
+// InjectText types text via xdotool on Linux X11 sessions.
+func InjectText(text string) {
+	if runtime.GOOS != "linux" || os.Getenv("DISPLAY") == "" || text == "" {
+		return
+	}
+	linuxTypeTextMu.Lock()
+	defer linuxTypeTextMu.Unlock()
+	timeout := min(30*time.Second, max(2*time.Second, time.Duration(len(text))*25*time.Millisecond))
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	_ = exec.CommandContext(ctx, "xdotool", "type", "--clearmodifiers", "--delay", "12", "--", text).Run()
 }
 
 func LockWorkstation() {}

@@ -1,0 +1,99 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: "Default server URL built into the APK (optional)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository (SHA-256 compatible)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git clone --depth=1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: server/go.sum
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018"
+
+      - name: Install gomobile
+        working-directory: server
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          gomobile init
+
+      - name: Build xdeskcore.aar (arm64 + amd64)
+        working-directory: server
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+        run: |
+          mkdir -p ../mobile/android/app/libs
+          go get golang.org/x/mobile/bind
+          gomobile bind \
+            -target=android/arm64,android/amd64 \
+            -androidapi=26 \
+            -javapkg=com.xdesk.core \
+            -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" \
+            -o ../mobile/android/app/libs/xdeskcore.aar \
+            ./pkg/mobilecore
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Build APK with Gradle
+        working-directory: mobile/android
+        env:
+          XDESK_DEFAULT_SERVER_URL: ${{ inputs.server_url }}
+        run: |
+          gradle --no-daemon assembleDebug
+
+      - name: Rename APK artifact
+        run: |
+          VERSION="${GITHUB_REF_NAME:-dev}"
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk "XDesk-android-${VERSION}.apk"
+          ls -lh "XDesk-android-${VERSION}.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: XDesk-android-apk
+          path: XDesk-android-*.apk
+          if-no-files-found: error
+
+      - name: Attach APK to GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" XDesk-android-*.apk --clobber || true

@@ -229,7 +229,7 @@ func drawWinCaptionButton(hdc uintptr, rc winRect, id int, hoverID int, maximize
 	if hoverID == id {
 		var bg uintptr
 		if id == barHitWinClose {
-			bg = rgbColor(239, 68, 68) // Tailwind red-500 matching web WindowControls hover:bg-error
+			bg = rgbColor(220, 38, 38) // #DC2626 matching web WindowControls hover:bg-error
 			fg = rgbColor(255, 255, 255)
 		} else {
 			bg = pal.CapHoverBg

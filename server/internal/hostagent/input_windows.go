@@ -5,6 +5,7 @@ package hostagent
 import (
 	"sync"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 )
 
@@ -29,6 +30,7 @@ const (
 	xButton2                 = 0x0002
 	keyeventfExtendedKey     = 0x0001
 	keyeventfKeyup           = 0x0002
+	keyeventfUnicode         = 0x0004
 )
 
 type mouseInput struct {
@@ -330,6 +332,45 @@ func InjectKey(vk uint16, down bool) {
 	withInputDesktop(func() {
 		_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 	})
+}
+
+var winTypeTextMu sync.Mutex
+
+// InjectText types arbitrary Unicode text as keystrokes via KEYEVENTF_UNICODE.
+func InjectText(text string) {
+	winTypeTextMu.Lock()
+	defer winTypeTextMu.Unlock()
+	for _, r := range text {
+		switch r {
+		case '\n':
+			InjectKey(0x0D, true)
+			InjectKey(0x0D, false)
+		case '\t':
+			InjectKey(0x09, true)
+			InjectKey(0x09, false)
+		default:
+			units := utf16.Encode([]rune{r})
+			inputs := make([]keybdInputStruct, 0, len(units)*2)
+			for _, u := range units {
+				inputs = append(inputs, keybdInputStruct{
+					Type: inputKeyboard,
+					Ki:   keybdInput{WScan: u, DwFlags: keyeventfUnicode},
+				})
+			}
+			for _, u := range units {
+				inputs = append(inputs, keybdInputStruct{
+					Type: inputKeyboard,
+					Ki:   keybdInput{WScan: u, DwFlags: keyeventfUnicode | keyeventfKeyup},
+				})
+			}
+			if len(inputs) > 0 {
+				withInputDesktop(func() {
+					_, _, _ = procSendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(inputs[0]))
+				})
+			}
+		}
+		time.Sleep(4 * time.Millisecond)
+	}
 }
 
 func isVKDown(vk uint16) bool {

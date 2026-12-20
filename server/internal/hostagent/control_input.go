@@ -188,6 +188,40 @@ func (ps *peerSession) handleInputPacket(raw []byte) {
 	}
 }
 
+const maxInjectTextRunes = 4096
+
+// sanitizeTypeText normalizes CRLF to LF, removes NUL bytes, and caps length for safe keystroke injection.
+func sanitizeTypeText(text string) string {
+	if text == "" {
+		return ""
+	}
+	out := make([]rune, 0, min(len(text), maxInjectTextRunes))
+	prevCR := false
+	for _, r := range text {
+		if r == 0 {
+			continue
+		}
+		if r == '\r' {
+			out = append(out, '\n')
+			prevCR = true
+			if len(out) >= maxInjectTextRunes {
+				break
+			}
+			continue
+		}
+		if r == '\n' && prevCR {
+			prevCR = false
+			continue
+		}
+		prevCR = false
+		out = append(out, r)
+		if len(out) >= maxInjectTextRunes {
+			break
+		}
+	}
+	return string(out)
+}
+
 func handleShortcutCombo(combo string) {
 	tap := func(vk uint16) {
 		InjectKey(vk, true)

@@ -251,6 +251,11 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			}
 			InjectKey(pkt.VK, pkt.Down)
 		}
+	case "input.type":
+		if text := sanitizeTypeText(pkt.Text); text != "" {
+			ps.lastKeyMs.Store(time.Now().UnixMilli())
+			go InjectText(text)
+		}
 	case "clipboard.text":
 		if pkt.Text != "" {
 			hash := pkt.Hash

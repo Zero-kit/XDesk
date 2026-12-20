@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import { Laptop, Monitor, MoreHorizontal, Power, Server, Tag, Trash2, Pencil } from "lucide-react";
-import { deleteDevice, Device, updateDevice, wakeDevice } from "../lib/api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Laptop, Monitor, MoreHorizontal, Power, RefreshCw, Server, Tag, Trash2, Pencil } from "lucide-react";
+import { deleteDevice, Device, fetchDevicePreview, updateDevice, wakeDevice } from "../lib/api";
 import { ClientMode } from "../lib/platform";
 import { compareSemver } from "../lib/updater";
 import { Button, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, Input } from "../components/ui";
@@ -32,6 +32,50 @@ export function DevicesPage({
   const [editingMetaId, setEditingMetaId] = useState<string | null>(null);
   const [metaGroup, setMetaGroup] = useState("");
   const [metaNotes, setMetaNotes] = useState("");
+  const [previews, setPreviews] = useState<Record<string, string>>({});
+  const [refreshingPreviewId, setRefreshingPreviewId] = useState<string | null>(null);
+  const previewsRef = useRef<Record<string, string>>({});
+  previewsRef.current = previews;
+
+  const loadPreview = async (id: string, force = false) => {
+    if (force) setRefreshingPreviewId(id);
+    const nextUrl = await fetchDevicePreview(id, force);
+    if (force) setRefreshingPreviewId((cur) => (cur === id ? null : cur));
+    if (!nextUrl) return;
+    setPreviews((prev) => {
+      const old = prev[id];
+      if (old && old !== nextUrl) URL.revokeObjectURL(old);
+      return { ...prev, [id]: nextUrl };
+    });
+  };
+
+  const onlinePreviewKey = useMemo(
+    () =>
+      devices
+        .filter((d) => d.online && d.allow_remote_control && !(mode === "desktop" && d.id === localDeviceId))
+        .map((d) => d.id)
+        .sort()
+        .join(","),
+    [devices, mode, localDeviceId],
+  );
+
+  useEffect(() => {
+    const ids = onlinePreviewKey ? onlinePreviewKey.split(",") : [];
+    if (ids.length === 0) return;
+    const fetchAll = () => {
+      if (document.visibilityState !== "visible") return;
+      ids.forEach((id) => void loadPreview(id, false));
+    };
+    fetchAll();
+    const timer = window.setInterval(fetchAll, 22_000);
+    return () => window.clearInterval(timer);
+  }, [onlinePreviewKey]);
+
+  useEffect(() => {
+    return () => {
+      Object.values(previewsRef.current).forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, []);
 
   const groups = useMemo(() => {
     const set = new Set<string>();
@@ -222,11 +266,14 @@ export function DevicesPage({
               ...d.codecs.split(",").map((c) => c.trim()),
             ].filter(Boolean);
 
+            const previewUrl = d.online && d.allow_remote_control ? previews[d.id] : undefined;
+            const hasMetrics = d.online && ((d.cpu_percent ?? 0) > 0 || (d.mem_percent ?? 0) > 0);
+
             return (
               <article
                 key={d.id}
                 style={{ animationDelay: `${Math.min(idx, 8) * 35}ms` }}
-                className={`animate-card-enter relative h-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-5 flex flex-col justify-between gap-4 transition-all duration-200 ${
+                className={`animate-card-enter relative h-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-4 flex flex-col justify-between gap-3.5 transition-all duration-200 ${
                   canConnect
                     ? "hover:border-light-on-surface/25 dark:hover:border-dark-on-surface/25 hover:-translate-y-0.5 hover:shadow-sm"
                     : !d.online
@@ -234,7 +281,54 @@ export function DevicesPage({
                       : ""
                 }`}
               >
-                <div className="flex flex-col gap-3.5">
+                <div className="flex flex-col gap-3">
+                  {/* 16:9 Live Overview Preview & Resource Metrics */}
+                  <div
+                    onClick={() => canConnect && onConnect(d)}
+                    className={`group relative w-full aspect-video rounded-md overflow-hidden border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle flex items-center justify-center ${
+                      canConnect ? "cursor-pointer" : ""
+                    }`}
+                  >
+                    {previewUrl ? (
+                      <img
+                        src={previewUrl}
+                        alt={`${d.name} 桌面预览`}
+                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                      />
+                    ) : (
+                      <div className="flex flex-col items-center gap-1.5 text-light-muted-text dark:text-dark-muted-text">
+                        {renderOsIcon(d.os)}
+                        <span className="text-[11px]">
+                          {!d.online
+                            ? "设备离线"
+                            : !d.allow_remote_control
+                              ? "已开启隐私隔离"
+                              : blockSelfConnect
+                                ? "当前本机"
+                                : "等待预览画面…"}
+                        </span>
+                      </div>
+                    )}
+                    {d.online && d.allow_remote_control && !blockSelfConnect && (
+                      <button
+                        type="button"
+                        title="刷新预览画面"
+                        aria-label="刷新预览画面"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void loadPreview(d.id, true);
+                        }}
+                        className="absolute top-2 right-2 p-1.5 rounded-md bg-black/55 text-white/90 hover:bg-black/75 opacity-0 group-hover:opacity-100 transition-opacity backdrop-blur-sm"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${refreshingPreviewId === d.id ? "animate-spin" : ""}`} />
+                      </button>
+                    )}
+                    {hasMetrics && (
+                      <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/60 text-white/95 font-mono text-[10px] leading-tight backdrop-blur-sm tabular-nums">
+                        CPU {d.cpu_percent ?? 0}% · 内存 {d.mem_percent ?? 0}%
+                      </div>
+                    )}
+                  </div>
                   <header className="flex items-start justify-between gap-2">
                     <div className="flex items-start gap-3 min-w-0">
                       <div className="w-9 h-9 mt-0.5 shrink-0 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex items-center justify-center text-light-on-surface dark:text-dark-on-surface">

@@ -1,7 +1,9 @@
 package signaling
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -19,6 +21,12 @@ func allowWSOrigin(r *http.Request) bool {
 	return stream.AllowOrigin(r, r.Header.Get("Origin"))
 }
 
+const (
+	previewCacheTTL     = 20 * time.Second
+	previewWaitTimeout  = 2200 * time.Millisecond
+	previewMaxBytes     = 256 * 1024
+)
+
 type Message struct {
 	Type        string          `json:"type"`
 	From        string          `json:"from,omitempty"`
@@ -33,8 +41,22 @@ type Message struct {
 	LANIP       string          `json:"lan_ip,omitempty"`
 	MACAddress  string          `json:"mac_address,omitempty"`
 	Version     string          `json:"version,omitempty"`
+	CPUPercent  int             `json:"cpu_percent,omitempty"`
+	MemPercent  int             `json:"mem_percent,omitempty"`
 	Payload     json.RawMessage `json:"payload,omitempty"`
 	Error       string          `json:"error,omitempty"`
+}
+
+type HostMetrics struct {
+	CPUPercent int
+	MemPercent int
+}
+
+type devicePreview struct {
+	data      []byte
+	updatedAt time.Time
+	lastReqAt time.Time
+	waiters   []chan []byte
 }
 
 type peer struct {
@@ -63,6 +85,8 @@ type userRoom struct {
 type Hub struct {
 	mu       sync.RWMutex
 	rooms    map[string]*userRoom
+	metrics  map[string]HostMetrics
+	previews map[string]*devicePreview
 	store    *store.Store
 	authMgr  *auth.Manager
 	upgrader websocket.Upgrader
@@ -70,9 +94,11 @@ type Hub struct {
 
 func NewHub(st *store.Store, authMgr *auth.Manager) *Hub {
 	return &Hub{
-		rooms:   make(map[string]*userRoom),
-		store:   st,
-		authMgr: authMgr,
+		rooms:    make(map[string]*userRoom),
+		metrics:  make(map[string]HostMetrics),
+		previews: make(map[string]*devicePreview),
+		store:    st,
+		authMgr:  authMgr,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  8192,
 			WriteBufferSize: 8192,
@@ -90,6 +116,95 @@ func (h *Hub) IsHostOnline(userID, deviceID string) bool {
 	}
 	_, ok := room.hosts[deviceID]
 	return ok
+}
+
+func (h *Hub) GetHostMetrics(userID, deviceID string) (cpu, mem int) {
+	h.mu.RLock()
+	m := h.metrics[userID+":"+deviceID]
+	h.mu.RUnlock()
+	return m.CPUPercent, m.MemPercent
+}
+
+// StorePreview saves an online host's latest JPEG thumbnail in memory (never SQLite)
+// and wakes any in-flight preview requests waiting for a fresh frame.
+func (h *Hub) StorePreview(userID, deviceID string, jpegData []byte) {
+	if len(jpegData) == 0 || len(jpegData) > previewMaxBytes {
+		return
+	}
+	cp := make([]byte, len(jpegData))
+	copy(cp, jpegData)
+	key := userID + ":" + deviceID
+
+	h.mu.Lock()
+	entry := h.previews[key]
+	if entry == nil {
+		entry = &devicePreview{}
+		h.previews[key] = entry
+	}
+	entry.data = cp
+	entry.updatedAt = time.Now()
+	waiters := entry.waiters
+	entry.waiters = nil
+	h.mu.Unlock()
+
+	for _, ch := range waiters {
+		select {
+		case ch <- cp:
+		default:
+		}
+	}
+}
+
+// GetOrRequestPreview returns a cached JPEG thumbnail if fresh (<20s and !force),
+// or asks the online host to capture a single frame on demand and waits briefly.
+func (h *Hub) GetOrRequestPreview(ctx context.Context, userID, deviceID string, force bool) ([]byte, bool) {
+	key := userID + ":" + deviceID
+	now := time.Now()
+
+	h.mu.Lock()
+	room := h.rooms[userID]
+	var hostPeer *peer
+	if room != nil {
+		hostPeer = room.hosts[deviceID]
+	}
+	if hostPeer == nil {
+		h.mu.Unlock()
+		return nil, false
+	}
+	entry := h.previews[key]
+	if entry == nil {
+		entry = &devicePreview{}
+		h.previews[key] = entry
+	}
+	if !force && len(entry.data) > 0 && now.Sub(entry.updatedAt) < previewCacheTTL {
+		out := entry.data
+		h.mu.Unlock()
+		return out, true
+	}
+	shouldReq := force || now.Sub(entry.lastReqAt) >= 5*time.Second
+	if shouldReq {
+		entry.lastReqAt = now
+	}
+	waitCh := make(chan []byte, 1)
+	entry.waiters = append(entry.waiters, waitCh)
+	fallback := entry.data
+	h.mu.Unlock()
+
+	if shouldReq {
+		req, _ := json.Marshal(Message{Type: "device.preview.req", DeviceID: deviceID})
+		h.trySend(hostPeer, req)
+	}
+
+	timer := time.NewTimer(previewWaitTimeout)
+	defer timer.Stop()
+	select {
+	case data := <-waitCh:
+		return data, len(data) > 0
+	case <-timer.C:
+		return fallback, len(fallback) > 0
+	case <-ctx.Done():
+		return nil, false
+	}
 }
 
 // DisconnectSession closes all active signaling sockets belonging to the given session.
@@ -155,6 +270,7 @@ func (h *Hub) BroadcastDeviceUpdate(userID, deviceID string) {
 		return
 	}
 	online := h.IsHostOnline(userID, deviceID)
+	cpu, mem := h.GetHostMetrics(userID, deviceID)
 	allow := dev.AllowRemoteControl
 	h.broadcastToRoom(userID, Message{
 		Type:        "device.status",
@@ -166,6 +282,8 @@ func (h *Hub) BroadcastDeviceUpdate(userID, deviceID string) {
 		Codecs:      dev.Codecs,
 		LANIP:       dev.LANIP,
 		Version:     dev.Version,
+		CPUPercent:  cpu,
+		MemPercent:  mem,
 	})
 }
 
@@ -198,12 +316,7 @@ func (h *Hub) SendWakeToOnlineHosts(userID, targetDeviceID, mac string) int {
 }
 
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
-	token := auth.ExtractBearer(r)
-	if token == "" {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
-		return
-	}
-	claims, err := h.authMgr.VerifyToken(token)
+	claims, err := h.authMgr.VerifyRequestToken(r)
 	if err != nil {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return
@@ -249,7 +362,6 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		h.BroadcastDeviceUpdate(claims.UserID, deviceID)
 	}
 
-	// Send initial peer welcome packet.
 	welcome, _ := json.Marshal(Message{
 		Type:     "ws.ready",
 		To:       p.id,
@@ -289,6 +401,9 @@ func (h *Hub) unregisterPeer(p *peer) {
 		if p.role == "host" {
 			if cur := room.hosts[p.deviceID]; cur == p {
 				delete(room.hosts, p.deviceID)
+				key := p.userID + ":" + p.deviceID
+				delete(h.metrics, key)
+				delete(h.previews, key)
 			}
 		} else {
 			delete(room.controllers, p.id)
@@ -357,6 +472,12 @@ func (h *Hub) readLoop(p *peer) {
 					lanIP = ""
 				}
 				_ = h.store.TouchDevice(p.userID, p.deviceID, msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.Version, msg.AllowRemote)
+				cpu := max(0, min(100, msg.CPUPercent))
+				mem := max(0, min(100, msg.MemPercent))
+				h.mu.Lock()
+				h.metrics[p.userID+":"+p.deviceID] = HostMetrics{CPUPercent: cpu, MemPercent: mem}
+				h.mu.Unlock()
+
 				allowSig := ""
 				if msg.AllowRemote != nil {
 					if *msg.AllowRemote {
@@ -365,7 +486,7 @@ func (h *Hub) readLoop(p *peer) {
 						allowSig = "0"
 					}
 				}
-				hbSig := msg.Resolution + "|" + string(rune(msg.RefreshRate)) + "|" + msg.Codecs + "|" + lanIP + "|" + msg.Version + "|" + allowSig
+				hbSig := fmt.Sprintf("%s|%d|%s|%s|%s|%s|%d|%d", msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.Version, allowSig, cpu, mem)
 				if hbSig != p.lastHBSig {
 					p.lastHBSig = hbSig
 					h.BroadcastDeviceUpdate(p.userID, p.deviceID)

@@ -16,8 +16,14 @@ use system_ops::{
     align_os_cursor, collect_device_info, open_external_url_os, open_log_dir_os,
     read_recent_log_file, resolve_sidecar_binary, restart_app_os, DeviceInfo,
 };
+use std::collections::HashMap;
+use std::process::Child;
+use std::sync::Mutex;
 use tauri::{Manager, State, WindowEvent};
 use tray::{setup_tray, show_main_window};
+
+#[derive(Default)]
+struct ViewerProcessMap(Mutex<HashMap<String, Child>>);
 
 #[tauri::command]
 fn get_host_config() -> HostConfig {
@@ -154,6 +160,7 @@ fn set_native_cursor_lock(
 async fn open_native_viewer(
     app: tauri::AppHandle,
     ipc: State<'_, local_ipc::LocalIpcState>,
+    viewers: State<'_, ViewerProcessMap>,
     device_id: String,
     device_name: String,
     token: String,
@@ -164,9 +171,23 @@ async fn open_native_viewer(
     clipboard_enabled: bool,
     abr_enabled: Option<bool>,
     cmd_ctrl_swap: Option<bool>,
+    chroma_444: Option<bool>,
+    codec: Option<String>,
+    smart_mouse_mode: Option<String>,
     transport_mode: Option<String>,
     theme: Option<String>,
 ) -> Result<bool, String> {
+    // Deduplicate: if a native viewer for this device is already running, do not spawn a second one.
+    if let Ok(mut map) = viewers.0.lock() {
+        if let Some(child) = map.get_mut(&device_id) {
+            match child.try_wait() {
+                Ok(None) => return Ok(true),
+                _ => {
+                    map.remove(&device_id);
+                }
+            }
+        }
+    }
     let Some(bin) = resolve_sidecar_binary(&app, "xdesk-viewer") else {
         return Ok(false);
     };
@@ -214,6 +235,15 @@ async fn open_native_viewer(
         "XDESK_CMD_CTRL_SWAP",
         if cmd_ctrl_swap.unwrap_or(false) { "1" } else { "0" },
     )
+    .env(
+        "XDESK_CHROMA_444",
+        if chroma_444.unwrap_or(false) { "1" } else { "0" },
+    )
+    .env("XDESK_CODEC", codec.as_deref().unwrap_or("auto"))
+    .env(
+        "XDESK_SMART_MOUSE",
+        smart_mouse_mode.as_deref().unwrap_or("auto"),
+    )
     .env("XDESK_TRANSPORT", transport_mode.as_deref().unwrap_or("auto"))
     .env("XDESK_THEME", theme.as_deref().unwrap_or("system"))
     .stdin(std::process::Stdio::null())
@@ -228,7 +258,10 @@ async fn open_native_viewer(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    cmd.spawn().map_err(|e| e.to_string())?;
+    let child = cmd.spawn().map_err(|e| e.to_string())?;
+    if let Ok(mut map) = viewers.0.lock() {
+        map.insert(device_id, child);
+    }
     Ok(true)
 }
 
@@ -349,6 +382,7 @@ pub fn run() {
             }
         }))
         .manage(HostProcessManager::default())
+        .manage(ViewerProcessMap::default())
         .setup(|app| {
             config::apply_auto_start(load_host_config().auto_start);
             let ipc = local_ipc::start_local_ipc(app.handle().clone());
@@ -413,6 +447,11 @@ pub fn run() {
         .run(|app, event| match event {
             tauri::RunEvent::Exit => {
                 app.state::<HostProcessManager>().stop();
+                if let Ok(mut map) = app.state::<ViewerProcessMap>().0.lock() {
+                    for (_, mut child) in map.drain() {
+                        let _ = child.kill();
+                    }
+                }
             }
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {

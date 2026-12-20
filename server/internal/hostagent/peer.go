@@ -100,6 +100,7 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 	if shouldCleanup {
 		ResetInputState()
 		ReleaseGamepads()
+		a.privacyActive.Store(false)
 		SetPrivacyBlackout(false)
 		a.restoreOutput()
 		if a.cfg.LockOnDisconnect {

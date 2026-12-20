@@ -27,7 +27,7 @@ import (
 )
 
 // Version can be overridden at build time via -ldflags "-X main.Version=...".
-var Version = "0.3.15"
+var Version = "0.3.16"
 
 type Config struct {
 	Addr                string
@@ -146,6 +146,7 @@ func (s *Server) routes() http.Handler {
 	authed := http.NewServeMux()
 	authed.HandleFunc("GET /api/ice", s.handleICE)
 	authed.HandleFunc("GET /api/auth/me", s.handleMe)
+	authed.HandleFunc("POST /api/auth/ws-ticket", s.handleWSTicket)
 	authed.HandleFunc("POST /api/auth/password", s.handleChangePassword)
 	authed.HandleFunc("GET /api/auth/sessions", s.handleListSessions)
 	authed.HandleFunc("DELETE /api/auth/sessions/{id}", s.handleDeleteSession)
@@ -155,6 +156,8 @@ func (s *Server) routes() http.Handler {
 	authed.HandleFunc("PATCH /api/devices/{id}", s.handleUpdateDevice)
 	authed.HandleFunc("DELETE /api/devices/{id}", s.handleDeleteDevice)
 	authed.HandleFunc("POST /api/devices/{id}/wake", s.handleWakeDevice)
+	authed.HandleFunc("GET /api/devices/{id}/preview", s.handleGetDevicePreview)
+	authed.HandleFunc("POST /api/devices/{id}/preview", s.handleUploadDevicePreview)
 	authed.HandleFunc("GET /api/audit-logs", s.handleListAuditLogs)
 
 	authed.HandleFunc("GET /api/admin/settings", s.handleGetAdminSettings)
@@ -302,8 +305,9 @@ func (s *Server) resolveEffectiveICE(r *http.Request) (stunURL, turnURL, turnUse
 	}
 	if turnURL == "" {
 		turnURL = "turn:" + net.JoinHostPort(host, effectivePort)
-		// Built-in embedded TURN always uses auto-generated credentials stored in SQLite.
-		turnUser, turnPass = s.embeddedTURNCredentials()
+		// Issue 12-hour time-limited RFC 8489 HMAC-SHA1 credentials for embedded TURN.
+		baseUser, secret := s.embeddedTURNCredentials()
+		turnUser, turnPass = relay.IssueTempCredentials(baseUser, secret, 12*time.Hour)
 		// Only update the global TURN relay IP from trusted server-side configuration
 		// (env var or admin-saved DB setting), never from unvalidated request headers.
 		if s.relay != nil && pubHost != "" {

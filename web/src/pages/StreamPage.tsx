@@ -78,6 +78,25 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const requestedFps = useRef<ControllerPreferences["fpsCap"]>(prefs.fpsCap);
   const transportPrefRef = useRef<ControllerPreferences["transportMode"]>(prefs.transportMode);
   transportPrefRef.current = prefs.transportMode;
+  const codecPrefRef = useRef<ControllerPreferences["codec"]>(prefs.codec);
+  codecPrefRef.current = prefs.codec;
+  const wsHevcSupportedRef = useRef(false);
+  useEffect(() => {
+    if (typeof VideoDecoder === "undefined" || typeof VideoDecoder.isConfigSupported !== "function") return;
+    void VideoDecoder.isConfigSupported({
+      codec: "hvc1.1.6.L120.B0",
+      hardwareAcceleration: "prefer-hardware",
+    })
+      .then((res) => {
+        if (res.supported) {
+          wsHevcSupportedRef.current = true;
+          if (transportModeRef.current === "ws-relay" && codecPrefRef.current !== "h264") {
+            sendStreamPrefs();
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
   const userCeilingQualityRef = useRef<ControllerPreferences["quality"]>(prefs.quality);
   const abrStateRef = useRef<AbrState>({
     badStreak: 0,
@@ -235,6 +254,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         abr_enabled: prefs.abrEnabled,
         remote_cursor: remoteCursorModeRef.current,
         chroma_444: chroma444Ref.current,
+        ws_hevc: wsHevcSupportedRef.current && prefs.codec !== "h264",
         codec: prefs.codec,
       }),
     );
@@ -438,6 +458,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     deviceId: device.id,
     iceServers,
     transportPrefRef,
+    codecPrefRef,
     userCeilingQualityRef,
     requestedQualityRef: requestedQuality,
     abrStateRef,

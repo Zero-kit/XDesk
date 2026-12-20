@@ -58,6 +58,7 @@ export function AppShell({
 }: AppShellProps) {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [selectedIdx, setSelectedIdx] = useState(0);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -141,6 +142,10 @@ export function AppShell({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  useEffect(() => {
+    setSelectedIdx(0);
+  }, [cmdOpen, query]);
 
   const navItems: { id: NavTab; label: string; icon: React.ReactNode; desktopOnly?: boolean }[] = [
     { id: "devices", label: "我的设备", icon: <Monitor className="w-[18px] h-[18px]" /> },
@@ -453,6 +458,28 @@ export function AppShell({
                 autoFocus
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (filteredDevices.length === 0) return;
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setSelectedIdx((i) => (i + 1) % filteredDevices.length);
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setSelectedIdx((i) => (i - 1 + filteredDevices.length) % filteredDevices.length);
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    const target = filteredDevices[selectedIdx] ?? filteredDevices[0];
+                    if (!target) return;
+                    const blocked =
+                      !target.online ||
+                      !target.allow_remote_control ||
+                      (mode === "desktop" && Boolean(localDeviceId) && target.id === localDeviceId);
+                    if (!blocked) {
+                      setCmdOpen(false);
+                      onConnectDevice(target);
+                    }
+                  }
+                }}
                 placeholder="输入设备名、系统或显卡型号快速连接..."
                 className="flex-1 bg-transparent text-[14px] focus:outline-none focus-visible:!shadow-none text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text"
               />
@@ -471,19 +498,25 @@ export function AppShell({
                   未找到匹配设备
                 </div>
               ) : (
-                filteredDevices.map((d) => {
+                filteredDevices.map((d, idx) => {
                   const isSelfBlocked =
                     mode === "desktop" && Boolean(localDeviceId) && d.id === localDeviceId;
+                  const isSelected = idx === selectedIdx;
                   return (
                     <button
                       key={d.id}
                       type="button"
                       disabled={!d.online || !d.allow_remote_control || isSelfBlocked}
+                      onMouseEnter={() => setSelectedIdx(idx)}
                       onClick={() => {
                         setCmdOpen(false);
                         onConnectDevice(d);
                       }}
-                      className="w-full px-3 py-2.5 rounded flex items-center justify-between gap-3 text-left hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle disabled:opacity-50"
+                      className={`w-full px-3 py-2.5 rounded flex items-center justify-between gap-3 text-left transition-colors disabled:opacity-50 ${
+                        isSelected
+                          ? "bg-light-surface-subtle dark:bg-dark-surface-subtle"
+                          : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
+                      }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <Laptop className="w-4 h-4 shrink-0 text-light-muted-text dark:text-dark-muted-text" />

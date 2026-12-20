@@ -59,6 +59,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		ABREnabled   *bool   `json:"abr_enabled"`
 		RemoteCursor *bool   `json:"remote_cursor"`
 		Chroma444    *bool   `json:"chroma_444"`
+		WSHEVC       *bool   `json:"ws_hevc"`
 		Quality      string  `json:"quality"`
 		Codec        string  `json:"codec"`
 		FPSCap       int     `json:"fps_cap"`
@@ -146,6 +147,11 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		if pkt.Chroma444 != nil {
 			newChroma444 = *pkt.Chroma444
 		}
+		newWSHEVC := ps.wsHEVC
+		if pkt.WSHEVC != nil {
+			newWSHEVC = *pkt.WSHEVC
+		}
+		wsHEVCChanged := ps.relayWS != nil && newWSHEVC != ps.wsHEVC
 		if ps.abr != nil {
 			if newBitrate > 0 {
 				ps.abr.SetCeiling(newBitrate)
@@ -180,6 +186,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			newCodec == ps.targetCodec &&
 			newRemoteCursor == ps.remoteCursor &&
 			newChroma444 == ps.chroma444 &&
+			!wsHEVCChanged &&
 			(newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality)
 		if onlyBitrateChanged && ps.bitrateCh != nil && ps.applied.FPS > 0 && supportsHotBitrate(ps.applied.Pipeline) {
 			ps.targetQuality = quality
@@ -192,13 +199,14 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			a.sendCaptureState(ps, applied)
 			return
 		}
-		if fpsEffectivelyChanged || newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality || newCodec != ps.targetCodec || newRemoteCursor != ps.remoteCursor || newChroma444 != ps.chroma444 {
+		if fpsEffectivelyChanged || newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality || newCodec != ps.targetCodec || newRemoteCursor != ps.remoteCursor || newChroma444 != ps.chroma444 || wsHEVCChanged {
 			ps.targetQuality = quality
 			ps.targetFPS = newFPS
 			ps.targetBitrateKbps = newBitrate
 			ps.targetCodec = newCodec
 			ps.remoteCursor = newRemoteCursor
 			ps.chroma444 = newChroma444
+			ps.wsHEVC = newWSHEVC
 			displayID := ps.activeDisplayID
 			ps.capLock.Unlock()
 			a.switchDisplay(ps, displayID)
@@ -314,6 +322,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		go a.handlePowerAction(ps, pkt.Action)
 	case "privacy.toggle":
 		if pkt.Enabled != nil {
+			a.privacyActive.Store(*pkt.Enabled)
 			SetPrivacyBlackout(*pkt.Enabled)
 			if *pkt.Enabled {
 				a.peersMu.Lock()

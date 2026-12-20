@@ -300,6 +300,9 @@ export function App() {
         clipboardEnabled: prefs.desktopClipboardMode !== "off",
         abrEnabled: prefs.abrEnabled,
         cmdCtrlSwap,
+        chroma444: prefs.chroma === "444",
+        codec: prefs.codec,
+        smartMouseMode: prefs.smartMouseMode,
         transportMode: prefs.transportMode,
         theme,
       }).then((nativeOk) => {

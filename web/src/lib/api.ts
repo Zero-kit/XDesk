@@ -33,6 +33,8 @@ export interface Device {
   notes?: string;
   last_seen_at: number;
   online: boolean;
+  cpu_percent?: number;
+  mem_percent?: number;
 }
 
 export interface AuditLog {
@@ -195,6 +197,28 @@ export function fetchMe(): Promise<{ user: User; session_id: string }> {
   return request("/api/auth/me");
 }
 
+export function fetchWSTicket(): Promise<{ ticket: string }> {
+  return request("/api/auth/ws-ticket", { method: "POST" });
+}
+
+export async function fetchDevicePreview(id: string, refresh = false): Promise<string | null> {
+  const token = getStoredToken();
+  if (!token) return null;
+  const q = refresh ? "?refresh=1" : "";
+  try {
+    const resp = await fetch(
+      `${getServerBaseUrl()}/api/devices/${encodeURIComponent(id)}/preview${q}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (resp.status !== 200) return null;
+    const blob = await resp.blob();
+    if (!blob || blob.size === 0) return null;
+    return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}
+
 export function changePassword(currentPassword: string, newPassword: string): Promise<{ ok: boolean }> {
   return request("/api/auth/password", {
     method: "POST",
@@ -300,6 +324,8 @@ export interface SignalingEnvelope {
   refresh_rate?: number;
   codecs?: string;
   version?: string;
+  cpu_percent?: number;
+  mem_percent?: number;
   payload?: unknown;
   error?: string;
 }
@@ -310,6 +336,7 @@ export class SignalingSocket {
   private closedByUser = false;
   private reconnectTimer: number | null = null;
   private reconnectAttempt = 0;
+  private connectSeq = 0;
 
   constructor(
     private role: "controller" | "host",
@@ -320,9 +347,23 @@ export class SignalingSocket {
     const token = getStoredToken();
     if (!token) return;
     this.closedByUser = false;
-    const qs = new URLSearchParams({ token, role: this.role });
-    if (this.deviceId) qs.set("device_id", this.deviceId);
-    const url = `${getWsBaseUrl()}/ws?${qs.toString()}`;
+    const seq = ++this.connectSeq;
+    void (async () => {
+      const qs = new URLSearchParams({ role: this.role });
+      if (this.deviceId) qs.set("device_id", this.deviceId);
+      try {
+        const res = await fetchWSTicket();
+        if (res.ticket) qs.set("ticket", res.ticket);
+        else qs.set("token", token);
+      } catch {
+        qs.set("token", token);
+      }
+      if (this.closedByUser || seq !== this.connectSeq) return;
+      this.openSocket(`${getWsBaseUrl()}/ws?${qs.toString()}`);
+    })();
+  }
+
+  private openSocket(url: string): void {
     const ws = new WebSocket(url);
     this.ws = ws;
 

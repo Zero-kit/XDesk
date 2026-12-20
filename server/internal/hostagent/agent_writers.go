@@ -85,12 +85,13 @@ type wsSampleWriter struct {
 	frameType    byte
 	startTime    time.Time
 	droppedDelta atomic.Bool
+	preferHEVC   atomic.Bool
 	isHEVC       atomic.Bool
 	isAV1        atomic.Bool
 }
 
 func (w *wsSampleWriter) PreferHEVC() bool {
-	return false
+	return w.preferHEVC.Load()
 }
 
 func (w *wsSampleWriter) SetActiveCodec(v bool) {

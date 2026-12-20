@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -21,6 +22,8 @@ type ctxKey string
 
 const claimsCtxKey ctxKey = "xdesk_claims"
 
+const wsTicketTTL = 30 * time.Second
+
 type Claims struct {
 	UserID    string `json:"sub"`
 	SessionID string `json:"sid"`
@@ -29,9 +32,16 @@ type Claims struct {
 	ExpiresAt int64  `json:"exp"`
 }
 
+type wsTicketEntry struct {
+	claims    Claims
+	expiresAt time.Time
+}
+
 type Manager struct {
-	secret []byte
-	store  *store.Store
+	secret    []byte
+	store     *store.Store
+	ticketMu  sync.Mutex
+	wsTickets map[string]wsTicketEntry
 }
 
 func NewManager(secret string, st *store.Store) *Manager {
@@ -41,8 +51,9 @@ func NewManager(secret string, st *store.Store) *Manager {
 		secret = hex.EncodeToString(buf)
 	}
 	return &Manager{
-		secret: []byte(secret),
-		store:  st,
+		secret:    []byte(secret),
+		store:     st,
+		wsTickets: make(map[string]wsTicketEntry),
 	}
 }
 
@@ -67,6 +78,63 @@ func VerifyPassword(hash, pw string) bool {
 func HashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+// IssueWSTicket generates a 30-second single-use ticket for WebSocket upgrades
+// so long-lived JWTs do not need to appear in reverse-proxy URL query logs.
+func (m *Manager) IssueWSTicket(c Claims) string {
+	buf := make([]byte, 24)
+	_, _ = rand.Read(buf)
+	ticket := hex.EncodeToString(buf)
+	now := time.Now()
+	m.ticketMu.Lock()
+	if len(m.wsTickets) > 1024 {
+		for k, v := range m.wsTickets {
+			if now.After(v.expiresAt) {
+				delete(m.wsTickets, k)
+			}
+		}
+	}
+	m.wsTickets[ticket] = wsTicketEntry{
+		claims:    c,
+		expiresAt: now.Add(wsTicketTTL),
+	}
+	m.ticketMu.Unlock()
+	return ticket
+}
+
+// ConsumeWSTicket validates and atomically consumes a single-use WebSocket ticket.
+func (m *Manager) ConsumeWSTicket(ticket string) (Claims, error) {
+	ticket = strings.TrimSpace(ticket)
+	if ticket == "" {
+		return Claims{}, errors.New("empty ticket")
+	}
+	m.ticketMu.Lock()
+	entry, ok := m.wsTickets[ticket]
+	if ok {
+		delete(m.wsTickets, ticket)
+	}
+	m.ticketMu.Unlock()
+	if !ok || time.Now().After(entry.expiresAt) {
+		return Claims{}, errors.New("invalid or expired ticket")
+	}
+	if _, err := m.store.GetSession(entry.claims.SessionID); err != nil {
+		return Claims{}, errors.New("session revoked")
+	}
+	return entry.claims, nil
+}
+
+// VerifyRequestToken authenticates a WebSocket upgrade request using either a
+// single-use ?ticket= parameter or a Bearer / ?token= JWT (backward-compatible).
+func (m *Manager) VerifyRequestToken(r *http.Request) (Claims, error) {
+	if ticket := r.URL.Query().Get("ticket"); ticket != "" {
+		return m.ConsumeWSTicket(ticket)
+	}
+	token := ExtractBearer(r)
+	if token == "" {
+		return Claims{}, errors.New("unauthorized")
+	}
+	return m.VerifyToken(token)
 }
 
 func (m *Manager) SignToken(c Claims) (string, error) {

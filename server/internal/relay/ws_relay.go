@@ -297,12 +297,7 @@ func (r *WSRelay) DisconnectUser(userID, keepSessionID string) {
 }
 
 func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
-	token := auth.ExtractBearer(req)
-	if token == "" {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
-		return
-	}
-	claims, err := r.authMgr.VerifyToken(token)
+	claims, err := r.authMgr.VerifyRequestToken(req)
 	if err != nil {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return

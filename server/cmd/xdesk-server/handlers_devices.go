@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -19,8 +20,56 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range devices {
 		devices[i].Online = s.hub.IsHostOnline(claims.UserID, devices[i].ID)
+		if devices[i].Online {
+			devices[i].CPUPercent, devices[i].MemPercent = s.hub.GetHostMetrics(claims.UserID, devices[i].ID)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": devices})
+}
+
+func (s *Server) handleGetDevicePreview(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.FromContext(r.Context())
+	deviceID := r.PathValue("id")
+	dev, err := s.store.GetDevice(claims.UserID, deviceID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "device_not_found")
+		return
+	}
+	if !dev.AllowRemoteControl || !s.hub.IsHostOnline(claims.UserID, deviceID) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	force := r.URL.Query().Get("refresh") == "1"
+	data, ok := s.hub.GetOrRequestPreview(r.Context(), claims.UserID, deviceID, force)
+	if !ok || len(data) == 0 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleUploadDevicePreview(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.FromContext(r.Context())
+	deviceID := r.PathValue("id")
+	dev, err := s.store.GetDevice(claims.UserID, deviceID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "device_not_found")
+		return
+	}
+	if !dev.AllowRemoteControl {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 256*1024+1))
+	if err != nil || len(body) < 4 || len(body) > 256*1024 || body[0] != 0xFF || body[1] != 0xD8 {
+		writeErr(w, http.StatusBadRequest, "invalid_jpeg")
+		return
+	}
+	s.hub.StorePreview(claims.UserID, deviceID, body)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {

@@ -25,6 +25,9 @@ type Config struct {
 	ClipboardEnabled    bool
 	ABREnabled          bool
 	CmdCtrlSwap         bool
+	Chroma444           bool
+	Codec               string
+	SmartMouseMode      string
 	TransportMode       string
 	Theme               string
 	ServerURL           string
@@ -184,6 +187,8 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 		reconnectCh:    make(chan struct{}, 1),
 	}
 	s.cmdCtrlSwap.Store(cfg.CmdCtrlSwap)
+	s.chroma444.Store(cfg.Chroma444)
+	s.preferH264.Store(strings.EqualFold(strings.TrimSpace(cfg.Codec), "h264"))
 	s.attempt.Store(newAttempt())
 	return s
 }

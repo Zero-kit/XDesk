@@ -382,7 +382,7 @@ export function StreamHudBar({
           </div>
 
           {hudExpanded && (
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-light-border dark:border-dark-border text-[12px] text-light-muted-text dark:text-dark-muted-text animate-panel-enter">
+            <div className="flex flex-col gap-2 pt-2 border-t border-light-border dark:border-dark-border text-[12px] text-light-muted-text dark:text-dark-muted-text animate-panel-enter">
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
@@ -554,55 +554,57 @@ export function StreamHudBar({
                   <ChevronDown className={`w-3 h-3 opacity-70 transition-transform ${powerOpen ? "rotate-180" : ""}`} />
                 </button>
               </div>
-              <div className="flex items-center gap-2">
-                连接
-                <SegmentedControl
-                  ariaLabel="连接模式"
-                  value={transportModePref}
-                  onChange={onTransportPrefChange}
-                  options={[
-                    { value: "auto", label: "自动" },
-                    { value: "turn", label: "TURN" },
-                    { value: "ws-relay", label: "WS 中转" },
-                  ]}
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                鼠标
-                <SegmentedControl
-                  ariaLabel="智能鼠标"
-                  value={smartMouse}
-                  onChange={onSmartMouseChange}
-                  options={[
-                    { value: "auto", label: "自动" },
-                    { value: "relative", label: "相对" },
-                    { value: "absolute", label: "绝对" },
-                  ]}
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                {applied ? `目标 ${applied.bitrate / 1000} Mbps` : "画质"}
-                <SegmentedControl
-                  ariaLabel="画质预设"
-                  value={applied?.quality ?? null}
-                  onChange={onQualityChange}
-                  options={QUALITY_OPTIONS}
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                {applied ? `上限 ${applied.fps} FPS` : "待主机确认"}
-                <SegmentedControl
-                  ariaLabel="帧率上限"
-                  value={applied?.fps === 60 || applied?.fps === 120 || applied?.fps === 144 ? applied.fps : null}
-                  onChange={onFpsCapChange}
-                  options={(mode === "desktop" ? ([60, 120, 144] as const) : ([60, 120] as const))
-                    .filter((value) => value === 60 || !activeDisplay?.refresh_rate || value <= activeDisplay.refresh_rate + 5)
-                    .map((value) => ({
-                      value,
-                      label: String(value),
-                      mono: true,
-                    }))}
-                />
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2 border-t border-light-border/60 dark:border-dark-border/60">
+                <div className="flex items-center gap-2">
+                  连接
+                  <SegmentedControl
+                    ariaLabel="连接模式"
+                    value={transportModePref}
+                    onChange={onTransportPrefChange}
+                    options={[
+                      { value: "auto", label: "自动" },
+                      { value: "turn", label: "TURN" },
+                      { value: "ws-relay", label: "WS 中转" },
+                    ]}
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  鼠标
+                  <SegmentedControl
+                    ariaLabel="智能鼠标"
+                    value={smartMouse}
+                    onChange={onSmartMouseChange}
+                    options={[
+                      { value: "auto", label: "自动" },
+                      { value: "relative", label: "相对" },
+                      { value: "absolute", label: "绝对" },
+                    ]}
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  {applied ? `目标 ${applied.bitrate / 1000} Mbps` : "画质"}
+                  <SegmentedControl
+                    ariaLabel="画质预设"
+                    value={applied?.quality ?? null}
+                    onChange={onQualityChange}
+                    options={QUALITY_OPTIONS}
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  {applied ? `上限 ${applied.fps} FPS` : "待主机确认"}
+                  <SegmentedControl
+                    ariaLabel="帧率上限"
+                    value={applied?.fps === 60 || applied?.fps === 120 || applied?.fps === 144 ? applied.fps : null}
+                    onChange={onFpsCapChange}
+                    options={(mode === "desktop" ? ([60, 120, 144] as const) : ([60, 120] as const))
+                      .filter((value) => value === 60 || !activeDisplay?.refresh_rate || value <= activeDisplay.refresh_rate + 5)
+                      .map((value) => ({
+                        value,
+                        label: String(value),
+                        mono: true,
+                      }))}
+                  />
+                </div>
               </div>
             </div>
           )}

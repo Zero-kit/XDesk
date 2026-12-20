@@ -53,6 +53,8 @@ type Device struct {
 	LastSeenAt         int64  `json:"last_seen_at"`
 	Online             bool   `json:"online"`
 	ActiveClients      int    `json:"active_clients"`
+	CPUPercent         int    `json:"cpu_percent,omitempty"`
+	MemPercent         int    `json:"mem_percent,omitempty"`
 }
 
 type AuditLog struct {

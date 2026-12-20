@@ -12,6 +12,7 @@ interface UseStreamConnectionParams {
   deviceId: string;
   iceServers: RTCIceServer[];
   transportPrefRef: MutableRefObject<ControllerPreferences["transportMode"]>;
+  codecPrefRef: MutableRefObject<ControllerPreferences["codec"]>;
   userCeilingQualityRef: MutableRefObject<ControllerPreferences["quality"]>;
   requestedQualityRef: MutableRefObject<ControllerPreferences["quality"]>;
   abrStateRef: MutableRefObject<AbrState>;
@@ -174,7 +175,32 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     const earlyIce: RTCIceCandidateInit[] = [];
     let signalingReady = false;
 
-    pc.addTransceiver("video", { direction: "recvonly" });
+    const videoTransceiver = pc.addTransceiver("video", { direction: "recvonly" });
+    if (
+      typeof RTCRtpReceiver !== "undefined" &&
+      typeof RTCRtpReceiver.getCapabilities === "function" &&
+      typeof videoTransceiver.setCodecPreferences === "function"
+    ) {
+      try {
+        const caps = RTCRtpReceiver.getCapabilities("video")?.codecs ?? [];
+        if (caps.length > 0) {
+          const pref = p.codecPrefRef.current;
+          const hevc = caps.filter((c) => c.mimeType.toLowerCase() === "video/h265");
+          const h264 = caps.filter((c) => c.mimeType.toLowerCase() === "video/h264");
+          const rest = caps.filter((c) => {
+            const m = c.mimeType.toLowerCase();
+            return m !== "video/h265" && m !== "video/h264";
+          });
+          if (pref === "h264" && h264.length > 0) {
+            videoTransceiver.setCodecPreferences([...h264, ...rest]);
+          } else if (pref !== "h264" && hevc.length > 0) {
+            videoTransceiver.setCodecPreferences([...hevc, ...h264, ...rest]);
+          }
+        }
+      } catch {
+        // Ignore browser-specific setCodecPreferences restrictions.
+      }
+    }
     pc.addTransceiver("audio", { direction: "recvonly" });
 
     const inputRt = pc.createDataChannel("input-rt", {

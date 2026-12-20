@@ -187,6 +187,16 @@ export function App() {
           .catch(() => {});
       } else if (msg.type === "device.status") {
         void refreshDevices();
+      } else if (
+        msg.type === "device.command" &&
+        mode === "desktop" &&
+        !streamDeviceId &&
+        msg.device_id === localDeviceId
+      ) {
+        const action = (msg.payload as { action?: string } | undefined)?.action;
+        if (action === "update") {
+          window.dispatchEvent(new CustomEvent("xdesk:remote-update"));
+        }
       }
     });
     sock.connect();

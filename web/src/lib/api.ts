@@ -42,6 +42,7 @@ export interface AuditLog {
   user_id: string;
   device_id: string;
   device_name: string;
+  source_device?: string;
   action: string;
   remote_ip: string;
   detail: string;
@@ -261,6 +262,16 @@ export function deleteDevice(id: string): Promise<{ ok: boolean }> {
 
 export function wakeDevice(id: string): Promise<{ ok: boolean; relayed_hosts: number }> {
   return request(`/api/devices/${encodeURIComponent(id)}/wake`, { method: "POST" });
+}
+
+export function sendDeviceCommand(
+  id: string,
+  action: "update" | "reboot" | "shutdown",
+): Promise<{ ok: boolean }> {
+  return request(`/api/devices/${encodeURIComponent(id)}/command`, {
+    method: "POST",
+    body: JSON.stringify({ action }),
+  });
 }
 
 export function listAuditLogs(): Promise<{ logs: AuditLog[] }> {

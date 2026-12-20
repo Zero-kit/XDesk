@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { Monitor } from "lucide-react";
-import { deleteDevice, Device, updateDevice, wakeDevice } from "../lib/api";
+import { Download, Monitor } from "lucide-react";
+import { deleteDevice, Device, sendDeviceCommand, updateDevice, wakeDevice } from "../lib/api";
 import { ClientMode } from "../lib/platform";
+import { compareSemver } from "../lib/updater";
+import { Button } from "../components/ui";
 import { useDevicePreviews } from "../hooks/useDevicePreviews";
 import { DeviceCard } from "../components/devices/DeviceCard";
 
@@ -24,6 +26,8 @@ export function DevicesPage({
 }: DevicesPageProps) {
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmCmd, setConfirmCmd] = useState<{ id: string; action: "reboot" | "shutdown" } | null>(null);
+  const [commandStatus, setCommandStatus] = useState<Record<string, string>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
   const [wakingId, setWakingId] = useState<string | null>(null);
@@ -67,12 +71,14 @@ export function DevicesPage({
       if (!(e.target instanceof Element) || !e.target.closest(`[data-device-menu="${menuOpenId}"]`)) {
         setMenuOpenId(null);
         setConfirmDeleteId(null);
+        setConfirmCmd(null);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setMenuOpenId(null);
         setConfirmDeleteId(null);
+        setConfirmCmd(null);
       }
     };
     document.addEventListener("mousedown", onMouseDown);
@@ -110,11 +116,38 @@ export function DevicesPage({
   const handleDelete = async (id: string) => {
     setMenuOpenId(null);
     setConfirmDeleteId(null);
+    setConfirmCmd(null);
     try {
       await deleteDevice(id);
       await onRefresh();
     } catch {
       // ignore
+    }
+  };
+
+  const handleSendCommand = async (id: string, action: "update" | "reboot" | "shutdown") => {
+    setMenuOpenId(null);
+    setConfirmDeleteId(null);
+    setConfirmCmd(null);
+    const labelMap = {
+      update: "已下发远程更新指令",
+      reboot: "已下发重启指令",
+      shutdown: "已下发关机指令",
+    };
+    try {
+      await sendDeviceCommand(id, action);
+      setCommandStatus((prev) => ({ ...prev, [id]: labelMap[action] }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "指令发送失败";
+      setCommandStatus((prev) => ({ ...prev, [id]: msg === "device_offline" ? "设备已离线" : "指令下发失败" }));
+    } finally {
+      window.setTimeout(() => {
+        setCommandStatus((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      }, 4000);
     }
   };
 
@@ -146,6 +179,31 @@ export function DevicesPage({
   };
 
   const onlineCount = useMemo(() => devices.filter((d) => d.online).length, [devices]);
+  const outdatedOnlineDesktops = useMemo(() => {
+    if (!serverVersion) return [];
+    return devices.filter(
+      (d) =>
+        d.online &&
+        d.allow_remote_control &&
+        d.id !== localDeviceId &&
+        !/android|ios|iphone|ipad/i.test(d.os) &&
+        Boolean(d.version) &&
+        compareSemver(serverVersion, d.version!) > 0,
+    );
+  }, [devices, serverVersion, localDeviceId]);
+
+  const [batchUpdating, setBatchUpdating] = useState(false);
+  const handleBatchUpdate = async () => {
+    if (batchUpdating || outdatedOnlineDesktops.length === 0) return;
+    setBatchUpdating(true);
+    try {
+      await Promise.allSettled(
+        outdatedOnlineDesktops.map((d) => handleSendCommand(d.id, "update")),
+      );
+    } finally {
+      setBatchUpdating(false);
+    }
+  };
 
   return (
     <div className="flex flex-col gap-5">
@@ -189,6 +247,17 @@ export function DevicesPage({
               </div>
             )}
           </div>
+          {outdatedOnlineDesktops.length >= 2 && (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={batchUpdating}
+              onClick={() => void handleBatchUpdate()}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{batchUpdating ? "正在下发…" : `一键更新全部 (${outdatedOnlineDesktops.length})`}</span>
+            </Button>
+          )}
         </div>
       )}
 
@@ -215,6 +284,8 @@ export function DevicesPage({
               refreshingPreview={refreshingPreviewId === d.id}
               menuOpen={menuOpenId === d.id}
               confirmDelete={confirmDeleteId === d.id}
+              confirmCommand={confirmCmd?.id === d.id ? confirmCmd.action : null}
+              commandStatus={commandStatus[d.id]}
               renaming={renamingId === d.id}
               renameText={renameText}
               editingMeta={editingMetaId === d.id}
@@ -227,11 +298,13 @@ export function DevicesPage({
               onRefreshPreview={(id) => void loadPreview(id, true)}
               onToggleMenu={() => {
                 setConfirmDeleteId(null);
+                setConfirmCmd(null);
                 setMenuOpenId(menuOpenId === d.id ? null : d.id);
               }}
               onStartRename={() => {
                 setMenuOpenId(null);
                 setConfirmDeleteId(null);
+                setConfirmCmd(null);
                 setRenamingId(d.id);
                 setRenameText(d.name);
               }}
@@ -240,6 +313,7 @@ export function DevicesPage({
               onStartEditMeta={() => {
                 setMenuOpenId(null);
                 setConfirmDeleteId(null);
+                setConfirmCmd(null);
                 setEditingMetaId(d.id);
                 setMetaGroup(d.group_name || "");
                 setMetaNotes(d.notes || "");
@@ -248,8 +322,16 @@ export function DevicesPage({
               onMetaNotesChange={setMetaNotes}
               onMetaCancel={() => setEditingMetaId(null)}
               onMetaSubmit={() => void handleMetaSubmit(d.id)}
-              onRequestDelete={() => setConfirmDeleteId(d.id)}
+              onRequestDelete={() => {
+                setConfirmCmd(null);
+                setConfirmDeleteId(d.id);
+              }}
               onConfirmDelete={() => void handleDelete(d.id)}
+              onRequestCommand={(action) => {
+                setConfirmDeleteId(null);
+                setConfirmCmd({ id: d.id, action });
+              }}
+              onSendCommand={(action) => void handleSendCommand(d.id, action)}
               onWake={() => void handleWake(d.id)}
             />
           ))}

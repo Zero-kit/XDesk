@@ -135,7 +135,7 @@ export function StreamMetricsOverlay({
   return (
     <footer className="relative z-20 p-3.5 flex items-end justify-between gap-3 pointer-events-none">
       <div
-        className="pointer-events-auto w-[326px] max-w-[calc(100vw-28px)] bg-light-surface/95 dark:bg-dark-surface/92 backdrop-blur-md shadow-lg border border-light-border dark:border-dark-border rounded-[10px] overflow-hidden animate-panel-enter"
+        className="pointer-events-auto w-[326px] max-w-[calc(100vw-28px)] bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md shadow-lg border border-light-border dark:border-dark-border rounded-[10px] overflow-hidden animate-panel-enter"
         onClick={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
         onMouseUp={(e) => e.stopPropagation()}

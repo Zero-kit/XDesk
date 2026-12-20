@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class HardwareVideoDecoder(
     private val surface: Surface,
     private val onSizeChanged: (width: Int, height: Int) -> Unit,
+    private val onRequestKeyframe: (() -> Unit)? = null,
 ) {
     companion object {
         private const val TAG = "XDeskVideoDec"
@@ -67,6 +68,8 @@ class HardwareVideoDecoder(
     private var waitingForKeyFrame = true
     private val bufferInfo = MediaCodec.BufferInfo()
     private var ptsUs = 0L
+    private var lastOutputMs = 0L
+    private var stalledSinceMs = 0L
 
     private val worker = Thread({
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
@@ -179,19 +182,37 @@ class HardwareVideoDecoder(
                         }
                     }
                 }
-                drainLocked(dec)
+                val emitted = drainLocked(dec)
+                val now = System.currentTimeMillis()
+                if (emitted > 0) {
+                    lastOutputMs = now
+                    stalledSinceMs = 0L
+                } else if (lastOutputMs > 0L && now - lastOutputMs > 2500L) {
+                    if (stalledSinceMs == 0L || now - stalledSinceMs > 2500L) {
+                        Log.w(TAG, "decoder stalled >2.5s, resetting and requesting keyframe")
+                        stalledSinceMs = now
+                        lastOutputMs = 0L
+                        releaseCodecLocked()
+                        onRequestKeyframe?.invoke()
+                    }
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "decode error, resetting decoder: ${e.message}")
                 releaseCodecLocked()
+                onRequestKeyframe?.invoke()
             }
         }
     }
 
-    private fun drainLocked(dec: MediaCodec) {
+    private fun drainLocked(dec: MediaCodec): Int {
+        var count = 0
         while (true) {
             val outIdx = dec.dequeueOutputBuffer(bufferInfo, 0L)
             when {
-                outIdx >= 0 -> dec.releaseOutputBuffer(outIdx, true)
+                outIdx >= 0 -> {
+                    dec.releaseOutputBuffer(outIdx, true)
+                    count++
+                }
                 outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val fmt = dec.outputFormat
                     val w = if (fmt.containsKey(MediaFormat.KEY_WIDTH)) fmt.getInteger(MediaFormat.KEY_WIDTH) else 0
@@ -203,6 +224,7 @@ class HardwareVideoDecoder(
                 else -> break
             }
         }
+        return count
     }
 
     fun release() {

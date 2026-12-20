@@ -110,7 +110,7 @@ def build_notes(tag: str, repo: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--tag", required=True, help="Target git tag (e.g. v0.3.18)")
+    parser.add_argument("--tag", required=True, help="Target git tag (e.g. v0.4.1)")
     parser.add_argument("--repo", default="Zero-kit/XDesk", help="GitHub owner/repo")
     parser.add_argument("--output", default="", help="Output markdown file path (stdout if empty)")
     args = parser.parse_args()

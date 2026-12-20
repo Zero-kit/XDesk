@@ -25,7 +25,7 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-const Version = "0.4.0"
+const Version = "0.4.1"
 
 type Config struct {
 	ServerURL            string
@@ -508,6 +508,22 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 						log.Printf("[wol] magic packet sent for %s (%s)", targetDev, targetMAC)
 					}
 				}(mac, env.DeviceID)
+			}
+		case "device.command":
+			var cmd struct {
+				Action string `json:"action"`
+			}
+			if err := json.Unmarshal(env.Payload, &cmd); err == nil {
+				act := strings.ToLower(strings.TrimSpace(cmd.Action))
+				if act == "restart" || act == "shutdown" {
+					go func(a string) {
+						if err := executePowerAction(a); err != nil {
+							log.Printf("[command] power action=%s failed: %v", a, err)
+						} else {
+							log.Printf("[command] power action=%s executed", a)
+						}
+					}(act)
+				}
 			}
 		}
 	}

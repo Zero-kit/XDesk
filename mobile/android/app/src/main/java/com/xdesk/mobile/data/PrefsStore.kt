@@ -2,16 +2,26 @@ package com.xdesk.mobile.data
 
 import android.content.Context
 import com.xdesk.mobile.BuildConfig
+import java.util.UUID
 
 class PrefsStore(context: Context) {
     private val sp = context.getSharedPreferences("xdesk_prefs", Context.MODE_PRIVATE)
+
+    fun getOrCreateDeviceId(): String {
+        val existing = sp.getString("mobile_device_id", "") ?: ""
+        if (existing.isNotBlank()) return existing
+        val created = "and_" + UUID.randomUUID().toString().replace("-", "").take(12)
+        sp.edit().putString("mobile_device_id", created).apply()
+        return created
+    }
 
     fun loadSession(): AuthSession? {
         val url = getServerUrl()
         val token = sp.getString("token", "") ?: ""
         val user = sp.getString("username", "") ?: ""
+        val isAdmin = sp.getBoolean("is_admin", false)
         if (url.isBlank() || token.isBlank()) return null
-        return AuthSession(serverUrl = url, token = token, username = user)
+        return AuthSession(serverUrl = url, token = token, username = user, isAdmin = isAdmin)
     }
 
     fun saveSession(session: AuthSession) {
@@ -19,6 +29,7 @@ class PrefsStore(context: Context) {
             .putString("server_url", session.serverUrl.trimEnd('/'))
             .putString("token", session.token)
             .putString("username", session.username)
+            .putBoolean("is_admin", session.isAdmin)
             .apply()
     }
 
@@ -26,6 +37,7 @@ class PrefsStore(context: Context) {
         sp.edit()
             .remove("token")
             .remove("username")
+            .remove("is_admin")
             .apply()
     }
 
@@ -36,6 +48,24 @@ class PrefsStore(context: Context) {
 
     fun setServerUrl(url: String) {
         sp.edit().putString("server_url", url.trim().trimEnd('/')).apply()
+    }
+
+    fun getThemeMode(): String = sp.getString("theme_mode", "dark") ?: "dark"
+
+    fun setThemeMode(mode: String) {
+        sp.edit().putString("theme_mode", mode).apply()
+    }
+
+    fun getShareCodec(): String = sp.getString("share_codec", "auto") ?: "auto"
+
+    fun setShareCodec(codec: String) {
+        sp.edit().putString("share_codec", codec).apply()
+    }
+
+    fun getShareAudio(): Boolean = sp.getBoolean("share_audio", false)
+
+    fun setShareAudio(enabled: Boolean) {
+        sp.edit().putBoolean("share_audio", enabled).apply()
     }
 
     fun loadStreamPrefs(): StreamPrefs = StreamPrefs(

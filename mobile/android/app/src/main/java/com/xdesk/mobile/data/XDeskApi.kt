@@ -1,12 +1,16 @@
 package com.xdesk.mobile.data
 
 import android.os.Build
+import com.xdesk.mobile.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -22,7 +26,39 @@ class XDeskApi {
         return if (t.startsWith("http://") || t.startsWith("https://")) t else "https://$t"
     }
 
+    suspend fun fetchHealth(serverUrl: String): Result<HealthInfo> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val base = normalizeUrl(serverUrl)
+                val t0 = System.currentTimeMillis()
+                val req = Request.Builder().url("$base/api/health").get().build()
+                client.newCall(req).execute().use { resp ->
+                    val rtt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) throw IllegalStateException("health http ${resp.code}")
+                    val obj = JSONObject(text)
+                    HealthInfo(
+                        status = obj.optString("status", "ok"),
+                        version = obj.optString("version", ""),
+                        rttMs = rtt,
+                        registrationOpen = obj.optBoolean("registration_open", true),
+                    )
+                }
+            }
+        }
+
     suspend fun login(serverUrl: String, username: String, password: String): Result<AuthSession> =
+        authenticate(serverUrl, "/api/auth/login", username, password)
+
+    suspend fun register(serverUrl: String, username: String, password: String): Result<AuthSession> =
+        authenticate(serverUrl, "/api/auth/register", username, password)
+
+    private suspend fun authenticate(
+        serverUrl: String,
+        path: String,
+        username: String,
+        password: String,
+    ): Result<AuthSession> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val base = normalizeUrl(serverUrl)
@@ -35,7 +71,7 @@ class XDeskApi {
                     .toRequestBody(jsonMedia)
 
                 val req = Request.Builder()
-                    .url("$base/api/auth/login")
+                    .url("$base$path")
                     .post(body)
                     .build()
 
@@ -45,16 +81,104 @@ class XDeskApi {
                         val err = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
                         throw IllegalStateException(
                             when (err) {
-                                "invalid_credentials" -> "账号或密码错误"
+                                "invalid_credentials" -> "用户名或密码不正确"
+                                "registration_closed" -> "管理员已关闭新用户注册"
+                                "username_already_exists" -> "该用户名已注册"
+                                "invalid_username_or_password_min_6" -> "请输入至少 2 位用户名且密码不少于 6 位"
                                 "too_many_requests" -> "请求过于频繁，请稍后再试"
-                                else -> "登录失败 (${resp.code})"
+                                else -> "请求失败 (${resp.code})"
                             }
                         )
                     }
                     val obj = JSONObject(text)
                     val token = obj.getString("token")
-                    val uname = obj.optJSONObject("user")?.optString("username").orEmpty().ifBlank { username.trim() }
-                    AuthSession(serverUrl = base, token = token, username = uname)
+                    val userObj = obj.optJSONObject("user")
+                    val uname = userObj?.optString("username").orEmpty().ifBlank { username.trim() }
+                    val isAdmin = userObj?.optBoolean("is_admin", false) ?: false
+                    AuthSession(serverUrl = base, token = token, username = uname, isAdmin = isAdmin)
+                }
+            }
+        }
+
+    suspend fun fetchAdminSettings(session: AuthSession): Result<AdminSettings> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("${session.serverUrl}/api/admin/settings")
+                    .header("Authorization", "Bearer ${session.token}")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) throw SecurityException("unauthorized")
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) throw IllegalStateException("获取管理设置失败 (${resp.code})")
+                    val o = JSONObject(text)
+                    AdminSettings(
+                        registrationOpen = o.optBoolean("registration_open", true),
+                        publicHost = o.optString("public_host"),
+                        turnPublicPort = o.optString("turn_public_port"),
+                    )
+                }
+            }
+        }
+
+    suspend fun patchAdminSettings(
+        session: AuthSession,
+        registrationOpen: Boolean? = null,
+        publicHost: String? = null,
+        turnPublicPort: String? = null,
+    ): Result<AdminSettings> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val bodyObj = JSONObject()
+                if (registrationOpen != null) bodyObj.put("registration_open", registrationOpen)
+                if (publicHost != null) bodyObj.put("public_host", publicHost.trim())
+                if (turnPublicPort != null) bodyObj.put("turn_public_port", turnPublicPort.trim())
+                val req = Request.Builder()
+                    .url("${session.serverUrl}/api/admin/settings")
+                    .header("Authorization", "Bearer ${session.token}")
+                    .patch(bodyObj.toString().toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) throw SecurityException("unauthorized")
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val err = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
+                        throw IllegalStateException(
+                            when (err) {
+                                "invalid_turn_public_port" -> "对外 STUN / TURN 端口需为 1–65535 的数字"
+                                else -> "保存管理设置失败 (${resp.code})"
+                            }
+                        )
+                    }
+                    val o = JSONObject(text)
+                    AdminSettings(
+                        registrationOpen = o.optBoolean("registration_open", true),
+                        publicHost = o.optString("public_host"),
+                        turnPublicPort = o.optString("turn_public_port"),
+                    )
+                }
+            }
+        }
+
+    suspend fun registerMobileDevice(session: AuthSession, deviceId: String, allowRemote: Boolean = false): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = JSONObject()
+                    .put("id", deviceId)
+                    .put("name", "Android (${Build.MODEL})")
+                    .put("os", "Android ${Build.VERSION.RELEASE}")
+                    .put("allow_remote_control", allowRemote)
+                    .put("version", BuildConfig.VERSION_NAME)
+                    .toString()
+                    .toRequestBody(jsonMedia)
+                val req = Request.Builder()
+                    .url("${session.serverUrl}/api/devices/register")
+                    .header("Authorization", "Bearer ${session.token}")
+                    .post(body)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IllegalStateException("register failed (${resp.code})")
                 }
             }
         }
@@ -86,6 +210,11 @@ class XDeskApi {
                                     gpu = d.optString("gpu"),
                                     resolution = d.optString("resolution"),
                                     refreshRate = d.optInt("refresh_rate", 0),
+                                    codecs = d.optString("codecs"),
+                                    version = d.optString("version"),
+                                    notes = d.optString("notes"),
+                                    macAddress = d.optString("mac_address"),
+                                    lastSeenAt = d.optLong("last_seen_at", 0L),
                                     online = d.optBoolean("online", false),
                                     allowRemoteControl = d.optBoolean("allow_remote_control", true),
                                     cpuPercent = cpuVal,
@@ -99,11 +228,78 @@ class XDeskApi {
             }
         }
 
-    suspend fun fetchPreviewJpeg(session: AuthSession, deviceId: String): ByteArray? =
+    suspend fun updateDevice(
+        session: AuthSession,
+        deviceId: String,
+        name: String? = null,
+        groupName: String? = null,
+        notes: String? = null,
+    ): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val obj = JSONObject()
+                if (name != null) obj.put("name", name)
+                if (groupName != null) obj.put("group_name", groupName)
+                if (notes != null) obj.put("notes", notes)
+                val req = Request.Builder()
+                    .url("${session.serverUrl}/api/devices/$deviceId")
+                    .header("Authorization", "Bearer ${session.token}")
+                    .patch(obj.toString().toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) throw SecurityException("unauthorized")
+                    if (!resp.isSuccessful) throw IllegalStateException("更新设备失败 (${resp.code})")
+                }
+            }
+        }
+
+    suspend fun deleteDevice(session: AuthSession, deviceId: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val req = Request.Builder()
-                    .url("${session.serverUrl}/api/devices/$deviceId/preview")
+                    .url("${session.serverUrl}/api/devices/$deviceId")
+                    .header("Authorization", "Bearer ${session.token}")
+                    .delete()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) throw SecurityException("unauthorized")
+                    if (!resp.isSuccessful) throw IllegalStateException("移除设备失败 (${resp.code})")
+                }
+            }
+        }
+
+    suspend fun sendDeviceCommand(session: AuthSession, deviceId: String, action: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = JSONObject().put("action", action).toString().toRequestBody(jsonMedia)
+                val req = Request.Builder()
+                    .url("${session.serverUrl}/api/devices/$deviceId/command")
+                    .header("Authorization", "Bearer ${session.token}")
+                    .post(body)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) throw SecurityException("unauthorized")
+                    if (!resp.isSuccessful) {
+                        val text = resp.body?.string().orEmpty()
+                        val err = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
+                        throw IllegalStateException(
+                            when (err) {
+                                "device_offline" -> "设备已离线"
+                                "host_remote_control_disabled" -> "该设备未开启被控"
+                                else -> "指令下发失败 (${resp.code})"
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+    suspend fun fetchPreviewJpeg(session: AuthSession, deviceId: String, refresh: Boolean = false): ByteArray? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val q = if (refresh) "?refresh=1" else ""
+                val req = Request.Builder()
+                    .url("${session.serverUrl}/api/devices/$deviceId/preview$q")
                     .header("Authorization", "Bearer ${session.token}")
                     .get()
                     .build()
@@ -136,4 +332,158 @@ class XDeskApi {
                 }
             }
         }
+
+    suspend fun listAuditLogs(session: AuthSession): Result<List<AuditLogItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("${session.serverUrl}/api/audit-logs")
+                    .header("Authorization", "Bearer ${session.token}")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) throw SecurityException("unauthorized")
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) throw IllegalStateException("获取审计日志失败 (${resp.code})")
+                    val arr = JSONObject(text).optJSONArray("logs") ?: return@use emptyList()
+                    buildList(arr.length()) {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.getJSONObject(i)
+                            add(
+                                AuditLogItem(
+                                    id = o.optLong("id", i.toLong()),
+                                    deviceId = o.optString("device_id"),
+                                    deviceName = o.optString("device_name"),
+                                    sourceDevice = o.optString("source_device"),
+                                    action = o.optString("action"),
+                                    remoteIp = o.optString("remote_ip"),
+                                    detail = o.optString("detail"),
+                                    createdAt = o.optLong("created_at", 0L),
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+    suspend fun listSessions(session: AuthSession): Result<Pair<List<SessionItem>, String>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("${session.serverUrl}/api/auth/sessions")
+                    .header("Authorization", "Bearer ${session.token}")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) throw SecurityException("unauthorized")
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) throw IllegalStateException("获取登录会话失败 (${resp.code})")
+                    val root = JSONObject(text)
+                    val curId = root.optString("current_session_id")
+                    val arr = root.optJSONArray("sessions")
+                    val list = buildList {
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val o = arr.getJSONObject(i)
+                                add(
+                                    SessionItem(
+                                        id = o.optString("id"),
+                                        deviceName = o.optString("device_name", "未知设备"),
+                                        userAgent = o.optString("user_agent"),
+                                        createdAt = o.optLong("created_at", 0L),
+                                        lastSeenAt = o.optLong("last_seen_at", 0L),
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    list to curId
+                }
+            }
+        }
+
+    suspend fun revokeSession(session: AuthSession, sessionId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("${session.serverUrl}/api/auth/sessions/$sessionId")
+                    .header("Authorization", "Bearer ${session.token}")
+                    .delete()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) throw SecurityException("unauthorized")
+                    if (!resp.isSuccessful) throw IllegalStateException("踢出会话失败 (${resp.code})")
+                }
+            }
+        }
+
+    suspend fun changePassword(session: AuthSession, currentPassword: String, newPassword: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val body = JSONObject()
+                    .put("current_password", currentPassword)
+                    .put("new_password", newPassword)
+                    .toString()
+                    .toRequestBody(jsonMedia)
+                val req = Request.Builder()
+                    .url("${session.serverUrl}/api/auth/password")
+                    .header("Authorization", "Bearer ${session.token}")
+                    .post(body)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) {
+                        val text = resp.body?.string().orEmpty()
+                        val err = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
+                        if (err == "invalid_current_password") throw IllegalStateException("当前密码错误")
+                        throw SecurityException("unauthorized")
+                    }
+                    if (!resp.isSuccessful) throw IllegalStateException("修改密码失败 (${resp.code})")
+                }
+            }
+        }
+
+    suspend fun fetchWSTicket(session: AuthSession): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("${session.serverUrl}/api/auth/ws-ticket")
+                    .header("Authorization", "Bearer ${session.token}")
+                    .post("{}".toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 401) throw SecurityException("unauthorized")
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) throw IllegalStateException("ws-ticket http ${resp.code}")
+                    JSONObject(text).optString("ticket")
+                }
+            }
+        }
+
+    fun openDeviceStatusSocket(
+        session: AuthSession,
+        ticket: String,
+        onDeviceStatusChanged: () -> Unit,
+    ): WebSocket {
+        val wsBase = session.serverUrl
+            .replaceFirst("https://", "wss://")
+            .replaceFirst("http://", "ws://")
+        val url = "$wsBase/ws?role=controller&ticket=$ticket"
+        val req = Request.Builder().url(url).build()
+        return client.newWebSocket(
+            req,
+            object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val t = runCatching { JSONObject(text).optString("type") }.getOrDefault("")
+                    if (t == "device.status" || t == "ws.ready") {
+                        onDeviceStatusChanged()
+                    }
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    // Caller handles reconnect on lifecycle restart.
+                }
+            },
+        )
+    }
 }

@@ -58,14 +58,15 @@ type Device struct {
 }
 
 type AuditLog struct {
-	ID         int64  `json:"id"`
-	UserID     string `json:"user_id"`
-	DeviceID   string `json:"device_id"`
-	DeviceName string `json:"device_name"`
-	Action     string `json:"action"`
-	RemoteIP   string `json:"remote_ip"`
-	Detail     string `json:"detail"`
-	CreatedAt  int64  `json:"created_at"`
+	ID           int64  `json:"id"`
+	UserID       string `json:"user_id"`
+	DeviceID     string `json:"device_id"`
+	DeviceName   string `json:"device_name"`
+	SourceDevice string `json:"source_device"`
+	Action       string `json:"action"`
+	RemoteIP     string `json:"remote_ip"`
+	Detail       string `json:"detail"`
+	CreatedAt    int64  `json:"created_at"`
 }
 
 type Store struct {
@@ -147,6 +148,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	device_id TEXT NOT NULL DEFAULT '',
 	device_name TEXT NOT NULL DEFAULT '',
+	source_device TEXT NOT NULL DEFAULT '',
 	action TEXT NOT NULL,
 	remote_ip TEXT NOT NULL DEFAULT '',
 	detail TEXT NOT NULL DEFAULT '',
@@ -164,6 +166,7 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', 'true')
 		`ALTER TABLE devices ADD COLUMN version TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE devices ADD COLUMN group_name TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE devices ADD COLUMN notes TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE audit_logs ADD COLUMN source_device TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := s.db.Exec(stmt); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 			return err
@@ -577,8 +580,8 @@ func (s *Store) AddAuditLog(entry AuditLog) error {
 		entry.CreatedAt = time.Now().Unix()
 	}
 	_, err := s.db.Exec(
-		`INSERT INTO audit_logs (user_id, device_id, device_name, action, remote_ip, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		entry.UserID, entry.DeviceID, entry.DeviceName, entry.Action, entry.RemoteIP, entry.Detail, entry.CreatedAt,
+		`INSERT INTO audit_logs (user_id, device_id, device_name, source_device, action, remote_ip, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.UserID, entry.DeviceID, entry.DeviceName, entry.SourceDevice, entry.Action, entry.RemoteIP, entry.Detail, entry.CreatedAt,
 	)
 	return err
 }
@@ -588,7 +591,7 @@ func (s *Store) ListAuditLogs(userID string, limit int) ([]AuditLog, error) {
 		limit = 50
 	}
 	rows, err := s.db.Query(
-		`SELECT id, user_id, device_id, device_name, action, remote_ip, detail, created_at FROM audit_logs WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+		`SELECT id, user_id, device_id, device_name, source_device, action, remote_ip, detail, created_at FROM audit_logs WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
 		userID, limit,
 	)
 	if err != nil {
@@ -598,7 +601,7 @@ func (s *Store) ListAuditLogs(userID string, limit int) ([]AuditLog, error) {
 	out := make([]AuditLog, 0)
 	for rows.Next() {
 		var item AuditLog
-		if err := rows.Scan(&item.ID, &item.UserID, &item.DeviceID, &item.DeviceName, &item.Action, &item.RemoteIP, &item.Detail, &item.CreatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.UserID, &item.DeviceID, &item.DeviceName, &item.SourceDevice, &item.Action, &item.RemoteIP, &item.Detail, &item.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, item)

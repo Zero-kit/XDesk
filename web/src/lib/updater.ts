@@ -1,7 +1,7 @@
 import { invokeTauri, invokeTauriStrict, isTauriRuntime } from "./platform";
 
 export const GITHUB_REPO = "Zero-kit/XDesk";
-export const APP_VERSION = typeof __XDESK_VERSION__ === "string" ? __XDESK_VERSION__ : "0.1.0";
+export const APP_VERSION = typeof __XDESK_VERSION__ === "string" ? __XDESK_VERSION__ : "0.4.1";
 export const APP_BUILD_TIME =
   typeof __XDESK_BUILD_TIME__ === "string" ? __XDESK_BUILD_TIME__ : "";
 

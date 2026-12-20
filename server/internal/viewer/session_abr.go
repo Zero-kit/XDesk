@@ -43,6 +43,10 @@ func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling boo
 		s.sendAudioPrefs()
 		return
 	}
+	codec := strings.TrimSpace(s.cfg.Codec)
+	if s.preferH264.Load() {
+		codec = "h264"
+	}
 	s.sendControlPacket(map[string]any{
 		"type":          "stream.prefs",
 		"quality":       q,
@@ -51,7 +55,7 @@ func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling boo
 		"audio_enabled": s.audio.on(),
 		"abr_enabled":   s.cfg.ABREnabled,
 		"chroma_444":    s.chroma444.Load(),
-		"codec":         strings.TrimSpace(s.cfg.Codec),
+		"codec":         codec,
 	})
 }
 

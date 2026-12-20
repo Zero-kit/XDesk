@@ -5,6 +5,15 @@ plugins {
 }
 
 val defaultServerUrl: String = (System.getenv("XDESK_DEFAULT_SERVER_URL") ?: "").trim()
+val releaseKeystorePath: String = (System.getenv("ANDROID_KEYSTORE_PATH") ?: "").trim()
+val releaseKeystorePassword: String = (System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "").trim()
+val releaseKeyAlias: String = (System.getenv("ANDROID_KEY_ALIAS") ?: "").trim()
+val releaseKeyPassword: String = (System.getenv("ANDROID_KEY_PASSWORD") ?: "").trim()
+val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
+    releaseKeystorePassword.isNotEmpty() &&
+    releaseKeyAlias.isNotEmpty() &&
+    releaseKeyPassword.isNotEmpty() &&
+    file(releaseKeystorePath).exists()
 
 android {
     namespace = "com.xdesk.mobile"
@@ -24,9 +33,23 @@ android {
         }
     }
 
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
     }

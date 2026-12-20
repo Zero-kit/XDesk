@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
+  ClipboardType,
   EyeOff,
   FolderOpen,
   Keyboard,
@@ -43,6 +44,7 @@ interface StreamHudBarProps {
   clipMode: string;
   canReceiveClip: boolean;
   onSyncClipboard: () => void;
+  onTypeClipboard: () => void;
   onReceiveClipboard: () => void;
   audioOn: boolean;
   audioFailed?: boolean;
@@ -99,6 +101,7 @@ export function StreamHudBar({
   clipMode,
   canReceiveClip,
   onSyncClipboard,
+  onTypeClipboard,
   onReceiveClipboard,
   audioOn,
   audioFailed,
@@ -397,6 +400,15 @@ export function StreamHudBar({
                 >
                   <ClipboardCheck className="w-3.5 h-3.5" />
                   <span>剪贴板</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onTypeClipboard}
+                  title="将本地剪贴板内容模拟为键盘逐字输入（适用于锁屏框、密码框等无法粘贴场景）"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
+                >
+                  <ClipboardType className="w-3.5 h-3.5" />
+                  <span>模拟键入</span>
                 </button>
                 <button
                   type="button"

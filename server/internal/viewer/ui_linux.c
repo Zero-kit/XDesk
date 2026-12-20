@@ -1,4 +1,6 @@
-#if defined(__linux__)
+//go:build linux && !android && cgo
+
+#if defined(__linux__) && !defined(__ANDROID__)
 
 #include "ui_linux.h"
 

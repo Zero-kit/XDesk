@@ -23,7 +23,9 @@ import {
   checkForUpdates,
   installSilentUpdate,
   openExternalUrl,
+  subscribeUpdateProgress,
   UpdateCheckResult,
+  UpdateProgress,
 } from "../lib/updater";
 
 export type NavTab = "devices" | "stream-input" | "local-host" | "audit" | "account";
@@ -59,6 +61,7 @@ export function AppShell({
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [updateHint, setUpdateHint] = useState("");
   const [updateErrorDetail, setUpdateErrorDetail] = useState("");
 
@@ -89,13 +92,16 @@ export function AppShell({
   const handleSilentUpdate = async () => {
     if (updating) return;
     setUpdating(true);
+    setUpdateProgress({ stage: "downloading", downloaded: 0, total: 0, pct: 0 });
     setUpdateHint("");
     setUpdateErrorDetail("");
+    const unlisten = await subscribeUpdateProgress((p) => setUpdateProgress(p));
     try {
       const fresh = await checkForUpdates();
       setUpdateInfo(fresh);
       if (!fresh.hasUpdate || !fresh.downloadUrl) {
         setUpdating(false);
+        setUpdateProgress(null);
         setUpdateHint("安装包尚未就绪");
         setUpdateErrorDetail(
           fresh.isBuilding
@@ -108,6 +114,7 @@ export function AppShell({
       const ok = await installSilentUpdate(fresh.downloadUrl);
       if (!ok) {
         setUpdating(false);
+        setUpdateProgress(null);
         setUpdateHint("更新失败");
         setUpdateErrorDetail("安装命令未返回成功");
         window.setTimeout(() => setUpdateHint(""), 3000);
@@ -115,9 +122,12 @@ export function AppShell({
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err || "更新失败");
       setUpdating(false);
+      setUpdateProgress(null);
       setUpdateHint("更新失败");
       setUpdateErrorDetail(detail);
       window.setTimeout(() => setUpdateHint(""), 3000);
+    } finally {
+      unlisten();
     }
   };
 
@@ -263,9 +273,17 @@ export function AppShell({
                     v{APP_VERSION}
                   </span>
                   {updating ? (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-emerald-text font-medium">
+                    <span className="inline-flex items-center gap-1 text-[11px] text-emerald-text dark:text-online font-medium font-mono tabular-nums">
                       <RefreshCw className="w-3 h-3 animate-spin" />
-                      更新中...
+                      {updateProgress?.stage === "verifying"
+                        ? "校验中..."
+                        : updateProgress?.stage === "installing"
+                          ? "安装中..."
+                          : updateProgress && updateProgress.pct >= 0
+                            ? `下载 ${updateProgress.pct}%`
+                            : updateProgress && updateProgress.downloaded > 0
+                              ? `${(updateProgress.downloaded / 1048576).toFixed(1)}MB`
+                              : "下载中..."}
                     </span>
                   ) : checkingUpdate ? (
                     <span className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text">
@@ -314,6 +332,29 @@ export function AppShell({
                     </button>
                   )}
                 </div>
+                {updating && (
+                  <div className="flex flex-col gap-1 pt-0.5">
+                    <div className="w-full h-1.5 rounded-full bg-light-border dark:bg-dark-border overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-online transition-all duration-150"
+                        style={{
+                          width:
+                            updateProgress?.stage === "verifying" || updateProgress?.stage === "installing"
+                              ? "100%"
+                              : updateProgress && updateProgress.pct >= 0
+                                ? `${Math.max(4, updateProgress.pct)}%`
+                                : "35%",
+                        }}
+                      />
+                    </div>
+                    {updateProgress && updateProgress.downloaded > 0 && (
+                      <span className="font-mono text-[10px] text-light-muted-text dark:text-dark-muted-text tabular-nums text-right">
+                        {(updateProgress.downloaded / 1048576).toFixed(1)}
+                        {updateProgress.total > 0 ? ` / ${(updateProgress.total / 1048576).toFixed(1)} MB` : " MB"}
+                      </span>
+                    )}
+                  </div>
+                )}
               </>
             ) : (
               <div className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">

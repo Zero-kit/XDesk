@@ -1,4 +1,4 @@
-//go:build !windows && ((!darwin && !linux) || !cgo)
+//go:build android || (!windows && ((!darwin && !linux) || !cgo))
 
 package viewer
 

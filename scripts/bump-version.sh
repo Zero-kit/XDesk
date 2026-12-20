@@ -35,5 +35,6 @@ sub_file("client/src-tauri/Cargo.lock", r'(name\s*=\s*"xdesk-client"\nversion\s*
 sub_file("server/cmd/xdesk-server/main.go", r'^(var Version\s*=\s*")[^"]+(")', rf'\g<1>{ver}\2')
 sub_file("server/internal/hostagent/agent.go", r'^(const Version\s*=\s*")[^"]+(")', rf'\g<1>{ver}\2')
 sub_file("scripts/build-macos-app.sh", r"(echo ')[^']+(')", rf"\g<1>{ver}\2")
-print(f"==> All 8 version references bumped to {ver}")
+sub_file("mobile/android/app/build.gradle.kts", r'(versionName\s*=\s*")[^"]+(")', rf'\g<1>{ver}\2')
+print(f"==> All 9 version references bumped to {ver}")
 PY

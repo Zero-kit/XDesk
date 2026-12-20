@@ -1,9 +1,9 @@
 # Local runtime data & compiled binaries
-data/
+/data/
 *.db
 *.db-wal
 *.db-shm
-bin/
+/bin/
 server/xdesk-server
 server/xdesk-server.exe
 server/xdesk-host
@@ -30,3 +30,8 @@ client/src-tauri/xdesk-viewer.exe
 client/src-tauri/ffmpeg.exe
 client/src-tauri/tauri.ci.conf.json
 *.syso
+
+# Android local build outputs & gomobile generated libs
+mobile/android/.gradle/
+mobile/android/app/build/
+mobile/android/app/libs/

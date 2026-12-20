@@ -27,6 +27,14 @@ pub struct LatestReleaseInfo {
     pub assets: Vec<ReleaseAssetInfo>,
 }
 
+#[derive(Clone, Serialize)]
+pub struct UpdateProgress {
+    pub stage: String,
+    pub downloaded: u64,
+    pub total: u64,
+    pub pct: i32,
+}
+
 fn has_proxy_env() -> bool {
     [
         "HTTPS_PROXY",
@@ -441,7 +449,41 @@ fn installer_filename(url: &str) -> String {
     format!("xdesk-update-{sanitized}")
 }
 
-pub fn download_update(url: &str) -> Result<PathBuf, String> {
+fn probe_content_length(url: &str) -> u64 {
+    let Ok(out) = new_curl_command()
+        .args([
+            "-fsSLI",
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            "8",
+            url,
+        ])
+        .output()
+    else {
+        return 0;
+    };
+    if !out.status.success() {
+        return 0;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .rev()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                v.trim().parse::<u64>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0)
+}
+
+pub fn download_update_with_progress<F>(url: &str, mut on_progress: F) -> Result<PathBuf, String>
+where
+    F: FnMut(UpdateProgress),
+{
     let clean = url.trim();
     let allowed_prefix = format!("https://github.com/{GITHUB_REPO}/releases/download/");
     if !clean.starts_with(&allowed_prefix) {
@@ -463,11 +505,18 @@ pub fn download_update(url: &str) -> Result<PathBuf, String> {
     let dest = std::env::temp_dir().join(installer_filename(clean));
     let _ = fs::remove_file(&dest);
 
-    let mut cmd = new_curl_command();
+    let total = probe_content_length(clean);
+    on_progress(UpdateProgress {
+        stage: "downloading".to_string(),
+        downloaded: 0,
+        total,
+        pct: if total > 0 { 0 } else { -1 },
+    });
 
-    let out = run_curl(
-        "download",
-        cmd.args([
+    let start = Instant::now();
+    let mut cmd = new_curl_command();
+    let mut child = cmd
+        .args([
             "-fsSL",
             "--connect-timeout",
             "15",
@@ -476,20 +525,59 @@ pub fn download_update(url: &str) -> Result<PathBuf, String> {
             "-o",
         ])
         .arg(&dest)
-        .arg(clean),
-    )
-    .map_err(|e| format!("下载启动失败: {e}"))?;
+        .arg(clean)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("下载启动失败: {e}"))?;
 
-    if !out.status.success() {
-        let _ = fs::remove_file(&dest);
-        let err_detail = truncate_stderr(&out.stderr);
-        if err_detail.is_empty() {
-            return Err(format!("下载失败 (exit {:?})", out.status.code()));
+    let mut last_bytes = 0u64;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                let cur = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+                if cur != last_bytes {
+                    last_bytes = cur;
+                    let pct = if total > 0 {
+                        ((cur.saturating_mul(100)) / total).min(100) as i32
+                    } else {
+                        -1
+                    };
+                    on_progress(UpdateProgress {
+                        stage: "downloading".to_string(),
+                        downloaded: cur,
+                        total,
+                        pct,
+                    });
+                }
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = fs::remove_file(&dest);
+                return Err(format!("等待下载进程失败: {e}"));
+            }
         }
-        return Err(format!(
-            "下载失败 (exit {:?}): {err_detail}",
-            out.status.code()
-        ));
+    };
+
+    let mut stderr_buf = Vec::new();
+    if let Some(mut se) = child.stderr.take() {
+        let _ = se.read_to_end(&mut stderr_buf);
+    }
+    update_log(&format!(
+        "download elapsed_ms={} exit={:?}",
+        start.elapsed().as_millis(),
+        status.code()
+    ));
+
+    if !status.success() {
+        let _ = fs::remove_file(&dest);
+        let err_detail = truncate_stderr(&stderr_buf);
+        if err_detail.is_empty() {
+            return Err(format!("下载失败 (exit {:?})", status.code()));
+        }
+        return Err(format!("下载失败 (exit {:?}): {err_detail}", status.code()));
     }
 
     let meta = fs::metadata(&dest).map_err(|e| format!("读取安装包失败: {e}"))?;
@@ -497,6 +585,14 @@ pub fn download_update(url: &str) -> Result<PathBuf, String> {
         let _ = fs::remove_file(&dest);
         return Err("下载的安装包大小异常，已取消安装".to_string());
     }
+
+    let final_size = meta.len();
+    on_progress(UpdateProgress {
+        stage: "verifying".to_string(),
+        downloaded: final_size,
+        total: if total > 0 { total } else { final_size },
+        pct: 100,
+    });
 
     let mut header = [0u8; 16];
     let n = fs::File::open(&dest)
@@ -526,7 +622,18 @@ pub fn download_update(url: &str) -> Result<PathBuf, String> {
 
     verify_release_sha256(clean_base, &dest)?;
 
+    on_progress(UpdateProgress {
+        stage: "installing".to_string(),
+        downloaded: final_size,
+        total: if total > 0 { total } else { final_size },
+        pct: 100,
+    });
+
     Ok(dest)
+}
+
+pub fn download_update(url: &str) -> Result<PathBuf, String> {
+    download_update_with_progress(url, |_| {})
 }
 
 fn compute_file_sha256(path: &Path) -> Result<String, String> {

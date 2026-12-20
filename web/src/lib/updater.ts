@@ -140,6 +140,28 @@ export async function checkForUpdates(currentVersionOverride?: string): Promise<
   };
 }
 
+export interface UpdateProgress {
+  stage: "downloading" | "verifying" | "installing";
+  downloaded: number;
+  total: number;
+  pct: number;
+}
+
+export async function subscribeUpdateProgress(
+  onProgress: (p: UpdateProgress) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  try {
+    const { listen } = await import("@tauri-apps/api/event");
+    const unlisten = await listen<UpdateProgress>("xdesk-update-progress", (ev) => {
+      if (ev.payload) onProgress(ev.payload);
+    });
+    return unlisten;
+  } catch {
+    return () => {};
+  }
+}
+
 export async function installSilentUpdate(downloadUrl: string): Promise<boolean> {
   if (isTauriRuntime()) {
     const ok = await invokeTauriStrict<boolean>("install_update", { url: downloadUrl });

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -209,7 +208,6 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		}
 	}
 
-	useBinary := s.hostBinFile.Load() && len(id) > 0 && len(id) < 255
 	buf := make([]byte, fileSendChunkBytes)
 	sent := offset
 	if onProgress != nil && offset > 0 {
@@ -231,24 +229,13 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		if n == 0 {
 			break
 		}
-		var ok bool
-		if useBinary {
-			frame := make([]byte, 6+len(id)+n)
-			frame[0] = 0x01
-			frame[1] = byte(len(id))
-			copy(frame[2:2+len(id)], id)
-			binary.BigEndian.PutUint32(frame[2+len(id):6+len(id)], uint32(idx))
-			copy(frame[6+len(id):], buf[:n])
-			ok = s.sendControlRaw(frame)
-		} else {
-			ok = s.sendControlPacket(map[string]any{
-				"type":  "file.chunk",
-				"id":    id,
-				"index": idx,
-				"data":  base64.StdEncoding.EncodeToString(buf[:n]),
-			})
-		}
-		if !ok {
+		frame := make([]byte, 6+len(id)+n)
+		frame[0] = 0x01
+		frame[1] = byte(len(id))
+		copy(frame[2:2+len(id)], id)
+		binary.BigEndian.PutUint32(frame[2+len(id):6+len(id)], uint32(idx))
+		copy(frame[6+len(id):], buf[:n])
+		if !s.sendControlRaw(frame) {
 			return id, fmt.Errorf("传输中断: %s", name)
 		}
 		sent += int64(n)

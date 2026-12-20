@@ -177,10 +177,5 @@ func (s *Session) sendAudioPrefs() {
 
 func (s *Session) SetAudio(on bool) {
 	s.audio.set(on)
-	a := s.attempt.Load()
-	if on && a != nil && a.legacyAudio.Load() && s.getMode() == "quic" {
-		s.reconnectAttempt(a, "远端 QUIC 不支持声音，正在切换连接…")
-		return
-	}
 	s.sendAudioPrefs()
 }

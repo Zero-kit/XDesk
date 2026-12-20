@@ -22,6 +22,7 @@ void xdesk_linux_set_cursor_shape(const char *shape);
 void xdesk_linux_set_cursor_image(const uint8_t *rgba, int w, int h, int hot_x, int hot_y);
 void xdesk_linux_set_cursor_lock(int locked);
 void xdesk_linux_set_rotation(int degrees);
+void xdesk_linux_gamepad_rumble(int index, uint8_t large, uint8_t small);
 
 extern void xdeskLinuxOnMouseMove(double nx, double ny);
 extern void xdeskLinuxOnMouseRel(int dx, int dy);
@@ -29,6 +30,7 @@ extern void xdeskLinuxOnMouseButton(int btn, int down, double nx, double ny);
 extern void xdeskLinuxOnMouseButtonRel(int btn, int down);
 extern void xdeskLinuxOnWheel(int delta);
 extern void xdeskLinuxOnKey(int vk, int down);
+extern void xdeskLinuxOnGamepad(int index, uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_t ly, int16_t rx, int16_t ry);
 extern int  xdeskLinuxOnClipboard(char *text);
 extern void xdeskLinuxOnPrefs(char *quality, int fps);
 extern void xdeskLinuxOnTransportMode(char *mode);

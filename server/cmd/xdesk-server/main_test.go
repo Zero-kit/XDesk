@@ -134,13 +134,14 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 
 	// 4. Connect host & controller WebSockets and verify relay
 	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
-	hostWS, _, err := websocket.DefaultDialer.Dial(wsBase+"?token="+token+"&role=host&device_id=dev_win4080", nil)
+	wsHdr := http.Header{"Authorization": {"Bearer " + token}}
+	hostWS, _, err := websocket.DefaultDialer.Dial(wsBase+"?role=host&device_id=dev_win4080", wsHdr)
 	if err != nil {
 		t.Fatalf("host ws dial: %v", err)
 	}
 	defer hostWS.Close()
 
-	ctrlWS, _, err := websocket.DefaultDialer.Dial(wsBase+"?token="+token+"&role=controller", nil)
+	ctrlWS, _, err := websocket.DefaultDialer.Dial(wsBase+"?role=controller", wsHdr)
 	if err != nil {
 		t.Fatalf("controller ws dial: %v", err)
 	}

@@ -10,6 +10,7 @@ const (
 	InputBinMouseRel   byte = 0x10 // [0x10][dx:int16 BE][dy:int16 BE]
 	InputBinMouseAbs   byte = 0x11 // [0x11][x:uint16 BE (0..65535)][y:uint16 BE (0..65535)]
 	InputBinMouseWheel byte = 0x12 // [0x12][dx:int16 BE][dy:int16 BE]
+	InputBinGamepad    byte = 0x13 // [0x13][idx:u8][btn:u16 BE][lt:u8][rt:u8][lx:i16 BE][ly:i16 BE][rx:i16 BE][ry:i16 BE]
 
 	// Single source of truth for file transfer size limit across hostagent and viewer.
 	MaxTransferFileMB    = 512
@@ -78,4 +79,35 @@ func DecodeBinaryInput(raw []byte) (kind byte, a, b int, nx, ny float64, ok bool
 	default:
 		return 0, 0, 0, 0, 0, false
 	}
+}
+
+// EncodeGamepad packs an XUSB controller report into a fixed 14-byte big-endian frame.
+func EncodeGamepad(index int, buttons uint16, lt, rt uint8, lx, ly, rx, ry int16) [14]byte {
+	var pkt [14]byte
+	pkt[0] = InputBinGamepad
+	pkt[1] = byte(index)
+	binary.BigEndian.PutUint16(pkt[2:4], buttons)
+	pkt[4] = lt
+	pkt[5] = rt
+	binary.BigEndian.PutUint16(pkt[6:8], uint16(lx))
+	binary.BigEndian.PutUint16(pkt[8:10], uint16(ly))
+	binary.BigEndian.PutUint16(pkt[10:12], uint16(rx))
+	binary.BigEndian.PutUint16(pkt[12:14], uint16(ry))
+	return pkt
+}
+
+// DecodeBinaryGamepad parses a 14-byte compact binary gamepad report.
+func DecodeBinaryGamepad(raw []byte) (index int, buttons uint16, lt, rt uint8, lx, ly, rx, ry int16, ok bool) {
+	if len(raw) != 14 || raw[0] != InputBinGamepad || raw[1] > 3 {
+		return 0, 0, 0, 0, 0, 0, 0, 0, false
+	}
+	return int(raw[1]),
+		binary.BigEndian.Uint16(raw[2:4]),
+		raw[4],
+		raw[5],
+		int16(binary.BigEndian.Uint16(raw[6:8])),
+		int16(binary.BigEndian.Uint16(raw[8:10])),
+		int16(binary.BigEndian.Uint16(raw[10:12])),
+		int16(binary.BigEndian.Uint16(raw[12:14])),
+		true
 }

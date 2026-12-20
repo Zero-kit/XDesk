@@ -83,6 +83,11 @@ typedef struct {
     // Audio
     pthread_mutex_t audio_mu;
     SDL_AudioDeviceID audio_dev;
+
+    // Gamepad rumble queue (written from Go control thread, consumed on SDL main thread)
+    int rumble_dirty[4];
+    uint8_t rumble_large[4];
+    uint8_t rumble_small[4];
 } LinuxViewerState;
 
 static LinuxViewerState g_state;
@@ -538,6 +543,110 @@ static void refresh_window_title(SDL_Window *win) {
     SDL_SetWindowTitle(win, buf);
 }
 
+typedef struct {
+    SDL_GameController *ctrl;
+    SDL_JoystickID instance_id;
+    int has_last;
+    uint16_t buttons;
+    uint8_t lt, rt;
+    int16_t lx, ly, rx, ry;
+} LinuxGamepadSlot;
+
+static int16_t sdl_neg_axis(int16_t v) {
+    if (v == -32768) return 32767;
+    return (int16_t)(-v);
+}
+
+static uint8_t sdl_trigger_u8(int16_t v) {
+    if (v <= 0) return 0;
+    int r = ((int)v * 255 + 16383) / 32767;
+    if (r > 255) r = 255;
+    return (uint8_t)r;
+}
+
+static void linux_gamepad_try_open(LinuxGamepadSlot slots[4], int joy_index) {
+    if (!SDL_IsGameController(joy_index)) return;
+    SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(joy_index);
+    for (int i = 0; i < 4; i++) {
+        if (slots[i].ctrl && slots[i].instance_id == id) return;
+    }
+    for (int i = 0; i < 4; i++) {
+        if (!slots[i].ctrl) {
+            SDL_GameController *gc = SDL_GameControllerOpen(joy_index);
+            if (gc) {
+                slots[i].ctrl = gc;
+                slots[i].instance_id = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(gc));
+                slots[i].has_last = 0;
+            }
+            return;
+        }
+    }
+}
+
+static void linux_gamepad_close_by_id(LinuxGamepadSlot slots[4], SDL_JoystickID id) {
+    for (int i = 0; i < 4; i++) {
+        if (slots[i].ctrl && slots[i].instance_id == id) {
+            SDL_GameControllerClose(slots[i].ctrl);
+            memset(&slots[i], 0, sizeof(slots[i]));
+            xdeskLinuxOnGamepad(i, 0, 0, 0, 0, 0, 0, 0);
+            return;
+        }
+    }
+}
+
+static void linux_gamepad_poll(LinuxGamepadSlot slots[4]) {
+    for (int i = 0; i < 4; i++) {
+        SDL_GameController *gc = slots[i].ctrl;
+        if (!gc) continue;
+        uint16_t mask = 0;
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_UP)) mask |= 0x0001;
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) mask |= 0x0002;
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) mask |= 0x0004;
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) mask |= 0x0008;
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_START)) mask |= 0x0010;
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_BACK)) mask |= 0x0020;
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_LEFTSTICK)) mask |= 0x0040;
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_RIGHTSTICK)) mask |= 0x0080;
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) mask |= 0x0100;
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) mask |= 0x0200;
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_GUIDE)) mask |= 0x0400;
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_A)) mask |= 0x1000;
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_B)) mask |= 0x2000;
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_X)) mask |= 0x4000;
+        if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_Y)) mask |= 0x8000;
+
+        uint8_t lt = sdl_trigger_u8(SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT));
+        uint8_t rt = sdl_trigger_u8(SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT));
+        int16_t lx = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX);
+        int16_t ly = sdl_neg_axis(SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY));
+        int16_t rx = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_RIGHTX);
+        int16_t ry = sdl_neg_axis(SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_RIGHTY));
+
+        if (!slots[i].has_last ||
+            slots[i].buttons != mask || slots[i].lt != lt || slots[i].rt != rt ||
+            slots[i].lx != lx || slots[i].ly != ly || slots[i].rx != rx || slots[i].ry != ry) {
+            slots[i].has_last = 1;
+            slots[i].buttons = mask;
+            slots[i].lt = lt;
+            slots[i].rt = rt;
+            slots[i].lx = lx;
+            slots[i].ly = ly;
+            slots[i].rx = rx;
+            slots[i].ry = ry;
+            xdeskLinuxOnGamepad(i, mask, lt, rt, lx, ly, rx, ry);
+        }
+    }
+}
+
+void xdesk_linux_gamepad_rumble(int index, uint8_t large, uint8_t small) {
+    if (index < 0 || index > 3) return;
+    pthread_mutex_lock(&g_state.mu);
+    g_state.rumble_large[index] = large;
+    g_state.rumble_small[index] = small;
+    g_state.rumble_dirty[index] = 1;
+    pthread_mutex_unlock(&g_state.mu);
+}
+
 void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode) {
     memset(&g_state, 0, sizeof(g_state));
     pthread_mutex_init(&g_state.mu, NULL);
@@ -560,10 +669,23 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     }
 
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
-        fprintf(stderr, "[viewer/linux] SDL_Init failed: %s\n", SDL_GetError());
-        return;
+    int gp_ready = 1;
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
+        gp_ready = 0;
+        if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
+            fprintf(stderr, "[viewer/linux] SDL_Init failed: %s\n", SDL_GetError());
+            return;
+        }
     }
+    LinuxGamepadSlot gp_slots[4];
+    memset(gp_slots, 0, sizeof(gp_slots));
+    if (gp_ready) {
+        int njoy = SDL_NumJoysticks();
+        for (int i = 0; i < njoy; i++) {
+            linux_gamepad_try_open(gp_slots, i);
+        }
+    }
+    uint32_t last_gp_poll_ms = 0;
 
     int init_w = g_init_win_set ? g_init_win_w : 1280;
     int init_h = g_init_win_set ? g_init_win_h : 800;
@@ -708,6 +830,10 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 pthread_mutex_lock(&g_state.mu);
                 g_state.running = 0;
                 pthread_mutex_unlock(&g_state.mu);
+            } else if (gp_ready && ev.type == SDL_CONTROLLERDEVICEADDED) {
+                linux_gamepad_try_open(gp_slots, ev.cdevice.which);
+            } else if (gp_ready && ev.type == SDL_CONTROLLERDEVICEREMOVED) {
+                linux_gamepad_close_by_id(gp_slots, ev.cdevice.which);
             } else if (ev.type == SDL_DROPFILE) {
                 if (ev.drop.file) {
                     xdeskLinuxOnDropFile(ev.drop.file);
@@ -839,6 +965,32 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             }
         }
 
+        if (gp_ready) {
+            uint32_t now_ms = SDL_GetTicks();
+            if (now_ms - last_gp_poll_ms >= 8) {
+                last_gp_poll_ms = now_ms;
+                linux_gamepad_poll(gp_slots);
+            }
+            int rd[4] = {0, 0, 0, 0};
+            uint8_t rl[4] = {0, 0, 0, 0};
+            uint8_t rs[4] = {0, 0, 0, 0};
+            pthread_mutex_lock(&g_state.mu);
+            for (int i = 0; i < 4; i++) {
+                if (g_state.rumble_dirty[i]) {
+                    rd[i] = 1;
+                    rl[i] = g_state.rumble_large[i];
+                    rs[i] = g_state.rumble_small[i];
+                    g_state.rumble_dirty[i] = 0;
+                }
+            }
+            pthread_mutex_unlock(&g_state.mu);
+            for (int i = 0; i < 4; i++) {
+                if (rd[i] && gp_slots[i].ctrl) {
+                    SDL_GameControllerRumble(gp_slots[i].ctrl, (Uint16)rl[i] * 257, (Uint16)rs[i] * 257, 5000);
+                }
+            }
+        }
+
         // Upload & render latest decoded frame if ready
         int has_frame = 0;
         pthread_mutex_lock(&g_state.mu);
@@ -961,6 +1113,12 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     if (active_cursor) SDL_FreeCursor(active_cursor);
     if (metrics_tex) SDL_DestroyTexture(metrics_tex);
     if (tex) SDL_DestroyTexture(tex);
+    for (int i = 0; i < 4; i++) {
+        if (gp_slots[i].ctrl) {
+            SDL_GameControllerClose(gp_slots[i].ctrl);
+            gp_slots[i].ctrl = NULL;
+        }
+    }
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
     SDL_Quit();

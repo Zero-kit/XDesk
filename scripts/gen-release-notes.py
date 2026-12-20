@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Generate GitHub Release notes for a given git tag from commit history."""
+
+import argparse
+import re
+import subprocess
+import sys
+
+
+def git(*args: str) -> str:
+    res = subprocess.run(
+        ["git", *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return ""
+    return res.stdout.strip()
+
+
+def find_prev_tag(tag: str) -> str:
+    tags = [t for t in git("tag", "--list", "v*", "--sort=v:refname").splitlines() if t]
+    try:
+        idx = tags.index(tag)
+    except ValueError:
+        return ""
+    return tags[idx - 1] if idx > 0 else ""
+
+
+def clean_release_subject(subject: str) -> str:
+    m = re.match(r"^chore\(release\):\s*v?[0-9A-Za-z._-]+\s*[—–-]+\s*(.+)$", subject.strip())
+    if m:
+        return m.group(1).strip()
+    return subject.strip()
+
+
+def build_notes(tag: str, repo: str) -> str:
+    owner = repo.split("/")[0].lower() if "/" in repo else "zero-kit"
+    prev_tag = find_prev_tag(tag)
+
+    tag_subject = git("log", "-1", "--format=%s", tag)
+    tag_body = git("log", "-1", "--format=%b", tag).strip()
+    tag_sha = git("rev-parse", "--short", tag)
+
+    rev_range = f"{prev_tag}..{tag}" if prev_tag else tag
+    raw_commits = git("log", "--format=%h%x1f%s", rev_range)
+    commits = []
+    for line in raw_commits.splitlines():
+        if "\x1f" not in line:
+            continue
+        sha, subj = line.split("\x1f", 1)
+        commits.append((sha.strip(), subj.strip()))
+
+    lines = [f"## XDesk `{tag}`", ""]
+
+    summary = clean_release_subject(tag_subject)
+    if summary and summary != tag_subject:
+        lines.append(f"> {summary}")
+        lines.append("")
+
+    lines.append("### 更新内容")
+    if tag_body:
+        lines.append(tag_body)
+        other_commits = [(sha, subj) for sha, subj in commits if sha != tag_sha]
+        if other_commits:
+            lines.append("")
+            lines.append("<details>")
+            lines.append("<summary>本版本包含的其他提交</summary>")
+            lines.append("")
+            for sha, subj in other_commits:
+                lines.append(f"- {subj} (`{sha}`)")
+            lines.append("")
+            lines.append("</details>")
+    elif commits:
+        for sha, subj in commits:
+            display = clean_release_subject(subj)
+            lines.append(f"- {display} (`{sha}`)")
+    else:
+        lines.append(f"- 发布 `{tag}`")
+
+    if prev_tag and repo:
+        lines.append("")
+        lines.append(
+            f"**完整变更对比**：[`{prev_tag}...{tag}`](https://github.com/{repo}/compare/{prev_tag}...{tag})"
+        )
+
+    lines.extend(
+        [
+            "",
+            "### 快速部署服务端",
+            "```bash",
+            "docker run -d --name xdesk-server --restart unless-stopped \\",
+            "  -p 8080:8080 -p 8080:8080/udp \\",
+            "  -v xdesk-data:/app/data \\",
+            f"  ghcr.io/{owner}/xdesk-server:latest",
+            "```",
+            "",
+            "### 客户端下载",
+            "- **Windows**: `*-setup.exe` / `*.msi`",
+            "- **macOS (Apple Silicon)**: `*.dmg`",
+            "- **Linux**: `*.deb` / `*.AppImage`",
+            "- **服务端二进制**: `xdesk-server-*`（校验文件见 `SHA256SUMS.txt`）",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--tag", required=True, help="Target git tag (e.g. v0.3.18)")
+    parser.add_argument("--repo", default="Zero-kit/XDesk", help="GitHub owner/repo")
+    parser.add_argument("--output", default="", help="Output markdown file path (stdout if empty)")
+    args = parser.parse_args()
+
+    notes = build_notes(args.tag, args.repo)
+    if args.output:
+        with open(args.output, "w", encoding="utf-8") as f:
+            f.write(notes)
+    else:
+        sys.stdout.write(notes)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

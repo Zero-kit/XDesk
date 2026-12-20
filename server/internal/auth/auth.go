@@ -125,7 +125,7 @@ func (m *Manager) ConsumeWSTicket(ticket string) (Claims, error) {
 }
 
 // VerifyRequestToken authenticates a WebSocket upgrade request using either a
-// single-use ?ticket= parameter or a Bearer / ?token= JWT (backward-compatible).
+// single-use ?ticket= parameter (browsers) or an Authorization: Bearer JWT header (Go clients).
 func (m *Manager) VerifyRequestToken(r *http.Request) (Claims, error) {
 	if ticket := r.URL.Query().Get("ticket"); ticket != "" {
 		return m.ConsumeWSTicket(ticket)
@@ -230,9 +230,6 @@ func ExtractBearer(r *http.Request) string {
 	authz := r.Header.Get("Authorization")
 	if strings.HasPrefix(authz, "Bearer ") {
 		return strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
-	}
-	if q := r.URL.Query().Get("token"); q != "" {
-		return q
 	}
 	return ""
 }

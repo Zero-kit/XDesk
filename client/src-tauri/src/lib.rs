@@ -19,7 +19,7 @@ use system_ops::{
 use std::collections::HashMap;
 use std::process::Child;
 use std::sync::Mutex;
-use tauri::{Manager, State, WindowEvent};
+use tauri::{Emitter, Manager, State, WindowEvent};
 use tray::{setup_tray, show_main_window};
 
 #[derive(Default)]
@@ -334,9 +334,14 @@ async fn install_update(
     manager: State<'_, HostProcessManager>,
     url: String,
 ) -> Result<bool, String> {
-    let installer = tauri::async_runtime::spawn_blocking(move || updater::download_update(&url))
-        .await
-        .map_err(|e| e.to_string())??;
+    let app_for_progress = app.clone();
+    let installer = tauri::async_runtime::spawn_blocking(move || {
+        updater::download_update_with_progress(&url, |prog| {
+            let _ = app_for_progress.emit("xdesk-update-progress", prog);
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
     let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
     manager.stop();

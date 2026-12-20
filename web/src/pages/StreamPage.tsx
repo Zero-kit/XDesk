@@ -444,15 +444,23 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     });
 
   const {
+    touchMode,
+    setTouchMode,
+    viewport,
+    resetViewport,
+    localCursor,
     handleTouchStart,
     handleTouchMove,
     handleTouchEnd,
     handleTouchCancel,
   } = useTouchInput({
     connState,
+    stageRef,
+    remoteCursorLocked,
     getNormalizedVideoPoint,
     sendCtrl,
     sendInputRt,
+    onThreeFingerTap: () => setTouchBarOpen((v) => !v),
   });
 
   const { startConnection } = useStreamConnection({
@@ -582,6 +590,21 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     }
   };
 
+  const typeClipboardNow = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      showToast(
+        !text
+          ? "本地剪贴板没有文本"
+          : sendCtrl(JSON.stringify({ type: "input.type", text }))
+            ? "已开始模拟键入剪贴板内容"
+            : "控制通道未连接",
+      );
+    } catch {
+      showToast("无法读取剪贴板，请检查权限或使用 HTTPS");
+    }
+  };
+
   const sendShortcut = (combo: string) => {
     sendCtrl(JSON.stringify({ type: "shortcut", combo }));
   };
@@ -667,6 +690,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         transportMode={transportMode}
         videoRotation={videoRotation}
         audioOn={audioOn}
+        viewport={viewport}
+        localCursor={localCursor}
         videoRef={videoRef}
         canvasRef={canvasRef}
         onVideoLoadedData={() => {
@@ -691,6 +716,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         clipMode={clipMode}
         canReceiveClip={canReceive}
         onSyncClipboard={() => void syncClipboardNow()}
+        onTypeClipboard={() => void typeClipboardNow()}
         onReceiveClipboard={() => void receiveClipboard(pendingClip.current)}
         audioOn={audioOn}
         audioFailed={rates.audioFailed}
@@ -766,6 +792,14 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         <TouchControlBar
           visible={touchBarOpen}
           deviceOs={device.os}
+          touchMode={touchMode}
+          onTouchModeChange={(next) => {
+            setTouchMode(next);
+            showToast(next === "trackpad" ? "已切换至触控板模式（更适合精准控制）" : "已切换至直触模式（指哪点哪）");
+          }}
+          zoomScale={viewport.scale}
+          onResetZoom={resetViewport}
+          onTypeClipboard={() => void typeClipboardNow()}
           sendCtrl={sendCtrl}
           onClose={() => setTouchBarOpen(false)}
         />

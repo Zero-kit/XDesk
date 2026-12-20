@@ -2,7 +2,9 @@ import { RefObject } from "react";
 import { Monitor, RefreshCw } from "lucide-react";
 import { Button } from "../ui";
 import { ConnState } from "../../hooks/useStreamConnection";
+import { LocalTouchCursor } from "../../hooks/useTouchInput";
 import { MAX_TRANSFER_FILE_MB } from "../../lib/streamTransfer";
+import { ViewportTransform } from "../../lib/touchMath";
 
 interface StreamStageOverlayProps {
   deviceName: string;
@@ -13,6 +15,8 @@ interface StreamStageOverlayProps {
   transportMode: "p2p" | "ws-relay";
   videoRotation: number;
   audioOn: boolean;
+  viewport?: ViewportTransform;
+  localCursor?: LocalTouchCursor;
   videoRef: RefObject<HTMLVideoElement>;
   canvasRef: RefObject<HTMLCanvasElement>;
   onVideoLoadedData: () => void;
@@ -29,6 +33,8 @@ export function StreamStageOverlay({
   transportMode,
   videoRotation,
   audioOn,
+  viewport,
+  localCursor,
   videoRef,
   canvasRef,
   onVideoLoadedData,
@@ -53,6 +59,15 @@ export function StreamStageOverlay({
       ? "absolute object-contain bg-dark-background pointer-events-none select-none"
       : "absolute inset-0 w-full h-full object-contain bg-dark-background pointer-events-none select-none";
 
+  const zoomed = viewport && viewport.scale > 1.001;
+  const viewportStyle = zoomed
+    ? {
+        transform: `translate3d(${viewport.tx}px, ${viewport.ty}px, 0) scale(${viewport.scale})`,
+        transformOrigin: "0 0",
+        willChange: "transform" as const,
+      }
+    : undefined;
+
   return (
     <>
       {dragOverFile && connState === "connected" && (
@@ -68,19 +83,52 @@ export function StreamStageOverlay({
         </div>
       )}
 
-      {transportMode === "ws-relay" ? (
-        <canvas ref={canvasRef} style={rotatedStyle} className={mediaClassName} />
-      ) : (
-        <video
-          ref={videoRef}
-          onLoadedData={onVideoLoadedData}
-          autoPlay
-          playsInline
-          muted={!audioOn}
-          style={rotatedStyle}
-          className={mediaClassName}
-        />
-      )}
+      <div style={viewportStyle} className="absolute inset-0 pointer-events-none select-none">
+        {transportMode === "ws-relay" ? (
+          <canvas ref={canvasRef} style={rotatedStyle} className={mediaClassName} />
+        ) : (
+          <video
+            ref={videoRef}
+            onLoadedData={onVideoLoadedData}
+            autoPlay
+            playsInline
+            muted={!audioOn}
+            style={rotatedStyle}
+            className={mediaClassName}
+          />
+        )}
+
+        {connState === "connected" && localCursor?.visible && (
+          <div
+            style={{
+              left: `${localCursor.nx * 100}%`,
+              top: `${localCursor.ny * 100}%`,
+              transform: zoomed ? `scale(${1 / viewport.scale})` : undefined,
+              transformOrigin: "0 0",
+            }}
+            className="absolute z-20 pointer-events-none select-none"
+          >
+            {localCursor.dragging && (
+              <span className="absolute -left-2.5 -top-2.5 w-5 h-5 rounded-full border-2 border-online/80 bg-online/15" />
+            )}
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 20 20"
+              fill="none"
+              className="drop-shadow-[0_1px_2px_rgba(0,0,0,0.75)]"
+            >
+              <path
+                d="M2.5 1.5L16.5 10.2L10.3 11.4L7.2 17.5L2.5 1.5Z"
+                fill="#FFFFFF"
+                stroke="#09090B"
+                strokeWidth="1.4"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </div>
+        )}
+      </div>
 
       {connState !== "connected" && (
         <div

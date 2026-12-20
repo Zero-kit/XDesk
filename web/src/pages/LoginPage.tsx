@@ -36,7 +36,9 @@ import {
   APP_VERSION,
   checkForUpdates,
   installSilentUpdate,
+  subscribeUpdateProgress,
   UpdateCheckResult,
+  UpdateProgress,
 } from "../lib/updater";
 
 interface LoginPageProps {
@@ -75,6 +77,7 @@ export function LoginPage({
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [updateHint, setUpdateHint] = useState("");
 
   useEffect(() => {
@@ -107,18 +110,24 @@ export function LoginPage({
   const handleInstallUpdate = async () => {
     if (updating || !updateInfo?.downloadUrl) return;
     setUpdating(true);
+    setUpdateProgress({ stage: "downloading", downloaded: 0, total: 0, pct: 0 });
     setUpdateHint("");
+    const unlisten = await subscribeUpdateProgress((p) => setUpdateProgress(p));
     try {
       const ok = await installSilentUpdate(updateInfo.downloadUrl);
       if (!ok) {
         setUpdating(false);
+        setUpdateProgress(null);
         setUpdateHint("更新失败");
         window.setTimeout(() => setUpdateHint(""), 3000);
       }
     } catch {
       setUpdating(false);
+      setUpdateProgress(null);
       setUpdateHint("更新失败");
       window.setTimeout(() => setUpdateHint(""), 3000);
+    } finally {
+      unlisten();
     }
   };
 
@@ -476,32 +485,65 @@ export function LoginPage({
 
         {setupStep === 1 &&
           (mode === "desktop" ? (
-            <div className="pt-3 border-t border-light-border dark:border-dark-border flex items-center justify-between text-[12px] text-light-muted-text dark:text-dark-muted-text">
-              <span className="font-mono tabular-nums">v{APP_VERSION}</span>
-              {updateInfo?.hasUpdate && updateInfo.downloadUrl ? (
-                <button
-                  type="button"
-                  disabled={updating}
-                  onClick={() => void handleInstallUpdate()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online font-medium hover:opacity-90 disabled:opacity-60"
-                >
-                  <Download className="w-3 h-3" />
-                  {updating ? "更新中..." : `更新到 ${updateInfo.latestVersion}`}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={checkingUpdate || updating}
-                  onClick={() => void handleCheckUpdate()}
-                  className="inline-flex items-center gap-1 hover:text-light-on-surface dark:hover:text-dark-on-surface disabled:opacity-60"
-                >
-                  <RefreshCw className={`w-3 h-3 ${checkingUpdate ? "animate-spin" : ""}`} />
-                  {checkingUpdate
-                    ? "检查中..."
-                    : updateInfo?.isBuilding
-                      ? `${updateInfo.latestVersion} 构建中`
-                      : updateHint || "检查更新"}
-                </button>
+            <div className="pt-3 border-t border-light-border dark:border-dark-border flex flex-col gap-2 text-[12px] text-light-muted-text dark:text-dark-muted-text">
+              <div className="flex items-center justify-between">
+                <span className="font-mono tabular-nums">v{APP_VERSION}</span>
+                {updateInfo?.hasUpdate && updateInfo.downloadUrl ? (
+                  <button
+                    type="button"
+                    disabled={updating}
+                    onClick={() => void handleInstallUpdate()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online font-medium hover:opacity-90 disabled:opacity-60"
+                  >
+                    <Download className="w-3 h-3" />
+                    {updating
+                      ? updateProgress?.stage === "verifying"
+                        ? "校验中..."
+                        : updateProgress?.stage === "installing"
+                          ? "安装中..."
+                          : updateProgress && updateProgress.pct >= 0
+                            ? `下载 ${updateProgress.pct}%`
+                            : "下载中..."
+                      : `更新到 ${updateInfo.latestVersion}`}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={checkingUpdate || updating}
+                    onClick={() => void handleCheckUpdate()}
+                    className="inline-flex items-center gap-1 hover:text-light-on-surface dark:hover:text-dark-on-surface disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${checkingUpdate ? "animate-spin" : ""}`} />
+                    {checkingUpdate
+                      ? "检查中..."
+                      : updateInfo?.isBuilding
+                        ? `${updateInfo.latestVersion} 构建中`
+                        : updateHint || "检查更新"}
+                  </button>
+                )}
+              </div>
+              {updating && (
+                <div className="flex flex-col gap-1">
+                  <div className="w-full h-1.5 rounded-full bg-light-border dark:bg-dark-border overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-online transition-all duration-150"
+                      style={{
+                        width:
+                          updateProgress?.stage === "verifying" || updateProgress?.stage === "installing"
+                            ? "100%"
+                            : updateProgress && updateProgress.pct >= 0
+                              ? `${Math.max(4, updateProgress.pct)}%`
+                              : "35%",
+                      }}
+                    />
+                  </div>
+                  {updateProgress && updateProgress.downloaded > 0 && (
+                    <span className="font-mono text-[10px] text-light-muted-text dark:text-dark-muted-text tabular-nums text-right">
+                      {(updateProgress.downloaded / 1048576).toFixed(1)}
+                      {updateProgress.total > 0 ? ` / ${(updateProgress.total / 1048576).toFixed(1)} MB` : " MB"}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           ) : (

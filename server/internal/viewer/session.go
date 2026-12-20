@@ -655,7 +655,7 @@ func (s *Session) handleControlText(raw []byte) {
 			s.remoteOS = strings.ToLower(strings.TrimSpace(pkt.OS))
 			s.modeMu.Unlock()
 		}
-		if s.chroma444.Load() && pkt.Pipeline != "" && !pkt.Chroma444 {
+		if pkt.Pipeline != "" && !pkt.Chroma444 && s.chroma444.CompareAndSwap(true, false) {
 			s.notifyTransientStatus("远端显卡不支持 4:4:4 硬编，已自动回退 4:2:0", 3*time.Second)
 		}
 		w := &s.attempt.Load().watch

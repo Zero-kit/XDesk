@@ -194,6 +194,10 @@ func (s *Session) SendShortcut(combo string) {
 	s.sendControlPacket(map[string]any{"type": "shortcut", "combo": combo})
 }
 
+func (s *Session) SendTypeText(text string) bool {
+	return text != "" && s.sendControlPacket(map[string]any{"type": "input.type", "text": text})
+}
+
 func (s *Session) ResetInput() {
 	s.sendControlPacket(map[string]any{"type": "input.reset"})
 }

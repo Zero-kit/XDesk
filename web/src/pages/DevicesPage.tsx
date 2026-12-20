@@ -338,7 +338,7 @@ export function DevicesPage({
                 }`}
               >
                 <div className="flex flex-col gap-2.5">
-                  {/* Compact Live Preview Strip (128px) for connectable online devices; slim bar otherwise */}
+                  {/* Uniform 128px Compact Preview Area so all cards align horizontally */}
                   {canConnect ? (
                     <div
                       onClick={() => onConnect(d)}
@@ -375,8 +375,9 @@ export function DevicesPage({
                       )}
                     </div>
                   ) : (
-                    <div className="w-full h-9 px-2.5 rounded-md border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle flex items-center justify-between gap-2 text-[11px] text-light-muted-text dark:text-dark-muted-text">
-                      <span className="truncate">
+                    <div className="relative w-full h-32 rounded-md overflow-hidden border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle flex flex-col items-center justify-center gap-1.5 text-light-muted-text dark:text-dark-muted-text">
+                      {renderOsIcon(d.os)}
+                      <span className="text-[11px]">
                         {!d.online
                           ? "设备离线"
                           : !d.allow_remote_control
@@ -384,9 +385,9 @@ export function DevicesPage({
                             : "当前本机"}
                       </span>
                       {hasMetrics && (
-                        <span className="shrink-0 font-mono text-[10px] tabular-nums">
+                        <div className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded bg-black/60 text-white/95 font-mono text-[10px] leading-tight backdrop-blur-sm tabular-nums">
                           CPU {d.cpu_percent ?? 0}% · 内存 {d.mem_percent ?? 0}%
-                        </span>
+                        </div>
                       )}
                     </div>
                   )}

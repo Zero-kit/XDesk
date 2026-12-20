@@ -102,10 +102,11 @@ type winRenderer struct {
 	mftOutInfo     mftOutputStreamInfo
 	awaitingIDR    bool
 	droppedQueued  atomic.Bool
-	lastKeyframeAt time.Time
-	framePTS       int64
-	presentedCount uint64
-	decodeErrCount uint64
+	lastKeyframeAt    time.Time
+	framePTS          int64
+	presentedCount    uint64
+	decodeErrCount    uint64
+	fedWithoutPresent int
 }
 
 func newWinRenderer(hwnd uintptr, sess *Session, initW, initH uint32) *winRenderer {
@@ -316,6 +317,30 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 		r.pumpAsyncEvents(false, true)
 	} else {
 		r.drainMFT()
+	}
+
+	if r.presentedCount == 0 {
+		r.fedWithoutPresent++
+		// If MFT accepts 15+ frames without outputting a single decoded frame (e.g. H.264 4:4:4
+		// unsupported by CMSH264DecoderMFT or AMD/Windows HEVC MFT silent stall), fall back cleanly.
+		if r.fedWithoutPresent >= 15 {
+			r.fedWithoutPresent = 0
+			r.releaseMFT()
+			r.awaitingIDR = true
+			if r.sess != nil {
+				if r.sess.chroma444.Load() {
+					log.Printf("[viewer/win] decoder stalled with 4:4:4 enabled (0 frames presented); falling back to 4:2:0")
+					r.sess.SetChroma444(false)
+				} else if f.isHEVC {
+					log.Printf("[viewer/win] HEVC decoder stalled (0 frames presented); falling back to H.264")
+					r.sess.PreferH264()
+				} else {
+					r.sess.RequestKeyframe()
+				}
+			}
+		}
+	} else {
+		r.fedWithoutPresent = 0
 	}
 }
 

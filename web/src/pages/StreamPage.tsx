@@ -35,6 +35,7 @@ interface StreamPageProps {
 }
 
 export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onDisconnect }: StreamPageProps) {
+  const isMobileViewOnly = /android|ios|iphone|ipad/i.test(device.os || "");
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -706,6 +707,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         mode={mode}
         deviceName={device.name}
         deviceOs={device.os}
+        viewOnly={isMobileViewOnly}
         connState={connState}
         hudCollapsed={hudCollapsed}
         onHudCollapsedChange={setHudCollapsed}
@@ -788,7 +790,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       ) : (
         <div />
       )}
-      {connState === "connected" && (
+      {connState === "connected" && !isMobileViewOnly && (
         <TouchControlBar
           visible={touchBarOpen}
           deviceOs={device.os}

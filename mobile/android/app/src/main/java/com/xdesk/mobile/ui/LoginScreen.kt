@@ -29,25 +29,27 @@ fun LoginScreen(
     var errorMsg by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
+    val colors = XDeskColors
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ZincBg)
+            .background(colors.bg)
             .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
-            shape = RoundedCornerShape(16.dp),
-            color = ZincSurface,
-            border = androidx.compose.foundation.BorderStroke(1.dp, ZincBorder),
+            shape = RoundedCornerShape(12.dp),
+            color = colors.surface,
+            border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
         ) {
             Column(
                 modifier = Modifier.padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("XDesk", color = ZincText, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                Text("登录自建服务端以同步并远控你的设备", color = ZincMuted, fontSize = 13.sp)
+                Text("XDesk", color = colors.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("登录自建服务端以同步并远控你的设备", color = colors.muted, fontSize = 13.sp)
 
                 OutlinedTextField(
                     value = serverUrl,
@@ -74,7 +76,7 @@ fun LoginScreen(
                 )
 
                 if (errorMsg.isNotEmpty()) {
-                    Text(errorMsg, color = DangerRed, fontSize = 12.sp)
+                    Text(errorMsg, color = colors.danger, fontSize = 12.sp)
                 }
 
                 Button(
@@ -93,8 +95,8 @@ fun LoginScreen(
                         }
                     },
                     enabled = !loading,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    shape = RoundedCornerShape(8.dp),
                 ) {
                     Text(if (loading) "登录中…" else "登录", fontWeight = FontWeight.SemiBold)
                 }

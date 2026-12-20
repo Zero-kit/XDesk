@@ -172,12 +172,13 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.AddAuditLog(store.AuditLog{
-		UserID:     claims.UserID,
-		DeviceID:   dev.ID,
-		DeviceName: dev.Name,
-		Action:     "device.update",
-		RemoteIP:   clientIP(r),
-		Detail:     "更新设备名称/分组/备注或被控配置",
+		UserID:       claims.UserID,
+		DeviceID:     dev.ID,
+		DeviceName:   dev.Name,
+		SourceDevice: s.sessionDeviceName(claims.SessionID),
+		Action:       "device.update",
+		RemoteIP:     clientIP(r),
+		Detail:       "更新设备名称/分组/备注或被控配置",
 	})
 	dev.Online = s.hub.IsHostOnline(claims.UserID, dev.ID)
 	s.hub.BroadcastDeviceUpdate(claims.UserID, dev.ID)
@@ -197,12 +198,13 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.AddAuditLog(store.AuditLog{
-		UserID:     claims.UserID,
-		DeviceID:   deviceID,
-		DeviceName: dev.Name,
-		Action:     "device.delete",
-		RemoteIP:   clientIP(r),
-		Detail:     "移除设备",
+		UserID:       claims.UserID,
+		DeviceID:     deviceID,
+		DeviceName:   dev.Name,
+		SourceDevice: s.sessionDeviceName(claims.SessionID),
+		Action:       "device.delete",
+		RemoteIP:     clientIP(r),
+		Detail:       "移除设备",
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -230,17 +232,77 @@ func (s *Server) handleWakeDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.AddAuditLog(store.AuditLog{
-		UserID:     claims.UserID,
-		DeviceID:   dev.ID,
-		DeviceName: dev.Name,
-		Action:     "device.wake",
-		RemoteIP:   clientIP(r),
-		Detail:     "WoL 唤醒包已发送",
+		UserID:       claims.UserID,
+		DeviceID:     dev.ID,
+		DeviceName:   dev.Name,
+		SourceDevice: s.sessionDeviceName(claims.SessionID),
+		Action:       "device.wake",
+		RemoteIP:     clientIP(r),
+		Detail:       "WoL 唤醒包已发送",
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"relayed_hosts": relayed,
 	})
+}
+
+func (s *Server) handleDeviceCommand(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.FromContext(r.Context())
+	deviceID := r.PathValue("id")
+	var req struct {
+		Action string `json:"action"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_json")
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	var hostAction, auditAction, detail string
+	switch action {
+	case "update":
+		hostAction = "update"
+		auditAction = "device.update_agent"
+		detail = "远程触发客户端更新"
+	case "reboot", "restart":
+		hostAction = "restart"
+		auditAction = "device.reboot"
+		detail = "远程重启设备"
+	case "shutdown":
+		hostAction = "shutdown"
+		auditAction = "device.shutdown"
+		detail = "远程关闭设备"
+	default:
+		writeErr(w, http.StatusBadRequest, "unsupported_action")
+		return
+	}
+
+	dev, err := s.store.GetDevice(claims.UserID, deviceID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "device_not_found")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "db_error")
+		return
+	}
+	if !dev.AllowRemoteControl {
+		writeErr(w, http.StatusForbidden, "host_remote_control_disabled")
+		return
+	}
+	if !s.hub.SendDeviceCommand(claims.UserID, dev.ID, hostAction) {
+		writeErr(w, http.StatusConflict, "device_offline")
+		return
+	}
+	_ = s.store.AddAuditLog(store.AuditLog{
+		UserID:       claims.UserID,
+		DeviceID:     dev.ID,
+		DeviceName:   dev.Name,
+		SourceDevice: s.sessionDeviceName(claims.SessionID),
+		Action:       auditAction,
+		RemoteIP:     clientIP(r),
+		Detail:       detail,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {

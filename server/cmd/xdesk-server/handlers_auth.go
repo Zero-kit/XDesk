@@ -79,21 +79,30 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
-	user, err := s.store.GetUserByUsername(req.Username)
-	if err != nil || !auth.VerifyPassword(user.PasswordHash, req.Password) {
-		writeErr(w, http.StatusUnauthorized, "invalid_credentials")
-		return
-	}
 	devLabel := strings.TrimSpace(req.DeviceName)
 	if devLabel == "" {
 		devLabel = "Web 控制端"
 	}
+	user, err := s.store.GetUserByUsername(req.Username)
+	if err != nil || !auth.VerifyPassword(user.PasswordHash, req.Password) {
+		if err == nil {
+			_ = s.store.AddAuditLog(store.AuditLog{
+				UserID:       user.ID,
+				SourceDevice: devLabel,
+				Action:       "auth.login_failed",
+				RemoteIP:     clientIP(r),
+				Detail:       "账号密码校验失败",
+			})
+		}
+		writeErr(w, http.StatusUnauthorized, "invalid_credentials")
+		return
+	}
 	_ = s.store.AddAuditLog(store.AuditLog{
-		UserID:     user.ID,
-		DeviceName: devLabel,
-		Action:     "auth.login",
-		RemoteIP:   clientIP(r),
-		Detail:     "账号登录成功",
+		UserID:       user.ID,
+		SourceDevice: devLabel,
+		Action:       "auth.login",
+		RemoteIP:     clientIP(r),
+		Detail:       "账号登录成功",
 	})
 	s.issueSessionResponse(w, r, user, req.DeviceName, req.ClientInfo)
 }
@@ -188,12 +197,24 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	s.hub.DisconnectUser(claims.UserID, claims.SessionID)
 	s.wsRelay.DisconnectUser(claims.UserID, claims.SessionID)
 	_ = s.store.AddAuditLog(store.AuditLog{
-		UserID:   claims.UserID,
-		Action:   "auth.password",
-		RemoteIP: clientIP(r),
-		Detail:   "修改账号密码并注销其他会话",
+		UserID:       claims.UserID,
+		SourceDevice: s.sessionDeviceName(claims.SessionID),
+		Action:       "auth.password",
+		RemoteIP:     clientIP(r),
+		Detail:       "修改账号密码并注销其他会话",
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) sessionDeviceName(sessionID string) string {
+	if sessionID == "" {
+		return ""
+	}
+	sess, err := s.store.GetSession(sessionID)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(sess.DeviceName)
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
@@ -212,6 +233,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.FromContext(r.Context())
 	id := r.PathValue("id")
+	targetSess, _ := s.store.GetSession(id)
 	if err := s.store.DeleteSession(claims.UserID, id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "session_not_found")
@@ -222,5 +244,13 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	}
 	s.hub.DisconnectSession(claims.UserID, id)
 	s.wsRelay.DisconnectSession(claims.UserID, id)
+	_ = s.store.AddAuditLog(store.AuditLog{
+		UserID:       claims.UserID,
+		SourceDevice: s.sessionDeviceName(claims.SessionID),
+		DeviceName:   targetSess.DeviceName,
+		Action:       "auth.session_revoke",
+		RemoteIP:     clientIP(r),
+		Detail:       "强制下线登录会话",
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

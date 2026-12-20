@@ -1,19 +1,26 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  ArrowRight,
   ClipboardList,
+  Download,
   KeyRound,
   LogIn,
+  LogOut,
   Monitor,
   Pencil,
+  PhoneOff,
   Power,
   RefreshCw,
+  RotateCw,
   Search,
+  ShieldAlert,
   Trash2,
 } from "lucide-react";
 import { AuditLog, listAuditLogs } from "../lib/api";
 import { Button, Input } from "../components/ui";
 
 type AuditFilter = "all" | "session" | "device" | "auth";
+type TimeRange = "all" | "24h" | "7d" | "30d";
 
 const ACTION_META: Record<
   string,
@@ -26,6 +33,13 @@ const ACTION_META: Record<
       "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online",
     icon: <Monitor className="w-3.5 h-3.5" />,
   },
+  "session.disconnect": {
+    label: "断开连接",
+    category: "session",
+    badgeCls:
+      "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text",
+    icon: <PhoneOff className="w-3.5 h-3.5" />,
+  },
   "auth.login": {
     label: "账号登录",
     category: "auth",
@@ -33,12 +47,26 @@ const ACTION_META: Record<
       "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface",
     icon: <LogIn className="w-3.5 h-3.5" />,
   },
+  "auth.login_failed": {
+    label: "登录失败",
+    category: "auth",
+    badgeCls:
+      "bg-error-surface border-error-border text-error-text dark:bg-hud-danger-bg dark:border-hud-danger/30 dark:text-hud-danger",
+    icon: <ShieldAlert className="w-3.5 h-3.5" />,
+  },
   "auth.password": {
     label: "修改密码",
     category: "auth",
     badgeCls:
       "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface",
     icon: <KeyRound className="w-3.5 h-3.5" />,
+  },
+  "auth.session_revoke": {
+    label: "踢出设备",
+    category: "auth",
+    badgeCls:
+      "bg-warning/15 border-warning/30 text-warning-text dark:text-warning",
+    icon: <LogOut className="w-3.5 h-3.5" />,
   },
   "device.wake": {
     label: "远程唤醒",
@@ -53,6 +81,27 @@ const ACTION_META: Record<
     badgeCls:
       "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text",
     icon: <Pencil className="w-3.5 h-3.5" />,
+  },
+  "device.update_agent": {
+    label: "远程更新",
+    category: "device",
+    badgeCls:
+      "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online",
+    icon: <Download className="w-3.5 h-3.5" />,
+  },
+  "device.reboot": {
+    label: "远程重启",
+    category: "device",
+    badgeCls:
+      "bg-warning/15 border-warning/30 text-warning-text dark:text-warning",
+    icon: <RotateCw className="w-3.5 h-3.5" />,
+  },
+  "device.shutdown": {
+    label: "远程关机",
+    category: "device",
+    badgeCls:
+      "bg-error-surface border-error-border text-error-text dark:bg-hud-danger-bg dark:border-hud-danger/30 dark:text-hud-danger",
+    icon: <Power className="w-3.5 h-3.5" />,
   },
   "device.delete": {
     label: "移除设备",
@@ -80,6 +129,7 @@ export function AuditLogsPage() {
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<AuditFilter>("all");
+  const [timeRange, setTimeRange] = useState<TimeRange>("all");
   const [query, setQuery] = useState("");
 
   const load = async () => {
@@ -100,7 +150,10 @@ export function AuditLogsPage() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const rangeSec = timeRange === "24h" ? 86400 : timeRange === "7d" ? 7 * 86400 : timeRange === "30d" ? 30 * 86400 : 0;
     return logs.filter((item) => {
+      if (rangeSec > 0 && item.created_at < nowSec - rangeSec) return false;
       const meta = ACTION_META[item.action];
       if (filter !== "all") {
         const cat = meta?.category ?? (item.action.startsWith("auth.") ? "auth" : item.action.startsWith("session.") ? "session" : "device");
@@ -110,12 +163,31 @@ export function AuditLogsPage() {
       const label = meta?.label || item.action;
       return (
         label.toLowerCase().includes(q) ||
+        (item.source_device || "").toLowerCase().includes(q) ||
         (item.device_name || "").toLowerCase().includes(q) ||
         (item.detail || "").toLowerCase().includes(q) ||
         (item.remote_ip || "").toLowerCase().includes(q)
       );
     });
-  }, [logs, filter, query]);
+  }, [logs, filter, timeRange, query]);
+
+  const exportCSV = () => {
+    const esc = (v: string) => `"${(v || "").replace(/"/g, '""')}"`;
+    const header = ["时间", "事件类型", "来源设备", "目标设备", "详情", "远程IP"].join(",");
+    const rows = filtered.map((item) => {
+      const label = ACTION_META[item.action]?.label || item.action;
+      const ts = item.created_at ? new Date(item.created_at * 1000).toLocaleString() : "";
+      return [esc(ts), esc(label), esc(item.source_device || ""), esc(item.device_name || ""), esc(item.detail || ""), esc(item.remote_ip || "")].join(",");
+    });
+    const csv = "\uFEFF" + [header, ...rows].join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `xdesk-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="flex flex-col gap-5">
@@ -152,8 +224,35 @@ export function AuditLogsPage() {
           })}
         </div>
 
-        <div className="flex items-center gap-2 flex-1 sm:flex-initial justify-end">
-          <div className="relative w-full sm:w-60">
+        <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial justify-end">
+          <div
+            role="group"
+            aria-label="时间范围"
+            className="inline-flex items-center p-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border"
+          >
+            {(
+              [
+                { id: "all", label: "全部" },
+                { id: "24h", label: "24h" },
+                { id: "7d", label: "7天" },
+                { id: "30d", label: "30天" },
+              ] as const
+            ).map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => setTimeRange(r.id)}
+                className={`px-2 py-1 rounded-sm text-[11px] font-medium transition-colors ${
+                  timeRange === r.id
+                    ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm"
+                    : "text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                }`}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
+          <div className="relative w-full sm:w-52">
             <Search className="w-3.5 h-3.5 text-light-muted-text dark:text-dark-muted-text absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <Input
               value={query}
@@ -162,6 +261,10 @@ export function AuditLogsPage() {
               className="h-8 pl-8 text-[12px]"
             />
           </div>
+          <Button variant="secondary" size="sm" onClick={exportCSV} disabled={filtered.length === 0}>
+            <Download className="w-3.5 h-3.5" />
+            <span>导出 CSV</span>
+          </Button>
           <Button variant="secondary" size="sm" onClick={() => void load()} disabled={loading}>
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
@@ -211,12 +314,20 @@ export function AuditLogsPage() {
                       <span>{meta.label}</span>
                     </span>
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 text-[13px]">
-                        {item.device_name && (
-                          <span className="font-medium text-light-on-surface dark:text-dark-on-surface truncate">
-                            {item.device_name}
+                      <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
+                        {item.source_device && item.device_name ? (
+                          <span className="inline-flex items-center gap-1.5 font-medium text-light-on-surface dark:text-dark-on-surface max-w-full">
+                            <span className="px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[12px] truncate max-w-[180px]">
+                              {item.source_device}
+                            </span>
+                            <ArrowRight className="w-3.5 h-3.5 text-light-muted-text dark:text-dark-muted-text shrink-0" />
+                            <span className="truncate max-w-[200px]">{item.device_name}</span>
                           </span>
-                        )}
+                        ) : (item.source_device || item.device_name) ? (
+                          <span className="font-medium text-light-on-surface dark:text-dark-on-surface truncate">
+                            {item.source_device || item.device_name}
+                          </span>
+                        ) : null}
                         {item.detail && (
                           <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text truncate">
                             {item.detail}

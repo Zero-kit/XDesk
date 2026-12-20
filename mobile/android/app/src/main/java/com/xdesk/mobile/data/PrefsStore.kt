@@ -2,9 +2,18 @@ package com.xdesk.mobile.data
 
 import android.content.Context
 import com.xdesk.mobile.BuildConfig
+import java.util.UUID
 
 class PrefsStore(context: Context) {
     private val sp = context.getSharedPreferences("xdesk_prefs", Context.MODE_PRIVATE)
+
+    fun getOrCreateDeviceId(): String {
+        val existing = sp.getString("mobile_device_id", "") ?: ""
+        if (existing.isNotBlank()) return existing
+        val created = "and_" + UUID.randomUUID().toString().replace("-", "").take(12)
+        sp.edit().putString("mobile_device_id", created).apply()
+        return created
+    }
 
     fun loadSession(): AuthSession? {
         val url = getServerUrl()
@@ -36,6 +45,24 @@ class PrefsStore(context: Context) {
 
     fun setServerUrl(url: String) {
         sp.edit().putString("server_url", url.trim().trimEnd('/')).apply()
+    }
+
+    fun getThemeMode(): String = sp.getString("theme_mode", "dark") ?: "dark"
+
+    fun setThemeMode(mode: String) {
+        sp.edit().putString("theme_mode", mode).apply()
+    }
+
+    fun getShareCodec(): String = sp.getString("share_codec", "auto") ?: "auto"
+
+    fun setShareCodec(codec: String) {
+        sp.edit().putString("share_codec", codec).apply()
+    }
+
+    fun getShareAudio(): Boolean = sp.getBoolean("share_audio", false)
+
+    fun setShareAudio(enabled: Boolean) {
+        sp.edit().putBoolean("share_audio", enabled).apply()
     }
 
     fun loadStreamPrefs(): StreamPrefs = StreamPrefs(

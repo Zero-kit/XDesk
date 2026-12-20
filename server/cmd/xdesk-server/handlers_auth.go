@@ -179,6 +179,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	// Revoke all other active sessions and disconnect their signaling sockets.
 	_ = s.store.DeleteUserSessions(claims.UserID, claims.SessionID)
 	s.hub.DisconnectUser(claims.UserID, claims.SessionID)
+	s.wsRelay.DisconnectUser(claims.UserID, claims.SessionID)
 	_ = s.store.AddAuditLog(store.AuditLog{
 		UserID:   claims.UserID,
 		Action:   "auth.password",
@@ -213,5 +214,6 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.DisconnectSession(claims.UserID, id)
+	s.wsRelay.DisconnectSession(claims.UserID, id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

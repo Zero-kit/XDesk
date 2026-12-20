@@ -83,7 +83,7 @@ func Open(dbPath string) (*Store, error) {
 	}
 	// Single connection + busy_timeout avoids SQLITE_BUSY under concurrent writes or external backups.
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;`); err != nil {
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;`); err != nil {
 		_ = db.Close()
 		return nil, err
 	}

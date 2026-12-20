@@ -1,6 +1,5 @@
 import { Dispatch, MutableRefObject, SetStateAction, useEffect, useRef } from "react";
-import { ControllerPreferences, QUALITY_LABEL, QUALITY_ORDER } from "../lib/prefs";
-import { ABR_THRESHOLDS } from "../lib/streamPresets";
+import { ControllerPreferences } from "../lib/prefs";
 import { VideoWatch } from "../lib/videoWatch";
 
 export interface StreamStats {
@@ -24,6 +23,8 @@ export interface AbrState {
 interface UseStreamStatsAndAbrOptions {
   connState: "connecting" | "connected" | "error";
   abrEnabled: boolean;
+  showMetricsRef: MutableRefObject<boolean>;
+  externalRttRef?: MutableRefObject<number | null>;
   pcRef: MutableRefObject<RTCPeerConnection | null>;
   mediaBytesRef: MutableRefObject<number>;
   watchRef: MutableRefObject<VideoWatch>;
@@ -34,6 +35,7 @@ interface UseStreamStatsAndAbrOptions {
   abrStateRef: MutableRefObject<AbrState>;
   requestedQualityRef: MutableRefObject<ControllerPreferences["quality"]>;
   requestedFpsRef: MutableRefObject<ControllerPreferences["fpsCap"]>;
+  sendCtrl: (jsonText: string) => boolean;
   sendStreamPrefs: (
     quality?: ControllerPreferences["quality"],
     fpsCap?: ControllerPreferences["fpsCap"],
@@ -55,6 +57,8 @@ function formatCodec(mime?: string): string {
 export function useStreamStatsAndAbr({
   connState,
   abrEnabled,
+  showMetricsRef,
+  externalRttRef,
   pcRef,
   mediaBytesRef,
   watchRef,
@@ -65,15 +69,17 @@ export function useStreamStatsAndAbr({
   abrStateRef,
   requestedQualityRef,
   requestedFpsRef,
+  sendCtrl,
   sendStreamPrefs,
-  showToast,
 }: UseStreamStatsAndAbrOptions) {
   const latestStatsRef = useRef<{ rttMs: number | null; packetLoss?: number | null }>({
     rttMs: null,
     packetLoss: null,
   });
+  const hadAudioRef = useRef(false);
 
-  // Poll WebRTC stats every second
+  // Poll WebRTC stats every second. Only push React state updates when the metrics overlay
+  // is visible (or when audio activity first appears) so StreamPage avoids 1Hz full-tree re-renders.
   useEffect(() => {
     let lastPC: RTCPeerConnection | null = null;
     let lastBytes: number | undefined;
@@ -93,6 +99,7 @@ export function useStreamStatsAndAbr({
         packetsPrev = undefined;
         lastFrames = undefined;
         lastBytes = undefined;
+        hadAudioRef.current = false;
         lastPC = pc;
       }
       const codecById = new Map<string, string>();
@@ -187,88 +194,57 @@ export function useStreamStatsAndAbr({
         }
       });
       if (hasPatch) {
-        setStats((prev) => ({ ...prev, ...patch }));
+        if (patch.rttMs !== undefined) latestStatsRef.current.rttMs = patch.rttMs;
+        if (patch.packetLoss !== undefined) latestStatsRef.current.packetLoss = patch.packetLoss;
+        const hasAudioNow = Boolean(patch.audioKbps && patch.audioKbps > 0);
+        const audioFlipped = hasAudioNow !== hadAudioRef.current;
+        hadAudioRef.current = hasAudioNow;
+        if (showMetricsRef.current || audioFlipped) {
+          setStats((prev) => ({ ...prev, ...patch }));
+        }
       }
     }, 1000);
     return () => clearInterval(timer);
   }, []);
 
-  // Keep latest network stats accessible to the ABR loop without resetting its timer
+  // Keep latest WS-relay RTT synced into latestStatsRef when metrics are shown
   useEffect(() => {
-    latestStatsRef.current = { rttMs: stats.rttMs, packetLoss: stats.packetLoss };
+    if (stats.rttMs !== null) {
+      latestStatsRef.current.rttMs = stats.rttMs;
+    }
+    if (stats.packetLoss !== undefined) {
+      latestStatsRef.current.packetLoss = stats.packetLoss;
+    }
   }, [stats.rttMs, stats.packetLoss]);
 
-  // Adaptive Bitrate (ABR): step down under sustained packet loss or high RTT, recover up to user ceiling
+  // Single-loop ABR: forward 1Hz network telemetry to the Host ABR controller instead of
+  // switching discrete quality tiers on the client (which causes encoder restarts).
   useEffect(() => {
     if (connState !== "connected") return;
     if (!abrEnabled) {
       const ceiling = userCeilingQualityRef.current;
-      if (abrStateRef.current.activeQuality !== ceiling || requestedQualityRef.current !== ceiling) {
-        abrStateRef.current = {
-          badStreak: 0,
-          goodStreak: 0,
-          lastSwitchAt: Date.now(),
-          activeQuality: ceiling,
-        };
-        requestedQualityRef.current = ceiling;
-        sendStreamPrefs(ceiling, requestedFpsRef.current);
-      }
+      abrStateRef.current = {
+        badStreak: 0,
+        goodStreak: 0,
+        lastSwitchAt: Date.now(),
+        activeQuality: ceiling,
+      };
+      requestedQualityRef.current = ceiling;
+      sendStreamPrefs(ceiling, requestedFpsRef.current);
       return;
     }
-    const order = QUALITY_ORDER;
-    const labels = QUALITY_LABEL;
     const timer = window.setInterval(() => {
-      const { rttMs, packetLoss } = latestStatsRef.current;
+      const rttMs = latestStatsRef.current.rttMs ?? externalRttRef?.current ?? null;
+      const packetLoss = latestStatsRef.current.packetLoss;
       if (rttMs == null && packetLoss == null) return;
-      const isBad =
-        (packetLoss != null && packetLoss >= ABR_THRESHOLDS.badPacketLossPct) ||
-        (rttMs != null && rttMs >= ABR_THRESHOLDS.badRttMs);
-      const isGood =
-        (packetLoss == null || packetLoss <= ABR_THRESHOLDS.goodPacketLossPct) &&
-        (rttMs != null && rttMs <= ABR_THRESHOLDS.goodRttMs);
-      const abr = abrStateRef.current;
-      if (isBad) {
-        abr.badStreak += 1;
-        abr.goodStreak = 0;
-      } else if (isGood) {
-        abr.goodStreak += 1;
-        abr.badStreak = 0;
-      } else {
-        abr.badStreak = 0;
-        abr.goodStreak = 0;
-      }
-
-      const now = Date.now();
-      const curIdx = order.indexOf(abr.activeQuality);
-      const ceilingIdx = order.indexOf(userCeilingQualityRef.current);
-
-      if (
-        abr.badStreak >= ABR_THRESHOLDS.downgradeStreak &&
-        curIdx > 0 &&
-        now - abr.lastSwitchAt >= ABR_THRESHOLDS.downgradeCooldownMs
-      ) {
-        const nextQ = order[curIdx - 1];
-        abr.activeQuality = nextQ;
-        abr.badStreak = 0;
-        abr.goodStreak = 0;
-        abr.lastSwitchAt = now;
-        requestedQualityRef.current = nextQ;
-        sendStreamPrefs(nextQ, requestedFpsRef.current);
-        showToast(`网络波动，画质已自动调整为${labels[nextQ]}`, 3000);
-      } else if (
-        abr.goodStreak >= ABR_THRESHOLDS.upgradeStreak &&
-        curIdx < ceilingIdx &&
-        now - abr.lastSwitchAt >= ABR_THRESHOLDS.upgradeCooldownMs
-      ) {
-        const nextQ = order[curIdx + 1];
-        abr.activeQuality = nextQ;
-        abr.badStreak = 0;
-        abr.goodStreak = 0;
-        abr.lastSwitchAt = now;
-        requestedQualityRef.current = nextQ;
-        sendStreamPrefs(nextQ, requestedFpsRef.current);
-        showToast(`网络恢复，画质已恢复为${labels[nextQ]}`, 3000);
-      }
+      sendCtrl(
+        JSON.stringify({
+          type: "abr.telemetry",
+          rtt_ms: rttMs ?? -1,
+          loss_pct: packetLoss ?? 0,
+          dropped_delta: 0,
+        }),
+      );
     }, 1000);
     return () => clearInterval(timer);
   }, [connState, abrEnabled]);

@@ -24,7 +24,7 @@ import (
 )
 
 func supportsHotBitrate(pipeline string) bool {
-	return pipeline == "ScreenCaptureKit + VideoToolbox" ||
+	return strings.HasPrefix(pipeline, "ScreenCaptureKit + VideoToolbox") ||
 		strings.HasPrefix(pipeline, "DXGI + D3D11 + Hardware MFT")
 }
 
@@ -63,10 +63,25 @@ func (a *Agent) pushHotBitrate(ps *peerSession, kbps int) {
 
 func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	rootCtx := slot.ctx
+	var offer webrtc.SessionDescription
+	if err := json.Unmarshal(env.Payload, &offer); err != nil {
+		a.retirePeer(slot)
+		return
+	}
+	offerHasH265 := strings.Contains(strings.ToUpper(offer.SDP), "H265/90000")
+
 	a.ensureFreshICE(rootCtx)
 
 	me := &webrtc.MediaEngine{}
 	_ = me.RegisterDefaultCodecs()
+	_ = me.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:    webrtc.MimeTypeH265,
+			ClockRate:   90000,
+			SDPFmtpLine: "level-id=120;profile-id=1;tier-flag=0",
+		},
+		PayloadType: 108,
+	}, webrtc.RTPCodecTypeVideo)
 	ir := &interceptor.Registry{}
 	initBps := max(a.cfg.BitrateKbps, 5000) * 1000
 	bweCh := make(chan cc.BandwidthEstimator, 1)
@@ -95,18 +110,21 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 
-	videoTrack, err := newRTCWriter(false)
+	sessCtx, cancel := context.WithCancel(rootCtx)
+	videoTrack, err := newRTCWriter(sessCtx, false, offerHasH265)
 	if err != nil {
+		cancel()
 		_ = pc.Close()
 		return
 	}
 	rtpSender, err := pc.AddTrack(videoTrack)
 	if err != nil {
+		cancel()
 		_ = pc.Close()
 		return
 	}
 	var audioTrack SampleWriter
-	if audio, e := newRTCWriter(true); e == nil {
+	if audio, e := newRTCWriter(sessCtx, true, false); e == nil {
 		if sender, e := pc.AddTrack(audio); e == nil {
 			audioTrack = audio
 			go func() {
@@ -119,15 +137,15 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		}
 	}
 
-	sessCtx, cancel := context.WithCancel(rootCtx)
 	ps := &peerSession{
-		audioChange: make(chan struct{}, 1),
-		pc:          pc,
-		cancel:      cancel,
-		videoTrack:  videoTrack,
-		audioTrack:  audioTrack,
-		rootCtx:     sessCtx,
-		abr:         newHostABR(a.cfg.BitrateKbps),
+		audioChange:        make(chan struct{}, 1),
+		captureAudioChange: make(chan struct{}, 1),
+		pc:                 pc,
+		cancel:             cancel,
+		videoTrack:         videoTrack,
+		audioTrack:         audioTrack,
+		rootCtx:            sessCtx,
+		abr:                newHostABR(a.cfg.BitrateKbps),
 	}
 
 	startedAt := time.Now()
@@ -249,11 +267,6 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		}
 	})
 
-	var offer webrtc.SessionDescription
-	if err := json.Unmarshal(env.Payload, &offer); err != nil {
-		a.retirePeer(slot)
-		return
-	}
 	if err := pc.SetRemoteDescription(offer); err != nil {
 		a.retirePeer(slot)
 		return
@@ -304,14 +317,16 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	mediaCh := make(chan []byte, 8)
 	now := time.Now()
 	ps := &peerSession{
-		audioChange:  make(chan struct{}, 1),
-		cancel:       cancel,
-		rootCtx:      sessCtx,
-		relayWS:      conn,
-		relayCtrlCh:  ctrlCh,
-		relayMediaCh: mediaCh,
-		videoTrack:   &wsSampleWriter{ctx: sessCtx, ch: mediaCh, frameType: 0x01, startTime: now},
-		audioTrack:   &wsSampleWriter{ctx: sessCtx, ch: mediaCh, frameType: 0x02, startTime: now},
+		audioChange:        make(chan struct{}, 1),
+		captureAudioChange: make(chan struct{}, 1),
+		cancel:             cancel,
+		rootCtx:            sessCtx,
+		relayWS:            conn,
+		relayCtrlCh:        ctrlCh,
+		relayMediaCh:       mediaCh,
+		videoTrack:         &wsSampleWriter{ctx: sessCtx, ch: mediaCh, frameType: 0x01, startTime: now},
+		audioTrack:         &wsSampleWriter{ctx: sessCtx, ch: mediaCh, frameType: 0x02, startTime: now},
+		abr:                newHostABR(a.cfg.BitrateKbps),
 	}
 
 	ps.videoTrack.(*wsSampleWriter).refresh = ps.requestKeyframe
@@ -460,7 +475,8 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 
 	sessCtx, cancel := context.WithCancel(rootCtx)
 	ps := &peerSession{
-		audioChange: make(chan struct{}, 1),
+		audioChange:        make(chan struct{}, 1),
+		captureAudioChange: make(chan struct{}, 1),
 		cancel:      cancel,
 		rootCtx:     sessCtx,
 		quicClose:   cleanup,
@@ -502,10 +518,19 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 	}
 
 	ps.quicConn = hc
-	hc.SetOnCongestion(func() {
-		ps.requestKeyframe()
+	hc.SetOnCongestion(func(needIDR bool) {
+		if needIDR {
+			ps.requestKeyframe()
+		}
 		if ps.abr != nil {
 			if next, ok := ps.abr.OnCongestionDrop(time.Now()); ok {
+				a.pushHotBitrate(ps, next)
+			}
+		}
+	})
+	hc.SetOnHealthy(func() {
+		if ps.abr != nil {
+			if next, ok := ps.abr.ObserveLoss(0, time.Now()); ok {
 				a.pushHotBitrate(ps, next)
 			}
 		}

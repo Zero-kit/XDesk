@@ -180,11 +180,73 @@ func (a *rtpFrameAssembler) isPartitionHead(payload []byte) bool {
 	return (&codecs.H264Packet{}).IsPartitionHead(payload)
 }
 
+// depacketizeH265 converts an RFC 7798 H.265 RTP payload (Single NAL, AP type 48, or FU type 49)
+// into Annex-B NAL unit bytes, accumulating FU fragments in fuBuf until the E bit is set.
+func depacketizeH265(payload []byte, fuBuf *[]byte) ([]byte, error) {
+	if len(payload) < 2 {
+		return nil, nil
+	}
+	nalType := (payload[0] >> 1) & 0x3F
+	switch {
+	case nalType <= 47:
+		// Single NAL unit packet
+		*fuBuf = (*fuBuf)[:0]
+		out := make([]byte, 4+len(payload))
+		out[3] = 1
+		copy(out[4:], payload)
+		return out, nil
+	case nalType == 48:
+		// Aggregation Packet (AP): [2-byte PayloadHdr] followed by repeated [2-byte NALU size][NALU]
+		*fuBuf = (*fuBuf)[:0]
+		var out []byte
+		off := 2
+		for off+2 <= len(payload) {
+			sz := int(payload[off])<<8 | int(payload[off+1])
+			off += 2
+			if sz <= 0 || off+sz > len(payload) {
+				break
+			}
+			out = append(out, 0, 0, 0, 1)
+			out = append(out, payload[off:off+sz]...)
+			off += sz
+		}
+		return out, nil
+	case nalType == 49:
+		// Fragmentation Unit (FU): [2-byte PayloadHdr][1-byte FU header: S|E|FuType][FU payload]
+		if len(payload) < 3 {
+			return nil, nil
+		}
+		fuHdr := payload[2]
+		start := (fuHdr & 0x80) != 0
+		end := (fuHdr & 0x40) != 0
+		origType := fuHdr & 0x3F
+		if start {
+			hdr0 := (payload[0] & 0x81) | (origType << 1)
+			hdr1 := payload[1]
+			*fuBuf = append((*fuBuf)[:0], 0, 0, 0, 1, hdr0, hdr1)
+			*fuBuf = append(*fuBuf, payload[3:]...)
+		} else if len(*fuBuf) > 0 {
+			*fuBuf = append(*fuBuf, payload[3:]...)
+		} else {
+			return nil, nil
+		}
+		if end {
+			out := make([]byte, len(*fuBuf))
+			copy(out, *fuBuf)
+			*fuBuf = (*fuBuf)[:0]
+			return out, nil
+		}
+		return nil, nil
+	default:
+		return nil, nil
+	}
+}
+
 func (a *rtpFrameAssembler) depacketizeRange(startSeq, endSeq uint16) []byte {
 	var frame []byte
 	invalid := false
 	var h264 codecs.H264Packet
-	var h265 codecs.H265Packet
+	var hevcFUBuf []byte
 
 	for s := startSeq; ; s++ {
 		p := a.pkts[s]
@@ -194,7 +256,7 @@ func (a *rtpFrameAssembler) depacketizeRange(startSeq, endSeq uint16) []byte {
 		var nalu []byte
 		var err error
 		if a.isHEVC {
-			nalu, err = h265.Unmarshal(p.Payload)
+			nalu, err = depacketizeH265(p.Payload, &hevcFUBuf)
 		} else {
 			nalu, err = h264.Unmarshal(p.Payload)
 		}

@@ -443,11 +443,9 @@ fn installer_filename(url: &str) -> String {
 
 pub fn download_update(url: &str) -> Result<PathBuf, String> {
     let clean = url.trim();
-    if !clean.starts_with("https://") && !clean.starts_with("http://") {
-        return Err("不支持的更新地址".to_string());
-    }
-    if !clean.contains("/releases/download/") {
-        return Err("更新地址不是有效的 Release 安装包链接".to_string());
+    let allowed_prefix = format!("https://github.com/{GITHUB_REPO}/releases/download/");
+    if !clean.starts_with(&allowed_prefix) {
+        return Err("更新地址必须是官方 GitHub Release HTTPS 链接".to_string());
     }
     let clean_base = clean.split('?').next().unwrap_or(clean);
     let url_file_lower = clean_base
@@ -568,7 +566,8 @@ fn compute_file_sha256(path: &Path) -> Result<String, String> {
 
 fn verify_release_sha256(download_url: &str, dest: &Path) -> Result<(), String> {
     let Some((dir_url, raw_name)) = download_url.rsplit_once('/') else {
-        return Ok(());
+        let _ = fs::remove_file(dest);
+        return Err("无效的安装包下载地址，无法校验 SHA-256".to_string());
     };
     let target_os = if cfg!(target_os = "windows") {
         "windows"
@@ -578,7 +577,7 @@ fn verify_release_sha256(download_url: &str, dest: &Path) -> Result<(), String> 
         "linux"
     };
     let sums_url = format!("{dir_url}/SHA256SUMS-{target_os}.txt");
-    let Ok(out) = run_curl(
+    let out = run_curl(
         "checksums",
         new_curl_command().args([
             "-fsSL",
@@ -588,12 +587,15 @@ fn verify_release_sha256(download_url: &str, dest: &Path) -> Result<(), String> 
             "15",
             &sums_url,
         ]),
-    ) else {
-        return Ok(());
-    };
+    )
+    .map_err(|e| {
+        let _ = fs::remove_file(dest);
+        format!("拉取 SHA-256 校验文件失败，已取消安装: {e}")
+    })?;
     if !out.status.success() {
-        // Older releases may not publish per-platform SHA256SUMS files.
-        return Ok(());
+        let _ = fs::remove_file(dest);
+        update_log(&format!("sha256 fetch failed file={raw_name} exit={:?}", out.status.code()));
+        return Err("未获取到安装包 SHA-256 校验文件，已取消安装".to_string());
     }
     let body = String::from_utf8_lossy(&out.stdout);
     let expected = body.lines().find_map(|line| {
@@ -607,9 +609,13 @@ fn verify_release_sha256(download_url: &str, dest: &Path) -> Result<(), String> 
         }
     });
     let Some(expected_hash) = expected else {
-        return Ok(());
+        let _ = fs::remove_file(dest);
+        update_log(&format!("sha256 entry missing file={raw_name}"));
+        return Err("校验文件中缺少该安装包的 SHA-256 记录，已取消安装".to_string());
     };
-    let actual_hash = compute_file_sha256(dest)?;
+    let actual_hash = compute_file_sha256(dest).inspect_err(|_| {
+        let _ = fs::remove_file(dest);
+    })?;
     if actual_hash != expected_hash {
         let _ = fs::remove_file(dest);
         update_log(&format!(

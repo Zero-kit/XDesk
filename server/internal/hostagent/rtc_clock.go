@@ -1,6 +1,7 @@
 package hostagent
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,44 +42,210 @@ func (c *mediaClock) advance(now time.Time) uint32 {
 	return uint32(delta)
 }
 
-type rtcWriter struct {
-	*webrtc.TrackLocalStaticRTP
-	sent    *atomic.Uint64
-	mu      sync.Mutex
-	clock   mediaClock
-	packets rtp.Packetizer
+// h265Payloader packetizes Annex-B HEVC NAL units per RFC 7798 (Single NAL Unit + FU type 49).
+type h265Payloader struct{}
+
+func (p *h265Payloader) Payload(mtu uint16, payload []byte) [][]byte {
+	if len(payload) == 0 || mtu < 4 {
+		return nil
+	}
+	nalus := SplitAnnexB(payload)
+	if len(nalus) == 0 {
+		return nil
+	}
+	maxSize := int(mtu)
+	var out [][]byte
+	for _, nalu := range nalus {
+		if len(nalu) < 2 {
+			continue
+		}
+		if len(nalu) <= maxSize {
+			pkt := make([]byte, len(nalu))
+			copy(pkt, nalu)
+			out = append(out, pkt)
+			continue
+		}
+		// RFC 7798 §4.4.3 Fragmentation Unit (FU, Type = 49).
+		// 2-byte PayloadHdr keeps F, LayerId, TID from original NAL header with Type=49,
+		// followed by 1-byte FU header: [S(1) | E(1) | FuType(6)].
+		nalType := (nalu[0] >> 1) & 0x3F
+		hdr0 := (nalu[0] & 0x81) | (49 << 1)
+		hdr1 := nalu[1]
+		body := nalu[2:]
+		maxFrag := maxSize - 3
+		if maxFrag <= 0 {
+			continue
+		}
+		for off := 0; off < len(body); off += maxFrag {
+			end := off + maxFrag
+			if end > len(body) {
+				end = len(body)
+			}
+			var fuHdr byte = nalType
+			if off == 0 {
+				fuHdr |= 0x80 // S bit
+			}
+			if end == len(body) {
+				fuHdr |= 0x40 // E bit
+			}
+			frag := make([]byte, 3+(end-off))
+			frag[0] = hdr0
+			frag[1] = hdr1
+			frag[2] = fuHdr
+			copy(frag[3:], body[off:end])
+			out = append(out, frag)
+		}
+	}
+	return out
 }
 
-func newRTCWriter(audio bool) (*rtcWriter, error) {
+type rtcBatch struct {
+	packets []*rtp.Packet
+	isKey   bool
+}
+
+type rtcWriter struct {
+	*webrtc.TrackLocalStaticRTP
+	sent       *atomic.Uint64
+	mu         sync.Mutex
+	clock      mediaClock
+	packets    rtp.Packetizer
+	isHEVC     bool
+	preferHEVC bool
+	activeHEVC atomic.Bool
+	ctx        context.Context
+	paceCh     chan rtcBatch
+}
+
+func newRTCWriter(ctx context.Context, audio bool, useHEVC bool) (*rtcWriter, error) {
 	id, mime, rate := "video", webrtc.MimeTypeH264, uint32(90000)
 	var payloader rtp.Payloader = &codecs.H264Payloader{}
 	if audio {
 		id, mime, rate = "audio", webrtc.MimeTypeOpus, 48000
 		payloader = &codecs.OpusPayloader{}
+		useHEVC = false
+	} else if useHEVC {
+		mime = webrtc.MimeTypeH265
+		payloader = &h265Payloader{}
 	}
 	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: mime}, id, "xdesk-stream")
 	if err != nil {
 		return nil, err
 	}
-	return &rtcWriter{TrackLocalStaticRTP: track, clock: mediaClock{rate: rate}, packets: rtp.NewPacketizer(1024, 0, 0, payloader, rtp.NewRandomSequencer(), rate)}, nil
+	w := &rtcWriter{
+		TrackLocalStaticRTP: track,
+		clock:               mediaClock{rate: rate},
+		packets:             rtp.NewPacketizer(1024, 0, 0, payloader, rtp.NewRandomSequencer(), rate),
+		isHEVC:              useHEVC,
+		preferHEVC:          useHEVC,
+		ctx:                 ctx,
+	}
+	w.activeHEVC.Store(useHEVC)
+	// Offload video RTP pacing to a dedicated goroutine so large IDR bursts never
+	// stall the capture/encoder callback thread with synchronous sleeps.
+	if !audio && ctx != nil {
+		w.paceCh = make(chan rtcBatch, 32)
+		go w.paceLoop()
+	}
+	return w, nil
 }
+
+func (w *rtcWriter) PreferHEVC() bool {
+	return w.preferHEVC
+}
+
+func (w *rtcWriter) SetActiveCodec(hevc bool) {
+	w.activeHEVC.Store(hevc)
+}
+
+func (w *rtcWriter) paceLoop() {
+	for {
+		select {
+		case <-w.ctx.Done():
+			return
+		case batch := <-w.paceCh:
+			packets := batch.packets
+			// Pace large video bursts (e.g. 150-400 packet IDR frames) asynchronously
+			// so UDP socket buffers don't overflow without blocking the encoder thread.
+			pace := len(packets) > 20
+			for i, pkt := range packets {
+				if w.ctx.Err() != nil {
+					return
+				}
+				if err := w.WriteRTP(pkt); err != nil {
+					break
+				}
+				if pace && (i+1)%16 == 0 && i+1 < len(packets) {
+					time.Sleep(120 * time.Microsecond)
+				}
+			}
+			if len(packets) > 0 && w.sent != nil {
+				w.sent.Add(1)
+			}
+		}
+	}
+}
+
 func (w *rtcWriter) WriteSample(s media.Sample) error {
+	if len(s.Data) == 0 {
+		return nil
+	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	w.packets.SkipSamples(w.clock.advance(time.Now()))
 	packets := w.packets.Packetize(s.Data, 0)
-	// Pace large video bursts (e.g. 150-400 packet IDR frames on LAN) so back-to-back
-	// UDP writes don't overflow the OS socket ring buffer and trigger NACK/PLI stutter loops.
-	pace := w.clock.rate == 90000 && len(packets) > 20
-	for i, pkt := range packets {
+	w.mu.Unlock()
+	if len(packets) == 0 {
+		return nil
+	}
+	if w.paceCh != nil {
+		isKey := false
+		if w.isHEVC {
+			for _, nalu := range SplitAnnexB(s.Data) {
+				if len(nalu) > 0 {
+					nt := (nalu[0] >> 1) & 0x3F
+					if nt >= 16 && nt <= 21 {
+						isKey = true
+						break
+					}
+				}
+			}
+		} else {
+			for _, nalu := range SplitAnnexB(s.Data) {
+				if len(nalu) > 0 && (nalu[0]&0x1F) == 5 {
+					isKey = true
+					break
+				}
+			}
+		}
+		batch := rtcBatch{packets: packets, isKey: isKey}
+		select {
+		case <-w.ctx.Done():
+			return w.ctx.Err()
+		case w.paceCh <- batch:
+			return nil
+		default:
+			if isKey {
+				// Evict one stale queued frame so the fresh IDR goes out immediately.
+				select {
+				case <-w.paceCh:
+				default:
+				}
+				select {
+				case <-w.ctx.Done():
+					return w.ctx.Err()
+				case w.paceCh <- batch:
+				default:
+				}
+			}
+			return nil
+		}
+	}
+	for _, pkt := range packets {
 		if err := w.WriteRTP(pkt); err != nil {
 			return err
 		}
-		if pace && (i+1)%16 == 0 && i+1 < len(packets) {
-			time.Sleep(150 * time.Microsecond)
-		}
 	}
-	if len(packets) > 0 && w.sent != nil {
+	if w.sent != nil {
 		w.sent.Add(1)
 	}
 	return nil

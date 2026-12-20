@@ -27,7 +27,7 @@ import (
 )
 
 // Version can be overridden at build time via -ldflags "-X main.Version=...".
-var Version = "0.3.14"
+var Version = "0.3.15"
 
 type Config struct {
 	Addr                string
@@ -382,6 +382,9 @@ func allowCORSOrigin(r *http.Request, origin string) bool {
 
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		origin := r.Header.Get("Origin")
 		if origin != "" && allowCORSOrigin(r, origin) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)

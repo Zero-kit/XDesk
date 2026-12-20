@@ -27,6 +27,18 @@ type remoteFSEntry struct {
 
 const fsChunkBytes = 32 * 1024
 
+// Limit concurrent remote file/folder downloads so repeated large directory zips cannot exhaust /tmp.
+var fsGetSem = make(chan struct{}, 2)
+
+func init() {
+	// Clean up any stale temporary zip archives left behind by an unclean host exit.
+	if matches, err := filepath.Glob(filepath.Join(os.TempDir(), "xdesk-dir-*.zip")); err == nil {
+		for _, p := range matches {
+			_ = os.Remove(p)
+		}
+	}
+}
+
 func listWindowsDrives() []remoteFSEntry {
 	var out []remoteFSEntry
 	for c := 'A'; c <= 'Z'; c++ {
@@ -223,6 +235,12 @@ func (ps *peerSession) cancelFSGet(id string) {
 func (a *Agent) handleFSGet(ps *peerSession, id, filePath string, useBinary bool, reqOffset int64) {
 	dlCtx, cleanup := ps.registerFSGet(id)
 	defer cleanup()
+	select {
+	case fsGetSem <- struct{}{}:
+		defer func() { <-fsGetSem }()
+	case <-dlCtx.Done():
+		return
+	}
 
 	filePath = filepath.Clean(strings.TrimSpace(filePath))
 	sendErr := func(msg string) {

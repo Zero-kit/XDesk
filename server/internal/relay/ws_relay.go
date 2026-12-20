@@ -18,15 +18,17 @@ func allowRelayOrigin(r *http.Request) bool {
 }
 
 const (
-	wsRelayPairTimeout     = 15 * time.Second
-	wsRelayMaxMessage      = stream.MaxVideoFrameSize + stream.RelayVideoHeader
-	wsRelayPingInterval    = 25 * time.Second
-	wsRelayReadWait        = 65 * time.Second
-	wsRelayHiQueueCap      = 64
-	wsRelayVideoQueueCap   = 32
-	wsRelayMaxQueued       = 8 << 20
-	wsRelayCtrlReadMax     = 1 << 20
-	wsRelayKeyframeMinGap  = 1 * time.Second
+	wsRelayPairTimeout    = 15 * time.Second
+	wsRelayMaxMessage     = stream.MaxVideoFrameSize + stream.RelayVideoHeader
+	wsRelayPingInterval   = 25 * time.Second
+	wsRelayReadWait       = 65 * time.Second
+	wsRelayHiQueueCap     = 128
+	wsRelayBulkQueueCap   = 256
+	wsRelayVideoQueueCap  = 32
+	wsRelayMaxQueued      = 16 << 20
+	wsRelayCtrlReadMax    = 1 << 20
+	wsRelayKeyframeMinGap = 1 * time.Second
+	wsRelayBulkThreshold  = 4096
 )
 
 var wsRelayKeyframeReqPkt = []byte("\x03{\"type\":\"keyframe.req\"}")
@@ -37,19 +39,25 @@ type relayMsg struct {
 }
 
 type relayPeer struct {
-	conn         *websocket.Conn
-	hiCh         chan relayMsg
-	videoCh      chan relayMsg
-	doneCh       chan struct{}
-	queued       atomic.Int64
-	lastKeyframe atomic.Int64 // unix nano
-	once         sync.Once
+	conn          *websocket.Conn
+	userID        string
+	authSessionID string
+	hiCh          chan relayMsg
+	bulkCh        chan relayMsg
+	videoCh       chan relayMsg
+	doneCh        chan struct{}
+	queued        atomic.Int64
+	lastKeyframe  atomic.Int64 // unix nano
+	once          sync.Once
 }
 
-func newRelayPeer(conn *websocket.Conn) *relayPeer {
+func newRelayPeer(conn *websocket.Conn, userID, authSessionID string) *relayPeer {
 	p := &relayPeer{
-		conn:    conn,
+		conn:          conn,
+		userID:        userID,
+		authSessionID: authSessionID,
 		hiCh:    make(chan relayMsg, wsRelayHiQueueCap),
+		bulkCh:  make(chan relayMsg, wsRelayBulkQueueCap),
 		videoCh: make(chan relayMsg, wsRelayVideoQueueCap),
 		doneCh:  make(chan struct{}),
 	}
@@ -120,6 +128,14 @@ func (p *relayPeer) enqueue(msgType int, data []byte, sender *relayPeer) bool {
 		}
 	}
 
+	// Route large control payloads (file transfer chunks, clipboard images) to bulkCh
+	// so they never starve or overflow hiCh used by interactive input and audio.
+	isBulk := msgType == websocket.BinaryMessage && len(data) >= wsRelayBulkThreshold && data[0] == 0x03
+	targetCh := p.hiCh
+	if isBulk {
+		targetCh = p.bulkCh
+	}
+
 	n := int64(len(data))
 	if p.queued.Add(n) > wsRelayMaxQueued {
 		p.queued.Add(-n)
@@ -129,7 +145,7 @@ func (p *relayPeer) enqueue(msgType int, data []byte, sender *relayPeer) bool {
 	case <-p.doneCh:
 		p.queued.Add(-n)
 		return false
-	case p.hiCh <- relayMsg{msgType: msgType, data: data}:
+	case targetCh <- relayMsg{msgType: msgType, data: data}:
 		return true
 	default:
 		p.queued.Add(-n)
@@ -148,7 +164,7 @@ func (p *relayPeer) writeLoop() {
 	defer ticker.Stop()
 	defer p.close()
 	for {
-		// Always drain high-priority control/input/audio frames before video frames.
+		// Always drain high-priority interactive input/audio/control before bulk or video.
 		select {
 		case <-p.doneCh:
 			return
@@ -164,6 +180,10 @@ func (p *relayPeer) writeLoop() {
 		case <-p.doneCh:
 			return
 		case msg := <-p.hiCh:
+			if !p.writeMsg(msg) {
+				return
+			}
+		case msg := <-p.bulkCh:
 			if !p.writeMsg(msg) {
 				return
 			}
@@ -232,6 +252,50 @@ func NewWSRelay(authMgr *auth.Manager) *WSRelay {
 	}
 }
 
+// DisconnectSession closes active WS relay sessions associated with the revoked auth session.
+func (r *WSRelay) DisconnectSession(userID, authSessionID string) {
+	if r == nil || authSessionID == "" {
+		return
+	}
+	var toClose []*wsRelaySession
+	r.mu.Lock()
+	for _, sess := range r.sessions {
+		sess.mu.Lock()
+		match := (sess.host != nil && sess.host.userID == userID && sess.host.authSessionID == authSessionID) ||
+			(sess.controller != nil && sess.controller.userID == userID && sess.controller.authSessionID == authSessionID)
+		sess.mu.Unlock()
+		if match {
+			toClose = append(toClose, sess)
+		}
+	}
+	r.mu.Unlock()
+	for _, sess := range toClose {
+		sess.closeBoth()
+	}
+}
+
+// DisconnectUser closes active WS relay sessions for userID except keepSessionID (if non-empty).
+func (r *WSRelay) DisconnectUser(userID, keepSessionID string) {
+	if r == nil || userID == "" {
+		return
+	}
+	var toClose []*wsRelaySession
+	r.mu.Lock()
+	for _, sess := range r.sessions {
+		sess.mu.Lock()
+		match := (sess.host != nil && sess.host.userID == userID && (keepSessionID == "" || sess.host.authSessionID != keepSessionID)) ||
+			(sess.controller != nil && sess.controller.userID == userID && (keepSessionID == "" || sess.controller.authSessionID != keepSessionID))
+		sess.mu.Unlock()
+		if match {
+			toClose = append(toClose, sess)
+		}
+	}
+	r.mu.Unlock()
+	for _, sess := range toClose {
+		sess.closeBoth()
+	}
+}
+
 func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	token := auth.ExtractBearer(req)
 	if token == "" {
@@ -266,7 +330,7 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		return nil
 	})
 
-	me := newRelayPeer(conn)
+	me := newRelayPeer(conn, claims.UserID, claims.SessionID)
 	key := claims.UserID + ":" + sessionID
 
 	r.mu.Lock()

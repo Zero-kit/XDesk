@@ -1,5 +1,12 @@
 import { fetchWSTicket, getStoredToken } from "./api";
 import { getWsBaseUrl } from "./platform";
+import { WSRelayAudioOutput } from "./wsRelayAudio";
+import {
+  extractAvcCodecFromAnnexB,
+  extractHevcCodecFromAnnexB,
+  VIDEO_WORKER_CODE,
+} from "./wsRelayCodec";
+import { WebGL2FrameRenderer } from "./wsRelayWebGL";
 
 export interface WSRelayStats {
   fps: number;
@@ -27,433 +34,6 @@ export interface WSRelayPlayerOptions {
 // Each HTMLCanvasElement can only call transferControlToOffscreen() once.
 const transferredCanvases = new WeakSet<HTMLCanvasElement>();
 
-const AUDIO_WORKLET_CODE = `
-class XDeskPcmProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this.cap = 16384; // ~340ms stereo ring buffer @ 48kHz
-    this.mask = this.cap - 1;
-    this.left = new Float32Array(this.cap);
-    this.right = new Float32Array(this.cap);
-    this.readIdx = 0;
-    this.writeIdx = 0;
-    this.primed = false;
-    this.port.onmessage = (e) => {
-      const { l, r } = e.data;
-      if (!l || l.length === 0) return;
-      const n = l.length;
-      const rr = r || l;
-      const queued = (this.writeIdx - this.readIdx) & this.mask;
-      if (queued + n > 6144) {
-        this.readIdx = (this.writeIdx - 1920) & this.mask;
-      }
-      for (let i = 0; i < n; i++) {
-        this.left[this.writeIdx] = l[i];
-        this.right[this.writeIdx] = rr[i];
-        this.writeIdx = (this.writeIdx + 1) & this.mask;
-      }
-    };
-  }
-  process(_inputs, outputs) {
-    const out = outputs[0];
-    if (!out || out.length === 0) return true;
-    const outL = out[0];
-    const outR = out.length > 1 ? out[1] : null;
-    const avail = (this.writeIdx - this.readIdx) & this.mask;
-    if (!this.primed) {
-      if (avail < 960) {
-        outL.fill(0);
-        if (outR) outR.fill(0);
-        return true;
-      }
-      this.primed = true;
-    }
-    if (avail < outL.length) {
-      this.primed = false;
-      for (let i = 0; i < outL.length; i++) {
-        if (this.readIdx !== this.writeIdx) {
-          outL[i] = this.left[this.readIdx];
-          if (outR) outR[i] = this.right[this.readIdx];
-          this.readIdx = (this.readIdx + 1) & this.mask;
-        } else {
-          outL[i] = 0;
-          if (outR) outR[i] = 0;
-        }
-      }
-      return true;
-    }
-    for (let i = 0; i < outL.length; i++) {
-      outL[i] = this.left[this.readIdx];
-      if (outR) outR[i] = this.right[this.readIdx];
-      this.readIdx = (this.readIdx + 1) & this.mask;
-    }
-    return true;
-  }
-}
-registerProcessor("xdesk-pcm-processor", XDeskPcmProcessor);
-`;
-
-const VIDEO_WORKER_CODE = `
-function extractAvcCodec(data) {
-  const len = data.length;
-  for (let i = 0; i + 4 < len; i++) {
-    let scLen = 0;
-    if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) scLen = 3;
-    else if (i + 5 < len && data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && data[i + 3] === 1) scLen = 4;
-    if (scLen > 0) {
-      const start = i + scLen;
-      if (start + 3 < len && (data[start] & 0x1f) === 7) {
-        const p = data[start + 1].toString(16).padStart(2, "0");
-        const c = data[start + 2].toString(16).padStart(2, "0");
-        const l = data[start + 3].toString(16).padStart(2, "0");
-        return "avc1." + p + c + l;
-      }
-    }
-  }
-  return "avc1.42e01f";
-}
-function stripEPB(bytes, start, maxLen) {
-  const out = [];
-  let zeros = 0;
-  for (let i = start; i < bytes.length && out.length < maxLen; i++) {
-    const b = bytes[i];
-    if (zeros >= 2 && b === 3) { zeros = 0; continue; }
-    out.push(b);
-    zeros = b === 0 ? zeros + 1 : 0;
-  }
-  return out;
-}
-function rev32(v) {
-  let x = v >>> 0, r = 0;
-  for (let i = 0; i < 32; i++) { r = (r << 1) | (x & 1); x >>>= 1; }
-  return r >>> 0;
-}
-function extractHevcCodec(data) {
-  const len = data.length;
-  for (let i = 0; i + 4 < len; i++) {
-    let scLen = 0;
-    if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) scLen = 3;
-    else if (i + 5 < len && data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && data[i + 3] === 1) scLen = 4;
-    if (scLen > 0) {
-      const start = i + scLen;
-      if (start + 2 < len && ((data[start] >> 1) & 0x3f) === 33) {
-        const rbsp = stripEPB(data, start + 3, 12);
-        if (rbsp.length >= 12) {
-          const ps = (rbsp[0] >> 6) & 0x03;
-          const tf = (rbsp[0] >> 5) & 0x01;
-          const pi = rbsp[0] & 0x1f;
-          const compat = ((rbsp[1] << 24) | (rbsp[2] << 16) | (rbsp[3] << 8) | rbsp[4]) >>> 0;
-          const space = ["", "A", "B", "C"][ps] || "";
-          return "hvc1." + space + pi + "." + rev32(compat).toString(16) + "." + (tf ? "H" : "L") + rbsp[11] + ".B0";
-        }
-      }
-    }
-  }
-  return "hvc1.1.6.L120.B0";
-}
-
-let canvas = null;
-let gl = null;
-let glTex = null;
-let glProg = null;
-let glVao = null;
-let ctx2d = null;
-let decoder = null;
-let configuredCodec = "";
-let gotKeyframe = false;
-let lastKeyReq = 0;
-let pendingFrame = null;
-let rafPending = false;
-let closed = false;
-
-function initCanvas(c) {
-  canvas = c;
-  try {
-    const g = c.getContext("webgl2", {
-      alpha: false, antialias: false, depth: false, stencil: false,
-      desynchronized: true, powerPreference: "high-performance", preserveDrawingBuffer: true
-    });
-    if (g) {
-      const vsSrc = "#version 300 es\\nconst vec2 pos[4]=vec2[](vec2(-1.,-1.),vec2(1.,-1.),vec2(-1.,1.),vec2(1.,1.));const vec2 uv[4]=vec2[](vec2(0.,1.),vec2(1.,1.),vec2(0.,0.),vec2(1.,0.));out vec2 vUv;void main(){vUv=uv[gl_VertexID];gl_Position=vec4(pos[gl_VertexID],0.,1.);}";
-      const fsSrc = "#version 300 es\\nprecision mediump float;uniform sampler2D uTex;in vec2 vUv;out vec4 fragColor;void main(){fragColor=texture(uTex,vUv);}";
-      const vs = g.createShader(g.VERTEX_SHADER); g.shaderSource(vs, vsSrc); g.compileShader(vs);
-      const fs = g.createShader(g.FRAGMENT_SHADER); g.shaderSource(fs, fsSrc); g.compileShader(fs);
-      const prog = g.createProgram(); g.attachShader(prog, vs); g.attachShader(prog, fs); g.linkProgram(prog);
-      g.deleteShader(vs); g.deleteShader(fs);
-      if (g.getProgramParameter(prog, g.LINK_STATUS)) {
-        gl = g; glProg = prog; glVao = g.createVertexArray(); glTex = g.createTexture();
-        g.bindTexture(g.TEXTURE_2D, glTex);
-        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE);
-        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE);
-        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR);
-        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.LINEAR);
-        return;
-      }
-    }
-  } catch {}
-  ctx2d = c.getContext("2d", { alpha: false, desynchronized: true });
-}
-
-function paintFrame() {
-  rafPending = false;
-  const f = pendingFrame;
-  pendingFrame = null;
-  if (!f) return;
-  try {
-    if (canvas) {
-      const w = f.displayWidth || f.codedWidth;
-      const h = f.displayHeight || f.codedHeight;
-      if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) {
-        canvas.width = w;
-        canvas.height = h;
-      }
-      if (gl && glProg && glTex) {
-        gl.viewport(0, 0, canvas.width, canvas.height);
-        gl.useProgram(glProg);
-        gl.bindVertexArray(glVao);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, glTex);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, f);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      } else if (ctx2d) {
-        ctx2d.drawImage(f, 0, 0, canvas.width, canvas.height);
-      }
-      self.postMessage({ type: "presented", width: w, height: h });
-    }
-  } finally {
-    f.close();
-  }
-}
-
-function ensureDecoder(codec) {
-  if (typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined") {
-    self.postMessage({ type: "unsupported" });
-    return null;
-  }
-  if (decoder && decoder.state === "configured" && configuredCodec === codec) return decoder;
-  if (decoder) { try { if (decoder.state !== "closed") decoder.close(); } catch {} }
-  const dec = new VideoDecoder({
-    output: (frame) => {
-      if (closed) { frame.close(); return; }
-      if (pendingFrame) pendingFrame.close();
-      pendingFrame = frame;
-      if (!rafPending) {
-        rafPending = true;
-        if (typeof requestAnimationFrame === "function") requestAnimationFrame(paintFrame);
-        else setTimeout(paintFrame, 0);
-      }
-    },
-    error: () => {
-      gotKeyframe = false;
-      if (configuredCodec.startsWith("hvc1.")) {
-        self.postMessage({ type: "hevc.failed" });
-      }
-    }
-  });
-  dec.configure({ codec, optimizeForLatency: true, hardwareAcceleration: "prefer-hardware" });
-  decoder = dec;
-  configuredCodec = codec;
-  return dec;
-}
-
-self.onmessage = (ev) => {
-  const m = ev.data;
-  if (m.type === "init") {
-    initCanvas(m.canvas);
-  } else if (m.type === "close") {
-    closed = true;
-    if (pendingFrame) { try { pendingFrame.close(); } catch {} pendingFrame = null; }
-    if (decoder) { try { if (decoder.state !== "closed") decoder.close(); } catch {} decoder = null; }
-  } else if (m.type === "frame") {
-    if (closed) return;
-    if (!gotKeyframe && !m.isKey) return;
-    const data = m.data;
-    const codec = m.isAV1
-      ? "av01.0.08M.08"
-      : m.isHEVC
-        ? (m.isKey ? extractHevcCodec(data) : configuredCodec || "hvc1.1.6.L120.B0")
-        : (m.isKey ? extractAvcCodec(data) : configuredCodec || "avc1.42e01f");
-    const dec = ensureDecoder(codec);
-    if (!dec) return;
-    const now = performance.now();
-    if (!m.isKey && dec.decodeQueueSize > 16) {
-      gotKeyframe = false;
-      if (now - lastKeyReq >= 500) { lastKeyReq = now; self.postMessage({ type: "keyframe.req" }); }
-      return;
-    }
-    if (!m.isKey && dec.decodeQueueSize > 6 && now - lastKeyReq >= 800) {
-      lastKeyReq = now;
-      self.postMessage({ type: "keyframe.req" });
-    }
-    if (m.isKey) gotKeyframe = true;
-    try {
-      dec.decode(new EncodedVideoChunk({ type: m.isKey ? "key" : "delta", timestamp: m.tsMs * 1000, data }));
-    } catch {
-      gotKeyframe = false;
-    }
-  }
-};
-`;
-
-class WebGL2FrameRenderer {
-  private gl: WebGL2RenderingContext;
-  private tex: WebGLTexture | null;
-  private prog: WebGLProgram | null;
-  private vao: WebGLVertexArrayObject | null;
-
-  constructor(gl: WebGL2RenderingContext) {
-    this.gl = gl;
-    const vsSrc = `#version 300 es
-      const vec2 pos[4] = vec2[](vec2(-1.0,-1.0), vec2(1.0,-1.0), vec2(-1.0,1.0), vec2(1.0,1.0));
-      const vec2 uv[4]  = vec2[](vec2(0.0, 1.0),  vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 0.0));
-      out vec2 vUv;
-      void main() { vUv = uv[gl_VertexID]; gl_Position = vec4(pos[gl_VertexID], 0.0, 1.0); }
-    `;
-    const fsSrc = `#version 300 es
-      precision mediump float;
-      uniform sampler2D uTex;
-      in vec2 vUv;
-      out vec4 fragColor;
-      void main() { fragColor = texture(uTex, vUv); }
-    `;
-    const vs = this.compile(gl.VERTEX_SHADER, vsSrc);
-    const fs = this.compile(gl.FRAGMENT_SHADER, fsSrc);
-    const prog = gl.createProgram();
-    if (!vs || !fs || !prog) throw new Error("webgl2 init failed");
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      gl.deleteProgram(prog);
-      throw new Error("webgl2 link failed");
-    }
-    this.prog = prog;
-    this.vao = gl.createVertexArray();
-    this.tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  }
-
-  private compile(type: number, src: string): WebGLShader | null {
-    const sh = this.gl.createShader(type);
-    if (!sh) return null;
-    this.gl.shaderSource(sh, src);
-    this.gl.compileShader(sh);
-    if (!this.gl.getShaderParameter(sh, this.gl.COMPILE_STATUS)) {
-      this.gl.deleteShader(sh);
-      return null;
-    }
-    return sh;
-  }
-
-  draw(frame: VideoFrame, w: number, h: number): void {
-    const gl = this.gl;
-    if (!this.prog || !this.tex) return;
-    gl.viewport(0, 0, w, h);
-    gl.useProgram(this.prog);
-    gl.bindVertexArray(this.vao);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-  }
-
-  dispose(): void {
-    const gl = this.gl;
-    if (this.tex) gl.deleteTexture(this.tex);
-    if (this.vao) gl.deleteVertexArray(this.vao);
-    if (this.prog) gl.deleteProgram(this.prog);
-    this.tex = null;
-    this.vao = null;
-    this.prog = null;
-  }
-}
-
-function extractAvcCodecFromAnnexB(data: Uint8Array): string {
-  const len = data.length;
-  for (let i = 0; i + 4 < len; i++) {
-    let scLen = 0;
-    if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) {
-      scLen = 3;
-    } else if (i + 5 < len && data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && data[i + 3] === 1) {
-      scLen = 4;
-    }
-    if (scLen > 0) {
-      const start = i + scLen;
-      if (start + 3 < len && (data[start] & 0x1f) === 7) {
-        const p = data[start + 1].toString(16).padStart(2, "0");
-        const c = data[start + 2].toString(16).padStart(2, "0");
-        const l = data[start + 3].toString(16).padStart(2, "0");
-        return `avc1.${p}${c}${l}`;
-      }
-    }
-  }
-  return "avc1.42e01f";
-}
-
-function stripEmulationPrevention(bytes: Uint8Array, start: number, maxLen: number): number[] {
-  const out: number[] = [];
-  let zeros = 0;
-  for (let i = start; i < bytes.length && out.length < maxLen; i++) {
-    const b = bytes[i];
-    if (zeros >= 2 && b === 3) {
-      zeros = 0;
-      continue;
-    }
-    out.push(b);
-    zeros = b === 0 ? zeros + 1 : 0;
-  }
-  return out;
-}
-
-function reverseBits32(v: number): number {
-  let x = v >>> 0;
-  let r = 0;
-  for (let i = 0; i < 32; i++) {
-    r = (r << 1) | (x & 1);
-    x >>>= 1;
-  }
-  return r >>> 0;
-}
-
-function extractHevcCodecFromAnnexB(data: Uint8Array): string {
-  const len = data.length;
-  for (let i = 0; i + 4 < len; i++) {
-    let scLen = 0;
-    if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) {
-      scLen = 3;
-    } else if (i + 5 < len && data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && data[i + 3] === 1) {
-      scLen = 4;
-    }
-    if (scLen > 0) {
-      const start = i + scLen;
-      if (start + 2 < len) {
-        const nalType = (data[start] >> 1) & 0x3f;
-        if (nalType === 33) {
-          const rbsp = stripEmulationPrevention(data, start + 3, 12);
-          if (rbsp.length >= 12) {
-            const profileSpace = (rbsp[0] >> 6) & 0x03;
-            const tierFlag = (rbsp[0] >> 5) & 0x01;
-            const profileIdc = rbsp[0] & 0x1f;
-            const compat = ((rbsp[1] << 24) | (rbsp[2] << 16) | (rbsp[3] << 8) | rbsp[4]) >>> 0;
-            const compatHex = reverseBits32(compat).toString(16);
-            const levelIdc = rbsp[11];
-            const spaceStr = ["", "A", "B", "C"][profileSpace] || "";
-            const tierStr = tierFlag ? "H" : "L";
-            return `hvc1.${spaceStr}${profileIdc}.${compatHex}.${tierStr}${levelIdc}.B0`;
-          }
-        }
-      }
-    }
-  }
-  return "hvc1.1.6.L120.B0";
-}
-
 export class WSRelayPlayer {
   private ws: WebSocket | null = null;
   private canvas: HTMLCanvasElement | null = null;
@@ -471,13 +51,7 @@ export class WSRelayPlayer {
   private pendingFrame: VideoFrame | null = null;
   private rafId: number | null = null;
 
-  private audioDecoder: AudioDecoder | null = null;
-  private audioCtx: AudioContext | null = null;
-  private gainNode: GainNode | null = null;
-  private workletNode: AudioWorkletNode | null = null;
-  private workletReady = false;
-  private nextAudioTime = 0;
-  private audioEnabled: boolean;
+  private audio: WSRelayAudioOutput;
 
   private encoder = new TextEncoder();
   private textDecoder = new TextDecoder();
@@ -492,7 +66,7 @@ export class WSRelayPlayer {
   private activeCodecLabel = "";
 
   constructor(private opts: WSRelayPlayerOptions) {
-    this.audioEnabled = opts.audioEnabled;
+    this.audio = new WSRelayAudioOutput(opts.audioEnabled, opts.onAudioBlocked);
     this.setCanvas(opts.canvas);
     this.connect();
   }
@@ -590,69 +164,11 @@ export class WSRelayPlayer {
   }
 
   setAudioEnabled(on: boolean): void {
-    this.audioEnabled = on;
-    if (!on) this.releaseAudio();
-  }
-
-  private initAudioWorklet(ctx: AudioContext, gain: GainNode): void {
-    if (typeof AudioWorkletNode === "undefined" || !ctx.audioWorklet) return;
-    const blob = new Blob([AUDIO_WORKLET_CODE], { type: "application/javascript" });
-    const url = URL.createObjectURL(blob);
-    void ctx.audioWorklet
-      .addModule(url)
-      .then(() => {
-        URL.revokeObjectURL(url);
-        if (this.closed || this.audioCtx !== ctx || !this.audioEnabled) return;
-        const node = new AudioWorkletNode(ctx, "xdesk-pcm-processor", {
-          numberOfInputs: 0,
-          numberOfOutputs: 1,
-          outputChannelCount: [2],
-        });
-        node.connect(gain);
-        this.workletNode = node;
-        this.workletReady = true;
-      })
-      .catch(() => {
-        URL.revokeObjectURL(url);
-        this.workletReady = false;
-      });
+    this.audio.setEnabled(on);
   }
 
   unlockAudio(): boolean {
-    if (this.closed) return false;
-    this.audioEnabled = true;
-    try {
-      if (typeof AudioDecoder === "undefined" || typeof EncodedAudioChunk === "undefined") {
-        this.audioFailed("当前浏览器不支持中继音频解码");
-        return false;
-      }
-      if (!this.audioCtx) {
-        const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        this.audioCtx = new Ctx({ sampleRate: 48000, latencyHint: "interactive" });
-        this.gainNode = this.audioCtx.createGain();
-        this.gainNode.connect(this.audioCtx.destination);
-        this.nextAudioTime = this.audioCtx.currentTime + 0.02;
-        this.initAudioWorklet(this.audioCtx, this.gainNode);
-      }
-      const ctx = this.audioCtx;
-      if (ctx.state === "suspended") {
-        const blocked = () => {
-          if (ctx === this.audioCtx && ctx.state !== "running") this.audioFailed("点击开启声音");
-        };
-        void ctx.resume().catch(blocked);
-        window.setTimeout(blocked, 800);
-      }
-      return true;
-    } catch {
-      this.audioFailed("无法打开音频输出");
-      return false;
-    }
-  }
-
-  private audioFailed(message: string): void {
-    if (!this.audioEnabled || this.closed) return;
-    this.setAudioEnabled(false);
-    this.opts.onAudioBlocked?.(message);
+    return this.audio.unlock();
   }
 
   private sendPacket(kind: number, jsonText: string): boolean {
@@ -724,34 +240,7 @@ export class WSRelayPlayer {
       }
       this.videoDecoder = null;
     }
-    this.releaseAudio();
-  }
-
-  private releaseAudio(): void {
-    this.workletReady = false;
-    if (this.workletNode) {
-      try {
-        this.workletNode.disconnect();
-      } catch {
-        // ignore
-      }
-      this.workletNode = null;
-    }
-    if (this.audioDecoder) {
-      try {
-        if (this.audioDecoder.state !== "closed") {
-          this.audioDecoder.close();
-        }
-      } catch {
-        // ignore
-      }
-      this.audioDecoder = null;
-    }
-    if (this.audioCtx) {
-      void this.audioCtx.close().catch(() => {});
-      this.audioCtx = null;
-      this.gainNode = null;
-    }
+    this.audio.dispose();
   }
 
   private connect(): void {
@@ -795,7 +284,12 @@ export class WSRelayPlayer {
       } else if (kind === 0x02) {
         this.audioBytes += bytes.length - 1;
         this.opts.onPacket?.(bytes.length - 1, false);
-        try { this.handleAudioFrame(bytes.subarray(1)); } catch { this.audioFailed("音频解码不可用"); }
+        try {
+          this.audio.decodeFrame(bytes.subarray(1));
+        } catch {
+          this.audio.setEnabled(false);
+          this.opts.onAudioBlocked?.("音频解码不可用");
+        }
       } else if (kind === 0x03) {
         const text = this.textDecoder.decode(bytes.subarray(1));
         try {
@@ -955,7 +449,6 @@ export class WSRelayPlayer {
     this.activeCodecLabel = isAV1 ? "AV1" : isHEVC ? "H.265" : "H.264";
 
     if (this.videoWorker) {
-      // Transfer a tight slice copy zero-copy into the dedicated decode/render Worker.
       const copy = new Uint8Array(nalBytes.byteLength);
       copy.set(nalBytes);
       this.videoWorker.postMessage(
@@ -1012,74 +505,6 @@ export class WSRelayPlayer {
       );
     } catch {
       this.gotKeyframe = false;
-    }
-  }
-
-  private handleAudioFrame(opusBytes: Uint8Array): void {
-    if (!this.audioEnabled || opusBytes.length === 0) return;
-    if (!this.audioCtx && !this.unlockAudio()) return;
-    if (this.audioCtx?.state !== "running") return;
-
-    if (!this.audioDecoder || this.audioDecoder.state === "closed") {
-      const decoder = new AudioDecoder({
-        output: (data) => {
-          try {
-            if (decoder !== this.audioDecoder || !this.audioCtx || !this.gainNode) return;
-            const frames = data.numberOfFrames;
-            const channels = Math.min(2, data.numberOfChannels || 2);
-            if (this.workletReady && this.workletNode) {
-              const l = new Float32Array(frames);
-              data.copyTo(l, { planeIndex: 0, format: "f32-planar" });
-              if (channels > 1) {
-                const r = new Float32Array(frames);
-                data.copyTo(r, { planeIndex: 1, format: "f32-planar" });
-                this.workletNode.port.postMessage({ l, r }, [l.buffer, r.buffer]);
-              } else {
-                this.workletNode.port.postMessage({ l }, [l.buffer]);
-              }
-              return;
-            }
-            const buf = this.audioCtx.createBuffer(channels, frames, data.sampleRate || 48000);
-            for (let ch = 0; ch < channels; ch++) {
-              data.copyTo(buf.getChannelData(ch), { planeIndex: ch, format: "f32-planar" });
-            }
-            const src = this.audioCtx.createBufferSource();
-            src.buffer = buf;
-            src.connect(this.gainNode);
-            const now = this.audioCtx.currentTime;
-            if (this.nextAudioTime - now > 0.15) {
-              this.nextAudioTime = now + 0.04;
-            } else if (this.nextAudioTime < now) {
-              this.nextAudioTime = now + 0.02;
-            }
-            src.start(this.nextAudioTime);
-            this.nextAudioTime += buf.duration;
-          } catch {
-            this.audioFailed("音频格式不受支持");
-          } finally {
-            data.close();
-          }
-        },
-        error: () => { if (decoder === this.audioDecoder) this.audioFailed("音频解码失败"); },
-      });
-      this.audioDecoder = decoder;
-      this.audioDecoder.configure({
-        codec: "opus",
-        sampleRate: 48000,
-        numberOfChannels: 2,
-      });
-    }
-
-    try {
-      this.audioDecoder.decode(
-        new EncodedAudioChunk({
-          type: "key",
-          timestamp: performance.now() * 1000,
-          data: opusBytes,
-        }),
-      );
-    } catch {
-      this.audioFailed("音频解码失败");
     }
   }
 }

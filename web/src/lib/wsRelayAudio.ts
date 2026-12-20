@@ -1,0 +1,253 @@
+const AUDIO_WORKLET_CODE = `
+class XDeskPcmProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.cap = 16384; // ~340ms stereo ring buffer @ 48kHz
+    this.mask = this.cap - 1;
+    this.left = new Float32Array(this.cap);
+    this.right = new Float32Array(this.cap);
+    this.readIdx = 0;
+    this.writeIdx = 0;
+    this.primed = false;
+    this.port.onmessage = (e) => {
+      const { l, r } = e.data;
+      if (!l || l.length === 0) return;
+      const n = l.length;
+      const rr = r || l;
+      const queued = (this.writeIdx - this.readIdx) & this.mask;
+      if (queued + n > 6144) {
+        this.readIdx = (this.writeIdx - 1920) & this.mask;
+      }
+      for (let i = 0; i < n; i++) {
+        this.left[this.writeIdx] = l[i];
+        this.right[this.writeIdx] = rr[i];
+        this.writeIdx = (this.writeIdx + 1) & this.mask;
+      }
+    };
+  }
+  process(_inputs, outputs) {
+    const out = outputs[0];
+    if (!out || out.length === 0) return true;
+    const outL = out[0];
+    const outR = out.length > 1 ? out[1] : null;
+    const avail = (this.writeIdx - this.readIdx) & this.mask;
+    if (!this.primed) {
+      if (avail < 960) {
+        outL.fill(0);
+        if (outR) outR.fill(0);
+        return true;
+      }
+      this.primed = true;
+    }
+    if (avail < outL.length) {
+      this.primed = false;
+      for (let i = 0; i < outL.length; i++) {
+        if (this.readIdx !== this.writeIdx) {
+          outL[i] = this.left[this.readIdx];
+          if (outR) outR[i] = this.right[this.readIdx];
+          this.readIdx = (this.readIdx + 1) & this.mask;
+        } else {
+          outL[i] = 0;
+          if (outR) outR[i] = 0;
+        }
+      }
+      return true;
+    }
+    for (let i = 0; i < outL.length; i++) {
+      outL[i] = this.left[this.readIdx];
+      if (outR) outR[i] = this.right[this.readIdx];
+      this.readIdx = (this.readIdx + 1) & this.mask;
+    }
+    return true;
+  }
+}
+registerProcessor("xdesk-pcm-processor", XDeskPcmProcessor);
+`;
+
+export class WSRelayAudioOutput {
+  private audioDecoder: AudioDecoder | null = null;
+  private audioCtx: AudioContext | null = null;
+  private gainNode: GainNode | null = null;
+  private workletNode: AudioWorkletNode | null = null;
+  private workletReady = false;
+  private nextAudioTime = 0;
+  private enabled: boolean;
+  private closed = false;
+
+  constructor(
+    initialEnabled: boolean,
+    private onBlocked?: (message: string) => void,
+  ) {
+    this.enabled = initialEnabled;
+  }
+
+  setEnabled(on: boolean): void {
+    this.enabled = on;
+    if (!on) this.release();
+  }
+
+  private initWorklet(ctx: AudioContext, gain: GainNode): void {
+    if (typeof AudioWorkletNode === "undefined" || !ctx.audioWorklet) return;
+    const blob = new Blob([AUDIO_WORKLET_CODE], { type: "application/javascript" });
+    const url = URL.createObjectURL(blob);
+    void ctx.audioWorklet
+      .addModule(url)
+      .then(() => {
+        URL.revokeObjectURL(url);
+        if (this.closed || this.audioCtx !== ctx || !this.enabled) return;
+        const node = new AudioWorkletNode(ctx, "xdesk-pcm-processor", {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+        });
+        node.connect(gain);
+        this.workletNode = node;
+        this.workletReady = true;
+      })
+      .catch(() => {
+        URL.revokeObjectURL(url);
+        this.workletReady = false;
+      });
+  }
+
+  unlock(): boolean {
+    if (this.closed) return false;
+    this.enabled = true;
+    try {
+      if (typeof AudioDecoder === "undefined" || typeof EncodedAudioChunk === "undefined") {
+        this.fail("当前浏览器不支持中继音频解码");
+        return false;
+      }
+      if (!this.audioCtx) {
+        const Ctx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        this.audioCtx = new Ctx({ sampleRate: 48000, latencyHint: "interactive" });
+        this.gainNode = this.audioCtx.createGain();
+        this.gainNode.connect(this.audioCtx.destination);
+        this.nextAudioTime = this.audioCtx.currentTime + 0.02;
+        this.initWorklet(this.audioCtx, this.gainNode);
+      }
+      const ctx = this.audioCtx;
+      if (ctx.state === "suspended") {
+        const blocked = () => {
+          if (ctx === this.audioCtx && ctx.state !== "running") this.fail("点击开启声音");
+        };
+        void ctx.resume().catch(blocked);
+        window.setTimeout(blocked, 800);
+      }
+      return true;
+    } catch {
+      this.fail("无法打开音频输出");
+      return false;
+    }
+  }
+
+  private fail(message: string): void {
+    if (!this.enabled || this.closed) return;
+    this.setEnabled(false);
+    this.onBlocked?.(message);
+  }
+
+  decodeFrame(opusBytes: Uint8Array): void {
+    if (!this.enabled || opusBytes.length === 0) return;
+    if (!this.audioCtx && !this.unlock()) return;
+    if (this.audioCtx?.state !== "running") return;
+
+    if (!this.audioDecoder || this.audioDecoder.state === "closed") {
+      const decoder = new AudioDecoder({
+        output: (data) => {
+          try {
+            if (decoder !== this.audioDecoder || !this.audioCtx || !this.gainNode) return;
+            const frames = data.numberOfFrames;
+            const channels = Math.min(2, data.numberOfChannels || 2);
+            if (this.workletReady && this.workletNode) {
+              const l = new Float32Array(frames);
+              data.copyTo(l, { planeIndex: 0, format: "f32-planar" });
+              if (channels > 1) {
+                const r = new Float32Array(frames);
+                data.copyTo(r, { planeIndex: 1, format: "f32-planar" });
+                this.workletNode.port.postMessage({ l, r }, [l.buffer, r.buffer]);
+              } else {
+                this.workletNode.port.postMessage({ l }, [l.buffer]);
+              }
+              return;
+            }
+            const buf = this.audioCtx.createBuffer(channels, frames, data.sampleRate || 48000);
+            for (let ch = 0; ch < channels; ch++) {
+              data.copyTo(buf.getChannelData(ch), { planeIndex: ch, format: "f32-planar" });
+            }
+            const src = this.audioCtx.createBufferSource();
+            src.buffer = buf;
+            src.connect(this.gainNode);
+            const now = this.audioCtx.currentTime;
+            if (this.nextAudioTime - now > 0.15) {
+              this.nextAudioTime = now + 0.04;
+            } else if (this.nextAudioTime < now) {
+              this.nextAudioTime = now + 0.02;
+            }
+            src.start(this.nextAudioTime);
+            this.nextAudioTime += buf.duration;
+          } catch {
+            this.fail("音频格式不受支持");
+          } finally {
+            data.close();
+          }
+        },
+        error: () => {
+          if (decoder === this.audioDecoder) this.fail("音频解码失败");
+        },
+      });
+      this.audioDecoder = decoder;
+      this.audioDecoder.configure({
+        codec: "opus",
+        sampleRate: 48000,
+        numberOfChannels: 2,
+      });
+    }
+
+    try {
+      this.audioDecoder.decode(
+        new EncodedAudioChunk({
+          type: "key",
+          timestamp: performance.now() * 1000,
+          data: opusBytes,
+        }),
+      );
+    } catch {
+      this.fail("音频解码失败");
+    }
+  }
+
+  release(): void {
+    this.workletReady = false;
+    if (this.workletNode) {
+      try {
+        this.workletNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.workletNode = null;
+    }
+    if (this.audioDecoder) {
+      try {
+        if (this.audioDecoder.state !== "closed") {
+          this.audioDecoder.close();
+        }
+      } catch {
+        // ignore
+      }
+      this.audioDecoder = null;
+    }
+    if (this.audioCtx) {
+      void this.audioCtx.close().catch(() => {});
+      this.audioCtx = null;
+      this.gainNode = null;
+    }
+  }
+
+  dispose(): void {
+    this.closed = true;
+    this.release();
+  }
+}

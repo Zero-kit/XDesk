@@ -29,7 +29,7 @@ func (s *Session) sendQUICOffer() {
 	if s.quicTimer != nil {
 		s.quicTimer.Stop()
 	}
-	s.quicTimer = time.AfterFunc(1800*time.Millisecond, func() {
+	s.quicTimer = time.AfterFunc(700*time.Millisecond, func() {
 		if a.decided.CompareAndSwap(false, true) {
 			s.fallbackToWebRTC(a)
 		}
@@ -72,7 +72,7 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 	}
 
 	a.legacyAudio.Store(!ans.Opus)
-	dialCtx, dialCancel := context.WithTimeout(s.ctx, 2500*time.Millisecond)
+	dialCtx, dialCancel := context.WithTimeout(s.ctx, 1200*time.Millisecond)
 	cc, err := qstream.DialHappyEyeballs(
 		dialCtx,
 		ans.Endpoints,
@@ -150,6 +150,7 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		return
 	}
 	s.transportMode = "quic"
+	s.directProbeFails = 0
 	if addr := cc.RemoteAddr(); addr != "" {
 		if host, _, err := net.SplitHostPort(addr); err == nil {
 			s.remoteIP = host

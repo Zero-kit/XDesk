@@ -3,14 +3,16 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <Foundation/Foundation.h>
 #import "ui_darwin.h"
+#import <pthread.h>
 #import <stdatomic.h>
 #import <string.h>
 #import <time.h>
 
-// Lock-free playback heartbeat + CoreAudio AudioQueue output.
-// AudioQueue natively handles 48 kHz stereo PCM16, hardware sample-rate
-// conversion, and live output device changes (AirPods / Bluetooth / HDMI)
-// without AVAudioEngine graph invalidation or semaphore leaks.
+// Lock-free playback heartbeat + CoreAudio AudioQueue output with a fixed
+// pre-allocated buffer pool (zero per-packet AudioQueueAllocateBuffer/Free churn).
+#define XDESK_AQ_POOL_SIZE 8
+#define XDESK_AQ_BUF_CAP   16384
+
 static _Atomic uint64_t lastOutput;
 static _Atomic int32_t queuedCount;
 static _Atomic uint64_t queueGen;
@@ -23,23 +25,36 @@ int xdesk_played_audio(void) {
 static AudioQueueRef gAudioQueue = NULL;
 static BOOL gAudioStarted = NO;
 static BOOL gLoggedStart = NO;
+static pthread_mutex_t gPoolMu = PTHREAD_MUTEX_INITIALIZER;
+static AudioQueueBufferRef gFreeBufs[XDESK_AQ_POOL_SIZE];
+static int gFreeCount = 0;
 
 static void xdeskAudioQueueCallback(void *inUserData, AudioQueueRef inAQ, AudioQueueBufferRef inBuffer) {
+    (void)inAQ;
     uint64_t bufGen = (uint64_t)(uintptr_t)inUserData;
-    AudioQueueFreeBuffer(inAQ, inBuffer);
-    if (bufGen == atomic_load(&queueGen)) {
-        int32_t prev = atomic_fetch_sub(&queuedCount, 1);
-        if (prev <= 0) {
-            atomic_store(&queuedCount, 0);
-        }
-        atomic_store(&lastOutput, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+    if (bufGen != atomic_load(&queueGen)) {
+        return;
     }
+    pthread_mutex_lock(&gPoolMu);
+    if (bufGen == atomic_load(&queueGen) && gFreeCount < XDESK_AQ_POOL_SIZE) {
+        gFreeBufs[gFreeCount++] = inBuffer;
+    }
+    pthread_mutex_unlock(&gPoolMu);
+
+    int32_t prev = atomic_fetch_sub(&queuedCount, 1);
+    if (prev <= 0) {
+        atomic_store(&queuedCount, 0);
+    }
+    atomic_store(&lastOutput, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
 }
 
 static void xdeskAudioTeardownLocked(void) {
     atomic_fetch_add(&queueGen, 1);
     atomic_store(&queuedCount, 0);
     atomic_store(&lastOutput, 0);
+    pthread_mutex_lock(&gPoolMu);
+    gFreeCount = 0;
+    pthread_mutex_unlock(&gPoolMu);
     if (gAudioQueue != NULL) {
         AudioQueueStop(gAudioQueue, true);
         AudioQueueDispose(gAudioQueue, true);
@@ -71,6 +86,22 @@ static BOOL xdeskAudioEnsureLocked(void) {
         return NO;
     }
     AudioQueueSetParameter(gAudioQueue, kAudioQueueParam_Volume, 1.0f);
+
+    pthread_mutex_lock(&gPoolMu);
+    gFreeCount = 0;
+    for (int i = 0; i < XDESK_AQ_POOL_SIZE; i++) {
+        AudioQueueBufferRef buf = NULL;
+        if (AudioQueueAllocateBuffer(gAudioQueue, XDESK_AQ_BUF_CAP, &buf) == noErr && buf != NULL) {
+            gFreeBufs[gFreeCount++] = buf;
+        }
+    }
+    int allocated = gFreeCount;
+    pthread_mutex_unlock(&gPoolMu);
+
+    if (allocated == 0) {
+        xdeskAudioTeardownLocked();
+        return NO;
+    }
     gAudioStarted = NO;
     return YES;
 }
@@ -89,12 +120,15 @@ void xdesk_viewer_pcm(const int16_t *samples, int frames) {
         return;
     }
 
-    // Drop excess packets if output stalls so latency stays bounded (~160 ms max).
-    if (atomic_load(&queuedCount) >= 8) {
+    // Drop excess packets if output stalls so latency stays bounded (~120 ms max).
+    if (atomic_load(&queuedCount) >= XDESK_AQ_POOL_SIZE - 2) {
         return;
     }
 
     UInt32 byteSize = (UInt32)(frames * 2 * (int)sizeof(int16_t));
+    if (byteSize > XDESK_AQ_BUF_CAP) {
+        byteSize = XDESK_AQ_BUF_CAP;
+    }
     NSData *pcmCopy = [NSData dataWithBytes:samples length:byteSize];
     if (!pcmCopy) {
         return;
@@ -105,20 +139,22 @@ void xdesk_viewer_pcm(const int16_t *samples, int frames) {
             return;
         }
         AudioQueueBufferRef buf = NULL;
-        OSStatus st = AudioQueueAllocateBuffer(gAudioQueue, byteSize, &buf);
-        if (st != noErr || buf == NULL) {
-            NSLog(@"[viewer] AudioQueueAllocateBuffer failed: %d", (int)st);
-            xdeskAudioTeardownLocked();
+        pthread_mutex_lock(&gPoolMu);
+        if (gFreeCount > 0) {
+            buf = gFreeBufs[--gFreeCount];
+        }
+        pthread_mutex_unlock(&gPoolMu);
+        if (buf == NULL) {
             return;
         }
+
         memcpy(buf->mAudioData, pcmCopy.bytes, byteSize);
         buf->mAudioDataByteSize = byteSize;
 
         atomic_fetch_add(&queuedCount, 1);
-        st = AudioQueueEnqueueBuffer(gAudioQueue, buf, 0, NULL);
+        OSStatus st = AudioQueueEnqueueBuffer(gAudioQueue, buf, 0, NULL);
         if (st != noErr) {
             NSLog(@"[viewer] AudioQueueEnqueueBuffer failed: %d", (int)st);
-            AudioQueueFreeBuffer(gAudioQueue, buf);
             xdeskAudioTeardownLocked();
             return;
         }
@@ -132,7 +168,7 @@ void xdesk_viewer_pcm(const int16_t *samples, int frames) {
             gAudioStarted = YES;
             if (!gLoggedStart) {
                 gLoggedStart = YES;
-                NSLog(@"[viewer] macOS AudioQueue playback started (48 kHz stereo PCM16)");
+                NSLog(@"[viewer] macOS AudioQueue playback started (48 kHz stereo PCM16, pooled buffers)");
             }
         }
     });

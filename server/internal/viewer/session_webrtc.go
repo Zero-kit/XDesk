@@ -134,6 +134,9 @@ func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
 			s.clearP2PTimer()
+			s.modeMu.Lock()
+			s.directProbeFails = 0
+			s.modeMu.Unlock()
 			s.connected.Store(true)
 			a.watch.start(time.Now())
 			if s.gotFirstFrame.Load() && s.cb.OnStatus != nil && !s.cfg.WaitForPresentation {

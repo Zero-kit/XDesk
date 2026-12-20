@@ -25,7 +25,7 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-const Version = "0.3.14"
+const Version = "0.3.15"
 
 type Config struct {
 	ServerURL            string
@@ -75,9 +75,10 @@ type peerSession struct {
 	audioTrack        SampleWriter
 	audioMuted        atomic.Bool
 	audioFailed       atomic.Bool
-	audioOnce         sync.Once
-	audioChange       chan struct{}
-	rootCtx           context.Context
+	audioOnce          sync.Once
+	audioChange        chan struct{}
+	captureAudioChange chan struct{}
+	rootCtx            context.Context
 	capCancel         context.CancelFunc
 	capDone           chan struct{}
 	capLock           sync.Mutex

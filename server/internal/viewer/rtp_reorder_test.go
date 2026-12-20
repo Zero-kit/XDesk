@@ -241,3 +241,33 @@ func TestLargeRTPKeyframeAcrossSequenceWrap(t *testing.T) {
 		}
 	}
 }
+
+func TestRTPReorderH265SingleAndFU(t *testing.T) {
+	asm := newRTPFrameAssembler(true, 30*time.Millisecond)
+	t0 := time.Unix(1000, 0)
+
+	// HEVC FU (type 49 -> hdr0 = 49<<1 = 0x62, hdr1 = 0x01) for IDR type 19 (0x13)
+	// Fragment 1: S=1, E=0, FuType=19 -> 0x93
+	// Fragment 2: S=0, E=1, FuType=19 -> 0x53
+	p1 := &rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: 1, Timestamp: 9000, Marker: false},
+		Payload: []byte{0x62, 0x01, 0x93, 0xAA, 0xBB},
+	}
+	p2 := &rtp.Packet{
+		Header:  rtp.Header{Version: 2, SequenceNumber: 2, Timestamp: 9000, Marker: true},
+		Payload: []byte{0x62, 0x01, 0x53, 0xCC, 0xDD},
+	}
+	frames, pli := asm.Push(p1, t0)
+	if len(frames) != 0 || pli {
+		t.Fatalf("expected buffering on first H.265 FU fragment")
+	}
+	frames, pli = asm.Push(p2, t0)
+	if pli || len(frames) != 1 {
+		t.Fatalf("expected 1 assembled H.265 frame, got %d pli=%v", len(frames), pli)
+	}
+	// Reconstructed NAL header: (0x62 & 0x81) | (19<<1) = 0x26, byte1 = 0x01
+	want := []byte{0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xAA, 0xBB, 0xCC, 0xDD}
+	if !bytes.Equal(frames[0], want) {
+		t.Fatalf("unexpected H.265 frame: got %x want %x", frames[0], want)
+	}
+}

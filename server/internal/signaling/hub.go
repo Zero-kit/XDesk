@@ -45,6 +45,7 @@ type peer struct {
 	deviceID        string
 	remoteIP        string
 	lastAuditSessID string
+	lastHBSig       string
 	conn            *websocket.Conn
 	sendCh          chan []byte
 	done            chan struct{}
@@ -356,7 +357,19 @@ func (h *Hub) readLoop(p *peer) {
 					lanIP = ""
 				}
 				_ = h.store.TouchDevice(p.userID, p.deviceID, msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.Version, msg.AllowRemote)
-				h.BroadcastDeviceUpdate(p.userID, p.deviceID)
+				allowSig := ""
+				if msg.AllowRemote != nil {
+					if *msg.AllowRemote {
+						allowSig = "1"
+					} else {
+						allowSig = "0"
+					}
+				}
+				hbSig := msg.Resolution + "|" + string(rune(msg.RefreshRate)) + "|" + msg.Codecs + "|" + lanIP + "|" + msg.Version + "|" + allowSig
+				if hbSig != p.lastHBSig {
+					p.lastHBSig = hbSig
+					h.BroadcastDeviceUpdate(p.userID, p.deviceID)
+				}
 			}
 		case "rtc.offer", "rtc.answer", "rtc.ice", "rtc.hangup", "relay.request", "quic.offer", "quic.answer":
 			h.relaySignaling(p, msg)

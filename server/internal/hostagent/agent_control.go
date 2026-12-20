@@ -56,12 +56,16 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		Combo        string  `json:"combo"`
 		DisplayID    uint32  `json:"display_id"`
 		AudioEnabled *bool   `json:"audio_enabled"`
+		ABREnabled   *bool   `json:"abr_enabled"`
 		RemoteCursor *bool   `json:"remote_cursor"`
 		Chroma444    *bool   `json:"chroma_444"`
 		Quality      string  `json:"quality"`
 		Codec        string  `json:"codec"`
 		FPSCap       int     `json:"fps_cap"`
 		BitrateKbps  int     `json:"bitrate_kbps"`
+		RTTMs        int64   `json:"rtt_ms"`
+		LossPct      float64 `json:"loss_pct"`
+		DroppedDelta int64   `json:"dropped_delta"`
 		Btn          int     `json:"btn"`
 		Dn           bool    `json:"dn"`
 		HasXY        bool    `json:"has_xy"`
@@ -78,11 +82,25 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			"ts":   pkt.TS,
 		})
 		a.sendCtrlJSON(ps, pong)
+	case "abr.telemetry":
+		if ps.abr != nil {
+			if next, ok := ps.abr.ObserveTelemetry(pkt.RTTMs, pkt.LossPct, pkt.DroppedDelta, time.Now()); ok {
+				a.pushHotBitrate(ps, next)
+			}
+		}
 	case "audio.prefs", "stream.prefs":
 		if pkt.AudioEnabled != nil {
-			if ps.audioMuted.Swap(!*pkt.AudioEnabled) != !*pkt.AudioEnabled {
+			wantMuted := !*pkt.AudioEnabled
+			changed := ps.audioMuted.Swap(wantMuted) != wantMuted
+			// Always notify both audio pipelines when state changes (or on explicit audio.prefs unmute)
+			// so toggling audio off -> on reliably restarts capture without channel-stealing races.
+			if changed || (pkt.Type == "audio.prefs" && !wantMuted) {
 				select {
 				case ps.audioChange <- struct{}{}:
+				default:
+				}
+				select {
+				case ps.captureAudioChange <- struct{}{}:
 				default:
 				}
 			}
@@ -128,8 +146,15 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		if pkt.Chroma444 != nil {
 			newChroma444 = *pkt.Chroma444
 		}
-		if ps.abr != nil && newBitrate > 0 {
-			ps.abr.SetCeiling(newBitrate)
+		if ps.abr != nil {
+			if newBitrate > 0 {
+				ps.abr.SetCeiling(newBitrate)
+			}
+			if pkt.ABREnabled != nil {
+				if restore, ok := ps.abr.SetEnabled(*pkt.ABREnabled); ok && newBitrate <= 0 {
+					newBitrate = restore
+				}
+			}
 		}
 		// Avoid restarting capture/encoder when a requested higher FPS clamps to the same effective display Hz.
 		activeHz := 0

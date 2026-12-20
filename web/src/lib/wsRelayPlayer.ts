@@ -24,6 +24,152 @@ export interface WSRelayPlayerOptions {
   onClose?: () => void;
 }
 
+const AUDIO_WORKLET_CODE = `
+class XDeskPcmProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.cap = 16384; // ~340ms stereo ring buffer @ 48kHz
+    this.mask = this.cap - 1;
+    this.left = new Float32Array(this.cap);
+    this.right = new Float32Array(this.cap);
+    this.readIdx = 0;
+    this.writeIdx = 0;
+    this.primed = false;
+    this.port.onmessage = (e) => {
+      const { l, r } = e.data;
+      if (!l || l.length === 0) return;
+      const n = l.length;
+      const rr = r || l;
+      const queued = (this.writeIdx - this.readIdx) & this.mask;
+      // Keep latency bounded (~120ms max cushion) by trimming oldest samples smoothly on TCP bursts.
+      if (queued + n > 6144) {
+        this.readIdx = (this.writeIdx - 1920) & this.mask;
+      }
+      for (let i = 0; i < n; i++) {
+        this.left[this.writeIdx] = l[i];
+        this.right[this.writeIdx] = rr[i];
+        this.writeIdx = (this.writeIdx + 1) & this.mask;
+      }
+    };
+  }
+  process(_inputs, outputs) {
+    const out = outputs[0];
+    if (!out || out.length === 0) return true;
+    const outL = out[0];
+    const outR = out.length > 1 ? out[1] : null;
+    const avail = (this.writeIdx - this.readIdx) & this.mask;
+    if (!this.primed) {
+      if (avail < 960) { // wait ~20ms before starting playback to avoid initial crackle
+        outL.fill(0);
+        if (outR) outR.fill(0);
+        return true;
+      }
+      this.primed = true;
+    }
+    if (avail < outL.length) {
+      this.primed = false;
+      for (let i = 0; i < outL.length; i++) {
+        if (this.readIdx !== this.writeIdx) {
+          outL[i] = this.left[this.readIdx];
+          if (outR) outR[i] = this.right[this.readIdx];
+          this.readIdx = (this.readIdx + 1) & this.mask;
+        } else {
+          outL[i] = 0;
+          if (outR) outR[i] = 0;
+        }
+      }
+      return true;
+    }
+    for (let i = 0; i < outL.length; i++) {
+      outL[i] = this.left[this.readIdx];
+      if (outR) outR[i] = this.right[this.readIdx];
+      this.readIdx = (this.readIdx + 1) & this.mask;
+    }
+    return true;
+  }
+}
+registerProcessor("xdesk-pcm-processor", XDeskPcmProcessor);
+`;
+
+class WebGL2FrameRenderer {
+  private gl: WebGL2RenderingContext;
+  private tex: WebGLTexture | null;
+  private prog: WebGLProgram | null;
+  private vao: WebGLVertexArrayObject | null;
+
+  constructor(gl: WebGL2RenderingContext) {
+    this.gl = gl;
+    const vsSrc = `#version 300 es
+      const vec2 pos[4] = vec2[](vec2(-1.0,-1.0), vec2(1.0,-1.0), vec2(-1.0,1.0), vec2(1.0,1.0));
+      const vec2 uv[4]  = vec2[](vec2(0.0, 1.0),  vec2(1.0, 1.0), vec2(0.0, 0.0), vec2(1.0, 0.0));
+      out vec2 vUv;
+      void main() { vUv = uv[gl_VertexID]; gl_Position = vec4(pos[gl_VertexID], 0.0, 1.0); }
+    `;
+    const fsSrc = `#version 300 es
+      precision mediump float;
+      uniform sampler2D uTex;
+      in vec2 vUv;
+      out vec4 fragColor;
+      void main() { fragColor = texture(uTex, vUv); }
+    `;
+    const vs = this.compile(gl.VERTEX_SHADER, vsSrc);
+    const fs = this.compile(gl.FRAGMENT_SHADER, fsSrc);
+    const prog = gl.createProgram();
+    if (!vs || !fs || !prog) throw new Error("webgl2 init failed");
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      gl.deleteProgram(prog);
+      throw new Error("webgl2 link failed");
+    }
+    this.prog = prog;
+    this.vao = gl.createVertexArray();
+    this.tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  }
+
+  private compile(type: number, src: string): WebGLShader | null {
+    const sh = this.gl.createShader(type);
+    if (!sh) return null;
+    this.gl.shaderSource(sh, src);
+    this.gl.compileShader(sh);
+    if (!this.gl.getShaderParameter(sh, this.gl.COMPILE_STATUS)) {
+      this.gl.deleteShader(sh);
+      return null;
+    }
+    return sh;
+  }
+
+  draw(frame: VideoFrame, w: number, h: number): void {
+    const gl = this.gl;
+    if (!this.prog || !this.tex) return;
+    gl.viewport(0, 0, w, h);
+    gl.useProgram(this.prog);
+    gl.bindVertexArray(this.vao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  dispose(): void {
+    const gl = this.gl;
+    if (this.tex) gl.deleteTexture(this.tex);
+    if (this.vao) gl.deleteVertexArray(this.vao);
+    if (this.prog) gl.deleteProgram(this.prog);
+    this.tex = null;
+    this.vao = null;
+    this.prog = null;
+  }
+}
+
 function extractAvcCodecFromAnnexB(data: Uint8Array): string {
   const len = data.length;
   for (let i = 0; i + 4 < len; i++) {
@@ -86,7 +232,6 @@ function extractHevcCodecFromAnnexB(data: Uint8Array): string {
         const nalType = (data[start] >> 1) & 0x3f;
         // HEVC SPS NAL unit (type 33)
         if (nalType === 33) {
-          // Skip 2-byte NAL header + 1-byte sps_vps_id / max_sub_layers / temporal_id_nesting
           const rbsp = stripEmulationPrevention(data, start + 3, 12);
           if (rbsp.length >= 12) {
             const profileSpace = (rbsp[0] >> 6) & 0x03;
@@ -108,8 +253,9 @@ function extractHevcCodecFromAnnexB(data: Uint8Array): string {
 
 export class WSRelayPlayer {
   private ws: WebSocket | null = null;
-  private canvas: HTMLCanvasElement | null;
-  private ctx: CanvasRenderingContext2D | null = null;
+  private canvas: HTMLCanvasElement | null = null;
+  private glRenderer: WebGL2FrameRenderer | null = null;
+  private ctx2d: CanvasRenderingContext2D | null = null;
   private videoDecoder: VideoDecoder | null = null;
   private configuredCodec = "";
   private gotKeyframe = false;
@@ -123,6 +269,8 @@ export class WSRelayPlayer {
   private audioDecoder: AudioDecoder | null = null;
   private audioCtx: AudioContext | null = null;
   private gainNode: GainNode | null = null;
+  private workletNode: AudioWorkletNode | null = null;
+  private workletReady = false;
   private nextAudioTime = 0;
   private audioEnabled: boolean;
 
@@ -139,20 +287,65 @@ export class WSRelayPlayer {
   private activeCodecLabel = "";
 
   constructor(private opts: WSRelayPlayerOptions) {
-    this.canvas = opts.canvas;
-    this.ctx = opts.canvas?.getContext("2d", { alpha: false, desynchronized: true }) ?? null;
     this.audioEnabled = opts.audioEnabled;
+    this.setCanvas(opts.canvas);
     this.connect();
   }
 
   setCanvas(canvas: HTMLCanvasElement | null): void {
+    if (this.canvas === canvas && (this.glRenderer || this.ctx2d)) return;
+    this.glRenderer?.dispose();
+    this.glRenderer = null;
+    this.ctx2d = null;
     this.canvas = canvas;
-    this.ctx = canvas?.getContext("2d", { alpha: false, desynchronized: true }) ?? null;
+    if (!canvas) return;
+    try {
+      const gl = canvas.getContext("webgl2", {
+        alpha: false,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        desynchronized: true,
+        powerPreference: "high-performance",
+        preserveDrawingBuffer: true, // keep screenshot capture working
+      });
+      if (gl) {
+        this.glRenderer = new WebGL2FrameRenderer(gl);
+        return;
+      }
+    } catch {
+      // fall back to 2D canvas
+    }
+    this.ctx2d = canvas.getContext("2d", { alpha: false, desynchronized: true });
   }
 
   setAudioEnabled(on: boolean): void {
     this.audioEnabled = on;
     if (!on) this.releaseAudio();
+  }
+
+  private initAudioWorklet(ctx: AudioContext, gain: GainNode): void {
+    if (typeof AudioWorkletNode === "undefined" || !ctx.audioWorklet) return;
+    const blob = new Blob([AUDIO_WORKLET_CODE], { type: "application/javascript" });
+    const url = URL.createObjectURL(blob);
+    void ctx.audioWorklet
+      .addModule(url)
+      .then(() => {
+        URL.revokeObjectURL(url);
+        if (this.closed || this.audioCtx !== ctx || !this.audioEnabled) return;
+        const node = new AudioWorkletNode(ctx, "xdesk-pcm-processor", {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+        });
+        node.connect(gain);
+        this.workletNode = node;
+        this.workletReady = true;
+      })
+      .catch(() => {
+        URL.revokeObjectURL(url);
+        this.workletReady = false;
+      });
   }
 
   // Called directly from the user's click, before the first remote packet.
@@ -166,10 +359,11 @@ export class WSRelayPlayer {
       }
       if (!this.audioCtx) {
         const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        this.audioCtx = new Ctx({ sampleRate: 48000 });
+        this.audioCtx = new Ctx({ sampleRate: 48000, latencyHint: "interactive" });
         this.gainNode = this.audioCtx.createGain();
         this.gainNode.connect(this.audioCtx.destination);
         this.nextAudioTime = this.audioCtx.currentTime + 0.02;
+        this.initAudioWorklet(this.audioCtx, this.gainNode);
       }
       const ctx = this.audioCtx;
       if (ctx.state === "suspended") {
@@ -231,6 +425,9 @@ export class WSRelayPlayer {
       }
       this.pendingFrame = null;
     }
+    this.glRenderer?.dispose();
+    this.glRenderer = null;
+    this.ctx2d = null;
     if (this.statsTimer !== null) {
       window.clearInterval(this.statsTimer);
       this.statsTimer = null;
@@ -261,6 +458,15 @@ export class WSRelayPlayer {
   }
 
   private releaseAudio(): void {
+    this.workletReady = false;
+    if (this.workletNode) {
+      try {
+        this.workletNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.workletNode = null;
+    }
     if (this.audioDecoder) {
       try {
         if (this.audioDecoder.state !== "closed") {
@@ -420,14 +626,18 @@ export class WSRelayPlayer {
             this.pendingFrame = null;
             if (!latest) return;
             try {
-              if (this.canvas && this.ctx) {
+              if (this.canvas) {
                 const w = latest.displayWidth || latest.codedWidth;
                 const h = latest.displayHeight || latest.codedHeight;
                 if (w > 0 && h > 0 && (this.canvas.width !== w || this.canvas.height !== h)) {
                   this.canvas.width = w;
                   this.canvas.height = h;
                 }
-                this.ctx.drawImage(latest, 0, 0, this.canvas.width, this.canvas.height);
+                if (this.glRenderer) {
+                  this.glRenderer.draw(latest, this.canvas.width, this.canvas.height);
+                } else if (this.ctx2d) {
+                  this.ctx2d.drawImage(latest, 0, 0, this.canvas.width, this.canvas.height);
+                }
               }
             } finally {
               latest.close();
@@ -477,7 +687,6 @@ export class WSRelayPlayer {
     if (!dec) return;
 
     if (!isKey && dec.decodeQueueSize > 16) {
-      // Severe decode backlog: drop to next IDR.
       this.gotKeyframe = false;
       const now = performance.now();
       if (now - this.lastKeyframeReqAt >= 500) {
@@ -487,7 +696,6 @@ export class WSRelayPlayer {
       return;
     }
     if (!isKey && dec.decodeQueueSize > 6) {
-      // Mild TCP burst backlog: request a fresh IDR without freezing current GOP playback.
       const now = performance.now();
       if (now - this.lastKeyframeReqAt >= 800) {
         this.lastKeyframeReqAt = now;
@@ -524,6 +732,19 @@ export class WSRelayPlayer {
             if (decoder !== this.audioDecoder || !this.audioCtx || !this.gainNode) return;
             const frames = data.numberOfFrames;
             const channels = Math.min(2, data.numberOfChannels || 2);
+            if (this.workletReady && this.workletNode) {
+              const l = new Float32Array(frames);
+              data.copyTo(l, { planeIndex: 0, format: "f32-planar" });
+              if (channels > 1) {
+                const r = new Float32Array(frames);
+                data.copyTo(r, { planeIndex: 1, format: "f32-planar" });
+                this.workletNode.port.postMessage({ l, r }, [l.buffer, r.buffer]);
+              } else {
+                this.workletNode.port.postMessage({ l }, [l.buffer]);
+              }
+              return;
+            }
+            // Fallback for browsers where AudioWorklet is unavailable.
             const buf = this.audioCtx.createBuffer(channels, frames, data.sampleRate || 48000);
             for (let ch = 0; ch < channels; ch++) {
               data.copyTo(buf.getChannelData(ch), { planeIndex: ch, format: "f32-planar" });
@@ -533,7 +754,6 @@ export class WSRelayPlayer {
             src.connect(this.gainNode);
             const now = this.audioCtx.currentTime;
             if (this.nextAudioTime - now > 0.15) {
-              // Smoothly pull scheduling cursor back instead of dropping packets abruptly.
               this.nextAudioTime = now + 0.04;
             } else if (this.nextAudioTime < now) {
               this.nextAudioTime = now + 0.02;

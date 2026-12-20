@@ -221,6 +221,7 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 	}
 	_ = s.store.DeleteUserSessions(targetID, "")
 	s.hub.DisconnectUser(targetID, "")
+	s.wsRelay.DisconnectUser(targetID, "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -244,5 +245,6 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.DisconnectUser(targetID, "")
+	s.wsRelay.DisconnectUser(targetID, "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

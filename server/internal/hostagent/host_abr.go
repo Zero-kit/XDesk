@@ -51,13 +51,18 @@ func ScaledEncodeSize(srcW, srcH, bitrateKbps int) (int, int) {
 	return encW, encH
 }
 
-// hostABR tracks host-side congestion feedback (WebRTC GCC/TWCC or QUIC stall signals)
-// and outputs smoothed, hysteresis-filtered bitrate targets within [abrFloorKbps, ceiling].
+// hostABR is the single control-loop authority for adaptive bitrate on the host.
+// It consumes transport-layer feedback (WebRTC GCC/TWCC, RTCP loss, QUIC stall)
+// and lightweight client telemetry (RTT, packet loss, dropped frames), outputting
+// smoothed, hysteresis-filtered bitrate targets within [abrFloorKbps, ceiling].
 type hostABR struct {
 	mu          sync.Mutex
+	enabled     bool
 	ceilingKbps int
 	currentKbps int
 	lastChange  time.Time
+	badStreak   int
+	goodStreak  int
 }
 
 func newHostABR(ceilingKbps int) *hostABR {
@@ -65,9 +70,24 @@ func newHostABR(ceilingKbps int) *hostABR {
 		ceilingKbps = abrFloorKbps
 	}
 	return &hostABR{
+		enabled:     true,
 		ceilingKbps: ceilingKbps,
 		currentKbps: ceilingKbps,
 	}
+}
+
+func (a *hostABR) SetEnabled(enabled bool) (int, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.enabled = enabled
+	a.badStreak = 0
+	a.goodStreak = 0
+	if !enabled && a.currentKbps != a.ceilingKbps {
+		a.currentKbps = a.ceilingKbps
+		a.lastChange = time.Now()
+		return a.currentKbps, true
+	}
+	return 0, false
 }
 
 func (a *hostABR) SetCeiling(ceilingKbps int) {
@@ -78,6 +98,8 @@ func (a *hostABR) SetCeiling(ceilingKbps int) {
 	a.ceilingKbps = ceilingKbps
 	a.currentKbps = ceilingKbps
 	a.lastChange = time.Time{}
+	a.badStreak = 0
+	a.goodStreak = 0
 	a.mu.Unlock()
 }
 
@@ -95,6 +117,9 @@ func (a *hostABR) ObserveBandwidth(estKbps int, now time.Time) (int, bool) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if !a.enabled {
+		return 0, false
+	}
 
 	// Leave ~12% headroom for audio, input/control channels, and RTP/QUIC framing overhead.
 	target := int(float64(estKbps) * 0.88)
@@ -147,6 +172,9 @@ func (a *hostABR) ObserveBandwidth(estKbps int, now time.Time) (int, bool) {
 func (a *hostABR) OnCongestionDrop(now time.Time) (int, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if !a.enabled {
+		return 0, false
+	}
 
 	if !a.lastChange.IsZero() && now.Sub(a.lastChange) < abrDropCooldown {
 		return 0, false
@@ -174,7 +202,7 @@ func (a *hostABR) ObserveLoss(lossPct float64, now time.Time) (int, bool) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.currentKbps >= a.ceilingKbps {
+	if !a.enabled || a.currentKbps >= a.ceilingKbps {
 		return 0, false
 	}
 	if !a.lastChange.IsZero() && now.Sub(a.lastChange) < abrRecoverCooldown {
@@ -190,4 +218,50 @@ func (a *hostABR) ObserveLoss(lossPct float64, now time.Time) (int, bool) {
 	a.currentKbps = next
 	a.lastChange = now
 	return next, true
+}
+
+// ObserveTelemetry consumes 1Hz client-reported RTT, packet loss, and dropped-frame deltas
+// so Web/Viewer clients act purely as telemetry reporters under Host single-loop ABR.
+func (a *hostABR) ObserveTelemetry(rttMs int64, lossPct float64, droppedDelta int64, now time.Time) (int, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.enabled {
+		return 0, false
+	}
+	isBad := lossPct >= 3.0 || droppedDelta >= 2 || rttMs >= 140
+	isGood := lossPct <= 0.5 && droppedDelta == 0 && (rttMs < 0 || rttMs <= 70)
+	if isBad {
+		a.badStreak++
+		a.goodStreak = 0
+	} else if isGood {
+		a.goodStreak++
+		a.badStreak = 0
+	} else {
+		a.badStreak = 0
+		a.goodStreak = 0
+	}
+	if a.badStreak >= 2 && (a.lastChange.IsZero() || now.Sub(a.lastChange) >= abrDropCooldown) {
+		a.badStreak = 0
+		next := int(float64(a.currentKbps) * 0.78)
+		if next < abrFloorKbps {
+			next = abrFloorKbps
+		}
+		if next != a.currentKbps {
+			a.currentKbps = next
+			a.lastChange = now
+			return next, true
+		}
+	} else if a.goodStreak >= 5 && a.currentKbps < a.ceilingKbps && (a.lastChange.IsZero() || now.Sub(a.lastChange) >= abrRecoverCooldown) {
+		a.goodStreak = 0
+		next := int(float64(a.currentKbps) * 1.15)
+		if next > a.ceilingKbps {
+			next = a.ceilingKbps
+		}
+		if next != a.currentKbps {
+			a.currentKbps = next
+			a.lastChange = now
+			return next, true
+		}
+	}
+	return 0, false
 }

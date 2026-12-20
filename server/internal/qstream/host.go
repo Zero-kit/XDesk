@@ -19,7 +19,8 @@ type HostConn struct {
 	onCtrl       func([]byte)
 	onInput      func([]byte)
 	onClose      func()
-	onCongestion func()
+	onCongestion func(needIDR bool)
+	onHealthy    func()
 
 	audioSeq         atomic.Uint32
 	fecMu            sync.Mutex
@@ -30,6 +31,7 @@ type HostConn struct {
 	awaitingIDR      bool
 	slowWriteStreak  int
 	lastEarlyCongest time.Time
+	lastHealthyTick  time.Time
 
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -90,9 +92,15 @@ func AcceptHost(
 	}
 }
 
-func (hc *HostConn) SetOnCongestion(fn func()) {
+func (hc *HostConn) SetOnCongestion(fn func(needIDR bool)) {
 	hc.streamMu.Lock()
 	hc.onCongestion = fn
+	hc.streamMu.Unlock()
+}
+
+func (hc *HostConn) SetOnHealthy(fn func()) {
+	hc.streamMu.Lock()
+	hc.onHealthy = fn
 	hc.streamMu.Unlock()
 }
 
@@ -148,10 +156,11 @@ func (hc *HostConn) WriteVideoFrameCodec(annexB []byte, codec byte, isIDR bool) 
 		hc.curStream = nil
 		hc.awaitingIDR = true
 		hc.slowWriteStreak = 0
+		hc.lastEarlyCongest = time.Now()
 		cb := hc.onCongestion
 		hc.streamMu.Unlock()
 		if cb != nil {
-			go cb()
+			go cb(true)
 		}
 		// Swallow transient per-frame write deadline timeout so the capture loop
 		// keeps running and cuts a fresh IDR on the next frame.
@@ -161,21 +170,31 @@ func (hc *HostConn) WriteVideoFrameCodec(annexB []byte, codec byte, isIDR bool) 
 		return err
 	}
 	// Proactive congestion early-warning: if 3 consecutive non-IDR frames stall >20ms
-	// in QUIC flow control, nudge ABR before hitting the 90ms hard GOP reset.
-	var earlyCB func()
-	if !isIDR && time.Since(writeStart) > 20*time.Millisecond {
+	// in QUIC flow control, step down ABR without forcing an IDR storm.
+	// Conversely, when writes stay fast (<10ms) with no recent congestion, notify ABR to recover.
+	var earlyCB func(bool)
+	var healthyCB func()
+	writeDur := time.Since(writeStart)
+	now := time.Now()
+	if !isIDR && writeDur > 20*time.Millisecond {
 		hc.slowWriteStreak++
-		if hc.slowWriteStreak >= 3 && time.Since(hc.lastEarlyCongest) >= 1500*time.Millisecond {
+		if hc.slowWriteStreak >= 3 && now.Sub(hc.lastEarlyCongest) >= 1500*time.Millisecond {
 			hc.slowWriteStreak = 0
-			hc.lastEarlyCongest = time.Now()
+			hc.lastEarlyCongest = now
 			earlyCB = hc.onCongestion
 		}
 	} else {
 		hc.slowWriteStreak = 0
+		if writeDur < 10*time.Millisecond && now.Sub(hc.lastEarlyCongest) >= 3*time.Second && now.Sub(hc.lastHealthyTick) >= 3*time.Second {
+			hc.lastHealthyTick = now
+			healthyCB = hc.onHealthy
+		}
 	}
 	hc.streamMu.Unlock()
 	if earlyCB != nil {
-		go earlyCB()
+		go earlyCB(false)
+	} else if healthyCB != nil {
+		go healthyCB()
 	}
 	return nil
 }

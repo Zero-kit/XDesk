@@ -49,55 +49,24 @@ func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling boo
 		"fps_cap":       fps,
 		"bitrate_kbps":  bitrate,
 		"audio_enabled": s.audio.on(),
+		"abr_enabled":   s.cfg.ABREnabled,
 	})
 }
 
-func (s *Session) evaluateABR(rttMs int64, droppedDelta int64, now time.Time) {
+// evaluateABR reports 1Hz lightweight telemetry to the Host single-loop ABR controller
+// instead of switching discrete quality tiers on the client (which causes encoder restarts).
+func (s *Session) evaluateABR(rttMs int64, droppedDelta int64, _ time.Time) {
 	if !s.cfg.ABREnabled || !s.connected.Load() {
 		return
 	}
-	order := []string{"eco", "balanced", "original"}
-	indexOf := func(q string) int {
-		for i, v := range order {
-			if v == q {
-				return i
-			}
-		}
-		return -1
+	if rttMs < 0 && droppedDelta == 0 {
+		return
 	}
-	isBad := droppedDelta >= 2 || (rttMs >= 140)
-	isGood := droppedDelta == 0 && rttMs >= 0 && rttMs <= 70
-
-	s.prefsMu.Lock()
-	if isBad {
-		s.abrBadStreak++
-		s.abrGoodStreak = 0
-	} else if isGood {
-		s.abrGoodStreak++
-		s.abrBadStreak = 0
-	} else {
-		s.abrBadStreak = 0
-		s.abrGoodStreak = 0
-	}
-	curIdx := indexOf(s.quality)
-	ceilIdx := indexOf(s.ceilingQuality)
-	nextQ := ""
-	if curIdx > 0 && s.abrBadStreak >= 2 && (s.abrLastSwitch.IsZero() || now.Sub(s.abrLastSwitch) >= 12*time.Second) {
-		nextQ = order[curIdx-1]
-		s.abrBadStreak = 0
-		s.abrGoodStreak = 0
-		s.abrLastSwitch = now
-	} else if curIdx >= 0 && curIdx < ceilIdx && s.abrGoodStreak >= 12 && (s.abrLastSwitch.IsZero() || now.Sub(s.abrLastSwitch) >= 25*time.Second) {
-		nextQ = order[curIdx+1]
-		s.abrBadStreak = 0
-		s.abrGoodStreak = 0
-		s.abrLastSwitch = now
-	}
-	s.prefsMu.Unlock()
-
-	if nextQ != "" {
-		s.applyStreamPrefs(nextQ, 0, false)
-	}
+	s.sendControlPacket(map[string]any{
+		"type":          "abr.telemetry",
+		"rtt_ms":        rttMs,
+		"dropped_delta": droppedDelta,
+	})
 }
 
 func (s *Session) statsLoop() {
@@ -266,11 +235,10 @@ func (s *Session) maybeProbeDirectUpgrade(now time.Time) {
 		ok := s.probeUDPReachable()
 		s.modeMu.Lock()
 		s.lastDirectProbe = time.Now()
-		if ok {
-			s.directProbeFails = 0
-		} else {
-			s.directProbeFails++
-		}
+		// Increment backoff counter on every probe attempt; it only resets to 0
+		// once QUIC or WebRTC P2P actually succeeds, preventing 60s reconnect loops
+		// behind dual symmetric NATs where STUN responds but P2P still fails.
+		s.directProbeFails++
 		stillRelay := s.transportMode == "ws-relay"
 		s.modeMu.Unlock()
 		if ok && stillRelay && s.live(a) {

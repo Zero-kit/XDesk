@@ -308,14 +308,22 @@ func ResetInputState() {
 
 var (
 	macCursorMu       sync.Mutex
+	macLastCursorSeed int32
+	macHasCursorSeed  bool
 	macLastCursorHash string
 	macLastCursorImg  CursorImage
 	macLastCursorAt   time.Time
 )
 
 func CaptureCursorImage() (CursorImage, bool) {
+	seed := int32(C.xdesk_mac_cursor_seed())
 	macCursorMu.Lock()
-	if !macLastCursorAt.IsZero() && time.Since(macLastCursorAt) < 40*time.Millisecond {
+	if seed >= 0 && macHasCursorSeed && seed == macLastCursorSeed {
+		img := macLastCursorImg
+		macCursorMu.Unlock()
+		return img, img.Hash != "" || img.Empty
+	}
+	if seed < 0 && !macLastCursorAt.IsZero() && time.Since(macLastCursorAt) < 150*time.Millisecond {
 		img := macLastCursorImg
 		macCursorMu.Unlock()
 		return img, img.Hash != "" || img.Empty
@@ -327,6 +335,12 @@ func CaptureCursorImage() (CursorImage, bool) {
 	if ptr == nil || w <= 0 || h <= 0 {
 		if ptr != nil {
 			C.free(unsafe.Pointer(ptr))
+		}
+		if seed >= 0 {
+			macCursorMu.Lock()
+			macLastCursorSeed = seed
+			macHasCursorSeed = true
+			macCursorMu.Unlock()
 		}
 		return CursorImage{}, false
 	}
@@ -349,6 +363,10 @@ func CaptureCursorImage() (CursorImage, bool) {
 
 	macCursorMu.Lock()
 	macLastCursorAt = time.Now()
+	if seed >= 0 {
+		macLastCursorSeed = seed
+		macHasCursorSeed = true
+	}
 	if hash == macLastCursorHash {
 		img := macLastCursorImg
 		macCursorMu.Unlock()

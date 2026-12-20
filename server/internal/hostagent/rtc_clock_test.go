@@ -1,6 +1,7 @@
 package hostagent
 
 import (
+	"bytes"
 	"testing"
 	"time"
 )
@@ -20,5 +21,82 @@ func TestMediaClockResumesWithoutBacklog(t *testing.T) {
 	a := mediaClock{rate: 48000}
 	if a.advance(base) != 0 || a.advance(base) != 960 || a.advance(base.Add(time.Second)) != 47040 {
 		t.Fatal("Opus packet clock failed")
+	}
+}
+
+func TestH265PayloaderSingleAndFragmented(t *testing.T) {
+	p := &h265Payloader{}
+
+	// Small single NAL unit (HEVC IDR_W_RADL type 19 -> header byte0 = 19<<1 = 0x26, byte1 = 0x01)
+	smallNAL := append([]byte{0x26, 0x01}, bytes.Repeat([]byte{0xAB}, 64)...)
+	annexSmall := append([]byte{0x00, 0x00, 0x00, 0x01}, smallNAL...)
+	pkts := p.Payload(1024, annexSmall)
+	if len(pkts) != 1 {
+		t.Fatalf("expected 1 single-NAL packet, got %d", len(pkts))
+	}
+	if !bytes.Equal(pkts[0], smallNAL) {
+		t.Fatalf("single-NAL payload mismatch")
+	}
+
+	// Large NAL unit fragmented into RFC 7798 FU (type 49) packets; verify exact RFC 7798 reassembly.
+	largeNAL := append([]byte{0x26, 0x01}, bytes.Repeat([]byte{0x5A, 0xA5}, 1500)...)
+	annexLarge := append([]byte{0x00, 0x00, 0x00, 0x01}, largeNAL...)
+	frags := p.Payload(1024, annexLarge)
+	if len(frags) < 3 {
+		t.Fatalf("expected >=3 FU fragments, got %d", len(frags))
+	}
+	var rebuilt []byte
+	for i, frag := range frags {
+		if len(frag) > 1024 || len(frag) < 3 {
+			t.Fatalf("fragment %d invalid length: %d", i, len(frag))
+		}
+		nalType := (frag[0] >> 1) & 0x3F
+		if nalType != 49 {
+			t.Fatalf("fragment %d expected FU type 49, got %d", i, nalType)
+		}
+		fuHdr := frag[2]
+		isStart := (fuHdr & 0x80) != 0
+		isEnd := (fuHdr & 0x40) != 0
+		origType := fuHdr & 0x3F
+		if i == 0 {
+			if !isStart || isEnd {
+				t.Fatalf("first fragment must have S=1 E=0")
+			}
+			hdr0 := (frag[0] & 0x81) | (origType << 1)
+			rebuilt = append(rebuilt, hdr0, frag[1])
+		} else if i == len(frags)-1 {
+			if isStart || !isEnd {
+				t.Fatalf("last fragment must have S=0 E=1")
+			}
+		} else if isStart || isEnd {
+			t.Fatalf("middle fragment %d must have S=0 E=0", i)
+		}
+		rebuilt = append(rebuilt, frag[3:]...)
+	}
+	if !bytes.Equal(rebuilt, largeNAL) {
+		t.Fatalf("reconstructed NAL mismatch: got %d bytes, want %d bytes", len(rebuilt), len(largeNAL))
+	}
+}
+
+func TestHostABRSingleLoopTelemetryAndToggle(t *testing.T) {
+	abr := newHostABR(12000)
+	now := time.Now()
+
+	// Single bad sample should not immediately drop (requires 2-second streak).
+	if _, ok := abr.ObserveTelemetry(180, 0, 0, now); ok {
+		t.Fatalf("expected no drop on first bad sample")
+	}
+	next, ok := abr.ObserveTelemetry(180, 0, 0, now.Add(1*time.Second))
+	if !ok || next >= 12000 {
+		t.Fatalf("expected bitrate drop on sustained high RTT, got next=%d ok=%v", next, ok)
+	}
+
+	// Disabling ABR restores ceiling bitrate and suppresses further telemetry adjustments.
+	restored, ok := abr.SetEnabled(false)
+	if !ok || restored != 12000 {
+		t.Fatalf("expected ceiling restore to 12000 when disabling ABR, got %d ok=%v", restored, ok)
+	}
+	if _, ok := abr.ObserveTelemetry(250, 10, 5, now.Add(5*time.Second)); ok {
+		t.Fatalf("expected no ABR adjustment while disabled")
 	}
 }

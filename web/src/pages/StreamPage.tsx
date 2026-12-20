@@ -63,6 +63,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [transportMode, setTransportMode] = useState<"p2p" | "ws-relay">("p2p");
   const [hudCollapsed, setHudCollapsed] = useState(true);
   const [showMetrics, setShowMetrics] = useState(false);
+  const showMetricsRef = useRef(false);
+  showMetricsRef.current = showMetrics;
   const [metricsExpanded, setMetricsExpanded] = useState(false);
   const [audioHint, setAudioHint] = useState("");
   const [audioOn, setAudioOn] = useState(prefs.defaultAudioOn);
@@ -132,8 +134,15 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [fpsHistory, setFpsHistory] = useState<number[]>([]);
   const statsFpsRef = useRef<number | null>(null);
   statsFpsRef.current = stats.fps;
+  const relayRttRef = useRef<number | null>(null);
+  const handleRelayStats = (nextStats: StreamStats) => {
+    relayRttRef.current = nextStats.rttMs;
+    if (showMetricsRef.current) {
+      setStats(nextStats);
+    }
+  };
   useEffect(() => {
-    if (connState !== "connected") return;
+    if (connState !== "connected" || !showMetrics) return;
     const timer = window.setInterval(() => {
       const cur = statsFpsRef.current;
       if (cur === null) return;
@@ -144,7 +153,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [connState]);
+  }, [connState, showMetrics]);
   const resetReportedState = () => {
     setRates({});
     setStats({ rttMs: null, fps: null, videoKbps: null, codec: "", routeType: "", remoteIP: "" });
@@ -223,6 +232,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         fps_cap: fpsCap,
         bitrate_kbps: getTargetBitrateKbps(quality, isRelay),
         audio_enabled: audioEnabled.current,
+        abr_enabled: prefs.abrEnabled,
         remote_cursor: remoteCursorModeRef.current,
         chroma_444: chroma444Ref.current,
         codec: prefs.codec,
@@ -453,7 +463,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     setConnError,
     setAudioHint,
     setAudioOn,
-    setStats,
+    setStats: handleRelayStats,
     resetReportedState,
     presented,
     sendCtrl,
@@ -464,6 +474,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   useStreamStatsAndAbr({
     connState,
     abrEnabled: prefs.abrEnabled,
+    showMetricsRef,
+    externalRttRef: relayRttRef,
     pcRef,
     mediaBytesRef: mediaBytes,
     watchRef: watch,
@@ -474,6 +486,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     abrStateRef,
     requestedQualityRef: requestedQuality,
     requestedFpsRef: requestedFps,
+    sendCtrl,
     sendStreamPrefs,
     showToast,
   });

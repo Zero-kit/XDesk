@@ -1,10 +1,26 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "cursor_darwin.h"
+
+typedef int32_t (*xdesk_cgs_cursor_seed_fn)(void);
+
+int32_t xdesk_mac_cursor_seed(void) {
+    static int inited = 0;
+    static xdesk_cgs_cursor_seed_fn fn = NULL;
+    if (!inited) {
+        fn = (xdesk_cgs_cursor_seed_fn)dlsym(RTLD_DEFAULT, "CGSGetCurrentCursorSeed");
+        inited = 1;
+    }
+    if (fn != NULL) {
+        return fn();
+    }
+    return -1;
+}
 
 uint8_t *xdesk_mac_capture_cursor_rgba(int *out_w, int *out_h, int *out_hot_x, int *out_hot_y) {
     if (out_w) *out_w = 0;

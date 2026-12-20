@@ -227,7 +227,7 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 
 	var changed <-chan struct{}
 	if w, ok := audioTrack.(sessionAudioWriter); ok {
-		changed = w.ps.audioChange
+		changed = w.ps.captureAudioChange
 	}
 	for {
 		select {

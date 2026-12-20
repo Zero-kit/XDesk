@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -303,13 +304,22 @@ func detectOutboundIPv4() net.IP {
 }
 
 // allowTURNPeerIP blocks TURN relay permissions to loopback, link-local (including cloud metadata),
-// unspecified, and multicast targets while preserving LAN/VPN and public peer connectivity.
+// unspecified, and multicast targets. When XDESK_TURN_DENY_PRIVATE=true (recommended for public cloud
+// deployments), RFC1918 private and CGNAT ranges are also blocked to prevent VPC SSRF.
 func allowTURNPeerIP(_ net.Addr, peerIP net.IP) bool {
 	if peerIP == nil {
 		return false
 	}
 	if peerIP.IsUnspecified() || peerIP.IsLoopback() || peerIP.IsLinkLocalUnicast() || peerIP.IsLinkLocalMulticast() || peerIP.IsMulticast() {
 		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("XDESK_TURN_DENY_PRIVATE")), "true") {
+		if peerIP.IsPrivate() {
+			return false
+		}
+		if v4 := peerIP.To4(); v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return false // CGNAT 100.64.0.0/10
+		}
 	}
 	return true
 }

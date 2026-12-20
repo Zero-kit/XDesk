@@ -197,8 +197,15 @@ func (s *Session) RequestCodec(codec string) {
 }
 
 func (s *Session) PreferH264() {
-	s.preferH264.Store(true)
+	was := s.preferH264.Swap(true)
 	s.RequestCodec("h264")
+	// On WebRTC, the video track is locked to H.265 from the initial SDP offer;
+	// trigger a reconnect so the new offer negotiates H.264 cleanly.
+	if !was && s.getMode() == "p2p" {
+		if a := s.attempt.Load(); a != nil {
+			go s.reconnectAttempt(a, "正在切换 H.264 解码...")
+		}
+	}
 }
 
 func (s *Session) SetRemoteCursor(on bool) {

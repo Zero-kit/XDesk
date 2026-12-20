@@ -18,15 +18,16 @@ func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
 	if err := m.RegisterDefaultCodecs(); err != nil {
 		return err
 	}
-	// Register H265/HEVC explicitly so SDP offer supports both H.265 and H.264.
-	_ = m.RegisterCodec(webrtc.RTPCodecParameters{
-		RTPCodecCapability: webrtc.RTPCodecCapability{
-			MimeType:    webrtc.MimeTypeH265,
-			ClockRate:   90000,
-			SDPFmtpLine: "level-id=120;profile-id=1;tier-flag=0",
-		},
-		PayloadType: 108,
-	}, webrtc.RTPCodecTypeVideo)
+	// Register H265/HEVC only when neither H.264-only nor 4:4:4 chroma (H.264-only) is requested.
+	if !s.preferH264.Load() && !s.chroma444.Load() {
+		_ = m.RegisterCodec(webrtc.RTPCodecParameters{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:  webrtc.MimeTypeH265,
+				ClockRate: 90000,
+			},
+			PayloadType: 116,
+		}, webrtc.RTPCodecTypeVideo)
+	}
 
 	i := &interceptor.Registry{}
 	if err := webrtc.RegisterDefaultInterceptors(m, i); err != nil {

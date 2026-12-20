@@ -160,7 +160,9 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 		SetActiveCodec(bool)
 	}); ok {
 		codecSetter = cw.SetActiveCodec
-		if !ctrl.chroma444 && cw.PreferHEVC() {
+		if locked, ok := track.(interface{ IsLockedHEVC() bool }); ok && locked.IsLockedHEVC() {
+			useHEVC = true
+		} else if !ctrl.chroma444 && cw.PreferHEVC() {
 			useHEVC = true
 		}
 	}

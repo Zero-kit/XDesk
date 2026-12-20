@@ -5,6 +5,7 @@ import (
 	"context"
 	"image"
 	"image/jpeg"
+	"log"
 	"net/http"
 	"net/url"
 	"time"
@@ -65,10 +66,14 @@ func (a *Agent) handlePreviewRequest(parent context.Context) {
 	defer a.previewBusy.Store(false)
 
 	jpg, err := CapturePreviewJPEG(480)
-	if err != nil || len(jpg) == 0 || a.privacyActive.Load() {
+	if err != nil {
+		log.Printf("[preview] capture failed: %v", err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	if len(jpg) == 0 || a.privacyActive.Load() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
 	defer cancel()
 	endpoint := a.cfg.ServerURL + "/api/devices/" + url.PathEscape(a.cfg.DeviceID) + "/preview"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(jpg))
@@ -78,7 +83,14 @@ func (a *Agent) handlePreviewRequest(parent context.Context) {
 	req.Header.Set("Authorization", "Bearer "+a.token)
 	req.Header.Set("Content-Type", "image/jpeg")
 	resp, err := stream.APIClient.Do(req)
-	if err == nil && resp != nil {
+	if err != nil {
+		log.Printf("[preview] upload failed: %v", err)
+		return
+	}
+	if resp != nil {
+		if resp.StatusCode >= 300 {
+			log.Printf("[preview] upload http %d", resp.StatusCode)
+		}
 		_ = resp.Body.Close()
 	}
 }

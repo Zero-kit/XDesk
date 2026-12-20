@@ -74,13 +74,14 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 
 	me := &webrtc.MediaEngine{}
 	_ = me.RegisterDefaultCodecs()
+	// Register H265 with empty SDPFmtpLine (wildcard match across Chrome/Safari/Viewer)
+	// and PayloadType 116 to avoid colliding with default RTX/VP9 payload types.
 	_ = me.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: webrtc.RTPCodecCapability{
-			MimeType:    webrtc.MimeTypeH265,
-			ClockRate:   90000,
-			SDPFmtpLine: "level-id=120;profile-id=1;tier-flag=0",
+			MimeType:  webrtc.MimeTypeH265,
+			ClockRate: 90000,
 		},
-		PayloadType: 108,
+		PayloadType: 116,
 	}, webrtc.RTPCodecTypeVideo)
 	ir := &interceptor.Registry{}
 	initBps := max(a.cfg.BitrateKbps, 5000) * 1000
@@ -268,19 +269,23 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	})
 
 	if err := pc.SetRemoteDescription(offer); err != nil {
+		log.Printf("[rtc] SetRemoteDescription failed: %v", err)
 		a.retirePeer(slot)
 		return
 	}
 	a.enableICE(slot, pc)
 	answer, err := pc.CreateAnswer(nil)
 	if err != nil {
+		log.Printf("[rtc] CreateAnswer failed: %v", err)
 		a.retirePeer(slot)
 		return
 	}
 	if err := pc.SetLocalDescription(answer); err != nil {
+		log.Printf("[rtc] SetLocalDescription failed: %v", err)
 		a.retirePeer(slot)
 		return
 	}
+	log.Printf("[rtc] answer created peer=%s offerHasH265=%v", env.From, offerHasH265)
 
 	if sessCtx.Err() != nil {
 		return

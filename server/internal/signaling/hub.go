@@ -22,9 +22,9 @@ func allowWSOrigin(r *http.Request) bool {
 }
 
 const (
-	previewCacheTTL     = 20 * time.Second
-	previewWaitTimeout  = 2200 * time.Millisecond
-	previewMaxBytes     = 256 * 1024
+	previewCacheTTL    = 20 * time.Second
+	previewWaitTimeout = 4500 * time.Millisecond
+	previewMaxBytes    = 256 * 1024
 )
 
 type Message struct {

@@ -309,3 +309,25 @@ func TestCloseManualWhileActive(t *testing.T) {
 		t.Fatal("leak or recreation after shutdown")
 	}
 }
+
+func TestExtensionTabSurvivesSwitchUntilDisconnect(t *testing.T) {
+	s := simulation()
+	m := &s.agent.extension
+	m.owned = 7
+	p := s.peer("creator", 7)
+	m.pin(p)
+	m.retain(p, 7)
+	s.change(DisplayInfo{ID: 2, IsMain: true}, DisplayInfo{ID: 7, IsVirtual: true})
+	m.retain(p, 2)
+	p.activeDisplayID = 2
+	p.firstFrame.Store(true)
+	s.advance(5 * time.Second)
+	if s.removes != 0 || m.users[p] || p.activeDisplayID != 2 {
+		t.Fatal("returning to primary should preserve the extension without redirecting capture")
+	}
+	p.cancel()
+	s.advance(2 * time.Second)
+	if s.removes != 1 || m.inUse() {
+		t.Fatal("temporary screen leaked after disconnect")
+	}
+}

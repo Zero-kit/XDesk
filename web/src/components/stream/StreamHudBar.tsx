@@ -44,6 +44,7 @@ interface StreamHudBarProps {
   displays: RemoteDisplay[];
   activeDisplayId: number | null;
   onSelectDisplay: (id: number) => void;
+  onExtendDisplay?: () => void;
   onSendShortcut: (combo: string) => void;
   clipMode: string;
   canReceiveClip: boolean;
@@ -106,6 +107,7 @@ export function StreamHudBar({
   displays,
   activeDisplayId,
   onSelectDisplay,
+  onExtendDisplay,
   onSendShortcut,
   clipMode,
   canReceiveClip,
@@ -244,6 +246,7 @@ export function StreamHudBar({
       window.removeEventListener("keyup", onKey, true);
     };
   }, [displays, selectedDisplay, connState, viewOnly, onSelectDisplay]);
+  const canExtend = onExtendDisplay && /^(win32|windows)/i.test(deviceOs ?? "") && !displays.some(d => d.is_virtual);
   const displayMenuHint = tr("displayMenuHint");
 
   return (
@@ -318,7 +321,7 @@ export function StreamHudBar({
               </span>
             ) : (
               <>
-                {displays.length > 1 && (
+                {(displays.length > 1 || (canExtend && displays.length === 1)) && (
                   <div className="flex items-center gap-1 min-w-0 pr-2 border-r border-light-border dark:border-dark-border">
                     <div className="flex min-w-0 max-w-[min(420px,66vw)]">
                       <SegmentedControl
@@ -345,12 +348,17 @@ export function StreamHudBar({
                         }))}
                       />
                     </div>
-                    <button ref={displaysBtnRef} type="button" aria-expanded={displaysOpen}
+                    {canExtend && (
+                      <button type="button" aria-label={tr("addWirelessDisplay")} data-tip={tr("addWirelessDisplay")}
+                        onClick={onExtendDisplay}
+                        className="rounded-sm px-2 text-lg text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle">+</button>
+                    )}
+                    {displays.length > 1 && <button ref={displaysBtnRef} type="button" aria-expanded={displaysOpen}
                       aria-haspopup="menu" aria-label={displayMenuHint} data-tip={displayMenuHint}
                       onClick={() => setOpenMenu(displaysOpen ? null : "displays")}
                       className="rounded-sm p-1 text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle">
                       <ChevronDown className="w-3.5 h-3.5" />
-                    </button>
+                    </button>}
                   </div>
                 )}
 

@@ -12,6 +12,8 @@ import (
 	"xdesk/server/internal/product"
 )
 
+var displayTransition atomic.Bool
+
 type firstFrameKey struct{}
 
 func frameLatch(ctx context.Context) *atomic.Bool {
@@ -116,6 +118,7 @@ func (w *displayWatch) release(m *extensionManager) {
 	}
 	m.owned, m.automatic = 0, 0
 	m.users = nil
+	m.owners = nil
 	for _, ps := range w.agent.displayPeers() {
 		ps.switchLock.Lock()
 		ps.migratingFrom = 0
@@ -160,6 +163,11 @@ func (w *displayWatch) poll(now time.Time) {
 	for ps := range m.users {
 		if ps.rootCtx.Err() != nil {
 			delete(m.users, ps)
+		}
+	}
+	for ps := range m.owners {
+		if ps.rootCtx.Err() != nil {
+			delete(m.owners, ps)
 		}
 	}
 	owned := m.automatic
@@ -211,7 +219,7 @@ func (w *displayWatch) poll(now time.Time) {
 		return
 	}
 	if target == 0 {
-		if m.owned != 0 && len(m.users) == 0 {
+		if m.owned != 0 && !m.inUse() {
 			if !a.cfg.AutoVirtualDisplay {
 				w.release(m)
 				return
@@ -239,7 +247,7 @@ func (w *displayWatch) poll(now time.Time) {
 		return
 	}
 	w.deadline = time.Time{}
-	if len(m.users) > 0 {
+	if m.inUse() {
 		return
 	}
 	fresh, valid := w.snapshot()

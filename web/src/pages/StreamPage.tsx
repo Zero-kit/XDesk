@@ -51,7 +51,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [connStage, setConnStage] = useState(tr("connectingToRemoteDesktop"));
   const [connError, setConnError] = useState("");
   const [transportMode, setTransportMode] = useState<"p2p" | "ws-relay">("p2p");
-  const [hudCollapsed, setHudCollapsed] = useState(true);
+  const [hudCollapsed, setHudCollapsed] = useState(!options.extend && mode !== "desktop");
   const [showMetrics, setShowMetrics] = useState(false);
   const showMetricsRef = useRef(false);
   showMetricsRef.current = showMetrics;
@@ -173,6 +173,15 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     setDisplays([]);
   };
 
+  const requestExtension = () => {
+    const windows = /^(win32|windows)/i.test(device.os ?? "");
+    return sendCtrl(JSON.stringify({
+      type: "display.extend",
+      width: windows ? 1920 : Math.round(innerWidth * devicePixelRatio),
+      height: windows ? 1080 : Math.round(innerHeight * devicePixelRatio),
+    }));
+  };
+
   useEffect(() => {
     if (connState !== "connected") {
       initialDisplayAppliedRef.current = false;
@@ -180,10 +189,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     }
     if (initialDisplayAppliedRef.current || displays.length === 0) return;
     if (options.extend) {
-      initialDisplayAppliedRef.current = sendCtrl(JSON.stringify({
-        type: "display.extend", width: Math.round(innerWidth * devicePixelRatio),
-        height: Math.round(innerHeight * devicePixelRatio),
-      }));
+      initialDisplayAppliedRef.current = requestExtension();
     } else if (options.display != null) {
       if (!displays.some(d => d.id === options.display)) {
         initialDisplayAppliedRef.current = true;
@@ -586,6 +592,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         onHudCollapsedChange={setHudCollapsed}
         displays={displays}
         activeDisplayId={activeDisplayId}
+        onExtendDisplay={requestExtension}
         onSelectDisplay={(id) => sendCtrl(JSON.stringify({ type: "display.select", display_id: id }))}
         onSendShortcut={sendShortcut}
         clipMode={clipMode}

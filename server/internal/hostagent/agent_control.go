@@ -249,7 +249,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	case "app.start":
 		a.launchApp(ps, pkt.ID)
 	case "display.extend":
-		a.extendDisplay(ps, pkt.Width, pkt.Height)
+		a.requestExtension(ps, pkt.Width, pkt.Height)
 	case "display.select":
 		a.selectDisplay(ps, pkt.DisplayID)
 	case "capture.restart", "stream.visibility":
@@ -401,7 +401,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		ResetInputState()
 	case "shortcut":
 		if w, h, ok := extensionShortcut(pkt.Combo); ok {
-			a.extendDisplay(ps, w, h)
+			a.requestExtension(ps, w, h)
 			return
 		}
 		handleShortcutCombo(pkt.Combo)

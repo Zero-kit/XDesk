@@ -423,10 +423,18 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	}
 
 	log.Printf("[ws-relay] paired session=%s role=%s user=%s", sessionID, role, claims.UserID)
+	toolSession := strings.HasPrefix(sessionID, "hl_")
 
 	for {
 		msgType, data, err := conn.ReadMessage()
 		if err != nil {
+			if toolSession && !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+				if closeErr, ok := err.(*websocket.CloseError); ok {
+					log.Printf("[ws-relay] tool connection closed session=%s role=%s code=%d", sessionID, role, closeErr.Code)
+				} else {
+					log.Printf("[ws-relay] tool read failed session=%s role=%s err=%v", sessionID, role, err)
+				}
+			}
 			return
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(wsRelayReadWait))
@@ -438,13 +446,21 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		sess.mu.Unlock()
 		ok := sender == me && peer != nil
 		if ok {
-			if strings.HasPrefix(sessionID, "hl_") {
+			if toolSession {
 				ok = peer.enqueueOrdered(msgType, data, sender)
 			} else {
 				ok = peer.enqueue(msgType, data, sender)
 			}
 		}
 		if !ok {
+			if toolSession {
+				var queued int64
+				if peer != nil {
+					queued = peer.queued.Load()
+				}
+				log.Printf("[ws-relay] tool forwarding failed session=%s role=%s peer_present=%t frame_type=%d frame_bytes=%d queued_bytes=%d",
+					sessionID, role, peer != nil, msgType, len(data), queued)
+			}
 			return
 		}
 	}

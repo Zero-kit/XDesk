@@ -1,9 +1,11 @@
+import { isMobileOs } from "../lib/deviceOs";
+import { tr } from "../i18n/index.ts";
 import { useEffect, useMemo, useState } from "react";
 import { Download, Monitor } from "lucide-react";
-import { deleteDevice, Device, sendDeviceCommand, updateDevice, wakeDevice } from "../lib/api";
+import { ApiError, deleteDevice, Device, sendDeviceCommand, updateDevice, wakeDevice } from "../lib/api";
 import { ClientMode } from "../lib/platform";
 import { compareSemver } from "../lib/updater";
-import { Button } from "../components/ui";
+import { Button, ConfirmDialog } from "../components/ui";
 import { useDevicePreviews } from "../hooks/useDevicePreviews";
 import { DeviceCard } from "../components/devices/DeviceCard";
 
@@ -14,6 +16,7 @@ interface DevicesPageProps {
   serverVersion?: string;
   onRefresh: () => Promise<void>;
   onConnect: (device: Device) => void;
+  onOpenTool: (device: Device, tool: "files" | "terminal" | "workspace") => void;
 }
 
 export function DevicesPage({
@@ -23,6 +26,7 @@ export function DevicesPage({
   serverVersion,
   onRefresh,
   onConnect,
+  onOpenTool,
 }: DevicesPageProps) {
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -32,7 +36,7 @@ export function DevicesPage({
   const [renameText, setRenameText] = useState("");
   const [wakingId, setWakingId] = useState<string | null>(null);
   const [wakeStatus, setWakeStatus] = useState<Record<string, string>>({});
-  const [activeGroup, setActiveGroup] = useState<string>("ALL");
+  const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [editingMetaId, setEditingMetaId] = useState<string | null>(null);
   const [metaGroup, setMetaGroup] = useState("");
   const [metaNotes, setMetaNotes] = useState("");
@@ -45,8 +49,13 @@ export function DevicesPage({
     return Array.from(set).sort();
   }, [devices]);
 
+  const activeGroup = selectedGroup !== null && groups.includes(selectedGroup) ? selectedGroup : null;
+  useEffect(() => {
+    if (activeGroup !== selectedGroup) setSelectedGroup(null);
+  }, [activeGroup, selectedGroup]);
+
   const sortedDevices = useMemo(() => {
-    const filtered = activeGroup === "ALL" ? devices : devices.filter((d) => (d.group_name || "") === activeGroup);
+    const filtered = activeGroup === null ? devices : devices.filter((d) => d.group_name?.trim() === activeGroup);
     return [...filtered].sort((a, b) => {
       if (localDeviceId) {
         if (a.id === localDeviceId && b.id !== localDeviceId) return -1;
@@ -130,16 +139,16 @@ export function DevicesPage({
     setConfirmDeleteId(null);
     setConfirmCmd(null);
     const labelMap = {
-      update: "已下发远程更新指令",
-      reboot: "已下发重启指令",
-      shutdown: "已下发关机指令",
+      update: tr("remoteUpdateRequested"),
+      reboot: tr("restartRequested"),
+      shutdown: tr("shutdownRequested"),
     };
     try {
       await sendDeviceCommand(id, action);
       setCommandStatus((prev) => ({ ...prev, [id]: labelMap[action] }));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "指令发送失败";
-      setCommandStatus((prev) => ({ ...prev, [id]: msg === "device_offline" ? "设备已离线" : "指令下发失败" }));
+      const message = err instanceof ApiError ? err.message : tr("commandFailed");
+      setCommandStatus((prev) => ({ ...prev, [id]: message }));
     } finally {
       window.setTimeout(() => {
         setCommandStatus((prev) => {
@@ -156,15 +165,9 @@ export function DevicesPage({
     setWakingId(id);
     try {
       await wakeDevice(id);
-      setWakeStatus((prev) => ({ ...prev, [id]: "已发送唤醒包" }));
+      setWakeStatus((prev) => ({ ...prev, [id]: tr("wakePacketSent") }));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "唤醒失败";
-      const label =
-        msg === "no_online_relay_host"
-          ? "需有同账号在线设备代发"
-          : msg === "device_mac_unavailable"
-            ? "设备未上报 MAC"
-            : "唤醒失败";
+      const label = err instanceof ApiError ? err.message : tr("wakeFailed");
       setWakeStatus((prev) => ({ ...prev, [id]: label }));
     } finally {
       setWakingId(null);
@@ -186,7 +189,7 @@ export function DevicesPage({
         d.online &&
         d.allow_remote_control &&
         d.id !== localDeviceId &&
-        !/android|ios|iphone|ipad/i.test(d.os) &&
+        !isMobileOs(d.os) &&
         Boolean(d.version) &&
         compareSemver(serverVersion, d.version!) > 0,
     );
@@ -205,36 +208,32 @@ export function DevicesPage({
     }
   };
 
+  const target = devices.find(d=>d.id===(confirmDeleteId ?? confirmCmd?.id));
+  const action = confirmDeleteId ? tr("remove") : confirmCmd?.action==="shutdown" ? tr("shutDown") : tr("restart");
   return (
     <div className="flex flex-col gap-5">
       {devices.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-light-muted-text dark:text-dark-muted-text">
           <div className="flex flex-wrap items-center gap-2">
-            <span>
-              共{" "}
-              <span className="font-mono font-medium text-light-on-surface dark:text-dark-on-surface">
-                {devices.length}
-              </span>{" "}
-              台设备 · <span className="font-mono font-medium text-online">{onlineCount}</span> 台在线
-            </span>
+            <span className="tabular-nums">{tr("deviceCounts", devices.length, onlineCount)}</span>
             {groups.length > 0 && (
               <div className="flex flex-wrap items-center gap-1 ml-2">
                 <button
                   type="button"
-                  onClick={() => setActiveGroup("ALL")}
+                  onClick={() => setSelectedGroup(null)}
                   className={`px-2 py-0.5 rounded-full text-[11px] border ${
-                    activeGroup === "ALL"
+                    activeGroup === null
                       ? "bg-light-on-surface dark:bg-dark-on-surface text-light-surface dark:text-dark-surface border-transparent"
                       : "border-light-border dark:border-dark-border hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
                   }`}
                 >
-                  全部
+                  {tr("all")}
                 </button>
                 {groups.map((g) => (
                   <button
                     key={g}
                     type="button"
-                    onClick={() => setActiveGroup(g)}
+                    onClick={() => setSelectedGroup(g)}
                     className={`px-2 py-0.5 rounded-full text-[11px] border ${
                       activeGroup === g
                         ? "bg-light-on-surface dark:bg-dark-on-surface text-light-surface dark:text-dark-surface border-transparent"
@@ -255,7 +254,7 @@ export function DevicesPage({
               onClick={() => void handleBatchUpdate()}
             >
               <Download className="w-3.5 h-3.5" />
-              <span>{batchUpdating ? "正在下发…" : `一键更新全部 (${outdatedOnlineDesktops.length})`}</span>
+              <span>{batchUpdating ? tr("sending") : tr("updateAll", outdatedOnlineDesktops.length)}</span>
             </Button>
           )}
         </div>
@@ -264,13 +263,13 @@ export function DevicesPage({
       {devices.length === 0 ? (
         <div className="rounded-lg bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border p-12 text-center flex flex-col items-center gap-3">
           <Monitor className="w-8 h-8 text-light-muted-text dark:text-dark-muted-text" />
-          <div className="text-[15px] font-semibold">暂无已注册设备</div>
+          <div className="section-title">{tr("noRegisteredDevices")}</div>
           <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text max-w-md">
-            在需要被控的电脑上安装并登录同账号的 XDesk 桌面端，设备上线后会自动出现在这里。
+            {tr("noDevicesHelp")}
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
+        <div className="device-grid grid gap-4 items-stretch">
           {sortedDevices.map((d, idx) => (
             <DeviceCard
               key={d.id}
@@ -283,8 +282,6 @@ export function DevicesPage({
               previewUrl={d.online && d.allow_remote_control ? previews[d.id] : undefined}
               refreshingPreview={refreshingPreviewId === d.id}
               menuOpen={menuOpenId === d.id}
-              confirmDelete={confirmDeleteId === d.id}
-              confirmCommand={confirmCmd?.id === d.id ? confirmCmd.action : null}
               commandStatus={commandStatus[d.id]}
               renaming={renamingId === d.id}
               renameText={renameText}
@@ -295,6 +292,7 @@ export function DevicesPage({
               wakeStatus={wakeStatus[d.id]}
               onRegisterEl={registerCardEl}
               onConnect={onConnect}
+              onOpenTool={onOpenTool}
               onRefreshPreview={(id) => void loadPreview(id, true)}
               onToggleMenu={() => {
                 setConfirmDeleteId(null);
@@ -309,6 +307,7 @@ export function DevicesPage({
                 setRenameText(d.name);
               }}
               onRenameTextChange={setRenameText}
+              onRenameCancel={()=>{setRenameText(d.name); setRenamingId(null)}}
               onRenameSubmit={() => void handleRenameSubmit(d.id)}
               onStartEditMeta={() => {
                 setMenuOpenId(null);
@@ -324,12 +323,11 @@ export function DevicesPage({
               onMetaSubmit={() => void handleMetaSubmit(d.id)}
               onRequestDelete={() => {
                 setConfirmCmd(null);
-                setConfirmDeleteId(d.id);
+                setMenuOpenId(null); setConfirmDeleteId(d.id);
               }}
-              onConfirmDelete={() => void handleDelete(d.id)}
               onRequestCommand={(action) => {
                 setConfirmDeleteId(null);
-                setConfirmCmd({ id: d.id, action });
+                setMenuOpenId(null); setConfirmCmd({ id: d.id, action });
               }}
               onSendCommand={(action) => void handleSendCommand(d.id, action)}
               onWake={() => void handleWake(d.id)}
@@ -337,6 +335,10 @@ export function DevicesPage({
           ))}
         </div>
       )}
+      <ConfirmDialog open={!!target} danger title={tr("confirmAction", action, target?.name)}
+        description={confirmDeleteId?tr("removeDeviceWarning"):tr("disconnectWarning")}
+        confirmLabel={action} onCancel={()=>{setConfirmDeleteId(null);setConfirmCmd(null)}}
+        onConfirm={()=>{if(confirmDeleteId) void handleDelete(confirmDeleteId); else if(confirmCmd) void handleSendCommand(confirmCmd.id,confirmCmd.action)}}/>
     </div>
   );
 }

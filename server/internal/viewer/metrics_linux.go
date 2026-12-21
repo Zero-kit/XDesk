@@ -140,9 +140,37 @@ func (c *rgbaCanvas) drawLine(x0, y0, x1, y1 int, col color.NRGBA) {
 	}
 }
 
+// Small hand-drawn glyphs for the Linux HUD. The bitmap renderer runs without
+// a font library or installed CJK fonts. Rows are top to bottom, 11 bits wide.
+var hudGlyphs = map[rune][11]uint16{
+	'性': {0x104, 0x124, 0x164, 0x57f, 0x5a4, 0x504, 0x13e, 0x104, 0x104, 0x104, 0x17f},
+	'能': {0x108, 0x229, 0x44b, 0x7ec, 0x009, 0x7cf, 0x448, 0x7cb, 0x44c, 0x7c9, 0x44f},
+	'码': {0x7de, 0x102, 0x112, 0x212, 0x392, 0x69f, 0x281, 0x2bd, 0x381, 0x201, 0x006},
+	'率': {0x020, 0x7ff, 0x240, 0x0f2, 0x024, 0x14a, 0x2f9, 0x020, 0x7ff, 0x020, 0x020},
+	'尺': {0x3fe, 0x202, 0x202, 0x3fe, 0x220, 0x220, 0x210, 0x210, 0x408, 0x404, 0x403},
+	'寸': {0x008, 0x008, 0x008, 0x7ff, 0x008, 0x208, 0x108, 0x088, 0x008, 0x008, 0x038},
+	'丢': {0x00e, 0x3f0, 0x020, 0x3fe, 0x020, 0x020, 0x7ff, 0x040, 0x088, 0x104, 0x3fe},
+	'帧': {0x108, 0x10f, 0x108, 0x7bf, 0x5a1, 0x5a9, 0x5a9, 0x5a9, 0x108, 0x114, 0x163},
+	'声': {0x020, 0x7ff, 0x020, 0x3fe, 0x000, 0x3fe, 0x222, 0x3fe, 0x200, 0x200, 0x400},
+	'音': {0x020, 0x3fe, 0x108, 0x090, 0x7ff, 0x000, 0x1fc, 0x104, 0x1fc, 0x104, 0x1fc},
+	'开': {0x000, 0x3fe, 0x088, 0x088, 0x088, 0x7ff, 0x088, 0x088, 0x108, 0x108, 0x208},
+	'关': {0x108, 0x090, 0x3fe, 0x020, 0x020, 0x7ff, 0x020, 0x050, 0x088, 0x104, 0x603},
+}
+
 func (c *rgbaCanvas) drawText(x, y int, s string, scale int, col color.NRGBA) {
 	cx := x
 	for _, r := range strings.ToUpper(s) {
+		if glyph, ok := hudGlyphs[r]; ok {
+			for row, bits := range glyph {
+				for bit := 0; bit < 11; bit++ {
+					if bits&(1<<(10-bit)) != 0 {
+						c.setPixel(cx+bit, y+row-2, col)
+					}
+				}
+			}
+			cx += 12
+			continue
+		}
 		g, ok := linuxGlyph5x7[r]
 		if !ok {
 			g = linuxGlyph5x7['-']
@@ -160,14 +188,14 @@ func (c *rgbaCanvas) drawText(x, y int, s string, scale int, col color.NRGBA) {
 }
 
 func linuxModeTag(mode string) string {
-	switch {
-	case strings.Contains(mode, "局域网"):
+	switch mode {
+	case "lan":
 		return "LAN"
-	case strings.Contains(mode, "TURN"):
+	case "turn":
 		return "TURN"
-	case strings.Contains(mode, "WS"), strings.Contains(mode, "relay"):
+	case "ws-relay":
 		return "RELAY"
-	case strings.Contains(mode, "P2P"), strings.Contains(mode, "quic"):
+	case "p2p", "quic":
 		return "P2P"
 	default:
 		return "LINK"
@@ -205,14 +233,22 @@ func renderLinuxMetricsRGBA(m ViewerMetrics, dark bool) ([]byte, int, int) {
 	cv.strokeRect(0, 0, w, h, cBorder)
 
 	// Header (32px)
-	cv.fillRect(12, 13, 7, 7, cGreen)
-	cv.drawText(26, 13, "METRICS", 1, cText)
+	dotColor := cGreen
+	if m.RTTMs < 0 {
+		dotColor = cMuted
+	} else if m.RTTMs > 80 {
+		dotColor = cRed
+	} else if m.RTTMs > 35 {
+		dotColor = cAmber
+	}
+	cv.fillRect(12, 13, 7, 7, dotColor)
+	cv.drawText(26, 13, Localized("性能", "METRICS"), 1, cText)
 
 	codecTag := m.Codec
 	if codecTag == "" || codecTag == "—" {
 		codecTag = "-"
 	}
-	modeTag := linuxModeTag(m.Mode)
+	modeTag := linuxModeTag(m.ModeID)
 	cw := len(codecTag)*6 + 12
 	rx := w - 12 - cw
 	cv.fillRect(rx, 8, cw, 17, cSubtle)
@@ -229,7 +265,7 @@ func renderLinuxMetricsRGBA(m ViewerMetrics, dark bool) ([]byte, int, int) {
 
 	// 2x3 Metric Grid
 	fpsVal := "-"
-	if m.FPS > 0 {
+	if m.FPS >= 0 {
 		fpsVal = fmt.Sprintf("%d", m.FPS)
 	}
 	rttVal := "-"
@@ -247,7 +283,7 @@ func renderLinuxMetricsRGBA(m ViewerMetrics, dark bool) ([]byte, int, int) {
 	brVal := "-"
 	if m.BitrateKbps >= 1000 {
 		brVal = fmt.Sprintf("%.1fM", float64(m.BitrateKbps)/1000.0)
-	} else if m.BitrateKbps > 0 {
+	} else if m.BitrateKbps >= 0 {
 		brVal = fmt.Sprintf("%dK", m.BitrateKbps)
 	}
 	resVal := "-"
@@ -259,10 +295,10 @@ func renderLinuxMetricsRGBA(m ViewerMetrics, dark bool) ([]byte, int, int) {
 	if m.Dropped > 0 {
 		dropCol = cRed
 	}
-	audioVal := "MUTE"
+	audioVal := Localized("关", "MUTE")
 	audioCol := cMuted
 	if m.AudioOn {
-		audioVal = "ON"
+		audioVal = Localized("开", "ON")
 		audioCol = cGreen
 	}
 
@@ -273,10 +309,10 @@ func renderLinuxMetricsRGBA(m ViewerMetrics, dark bool) ([]byte, int, int) {
 	}{
 		{"FPS", fpsVal, cText},
 		{"RTT", rttVal, rttCol},
-		{"BITRATE", brVal, cText},
-		{"RES", resVal, cText},
-		{"DROP", dropVal, dropCol},
-		{"AUDIO", audioVal, audioCol},
+		{Localized("码率", "BITRATE"), brVal, cText},
+		{Localized("尺寸", "RES"), resVal, cText},
+		{Localized("丢帧", "DROP"), dropVal, dropCol},
+		{Localized("声音", "AUDIO"), audioVal, audioCol},
 	}
 
 	colW := (w - 24) / 3

@@ -1,8 +1,18 @@
+import { localizeControl, type ControlMessages } from "../i18n/errors.ts";
+import { tr, powerLabel } from "../i18n/index.ts";
 import { Dispatch, MutableRefObject, SetStateAction } from "react";
-import { RemoteDisplay } from "../components/stream/StreamHudBar";
+import type { RemoteDisplay } from "./displayWindows";
 import { ClientMode, invokeTauri } from "./platform";
 import { ControllerPreferences, SmartMouseMode } from "./prefs";
 import { VideoWatch } from "./videoWatch";
+
+export interface RemoteFSEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  mod_time: number;
+}
 
 export interface ClipImageAssembly {
   id: string;
@@ -12,7 +22,7 @@ export interface ClipImageAssembly {
   chunks: Array<Uint8Array | null>;
 }
 
-export interface StreamControlPacket {
+export interface StreamControlPacket extends ControlMessages {
   type: string;
   status?: string;
   quality?: string;
@@ -53,7 +63,7 @@ export interface StreamControlPacket {
   large?: number;
   small?: number;
   message?: string;
-  entries?: Array<{ name: string; path: string; is_dir: boolean; size: number; mod_time: number }>;
+  entries?: RemoteFSEntry[];
 }
 
 export interface StreamControlContext {
@@ -99,6 +109,7 @@ export async function dispatchControlMessage(
 ): Promise<void> {
   try {
     const pkt = JSON.parse(rawText) as StreamControlPacket;
+    if (pkt.error_code || pkt.message_code) localizeControl(pkt);
     if (pkt.type === "stream.metrics") {
       ctx.setRates({ capture: pkt.capture_fps, send: pkt.send_fps, audioFailed: pkt.audio_failed });
     } else if (pkt.type === "stream.state") {
@@ -119,7 +130,7 @@ export async function dispatchControlMessage(
       ctx.setApplied(null);
       ctx.setHostPipeline("");
       ctx.watchRef.current.failed = true;
-      ctx.setConnError(`被控端采集异常：${pkt.error}`);
+      ctx.setConnError(tr("hostCaptureError", pkt.error));
       ctx.setConnState("error");
     } else if (pkt.type === "host.status" && pkt.status === "ok" && pkt.error) {
       const short = pkt.error.split(" | ")[0].replace(/(?:@|\s+(?:上限 )?)\d+\s*fps$/i, "").trim();
@@ -234,27 +245,23 @@ export async function dispatchControlMessage(
           ) {
             const blob = new Blob([merged], { type: "image/png" });
             await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-            ctx.showToast("已接收远端图片");
+            ctx.showToast(tr("remoteImageReceived"));
           }
         }
       } catch {
         ctx.clipImgAsmRef.current = null;
-        ctx.showToast("无法写入远端图片，请检查权限或使用 HTTPS");
+        ctx.showToast(tr("imagePermissionError"));
       }
     } else if (pkt.type === "file.ack") {
-      if (pkt.ok) {
-        ctx.showToast(`文件已保存到远端：${pkt.path || "Downloads/XDesk"}`, 4000);
-      } else {
-        ctx.showToast(`文件传输失败：${pkt.error || "未知错误"}`, 3500);
-      }
+      ctx.onFSFilePacket?.(pkt);
     } else if (pkt.type === "fs.list.res") {
       ctx.onFSList?.(pkt);
     } else if (pkt.type === "fs.file.start" || pkt.type === "fs.file.chunk" || pkt.type === "fs.file.ack") {
       ctx.onFSFilePacket?.(pkt);
-    } else if (pkt.type === "fs.mkdir.res" || pkt.type === "fs.op.res") {
+    } else if (pkt.type === "fs.mkdir.res" || pkt.type === "fs.op.res" || pkt.type === "fs.rename.res" || pkt.type === "fs.delete.res") {
       ctx.onFSOpResult?.(pkt);
     } else if (pkt.type === "system.power.ack") {
-      ctx.showToast(pkt.ok ? `已执行远端电源操作：${pkt.action || ""}` : `电源操作失败：${pkt.error || ""}`, 3500);
+      ctx.showToast(pkt.ok ? tr("remotePowerActionSent", powerLabel(pkt.action || "")) : tr("powerActionFailed", pkt.error || ""), 3500);
     } else if (pkt.type === "gp.rumble" && typeof pkt.i === "number") {
       if (typeof navigator.getGamepads === "function") {
         const gp = navigator.getGamepads()[pkt.i] as (Gamepad & {

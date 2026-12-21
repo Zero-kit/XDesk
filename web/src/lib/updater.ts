@@ -1,8 +1,8 @@
+import { tr } from "../i18n/index.ts";
 import { invokeTauri, invokeTauriStrict, isTauriRuntime } from "./platform";
+import { APP_VERSION, GITHUB_REPO } from "./product";
 
-export const GITHUB_REPO = "Zero-kit/XDesk";
-export const APP_VERSION = typeof __XDESK_VERSION__ === "string" ? __XDESK_VERSION__ : "0.4.1";
-export const APP_BUILD_TIME =
+const APP_BUILD_TIME =
   typeof __XDESK_BUILD_TIME__ === "string" ? __XDESK_BUILD_TIME__ : "";
 
 export interface UpdateCheckResult {
@@ -109,7 +109,8 @@ export async function checkForUpdates(currentVersionOverride?: string): Promise<
 
   const isServerCheck = Boolean(currentVersionOverride);
   const currentVersion = normalizeVersion(currentVersionOverride || APP_VERSION);
-  const latestVersion = normalizeVersion(rel.tag_name || currentVersion);
+  if (!rel.tag_name?.trim()) throw new Error(tr("checkFailed"));
+  const latestVersion = normalizeVersion(rel.tag_name);
   const releaseUrl =
     rel.release_url || rel.html_url || `https://github.com/${GITHUB_REPO}/releases/latest`;
   const assets = Array.isArray(rel.assets) ? rel.assets : [];

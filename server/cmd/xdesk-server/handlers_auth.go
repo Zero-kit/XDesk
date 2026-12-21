@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/auth"
+	"xdesk/server/internal/messages"
 	"xdesk/server/internal/store"
 	"xdesk/server/internal/stream"
 )
@@ -81,7 +82,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	devLabel := strings.TrimSpace(req.DeviceName)
 	if devLabel == "" {
-		devLabel = "Web 控制端"
+		devLabel = messages.Text("web_client", nil, "Web", wantsEnglish(r))
 	}
 	user, err := s.store.GetUserByUsername(req.Username)
 	if err != nil || !auth.VerifyPassword(user.PasswordHash, req.Password) {
@@ -120,7 +121,7 @@ func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, us
 		return
 	}
 	if deviceName == "" {
-		deviceName = "Web 控制端"
+		deviceName = messages.Text("web_client", nil, "Web", wantsEnglish(r))
 	}
 	ua := strings.TrimSpace(clientInfo)
 	if ua == "" {

@@ -1,16 +1,9 @@
+import { tr } from "../../i18n/index.ts";
 import { RefObject } from "react";
 import { ExternalLink } from "lucide-react";
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "../ui";
 
-export interface RemoteDisplay {
-  id: number;
-  name: string;
-  width: number;
-  height: number;
-  refresh_rate: number;
-  is_main: boolean;
-  is_virtual: boolean;
-}
+import { displayLabel, type RemoteDisplay } from "../../lib/displayWindows";
 
 interface ShortcutItem {
   combo: string;
@@ -19,29 +12,29 @@ interface ShortcutItem {
 }
 
 const WIN_SHORTCUT_ITEMS: readonly ShortcutItem[] = [
-  { combo: "Ctrl+Alt+Del", label: "Ctrl+Alt+Del", hint: "安全界面" },
-  { combo: "Ctrl+Shift+Esc", label: "Ctrl+Shift+Esc", hint: "任务管理器" },
-  { combo: "Win", label: "Win", hint: "开始菜单" },
-  { combo: "Win+D", label: "Win+D", hint: "显示桌面" },
-  { combo: "Alt+Tab", label: "Alt+Tab", hint: "切换窗口" },
-  { combo: "PrintScreen", label: "PrintScreen", hint: "截屏" },
+  { combo: "Ctrl+Alt+Del", label: "Ctrl+Alt+Del", get hint() { return tr("securityScreen"); } },
+  { combo: "Ctrl+Shift+Esc", label: "Ctrl+Shift+Esc", get hint() { return tr("taskManager"); } },
+  { combo: "Win", label: "Win", get hint() { return tr("startMenu"); } },
+  { combo: "Win+D", label: "Win+D", get hint() { return tr("showDesktop"); } },
+  { combo: "Alt+Tab", label: "Alt+Tab", get hint() { return tr("switchWindows"); } },
+  { combo: "PrintScreen", label: "PrintScreen", get hint() { return tr("captureScreen"); } },
 ];
 
 const MAC_SHORTCUT_ITEMS: readonly ShortcutItem[] = [
-  { combo: "Cmd+Space", label: "⌘+Space", hint: "聚焦搜索" },
-  { combo: "Cmd+Tab", label: "⌘+Tab", hint: "切换应用" },
-  { combo: "Cmd+Option+Esc", label: "⌘+⌥+Esc", hint: "强制退出" },
-  { combo: "Ctrl+Cmd+Q", label: "⌃+⌘+Q", hint: "锁定屏幕" },
-  { combo: "Cmd+Shift+4", label: "⌘+⇧+4", hint: "区域截屏" },
-  { combo: "Cmd+H", label: "⌘+H", hint: "隐藏窗口" },
+  { combo: "Cmd+Space", label: "⌘+Space", get hint() { return tr("spotlight"); } },
+  { combo: "Cmd+Tab", label: "⌘+Tab", get hint() { return tr("switchApps"); } },
+  { combo: "Cmd+Option+Esc", label: "⌘+⌥+Esc", get hint() { return tr("forceQuit"); } },
+  { combo: "Ctrl+Cmd+Q", label: "⌃+⌘+Q", get hint() { return tr("lockScreen"); } },
+  { combo: "Cmd+Shift+4", label: "⌘+⇧+4", get hint() { return tr("captureArea"); } },
+  { combo: "Cmd+H", label: "⌘+H", get hint() { return tr("hideWindow"); } },
 ];
 
 const LINUX_SHORTCUT_ITEMS: readonly ShortcutItem[] = [
-  { combo: "Super", label: "Super", hint: "应用概览" },
-  { combo: "Super+D", label: "Super+D", hint: "显示桌面" },
-  { combo: "Alt+Tab", label: "Alt+Tab", hint: "切换窗口" },
-  { combo: "Ctrl+Alt+T", label: "Ctrl+Alt+T", hint: "打开终端" },
-  { combo: "PrintScreen", label: "PrintScreen", hint: "截屏" },
+  { combo: "Super", label: "Super", get hint() { return tr("appOverview"); } },
+  { combo: "Super+D", label: "Super+D", get hint() { return tr("showDesktop"); } },
+  { combo: "Alt+Tab", label: "Alt+Tab", get hint() { return tr("switchWindows"); } },
+  { combo: "Ctrl+Alt+T", label: "Ctrl+Alt+T", get hint() { return tr("openTerminal"); } },
+  { combo: "PrintScreen", label: "PrintScreen", get hint() { return tr("captureScreen"); } },
 ];
 
 function shortcutsForOS(deviceOs?: string): readonly ShortcutItem[] {
@@ -53,16 +46,15 @@ function shortcutsForOS(deviceOs?: string): readonly ShortcutItem[] {
 
 interface ShortcutsMenuProps {
   menuRef: RefObject<HTMLDivElement>;
-  pos: { top: number; left: number };
   deviceOs?: string;
   onSendShortcut: (combo: string) => void;
   onClose: () => void;
 }
 
-export function ShortcutsMenu({ menuRef, pos, deviceOs, onSendShortcut, onClose }: ShortcutsMenuProps) {
+export function ShortcutsMenu({ menuRef, deviceOs, onSendShortcut, onClose }: ShortcutsMenuProps) {
   const items = shortcutsForOS(deviceOs);
   return (
-    <DropdownMenuContent menuRef={menuRef} style={{ top: pos.top, left: pos.left }} className="fixed min-w-[190px]">
+    <DropdownMenuContent menuRef={menuRef} className="stream-controls fixed min-w-[190px]">
       {items.map((item) => (
         <DropdownMenuItem
           key={item.combo}
@@ -81,7 +73,6 @@ export function ShortcutsMenu({ menuRef, pos, deviceOs, onSendShortcut, onClose 
 
 interface DisplaysMenuProps {
   menuRef: RefObject<HTMLDivElement>;
-  pos: { top: number; left: number };
   displays: RemoteDisplay[];
   activeDisplayId: number | null;
   onSelectDisplay: (id: number) => void;
@@ -91,7 +82,6 @@ interface DisplaysMenuProps {
 
 export function DisplaysMenu({
   menuRef,
-  pos,
   displays,
   activeDisplayId,
   onSelectDisplay,
@@ -99,7 +89,7 @@ export function DisplaysMenu({
   onClose,
 }: DisplaysMenuProps) {
   return (
-    <DropdownMenuContent menuRef={menuRef} style={{ top: pos.top, left: pos.left }} className="fixed min-w-[220px]">
+    <DropdownMenuContent menuRef={menuRef} className="stream-controls fixed min-w-[220px] max-w-[calc(100vw-16px)]">
       {displays.map((d) => {
         const isActive = d.id === activeDisplayId;
         return (
@@ -111,7 +101,7 @@ export function DisplaysMenu({
                 onSelectDisplay(d.id);
                 onClose();
               }}
-              className={`flex-1 px-2 py-1.5 flex items-center justify-between gap-3 text-left text-[12px] ${
+              className={`min-w-0 flex-1 px-2 py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-left text-[12px] ${
                 isActive
                   ? "text-light-on-surface dark:text-dark-on-surface font-semibold"
                   : "text-light-muted-text dark:text-dark-muted-text"
@@ -119,17 +109,17 @@ export function DisplaysMenu({
             >
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? "bg-online" : "bg-transparent"}`} />
-                <span className="truncate" title={d.name}>
-                  {d.name}
+                <span className="truncate" data-tip={displayLabel(d)} data-tip-truncate>
+                  {displayLabel(d)}
                 </span>
                 {d.is_main && (
-                  <span className="shrink-0 px-1 py-0.2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[10px] font-normal">
-                    主屏
+                  <span className="shrink-0 px-1 py-px rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[10px] font-normal">
+                    {tr("primary")}
                   </span>
                 )}
                 {d.is_virtual && (
-                  <span className="shrink-0 px-1 py-0.2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[10px] font-normal">
-                    虚拟
+                  <span className="shrink-0 px-1 py-px rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[10px] font-normal">
+                    {tr("virtual")}
                   </span>
                 )}
               </div>
@@ -141,7 +131,7 @@ export function DisplaysMenu({
             {onOpenDisplayWindow && displays.length > 1 && (
               <button
                 type="button"
-                title="在新窗口打开此显示器（双屏控双屏）"
+                data-tip={tr("openDisplayHint")} aria-label={tr("openDisplayHint")}
                 onClick={() => {
                   onOpenDisplayWindow(d.id);
                   onClose();
@@ -159,22 +149,21 @@ export function DisplaysMenu({
 }
 
 const POWER_ITEMS = [
-  { action: "lock", label: "锁屏", hint: "锁定远端桌面", danger: false },
-  { action: "sleep", label: "睡眠", hint: "进入低功耗休眠", danger: false },
-  { action: "restart", label: "重启…", hint: "需要二次确认", danger: true },
-  { action: "shutdown", label: "关机…", hint: "需要二次确认", danger: true },
+  { action: "lock", get label() { return tr("lock"); }, get hint() { return tr("lockRemoteDesktop"); }, danger: false },
+  { action: "sleep", get label() { return tr("sleep"); }, get hint() { return tr("enterLowPowerMode"); }, danger: false },
+  { action: "restart", get label() { return tr("restartLabel"); }, get hint() { return tr("confirmationRequired"); }, danger: true },
+  { action: "shutdown", get label() { return tr("shutDownLabel"); }, get hint() { return tr("confirmationRequired"); }, danger: true },
 ] as const;
 
 interface PowerMenuProps {
   menuRef: RefObject<HTMLDivElement>;
-  pos: { top: number; left: number };
   onPowerAction: (action: "lock" | "sleep" | "restart" | "shutdown") => void;
   onClose: () => void;
 }
 
-export function PowerMenu({ menuRef, pos, onPowerAction, onClose }: PowerMenuProps) {
+export function PowerMenu({ menuRef, onPowerAction, onClose }: PowerMenuProps) {
   return (
-    <DropdownMenuContent menuRef={menuRef} style={{ top: pos.top, left: pos.left }} className="fixed min-w-[180px]">
+    <DropdownMenuContent menuRef={menuRef} className="stream-controls fixed min-w-[180px]">
       {POWER_ITEMS.map((item, idx) => (
         <div key={item.action}>
           {idx === 2 && <DropdownMenuSeparator />}

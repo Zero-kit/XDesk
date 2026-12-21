@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"time"
 
+	"xdesk/server/internal/product"
+
 	"xdesk/server/internal/auth"
 	"xdesk/server/internal/relay"
 	"xdesk/server/internal/signaling"
@@ -27,7 +29,7 @@ import (
 )
 
 // Version can be overridden at build time via -ldflags "-X main.Version=...".
-var Version = "0.4.1"
+var Version = product.Version
 
 type Config struct {
 	Addr                string

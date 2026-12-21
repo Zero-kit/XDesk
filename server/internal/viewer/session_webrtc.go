@@ -2,7 +2,8 @@ package viewer
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
+
 	"strings"
 	"time"
 
@@ -30,7 +31,14 @@ func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
 	}
 
 	i := &interceptor.Registry{}
-	if err := webrtc.RegisterDefaultInterceptors(m, i); err != nil {
+	if traceRecovery {
+		i.Add(&a.recovery)
+	}
+	register := registerRecovery
+	if baselineRecovery {
+		register = webrtc.RegisterDefaultInterceptors
+	}
+	if err := register(m, i); err != nil {
 		return err
 	}
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(i))
@@ -147,7 +155,7 @@ func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
 			if s.getMode() == "p2p" {
 				go s.startWSRelay(a)
 			} else {
-				s.reconnectAttempt(a, "连接已中断，正在自动重连...")
+				s.reconnectAttempt(a, Localized("连接已中断，正在自动重连...", "Connection lost. Reconnecting…"))
 			}
 		case webrtc.PeerConnectionStateDisconnected:
 			time.AfterFunc(3*time.Second, func() {
@@ -159,7 +167,7 @@ func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
 				a.watch.mu.Lock()
 				a.watch.presented = false
 				a.watch.mu.Unlock()
-				s.cb.OnStatus("WebRTC 网络波动，正在重连...")
+				s.cb.OnStatus(Localized("WebRTC 网络波动，正在重连...", "WebRTC unstable. Reconnecting…"))
 			}
 		}
 	})
@@ -169,7 +177,7 @@ func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
 			return
 		}
 		if track.Kind() == webrtc.RTPCodecTypeVideo {
-			go s.readVideoTrack(pc, track, active)
+			go s.readVideoTrack(pc, track, active, a)
 		} else if track.Kind() == webrtc.RTPCodecTypeAudio && strings.EqualFold(track.Codec().MimeType, webrtc.MimeTypeOpus) {
 			go s.readOpus(track, active)
 		}
@@ -178,7 +186,7 @@ func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
 	return nil
 }
 
-func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackRemote, active func() bool) {
+func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackRemote, active func() bool, a *attempt) {
 	ssrc := uint32(track.SSRC())
 	s.videoSSRC.Store(ssrc)
 
@@ -210,17 +218,31 @@ func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackR
 	}()
 
 	asm := newRTPFrameAssembler(isHEVC, 30*time.Millisecond)
-	var lastPLI time.Time
+	if traceRecovery {
+		asm.stats = &a.recovery
+	}
+	var lastPLI, nextBudget time.Time
 
 	for {
-		pkt, _, err := track.ReadRTP()
+		pkt, attrs, err := track.ReadRTP()
 		if err != nil {
 			return
 		}
 		if !active() {
 			return
 		}
-		frames, needPLI := asm.Push(pkt, time.Now())
+		now := time.Now()
+		if !baselineRecovery && !now.Before(nextBudget) {
+			s.modeMu.RLock()
+			asm.maxWait = s.gapBudget.wait(now)
+			s.modeMu.RUnlock()
+			nextBudget = now.Add(100 * time.Millisecond)
+		}
+		if asm.stats != nil {
+			discarded := asm.hasExpected && seqBefore(pkt.SequenceNumber, asm.expectedSeq) || asm.hasDroppedTS && pkt.Timestamp == asm.droppedTS
+			asm.stats.packet(ssrc, pkt.SequenceNumber, now, discarded, attrs.Get(webrtc.AttributeRtxSsrc) != nil, asm.maxWait)
+		}
+		frames, needPLI := asm.Push(pkt, now)
 		if asm.droppedFrames != s.droppedFrames.Load() {
 			s.droppedFrames.Store(asm.droppedFrames)
 		}
@@ -232,7 +254,7 @@ func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackR
 			s.gotFirstFrame.Store(true)
 			s.frameCounter.Add(1)
 			s.byteCounter.Add(int64(len(frameCopy)))
-			s.attempt.Load().watch.packet(time.Now())
+			a.watch.packet(time.Now())
 			if !s.cfg.WaitForPresentation {
 				s.presented()
 			}
@@ -252,7 +274,7 @@ func (s *Session) sendOffer(a *attempt) error {
 	pc := s.pc
 	s.pcMu.Unlock()
 	if pc == nil {
-		return fmt.Errorf("PeerConnection 未初始化")
+		return errors.New(Localized("PeerConnection 未初始化", "PeerConnection not initialized"))
 	}
 	offer, err := pc.CreateOffer(nil)
 	if err != nil {

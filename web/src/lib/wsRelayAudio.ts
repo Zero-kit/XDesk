@@ -1,3 +1,4 @@
+import { type MessageKey } from "../i18n/index.ts";
 const AUDIO_WORKLET_CODE = `
 class XDeskPcmProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -76,7 +77,7 @@ export class WSRelayAudioOutput {
 
   constructor(
     initialEnabled: boolean,
-    private onBlocked?: (message: string) => void,
+    private onBlocked?: (message: MessageKey, autoplayBlocked?: boolean) => void,
   ) {
     this.enabled = initialEnabled;
   }
@@ -115,7 +116,7 @@ export class WSRelayAudioOutput {
     this.enabled = true;
     try {
       if (typeof AudioDecoder === "undefined" || typeof EncodedAudioChunk === "undefined") {
-        this.fail("当前浏览器不支持中继音频解码");
+        this.fail("relayAudioUnsupported");
         return false;
       }
       if (!this.audioCtx) {
@@ -131,22 +132,22 @@ export class WSRelayAudioOutput {
       const ctx = this.audioCtx;
       if (ctx.state === "suspended") {
         const blocked = () => {
-          if (ctx === this.audioCtx && ctx.state !== "running") this.fail("点击开启声音");
+          if (ctx === this.audioCtx && ctx.state !== "running") this.fail("clickToEnableAudio", true);
         };
         void ctx.resume().catch(blocked);
         window.setTimeout(blocked, 800);
       }
       return true;
     } catch {
-      this.fail("无法打开音频输出");
+      this.fail("couldNotOpenAudioOutput");
       return false;
     }
   }
 
-  private fail(message: string): void {
+  private fail(message: MessageKey, autoplayBlocked = false): void {
     if (!this.enabled || this.closed) return;
     this.setEnabled(false);
-    this.onBlocked?.(message);
+    this.onBlocked?.(message, autoplayBlocked);
   }
 
   decodeFrame(opusBytes: Uint8Array): void {
@@ -189,13 +190,13 @@ export class WSRelayAudioOutput {
             src.start(this.nextAudioTime);
             this.nextAudioTime += buf.duration;
           } catch {
-            this.fail("音频格式不受支持");
+            this.fail("unsupportedAudioFormat");
           } finally {
             data.close();
           }
         },
         error: () => {
-          if (decoder === this.audioDecoder) this.fail("音频解码失败");
+          if (decoder === this.audioDecoder) this.fail("audioDecodingFailed");
         },
       });
       this.audioDecoder = decoder;
@@ -215,7 +216,7 @@ export class WSRelayAudioOutput {
         }),
       );
     } catch {
-      this.fail("音频解码失败");
+      this.fail("audioDecodingFailed");
     }
   }
 

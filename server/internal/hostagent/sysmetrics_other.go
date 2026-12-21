@@ -3,5 +3,5 @@
 package hostagent
 
 func CollectSystemMetrics() (cpuPercent, memPercent int) {
-	return 0, 0
+	return -1, -1
 }

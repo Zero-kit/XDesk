@@ -1,5 +1,7 @@
 package com.xdesk.mobile.data
 
+import com.xdesk.mobile.msgText
+import com.xdesk.mobile.R
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
@@ -25,7 +27,7 @@ data class AppUpdateInfo(
 
 class AppUpdater {
     companion object {
-        private const val GITHUB_REPO = "Zero-kit/XDesk"
+        private const val GITHUB_REPO = BuildConfig.GITHUB_REPO
         private const val LATEST_API = "https://api.github.com/repos/$GITHUB_REPO/releases/latest"
     }
 
@@ -61,7 +63,7 @@ class AppUpdater {
 
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    throw IllegalStateException("检查更新失败 (HTTP ${resp.code})")
+                    throw IllegalStateException(msgText(R.string.update_check_http, resp.code))
                 }
                 val body = resp.body?.string().orEmpty()
                 val rel = JSONObject(body)
@@ -117,9 +119,9 @@ class AppUpdater {
 
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    throw IllegalStateException("下载更新包失败 (HTTP ${resp.code})")
+                    throw IllegalStateException(msgText(R.string.update_download_http, resp.code))
                 }
-                val body = resp.body ?: throw IllegalStateException("响应内容为空")
+                val body = resp.body ?: throw IllegalStateException(msgText(R.string.empty_response))
                 val total = body.contentLength()
                 var downloaded = 0L
                 var lastEmitAt = 0L

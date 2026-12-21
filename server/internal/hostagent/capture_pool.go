@@ -191,7 +191,7 @@ func (p *gpuPool) stream(ctx context.Context, w SampleWriter, fps, kbps int, run
 			if codec != nil {
 				codec.SetActiveCodec(frame.hevc)
 			}
-			if err := w.WriteSample(frame.sample); err != nil {
+			if err := writeCapture(w, frame.sample, frameLatch(ctx)); err != nil {
 				return err
 			}
 		}

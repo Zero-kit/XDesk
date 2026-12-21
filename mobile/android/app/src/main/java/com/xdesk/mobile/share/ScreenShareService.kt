@@ -1,5 +1,7 @@
 package com.xdesk.mobile.share
 
+import com.xdesk.mobile.msgText
+import com.xdesk.mobile.R
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -131,11 +133,7 @@ class ScreenShareService : Service() {
                 putExtra(EXTRA_CODEC, codec)
                 putExtra(EXTRA_SHARE_AUDIO, shareAudio)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            context.startForegroundService(intent)
         }
 
         fun stop(context: Context) {
@@ -182,11 +180,11 @@ class ScreenShareService : Service() {
                 val shareAudio = intent.getBooleanExtra(EXTRA_SHARE_AUDIO, false)
 
                 if (resultData == null || serverUrl.isBlank() || token.isBlank() || deviceId.isBlank()) {
-                    _state.value = ScreenShareState(sharing = false, status = "error", error = "屏幕共享参数不完整")
+                    _state.value = ScreenShareState(sharing = false, status = "error", error = msgText(R.string.missing_screen_sharing_parameters))
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                startForegroundWithNotification("正在共享屏幕（仅观看）")
+                startForegroundWithNotification(msgText(R.string.sharing_screen_view_only))
                 startSharing(resultCode, resultData, serverUrl, token, deviceId, deviceName, prefCodec, shareAudio)
             }
         }
@@ -194,12 +192,10 @@ class ScreenShareService : Service() {
     }
 
     private fun startForegroundWithNotification(contentText: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
-            nm?.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "XDesk 屏幕共享", NotificationManager.IMPORTANCE_LOW)
-            )
-        }
+        val nm = getSystemService(NotificationManager::class.java)
+        nm?.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, msgText(R.string.xdesk_screen_sharing), NotificationManager.IMPORTANCE_LOW)
+        )
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -214,11 +210,11 @@ class ScreenShareService : Service() {
         )
         val notif = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.presence_video_online)
-            .setContentTitle("XDesk 正在共享本机屏幕")
+            .setContentTitle(msgText(R.string.xdesk_is_sharing_this_screen))
             .setContentText(contentText)
             .setOngoing(true)
             .setContentIntent(openIntent)
-            .addAction(0, "停止共享", stopIntent)
+            .addAction(0, msgText(R.string.stop_sharing), stopIntent)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -244,9 +240,7 @@ class ScreenShareService : Service() {
             setInteger(MediaFormat.KEY_BIT_RATE, if (mime == MediaFormat.MIMETYPE_VIDEO_AVC) 4_000_000 else 3_000_000)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                setInteger(MediaFormat.KEY_PRIORITY, 0)
-            }
+            setInteger(MediaFormat.KEY_PRIORITY, 0)
         }
         val codec = MediaCodec.createEncoderByType(mime)
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -353,7 +347,7 @@ class ScreenShareService : Service() {
 
             val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val mp = mgr.getMediaProjection(resultCode, resultData)
-                ?: throw IllegalStateException("系统未授予屏幕录制权限")
+                ?: throw IllegalStateException(msgText(R.string.screen_capture_permission_denied))
             projection = mp
             mp.registerCallback(
                 object : MediaProjection.Callback() {
@@ -414,7 +408,7 @@ class ScreenShareService : Service() {
                     override fun onViewerCount(count: Long) {
                         val n = count.toInt()
                         _state.value = _state.value.copy(viewerCount = n)
-                        val text = if (n > 0) "当前有 $n 位观看者 · ${activeCodecName.uppercase()}" else "共享中 · 等待连接观看"
+                        val text = if (n > 0) msgText(R.string.viewer_count_codec, n, activeCodecName.uppercase()) else msgText(R.string.sharing_waiting_for_viewers)
                         startForegroundWithNotification(text)
                     }
 
@@ -445,7 +439,7 @@ class ScreenShareService : Service() {
             _state.value = ScreenShareState(
                 sharing = false,
                 status = "error",
-                error = t.message ?: "启动屏幕共享失败",
+                error = t.message ?: msgText(R.string.could_not_start_screen_sharing),
             )
             stopSharing()
             stopSelf()

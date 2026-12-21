@@ -1,0 +1,122 @@
+// Run from web/ after npm run build. Requires Playwright with Chromium.
+import { APP_VERSION } from "../src/lib/product.ts";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { readdirSync, readFileSync } from "node:fs";
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+import { DEFAULT_PREFS } from "../src/lib/prefs.ts";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const assets = "../server/internal/webui/dist/assets/";
+const css = readFileSync(assets + readdirSync(assets).find(name => /^index-.*\.css$/.test(name)), "utf8");
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const vite = await createServer({
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+  optimizeDeps: { noDiscovery: true },
+  logLevel: "error",
+});
+const failures = [];
+let checks = 0;
+try {
+  const page = await browser.newPage({ reducedMotion: "reduce" });
+  await page.route("**/*", route => route.abort());
+  const load = path => vite.ssrLoadModule("/src/" + path);
+  const { AppShell } = await load("components/AppShell.tsx");
+  const { DEFAULT_HOST_CONFIG } = await load("lib/prefs.ts");
+  const { setLanguage } = await load("i18n/index.ts");
+  globalThis.document = { documentElement: {} };
+  globalThis.localStorage = { getItem: () => null };
+  const name = "EngineeringWorkstationAdministrator1234567";
+  const device = {
+    id: "work", name, group_name: name, os: "windows", online: true, allow_remote_control: true,
+    codecs: "h264,h265", resolution: "3840x2160", version: "0.4.0",
+  };
+  const props = {
+    theme: "system", health: { version: APP_VERSION, rttMs: 123 }, serverVersion: APP_VERSION,
+    prefs: DEFAULT_PREFS, config: DEFAULT_HOST_CONFIG, user: { id: 1, username: name, is_admin: true },
+    device, devices: [device], deviceName: name, deviceOs: "macOS", displays: [], connState: "connected", hostRunning: true,
+    perms: { supported: true, screen_recording: false, accessibility: false },
+    signStatus: { supported: true, has_cert: false, app_signed: false, can_sign_app: true, app_path: "/Applications/XDesk.app" },
+    adminCfg: null, publicHost: "", turnPublicPort: "3478", closeRegAfterSetup: true,
+    open: true, visible: true, touchMode: "trackpad", zoomScale: 2, initialTool: "files", connected: true,
+    entries: [{ name, path: name, size: 12345678, mod_time: 10000, is_dir: false }], currentPath: "/" + name,
+    queue: { tasks: [{ id: 1, state: "queued", source: {}, name, total: 200, bytes: 5 }], finished: () => false },
+  };
+  const tabs = {
+    DevicesPage: "devices", StreamInputPage: "stream-input", LocalHostPage: "local-host",
+    AuditLogsPage: "audit", AccountPage: "account",
+  };
+  const paths = [
+    ...Object.keys(tabs).map(tab => "pages/" + tab), "pages/LoginPage", "pages/WorkspacePage", "pages/HeadlessPage",
+    "components/auth/SetupNetworkStep", "components/host/MacPermissionsCard",
+    "components/CommandPalette", "components/TransferTray", "components/headless/FileBrowserPanel",
+    "components/stream/RemoteFileBrowser", "components/stream/StreamHudBar", "components/stream/TouchControlBar",
+  ];
+  for (const path of paths) {
+    const component = path.split("/").at(-1);
+    const View = (await load(path + ".tsx"))[component];
+    // Render the Windows driver and refresh controls during server-side layout checks.
+    if (component === "LocalHostPage") {
+      Object.defineProperty(globalThis.navigator, "userAgent", { configurable: true, value: "Windows NT 10.0" });
+    }
+    for (const mode of ["web", "desktop"]) {
+      if (mode === "web" && ["LocalHostPage", "MacPermissionsCard"].includes(component)) continue;
+      const data = { ...props, mode, activeTab: tabs[component] };
+      for (const lang of ["en-US", "zh-CN"]) {
+        setLanguage(lang);
+        const view = h(View, data);
+        const panel = component === "SetupNetworkStep" ? h("div", { className: "max-w-md mx-auto p-6" }, view) : view;
+        const html = renderToStaticMarkup(data.activeTab ? h(AppShell, data, view) : panel);
+        assert.ok(html, path);
+        if (component === "LocalHostPage") {
+          assert.match(html, /VirtualDrivers VDD/);
+          assert.match(html, /120 Hz/);
+        }
+        await page.setContent(`<!doctype html><html lang="${lang}"><style>${css}</style><body><div id="root">${html}</div></body></html>`);
+        if (lang === "en-US") {
+          const hints = await page.locator("[data-tip]").evaluateAll(elements =>
+            elements.map(el => [el.dataset.tip, el.dataset.tipKbd].join(" ")).join("\n"));
+          assert.doesNotMatch(hints, /\p{Script=Han}/u, path + " English tooltips");
+          assert.doesNotMatch((await page.locator("body").innerText()).replaceAll("简体中文", ""), /\p{Script=Han}/u, path);
+        }
+        const widths = mode === "desktop" ? [900, 1024, 1240] : [320, 360, 375, 390, 412, 480, 640, 768, 820, 1024, 1440];
+        for (const width of widths) {
+          await page.setViewportSize({ width, height: width < 640 ? 740 : 620 });
+          const overflow = await page.evaluate(() => {
+            const errors = [];
+            for (const button of document.querySelectorAll("button")) {
+              if (!button.getClientRects().length) continue;
+              const label = button.innerText.trim();
+              const iconOnly = (!label && button.querySelector("svg")) || /^[⌘↑↓⌫?]$/.test(label);
+              if (iconOnly && (!button.dataset.tip?.trim() || !button.getAttribute("aria-label")?.trim())) {
+                errors.push("Missing icon hint or label: " + button.outerHTML.slice(0, 160));
+              }
+            }
+            for (const el of document.querySelectorAll("body, body *")) {
+              if (!el.clientWidth || !el.innerText || el.matches("option, .sr-only")) continue;
+              // Dynamic names may be ellipsized. Navigation and touch tools intentionally scroll.
+              const clipped = el.scrollWidth > el.clientWidth + 2 &&
+                !el.matches(".truncate, .overflow-x-auto, [class*=line-clamp]") &&
+                getComputedStyle(el).overflowX !== "scroll";
+              const tall = el.matches("button, label, [role=tab]") && el.scrollHeight > el.clientHeight + 3;
+              if (clipped || tall) errors.push(el.tagName + " " + el.innerText.slice(0, 50));
+            }
+            return errors;
+          });
+          checks++;
+          if (overflow.length) failures.push({ component, mode, lang, width, overflow });
+        }
+      }
+    }
+    if (component === "LocalHostPage") delete globalThis.navigator.userAgent;
+  }
+} finally {
+  delete globalThis.document;
+  delete globalThis.localStorage;
+  await vite.close();
+  await browser.close();
+}
+assert.deepEqual(failures, []);
+console.log(`Passed ${checks} layout checks.`);

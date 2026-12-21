@@ -1,0 +1,56 @@
+import { locale, tr } from "../i18n/index.ts";
+import { type ClientMode, invokeTauriStrict } from "./platform.ts";
+
+export function displayLabel(display: RemoteDisplay): string {
+  return locale() === "en-US" && display.name_en ? display.name_en : display.name;
+}
+
+export interface RemoteDisplay {
+  name_en?: string;
+  id: number;
+  name: string;
+  width: number;
+  height: number;
+  refresh_rate: number;
+  is_main: boolean;
+  is_virtual: boolean;
+}
+
+type DeviceTarget = { id: string; name: string };
+interface StreamOptions {
+  display?: number;
+  extend?: boolean;
+  secondary?: boolean;
+  screenIndex?: number;
+}
+
+export function streamOptions(): StreamOptions {
+  const injected = (window as Window & { __XDESK_STREAM_OPTIONS__?: StreamOptions }).__XDESK_STREAM_OPTIONS__;
+  if (injected) return injected;
+  const params = new URLSearchParams(location.search);
+  return {
+    display: Number(params.get("display")) || undefined,
+    extend: params.get("extend") === "1",
+    secondary: params.get("secondary") === "1",
+  };
+}
+
+export function streamUrl(device: DeviceTarget, options: StreamOptions) {
+  const url = new URL(location.pathname, location.origin);
+  url.searchParams.set("stream", device.id);
+  if (options.display != null) url.searchParams.set("display", String(options.display));
+  if (options.extend) url.searchParams.set("extend", "1");
+  if (options.secondary) url.searchParams.set("secondary", "1");
+  return url.href;
+}
+
+export async function openDisplayWindow(mode: ClientMode, device: DeviceTarget, options: StreamOptions) {
+  if (mode === "desktop") {
+    await invokeTauriStrict("open_stream_window", {
+      deviceId: device.id, deviceName: device.name, displayId: options.display,
+      screenIndex: options.screenIndex, extend: options.extend, secondary: options.secondary,
+    });
+  } else if (!window.open(streamUrl(device, options), "_blank")) {
+    throw new Error(tr("allowPopups"));
+  }
+}

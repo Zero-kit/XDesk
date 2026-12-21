@@ -15,8 +15,8 @@ func localShortcuts() []fmShortcut {
 	var out []fmShortcut
 	home, _ := os.UserHomeDir()
 	if home != "" {
-		out = append(out, fmShortcut{Label: "主目录", Path: home})
-		for _, pair := range [][2]string{{"桌面", "Desktop"}, {"下载", "Downloads"}, {"文档", "Documents"}} {
+		out = append(out, fmShortcut{Label: Localized("主目录", "Home"), Path: home})
+		for _, pair := range [][2]string{{Localized("桌面", "Desktop"), "Desktop"}, {Localized("下载", "Download"), "Downloads"}, {Localized("文档", "Documents"), "Documents"}} {
 			p := filepath.Join(home, pair[1])
 			if info, err := os.Stat(p); err == nil && info.IsDir() {
 				out = append(out, fmShortcut{Label: pair[0], Path: p})
@@ -24,9 +24,9 @@ func localShortcuts() []fmShortcut {
 		}
 	}
 	if runtime.GOOS == "windows" {
-		out = append(out, fmShortcut{Label: "此电脑", Path: "/"})
+		out = append(out, fmShortcut{Label: Localized("此电脑", "This PC"), Path: "/"})
 	} else {
-		out = append(out, fmShortcut{Label: "根目录", Path: "/"})
+		out = append(out, fmShortcut{Label: Localized("根目录", "Root"), Path: "/"})
 	}
 	return out
 }
@@ -126,13 +126,13 @@ func (fm *FileManager) handleLocalMkdir(w http.ResponseWriter, r *http.Request) 
 		Name string `json:"name"`
 	}
 	if json.NewDecoder(r.Body).Decode(&req) != nil {
-		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: "参数错误"})
+		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: Localized("参数错误", "Invalid arguments")})
 		return
 	}
 	name := sanitizeFMFilename(req.Name)
 	dir := strings.TrimSpace(req.Dir)
 	if dir == "" || name == "" {
-		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: "文件夹名称或路径无效"})
+		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: Localized("文件夹名称或路径无效", "Invalid folder name or path")})
 		return
 	}
 	target := filepath.Join(filepath.Clean(dir), name)
@@ -152,12 +152,12 @@ func (fm *FileManager) handleLocalDelete(w http.ResponseWriter, r *http.Request)
 		Path string `json:"path"`
 	}
 	if json.NewDecoder(r.Body).Decode(&req) != nil {
-		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: "参数错误"})
+		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: Localized("参数错误", "Invalid arguments")})
 		return
 	}
 	clean := filepath.Clean(strings.TrimSpace(req.Path))
 	if clean == "" || clean == "." || clean == "/" || clean == "\\" || (len(clean) <= 3 && strings.HasSuffix(clean, ":\\")) {
-		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: "不允许删除根目录"})
+		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: Localized("不允许删除根目录", "Cannot delete the root directory")})
 		return
 	}
 	if err := os.RemoveAll(clean); err != nil {
@@ -177,13 +177,13 @@ func (fm *FileManager) handleLocalRename(w http.ResponseWriter, r *http.Request)
 		NewName string `json:"new_name"`
 	}
 	if json.NewDecoder(r.Body).Decode(&req) != nil {
-		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: "参数错误"})
+		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: Localized("参数错误", "Invalid arguments")})
 		return
 	}
 	clean := filepath.Clean(strings.TrimSpace(req.Path))
 	newName := sanitizeFMFilename(req.NewName)
 	if clean == "" || newName == "" {
-		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: "名称或路径无效"})
+		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: Localized("名称或路径无效", "Invalid name or path")})
 		return
 	}
 	dst := filepath.Join(filepath.Dir(clean), newName)

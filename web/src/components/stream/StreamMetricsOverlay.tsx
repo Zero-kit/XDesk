@@ -1,8 +1,51 @@
+import { tr } from "../../i18n/index.ts";
+import { useRef, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { getServerBaseUrl } from "../../lib/platform";
 import { ControllerPreferences, SmartMouseMode } from "../../lib/prefs";
 
-export interface StreamTelemetryStats {
+function useMetricsPanel() {
+  const [compact, setCompact] = useState(() => localStorage.getItem("xdesk.metrics.mode") !== "full");
+  const [corner, setCorner] = useState(() => localStorage.getItem("xdesk.metrics.corner") || "bottom-left");
+  const panel = useRef<HTMLElement>(null);
+  const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const handle = {
+    onPointerDown(e: React.PointerEvent<HTMLButtonElement>) {
+      if (!e.isPrimary || e.button !== 0) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      drag.current = { x: e.clientX, y: e.clientY, moved: false };
+    },
+    onPointerMove(e: React.PointerEvent<HTMLButtonElement>) {
+      const start = drag.current;
+      if (!start || !panel.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+      const dx = e.clientX - start.x,
+        dy = e.clientY - start.y;
+      if (Math.hypot(dx, dy) < 5 && !start.moved) return;
+      start.moved = true;
+      panel.current.style.transform = `translate(${dx}px,${dy}px)`;
+    },
+    onPointerUp(e: React.PointerEvent<HTMLButtonElement>) {
+      if (panel.current) panel.current.style.transform = "";
+      if (!drag.current?.moved) return;
+      const next =
+        (e.clientY < window.innerHeight / 2 ? "top" : "bottom") +
+        (e.clientX < window.innerWidth / 2 ? "-left" : "-right");
+      setCorner(next);
+      localStorage.setItem("xdesk.metrics.corner", next);
+    },
+    onPointerCancel() {
+      drag.current = null;
+      if (panel.current) panel.current.style.transform = "";
+    },
+    onClick(e: React.MouseEvent<HTMLButtonElement>) {
+      if (e.detail && drag.current?.moved) return;
+      setCompact(!compact);
+      localStorage.setItem("xdesk.metrics.mode", compact ? "full" : "compact");
+    },
+  };
+  return { compact, panel, corner, handle };
+}
+interface StreamTelemetryStats {
   rttMs: number | null;
   fps: number | null;
   videoKbps: number | null;
@@ -35,7 +78,7 @@ interface StreamMetricsOverlayProps {
 }
 
 function formatBitrate(kbps: number | null): string {
-  if (kbps === null || kbps <= 0) return "—";
+  if (kbps === null || kbps < 0) return "—";
   if (kbps >= 1000) return `${(kbps / 1000).toFixed(1)} Mbps`;
   return `${kbps.toFixed(0)} kbps`;
 }
@@ -60,25 +103,22 @@ export function StreamMetricsOverlay({
   videoWidth,
   videoHeight,
 }: StreamMetricsOverlayProps) {
-
+  const { compact, panel, corner, handle } = useMetricsPanel();
   const rtt = stats.rttMs ?? 0;
   const loss = stats.packetLoss ?? 0;
-  const dotColor =
-    rtt >= 180 || loss >= 5
-      ? "bg-error"
-      : rtt >= 80 || loss >= 1
-        ? "bg-warning"
-        : "bg-online";
+  const dotColor = rtt >= 180 || loss >= 5 ? "bg-error"
+    : rtt >= 80 || loss >= 1 ? "bg-warning"
+    : stats.rttMs == null ? "bg-light-muted-text dark:bg-dark-muted-text" : "bg-online";
 
   const modeLabel =
     transportMode === "ws-relay"
-      ? "WS 中转"
+      ? tr("wsRelay")
       : stats.routeType === "lan"
-        ? "局域网直连"
+        ? tr("directLan")
         : stats.routeType === "p2p"
-          ? "P2P 直连"
+          ? tr("directP2p")
           : stats.routeType === "turn"
-            ? "TURN 中继"
+            ? tr("turnRelay")
             : "WebRTC";
 
   const codecLabel = stats.codec ? stats.codec.toUpperCase() : "—";
@@ -109,12 +149,12 @@ export function StreamMetricsOverlay({
   const connectedEndpoint = transportMode === "ws-relay" ? relayHost : stats.remoteIP || "";
   const endpointLabel =
     transportMode === "ws-relay"
-      ? "中转节点"
+      ? tr("relayNode")
       : stats.routeType === "turn"
-        ? "TURN 节点"
+        ? tr("turnNode")
         : stats.routeType === "lan"
-          ? "远端内网 IP"
-          : "远端公网 IP";
+          ? tr("remoteLanIp")
+          : tr("remotePublicIp");
 
   // Build 30s FPS sparkline SVG paths
   const maxFps = Math.max(60, fpsCap, ...fpsHistory);
@@ -133,164 +173,185 @@ export function StreamMetricsOverlay({
   }
 
   return (
-    <footer className="relative z-20 p-3.5 flex items-end justify-between gap-3 pointer-events-none">
-      <div
-        className="pointer-events-auto w-[326px] max-w-[calc(100vw-28px)] bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md shadow-lg border border-light-border dark:border-dark-border rounded-[10px] overflow-hidden animate-panel-enter"
-        onClick={(e) => e.stopPropagation()}
-        onMouseDown={(e) => e.stopPropagation()}
-        onMouseUp={(e) => e.stopPropagation()}
-        onMouseMove={(e) => e.stopPropagation()}
-      >
-        {/* Header Row (32px) — aligned with Windows/macOS/Linux native HUD */}
-        <div className="h-8 px-3 border-b border-light-border dark:border-dark-border flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className={`w-[7px] h-[7px] rounded-full shrink-0 ${dotColor}`} />
-            <span className="text-[12px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
-              性能监控
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="px-1.5 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/35 dark:text-online text-[10px] font-medium leading-none">
-              {modeLabel}
-            </span>
-            <span className="px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface font-mono text-[10px] font-semibold leading-none">
-              {codecLabel}
-            </span>
-          </div>
-        </div>
-
-        {/* 2x3 Structured Metric Grid */}
-        <div className="px-3 pt-2.5 pb-2 grid grid-cols-3 gap-x-2 gap-y-2 tabular-nums">
-          <div className="min-w-0">
-            <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">实时帧率</div>
-            <div className="font-mono text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
-              {stats.fps !== null ? `${stats.fps} FPS` : "—"}
-            </div>
-          </div>
-          <div className="min-w-0">
-            <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">网络延迟</div>
-            <div className={`font-mono text-[13px] font-semibold truncate ${rttColor}`}>
-              {stats.rttMs !== null ? `${stats.rttMs} ms` : "—"}
-            </div>
-          </div>
-          <div className="min-w-0">
-            <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">实时码率</div>
-            <div className="font-mono text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
-              {formatBitrate(stats.videoKbps)}
-            </div>
-          </div>
-          <div className="min-w-0">
-            <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">画面分辨率</div>
-            <div className="font-mono text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
-              {videoWidth > 0 && videoHeight > 0 ? `${videoWidth}×${videoHeight}` : "—"}
-            </div>
-          </div>
-          <div className="min-w-0">
-            <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">视频丢包</div>
-            <div className={`font-mono text-[13px] font-semibold truncate ${lossColor}`}>
-              {stats.packetLoss != null ? `${stats.packetLoss.toFixed(1)}%` : "0.0%"}
-            </div>
-          </div>
-          <div className="min-w-0">
-            <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">远端音频</div>
-            <div
-              className={`font-mono text-[13px] font-semibold truncate ${
-                audioOn && !rates.audioFailed
-                  ? "text-emerald-text dark:text-online"
-                  : "text-light-muted-text dark:text-dark-muted-text"
-              }`}
-            >
-              {audioOn ? (rates.audioFailed ? "不可用" : "开启") : "静音"}
-            </div>
-          </div>
-        </div>
-
-        {/* 30s Live FPS Sparkline */}
-        <div className="mx-3 mb-2 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border px-2 py-1.5">
-          <div className="flex items-center justify-between text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text mb-1">
-            <span>FPS 趋势 (30s)</span>
-            <span className="font-mono tabular-nums">上限 {fpsCap}</span>
-          </div>
-          <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-[30px] block overflow-visible">
-            {areaPath && (
-              <path
-                d={areaPath}
-                className="fill-emerald-500/15 dark:fill-emerald-400/15"
-              />
-            )}
-            {linePath && (
-              <path
-                d={linePath}
-                fill="none"
-                strokeWidth="1.6"
-                strokeLinejoin="round"
-                strokeLinecap="round"
-                className="stroke-emerald-600 dark:stroke-emerald-400"
-              />
-            )}
-          </svg>
-        </div>
-
-        {/* Collapsible WebRTC Debug Details */}
-        {expanded && (
-          <div className="mx-3 mb-2 pt-2 border-t border-light-border dark:border-dark-border font-mono text-[11px] text-light-on-surface dark:text-dark-on-surface tabular-nums grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 [&>span:nth-child(even)]:text-right">
-            {connectedEndpoint && (
-              <>
-                <span className="text-light-muted-text dark:text-dark-muted-text">{endpointLabel}</span>
-                <span className="truncate">{connectedEndpoint}</span>
-              </>
-            )}
-            <span className="text-light-muted-text dark:text-dark-muted-text">累计流量</span>
-            <span>{(mediaBytes / 1048576).toFixed(2)} MiB</span>
-            <span className="text-light-muted-text dark:text-dark-muted-text">采集 / 发送</span>
-            <span>
-              {rates.capture !== undefined ? `${rates.capture}` : "—"} /{" "}
-              {rates.send !== undefined ? `${rates.send}` : "—"} FPS
-            </span>
-            <span className="text-light-muted-text dark:text-dark-muted-text">音频码率</span>
-            <span>
-              {audioOn
-                ? stats.audioKbps != null
-                  ? `${stats.audioKbps.toFixed(1)} kbps`
-                  : "—"
-                : "静音"}
-            </span>
-            {hostPipeline && (
-              <>
-                <span className="text-light-muted-text dark:text-dark-muted-text">编码管线</span>
-                <span className="truncate">{hostPipeline}</span>
-              </>
-            )}
-            <span className="text-light-muted-text dark:text-dark-muted-text">自适应码率</span>
-            <span>
-              {!abrEnabled
-                ? "关闭"
-                : appliedQuality && appliedQuality !== ceilingQuality
-                  ? `已降档 (${appliedQuality === "eco" ? "省流" : "均衡"})`
-                  : "开启"}
-            </span>
-            <span className="text-light-muted-text dark:text-dark-muted-text">智能鼠标</span>
-            <span>
-              {smartMouse === "absolute"
-                ? "绝对指针"
-                : smartMouse === "relative" || remoteCursorLocked
-                  ? pointerLocked
-                    ? "3D 锁定"
-                    : "3D 锁定 (点击画面生效)"
-                  : "菜单自由态"}
-            </span>
-          </div>
-        )}
-
+    <footer
+      ref={panel}
+      className={`absolute z-[19] cursor-default text-light-on-surface dark:text-dark-on-surface
+        ${corner.startsWith("top") ? "top-10" : "bottom-3.5"}
+        ${corner.endsWith("right") ? "right-3.5" : "left-3.5"}`}
+      onClick={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      onMouseUp={(e) => e.stopPropagation()}
+      onMouseMove={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchMove={(e) => e.stopPropagation()}
+      onTouchEnd={(e) => e.stopPropagation()}
+    >
+      {compact ? (
         <button
           type="button"
-          onClick={onToggleExpanded}
-          className="w-full h-6 px-3 border-t border-light-border dark:border-dark-border bg-light-surface-subtle/60 dark:bg-dark-surface-subtle/60 hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text flex items-center justify-between transition-colors"
+          {...handle}
+          aria-expanded={false}
+          data-tip={tr("expandMetricsHint")}
+          className="touch-none cursor-grab active:cursor-grabbing flex items-center gap-2 flex-wrap max-w-[calc(100vw-28px)] rounded-full px-3 py-2 bg-dark-background/85 text-white shadow-sm text-xs tabular-nums whitespace-nowrap"
         >
-          <span>{expanded ? "收起详细调试信息" : "展开详细调试信息"}</span>
-          {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
+          <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
+          <span>{stats.fps ?? "—"} FPS</span>
+          <span className={rtt >= 180 ? "text-red-300" : rtt >= 80 ? "text-amber-300" : ""}>
+            {stats.rttMs ?? "—"} ms
+          </span>
+          <span>{formatBitrate(stats.videoKbps)}</span>
+          <span className="truncate text-zinc-300">{modeLabel.split(" ")[0]}</span>
         </button>
-      </div>
+      ) : (
+        <div className="w-[326px] max-w-[calc(100vw-28px)] max-h-[calc(100dvh-56px)] bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md shadow-lg border border-light-border dark:border-dark-border rounded-md overflow-y-auto animate-panel-enter">
+          <button
+            type="button"
+            {...handle}
+            aria-expanded={true}
+            data-tip={tr("collapseMetricsHint")}
+            className="w-full touch-none cursor-grab active:cursor-grabbing h-8 px-3 border-b border-light-border dark:border-dark-border flex items-center justify-between gap-2"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <span className={`w-[7px] h-[7px] rounded-full shrink-0 ${dotColor}`} />
+              <span className="text-[12px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+                {tr("performanceMonitor")}
+              </span>
+            </span>
+            <span className="flex items-center gap-1.5 shrink-0">
+              <span className="px-1.5 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/35 dark:text-online text-[10px] font-medium leading-none">
+                {modeLabel}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface font-mono text-[10px] font-semibold leading-none">
+                {codecLabel}
+              </span>
+            </span>
+            <ChevronDown className="w-3 h-3 shrink-0" />
+          </button>
+
+          {/* 2x3 Structured Metric Grid */}
+          <div className="px-3 pt-2.5 pb-2 grid grid-cols-3 gap-x-2 gap-y-2 tabular-nums">
+            <div className="min-w-0">
+              <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">{tr("currentFps")}</div>
+              <div className="font-mono text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+                {stats.fps !== null ? `${stats.fps} FPS` : "—"}
+              </div>
+            </div>
+            <div className="min-w-0">
+              <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">{tr("latency")}</div>
+              <div className={`font-mono text-[13px] font-semibold truncate ${rttColor}`}>
+                {stats.rttMs !== null ? `${stats.rttMs} ms` : "—"}
+              </div>
+            </div>
+            <div className="min-w-0">
+              <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">{tr("bitrate")}</div>
+              <div className="font-mono text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+                {formatBitrate(stats.videoKbps)}
+              </div>
+            </div>
+            <div className="min-w-0">
+              <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">{tr("resolution")}</div>
+              <div className="font-mono text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+                {videoWidth > 0 && videoHeight > 0 ? `${videoWidth}×${videoHeight}` : "—"}
+              </div>
+            </div>
+            <div className="min-w-0">
+              <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">{tr("videoLoss")}</div>
+              <div className={`font-mono text-[13px] font-semibold truncate ${lossColor}`}>
+                {stats.packetLoss != null ? `${stats.packetLoss.toFixed(1)}%` : "—"}
+              </div>
+            </div>
+            <div className="min-w-0">
+              <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">{tr("remoteAudio")}</div>
+              <div
+                className={`font-mono text-[13px] font-semibold truncate ${
+                  audioOn && !rates.audioFailed
+                    ? "text-emerald-text dark:text-online"
+                    : "text-light-muted-text dark:text-dark-muted-text"
+                }`}
+              >
+                {audioOn ? (rates.audioFailed ? tr("unavailable") : tr("on")) : tr("muted")}
+              </div>
+            </div>
+          </div>
+
+          {/* 30s Live FPS Sparkline */}
+          <div className="mx-3 mb-2 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border px-2 py-1.5">
+            <div className="flex items-center justify-between text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text mb-1">
+              <span>{tr("fpsTrend30s")}</span>
+              <span className="font-mono tabular-nums">{tr("limitLabel")} {fpsCap}</span>
+            </div>
+            <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-[30px] block overflow-visible">
+              {areaPath && <path d={areaPath} className="fill-emerald-500/15 dark:fill-emerald-400/15" />}
+              {linePath && (
+                <path
+                  d={linePath}
+                  fill="none"
+                  strokeWidth="1.6"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  className="stroke-emerald-600 dark:stroke-emerald-400"
+                />
+              )}
+            </svg>
+          </div>
+
+          {/* Collapsible WebRTC Debug Details */}
+          {expanded && (
+            <div className="mx-3 mb-2 pt-2 border-t border-light-border dark:border-dark-border font-mono text-[11px] text-light-on-surface dark:text-dark-on-surface tabular-nums grid grid-cols-[auto_minmax(0,1fr)] [&>span]:min-w-0 [&>span]:break-all gap-x-4 gap-y-1 [&>span:nth-child(even)]:text-right">
+              {connectedEndpoint && (
+                <>
+                  <span className="text-light-muted-text dark:text-dark-muted-text">{endpointLabel}</span>
+                  <span className="truncate" data-tip={connectedEndpoint} data-tip-truncate>{connectedEndpoint}</span>
+                </>
+              )}
+              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("totalTraffic")}</span>
+              <span>{(mediaBytes / 1048576).toFixed(2)} MiB</span>
+              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("captureSend")}</span>
+              <span>
+                {rates.capture !== undefined ? `${rates.capture}` : "—"} /{" "}
+                {rates.send !== undefined ? `${rates.send}` : "—"} FPS
+              </span>
+              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("audioBitrate")}</span>
+              <span>{audioOn ? (stats.audioKbps != null ? `${stats.audioKbps.toFixed(1)} kbps` : "—") : tr("muted")}</span>
+              {hostPipeline && (
+                <>
+                  <span className="text-light-muted-text dark:text-dark-muted-text">{tr("encodingPipeline")}</span>
+                  <span className="select-text">{hostPipeline}</span>
+                </>
+              )}
+              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("adaptiveBitrate")}</span>
+              <span>
+                {!abrEnabled
+                  ? tr("off")
+                  : appliedQuality && appliedQuality !== ceilingQuality
+                    ? tr("reduced", appliedQuality === "eco" ? tr("dataSaver") : tr("balanced"))
+                    : tr("on")}
+              </span>
+              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("smartMouse")}</span>
+              <span>
+                {smartMouse === "absolute"
+                  ? tr("absolutePointer")
+                  : smartMouse === "relative" || remoteCursorLocked
+                    ? pointerLocked
+                      ? tr("label3dLock")
+                      : tr("label3dLockClickToActivate")
+                    : tr("freePointerInMenus")}
+              </span>
+            </div>
+          )}
+
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={onToggleExpanded}
+            className="w-full h-6 px-3 border-t border-light-border dark:border-dark-border bg-light-surface-subtle/60 dark:bg-dark-surface-subtle/60 hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text flex items-center justify-between transition-colors"
+          >
+            <span>{expanded ? tr("hideDebugDetails") : tr("showDebugDetails")}</span>
+            {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
+          </button>
+        </div>
+      )}
     </footer>
   );
 }

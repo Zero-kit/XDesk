@@ -1,11 +1,11 @@
 use crate::host_manager::HostProcessManager;
+#[cfg(not(target_os = "macos"))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
     Manager,
 };
-#[cfg(not(target_os = "macos"))]
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 
 pub fn show_main_window(app: &tauri::AppHandle) {
     #[cfg(target_os = "macos")]
@@ -18,13 +18,28 @@ pub fn show_main_window(app: &tauri::AppHandle) {
 }
 
 pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, "show", "显示 XDesk", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "退出 XDesk", true, None::<&str>)?;
+    let show_item = MenuItem::with_id(
+        app,
+        "show",
+        crate::i18n::text("显示 XDesk", "Show XDesk"),
+        true,
+        None::<&str>,
+    )?;
+    let quit_item = MenuItem::with_id(
+        app,
+        "quit",
+        crate::i18n::text("退出 XDesk", "Quit XDesk"),
+        true,
+        None::<&str>,
+    )?;
     let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
 
-    let mut tray = TrayIconBuilder::new()
+    let mut tray = TrayIconBuilder::with_id("xdesk")
         .menu(&menu)
-        .tooltip("XDesk — 低延迟远程桌面与被控服务");
+        .tooltip(crate::i18n::text(
+            "XDesk — 低延迟远程桌面与被控服务",
+            "XDesk — Low-latency remote desktop and host",
+        ));
     #[cfg(not(target_os = "macos"))]
     {
         tray = tray
@@ -54,5 +69,38 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         _ => {}
     })
     .build(app)?;
+    app.manage(TrayItems {
+        show: show_item,
+        quit: quit_item,
+    });
+    Ok(())
+}
+
+struct TrayItems {
+    show: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
+}
+
+#[tauri::command]
+pub fn set_language(window: tauri::WebviewWindow, language: String) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("main_window_required".into());
+    }
+    crate::i18n::set_locale(&language)?;
+    let items = window.state::<TrayItems>();
+    items
+        .show
+        .set_text(crate::i18n::text("显示 XDesk", "Show XDesk"))
+        .map_err(|e| e.to_string())?;
+    items
+        .quit
+        .set_text(crate::i18n::text("退出 XDesk", "Quit XDesk"))
+        .map_err(|e| e.to_string())?;
+    if let Some(tray) = window.app_handle().tray_by_id("xdesk") {
+        let _ = tray.set_tooltip(Some(crate::i18n::text(
+            "XDesk — 低延迟远程桌面与被控服务",
+            "XDesk — Low-latency remote desktop and host",
+        )));
+    }
     Ok(())
 }

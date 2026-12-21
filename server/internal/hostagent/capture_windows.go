@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"xdesk/server/internal/product"
 )
 
 var (
@@ -239,7 +241,7 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		fps = 144
 	}
 	if bitrateKbps <= 0 {
-		bitrateKbps = 8000
+		bitrateKbps = product.CaptureBitrateKbps
 	}
 
 	only := nativeWindowsCapture()

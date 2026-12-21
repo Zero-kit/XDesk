@@ -1,0 +1,286 @@
+//go:build windows
+
+package hostagent
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+var (
+	procCreatePseudoConsole           = kernel32Svc.NewProc("CreatePseudoConsole")
+	procResizePseudoConsole           = kernel32Svc.NewProc("ResizePseudoConsole")
+	procClosePseudoConsole            = kernel32Svc.NewProc("ClosePseudoConsole")
+	procInitializeProcThreadAttrList  = kernel32Svc.NewProc("InitializeProcThreadAttributeList")
+	procUpdateProcThreadAttribute     = kernel32Svc.NewProc("UpdateProcThreadAttribute")
+	procDeleteProcThreadAttributeList = kernel32Svc.NewProc("DeleteProcThreadAttributeList")
+)
+
+const (
+	procThreadAttributePseudoConsole = 0x00020016
+	extendedStartupInfoPresent       = 0x00080000
+)
+
+type startupInfoEx struct {
+	StartupInfo   windows.StartupInfo
+	AttributeList unsafe.Pointer
+}
+
+type winConPTY struct {
+	hpc     windows.Handle
+	inWrite *os.File
+	outRead *os.File
+	process windows.Handle
+	done    chan struct{}
+	shell   string
+	mu      sync.Mutex
+	closed  bool
+
+	exitCode int
+}
+
+func packCoord(cols, rows int) uintptr {
+	return uintptr(uint32(uint16(rows))<<16 | uint32(uint16(cols)))
+}
+
+// A service must never pass its own token or environment to an interactive shell.
+func shellUserToken() (windows.Token, error) {
+	var token windows.Token
+	if serviceWorkerMode.Load() {
+		sid, _, _ := procWTSGetActiveConsole.Call()
+		if uint32(sid) == 0xffffffff {
+			return 0, errors.New("no_console_user")
+		}
+		if err := windows.WTSQueryUserToken(uint32(sid), &token); err != nil {
+			return 0, fmt.Errorf("console user: %w", err)
+		}
+	} else if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE|windows.TOKEN_ASSIGN_PRIMARY, &token); err != nil {
+		return 0, err
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		var elevated, n uint32
+		if err := windows.GetTokenInformation(token, windows.TokenElevation, (*byte)(unsafe.Pointer(&elevated)), 4, &n); err != nil {
+			token.Close()
+			return 0, err
+		}
+		if elevated == 0 {
+			user, err := token.GetTokenUser()
+			if err == nil && !user.User.Sid.IsWellKnown(windows.WinLocalSystemSid) && !user.User.Sid.IsWellKnown(windows.WinLocalServiceSid) && !user.User.Sid.IsWellKnown(windows.WinNetworkServiceSid) {
+				return token, nil
+			}
+			break
+		}
+		if attempt == 1 {
+			break
+		}
+		limited, err := token.GetLinkedToken()
+		if err != nil {
+			break
+		}
+		token.Close()
+		token = limited
+	}
+	token.Close()
+	return 0, errors.New("terminal_token")
+}
+
+func startLocalPTY(cols, rows int) (ptyHandle, error) {
+	if procCreatePseudoConsole.Find() != nil {
+		return nil, errors.New("conpty_required")
+	}
+
+	token, err := shellUserToken()
+	if err != nil {
+		return nil, err
+	}
+	defer token.Close()
+	workDir, err := token.GetUserProfileDirectory()
+	if err != nil {
+		return nil, err
+	}
+	workDirPtr, err := syscall.UTF16PtrFromString(workDir)
+	if err != nil {
+		return nil, err
+	}
+	var env *uint16
+	if err = windows.CreateEnvironmentBlock(&env, token, false); err != nil {
+		return nil, err
+	}
+	defer windows.DestroyEnvironmentBlock(env)
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		return nil, err
+	}
+	shellPath := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
+	if _, err := os.Stat(shellPath); err != nil {
+		shellPath = filepath.Join(system, "cmd.exe")
+	}
+	app, err := syscall.UTF16PtrFromString(shellPath)
+	if err != nil {
+		return nil, err
+	}
+	cmdLine, err := syscall.UTF16PtrFromString(quoteWinArg(shellPath))
+	if err != nil {
+		return nil, err
+	}
+
+	var inRead, inWrite windows.Handle
+	if err := windows.CreatePipe(&inRead, &inWrite, nil, 0); err != nil {
+		return nil, fmt.Errorf("CreatePipe in: %w", err)
+	}
+	var outRead, outWrite windows.Handle
+	if err := windows.CreatePipe(&outRead, &outWrite, nil, 0); err != nil {
+		_ = windows.CloseHandle(inRead)
+		_ = windows.CloseHandle(inWrite)
+		return nil, fmt.Errorf("CreatePipe out: %w", err)
+	}
+
+	var hpc windows.Handle
+	hr, _, _ := procCreatePseudoConsole.Call(
+		packCoord(cols, rows),
+		uintptr(inRead),
+		uintptr(outWrite),
+		0,
+		uintptr(unsafe.Pointer(&hpc)),
+	)
+	// ConPTY duplicates the pipe ends it needs; close our copies of the child-facing ends.
+	_ = windows.CloseHandle(inRead)
+	_ = windows.CloseHandle(outWrite)
+	if hr != 0 {
+		_ = windows.CloseHandle(inWrite)
+		_ = windows.CloseHandle(outRead)
+		return nil, fmt.Errorf("CreatePseudoConsole failed: 0x%x", hr)
+	}
+
+	var attrListSize uintptr
+	_, _, _ = procInitializeProcThreadAttrList.Call(0, 1, 0, uintptr(unsafe.Pointer(&attrListSize)))
+	if attrListSize == 0 {
+		attrListSize = 64
+	}
+	attrBuf := make([]byte, attrListSize)
+	attrPtr := unsafe.Pointer(&attrBuf[0])
+	r, _, callErr := procInitializeProcThreadAttrList.Call(uintptr(attrPtr), 1, 0, uintptr(unsafe.Pointer(&attrListSize)))
+	if r == 0 {
+		procClosePseudoConsole.Call(uintptr(hpc))
+		_ = windows.CloseHandle(inWrite)
+		_ = windows.CloseHandle(outRead)
+		return nil, fmt.Errorf("InitializeProcThreadAttributeList: %w", callErr)
+	}
+	defer procDeleteProcThreadAttributeList.Call(uintptr(attrPtr))
+
+	r, _, callErr = procUpdateProcThreadAttribute.Call(
+		uintptr(attrPtr),
+		0,
+		procThreadAttributePseudoConsole,
+		uintptr(hpc),
+		unsafe.Sizeof(hpc),
+		0,
+		0,
+	)
+	if r == 0 {
+		procClosePseudoConsole.Call(uintptr(hpc))
+		_ = windows.CloseHandle(inWrite)
+		_ = windows.CloseHandle(outRead)
+		return nil, fmt.Errorf("UpdateProcThreadAttribute: %w", callErr)
+	}
+
+	var siEx startupInfoEx
+	siEx.StartupInfo.Cb = uint32(unsafe.Sizeof(siEx))
+	siEx.AttributeList = attrPtr
+
+	var pi windows.ProcessInformation
+	err = windows.CreateProcessAsUser(
+		token, app,
+		cmdLine,
+		nil,
+		nil,
+		false,
+		extendedStartupInfoPresent|windows.CREATE_UNICODE_ENVIRONMENT,
+		env,
+		workDirPtr,
+		&siEx.StartupInfo,
+		&pi,
+	)
+	if err != nil {
+		procClosePseudoConsole.Call(uintptr(hpc))
+		_ = windows.CloseHandle(inWrite)
+		_ = windows.CloseHandle(outRead)
+		return nil, fmt.Errorf("CreateProcess(%s): %w", shellPath, err)
+	}
+
+	_ = windows.CloseHandle(pi.Thread)
+	p := &winConPTY{
+		hpc:     hpc,
+		inWrite: os.NewFile(uintptr(inWrite), "conpty-in"),
+		outRead: os.NewFile(uintptr(outRead), "conpty-out"),
+		process: pi.Process,
+		done:    make(chan struct{}),
+		shell:   shellPath,
+	}
+	go p.reap()
+	return p, nil
+}
+
+func (p *winConPTY) Read(b []byte) (int, error) {
+	return p.outRead.Read(b)
+}
+
+func (p *winConPTY) Write(b []byte) (int, error) {
+	return p.inWrite.Write(b)
+}
+
+func (p *winConPTY) Resize(cols, rows int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return errors.New("pty closed")
+	}
+	hr, _, _ := procResizePseudoConsole.Call(uintptr(p.hpc), packCoord(cols, rows))
+	if hr != 0 {
+		return fmt.Errorf("ResizePseudoConsole: 0x%x", hr)
+	}
+	return nil
+}
+
+func (p *winConPTY) Shell() string {
+	return p.shell
+}
+
+// One waiter owns both process and console handles. The output reader stays
+// alive while ClosePseudoConsole drains the final bytes of a normal exit.
+func (p *winConPTY) reap() {
+	defer close(p.done)
+	_, _ = windows.WaitForSingleObject(p.process, windows.INFINITE)
+	var code uint32
+	p.exitCode = -1
+	if windows.GetExitCodeProcess(p.process, &code) == nil {
+		p.exitCode = int(code)
+	}
+	p.mu.Lock()
+	p.closed = true
+	_ = windows.CloseHandle(p.process)
+	p.mu.Unlock()
+	procClosePseudoConsole.Call(uintptr(p.hpc))
+	_ = p.inWrite.Close()
+}
+
+func (p *winConPTY) Wait() int { <-p.done; return p.exitCode }
+
+func (p *winConPTY) Close() error {
+	p.mu.Lock()
+	if !p.closed {
+		p.closed = true
+		_ = windows.TerminateProcess(p.process, 0)
+	}
+	p.mu.Unlock()
+	_ = p.outRead.Close()
+	_ = p.inWrite.Close()
+	return nil
+}

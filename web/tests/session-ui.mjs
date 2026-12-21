@@ -1,0 +1,147 @@
+// Optional browser regression against the production build with local fixtures only.
+import { APP_VERSION } from "../src/lib/product.ts";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+try {
+  const page = await browser.newPage({ reducedMotion: "reduce", locale: "en-US" });
+  page.setDefaultTimeout(4000);
+  const now = Math.floor(Date.now() / 1000);
+  const data = {
+    "/api/health": { initialized: true, version: APP_VERSION },
+    "/api/auth/me": { user: { id: "1", username: "demo" } },
+    "/api/devices": { devices: [
+      { id: "work", name: "Office", os: "darwin", group_name: "ALL", online: true, allow_remote_control: true, codecs: "h264", resolution: "1920x1080", version: APP_VERSION },
+    ] },
+    "/api/audit-logs": { more: true, logs: [
+      { id: "test", created_at: now, action: "sample", detail: "Audit test detail", device_name: "Office", device_id: "work" },
+    ] },
+    "/api/auth/sessions": {
+      current_session_id: "2",
+      sessions: [
+        { id: "3", device_name: "Android (2211133C)", user_agent: "XDesk Android 15", last_seen_at: now - 7200 },
+        { id: "1", device_name: "XDesk 桌面客户端", user_agent: "ONEXPLAYER · Windows (x86_64)", last_seen_at: now },
+        { id: "2", device_name: "XDesk Web 控制端", user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X) Chrome/135 Safari/537 Edg/135", last_seen_at: now },
+      ],
+    },
+  };
+  await page.route("**/*", route => {
+    const { origin, pathname } = new URL(route.request().url());
+    if (origin === "https://api.github.com") return route.fulfill({ json: {} });
+    if (origin !== "http://localhost") return route.abort();
+    if (pathname === "/api/devices/work" && route.request().method() === "PATCH") {
+      const device = Object.assign(data["/api/devices"].devices[0], route.request().postDataJSON());
+      return route.fulfill({ json: { device } });
+    }
+    if (pathname.startsWith("/api/")) return route.fulfill({ json: data[pathname] || {} });
+    return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
+  });
+  await page.goto("http://localhost/");
+  const trigger = page.locator('button[aria-haspopup="menu"]').filter({ has: page.locator("svg.lucide-languages") });
+  const menu = page.getByRole("menu");
+  await page.getByRole("button", { name: "Dark", exact: true }).click();
+  await trigger.click();
+  assert.equal(await menu.getByRole("menuitemradio").count(), 3);
+  assert.ok(await menu.evaluate(el => parseInt(getComputedStyle(el).backgroundColor.match(/\d+/)[0]) < 100));
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.locator('html[lang="zh-CN"]').waitFor();
+  assert.equal(await menu.count(), 0);
+  await page.evaluate(() => localStorage.setItem("xdesk_auth_token", "local-fixture"));
+  await page.reload();
+  async function checkDeviceActions(...names) {
+    for (const name of names) {
+      const button = page.getByRole("button", { name, exact: true });
+      await button.hover();
+      await page.waitForTimeout(320);
+      assert.equal(await page.getByRole("tooltip").count(), 0, name);
+      assert.equal(await button.getAttribute("aria-label"), name);
+    }
+  }
+  await checkDeviceActions("文件管理", "远程终端");
+  await page.locator("nav").getByText("账号与安全").click();
+  await page.getByText("ONEXPLAYER", { exact: true }).waitFor();
+  assert.match(await page.locator("body").innerText(), /桌面端 · Windows \(x86_64\) · 刚刚活跃/);
+  assert.equal((await page.locator("body").innerText()).split("Edge · macOS").length, 2);
+  assert.match(await page.locator("body").innerText(), /移动端 · Android · 2 小时前活跃/);
+  await page.getByRole("button", { name: "检查更新", exact: true }).click();
+  await page.locator('button[data-tip="检查失败"]').waitFor();
+  await trigger.click();
+  await menu.getByText("English", { exact: true }).click();
+  await page.getByText("Signed-in sessions").waitFor();
+  await page.locator('button[data-tip="Check failed"]').waitFor();
+  assert.doesNotMatch(await page.locator("[data-tip]").evaluateAll(els => els.map(el => el.dataset.tip).join(" ")), /\p{Script=Han}/u);
+  assert.match(await page.locator("body").innerText(), /Desktop · Windows \(x86_64\) · Active just now/);
+  assert.match(await page.locator("body").innerText(), /Mobile · Android · Active 2 h ago/);
+  const search = page.getByRole("button", { name: "Search devices", exact: true });
+  const tip = page.getByRole("tooltip");
+  await search.hover();
+  await page.waitForTimeout(320);
+  assert.equal(await tip.count(), 0, "Wide search already shows the shortcut");
+  await page.setViewportSize({ width: 768, height: 720 });
+  await search.hover();
+  await tip.waitFor();
+  assert.equal(await tip.locator("kbd").innerText(), await search.getAttribute("data-tip-kbd"));
+  await search.click();
+  const closeSearch = page.locator('button[data-tip-kbd="Esc"]');
+  await closeSearch.hover();
+  await tip.waitFor();
+  assert.equal(await tip.locator("span").innerText(), "Close");
+  assert.ok(await tip.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    el.style.pointerEvents = "auto";
+    const top = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    el.style.pointerEvents = "none";
+    return el.contains(top);
+  }), "Search dialog obscures close tooltip");
+  const query = page.locator(".animate-modal-enter input");
+  await query.fill("macOS");
+  await page.locator("[data-palette-selected=true] .lucide-laptop").waitFor();
+  await closeSearch.click();
+  await closeSearch.waitFor({ state: "detached" });
+  await search.click();
+  assert.equal(await query.inputValue(), "");
+  await query.press("Escape");
+  for (const width of [320, 375, 768, 900, 1240]) {
+    await page.setViewportSize({ width, height: 720 });
+    await trigger.click();
+    const box = await menu.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= width, JSON.stringify({ width, box }));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    await page.keyboard.press("Escape");
+    assert.equal(await menu.count(), 0);
+  }
+  await trigger.click();
+  await page.locator("h1").click();
+  assert.equal(await menu.count(), 0);
+  await page.locator("nav").getByText("My devices", { exact: true }).click();
+  await checkDeviceActions("File manager", "Remote terminal");
+  assert.match(await page.locator(".device-heading").innerText(), /macOS/);
+  await page.getByRole("button", { name: "ALL", exact: true }).click();
+  const editMeta = async () => {
+    await page.locator("article [data-device-menu] button").first().click();
+    await page.getByText("Group & notes", { exact: true }).click();
+    const group = page.locator("article input").first();
+    assert.ok(await group.evaluate(el => el === document.activeElement));
+    return group;
+  };
+  const group = await editMeta();
+  await group.fill("Discard");
+  await group.press("Escape");
+  assert.equal(await (await editMeta()).inputValue(), "ALL");
+  await group.fill("Studio");
+  await page.locator("article input").last().press("Enter");
+  await page.getByRole("button", { name: "Studio", exact: true }).waitFor();
+  await page.locator("article").waitFor();
+  await page.locator("nav").getByText("Audit log", { exact: true }).click();
+  await page.locator(".audit-row summary").click();
+  assert.equal((await page.locator(".audit-row details").innerText()).split("Audit test detail").length, 2);
+  assert.equal((await page.getByLabel("Filter by device").boundingBox()).height, 28);
+  assert.ok((await page.getByRole("button", { name: "Load more" }).boundingBox()).width < 200);
+  console.log("Device actions, grouping, palette, audit log, languages and session summaries passed.");
+} finally {
+  await browser.close();
+}

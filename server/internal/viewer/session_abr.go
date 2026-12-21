@@ -59,6 +59,14 @@ func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling boo
 	})
 }
 
+// Caller holds modeMu. Outgoing pings must not keep the last reply fresh.
+func (s *Session) recentRTT(now time.Time) int64 {
+	if s.lastPongAt.IsZero() || now.Sub(s.lastPongAt) >= 3*time.Second {
+		return -1
+	}
+	return s.lastRTTMs
+}
+
 // evaluateABR reports 1Hz lightweight telemetry to the Host single-loop ABR controller
 // instead of switching discrete quality tiers on the client (which causes encoder restarts).
 func (s *Session) evaluateABR(rttMs int64, droppedDelta int64, _ time.Time) {
@@ -88,6 +96,11 @@ func (s *Session) statsLoop() {
 			dt := now.Sub(last).Seconds()
 			last = now
 			s.watchVideo(now)
+			if traceRecovery {
+				if a := s.attempt.Load(); a != nil {
+					a.logRecovery(now)
+				}
+			}
 			if dt <= 0 {
 				continue
 			}
@@ -107,28 +120,28 @@ func (s *Session) statsLoop() {
 			mode := s.transportMode
 			remoteIP := s.remoteIP
 			codec := s.activeCodec
-			rates, rtt, rttMs := s.hostRates, s.rtt, s.lastRTTMs
+			audioFailed, rttMs := s.hostAudioFailed, s.recentRTT(now)
 			s.modeMu.RUnlock()
 
-			modeLabel := "直连"
+			modeID, modeLabel := "direct", Localized("直连", "Direct")
 			switch mode {
 			case "quic":
 				if ip := net.ParseIP(remoteIP); ip != nil && (ip.IsPrivate() || ip.IsLoopback()) {
-					modeLabel = "局域网直连"
+					modeID, modeLabel = "lan", Localized("局域网直连", "Direct LAN")
 				} else {
-					modeLabel = "P2P 直连"
+					modeID, modeLabel = "p2p", Localized("P2P 直连", "Direct P2P")
 				}
 			case "p2p":
-				modeLabel = "P2P 直连"
+				modeID, modeLabel = "p2p", Localized("P2P 直连", "Direct P2P")
 				s.pcMu.Lock()
 				pc := s.pc
 				s.pcMu.Unlock()
 				if pc != nil && pc.SCTP() != nil && pc.SCTP().Transport() != nil && pc.SCTP().Transport().ICETransport() != nil {
 					if pair, err := pc.SCTP().Transport().ICETransport().GetSelectedCandidatePair(); err == nil && pair != nil && pair.Remote != nil {
 						if pair.Local != nil && pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay {
-							modeLabel = "TURN 中转"
+							modeID, modeLabel = "turn", Localized("TURN 中转", "TURN relay")
 						} else if pair.Local != nil && pair.Local.Typ == webrtc.ICECandidateTypeHost && pair.Remote.Typ == webrtc.ICECandidateTypeHost {
-							modeLabel = "局域网直连"
+							modeID, modeLabel = "lan", Localized("局域网直连", "Direct LAN")
 						}
 						if pair.Remote.Address != "" {
 							remoteIP = pair.Remote.Address
@@ -136,7 +149,7 @@ func (s *Session) statsLoop() {
 					}
 				}
 			case "ws-relay":
-				modeLabel = "WS 中转"
+				modeID, modeLabel = "ws-relay", Localized("WS 中转", "WS relay")
 				remoteIP = ""
 				s.maybeProbeDirectUpgrade(now)
 			}
@@ -153,7 +166,7 @@ func (s *Session) statsLoop() {
 			s.modeMu.Lock()
 			s.lastFPS = int(float64(frames)/dt + 0.5)
 			s.lastBitrateKbps = int(kbps + 0.5)
-			s.lastModeLabel = modeLabel
+			s.lastModeID, s.lastModeLabel = modeID, modeLabel
 			s.fpsHistory = append(s.fpsHistory, s.lastFPS)
 			if len(s.fpsHistory) > 30 {
 				s.fpsHistory = s.fpsHistory[len(s.fpsHistory)-30:]
@@ -166,10 +179,6 @@ func (s *Session) statsLoop() {
 			if len(s.rttHistory) > 30 {
 				s.rttHistory = s.rttHistory[len(s.rttHistory)-30:]
 			}
-			if !s.pingAt.IsZero() && now.Sub(s.pingAt) > 3*time.Second {
-				s.rtt = ""
-				s.lastRTTMs = -1
-			}
 			s.pingAt = time.Now()
 			stamp := s.pingAt.UnixMilli()
 			s.modeMu.Unlock()
@@ -179,18 +188,20 @@ func (s *Session) statsLoop() {
 				if remoteIP != "" {
 					statsLine += " " + remoteIP
 				}
-				statsLine += rtt
+				if rttMs >= 0 {
+					statsLine += fmt.Sprintf(" · RTT %d ms", rttMs)
+				}
 				statsLine += fmt.Sprintf(" · %.0f FPS · %s", float64(frames)/dt, rate)
 				if codec != "" {
 					statsLine += " · " + codec
 				}
 				if dropped := s.droppedFrames.Load(); dropped > 0 {
-					statsLine += fmt.Sprintf(" · 丢帧:%d", dropped)
+					statsLine += fmt.Sprintf(Localized(" · 丢帧:%d", " · Dropped: %d"), dropped)
 				}
-				if strings.Contains(rates, "远端音频不可用") {
-					statsLine += " · 远端音频不可用"
+				if audioFailed {
+					statsLine += Localized(" · 远端音频不可用", " · Remote audio unavailable")
 				} else if !s.audio.on() {
-					statsLine += " · 静音"
+					statsLine += Localized(" · 静音", " · Muted")
 				}
 				s.cb.OnStats(statsLine)
 			}
@@ -248,7 +259,7 @@ func (s *Session) maybeProbeDirectUpgrade(now time.Time) {
 		stillRelay := s.transportMode == "ws-relay"
 		s.modeMu.Unlock()
 		if ok && stillRelay && s.live(a) {
-			s.reconnectAttempt(a, "检测到直连网络恢复，正在切回直连...")
+			s.reconnectAttempt(a, Localized("检测到直连网络恢复，正在切回直连...", "Direct link available. Switching back…"))
 		}
 	}()
 }

@@ -34,6 +34,7 @@ extern void xdeskLinuxOnGamepad(int index, uint16_t buttons, uint8_t lt, uint8_t
 extern int  xdeskLinuxOnClipboard(char *text);
 extern void xdeskLinuxOnPrefs(char *quality, int fps);
 extern void xdeskLinuxOnTransportMode(char *mode);
+extern void xdeskLinuxOpenTool(int index);
 extern void xdeskLinuxNextDisplay(void);
 extern void xdeskLinuxOnAudio(int on);
 extern void xdeskLinuxResetInput(void);

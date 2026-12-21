@@ -1,3 +1,4 @@
+import { tr } from "../i18n/index.ts";
 import { useEffect, useRef, useState } from "react";
 
 interface UseMicPassthroughOptions {
@@ -68,12 +69,12 @@ export function useMicPassthrough({ connState, sendCtrl, showToast }: UseMicPass
   const toggleMic = async () => {
     if (activeRef.current) {
       stopMic(true);
-      showToast("已关闭麦克风透传");
+      showToast(tr("microphoneForwardingOff"));
       return;
     }
     if (connState !== "connected") return;
     if (!navigator.mediaDevices?.getUserMedia) {
-      showToast("当前浏览器不支持麦克风采集（需使用 HTTPS）", 3500);
+      showToast(tr("microphoneUnavailable"), 3500);
       return;
     }
     try {
@@ -137,10 +138,10 @@ export function useMicPassthrough({ connState, sendCtrl, showToast }: UseMicPass
       procRef.current = processor;
       activeRef.current = true;
       setMicOn(true);
-      showToast("已开启麦克风透传（远端装有 VB-Cable / BlackHole 时自动优先接入）", 3500);
+      showToast(tr("microphoneForwardingOn"), 3500);
     } catch {
       stopMic(false);
-      showToast("无法访问麦克风，请检查浏览器权限", 3500);
+      showToast(tr("microphoneDenied"), 3500);
     }
   };
 

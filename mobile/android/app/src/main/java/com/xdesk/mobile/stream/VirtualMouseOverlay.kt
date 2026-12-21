@@ -1,5 +1,7 @@
 package com.xdesk.mobile.stream
 
+import com.xdesk.mobile.msgText
+import com.xdesk.mobile.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,7 +64,7 @@ fun BoxScope.FloatingVirtualMouse(
                     .background(Color(0xFF27272A), RoundedCornerShape(topStart = 11.dp, bottomStart = 6.dp))
                     .clickable { onClickBtn(0) },
                 contentAlignment = Alignment.Center,
-            ) { Text("左", color = ZincText, fontSize = 11.sp) }
+            ) { Text(msgText(R.string.left), color = ZincText, fontSize = 11.sp) }
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -70,7 +72,7 @@ fun BoxScope.FloatingVirtualMouse(
                     .background(Color(0xFF27272A), RoundedCornerShape(topEnd = 11.dp, bottomEnd = 6.dp))
                     .clickable { onClickBtn(2) },
                 contentAlignment = Alignment.Center,
-            ) { Text("右", color = ZincText, fontSize = 11.sp) }
+            ) { Text(msgText(R.string.right), color = ZincText, fontSize = 11.sp) }
         }
         Box(
             modifier = Modifier
@@ -90,6 +92,6 @@ fun BoxScope.FloatingVirtualMouse(
                     }
                 },
             contentAlignment = Alignment.Center,
-        ) { Text("滚轮", color = ZincMuted, fontSize = 10.sp) }
+        ) { Text(msgText(R.string.wheel), color = ZincMuted, fontSize = 10.sp) }
     }
 }

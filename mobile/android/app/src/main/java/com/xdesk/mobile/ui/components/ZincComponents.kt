@@ -1,5 +1,6 @@
 package com.xdesk.mobile.ui.components
 
+import com.xdesk.mobile.msgText
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -137,6 +139,7 @@ fun ZincInput(
                                 color = colors.muted,
                                 fontSize = 12.sp,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         innerTextField()
@@ -202,6 +205,7 @@ fun ZincSwitch(
  * Compact shadcn-Zinc modal dialog (12dp radius, 1dp border, crisp spacing)
  * replacing oversized Material 3 AlertDialog.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ZincDialog(
     title: String,
@@ -210,7 +214,7 @@ fun ZincDialog(
     onConfirm: () -> Unit,
     confirmEnabled: Boolean = true,
     danger: Boolean = false,
-    dismissText: String = "取消",
+    dismissText: String = msgText(R.string.cancel),
     dismissEnabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -243,10 +247,11 @@ fun ZincDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     content = content,
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 ) {
                     if (dismissEnabled) {
@@ -300,9 +305,9 @@ fun ZincBottomNavBar(
 ) {
     val colors = XDeskColors
     val items = listOf(
-        Triple("devices", "设备", Icons.Default.Computer),
-        Triple("audit", "审计", Icons.AutoMirrored.Filled.Assignment),
-        Triple("account", "我的", Icons.Default.Person),
+        Triple("devices", msgText(R.string.device), Icons.Default.Computer),
+        Triple("audit", msgText(R.string.audit), Icons.AutoMirrored.Filled.Assignment),
+        Triple("account", msgText(R.string.account), Icons.Default.Person),
     )
 
     Column(

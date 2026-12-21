@@ -1,5 +1,7 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.msgText
+import com.xdesk.mobile.R
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -11,7 +13,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Cast
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.StopCircle
@@ -19,18 +20,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.xdesk.mobile.BuildConfig
-import com.xdesk.mobile.data.AppUpdateInfo
-import com.xdesk.mobile.data.AppUpdater
 import com.xdesk.mobile.data.AuthSession
 import com.xdesk.mobile.data.HealthInfo
 import com.xdesk.mobile.data.SessionItem
@@ -44,7 +40,7 @@ import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
+import com.xdesk.mobile.messageLocale
 
 @Composable
 fun AccountScreen(
@@ -68,7 +64,6 @@ fun AccountScreen(
     val colors = XDeskColors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val updater = remember { AppUpdater() }
 
     var prefs by remember { mutableStateOf(initialPrefs) }
     var sessions by remember { mutableStateOf<List<SessionItem>>(emptyList()) }
@@ -87,14 +82,6 @@ fun AccountScreen(
     var adminLoaded by remember { mutableStateOf(false) }
     var adminSaving by remember { mutableStateOf(false) }
     var adminErr by remember { mutableStateOf("") }
-
-    var checkingUpdate by remember { mutableStateOf(false) }
-    var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
-    var updateHint by remember { mutableStateOf("") }
-    var downloading by remember { mutableStateOf(false) }
-    var downloadPct by remember { mutableStateOf(0) }
-    var downloadedBytes by remember { mutableStateOf(0L) }
-    var totalBytes by remember { mutableStateOf(-1L) }
 
     fun updatePrefs(next: StreamPrefs) {
         prefs = next
@@ -146,7 +133,10 @@ fun AccountScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // Title
-        Text("我的与设置", color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(msgText(R.string.account_settings), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            LanguageMenu()
+        }
 
         // Account & Server Status Card
         SectionCard {
@@ -168,7 +158,7 @@ fun AccountScreen(
                                 border = BorderStroke(1.dp, colors.onlineBorder),
                             ) {
                                 Text(
-                                    "管理员",
+                                    msgText(R.string.admin),
                                     color = colors.online,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Medium,
@@ -202,7 +192,7 @@ fun AccountScreen(
                                 .background(if (health != null) colors.online else colors.muted, CircleShape),
                         )
                         Text(
-                            if (health != null) "v${health.version} · ${health.rttMs}ms" else "离线",
+                            if (health != null) listOfNotNull(health.version.takeIf { it.isNotBlank() }?.let { "v$it" }, "${health.rttMs}ms").joinToString(" · ") else msgText(R.string.offline),
                             color = if (health != null) colors.online else colors.muted,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
@@ -213,97 +203,7 @@ fun AccountScreen(
 
             HorizontalDivider(color = colors.border)
 
-            // App version & update check
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column {
-                    Text("Android 客户端", color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text(
-                        "当前版本 v${BuildConfig.VERSION_NAME}" + if (updateHint.isNotEmpty()) " · $updateHint" else "",
-                        color = colors.muted,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
-                val upd = updateInfo
-                if (upd != null && upd.hasUpdate) {
-                    Button(
-                        enabled = !downloading,
-                        onClick = {
-                            downloading = true
-                            downloadPct = 0
-                            downloadedBytes = 0L
-                            totalBytes = -1L
-                            scope.launch {
-                                updater.downloadApk(context, upd.downloadUrl, upd.latestVersion) { pct, dl, tot ->
-                                    downloadPct = pct
-                                    downloadedBytes = dl
-                                    totalBytes = tot
-                                }.onSuccess { file ->
-                                    downloading = false
-                                    updater.launchInstaller(context, file)
-                                }.onFailure { err ->
-                                    downloading = false
-                                    Toast.makeText(context, err.message ?: "下载失败", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (downloading) "下载中…" else "更新 v${upd.latestVersion}", fontSize = 12.sp)
-                    }
-                } else {
-                    OutlinedButton(
-                        enabled = !checkingUpdate,
-                        onClick = {
-                            checkingUpdate = true
-                            updateHint = ""
-                            scope.launch {
-                                updater.checkForUpdates()
-                                    .onSuccess { info ->
-                                        updateInfo = info
-                                        if (!info.hasUpdate) updateHint = "已是最新"
-                                    }
-                                    .onFailure { updateHint = "检查失败" }
-                                checkingUpdate = false
-                            }
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, colors.border),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Text(if (checkingUpdate) "检查中…" else "检查更新", color = colors.text, fontSize = 12.sp)
-                    }
-                }
-            }
-            if (downloading) {
-                if (totalBytes > 0 && downloadPct >= 0) {
-                    LinearProgressIndicator(
-                        progress = { downloadPct / 100f },
-                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
-                        color = colors.online,
-                        trackColor = colors.surfaceSubtle,
-                    )
-                    Text(
-                        String.format("正在下载… %.1f / %.1f MB (%d%%)", downloadedBytes / 1048576f, totalBytes / 1048576f, downloadPct),
-                        color = colors.muted,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                } else {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
-                        color = colors.online,
-                        trackColor = colors.surfaceSubtle,
-                    )
-                }
-            }
+            AppUpdateSection()
         }
 
         // Screen Sharing (View-Only) Card
@@ -314,12 +214,12 @@ fun AccountScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("本机屏幕共享（仅观看）", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(msgText(R.string.screen_sharing_view_only), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         if (shareState.sharing) {
-                            if (shareState.viewerCount > 0) "共享中 · 当前 ${shareState.viewerCount} 位观看者" else "共享中 · 其他端可在设备列表点击「观看屏幕」"
+                            if (shareState.viewerCount > 0) msgText(R.string.viewer_count, shareState.viewerCount) else msgText(R.string.sharing_hint)
                         } else {
-                            "免无障碍权限，其他电脑或网页端可直接观看此手机画面"
+                            msgText(R.string.screen_sharing_help)
                         },
                         color = if (shareState.sharing) colors.online else colors.muted,
                         fontSize = 11.sp,
@@ -335,7 +235,7 @@ fun AccountScreen(
                     ) {
                         Icon(Icons.Default.StopCircle, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("停止", fontSize = 12.sp)
+                        Text(msgText(R.string.stop), fontSize = 12.sp)
                     }
                 } else {
                     Button(
@@ -345,7 +245,7 @@ fun AccountScreen(
                     ) {
                         Icon(Icons.Default.Cast, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("开始共享", fontSize = 12.sp)
+                        Text(msgText(R.string.start_sharing), fontSize = 12.sp)
                     }
                 }
             }
@@ -353,20 +253,20 @@ fun AccountScreen(
                 Text(shareState.error, color = colors.danger, fontSize = 11.sp)
             }
             HorizontalDivider(color = colors.border)
-            PrefLabel("共享视频编码（自动探测硬编）")
+            PrefLabel(msgText(R.string.sharing_codec))
             ZincOptionRow(
-                options = listOf("auto" to "自动", "h265" to "H.265", "h264" to "H.264", "av1" to "AV1"),
+                options = listOf("auto" to msgText(R.string.auto_label), "h265" to "H.265", "h264" to "H.264", "av1" to "AV1"),
                 selected = shareCodec,
                 onSelect = onShareCodecChange,
             )
-            ZincSwitchRow("同时共享手机声音（Android 10+）", shareAudio, onShareAudioChange)
+            ZincSwitchRow(msgText(R.string.share_device_audio), shareAudio, onShareAudioChange)
         }
 
         // Theme Appearance Card
         SectionCard {
-            Text("外观主题", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(msgText(R.string.theme), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             ZincOptionRow(
-                options = listOf("dark" to "深色", "light" to "浅色", "system" to "跟随系统"),
+                options = listOf("dark" to msgText(R.string.dark), "light" to msgText(R.string.light), "system" to msgText(R.string.system_language)),
                 selected = themeMode,
                 onSelect = onThemeModeChange,
             )
@@ -374,75 +274,75 @@ fun AccountScreen(
 
         // Stream & Input Preferences Card
         SectionCard {
-            Text("串流与输入默认偏好", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(msgText(R.string.streaming_input_defaults), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
 
-            PrefLabel("画质预设")
+            PrefLabel(msgText(R.string.quality_preset))
             ZincOptionRow(
-                options = listOf("low" to "省流", "balanced" to "均衡", "high" to "原画"),
+                options = listOf("low" to msgText(R.string.data_saver), "balanced" to msgText(R.string.balanced), "high" to msgText(R.string.original)),
                 selected = prefs.quality,
                 onSelect = { updatePrefs(prefs.copy(quality = it)) },
             )
 
-            PrefLabel("帧率上限")
+            PrefLabel(msgText(R.string.frame_rate_limit))
             ZincOptionRow(
                 options = listOf("30" to "30", "60" to "60", "120" to "120", "144" to "144"),
                 selected = prefs.fpsCap.toString(),
                 onSelect = { updatePrefs(prefs.copy(fpsCap = it.toIntOrNull() ?: 60)) },
             )
 
-            PrefLabel("视频编码")
+            PrefLabel(msgText(R.string.video_codec))
             ZincOptionRow(
-                options = listOf("auto" to "自动", "h265" to "H.265", "h264" to "H.264"),
+                options = listOf("auto" to msgText(R.string.auto_label), "h265" to "H.265", "h264" to "H.264"),
                 selected = prefs.codec,
                 onSelect = { updatePrefs(prefs.copy(codec = it)) },
             )
 
-            PrefLabel("传输通道")
+            PrefLabel(msgText(R.string.transport))
             ZincOptionRow(
-                options = listOf("auto" to "自动", "turn" to "P2P/TURN", "ws-relay" to "WS 中转"),
+                options = listOf("auto" to msgText(R.string.auto_label), "turn" to "P2P/TURN", "ws-relay" to msgText(R.string.ws_relay)),
                 selected = prefs.transportMode,
                 onSelect = { updatePrefs(prefs.copy(transportMode = it)) },
             )
 
-            PrefLabel("默认触控模式")
+            PrefLabel(msgText(R.string.default_touch_mode))
             ZincOptionRow(
-                options = listOf("trackpad" to "触控板", "direct" to "直接触控"),
+                options = listOf("trackpad" to msgText(R.string.trackpad), "direct" to msgText(R.string.direct_touch_detail)),
                 selected = prefs.touchMode,
                 onSelect = { updatePrefs(prefs.copy(touchMode = it)) },
             )
 
             HorizontalDivider(color = colors.border)
-            ZincSwitchRow("默认开启远端声音", prefs.audioEnabled) { updatePrefs(prefs.copy(audioEnabled = it)) }
-            ZincSwitchRow("自适应码率 (ABR)", prefs.abrEnabled) { updatePrefs(prefs.copy(abrEnabled = it)) }
-            ZincSwitchRow("剪贴板同步", prefs.clipboardEnabled) { updatePrefs(prefs.copy(clipboardEnabled = it)) }
+            ZincSwitchRow(msgText(R.string.enable_remote_audio_by_default), prefs.audioEnabled) { updatePrefs(prefs.copy(audioEnabled = it)) }
+            ZincSwitchRow(msgText(R.string.adaptive_bitrate_abr), prefs.abrEnabled) { updatePrefs(prefs.copy(abrEnabled = it)) }
+            ZincSwitchRow(msgText(R.string.clipboard_sync), prefs.clipboardEnabled) { updatePrefs(prefs.copy(clipboardEnabled = it)) }
         }
 
         // Admin Server Settings Card (mirrors Web AdminServerSection)
         if (session.isAdmin && adminLoaded) {
             SectionCard {
-                Text("服务端管理", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                ZincSwitchRow("开放新用户注册", adminRegOpen) { checked ->
+                Text(msgText(R.string.server_administration), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                ZincSwitchRow(msgText(R.string.allow_public_registration), adminRegOpen) { checked ->
                     adminRegOpen = checked
                     scope.launch {
                         api.patchAdminSettings(session, registrationOpen = checked)
-                            .onSuccess { Toast.makeText(context, "已更新注册开关", Toast.LENGTH_SHORT).show() }
+                            .onSuccess { Toast.makeText(context, msgText(R.string.registration_setting_updated), Toast.LENGTH_SHORT).show() }
                             .onFailure {
                                 adminRegOpen = !checked
-                                Toast.makeText(context, it.message ?: "保存失败", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, it.message ?: msgText(R.string.save_failed), Toast.LENGTH_SHORT).show()
                             }
                     }
                 }
                 ZincInput(
                     value = adminPublicHost,
                     onValueChange = { adminPublicHost = it },
-                    label = "公网地址 / 域名",
-                    placeholder = "如 desk.example.com",
+                    label = msgText(R.string.public_address_domain),
+                    placeholder = msgText(R.string.e_g_desk_example_com),
                 )
                 ZincInput(
                     value = adminTurnPort,
                     onValueChange = { adminTurnPort = it },
-                    label = "对外 STUN / TURN 端口",
-                    placeholder = "留空则默认使用服务端口",
+                    label = msgText(R.string.public_stun_turn_port),
+                    placeholder = msgText(R.string.leave_blank_to_use_server_port),
                 )
                 if (adminErr.isNotEmpty()) {
                     Text(adminErr, color = colors.danger, fontSize = 11.sp)
@@ -460,9 +360,9 @@ fun AccountScreen(
                             ).onSuccess { cfg ->
                                 adminPublicHost = cfg.publicHost
                                 adminTurnPort = cfg.turnPublicPort
-                                Toast.makeText(context, "服务端配置已保存", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, msgText(R.string.server_settings_saved), Toast.LENGTH_SHORT).show()
                             }.onFailure {
-                                adminErr = it.message ?: "保存失败"
+                                adminErr = it.message ?: msgText(R.string.save_failed)
                             }
                             adminSaving = false
                         }
@@ -471,7 +371,7 @@ fun AccountScreen(
                     shape = RoundedCornerShape(8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
                 ) {
-                    Text(if (adminSaving) "保存中…" else "保存服务端配置", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text(if (adminSaving) msgText(R.string.saving) else msgText(R.string.save_server_settings), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
@@ -483,7 +383,7 @@ fun AccountScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("账号安全与登录会话", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(msgText(R.string.account_security_sessions), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
                         onClick = { pwdDialogOpen = true },
@@ -493,16 +393,16 @@ fun AccountScreen(
                     ) {
                         Icon(Icons.Default.Key, contentDescription = null, tint = colors.text, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("改密", color = colors.text, fontSize = 12.sp)
+                        Text(msgText(R.string.reset_password), color = colors.text, fontSize = 12.sp)
                     }
                     IconButton(onClick = { if (!loadingSessions) loadSessions() }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Refresh, contentDescription = "刷新会话", tint = colors.muted, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Refresh, contentDescription = msgText(R.string.refresh_sessions), tint = colors.muted, modifier = Modifier.size(16.dp))
                     }
                 }
             }
 
             if (sessions.isEmpty()) {
-                Text(if (loadingSessions) "加载中…" else "暂无活跃会话", color = colors.muted, fontSize = 12.sp)
+                Text(if (loadingSessions) msgText(R.string.loading) else msgText(R.string.no_active_sessions), color = colors.muted, fontSize = 12.sp)
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     sessions.forEach { s ->
@@ -537,7 +437,7 @@ fun AccountScreen(
                                                 border = BorderStroke(1.dp, colors.onlineBorder),
                                             ) {
                                                 Text(
-                                                    "当前",
+                                                    msgText(R.string.current),
                                                     color = colors.online,
                                                     fontSize = 10.sp,
                                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
@@ -554,12 +454,12 @@ fun AccountScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+                                    val fmt = SimpleDateFormat("MM-dd HH:mm", messageLocale())
                                     val lastTs = fmt.format(Date(s.lastSeenAt * 1000L))
                                     val timeMeta = if (s.createdAt > 0L) {
-                                        "登录 ${fmt.format(Date(s.createdAt * 1000L))} · 活跃 $lastTs"
+                                        msgText(R.string.session_activity, fmt.format(Date(s.createdAt * 1000L)), lastTs)
                                     } else {
-                                        "最近活跃 $lastTs"
+                                        msgText(R.string.last_active_time, lastTs)
                                     }
                                     Text(timeMeta, color = colors.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                                 }
@@ -569,17 +469,17 @@ fun AccountScreen(
                                             scope.launch {
                                                 api.revokeSession(session, s.id)
                                                     .onSuccess {
-                                                        Toast.makeText(context, "已下线该会话", Toast.LENGTH_SHORT).show()
+                                                        Toast.makeText(context, msgText(R.string.session_revoked), Toast.LENGTH_SHORT).show()
                                                         loadSessions()
                                                     }
                                                     .onFailure {
-                                                        Toast.makeText(context, it.message ?: "操作失败", Toast.LENGTH_SHORT).show()
+                                                        Toast.makeText(context, it.message ?: msgText(R.string.operation_failed), Toast.LENGTH_SHORT).show()
                                                     }
                                             }
                                         },
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                     ) {
-                                        Text("下线", color = colors.danger, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        Text(msgText(R.string.sign_out_label), color = colors.danger, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                     }
                                 }
                             }
@@ -599,7 +499,7 @@ fun AccountScreen(
         ) {
             Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("退出当前账号", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(msgText(R.string.sign_out), fontSize = 13.sp, fontWeight = FontWeight.Medium)
         }
 
         Spacer(Modifier.height(8.dp))
@@ -607,14 +507,14 @@ fun AccountScreen(
 
     if (pwdDialogOpen) {
         ZincDialog(
-            title = "修改账号密码",
+            title = msgText(R.string.change_account_password),
             onDismiss = { pwdDialogOpen = false },
-            confirmText = if (savingPwd) "保存中…" else "确认修改",
+            confirmText = if (savingPwd) msgText(R.string.saving) else msgText(R.string.confirm_change),
             confirmEnabled = !savingPwd,
             dismissEnabled = !savingPwd,
             onConfirm = {
                 if (newPwd.length < 6) {
-                    pwdErr = "新密码长度至少 6 位"
+                    pwdErr = msgText(R.string.password_too_short)
                     return@ZincDialog
                 }
                 savingPwd = true
@@ -626,29 +526,29 @@ fun AccountScreen(
                             pwdDialogOpen = false
                             curPwd = ""
                             newPwd = ""
-                            Toast.makeText(context, "密码已修改", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, msgText(R.string.password_changed), Toast.LENGTH_SHORT).show()
                             loadSessions()
                         }
                         .onFailure {
                             savingPwd = false
-                            pwdErr = it.message ?: "修改失败"
+                            pwdErr = it.message ?: msgText(R.string.change_failed)
                         }
                 }
             },
         ) {
-            Text("修改密码后将自动注销其他设备会话。", color = colors.muted, fontSize = 12.sp)
+            Text(msgText(R.string.password_change_help), color = colors.muted, fontSize = 12.sp)
             ZincInput(
                 value = curPwd,
                 onValueChange = { curPwd = it },
-                label = "当前密码",
-                placeholder = "请输入当前密码",
+                label = msgText(R.string.current_password),
+                placeholder = msgText(R.string.enter_current_password),
                 isPassword = true,
             )
             ZincInput(
                 value = newPwd,
                 onValueChange = { newPwd = it },
-                label = "新密码（至少 6 位）",
-                placeholder = "请输入新密码",
+                label = msgText(R.string.new_password_at_least6_characters),
+                placeholder = msgText(R.string.enter_new_password),
                 isPassword = true,
             )
             if (pwdErr.isNotEmpty()) {
@@ -727,7 +627,7 @@ private fun ZincSwitchRow(label: String, checked: Boolean, onCheckedChange: (Boo
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(label, color = colors.text, fontSize = 13.sp)
+        Text(label, modifier = Modifier.weight(1f).padding(end = 8.dp), color = colors.text, fontSize = 13.sp)
         ZincSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,

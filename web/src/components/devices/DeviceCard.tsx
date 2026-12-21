@@ -1,4 +1,22 @@
-import { Download, Laptop, Monitor, MoreHorizontal, Pencil, Power, RefreshCw, RotateCw, Server, Smartphone, Tag, Trash2 } from "lucide-react";
+import { DeviceOsIcon } from "./DeviceOsIcon";
+import { formatOsName, isMobileOs } from "../../lib/deviceOs";
+import { tr } from "../../i18n/index.ts";
+import { useRef } from "react";
+import { createPortal } from "react-dom";
+import { useMenuPlacement } from "../../hooks/useMenuPlacement";
+import {
+  Download,
+  FolderOpen,
+  PanelsTopLeft,
+  MoreHorizontal,
+  Pencil,
+  Power,
+  RefreshCw,
+  RotateCw,
+  Tag,
+  Terminal,
+  Trash2,
+} from "lucide-react";
 import { Device } from "../../lib/api";
 import { ClientMode } from "../../lib/platform";
 import { compareSemver } from "../../lib/updater";
@@ -14,8 +32,6 @@ interface DeviceCardProps {
   previewUrl?: string;
   refreshingPreview: boolean;
   menuOpen: boolean;
-  confirmDelete: boolean;
-  confirmCommand: "reboot" | "shutdown" | null;
   commandStatus?: string;
   renaming: boolean;
   renameText: string;
@@ -26,10 +42,12 @@ interface DeviceCardProps {
   wakeStatus?: string;
   onRegisterEl: (id: string, el: HTMLElement | null) => void;
   onConnect: (device: Device) => void;
+  onOpenTool: (device: Device, tool: "files" | "terminal" | "workspace") => void;
   onRefreshPreview: (id: string) => void;
   onToggleMenu: () => void;
   onStartRename: () => void;
   onRenameTextChange: (v: string) => void;
+  onRenameCancel: () => void;
   onRenameSubmit: () => void;
   onStartEditMeta: () => void;
   onMetaGroupChange: (v: string) => void;
@@ -37,29 +55,18 @@ interface DeviceCardProps {
   onMetaCancel: () => void;
   onMetaSubmit: () => void;
   onRequestDelete: () => void;
-  onConfirmDelete: () => void;
   onRequestCommand: (action: "reboot" | "shutdown") => void;
   onSendCommand: (action: "update" | "reboot" | "shutdown") => void;
   onWake: () => void;
 }
 
-function renderOsIcon(os: string) {
-  const low = os.toLowerCase();
-  if (low.includes("android") || low.includes("ios") || low.includes("iphone") || low.includes("ipad")) {
-    return <Smartphone className="w-5 h-5" />;
-  }
-  if (low.includes("mac")) return <Laptop className="w-5 h-5" />;
-  if (low.includes("linux")) return <Server className="w-5 h-5" />;
-  return <Monitor className="w-5 h-5" />;
-}
-
 function formatLastSeen(ts?: number) {
   if (!ts || ts <= 0) return "";
   const diffSec = Math.max(0, Math.floor(Date.now() / 1000) - ts);
-  if (diffSec < 60) return "刚刚活跃";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前活跃`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前活跃`;
-  return `${Math.floor(diffSec / 86400)} 天前活跃`;
+  if (diffSec < 60) return tr("activeJustNow");
+  if (diffSec < 3600) return tr("activeMinAgo", Math.floor(diffSec / 60));
+  if (diffSec < 86400) return tr("activeHAgo", Math.floor(diffSec / 3600));
+  return tr("activeDAgo", Math.floor(diffSec / 86400));
 }
 
 function metricValueClass(pct: number) {
@@ -78,8 +85,6 @@ export function DeviceCard({
   previewUrl,
   refreshingPreview,
   menuOpen,
-  confirmDelete,
-  confirmCommand,
   commandStatus,
   renaming,
   renameText,
@@ -90,10 +95,12 @@ export function DeviceCard({
   wakeStatus,
   onRegisterEl,
   onConnect,
+  onOpenTool,
   onRefreshPreview,
   onToggleMenu,
   onStartRename,
   onRenameTextChange,
+  onRenameCancel,
   onRenameSubmit,
   onStartEditMeta,
   onMetaGroupChange,
@@ -101,13 +108,16 @@ export function DeviceCard({
   onMetaCancel,
   onMetaSubmit,
   onRequestDelete,
-  onConfirmDelete,
   onRequestCommand,
   onSendCommand,
   onWake,
 }: DeviceCardProps) {
+  const anchor = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  useMenuPlacement(menuOpen, anchor, panel);
   const isSelf = d.id === localDeviceId;
-  const isMobileDevice = /android|ios|iphone|ipad/i.test(d.os);
+  const isMobileDevice = isMobileOs(d.os);
+  const systemLabel = [formatOsName(d.os), d.gpu].filter(Boolean).join(" · ");
   const isMobileController = !d.allow_remote_control && isMobileDevice;
   const isMobileSharing = d.online && d.allow_remote_control && isMobileDevice;
   const blockSelfConnect = mode === "desktop" && isSelf;
@@ -117,17 +127,21 @@ export function DeviceCard({
   const details = [
     d.resolution,
     d.refresh_rate > 0 ? `${d.refresh_rate} Hz` : "",
-    ...d.codecs.split(",").map((c) => c.trim()),
+    d.codecs
+      .split(",")
+      .map((c) => c.trim())
+      .filter(Boolean)
+      .join(" / "),
   ].filter(Boolean);
 
-  const cpuPct = d.cpu_percent ?? 0;
-  const memPct = d.mem_percent ?? 0;
-  const hasMetrics = d.online && (cpuPct > 0 || memPct > 0);
+  const cpuPct = d.cpu_percent;
+  const memPct = d.mem_percent;
+  const hasMetrics = d.online && (cpuPct != null || memPct != null);
   const metricsPill = hasMetrics ? (
     <div className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded bg-black/60 text-white/95 font-mono text-[10px] leading-tight backdrop-blur-sm tabular-nums">
-      CPU <span className={metricValueClass(cpuPct)}>{cpuPct}%</span>
-      {" · 内存 "}
-      <span className={metricValueClass(memPct)}>{memPct}%</span>
+      CPU {cpuPct == null ? "—" : <span className={metricValueClass(cpuPct)}>{cpuPct}%</span>}
+      {tr("ramSeparator")}
+      {memPct == null ? "—" : <span className={metricValueClass(memPct)}>{memPct}%</span>}
     </div>
   ) : null;
 
@@ -136,8 +150,10 @@ export function DeviceCard({
       data-preview-id={d.id}
       ref={(el) => onRegisterEl(d.id, el)}
       style={{ animationDelay: `${Math.min(index, 8) * 35}ms` }}
-      className={`animate-card-enter relative h-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-3.5 flex flex-col justify-between gap-3 transition-all duration-200 ${
-        canConnect
+      className={`animate-card-enter relative min-w-0 h-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-3.5 flex flex-col justify-between gap-3 transition-all duration-200 ${
+        menuOpen ? "z-30" : ""
+      } ${
+        canConnect && !menuOpen
           ? "hover:border-light-on-surface/25 dark:hover:border-dark-on-surface/25 hover:-translate-y-0.5 hover:shadow-sm"
           : !d.online && !isMobileController
             ? "opacity-75"
@@ -153,24 +169,24 @@ export function DeviceCard({
             {previewUrl ? (
               <img
                 src={previewUrl}
-                alt={`${d.name} 桌面预览`}
+                alt={tr("desktopPreview", d.name)}
                 className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02] animate-panel-enter"
               />
             ) : (
               <div className="flex items-center gap-2 text-light-muted-text dark:text-dark-muted-text">
-                {renderOsIcon(d.os)}
-                <span className="text-[11px]">等待预览画面…</span>
+                <DeviceOsIcon os={d.os} />
+                <span className="text-[11px]">{tr("waitingForPreview")}</span>
               </div>
             )}
             <button
               type="button"
-              title="刷新预览画面"
-              aria-label="刷新预览画面"
+              data-tip={tr("refreshPreview")}
+              aria-label={tr("refreshPreview")}
               onClick={(e) => {
                 e.stopPropagation();
                 onRefreshPreview(d.id);
               }}
-              className="absolute top-1.5 right-1.5 p-1.5 rounded-md bg-black/55 text-white/90 hover:bg-black/75 opacity-0 group-hover:opacity-100 transition-opacity backdrop-blur-sm"
+              className="absolute top-1.5 right-1.5 p-1.5 rounded-md bg-black/55 text-white/90 hover:bg-black/75 preview-refresh transition-opacity backdrop-blur-sm"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshingPreview ? "animate-spin" : ""}`} />
             </button>
@@ -178,74 +194,78 @@ export function DeviceCard({
           </div>
         ) : (
           <div className="relative w-full h-32 rounded-md overflow-hidden border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle flex flex-col items-center justify-center gap-1.5 text-light-muted-text dark:text-dark-muted-text">
-            {renderOsIcon(d.os)}
+            <DeviceOsIcon os={d.os} />
             <span className="text-[11px]">
               {isMobileController
-                ? "移动端 · 仅控制端"
+                ? tr("mobileClientOnly")
                 : !d.online
-                  ? "设备离线"
+                  ? tr("deviceOffline")
                   : !d.allow_remote_control
-                    ? "已开启隐私隔离"
-                    : "当前本机"}
+                    ? tr("privacyModeEnabled")
+                    : tr("thisDeviceLabel")}
             </span>
             {metricsPill}
           </div>
         )}
 
         <header className="flex items-start justify-between gap-2">
-          <div className="flex items-start gap-3 min-w-0">
+          <div className="flex flex-1 items-start gap-2 min-w-0">
             <div className="w-9 h-9 mt-0.5 shrink-0 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex items-center justify-center text-light-on-surface dark:text-dark-on-surface">
-              {renderOsIcon(d.os)}
+              <DeviceOsIcon os={d.os} />
             </div>
-            <div className="min-w-0">
-              {renaming ? (
-                <Input
-                  autoFocus
-                  value={renameText}
-                  onChange={(e) => onRenameTextChange(e.target.value)}
-                  onBlur={onRenameSubmit}
-                  onKeyDown={(e) => e.key === "Enter" && onRenameSubmit()}
-                  className="h-7 px-2 text-[14px] font-semibold"
-                />
-              ) : (
-                <h2
-                  className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate"
-                  title={d.name}
-                >
-                  {d.name}
-                </h2>
-              )}
-              <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                {isSelf && (
-                  <span className="shrink-0 px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text leading-none">
-                    本机
+            <div className="device-heading min-w-0 flex-1">
+              <div className="flex min-h-6 items-center gap-1.5">
+                {renaming ? (
+                  <Input
+                    autoFocus
+                    value={renameText}
+                    onChange={(e) => onRenameTextChange(e.target.value)}
+                    onBlur={(e) => {
+                      if (!e.currentTarget.dataset.cancel) onRenameSubmit();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === "Enter") e.currentTarget.blur();
+                      if (e.key === "Escape") {
+                        e.currentTarget.dataset.cancel = "1";
+                        onRenameCancel();
+                      }
+                    }}
+                    aria-label={tr("rename")}
+                    className="h-7 px-2 py-0 text-[14px] font-semibold focus-visible:!shadow-none focus-visible:border-zinc-900 dark:focus-visible:border-zinc-100"
+                  />
+                ) : (
+                  <h2
+                    className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate"
+                    data-tip={d.name} data-tip-truncate
+                  >
+                    {d.name}
+                  </h2>
+                )}
+                {d.version && !renaming && (
+                  <span
+                    data-tip={isOutdated ? tr("clientOutdated", d.version, serverVersion) : undefined}
+                    className={`device-version shrink-0 font-mono text-[11px] ${
+                      isOutdated
+                        ? "text-warning-text dark:text-warning"
+                        : "text-light-muted-text dark:text-dark-muted-text"
+                    }`}
+                  >
+                    v{d.version}
                   </span>
                 )}
-                {d.version &&
-                  (() => {
-                    const outdated = Boolean(serverVersion) && compareSemver(serverVersion!, d.version) > 0;
-                    return (
-                      <span
-                        title={
-                          outdated
-                            ? `客户端 v${d.version} 低于服务端 v${serverVersion}，建议连接后在客户端左下角更新`
-                            : `客户端版本 v${d.version}`
-                        }
-                        className={`shrink-0 px-1.5 py-0.5 rounded font-mono text-[10px] leading-none ${
-                          outdated
-                            ? "bg-warning/15 text-warning-text dark:text-warning"
-                            : "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
-                        }`}
-                      >
-                        v{d.version}
-                      </span>
-                    );
-                  })()}
+              </div>
+              <div className="flex h-5 items-center gap-1.5">
+                {isSelf && (
+                  <span className="shrink-0 px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text leading-none">
+                    {tr("thisDevice")}
+                  </span>
+                )}
                 <span
-                  className="text-[12px] text-light-muted-text dark:text-dark-muted-text break-words leading-snug"
-                  title={[d.os, d.gpu].filter(Boolean).join(" · ")}
+                  className="text-[12px] text-light-muted-text dark:text-dark-muted-text truncate leading-snug"
+                  data-tip={systemLabel} data-tip-truncate
                 >
-                  {[d.os, d.gpu].filter(Boolean).join(" · ")}
+                  {systemLabel}
                 </span>
               </div>
             </div>
@@ -257,7 +277,7 @@ export function DeviceCard({
                 role="status"
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text text-[12px] font-medium"
               >
-                仅控制端
+                {tr("clientOnly")}
               </span>
             ) : d.online ? (
               <span
@@ -278,7 +298,7 @@ export function DeviceCard({
                     }`}
                   />
                 </span>
-                {isMobileSharing ? "共享中" : d.allow_remote_control ? "在线" : "未开启被控"}
+                {isMobileSharing ? tr("sharing") : d.allow_remote_control ? tr("online") : tr("hostingDisabled")}
               </span>
             ) : (
               <span
@@ -286,179 +306,210 @@ export function DeviceCard({
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text text-[12px] font-medium"
               >
                 <span className="w-2 h-2 rounded-full bg-light-muted-text" />
-                离线
+                {tr("offline")}
               </span>
             )}
 
             <div className="relative" data-device-menu={d.id}>
               <button
                 type="button"
-                aria-label="设备操作"
+                ref={anchor}
+                aria-label={tr("deviceActions")} data-tip={tr("deviceActions")}
                 onClick={onToggleMenu}
                 className="p-1 rounded hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text"
               >
                 <MoreHorizontal className="w-4 h-4" />
               </button>
-              {menuOpen && (
-                <DropdownMenuContent className="absolute right-0 mt-1 w-40 min-w-0">
-                  <DropdownMenuItem onClick={onStartRename} className="justify-start gap-2">
-                    <Pencil className="w-3.5 h-3.5" />
-                    <span>重命名</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={onStartEditMeta} className="justify-start gap-2">
-                    <Tag className="w-3.5 h-3.5" />
-                    <span>分组与备注</span>
-                  </DropdownMenuItem>
-                  {canRemoteManage && (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem onClick={() => onSendCommand("update")} className="justify-start gap-2">
-                        <Download className="w-3.5 h-3.5" />
-                        <span>{isOutdated ? "更新客户端 · 新版" : "远程更新客户端"}</span>
+              {menuOpen &&
+                createPortal(
+                  <div data-device-menu={d.id}>
+                    <DropdownMenuContent menuRef={panel} className="fixed w-44 min-w-0 shadow-lg [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5">
+                      <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("device")}</small>
+                      <DropdownMenuItem onClick={onStartRename}>
+                        <Pencil className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                        <span>{tr("rename")}</span>
                       </DropdownMenuItem>
-                      {confirmCommand === "reboot" ? (
+                      <DropdownMenuItem onClick={onStartEditMeta}>
+                        <Tag className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                        <span>{tr("groupNotes")}</span>
+                      </DropdownMenuItem>
+                      {canConnect && !isMobileDevice && (
                         <DropdownMenuItem
-                          danger
-                          onClick={() => onSendCommand("reboot")}
-                          className="justify-start gap-2 bg-error-surface dark:bg-hud-danger-bg"
+                          onClick={() => {
+                            onToggleMenu();
+                            onOpenTool(d, "workspace");
+                          }}
                         >
-                          <RotateCw className="w-3.5 h-3.5" />
-                          <span>确认重启？</span>
-                        </DropdownMenuItem>
-                      ) : (
-                        <DropdownMenuItem onClick={() => onRequestCommand("reboot")} className="justify-start gap-2">
-                          <RotateCw className="w-3.5 h-3.5" />
-                          <span>重启设备</span>
+                          <PanelsTopLeft className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                          <span data-tip={tr("workspaceHint")}>{tr("displaysApps")}</span>
                         </DropdownMenuItem>
                       )}
-                      {confirmCommand === "shutdown" ? (
-                        <DropdownMenuItem
-                          danger
-                          onClick={() => onSendCommand("shutdown")}
-                          className="justify-start gap-2 bg-error-surface dark:bg-hud-danger-bg"
-                        >
-                          <Power className="w-3.5 h-3.5" />
-                          <span>确认关机？</span>
-                        </DropdownMenuItem>
-                      ) : (
-                        <DropdownMenuItem danger onClick={() => onRequestCommand("shutdown")} className="justify-start gap-2">
-                          <Power className="w-3.5 h-3.5" />
-                          <span>关机</span>
-                        </DropdownMenuItem>
+                      {canRemoteManage && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("maintenance")}</small>
+                          <DropdownMenuItem onClick={() => onSendCommand("update")}>
+                            <Download className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                            <span>{isOutdated ? tr("updateClientNewVersion") : tr("remoteUpdate")}</span>
+                          </DropdownMenuItem>
+                        </>
                       )}
-                    </>
-                  )}
-                  <DropdownMenuSeparator />
-                  {confirmDelete ? (
-                    <DropdownMenuItem
-                      danger
-                      onClick={onConfirmDelete}
-                      className="justify-start gap-2 bg-error-surface dark:bg-hud-danger-bg"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>确认移除？</span>
-                    </DropdownMenuItem>
-                  ) : (
-                    <DropdownMenuItem danger onClick={onRequestDelete} className="justify-start gap-2">
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>移除设备</span>
-                    </DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
-              )}
+                      <DropdownMenuSeparator />
+                      <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("dangerZone")}</small>
+                      {canRemoteManage && (
+                        <>
+                          <DropdownMenuItem danger onClick={() => onRequestCommand("reboot")}>
+                            <RotateCw size={14} />
+                            {tr("restart")}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem danger onClick={() => onRequestCommand("shutdown")}>
+                            <Power size={14} />
+                            {tr("shutDown")}
+                          </DropdownMenuItem>
+                        </>
+                      )}
+                      <DropdownMenuItem danger onClick={onRequestDelete}>
+                        <Trash2 size={14} />
+                        {tr("removeDevice")}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </div>,
+                  document.body,
+                )}
             </div>
           </div>
         </header>
 
+        <p
+          className="min-h-[18px] truncate font-mono text-[12px] tabular-nums text-light-muted-text dark:text-dark-muted-text"
+          data-tip={details.join(" · ")} data-tip-truncate
+        >
+          {details.join(" · ")}
+        </p>
+
         {editingMeta ? (
-          <div className="flex flex-col gap-1.5 p-2.5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[12px]">
+          <div
+            className="flex flex-col gap-1.5 p-2.5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[12px]"
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.repeat) return;
+              if (e.key === "Escape") {
+                e.preventDefault();
+                onMetaCancel();
+              } else if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
+                e.preventDefault();
+                onMetaSubmit();
+              }
+            }}
+          >
             <Input
-              placeholder="分组（如：公司、家里、服务器）"
+              autoFocus
+              aria-label={tr("groupPlaceholder")}
+              placeholder={tr("groupPlaceholder")}
               value={metaGroup}
               onChange={(e) => onMetaGroupChange(e.target.value)}
               className="h-8 text-[12px]"
             />
             <Input
-              placeholder="备注说明"
+              aria-label={tr("notes")}
+              placeholder={tr("notes")}
               value={metaNotes}
               onChange={(e) => onMetaNotesChange(e.target.value)}
               className="h-8 text-[12px]"
             />
             <div className="flex justify-end gap-1.5">
               <Button variant="secondary" size="xs" onClick={onMetaCancel}>
-                取消
+                {tr("cancel")}
               </Button>
               <Button variant="primary" size="xs" onClick={onMetaSubmit}>
-                保存
+                {tr("save")}
               </Button>
             </div>
           </div>
         ) : d.group_name || d.notes ? (
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-light-muted-text dark:text-dark-muted-text">
+          <div className="flex items-center gap-1.5 text-[11px] text-light-muted-text dark:text-dark-muted-text">
             {d.group_name && (
-              <span className="px-1.5 py-0.5 rounded bg-online/10 text-online font-medium">{d.group_name}</span>
+              <span
+                data-tip={d.group_name} data-tip-truncate
+                className="truncate max-w-[55%] shrink-0 px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle font-medium"
+              >
+                {d.group_name}
+              </span>
             )}
             {d.notes && (
-              <span className="truncate" title={d.notes}>
+              <span className="truncate" data-tip={d.notes} data-tip-truncate>
                 {d.notes}
               </span>
             )}
           </div>
         ) : null}
-
-        <div className="flex flex-wrap gap-1.5">
-          {details.map((c) => (
-            <span
-              key={c}
-              className="px-2 py-1 rounded-sm bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface-subtle dark:text-dark-on-surface-subtle font-mono text-[12px]"
-            >
-              {c}
-            </span>
-          ))}
-        </div>
-      </div>
-
-      <footer className="pt-4 border-t border-light-border dark:border-dark-border flex flex-col gap-1.5">
         {commandStatus && (
-          <div className="text-[11px] text-center text-emerald-text dark:text-online font-medium">
+          <div role="status" className="break-words text-[11px] text-center text-emerald-text dark:text-online font-medium">
             {commandStatus}
           </div>
         )}
+      </div>
+
+      <footer className="device-actions pt-4 border-t border-light-border dark:border-dark-border">
         {canConnect ? (
-          <Button variant="primary" size="md" className="w-full" onClick={() => onConnect(d)}>
-            {isMobileSharing ? "观看屏幕" : mode === "web" ? "网页直连" : "连接"}
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button variant="primary" size="md" className="flex-1" onClick={() => onConnect(d)}>
+              {isMobileSharing ? tr("watchScreen") : mode === "web" ? tr("connectViaWeb") : tr("connectLabel")}
+            </Button>
+            {!isMobileDevice && (
+              <>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  className="px-2.5"
+                  aria-label={tr("fileManager")}
+                  onClick={() => onOpenTool(d, "files")}
+                >
+                  <FolderOpen className="w-4 h-4" />
+                  {tr("files")}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  className="px-2.5"
+                  aria-label={tr("remoteTerminal")}
+                  onClick={() => onOpenTool(d, "terminal")}
+                >
+                  <Terminal className="w-4 h-4" />
+                  {tr("terminal")}
+                </Button>
+              </>
+            )}
+          </div>
         ) : !d.online && !blockSelfConnect && d.mac_address && onlineCount > 0 ? (
           <div className="flex items-center gap-2">
             <span className="flex-1 truncate text-[12px] text-light-muted-text dark:text-dark-muted-text">
-              {wakeStatus ||
-                (formatLastSeen(d.last_seen_at) ? `离线 · ${formatLastSeen(d.last_seen_at)}` : "设备离线")}
+              {wakeStatus || (formatLastSeen(d.last_seen_at) ? tr("offlineLabel", formatLastSeen(d.last_seen_at)) : tr("deviceOffline"))}
             </span>
             <Button
               variant="secondary"
-              size="sm"
+              size="md"
               className="shrink-0"
               disabled={waking}
               onClick={onWake}
-              title={`通过同局域网在线设备向 ${d.mac_address} 发送 Wake-on-LAN 唤醒包`}
+              data-tip={tr("wakeViaLan", d.mac_address)}
             >
               <Power className="w-3.5 h-3.5" />
-              {waking ? "唤醒中..." : "唤醒开机"}
+              {waking ? tr("waking") : tr("wakeUp")}
             </Button>
           </div>
         ) : (
-          <Button variant="secondary" size="md" className="w-full" disabled>
+          <Button variant="secondary" size="md" className="min-h-9 h-auto w-full whitespace-normal py-1" disabled>
             {isMobileController
               ? formatLastSeen(d.last_seen_at)
-                ? `仅控制端 · ${formatLastSeen(d.last_seen_at)}`
-                : "移动端 · 仅控制端"
+                ? tr("clientOnlyLabel", formatLastSeen(d.last_seen_at))
+                : tr("mobileClientOnly")
               : blockSelfConnect
-                ? "当前本机（不可自连）"
+                ? tr("selfConnectionBlocked")
                 : !d.online
                   ? formatLastSeen(d.last_seen_at)
-                    ? `离线 · ${formatLastSeen(d.last_seen_at)}`
-                    : "设备离线"
-                  : "该设备禁止被控"}
+                    ? tr("offlineLabel", formatLastSeen(d.last_seen_at))
+                    : tr("deviceOffline")
+                  : tr("deviceAccessDenied")}
           </Button>
         )}
       </footer>

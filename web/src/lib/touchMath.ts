@@ -6,8 +6,8 @@ export interface ViewportTransform {
   ty: number;
 }
 
-export const MIN_VIEWPORT_SCALE = 1;
-export const MAX_VIEWPORT_SCALE = 4;
+const MIN_VIEWPORT_SCALE = 1;
+const MAX_VIEWPORT_SCALE = 4;
 
 export const IDENTITY_VIEWPORT: ViewportTransform = { scale: 1, tx: 0, ty: 0 };
 

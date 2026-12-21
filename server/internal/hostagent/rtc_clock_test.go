@@ -82,13 +82,14 @@ func TestHostABRSingleLoopTelemetryAndToggle(t *testing.T) {
 	abr := newHostABR(12000)
 	now := time.Now()
 
+	abr.ObserveTelemetry(50, 0, 0, now.Add(-time.Second))
 	// Single bad sample should not immediately drop (requires 2-second streak).
 	if _, ok := abr.ObserveTelemetry(180, 0, 0, now); ok {
 		t.Fatalf("expected no drop on first bad sample")
 	}
 	next, ok := abr.ObserveTelemetry(180, 0, 0, now.Add(1*time.Second))
 	if !ok || next >= 12000 {
-		t.Fatalf("expected bitrate drop on sustained high RTT, got next=%d ok=%v", next, ok)
+		t.Fatalf("expected bitrate drop on sustained RTT growth, got next=%d ok=%v", next, ok)
 	}
 
 	// Disabling ABR restores ceiling bitrate and suppresses further telemetry adjustments.

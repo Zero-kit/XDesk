@@ -12,7 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"xdesk/server/internal/product"
 
 	"github.com/pion/webrtc/v4/pkg/media"
 )
@@ -40,14 +43,35 @@ func notifyCapture(ctx context.Context, state captureState) {
 	}
 }
 
+// A successful enqueue is not a successful write. Carry the generation's
+// latch with the encoded sample up to the actual transport write.
+type trackedVideoWriter interface {
+	writeTracked(media.Sample, *atomic.Bool) error
+}
+
+func writeCapture(w SampleWriter, s media.Sample, first *atomic.Bool) error {
+	if first != nil && !first.Load() {
+		if track, ok := w.(trackedVideoWriter); ok {
+			return track.writeTracked(s, first)
+		}
+		err := w.WriteSample(s)
+		if err == nil && len(s.Data) > 0 {
+			first.Store(true)
+		}
+		return err
+	}
+	return w.WriteSample(s)
+}
+
 type confirmedWriter struct {
+	latch *atomic.Bool
 	SampleWriter
 	first   sync.Once
 	confirm func()
 }
 
 func (w *confirmedWriter) WriteSample(sample media.Sample) error {
-	err := w.SampleWriter.WriteSample(sample)
+	err := writeCapture(w.SampleWriter, sample, w.latch)
 	if err == nil && len(sample.Data) > 0 {
 		w.first.Do(w.confirm)
 	}
@@ -55,7 +79,8 @@ func (w *confirmedWriter) WriteSample(sample media.Sample) error {
 }
 
 func observeCapture(ctx context.Context, track SampleWriter, pipeline string, fps, bitrate, rotation int) SampleWriter {
-	return &confirmedWriter{SampleWriter: track, confirm: func() {
+	return &confirmedWriter{SampleWriter: track, latch: frameLatch(ctx), confirm: func() {
+
 		if ch, ok := ctx.Value(refreshStartedKey{}).(chan struct{}); ok {
 			close(ch)
 		}
@@ -77,6 +102,7 @@ type CodecAwareSampleWriter interface {
 
 // DisplayInfo describes an active host monitor or virtual display.
 type DisplayInfo struct {
+	NameEN      string `json:"name_en,omitempty"`
 	ID          uint32 `json:"id"`
 	Name        string `json:"name"`
 	Width       int    `json:"width"`
@@ -124,7 +150,7 @@ func startFFmpegCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		fps = 60
 	}
 	if bitrateKbps <= 0 {
-		bitrateKbps = 8000
+		bitrateKbps = product.CaptureBitrateKbps
 	}
 
 	ffmpegPath, err := exec.LookPath("ffmpeg")

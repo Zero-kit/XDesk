@@ -100,7 +100,7 @@ func openUInputGamepad(index int) *os.File {
 			fn := noticeHandler
 			noticeMu.RUnlock()
 			if fn != nil {
-				go fn("Linux 被控端缺少 /dev/uinput 权限，远程手柄暂不可用")
+				go fn("gamepad_linux")
 			}
 		})
 		return nil

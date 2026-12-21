@@ -1,5 +1,7 @@
 package com.xdesk.mobile.stream
 
+import com.xdesk.mobile.msgText
+import com.xdesk.mobile.R
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -26,11 +28,7 @@ class StreamKeepAliveService : Service() {
                 putExtra(EXTRA_DEVICE, deviceName)
             }
             runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
+                context.startForegroundService(intent)
             }
         }
 
@@ -44,7 +42,7 @@ class StreamKeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val deviceName = intent?.getStringExtra(EXTRA_DEVICE).orEmpty().ifBlank { "远端电脑" }
+        val deviceName = intent?.getStringExtra(EXTRA_DEVICE).orEmpty().ifBlank { msgText(R.string.remote_computer) }
         ensureChannel()
 
         val openIntent = Intent(this, StreamActivity::class.java).apply {
@@ -57,15 +55,10 @@ class StreamKeepAliveService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
+        val builder = Notification.Builder(this, CHANNEL_ID)
         val notif = builder
-            .setContentTitle("XDesk 正在远程连接")
-            .setContentText("已连接 $deviceName · 点击返回远程桌面")
+            .setContentTitle(msgText(R.string.xdesk_remote_session))
+            .setContentText(msgText(R.string.return_to_desktop, deviceName))
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setOngoing(true)
             .setContentIntent(pi)
@@ -80,17 +73,15 @@ class StreamKeepAliveService : Service() {
     }
 
     private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val ch = NotificationChannel(
-                CHANNEL_ID,
-                "远程连接保活",
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = "切换后台时保持远程桌面连接不断开"
-                setShowBadge(false)
-            }
-            nm.createNotificationChannel(ch)
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val ch = NotificationChannel(
+            CHANNEL_ID,
+            msgText(R.string.keep_remote_sessions_active),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = msgText(R.string.background_connection_help)
+            setShowBadge(false)
         }
+        nm.createNotificationChannel(ch)
     }
 }

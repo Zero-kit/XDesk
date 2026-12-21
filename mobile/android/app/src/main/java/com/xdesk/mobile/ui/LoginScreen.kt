@@ -1,5 +1,7 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.msgText
+import com.xdesk.mobile.R
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -99,6 +101,7 @@ fun LoginScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
+        LanguageMenu(Modifier.align(Alignment.TopStart).padding(top = 6.dp, start = 8.dp))
         // Top-right theme switcher matching Desktop/Web LoginPage.tsx
         Row(
             modifier = Modifier
@@ -110,9 +113,9 @@ fun LoginScreen(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             listOf(
-                Triple("light", "浅色模式", Icons.Default.LightMode),
-                Triple("dark", "深色模式", Icons.Default.DarkMode),
-                Triple("system", "跟随系统", Icons.Default.Contrast),
+                Triple("light", msgText(R.string.light_mobile), Icons.Default.LightMode),
+                Triple("dark", msgText(R.string.dark_mobile), Icons.Default.DarkMode),
+                Triple("system", msgText(R.string.system_language), Icons.Default.Contrast),
             ).forEach { (id, desc, icon) ->
                 val active = themeMode == id
                 Surface(
@@ -168,13 +171,13 @@ fun LoginScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                "XDesk 移动端",
+                                msgText(R.string.xdesk_mobile),
                                 color = colors.text,
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                "零配置自建低延迟串流 · 登录后自动同步设备",
+                                msgText(R.string.desktop_login_subtitle),
                                 color = colors.muted,
                                 fontSize = 12.sp,
                                 textAlign = TextAlign.Center,
@@ -207,7 +210,7 @@ fun LoginScreen(
                                         modifier = Modifier.size(13.dp),
                                     )
                                     Text(
-                                        serverUrl.ifBlank { "未设置服务端地址" },
+                                        serverUrl.ifBlank { msgText(R.string.server_address_not_set) },
                                         color = colors.muted,
                                         fontSize = 11.sp,
                                         fontFamily = FontFamily.Monospace,
@@ -239,9 +242,9 @@ fun LoginScreen(
                                         )
                                         Text(
                                             when {
-                                                checkingHealth -> "测速"
-                                                online -> "在线 ${h.rttMs}ms"
-                                                else -> "离线"
+                                                checkingHealth -> msgText(R.string.test)
+                                                online -> msgText(R.string.online_ms, h.rttMs)
+                                                else -> msgText(R.string.offline)
                                             },
                                             color = when {
                                                 checkingHealth -> colors.muted
@@ -263,7 +266,7 @@ fun LoginScreen(
                                     ) {
                                         Icon(
                                             Icons.Default.Edit,
-                                            contentDescription = "自定义自建服务器地址",
+                                            contentDescription = msgText(R.string.custom_server_address),
                                             tint = colors.muted,
                                             modifier = Modifier.size(12.dp),
                                         )
@@ -285,7 +288,7 @@ fun LoginScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
-                                        "自定义服务端地址（如内网 IP 或新域名）",
+                                        msgText(R.string.server_address_hint),
                                         color = colors.muted,
                                         fontSize = 11.sp,
                                     )
@@ -313,7 +316,7 @@ fun LoginScreen(
                                                 border = BorderStroke(1.dp, colors.border),
                                             ) {
                                                 Text(
-                                                    "恢复默认",
+                                                    msgText(R.string.reset),
                                                     color = colors.text,
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Medium,
@@ -332,7 +335,7 @@ fun LoginScreen(
                                             color = colors.primary,
                                         ) {
                                             Text(
-                                                "保存并测速",
+                                                msgText(R.string.save_and_test),
                                                 color = colors.onPrimary,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Medium,
@@ -350,14 +353,14 @@ fun LoginScreen(
                         ZincInput(
                             value = username,
                             onValueChange = { username = it },
-                            label = "用户名",
-                            placeholder = "输入用户名（至少 2 位）",
+                            label = msgText(R.string.username),
+                            placeholder = msgText(R.string.username_at_least2_characters),
                         )
                         ZincInput(
                             value = password,
                             onValueChange = { password = it },
-                            label = "密码",
-                            placeholder = "输入访问密码（至少 6 位）",
+                            label = msgText(R.string.password),
+                            placeholder = msgText(R.string.password_at_least6_characters),
                             isPassword = true,
                         )
 
@@ -381,11 +384,11 @@ fun LoginScreen(
                             onClick = {
                                 if (serverUrl.isBlank()) {
                                     editingServer = true
-                                    errorMsg = "请先填写服务端地址"
+                                    errorMsg = msgText(R.string.enter_server_address_first)
                                     return@Button
                                 }
                                 if (username.trim().length < 2 || password.length < 6) {
-                                    errorMsg = "请输入至少 2 位用户名且密码不少于 6 位"
+                                    errorMsg = msgText(R.string.invalid_credentials_length)
                                     return@Button
                                 }
                                 loading = true
@@ -398,7 +401,7 @@ fun LoginScreen(
                                     }
                                     loading = false
                                     res.onSuccess(onLoginSuccess)
-                                        .onFailure { errorMsg = it.message ?: "请求失败" }
+                                        .onFailure { errorMsg = it.message ?: msgText(R.string.request_failed) }
                                 }
                             },
                             enabled = !loading,
@@ -414,9 +417,9 @@ fun LoginScreen(
                         ) {
                             Text(
                                 when {
-                                    loading -> "处理中..."
-                                    isRegister -> "注册并登录"
-                                    else -> "登录"
+                                    loading -> msgText(R.string.processing)
+                                    isRegister -> msgText(R.string.register_and_sign_in)
+                                    else -> msgText(R.string.sign_in_label)
                                 },
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
@@ -431,7 +434,7 @@ fun LoginScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                if (isRegister) "已有账号？返回登录" else "没有账号？注册新账号",
+                                if (isRegister) msgText(R.string.already_registered_sign_in) else msgText(R.string.need_an_account_register),
                                 color = colors.muted,
                                 fontSize = 12.sp,
                                 textDecoration = TextDecoration.Underline,
@@ -478,7 +481,7 @@ fun LoginScreen(
                                                 updater.launchInstaller(context, file)
                                             }.onFailure { err ->
                                                 downloading = false
-                                                Toast.makeText(context, err.message ?: "下载失败", Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(context, err.message ?: msgText(R.string.download_failed), Toast.LENGTH_SHORT).show()
                                             }
                                         }
                                     },
@@ -498,7 +501,7 @@ fun LoginScreen(
                                             modifier = Modifier.size(12.dp),
                                         )
                                         Text(
-                                            if (downloading && downloadPct >= 0) "下载 $downloadPct%" else if (downloading) "下载中..." else "更新到 ${upd.latestVersion}",
+                                            if (downloading && downloadPct >= 0) msgText(R.string.download_percent, downloadPct) else if (downloading) msgText(R.string.download_busy) else msgText(R.string.update_to, upd.latestVersion),
                                             color = colors.online,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Medium,
@@ -515,9 +518,9 @@ fun LoginScreen(
                                                 updater.checkForUpdates()
                                                     .onSuccess { info ->
                                                         updateInfo = info
-                                                        if (!info.hasUpdate) updateHint = "已是最新"
+                                                        if (!info.hasUpdate) updateHint = msgText(R.string.up_to_date)
                                                     }
-                                                    .onFailure { updateHint = "检查失败" }
+                                                    .onFailure { updateHint = msgText(R.string.check_failed) }
                                                 checkingUpdate = false
                                             }
                                         }
@@ -533,9 +536,9 @@ fun LoginScreen(
                                     )
                                     Text(
                                         when {
-                                            checkingUpdate -> "检查中..."
+                                            checkingUpdate -> msgText(R.string.checking_label)
                                             updateHint.isNotEmpty() -> updateHint
-                                            else -> "检查更新"
+                                            else -> msgText(R.string.check_for_updates)
                                         },
                                         color = colors.muted,
                                         fontSize = 12.sp,

@@ -112,7 +112,7 @@ private val XDeskLightColors = lightColorScheme(
 
 @Composable
 fun XDeskTheme(
-    themeMode: String = "dark",
+    themeMode: String = "system",
     content: @Composable () -> Unit,
 ) {
     val useDark = when (themeMode) {

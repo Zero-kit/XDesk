@@ -6,9 +6,9 @@
 
 **开源、自建、低延迟的跨平台远程桌面与游戏串流系统**
 
-`macOS` · `Windows` · `Linux` · `Web` · [`AGPL-3.0`](LICENSE) · `Docker: ghcr.io/zero-kit/xdesk-server`
+`macOS` · `Windows` · `Linux` · `Web` · `Android` · [`AGPL-3.0`](LICENSE) · `Docker: ghcr.io/zero-kit/xdesk-server`
 
-[核心特性](#核心特性) · [平台支持](#平台与硬件支持) · [快速部署](#快速部署) · [架构概览](#架构概览) · [本地构建](#本地构建) · [排查指南](#排查指南)
+[核心特性](#核心特性) · [跨端功能矩阵](docs/feature-matrix.md) · [虚拟显示器](docs/virtual-display.md) · [平台支持](#平台与硬件支持) · [快速部署](#快速部署) · [架构概览](#架构概览) · [本地构建](#本地构建) · [排查指南](#排查指南)
 
 </div>
 
@@ -16,24 +16,77 @@
 
 ## 核心特性
 
+- **中英文界面**
+  各端默认跟随系统语言。Web 和桌面端可在登录页或主界面顶栏的主题按钮旁切换简体中文和英语，Android 可在登录页或账号页切换。新开的原生 Viewer 和文件管理器沿用桌面端语言。详见[国际化维护说明](docs/i18n.md)。
 - **三端原生高性能 Viewer + 高帧率网页端**
   macOS（VideoToolbox + Cocoa）、Windows（MediaFoundation 硬解 + D3D11 NV12 Shader + WASAPI）、Linux（FFmpeg VA-API/NVDEC + SDL2）全部提供原生硬解串流窗口；内置网页端支持 WebRTC H.265 优先协商、WS 中继动态 H.265、独立 `Web Worker + OffscreenCanvas WebGL2` 解码渲染与 `AudioWorklet` 低抖动音频播放，打开浏览器即可远控。
-- **设备墙实时预览与资源摘要**
-  在线设备卡片提供 128px 紧凑桌面概览预览（按需截屏、服务端 20 秒内存缓存、`IntersectionObserver` 视口与分组懒加载、隐私黑屏保护）与三端零外部进程采集的实时 CPU / 内存占用；支持 `⌘K / Ctrl+K` 命令面板方向键快速搜索连接。
+- **设备墙与多端会话**
+  设备卡片显示系统、显卡和可用的 CPU、内存数据。桌面预览按可见范围加载，触屏可点按预览右上角刷新。在「账号与安全」中可按设备名、系统和最近活跃时间识别并注销会话。
+- **Android 控制与屏幕共享**
+  手机上可通过触控板、虚拟按键或手柄操作远程桌面。开启屏幕共享并完成系统授权后，同账号的其他设备可观看 Android 屏幕。
 - **多路径智能传输与优先级队列**
   自动按 `局域网 / QUIC 直连 → WebRTC P2P → 内置 TURN 中继 → 单端口 WS 中转` 优选建连；WebRTC 具备异步 RTP Pacer，WS 中转内置控制/音频/视频三优先级队列隔离；支持实时切换连接模式与后台退避探测 UDP 自动回切直连。
-- **全系显卡硬编硬解与 Host 单环 ABR**
-  完整覆盖 Apple VideoToolbox、NVIDIA NVENC、AMD AMF、Intel QSV，支持 H.264 / H.265 / AV1（QUIC & WS 中转试验）；由被控端单环 ABR 结合 GCC/TWCC、RTCP 丢包与 1Hz 遥测在编码器上热调码率（不重启采集器），网络恢复后自动回满至当前画质上限；Windows 解码遇不兼容码流时自动回退 4:2:0 / H.264。
+- **硬件编解码与自适应码率（ABR）**
+  支持 Apple VideoToolbox、NVIDIA NVENC、AMD AMF、Intel QSV，支持 H.264 / H.265 / AV1（QUIC & WS 中转试验）；由被控端单环 ABR 结合 GCC/TWCC、RTCP 丢包与 1Hz 遥测在编码器上热调码率（不重启采集器），网络恢复后自动回满至当前画质上限；Windows 解码遇不兼容码流时自动回退 4:2:0 / H.264。
 - **游戏与办公级输入体验**
   原生 Raw Input 1:1 追踪、3D 视角智能鼠标自动锁定/解锁、远端真实光标同步、跨平台 `Cmd / Ctrl` 自动互换、多显示器切换、双向剪贴板（文本 + PNG 图片）、Web 移动端触控手势与虚拟快捷键栏，以及双向麦克风音频透传。
 - **双栏文件传输与断点续传**
-  Windows（Tauri 无边框独立窗口）与 macOS（原生 `WKWebView` 窗口）内置双栏文件传输管理器，支持拖拽互传、文件夹自动打包 ZIP、传输队列取消/重试、断点续传与端到端 SHA-256 校验（单文件上限 512 MB）。
-- **全端统一性能监控、隐私黑屏与全链路安全加固**
-  Windows / macOS / Linux / Web 四端统一 shadcn 风格性能监控卡片（支持 `Ctrl/Cmd+Shift+I` 呼出）、主题同步与全局窗口位置记忆；支持三端无感隐私黑屏与独立审计日志页；内置 WS 30 秒一次性短期票据（`/api/auth/ws-ticket`）、TURN RFC 8489 12h 动态临时凭证、会话注销即时断连与公网 TURN 私网隔离（`XDESK_TURN_DENY_PRIVATE`）。
-- **极简自建、单容器开箱即用**
-  服务端为纯 Go 单二进制，内嵌 Web 控制端、SQLite 数据库及与 HTTP 共用同端口的内置 STUN/TURN 中继；即使仅映射 1 个 TCP 端口（如 frp 穿透），也能自动降级为单端口 WS 中转稳定可用。
+  Windows（Tauri 无边框独立窗口）与 macOS（原生 `WKWebView` 窗口）内置双栏文件传输管理器，支持拖拽互传、文件夹自动打包 ZIP、传输队列取消/重试、断点续传与端到端 SHA-256 校验（单文件上限 512 MiB）。
+- **性能监控、隐私与会话管理**
+  Windows / macOS / Linux / Web 四端统一 shadcn 风格性能监控卡片（支持 `Ctrl/Cmd+Shift+I` 呼出）、主题同步与全局窗口位置记忆；支持桌面主机隐私黑屏和独立审计日志页；内置 WS 30 秒一次性短期票据（`/api/auth/ws-ticket`）、TURN RFC 8489 12h 动态临时凭证、会话注销即时断连与公网 TURN 私网隔离（`XDESK_TURN_DENY_PRIVATE`）。
+- **单容器部署**
+  服务端为纯 Go 单二进制，内嵌 Web 控制端、SQLite 数据库及与 HTTP 共用同端口的内置 STUN/TURN 中继；即使仅映射 1 个 TCP 端口（如 frp 穿透），也能通过该端口使用 WS 中转。
 
 ---
+
+## 设备墙与串流操作
+
+- **快速连接**　按 `Ctrl+K`（macOS 为 `⌘K`）搜索设备名、分组、备注、系统或显卡。用方向键选择设备，按 `Enter` 连接。选中支持相应工具的桌面主机时，按 `Shift+Enter` 打开文件管理，按 `Alt+Enter` 打开终端。
+- **整理设备**　在设备操作菜单中选择「重命名」或「分组与备注」。输入框内按 `Enter` 保存，按 `Esc` 取消。当前分组的最后一台设备移出或被删除后，设备墙自动回到「全部」。
+- Windows 和 macOS 原生 Viewer 在「操作 → 设备工具」中打开独立文件管理、远程终端或多屏与启动器。Linux 原生 Viewer 的对应快捷键依次为 `Ctrl + Alt + 4 / 5 / 6`。这些入口由桌面客户端提供，打开工具时保留原有串流。
+- Web 串流顶部的 XDesk 胶囊可水平拖动并记住位置，闲置后贴顶收起。点胶囊或按 `Ctrl / ⌘ + Shift + H` 展开，在「?」中查看快捷键。截图、模拟键入、传文件、打开文件管理和刷新画面后会收起更多工具。画质和帧率可以连续调整。
+- Web 串流页和独立文件页可批量上传文件。右下角传输面板显示进度、平均速度和预计剩余时间，支持折叠、限速、取消、重试与清理记录。文件按队列传输，上传完成以主机确认写入为准。串流拥堵时自动降低文件传输速度。单个文件上限 512 MiB。
+- Web 与桌面客户端的审计页可按设备筛选、展开长详情、每次加载 100 条记录。筛选和导出作用于已加载的记录。
+
+各端入口、支持条件和新增功能检查步骤见[跨端功能矩阵](docs/feature-matrix.md)。提交用户功能变更时，请同步核对桌面默认原生 Viewer、WebView、浏览器及 Android 的覆盖情况。
+
+## 自动虚拟屏
+
+macOS 和 Windows 桌面客户端默认开启自动虚拟屏，可在「显示与隐私」中调整。主机成功检测到当前没有活动显示输出时，才会尝试创建虚拟屏。已有可用虚拟屏时沿用现有输出。默认分辨率为 `2560 × 1440`，刷新率为 `60 Hz`，可选 `120 Hz`，实际模式取决于系统和驱动。
+
+| 被控主机 | 使用条件 |
+| --- | --- |
+| macOS | 授予屏幕录制权限。MacBook 合盖使用时请接通电源并保持唤醒。 |
+| Windows | 在「显示与隐私」中安装 VirtualDrivers VDD，启用系统服务或以管理员身份运行客户端。已安装服务时，修改配置后需应用并重启服务。 |
+| Linux | 在桌面环境中配置虚拟输出，再点「重新检测」。Wayland 下按系统提示选择共享屏幕。 |
+
+macOS 和 Windows 在物理屏恢复后会迁移受影响的串流会话。主机确认各路新画面的关键帧已写出后，再释放自动创建的虚拟屏。需要在现有主屏旁增加一块屏幕时，使用「无线副屏」。详见[虚拟显示器指南](docs/virtual-display.md)。
+
+## 多屏、无线副屏与应用启动器
+
+请同步更新控制端、被控端和服务端。桌面端和 Web 的在线设备卡片提供「多屏同显 · 无线副屏 · 应用与游戏」入口。打开列表只建立控制连接，选屏后才会接收视频。
+
+- **多屏同显**。Windows 和 macOS 被控端可分别采集多块屏幕。桌面端通过独立 WebView 窗口按本地显示器顺序排列，可以拖动窗口重新分配。Web 在同一页并排显示，也可以点单块屏幕开新窗口。每块屏幕独立串流，副窗口默认静音并停用剪贴板同步。外网带宽有限时建议只打开正在使用的屏幕。
+- **无线副屏**。在平板上打开 Web 入口，或在 Android 串流工具栏中点「无线副屏」。主机需有主屏，macOS 需支持虚拟显示并允许屏幕录制，Windows 可使用已有扩展屏，或按[虚拟显示器指南](docs/virtual-display.md)安装 VirtualDrivers VDD 并启用系统服务。Windows 分辨率取决于驱动。多个连接共用一块虚拟副屏，最后一个使用它的会话结束时会尝试移除本次临时创建的屏幕。已有屏幕保留。
+- **应用与游戏**。先在被控桌面端「被控安全与无人值守 → 应用与游戏启动器」中添加应用绝对路径或 Steam App ID，最多 32 项。可直接选择本机应用、编辑、排序、测试启动，或扫描 Steam 库后勾选游戏。Windows 支持解析指向本地 EXE 的无参数快捷方式。Android 可从设备卡片直接启动。控制端只发送已列出的项目 ID，不能附加命令行参数。启动结果表示主机是否接受启动请求，进入桌面可确认应用状态。
+- **命令行 Host**。也可设置环境变量 `XDESK_LAUNCHERS`，例如 `[{"name":"计算器","kind":"app","target":"/System/Applications/Calculator.app"},{"name":"Dota 2","kind":"steam","target":"570"}]`。Windows 使用本地 `.exe` 路径，Linux 使用绝对路径，macOS 支持 `.app`。游戏需已安装 Steam 并登录。仅添加可信目标，启动进程需要普通用户身份。
+
+## Android 虚拟按键与指针
+
+Android 客户端支持 Android 8.0（API 26）及以上版本，APK 包含 `arm64-v8a` 和 `x86_64`。屏幕共享为仅观看模式，Android 10 及以上可按系统和应用授权共享播放音频。
+
+串流工具栏中选择「虚拟按键 → 显示按键」。按住 WASD 圆盘滑动可斜向移动，同时可按其他键。进入「编辑布局」后拖动位置，点按修改大小、键值或删除，最后点「保存」。支持 `CTRL+SHIFT+S` 等组合键及 `LMB`、`MMB`、`RMB` 鼠标键。游戏、办公和自定义方案按设备及横竖屏分别保存。
+
+「指针大小」可选 60%、75%（默认）和 100%。该设置只调整触控板模式的本地指针，放大画面不会放大指针。
+
+## 独立文件管理与远程终端
+
+在 Web 或桌面端在线设备卡片中选择「文件」或「终端」。两种工具各自使用独立的 WebSocket 中转连接，首次打开时才建立，无需采集屏幕。切换标签会保留文件面板和当前终端，可通过「打开桌面」另开串流。关闭窗口或连接中断会结束会话，重新连接将启动新的 Shell。
+
+- 桌面客户端默认开启「允许远程终端」和「允许文件管理与传输」。同账号设备可在本机执行命令。可在「被控安全与无人值守」中分别关闭，已保存的关闭设置会保留。独立命令行 Host 需用 `-allow-terminal` 开启终端，用 `-disable-files` 禁用文件操作。
+- Windows 系统服务模式下，调整终端、文件或启动器设置后，用管理员权限点击「应用并重启服务」。重启会中断远程连接。服务启动失败时会尝试恢复原配置。终端只使用已登录用户的非提权令牌，无法取得时拒绝启动。macOS 和 Linux 禁止用 root 启动远程终端。
+- 终端能够执行用户权限范围内的命令，包括访问文件。文件管理开关只管控 XDesk 文件协议。仅在受信设备上启用终端，公网部署请使用 HTTPS/WSS 和可信的中转服务器。
+- 审计日志记录工具连接、切换、终端打开、退出和拒绝事件，不保存终端输入和输出。请同步更新服务端与被控端，确保权限检查、审计和有序传输生效。
 
 ## 平台与硬件支持
 
@@ -43,6 +96,7 @@
 | **Windows** | 原生 Win32 + D3D11 + MediaFoundation | DXGI + Hardware MFT / FFmpeg 硬编 | H.264 / H.265 / AV1（A / N / I 三卡） | WASAPI 回环与播放 (Opus) | 文本 + 图片 |
 | **Linux** | 原生 SDL2 + FFmpeg | X11 / Wayland (PipeWire) + FFmpeg | VA-API / NVDEC 硬解（自动回退软解） | PulseAudio / SDL2 (Opus) | 文本 + 图片 |
 | **Web 浏览器** | WebRTC + WebCodecs（Worker + WebGL2） | — | H.264 / H.265 / AV1（依赖浏览器） | WebRTC / AudioWorklet Opus | 文本 + 图片 |
+| **Android** | 触控、虚拟按键、手柄 | 屏幕共享（仅观看） | MediaCodec，按设备能力选择 H.264 / H.265 | 串流播放、可选共享音频 | 文本 |
 
 ---
 
@@ -50,16 +104,17 @@
 
 ### 方式一：Docker Compose（推荐）
 
-直接使用预构建多架构镜像（`linux/amd64` + `linux/arm64`）或源码构建：
+在仓库根目录启动服务。默认从源码构建，数据库保存在宿主机的 `./data` 目录。
 
 ```bash
-export XDESK_JWT_SECRET="$(openssl rand -hex 32)"
 docker compose up -d --build
 ```
 
-> 也可以在 [docker-compose.yml](docker-compose.yml) 中取消 `image: ghcr.io/zero-kit/xdesk-server:latest` 注释直接拉取镜像。首次注册的账号自动成为管理员。
+打开 `http://localhost:8080`，按向导创建首个管理员账号。其他设备填写可访问的服务器地址。首次启动时，服务端会生成 JWT 签名密钥并保存在 SQLite 中。若使用外部密钥，请通过 `XDESK_JWT_SECRET` 持续传入同一值。
 
-**默认端口说明：**
+使用预构建镜像时，在 [docker-compose.yml](docker-compose.yml) 中启用 `image: ghcr.io/zero-kit/xdesk-server:latest` 并移除 `build` 段，执行 `docker compose pull && docker compose up -d`。镜像支持 `linux/amd64` 和 `linux/arm64`。
+
+**默认端口**
 
 | 端口 | 协议 | 用途 |
 | --- | --- | --- |
@@ -72,18 +127,21 @@ docker compose up -d --build
 
 #### 自定义宿主机端口（例如改用 `18080`）
 
-只要外部 TCP 与 UDP 使用相同端口号，服务端会自动下发 `stun:<HOST>:18080` 与 `turn:<HOST>:18080`：
+在 [docker-compose.yml](docker-compose.yml) 的 `environment` 下设置 `XDESK_PUBLIC_HOST` 为公网域名或 IP。使用以下命令将 HTTP 和 STUN/TURN 的宿主机端口同时映射到 `18080`。
 
 ```bash
-XDESK_PORT=18080 XDESK_PUBLIC_HOST="your.domain.com" XDESK_JWT_SECRET="your-secret" docker compose up -d --build
+XDESK_PORT=18080 docker compose up -d
 ```
+
+后续重建容器时继续传入 `XDESK_PORT`，也可将其写入同目录的 `.env` 文件。
 
 #### 套用 Nginx / Caddy HTTPS（`443`）反向代理
 
-由于 HTTP 反代不转发 UDP 流量：
+HTTPS 反向代理负责 Web 和信令连接。内置 STUN/TURN 还需单独开放 UDP 端口。
+
 1. 将域名反代到 `http://127.0.0.1:8080`（需开启 WebSocket `Upgrade` / `Connection` 与 `X-Forwarded-Host` 透传）。
 2. 防火墙放行 `UDP 8080`（或宿主机映射的外部 UDP 端口）及 `UDP 49152-49252`。
-3. 管理员登录 Web 或桌面端，进入「账号与安全 → 服务端全局配置 → STUN / TURN 内置中继 → 高级配置」，将「对外 STUN / TURN 端口」设为宿主机开放的 UDP 端口（或设置 `XDESK_TURN_PUBLIC_PORT`）即可实时生效。
+3. 管理员登录 Web 或桌面端，进入「账号与安全 → 服务端全局配置 → STUN / TURN 内置中继 → 高级配置」，将「对外 STUN / TURN 端口」设为宿主机开放的 UDP 端口。也可在服务启动前设置 `XDESK_TURN_PUBLIC_PORT`。
 
 #### 通过 frp 单 TCP 端口穿透部署（无需映射任何 UDP 端口）
 
@@ -98,23 +156,27 @@ localPort = 8080
 remotePort = 8080
 ```
 
-- **P2P 直连**：自动通过内置公共 STUN 完成打洞，享受 WebRTC UDP 低延迟。
-- **P2P 失败兜底**：遇到对称 NAT 或禁 UDP 网络时，自动无缝回退同端口 `/ws/relay` 中转。
+客户端会尝试建立直连。仅转发 TCP 时，内置 STUN/TURN 的 UDP 入口无法通过这条隧道访问。直连失败时，客户端可通过同端口的 `/ws/relay` 中转。
 
 #### Linux VPS 宿主机网络模式
 
-如希望容器直接使用宿主机网络，可在 [docker-compose.yml](docker-compose.yml) 中注释 `ports:` 并启用 `network_mode: host`。
+如希望容器直接使用宿主机网络，可在 [docker-compose.yml](docker-compose.yml) 中注释整个 `ports` 配置段并启用 `network_mode: host`。
 
 </details>
 
 <details>
-<summary><b>方式二：单二进制直接部署（无 Docker）与全部环境变量</b></summary>
+<summary><b>方式二：单二进制部署与常用环境变量</b></summary>
+
+在目标主机的仓库根目录执行。以下命令适用于 Linux 和 macOS，需安装 Node.js 22 的最新补丁版或更高版本、npm 和 Go 1.24 或更高版本。先构建 Web，再编译服务端，生成的二进制会包含 Web 页面。
 
 ```bash
-cd web && npm ci && npm run build
-cd ../server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o ../bin/xdesk-server-linux-amd64 ./cmd/xdesk-server
-XDESK_JWT_SECRET="your-secret" ./xdesk-server-linux-amd64
+(cd web && npm ci && npm run build)
+mkdir -p bin
+(cd server && CGO_ENABLED=0 go build -ldflags="-s -w" -o ../bin/xdesk-server ./cmd/xdesk-server)
+./bin/xdesk-server
 ```
+
+使用 Docker Compose 时，将下表中的服务端变量写入服务的 `environment` 段。
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -124,7 +186,10 @@ XDESK_JWT_SECRET="your-secret" ./xdesk-server-linux-amd64
 | `XDESK_PUBLIC_HOST` | 留空 | 公网域名（含 DDNS）或公网 IPv4，启动时及每 5 分钟自动解析刷新 TURN Relay IP |
 | `XDESK_TURN_PORT` | 跟随 `XDESK_ADDR` | 内置 STUN / TURN 容器内监听 UDP 端口 |
 | `XDESK_TURN_PUBLIC_PORT` | 留空 | 对外下发的 STUN / TURN 端口覆盖（反代 / 端口映射场景使用） |
-| `XDESK_TURN_MIN_PORT` / `MAX_PORT` | `49152` / `49252` | TURN 中继 UDP 转发端口段 |
+| `XDESK_TURN_MIN_PORT` / `XDESK_TURN_MAX_PORT` | `49152` / `49252` | TURN 中继 UDP 转发端口段 |
+| `XDESK_DISABLE_TURN` | `false` | 设为 `true` 可停用内置 TURN |
+| `XDESK_STUN_URL` / `XDESK_TURN_URL` | 留空 | 自定义 STUN 和 TURN 地址 |
+| `XDESK_TURN_USER` / `XDESK_TURN_PASS` | 留空 | 外部 TURN 服务的用户名和密码 |
 | `XDESK_TURN_DENY_PRIVATE` | `false` | 设为 `true` 时禁止 TURN 中继转发至私网/回环地址（公网 VPS 部署推荐开启防 SSRF） |
 | `XDESK_TRUSTED_PROXIES` | `loopback` | 允许采信 `X-Forwarded-For/Host` 的反代来源（支持 `loopback` / `private` / `none` / `all` 或逗号分隔 IP/CIDR） |
 
@@ -136,43 +201,78 @@ XDESK_JWT_SECRET="your-secret" ./xdesk-server-linux-amd64
 
 ```mermaid
 flowchart LR
-    C["控制端 (macOS / Windows / Linux 原生 Viewer · Web)"]
+    C["控制端 (macOS / Windows / Linux 原生 Viewer · Web · Android)"]
     S["xdesk-server (信令 · SQLite · 内置 STUN/TURN · /ws/relay)"]
-    H["被控端 (xdesk-host 原生采集硬编)"]
+    H["被控端 (桌面 Host · Android 屏幕共享)"]
 
     C <-->|"WebSocket 信令 / API"| S
     H <-->|"WebSocket 信令 / 心跳"| S
-    C <==>|"1. 局域网 / QUIC 直连 (首选)"| H
+    C <==>|"1. 局域网 / QUIC 直连（支持时）"| H
     C <==>|"2. WebRTC P2P / TURN 中继"| H
     C <-->|"3. 同端口 /ws/relay 优先级队列中转"| S
     S <-->|"3. 同端口 /ws/relay"| H
 ```
 
-- **客户端服务端地址配置**：CI 打包时可通过 `server_url` 写入默认地址；运行时随时可在登录页顶部「服务端地址」右侧点击编辑图标修改并保存，无需重新打包。
+桌面客户端和 Android 的手动构建工作流可通过 `server_url` 设置默认服务地址。桌面端登录页点击地址旁的铅笔图标可修改地址，按 `Enter` 保存并测试，按 `Esc` 取消。浏览器默认连接当前站点。
 
 ---
 
 ## 本地构建
 
-### macOS 客户端一键构建
+### 版本和共用设置
+
+| 要调整的内容 | 维护入口 |
+| --- | --- |
+| 发布版本、Android 构建号、GitHub 更新仓库和桌面默认服务地址 | [config/release.json](config/release.json) |
+| 直连与中继码率（kbps）、采集初始码率、桌面主机和虚拟屏默认值 | [config/stream.json](config/stream.json) |
+
+调整默认值后，在仓库根目录运行 `python3 scripts/sync-config.py`，将生成的源码、包清单及锁文件一起提交。已保存的用户设置优先。命令行 Host 的授权选项和移动端触控偏好由各端独立管理。
+
+发布新版本时运行 `bash scripts/bump-version.sh 1.2.3`，将示例版本替换为目标版本，也支持 `1.2.3-rc.1`。版本变化时，脚本会同步各端版本并将 Android 构建号加一。重复执行相同版本会保留构建号。同版本重新发布 APK 时，可单独提高 `androidVersionCode`。发布标签使用 `v` 前缀，例如 `v1.2.3`。
+
+### macOS 客户端构建
+
+准备好 Xcode 命令行工具、Go、Node.js、npm、Rust、Cargo 和 Python 3。图标同步脚本需要当前 Python 环境安装 Pillow。首次构建或前端依赖变化后，先安装 Web 依赖。
 
 ```bash
-./scripts/build-macos-app.sh
+(cd web && npm ci)
+bash scripts/build-macos-app.sh
 ```
 
-脚本会编译前端、原生 `xdesk-host`、`xdesk-viewer` 与 Tauri 应用，并在 `bin/XDesk.app` 生成安装包（检测到本机证书 `"XDesk Local Sign"` 时自动签名）。
+脚本会校验共享配置，构建内嵌 Web、原生 Host、Viewer 和 Tauri 客户端，生成 `bin/XDesk.app`。可用 `XDESK_SERVER_URL` 指定默认服务器，用 `CODESIGN_IDENTITY` 指定签名身份。脚本会自动查找本地签名证书，找不到时使用临时签名。
 
 ### 回归测试
 
+在仓库根目录执行。Go 竞态检测需要启用 CGO 和本机编译工具链，Linux 原生 Viewer 还需 SDL2、FFmpeg 开发库和 pkg-config。各平台依赖可参考 [CI 工作流](.github/workflows/ci.yml)。
+
 ```bash
-(cd server && go test -race -timeout=60s ./...)
-node --test web/tests/*.mjs
+python3 scripts/sync-config.py --check
+python3 scripts/test-sync-config.py
+python3 scripts/sync-motion.py --check
+python3 scripts/check-i18n.py
+(cd web && npm ci && npm run typecheck && npm test && npm run build)
+(cd server && go vet ./... && go test -race -timeout=90s ./...)
+(cd client/src-tauri && cargo test --lib)
+```
+
+浏览器回归使用生产构建产物和本地模拟数据。请先在 Web 测试环境中安装 Playwright 和 Chromium。自定义浏览器路径可通过 `CHROMIUM_PATH` 指定。
+
+```bash
+(
+  cd web || exit 1
+  for suite in i18n-layout inline-edit-layout session-ui settings-ui stream-ui tooltip-ui; do
+    node --experimental-strip-types "tests/$suite.mjs" || exit 1
+  done
+)
 ```
 
 ### GitHub Actions 自动打包
 
-- **服务端**（[.github/workflows/release-server.yml](.github/workflows/release-server.yml)）：推送 `v*` 标签或手动触发，自动构建多架构 Docker 镜像与 4 平台单二进制。
-- **三端桌面客户端**（[.github/workflows/build-client.yml](.github/workflows/build-client.yml)）：自动构建 Windows（`.exe`/`.msi`，内置 `xdesk-host.exe`、`xdesk-viewer.exe` 与 LGPL `ffmpeg.exe`）、macOS（`.dmg`）与 Linux（`.deb`/`.AppImage`，内置 `xdesk-host` 与 `xdesk-viewer`）安装包并附带至 GitHub Release。
+以下工作流支持手动构建和推送 `v*` 标签触发。发布前会校验共享配置及版本标签。
+
+- **服务端**（[.github/workflows/release-server.yml](.github/workflows/release-server.yml)）构建多架构 Docker 镜像，以及 Linux（amd64、arm64）、macOS（arm64）和 Windows（amd64）服务端程序。
+- **Android**（[.github/workflows/build-android.yml](.github/workflows/build-android.yml)）通过 gomobile 生成双架构 `xdeskcore.aar`，再用 Gradle 打包。配置签名密钥后生成 Release APK，否则生成调试 APK。需要覆盖安装时请保持签名一致。
+- **三端桌面客户端**（[.github/workflows/build-client.yml](.github/workflows/build-client.yml)）构建 Windows（`.exe`/`.msi`，内置 `xdesk-host.exe`、`xdesk-viewer.exe` 与 LGPL `ffmpeg.exe`）、macOS（`.dmg`）与 Linux（`.deb`/`.AppImage`，内置 `xdesk-host` 与 `xdesk-viewer`）安装包，推送版本标签时上传至 GitHub Release。
 
 ---
 
@@ -181,7 +281,8 @@ node --test web/tests/*.mjs
 <details>
 <summary><b>展开查看串流画质、显卡编码、音频、剪贴板与多会话排查细节</b></summary>
 
-- **画质与 Host 单环 ABR**：直连下省流 / 均衡 / 原画目标码率为 `5 / 15 / 35 Mbps`，中继场景自动收敛为 `2.5 / 6 / 12 Mbps`。开启 ABR 后，出现丢包（`>= 3%`）或高延迟（`>= 140ms`）会直接在编码器热降码率，延迟回落至 `<= 100ms` 且无丢包后自动平滑回满至当前画质上限。主机刷新率会限制最高帧率。
+- **画质与自适应码率**　各画质档位的直连目标和中继上限见 [stream.json](config/stream.json) 的 `qualityKbps`。开启 ABR 后，主机根据丢包、丢帧、相对近期基线增加的延迟和传输拥塞调整码率。网络恢复后，码率逐步回升至当前画质上限。实际帧率还受主机刷新率限制。
+
 - **浏览器声音与设备墙预览**：Web 端若被浏览器自动播放策略拦截静音，首次点击或触控远程画面会自动解除静音恢复声音（WS 中转音频需通过 HTTPS 或 `localhost` 访问）；设备墙实时预览需服务端同步至 `v0.3.16+`，macOS 被控端需授予「屏幕录制」权限。
 - **实时切换连接模式与常用快捷键**：macOS 原生窗口可点击顶部状态栏或在菜单栏切换（`⌃⌘F` / `⌃⌥F` 全屏、`⌘⇧I` 性能监控）；Windows 原生窗口可在顶部工具栏切换（`F11` / `Ctrl+Alt+F` 全屏、`Ctrl+Shift+I` 性能监控）；Linux 原生窗口支持 `Ctrl+Alt+M` 切连接模式、`Ctrl+Shift+I` 性能监控、`F11` / `Ctrl+Alt+F` 全屏、`Ctrl+Alt+L` 锁定鼠标、`Ctrl+Alt+1/2/3` 切换画质；Web 串流页展开顶部控制栏即可切换（`Ctrl/Cmd+Shift+I` 或 `O` 性能监控）。
 - **静态降帧检查**：Windows 和 macOS 原生路径静止时目标约为 `1 FPS`，Windows FFmpeg 硬编路径完全静止时可能为 `0 FPS`；时钟、光标闪烁或移动窗口时会立刻恢复。

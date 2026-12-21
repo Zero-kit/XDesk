@@ -9,13 +9,13 @@ import (
 )
 
 var (
-	metricsKernel32           = syscall.NewLazyDLL("kernel32.dll")
-	procGetSystemTimes        = metricsKernel32.NewProc("GetSystemTimes")
-	procGlobalMemoryStatusEx  = metricsKernel32.NewProc("GlobalMemoryStatusEx")
-	winCPUMu                  sync.Mutex
-	winPrevIdle               uint64
-	winPrevTotal              uint64
-	winHasPrevCPU             bool
+	metricsKernel32          = syscall.NewLazyDLL("kernel32.dll")
+	procGetSystemTimes       = metricsKernel32.NewProc("GetSystemTimes")
+	procGlobalMemoryStatusEx = metricsKernel32.NewProc("GlobalMemoryStatusEx")
+	winCPUMu                 sync.Mutex
+	winPrevIdle              uint64
+	winPrevTotal             uint64
+	winHasPrevCPU            bool
 )
 
 type winFileTime struct {
@@ -40,6 +40,7 @@ type memoryStatusEx struct {
 }
 
 func CollectSystemMetrics() (cpuPercent, memPercent int) {
+	memPercent = -1
 	var ms memoryStatusEx
 	ms.Length = uint32(unsafe.Sizeof(ms))
 	if r1, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&ms))); r1 != 0 {
@@ -56,7 +57,7 @@ func CollectSystemMetrics() (cpuPercent, memPercent int) {
 		uintptr(unsafe.Pointer(&user)),
 	)
 	if r1 == 0 {
-		return 0, memPercent
+		return -1, memPercent
 	}
 	idleU := idle.u64()
 	totalU := kernel.u64() + user.u64()
@@ -67,14 +68,14 @@ func CollectSystemMetrics() (cpuPercent, memPercent int) {
 		winPrevIdle = idleU
 		winPrevTotal = totalU
 		winHasPrevCPU = true
-		return 0, memPercent
+		return -1, memPercent
 	}
 	dt := totalU - winPrevTotal
 	di := idleU - winPrevIdle
 	winPrevIdle = idleU
 	winPrevTotal = totalU
-	if dt == 0 || di >= dt {
-		return 0, memPercent
+	if dt == 0 || di > dt {
+		return -1, memPercent
 	}
 	cpuPercent = int(((dt - di) * 100) / dt)
 	if cpuPercent < 0 {

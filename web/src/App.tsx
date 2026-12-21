@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { tr, locale, subscribeLanguage, languageSnapshot } from "./i18n/index.ts";
+import { useSyncExternalStore, useEffect, useRef, useState } from "react";
 import { AppShell, NavTab } from "./components/AppShell";
 import {
   ApiError,
@@ -27,17 +28,21 @@ import {
   saveLocalHostFallback,
 } from "./lib/prefs";
 import { applyTheme, getSavedTheme, ThemeMode } from "./lib/theme";
-import { APP_VERSION } from "./lib/updater";
+import { APP_VERSION } from "./lib/product";
+import { HeadlessMode } from "./hooks/useHeadlessSession";
 import { AccountPage } from "./pages/AccountPage";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
 import { DevicesPage } from "./pages/DevicesPage";
+import { HeadlessPage } from "./pages/HeadlessPage";
 import { LocalHostPage } from "./pages/LocalHostPage";
 import { LoginPage } from "./pages/LoginPage";
 import { StreamInputPage } from "./pages/StreamInputPage";
 import { StreamPage } from "./pages/StreamPage";
 
 export function App() {
+  useSyncExternalStore(subscribeLanguage, languageSnapshot);
   const mode = getClientMode();
+  const language = locale();
   const [streamDeviceId] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     const fromQuery = new URLSearchParams(window.location.search).get("stream");
@@ -46,6 +51,28 @@ export function App() {
       .__XDESK_STREAM_DEVICE_ID__;
     return injected && injected.trim() ? injected.trim() : null;
   });
+  const [toolWindowTarget] = useState<{ deviceId: string; tool: HeadlessMode } | null>(() => {
+    if (typeof window === "undefined") return null;
+    const qs = new URLSearchParams(window.location.search);
+    const workspaceId = qs.get("workspace");
+    if (workspaceId) return { deviceId: workspaceId, tool: "workspace" };
+    const filesId = qs.get("files");
+    if (filesId) return { deviceId: filesId, tool: "files" };
+    const termId = qs.get("terminal");
+    if (termId) return { deviceId: termId, tool: "terminal" };
+    const w = window as unknown as {
+      __XDESK_TOOL_DEVICE_ID__?: string;
+      __XDESK_TOOL_MODE__?: string;
+    };
+    if (w.__XDESK_TOOL_DEVICE_ID__?.trim() && (w.__XDESK_TOOL_MODE__ === "files" || w.__XDESK_TOOL_MODE__ === "terminal" || w.__XDESK_TOOL_MODE__ === "workspace")) {
+      return { deviceId: w.__XDESK_TOOL_DEVICE_ID__.trim(), tool: w.__XDESK_TOOL_MODE__ };
+    }
+    return null;
+  });
+  const isSubWindow = Boolean(streamDeviceId || toolWindowTarget);
+  useEffect(() => {
+    if (mode === "desktop" && !isSubWindow) void invokeTauri("set_language", { language });
+  }, [mode, isSubWindow, language]);
   const [theme, setTheme] = useState<ThemeMode>(() => getSavedTheme());
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [user, setUser] = useState<User | null>(null);
@@ -57,7 +84,33 @@ export function App() {
   ]);
   const [prefs, setPrefs] = useState<ControllerPreferences>(() => loadControllerPrefs());
   const [hostConfig, setHostConfig] = useState<LocalHostConfig>(() => loadLocalHostFallback());
+  const [hostRunning, setHostRunning] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (mode !== "desktop" || isSubWindow || !user) return;
+    let cancelled = false;
+    let busy = false;
+    const check = async () => {
+      if (busy || document.hidden) return;
+      busy = true;
+      const running = await invokeTauri<boolean>("host_agent_running");
+      if (!cancelled) setHostRunning(running);
+      busy = false;
+    };
+    setHostRunning(null);
+    void check();
+    const timer = window.setInterval(check, 5000);
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [mode, isSubWindow, user, hostConfig.allow_remote_control]);
+
   const [activeStreamDevice, setActiveStreamDevice] = useState<Device | null>(null);
+  const [activeToolTarget, setActiveToolTarget] = useState<{ device: Device; tool: HeadlessMode } | null>(null);
   const localDeviceId = getOrCreateLocalDeviceId();
   const ctrlSocketRef = useRef<SignalingSocket | null>(null);
 
@@ -149,7 +202,7 @@ export function App() {
 
     // Desktop main window auto-registers this machine and starts the managed background xdesk-host sidecar.
     // Secondary ?stream=... windows skip host registration so they don't spawn a competing host agent.
-    if (mode === "desktop" && !streamDeviceId) {
+    if (mode === "desktop" && !isSubWindow) {
       void (async () => {
         const fallbackName = navigator.userAgent.includes("Mac") ? "Mac" : "Desktop";
         const devInfo = await invokeTauri<{ hostname: string; os: string }>("get_device_info");
@@ -190,7 +243,7 @@ export function App() {
       } else if (
         msg.type === "device.command" &&
         mode === "desktop" &&
-        !streamDeviceId &&
+        !isSubWindow &&
         msg.device_id === localDeviceId
       ) {
         const action = (msg.payload as { action?: string } | undefined)?.action;
@@ -211,7 +264,7 @@ export function App() {
         refreshAll();
       }
     };
-    if (!streamDeviceId) {
+    if (!isSubWindow) {
       window.addEventListener("focus", refreshAll);
       document.addEventListener("visibilitychange", onVisibility);
       pollTimer = window.setInterval(() => {
@@ -222,7 +275,7 @@ export function App() {
     }
 
     return () => {
-      if (!streamDeviceId) {
+      if (!isSubWindow) {
         window.removeEventListener("focus", refreshAll);
         document.removeEventListener("visibilitychange", onVisibility);
       }
@@ -235,7 +288,7 @@ export function App() {
   }, [user?.id, mode]);
 
   useEffect(() => {
-    if (streamDeviceId) return;
+    if (isSubWindow) return;
     const refreshPrefs = (e: StorageEvent) => {
       if (e.key === PREFS_KEY) setPrefs(loadControllerPrefs());
     };
@@ -279,6 +332,7 @@ export function App() {
     setUser(null);
     setDevices([]);
     setActiveStreamDevice(null);
+    setActiveToolTarget(null);
   };
 
   useEffect(() => {
@@ -332,10 +386,28 @@ export function App() {
     }
   };
 
+  const handleOpenTool = (d: Device, tool: HeadlessMode) => {
+    if (mode === "desktop") {
+      void invokeTauri<boolean>("open_tool_window", {
+        deviceId: d.id,
+        deviceName: d.name,
+        toolMode: tool,
+      }).then((ok) => {
+        if (ok !== true) setActiveToolTarget({ device: d, tool });
+      });
+      return;
+    }
+    const url = `${window.location.origin}/?${tool}=${encodeURIComponent(d.id)}`;
+    const win = window.open(url, "_blank");
+    if (!win) {
+      setActiveToolTarget({ device: d, tool });
+    }
+  };
+
   if (!authReady) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-light-background dark:bg-dark-background text-[13px] text-light-muted-text dark:text-dark-muted-text">
-        正在初始化 XDesk...
+        {tr("startingXdesk")}
       </div>
     );
   }
@@ -349,6 +421,45 @@ export function App() {
         onThemeChange={setTheme}
         onServerUrlChange={() => void refreshHealth()}
         onSuccess={(u) => setUser(u)}
+      />
+    );
+  }
+
+  const resolvedToolTarget = activeToolTarget ?? (toolWindowTarget
+    ? {
+        device:
+          devices.find((d) => d.id === toolWindowTarget.deviceId) ?? {
+            id: toolWindowTarget.deviceId,
+            name: toolWindowTarget.deviceId,
+            os: "",
+          },
+        tool: toolWindowTarget.tool,
+      }
+    : null);
+
+  if (resolvedToolTarget) {
+    return (
+      <HeadlessPage
+        key={resolvedToolTarget.device.id}
+        mode={mode}
+        device={resolvedToolTarget.device}
+        initialTool={resolvedToolTarget.tool}
+        openDesktop={mode==="desktop" ? ()=>{
+          const target=devices.find(d=>d.id===resolvedToolTarget.device.id);
+          if(target) handleConnectDevice(target);
+          else void invokeTauri("open_stream_window",{deviceId:resolvedToolTarget.device.id,deviceName:resolvedToolTarget.device.name});
+        }:undefined}
+        onClose={() => {
+          if (toolWindowTarget) {
+            if (mode === "desktop") {
+              void invokeTauri("close_current_window");
+            } else {
+              window.close();
+            }
+            return;
+          }
+          setActiveToolTarget(null);
+        }}
       />
     );
   }
@@ -367,6 +478,10 @@ export function App() {
         onPrefsChange={handlePrefsChange}
         onDisconnect={() => {
           if (streamDeviceId) {
+            if (window.parent !== window) {
+              window.parent.postMessage("xdesk.stream.closed", location.origin);
+              return;
+            }
             if (mode === "desktop") {
               void invokeTauri("close_current_window");
             } else {
@@ -389,9 +504,9 @@ export function App() {
       onThemeChange={setTheme}
       devices={devices}
       localDeviceId={localDeviceId}
-      onConnectDevice={handleConnectDevice}
+      onOpenTool={handleOpenTool} onConnectDevice={handleConnectDevice}
       health={health}
-      hostRunning={hostConfig.allow_remote_control}
+      hostRunning={hostRunning}
     >
       <div key={activeTab} className="animate-page-enter">
         {activeTab === "devices" && (
@@ -402,13 +517,14 @@ export function App() {
             serverVersion={health?.version}
             onRefresh={refreshDevices}
             onConnect={handleConnectDevice}
+            onOpenTool={handleOpenTool}
           />
         )}
         {activeTab === "stream-input" && (
           <StreamInputPage mode={mode} prefs={prefs} onChange={handlePrefsChange} />
         )}
         {activeTab === "local-host" && mode === "desktop" && (
-          <LocalHostPage config={hostConfig} onChange={handleHostConfigChange} />
+          <LocalHostPage hostRunning={hostRunning} config={hostConfig} onChange={handleHostConfigChange} />
         )}
         {activeTab === "audit" && <AuditLogsPage />}
         {activeTab === "account" && (

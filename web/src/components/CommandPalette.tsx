@@ -1,5 +1,8 @@
+import { formatOsName } from "../lib/deviceOs";
+import { DeviceOsIcon } from "./devices/DeviceOsIcon";
+import { tr } from "../i18n/index.ts";
 import { useEffect, useState } from "react";
-import { Laptop, Search, X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { Device } from "../lib/api";
 import { ClientMode } from "../lib/platform";
 
@@ -9,6 +12,7 @@ interface CommandPaletteProps {
   devices: Device[];
   mode: ClientMode;
   localDeviceId?: string;
+  onOpenTool: (device: Device, tool: "files" | "terminal") => void;
   onConnectDevice: (device: Device) => void;
 }
 
@@ -18,23 +22,32 @@ export function CommandPalette({
   devices,
   mode,
   localDeviceId = "",
+  onOpenTool,
   onConnectDevice,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
 
   useEffect(() => {
+    if (!open) setQuery("");
     setSelectedIdx(0);
   }, [open, query]);
+
+  useEffect(() => {
+    if (open) document.querySelector("[data-palette-selected=true]")?.scrollIntoView({ block: "nearest" });
+  }, [open, selectedIdx]);
 
   if (!open) return null;
 
   const q = query.trim().toLowerCase();
   const filteredDevices = devices.filter(
     (d) =>
+      (d.group_name || "").toLowerCase().includes(q) ||
+      (d.notes || "").toLowerCase().includes(q) ||
       d.name.toLowerCase().includes(q) ||
-      d.gpu.toLowerCase().includes(q) ||
-      d.os.toLowerCase().includes(q),
+      d.gpu?.toLowerCase().includes(q) ||
+      formatOsName(d.os).toLowerCase().includes(q) ||
+      d.os?.toLowerCase().includes(q),
   );
 
   return (
@@ -53,7 +66,8 @@ export function CommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (filteredDevices.length === 0) return;
+              if (e.key === "Escape") return onClose();
+              if (e.nativeEvent.isComposing || filteredDevices.length === 0) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setSelectedIdx((i) => (i + 1) % filteredDevices.length);
@@ -69,17 +83,21 @@ export function CommandPalette({
                   !target.allow_remote_control ||
                   (mode === "desktop" && Boolean(localDeviceId) && target.id === localDeviceId);
                 if (!blocked) {
+                  const tool = e.shiftKey ? "files" : e.altKey ? "terminal" : null;
+                  if (tool && /android|ios|ipad|iphone/i.test(target.os)) return;
                   onClose();
-                  onConnectDevice(target);
+                  if (tool) onOpenTool(target, tool);
+                  else onConnectDevice(target);
                 }
               }
             }}
-            placeholder="输入设备名、系统或显卡型号快速连接..."
-            className="flex-1 bg-transparent text-[14px] focus:outline-none focus-visible:!shadow-none text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text"
+            placeholder={tr("deviceSearchHint")}
+            className="min-w-0 flex-1 bg-transparent text-[14px] focus:outline-none focus-visible:!shadow-none text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text"
           />
           <button
             type="button"
             onClick={onClose}
+            aria-label={tr("close")} data-tip={tr("close")} data-tip-kbd="Esc"
             className="p-1 rounded hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text"
           >
             <X className="w-4 h-4" />
@@ -89,16 +107,16 @@ export function CommandPalette({
         <div className="max-h-72 overflow-y-auto p-2 divide-y divide-light-border/50 dark:divide-dark-border/50">
           {filteredDevices.length === 0 ? (
             <div className="py-8 text-center text-[13px] text-light-muted-text dark:text-dark-muted-text">
-              未找到匹配设备
+              {tr("noMatchingDevices")}
             </div>
           ) : (
             filteredDevices.map((d, idx) => {
-              const isSelfBlocked =
-                mode === "desktop" && Boolean(localDeviceId) && d.id === localDeviceId;
+              const isSelfBlocked = mode === "desktop" && Boolean(localDeviceId) && d.id === localDeviceId;
               const isSelected = idx === selectedIdx;
               return (
                 <button
                   key={d.id}
+                  data-palette-selected={isSelected}
                   type="button"
                   disabled={!d.online || !d.allow_remote_control || isSelfBlocked}
                   onMouseEnter={() => setSelectedIdx(idx)}
@@ -113,33 +131,29 @@ export function CommandPalette({
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <Laptop className="w-4 h-4 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                    <DeviceOsIcon os={d.os} className="w-4 h-4 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
                     <div className="min-w-0">
-                      <div className="text-[13px] font-medium truncate" title={d.name}>
+                      <div className="text-[13px] font-medium truncate" data-tip={d.name} data-tip-truncate>
                         {d.name}
-                        {isSelfBlocked ? " (本机)" : ""}
+                        {isSelfBlocked ? tr("thisDeviceSuffix") : ""}
                       </div>
                       <div
                         className="text-[12px] text-light-muted-text dark:text-dark-muted-text break-words leading-snug"
-                        title={[d.os, d.gpu].filter(Boolean).join(" · ")}
                       >
-                        {[d.os, d.gpu].filter(Boolean).join(" · ")}
+                        {[d.group_name, formatOsName(d.os), d.gpu, d.notes].filter(Boolean).join(" · ")}
                       </div>
                     </div>
                   </div>
                   <span className="font-mono text-[12px] shrink-0 text-light-muted-text dark:text-dark-muted-text">
-                    {isSelfBlocked
-                      ? "本机"
-                      : !d.online
-                        ? "离线"
-                        : !d.allow_remote_control
-                          ? "禁止被控"
-                          : "连接 →"}
+                    {isSelfBlocked ? tr("thisDevice") : !d.online ? tr("offline") : !d.allow_remote_control ? tr("remoteAccessDisabled") : tr("connect")}
                   </span>
                 </button>
               );
             })
           )}
+        </div>
+        <div className="border-t border-light-border dark:border-dark-border px-4 py-2 text-xs text-light-muted-text dark:text-dark-muted-text">
+          {tr("paletteShortcuts")}
         </div>
       </div>
     </div>

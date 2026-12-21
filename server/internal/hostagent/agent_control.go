@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"xdesk/server/internal/messages"
 	"xdesk/server/internal/stream"
 )
 
@@ -15,6 +16,9 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	}
 	// Binary upload chunk frame: [0x01][idLen:1][id:idLen][index:4 BE][rawBytes...]
 	if len(raw) > 6 && raw[0] == 0x01 {
+		if !a.permits(ps, "file.chunk") {
+			return
+		}
 		idLen := int(raw[1])
 		if len(raw) >= 2+idLen+4 {
 			id := string(raw[2 : 2+idLen])
@@ -31,6 +35,8 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		return
 	}
 	var pkt struct {
+		Width        int     `json:"width"`
+		Height       int     `json:"height"`
 		Hidden       *bool   `json:"hidden"`
 		Type         string  `json:"type"`
 		VK           uint16  `json:"vk"`
@@ -51,6 +57,8 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		Offset       int64   `json:"offset"`
 		SHA256       string  `json:"sha256"`
 		Rate         int     `json:"rate"`
+		Cols         int     `json:"cols"`
+		Rows         int     `json:"rows"`
 		Data         string  `json:"data"`
 		TS           float64 `json:"ts"`
 		Combo        string  `json:"combo"`
@@ -76,7 +84,26 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	if err := json.Unmarshal(raw, &pkt); err != nil {
 		return
 	}
+	if !a.permits(ps, pkt.Type) {
+		if !ps.headless && a.cfg.DisableFiles {
+			switch pkt.Type {
+			case "fs.list", "fs.mkdir", "fs.delete", "fs.rename", "fs.get", "file.start", "file.probe":
+				reply := pkt.Type + ".res"
+				if pkt.Type == "fs.get" {
+					reply = "fs.file.ack"
+				}
+				if pkt.Type == "file.start" {
+					reply = "file.ack"
+				}
+				b, _ := messages.Marshal(map[string]any{"type": reply, "ok": false, "id": pkt.ID, "error": a.toolDenied("files")})
+				a.sendCtrlJSON(ps, b)
+			}
+		}
+		return
+	}
 	switch pkt.Type {
+	case "tool.active":
+		a.auditTool(ps, ps.toolMode+".active")
 	case "relay.ping":
 		pong, _ := json.Marshal(map[string]any{
 			"type": "relay.pong",
@@ -130,6 +157,8 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			if stream.PresetBitrate(pkt.Quality) == newBitrate || stream.RelayBitrateCap(pkt.Quality) == newBitrate {
 				quality = pkt.Quality
 			}
+			ps.requestedKbps = newBitrate
+			newBitrate = ps.routeBitrate(quality)
 		}
 		newCodec := ps.targetCodec
 		if pkt.Codec == codecAV1 || pkt.Codec == codecHEVC || pkt.Codec == "h265" || pkt.Codec == codecH264 || pkt.Codec == "auto" {
@@ -152,14 +181,13 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			newWSHEVC = *pkt.WSHEVC
 		}
 		wsHEVCChanged := ps.relayWS != nil && newWSHEVC != ps.wsHEVC
+		restoreBitrate := false
 		if ps.abr != nil {
 			if newBitrate > 0 {
 				ps.abr.SetCeiling(newBitrate)
 			}
 			if pkt.ABREnabled != nil {
-				if restore, ok := ps.abr.SetEnabled(*pkt.ABREnabled); ok && newBitrate <= 0 {
-					newBitrate = restore
-				}
+				_, restoreBitrate = ps.abr.SetEnabled(*pkt.ABREnabled)
 			}
 		}
 		// Avoid restarting capture/encoder when a requested higher FPS clamps to the same effective display Hz.
@@ -187,13 +215,16 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			newRemoteCursor == ps.remoteCursor &&
 			newChroma444 == ps.chroma444 &&
 			!wsHEVCChanged &&
-			(newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality)
+			(restoreBitrate || newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality)
 		if onlyBitrateChanged && ps.bitrateCh != nil && ps.applied.FPS > 0 && supportsHotBitrate(ps.applied.Pipeline) {
 			ps.targetQuality = quality
 			ps.targetBitrateKbps = newBitrate
 			ps.applied.Quality = quality
 			ps.applied.Bitrate = newBitrate
-			sendLatestBitrate(ps.bitrateCh, newBitrate)
+			if ps.abr != nil && newBitrate >= abrFloorKbps {
+				ps.applied.Bitrate = ps.abr.Current()
+			}
+			sendLatestBitrate(ps.bitrateCh, ps.applied.Bitrate)
 			applied := ps.applied
 			ps.capLock.Unlock()
 			a.sendCaptureState(ps, applied)
@@ -207,24 +238,22 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			ps.remoteCursor = newRemoteCursor
 			ps.chroma444 = newChroma444
 			ps.wsHEVC = newWSHEVC
-			displayID := ps.activeDisplayID
 			ps.capLock.Unlock()
-			a.switchDisplay(ps, displayID)
+			a.startCapture(ps, false)
 		} else {
 			a.sendCaptureState(ps, ps.applied)
 			ps.capLock.Unlock()
 		}
+	case "workspace.list":
+		a.sendWorkspace(ps)
+	case "app.start":
+		a.launchApp(ps, pkt.ID)
+	case "display.extend":
+		a.extendDisplay(ps, pkt.Width, pkt.Height)
 	case "display.select":
-		for _, d := range ListDisplays() {
-			if d.ID == pkt.DisplayID || pkt.DisplayID == 0 && d.IsMain {
-				a.switchDisplay(ps, d.ID)
-				return
-			}
-		}
-		a.sendDisplayList(ps)
+		a.selectDisplay(ps, pkt.DisplayID)
 	case "capture.restart", "stream.visibility":
 		ps.capLock.Lock()
-		id := ps.activeDisplayID
 		if pkt.Type == "capture.restart" {
 			if time.Since(ps.lastRestart) < 10*time.Second {
 				ps.capLock.Unlock()
@@ -239,7 +268,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			ps.background = *pkt.Hidden
 		}
 		ps.capLock.Unlock()
-		a.switchDisplay(ps, id)
+		a.startCapture(ps, false)
 	case "keyframe.req":
 		ps.requestKeyframe()
 	case "key":
@@ -298,7 +327,11 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	case "fs.list":
 		go a.handleFSList(ps, pkt.Path)
 	case "fs.get":
-		go a.handleFSGet(ps, pkt.ID, pkt.Path, pkt.Bin, pkt.Offset)
+		ctx, cleanup := ps.registerFSGet(pkt.ID, pkt.Rate)
+		go func() {
+			defer cleanup()
+			a.handleFSGet(ctx, ps, pkt.ID, pkt.Path, pkt.Bin && !ps.headless, pkt.Offset)
+		}()
 	case "mic.pcm":
 		if pkt.Data != "" {
 			if pcm, err := base64.StdEncoding.DecodeString(pkt.Data); err == nil && len(pcm) >= 2 {
@@ -311,6 +344,12 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		}
 	case "mic.stop":
 		StopHostMic()
+	case "fs.get.rate":
+		ps.fsCancelMu.Lock()
+		if _, ok := ps.fsRates[pkt.ID]; ok {
+			ps.fsRates[pkt.ID] = pkt.Rate
+		}
+		ps.fsCancelMu.Unlock()
 	case "fs.get.cancel":
 		ps.cancelFSGet(pkt.ID)
 	case "fs.mkdir":
@@ -350,9 +389,21 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			ps.mouseAbsolute(pkt.X, pkt.Y)
 		}
 		InjectMouseButton(pkt.Btn, pkt.Dn)
+	case "pty.open":
+		a.handlePTYOpen(ps, pkt.ID, pkt.Cols, pkt.Rows)
+	case "pty.input":
+		a.handlePTYInput(ps, pkt.ID, pkt.Data)
+	case "pty.resize":
+		a.handlePTYResize(ps, pkt.ID, pkt.Cols, pkt.Rows)
+	case "pty.close":
+		a.handlePTYClose(ps, pkt.ID)
 	case "input.reset":
 		ResetInputState()
 	case "shortcut":
+		if w, h, ok := extensionShortcut(pkt.Combo); ok {
+			a.extendDisplay(ps, w, h)
+			return
+		}
 		handleShortcutCombo(pkt.Combo)
 	}
 }

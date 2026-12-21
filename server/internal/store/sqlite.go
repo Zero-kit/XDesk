@@ -53,8 +53,8 @@ type Device struct {
 	LastSeenAt         int64  `json:"last_seen_at"`
 	Online             bool   `json:"online"`
 	ActiveClients      int    `json:"active_clients"`
-	CPUPercent         int    `json:"cpu_percent,omitempty"`
-	MemPercent         int    `json:"mem_percent,omitempty"`
+	CPUPercent         *int   `json:"cpu_percent,omitempty"`
+	MemPercent         *int   `json:"mem_percent,omitempty"`
 }
 
 type AuditLog struct {
@@ -587,12 +587,16 @@ func (s *Store) AddAuditLog(entry AuditLog) error {
 }
 
 func (s *Store) ListAuditLogs(userID string, limit int) ([]AuditLog, error) {
+	return s.AuditPage(userID, limit, 0, 0)
+}
+
+func (s *Store) AuditPage(userID string, limit int, beforeTime, beforeID int64) ([]AuditLog, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	rows, err := s.db.Query(
-		`SELECT id, user_id, device_id, device_name, source_device, action, remote_ip, detail, created_at FROM audit_logs WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
-		userID, limit,
+		`SELECT id, user_id, device_id, device_name, source_device, action, remote_ip, detail, created_at FROM audit_logs WHERE user_id = ? AND (?=0 OR (created_at,id)<(?,?)) ORDER BY created_at DESC, id DESC LIMIT ?`,
+		userID, beforeID, beforeTime, beforeID, limit,
 	)
 	if err != nil {
 		return nil, err

@@ -1,3 +1,5 @@
+import { serverMessage } from "../i18n/errors.ts";
+import { type MessageKey, tr } from "../i18n/index.ts";
 import { MutableRefObject, useEffect, useRef } from "react";
 import { SignalingEnvelope, SignalingSocket } from "../lib/api";
 import { ControllerPreferences } from "../lib/prefs";
@@ -36,7 +38,7 @@ interface UseStreamConnectionParams {
   setConnState: (s: ConnState) => void;
   setConnStage: (s: string) => void;
   setConnError: (s: string) => void;
-  setAudioHint: (s: string) => void;
+  setAudioHint: (s: MessageKey) => void;
   setAudioOn: (v: boolean) => void;
   onAutoplayAudioBlocked?: () => void;
   setStats: (s: StreamStats) => void;
@@ -60,13 +62,13 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
   const retryConnection = (sock: SignalingSocket, message: string) => {
     if (p.socketRef.current !== sock) return;
     p.setConnState("error");
-    p.setConnError(message + "，正在自动重连…");
+    p.setConnError(message + tr("reconnectingSuffix"));
     p.retryRef.current.schedule(() => {
       if (p.socketRef.current === sock) startConnection();
     });
   };
 
-  const startWSRelayFallback = (sock: SignalingSocket, reason = "正在建立 WS 中转连接…") => {
+  const startWSRelayFallback = (sock: SignalingSocket, reason = tr("connectingViaWsRelay")) => {
     if (p.socketRef.current !== sock || p.transportModeRef.current === "ws-relay") return;
     clearP2PFallbackTimer();
     p.pcRef.current?.close();
@@ -86,10 +88,10 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       sessionId: p.sessionIdRef.current,
       canvas: p.canvasRef.current,
       audioEnabled: p.audioEnabledRef.current,
-      onAudioBlocked: (message) => {
+      onAudioBlocked: (message, autoplayBlocked) => {
         p.setAudioHint(message);
         p.setAudioOn(false);
-        if (message === "点击开启声音") p.onAutoplayAudioBlocked?.();
+        if (autoplayBlocked) p.onAutoplayAudioBlocked?.();
       },
       onPacket: (bytes, video) => {
         if (p.watchRef.current !== relayWatch) return;
@@ -111,7 +113,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
         void p.handleControlMessage(text);
       },
       onStats: (nextStats) => {
-        p.setStats(nextStats);
+        if (p.watchRef.current === relayWatch) p.setStats(nextStats);
       },
       onError: (msg) => {
         if (p.watchRef.current !== relayWatch) return;
@@ -121,7 +123,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       },
       onClose: () => {
         if (p.watchRef.current === relayWatch && p.transportModeRef.current === "ws-relay") {
-          retryConnection(sock, "单端口中继连接已断开");
+          retryConnection(sock, tr("singlePortRelayDisconnected"));
         }
       },
     });
@@ -157,10 +159,10 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     p.setConnState("connecting");
     p.setConnStage(
       p.transportPrefRef.current === "ws-relay"
-        ? "正在建立 WS 中转连接…"
+        ? tr("connectingViaWsRelay")
         : p.transportPrefRef.current === "turn"
-          ? "正在通过 TURN 中继连接…"
-          : "正在尝试直连（P2P / TURN）…",
+          ? tr("connectingViaTurnRelay")
+          : tr("tryingP2pTurn"),
     );
     p.setConnError("");
 
@@ -267,7 +269,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
         }
         void p.videoRef.current.play().catch(() => {
           if (active() && p.videoRef.current?.srcObject === remoteStream && p.audioEnabledRef.current) {
-            p.setAudioHint("点击开启声音");
+            p.setAudioHint("clickToEnableAudio");
             p.videoRef.current.muted = true;
             p.setAudioOn(false);
             p.onAutoplayAudioBlocked?.();
@@ -290,7 +292,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
           startWSRelayFallback(sock);
         } else {
           p.setConnState("error");
-          p.setConnError("连接已中断，请检查目标主机是否在线");
+          p.setConnError(tr("hostDisconnected"));
         }
       } else if (pc.connectionState === "disconnected" && p.transportModeRef.current === "p2p") {
         clearP2PFallbackTimer();
@@ -322,7 +324,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
         if (msg.type === "ws.ready") {
           signalingReady = true;
           if (p.transportPrefRef.current === "ws-relay") {
-            startWSRelayFallback(sock, "正在建立 WS 中转连接…");
+            startWSRelayFallback(sock, tr("connectingViaWsRelay"));
             return;
           }
           const offer = await pc.createOffer();
@@ -341,7 +343,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
           const fallbackMs = p.transportPrefRef.current === "turn" ? 8000 : 5000;
           p2pFallbackTimerRef.current = window.setTimeout(() => {
             if (p.pcRef.current === pc && pc.connectionState !== "connected") {
-              startWSRelayFallback(sock, "直连超时，正在切换 WS 中转…");
+              startWSRelayFallback(sock, tr("directTimeout"));
             }
           }, fallbackMs);
         } else if (msg.type === "rtc.answer" && msg.payload) {
@@ -362,13 +364,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
           p.setConnState("error");
           p.wsRelayRef.current?.close();
           p.retryRef.current.cancel();
-          if (msg.error === "host_remote_control_disabled") {
-            p.setConnError("目标设备已开启单向隔离（不允许被控）");
-          } else if (msg.error === "target_offline") {
-            retryConnection(sock, "目标设备当前不在线");
-          } else {
-            p.setConnError(msg.error || "连接建立失败");
-          }
+          p.setConnError(msg.error ? serverMessage(msg.error) : tr("connectionFailed"));
         }
       } catch {
         if (active() && msg.type !== "rtc.ice") startWSRelayFallback(sock);
@@ -419,7 +415,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     const timer = window.setInterval(() => {
       if (document.hidden || !p.socketRef.current) return;
       const action = p.watchRef.current.next(performance.now());
-      if (action === "reconnect") retryConnection(p.socketRef.current, "未收到可显示的视频帧");
+      if (action === "reconnect") retryConnection(p.socketRef.current, tr("noVideoFrames"));
       else if (action) p.sendCtrl(JSON.stringify({ type: action }));
     }, 500);
     return () => clearInterval(timer);

@@ -1,18 +1,22 @@
+import { tr } from "../i18n/index.ts";
 import { useCallback, useEffect, useState } from "react";
 import { ClipboardCopy, FolderOpen } from "lucide-react";
-import {
-  MacLocalSignStatus,
-  MacPermissions,
-  MacPermissionsCard,
-} from "../components/host/MacPermissionsCard";
-import { Button, Card, SegmentedControl, SettingRow, Switch } from "../components/ui";
+import { MacLocalSignStatus, MacPermissions, MacPermissionsCard } from "../components/host/MacPermissionsCard";
+import { ConfirmDialog, Button, Card, Input, Select, SegmentedControl, SettingRow, Switch } from "../components/ui";
 import { getServerBaseUrl, invokeTauri, invokeTauriStrict } from "../lib/platform";
-import { LocalHostConfig } from "../lib/prefs";
-import { APP_VERSION } from "../lib/updater";
+import { DEFAULT_HOST_CONFIG, LocalHostConfig } from "../lib/prefs";
+import { APP_VERSION } from "../lib/product";
 
 interface LocalHostPageProps {
+  hostRunning: boolean | null;
   config: LocalHostConfig;
   onChange: (next: LocalHostConfig) => void;
+}
+
+interface LinuxOutputs {
+  kind: "gnome" | "kde" | "wlroots" | "x11" | "wayland";
+  outputs: string[];
+  probed: boolean;
 }
 
 interface WinServiceStatus {
@@ -21,11 +25,27 @@ interface WinServiceStatus {
   running: boolean;
 }
 
-export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
+export function LocalHostPage({ config, onChange, hostRunning }: LocalHostPageProps) {
   const windowsHost = /windows/i.test(navigator.userAgent);
+  const [linux, setLinux] = useState<LinuxOutputs | null>(null);
+  const [driver, setDriver] = useState<"idle" | "busy" | "ready" | "error">("idle");
+  const installDriver = async () => {
+    setDriver("busy");
+    try {
+      await invokeTauriStrict("install_virtual_driver");
+      setDriver("ready");
+    } catch {
+      setDriver("error");
+    }
+  };
   const [perms, setPerms] = useState<MacPermissions | null>(null);
   const [signStatus, setSignStatus] = useState<MacLocalSignStatus | null>(null);
   const [winSvc, setWinSvc] = useState<WinServiceStatus | null>(null);
+  const [draft, setDraft] = useState<Partial<LocalHostConfig>>({});
+  const pending = !!winSvc?.installed && Object.keys(draft).length > 0;
+  const saved = config;
+  if (pending) config = { ...config, ...draft };
+  const [confirmRestart, setConfirmRestart] = useState(false);
   const [svcBusy, setSvcBusy] = useState(false);
   const [svcMsg, setSvcMsg] = useState("");
   const [diagMsg, setDiagMsg] = useState("");
@@ -43,12 +63,14 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
       setSignStatus(signRes);
     }
     if (svcRes) {
+      if (!svcRes.installed) setDraft({});
       setWinSvc(svcRes);
     }
   }, []);
 
   useEffect(() => {
     void refreshPerms();
+    void invokeTauri<LinuxOutputs>("linux_outputs").then(setLinux);
     const onFocus = () => {
       void refreshPerms();
     };
@@ -66,7 +88,7 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
   const handleToggleWinService = async (install: boolean) => {
     if (svcBusy) return;
     setSvcBusy(true);
-    setSvcMsg(install ? "正在安装并启动 Windows 系统服务…" : "正在停止并卸载 Windows 系统服务…");
+    setSvcMsg(install ? tr("installingService") : tr("removingService"));
     try {
       const next = await invokeTauriStrict<WinServiceStatus>(
         install ? "install_windows_service" : "uninstall_windows_service",
@@ -74,8 +96,8 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
       setWinSvc(next);
       setSvcMsg(
         install
-          ? "已启用 Windows 系统服务模式，现支持远程操作 UAC 弹窗与锁屏界面。"
-          : "已卸载系统服务，已切回普通后台托管模式。",
+          ? tr("serviceEnabled")
+          : tr("serviceRemoved"),
       );
     } catch (err) {
       setSvcMsg(err instanceof Error ? err.message : String(err));
@@ -85,7 +107,18 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
   };
 
   const update = <K extends keyof LocalHostConfig>(key: K, val: LocalHostConfig[K]) => {
-    onChange({ ...config, [key]: val });
+    if (
+      winSvc?.installed &&
+      ["allow_terminal", "disable_files", "launchers", "lock_on_disconnect", "privacy_screen", "virtual_display", "virtual_display_res", "virtual_display_hz"].includes(key)
+    ) {
+      setDraft((prev) => {
+        const next = { ...prev, [key]: val };
+        if (JSON.stringify(saved[key]) === JSON.stringify(val)) delete next[key];
+        return next;
+      });
+      return;
+    }
+    onChange({ ...saved, [key]: val });
     if (
       key === "allow_remote_control" &&
       val === true &&
@@ -96,8 +129,35 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
     }
   };
 
+  const applyService = async () => {
+    setConfirmRestart(false);
+    if (svcBusy || !pending) return;
+    setSvcBusy(true);
+    setSvcMsg(tr("applyingServiceSettings"));
+    try {
+      const next = await invokeTauriStrict<WinServiceStatus>("install_windows_service", { config });
+      if (!next.running) throw new Error(tr("serviceNotReady"));
+      setWinSvc(next);
+      onChange(config);
+      setDraft({});
+      setSvcMsg(tr("serviceRestarted"));
+    } catch (e) {
+      setSvcMsg(String(e));
+    } finally {
+      setSvcBusy(false);
+    }
+  };
+
   return (
-    <div className="max-w-[920px] mx-auto flex flex-col gap-4">
+    <div className="settings-page">
+      <ConfirmDialog
+        open={confirmRestart}
+        title={tr("applySettingsAndRestartService")}
+        description={tr("serviceRestartWarning")}
+        confirmLabel={tr("applyAndRestart")}
+        onCancel={() => setConfirmRestart(false)}
+        onConfirm={applyService}
+      />
       {perms?.supported && (
         <MacPermissionsCard
           perms={perms}
@@ -112,66 +172,102 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
       <Card className="flex flex-col gap-4">
         <header className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-[15px] font-semibold">被控安全与无人值守</h2>
+            <h2 className="section-title">{tr("hostSecurityUnattendedAccess")}</h2>
             <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
-              配置本机作为被控端运行时的单向隔离权限与系统级守护状态
+              {tr("hostSecurityHelp")}
             </p>
           </div>
           <span
             role="status"
             className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[12px] font-medium ${
-              config.allow_remote_control
+              hostRunning
                 ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
                 : "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text"
             }`}
           >
             <span
               className={`w-2 h-2 rounded-full ${
-                config.allow_remote_control ? "bg-online" : "bg-light-muted-text dark:bg-dark-muted-text"
+                hostRunning ? "bg-online" : "bg-light-muted-text dark:bg-dark-muted-text"
               }`}
             />
-            {config.allow_remote_control ? "被控服务运行中" : "单向隔离（已暂停）"}
+            {hostRunning == null ? tr("hostStatusUnknown") : hostRunning ? tr("hostRunning") : saved.allow_remote_control ? tr("hostStopped") : tr("incomingConnectionsPaused")}
           </span>
         </header>
 
         <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
           <SettingRow
-            title="允许同账号控制本设备"
-            description="默认开启，关闭即单向隔离（本机仍可正常主动控制其他设备）"
+            title={tr("allowRemoteControl")}
+            description={tr("remoteControlHelp")}
             control={
               <Switch
                 checked={config.allow_remote_control}
                 onChange={(v) => update("allow_remote_control", v)}
-                label="允许同账号控制本设备"
+                label={tr("allowRemoteControl")}
               />
             }
           />
+          <fieldset
+            disabled={svcBusy || (windowsHost && !winSvc)}
+            className="disabled:opacity-60 divide-y divide-light-border dark:divide-dark-border"
+          >
+            <SettingRow
+              title={tr("allowRemoteTerminal")}
+              description={tr("terminalAccessHelp")}
+              control={
+                <Switch
+                  checked={config.allow_terminal}
+                  onChange={(v) => update("allow_terminal", v)}
+                  label={tr("allowRemoteTerminal")}
+                />
+              }
+            />
+            <SettingRow
+              title={tr("allowFileManagementAndTransfers")}
+              description={tr("fileAccessHelp")}
+              control={
+                <Switch
+                  checked={!config.disable_files}
+                  onChange={(v) => update("disable_files", !v)}
+                  label={tr("allowFileManagementAndTransfers")}
+                />
+              }
+            />
+            {pending && (
+              <div className="my-2 flex flex-wrap items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2">
+                <span role="status" className="mr-auto text-xs text-warning-text dark:text-amber-300">{tr("servicePendingWarning")}</span>
+                <Button onClick={() => setDraft({})}>{tr("discardChanges")}</Button>
+                <Button
+                  variant="primary"
+                  disabled={!config.allow_remote_control}
+                  onClick={() => setConfirmRestart(true)}
+                >
+                  {tr("applyAndRestartService")}
+                </Button>
+              </div>
+            )}
+          </fieldset>
           <SettingRow
-            title="开机自启守护服务"
-            description="登录系统时自动在后台启动 XDesk（macOS LaunchAgent / Windows 启动项）"
+            title={tr("startInBackgroundAtLogin")}
+            description={tr("loginStartupHelp")}
             control={
-              <Switch
-                checked={config.auto_start}
-                onChange={(v) => update("auto_start", v)}
-                label="开机自启守护服务"
-              />
+              <Switch checked={config.auto_start} onChange={(v) => update("auto_start", v)} label={tr("startInBackgroundAtLogin")} />
             }
           />
           <SettingRow
-            title="断开连接后自动锁屏"
-            description="远端会话结束时立即锁定本机桌面，防止无人值守隐私泄露"
+            title={tr("lockOnDisconnect")}
+            description={tr("lockOnDisconnectHelp")}
             control={
               <Switch
                 checked={config.lock_on_disconnect}
                 onChange={(v) => update("lock_on_disconnect", v)}
-                label="断开连接后自动锁屏"
+                label={tr("lockOnDisconnect")}
               />
             }
           />
           {winSvc?.supported && (
             <SettingRow
-              title="Windows 系统服务模式（支持 UAC 与锁屏操作）"
-              description="以 LocalSystem 服务托管被控端，支持远程直接操作 UAC 管理员弹窗、锁屏输入密码与发送 Ctrl+Alt+Del"
+              title={tr("windowsServiceModeUacAndLock")}
+              description={tr("windowsServiceHelp")}
               control={
                 <div className="flex items-center gap-2">
                   <span
@@ -181,15 +277,15 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                         : "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text border border-light-border dark:border-dark-border"
                     }`}
                   >
-                    {winSvc.running ? "服务运行中" : winSvc.installed ? "已安装" : "未安装"}
+                    {winSvc.running ? tr("serviceRunning") : winSvc.installed ? tr("installed") : tr("notInstalled")}
                   </span>
                   <Button
                     variant="secondary"
                     size="sm"
-                    disabled={svcBusy}
+                    disabled={svcBusy || pending}
                     onClick={() => void handleToggleWinService(!winSvc.installed)}
                   >
-                    {svcBusy ? "处理中…" : winSvc.installed ? "卸载服务" : "安装系统服务"}
+                    {svcBusy ? tr("working") : winSvc.installed ? tr("removeService") : tr("installService")}
                   </Button>
                 </div>
               }
@@ -197,42 +293,80 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
           )}
         </div>
         {svcMsg && (
-          <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text animate-panel-enter">
-            {svcMsg}
-          </p>
+          <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text animate-panel-enter">{svcMsg}</p>
         )}
+      </Card>
+
+      <Card>
+        <fieldset disabled={svcBusy || (windowsHost && !winSvc)} className="min-w-0 disabled:opacity-60">
+          <LauncherSettings
+            pending={pending}
+            windows={windowsHost}
+            items={config.launchers ?? []}
+            onChange={(items) => update("launchers", items)}
+          />
+          {pending && <p className="secondary-text mt-3">{tr("applyServiceChangesHint")}</p>}
+        </fieldset>
       </Card>
 
       {/* Card 2: 显示与隐私 */}
       <Card className="flex flex-col gap-4">
         <header>
-          <h2 className="text-[15px] font-semibold">显示与隐私</h2>
+          <h2 className="section-title">{tr("displayPrivacy")}</h2>
           <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
-            控制无显示器主机虚拟显示与被控期间物理屏幕隐私
+            {tr(perms?.supported || windowsHost ? "displayPrivacyHelp" : "screenPrivacyHelp")}
           </p>
         </header>
 
         <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
-          {perms?.supported && (
+          {linux && (
+            <div className="py-4 space-y-2 text-[13px] break-words">
+              <h3 className="font-medium">{tr("linuxVirtualOutputs")}</h3>
+              <p>{linux.outputs.length ? linux.outputs.join(" · ") : tr(linux.probed ? "linuxNoOutput" : "linuxUnknownOutput")}</p>
+              <p>{tr(({ gnome: "linuxGnome", kde: "linuxKde", wlroots: "linuxWlroots", x11: "linuxX11", wayland: "linuxWayland" } as const)[linux.kind])}</p>
+              <Button size="xs" onClick={async () => setLinux(await invokeTauri<LinuxOutputs>("linux_outputs"))}>{tr("probeOutputs")}</Button>
+            </div>
+          )}
+          {(windowsHost || perms?.supported) && (
             <>
               <SettingRow
-                title="无显示器时自动启用虚拟屏"
-                description="macOS 原生虚拟显示器（CGVirtualDisplay），合盖或未插显示器时自动创建高刷虚拟屏"
+                title={tr("autoVirtualDisplay")}
+                description={tr(windowsHost ? "virtualWindowsHelp" : "virtualDisplayHelp")}
                 control={
                   <Switch
                     checked={config.virtual_display}
                     onChange={(v) => update("virtual_display", v)}
-                    label="无显示器时自动启用虚拟屏"
+                    label={tr("autoVirtualDisplay")}
                   />
                 }
               />
+              {windowsHost && (
+                <SettingRow title="VirtualDrivers VDD 26.12.3"
+                  description={tr(driver === "ready" ? "driverStaged" : driver === "error" ? "driverFailed" : "driverPrompt")}
+                  control={<Button disabled={driver === "busy" || driver === "ready"} onClick={installDriver}>
+                    {tr(driver === "busy" ? "installing" : driver === "ready" ? "driverInstalled" : "installDriver")}
+                  </Button>}
+                />
+              )}
               {config.virtual_display && (
                 <SettingRow
-                  title="虚拟屏默认分辨率"
-                  description="支持 1080p / 2K / 4K / 21:9（已开启 120Hz 与 HiDPI，也可在系统设置→显示器里微调）"
+                  title={tr("virtualRefresh")}
+                  description={tr("virtualRefreshHelp")}
+                  control={<SegmentedControl<60 | 120>
+                    ariaLabel={tr("virtualRefresh")}
+                    value={config.virtual_display_hz ?? DEFAULT_HOST_CONFIG.virtual_display_hz}
+                    onChange={(v) => update("virtual_display_hz", v)}
+                    options={[{ value: 60, label: "60 Hz" }, { value: 120, label: "120 Hz" }]}
+                  />}
+                />
+              )}
+              {config.virtual_display && (
+                <SettingRow
+                  title={tr("defaultVirtualResolution")}
+                  description={tr("virtualResolutionHelp")}
                   control={
                     <SegmentedControl
-                      ariaLabel="虚拟屏默认分辨率"
+                      ariaLabel={tr("defaultVirtualResolution")}
                       value={config.virtual_display_res}
                       onChange={(v) => update("virtual_display_res", v)}
                       options={[
@@ -248,13 +382,13 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
             </>
           )}
           <SettingRow
-            title="被控时自动启用隐私保护"
-            description="远端连入时自动静音本机扬声器并尝试熄屏/屏蔽实体键鼠，所有连接断开后自动恢复。"
+            title={tr("enablePrivacyModeOnConnection")}
+            description={tr("privacyConnectionHelp")}
             control={
               <Switch
                 checked={config.privacy_screen}
                 onChange={(v) => update("privacy_screen", v)}
-                label="被控时自动启用隐私保护"
+                label={tr("enablePrivacyModeOnConnection")}
               />
             }
           />
@@ -265,30 +399,30 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
       {windowsHost && (
         <Card className="flex flex-col gap-4">
           <header>
-            <h2 className="text-[15px] font-semibold">底层硬件</h2>
-            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
-              设置本机视频硬件编码器优先级
-            </p>
+            <h2 className="section-title">{tr("hardware")}</h2>
+            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">{tr("encoderPriorityHelp")}</p>
           </header>
 
           <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
             <SettingRow
               wideControl
-              title="视频编码偏好"
-              description={config.encoder === "native"
-                ? "视频仅使用 Windows 原生 GPU 硬编，系统声音通过 WASAPI 采集，无需 FFmpeg。"
-                : "自动模式优先使用 Windows 原生 GPU 硬编，失败后尝试 FFmpeg 硬编。选择厂商可调整硬编优先级。更改后会重启被控服务。"}
+              title={tr("videoEncoder")}
+              description={
+                config.encoder === "native"
+                  ? tr("nativeEncoderHelp")
+                  : tr("autoEncoderHelp")
+              }
               control={
                 <SegmentedControl
-                  ariaLabel="视频编码偏好"
+                  ariaLabel={tr("videoEncoder")}
                   value={config.encoder === "videotoolbox" ? "auto" : config.encoder}
                   onChange={(v) => update("encoder", v)}
                   options={[
-                    { value: "auto", label: "自动" },
+                    { value: "auto", label: tr("autoLabel") },
                     { value: "amf", label: "AMD AMF" },
                     { value: "nvenc", label: "NVIDIA NVENC" },
                     { value: "qsv", label: "Intel QSV" },
-                    { value: "native", label: "仅原生硬编" },
+                    { value: "native", label: tr("nativeHardwareOnly") },
                   ]}
                 />
               }
@@ -301,9 +435,9 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
       <Card className="flex flex-col gap-4">
         <header className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-[15px] font-semibold">日志与故障诊断</h2>
+            <h2 className="section-title">{tr("logsDiagnostics")}</h2>
             <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
-              遇到黑屏、硬编回退或权限异常时，可快速查看 host.log / viewer.log 或复制完整诊断摘要
+              {tr("diagnosticsHelp")}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -313,14 +447,14 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
               onClick={() => {
                 void invokeTauri<string>("open_log_dir").then((dir) => {
                   if (dir) {
-                    setDiagMsg(`已打开 ${dir}`);
+                    setDiagMsg(tr("opened", dir));
                     window.setTimeout(() => setDiagMsg(""), 3000);
                   }
                 });
               }}
             >
               <FolderOpen className="w-3.5 h-3.5" />
-              打开日志目录
+              {tr("openLogsFolder")}
             </Button>
             <Button
               variant="primary"
@@ -344,16 +478,16 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
                   ].join("\n");
                   try {
                     await navigator.clipboard.writeText(report);
-                    setDiagMsg("已复制 host.log + viewer.log 诊断信息到剪贴板");
+                    setDiagMsg(tr("diagnosticsCopied"));
                   } catch {
-                    setDiagMsg("复制失败，请点击「打开日志目录」直接查看日志文件");
+                    setDiagMsg(tr("diagnosticsCopyFailed"));
                   }
                   window.setTimeout(() => setDiagMsg(""), 3000);
                 })();
               }}
             >
               <ClipboardCopy className="w-3.5 h-3.5" />
-              复制诊断信息
+              {tr("copyDiagnostics")}
             </Button>
           </div>
         </header>
@@ -364,5 +498,225 @@ export function LocalHostPage({ config, onChange }: LocalHostPageProps) {
         )}
       </Card>
     </div>
+  );
+}
+
+function LauncherSettings({
+  items,
+  onChange,
+  windows,
+  pending,
+}: {
+  pending: boolean;
+  items: LocalHostConfig["launchers"];
+  onChange: (items: LocalHostConfig["launchers"]) => void;
+  windows: boolean;
+}) {
+  const [kind, setKind] = useState<"steam" | "app">("app");
+  const [name, setName] = useState("");
+  const [target, setTarget] = useState("");
+  const [editing, setEditing] = useState<number | null>(null);
+  const [icon, setIcon] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [games, setGames] = useState<typeof items>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  const clear = () => {
+    setEditing(null);
+    setName("");
+    setTarget("");
+    setIcon("");
+    setFeedback("");
+  };
+  const pick = async () => {
+    try {
+      const app = await invokeTauriStrict<{ target: string; name: string; icon: string } | null>("choose_launcher");
+      if (app) {
+        setName(app.name.slice(0, 40));
+        setTarget(app.target);
+        setIcon(app.icon);
+        setFeedback("");
+      }
+    } catch (e) {
+      setFeedback(String(e));
+    }
+  };
+  const scan = async () => {
+    try {
+      const found = await invokeTauriStrict<typeof items>("steam_games");
+      setSelected([]);
+      setGames(found);
+      setFeedback(found.length ? "" : tr("noInstalledGamesFound"));
+    } catch (e) {
+      setFeedback(String(e));
+    }
+  };
+  const move = (i: number, by: number) => {
+    const copy = [...items];
+    [copy[i], copy[i + by]] = [copy[i + by], copy[i]];
+    onChange(copy);
+  };
+  const path = target.trim();
+  const valid =
+    kind === "steam"
+      ? /^[1-9]\d{0,9}$/.test(path) && Number(path) <= 4294967295
+      : windows
+        ? /^[a-z]:[\\/].+\.exe$/i.test(path)
+        : /^\/[^/].+/.test(path);
+  const duplicate = items.some((item, i) => i !== editing && item.kind === kind && item.target === path);
+  return (
+    <section className="space-y-3 text-sm">
+      <header className="flex items-center justify-between">
+        <h2 className="section-title">{tr("appGameLauncher")}</h2>
+        <span className="secondary-text tabular-nums">{items.length} / 32</span>
+      </header>
+      <p className="secondary-text">{tr("launcherHelp")}</p>
+      {items.map((item, i) => (
+        <div
+          key={i}
+          className="flex flex-wrap items-center gap-2 border-b border-light-border dark:border-dark-border pb-3"
+        >
+          {item.icon && <img width={20} height={20} alt="" src={"data:image/png;base64," + item.icon} />}
+          <span className="truncate" data-tip={item.name} data-tip-truncate>
+            {item.name}
+          </span>
+          <span className="truncate text-light-muted-text dark:text-dark-muted-text text-xs" data-tip={item.target} data-tip-truncate>
+            {item.kind === "steam" && "Steam · "}
+            {item.target}
+          </span>
+          <div className="ml-auto flex shrink-0 gap-1">
+            <Button size="xs" disabled={!i || editing !== null} aria-label={tr("moveUp")} data-tip={tr("moveUp")} onClick={() => move(i, -1)}>
+              ↑
+            </Button>
+            <Button
+              size="xs"
+              disabled={i === items.length - 1 || editing !== null}
+              aria-label={tr("moveDown")} data-tip={tr("moveDown")}
+              onClick={() => move(i, 1)}
+            >
+              ↓
+            </Button>
+            <Button
+              size="xs"
+              disabled={pending}
+              onClick={() =>
+                void invokeTauriStrict("test_launcher", { index: i })
+                  .then(() => setFeedback(tr("launchPrefix") + item.name))
+                  .catch((e) => setFeedback(String(e)))
+              }
+            >
+              {tr("test")}
+            </Button>
+            <Button
+              size="xs"
+              onClick={() => {
+                setEditing(i);
+                setName(item.name);
+                setTarget(item.target);
+                setKind(item.kind);
+                setIcon(item.icon || "");
+              }}
+            >
+              {tr("edit")}
+            </Button>
+            <Button size="xs" className="text-error-text dark:text-hud-danger" disabled={editing !== null} onClick={() => onChange(items.filter((_, j) => i !== j))}>
+              {tr("remove")}
+            </Button>
+          </div>
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center gap-2">
+        <Select
+          aria-label={tr("itemType")}
+          value={kind}
+          onChange={(e) => {
+            setKind(e.target.value === "steam" ? "steam" : "app");
+            setTarget("");
+            setIcon("");
+          }}
+        >
+          <option value="app">{tr("app")}</option>
+          <option value="steam">{tr("steamGame")}</option>
+        </Select>
+        <Input
+          className="flex-1 basis-32"
+          placeholder={tr("displayName")}
+          aria-label={tr("displayName")}
+          maxLength={40}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+        <Input
+          className="flex-[2_1_14rem]"
+          aria-label={tr("launchTarget")}
+          value={target}
+          onChange={(e) => {
+            setTarget(e.target.value);
+            setIcon("");
+          }}
+          placeholder={kind === "steam" ? "Steam App ID" : windows ? tr("fullPathToLocalExe") : tr("absolutePathToAppOrExecutable")}
+        />
+        {kind === "app" && <Button size="md" onClick={pick}>{tr("chooseApp")}</Button>}
+        <Button
+          size="md"
+          variant="primary"
+          disabled={!valid || !name.trim() || duplicate || (editing === null && items.length >= 32)}
+          onClick={() => {
+            const entry = { name: name.trim(), kind, target: path, icon };
+            onChange(editing === null ? [...items, entry] : items.map((item, i) => (i === editing ? entry : item)));
+            clear();
+          }}
+        >
+          {editing === null ? tr("add") : tr("save")}
+        </Button>
+        {editing !== null && <Button size="md" onClick={clear}>{tr("cancel")}</Button>}
+        <Button size="md" disabled={editing !== null} onClick={scan}>
+          {tr("scanSteam")}
+        </Button>
+      </div>
+      {feedback && <p role="status" className="secondary-text break-words">{feedback}</p>}
+      {!!games.length && (
+        <div className="space-y-2">
+          <div className="max-h-48 space-y-0.5 overflow-y-auto rounded-md border border-light-border dark:border-dark-border p-1">
+            {games.map((g) => (
+              <label key={g.target} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-[13px] hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle has-[:disabled]:cursor-default has-[:disabled]:opacity-50">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 shrink-0 accent-zinc-800 dark:accent-zinc-200"
+                  checked={selected.includes(g.target)}
+                  disabled={items.some((t) => t.kind === "steam" && t.target === g.target)}
+                  onChange={(e) =>
+                    setSelected(e.target.checked ? [...selected, g.target] : selected.filter((id) => id !== g.target))
+                  }
+                />
+                <span className="min-w-0 truncate" data-tip={g.name} data-tip-truncate>{g.name}</span>
+              </label>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              disabled={!selected.length || editing !== null || selected.length + items.length > 32}
+              onClick={() => {
+                onChange([
+                  ...items,
+                  ...games
+                    .filter(
+                      (g) =>
+                        selected.includes(g.target) && !items.some((t) => t.kind === "steam" && t.target === g.target),
+                    )
+                    .map((g) => ({ ...g, name: g.name.slice(0, 40) })),
+                ]);
+                setGames([]);
+              }}
+            >
+              {tr("addSelectedGames", selected.length)}
+            </Button>
+            <Button onClick={() => setGames([])}>{tr("close")}</Button>
+          </div>
+        </div>
+      )}
+      {path && (!valid || duplicate) && (
+        <p className="text-xs text-amber-600">{duplicate ? tr("alreadyAdded") : tr("checkThePathOrGameId")}</p>
+      )}
+    </section>
   );
 }

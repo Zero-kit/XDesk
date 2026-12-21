@@ -53,12 +53,12 @@ func registerWinShadcnMenuClass() {
 		clsName := utf16Ptr("XDeskShadcnMenu")
 		curArrow, _, _ := procLoadCursorW.Call(0, 32512)
 		wc := wndClassExW{
-			Size:       uint32(unsafe.Sizeof(wndClassExW{})),
-			Style:      csDropShadow,
-			WndProc:    syscall.NewCallback(winShadcnMenuProc),
-			Instance:   inst,
-			Cursor:     curArrow,
-			ClassName:  clsName,
+			Size:      uint32(unsafe.Sizeof(wndClassExW{})),
+			Style:     csDropShadow,
+			WndProc:   syscall.NewCallback(winShadcnMenuProc),
+			Instance:  inst,
+			Cursor:    curArrow,
+			ClassName: clsName,
 		}
 		procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 	})
@@ -151,11 +151,14 @@ func paintWinShadcnMenu(hwnd uintptr) {
 			drawWinText(memDC, it.Label, hdrRC, cMuted, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
 			continue
 		}
+		fill := cBg
 		if i == hoverIdx {
-			fill := cHover
+			fill = cHover
 			if it.Danger {
 				fill = cDangerBg
 			}
+		}
+		if fill = winControlColor(hwnd, i, fill); fill != cBg {
 			drawWinRoundBox(memDC, irc, sc(4), fill, 0, false)
 		}
 		if it.Checked {
@@ -185,6 +188,9 @@ func paintWinShadcnMenu(hwnd uintptr) {
 }
 
 func winShadcnMenuProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	if handleMotionEvent(hwnd, uintptr(msg), wParam) {
+		return 0
+	}
 	switch msg {
 	case wmSetCursor:
 		cur, _, _ := procLoadCursorW.Call(0, 32649) // IDC_HAND
@@ -273,6 +279,9 @@ func showShadcnWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) 
 	hdrH := sc(19)
 	sepH := sc(7)
 	menuW := sc(244)
+	if English() {
+		menuW = sc(292)
+	}
 
 	y := pad
 	rects := make([]winRect, len(items))
@@ -332,10 +341,10 @@ func showShadcnWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) 
 
 	inst, _, _ := procGetModuleHandleW.Call(0)
 	hwnd, _, _ := procCreateWindowExW.Call(
-		wsExTopmost|wsExToolWin,
+		wsExTopmost|wsExToolWin|wsExLayered,
 		uintptr(unsafe.Pointer(utf16Ptr("XDeskShadcnMenu"))),
 		0,
-		wsPopup|wsVisible,
+		wsPopup,
 		uintptr(pt.X), uintptr(pt.Y), uintptr(menuW), uintptr(menuH),
 		parentHwnd, 0, inst, 0,
 	)
@@ -355,6 +364,8 @@ func showShadcnWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) 
 	winMenuState.hwnd = hwnd
 	winMenuState.mu.Unlock()
 
+	fadeWinPanel(hwnd, 255)
+	procShowWindow.Call(hwnd, 5)
 	procSetFocus.Call(hwnd)
 	procInvalidateRect.Call(hwnd, 0, 1)
 
@@ -385,4 +396,3 @@ func showShadcnWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) 
 		handleWinCommand(parentHwnd, sel)
 	}
 }
-

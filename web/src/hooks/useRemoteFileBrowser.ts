@@ -1,26 +1,15 @@
-import { useRef, useState } from "react";
-import { RemoteFSEntry } from "../components/stream/RemoteFileBrowser";
-import { StreamControlPacket } from "../lib/streamControl";
-
-interface DownloadAssembly {
-  id: string;
-  name: string;
-  expected: number;
-  received: number;
-  chunks: Array<Uint8Array | null>;
-}
+import { tr } from "../i18n/index.ts";
+import { useEffect, useReducer, useRef, useState } from "react";
+import type { RemoteFSEntry, StreamControlPacket } from "../lib/streamControl";
+import { Transfers } from "../lib/transfers";
 
 interface UseRemoteFileBrowserOptions {
   sendCtrl: (jsonText: string) => boolean;
-  sendDroppedFile: (file: File, targetDir?: string) => Promise<void>;
+  buffered: () => number;
   showToast: (msg: string, durationMs?: number) => void;
 }
 
-export function useRemoteFileBrowser({
-  sendCtrl,
-  sendDroppedFile,
-  showToast,
-}: UseRemoteFileBrowserOptions) {
+export function useRemoteFileBrowser({ sendCtrl, buffered, showToast }: UseRemoteFileBrowserOptions) {
   const [fsOpen, setFsOpen] = useState(false);
   const [fsPath, setFsPath] = useState("");
   const [fsParent, setFsParent] = useState("");
@@ -28,7 +17,21 @@ export function useRemoteFileBrowser({
   const [fsError, setFsError] = useState("");
   const [fsLoading, setFsLoading] = useState(false);
   const fsPathRef = useRef("");
-  const fsDownloadRef = useRef<DownloadAssembly | null>(null);
+  const [queue] = useState(() => new Transfers());
+  const [, redraw] = useReducer((x) => x + 1, 0);
+  queue.changed = redraw;
+  queue.send = sendCtrl;
+  queue.buffered = buffered;
+  queue.refresh = (dir) => {
+    if (dir === fsPathRef.current) requestFSList(dir);
+  };
+  useEffect(
+    () => () => {
+      queue.changed = () => {};
+      queue.reset();
+    },
+    [queue],
+  );
 
   const requestFSList = (path: string) => {
     setFsLoading(true);
@@ -42,14 +45,7 @@ export function useRemoteFileBrowser({
   };
 
   const handleDownloadRemoteFile = (entry: RemoteFSEntry) => {
-    const id = `dl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    sendCtrl(JSON.stringify({ type: "fs.get", id, path: entry.path }));
-    showToast(
-      entry.is_dir
-        ? `正在打包并拉取远端文件夹：${entry.name}.zip…`
-        : `正在拉取远端文件：${entry.name}…`,
-      15000,
-    );
+    queue.add([{ name: entry.name, path: entry.path }]);
   };
 
   const handleCreateFolder = (name: string) => {
@@ -57,7 +53,7 @@ export function useRemoteFileBrowser({
     if (!trimmed) return;
     const dir = fsPathRef.current;
     if (!dir || dir === "/") {
-      showToast("无法在根目录新建文件夹", 3000);
+      showToast(tr("cannotCreateFoldersInTheRoot"), 3000);
       return;
     }
     sendCtrl(JSON.stringify({ type: "fs.mkdir", dir, name: trimmed }));
@@ -74,12 +70,7 @@ export function useRemoteFileBrowser({
   };
 
   const handleUploadToDir = (files: FileList, dir: string) => {
-    void (async () => {
-      for (let i = 0; i < files.length; i++) {
-        await sendDroppedFile(files[i], dir);
-      }
-      requestFSList(dir);
-    })();
+    queue.add(Array.from(files, (file) => ({ file, dir })));
   };
 
   const handleFSListPacket = (pkt: StreamControlPacket) => {
@@ -97,53 +88,18 @@ export function useRemoteFileBrowser({
 
   const handleFSOpPacket = (pkt: StreamControlPacket) => {
     if (pkt.ok) {
-      showToast(pkt.type === "fs.mkdir.res" ? "已新建远端文件夹" : "远端文件操作成功", 2500);
+      showToast(pkt.type === "fs.mkdir.res" ? tr("remoteFolderCreated") : tr("remoteFileOperationSucceeded"), 2500);
       requestFSList(fsPathRef.current);
     } else {
-      showToast(`操作失败：${pkt.error || "未知错误"}`, 3500);
+      showToast(tr("operationFailed", pkt.error || tr("unknownError")), 3500);
     }
   };
 
-  const handleFSFilePacket = (pkt: StreamControlPacket) => {
-    if (pkt.type === "fs.file.ack" && !pkt.ok) {
-      fsDownloadRef.current = null;
-      showToast(`下载失败：${pkt.error || "未知错误"}`, 3500);
-      return;
-    }
-    if (pkt.type === "fs.file.start" && pkt.id && pkt.name && pkt.chunks) {
-      fsDownloadRef.current = {
-        id: pkt.id,
-        name: pkt.name,
-        expected: pkt.chunks,
-        received: 0,
-        chunks: new Array<Uint8Array | null>(pkt.chunks).fill(null),
-      };
-      return;
-    }
-    if (pkt.type === "fs.file.chunk" && pkt.id && typeof pkt.index === "number" && pkt.data) {
-      const asm = fsDownloadRef.current;
-      if (!asm || asm.id !== pkt.id || pkt.index < 0 || pkt.index >= asm.expected) return;
-      const bin = atob(pkt.data);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      if (!asm.chunks[pkt.index]) asm.received++;
-      asm.chunks[pkt.index] = bytes;
-      if (asm.received >= asm.expected) {
-        const blobParts = asm.chunks.filter((c): c is Uint8Array => c !== null) as BlobPart[];
-        const blob = new Blob(blobParts);
-        const dlUrl = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = dlUrl;
-        a.download = asm.name;
-        a.click();
-        window.setTimeout(() => URL.revokeObjectURL(dlUrl), 5000);
-        fsDownloadRef.current = null;
-        showToast(`已下载远端文件：${asm.name}`, 3500);
-      }
-    }
-  };
+  const handleFSFilePacket = (pkt: StreamControlPacket) => queue.receive(pkt);
 
   return {
+    queue,
+    resetDownloads: () => queue.reset(),
     fsOpen,
     setFsOpen,
     fsPath,

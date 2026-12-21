@@ -1,0 +1,46 @@
+package com.xdesk.mobile.ui
+
+import android.app.Activity
+import android.os.Build
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import com.xdesk.mobile.R
+import com.xdesk.mobile.XDeskApplication
+import com.xdesk.mobile.msgText
+import com.xdesk.mobile.ui.theme.XDeskColors
+
+@Composable
+fun LanguageMenu(modifier: Modifier = Modifier) {
+    val activity = LocalContext.current as Activity
+    val app = activity.application as XDeskApplication
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier) {
+        IconButton(onClick = { expanded = true }) {
+            Icon(Icons.Default.Language, msgText(R.string.language), tint = XDeskColors.text)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            listOf(
+                "" to R.string.system_language,
+                "zh-CN" to R.string.language_chinese,
+                "en-US" to R.string.language_english,
+            ).forEach { (tag, label) ->
+                val active = app.language.substringBefore('-') == tag.substringBefore('-')
+                DropdownMenuItem(
+                    text = { Text((if (active) "✓ " else "") + msgText(label)) },
+                    onClick = {
+                        expanded = false
+                        if (!active) {
+                            app.changeLanguage(tag)
+                            if (Build.VERSION.SDK_INT < 33) activity.recreate()
+                        }
+                    }
+                )
+            }
+        }
+    }
+}

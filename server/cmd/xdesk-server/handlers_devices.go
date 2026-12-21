@@ -5,9 +5,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"xdesk/server/internal/auth"
+	"xdesk/server/internal/messages"
 	"xdesk/server/internal/store"
 )
 
@@ -95,7 +97,7 @@ func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 		req.ID = auth.RandomID("dev")
 	}
 	if strings.TrimSpace(req.Name) == "" {
-		req.Name = "未命名设备"
+		req.Name = messages.Text("unnamed_device", nil, "XDesk", wantsEnglish(r))
 	}
 	devID := strings.TrimSpace(req.ID)
 	allow := true
@@ -307,10 +309,22 @@ func (s *Server) handleDeviceCommand(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.FromContext(r.Context())
-	logs, err := s.store.ListAuditLogs(claims.UserID, 100)
+	q := r.URL.Query()
+	var ts, id int64
+	if q.Has("before") || q.Has("id") {
+		var e1, e2 error
+		ts, e1 = strconv.ParseInt(q.Get("before"), 10, 64)
+		id, e2 = strconv.ParseInt(q.Get("id"), 10, 64)
+		if e1 != nil || e2 != nil || id <= 0 {
+			writeErr(w, 400, "invalid_cursor")
+			return
+		}
+	}
+	logs, err := s.store.AuditPage(claims.UserID, 101, ts, id)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "db_error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
+	w.Header().Add("Vary", "Accept-Language")
+	writeJSON(w, http.StatusOK, map[string]any{"logs": localizedAudit(logs[:min(len(logs), 100)], wantsEnglish(r)), "more": len(logs) > 100})
 }

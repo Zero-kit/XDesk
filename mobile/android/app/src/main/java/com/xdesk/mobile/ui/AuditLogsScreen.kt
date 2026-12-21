@@ -1,5 +1,7 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.msgText
+import com.xdesk.mobile.R
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
@@ -40,7 +42,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
-import java.util.Locale
+import com.xdesk.mobile.messageLocale
 
 private data class AuditMeta(
     val label: String,
@@ -49,18 +51,19 @@ private data class AuditMeta(
 )
 
 private fun auditMetaFor(action: String): AuditMeta = when (action) {
-    "session.connect" -> AuditMeta("远程连接", "session", "online")
-    "session.disconnect" -> AuditMeta("断开连接", "session", "neutral")
-    "auth.login" -> AuditMeta("账号登录", "auth", "neutral")
-    "auth.login_failed" -> AuditMeta("登录失败", "auth", "danger")
-    "auth.password" -> AuditMeta("修改密码", "auth", "neutral")
-    "auth.session_revoke" -> AuditMeta("踢出设备", "auth", "warning")
-    "device.wake" -> AuditMeta("远程唤醒", "device", "online")
-    "device.update_agent" -> AuditMeta("远程更新", "device", "online")
-    "device.reboot" -> AuditMeta("远程重启", "device", "warning")
-    "device.shutdown" -> AuditMeta("远程关机", "device", "danger")
-    "device.update" -> AuditMeta("更新设备", "device", "neutral")
-    "device.delete" -> AuditMeta("移除设备", "device", "danger")
+    "session.tool" -> AuditMeta(msgText(R.string.remote_tools), "session", "neutral")
+    "session.connect" -> AuditMeta(msgText(R.string.remote_connection), "session", "online")
+    "session.disconnect" -> AuditMeta(msgText(R.string.disconnect_label), "session", "neutral")
+    "auth.login" -> AuditMeta(msgText(R.string.sign_in), "auth", "neutral")
+    "auth.login_failed" -> AuditMeta(msgText(R.string.sign_in_failed), "auth", "danger")
+    "auth.password" -> AuditMeta(msgText(R.string.change_password_label), "auth", "neutral")
+    "auth.session_revoke" -> AuditMeta(msgText(R.string.revoke_session), "auth", "warning")
+    "device.wake" -> AuditMeta(msgText(R.string.remote_wake), "device", "online")
+    "device.update_agent" -> AuditMeta(msgText(R.string.remote_update), "device", "online")
+    "device.reboot" -> AuditMeta(msgText(R.string.remote_restart), "device", "warning")
+    "device.shutdown" -> AuditMeta(msgText(R.string.remote_shutdown), "device", "danger")
+    "device.update" -> AuditMeta(msgText(R.string.update_device), "device", "neutral")
+    "device.delete" -> AuditMeta(msgText(R.string.remove_device), "device", "danger")
     else -> AuditMeta(
         label = action,
         category = when {
@@ -74,12 +77,12 @@ private fun auditMetaFor(action: String): AuditMeta = when (action) {
 
 private fun formatAuditTime(unixSec: Long): String {
     if (unixSec <= 0L) return "—"
-    return SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(unixSec * 1000L))
+    return SimpleDateFormat("MM-dd HH:mm:ss", messageLocale()).format(Date(unixSec * 1000L))
 }
 
 private fun formatCsvTime(unixSec: Long): String {
     if (unixSec <= 0L) return ""
-    return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(unixSec * 1000L))
+    return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", messageLocale()).format(Date(unixSec * 1000L))
 }
 
 private fun csvEscape(raw: String): String =
@@ -148,7 +151,7 @@ fun AuditLogsScreen(
     fun exportCsv() {
         if (filtered.isEmpty()) return
         runCatching {
-            val header = "时间,操作,来源设备,目标设备,详情,来源IP"
+            val header = msgText(R.string.audit_csv_header)
             val rows = filtered.map { item ->
                 listOf(
                     csvEscape(formatCsvTime(item.createdAt)),
@@ -161,7 +164,7 @@ fun AuditLogsScreen(
             }
             val csv = "\uFEFF" + (listOf(header) + rows).joinToString("\r\n")
             val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-            val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+            val dateStr = SimpleDateFormat("yyyy-MM-dd", messageLocale()).format(Date())
             val outFile = File(dir, "xdesk-audit-$dateStr.csv")
             outFile.writeText(csv, Charsets.UTF_8)
 
@@ -171,9 +174,9 @@ fun AuditLogsScreen(
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(Intent.createChooser(intent, "导出审计日志 CSV"))
+            context.startActivity(Intent.createChooser(intent, msgText(R.string.export_audit_log_as_csv)))
         }.onFailure {
-            Toast.makeText(context, it.message ?: "导出失败", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, it.message ?: msgText(R.string.export_failed), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -192,8 +195,8 @@ fun AuditLogsScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("审计日志", color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                Text("最近 100 条安全与远程连接记录 · 共 ${filtered.size} 条", color = colors.muted, fontSize = 11.sp)
+                Text(msgText(R.string.audit_log), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text(msgText(R.string.audit_summary, filtered.size), color = colors.muted, fontSize = 11.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Surface(
@@ -208,7 +211,7 @@ fun AuditLogsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(Icons.Default.Download, contentDescription = "导出 CSV", tint = if (filtered.isNotEmpty()) colors.text else colors.muted, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Default.Download, contentDescription = msgText(R.string.export_csv), tint = if (filtered.isNotEmpty()) colors.text else colors.muted, modifier = Modifier.size(14.dp))
                         Text("CSV", color = if (filtered.isNotEmpty()) colors.text else colors.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
@@ -223,8 +226,8 @@ fun AuditLogsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "刷新", tint = colors.text, modifier = Modifier.size(14.dp))
-                        Text("刷新", color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Icon(Icons.Default.Refresh, contentDescription = msgText(R.string.refresh), tint = colors.text, modifier = Modifier.size(14.dp))
+                        Text(msgText(R.string.refresh), color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -239,10 +242,10 @@ fun AuditLogsScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             listOf(
-                "all" to "全部",
-                "session" to "远程连接",
-                "device" to "设备管理",
-                "auth" to "账号安全",
+                "all" to msgText(R.string.all),
+                "session" to msgText(R.string.remote_connection),
+                "device" to msgText(R.string.device_management),
+                "auth" to msgText(R.string.account_security_label),
             ).forEach { (id, label) ->
                 val active = filter == id
                 Surface(
@@ -271,10 +274,10 @@ fun AuditLogsScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             listOf(
-                "all" to "全部时间",
-                "today" to "今天",
-                "7d" to "近 7 天",
-                "30d" to "近 30 天",
+                "all" to msgText(R.string.all_time),
+                "today" to msgText(R.string.today),
+                "7d" to msgText(R.string.last_7_days),
+                "30d" to msgText(R.string.last_30_days),
             ).forEach { (id, label) ->
                 val active = dateRange == id
                 Surface(
@@ -298,13 +301,13 @@ fun AuditLogsScreen(
         ZincInput(
             value = query,
             onValueChange = { query = it },
-            placeholder = "搜索设备名、来源端、IP 或详情…",
+            placeholder = msgText(R.string.audit_search),
             leadingIcon = Icons.Default.Search,
             height = 38.dp,
             trailing = if (query.isNotEmpty()) {
                 {
                     IconButton(onClick = { query = "" }, modifier = Modifier.size(24.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "清空", tint = colors.muted, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Default.Close, contentDescription = msgText(R.string.clear), tint = colors.muted, modifier = Modifier.size(14.dp))
                     }
                 }
             } else null,
@@ -321,8 +324,8 @@ fun AuditLogsScreen(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = null, tint = colors.muted, modifier = Modifier.size(32.dp))
-                    Text("暂无匹配的审计记录", color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text("远程连接、登录与设备操作均会自动记录在此", color = colors.muted, fontSize = 12.sp)
+                    Text(msgText(R.string.no_matching_events), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text(msgText(R.string.audit_empty_hint), color = colors.muted, fontSize = 12.sp)
                 }
             }
         } else {

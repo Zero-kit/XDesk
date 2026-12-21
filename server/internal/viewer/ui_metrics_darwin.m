@@ -1,5 +1,6 @@
 //go:build darwin && cgo
 
+#import "locale_darwin.h"
 #import "ui_darwin_internal.h"
 #import <Cocoa/Cocoa.h>
 
@@ -94,11 +95,11 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
     [card stroke];
 
     NSDictionary *m = self.metricsData ?: @{};
-    NSString *modeStr = [m[@"mode"] isKindOfClass:[NSString class]] ? m[@"mode"] : @"连接中";
+    NSString *modeStr = [m[@"mode"] isKindOfClass:[NSString class]] ? m[@"mode"] : XDText(@"连接中", @"Connecting");
     NSString *codecStr = [m[@"codec"] isKindOfClass:[NSString class]] ? m[@"codec"] : @"—";
-    int fps = [m[@"fps"] intValue];
+    int fps = m[@"fps"] ? [m[@"fps"] intValue] : -1;
     int fpsCap = [m[@"fps_cap"] intValue];
-    int kbps = [m[@"bitrate_kbps"] intValue];
+    int kbps = m[@"bitrate_kbps"] ? [m[@"bitrate_kbps"] intValue] : -1;
     long long rttMs = m[@"rtt_ms"] ? [m[@"rtt_ms"] longLongValue] : -1;
     long long dropped = [m[@"dropped"] longLongValue];
     int vw = [m[@"width"] intValue] > 0 ? [m[@"width"] intValue] : self.fallbackW;
@@ -115,9 +116,9 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
     CGFloat pad = 12.0;
     CGFloat hdrH = 32.0;
     NSBezierPath *dot = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(pad, (hdrH - 7.0) * 0.5, 7.0, 7.0)];
-    [cGreen setFill];
+    [(rttMs < 0 ? cMuted : rttMs <= 35 ? cGreen : rttMs <= 80 ? cAmber : cRed) setFill];
     [dot fill];
-    drawMetricsText(@"性能监控", NSMakeRect(pad + 13.0, 8.0, 80.0, 16.0), fontTitle, cText, NSTextAlignmentLeft);
+    drawMetricsText(XDText(@"性能监控", @"Metrics"), NSMakeRect(pad + 13.0, 8.0, 80.0, 16.0), fontTitle, cText, NSTextAlignmentLeft);
 
     // Codec badge
     CGFloat rx = w - pad;
@@ -151,7 +152,7 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
     CGFloat colW = (w - pad * 2.0) / 3.0;
     CGFloat rowH = 42.0;
 
-    NSString *fpsStr = fps > 0 ? [NSString stringWithFormat:@"%d FPS", fps] : @"—";
+    NSString *fpsStr = fps >= 0 ? [NSString stringWithFormat:@"%d FPS", fps] : @"—";
     NSString *rttStr = @"—";
     NSColor *rttCol = cText;
     if (rttMs >= 0) {
@@ -162,15 +163,15 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
     }
     NSString *brStr = @"—";
     if (kbps >= 1000) brStr = [NSString stringWithFormat:@"%.1f Mbps", (double)kbps / 1000.0];
-    else if (kbps > 0) brStr = [NSString stringWithFormat:@"%d kbps", kbps];
+    else if (kbps >= 0) brStr = [NSString stringWithFormat:@"%d kbps", kbps];
 
     NSString *resStr = (vw > 0 && vh > 0) ? [NSString stringWithFormat:@"%d×%d", vw, vh] : @"—";
     NSString *dropStr = [NSString stringWithFormat:@"%lld", dropped];
     NSColor *dropCol = dropped > 0 ? cRed : cText;
-    NSString *audioStr = audioOn ? @"开启" : @"静音";
+    NSString *audioStr = audioOn ? XDText(@"开启", @"On") : XDText(@"静音", @"Muted");
     NSColor *audioCol = audioOn ? cGreen : cMuted;
 
-    NSArray<NSString *> *labels = @[@"实时帧率", @"网络延迟", @"实时码率", @"画面分辨率", @"累计丢帧", @"远端音频"];
+    NSArray<NSString *> *labels = @[XDText(@"实时帧率", @"FPS"), XDText(@"网络延迟", @"Latency"), XDText(@"实时码率", @"Bitrate"), XDText(@"画面分辨率", @"Resolution"), XDText(@"累计丢帧", @"Dropped"), XDText(@"远端音频", @"Remote audio")];
     NSArray<NSString *> *values = @[fpsStr, rttStr, brStr, resStr, dropStr, audioStr];
     NSArray<NSColor *> *colors = @[cText, rttCol, cText, cText, dropCol, audioCol];
 
@@ -191,9 +192,9 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
     chartBox.lineWidth = 1.0;
     [chartBox stroke];
 
-    drawMetricsText(@"FPS 趋势 (30s)", NSMakeRect(chartRC.origin.x + 8.0, chartRC.origin.y + 4.0, 120.0, 13.0), fontLbl, cMuted, NSTextAlignmentLeft);
+    drawMetricsText(XDText(@"FPS 趋势 (30s)", @"FPS trend (30s)"), NSMakeRect(chartRC.origin.x + 8.0, chartRC.origin.y + 4.0, 120.0, 13.0), fontLbl, cMuted, NSTextAlignmentLeft);
     if (fpsCap > 0) {
-        NSString *capStr = [NSString stringWithFormat:@"上限 %d", fpsCap];
+        NSString *capStr = [NSString stringWithFormat:XDText(@"上限 %d", @"Limit %d"), fpsCap];
         drawMetricsText(capStr, NSMakeRect(NSMaxX(chartRC) - 68.0, chartRC.origin.y + 4.0, 60.0, 13.0), fontLbl, cMuted, NSTextAlignmentRight);
     }
 

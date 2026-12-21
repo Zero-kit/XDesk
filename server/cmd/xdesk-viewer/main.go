@@ -11,13 +11,14 @@ import (
 	"strings"
 	"syscall"
 
+	"xdesk/server/internal/product"
 	"xdesk/server/internal/viewer"
 )
 
 func main() {
 	runtime.LockOSThread()
 
-	serverURL := flag.String("server", "http://localhost:8080", "XDesk server base URL")
+	serverURL := flag.String("server", product.DefaultServerURL, "XDesk server base URL")
 	token := flag.String("token", os.Getenv("XDESK_TOKEN"), "Auth JWT token (prefer XDESK_TOKEN env var)")
 	deviceID := flag.String("device-id", "", "Target host device ID")
 	deviceName := flag.String("device-name", "Remote Desktop", "Target host display name")
@@ -55,7 +56,7 @@ func main() {
 		OnClipboard:      viewer.SetNativeClipboard,
 		OnClipboardImage: viewer.SetNativeClipboardImage,
 		OnStreamState:    viewer.SetNativeStreamState,
-		OnDisplay:     viewer.SetNativeDisplay,
+		OnDisplay:        viewer.SetNativeDisplay,
 		OnVideoFrame: func(annexB []byte, codec string) {
 			viewer.EnqueueNativeFrame(annexB, codec == "H.265")
 		},
@@ -82,14 +83,14 @@ func main() {
 		},
 		OnError: func(msg string) {
 			log.Printf("[viewer] error: %s", msg)
-			viewer.SetNativeStatus("连接异常: "+msg, "\x00")
+			viewer.SetNativeStatus(viewer.Localized("连接异常: ", "Connection error: ")+msg, "\x00")
 		},
 	})
 
 	go func() {
 		if err := sess.Start(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("[viewer] session stopped: %v", err)
-			viewer.SetNativeStatus("连接已断开: "+err.Error(), "\x00")
+			viewer.SetNativeStatus(viewer.Localized("连接已断开: ", "Disconnected: ")+err.Error(), "\x00")
 		}
 	}()
 

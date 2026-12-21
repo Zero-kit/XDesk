@@ -1,3 +1,4 @@
+#import "locale_darwin.h"
 #import "ui_darwin.h"
 #import "ui_darwin_internal.h"
 
@@ -29,7 +30,7 @@ static WKWebView *gFileManagerWebView = nil;
 
 void xdesk_viewer_open_file_manager(const char *url_str, const char *title_str) {
     NSString *urlString = url_str ? [NSString stringWithUTF8String:url_str] : @"";
-    NSString *winTitle = title_str ? [NSString stringWithUTF8String:title_str] : @"XDesk 文件传输";
+    NSString *winTitle = title_str ? [NSString stringWithUTF8String:title_str] : XDText(@"XDesk 文件传输", @"XDesk File Transfer");
     if (!urlString.length) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gFileManagerWindow) {

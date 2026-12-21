@@ -158,6 +158,38 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 		t.Fatalf("expected controller ws.ready, got %v %v", m, err)
 	}
 
+	// Only allowlisted host-side audit events should reach the account log.
+	for _, event := range []string{"unknown", "terminal.open", "terminal.close"} {
+		raw, _ := json.Marshal(event)
+		if err := hostWS.WriteJSON(signaling.Message{Type: "tool.audit", SessionID: "hl_test", Payload: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := hostWS.WriteJSON(signaling.Message{Type: "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	var pong signaling.Message
+	if err := hostWS.ReadJSON(&pong); err != nil || pong.Type != "pong" {
+		t.Fatalf("audit sync: %v %s", err, pong.Type)
+	}
+	code, audit := doJSON(t, "GET", ts.URL+"/api/audit-logs", token, nil)
+	if code != 200 {
+		t.Fatal("audit logs", code)
+	}
+	tools := 0
+	for _, v := range audit["logs"].([]any) {
+		entry := v.(map[string]any)
+		if entry["action"] == "session.tool" {
+			if entry["device_id"] != "dev_win4080" {
+				t.Fatal("wrong device")
+			}
+			tools++
+		}
+	}
+	if tools != 2 {
+		t.Fatalf("expected two tool audit events, got %d", tools)
+	}
+
 	// Verify device list shows online = true
 	code, listRes := doJSON(t, "GET", ts.URL+"/api/devices", token, nil)
 	if code != 200 {

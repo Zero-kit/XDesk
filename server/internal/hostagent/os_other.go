@@ -17,11 +17,11 @@ import (
 )
 
 var (
-	linuxWarpTracker   centerWarpTracker
-	linuxCursorLastMs  int64
-	linuxCursorLastX   int
-	linuxCursorLastY   int
-	linuxCursorHasPos  bool
+	linuxWarpTracker  centerWarpTracker
+	linuxCursorLastMs int64
+	linuxCursorLastX  int
+	linuxCursorLastY  int
+	linuxCursorHasPos bool
 )
 
 func SampleCursor() CursorSample {
@@ -116,10 +116,6 @@ func InjectMouseButton(button int, down bool) {
 		action = "mousedown"
 	}
 	xdotool(action, xbtn)
-}
-
-func InjectMouseWheel(delta int) {
-	InjectMouseWheelXY(0, delta)
 }
 
 func InjectMouseWheelXY(dx, dy int) {
@@ -290,6 +286,12 @@ func xDisplay() DisplayInfo {
 			current = DisplayInfo{}
 			if fields[1] == "connected" {
 				current = DisplayInfo{ID: 1, Name: fields[0], IsMain: len(fields) > 2 && fields[2] == "primary"}
+				for _, prefix := range []string{"VIRTUAL", "HEADLESS", "VKMS", "DUMMY"} {
+					if strings.HasPrefix(strings.ToUpper(fields[0]), prefix) {
+						current.IsVirtual = true
+						break
+					}
+				}
 			}
 			continue
 		}
@@ -421,3 +423,7 @@ func WriteClipboardImagePNG(pngBytes []byte) bool {
 	cmd.Stdin = bytes.NewReader(pngBytes)
 	return cmd.Run() == nil
 }
+
+func displayEvents() func()                  { return func() {} }
+func displayEpoch() uint64                   { return 0 }
+func displaySnapshot() ([]DisplayInfo, bool) { return ListDisplays(), false }

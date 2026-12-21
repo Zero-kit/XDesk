@@ -1,4 +1,6 @@
+import { tr } from "../i18n/index.ts";
 import React from "react";
+import { twMerge as cn } from "tailwind-merge";
 import { Minus, Square, X } from "lucide-react";
 import { invokeTauri } from "../lib/platform";
 
@@ -11,11 +13,20 @@ export function Card({
 }) {
   return (
     <section
-      className={`bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-6 shadow-sm ${className}`}
+      className={cn(
+        "bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-4 sm:p-5 shadow-sm",
+        className,
+      )}
     >
       {children}
     </section>
   );
+}
+
+const fieldClass = "h-9 min-w-0 rounded-md border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface px-3 py-1.5 text-[13px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text dark:placeholder:text-dark-muted-text transition-colors hover:border-light-border-strong dark:hover:border-dark-border-strong focus:outline-none disabled:cursor-not-allowed disabled:opacity-50";
+
+export function Select({ className = "", ...props }: React.SelectHTMLAttributes<HTMLSelectElement>) {
+  return <select className={cn(fieldClass, className)} {...props} />;
 }
 
 export const Input = React.forwardRef<
@@ -25,7 +36,7 @@ export const Input = React.forwardRef<
   return (
     <input
       ref={ref}
-      className={`h-9 w-full rounded-md border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface px-3 py-1.5 text-[13px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text dark:placeholder:text-dark-muted-text transition-colors hover:border-light-border-strong dark:hover:border-dark-border-strong focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
+      className={cn(fieldClass, "w-full", className)}
       {...props}
     />
   );
@@ -52,7 +63,10 @@ export function DropdownMenuContent({
       onMouseUp={(e) => e.stopPropagation()}
       onMouseMove={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
-      className={`z-30 min-w-[160px] p-1 rounded-md bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md border border-light-border dark:border-dark-border shadow-md pointer-events-auto cursor-default animate-modal-enter ${className}`}
+      className={cn(
+        "z-30 min-w-[160px] p-1 rounded-md bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md border border-light-border dark:border-dark-border shadow-md pointer-events-auto cursor-default animate-modal-enter",
+        className,
+      )}
     >
       {children}
     </div>
@@ -63,27 +77,33 @@ export function DropdownMenuItem({
   children,
   onClick,
   danger = false,
+  checked,
   active = false,
   className = "",
 }: {
   children: React.ReactNode;
   onClick: () => void;
   danger?: boolean;
+  checked?: boolean;
   active?: boolean;
   className?: string;
 }) {
   return (
     <button
       type="button"
-      role="menuitem"
+      role={checked === undefined ? "menuitem" : "menuitemradio"}
+      aria-checked={checked}
+      tabIndex={checked === undefined ? undefined : -1}
       onClick={onClick}
-      className={`w-full px-2 py-1.5 rounded-sm flex items-center justify-between gap-3 text-left text-[12px] transition-colors ${
+      className={cn(
+        "w-full px-2 py-1.5 rounded-sm flex items-center justify-between gap-3 text-left text-[12px] transition-colors",
         danger
           ? "text-error-text dark:text-hud-danger hover:bg-error-surface dark:hover:bg-hud-danger-bg font-medium"
           : active
             ? "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface font-medium"
-            : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
-      } ${className}`}
+            : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle",
+        className,
+      )}
     >
       {children}
     </button>
@@ -107,7 +127,7 @@ export function WindowControls({ className = "" }: { className?: string }) {
     <div className={`inline-flex items-center gap-0.5 ml-1 pl-2 border-l border-light-border dark:border-dark-border ${className}`}>
       <button
         type="button"
-        aria-label="最小化"
+        aria-label={tr("minimize")} data-tip={tr("minimize")}
         onClick={() => void invokeTauri("window_minimize")}
         className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
       >
@@ -115,7 +135,7 @@ export function WindowControls({ className = "" }: { className?: string }) {
       </button>
       <button
         type="button"
-        aria-label="最大化或还原"
+        aria-label={tr("maximizeOrRestore")} data-tip={tr("maximizeOrRestore")}
         onClick={() => void invokeTauri("window_toggle_maximize")}
         className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
       >
@@ -123,7 +143,7 @@ export function WindowControls({ className = "" }: { className?: string }) {
       </button>
       <button
         type="button"
-        aria-label="关闭窗口"
+        aria-label={tr("closeWindow")} data-tip={tr("closeWindow")}
         onClick={() => void invokeTauri("window_close")}
         className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-error hover:text-white transition-colors"
       >
@@ -235,12 +255,12 @@ export function SettingRow({
         wideControl ? "lg:flex-row lg:items-center" : "sm:flex-row sm:items-center"
       } justify-between gap-3 sm:gap-5`}
     >
-      <div className="flex flex-col gap-1 min-w-0 flex-1">
+      <div className="flex flex-col gap-1 min-w-0 flex-1 [overflow-wrap:anywhere]">
         <span className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface">
           {title}
         </span>
         {description && (
-          <span className="text-[13px] text-light-muted-text dark:text-dark-muted-text leading-relaxed">
+          <span className="text-[13px] text-light-muted-text dark:text-dark-muted-text leading-relaxed [text-spacing-trim:space-all]">
             {description}
           </span>
         )}
@@ -250,8 +270,8 @@ export function SettingRow({
   );
 }
 
-export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
-export type ButtonSize = "xs" | "sm" | "md";
+type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+type ButtonSize = "xs" | "sm" | "md";
 
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
@@ -285,7 +305,10 @@ export function Button({
   return (
     <button
       type={type}
-      className={`inline-flex items-center justify-center font-medium transition-all duration-150 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 ${BUTTON_VARIANT_CLASS[variant]} ${BUTTON_SIZE_CLASS[size]} ${className}`}
+      className={cn(
+        "ui-button inline-flex shrink-0 whitespace-nowrap items-center justify-center font-medium transition-all duration-150 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100",
+        BUTTON_VARIANT_CLASS[variant], BUTTON_SIZE_CLASS[size], className,
+      )}
       {...props}
     />
   );
@@ -306,12 +329,18 @@ export function ConfirmDialog({
   open,
   title,
   description,
-  confirmLabel = "确认",
-  cancelLabel = "取消",
+  confirmLabel = tr("confirm"),
+  cancelLabel = tr("cancel"),
   danger = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const [ready, setReady] = React.useState(false);
+  React.useEffect(() => {
+    if (!open || !danger) return;
+    const timer = window.setTimeout(() => setReady(true), 350);
+    return () => { window.clearTimeout(timer); setReady(false); };
+  }, [open, danger, title]);
   React.useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -352,7 +381,7 @@ export function ConfirmDialog({
           <Button variant="secondary" size="sm" onClick={onCancel}>
             {cancelLabel}
           </Button>
-          <Button variant={danger ? "danger" : "primary"} size="sm" onClick={onConfirm}>
+          <Button variant={danger ? "danger" : "primary"} size="sm" disabled={danger && !ready} onClick={onConfirm}>
             {confirmLabel}
           </Button>
         </div>

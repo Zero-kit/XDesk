@@ -266,10 +266,6 @@ func InjectMouseButton(button int, down bool) {
 	})
 }
 
-func InjectMouseWheel(delta int) {
-	InjectMouseWheelXY(0, delta)
-}
-
 func InjectMouseWheelXY(dx, dy int) {
 	if dx == 0 && dy == 0 {
 		return

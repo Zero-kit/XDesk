@@ -11,6 +11,7 @@ import (
 // an old signaling socket must never take ownership of its replacement.
 type attempt struct {
 	watch     videoWatch
+	recovery  recoveryStats
 	id, token string
 	decided   atomic.Bool
 	rtcOnce   sync.Once

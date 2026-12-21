@@ -17,7 +17,8 @@ const fixture = await build({
     import { StreamMetricsOverlay } from "./src/components/stream/StreamMetricsOverlay";
     import { CommandPalette } from "./src/components/CommandPalette";
     import { StreamInputPage } from "./src/pages/StreamInputPage";
-    import { DEFAULT_PREFS } from "./src/lib/prefs";
+    import { LocalHostPage } from "./src/pages/LocalHostPage";
+    import { DEFAULT_HOST_CONFIG, DEFAULT_PREFS } from "./src/lib/prefs";
     import { StreamHudBar } from "./src/components/stream/StreamHudBar";
     import { StreamStageOverlay } from "./src/components/stream/StreamStageOverlay";
     import { TouchControlBar } from "./src/components/stream/TouchControlBar";
@@ -39,7 +40,8 @@ const fixture = await build({
       <StreamInputPage mode="desktop" prefs={DEFAULT_PREFS} />
       <CommandPalette open devices={[]} mode="desktop" />
     </>);
-    window.showDisplays = (active = 1, count = 5) => root.render(<StreamHudBar
+    window.showDisplays = (active = 1, count = 5, os = "") => root.render(<StreamHudBar
+      deviceOs={os} onExtendDisplay={() => sent.push("extend")}
       displays={Array.from({ length: count }, (_, i) => ({
         id: i + 1, name: "Display " + (i + 1), is_main: i === 0, is_virtual: i === 1,
         width: 2560, height: 1440, refresh_rate: 60,
@@ -53,6 +55,7 @@ const fixture = await build({
       <StreamMetricsOverlay stats={{fps:120, rttMs:1234, videoKbps:65000}}
         fpsCap={120} fpsHistory={[]} expanded={false} />
     </>);
+    window.showHost = () => root.render(<LocalHostPage config={DEFAULT_HOST_CONFIG} />);
     window.showError = () => root.render(<StreamStageOverlay connState="error" connError={"x".repeat(500)} />);
   ` },
 });
@@ -151,6 +154,10 @@ try {
   assert.ok(await tabs.evaluate(el => el.scrollLeft > 0));
   await page.evaluate(() => window.showDisplays(1, 1));
   await tabs.waitFor({state:"hidden"});
+  await page.evaluate(() => window.showDisplays(1, 1, "windows"));
+  await tab(0).waitFor();
+  await button("Add wireless display").click();
+  assert.equal(await page.evaluate(() => sent.at(-1)), "extend");
   await page.evaluate(() => window.showPanels());
   const display = page.getByRole("menuitem");
   await display.waitFor();
@@ -163,6 +170,45 @@ try {
   await page.locator("footer").waitFor({ state: "hidden" });
   assert.ok(await page.locator("button").evaluateAll(nodes => nodes.length === 2 &&
     nodes.every(el => el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth)));
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "platform", {value: "Win32"});
+    window.driver = "missing";
+    window.installs = 0;
+    window.__TAURI_INTERNALS__ = {invoke: async cmd => {
+      if (cmd === "get_windows_service_status") return {installed:true, running:true, supported:true};
+      if (cmd === "virtual_driver_status") return window.driver;
+      if (cmd === "install_virtual_driver") {
+        window.installs++;
+        await new Promise(resolve => { window.completeInstall = resolve; });
+        window.driver = "ready";
+      }
+      return null;
+    }};
+    window.showHost();
+  });
+  await button("Install driver").click();
+  await page.waitForFunction(() => !!window.completeInstall);
+  const reopenHost = async () => {
+    await page.evaluate(() => window.showError());
+    await page.getByText("VirtualDrivers VDD 26.12.3").waitFor({state:"hidden"});
+    await page.evaluate(() => window.showHost());
+  };
+  await reopenHost();
+  await page.getByText("VirtualDrivers VDD 26.12.3").waitFor();
+  assert.equal(await button("Install driver").count(), 0);
+  await page.evaluate(() => window.completeInstall());
+  await button("Installed").waitFor();
+  await reopenHost();
+  await page.getByText(/Driver staged and service running/).waitFor();
+  assert.ok(await button("Installed").isDisabled());
+  assert.equal(await page.evaluate(() => window.installs), 1);
+  await page.evaluate(() => { window.driver = null; });
+  await reopenHost();
+  await page.getByText(/Could not read the Windows driver store/).waitFor();
+  await page.evaluate(() => { window.driver = "ready"; });
+  await button("Retry").click();
+  await button("Installed").waitFor();
+  console.log("Windows driver status across navigation and retry passed");
   console.log("Stream HUD, IME, file window reuse and narrow error layout passed");
 } finally {
   await browser.close();

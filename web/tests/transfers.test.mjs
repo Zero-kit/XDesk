@@ -177,3 +177,44 @@ test("retry resumes a partial download and verifies the assembled data", async t
   await sleep(15);
   assert.equal(result, prefix+"y");
 });
+
+test("uploads a 6 MiB file in 32 KiB chunks", { timeout: 5000 }, async t => {
+  const { queue, packets } = setup(t);
+  const file = new File([new Uint8Array(6 * 1024 * 1024)], "test.zip");
+  queue.setRate(64);
+  const started = new Promise(resolve => {
+    const send = queue.send;
+    queue.send = text => {
+      const sent = send(text);
+      if (JSON.parse(text).type === "file.probe") resolve();
+      return sent;
+    };
+  });
+  queue.add([{ file }]);
+  await started;
+  const [task] = queue.tasks;
+  const completed = new Promise(resolve => {
+    queue.changed = () => {
+      if (task.state === "confirming") resolve();
+    };
+  });
+  queue.receive({ type: "file.probe.res", id: task.id, offset: 0 });
+  await completed;
+  const chunks = packets.filter(packet => packet.type === "file.chunk");
+  assert.equal(chunks.length, 192);
+  assert.ok(chunks.every(packet => atob(packet.data).length === 32768));
+  queue.receive({ type: "file.ack", id: task.id, ok: true });
+  assert.equal(task.state, "completed");
+});
+
+test("reports file reads separately from rejected sends and releases the queue", async t => {
+  const { queue } = setup(t);
+  const { tr } = await import("../src/i18n/index.ts");
+  queue.send = () => { throw new Error("channel closed"); };
+  queue.add([
+    { file: { name: "missing.zip", size: 5, slice: () => ({ arrayBuffer: async () => { throw Error("file missing"); } }) } },
+    { file: new File(["test"], "retry.zip") },
+  ]);
+  await sleep(15);
+  assert.deepEqual(queue.tasks.map(task => task.error), [tr("uploadReadFailed"), tr("uploadSendFailed")]);
+});

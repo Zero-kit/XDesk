@@ -25,19 +25,56 @@ interface WinServiceStatus {
   running: boolean;
 }
 
+type DriverStatus = "ready" | "other" | "missing";
+type DriverState = DriverStatus | "checking" | "busy" | "unknown" | "error";
+
+// Keep only the in-flight operation across page changes. Windows owns the installed state.
+let driverInstall: Promise<DriverState> | undefined;
+
+async function queryDriver(): Promise<DriverState> {
+  return (await invokeTauri<DriverStatus>("virtual_driver_status")) ?? "unknown";
+}
+
+function WindowsDriverRow({ running }: { running: boolean }) {
+  const [driver, setDriver] = useState<DriverState>(driverInstall ? "busy" : "checking");
+  useEffect(() => {
+    let active = true;
+    void (driverInstall ?? queryDriver()).then(next => {
+      if (active) setDriver(next);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const install = async () => {
+    setDriver("busy");
+    driverInstall ??= invokeTauriStrict("install_virtual_driver")
+      .then(queryDriver, () => "error" as const)
+      .then(next => next === "missing" || next === "other" ? "error" as const : next)
+      .finally(() => { driverInstall = undefined; });
+    setDriver(await driverInstall);
+  };
+  const descriptions = {
+    checking: "checking", busy: "installing", error: "driverFailed",
+    ready: running ? "driverStagedRunning" : "driverStaged",
+    other: "driverOther", missing: "driverPrompt", unknown: "driverUnknown",
+  } as const;
+  return <SettingRow title="VirtualDrivers VDD 26.12.3"
+    description={tr(descriptions[driver])}
+    control={<div className="flex gap-2">
+      {driver === "unknown" && <Button onClick={async () => {
+        setDriver("checking");
+        setDriver(await queryDriver());
+      }}>{tr("retry")}</Button>}
+      <Button disabled={driver === "checking" || driver === "busy" || driver === "ready"} onClick={install}>
+        {tr(driver === "checking" ? "checking" : driver === "busy" ? "installing" : driver === "ready" ? "driverInstalled" : "installDriver")}
+      </Button>
+    </div>}
+  />;
+}
+
 export function LocalHostPage({ config, onChange, hostRunning }: LocalHostPageProps) {
   const windowsHost = localPlatform() === "windows";
   const [linux, setLinux] = useState<LinuxOutputs | null>(null);
-  const [driver, setDriver] = useState<"idle" | "busy" | "ready" | "error">("idle");
-  const installDriver = async () => {
-    setDriver("busy");
-    try {
-      await invokeTauriStrict("install_virtual_driver");
-      setDriver("ready");
-    } catch {
-      setDriver("error");
-    }
-  };
   const [perms, setPerms] = useState<MacPermissions | null>(null);
   const [signStatus, setSignStatus] = useState<MacLocalSignStatus | null>(null);
   const [winSvc, setWinSvc] = useState<WinServiceStatus | null>(null);
@@ -326,14 +363,7 @@ export function LocalHostPage({ config, onChange, hostRunning }: LocalHostPagePr
                   />
                 }
               />
-              {windowsHost && (
-                <SettingRow title="VirtualDrivers VDD 26.12.3"
-                  description={tr(driver === "ready" ? "driverStaged" : driver === "error" ? "driverFailed" : "driverPrompt")}
-                  control={<Button disabled={driver === "busy" || driver === "ready"} onClick={installDriver}>
-                    {tr(driver === "busy" ? "installing" : driver === "ready" ? "driverInstalled" : "installDriver")}
-                  </Button>}
-                />
-              )}
+              {windowsHost && <WindowsDriverRow running={!!winSvc?.running} />}
               {config.virtual_display && (
                 <SettingRow
                   title={tr("virtualRefresh")}

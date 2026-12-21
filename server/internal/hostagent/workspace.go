@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -108,6 +109,9 @@ type extensionManager struct {
 	owned     uint32
 	automatic uint32
 	users     map[*peerSession]bool
+	// A Windows session that requested a temporary desktop can switch away
+	// without destroying the tab. Only active selections override hotplug routing.
+	owners map[*peerSession]bool
 }
 
 // Only explicit selections retain a wireless extension. Sessions temporarily
@@ -121,6 +125,15 @@ func (m *extensionManager) retain(ps *peerSession, id uint32) {
 		m.users = make(map[*peerSession]bool)
 	}
 	m.users[ps] = true
+}
+
+func (m *extensionManager) inUse() bool { return len(m.users) > 0 || len(m.owners) > 0 }
+
+func (m *extensionManager) pin(ps *peerSession) {
+	if m.owners == nil {
+		m.owners = make(map[*peerSession]bool)
+	}
+	m.owners[ps] = true
 }
 
 func (a *Agent) selectDisplay(ps *peerSession, id uint32) {
@@ -138,6 +151,20 @@ func (a *Agent) selectDisplay(ps *peerSession, id uint32) {
 		}
 	}
 	a.sendDisplayList(ps)
+}
+
+// Keep relay reads and heartbeats running while Windows enumerates the adapter.
+func (a *Agent) requestExtension(ps *peerSession, w, h int) {
+	if runtime.GOOS != "windows" {
+		a.extendDisplay(ps, w, h)
+		return
+	}
+	if ps.extending.CompareAndSwap(false, true) {
+		go func() {
+			defer ps.extending.Store(false)
+			a.extendDisplay(ps, w, h)
+		}()
+	}
 }
 
 func (a *Agent) extendDisplay(ps *peerSession, width, height int) {
@@ -179,18 +206,42 @@ func (a *Agent) extendDisplay(ps *peerSession, width, height int) {
 		}
 	}
 	if id == 0 {
-		id = SetVirtualDisplay(true, width, height, a.cfg.virtualHz())
-		if id != 0 {
-			m.owned = id
+		notify("extend_starting")
+		if runtime.GOOS == "windows" {
+			displayTransition.Store(true)
+			defer displayTransition.Store(false)
 		}
+		var failure string
+		id, failure = createExtension(width, height, a.cfg.virtualHz())
+		if id == 0 {
+			log.Printf("[display] extension creation failed: %s", failure)
+			notify(failure)
+			a.sendDisplayList(ps)
+			return
+		}
+		m.owned = id
 	}
 	if id != 0 {
-		for i := 0; i < 20; i++ {
+		var topologyCheck topology
+		attempts := 20
+		if runtime.GOOS == "windows" {
+			attempts = 60
+		}
+		for i := 0; i < attempts; i++ {
 			if ps.rootCtx.Err() != nil {
 				break
 			}
-			for _, d := range ListDisplays() {
+			ds, valid := displaySnapshot()
+			if runtime.GOOS == "windows" && !topologyCheck.stable(time.Now(), 0, ds, valid) {
+				time.Sleep(100 * time.Millisecond)
+				continue
+			}
+			for _, d := range ds {
 				if d.ID == id && !d.IsMain {
+					if runtime.GOOS == "windows" && id == m.owned {
+						m.pin(ps)
+					}
+					log.Printf("[display] selected extension id=%d size=%dx%d refresh=%d", id, d.Width, d.Height, d.RefreshRate)
 					m.retain(ps, id)
 					a.selectOutput(ps, id)
 					notify("extend_ready", strconv.Itoa(d.Width), strconv.Itoa(d.Height))
@@ -200,11 +251,13 @@ func (a *Agent) extendDisplay(ps *peerSession, width, height int) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
-	if m.owned != 0 && len(m.users) == 0 {
+	if m.owned != 0 && !m.inUse() {
+		log.Printf("[display] no stable independent output for id=%d, rolling back: %+v", id, ListDisplays())
 		SetVirtualDisplay(false, 0, 0, 0)
 		m.owned = 0
 	}
 	notify("extend_failed")
+	a.sendDisplayList(ps)
 }
 
 // Mobile clients can use the existing shortcut channel without replacing the native library.

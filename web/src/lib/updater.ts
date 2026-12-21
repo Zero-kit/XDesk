@@ -1,9 +1,13 @@
 import { tr } from "../i18n/index.ts";
 import { invokeTauri, invokeTauriStrict, isTauriRuntime, localPlatform } from "./platform";
+import { newerDesktopBuild } from "./desktopBuild.ts";
 import { APP_VERSION, GITHUB_REPO } from "./product";
 
 const APP_BUILD_TIME =
   typeof __XDESK_BUILD_TIME__ === "string" ? __XDESK_BUILD_TIME__ : "";
+
+const APP_BUILD_ID =
+  typeof __XDESK_BUILD_ID__ === "string" ? __XDESK_BUILD_ID__ : "";
 
 export interface UpdateCheckResult {
   hasUpdate: boolean;
@@ -113,14 +117,8 @@ export async function checkForUpdates(currentVersionOverride?: string): Promise<
   const publishedAt = matched?.updated_at || rel.published_at || "";
 
   const semverCmp = compareSemver(latestVersion, currentVersion);
-  const buildTimeMs = Date.parse(APP_BUILD_TIME);
-  const assetUpdatedMs = Date.parse(publishedAt);
-  const isNewerSameTagBuild =
-    !isServerCheck &&
-    semverCmp === 0 &&
-    Number.isFinite(buildTimeMs) &&
-    Number.isFinite(assetUpdatedMs) &&
-    assetUpdatedMs > buildTimeMs + 30 * 60 * 1000;
+  const isNewerSameTagBuild = !isServerCheck && semverCmp === 0 && Boolean(matched) &&
+    newerDesktopBuild(APP_BUILD_ID, APP_BUILD_TIME, publishedAt, localPlatform(), assets);
 
   return {
     hasUpdate: isServerCheck ? semverCmp > 0 : Boolean(matched) && (semverCmp > 0 || isNewerSameTagBuild),

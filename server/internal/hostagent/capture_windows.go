@@ -296,7 +296,7 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		if time.Since(ffStarted) > 2*time.Second || (ffErr != nil && strings.Contains(ffErr.Error(), "video stream ended")) {
 			hadFFmpegSuccess = true
 		}
-		if isDesktopSwitchError(ffErr) || hadFFmpegSuccess {
+		if isDesktopSwitchError(ffErr) || hadFFmpegSuccess || ffErr == errOutputChanged {
 			retryDelay := 400 * time.Millisecond
 			if serviceWorkerMode.Load() {
 				retryDelay = 150 * time.Millisecond

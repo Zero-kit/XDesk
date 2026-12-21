@@ -174,6 +174,9 @@ func injectMouseOnDisplay(id uint32, nx, ny float64) {
 	if cache == nil {
 		ListDisplays()
 		cache = outputCache.Load()
+		if cache == nil {
+			return
+		}
 	}
 	d, ok := (*cache)[id]
 	if !ok {

@@ -43,6 +43,7 @@ type peerSession struct {
 	applied             captureState
 	targetQuality       string
 	targetCodec         string
+	extending           atomic.Bool
 	activeDisplayID     uint32
 	keyframes           chan struct{}
 	bitrateCh           chan int

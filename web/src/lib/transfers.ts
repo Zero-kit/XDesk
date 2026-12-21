@@ -142,12 +142,14 @@ export class Transfers {
     t.state = state;
     t.error = error;
     if (state !== "completed") {
-      this.send(
-        JSON.stringify({
+      try {
+        this.send(JSON.stringify({
           type: "file" in t.source ? "file.cancel" : "fs.get.cancel",
           id: t.id,
-        }),
-      );
+        }));
+      } catch {
+        // A disconnected channel may reject cancellation. Finish the local task.
+      }
     } else if ("file" in t.source) this.refresh(t.source.dir);
     this.changed();
     queueMicrotask(() => this.next());
@@ -174,7 +176,7 @@ export class Transfers {
     t.state = "transferring";
     this.progress(t, 0);
     if ("file" in t.source) {
-      void this.upload(t, t.source.file, t.source.dir).catch(() => this.finish(t, "failed", tr("readOrSendFailed")));
+      void this.upload(t, t.source.file, t.source.dir).catch(() => this.finish(t, "failed", tr("uploadReadFailed")));
     } else if (
       !this.send(
         JSON.stringify({
@@ -189,6 +191,16 @@ export class Transfers {
       this.finish(t, "failed", tr("connectionInterrupted"));
     }
   }
+  private sendUploadPacket(t: Task, packet: object): boolean {
+    try {
+      if (this.send(JSON.stringify(packet))) return true;
+    } catch {
+      // RTCDataChannel.send can throw even when the channel appeared open.
+    }
+    this.finish(t, "failed", tr(t.bytes ? "uploadSendInterrupted" : "uploadSendFailed"));
+    return false;
+  }
+
   private async upload(t: Task, file: UploadFile, dir?: string) {
     const size = file.size;
     if (!size || size > MAX_TRANSFER_FILE_BYTES) return this.finish(t, "failed", tr("invalidFileSize", MAX_TRANSFER_FILE_MB));
@@ -197,7 +209,7 @@ export class Transfers {
       const end = Math.min(size, pos + FILE_READ_BYTES);
       const data = new Uint8Array(await file.slice(pos, end).arrayBuffer());
       if (this.current !== t) return;
-      if (data.length !== end - pos) throw Error();
+      if (data.length !== end - pos) throw new Error("File length changed while reading");
       hash.update(data);
     }
     const meta = { id: t.id, name: file.name, size, dir, sha256: bytesToHex(hash.digest()) };
@@ -211,13 +223,13 @@ export class Transfers {
           resolve(value > 0 && value < size && value % CHUNK === 0 ? value : 0);
         };
         this.probe = done;
-        if (!this.send(JSON.stringify({ type: "file.probe", ...meta }))) done(0);
+        if (!this.sendUploadPacket(t, { type: "file.probe", ...meta })) done(0);
       });
       if (this.current !== t) return;
     }
     const chunks = Math.ceil((size - offset) / CHUNK);
     t.bytes = this.resumed = offset;
-    if (!this.send(JSON.stringify({ type: "file.start", ...meta, chunks, offset }))) throw Error();
+    if (!this.sendUploadPacket(t, { type: "file.start", ...meta, chunks, offset })) return;
     for (let index = 0; index < chunks; index++) {
       if (this.current !== t) return;
       const data = new Uint8Array(await file.slice(offset + index * CHUNK, offset + (index + 1) * CHUNK).arrayBuffer());
@@ -230,7 +242,7 @@ export class Transfers {
         index,
         data: btoa(String.fromCharCode(...data)),
       };
-      if (!this.send(JSON.stringify(packet))) throw Error();
+      if (!this.sendUploadPacket(t, packet)) return;
       if (index + 1 === chunks) t.state = "confirming";
       this.progress(t, data.length);
       await sleep(this.rate ? (data.length * 1000) / (this.rate * MiB) : 2);

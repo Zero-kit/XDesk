@@ -59,8 +59,20 @@ func rotationDegreesForDisplayOrientation(orientation uint32) int {
 
 // Remember only candidates that produced a complete frame in this process.
 var (
-	workingEncoders sync.Map // HEVC preference -> successful candidate name
+	errOutputChanged = errors.New("display topology changed before encoder launch")
+	workingEncoders  sync.Map // HEVC preference -> successful candidate name
 )
+
+func stableCaptureOutput(ctx context.Context) (winOutput, error) {
+	for displayTransition.Load() {
+		select {
+		case <-ctx.Done():
+			return winOutput{}, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return findOutput(controls(ctx).display, nil)
+}
 
 func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitrateKbps int) error {
 	ffmpegPath := findWindowsFFmpeg()
@@ -75,10 +87,11 @@ func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitr
 	preferAV1, _ := ctx.Value(preferAV1Key{}).(bool)
 
 	var lastErr error
-	d, err := findOutput(controls(ctx).display, nil)
+	d, err := stableCaptureOutput(ctx)
 	if err != nil {
 		return err
 	}
+	log.Printf("[capture] display=%d adapter=%d output=%d desktop=(%d,%d) size=%dx%d rotation=%d", d.ID, d.adapter, d.index, d.left, d.top, d.Width, d.Height, d.rotation)
 	ctrl := controls(ctx)
 	candidates := windowsCandidatesForOutputChroma(fps, bitrateKbps, preferHEVC, preferAV1, ctrl.remoteCursor, ctrl.chroma444, d.adapter, d.index)
 	cacheKey := fmt.Sprintf("hevc=%v,av1=%v,c444=%v", preferHEVC, preferAV1, ctrl.chroma444)
@@ -93,10 +106,18 @@ func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitr
 			return ctx.Err()
 		}
 		err := refreshableFFmpeg(ctx, func(child context.Context) error {
+			current, err := stableCaptureOutput(child)
+			if err != nil || current != d {
+				log.Printf("[capture] refreshing display output: previous=%+v current=%+v err=%v", d, current, err)
+				return errOutputChanged
+			}
 			return runWindowsFFmpegCandidate(child, ffmpegPath, cand, track, fps, bitrateKbps, d.rotation)
 		})
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if err == errOutputChanged {
+			return err
 		}
 		lastErr = err
 		log.Printf("[capture] ffmpeg candidate %s failed: %v", cand.name, err)

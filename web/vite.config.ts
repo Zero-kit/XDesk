@@ -8,6 +8,7 @@ export default defineConfig({
   plugins: [react()],
   define: {
     __XDESK_BUILD_TIME__: JSON.stringify(new Date().toISOString()),
+    __XDESK_BUILD_ID__: JSON.stringify(process.env.XDESK_BUILD_ID ?? ""),
   },
   server: {
     port: 5173,

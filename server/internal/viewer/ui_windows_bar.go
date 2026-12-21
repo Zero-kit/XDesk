@@ -4,8 +4,10 @@ package viewer
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -75,6 +77,7 @@ const (
 
 	barHitNone = iota
 	barHitDisplay
+	barHitExtend
 	barHitTransport
 	barHitQualEco
 	barHitQualBal
@@ -364,6 +367,7 @@ func paintWinToolbar(hwnd uintptr) {
 	fs := winUI.fullscreen
 	baseTitle := winUI.baseTitle
 	tabs := winUI.displayTabs
+	session := winUI.sess
 	statusText := winUI.statusText
 	statsText := winUI.statsText
 	qual := winUI.quality
@@ -591,18 +595,29 @@ func paintWinToolbar(hwnd uintptr) {
 	if devW < sc(40) {
 		devW = sc(40)
 	}
-	if lx+devW < rightBound && (len(tabs) < 2 || lx+devW+sc(int32(32*len(tabs)+40)) < rightBound) {
+	canExtend := session != nil && session.RemoteOS() == "windows"
+	for _, t := range tabs {
+		if t.Virtual {
+			canExtend = false
+		}
+	}
+	showDisplays := len(tabs) > 1 || (len(tabs) == 1 && canExtend)
+	extra := sc(30)
+	if canExtend {
+		extra += sc(28)
+	}
+	if lx+devW < rightBound && (!showDisplays || lx+devW+sc(int32(32*len(tabs)+10))+extra < rightBound) {
 		devRect := winRect{Left: lx, Top: 0, Right: lx + devW, Bottom: h}
 		drawWinText(memDC, shortName, devRect, cTextMain, dtSingleLine|dtVCenter|dtLeft|dtEndEllipsis|dtNoPrefix)
 		lx += devW + sc(10)
 	}
 
-	if len(tabs) > 1 {
+	if showDisplays {
 		count := int32(len(tabs))
 		menuW := sc(24)
-		tw := min(sc(42), (rightBound-lx-sc(6)-menuW)/count)
+		tw := min(sc(82), (rightBound-lx-extra)/count)
 		if tw >= sc(30) {
-			track := winRect{Left: lx, Top: pillY, Right: lx + tw*count + sc(6) + menuW, Bottom: pillY + pillH}
+			track := winRect{Left: lx, Top: pillY, Right: lx + tw*count + extra, Bottom: pillY + pillH}
 			drawWinRoundBox(memDC, track, rad, cTrackBg, cPillBorder, true)
 			lx += sc(3)
 			for i, t := range tabs {
@@ -617,9 +632,24 @@ func paintWinToolbar(hwnd uintptr) {
 					fill = cPillHover
 				}
 				drawWinRoundBox(memDC, pressedWinRect(hwnd, id, rc), sc(4), winControlColor(hwnd, id, fill), 0, false)
-				drawWinText(memDC, fmt.Sprint(i+1)+t.marker(), rc, winControlColor(hwnd, -id, fg), dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+				label := fmt.Sprint(i+1) + t.marker()
+				if tw >= sc(72) {
+					label = Localized("屏幕 ", "Screen ") + label
+				}
+				drawWinText(memDC, label, rc, winControlColor(hwnd, -id, fg), dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
 				items = append(items, barItem{id: id, rect: rc, display: &tabs[i]})
 				lx += tw
+			}
+			if canExtend {
+				rc := winRect{Left: lx, Top: pillY + sc(3), Right: lx + sc(28), Bottom: pillY + pillH - sc(3)}
+				fill := cTrackBg
+				if hoverID == barHitExtend {
+					fill = cPillHover
+				}
+				drawWinRoundBox(memDC, pressedWinRect(hwnd, barHitExtend, rc), sc(4), winControlColor(hwnd, barHitExtend, fill), 0, false)
+				drawWinText(memDC, "+", rc, cTextMain, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+				items = append(items, barItem{id: barHitExtend, rect: rc})
+				lx = rc.Right
 			}
 			rc := winRect{Left: lx, Top: pillY + sc(3), Right: lx + menuW, Bottom: pillY + pillH - sc(3)}
 			fill := cTrackBg
@@ -746,8 +776,12 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 		return
 	}
 	switch hit.id {
+	case barHitExtend:
+		if s != nil {
+			go s.requestWindowsExtension()
+		}
 	case barHitDisplay:
-		if s == nil || len(tabs) < 2 {
+		if s == nil || len(tabs) == 0 {
 			return
 		}
 		menu := make([]winMenuItem, 0, 2*len(tabs)+1)
@@ -758,9 +792,15 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 		for i, t := range tabs {
 			menu = append(menu, winMenuItem{Label: t.tooltip(), Hint: "↗", Cmd: uintptr(len(tabs) + i + 1)})
 		}
+		extendChoice := 2*len(tabs) + 1
+		if s.RemoteOS() == "windows" && !slices.ContainsFunc(tabs, func(t DisplayTab) bool { return t.Virtual }) {
+			menu = append(menu, winMenuItem{Separator: true}, winMenuItem{Label: Localized("添加无线副屏", "Add wireless display"), Hint: "+", Cmd: uintptr(extendChoice)})
+		}
 		// Resolve the choice against the same snapshot even if displays are reordered while the menu is open.
 		choice := int(pickWinMenu(hwnd, hit.rect, menu))
-		if choice > len(tabs) {
+		if choice == extendChoice {
+			go s.requestWindowsExtension()
+		} else if choice > len(tabs) {
 			go s.openDisplayWindow(tabs[choice-len(tabs)-1].ID)
 		} else if choice > 0 {
 			selectNativeDisplay(s, tabs[choice-1].ID)
@@ -856,5 +896,11 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 		}
 	case barHitWinClose:
 		procPostMessageW.Call(hwnd, wmClose, 0, 0)
+	}
+}
+
+func (s *Session) requestWindowsExtension() {
+	if !s.sendControlPacket(map[string]any{"type": "display.extend", "width": 1920, "height": 1080}) {
+		s.notifyTransientStatus(Localized("无线副屏请求发送失败，请检查连接", "Could not request a wireless display. Check the connection."), 4*time.Second)
 	}
 }

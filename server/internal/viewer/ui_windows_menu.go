@@ -270,6 +270,12 @@ func winShadcnMenuProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 }
 
 func showShadcnWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) {
+	if sel := pickWinMenu(parentHwnd, anchor, items); sel != 0 {
+		handleWinCommand(parentHwnd, sel)
+	}
+}
+
+func pickWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) uintptr {
 	registerWinShadcnMenuClass()
 	dpi := winDPI(parentHwnd)
 	sc := func(v int32) int32 { return scaleDPI(v, dpi) }
@@ -356,7 +362,7 @@ func showShadcnWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) 
 		parentHwnd, 0, inst, 0,
 	)
 	if hwnd == 0 {
-		return
+		return 0
 	}
 
 	// Win11 rounded corners + theme-matched border
@@ -399,7 +405,5 @@ func showShadcnWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) 
 	winMenuState.mu.Unlock()
 
 	procSetFocus.Call(parentHwnd)
-	if sel != 0 {
-		handleWinCommand(parentHwnd, sel)
-	}
+	return sel
 }

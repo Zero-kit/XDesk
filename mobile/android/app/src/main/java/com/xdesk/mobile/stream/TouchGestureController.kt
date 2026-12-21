@@ -21,7 +21,7 @@ class TouchGestureController(
     private val getTouchMode: () -> String,
     private val isRemoteLocked: () -> Boolean,
     private val getStageSize: () -> Pair<Float, Float>,
-    private val screenToVideoNorm: (x: Float, y: Float) -> Pair<Float, Float>,
+    private val getVideoBounds: () -> VideoBounds,
     private val getViewport: () -> ViewportState,
     private val onViewportChange: (ViewportState) -> Unit,
     private val onCursorUpdate: (nx: Float, ny: Float, dragging: Boolean, show: Boolean) -> Unit,
@@ -33,6 +33,26 @@ class TouchGestureController(
     private val onThreeFingerTap: () -> Unit,
     private val onHaptic: (ms: Long) -> Unit,
 ) {
+    private fun screenToVideoNorm(x: Float, y: Float) = getVideoBounds().normalize(x, y, getViewport())
+
+    fun moveCursor(dx: Float, dy: Float) {
+        val vp = getViewport()
+        val bounds = getVideoBounds()
+        cursorNx = (cursorNx + dx / (bounds.width * vp.scale)).coerceIn(0f, 1f)
+        cursorNy = (cursorNy + dy / (bounds.height * vp.scale)).coerceIn(0f, 1f)
+        onCursorUpdate(cursorNx, cursorNy, cursorDragging, true)
+        onMouseAbs(cursorNx, cursorNy)
+
+        if (vp.scale > 1.01f) {
+            val (stageW, stageH) = getStageSize()
+            val panned = TouchMath.computeAutoPan(
+                vp, bounds.left + cursorNx * bounds.width, bounds.top + cursorNy * bounds.height,
+                stageW, stageH,
+            )
+            if (panned != vp) onViewportChange(panned)
+        }
+    }
+
     private val directDragSlop = (10f * density).coerceAtLeast(10f)
     private val trackpadMoveSlop = (5f * density).coerceAtLeast(5f)
     private val lockedMoveSlop = (4f * density).coerceAtLeast(4f)
@@ -214,17 +234,8 @@ class TouchGestureController(
                     }
                 }
                 if (mode == Mode.MOVE || mode == Mode.DRAG) {
-                    val vp = getViewport()
                     val (adx, ady) = TouchMath.applyTrackpadAcceleration(rawDx, rawDy, dt, 1f)
-                    cursorNx = (cursorNx + adx / (stageW.coerceAtLeast(1f) * vp.scale)).coerceIn(0f, 1f)
-                    cursorNy = (cursorNy + ady / (stageH.coerceAtLeast(1f) * vp.scale)).coerceIn(0f, 1f)
-                    onCursorUpdate(cursorNx, cursorNy, cursorDragging, true)
-                    onMouseAbs(cursorNx, cursorNy)
-
-                    if (vp.scale > 1.01f) {
-                        val panned = TouchMath.computeAutoPan(vp, cursorNx * stageW, cursorNy * stageH, stageW, stageH)
-                        if (panned != vp) onViewportChange(panned)
-                    }
+                    moveCursor(adx, ady)
                 }
                 return true
             }

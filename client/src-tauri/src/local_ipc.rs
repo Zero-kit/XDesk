@@ -156,6 +156,28 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
     }
 
     match path.as_str() {
+        "/open-display" => {
+            #[derive(Deserialize)]
+            struct DisplayWindow {
+                id: String,
+                name: String,
+                display_id: u32,
+            }
+            let Ok(req) = serde_json::from_slice::<DisplayWindow>(&body) else {
+                write_response(&mut stream, "400 Bad Request", "{}");
+                return;
+            };
+            if req.id.is_empty() {
+                write_response(&mut stream, "400 Bad Request", "{}");
+                return;
+            }
+            match tauri::async_runtime::block_on(crate::open_stream_window(
+                app.clone(), req.id, req.name, Some(req.display_id), None, None, Some(true),
+            )) {
+                Ok(_) => write_response(&mut stream, "200 OK", "{}"),
+                Err(_) => write_response(&mut stream, "500 Internal Server Error", "{}"),
+            }
+        }
         "/open-tool" => {
             #[derive(Deserialize)]
             struct Tool {

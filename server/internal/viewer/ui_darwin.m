@@ -76,8 +76,10 @@
 @property (nonatomic, strong) NSView *leftGroup;
 @property (nonatomic, strong) NSView *rightGroup;
 @property (nonatomic, strong) NSTextField *devLabel;
-@property (nonatomic, strong) NSView *tabPill;
-@property (nonatomic, strong) NSTextField *tabLabel;
+@property (nonatomic, strong) NSView *displayTabs;
+@property (nonatomic, strong) NSButton *displayMenu;
+@property (nonatomic, copy) NSArray *displayItems;
+
 @property (nonatomic, strong) NSView *hudPill;
 @property (nonatomic, strong) NSView *statusDot;
 @property (nonatomic, strong) NSTextField *hudLabel;
@@ -130,23 +132,6 @@
             ? [NSColor colorWithSRGBRed:0.980 green:0.980 blue:0.980 alpha:1.0]
             : [NSColor colorWithSRGBRed:0.094 green:0.094 blue:0.106 alpha:1.0];
     }
-    if (self.tabPill) {
-        CGColorRef tabBg = dark
-            ? CGColorCreateGenericRGB(0.153, 0.153, 0.165, 1.0) // #27272A
-            : CGColorCreateGenericRGB(1.0, 1.0, 1.0, 1.0);
-        CGColorRef tabBd = dark
-            ? CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.12)
-            : CGColorCreateGenericRGB(0.894, 0.894, 0.906, 1.0);
-        self.tabPill.layer.backgroundColor = tabBg;
-        self.tabPill.layer.borderColor = tabBd;
-        CGColorRelease(tabBg);
-        CGColorRelease(tabBd);
-    }
-    if (self.tabLabel) {
-        self.tabLabel.textColor = dark
-            ? [NSColor colorWithSRGBRed:0.980 green:0.980 blue:0.980 alpha:1.0]
-            : [NSColor colorWithSRGBRed:0.094 green:0.094 blue:0.106 alpha:1.0];
-    }
     if (self.hudPill) {
         CGColorRef pillBg = dark
             ? CGColorCreateGenericRGB(0.153, 0.153, 0.165, 1.0) // #27272A
@@ -172,6 +157,7 @@
     CGColorRef trackBg = dark
         ? CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.08)
         : CGColorCreateGenericRGB(0.894, 0.894, 0.906, 1.0); // #E4E4E7
+    self.displayTabs.layer.backgroundColor = trackBg;
     if (self.qualityTrack) self.qualityTrack.layer.backgroundColor = trackBg;
     if (self.fpsTrack) self.fpsTrack.layer.backgroundColor = trackBg;
     CGColorRelease(trackBg);
@@ -190,6 +176,10 @@
 
 - (void)refreshHudSelections {
     BOOL dark = isDarkAppearance();
+    for (NSButton *button in self.displayTabs.subviews) {
+        BOOL selected = button != self.displayMenu && [self.displayItems[button.tag][@"active"] boolValue];
+        styleSegmentButton(button, selected, dark);
+    }
     NSArray<NSString *> *qualKeys = @[@"eco", @"balanced", @"original"];
     for (NSUInteger i = 0; i < self.qualityButtons.count && i < qualKeys.count; i++) {
         styleSegmentButton(self.qualityButtons[i], [self.currentQuality isEqualToString:qualKeys[i]], dark);
@@ -202,7 +192,25 @@
 
 - (void)layoutHudPill {
     if (!self.hudPill || !self.hudLabel || !self.leftGroup) return;
-    CGFloat pillX = self.hudPill.frame.origin.x;
+    CGFloat tabX = NSMaxX(self.devLabel.frame) + 8;
+    NSInteger count = self.displayItems.count;
+    CGFloat available = MAX(0, self.leftGroup.bounds.size.width - tabX);
+    BOOL compact = available < count * 34 + 30;
+    CGFloat tabW = count < 2 ? 0 : MIN(available, compact ? 68 : count * 42 + 30);
+    self.displayTabs.hidden = count < 2;
+    self.displayTabs.frame = NSMakeRect(tabX, 7, tabW, 26);
+    CGFloat step = count > 1 && !compact ? (tabW - 30) / count : 0;
+    NSString *current = @"";
+    for (NSButton *btn in self.displayTabs.subviews) {
+        if (btn == self.displayMenu) continue;
+        btn.hidden = compact;
+        if (!compact) btn.frame = NSMakeRect(3 + step * btn.tag, 3, step - 2, 20);
+        if ([self.displayItems[btn.tag][@"active"] boolValue]) current = self.displayItems[btn.tag][@"label"];
+    }
+    self.displayMenu.title = compact ? [current stringByAppendingString:@" ▾"] : @"▾";
+    self.displayMenu.frame = NSMakeRect(compact ? 3 : MAX(3, tabW - 27), 3, compact ? MAX(0, tabW - 6) : 24, 20);
+    CGFloat pillX = tabX + (tabW ? tabW + 8 : 0);
+    self.hudPill.hidden = self.leftGroup.bounds.size.width - pillX < 96;
     CGFloat maxW = MAX(96.0, self.leftGroup.bounds.size.width - pillX);
     NSSize fit = [self.hudLabel sizeThatFits:NSMakeSize(MAX(40.0, maxW - 41.0), 16.0)];
     CGFloat pillW = MIN(maxW, MAX(96.0, ceil(fit.width) + 42.0));
@@ -321,10 +329,25 @@
 - (void)selectFPS60:(id)sender { [self requestQuality:"" fps:60]; }
 - (void)selectFPS120:(id)sender { [self requestQuality:"" fps:120]; }
 - (void)selectFPS144:(id)sender { [self requestQuality:"" fps:144]; }
-- (void)nextDisplay:(id)sender {
-    xdeskAnimatePress(self.tabPill);
-    xdeskViewerNextDisplay();
+- (void)selectDisplay:(NSButton *)sender {
+    if (sender.tag >= self.displayItems.count) return;
+    xdeskViewerSelectDisplay([self.displayItems[sender.tag][@"id"] unsignedIntValue]);
     [self.window makeFirstResponder:self.videoView];
+}
+- (void)showDisplayMenu:(NSButton *)sender {
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSDictionary *tab in self.displayItems) {
+        uint32_t displayID = [tab[@"id"] unsignedIntValue];
+        [items addObject:[XDeskMenuItemSpec itemWithTitle:tab[@"tip"] hint:tab[@"label"]
+            checked:[tab[@"active"] boolValue] danger:NO handler:^{ xdeskViewerSelectDisplay(displayID); }]];
+    }
+    [items addObject:[XDeskMenuItemSpec header:XDText(@"在新窗口打开", @"Open in new window")]];
+    for (NSDictionary *tab in self.displayItems) {
+        uint32_t displayID = [tab[@"id"] unsignedIntValue];
+        [items addObject:[XDeskMenuItemSpec itemWithTitle:tab[@"tip"] hint:@"↗" checked:NO
+            danger:NO handler:^{ xdeskViewerOpenDisplay(displayID); }]];
+    }
+    xdeskShowShadcnMenu(self.window, sender, items);
 }
 - (void)toggleAudio:(NSButton *)button {
     button.tag = !button.tag;
@@ -538,6 +561,9 @@
     [items addObject:[XDeskMenuItemSpec header:XDText(@"设备工具", @"Device tools")]];
     [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"文件管理", @"File manager") hint:@"" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"files"); }]];
     [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"远程终端", @"Remote terminal") hint:@"" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"terminal"); }]];
+    if (self.displayItems.count > 1) {
+        [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"下一显示器", @"Next display") hint:@"⌃⌥D" checked:NO danger:NO handler:^{ xdeskViewerCycleDisplay(); }]];
+    }
     [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"多屏与启动器", @"Displays & launcher") hint:@"" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"workspace"); }]];
     NSArray<XDeskMenuItemSpec *> *shortcuts = [self remoteShortcuts];
     if (shortcuts.count) {
@@ -693,12 +719,38 @@ void xdesk_viewer_stream_state(const char *quality, int fps, int bitrate, const 
     }
 }
 
-void xdesk_viewer_display(const char *name) {
+void xdesk_viewer_display(const char *json) {
     @autoreleasepool {
-        NSString *display = name ? [NSString stringWithUTF8String:name] : @"";
+        NSData *data = [NSData dataWithBytes:json length:strlen(json)];
+        id value = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        NSArray *items = [value isKindOfClass:NSArray.class] ? value : @[];
         dispatch_async(dispatch_get_main_queue(), ^{
-            gController.tabLabel.stringValue = display.length ? display : @"—";
-            gController.tabLabel.toolTip = [display stringByAppendingString:XDText(@" · 点击切换显示器", @" · Click to change display")];
+            NSView *track = gController.displayTabs;
+            BOOL rebuild = gController.displayItems.count != items.count;
+            gController.displayItems = items;
+            if (rebuild) {
+                for (NSButton *btn in track.subviews.copy) {
+                    if (btn != gController.displayMenu) [btn removeFromSuperview];
+                }
+                if (items.count > 1) {
+                    for (NSInteger i = 0; i < items.count; ++i) {
+                        NSButton *btn = makeChromeBtn(items[i][@"label"], NSZeroRect, gController, @selector(selectDisplay:));
+                        btn.tag = i;
+                        [track addSubview:btn];
+                    }
+                }
+            }
+            for (NSButton *btn in track.subviews) {
+                if (btn == gController.displayMenu) continue;
+                NSDictionary *item = items[btn.tag];
+                if (![btn.title isEqualToString:item[@"label"]]) btn.title = item[@"label"];
+                if (![btn.toolTip isEqualToString:item[@"tip"]]) {
+                    btn.toolTip = item[@"tip"];
+                    btn.accessibilityLabel = btn.toolTip;
+                }
+            }
+            [gController refreshHudSelections];
+            [gController layoutHudPill];
         });
     }
 }
@@ -943,26 +995,17 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         gController.devLabel = devLbl;
 
         CGFloat tabX = devW + 10.0;
-        NSView *tabPill = [[XDeskChromePill alloc] initWithFrame:NSMakeRect(tabX, 7, 72, 26)];
-        tabPill.wantsLayer = YES;
-        tabPill.layer.cornerRadius = 6.0;
-        tabPill.layer.borderWidth = 1.0;
-        NSTextField *tabLbl = [NSTextField labelWithString:@"—"];
-        tabLbl.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
-        tabLbl.lineBreakMode = NSLineBreakByTruncatingTail;
-        tabLbl.alignment = NSTextAlignmentCenter;
-        tabLbl.bordered = NO;
-        tabLbl.editable = NO;
-        tabLbl.selectable = NO;
-        tabLbl.backgroundColor = [NSColor clearColor];
-        tabLbl.frame = NSMakeRect(4, 5, 64, 16);
-        [tabPill addSubview:tabLbl];
-        [tabPill addGestureRecognizer:[[NSClickGestureRecognizer alloc] initWithTarget:gController action:@selector(nextDisplay:)]];
-        [leftGroup addSubview:tabPill];
-        gController.tabPill = tabPill;
-        gController.tabLabel = tabLbl;
-
-        CGFloat pillX = tabX + 72.0 + 10.0;
+        NSView *tabs = [[NSView alloc] initWithFrame:NSMakeRect(tabX, 7, 72, 26)];
+        tabs.wantsLayer = YES;
+        tabs.layer.cornerRadius = 6;
+        tabs.hidden = YES;
+        NSButton *displayMenu = makeChromeBtn(@"▾", NSZeroRect, gController, @selector(showDisplayMenu:));
+        displayMenu.toolTip = XDText(@"选择显示器或在新窗口打开", @"Select a display or open in a new window");
+        [tabs addSubview:displayMenu];
+        gController.displayMenu = displayMenu;
+        [leftGroup addSubview:tabs];
+        gController.displayTabs = tabs;
+        CGFloat pillX = tabX;
         CGFloat rightW = 566.0;
         leftGroup.frame = NSMakeRect(78, 0, rect.size.width - rightW - 98, titleBarH);
         leftGroup.autoresizingMask = NSViewWidthSizable;

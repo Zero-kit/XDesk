@@ -26,12 +26,12 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { primaryShortcut, ClientMode } from "../../lib/platform";
+import { isApplePlatform, primaryShortcut, ClientMode } from "../../lib/platform";
 import { ControllerPreferences, QUALITY_OPTIONS, SmartMouseMode } from "../../lib/prefs";
 import { MAX_TRANSFER_FILE_MB } from "../../lib/product";
 import { SegmentedControl, WindowControls } from "../ui";
 import { DisplaysMenu, PowerMenu, ShortcutsMenu } from "./StreamHudMenus";
-import { displayLabel, type RemoteDisplay } from "../../lib/displayWindows";
+import { displayLabel, displayTip, type RemoteDisplay } from "../../lib/displayWindows";
 
 interface StreamHudBarProps {
   mode: ClientMode;
@@ -173,6 +173,9 @@ export function StreamHudBar({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useMenuPlacement(shortcutsOpen, shortcutsBtnRef, shortcutsMenuRef);
+  useEffect(() => {
+    if (displaysOpen && displays.length < 2) setOpenMenu(null);
+  }, [displaysOpen, displays.length]);
   useMenuPlacement(displaysOpen, displaysBtnRef, displaysMenuRef);
   useMenuPlacement(powerOpen, powerBtnRef, powerMenuRef);
   useEffect(() => {
@@ -198,9 +201,50 @@ export function StreamHudBar({
   }, [openMenu]);
 
   const activeDisplay = displays.find((d) => d.id === activeDisplayId);
-  const activeDisplayLabel = activeDisplay
-    ? `${displayLabel(activeDisplay)}${displays.length > 1 ? ` (${displays.indexOf(activeDisplay) + 1}/${displays.length})` : ""}`
-    : tr("display");
+  const [pendingDisplay, setPendingDisplay] = useState<number | null>(null);
+  const selectedDisplay = pendingDisplay ?? activeDisplayId;
+  const selectDisplay = (id: number) => {
+    if (id === selectedDisplay) return;
+    setPendingDisplay(id);
+    onSelectDisplay(id);
+  };
+  useEffect(() => {
+    if (pendingDisplay === null) return;
+    const timer = window.setTimeout(() => setPendingDisplay(null), 1500);
+    return () => window.clearTimeout(timer);
+  }, [pendingDisplay]);
+  useEffect(() => {
+    if (activeDisplayId === pendingDisplay || !displays.some(d => d.id === pendingDisplay)) {
+      setPendingDisplay(null);
+    }
+  }, [activeDisplayId, displays, pendingDisplay]);
+  const switchingKey = useRef(false);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.code !== "KeyD") return;
+      if (event.type === "keydown" && !event.repeat) {
+        const el = event.target;
+        const editable = el instanceof HTMLElement && (el.isContentEditable || el.matches("input, textarea, select"));
+        switchingKey.current = !editable && !viewOnly && connState === "connected" && displays.length > 1 &&
+          event.ctrlKey && event.altKey && !event.getModifierState("AltGraph");
+        if (switchingKey.current) {
+          const i = displays.findIndex(d => d.id === selectedDisplay);
+          selectDisplay(displays[(i + 1) % displays.length].id);
+        }
+      }
+      if (!switchingKey.current) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.type === "keyup") switchingKey.current = false;
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("keyup", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onKey, true);
+    };
+  }, [displays, selectedDisplay, connState, viewOnly, onSelectDisplay]);
+  const displayMenuHint = tr("displayMenuHint");
 
   return (
     <header
@@ -274,29 +318,41 @@ export function StreamHudBar({
               </span>
             ) : (
               <>
-                <button
-                  ref={displaysBtnRef}
-                  type="button"
-                  aria-expanded={displaysOpen}
-                  aria-haspopup="menu"
-                  onClick={() => {
-                    setOpenMenu(displaysOpen ? null : "displays");
-                  }}
-                  disabled={!activeDisplay || displays.length < 1}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
-                    displaysOpen ? "bg-light-surface-subtle dark:bg-dark-surface-subtle" : ""
-                  }`}
-                >
-                  <Monitor className="w-3.5 h-3.5" />
-                  <span className="max-w-[160px] truncate" data-tip={activeDisplayLabel} data-tip-truncate>
-                    {activeDisplayLabel}
-                  </span>
-                  {displays.length > 1 && (
-                    <ChevronDown
-                      className={`w-3 h-3 opacity-70 transition-transform ${displaysOpen ? "rotate-180" : ""}`}
-                    />
-                  )}
-                </button>
+                {displays.length > 1 && (
+                  <div className="flex items-center gap-1 min-w-0 pr-2 border-r border-light-border dark:border-dark-border">
+                    <div className="flex min-w-0 max-w-[min(420px,66vw)]">
+                      <SegmentedControl
+                        scrollable
+                        ariaLabel={tr("displayLabel")}
+                        value={selectedDisplay}
+                        onChange={selectDisplay}
+                        options={displays.map((display, index) => ({
+                          value: display.id,
+                          tip: displayTip(display),
+                          label: (
+                            <span className="flex items-center gap-1.5">
+                              <Monitor className="w-3.5 h-3.5" />
+                              {display.is_main && <span className="text-amber-600 dark:text-amber-400" aria-label={tr("primary")}>★</span>}
+                              {display.is_virtual && (
+                                <span aria-label={tr("virtual")}
+                                  className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-zinc-400/50 bg-zinc-400/10 px-1 font-mono text-[10px] leading-none">
+                                  V
+                                </span>
+                              )}
+                              <span className="max-w-[104px] truncate">{displayLabel(display) || index + 1}</span>
+                            </span>
+                          ),
+                        }))}
+                      />
+                    </div>
+                    <button ref={displaysBtnRef} type="button" aria-expanded={displaysOpen}
+                      aria-haspopup="menu" aria-label={displayMenuHint} data-tip={displayMenuHint}
+                      onClick={() => setOpenMenu(displaysOpen ? null : "displays")}
+                      className="rounded-sm p-1 text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle">
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
 
                 <button
                   ref={shortcutsBtnRef}
@@ -438,6 +494,7 @@ export function StreamHudBar({
           {help && (
             <div className="rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle px-3 py-1.5 text-[11px] text-light-muted-text dark:text-dark-muted-text">
               {tr("streamShortcuts", hudShortcut("H"), hudShortcut("I"), hudShortcut("O"))}
+              {!viewOnly && displays.length > 1 && <> · {isApplePlatform() ? "⌃⌥D" : "Ctrl+Alt+D"} {tr("nextDisplay")}</>}
               {navigator.maxTouchPoints > 0 && <> · {tr("touchKeysShortcut")}</>}
             </div>
           )}
@@ -715,12 +772,12 @@ export function StreamHudBar({
         />
       )}
 
-      {displaysOpen && !hudCollapsed && displays.length > 0 && (
+      {displaysOpen && !hudCollapsed && displays.length > 1 && (
         <DisplaysMenu
           menuRef={displaysMenuRef}
           displays={displays}
-          activeDisplayId={activeDisplayId}
-          onSelectDisplay={onSelectDisplay}
+          activeDisplayId={selectedDisplay}
+          onSelectDisplay={selectDisplay}
           onOpenDisplayWindow={onOpenDisplayWindow}
           onClose={() => setOpenMenu(null)}
         />

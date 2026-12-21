@@ -183,7 +183,8 @@ export function Switch({
 
 interface SegmentOption<T extends string | number> {
   value: T;
-  label: string;
+  label: React.ReactNode;
+  tip?: string;
   mono?: boolean;
   disabled?: boolean;
 }
@@ -193,17 +194,26 @@ export function SegmentedControl<T extends string | number>({
   options,
   onChange,
   ariaLabel,
+  scrollable = false,
 }: {
   value: T | null;
   options: SegmentOption<T>[];
   onChange: (next: T) => void;
   ariaLabel: string;
+  scrollable?: boolean;
 }) {
+  const track = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    if (!scrollable) return;
+    track.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [scrollable, value]);
   return (
     <div
+      ref={track}
       role="tablist"
       aria-label={ariaLabel}
-      className="inline-flex flex-wrap items-center p-0.5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border gap-0.5"
+      className={cn("inline-flex flex-wrap items-center p-0.5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border gap-0.5",
+        scrollable && "min-w-0 flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden")}
     >
       {options.map((opt) => {
         const active = opt.value === value;
@@ -212,10 +222,27 @@ export function SegmentedControl<T extends string | number>({
             key={String(opt.value)}
             role="tab"
             aria-selected={active}
+            data-tip={opt.tip}
+            tabIndex={scrollable && value != null && !active ? -1 : undefined}
+            onKeyUp={scrollable ? (event) => {
+              if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) event.stopPropagation();
+            } : undefined}
+            onKeyDown={scrollable ? (event) => {
+              const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+              if (!keys.includes(event.key)) return;
+              event.preventDefault();
+              event.stopPropagation();
+              const tabs = Array.from(event.currentTarget.parentElement!.querySelectorAll<HTMLButtonElement>("button:enabled"));
+              const delta = event.key === "ArrowLeft" ? -1 : 1;
+              const i = (tabs.indexOf(event.currentTarget) + delta + tabs.length) % tabs.length;
+              const next = tabs[event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : i];
+              next.focus();
+              next.click();
+            } : undefined}
             disabled={opt.disabled}
             type="button"
             onClick={() => !opt.disabled && onChange(opt.value)}
-            className={`px-2.5 py-1 rounded-sm text-[12px] font-medium transition-colors duration-150 ${
+            className={`shrink-0 px-2.5 py-1 rounded-sm text-[12px] font-medium transition-colors duration-150 ${
               opt.mono ? "font-mono tabular-nums text-[12px]" : ""
             } ${
               opt.disabled

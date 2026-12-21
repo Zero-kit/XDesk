@@ -117,8 +117,9 @@ type trackMouseEventStruct struct {
 }
 
 type barItem struct {
-	id   int
-	rect winRect
+	display *DisplayTab
+	id      int
+	rect    winRect
 }
 
 func rgbColor(r, g, b byte) uintptr {
@@ -362,7 +363,7 @@ func paintWinToolbar(hwnd uintptr) {
 	winUI.mu.Lock()
 	fs := winUI.fullscreen
 	baseTitle := winUI.baseTitle
-	dispName := winUI.displayName
+	tabs := winUI.displayTabs
 	statusText := winUI.statusText
 	statsText := winUI.statsText
 	qual := winUI.quality
@@ -376,6 +377,7 @@ func paintWinToolbar(hwnd uintptr) {
 
 	h := winToolbarHeight(hwnd, fs)
 	if w <= 0 || h <= 0 {
+		syncDisplayTips(hwnd, nil)
 		return
 	}
 
@@ -589,36 +591,61 @@ func paintWinToolbar(hwnd uintptr) {
 	if devW < sc(40) {
 		devW = sc(40)
 	}
-	if lx+devW < rightBound {
+	if lx+devW < rightBound && (len(tabs) < 2 || lx+devW+sc(int32(32*len(tabs)+40)) < rightBound) {
 		devRect := winRect{Left: lx, Top: 0, Right: lx + devW, Bottom: h}
 		drawWinText(memDC, shortName, devRect, cTextMain, dtSingleLine|dtVCenter|dtLeft|dtEndEllipsis|dtNoPrefix)
 		lx += devW + sc(10)
 	}
 
-	// Display switcher pill
-	dispLabel := dispName
-	if dispLabel == "" {
-		dispLabel = Localized("主显示器", "Primary")
+	if len(tabs) > 1 {
+		count := int32(len(tabs))
+		menuW := sc(24)
+		tw := min(sc(42), (rightBound-lx-sc(6)-menuW)/count)
+		if tw >= sc(30) {
+			track := winRect{Left: lx, Top: pillY, Right: lx + tw*count + sc(6) + menuW, Bottom: pillY + pillH}
+			drawWinRoundBox(memDC, track, rad, cTrackBg, cPillBorder, true)
+			lx += sc(3)
+			for i, t := range tabs {
+				id := 10000 + i
+				rc := winRect{Left: lx, Top: pillY + sc(3), Right: lx + tw, Bottom: pillY + pillH - sc(3)}
+				fill, fg := cTrackBg, cTextMuted
+				procSelectObject.Call(memDC, fontReg)
+				if t.Active {
+					fill, fg = cActiveBg, cActiveFg
+					procSelectObject.Call(memDC, fontSemi)
+				} else if hoverID == id {
+					fill = cPillHover
+				}
+				drawWinRoundBox(memDC, pressedWinRect(hwnd, id, rc), sc(4), winControlColor(hwnd, id, fill), 0, false)
+				drawWinText(memDC, fmt.Sprint(i+1)+t.marker(), rc, winControlColor(hwnd, -id, fg), dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+				items = append(items, barItem{id: id, rect: rc, display: &tabs[i]})
+				lx += tw
+			}
+			rc := winRect{Left: lx, Top: pillY + sc(3), Right: lx + menuW, Bottom: pillY + pillH - sc(3)}
+			fill := cTrackBg
+			if hoverID == barHitDisplay {
+				fill = cPillHover
+			}
+			drawWinRoundBox(memDC, pressedWinRect(hwnd, barHitDisplay, rc), sc(4), winControlColor(hwnd, barHitDisplay, fill), 0, false)
+			procSelectObject.Call(memDC, fontReg)
+			drawWinText(memDC, "▾", rc, cTextMain, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+			items = append(items, barItem{id: barHitDisplay, rect: rc})
+			lx = track.Right + sc(8)
+		} else if rightBound-lx >= sc(32) {
+			rc := winRect{Left: lx, Top: pillY, Right: min(lx+sc(60), rightBound), Bottom: pillY + pillH}
+			label := "▾"
+			for i, t := range tabs {
+				if t.Active {
+					label = fmt.Sprint(i+1) + t.marker() + " ▾"
+				}
+			}
+			drawWinRoundBox(memDC, rc, rad, cTrackBg, cPillBorder, true)
+			drawWinText(memDC, label, rc, cTextMain, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+			items = append(items, barItem{id: barHitDisplay, rect: rc})
+			lx = rc.Right + sc(8)
+		}
 	}
 	procSelectObject.Call(memDC, fontReg)
-	dispW := measureWinText(memDC, dispLabel) + sc(18)
-	if dispW < sc(64) {
-		dispW = sc(64)
-	}
-	if dispW > sc(110) {
-		dispW = sc(110)
-	}
-	if lx+dispW < rightBound {
-		rc := winRect{Left: lx, Top: pillY, Right: lx + dispW, Bottom: pillY + pillH}
-		fill := cPillBg
-		if hoverID == barHitDisplay {
-			fill = cPillHover
-		}
-		drawWinRoundBox(memDC, pressedWinRect(hwnd, barHitDisplay, rc), rad, winControlColor(hwnd, barHitDisplay, fill), cPillBorder, true)
-		drawWinText(memDC, dispLabel, winRect{Left: rc.Left + sc(6), Top: rc.Top, Right: rc.Right - sc(6), Bottom: rc.Bottom}, cTextMain, dtSingleLine|dtVCenter|dtCenter|dtEndEllipsis|dtNoPrefix)
-		items = append(items, barItem{id: barHitDisplay, rect: rc})
-		lx += dispW + sc(8)
-	}
 
 	// Status & transport capsule (content-fitted, never stretches over empty space)
 	hudStr := Localized("连接中...", "Connecting…")
@@ -683,6 +710,7 @@ func paintWinToolbar(hwnd uintptr) {
 	winUI.mu.Lock()
 	winUI.barItems = items
 	winUI.mu.Unlock()
+	syncDisplayTips(hwnd, items)
 
 	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, 0x00CC0020) // SRCCOPY
 }
@@ -697,6 +725,7 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 		}
 	}
 	s := winUI.sess
+	tabs := winUI.displayTabs
 	tr := winUI.transport
 	locked := winUI.cursorLocked
 	remoteCur := winUI.remoteCursor
@@ -710,9 +739,32 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 	if hit.id != barHitNone {
 		pressWinControl(hwnd, hit.id)
 	}
+	if hit.display != nil {
+		if s != nil && !hit.display.Active {
+			selectNativeDisplay(s, hit.display.ID)
+		}
+		return
+	}
 	switch hit.id {
 	case barHitDisplay:
-		handleWinCommand(hwnd, cmdNextDisplay)
+		if s == nil || len(tabs) < 2 {
+			return
+		}
+		menu := make([]winMenuItem, 0, 2*len(tabs)+1)
+		for i, t := range tabs {
+			menu = append(menu, winMenuItem{Label: t.tooltip(), Hint: fmt.Sprint(i+1) + t.marker(), Checked: t.Active, Cmd: uintptr(i + 1)})
+		}
+		menu = append(menu, winMenuItem{Header: true, Label: Localized("在新窗口打开", "Open in new window")})
+		for i, t := range tabs {
+			menu = append(menu, winMenuItem{Label: t.tooltip(), Hint: "↗", Cmd: uintptr(len(tabs) + i + 1)})
+		}
+		// Resolve the choice against the same snapshot even if displays are reordered while the menu is open.
+		choice := int(pickWinMenu(hwnd, hit.rect, menu))
+		if choice > len(tabs) {
+			go s.openDisplayWindow(tabs[choice-len(tabs)-1].ID)
+		} else if choice > 0 {
+			selectNativeDisplay(s, tabs[choice-1].ID)
+		}
 	case barHitTransport:
 		showShadcnWinMenu(hwnd, hit.rect, []winMenuItem{
 			{Label: Localized("自动 (优先直连)", "Auto (prefer direct)"), Cmd: cmdTransAuto, Checked: tr == "auto"},
@@ -737,6 +789,9 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 			remoteOS = s.RemoteOS()
 		}
 		var shortcutItems = []winMenuItem{{Label: Localized("设备工具", "Device tools"), Header: true}, {Label: Localized("文件管理", "File manager"), Cmd: cmdToolFiles}, {Label: Localized("远程终端", "Remote terminal"), Cmd: cmdToolTerminal}, {Label: Localized("多屏与启动器", "Displays & launcher"), Cmd: cmdToolWorkspace}}
+		if len(tabs) > 1 {
+			shortcutItems = append(shortcutItems, winMenuItem{Label: Localized("下一显示器", "Next display"), Hint: "Ctrl+Alt+D", Cmd: cmdNextDisplay})
+		}
 		shortcutItems = append(shortcutItems, winMenuItem{Label: Localized("常用快捷键", "Common shortcuts"), Header: true})
 		switch remoteOS {
 		case "darwin":

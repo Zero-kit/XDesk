@@ -15,9 +15,11 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"image"
+	"image/color"
 	"image/draw"
 	"image/png"
 	"os"
+	"strconv"
 	"sync"
 	"unsafe"
 )
@@ -127,7 +129,7 @@ func xdeskLinuxNextDisplay() {
 	s := linuxUISess
 	linuxUIMu.RUnlock()
 	if s != nil {
-		go s.CycleDisplay()
+		cycleNativeDisplay(s)
 	}
 }
 
@@ -246,7 +248,45 @@ func SetNativeStreamState(quality string, fps, bitrate int, pipeline string) {
 
 func SetNativeMaxFPS(_ int) {}
 
-func SetNativeDisplay(name string) {
+//export xdeskLinuxSelectDisplay
+func xdeskLinuxSelectDisplay(id C.uint32_t) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		selectNativeDisplay(s, uint32(id))
+	}
+}
+
+func renderNativeDisplays(tabs []DisplayTab) {
+	name := ""
+	for _, tab := range tabs {
+		if tab.Active {
+			name = tab.Name
+		}
+	}
+	if len(tabs) < 2 {
+		C.xdesk_linux_tabs(nil, nil, 0, -1)
+	} else {
+		count := min(len(tabs), int(C.XD_TAB_MAX))
+		w, h := int(C.XD_TAB_W), int(C.XD_TAB_H)
+		cv := newRGBACanvas(w*count, h)
+		ids := make([]C.uint32_t, count)
+		active := -1
+		for i, t := range tabs[:count] {
+			ids[i] = C.uint32_t(t.ID)
+			bg, fg := color.NRGBA{39, 39, 42, 255}, color.NRGBA{244, 244, 245, 255}
+			if t.Active {
+				active = i
+				bg, fg = fg, bg
+			}
+			cv.fillRect(i*w, 0, w-2, h, bg)
+			label := strconv.Itoa(i+1) + t.marker()
+			cv.drawText(i*w+(w-len([]rune(label))*12)/2, (h-14)/2, label, 2, fg)
+		}
+		C.xdesk_linux_tabs((*C.uint8_t)(unsafe.Pointer(&cv.pix[0])), &ids[0], C.int(count), C.int(active))
+	}
+
 	n := C.CString(name)
 	defer C.free(unsafe.Pointer(n))
 	C.xdesk_linux_set_display(n)

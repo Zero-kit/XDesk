@@ -1,9 +1,9 @@
 import { tr } from "../i18n/index.ts";
-import { SessionStatusDot } from "../components/headless/SessionStatusDot";
+import { ToolFrame } from "../components/headless/ToolFrame";
 import { useEffect, useState } from "react";
-import { AppWindow, Gamepad2, Monitor, RefreshCw, X } from "lucide-react";
+import { AppWindow, Gamepad2, Monitor, RefreshCw } from "lucide-react";
 import type { HeadlessPageProps } from "./headlessTypes";
-import { Button, WindowControls } from "../components/ui";
+import { Button } from "../components/ui";
 import { useHeadlessSession } from "../hooks/useHeadlessSession";
 import { displayLabel, openDisplayWindow, streamUrl, type RemoteDisplay } from "../lib/displayWindows";
 
@@ -20,7 +20,8 @@ interface Catalog {
   extend: boolean;
 }
 
-export function WorkspacePage({ device, mode, onClose }: HeadlessPageProps) {
+export function WorkspacePage(props: HeadlessPageProps) {
+  const { device, mode } = props;
   const [catalog, setCatalog] = useState<Catalog>();
   const [launching, setLaunching] = useState(false);
   const [message, setMessage] = useState("");
@@ -35,7 +36,6 @@ export function WorkspacePage({ device, mode, onClose }: HeadlessPageProps) {
     return () => window.removeEventListener("message", closeFrame);
   }, []);
   const { status, error, sendCtrl, reconnect } = useHeadlessSession({
-    enabled: true,
     deviceId: device.id,
     initialMode: "workspace",
     onControlPacket(pkt) {
@@ -85,21 +85,15 @@ export function WorkspacePage({ device, mode, onClose }: HeadlessPageProps) {
       await open({ display: d.id, screenIndex: i, secondary: i !== 0 });
     }
   };
-  const isWindowsDesktop = mode === "desktop" && /windows/i.test(navigator.userAgent);
+
   const tile =
     "flex items-center gap-3 min-w-0 rounded-lg border bg-light-surface dark:bg-dark-surface border-light-border dark:border-dark-border p-4 text-left hover:border-light-border-strong dark:hover:border-dark-border-strong";
   return (
-    <main className="h-screen flex flex-col bg-light-background dark:bg-dark-background text-light-on-surface dark:text-dark-on-surface text-sm">
-      <header
-        data-tauri-drag-region={isWindowsDesktop ? true : undefined}
-        className="min-h-12 shrink-0 flex items-center gap-2.5 px-3.5 py-1 bg-light-surface dark:bg-dark-surface border-b border-light-border dark:border-dark-border select-none"
-      >
-        <SessionStatusDot status={status} />
-        <span className="mr-auto min-w-0 text-[13px] font-semibold">
-          <span className="block truncate" data-tip={device.name} data-tip-truncate>{device.name}</span>
-          <span className="block text-xs font-normal text-light-muted-text dark:text-dark-muted-text">{tr("displaysAppsLabel")}</span>
-        </span>
-        {grid.length > 0 ? (
+    <ToolFrame
+      {...props}
+      status={status}
+      actions={
+        grid.length > 0 ? (
           <Button size="xs" onClick={() => setGrid([])}>
             {tr("endMultiView")}
           </Button>
@@ -112,22 +106,9 @@ export function WorkspacePage({ device, mode, onClose }: HeadlessPageProps) {
           >
             <RefreshCw size={14} /> {status === "error" ? tr("reconnect") : tr("refresh")}
           </Button>
-        )}
-        {isWindowsDesktop ? (
-          <WindowControls />
-        ) : (
-          <Button
-            variant="ghost"
-            size="xs"
-            className="!p-1.5 shrink-0"
-            data-tip={tr("close")}
-            aria-label={tr("close")}
-            onClick={onClose}
-          >
-            <X className="w-4 h-4" />
-          </Button>
-        )}
-      </header>
+        )
+      }
+    >
       {grid.length > 0 ? (
         <div
           className="grid flex-1 min-h-0 bg-black gap-1 auto-rows-fr"
@@ -146,26 +127,30 @@ export function WorkspacePage({ device, mode, onClose }: HeadlessPageProps) {
         </div>
       ) : (
         <div className="overflow-auto px-3 pb-3 sm:px-5 sm:pb-5 settings-page w-full">
-          <div
-            role="status"
-            className="sticky top-0 z-10 shrink-0 py-3 border-b border-light-border dark:border-dark-border bg-light-background dark:bg-dark-background text-xs break-words"
-          >
-            {status === "error"
-              ? error || tr("connectionLost")
-              : status === "connecting"
-                ? tr("connectingLabel")
-                : message || tr("workspaceConnected")}
-          </div>
+          {(status !== "connected" || !!message) && (
+            <div
+              role="status"
+              className="sticky top-0 z-10 shrink-0 py-3 border-b border-light-border dark:border-dark-border bg-light-background dark:bg-dark-background text-xs break-words"
+            >
+              {status === "error"
+                ? error || tr("connectionLost")
+                : status === "connecting"
+                  ? tr("connectingLabel")
+                  : message}
+            </div>
+          )}
           {catalog && (
             <>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 first:mt-3 sm:first:mt-5">
                 <h2 className="mr-auto section-title">{tr("remoteDisplays")}</h2>
                 {displays.length > 1 && (
                   <Button variant="primary" onClick={showAll}>
                     {tr("multiView")}
                   </Button>
                 )}
-                {catalog.extend && <Button onClick={() => open({ extend: true, secondary: true })}>{tr("wirelessDisplay")}</Button>}
+                {catalog.extend && (
+                  <Button onClick={() => open({ extend: true, secondary: true })}>{tr("wirelessDisplay")}</Button>
+                )}
                 <Button onClick={() => open({})}>{tr("openDesktopLabel")}</Button>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
@@ -182,9 +167,7 @@ export function WorkspacePage({ device, mode, onClose }: HeadlessPageProps) {
                 ))}
               </div>
               <p className="secondary-text">
-                {mode === "desktop"
-                  ? tr("desktopMultiViewHelp")
-                  : tr("webMultiViewHelp")}
+                {mode === "desktop" ? tr("desktopMultiViewHelp") : tr("webMultiViewHelp")}
                 {catalog.extend && tr("wirelessDisplayHelp")}
               </p>
               <h2 className="section-title">{tr("appsGames")}</h2>
@@ -192,18 +175,20 @@ export function WorkspacePage({ device, mode, onClose }: HeadlessPageProps) {
                 {catalog.apps.map((app) => (
                   <button className={tile} key={app.id} disabled={launching} onClick={() => launch(app.id)}>
                     {app.kind === "steam" ? <Gamepad2 className={tileIcon} /> : <AppWindow className={tileIcon} />}
-                    <span className="truncate" data-tip={app.name} data-tip-truncate>{app.name}</span>
-                    <small className="ml-auto shrink-0 text-light-muted-text dark:text-dark-muted-text">{tr("launch")}</small>
+                    <span className="truncate" data-tip={app.name} data-tip-truncate>
+                      {app.name}
+                    </span>
+                    <small className="ml-auto shrink-0 text-light-muted-text dark:text-dark-muted-text">
+                      {tr("launch")}
+                    </small>
                   </button>
                 ))}
               </div>
-              {!catalog.apps.length && (
-                <p className="secondary-text">{tr("emptyLauncherHelp")}</p>
-              )}
+              {!catalog.apps.length && <p className="secondary-text">{tr("emptyLauncherHelp")}</p>}
             </>
           )}
         </div>
       )}
-    </main>
+    </ToolFrame>
   );
 }

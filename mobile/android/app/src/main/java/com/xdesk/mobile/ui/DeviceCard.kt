@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Delete
@@ -48,7 +49,7 @@ import kotlinx.coroutines.launch
 internal fun osIconFor(os: String): ImageVector {
     val low = os.lowercase()
     return when {
-        low.contains("android") || low.contains("ios") || low.contains("iphone") || low.contains("ipad") -> Icons.Default.Smartphone
+        isMobileOs(os) -> Icons.Default.Smartphone
         low.contains("mac") || low.contains("darwin") -> Icons.Default.Laptop
         else -> Icons.Default.Computer
     }
@@ -99,24 +100,21 @@ internal fun ZincDeviceCard(
 ) {
     val colors = XDeskColors
     val scope = rememberCoroutineScope()
-    val isMobileDevice = device.os.contains("android", ignoreCase = true) ||
-        device.os.contains("ios", ignoreCase = true) ||
-        device.os.contains("iphone", ignoreCase = true) ||
-        device.os.contains("ipad", ignoreCase = true)
+    val isMobileDevice = isMobileOs(device.os)
     val isMobileController = isMobileDevice && !device.allowRemoteControl
     val isMobileSharing = isMobileDevice && device.online && device.allowRemoteControl
     val canConnect = device.online && device.allowRemoteControl && !isSelf
-    val canRemoteManage = device.online && device.allowRemoteControl && !isSelf && !isMobileDevice
+    val canRemoteManage = canConnect && !isMobileDevice
     val isOutdated = serverVersion.isNotBlank() && device.version.isNotBlank() && compareSemver(serverVersion, device.version) > 0
 
     var previewBytes by remember(device.id, device.online) { mutableStateOf<ByteArray?>(null) }
     var refreshingPreview by remember { mutableStateOf(false) }
-    var showLauncher by remember(device.id) { mutableStateOf(false) }
+    var showLauncher by remember(device.id, canRemoteManage) { mutableStateOf(false) }
     if (showLauncher && canRemoteManage) LauncherDialog(session, api, device, { showLauncher = false }, onConnect)
     var menuExpanded by remember { mutableStateOf(false) }
 
-    LaunchedEffect(device.id, device.online, device.allowRemoteControl) {
-        if (canConnect && !isMobileDevice) {
+    LaunchedEffect(device.id, canRemoteManage) {
+        if (canRemoteManage) {
             previewBytes = api.fetchPreviewJpeg(session, device.id, refresh = false)
         }
     }
@@ -182,7 +180,7 @@ internal fun ZincDeviceCard(
                 }
 
                 // Top-right refresh preview button
-                if (canConnect && !isMobileDevice) {
+                if (canRemoteManage) {
                     Surface(
                         onClick = {
                             if (!refreshingPreview) {
@@ -277,7 +275,7 @@ internal fun ZincDeviceCard(
                                     mono = true,
                                 )
                             }
-                            val osGpu = listOf(device.os, device.gpu).filter { it.isNotBlank() }.joinToString(" · ")
+                            val osGpu = listOf(formatOsName(device.os), device.gpu).filter { it.isNotBlank() }.joinToString(" · ")
                             if (osGpu.isNotBlank()) {
                                 Text(
                                     osGpu,
@@ -349,6 +347,11 @@ internal fun ZincDeviceCard(
                                 onClick = { menuExpanded = false; onEditMeta() },
                             )
                             if (canRemoteManage) {
+                                DropdownMenuItem(
+                                    text = { Text(msgText(R.string.apps_games), color = colors.text, fontSize = 13.sp) },
+                                    leadingIcon = { Icon(Icons.Default.Apps, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
+                                    onClick = { menuExpanded = false; showLauncher = true },
+                                )
                                 HorizontalDivider(color = colors.border)
                                 DropdownMenuItem(
                                     text = { Text(if (isOutdated) msgText(R.string.update_client_new_version) else msgText(R.string.update_remote_client), color = colors.text, fontSize = 13.sp) },
@@ -424,11 +427,6 @@ internal fun ZincDeviceCard(
                 }
             }
 
-            if (canRemoteManage) {
-                TextButton(onClick = { showLauncher = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(msgText(R.string.apps_games), fontSize = 13.sp)
-                }
-            }
             // Footer Action Bar (matching desktop DeviceCard.tsx)
             HorizontalDivider(color = colors.border)
             when {

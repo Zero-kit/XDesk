@@ -88,7 +88,7 @@ func NewSession(cfg *Config, listener Listener) *Session {
 	}
 
 	vcfg := viewer.Config{
-		WaitForPresentation: false,
+		WaitForPresentation: true,
 		AudioEnabled:        cfg.AudioEnabled,
 		ClipboardEnabled:    cfg.ClipboardEnabled,
 		ABREnabled:          cfg.ABREnabled,
@@ -197,12 +197,8 @@ func (s *Session) Start() {
 		return
 	}
 	s.started = true
-	vs := s.session
+	s.session.StartAsync(context.Background())
 	s.mu.Unlock()
-
-	go func() {
-		_ = vs.Start(context.Background())
-	}()
 }
 
 // Close tears down the session and releases all network resources.
@@ -311,6 +307,18 @@ func (s *Session) SendStreamPrefs(quality string, fpsCap int) {
 func (s *Session) RequestCodec(codec string) {
 	if vs := s.active(); vs != nil {
 		vs.RequestCodec(codec)
+	}
+}
+
+func (s *Session) VideoPresented() {
+	if vs := s.active(); vs != nil {
+		vs.VideoPresented()
+	}
+}
+
+func (s *Session) PreferH264() {
+	if vs := s.active(); vs != nil {
+		vs.PreferH264()
 	}
 }
 

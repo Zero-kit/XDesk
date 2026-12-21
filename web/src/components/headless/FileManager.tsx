@@ -1,0 +1,298 @@
+import { useEffect, useRef, useState, type DragEvent } from "react";
+import { FolderOpen, HardDrive, Monitor } from "lucide-react";
+import { tr } from "../../i18n";
+import type { useRemoteFileBrowser } from "../../hooks/useRemoteFileBrowser";
+import { canChooseFolder, chooseFolder, type LocalFolder, type LocalItem } from "../../lib/localFiles";
+import { isTauriRuntime } from "../../lib/platform";
+import type { FileEntry } from "../../lib/fileProtocol";
+import { Button } from "../ui";
+import { FileBrowserPanel } from "./FileBrowserPanel";
+
+interface ManagerProps {
+  fs: ReturnType<typeof useRemoteFileBrowser>;
+  deviceOs: string;
+  connected: boolean;
+  error: string;
+  notify: (msg: string) => void;
+}
+
+type Pane = "local" | "remote";
+type Drag = { side: "local"; item: LocalItem } | { side: "remote"; entry: FileEntry };
+
+const heading =
+  "flex items-center gap-2 px-3 h-9 shrink-0 border-b border-light-border dark:border-dark-border text-[13px] font-semibold";
+const muted = "text-light-muted-text dark:text-dark-muted-text";
+const pane = "relative min-w-0 min-h-0 flex flex-col bg-light-surface dark:bg-dark-surface";
+
+export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerProps) {
+  const [folders, setFolders] = useState<LocalFolder[]>([]);
+  const local = folders.at(-1);
+  const activeFolder = useRef(local);
+  activeFolder.current = local;
+  const [items, setItems] = useState<LocalItem[]>([]);
+  const [packing, setPacking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [localError, setLocalError] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [highlight, setHighlight] = useState<Pane>();
+  const drag = useRef<Drag | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+
+  const folderMode = canChooseFolder();
+  const remoteDir = fs.fsPath;
+  const canUpload = Boolean(
+    connected && !packing && !error && !fs.fsLoading && remoteDir && !(remoteDir === "/" && /^win/i.test(deviceOs)),
+  );
+  const transferring = fs.queue.tasks.some((t) => !fs.queue.finished(t));
+
+  useEffect(() => {
+    if (!local) return;
+    let cancelled = false;
+    setBusy(true);
+    setLocalError(false);
+    setItems([]);
+    local
+      .list()
+      .then((entries) => {
+        if (!cancelled)
+          setItems(
+            entries.sort(
+              (a, b) =>
+                Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name, undefined, { numeric: true }),
+            ),
+          );
+      })
+      .catch(() => {
+        if (!cancelled) setLocalError(true);
+      })
+      .finally(() => {
+        if (!cancelled) setBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [local, revision]);
+
+  const selectFolder = async () => {
+    setBusy(true);
+    try {
+      const picked = await chooseFolder();
+      if (picked) setFolders([picked]);
+      return picked;
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === "AbortError")) notify(tr("localFolderFailed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openLocal = async (item: LocalItem) => {
+    if (!local || !item.is_dir) return;
+    try {
+      const child = await local.child(item.name);
+      setFolders([...folders, child]);
+    } catch {
+      notify(tr("localFolderFailed"));
+    }
+  };
+
+  const upload = async (item: LocalItem) => {
+    if (!canUpload) return;
+    try {
+      if (item.is_dir) setPacking(true);
+      const file =
+        item.is_dir && local
+          ? await (await import("../../lib/folderArchive")).folderArchive(await local.child(item.name), item.name)
+          : local
+            ? await local.file(item)
+            : item.file;
+      if (file) fs.queue.add([{ file, dir: remoteDir }]);
+    } catch {
+      notify(tr(item.is_dir ? "archiveFailed" : "localFolderFailed"));
+    } finally {
+      if (item.is_dir) setPacking(false);
+    }
+  };
+
+  const localAction = async (action: "mkdir" | "rename" | "delete" | "reveal", name: string, newName?: string) => {
+    if (!local?.action) return;
+    try {
+      await local.action(action, name, newName);
+      if (action !== "reveal" && activeFolder.current === local) setRevision((v) => v + 1);
+    } catch (error) {
+      notify(tr("operationFailed", String(error)));
+    }
+  };
+
+  const download = async (entry: FileEntry) => {
+    if (!connected || fs.fsLoading || busy) return;
+    if (!local && !isTauriRuntime()) return fs.handleDownloadRemoteFile(entry);
+    const target = local ?? (await selectFolder());
+    if (!target) return;
+    // Pin both destination and filename to this user action, including retries.
+    const name = entry.name + (entry.is_dir ? ".zip" : "");
+    fs.queue.add([
+      {
+        path: entry.path,
+        name,
+        save: async (blob, signal) => {
+          await target.save(name, blob, signal);
+          if (!signal.aborted && activeFolder.current === target) setRevision((v) => v + 1);
+        },
+      },
+    ]);
+  };
+
+  function dropZone(side: Pane) {
+    const accepts = (event: DragEvent) =>
+      side === "local"
+        ? connected && !busy && !!local && drag.current?.side === "remote"
+        : canUpload && (drag.current?.side === "local" || event.dataTransfer.types.includes("Files"));
+    return {
+      onDragOver(event: DragEvent) {
+        event.preventDefault();
+        const ok = accepts(event);
+        event.dataTransfer.dropEffect = ok ? "copy" : "none";
+        setHighlight(ok ? side : undefined);
+      },
+      onDragLeave(event: DragEvent) {
+        if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)))
+          setHighlight(undefined);
+      },
+      onDrop(event: DragEvent) {
+        event.preventDefault();
+        setHighlight(undefined);
+        const source = drag.current;
+        const ok = accepts(event);
+        drag.current = null;
+        if (!ok) return;
+        if (source?.side === "local") void upload(source.item);
+        else if (source?.side === "remote") void download(source.entry);
+        else if (event.dataTransfer.files.length) fs.handleUploadToDir(event.dataTransfer.files, remoteDir);
+      },
+    };
+  }
+
+  const hasLocalView = !!local || items.length > 0;
+  const choose = () => (folderMode ? void selectFolder() : picker.current?.click());
+  const chooseLabel = folderMode ? tr(local ? "switchFolder" : "selectLocalFolder") : tr("selectLocalFiles");
+  const path = local?.path || tr("browserDownloads");
+  return (
+    <div
+      className="grid min-h-0 overflow-auto flex-1 grid-rows-2 sm:grid-rows-1 sm:grid-cols-2 gap-px bg-light-border dark:bg-dark-border"
+      onDragEnd={() => {
+        drag.current = null;
+        setHighlight(undefined);
+      }}
+    >
+      <section aria-label={tr("localPane")} className={pane} {...dropZone("local")}>
+        <div className={heading}>
+          <HardDrive className="size-4 shrink-0" />
+          {tr("localPane")}
+          {packing && (
+            <span role="status" className={`text-[11px] font-normal ${muted}`}>
+              {tr("packingFolder")}
+            </span>
+          )}
+          <input
+            type="file"
+            multiple
+            hidden
+            ref={picker}
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? []);
+              setItems(files.map((file) => ({ name: file.name, size: file.size, is_dir: false, file })));
+              e.target.value = "";
+            }}
+          />
+          {hasLocalView && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="ml-auto"
+              disabled={busy || transferring || packing}
+              onClick={choose}
+            >
+              <FolderOpen className="size-3.5" />
+              {chooseLabel}
+            </Button>
+          )}
+        </div>
+        {hasLocalView ? (
+          <FileBrowserPanel
+            local
+            connected
+            loading={busy}
+            error={localError ? tr("localFolderFailed") : ""}
+            canTransfer={canUpload && !busy}
+            canEdit={!!local?.action && !packing && !transferring}
+            currentPath={path}
+            parentPath={folders.at(-2)?.path ?? ""}
+            entries={items.map((item, i) => ({ ...item, path: local ? path + "/" + item.name : String(i) }))}
+            onNavigate={(target) => {
+              if (target === path) setRevision((v) => v + 1);
+              else if (target === folders.at(-2)?.path) setFolders(folders.slice(0, -1));
+              else {
+                const item = items.find((item) => path + "/" + item.name === target);
+                if (item) void openLocal(item);
+              }
+            }}
+            onDragEntry={(entry) => {
+              drag.current = entry ? { side: "local", item: entry } : null;
+            }}
+            onTransfer={upload}
+            onCreateFolder={(name) => void localAction("mkdir", name)}
+            onRename={(entry, name) => void localAction("rename", entry.name, name)}
+            onDelete={(entry) => void localAction("delete", entry.name)}
+            onReveal={local?.action ? (entry) => void localAction("reveal", entry.name) : undefined}
+          />
+        ) : (
+          <div className={`flex flex-1 min-h-0 flex-col justify-center items-center px-5 gap-3 text-center ${muted}`}>
+            <FolderOpen className="size-8 max-sm:hidden" strokeWidth={1.4} />
+            <p className="max-w-64 text-xs leading-relaxed">{tr(folderMode ? "dualPaneHelp" : "browserFilesHelp")}</p>
+            <Button variant="secondary" size="sm" disabled={busy || transferring || packing} onClick={choose}>
+              {chooseLabel}
+            </Button>
+          </div>
+        )}
+        {highlight === "local" && <DropHint text={tr("dropToDownload")} />}
+      </section>
+      <section aria-label={tr("remotePane")} className={pane} {...dropZone("remote")}>
+        <div className={heading}>
+          <Monitor className="size-4 shrink-0" />
+          {tr("remotePane")}
+        </div>
+        <FileBrowserPanel
+          canTransfer={!busy && !fs.fsLoading}
+          connected={connected}
+          currentPath={fs.fsPath}
+          parentPath={fs.fsParent}
+          entries={fs.fsEntries}
+          error={error}
+          loading={fs.fsLoading}
+          canUpload={canUpload}
+          onDragEntry={(entry) => {
+            drag.current = entry ? { side: "remote", entry } : null;
+          }}
+          onNavigate={fs.requestFSList}
+          onTransfer={download}
+          onUploadToDir={fs.handleUploadToDir}
+          onCreateFolder={fs.handleCreateFolder}
+          onRename={fs.handleRenameEntry}
+          onDelete={fs.handleDeleteEntry}
+        />
+        {highlight === "remote" && <DropHint text={tr("dropToUploadHere")} />}
+      </section>
+    </div>
+  );
+}
+
+function DropHint({ text }: { text: string }) {
+  return (
+    <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-online/10 ring-2 ring-inset ring-online">
+      <span className="rounded-md bg-light-surface dark:bg-dark-surface border border-online px-3 py-2 text-[13px] shadow-md">
+        {text}
+      </span>
+    </div>
+  );
+}

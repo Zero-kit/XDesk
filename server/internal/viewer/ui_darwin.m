@@ -5,7 +5,6 @@
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 
-extern void xdesk_viewer_close_file_manager(void);
 #import <CoreImage/CoreImage.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -396,8 +395,8 @@ extern void xdesk_viewer_close_file_manager(void);
     xdeskViewerOnChroma444(next ? 1 : 0);
     [self.window makeFirstResponder:self.videoView];
 }
-- (void)sendFileFromPanel:(id)sender {
-    xdeskViewerOpenFileManager();
+- (void)openFileManager:(id)sender {
+    xdeskViewerOnShortcut((char *)"files");
 }
 - (void)refreshStream:(id)sender {
     xdeskViewerRefreshStream();
@@ -839,7 +838,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         gController.cmdCtrlSwapMenuItem = swapItem;
         [[actMenu addItemWithTitle:XDText(@"一键截图 (存至桌面并复制)", @"Save screenshot to desktop and copy") action:@selector(takeScreenshot:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:XDText(@"性能监控面板 (⌘⇧I)", @"Performance panel (⌘⇧I)") action:@selector(toggleMetricsOverlay:) keyEquivalent:@""] setTarget:gController];
-        [[actMenu addItemWithTitle:XDText(@"文件传输…", @"File transfer…") action:@selector(sendFileFromPanel:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:XDText(@"文件管理…", @"File manager…") action:@selector(openFileManager:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:XDText(@"同步本地剪贴板", @"Sync local clipboard") action:@selector(syncClipboard:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:XDText(@"刷新画面", @"Refresh video") action:@selector(refreshStream:) keyEquivalent:@""] setTarget:gController];
         NSMenuItem *powerSubItem = [[NSMenuItem alloc] initWithTitle:XDText(@"远端电源", @"Remote power") action:nil keyEquivalent:@""];
@@ -1029,7 +1028,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
 
         NSButton *bAct = makeChromeBtn(XDText(@"操作 ▾", @"Tools ▾"), NSMakeRect(272, 7, 66, 26), gController, @selector(showActionsMenu:));
         bAct.toolTip = XDText(@"快捷键、显示、键鼠与电源操作", @"Shortcuts, display, input and power");
-        NSButton *bClip = makeChromeBtn(XDText(@"文件", @"Files"), NSMakeRect(344, 7, 48, 26), gController, @selector(sendFileFromPanel:));
+        NSButton *bClip = makeChromeBtn(XDText(@"文件", @"Files"), NSMakeRect(344, 7, 48, 26), gController, @selector(openFileManager:));
         bClip.toolTip = XDText(@"打开双栏文件传输窗口", @"Open dual-pane file manager");
         [rightGroup addSubview:bClip];
         NSButton *sound = makeChromeBtn(XDText(@"声音", @"Audio"), NSMakeRect(398, 7, 48, 26), gController, @selector(toggleAudio:));
@@ -1193,7 +1192,6 @@ void xdesk_viewer_set_rotation(int degrees) {
 
 void xdesk_viewer_stop(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        xdesk_viewer_close_file_manager();
         [NSApp terminate:nil];
     });
 }

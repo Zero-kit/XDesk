@@ -86,3 +86,94 @@ test("live download rate respects manual and congestion ceilings", (t) => {
     ],
   );
 });
+
+test("local writes hold the queue until confirmed, ignore late packets and surface save errors", async t => {
+  const { queue: q } = setup(t);
+  let finish, attempts = 0;
+  q.add([
+    { path: "/a", name: "safe.txt", save: async blob => {
+      attempts++;
+      assert.equal(await blob.text(), "sample");
+      await new Promise(resolve => { finish = resolve; });
+    } },
+    { path: "/b", name: "b", save: async () => { throw Error("disk full"); } },
+  ]);
+  const [a, b] = q.tasks;
+  q.receive({ type: "fs.file.start", id: a.id, size: 6, chunks: 1, name: "../other" });
+  const chunk = { type: "fs.file.chunk", id: a.id, index: 0, data: btoa("sample") };
+  q.receive(chunk);
+  q.receive(chunk);
+  await sleep(5);
+  assert.equal(attempts, 1);
+  assert.equal(a.name, "safe.txt");
+  assert.equal(a.state, "confirming");
+  assert.equal(b.state, "queued");
+  finish();
+  await sleep(5);
+  assert.equal(a.state, "completed");
+  q.receive({ type: "fs.file.start", id: b.id, size: 0, chunks: 0 });
+  await sleep(5);
+  assert.equal(b.state, "failed");
+});
+
+test("cancellation interrupts local saving without completing the next task", async t => {
+  const { queue: q } = setup(t);
+  let signal;
+  q.add([{ path: "/a", name: "a", save: (_, s) => {
+    signal = s;
+    return new Promise(resolve => s.addEventListener("abort", resolve));
+  } }, { path: "/b", name: "b" }]);
+  const [a,b] = q.tasks;
+  q.receive({ type: "fs.file.start", id: a.id, size: 0, chunks: 0 });
+  q.cancel(a);
+  await sleep(5);
+  assert.ok(signal.aborted);
+  assert.equal(a.state, "cancelled");
+  assert.equal(b.state, "transferring");
+});
+
+test("probe resumes verified uploads at the host chunk boundary", async t => {
+  const {queue, packets} = setup(t);
+  queue.add([{file: new File([new Uint8Array(32768), "tail"], "resume.txt"), dir: "/dest"}]);
+  await sleep(20);
+  const [probe] = packets;
+  assert.equal(probe.type, "file.probe");
+  assert.equal(probe.sha256.length, 64);
+  queue.receive({ type: "file.probe.res", id: probe.id, offset: 32768 });
+  await sleep(20);
+  const [,start,chunk] = packets;
+  assert.equal(start.offset, 32768);
+  assert.equal(start.chunks, 1);
+  assert.equal(start.sha256, probe.sha256);
+  assert.equal(atob(chunk.data), "tail");
+  assert.equal(queue.tasks[0].bytes, 32772);
+});
+
+test("invalid download checksum prevents saving", t => {
+  const {queue} = setup(t);
+  queue.add([{name:"a", path:"/a", save:async () => assert.fail()}]);
+  const [{id}] = queue.tasks;
+  queue.receive({type:"fs.file.start", id, size:1, chunks:1, sha256:"0".repeat(64)});
+  queue.receive({type:"fs.file.chunk", id, index:0, data:btoa("a")});
+  assert.equal(queue.tasks[0].state, "failed");
+});
+
+test("retry resumes a partial download and verifies the assembled data", async t => {
+  const {createHash} = await import("node:crypto");
+  const {queue, packets} = setup(t);
+  const prefix = "x".repeat(32768);
+  const sha256 = createHash("sha256").update(prefix + "y").digest("hex");
+  let result;
+  queue.add([{path: "/f", name: "f", save: async blob => { result = await blob.text(); }}]);
+  const [first] = queue.tasks;
+  queue.receive({type:"fs.file.start", id:first.id, chunks:2, size:32769, sha256});
+  queue.receive({type:"fs.file.chunk", id:first.id, index:0, data:btoa(prefix)});
+  queue.reset();
+  queue.retry(first);
+  assert.equal(packets.at(-1).offset, 32768);
+  const [{id}] = queue.tasks;
+  queue.receive({type:"fs.file.start", id, chunks:1, size:32769, offset:32768, sha256});
+  queue.receive({type:"fs.file.chunk", id, index:0, data:btoa("y")});
+  await sleep(15);
+  assert.equal(result, prefix+"y");
+});

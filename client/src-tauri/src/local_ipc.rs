@@ -4,17 +4,11 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::AppHandle;
 
 pub struct LocalIpcState {
     pub addr: String,
     pub token: String,
-}
-
-#[derive(Deserialize)]
-struct OpenFileManagerReq {
-    url: String,
-    title: Option<String>,
 }
 
 fn generate_token() -> String {
@@ -164,122 +158,32 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
     match path.as_str() {
         "/open-tool" => {
             #[derive(Deserialize)]
-            struct Tool { id: String, name: String, mode: String }
+            struct Tool {
+                id: String,
+                name: String,
+                mode: String,
+            }
             let Ok(req) = serde_json::from_slice::<Tool>(&body) else {
                 write_response(&mut stream, "400 Bad Request", "{}");
                 return;
             };
-            if req.id.is_empty() || !matches!(req.mode.as_str(), "files"|"terminal"|"workspace") {
+            if req.id.is_empty() || !matches!(req.mode.as_str(), "files" | "terminal" | "workspace")
+            {
                 write_response(&mut stream, "400 Bad Request", "{}");
                 return;
             }
-            match tauri::async_runtime::block_on(crate::open_tool_window(app.clone(),req.id,req.name,req.mode)) {
-                Ok(_) => write_response(&mut stream,"200 OK","{}"),
-                Err(_) => write_response(&mut stream,"500 Internal Server Error","{}"),
+            match tauri::async_runtime::block_on(crate::open_tool_window(
+                app.clone(),
+                req.id,
+                req.name,
+                req.mode,
+                None,
+            )) {
+                Ok(_) => write_response(&mut stream, "200 OK", "{}"),
+                Err(_) => write_response(&mut stream, "500 Internal Server Error", "{}"),
             }
         }
-        "/open-file-manager" => {
-            let Ok(req) = serde_json::from_slice::<OpenFileManagerReq>(&body) else {
-                write_response(
-                    &mut stream,
-                    "400 Bad Request",
-                    r#"{"ok":false,"error":"invalid_json"}"#,
-                );
-                return;
-            };
-            let target_url = if cfg!(target_os = "windows") && !req.url.contains("frameless=") {
-                if req.url.contains('?') {
-                    format!("{}&frameless=1", req.url)
-                } else {
-                    format!("{}?frameless=1", req.url)
-                }
-            } else {
-                req.url
-            };
-            let Ok(parsed) = tauri::Url::parse(&target_url) else {
-                write_response(
-                    &mut stream,
-                    "400 Bad Request",
-                    r#"{"ok":false,"error":"bad_url"}"#,
-                );
-                return;
-            };
-            if parsed.scheme() != "http" || parsed.host_str() != Some("127.0.0.1") {
-                write_response(
-                    &mut stream,
-                    "400 Bad Request",
-                    r#"{"ok":false,"error":"invalid_url"}"#,
-                );
-                return;
-            }
-            let title = req
-                .title
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| crate::i18n::text("XDesk 文件传输", "XDesk File Transfer").to_string());
 
-            if let Some(win) = app.get_webview_window("file-manager") {
-                let _ = win.set_title(&title);
-                if win
-                    .url()
-                    .map(|u| u.as_str() != parsed.as_str())
-                    .unwrap_or(true)
-                {
-                    let _ = win.navigate(parsed);
-                }
-                let _ = win.unminimize();
-                let _ = win.show();
-                let _ = win.set_focus();
-                write_response(&mut stream, "200 OK", r#"{"ok":true}"#);
-                return;
-            }
-
-            let builder =
-                WebviewWindowBuilder::new(app, "file-manager", WebviewUrl::External(parsed))
-                    .title(title)
-                    .inner_size(980.0, 660.0)
-                    .min_inner_size(760.0, 480.0)
-                    .resizable(true)
-                    .center();
-            #[cfg(target_os = "windows")]
-            let builder = builder.decorations(false);
-
-            match builder.build() {
-                Ok(_) => write_response(&mut stream, "200 OK", r#"{"ok":true}"#),
-                Err(e) => {
-                    let msg =
-                        serde_json::json!({ "ok": false, "error": e.to_string() }).to_string();
-                    write_response(&mut stream, "500 Internal Server Error", &msg);
-                }
-            }
-        }
-        "/window/drag" => {
-            if let Some(win) = app.get_webview_window("file-manager") {
-                let _ = win.start_dragging();
-            }
-            write_response(&mut stream, "200 OK", r#"{"ok":true}"#);
-        }
-        "/window/minimize" => {
-            if let Some(win) = app.get_webview_window("file-manager") {
-                let _ = win.minimize();
-            }
-            write_response(&mut stream, "200 OK", r#"{"ok":true}"#);
-        }
-        "/window/maximize" => {
-            if let Some(win) = app.get_webview_window("file-manager") {
-                if win.is_maximized().unwrap_or(false) {
-                    let _ = win.unmaximize();
-                } else {
-                    let _ = win.maximize();
-                }
-            }
-            write_response(&mut stream, "200 OK", r#"{"ok":true}"#);
-        }
-        "/window/close" => {
-            if let Some(win) = app.get_webview_window("file-manager") {
-                let _ = win.close();
-            }
-            write_response(&mut stream, "200 OK", r#"{"ok":true}"#);
-        }
         _ => {
             write_response(
                 &mut stream,

@@ -14,14 +14,12 @@ export interface HeadlessControlPacket extends ControlMessages {
 }
 
 interface UseHeadlessSessionOptions {
-  enabled: boolean;
   deviceId: string;
   initialMode: HeadlessMode;
   onControlPacket: (pkt: HeadlessControlPacket) => void;
 }
 
 export function useHeadlessSession({
-  enabled,
   deviceId,
   initialMode,
   onControlPacket,
@@ -38,7 +36,6 @@ export function useHeadlessSession({
   const sessionIdRef = useRef("");
   const encoderRef = useRef(new TextEncoder());
   const decoderRef = useRef(new TextDecoder());
-  const closedByUserRef = useRef(false);
 
   const sendCtrl = useCallback((jsonText: string): boolean => {
     const ws = relayWsRef.current;
@@ -70,7 +67,6 @@ export function useHeadlessSession({
 
   const connect = useCallback(() => {
     cleanup();
-    closedByUserRef.current = false;
     setStatus("connecting");
     setError("");
 
@@ -144,7 +140,7 @@ export function useHeadlessSession({
         };
 
         ws.onclose = () => {
-          if (relayWsRef.current !== ws || closedByUserRef.current) return;
+          if (relayWsRef.current !== ws) return;
           setStatus("error");
           setError(() => tr("disconnected"));
           cleanup();
@@ -172,23 +168,19 @@ export function useHeadlessSession({
   }, [cleanup, deviceId, initialMode]);
 
   useEffect(() => {
-    if (!enabled) return;
     connect();
-    return () => {
-      closedByUserRef.current = true;
-      cleanup();
-    };
-  }, [enabled, connect, cleanup]);
+    return cleanup;
+  }, [connect, cleanup]);
 
   useEffect(() => {
-    if (!enabled || status !== "connecting") return;
+    if (status !== "connecting") return;
     const timeout = setTimeout(() => {
       cleanup();
       setError(() => tr("hostTimeout"));
       setStatus("error");
     }, 20000);
     return () => clearTimeout(timeout);
-  }, [enabled, status, cleanup]);
+  }, [status, cleanup]);
 
   return {
     status,
@@ -197,9 +189,5 @@ export function useHeadlessSession({
     sendCtrl,
     buffered: () => relayWsRef.current?.bufferedAmount ?? 0,
     reconnect: connect,
-    disconnect: () => {
-      closedByUserRef.current = true;
-      cleanup();
-    },
   };
 }

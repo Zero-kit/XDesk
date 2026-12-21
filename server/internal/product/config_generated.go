@@ -2,7 +2,7 @@
 
 package product
 
-const Version = "0.5.0"
+const Version = "0.5.1"
 const DefaultServerURL = "http://localhost:8080"
 const CaptureBitrateKbps = 8000
 const VirtualResolution = "2560x1440"

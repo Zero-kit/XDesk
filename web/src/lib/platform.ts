@@ -3,6 +3,10 @@ import { DEFAULT_SERVER_URL } from "./product.ts";
 
 export type ClientMode = "desktop" | "web";
 
+export function isMacDesktop(mode: ClientMode): boolean {
+  return mode === "desktop" && /Macintosh|Mac OS X/i.test(navigator.userAgent);
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }

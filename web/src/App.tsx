@@ -1,3 +1,4 @@
+import { openToolWindow } from "./lib/toolWindow";
 import { tr, locale, subscribeLanguage, languageSnapshot } from "./i18n/index.ts";
 import { useSyncExternalStore, useEffect, useRef, useState } from "react";
 import { AppShell, NavTab } from "./components/AppShell";
@@ -386,22 +387,10 @@ export function App() {
     }
   };
 
-  const handleOpenTool = (d: Device, tool: HeadlessMode) => {
-    if (mode === "desktop") {
-      void invokeTauri<boolean>("open_tool_window", {
-        deviceId: d.id,
-        deviceName: d.name,
-        toolMode: tool,
-      }).then((ok) => {
-        if (ok !== true) setActiveToolTarget({ device: d, tool });
-      });
-      return;
-    }
-    const url = `${window.location.origin}/?${tool}=${encodeURIComponent(d.id)}`;
-    const win = window.open(url, "_blank");
-    if (!win) {
-      setActiveToolTarget({ device: d, tool });
-    }
+  const handleOpenTool = (device: Device, tool: HeadlessMode) => {
+    void openToolWindow(mode, device, tool).then((opened) => {
+      if (!opened) setActiveToolTarget({ device, tool });
+    });
   };
 
   if (!authReady) {

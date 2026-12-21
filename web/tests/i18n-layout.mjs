@@ -52,7 +52,7 @@ try {
     ...Object.keys(tabs).map(tab => "pages/" + tab), "pages/LoginPage", "pages/WorkspacePage", "pages/HeadlessPage",
     "components/auth/SetupNetworkStep", "components/host/MacPermissionsCard",
     "components/CommandPalette", "components/TransferTray", "components/headless/FileBrowserPanel",
-    "components/stream/RemoteFileBrowser", "components/stream/StreamHudBar", "components/stream/TouchControlBar",
+    "components/stream/StreamHudBar", "components/stream/TouchControlBar",
   ];
   for (const path of paths) {
     const component = path.split("/").at(-1);

@@ -1,0 +1,34 @@
+package viewer
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+)
+
+// Open a separate desktop-shell window without moving the active stream.
+func (s *Session) openTool(mode string) {
+	if mode != "files" && mode != "terminal" && mode != "workspace" {
+		return
+	}
+	base, token := os.Getenv("XDESK_TAURI_IPC"), os.Getenv("XDESK_TAURI_IPC_TOKEN")
+	if base == "" || token == "" {
+		s.notifyTransientStatus(Localized("请从 XDesk 桌面端打开此工具", "Open this tool from XDesk Desktop"), 3*time.Second)
+		return
+	}
+	body, _ := json.Marshal(map[string]string{"id": s.cfg.DeviceID, "name": s.cfg.DeviceName, "mode": mode})
+	req, err := http.NewRequest(http.MethodPost, base+"/open-tool", strings.NewReader(string(body)))
+	if err != nil {
+		return
+	}
+	req.Header.Set("X-XDesk-IPC-Token", token)
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if err != nil || resp.StatusCode != http.StatusOK {
+		s.notifyTransientStatus(Localized("无法打开工具窗口", "Could not open tool window"), 3*time.Second)
+	}
+}

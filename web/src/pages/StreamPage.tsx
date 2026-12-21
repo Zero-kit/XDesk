@@ -12,7 +12,7 @@ import { dispatchControlMessage } from "../lib/streamControl";
 import { ControllerPreferences, SmartMouseMode } from "../lib/prefs";
 import { getTargetBitrateKbps } from "../lib/streamPresets";
 import { StreamHudBar } from "../components/stream/StreamHudBar";
-import { RemoteFileBrowser } from "../components/stream/RemoteFileBrowser";
+import { openToolWindow } from "../lib/toolWindow";
 import { StreamMetricsOverlay } from "../components/stream/StreamMetricsOverlay";
 import { StreamStageOverlay } from "../components/stream/StreamStageOverlay";
 import { TouchControlBar } from "../components/stream/TouchControlBar";
@@ -22,7 +22,7 @@ import { AbrState, StreamStats, useStreamStatsAndAbr } from "../hooks/useStreamS
 import { useStreamInput } from "../hooks/useStreamInput";
 import { useTouchInput } from "../hooks/useTouchInput";
 import { useMicPassthrough } from "../hooks/useMicPassthrough";
-import { useRemoteFileBrowser } from "../hooks/useRemoteFileBrowser";
+import { useTransfers } from "../hooks/useTransfers";
 import { captureStageScreenshot } from "../lib/streamTransfer";
 import { useStreamChannels } from "../hooks/useStreamChannels";
 import { useStreamClipboard } from "../hooks/useStreamClipboard";
@@ -283,26 +283,12 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     receiveClipboard, sendClipboardImageFile, syncClipboardNow, typeClipboardNow,
   } = useStreamClipboard(clipMode, sendCtrl, showToast);
 
-  const {
-    queue,
-    fsOpen,
-    setFsOpen,
-    fsPath,
-    fsParent,
-    fsEntries,
-    fsError,
-    fsLoading,
-    requestFSList,
-    handleOpenFileBrowser,
-    handleDownloadRemoteFile,
-    handleCreateFolder,
-    handleRenameEntry,
-    handleDeleteEntry,
-    handleUploadToDir,
-    handleFSListPacket,
-    handleFSOpPacket,
-    handleFSFilePacket,
-  } = useRemoteFileBrowser({ sendCtrl, showToast, buffered });
+  const queue = useTransfers({ sendCtrl, buffered });
+  const handleOpenFileBrowser = () => {
+    void openToolWindow(mode, device, "files").then((opened) => {
+      if (!opened) showToast(tr(mode === "desktop" ? "toolWindowFailed" : "allowPopups"));
+    });
+  };
   useEffect(()=>{ if (connState !== "connected") queue.reset(); },[connState,queue]);
 
   useEffect(() => {
@@ -404,9 +390,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       receiveClipboard,
       showToast,
       applyPointerLock,
-      onFSList: handleFSListPacket,
-      onFSFilePacket: handleFSFilePacket,
-      onFSOpResult: handleFSOpPacket,
+      onTransferPacket: (pkt) => queue.receive(pkt),
     });
 
   const {
@@ -696,22 +680,6 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
           onClose={() => setTouchBarOpen(false)}
         />
       )}
-      <RemoteFileBrowser
-        open={fsOpen}
-        deviceOs={device.os}
-        currentPath={fsPath}
-        parentPath={fsParent}
-        entries={fsEntries}
-        error={fsError}
-        loading={fsLoading}
-        onClose={() => setFsOpen(false)}
-        onNavigate={requestFSList}
-        onDownload={handleDownloadRemoteFile}
-        onUploadToDir={handleUploadToDir}
-        onCreateFolder={handleCreateFolder}
-        onRename={handleRenameEntry}
-        onDelete={handleDeleteEntry}
-      />
       <ConfirmDialog
         open={pendingPowerAction !== null}
         title={pendingPowerAction === "shutdown" ? tr("shutDownRemoteDevice") : tr("restartRemoteDevice")}

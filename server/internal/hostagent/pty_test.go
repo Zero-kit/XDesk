@@ -15,6 +15,31 @@ func TestLocalPTYBasicIOAndResize(t *testing.T) {
 	}
 	defer func() { _ = h.Close(); h.Wait() }()
 
+	checkShellIO(t, h)
+}
+
+func TestClosingOneTerminalKeepsOtherShellAlive(t *testing.T) {
+	first, err := startLocalPTY(80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := startLocalPTY(80, 24)
+	if err != nil {
+		_ = first.Close()
+		first.Wait()
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Close(); second.Wait() }()
+	// Separate tool connections can use the same PTY id.
+	a := &peerSession{ptys: map[string]*ptySession{"term_0": {handle: first, done: make(chan struct{})}}}
+	b := &peerSession{ptys: map[string]*ptySession{"term_0": {handle: second, done: make(chan struct{})}}}
+	a.closeAllPTYs()
+	first.Wait()
+	checkShellIO(t, b.ptys["term_0"].handle)
+}
+
+func checkShellIO(t *testing.T, h ptyHandle) {
+	t.Helper()
 	if err := h.Resize(100, 30); err != nil {
 		t.Fatalf("Resize failed: %v", err)
 	}

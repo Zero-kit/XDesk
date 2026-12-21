@@ -2,7 +2,7 @@ import { AccountFeedback, type AccountMessage } from "../components/account/Acco
 import { tr, locale } from "../i18n/index.ts";
 import { type DesktopInfo, sessionActivity, sessionIdentity } from "../lib/sessionDisplay";
 import React, { useEffect, useState } from "react";
-import { LogOut, Trash2 } from "lucide-react";
+import { ChevronRight, LogOut, Trash2 } from "lucide-react";
 import { AdminServerSection } from "../components/account/AdminServerSection";
 import { Button, Card, Input } from "../components/ui";
 import { changePassword, deleteSession, fetchSessions, SessionInfo, User } from "../lib/api";
@@ -165,9 +165,10 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
                       </span>
                     )}
                   </div>
-                  <details className="mt-1 text-xs text-light-muted-text dark:text-dark-muted-text">
-                    <summary className="cursor-pointer select-none [overflow-wrap:anywhere]">
-                      {client && `${client} · `}{sessionActivity(s.last_seen_at, now)}
+                  <details className="group mt-1 text-xs text-light-muted-text dark:text-dark-muted-text">
+                    <summary className="flex cursor-pointer select-none list-none items-center gap-1 [&::-webkit-details-marker]:hidden">
+                      <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90" />
+                      <span className="[overflow-wrap:anywhere]">{client && `${client} · `}{sessionActivity(s.last_seen_at, now)}</span>
                     </summary>
                     <p className="mt-1 break-all select-text">{s.user_agent}</p>
                     {!!s.last_seen_at && <p>{tr("lastSeen")} {new Date(s.last_seen_at * 1000).toLocaleString(locale())}</p>}

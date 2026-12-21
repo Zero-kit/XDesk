@@ -3,6 +3,8 @@ package stream
 import (
 	"encoding/binary"
 	"math"
+
+	"xdesk/server/internal/product"
 )
 
 // Compact binary input frame types (< 0x20 so they never collide with '{' JSON frames).
@@ -13,7 +15,8 @@ const (
 	InputBinGamepad    byte = 0x13 // [0x13][idx:u8][btn:u16 BE][lt:u8][rt:u8][lx:i16 BE][ly:i16 BE][rx:i16 BE][ry:i16 BE]
 
 	// Single source of truth for file transfer size limit across hostagent and viewer.
-	MaxTransferFileMB    = 512
+	MaxTransferFileMB    = product.MaxTransferFileMB
+	FileChunkBytes       = product.FileChunkBytes
 	MaxTransferFileBytes = MaxTransferFileMB * 1024 * 1024
 )
 
@@ -62,7 +65,7 @@ func EncodeMouseWheel(dx, dy int) [5]byte {
 }
 
 // DecodeBinaryInput parses a 5-byte compact binary input packet.
-// Returns ok=false for legacy JSON packets (which start with '{').
+// Returns ok=false for JSON control packets and other frame types.
 func DecodeBinaryInput(raw []byte) (kind byte, a, b int, nx, ny float64, ok bool) {
 	if len(raw) != 5 {
 		return 0, 0, 0, 0, 0, false

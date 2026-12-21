@@ -2,7 +2,8 @@ import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 import { tr } from "../i18n/index.ts";
 import type { TransferPacket } from "./fileProtocol";
-import { MAX_TRANSFER_FILE_BYTES } from "./streamTransfer.ts";
+import { FILE_CHUNK_BYTES as CHUNK, MAX_TRANSFER_FILE_MB } from "./product.ts";
+import { MAX_TRANSFER_FILE_BYTES } from "./fileProtocol.ts";
 
 export type UploadFile = Pick<File, "name" | "size"> & {
   slice(start: number, end: number): { arrayBuffer(): Promise<ArrayBuffer> };
@@ -21,7 +22,6 @@ export type Task = {
 };
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const MiB = 1024 ** 2;
-const CHUNK = 32768;
 export const FILE_READ_BYTES = 12 * CHUNK;
 
 export class Transfers {
@@ -191,7 +191,7 @@ export class Transfers {
   }
   private async upload(t: Task, file: UploadFile, dir?: string) {
     const size = file.size;
-    if (!size || size > MAX_TRANSFER_FILE_BYTES) return this.finish(t, "failed", tr("invalidFileSize"));
+    if (!size || size > MAX_TRANSFER_FILE_BYTES) return this.finish(t, "failed", tr("invalidFileSize", MAX_TRANSFER_FILE_MB));
     const hash = sha256.create();
     for (let pos = 0; pos < size; pos += FILE_READ_BYTES) {
       const end = Math.min(size, pos + FILE_READ_BYTES);

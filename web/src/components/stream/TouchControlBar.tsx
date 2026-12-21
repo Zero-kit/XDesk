@@ -1,3 +1,4 @@
+import { isMacOs } from "../../lib/deviceOs";
 import { tr } from "../../i18n/index.ts";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -53,7 +54,7 @@ export function TouchControlBar({
   const latchedRef = useRef<number[]>([]);
   latchedRef.current = latched;
 
-  const remoteIsMac = /mac|darwin/i.test(deviceOs || "");
+  const remoteIsMac = isMacOs(deviceOs);
   const modifiers = [
     { label: "Ctrl", vk: 0x11 },
     { label: remoteIsMac ? "Opt" : "Alt", vk: 0x12 },

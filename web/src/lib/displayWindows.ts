@@ -24,6 +24,12 @@ interface StreamOptions {
   screenIndex?: number;
 }
 
+export function streamDeviceId(): string | null {
+  if (typeof window === "undefined") return null;
+  const desktop = window as Window & { __XDESK_STREAM_DEVICE_ID__?: string };
+  return new URLSearchParams(window.location.search).get("stream") || desktop.__XDESK_STREAM_DEVICE_ID__?.trim() || null;
+}
+
 export function streamOptions(): StreamOptions {
   const injected = (window as Window & { __XDESK_STREAM_OPTIONS__?: StreamOptions }).__XDESK_STREAM_OPTIONS__;
   if (injected) return injected;

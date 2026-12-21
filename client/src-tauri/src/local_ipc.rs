@@ -161,18 +161,17 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
             struct Tool {
                 id: String,
                 name: String,
-                mode: String,
+                mode: crate::tool_window::ToolMode,
             }
             let Ok(req) = serde_json::from_slice::<Tool>(&body) else {
                 write_response(&mut stream, "400 Bad Request", "{}");
                 return;
             };
-            if req.id.is_empty() || !matches!(req.mode.as_str(), "files" | "terminal" | "workspace")
-            {
+            if req.id.is_empty() {
                 write_response(&mut stream, "400 Bad Request", "{}");
                 return;
             }
-            match tauri::async_runtime::block_on(crate::open_tool_window(
+            match tauri::async_runtime::block_on(crate::tool_window::open_tool_window(
                 app.clone(),
                 req.id,
                 req.name,

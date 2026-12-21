@@ -33,7 +33,10 @@ test("documented controller entries cover every platform", () => {
   const win = read(viewer + "ui_windows_bar.go");
   const mac = read(viewer + "ui_darwin.m");
   const linux = read(viewer + "ui_linux.go");
-  const shell = read("client/src-tauri/src/local_ipc.rs");
+  const ipc = read("client/src-tauri/src/local_ipc.rs");
+  assert(ipc.includes("mode: crate::tool_window::ToolMode"));
+  assert(ipc.includes("crate::tool_window::open_tool_window("));
+  const shell = read("client/src-tauri/src/tool_window.rs");
   const card = read("web/src/components/devices/DeviceCard.tsx");
   for (const [mode, label, key] of [
     ["files", "独立文件管理", 4],

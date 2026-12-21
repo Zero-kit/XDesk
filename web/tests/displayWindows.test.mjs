@@ -17,3 +17,12 @@ test("display windows preserve device ID and never reopen the launcher", () => {
   window.__XDESK_STREAM_OPTIONS__ = {display: 37};
   assert.deepEqual(streamOptions(), {display:37});
 });
+
+test("stream windows accept the same device ID through web and desktop launchers", async () => {
+  const { streamDeviceId } = await import("../src/lib/displayWindows.ts");
+  globalThis.window = { location: { search: "?stream=a%2Fb" } };
+  assert.equal(streamDeviceId(), "a/b");
+  window.location.search = "";
+  window.__XDESK_STREAM_DEVICE_ID__ = "a/b";
+  assert.equal(streamDeviceId(), "a/b");
+});

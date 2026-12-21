@@ -1,7 +1,8 @@
 import { Dispatch, MouseEvent as ReactMouseEvent, MutableRefObject, SetStateAction, useEffect, useRef, WheelEvent as ReactWheelEvent } from "react";
 import { encodeGamepad, encodeMouseAbs, encodeMouseRel, encodeMouseWheel } from "../lib/inputBinary";
 import { domCodeToWindowsVK } from "../lib/keycodes";
-import { ClientMode, invokeTauri } from "../lib/platform";
+import { shouldSwapCmdCtrl } from "../lib/deviceOs";
+import { isApplePlatform, ClientMode, invokeTauri } from "../lib/platform";
 import { ControllerPreferences, SmartMouseMode } from "../lib/prefs";
 import { VideoWatch } from "../lib/videoWatch";
 
@@ -170,14 +171,7 @@ export function useStreamInput({
         setNeedsLockGesture(false);
       }
     };
-    const localIsMac = /mac/i.test(navigator.userAgent);
-    const remoteIsMac = /mac|darwin/i.test(deviceOs || "");
-    const swapCmdCtrl =
-      prefs.cmdCtrlSwap === "on"
-        ? true
-        : prefs.cmdCtrlSwap === "off"
-          ? false
-          : localIsMac !== remoteIsMac;
+    const swapCmdCtrl = shouldSwapCmdCtrl(prefs.cmdCtrlSwap, isApplePlatform(), deviceOs);
     let pastePending = false;
     const deferredReleases: string[] = [];
     let pasted = false;

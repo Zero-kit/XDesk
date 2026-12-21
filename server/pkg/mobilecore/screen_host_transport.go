@@ -3,10 +3,8 @@ package mobilecore
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -16,6 +14,7 @@ import (
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 	"github.com/quic-go/quic-go"
+	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
 )
@@ -42,15 +41,7 @@ func (h *ScreenHost) handleQUICOffer(rootCtx context.Context, env hostEnvelope) 
 	if err != nil {
 		return
 	}
-	var stunURLs []string
-	for _, srv := range h.getICEServers() {
-		for _, u := range srv.URLs {
-			if strings.HasPrefix(strings.ToLower(u), "stun:") {
-				stunURLs = append(stunURLs, u)
-			}
-		}
-	}
-	endpoints := qstream.DiscoverEndpoints(udpConn, stunURLs)
+	endpoints := qstream.DiscoverEndpoints(udpConn, iceconfig.STUNAddresses(h.getICEServers()))
 
 	tr := &quic.Transport{Conn: udpConn}
 	ln, err := tr.Listen(qstream.ServerTLSConfig(cert), qstream.QUICConfig())
@@ -286,9 +277,7 @@ func (h *ScreenHost) handleRemoteICE(env hostEnvelope) {
 }
 
 func (h *ScreenHost) handleRelayRequest(rootCtx context.Context, env hostEnvelope) {
-	wsBase := strings.Replace(h.cfg.ServerURL, "https://", "wss://", 1)
-	wsBase = strings.Replace(wsBase, "http://", "ws://", 1)
-	relayURL := fmt.Sprintf("%s/ws/relay?session_id=%s&role=host", wsBase, url.QueryEscape(env.SessionID))
+	relayURL := stream.RelayURL(h.cfg.ServerURL, env.SessionID, "host")
 	hdr := http.Header{"Authorization": {"Bearer " + h.cfg.Token}}
 
 	conn, _, err := websocket.DefaultDialer.DialContext(rootCtx, relayURL, hdr)

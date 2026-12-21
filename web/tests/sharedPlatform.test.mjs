@@ -1,0 +1,47 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { shouldSwapCmdCtrl } from "../src/lib/deviceOs.ts";
+import { localPlatform, primaryShortcut } from "../src/lib/platform.ts";
+import { toolWindowTarget } from "../src/lib/toolWindow.ts";
+
+test("local shortcuts and automatic remote modifier mapping", () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  try {
+    for (const [platform, os, key] of [
+      ["MacIntel", "macos", "⌘⇧H"],
+      ["Win32", "windows", "Ctrl+Shift+H"],
+      ["Linux x86_64", "linux", "Ctrl+Shift+H"],
+    ]) {
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: { platform } });
+      assert.equal(localPlatform(), os);
+      assert.equal(primaryShortcut("H", true), key);
+      for (const remote of ["macOS", "darwin", "windows", "linux"]) {
+        const apple = os === "macos";
+        assert.equal(shouldSwapCmdCtrl("auto", apple, remote), apple !== ["darwin", "macOS"].includes(remote));
+        assert.equal(shouldSwapCmdCtrl("on", apple, remote), true);
+        assert.equal(shouldSwapCmdCtrl("off", apple, remote), false);
+      }
+    }
+  } finally {
+    if (original) Object.defineProperty(globalThis, "navigator", original);
+    else delete globalThis.navigator;
+  }
+});
+
+test("desktop and web route the same tools and reject unknown names", () => {
+  try {
+    for (const tool of ["workspace", "terminal", "files"]) {
+      globalThis.window = { location: { search: "?" + tool + "=pc%2F1" } };
+      const expected = { deviceId: "pc/1", tool };
+      assert.deepEqual(toolWindowTarget(), expected);
+      window.location.search = "";
+      window.__XDESK_TOOL_MODE__ = tool;
+      window.__XDESK_TOOL_DEVICE_ID__ = "pc/1";
+      assert.deepEqual(toolWindowTarget(), expected);
+    }
+    window.__XDESK_TOOL_MODE__ = "unknown";
+    assert.equal(toolWindowTarget(), null);
+  } finally {
+    delete globalThis.window;
+  }
+});

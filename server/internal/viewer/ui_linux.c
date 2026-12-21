@@ -522,7 +522,7 @@ static SDL_SystemCursor sdl_cursor_for_shape(const char *shape) {
     return SDL_SYSTEM_CURSOR_ARROW;
 }
 
-static void refresh_window_title(SDL_Window *win) {
+static void refresh_window_title(SDL_Window *win, const char *hint) {
     char buf[768];
     pthread_mutex_lock(&g_state.mu);
     const char *base = g_state.base_title[0] ? g_state.base_title : "XDesk";
@@ -534,6 +534,8 @@ static void refresh_window_title(SDL_Window *win) {
         snprintf(buf, sizeof(buf), "%s [%s] — %s", base, g_state.display_name, g_state.status_text);
     } else if (g_state.status_text[0]) {
         snprintf(buf, sizeof(buf), "%s — %s", base, g_state.status_text);
+    } else if (hint) {
+        snprintf(buf, sizeof(buf), "%s — %s", base, hint);
     } else if (g_state.display_name[0] && g_state.stats_text[0]) {
         snprintf(buf, sizeof(buf), "%s [%s] — %s%s", base, g_state.display_name, g_state.stats_text, res_buf);
     } else if (g_state.stats_text[0]) {
@@ -650,7 +652,7 @@ void xdesk_linux_gamepad_rumble(int index, uint8_t large, uint8_t small) {
     pthread_mutex_unlock(&g_state.mu);
 }
 
-void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode) {
+void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode, const char *tools_hint, const char *controls_hint) {
     memset(&g_state, 0, sizeof(g_state));
     pthread_mutex_init(&g_state.mu, NULL);
     pthread_mutex_init(&g_state.q_mu, NULL);
@@ -755,12 +757,18 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     int needs_redraw = 0;
     XDeskPanelMotion metrics_motion = {0};
     int metrics_visible = 0;
+    // One pass after the first presentation. Connection messages always take priority.
+    const char *hints[] = {tools_hint, controls_hint, NULL};
+    int hint_index = tools_hint ? 0 : 1;
+    int presented = 0;
+    uint32_t hint_elapsed = 0, last_tick = 0;
     const int reduce_motion = SDL_GetHintBoolean("XDESK_REDUCE_MOTION", SDL_FALSE);
 
     while (1) {
         pthread_mutex_lock(&g_state.mu);
         int run = g_state.running;
         int dirty_title = g_state.title_dirty;
+        int has_status = g_state.status_text[0] != 0;
         int dirty_clip = g_state.has_pending_clip;
         int dirty_cursor = g_state.cursor_dirty;
         int dirty_cursor_img = g_state.cursor_img_dirty;
@@ -799,7 +807,19 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             free(c_rgba);
             break;
         }
-        if (dirty_title) refresh_window_title(win);
+        if (presented && hints[hint_index]) {
+            uint32_t tick = SDL_GetTicks();
+            if (!has_status && !g_state.fullscreen && !(SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED)) {
+                hint_elapsed += tick - last_tick;
+                if (hint_elapsed >= 6000) {
+                    ++hint_index;
+                    hint_elapsed = 0;
+                    dirty_title = 1;
+                }
+            }
+            last_tick = tick;
+        }
+        if (dirty_title) refresh_window_title(win, presented ? hints[hint_index] : NULL);
         if (dirty_clip && g_state.clipboard_enabled) {
             SDL_SetClipboardText(clip_buf);
         }
@@ -1093,6 +1113,11 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             SDL_RenderPresent(ren);
             if (has_frame) {
                 xdeskLinuxPresented();
+                if (!presented) {
+                    presented = 1;
+                    last_tick = SDL_GetTicks();
+                    refresh_window_title(win, hints[hint_index]);
+                }
             }
         } else {
             SDL_Delay(2);

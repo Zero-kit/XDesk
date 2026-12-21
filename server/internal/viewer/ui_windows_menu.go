@@ -281,6 +281,13 @@ func showShadcnWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) 
 	menuW := sc(244)
 	if English() {
 		menuW = sc(292)
+	} else {
+		for _, item := range items {
+			if item.Hint != "" {
+				menuW = sc(256)
+				break
+			}
+		}
 	}
 
 	y := pad

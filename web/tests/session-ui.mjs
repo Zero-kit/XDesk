@@ -121,6 +121,10 @@ try {
   await checkDeviceActions("File manager", "Remote terminal");
   assert.match(await page.locator(".device-heading").innerText(), /macOS/);
   await page.getByRole("button", { name: "ALL", exact: true }).click();
+  const online = page.getByRole("button",{name:"Online only"});
+  await online.click();
+  assert.equal(await online.getAttribute("aria-pressed"),"true");
+  await online.click();
   const editMeta = async () => {
     await page.locator("article [data-device-menu] button").first().click();
     await page.getByText("Group & notes", { exact: true }).click();
@@ -141,7 +145,15 @@ try {
   assert.equal((await page.locator(".audit-row details").innerText()).split("Audit test detail").length, 2);
   assert.equal((await page.getByLabel("Filter by device").boundingBox()).height, 28);
   assert.ok((await page.getByRole("button", { name: "Load more" }).boundingBox()).width < 200);
-  console.log("Device actions, grouping, palette, audit log, languages and session summaries passed.");
+  await page.getByPlaceholder("Search devices, IPs or details…").fill("no-such-event");
+  await page.getByText(/No matches in the 1 loaded records/).waitFor();
+  // Check the production import graph, including routes opened directly in new windows.
+  for (const tool of ["files", "workspace", "terminal", "stream"]) {
+    await page.goto(`http://localhost/?${tool}=work`);
+    const selector = tool === "stream" ? "video, canvas" : tool === "terminal" ? "main section [data-tip-truncate]" : "header + main";
+    await page.locator(selector).first().waitFor({ state: "attached" });
+  }
+  console.log("Device actions, grouping, palette, audit log, languages, sessions and lazy routes passed.");
 } finally {
   await browser.close();
 }

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
-import { FolderOpen, HardDrive, Monitor } from "lucide-react";
+import { Download, FileText, FolderOpen, HardDrive, House, Monitor } from "lucide-react";
 import { tr } from "../../i18n";
 import type { useRemoteFileBrowser } from "../../hooks/useRemoteFileBrowser";
-import { canChooseFolder, chooseFolder, type LocalFolder, type LocalItem } from "../../lib/localFiles";
+import { canChooseFolder, chooseFolder, browseFolder, type LocalFolder, type LocalItem } from "../../lib/localFiles";
 import { isTauriRuntime } from "../../lib/platform";
 import type { FileEntry } from "../../lib/fileProtocol";
 import { Button } from "../ui";
@@ -19,6 +19,13 @@ interface ManagerProps {
 type Pane = "local" | "remote";
 type Drag = { side: "local"; item: LocalItem } | { side: "remote"; entry: FileEntry };
 
+const shortcuts = [
+  ["home", "home", House],
+  ["desktop", "localDesktop", Monitor],
+  ["downloads", "localDownloads", Download],
+  ["documents", "localDocuments", FileText],
+] as const;
+
 const heading =
   "flex items-center gap-2 px-3 h-9 shrink-0 border-b border-light-border dark:border-dark-border text-[13px] font-semibold";
 const muted = "text-light-muted-text dark:text-dark-muted-text";
@@ -31,7 +38,24 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
   activeFolder.current = local;
   const [items, setItems] = useState<LocalItem[]>([]);
   const [packing, setPacking] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(isTauriRuntime);
+  const initial = useRef<Promise<LocalFolder>>();
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    initial.current ??= browseFolder("home");
+    initial.current.then(
+      (folder) => {
+        if (!cancelled) setFolders([folder]);
+      },
+      () => {
+        if (!cancelled) setBusy(false);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [localError, setLocalError] = useState(false);
   const [revision, setRevision] = useState(0);
   const [highlight, setHighlight] = useState<Pane>();
@@ -73,10 +97,10 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
     };
   }, [local, revision]);
 
-  const selectFolder = async () => {
+  const selectFolder = async (open = chooseFolder) => {
     setBusy(true);
     try {
-      const picked = await chooseFolder();
+      const picked = await open();
       if (picked) setFolders([picked]);
       return picked;
     } catch (e) {
@@ -86,8 +110,14 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
     }
   };
 
+  const locked = busy || transferring || packing;
+  const jump = (target: string) => {
+    if (!locked) void selectFolder(() => browseFolder(target));
+  };
+
   const openLocal = async (item: LocalItem) => {
-    if (!local || !item.is_dir) return;
+    if (!local || !item.is_dir || busy) return;
+    if (local.drives) return jump(item.name);
     try {
       const child = await local.child(item.name);
       setFolders([...folders, child]);
@@ -97,7 +127,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
   };
 
   const upload = async (item: LocalItem) => {
-    if (!canUpload) return;
+    if (!canUpload || local?.drives) return;
     try {
       if (item.is_dir) setPacking(true);
       const file =
@@ -125,7 +155,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
   };
 
   const download = async (entry: FileEntry) => {
-    if (!connected || fs.fsLoading || busy) return;
+    if (!connected || fs.fsLoading || busy || local?.drives) return;
     if (!local && !isTauriRuntime()) return fs.handleDownloadRemoteFile(entry);
     const target = local ?? (await selectFolder());
     if (!target) return;
@@ -146,7 +176,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
   function dropZone(side: Pane) {
     const accepts = (event: DragEvent) =>
       side === "local"
-        ? connected && !busy && !!local && drag.current?.side === "remote"
+        ? connected && !busy && !!local && !local.drives && drag.current?.side === "remote"
         : canUpload && (drag.current?.side === "local" || event.dataTransfer.types.includes("Files"));
     return {
       onDragOver(event: DragEvent) {
@@ -175,7 +205,11 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
 
   const hasLocalView = !!local || items.length > 0;
   const choose = () => (folderMode ? void selectFolder() : picker.current?.click());
-  const chooseLabel = folderMode ? tr(local ? "switchFolder" : "selectLocalFolder") : tr("selectLocalFiles");
+  const chooseLabel = isTauriRuntime()
+    ? tr("browseFolder")
+    : folderMode
+      ? tr(local ? "switchFolder" : "selectLocalFolder")
+      : tr("selectLocalFiles");
   const path = local?.path || tr("browserDownloads");
   return (
     <div
@@ -205,12 +239,30 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
               e.target.value = "";
             }}
           />
+          {isTauriRuntime() && (
+            <div className="ml-auto flex items-center gap-0.5">
+              {shortcuts.map(([target, key, Icon]) => (
+                <Button
+                  key={target}
+                  size="xs"
+                  variant="ghost"
+                  className="px-1.5"
+                  disabled={locked}
+                  aria-label={tr(key)}
+                  data-tip={tr(key)}
+                  onClick={() => jump(target)}
+                >
+                  <Icon className="size-3.5" />
+                </Button>
+              ))}
+            </div>
+          )}
           {hasLocalView && (
             <Button
               variant="ghost"
               size="xs"
-              className="ml-auto"
-              disabled={busy || transferring || packing}
+              className={isTauriRuntime() ? "px-1" : "ml-auto"}
+              disabled={locked}
               onClick={choose}
             >
               <FolderOpen className="size-3.5" />
@@ -224,13 +276,15 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
             connected
             loading={busy}
             error={localError ? tr("localFolderFailed") : ""}
-            canTransfer={canUpload && !busy}
-            canEdit={!!local?.action && !packing && !transferring}
+            canTransfer={canUpload && !busy && !local?.drives}
+            canEdit={!!local?.action && !busy && !packing && !transferring}
             currentPath={path}
-            parentPath={folders.at(-2)?.path ?? ""}
+            parentPath={folders.at(-2)?.path ?? (!locked ? local?.parent : "") ?? ""}
+            onEditPath={isTauriRuntime() && !locked ? jump : undefined}
             entries={items.map((item, i) => ({ ...item, path: local ? path + "/" + item.name : String(i) }))}
             onNavigate={(target) => {
               if (target === path) setRevision((v) => v + 1);
+              else if (target === local?.parent) jump(target);
               else if (target === folders.at(-2)?.path) setFolders(folders.slice(0, -1));
               else {
                 const item = items.find((item) => path + "/" + item.name === target);
@@ -246,6 +300,10 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
             onDelete={(entry) => void localAction("delete", entry.name)}
             onReveal={local?.action ? (entry) => void localAction("reveal", entry.name) : undefined}
           />
+        ) : busy ? (
+          <div role="status" className={`m-auto text-xs ${muted}`}>
+            {tr("loadingDirectory")}
+          </div>
         ) : (
           <div className={`flex flex-1 min-h-0 flex-col justify-center items-center px-5 gap-3 text-center ${muted}`}>
             <FolderOpen className="size-8 max-sm:hidden" strokeWidth={1.4} />
@@ -263,7 +321,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
           {tr("remotePane")}
         </div>
         <FileBrowserPanel
-          canTransfer={!busy && !fs.fsLoading}
+          canTransfer={!busy && !fs.fsLoading && !local?.drives}
           connected={connected}
           currentPath={fs.fsPath}
           parentPath={fs.fsParent}
@@ -274,6 +332,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
           onDragEntry={(entry) => {
             drag.current = entry ? { side: "remote", entry } : null;
           }}
+          onEditPath={fs.requestFSList}
           onNavigate={fs.requestFSList}
           onTransfer={download}
           onUploadToDir={fs.handleUploadToDir}

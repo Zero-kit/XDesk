@@ -70,7 +70,13 @@ try {
     await add.waitFor();
     assert.ok(await add.evaluate(el => el.getBoundingClientRect().right <= innerWidth));
     await add.click();
-    await page.getByText(/Service changes pending/).waitFor();
+    const warning = page.getByText(/Service changes pending/);
+    await warning.waitFor();
+    await page.evaluate(() => document.querySelector(".settings-page").scrollIntoView());
+    const bar = await warning.locator("..").boundingBox();
+    assert.ok(bar.y >= 0 && bar.y + bar.height <= 740 && bar.x + bar.width <= 320);
+    await page.getByRole("button", { name: "Discard changes" }).click();
+    await warning.waitFor({state:"detached"});
     await page.close();
   }
   console.log("Desktop settings, touch refresh and launcher interactions passed.");

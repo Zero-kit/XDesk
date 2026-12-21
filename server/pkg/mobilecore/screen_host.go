@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -340,9 +339,7 @@ func (h *ScreenHost) run(ctx context.Context) {
 
 func (h *ScreenHost) runWSLoop(ctx context.Context) error {
 	h.fetchICE(ctx)
-	wsURL := strings.Replace(h.cfg.ServerURL, "https://", "wss://", 1)
-	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
-	wsURL += fmt.Sprintf("/ws?role=host&device_id=%s", url.QueryEscape(h.cfg.DeviceID))
+	wsURL := stream.HostSignalURL(h.cfg.ServerURL, h.cfg.DeviceID)
 	hdr := http.Header{"Authorization": {"Bearer " + h.cfg.Token}}
 
 	conn, _, err := websocket.DefaultDialer.DialContext(ctx, wsURL, hdr)

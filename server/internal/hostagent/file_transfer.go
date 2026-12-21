@@ -19,7 +19,7 @@ import (
 
 const (
 	maxTransferFileBytes = stream.MaxTransferFileBytes
-	transferChunkAlign   = 32 * 1024
+	fsChunkBytes         = stream.FileChunkBytes
 )
 
 type fileReceiver struct {
@@ -170,7 +170,7 @@ func (fr *fileReceiver) probe(name, targetDir string, size int64, sha256Hex stri
 	if err != nil || st.IsDir() || st.Size() <= 0 || st.Size() >= size {
 		return 0
 	}
-	return (st.Size() / transferChunkAlign) * transferChunkAlign
+	return (st.Size() / fsChunkBytes) * fsChunkBytes
 }
 
 func (fr *fileReceiver) start(id, name, targetDir string, size int64, chunks int, offset int64, sha256Hex string) error {

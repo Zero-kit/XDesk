@@ -1,3 +1,4 @@
+import type { HeadlessMode } from "../lib/toolWindow";
 import { isMobileOs } from "../lib/deviceOs";
 import { tr } from "../i18n/index.ts";
 import { useEffect, useMemo, useState } from "react";
@@ -16,7 +17,7 @@ interface DevicesPageProps {
   serverVersion?: string;
   onRefresh: () => Promise<void>;
   onConnect: (device: Device) => void;
-  onOpenTool: (device: Device, tool: "files" | "terminal" | "workspace") => void;
+  onOpenTool: (device: Device, tool: HeadlessMode) => void;
 }
 
 export function DevicesPage({
@@ -54,9 +55,10 @@ export function DevicesPage({
     if (activeGroup !== selectedGroup) setSelectedGroup(null);
   }, [activeGroup, selectedGroup]);
 
+  const [onlineOnly, setOnlineOnly] = useState(false);
   const sortedDevices = useMemo(() => {
-    const filtered = activeGroup === null ? devices : devices.filter((d) => d.group_name?.trim() === activeGroup);
-    return [...filtered].sort((a, b) => {
+    const filtered = devices.filter((d) => (!onlineOnly || d.online) && (activeGroup === null || d.group_name?.trim() === activeGroup));
+    return filtered.sort((a, b) => {
       if (localDeviceId) {
         if (a.id === localDeviceId && b.id !== localDeviceId) return -1;
         if (b.id === localDeviceId && a.id !== localDeviceId) return 1;
@@ -66,7 +68,7 @@ export function DevicesPage({
       }
       return a.id.localeCompare(b.id);
     });
-  }, [devices, localDeviceId, activeGroup]);
+  }, [devices, localDeviceId, activeGroup, onlineOnly]);
 
   const { previews, refreshingPreviewId, loadPreview, registerCardEl } = useDevicePreviews(
     sortedDevices,
@@ -216,6 +218,14 @@ export function DevicesPage({
         <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-light-muted-text dark:text-dark-muted-text">
           <div className="flex flex-wrap items-center gap-2">
             <span className="tabular-nums">{tr("deviceCounts", devices.length, onlineCount)}</span>
+            <button
+              type="button"
+              aria-pressed={onlineOnly}
+              onClick={() => setOnlineOnly((v) => !v)}
+              className="rounded-full border border-light-border dark:border-dark-border px-2 py-0.5 text-[11px] hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle aria-pressed:bg-online/10 aria-pressed:text-emerald-text dark:aria-pressed:text-online"
+            >
+              {tr("onlineOnly")}
+            </button>
             {groups.length > 0 && (
               <div className="flex flex-wrap items-center gap-1 ml-2">
                 <button
@@ -268,6 +278,8 @@ export function DevicesPage({
             {tr("noDevicesHelp")}
           </p>
         </div>
+      ) : sortedDevices.length === 0 ? (
+        <p role="status" className="secondary-text text-center py-10">{tr("noMatchingDevices")}</p>
       ) : (
         <div className="device-grid grid gap-4 items-stretch">
           {sortedDevices.map((d, idx) => (

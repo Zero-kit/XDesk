@@ -1,40 +1,29 @@
 #!/usr/bin/env bash
-# Syncs all desktop/viewer icon assets from a single source:
-#   - Desktop master PNG: client/src-tauri/icons/icon.png (1024x1024 recommended)
-#   - Optional: pass --from-svg to rasterize web/public/favicon.svg -> icon.png first
-#
-# Derived outputs:
-#   - client/src-tauri/icons/32x32.png
-#   - client/src-tauri/icons/128x128.png
-#   - client/src-tauri/icons/icon.ico   (16, 32, 48, 64, 128, 256 multi-size PNG-ICO)
-#   - client/src-tauri/icons/icon.icns  (16..1024 multi-size macOS ICNS)
-#   - server/internal/viewer/icon_32.png (Linux viewer embedded icon)
+# Regenerate on artwork changes only. Builds check committed outputs without Pillow.
 set -euo pipefail
-
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+ROOT_DIR="$PWD"
 ICON_DIR="$ROOT_DIR/client/src-tauri/icons"
 ICON_SRC="$ICON_DIR/icon.png"
-SVG_SRC="$ROOT_DIR/web/public/favicon.svg"
+MANIFEST=config/icons.sha256
 
-if [[ "${1:-}" == "--from-svg" ]]; then
-  if [[ ! -f "$SVG_SRC" ]]; then
-    echo "Missing SVG source: $SVG_SRC" >&2
-    exit 1
-  fi
-  if command -v rsvg-convert >/dev/null 2>&1; then
-    echo "==> Rasterizing $SVG_SRC -> $ICON_SRC (1024x1024 via rsvg-convert)..."
-    rsvg-convert -w 1024 -h 1024 "$SVG_SRC" -o "$ICON_SRC"
-  elif command -v qlmanage >/dev/null 2>&1; then
-    TMP_QL="$(mktemp -d)"
-    qlmanage -t -s 1024 -o "$TMP_QL" "$SVG_SRC" >/dev/null 2>&1
-    cp "$TMP_QL/$(basename "$SVG_SRC").png" "$ICON_SRC"
-    rm -rf "$TMP_QL"
-    echo "==> Rasterized $SVG_SRC -> $ICON_SRC (1024x1024 via qlmanage)"
-  else
-    echo "Neither rsvg-convert nor qlmanage found; update $ICON_SRC manually." >&2
-    exit 1
-  fi
-fi
+icon_hashes() {
+  shasum -a 256 client/src-tauri/icons/{icon.png,32x32.png,128x128.png,icon.ico,icon.icns} \
+    web/public/favicon.png server/internal/viewer/icon_32.png \
+    mobile/android/app/src/main/res/drawable-nodpi/ic_launcher_foreground_img.png \
+    mobile/android/app/src/main/res/mipmap-{m,h,xh,xxh,xxxh}dpi/ic_launcher{,_round}.png
+}
+
+case "${1:-}" in
+  --check)
+    icon_hashes | diff -u "$MANIFEST" - || {
+      echo "Icon assets changed. Run bash scripts/sync-icons.sh from the master PNG." >&2
+      exit 1
+    }
+    exit 0 ;;
+  "") python3 -c 'import PIL' || { echo "Install Pillow to generate icons." >&2; exit 1; } ;;
+  *) echo "Usage: $0 [--check]" >&2; exit 2 ;;
+esac
 
 if [[ ! -f "$ICON_SRC" ]]; then
   echo "Missing master icon: $ICON_SRC" >&2
@@ -70,8 +59,7 @@ cp "$TMP_DIR/32.png" "$ROOT_DIR/server/internal/viewer/icon_32.png"
 
 # 0. Sync Android launcher icons (legacy mipmap + adaptive foreground)
 ANDROID_RES="$ROOT_DIR/mobile/android/app/src/main/res"
-if [[ -d "$ANDROID_RES" ]]; then
-  python3 - "$ICON_SRC" "$ANDROID_RES" <<'PY'
+python3 - "$ICON_SRC" "$ANDROID_RES" <<'PY'
 import os, sys
 from PIL import Image, ImageDraw
 
@@ -106,7 +94,6 @@ offset = (canvas_sz - icon_sz) // 2
 fg.paste(src.resize((icon_sz, icon_sz), Image.LANCZOS), (offset, offset))
 fg.save(os.path.join(fg_dir, "ic_launcher_foreground_img.png"), "PNG")
 PY
-fi
 
 python3 - "$TMP_DIR" "$ICON_DIR/icon.icns" "$ICON_DIR/icon.ico" <<'PY'
 import struct, sys
@@ -150,4 +137,6 @@ with open(ico_path, "wb") as f:
     f.write(header + entries + payload)
 PY
 
+icon_hashes > "$TMP_DIR/icons.sha256"
+mv "$TMP_DIR/icons.sha256" "$MANIFEST"
 echo "==> Synced icons from $ICON_SRC -> Desktop (icns/ico/png), Web favicon.png, Linux viewer icon_32.png, Android mipmaps + adaptive foreground"

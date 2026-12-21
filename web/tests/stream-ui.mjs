@@ -15,6 +15,9 @@ const fixture = await build({
 
     import { DisplaysMenu } from "./src/components/stream/StreamHudMenus";
     import { StreamMetricsOverlay } from "./src/components/stream/StreamMetricsOverlay";
+    import { CommandPalette } from "./src/components/CommandPalette";
+    import { StreamInputPage } from "./src/pages/StreamInputPage";
+    import { DEFAULT_PREFS } from "./src/lib/prefs";
     import { StreamHudBar } from "./src/components/stream/StreamHudBar";
     import { StreamStageOverlay } from "./src/components/stream/StreamStageOverlay";
     import { TouchControlBar } from "./src/components/stream/TouchControlBar";
@@ -32,6 +35,12 @@ const fixture = await build({
     }
     const root = createRoot(document.querySelector("#root"));
     root.render(<Fixture />);
+    window.showShortcutLabels = () => root.render(<>
+      <StreamInputPage mode="desktop" prefs={DEFAULT_PREFS} />
+      <CommandPalette open devices={[]} mode="desktop" />
+    </>);
+    window.showTools = () => root.render(<StreamHudBar displays={[]} connState="connected"
+      onOpenTool={tool => openToolWindow("web", {id:"pc/1",name:"Demo"}, tool)} />);
     window.showPanels = () => root.render(<>
       <DisplaysMenu displays={[{id:1, name:"Display".repeat(60), is_main:true, is_virtual:true,
         width:3840, height:2160, refresh_rate:120}]} />
@@ -81,6 +90,33 @@ try {
   const rect = await page.locator("header button").boundingBox();
   await page.mouse.move(rect.x + rect.width / 2, 2);
   await page.waitForFunction(() => document.querySelector("header button").getBoundingClientRect().top === 0);
+  for (const [platform, touch, alt, paste, mod] of [
+    ["MacIntel", 0, "⌥", "⌘V", "⌘⇧"],
+    ["iPad", 5, "⌥", "⌘V", "⌘⇧"],
+    ["Win32", 10, "Alt", "Ctrl+V", "Ctrl+Shift+"],
+    ["Linux x86_64", 0, "Alt", "Ctrl+V", "Ctrl+Shift+"],
+  ]) {
+    await page.evaluate(([platform, touch]) => {
+      Object.defineProperty(navigator, "platform", { configurable: true, value: platform });
+      Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, value: touch });
+      window.showShortcutLabels();
+    }, [platform, touch]);
+    await page.getByText(alt + " + Enter Terminal").waitFor();
+    await page.getByText("Press " + paste + " or click").waitFor();
+    await page.evaluate(() => window.showTools());
+    await button("Shortcut reference").click();
+    const help = page.getByText(mod + "H Toggle controls");
+    await help.waitFor();
+    const text = await help.innerText();
+    assert.ok(text.includes(mod + "I or " + mod + "O"));
+    assert.equal(text.includes("Three-finger"), touch > 0);
+  }
+  await button("Expand tools and quality settings").click();
+  const opening = page.waitForEvent("popup");
+  await button("Remote terminal").click();
+  const terminal = await opening;
+  await terminal.waitForURL("http://localhost/?terminal=pc%2F1");
+  await terminal.close();
   await page.setViewportSize({ width: 320, height: 260 });
   await page.evaluate(() => window.showPanels());
   const display = page.getByRole("menuitem");

@@ -20,7 +20,7 @@ import (
 
 const (
 	maxViewerFileBytes = stream.MaxTransferFileBytes
-	fileSendChunkBytes = 32 * 1024 // 32 KiB raw per chunk
+	fileSendChunkBytes = stream.FileChunkBytes
 )
 
 var fileSendMu sync.Mutex
@@ -139,7 +139,7 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		return "", fmt.Errorf(Localized("空文件无法传输: %s", "Cannot send an empty file: %s"), info.Name())
 	}
 	if size > maxViewerFileBytes {
-		return "", fmt.Errorf(Localized("文件超过 512 MB 上限: %s", "File exceeds the 512 MB limit: %s"), info.Name())
+		return "", fmt.Errorf(Localized("文件超过 %d MB 上限: %s", "File exceeds the %d MB limit: %s"), stream.MaxTransferFileMB, info.Name())
 	}
 
 	// Serialize file transfers because hostagent tracks one active fileReceiver per session.

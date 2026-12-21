@@ -1,5 +1,5 @@
 import { tr } from "../i18n/index.ts";
-import { invokeTauri, invokeTauriStrict, isTauriRuntime } from "./platform";
+import { invokeTauri, invokeTauriStrict, isTauriRuntime, localPlatform } from "./platform";
 import { APP_VERSION, GITHUB_REPO } from "./product";
 
 const APP_BUILD_TIME =
@@ -54,17 +54,10 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-function detectPlatformKey(): "windows" | "macos" | "linux" {
-  const ua = typeof navigator !== "undefined" ? navigator.userAgent.toLowerCase() : "";
-  if (ua.includes("win")) return "windows";
-  if (ua.includes("mac")) return "macos";
-  return "linux";
-}
-
 function pickPlatformAsset(
   assets: GitHubReleaseAsset[],
 ): GitHubReleaseAsset | undefined {
-  const os = detectPlatformKey();
+  const os = localPlatform();
   if (os === "windows") {
     return (
       assets.find((a) => /-setup\.exe$/i.test(a.name)) ||

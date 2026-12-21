@@ -6,6 +6,7 @@ import { ToolFrame, useToolToast } from "../components/headless/ToolFrame";
 import { SessionStatusDot } from "../components/headless/SessionStatusDot";
 import { useTerminalSession, type TerminalState } from "../hooks/useTerminalSession";
 import { useTerminalClose } from "../hooks/useTerminalClose";
+import { isApplePlatform } from "../lib/platform";
 import { openToolWindow } from "../lib/toolWindow";
 import type { HeadlessPageProps } from "./headlessTypes";
 
@@ -71,7 +72,7 @@ export function TerminalPage(props: HeadlessPageProps) {
   const session = selected.session;
   const running = tabs.filter((t) => t.session?.status === "connected" && !t.session.exited).length;
   const close = useTerminalClose(running, props.onClose);
-  const apple = /Mac|iPhone|iPad/.test(navigator.platform);
+  const apple = isApplePlatform();
   const mod = apple ? "⌘" : "Ctrl+Shift+";
 
   const report = useCallback((id: number, session: TerminalState) => {
@@ -83,9 +84,7 @@ export function TerminalPage(props: HeadlessPageProps) {
     select(id);
   };
   const openWindow = () => {
-    void openToolWindow(mode, device, "terminal", true).then((ok) => {
-      if (!ok) notice.notify(tr(mode === "desktop" ? "toolWindowFailed" : "allowPopups"));
-    });
+    void openToolWindow(mode, device, "terminal", { newWindow: true, notify: notice.notify });
   };
   const remove = (id: number) => {
     if (tabs.length === 1) return close.request();

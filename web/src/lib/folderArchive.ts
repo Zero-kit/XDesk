@@ -1,7 +1,7 @@
 import { Zip, ZipPassThrough } from "fflate";
 import { FILE_READ_BYTES } from "./transfers";
 import type { LocalFolder } from "./localFiles";
-import { MAX_TRANSFER_FILE_BYTES } from "./streamTransfer";
+import { MAX_TRANSFER_FILE_BYTES } from "./fileProtocol";
 
 // Stream each input into the ZIP so only the resulting archive stays in memory.
 export async function folderArchive(folder: LocalFolder, name: string) {

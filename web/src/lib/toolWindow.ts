@@ -1,7 +1,38 @@
-import type { HeadlessMode } from "../hooks/useHeadlessSession";
+import { tr } from "../i18n/index.ts";
 import { invokeTauri, type ClientMode } from "./platform.ts";
 
+const tools = ["workspace", "files", "terminal"] as const;
+export type HeadlessMode = typeof tools[number];
+export type QuickTool = Exclude<HeadlessMode, "workspace">;
+
+export function toolWindowTarget(): { deviceId: string; tool: HeadlessMode } | null {
+  if (typeof window === "undefined") return null;
+  const query = new URLSearchParams(window.location.search);
+  for (const tool of tools) {
+    const deviceId = query.get(tool);
+    if (deviceId) return { deviceId, tool };
+  }
+  const desktop = window as Window & {
+    __XDESK_TOOL_DEVICE_ID__?: string;
+    __XDESK_TOOL_MODE__?: string;
+  };
+  const deviceId = desktop.__XDESK_TOOL_DEVICE_ID__?.trim();
+  const tool = tools.find(value => value === desktop.__XDESK_TOOL_MODE__);
+  return deviceId && tool ? { deviceId, tool } : null;
+}
+
 export async function openToolWindow(
+  mode: ClientMode,
+  device: { id: string; name: string },
+  tool: HeadlessMode,
+  options: { newWindow?: boolean; notify?: (message: string) => void } = {},
+): Promise<boolean> {
+  const opened = await tryOpenTool(mode, device, tool, options.newWindow);
+  if (!opened) options.notify?.(tr(mode === "desktop" ? "toolWindowFailed" : "allowPopups"));
+  return opened;
+}
+
+async function tryOpenTool(
   mode: ClientMode,
   device: { id: string; name: string },
   tool: HeadlessMode,

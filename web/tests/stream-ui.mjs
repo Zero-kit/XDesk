@@ -12,25 +12,22 @@ const fixture = await build({
   define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
   stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
     import { createRoot } from "react-dom/client";
-    import { useState } from "react";
+
     import { DisplaysMenu } from "./src/components/stream/StreamHudMenus";
     import { StreamMetricsOverlay } from "./src/components/stream/StreamMetricsOverlay";
     import { StreamHudBar } from "./src/components/stream/StreamHudBar";
     import { StreamStageOverlay } from "./src/components/stream/StreamStageOverlay";
     import { TouchControlBar } from "./src/components/stream/TouchControlBar";
-    import { RemoteFileBrowser } from "./src/components/stream/RemoteFileBrowser";
+    import { openToolWindow } from "./src/lib/toolWindow";
     import { setLanguage } from "./src/i18n";
     setLanguage("en-US");
     window.sent = [];
     function Fixture() {
-      const [open, setOpen] = useState(false);
-      return <div onDrop={() => sent.push("stage")}>
+
+      return <div>
         <StreamHudBar hudCollapsed displays={[]} />
         <TouchControlBar visible zoomScale={1} sendCtrl={msg => sent.push(JSON.parse(msg))} />
-        <button onClick={() => setOpen(true)}>Files</button>
-        <RemoteFileBrowser open={open} currentPath="/work" entries={[]} deviceOs="darwin"
-          onClose={() => setOpen(false)}
-          onUploadToDir={(files, dir) => sent.push([dir, ...Array.from(files, f => f.name)])} />
+        <button onClick={() => openToolWindow("web", {id:"pc/1",name:"Demo"}, "files")}>Files</button>
       </div>;
     }
     const root = createRoot(document.querySelector("#root"));
@@ -48,7 +45,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PAT
 try {
   const page = await browser.newPage({ viewport: { width: 800, height: 600 }, reducedMotion: "reduce" });
   page.setDefaultTimeout(7000);
-  await page.route("**/*", route => route.fulfill({ contentType: "text/html", body:
+  await page.context().route("**/*", route => route.fulfill({ contentType: "text/html", body:
     `<!doctype html><html lang="en"><style>${css}</style><body><div id="root"></div></body></html>` }));
   await page.goto("http://localhost/");
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
@@ -64,23 +61,20 @@ try {
   await input.press("Enter");
   assert.equal(await page.evaluate(() => sent[0].text), "拼音");
 
+  const popup = page.waitForEvent("popup");
   await button("Files").click();
-  const dialog = page.getByRole("dialog");
-  await button("New folder").click();
-  await page.keyboard.press("Escape");
-  await dialog.waitFor();
-  assert.equal(await dialog.getByRole("textbox").count(), 0);
-  const dataTransfer = await page.evaluateHandle(() => {
-    const data = new DataTransfer();
-    data.items.add(new File(["sample"], "test.txt"));
-    return data;
+  const files = await popup;
+  await files.waitForURL("http://localhost/?files=pc%2F1");
+  await files.evaluate(() => {
+    window.transfer = "running";
+    window.addEventListener("xdesk:activate-tool", () => window.activated = true);
   });
-  await dialog.dispatchEvent("dragover", { dataTransfer });
-  await page.getByText("Drop to upload here").waitFor();
-  await dialog.dispatchEvent("drop", { dataTransfer });
-  assert.deepEqual(await page.evaluate(() => sent.filter(x => Array.isArray(x) || x === "stage")), [["/work", "test.txt"]]);
-  await page.keyboard.press("Escape");
-  await dialog.waitFor({ state: "hidden" });
+  await button("Files").click();
+  await files.waitForFunction(() => window.activated);
+  assert.equal(await files.evaluate(() => window.transfer), "running");
+  assert.equal(page.context().pages().length, 2);
+  await files.close();
+  await page.bringToFront();
 
   await page.mouse.move(10, 300);
   await page.waitForFunction(() => document.querySelector("header button").getBoundingClientRect().top < -14);
@@ -100,7 +94,7 @@ try {
   await page.locator("footer").waitFor({ state: "hidden" });
   assert.ok(await page.locator("button").evaluateAll(nodes => nodes.length === 2 &&
     nodes.every(el => el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth)));
-  console.log("Stream HUD, IME, file dialog and narrow error layout passed");
+  console.log("Stream HUD, IME, file window reuse and narrow error layout passed");
 } finally {
   await browser.close();
 }

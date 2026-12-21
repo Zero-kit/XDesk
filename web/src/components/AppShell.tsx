@@ -20,7 +20,7 @@ import { CommandPalette } from "./CommandPalette";
 import { WindowControls } from "./ui";
 import { XDeskLogo } from "./XDeskLogo";
 import { Device, HealthInfo } from "../lib/api";
-import { ClientMode, getServerBaseUrl } from "../lib/platform";
+import { ClientMode, getServerBaseUrl, isMacDesktop } from "../lib/platform";
 import { ThemeMode } from "../lib/theme";
 import {
   checkForUpdates,
@@ -186,7 +186,7 @@ export function AppShell({
   const currentTitle = visibleNav.find((n) => n.id === activeTab)?.label || tr("myDevices");
   const versionMismatch = Boolean(health?.version && health.version !== APP_VERSION);
   const searchShortcut = typeof navigator !== "undefined" && /mac/i.test(navigator.userAgent) ? "⌘K" : "Ctrl+K";
-  const isMacDesktop = mode === "desktop" && /Macintosh|Mac OS X/i.test(navigator.userAgent);
+  const mac = isMacDesktop(mode);
   const onlineCount = devices.filter((d) => d.online).length;
   const serverUrl = getServerBaseUrl();
   const serverInfo = [
@@ -239,20 +239,20 @@ export function AppShell({
         {/* Slim Left Sidebar (220px) */}
         <aside
           className={`md:w-[220px] shrink-0 md:overflow-y-auto bg-light-surface dark:bg-dark-surface border-b md:border-b-0 md:border-r border-light-border dark:border-dark-border flex flex-col justify-between p-4 gap-4 ${
-            isMacDesktop ? "md:pt-9 relative" : "md:pt-0"
+            mac ? "md:pt-9 relative" : "md:pt-0"
           }`}
         >
-          {isMacDesktop && (
+          {mac && (
             <div
               data-tauri-drag-region
               className="hidden md:block absolute top-0 left-0 right-0 h-9"
             />
           )}
-          <div className={`flex flex-col gap-6 ${isMacDesktop ? "" : "md:gap-3"}`}>
+          <div className={`flex flex-col gap-6 ${mac ? "" : "md:gap-3"}`}>
             {/* Brand Logo */}
             <div
               data-tauri-drag-region={mode === "desktop" ? true : undefined}
-              className={`flex items-center justify-between gap-2 px-2 md:px-1 ${isMacDesktop ? "pt-0.5" : "md:h-14"}`}
+              className={`flex items-center justify-between gap-2 px-2 md:px-1 ${mac ? "pt-0.5" : "md:h-14"}`}
             >
               <div className="flex items-center gap-2 min-w-0">
                 <XDeskLogo className="w-7 h-7 shrink-0" />

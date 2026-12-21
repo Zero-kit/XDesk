@@ -115,7 +115,7 @@ fun LoginScreen(
             listOf(
                 Triple("light", msgText(R.string.light_mobile), Icons.Default.LightMode),
                 Triple("dark", msgText(R.string.dark_mobile), Icons.Default.DarkMode),
-                Triple("system", msgText(R.string.system_language), Icons.Default.Contrast),
+                Triple("system", msgText(R.string.system_theme), Icons.Default.Contrast),
             ).forEach { (id, desc, icon) ->
                 val active = themeMode == id
                 Surface(

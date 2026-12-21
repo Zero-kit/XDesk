@@ -103,9 +103,9 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ "${{ steps.keystore.outputs.signed }}" = "true" ]; then
-            gradle --no-daemon assembleRelease
+            gradle --no-daemon :app:testDebugUnitTest assembleRelease
           else
-            gradle --no-daemon assembleDebug
+            gradle --no-daemon :app:testDebugUnitTest assembleDebug
           fi
 
       - name: Rename APK artifact

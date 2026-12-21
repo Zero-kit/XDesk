@@ -31,7 +31,7 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 	sess.ctx, sess.cancel = context.WithCancel(ctx)
 	defer sess.cancel()
 
-	if err := sess.initPeerConnection(nil); err != nil {
+	if err := sess.initPeerConnection(sess.attempt.Load(), nil); err != nil {
 		t.Fatalf("initPeerConnection: %v", err)
 	}
 	defer func() {

@@ -64,6 +64,14 @@ fun AccountScreen(
     val colors = XDeskColors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val sessionDisplay = remember(context, messageLocale()) {
+        SessionDisplay(
+            context.resources.getStringArray(R.array.generic_session_names).toList(),
+            msgText(R.string.session_desktop),
+            msgText(R.string.session_mobile),
+            msgText(R.string.unknown_client),
+        )
+    }
 
     var prefs by remember { mutableStateOf(initialPrefs) }
     var sessions by remember { mutableStateOf<List<SessionItem>>(emptyList()) }
@@ -266,7 +274,7 @@ fun AccountScreen(
         SectionCard {
             Text(msgText(R.string.theme), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             ZincOptionRow(
-                options = listOf("dark" to msgText(R.string.dark), "light" to msgText(R.string.light), "system" to msgText(R.string.system_language)),
+                options = listOf("dark" to msgText(R.string.dark), "light" to msgText(R.string.light), "system" to msgText(R.string.system_theme)),
                 selected = themeMode,
                 onSelect = onThemeModeChange,
             )
@@ -383,8 +391,8 @@ fun AccountScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(msgText(R.string.account_security_sessions), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(msgText(R.string.account_security_sessions), modifier = Modifier.weight(1f).padding(end = 8.dp), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
                         onClick = { pwdDialogOpen = true },
                         shape = RoundedCornerShape(8.dp),
@@ -393,7 +401,7 @@ fun AccountScreen(
                     ) {
                         Icon(Icons.Default.Key, contentDescription = null, tint = colors.text, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(msgText(R.string.reset_password), color = colors.text, fontSize = 12.sp)
+                        Text(msgText(R.string.change_password_label), color = colors.text, fontSize = 12.sp)
                     }
                     IconButton(onClick = { if (!loadingSessions) loadSessions() }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.Refresh, contentDescription = msgText(R.string.refresh_sessions), tint = colors.muted, modifier = Modifier.size(16.dp))
@@ -407,6 +415,9 @@ fun AccountScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     sessions.forEach { s ->
                         val isCur = s.id == currentSessionId
+                        val identity = remember(sessionDisplay, s.deviceName, s.userAgent) {
+                            sessionDisplay.identity(s.deviceName, s.userAgent)
+                        }
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = colors.surfaceSubtle,
@@ -422,7 +433,7 @@ fun AccountScreen(
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
-                                            s.deviceName,
+                                            identity.title,
                                             color = colors.text,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Medium,
@@ -445,9 +456,9 @@ fun AccountScreen(
                                             }
                                         }
                                     }
-                                    if (s.userAgent.isNotBlank()) {
+                                    if (identity.client.isNotBlank()) {
                                         Text(
-                                            s.userAgent,
+                                            identity.client,
                                             color = colors.muted,
                                             fontSize = 11.sp,
                                             maxLines = 2,

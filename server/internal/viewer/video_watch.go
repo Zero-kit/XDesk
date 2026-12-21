@@ -76,6 +76,10 @@ func (w *videoWatch) next(now time.Time) int {
 	w.stage++
 	return w.stage
 }
+
+// VideoPresented acknowledges decoder output from an external renderer.
+func (s *Session) VideoPresented() { s.presented() }
+
 func (s *Session) presented() {
 	a := s.attempt.Load()
 	if s.live(a) && s.gotFirstFrame.Load() && a.watch.show(time.Now()) && s.cb.OnStatus != nil {
@@ -100,6 +104,9 @@ func (s *Session) watchVideo(now time.Time) {
 		}
 		s.sendControlPacket(map[string]any{"type": "capture.restart"})
 	case 3:
+		if s.getMode() != "ws-relay" && !s.gotFirstFrame.Load() {
+			s.retryViaRelay.Store(true)
+		}
 		s.reconnectAttempt(a, Localized("未收到可显示的视频帧，正在重新连接…", "No video frames received. Reconnecting…"))
 	}
 }

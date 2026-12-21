@@ -1,6 +1,7 @@
 #[macro_use]
 mod i18n;
 mod launcher;
+mod local_files;
 mod product;
 pub mod config;
 pub mod host_manager;
@@ -281,6 +282,12 @@ async fn open_native_viewer(
     Ok(true)
 }
 
+// Hex preserves the distinction between IDs containing punctuation and
+// prevents a device name from colliding with display window suffixes.
+fn window_device_id(id: &str) -> String {
+    id.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[tauri::command]
 async fn open_stream_window(
     app: tauri::AppHandle,
@@ -291,10 +298,7 @@ async fn open_stream_window(
     extend: Option<bool>,
     secondary: Option<bool>,
 ) -> Result<bool, String> {
-    let clean: String = device_id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
+    let clean = window_device_id(&device_id);
     let suffix = if extend.unwrap_or(false) {
         "-extend".to_string()
     } else {
@@ -340,18 +344,33 @@ async fn open_tool_window(
     device_id: String,
     device_name: String,
     tool_mode: String,
+    new_window: Option<bool>,
 ) -> Result<bool, String> {
     let mode = match tool_mode.as_str() { "terminal" => "terminal", "workspace" => "workspace", _ => "files" };
-    let clean: String = device_id
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    let label = format!("tool-{}-{}", mode, clean);
-    if let Some(win) = app.get_webview_window(&label) {
+    let clean = window_device_id(&device_id);
+    let base = format!("tool-{mode}-{clean}");
+    let extra = mode == "terminal" && new_window.unwrap_or(false);
+    let existing = if extra { None } else {
+        app.get_webview_window(&base).or_else(|| {
+            if mode != "terminal" { return None; }
+            let prefix = format!("{base}-");
+            app.webview_windows().into_iter().find(|(label, _)| label.starts_with(&prefix)).map(|(_, win)| win)
+        })
+    };
+    if let Some(win) = existing {
+        let _ = win.unminimize();
+        let _ = win.eval("window.dispatchEvent(new Event('xdesk:activate-tool'))");
         let _ = win.show();
         let _ = win.set_focus();
         return Ok(true);
     }
+    let label = if extra {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        format!("{base}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+    } else {
+        base
+    };
     let init_js = format!(
         "window.__XDESK_TOOL_DEVICE_ID__ = {}; window.__XDESK_TOOL_MODE__ = {};",
         serde_json::to_string(&device_id).unwrap_or_else(|_| "\"\"".to_string()),
@@ -365,6 +384,12 @@ async fn open_tool_window(
         .resizable(true)
         .disable_drag_drop_handler()
         .initialization_script(&init_js);
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        // Align the native buttons with ToolFrame's 48px header.
+        .traffic_light_position(tauri::LogicalPosition::new(10.0, 26.0));
     #[cfg(target_os = "windows")]
     let builder = builder.decorations(false);
     builder.build().map_err(|e| e.to_string())?;
@@ -373,7 +398,12 @@ async fn open_tool_window(
 
 #[tauri::command]
 async fn close_current_window(window: tauri::WebviewWindow) {
-    let _ = window.close();
+    if window.label().starts_with("tool-terminal-") {
+        // The terminal UI already confirmed closure. Avoid requesting it twice.
+        let _ = window.destroy();
+    } else {
+        let _ = window.close();
+    }
 }
 
 #[tauri::command]
@@ -460,9 +490,12 @@ pub fn run() {
                 show_main_window(app);
             }
         }))
+        .manage(local_files::LocalFiles::default())
         .manage(HostProcessManager::default())
         .manage(ViewerProcessMap::default())
         .setup(|app| {
+            #[cfg(windows)]
+            app.handle().plugin(tauri_plugin_dialog::init())?;
             config::apply_auto_start(load_host_config().auto_start);
             let ipc = local_ipc::start_local_ipc(app.handle().clone());
             app.manage(ipc);
@@ -480,6 +513,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                window.state::<local_files::LocalFiles>().revoke(window.label());
+            }
             // Hide main WebView window to tray on close; secondary stream windows close cleanly.
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
@@ -496,6 +532,8 @@ pub fn run() {
             tray::set_language,
             virtual_display::install_virtual_driver, virtual_display::linux_outputs,
             get_host_config,
+            local_files::choose_local_folder, local_files::local_entries, local_files::local_read,
+            local_files::local_action, local_files::local_begin, local_files::local_append, local_files::local_finish,
             launcher::choose_launcher, launcher::steam_games, launcher::test_launcher,
             update_host_config,
             start_host_agent,

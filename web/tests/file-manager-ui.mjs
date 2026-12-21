@@ -1,0 +1,157 @@
+// Run after npm run build with the same Playwright setup as i18n-layout.mjs.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { readdirSync, readFileSync } from "node:fs";
+import { build } from "esbuild";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const assets = "../server/internal/webui/dist/assets/";
+const css = readFileSync(assets + readdirSync(assets).find((name) => /^index-.*\.css$/.test(name)), "utf8");
+const fixture = await build({
+  bundle: true,
+  write: false,
+  jsx: "automatic",
+  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
+  stdin: {
+    resolveDir: process.cwd(),
+    loader: "jsx",
+    contents: `
+    import { createRoot } from "react-dom/client";
+    import { FileManager } from "./src/components/headless/FileManager";
+    import { useRemoteFileBrowser } from "./src/hooks/useRemoteFileBrowser";
+    import { useEffect } from "react";
+    import { setLanguage } from "./src/i18n";
+    setLanguage("en-US");
+    window.sent = [];
+    window.writes = [];
+    if (!location.search) window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+      if(cmd === "choose_local_folder") return [7, "/home/demo"];
+      if(cmd === "local_entries") return args.parts.length ? [] :
+        [{name: "Documents", is_dir: true}, {name: "local.txt", is_dir:false, size:5}];
+      if(cmd === "local_read") return new TextEncoder().encode("local").buffer;
+      if(cmd === "local_begin") { writes.push(args); return "tmp"; }
+      if(cmd === "local_append") writes.push(atob(args.data));
+      if(cmd === "local_finish") writes.push(args.commit);
+    } };
+    function Demo() {
+      const fs = useRemoteFileBrowser({sendCtrl: msg => !!sent.push(JSON.parse(msg)), buffered: () => 0, showToast: () => {}});
+      window.fs = fs;
+      useEffect(() => fs.receive({ type:"fs.list.res", path: "D:/work", entries: [
+        {name:"remote.txt",path:"D:/work/remote.txt",size:6,is_dir:false},
+        {name:"Archive",path:"D:/work/Archive",size:0,is_dir:true},
+      ] }), []);
+      return <FileManager connected fs={fs} deviceOs="windows" />;
+    }
+    createRoot(document.querySelector("#root")).render(<Demo />);
+  `,
+  },
+});
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+try {
+  const page = await browser.newPage({ viewport: { width: 960, height: 600 } });
+  page.setDefaultTimeout(4000);
+  await page.route("**/*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><html lang="en"><style>${css}</style><body><div id="root" class="h-screen flex flex-col"></div></body></html>`,
+    }),
+  );
+  await page.goto("http://localhost/");
+  await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  const local = page.getByRole("region", { name: "Local" });
+  const remote = page.getByRole("region", { name: "Remote" });
+  await local.getByText("Choose local folder").click();
+  await local.getByText("local.txt").click();
+  await remote.getByText("remote.txt").click();
+  assert.equal(await page.evaluate(() => fs.queue.tasks.length), 0);
+  await local.getByText("local.txt").dblclick();
+  await remote.getByText("remote.txt").dblclick();
+  await page.waitForFunction(() => fs.queue.tasks.length === 2);
+  assert.deepEqual(await page.evaluate(() => fs.queue.tasks.map((t) => t.name)), ["local.txt", "remote.txt"]);
+  await page.reload();
+  await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  await local.getByText("Choose local folder").click();
+  await local.getByText("local.txt").dragTo(remote);
+  await page.waitForFunction(() => sent.some((p) => p.type === "file.chunk"));
+  await page.evaluate(() => {
+    const start = sent.find((p) => p.type === "file.start");
+    if (start.dir !== "D:/work" || atob(sent[1].data) !== "local") throw Error("wrong upload");
+    fs.receive({ type: "file.ack", id: start.id, ok: true });
+    fs.receive({ type: "fs.list.res", path: fs.fsPath, entries: fs.fsEntries });
+  });
+  await local.getByRole("button", { name: "New folder" }).click();
+  await local.getByRole("textbox").press("Escape");
+  assert.equal(await local.getByRole("textbox").count(), 0);
+  await local.getByText("ZIP").click();
+  await page.waitForFunction(() => sent.some((p) => p.name === "Documents.zip"));
+  await page.evaluate(() => {
+    const { id } = sent.find((p) => p.name === "Documents.zip");
+    if (!atob(sent.find((p) => p.type === "file.chunk" && p.id === id).data).startsWith("PK"))
+      throw Error("invalid ZIP");
+    fs.receive({ type: "file.ack", id, ok: true });
+    fs.receive({ type: "fs.list.res", path: fs.fsPath, entries: fs.fsEntries });
+  });
+  await remote.getByText("remote.txt").dragTo(local);
+  await page.waitForFunction(() => sent.some((p) => p.type === "fs.get"));
+  await local.getByText("Documents").click();
+  await local.getByText("/home/demo/Documents").waitFor();
+  await page.evaluate(() => {
+    const { id } = sent.find((p) => p.type === "fs.get");
+    fs.receive({ type: "fs.file.start", id, name: "../wrong", size: 6, chunks: 1 });
+    fs.receive({ type: "fs.file.chunk", id, index: 0, data: btoa("remote") });
+  });
+  await page.waitForFunction(() => writes.length === 3);
+  assert.deepEqual(await page.evaluate(() => writes), [{ id: 7, parts: [], name: "remote.txt" }, "remote", true]);
+  await remote.getByText("ZIP").click();
+  assert.equal(await page.evaluate(() => fs.queue.tasks.at(-1).name), "Archive.zip");
+  for (const width of [960, 640, 360]) {
+    await page.setViewportSize({ width, height: 600 });
+    for (const pane of [local, remote]) {
+      assert.ok(
+        await pane.evaluate((el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth),
+        String(width),
+      );
+    }
+  }
+  await page.evaluate(() => {
+    fs.queue.reset();
+    fs.receive({ type: "fs.list.res", path: "/", entries: [] });
+  });
+  await remote.getByText("Upload here").waitFor();
+  assert.ok(await remote.getByRole("button", { name: "Upload here" }).isDisabled());
+  // Use Chromium's real origin-private filesystem for the directory handle API.
+  await page.goto("http://localhost/?web");
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle("Test", { create: true });
+    const file = await dir.getFileHandle("remote.txt", { create: true });
+    const writer = await file.createWritable();
+    await writer.write("original");
+    await writer.close();
+    window.showDirectoryPicker = async () => dir;
+  });
+  await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  await local.getByText("Choose local folder").click();
+  await local.getByText("remote.txt").waitFor();
+  await remote.getByText("Download", { exact: true }).click();
+  await page.evaluate(() => {
+    const { id } = sent.find((p) => p.type === "fs.get");
+    fs.receive({ type: "fs.file.start", id, size: 3, chunks: 1 });
+    fs.receive({ type: "fs.file.chunk", id, index: 0, data: btoa("new") });
+  });
+  await local.getByText("remote (1).txt").waitFor();
+  assert.deepEqual(
+    await page.evaluate(async () => {
+      const dir = await window.showDirectoryPicker();
+      return Promise.all(
+        ["remote.txt", "remote (1).txt"].map(async (name) => (await (await dir.getFileHandle(name)).getFile()).text()),
+      );
+    }),
+    ["original", "new"],
+  );
+  await local.getByText("remote.txt", { exact: true }).dragTo(remote);
+  await page.waitForFunction(() => sent.some((p) => p.type === "file.chunk" && atob(p.data) === "original"));
+  console.log("Verified both drag directions, pinned download folder, ZIP, Windows drive list and narrow panes");
+} finally {
+  await browser.close();
+}

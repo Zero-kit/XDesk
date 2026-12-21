@@ -9,11 +9,6 @@ import (
 	"xdesk/server/internal/qstream"
 )
 
-// PushH264Config preserves backwards compatibility with H.264 callers.
-func (h *ScreenHost) PushH264Config(spsPps []byte) {
-	h.PushCodecConfig("h264", spsPps)
-}
-
 // PushCodecConfig caches Annex-B SPS/PPS/VPS parameter sets for newly joined viewers.
 func (h *ScreenHost) PushCodecConfig(codec string, cfg []byte) {
 	if len(cfg) == 0 {
@@ -25,11 +20,6 @@ func (h *ScreenHost) PushCodecConfig(codec string, cfg []byte) {
 	h.activeCode = normalizeShareCodec(codec)
 	h.codecCfg = cp
 	h.viewersMu.Unlock()
-}
-
-// PushH264Frame preserves backwards compatibility with H.264 callers.
-func (h *ScreenHost) PushH264Frame(annexB []byte, isKey bool) {
-	h.PushEncodedFrame("h264", annexB, isKey)
 }
 
 // PushEncodedFrame broadcasts an encoded Annex-B H.264 / H.265 / AV1 frame to all active viewers.

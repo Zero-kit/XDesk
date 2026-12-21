@@ -9,19 +9,31 @@ import { Button } from "../ui";
 
 interface TerminalPanelProps {
   active: boolean;
+  onShell: (name: string, exited: boolean) => void;
   connected: boolean;
   error: string;
   sendCtrl: (text: string) => boolean;
   onPacketSubscribe: (listener: (pkt: Record<string, unknown>) => void) => () => void;
 }
 
-export default function TerminalPanel({ active, connected, error, sendCtrl, onPacketSubscribe }: TerminalPanelProps) {
+export default function TerminalPanel({
+  active,
+  connected,
+  error,
+  sendCtrl,
+  onPacketSubscribe,
+  onShell,
+}: TerminalPanelProps) {
   const host = useRef<HTMLDivElement>(null);
   const interrupt = useRef<() => void>();
   const focus = useRef<() => void>();
   const [generation, restart] = useState(0);
   const [exited, setExited] = useLocalizedText();
   const [shell, setShell] = useState("");
+
+  useEffect(() => {
+    onShell(shell, !!exited);
+  }, [shell, exited, onShell]);
 
   useEffect(() => {
     const element = host.current;
@@ -41,7 +53,10 @@ export default function TerminalPanel({ active, connected, error, sendCtrl, onPa
     const resize = () => {
       if (element.clientWidth && element.clientHeight) fit.fit();
     };
-    focus.current = () => { resize(); term.focus(); };
+    focus.current = () => {
+      resize();
+      term.focus();
+    };
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(element);
@@ -89,24 +104,48 @@ export default function TerminalPanel({ active, connected, error, sendCtrl, onPa
     };
   }, [connected, generation, onPacketSubscribe, sendCtrl]);
 
-  useEffect(() => { if (active) focus.current?.(); }, [active]);
+  useEffect(() => {
+    if (!active) return;
+    const activate = () => focus.current?.();
+    activate();
+    window.addEventListener("xdesk:activate-tool", activate);
+    return () => window.removeEventListener("xdesk:activate-tool", activate);
+  }, [active]);
 
-  const statusText = error || (!connected ? tr("connectingLabel") : exited || shell || tr("startingTerminal"));
+  const touch = navigator.maxTouchPoints > 0;
+  const showStatus = error || !connected || exited || (touch && shell);
+  const statusText = error || (!connected ? tr("connectingLabel") : exited || shell);
   return (
     <section className="flex flex-1 flex-col min-h-0 bg-zinc-950 text-zinc-200">
-      <div className="flex items-center justify-between gap-3 border-b border-zinc-800 px-4 py-2 text-xs text-zinc-300">
-        <span className="truncate" data-tip={statusText} data-tip-truncate>{statusText}</span>
-        {navigator.maxTouchPoints > 0 && connected && shell && !exited && (
-          <Button size="xs" variant="ghost" className="shrink-0 !text-zinc-200 hover:!bg-zinc-800"
-            data-tip={tr("interruptCommand")} data-tip-kbd="Ctrl+C" onMouseDown={(e) => e.preventDefault()} onClick={() => interrupt.current?.()}>
-            Ctrl+C
-          </Button>
-        )}
-        {connected && exited && (
-          <Button size="xs" variant="secondary" onClick={() => restart((n) => n + 1)}>{tr("reopen")}</Button>
-        )}
+      {showStatus && (
+        <div className="flex items-center justify-between gap-3 border-b border-zinc-800 px-4 py-2 text-xs text-zinc-300">
+          <span className="truncate" data-tip={statusText} data-tip-truncate>
+            {statusText}
+          </span>
+          {touch && connected && shell && !exited && (
+            <Button
+              size="xs"
+              variant="ghost"
+              className="shrink-0 !text-zinc-200 hover:!bg-zinc-800"
+              data-tip={tr("interruptCommand")}
+              data-tip-kbd="Ctrl+C"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => interrupt.current?.()}
+            >
+              Ctrl+C
+            </Button>
+          )}
+          {connected && exited && (
+            <Button size="xs" variant="secondary" onClick={() => restart((n) => n + 1)}>
+              {tr("reopen")}
+            </Button>
+          )}
+        </div>
+      )}
+      {/* FitAddon measures the full host box, so keep padding outside it. */}
+      <div className="flex-1 min-h-0 px-3 pt-2.5 pb-2">
+        <div ref={host} className="h-full overflow-hidden" />
       </div>
-      <div ref={host} className="mx-3 mb-2 flex-1 min-h-0 overflow-hidden" />
     </section>
   );
 }

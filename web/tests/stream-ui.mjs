@@ -39,7 +39,13 @@ const fixture = await build({
       <StreamInputPage mode="desktop" prefs={DEFAULT_PREFS} />
       <CommandPalette open devices={[]} mode="desktop" />
     </>);
-    window.showTools = () => root.render(<StreamHudBar displays={[]} connState="connected"
+    window.showDisplays = (active = 1, count = 5) => root.render(<StreamHudBar
+      displays={Array.from({ length: count }, (_, i) => ({
+        id: i + 1, name: "Display " + (i + 1), is_main: i === 0, is_virtual: i === 1,
+        width: 2560, height: 1440, refresh_rate: 60,
+      }))}
+      activeDisplayId={active} onSelectDisplay={id => sent.push(id)} connState="connected" />);
+    window.showTools = () => root.render(<StreamHudBar displays={[{id:1,name:"Display 1"},{id:2,name:"Display 2"}]} activeDisplayId={1} connState="connected"
       onOpenTool={tool => openToolWindow("web", {id:"pc/1",name:"Demo"}, tool)} />);
     window.showPanels = () => root.render(<>
       <DisplaysMenu displays={[{id:1, name:"Display".repeat(60), is_main:true, is_virtual:true,
@@ -110,6 +116,9 @@ try {
     const text = await help.innerText();
     assert.ok(text.includes(mod + "I or " + mod + "O"));
     assert.equal(text.includes("Three-finger"), touch > 0);
+    assert.ok(text.includes((alt === "⌥" ? "⌃⌥D" : "Ctrl+Alt+D") + " Next display"));
+    const menuHint = "Select a display or open in a new window";
+    assert.equal(await button(menuHint).getAttribute("data-tip"), menuHint);
   }
   await button("Expand tools and quality settings").click();
   const opening = page.waitForEvent("popup");
@@ -118,6 +127,30 @@ try {
   await terminal.waitForURL("http://localhost/?terminal=pc%2F1");
   await terminal.close();
   await page.setViewportSize({ width: 320, height: 260 });
+  await page.evaluate(() => window.showDisplays());
+  const tabs = page.getByRole("tablist").first();
+  const tab = i => tabs.getByRole("tab").nth(i);
+  await tab(0).waitFor();
+  const badge = tab(1).getByText("V", { exact: true });
+  assert.ok(await badge.evaluate(el => parseFloat(getComputedStyle(el).borderRadius) >= el.clientHeight / 2));
+  assert.equal(await tab(0).getAttribute("data-tip"), "Display 1 · 2560×1440@60Hz (Primary)");
+  assert.equal(await tab(1).getAttribute("data-tip"), "Display 2 · 2560×1440@60Hz (Virtual)");
+  assert.equal(await tabs.evaluate(el => getComputedStyle(el).scrollbarWidth), "none");
+  assert.ok(await tabs.evaluate(el => el.scrollWidth > el.clientWidth));
+  await tab(1).click();
+  assert.equal(await tab(1).getAttribute("aria-selected"), "true");
+  await page.keyboard.press("Control+Alt+d");
+  assert.equal(await tab(2).getAttribute("aria-selected"), "true");
+  assert.deepEqual(await page.evaluate(() => sent.slice(-2)), [2, 3]);
+  await page.evaluate(() => window.showDisplays(2));
+  await tab(2).waitFor();
+  assert.equal(await tab(2).getAttribute("aria-selected"), "true");
+  await tabs.locator('[aria-selected="true"]').filter({ hasText: "Display 2" }).waitFor({ timeout: 3000 });
+  await page.evaluate(() => window.showDisplays(5));
+  await tab(4).and(tabs.locator('[aria-selected="true"]')).waitFor();
+  assert.ok(await tabs.evaluate(el => el.scrollLeft > 0));
+  await page.evaluate(() => window.showDisplays(1, 1));
+  await tabs.waitFor({state:"hidden"});
   await page.evaluate(() => window.showPanels());
   const display = page.getByRole("menuitem");
   await display.waitFor();

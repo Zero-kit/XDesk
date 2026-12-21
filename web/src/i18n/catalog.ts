@@ -307,6 +307,8 @@ export const catalog = {
   sendFilesHint: ["选择文件发送到远端 Downloads/XDesk（也支持直接拖拽，单个最大 {0} MB）", "Send files to Downloads/XDesk on the remote device or drag and drop them here (up to {0} MB each)"],
   sendFiles: ["传文件", "Send files"],
   fileBrowserHint: ["浏览远端目录、下载远端文件或上传到指定文件夹（最大 {0} MB）", "Browse, download or upload files to a remote folder (up to {0} MB)"],
+  displayMenuHint: ["选择显示器或在新窗口打开", "Select a display or open in a new window"],
+  nextDisplay: ["下一显示器", "Next display"],
   displayLabel: ["画面显示", "Display"],
   refreshVideoHint: ["请求关键帧并重启远端画面采集", "Request a keyframe and restart remote capture"],
   refreshVideo: ["刷新画面", "Refresh video"],

@@ -15,6 +15,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -84,7 +87,8 @@ fun StreamHudOverlay(
     onKeyLayout: () -> Unit,
     onCursorSize: () -> Unit,
     onExtend: () -> Unit,
-    onCycleDisplay: () -> Unit,
+    displayTabs: List<DisplayTab>,
+    onSelectDisplay: (Long) -> Unit,
     onToggleOrientation: () -> Unit,
     onToggleAudio: () -> Unit,
     onToggleMetrics: () -> Unit,
@@ -257,6 +261,7 @@ fun StreamHudOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
+                        .verticalScroll(rememberScrollState())
                         .padding(bottom = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
@@ -311,6 +316,57 @@ fun StreamHudOverlay(
                         }
                     }
 
+                    if (displayTabs.size > 1) {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            displayTabs.forEachIndexed { index, tab ->
+                                val name = tab.name.ifBlank { "${msgText(R.string.display)} ${index + 1}" }
+                                val tint = if (tab.active) OnlineGreen else ZincText
+                                val tip = buildString {
+                                    append(name)
+                                    if (tab.width > 0 && tab.height > 0) append(" · ${tab.width}×${tab.height}")
+                                    if (tab.hz > 0) append("@${tab.hz}Hz")
+                                    if (tab.main) append(" · " + msgText(R.string.display_primary))
+                                    if (tab.virtual) append(" · " + msgText(R.string.display_virtual))
+                                }
+                                key(tab.id) {
+                                    TooltipBox(
+                                        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                                        tooltip = { PlainTooltip { Text(tip) } },
+                                        state = rememberTooltipState(),
+                                    ) {
+                                        HudSurface(tab.active, Modifier.height(40.dp), onClick = {
+                                            onHideToolbar()
+                                            if (!tab.active) onSelectDisplay(tab.id)
+                                        }) {
+                                            Row(Modifier.padding(horizontal = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Icon(Icons.Default.Monitor, null, Modifier.size(16.dp), tint = tint)
+                                                if (tab.main) Text("★", color = WarnAmber, fontSize = 12.sp)
+                                                if (tab.virtual) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = tint.copy(alpha = 0.08f),
+                                                        border = BorderStroke(1.dp, tint.copy(alpha = 0.28f)),
+                                                    ) {
+                                                        Box(Modifier.sizeIn(minWidth = 16.dp, minHeight = 16.dp),
+                                                            contentAlignment = Alignment.Center) {
+                                                            Text("V", color = tint, fontFamily = FontFamily.Monospace,
+                                                                fontSize = 10.sp, lineHeight = 12.sp)
+                                                        }
+                                                    }
+                                                }
+                                                Text(name, Modifier.widthIn(max = 155.dp), color = tint,
+                                                    fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             HudTile(icon = Icons.Default.DashboardCustomize, label = msgText(R.string.virtual_keys), active = false,
@@ -340,13 +396,6 @@ fun StreamHudOverlay(
                                     onToggleVirtualMouse()
                                     onHideToolbar()
                                 },
-                            )
-                            HudTile(
-                                icon = Icons.Default.Monitor,
-                                label = msgText(R.string.display),
-                                active = false,
-                                modifier = Modifier.weight(1f),
-                                onClick = onCycleDisplay,
                             )
                             HudTile(
                                 icon = Icons.Default.ScreenRotation,
@@ -533,3 +582,9 @@ private fun ModKeyPill(
         }
     }
 }
+
+data class DisplayTab(
+    val id: Long, val name: String, val active: Boolean,
+    val main: Boolean, val virtual: Boolean,
+    val width: Int, val height: Int, val hz: Int,
+)

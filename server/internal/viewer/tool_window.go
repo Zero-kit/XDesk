@@ -13,13 +13,21 @@ func (s *Session) openTool(mode string) {
 	if mode != "files" && mode != "terminal" && mode != "workspace" {
 		return
 	}
+	s.openDesktopWindow("/open-tool", map[string]any{"id": s.cfg.DeviceID, "name": s.cfg.DeviceName, "mode": mode})
+}
+
+func (s *Session) openDisplayWindow(id uint32) {
+	s.openDesktopWindow("/open-display", map[string]any{"id": s.cfg.DeviceID, "name": s.cfg.DeviceName, "display_id": id})
+}
+
+func (s *Session) openDesktopWindow(path string, payload map[string]any) {
 	base, token := os.Getenv("XDESK_TAURI_IPC"), os.Getenv("XDESK_TAURI_IPC_TOKEN")
 	if base == "" || token == "" {
 		s.notifyTransientStatus(Localized("请从 XDesk 桌面端打开此工具", "Open this tool from XDesk Desktop"), 3*time.Second)
 		return
 	}
-	body, _ := json.Marshal(map[string]string{"id": s.cfg.DeviceID, "name": s.cfg.DeviceName, "mode": mode})
-	req, err := http.NewRequest(http.MethodPost, base+"/open-tool", strings.NewReader(string(body)))
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(string(body)))
 	if err != nil {
 		return
 	}

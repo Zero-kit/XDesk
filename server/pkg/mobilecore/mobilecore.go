@@ -55,6 +55,7 @@ type Listener interface {
 	OnGamepadRumble(index int, large int, small int)
 	OnStats(statsLine string)
 	OnDisplay(name string)
+	OnDisplays(tabsJSON string)
 }
 
 // Session wraps viewer.Session with a gomobile-safe lifecycle.
@@ -175,6 +176,15 @@ func NewSession(cfg *Config, listener Listener) *Session {
 		OnStats: func(statsLine string) {
 			if listener != nil {
 				listener.OnStats(statsLine)
+			}
+		},
+		OnDisplays: func(tabs []viewer.DisplayTab) {
+			if listener != nil {
+				if tabs == nil {
+					tabs = []viewer.DisplayTab{}
+				}
+				data, _ := json.Marshal(tabs)
+				listener.OnDisplays(string(data))
 			}
 		},
 		OnDisplay: func(name string) {
@@ -332,6 +342,13 @@ func (s *Session) RefreshStream() {
 	if vs := s.active(); vs != nil {
 		vs.RefreshStream()
 	}
+}
+
+func (s *Session) SelectDisplay(id int64) bool {
+	if vs := s.active(); vs != nil && id >= 0 && id <= 1<<32-1 {
+		return vs.SelectDisplay(uint32(id))
+	}
+	return false
 }
 
 func (s *Session) CycleDisplay() bool {

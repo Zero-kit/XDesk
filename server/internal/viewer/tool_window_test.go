@@ -39,3 +39,24 @@ func TestNativeToolRequests(t *testing.T) {
 		t.Fatal("unexpected tool")
 	}
 }
+
+func TestNativeDisplayWindowRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/open-display" || r.Method != "POST" || r.Header.Get("X-XDesk-IPC-Token") != "fixture" {
+			t.Error("missing display IPC authentication or route")
+		}
+		var body struct {
+			ID, Name  string
+			DisplayID uint32 `json:"display_id"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.ID != "device" || body.Name != "Office" || body.DisplayID != 4294967294 {
+			t.Errorf("display payload: %+v", body)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	t.Setenv("XDESK_TAURI_IPC", server.URL)
+	t.Setenv("XDESK_TAURI_IPC_TOKEN", "fixture")
+	s := &Session{cfg: Config{DeviceID: "device", DeviceName: "Office"}}
+	s.openDisplayWindow(4294967294)
+}

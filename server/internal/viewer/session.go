@@ -40,7 +40,20 @@ type Config struct {
 	FPSCap              int
 }
 
+type DisplayTab struct {
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	RefreshRate int    `json:"refresh_rate"`
+	Main        bool   `json:"is_main"`
+	Virtual     bool   `json:"is_virtual"`
+	NameEN      string `json:"name_en,omitempty"`
+	ID          uint32 `json:"id"`
+	Name        string `json:"name"`
+	Active      bool   `json:"active"`
+}
+
 type Callbacks struct {
+	OnDisplays       func([]DisplayTab)
 	OnPCM            func([]int16)
 	OnStreamState    func(quality string, fps, bitrate int, pipeline string)
 	OnDisplay        func(string)
@@ -285,6 +298,9 @@ func (s *Session) resetAttempt() {
 	if s.cb.OnDisplay != nil {
 		s.cb.OnDisplay("")
 	}
+	if s.cb.OnDisplays != nil {
+		s.cb.OnDisplays(nil)
+	}
 	if s.cb.OnStreamState != nil {
 		s.cb.OnStreamState("", 0, 0, "")
 	}
@@ -505,26 +521,21 @@ func (s *Session) clearQUICTimer() {
 
 func (s *Session) handleControlText(raw []byte) {
 	var pkt struct {
-		TS          int64  `json:"ts"`
-		AudioFailed bool   `json:"audio_failed"`
-		Capture     *int   `json:"capture_fps"`
-		Send        *int   `json:"send_fps"`
-		OS          string `json:"os"`
-		Quality     string `json:"quality"`
-		FPS         int    `json:"fps_cap"`
-		Bitrate     int    `json:"bitrate_kbps"`
-		Pipeline    string `json:"pipeline"`
-		Chroma444   bool   `json:"chroma_444"`
-		ActiveID    uint32 `json:"active_id"`
-		Displays    []struct {
-			ID          uint32 `json:"id"`
-			Name        string `json:"name"`
-			NameEN      string `json:"name_en"`
-			RefreshRate int    `json:"refresh_rate"`
-		} `json:"displays"`
-		Text   string `json:"text"`
-		Type   string `json:"type"`
-		Status string `json:"status"`
+		TS          int64        `json:"ts"`
+		AudioFailed bool         `json:"audio_failed"`
+		Capture     *int         `json:"capture_fps"`
+		Send        *int         `json:"send_fps"`
+		OS          string       `json:"os"`
+		Quality     string       `json:"quality"`
+		FPS         int          `json:"fps_cap"`
+		Bitrate     int          `json:"bitrate_kbps"`
+		Pipeline    string       `json:"pipeline"`
+		Chroma444   bool         `json:"chroma_444"`
+		ActiveID    uint32       `json:"active_id"`
+		Displays    []DisplayTab `json:"displays"`
+		Text        string       `json:"text"`
+		Type        string       `json:"type"`
+		Status      string       `json:"status"`
 		messages.Fields
 		Error    string `json:"error"`
 		OK       bool   `json:"ok"`
@@ -643,25 +654,33 @@ func (s *Session) handleControlText(raw []byte) {
 		s.cb.OnStreamState(pkt.Quality, pkt.FPS, pkt.Bitrate, pkt.Pipeline)
 		return
 	}
-	if pkt.Type == "displays.list" && s.cb.OnDisplay != nil {
+	if pkt.Type == "displays.list" {
 		name := ""
 		maxHz := 0
 		s.nextDisplay.Store(0)
+		tabs := make([]DisplayTab, 0, len(pkt.Displays))
 		for i, d := range pkt.Displays {
+			label := d.Name
+			if d.NameEN != "" {
+				label = Localized(d.Name, d.NameEN)
+			}
+			d.Name, d.Active = label, d.ID == pkt.ActiveID
+			tabs = append(tabs, d)
 			if d.ID == pkt.ActiveID {
-				name = d.Name
-				if d.NameEN != "" {
-					name = Localized(d.Name, d.NameEN)
-				}
+				name = label
 				maxHz = d.RefreshRate
 				if len(pkt.Displays) > 1 {
 					s.nextDisplay.Store(pkt.Displays[(i+1)%len(pkt.Displays)].ID)
 				}
-				break
 			}
 		}
 		SetNativeMaxFPS(maxHz)
-		s.cb.OnDisplay(name)
+		if s.cb.OnDisplays != nil {
+			s.cb.OnDisplays(tabs)
+		}
+		if s.cb.OnDisplay != nil {
+			s.cb.OnDisplay(name)
+		}
 		return
 	}
 	if pkt.Type == "clipboard.text" {

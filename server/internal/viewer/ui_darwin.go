@@ -11,6 +11,8 @@ package viewer
 import "C"
 
 import (
+	"encoding/json"
+	"fmt"
 	"sync"
 	"unsafe"
 )
@@ -112,8 +114,19 @@ func SetNativeStreamState(quality string, fps, bitrate int, pipeline string) {
 	defer C.free(unsafe.Pointer(p))
 	C.xdesk_viewer_stream_state(q, C.int(fps), C.int(bitrate), p)
 }
-func SetNativeDisplay(name string) {
-	n := C.CString(name)
+func renderNativeDisplays(tabs []DisplayTab) {
+	type segment struct {
+		ID     uint32 `json:"id"`
+		Label  string `json:"label"`
+		Tip    string `json:"tip"`
+		Active bool   `json:"active"`
+	}
+	segments := make([]segment, len(tabs))
+	for i, t := range tabs {
+		segments[i] = segment{t.ID, fmt.Sprint(i+1) + t.marker(), t.tooltip(), t.Active}
+	}
+	data, _ := json.Marshal(segments)
+	n := C.CString(string(data))
 	defer C.free(unsafe.Pointer(n))
 	C.xdesk_viewer_display(n)
 }
@@ -396,13 +409,13 @@ func PlayNativePCM(pcm []int16) {
 	C.xdesk_viewer_pcm((*C.int16_t)(unsafe.Pointer(&pcm[0])), C.int(len(pcm)/2))
 }
 
-//export xdeskViewerNextDisplay
-func xdeskViewerNextDisplay() {
+//export xdeskViewerSelectDisplay
+func xdeskViewerSelectDisplay(id C.uint32_t) {
 	uiMu.RLock()
 	s := uiSession
 	uiMu.RUnlock()
 	if s != nil {
-		go s.CycleDisplay()
+		selectNativeDisplay(s, uint32(id))
 	}
 }
 
@@ -464,4 +477,25 @@ func xdeskViewerPowerAction(action *C.char) {
 	if s != nil && action != nil {
 		go s.SendPowerAction(C.GoString(action))
 	}
+}
+
+//export xdeskViewerOpenDisplay
+func xdeskViewerOpenDisplay(id C.uint32_t) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		go s.openDisplayWindow(uint32(id))
+	}
+}
+
+//export xdeskViewerCycleDisplay
+func xdeskViewerCycleDisplay() C.int {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if cycleNativeDisplay(s) {
+		return 1
+	}
+	return 0
 }

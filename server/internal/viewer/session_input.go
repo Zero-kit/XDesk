@@ -187,7 +187,11 @@ func (s *Session) SendGamepadState(index int, buttons uint16, lt, rt uint8, lx, 
 
 func (s *Session) CycleDisplay() bool {
 	id := s.nextDisplay.Load()
-	return id != 0 && s.sendControlPacket(map[string]any{"type": "display.select", "display_id": id})
+	return id != 0 && s.SelectDisplay(id)
+}
+
+func (s *Session) SelectDisplay(id uint32) bool {
+	return s.sendControlPacket(map[string]any{"type": "display.select", "display_id": id})
 }
 
 func (s *Session) SendShortcut(combo string) {

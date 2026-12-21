@@ -43,7 +43,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		refreshWinTitleAndBar()
 		go s.SetTransportMode("ws-relay")
 	case cmdNextDisplay:
-		go s.CycleDisplay()
+		cycleNativeDisplay(s)
 	case cmdToggleAudio:
 		winUI.mu.Lock()
 		next := !winUI.audioOn
@@ -302,6 +302,9 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	return ret
 }
 
+// Accessed on the window thread only.
+var displayKeyDown bool
+
 func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	if handleMotionEvent(hwnd, uintptr(msg), wParam) {
 		return 0
@@ -515,6 +518,14 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 			}
 		}
 		isRepeat := (lParam & (1 << 30)) != 0
+		if vk == 0x44 {
+			if !isRepeat {
+				displayKeyDown = keyDown(0x11) && keyDown(0x12) && cycleNativeDisplay(s)
+			}
+			if displayKeyDown {
+				return 0
+			}
+		}
 		if !isRepeat {
 			if vk == 0x7A || (vk == 0x46 && keyDown(0x11) && keyDown(0x12)) { // F11 or Ctrl+Alt+F
 				toggleWinFullscreen(hwnd)
@@ -543,6 +554,10 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		return 0
 	case wmKeyUp, wmSysKeyUp:
 		vk := uint16(wParam & 0xffff)
+		if vk == 0x44 && displayKeyDown {
+			displayKeyDown = false
+			return 0
+		}
 		if vk == 0xE5 {
 			scan := (lParam >> 16) & 0xFF
 			if mapped, _, _ := procMapVirtualKeyW.Call(scan, 3); mapped != 0 {
@@ -562,6 +577,9 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
+		displayTips.hwnd = 0
+		displayTips.tools = nil
+		displayTips.strings = nil
 		applyWinCursorLock(hwnd, false)
 		winUI.mu.Lock()
 		winUI.customCursor = 0

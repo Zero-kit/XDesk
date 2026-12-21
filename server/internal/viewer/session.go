@@ -114,6 +114,7 @@ type Session struct {
 	lastInputUnixMs  atomic.Int64
 	connected        atomic.Bool
 	gotFirstFrame    atomic.Bool
+	retryViaRelay    atomic.Bool
 	hidden           atomic.Bool
 	preferH264       atomic.Bool
 	remoteCursor     atomic.Bool
@@ -201,6 +202,17 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 
 func (s *Session) Start(parentCtx context.Context) error {
 	s.ctx, s.cancel = context.WithCancel(parentCtx)
+	return s.run()
+}
+
+// StartAsync installs cancellation before returning so an immediate Close
+// from the Android activity cannot race startup or leave a session running.
+func (s *Session) StartAsync(parentCtx context.Context) {
+	s.ctx, s.cancel = context.WithCancel(parentCtx)
+	go s.run()
+}
+
+func (s *Session) run() error {
 	go s.mouseMoveLoop()
 	go s.statsLoop()
 	go s.gamepadLoop()
@@ -217,7 +229,7 @@ func (s *Session) Start(parentCtx context.Context) error {
 		case <-s.reconnectCh:
 		default:
 			if err != nil && s.cb.OnStatus != nil {
-				s.cb.OnStatus(Localized("连接已断开，正在自动重连...", "Disconnected. Reconnecting…"))
+				s.cb.OnStatus(fmt.Sprintf(Localized("连接中断（%v），正在重试…", "Disconnected (%v). Retrying…"), err))
 			}
 		}
 		s.resetAttempt()
@@ -329,18 +341,17 @@ func (s *Session) runAttempt() error {
 		s.cb.OnStatus(fmt.Sprintf(Localized("正在连接 %s...", "Connecting to %s…"), s.cfg.DeviceName))
 	}
 
-	iceServers := s.fetchICEServers()
-
-	if err := s.initPeerConnection(iceServers); err != nil {
-		return err
-	}
-
 	wsBase := strings.Replace(s.cfg.ServerURL, "https://", "wss://", 1)
 	wsBase = strings.Replace(wsBase, "http://", "ws://", 1)
 	wsURL := fmt.Sprintf("%s/ws?role=controller", wsBase)
 	hdr := http.Header{"Authorization": {"Bearer " + s.cfg.Token}}
 
-	conn, _, err := websocket.DefaultDialer.DialContext(s.ctx, wsURL, hdr)
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	conn, resp, err := websocket.DefaultDialer.DialContext(ctx, wsURL, hdr)
+	cancel()
+	if err != nil && resp != nil {
+		return fmt.Errorf(Localized("信令握手失败 HTTP %d", "Signaling handshake failed HTTP %d"), resp.StatusCode)
+	}
 	if err != nil {
 		return fmt.Errorf(Localized("信令连接失败: %w", "Signaling connection failed: %w"), err)
 	}
@@ -355,11 +366,18 @@ func (s *Session) runAttempt() error {
 	defer stop()
 	s.wsMu.Unlock()
 
+	// A proxy can complete the upgrade without forwarding the server greeting.
+	ready := false
+	timeout := time.AfterFunc(10*time.Second, func() { _ = conn.Close() })
+	defer timeout.Stop()
 	for {
 		_, raw, err := stream.ReadWS(conn)
 		if err != nil {
 			if s.ctx.Err() != nil {
 				return nil
+			}
+			if !ready {
+				return fmt.Errorf("%s", Localized("未收到信令服务就绪消息", "No signaling welcome received"))
 			}
 			return err
 		}
@@ -377,7 +395,16 @@ func (s *Session) runAttempt() error {
 		}
 		switch msg.Type {
 		case "ws.ready":
-			switch strings.TrimSpace(strings.ToLower(s.cfg.TransportMode)) {
+			if ready {
+				continue
+			}
+			ready = true
+			timeout.Stop()
+			mode := s.preferredTransport()
+			if s.retryViaRelay.Swap(false) && (mode == "" || mode == "auto") {
+				mode = "ws-relay"
+			}
+			switch mode {
 			case "ws-relay":
 				go s.startWSRelay(a)
 			case "turn":
@@ -631,7 +658,13 @@ func (s *Session) handleControlText(raw []byte) {
 		w.mu.Lock()
 		w.demandOnly = strings.Contains(pkt.Pipeline, "ddagrab")
 		w.failed = pkt.Error != ""
+		if w.failed {
+			w.presented = false
+		}
 		w.mu.Unlock()
+		if pkt.Error != "" && s.cb.OnStatus != nil {
+			s.cb.OnStatus(Localized("被控端采集异常: ", "Host capture error: ") + pkt.Error)
+		}
 	}
 	if pkt.Type == "stream.state" && s.cb.OnStreamState != nil {
 		s.modeMu.Lock()
@@ -694,7 +727,7 @@ func (s *Session) handleControlText(raw []byte) {
 		}
 		return
 	}
-	if pkt.Type == "host.status" && pkt.Status == "ok" && (pkt.ErrorCode == "h265_fallback" || (pkt.ErrorCode == "" && legacyCodecFallback(pkt.Error))) {
+	if pkt.Type == "host.status" && pkt.Status == "ok" && pkt.ErrorCode == "h265_fallback" {
 		if s.cb.OnStatus != nil {
 			s.cb.OnStatus(Localized("H.265 编码未启用，已回退: ", "H.265 unavailable. Using fallback: ") + pkt.Error)
 		}

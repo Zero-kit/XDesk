@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 
@@ -12,8 +13,7 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
-	a := s.attempt.Load()
+func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) error {
 	active := func() bool { return s.live(a) && s.getMode() == "p2p" }
 	m := &webrtc.MediaEngine{}
 	if err := m.RegisterDefaultCodecs(); err != nil {
@@ -43,7 +43,7 @@ func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
 	}
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(i))
 	rtcCfg := webrtc.Configuration{ICEServers: iceServers}
-	if strings.EqualFold(strings.TrimSpace(s.cfg.TransportMode), "turn") {
+	if s.preferredTransport() == "turn" {
 		rtcCfg.ICETransportPolicy = webrtc.ICETransportPolicyRelay
 	}
 	pc, err := api.NewPeerConnection(rtcCfg)
@@ -114,6 +114,11 @@ func (s *Session) initPeerConnection(iceServers []webrtc.ICEServer) error {
 	})
 
 	s.pcMu.Lock()
+	if !s.live(a) {
+		s.pcMu.Unlock()
+		_ = pc.Close()
+		return context.Canceled
+	}
 	s.earlyICE = nil
 	s.pc = pc
 	s.inputDC = inputDC
@@ -296,7 +301,7 @@ func (s *Session) sendOffer(a *attempt) error {
 		s.p2pTimer.Stop()
 	}
 	wait := 5 * time.Second
-	if strings.EqualFold(strings.TrimSpace(s.cfg.TransportMode), "turn") {
+	if s.preferredTransport() == "turn" {
 		wait = 8 * time.Second
 	}
 	s.p2pTimer = time.AfterFunc(wait, func() {

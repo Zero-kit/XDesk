@@ -9,7 +9,6 @@ import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkRequest
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -59,8 +58,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var touchController: TouchGestureController
     private lateinit var gamepadController: GamepadController
 
-    private var videoDecoder: HardwareVideoDecoder? = null
-    private var session: Session? = null
+    @Volatile private var videoDecoder: HardwareVideoDecoder? = null
+    @Volatile private var session: Session? = null
     private var vibrator: Vibrator? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -299,8 +298,10 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                 mainHandler.post { updateVideoAspectLayout() }
             },
             onRequestKeyframe = { session?.requestKeyframe() },
+            onPresented = { session?.videoPresented() },
+            onPreferH264 = { session?.preferH264() },
         )
-        startSessionIfNeeded()
+        if (session == null) startSessionIfNeeded() else session?.requestKeyframe()
         registerNetworkHandover()
     }
 
@@ -309,15 +310,18 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         connectivityManager = cm
         val cb = object : ConnectivityManager.NetworkCallback() {
+            private var previous: Network? = null
+
             override fun onAvailable(network: Network) {
-                mainHandler.post {
-                    session?.requestKeyframe()
-                    session?.refreshStream()
-                }
+                val old = previous
+                previous = network
+                // Registration itself reports the current network. Don't restart
+                // capture during the initial handshake.
+                if (old != null && old != network) mainHandler.post { session?.requestKeyframe() }
             }
         }
         networkCallback = cb
-        runCatching { cm.registerNetworkCallback(NetworkRequest.Builder().build(), cb) }
+        runCatching { cm.registerDefaultNetworkCallback(cb) }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
@@ -373,7 +377,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             }
 
             override fun onStreamState(quality: String?, fps: Long, bitrateKbps: Long, pipeline: String?) {
-                mainHandler.post { statusText = "" }
+                // The stream preferences may arrive before video or be reset
+                // on disconnect. Only the presentation callback clears status.
             }
 
             override fun onCursorState(locked: Boolean, x: Long, y: Long) {

@@ -34,7 +34,7 @@ func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling boo
 	s.prefsMu.Unlock()
 
 	bitrate := stream.PresetBitrate(q)
-	if s.getMode() == "ws-relay" || strings.EqualFold(strings.TrimSpace(s.cfg.TransportMode), "turn") {
+	if s.getMode() == "ws-relay" || s.preferredTransport() == "turn" {
 		if capKbps := stream.RelayBitrateCap(q); capKbps > 0 && (bitrate == 0 || capKbps < bitrate) {
 			bitrate = capKbps
 		}
@@ -210,9 +210,7 @@ func (s *Session) statsLoop() {
 }
 
 func (s *Session) maybeProbeDirectUpgrade(now time.Time) {
-	s.prefsMu.Lock()
-	pref := strings.ToLower(strings.TrimSpace(s.cfg.TransportMode))
-	s.prefsMu.Unlock()
+	pref := s.preferredTransport()
 	if pref != "" && pref != "auto" {
 		return
 	}

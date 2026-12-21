@@ -47,8 +47,18 @@ func (s *Session) fallbackToWebRTC(a *attempt) {
 		if s.ctx.Err() != nil || s.connected.Load() || s.getMode() == "quic" {
 			return
 		}
-		if err := s.sendOffer(a); err != nil && s.cb.OnError != nil {
-			s.cb.OnError(err.Error())
+		// QUIC and WS do not need ICE or a PeerConnection. A broken TURN
+		// configuration must not prevent connecting via the signaling server.
+		servers := s.fetchICEServers()
+		if !s.live(a) {
+			return
+		}
+		if err := s.initPeerConnection(a, servers); err != nil {
+			s.startWSRelay(a)
+			return
+		}
+		if err := s.sendOffer(a); err != nil {
+			s.startWSRelay(a)
 		}
 	})
 }
@@ -88,7 +98,7 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 			s.modeMu.Lock()
 			s.activeCodec = codec
 			s.modeMu.Unlock()
-			s.attempt.Load().watch.packet(time.Now())
+			a.watch.packet(time.Now())
 			if !s.cfg.WaitForPresentation {
 				s.presented()
 			}
@@ -109,6 +119,9 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 			s.handleControlText(data)
 		},
 		func(_ error) {
+			if s.live(a) && !s.gotFirstFrame.Load() {
+				s.retryViaRelay.Store(true)
+			}
 			s.reconnectAttempt(a, Localized("QUIC 连接已断开，正在自动重连...", "QUIC disconnected. Reconnecting…"))
 		},
 	)
@@ -168,6 +181,12 @@ func (s *Session) getMode() string {
 	s.modeMu.RLock()
 	defer s.modeMu.RUnlock()
 	return s.transportMode
+}
+
+func (s *Session) preferredTransport() string {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+	return strings.ToLower(strings.TrimSpace(s.cfg.TransportMode))
 }
 
 // SetTransportMode updates the preferred transport mode ("auto", "turn", "ws-relay")
@@ -232,7 +251,7 @@ func (s *Session) startWSRelay(a *attempt) {
 	s.audio.reset()
 
 	if s.cb.OnStatus != nil {
-		switch strings.ToLower(strings.TrimSpace(s.cfg.TransportMode)) {
+		switch s.preferredTransport() {
 		case "ws-relay":
 			s.cb.OnStatus(Localized("正在通过 WS 中转连接...", "Connecting via WS relay…"))
 		case "turn":
@@ -248,7 +267,9 @@ func (s *Session) startWSRelay(a *attempt) {
 		wsBase, url.QueryEscape(a.id))
 	hdr := http.Header{"Authorization": {"Bearer " + s.cfg.Token}}
 
-	conn, _, err := websocket.DefaultDialer.DialContext(s.ctx, relayURL, hdr)
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	conn, _, err := websocket.DefaultDialer.DialContext(ctx, relayURL, hdr)
+	cancel()
 	if err != nil {
 		s.reconnectAttempt(a, Localized("中继连接失败，正在自动重连...", "Relay failed. Reconnecting…"))
 		return
@@ -310,7 +331,7 @@ func (s *Session) startWSRelay(a *attempt) {
 			s.gotFirstFrame.Store(true)
 			s.frameCounter.Add(1)
 			s.byteCounter.Add(int64(len(frameCopy)))
-			s.attempt.Load().watch.packet(time.Now())
+			a.watch.packet(time.Now())
 			if !s.cfg.WaitForPresentation {
 				s.presented()
 			}

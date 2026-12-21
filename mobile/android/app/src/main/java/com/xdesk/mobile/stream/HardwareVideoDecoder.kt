@@ -4,6 +4,7 @@ import android.media.MediaCodec
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import java.util.concurrent.ArrayBlockingQueue
@@ -18,7 +19,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 class HardwareVideoDecoder(
     private val surface: Surface,
     private val onSizeChanged: (width: Int, height: Int) -> Unit,
-    private val onRequestKeyframe: (() -> Unit)? = null,
+    private val onRequestKeyframe: () -> Unit,
+    private val onPresented: () -> Unit,
+    private val onPreferH264: () -> Unit,
 ) {
     companion object {
         private const val TAG = "XDeskVideoDec"
@@ -68,8 +71,11 @@ class HardwareVideoDecoder(
     private var waitingForKeyFrame = true
     private val bufferInfo = MediaCodec.BufferInfo()
     private var ptsUs = 0L
-    private var lastOutputMs = 0L
-    private var stalledSinceMs = 0L
+    private var pendingSinceMs = 0L
+    private var lastRecoveryMs = -3000L
+    private var inputCapacity = 2 * 1024 * 1024
+    private var safeSettings = false
+    private var requestedH264 = false
 
     private val worker = Thread({
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
@@ -78,7 +84,8 @@ class HardwareVideoDecoder(
                 queue.poll(25L, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
                 break
-            } ?: continue
+            }
+            // Delayed output still needs draining when a static desktop stops sending.
             processFrame(frame)
         }
         releaseCodec()
@@ -141,65 +148,80 @@ class HardwareVideoDecoder(
     private fun configureLocked(mime: String) {
         releaseCodecLocked()
         val format = MediaFormat.createVideoFormat(mime, 1920, 1080).apply {
-            setInteger(MediaFormat.KEY_PRIORITY, 0)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, inputCapacity)
+            if (!safeSettings) {
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                }
             }
-            setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
         }
         val dec = MediaCodec.createDecoderByType(mime)
+        codec = dec
         dec.configure(format, surface, null, 0)
         dec.start()
-        codec = dec
         currentMime = mime
         waitingForKeyFrame = true
         ptsUs = 0L
         Log.i(TAG, "MediaCodec started for $mime")
     }
 
-    private fun processFrame(frame: EncodedFrame) {
+    private fun recover(mime: String) {
+        releaseCodecLocked()
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastRecoveryMs < 1000L) return
+        lastRecoveryMs = now
+        if (!safeSettings) {
+            safeSettings = true
+        } else if (mime != MediaFormat.MIMETYPE_VIDEO_AVC && !requestedH264) {
+            requestedH264 = true
+            onPreferH264()
+            return
+        }
+        onRequestKeyframe()
+    }
+
+    private fun processFrame(frame: EncodedFrame?) {
         synchronized(lock) {
             if (!running.get() || !surface.isValid) return
+            val mime = frame?.mime ?: currentMime
             try {
-                if (codec == null || currentMime != frame.mime) {
-                    configureLocked(frame.mime)
+                if (frame != null && (codec == null || currentMime != mime)) {
+                    if (!frame.isKey) return
+                    configureLocked(mime)
                 }
                 val dec = codec ?: return
-                if (waitingForKeyFrame) {
-                    if (!frame.isKey) return
-                    waitingForKeyFrame = false
-                }
-
-                val inIdx = dec.dequeueInputBuffer(8_000L)
-                if (inIdx >= 0) {
-                    val inBuf = dec.getInputBuffer(inIdx)
-                    if (inBuf != null) {
-                        inBuf.clear()
-                        if (frame.data.size <= inBuf.capacity()) {
-                            inBuf.put(frame.data)
-                            dec.queueInputBuffer(inIdx, 0, frame.data.size, ptsUs, 0)
-                            ptsUs += 16_667L
+                if (frame != null) {
+                    if (waitingForKeyFrame && !frame.isKey) return
+                    val index = dec.dequeueInputBuffer(8_000L)
+                    if (index >= 0) {
+                        val input = checkNotNull(dec.getInputBuffer(index))
+                        if (frame.data.size > input.capacity()) {
+                            inputCapacity = maxOf(inputCapacity, frame.data.size)
+                            // Never strand a dequeued input buffer.
+                            recover(mime)
+                            return
                         }
+                        input.clear()
+                        input.put(frame.data)
+                        dec.queueInputBuffer(index, 0, frame.data.size, ptsUs, 0)
+                        waitingForKeyFrame = false
+                        ptsUs += 16_667L
+                        if (pendingSinceMs == 0L) pendingSinceMs = SystemClock.elapsedRealtime()
+                    } else if (frame.isKey) {
+                        onRequestKeyframe()
                     }
                 }
-                val emitted = drainLocked(dec)
-                val now = System.currentTimeMillis()
-                if (emitted > 0) {
-                    lastOutputMs = now
-                    stalledSinceMs = 0L
-                } else if (lastOutputMs > 0L && now - lastOutputMs > 2500L) {
-                    if (stalledSinceMs == 0L || now - stalledSinceMs > 2500L) {
-                        Log.w(TAG, "decoder stalled >2.5s, resetting and requesting keyframe")
-                        stalledSinceMs = now
-                        lastOutputMs = 0L
-                        releaseCodecLocked()
-                        onRequestKeyframe?.invoke()
-                    }
+                if (drainLocked(dec) > 0) {
+                    pendingSinceMs = 0L
+                    onPresented()
+                } else if (pendingSinceMs != 0L && SystemClock.elapsedRealtime() - pendingSinceMs >= 2500L) {
+                    Log.w(TAG, "No decoder output for $mime after 2.5s")
+                    recover(mime)
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "decode error, resetting decoder: ${e.message}")
-                releaseCodecLocked()
-                onRequestKeyframe?.invoke()
+                Log.w(TAG, "Could not decode $mime", e)
+                recover(mime)
             }
         }
     }
@@ -210,8 +232,9 @@ class HardwareVideoDecoder(
             val outIdx = dec.dequeueOutputBuffer(bufferInfo, 0L)
             when {
                 outIdx >= 0 -> {
-                    dec.releaseOutputBuffer(outIdx, true)
-                    count++
+                    val render = bufferInfo.size > 0 && bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
+                    dec.releaseOutputBuffer(outIdx, render)
+                    if (render) count++
                 }
                 outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val fmt = dec.outputFormat
@@ -244,6 +267,7 @@ class HardwareVideoDecoder(
     private fun releaseCodecLocked() {
         val dec = codec
         codec = null
+        pendingSinceMs = 0L
         currentMime = ""
         waitingForKeyFrame = true
         if (dec != null) {

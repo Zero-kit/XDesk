@@ -24,8 +24,3 @@ func Localized(zh, en string) string {
 	}
 	return zh
 }
-
-// Older hosts only provided a diagnostic string in host.status.
-func legacyCodecFallback(detail string) bool {
-	return strings.Contains(detail, "跳过")
-}

@@ -17,9 +17,23 @@ type winOutput struct {
 
 var outputCache atomic.Pointer[map[uint32]winOutput]
 
+// Only DXGI_ERROR_NOT_FOUND signals the end of an enumeration. Treating
+// access loss or a device reset as an empty desktop can create a second screen.
+func enumDisplayObject(parent *comObj, index int) (*comObj, error) {
+	var v *comObj
+	hr := uint32(parent.call(7, index, unsafe.Pointer(&v)))
+	if hr == 0x887a0002 {
+		return nil, nil
+	}
+	if int32(hr) < 0 || v == nil {
+		return nil, fmt.Errorf("DXGI enumeration HRESULT=0x%08x", hr)
+	}
+	return v, nil
+}
+
 // Enumerate actual attached DXGI outputs. Device names stay independent of
 // adapter enumeration order. A zero ID always requests the current primary.
-func walkOutputs(visit func(winOutput, *comObj, *comObj) bool) error {
+func walkOutputs(adapters map[uint32]adapterInfo, visit func(winOutput, *comObj, *comObj) bool) error {
 	if unsafe.Sizeof(uintptr(0)) != 8 {
 		return fmt.Errorf("DXGI requires a 64-bit host")
 	}
@@ -34,27 +48,47 @@ func walkOutputs(visit func(winOutput, *comObj, *comObj) bool) error {
 	}
 	defer f.release()
 	for i := 0; ; i++ {
-		a, e := f.object("EnumAdapters", 7, i)
-		if e != nil {
-			return nil
+		a, e := enumDisplayObject(f, i)
+		if e != nil || a == nil {
+			return e
 		}
 		for j := 0; ; j++ {
-			o, e := a.object("EnumOutputs", 7, j)
+			o, e := enumDisplayObject(a, j)
 			if e != nil {
+				a.release()
+				return e
+			}
+			if o == nil {
 				break
 			}
 			var d outputDesc
-			if int32(o.call(7, unsafe.Pointer(&d))) >= 0 && d.Attached != 0 && d.Right > d.Left && d.Bottom > d.Top {
+			if hr := o.call(7, unsafe.Pointer(&d)); int32(hr) < 0 {
+				o.release()
+				a.release()
+				return fmt.Errorf("DXGI output description HRESULT=0x%08x", uint32(hr))
+			}
+			if d.Attached != 0 && d.Right > d.Left && d.Bottom > d.Top {
 				name := syscall.UTF16ToString(d.Name[:])
 				id := crc32.ChecksumIEEE([]byte(name))
 				if id == 0 {
 					id = 1
 				}
+				adapter, ok := adapters[id]
+				if !ok {
+					o.release()
+					a.release()
+					return fmt.Errorf("display topology changed during enumeration")
+				}
+				if adapter.owned {
+					id = softwareOutputID
+				}
 				main := d.Left == 0 && d.Top == 0
 				label := name
+				nameEN := "Primary display"
 				if main {
 					label = "主显示器"
 				} else {
+					nameEN = "Display " + strings.TrimPrefix(name, `\\.\DISPLAY`)
 					label = fmt.Sprintf("显示器 %s", strings.TrimPrefix(name, `\\.\DISPLAY`))
 				}
 				var dm devModeW
@@ -66,7 +100,7 @@ func walkOutputs(visit func(winOutput, *comObj, *comObj) bool) error {
 				} else if d.Rotation >= 1 && d.Rotation <= 4 {
 					rotation = int(d.Rotation-1) * 90
 				}
-				info := DisplayInfo{ID: id, Name: label, IsMain: main, Width: int(d.Right - d.Left), Height: int(d.Bottom - d.Top), RefreshRate: hz}
+				info := DisplayInfo{ID: id, IsVirtual: adapter.virtual, Name: label, NameEN: nameEN, IsMain: main, Width: int(d.Right - d.Left), Height: int(d.Bottom - d.Top), RefreshRate: hz}
 				if visit(winOutput{info, int(d.Left), int(d.Top), i, j, rotation}, a, o) {
 					o.release()
 					a.release()
@@ -80,9 +114,14 @@ func walkOutputs(visit func(winOutput, *comObj, *comObj) bool) error {
 }
 
 func ListDisplays() []DisplayInfo {
+	list, _ := displaySnapshot()
+	return list
+}
+func displaySnapshot() ([]DisplayInfo, bool) {
+	adapters := windowsAdapters()
 	var list []DisplayInfo
 	cache := make(map[uint32]winOutput)
-	_ = walkOutputs(func(d winOutput, _, _ *comObj) bool {
+	err := walkOutputs(adapters, func(d winOutput, _, _ *comObj) bool {
 		list = append(list, d.DisplayInfo)
 		cache[d.ID] = d
 		if d.IsMain {
@@ -90,13 +129,23 @@ func ListDisplays() []DisplayInfo {
 		}
 		return false
 	})
+	if err != nil || len(list) != len(adapters) {
+		return list, false
+	}
+	unique := len(cache)
+	if _, ok := cache[0]; ok {
+		unique--
+	}
+	if unique != len(list) {
+		return list, false
+	}
 	outputCache.Store(&cache)
-	return list
+	return list, true
 }
 
 func findOutput(id uint32, owner *desktopGPU) (winOutput, error) {
 	var selected winOutput
-	err := walkOutputs(func(d winOutput, a, o *comObj) bool {
+	err := walkOutputs(windowsAdapters(), func(d winOutput, a, o *comObj) bool {
 		if d.ID != id && !(id == 0 && d.IsMain) {
 			return false
 		}

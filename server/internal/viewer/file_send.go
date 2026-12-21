@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -124,21 +125,21 @@ func (s *Session) SendFileToDir(id, filePath, targetDir string, onProgress func(
 func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir string, onProgress func(sent, total int64)) (string, error) {
 	clean := strings.TrimSpace(filePath)
 	if clean == "" {
-		return "", fmt.Errorf("文件路径为空")
+		return "", errors.New(Localized("文件路径为空", "Empty file path"))
 	}
 	info, err := os.Stat(clean)
 	if err != nil {
-		return "", fmt.Errorf("无法读取文件: %s", filepath.Base(clean))
+		return "", fmt.Errorf(Localized("无法读取文件: %s", "Cannot read file: %s"), filepath.Base(clean))
 	}
 	if info.IsDir() {
-		return "", fmt.Errorf("暂不支持直接传输文件夹，请压缩后传输")
+		return "", errors.New(Localized("暂不支持直接传输文件夹，请压缩后传输", "Compress folders before sending them"))
 	}
 	size := info.Size()
 	if size <= 0 {
-		return "", fmt.Errorf("空文件无法传输: %s", info.Name())
+		return "", fmt.Errorf(Localized("空文件无法传输: %s", "Cannot send an empty file: %s"), info.Name())
 	}
 	if size > maxViewerFileBytes {
-		return "", fmt.Errorf("文件超过 512 MB 上限: %s", info.Name())
+		return "", fmt.Errorf(Localized("文件超过 512 MB 上限: %s", "File exceeds the 512 MB limit: %s"), info.Name())
 	}
 
 	// Serialize file transfers because hostagent tracks one active fileReceiver per session.
@@ -170,7 +171,7 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 
 	f, err := os.Open(clean)
 	if err != nil {
-		return "", fmt.Errorf("打开文件失败: %s", info.Name())
+		return "", fmt.Errorf(Localized("打开文件失败: %s", "Cannot open file: %s"), info.Name())
 	}
 	defer f.Close()
 
@@ -197,14 +198,14 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		startPkt["dir"] = dir
 	}
 	if !s.sendControlPacket(startPkt) {
-		return "", fmt.Errorf("控制通道未就绪，文件发送失败")
+		return "", errors.New(Localized("控制通道未就绪，文件发送失败", "Control channel unavailable. Could not send file"))
 	}
 
 	if onProgress == nil && s.cb.OnStatus != nil {
 		if offset > 0 {
-			s.cb.OnStatus(fmt.Sprintf("断点续传 %s…", name))
+			s.cb.OnStatus(fmt.Sprintf(Localized("断点续传 %s…", "Resuming %s…"), name))
 		} else {
-			s.cb.OnStatus(fmt.Sprintf("正在传输 %s…", name))
+			s.cb.OnStatus(fmt.Sprintf(Localized("正在传输 %s…", "Transferring %s…"), name))
 		}
 	}
 
@@ -220,11 +221,11 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 			return id, context.Canceled
 		}
 		if s.ctx != nil && s.ctx.Err() != nil {
-			return id, fmt.Errorf("会话已断开")
+			return id, errors.New(Localized("会话已断开", "Session disconnected"))
 		}
 		n, readErr := io.ReadFull(f, buf)
 		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
-			return id, fmt.Errorf("读取文件失败: %s", name)
+			return id, fmt.Errorf(Localized("读取文件失败: %s", "File read failed: %s"), name)
 		}
 		if n == 0 {
 			break
@@ -236,7 +237,7 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 		binary.BigEndian.PutUint32(frame[2+len(id):6+len(id)], uint32(idx))
 		copy(frame[6+len(id):], buf[:n])
 		if !s.sendControlRaw(frame) {
-			return id, fmt.Errorf("传输中断: %s", name)
+			return id, fmt.Errorf(Localized("传输中断: %s", "Transfer interrupted: %s"), name)
 		}
 		sent += int64(n)
 		if onProgress != nil {
@@ -246,7 +247,7 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 			if pct != lastPct && (pct%10 == 0 || idx == chunks-1) {
 				lastPct = pct
 				if s.cb.OnStatus != nil {
-					s.cb.OnStatus(fmt.Sprintf("正在传输 %s (%d%%)…", name, pct))
+					s.cb.OnStatus(fmt.Sprintf(Localized("正在传输 %s (%d%%)…", "Transferring %s (%d%%)…"), name, pct))
 				}
 			}
 		}

@@ -1,5 +1,7 @@
 package com.xdesk.mobile.data
 
+import com.xdesk.mobile.msgText
+import com.xdesk.mobile.R
 import android.os.Build
 import com.xdesk.mobile.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +19,11 @@ import java.util.concurrent.TimeUnit
 class XDeskApi {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
+        .addInterceptor { chain ->
+            chain.proceed(chain.request().newBuilder()
+                .header("Accept-Language", com.xdesk.mobile.messageLocale().toLanguageTag())
+                .build())
+        }
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
@@ -30,11 +37,11 @@ class XDeskApi {
         withContext(Dispatchers.IO) {
             runCatching {
                 val base = normalizeUrl(serverUrl)
-                val t0 = System.currentTimeMillis()
+                val t0 = android.os.SystemClock.elapsedRealtime()
                 val req = Request.Builder().url("$base/api/health").get().build()
                 client.newCall(req).execute().use { resp ->
-                    val rtt = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                     val text = resp.body?.string().orEmpty()
+                    val rtt = android.os.SystemClock.elapsedRealtime() - t0
                     if (!resp.isSuccessful) throw IllegalStateException("health http ${resp.code}")
                     val obj = JSONObject(text)
                     HealthInfo(
@@ -81,12 +88,12 @@ class XDeskApi {
                         val err = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
                         throw IllegalStateException(
                             when (err) {
-                                "invalid_credentials" -> "用户名或密码不正确"
-                                "registration_closed" -> "管理员已关闭新用户注册"
-                                "username_already_exists" -> "该用户名已注册"
-                                "invalid_username_or_password_min_6" -> "请输入至少 2 位用户名且密码不少于 6 位"
-                                "too_many_requests" -> "请求过于频繁，请稍后再试"
-                                else -> "请求失败 (${resp.code})"
+                                "invalid_credentials" -> msgText(R.string.incorrect_username_or_password)
+                                "registration_closed" -> msgText(R.string.registration_closed)
+                                "username_already_exists" -> msgText(R.string.username_already_taken)
+                                "invalid_username_or_password_min_6" -> msgText(R.string.invalid_credentials_length)
+                                "too_many_requests" -> msgText(R.string.rate_limited)
+                                else -> msgText(R.string.request_http, resp.code)
                             }
                         )
                     }
@@ -111,7 +118,7 @@ class XDeskApi {
                 client.newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
                     val text = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) throw IllegalStateException("获取管理设置失败 (${resp.code})")
+                    if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.admin_load_http, resp.code))
                     val o = JSONObject(text)
                     AdminSettings(
                         registrationOpen = o.optBoolean("registration_open", true),
@@ -146,8 +153,8 @@ class XDeskApi {
                         val err = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
                         throw IllegalStateException(
                             when (err) {
-                                "invalid_turn_public_port" -> "对外 STUN / TURN 端口需为 1–65535 的数字"
-                                else -> "保存管理设置失败 (${resp.code})"
+                                "invalid_turn_public_port" -> msgText(R.string.invalid_turn_port)
+                                else -> msgText(R.string.admin_save_http, resp.code)
                             }
                         )
                     }
@@ -195,17 +202,17 @@ class XDeskApi {
                 client.newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
                     val text = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) throw IllegalStateException("获取设备列表失败 (${resp.code})")
+                    if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.devices_load_http, resp.code))
                     val arr = JSONObject(text).optJSONArray("devices") ?: return@use emptyList()
                     buildList(arr.length()) {
                         for (i in 0 until arr.length()) {
                             val d = arr.getJSONObject(i)
-                            val cpuVal = if (d.has("cpu_percent") && !d.isNull("cpu_percent")) d.optDouble("cpu_percent") else null
-                            val memVal = if (d.has("mem_percent") && !d.isNull("mem_percent")) d.optDouble("mem_percent") else null
+                            val cpuVal = if (d.has("cpu_percent") && !d.isNull("cpu_percent")) d.optDouble("cpu_percent").takeIf { it in 0.0..100.0 } else null
+                            val memVal = if (d.has("mem_percent") && !d.isNull("mem_percent")) d.optDouble("mem_percent").takeIf { it in 0.0..100.0 } else null
                             add(
                                 DeviceItem(
                                     id = d.optString("id"),
-                                    name = d.optString("name", "未命名设备"),
+                                    name = d.optString("name", msgText(R.string.unnamed_device)),
                                     os = d.optString("os"),
                                     gpu = d.optString("gpu"),
                                     resolution = d.optString("resolution"),
@@ -248,7 +255,7 @@ class XDeskApi {
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
-                    if (!resp.isSuccessful) throw IllegalStateException("更新设备失败 (${resp.code})")
+                    if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.device_update_http, resp.code))
                 }
             }
         }
@@ -263,7 +270,7 @@ class XDeskApi {
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
-                    if (!resp.isSuccessful) throw IllegalStateException("移除设备失败 (${resp.code})")
+                    if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.device_remove_http, resp.code))
                 }
             }
         }
@@ -284,9 +291,9 @@ class XDeskApi {
                         val err = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
                         throw IllegalStateException(
                             when (err) {
-                                "device_offline" -> "设备已离线"
-                                "host_remote_control_disabled" -> "该设备未开启被控"
-                                else -> "指令下发失败 (${resp.code})"
+                                "device_offline" -> msgText(R.string.device_is_offline)
+                                "host_remote_control_disabled" -> msgText(R.string.hosting_disabled_on_this_device)
+                                else -> msgText(R.string.command_http, resp.code)
                             }
                         )
                     }
@@ -323,9 +330,9 @@ class XDeskApi {
                         val err = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
                         throw IllegalStateException(
                             when (err) {
-                                "device_mac_unavailable" -> "该设备未上报网卡 MAC 地址"
-                                "no_online_relay_host" -> "同一局域网下没有在线设备可代发唤醒包"
-                                else -> "唤醒失败 (${resp.code})"
+                                "device_mac_unavailable" -> msgText(R.string.missing_mac)
+                                "no_online_relay_host" -> msgText(R.string.missing_wake_relay)
+                                else -> msgText(R.string.wake_http, resp.code)
                             }
                         )
                     }
@@ -344,7 +351,7 @@ class XDeskApi {
                 client.newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
                     val text = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) throw IllegalStateException("获取审计日志失败 (${resp.code})")
+                    if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.audit_load_http, resp.code))
                     val arr = JSONObject(text).optJSONArray("logs") ?: return@use emptyList()
                     buildList(arr.length()) {
                         for (i in 0 until arr.length()) {
@@ -378,7 +385,7 @@ class XDeskApi {
                 client.newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
                     val text = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) throw IllegalStateException("获取登录会话失败 (${resp.code})")
+                    if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.sessions_load_http, resp.code))
                     val root = JSONObject(text)
                     val curId = root.optString("current_session_id")
                     val arr = root.optJSONArray("sessions")
@@ -389,7 +396,7 @@ class XDeskApi {
                                 add(
                                     SessionItem(
                                         id = o.optString("id"),
-                                        deviceName = o.optString("device_name", "未知设备"),
+                                        deviceName = o.optString("device_name", msgText(R.string.unknown_device)),
                                         userAgent = o.optString("user_agent"),
                                         createdAt = o.optLong("created_at", 0L),
                                         lastSeenAt = o.optLong("last_seen_at", 0L),
@@ -413,7 +420,7 @@ class XDeskApi {
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
-                    if (!resp.isSuccessful) throw IllegalStateException("踢出会话失败 (${resp.code})")
+                    if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.session_revoke_http, resp.code))
                 }
             }
         }
@@ -435,10 +442,10 @@ class XDeskApi {
                     if (resp.code == 401) {
                         val text = resp.body?.string().orEmpty()
                         val err = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
-                        if (err == "invalid_current_password") throw IllegalStateException("当前密码错误")
+                        if (err == "invalid_current_password") throw IllegalStateException(msgText(R.string.incorrect_current_password))
                         throw SecurityException("unauthorized")
                     }
-                    if (!resp.isSuccessful) throw IllegalStateException("修改密码失败 (${resp.code})")
+                    if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.password_change_http, resp.code))
                 }
             }
         }
@@ -459,6 +466,9 @@ class XDeskApi {
                 }
             }
         }
+
+    internal suspend fun workspace(session: AuthSession, device: String, appId: String? = null) =
+        client.workspaceRequest(session, device, appId)
 
     fun openDeviceStatusSocket(
         session: AuthSession,

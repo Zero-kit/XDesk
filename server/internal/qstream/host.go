@@ -13,9 +13,9 @@ import (
 )
 
 type HostConn struct {
-	conn       quic.Connection
-	ctrlStream quic.Stream
-	ctrlCh     chan []byte
+	conn         quic.Connection
+	ctrlStream   quic.Stream
+	ctrlCh       chan []byte
 	onCtrl       func([]byte)
 	onInput      func([]byte)
 	onClose      func()
@@ -29,6 +29,8 @@ type HostConn struct {
 	streamMu         sync.Mutex
 	curStream        quic.SendStream
 	awaitingIDR      bool
+	recovery         idrRecovery
+	videoSent        atomic.Uint64
 	slowWriteStreak  int
 	lastEarlyCongest time.Time
 	lastHealthyTick  time.Time
@@ -113,6 +115,12 @@ func (hc *HostConn) WriteVideoFrame(annexB []byte, isHEVC bool) error {
 }
 
 func (hc *HostConn) WriteVideoFrameCodec(annexB []byte, codec byte, isIDR bool) error {
+	return hc.WriteTrackedVideo(annexB, codec, isIDR, nil)
+}
+
+// WriteTrackedVideo acknowledges only a fully written keyframe, including
+// when transient deadlines are intentionally hidden from the encoder.
+func (hc *HostConn) WriteTrackedVideo(annexB []byte, codec byte, isIDR bool, first *atomic.Bool) error {
 	if len(annexB) > MaxVideoFrameSize {
 		return fmt.Errorf("video frame exceeds %d bytes", MaxVideoFrameSize)
 	}
@@ -130,6 +138,9 @@ func (hc *HostConn) WriteVideoFrameCodec(annexB []byte, codec byte, isIDR bool) 
 		return nil
 	}
 
+	if isIDR {
+		hc.recovery.stats.Generated++
+	}
 	if hc.curStream == nil || isIDR {
 		if hc.curStream != nil {
 			_ = hc.curStream.Close()
@@ -141,7 +152,6 @@ func (hc *HostConn) WriteVideoFrameCodec(annexB []byte, codec byte, isIDR bool) 
 			return err
 		}
 		hc.curStream = s
-		hc.awaitingIDR = false
 	}
 
 	// Bound write stall per frame to prevent GOP-internal head-of-line queue buildup.
@@ -154,13 +164,14 @@ func (hc *HostConn) WriteVideoFrameCodec(annexB []byte, codec byte, isIDR bool) 
 	if err := WriteFramed(hc.curStream, codec, annexB); err != nil {
 		hc.curStream.CancelWrite(0)
 		hc.curStream = nil
-		hc.awaitingIDR = true
+		firstFailure := !hc.awaitingIDR || hc.recovery.request == nil
+		hc.beginWaitLocked(time.Now())
 		hc.slowWriteStreak = 0
 		hc.lastEarlyCongest = time.Now()
 		cb := hc.onCongestion
 		hc.streamMu.Unlock()
 		if cb != nil {
-			go cb(true)
+			go cb(firstFailure)
 		}
 		// Swallow transient per-frame write deadline timeout so the capture loop
 		// keeps running and cuts a fresh IDR on the next frame.
@@ -168,6 +179,14 @@ func (hc *HostConn) WriteVideoFrameCodec(annexB []byte, codec byte, isIDR bool) 
 			return nil
 		}
 		return err
+	}
+	hc.videoSent.Add(1)
+	if isIDR {
+		hc.recovery.stats.Sent++
+		if first != nil {
+			first.Store(true)
+		}
+		hc.endWaitLocked(time.Now(), true)
 	}
 	// Proactive congestion early-warning: if 3 consecutive non-IDR frames stall >20ms
 	// in QUIC flow control, step down ABR without forcing an IDR storm.
@@ -265,6 +284,7 @@ func (hc *HostConn) Close() {
 		// Unblock a flow-controlled Write before waiting for streamMu.
 		_ = hc.conn.CloseWithError(0, "closed")
 		hc.streamMu.Lock()
+		hc.endWaitLocked(time.Now(), false)
 		if hc.curStream != nil {
 			hc.curStream.CancelWrite(0)
 			hc.curStream = nil

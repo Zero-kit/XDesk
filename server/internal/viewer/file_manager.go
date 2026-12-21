@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -20,7 +21,9 @@ import (
 )
 
 //go:embed filemanager.html
-var fileManagerHTML string
+var fileManagerTemplate string
+
+var fileManagerHTML = renderFileManager(strings.HasPrefix(os.Getenv("XDESK_LANGUAGE"), "en"))
 
 type fmEntry struct {
 	Name    string `json:"name"`
@@ -108,11 +111,11 @@ type FileManager struct {
 	mkdirWaitMu sync.Mutex
 	mkdirWaitCh chan fmMkdirResp
 
-	opWaitMu    sync.Mutex
-	opWaitCh    chan fmMkdirResp
+	opWaitMu sync.Mutex
+	opWaitCh chan fmMkdirResp
 
-	ackMu       sync.Mutex
-	uploadAcks  map[string]chan fileAckMsg
+	ackMu      sync.Mutex
+	uploadAcks map[string]chan fileAckMsg
 
 	dlMu     sync.Mutex
 	activeDL map[string]*activeDownload
@@ -142,11 +145,11 @@ func newFileManager(s *Session) (*FileManager, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	fm := &FileManager{
-		sess:       s,
-		token:      token,
-		addr:       ln.Addr().String(),
-		ctx:        ctx,
-		cancel:     cancel,
+		sess:          s,
+		token:         token,
+		addr:          ln.Addr().String(),
+		ctx:           ctx,
+		cancel:        cancel,
 		uploadAcks:    make(map[string]chan fileAckMsg),
 		activeDL:      make(map[string]*activeDownload),
 		jobCh:         make(chan fmJob, 128),
@@ -218,7 +221,7 @@ func (fm *FileManager) handleWindowAction(action string) http.HandlerFunc {
 func (fm *FileManager) URL() string {
 	dev := fm.sess.cfg.DeviceName
 	if dev == "" {
-		dev = "远端设备"
+		dev = Localized("远端设备", "Remote device")
 	}
 	theme := strings.ToLower(strings.TrimSpace(fm.sess.cfg.Theme))
 	if theme == "" {
@@ -245,7 +248,7 @@ func (fm *FileManager) Close() {
 			_ = os.Remove(dl.tmpPath)
 		}
 		select {
-		case dl.doneCh <- fmt.Errorf("会话已关闭"):
+		case dl.doneCh <- errors.New(Localized("会话已关闭", "Session closed")):
 		default:
 		}
 		delete(fm.activeDL, id)
@@ -317,7 +320,7 @@ func (fm *FileManager) handleTransferUpload(w http.ResponseWriter, r *http.Reque
 		RemoteDir  string   `json:"remote_dir"`
 	}
 	if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.LocalPaths) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "未选择文件"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": Localized("未选择文件", "No file selected")})
 		return
 	}
 	queued := 0
@@ -372,7 +375,7 @@ func (fm *FileManager) handleTransferDownload(w http.ResponseWriter, r *http.Req
 		LocalDir string `json:"local_dir"`
 	}
 	if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.RemoteItems) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "未选择远端文件"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": Localized("未选择远端文件", "No remote file selected")})
 		return
 	}
 	localDir := strings.TrimSpace(req.LocalDir)
@@ -435,7 +438,7 @@ func (fm *FileManager) handleTransferUploadStream(w http.ResponseWriter, r *http
 	name := sanitizeFMFilename(rawName)
 	remoteDir := strings.TrimSpace(rawDir)
 	if name == "" || remoteDir == "" || remoteDir == "/" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "文件名或远端目录无效"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": Localized("文件名或远端目录无效", "Invalid filename or remote folder")})
 		return
 	}
 	tmpDir, err := os.MkdirTemp("", "xdesk-drop-")
@@ -454,7 +457,7 @@ func (fm *FileManager) handleTransferUploadStream(w http.ResponseWriter, r *http
 	_ = f.Close()
 	if copyErr != nil || n <= 0 || n > maxViewerFileBytes {
 		_ = os.RemoveAll(tmpDir)
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "文件无效或超过 512 MB 上限"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": Localized("文件无效或超过 512 MB 上限", "Invalid file or over the 512 MB limit")})
 		return
 	}
 	tid := randomTransferID()
@@ -499,7 +502,7 @@ func (fm *FileManager) handleTransfersCancel(w http.ResponseWriter, r *http.Requ
 	fm.updateTask(id, func(t *fmTransferTask) {
 		if t.Status == "queued" || t.Status == "running" {
 			t.Status = "canceled"
-			t.Error = "已取消"
+			t.Error = Localized("已取消", "Cancelled")
 		}
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -549,3 +552,27 @@ func (fm *FileManager) updateTask(id string, fn func(t *fmTransferTask)) {
 	fm.tasksMu.Unlock()
 }
 
+// Open a separate desktop-shell window without moving the active stream.
+func (s *Session) openTool(mode string) {
+	if mode != "files" && mode != "terminal" && mode != "workspace" {
+		return
+	}
+	base, token := os.Getenv("XDESK_TAURI_IPC"), os.Getenv("XDESK_TAURI_IPC_TOKEN")
+	if base == "" || token == "" {
+		s.notifyTransientStatus(Localized("请从 XDesk 桌面端打开此工具", "Open this tool from XDesk Desktop"), 3*time.Second)
+		return
+	}
+	body, _ := json.Marshal(map[string]string{"id": s.cfg.DeviceID, "name": s.cfg.DeviceName, "mode": mode})
+	req, err := http.NewRequest(http.MethodPost, base+"/open-tool", strings.NewReader(string(body)))
+	if err != nil {
+		return
+	}
+	req.Header.Set("X-XDesk-IPC-Token", token)
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if err != nil || resp.StatusCode != http.StatusOK {
+		s.notifyTransientStatus(Localized("无法打开工具窗口", "Could not open tool window"), 3*time.Second)
+	}
+}

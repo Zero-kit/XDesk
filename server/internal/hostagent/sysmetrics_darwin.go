@@ -23,14 +23,14 @@ static int xdesk_mac_mem_percent(void) {
 	uint64_t total = 0;
 	size_t sz = sizeof(total);
 	if (sysctlbyname("hw.memsize", &total, &sz, NULL, 0) != 0 || total == 0) {
-		return 0;
+		return -1;
 	}
 	vm_size_t pageSize = 0;
-	host_page_size(mach_host_self(), &pageSize);
+	if (host_page_size(mach_host_self(), &pageSize) != KERN_SUCCESS || !pageSize) return -1;
 	vm_statistics64_data_t vm;
 	mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
 	if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &count) != KERN_SUCCESS) {
-		return 0;
+		return -1;
 	}
 	uint64_t used = ((uint64_t)vm.active_count + (uint64_t)vm.wire_count + (uint64_t)vm.compressor_page_count) * (uint64_t)pageSize;
 	if (used >= total) return 100;
@@ -52,7 +52,7 @@ func CollectSystemMetrics() (cpuPercent, memPercent int) {
 	memPercent = int(C.xdesk_mac_mem_percent())
 	var u, s, i, n C.ulonglong
 	if C.xdesk_mac_cpu_ticks(&u, &s, &i, &n) != 0 {
-		return 0, memPercent
+		return -1, memPercent
 	}
 	tot := uint64(u) + uint64(s) + uint64(i) + uint64(n)
 	idle := uint64(i)
@@ -63,14 +63,14 @@ func CollectSystemMetrics() (cpuPercent, memPercent int) {
 		macPrevTot = tot
 		macPrevIdle = idle
 		macHasPrev = true
-		return 0, memPercent
+		return -1, memPercent
 	}
 	dt := tot - macPrevTot
 	di := idle - macPrevIdle
 	macPrevTot = tot
 	macPrevIdle = idle
-	if dt == 0 || di >= dt {
-		return 0, memPercent
+	if dt == 0 || di > dt {
+		return -1, memPercent
 	}
 	cpuPercent = int(((dt - di) * 100) / dt)
 	if cpuPercent < 0 {

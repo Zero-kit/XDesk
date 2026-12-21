@@ -15,7 +15,7 @@
 @interface XDeskMacCapturer : NSObject <SCStreamOutput, SCStreamDelegate>
 @property (nonatomic, assign) uint64_t handle;
 @property (nonatomic, assign) VTCompressionSessionRef vtSession;
-@property (nonatomic, strong) SCStream *stream;
+@property (atomic, strong) SCStream *stream;
 @property (nonatomic, strong) SCStreamConfiguration *configuration;
 @property (atomic, assign) BOOL audioEnabled;
 @property (nonatomic, strong) dispatch_queue_t sampleQueue;
@@ -69,6 +69,7 @@ static inline int16_t xdeskFloatToPCM16(float v) {
 
 static NSMutableDictionary<NSNumber *, XDeskMacCapturer *> *gCapturers = nil;
 static NSLock *gCapturersLock = nil;
+static NSLock *gDisplayLock = nil;
 static id gVirtualDisplay = nil;
 static uint32_t gVirtualDisplayID = 0;
 
@@ -77,6 +78,7 @@ static void initCapturerRegistry(void) {
     dispatch_once(&onceToken, ^{
         gCapturers = [NSMutableDictionary new];
         gCapturersLock = [NSLock new];
+        gDisplayLock = [NSLock new];
     });
 }
 
@@ -216,6 +218,16 @@ static void vtOutputCallback(
     }
 }
 
+// Startup can be waiting on ReplayKit when a switch or shutdown cancels
+// this capture. Keep the five-second deadline interruptible.
+static BOOL waitForCapture(uint64_t handle, dispatch_semaphore_t sem) {
+    for (int i = 0; i < 50; ++i) {
+        if (xdeskCaptureCancelled(handle)) return NO;
+        if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC)) == 0) return YES;
+    }
+    return NO;
+}
+
 @implementation XDeskMacCapturer
 
 - (int)startWithDisplayID:(uint32_t)displayID fps:(int)fps bitrateKbps:(int)bitrateKbps chroma444:(BOOL)chroma444 useHEVC:(BOOL)useHEVC {
@@ -232,7 +244,7 @@ static void vtOutputCallback(
             dispatch_semaphore_signal(sem);
         }];
 
-        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+        if (!waitForCapture(self.handle, sem)) { return -7; }
         if (contentErr != nil || content == nil || content.displays.count == 0) {
             NSLog(@"[xdesk-mac] getShareableContent failed: %@", contentErr);
             return -1;
@@ -247,6 +259,7 @@ static void vtOutputCallback(
             }
         }
         if (targetDisplay == nil) {
+            if (displayID != 0) return -1;
             CGDirectDisplayID mainID = CGMainDisplayID();
             targetDisplay = content.displays.firstObject;
             for (SCDisplay *d in content.displays) {
@@ -392,9 +405,8 @@ static void vtOutputCallback(
         cfg.queueDepth = 6;
         if (@available(macOS 13.0, *)) {
             self.audioEnabled = xdeskAudioWanted(self.handle) != 0;
-            // Always enable SCStream audio capture on macOS 13+ so toggling audio on/off later is instant
-            // without hitting macOS dynamic updateConfiguration audio failures.
-            cfg.capturesAudio = YES;
+            // Keep the output for muted sessions, skip it for video-only sessions.
+            cfg.capturesAudio = xdeskHasAudioTrack(self.handle) != 0;
             self.configuration = cfg;
             cfg.excludesCurrentProcessAudio = YES;
             cfg.sampleRate = 48000;
@@ -412,11 +424,13 @@ static void vtOutputCallback(
         }
 
         if (@available(macOS 13.0, *)) {
-            self.audioQueue = dispatch_queue_create("io.xdesk.audio.mac", DISPATCH_QUEUE_SERIAL);
-            NSError *audioErr = nil;
-            if (![self.stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:self.audioQueue error:&audioErr]) {
-                xdeskAudioFailed(self.handle);
-                NSLog(@"[xdesk-mac] addStreamOutput audio skipped: %@", audioErr);
+            if (cfg.capturesAudio) {
+                self.audioQueue = dispatch_queue_create("io.xdesk.audio.mac", DISPATCH_QUEUE_SERIAL);
+                NSError *audioErr = nil;
+                if (![self.stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:self.audioQueue error:&audioErr]) {
+                    xdeskAudioFailed(self.handle);
+                    NSLog(@"[xdesk-mac] addStreamOutput audio skipped: %@", audioErr);
+                }
             }
         } else { xdeskAudioFailed(self.handle); }
 
@@ -437,7 +451,7 @@ static void vtOutputCallback(
             startErr = error;
             dispatch_semaphore_signal(startSem);
         }];
-        dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+        if (!waitForCapture(self.handle, startSem)) { [self stop]; return -8; }
         if (startErr != nil) {
             // If system audio capture caused startCapture to fail (e.g. SCStreamErrorDomain -3805),
             // fall back to video-only so screen streaming never breaks.
@@ -456,7 +470,7 @@ static void vtOutputCallback(
                             startErr = error;
                             dispatch_semaphore_signal(retrySem);
                         }];
-                        dispatch_semaphore_wait(retrySem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+                        if (!waitForCapture(self.handle, retrySem)) { [self stop]; return -9; }
                     }
                 }
             }
@@ -626,7 +640,7 @@ static void vtOutputCallback(
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
     @autoreleasepool {
-    (void)stream;
+    if (stream != self.stream) return;
     if (@available(macOS 13.0, *)) {
         if (type == SCStreamOutputTypeAudio) {
             [self handleAudioSampleBuffer:sampleBuffer];
@@ -677,21 +691,23 @@ static void vtOutputCallback(
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
-    (void)stream;
+    if (stream != self.stream) return;
+    xdeskCaptureStopped(self.handle);
     if (error != nil) {
         NSLog(@"[xdesk-mac] SCStream stopped with error: %@", error);
     }
 }
 
 - (void)stop {
-    if (self.stream != nil) {
+    SCStream *stream = self.stream;
+    self.stream = nil;
+    if (stream != nil) {
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-        [self.stream stopCaptureWithCompletionHandler:^(NSError * _Nullable error) {
+        [stream stopCaptureWithCompletionHandler:^(NSError * _Nullable error) {
             (void)error;
             dispatch_semaphore_signal(sem);
         }];
         dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
-        self.stream = nil;
     }
     if (self.sampleQueue) {
         dispatch_sync(self.sampleQueue, ^{
@@ -735,6 +751,7 @@ const char *xdesk_mac_cursor_shape(void) {
 }
 
 int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int bitrate_kbps, int chroma_444, int use_hevc) {
+    @autoreleasepool {
     initCapturerRegistry();
     XDeskMacCapturer *capturer = [XDeskMacCapturer new];
     capturer.handle = handle;
@@ -750,9 +767,18 @@ int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int b
         [gCapturersLock unlock];
     }
     return rc;
+    }
 }
 
 static int displayRefreshRateForID(CGDirectDisplayID did) {
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
+    if (mode != NULL) {
+        double hz = CGDisplayModeGetRefreshRate(mode);
+        CGDisplayModeRelease(mode);
+        if (hz > 0) {
+            return (int)llround(hz);
+        }
+    }
     if (@available(macOS 12.0, *)) {
         for (NSScreen *screen in [NSScreen screens]) {
             NSNumber *num = screen.deviceDescription[@"NSScreenNumber"];
@@ -762,14 +788,6 @@ static int displayRefreshRateForID(CGDirectDisplayID did) {
                     return (int)maxFps;
                 }
             }
-        }
-    }
-    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
-    if (mode != NULL) {
-        double hz = CGDisplayModeGetRefreshRate(mode);
-        CGDisplayModeRelease(mode);
-        if (hz > 0) {
-            return (int)llround(hz);
         }
     }
     return 0;
@@ -786,18 +804,52 @@ int xdesk_mac_primary_refresh_rate(void) {
     return displayRefreshRateForID(CGMainDisplayID());
 }
 
+// WindowServer can initially choose 1080p even when the descriptor only
+// advertises 4K. Select and verify the owned mode before starting capture.
+static BOOL activateVirtualMode(CGDirectDisplayID did, int width, int height, int hz) {
+    if (did == 0) return NO;
+    int stable = 0;
+    for (int i = 0; i < 32; i++) {
+        usleep(100000);
+        if (!CGDisplayIsActive(did) || CGDisplayVendorNumber(did) != 0x5844) continue;
+        CGDisplayModeRef current = CGDisplayCopyDisplayMode(did);
+        if (current == NULL) continue;
+        BOOL matches = CGDisplayModeGetPixelWidth(current) == width &&
+            CGDisplayModeGetPixelHeight(current) == height &&
+            llround(CGDisplayModeGetRefreshRate(current)) == hz;
+        CGDisplayModeRelease(current);
+        if (matches) {
+            if (++stable == 3) return YES;
+            continue;
+        }
+        stable = 0;
+        if (i % 4 != 0) continue;
+        NSDictionary *options = @{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes:@YES};
+        NSArray *available = CFBridgingRelease(CGDisplayCopyAllDisplayModes(did, (__bridge CFDictionaryRef)options));
+        for (id option in available) {
+            CGDisplayModeRef mode = (__bridge CGDisplayModeRef)option;
+            if (CGDisplayModeGetPixelWidth(mode) == width && CGDisplayModeGetPixelHeight(mode) == height &&
+                llround(CGDisplayModeGetRefreshRate(mode)) == hz) {
+                if (CGDisplaySetDisplayMode(did, mode, NULL) == kCGErrorSuccess) break;
+            }
+        }
+    }
+    return NO;
+}
+
 uint32_t xdesk_mac_virtual_display_set(int enabled, int width, int height, int refresh_hz) {
+    @autoreleasepool {
     initCapturerRegistry();
-    [gCapturersLock lock];
+    [gDisplayLock lock];
     if (!enabled) {
         gVirtualDisplay = nil;
         gVirtualDisplayID = 0;
-        [gCapturersLock unlock];
+        [gDisplayLock unlock];
         return 0;
     }
     if (gVirtualDisplay != nil && gVirtualDisplayID != 0) {
         uint32_t existing = gVirtualDisplayID;
-        [gCapturersLock unlock];
+        [gDisplayLock unlock];
         return existing;
     }
 
@@ -806,17 +858,19 @@ uint32_t xdesk_mac_virtual_display_set(int enabled, int width, int height, int r
     Class settingsCls = NSClassFromString(@"CGVirtualDisplaySettings");
     Class vdCls = NSClassFromString(@"CGVirtualDisplay");
     if (!descCls || !modeCls || !settingsCls || !vdCls) {
-        [gCapturersLock unlock];
+        [gDisplayLock unlock];
         NSLog(@"[xdesk-mac] CGVirtualDisplay classes unavailable on this macOS version");
         return 0;
     }
 
     if (width <= 0) width = 2560;
     if (height <= 0) height = 1440;
-    if (refresh_hz <= 0) refresh_hz = 120;
+    if (refresh_hz <= 0) refresh_hz = 60;
 
-    int maxW = width > 3840 ? width : 3840;
-    int maxH = height > 2160 ? height : 2160;
+    // WindowServer may choose the largest advertised mode regardless of
+    // array order. Give each temporary display exactly one pixel mode.
+    int maxW = width;
+    int maxH = height;
 
     id<XDeskVirtualDisplay> vd = nil;
     for (int attempt = 0; attempt < 3; attempt++) {
@@ -841,62 +895,56 @@ uint32_t xdesk_mac_virtual_display_set(int enabled, int width, int height, int r
         usleep(300000);
     }
     if (vd == nil) {
-        [gCapturersLock unlock];
+        [gDisplayLock unlock];
         NSLog(@"[xdesk-mac] CGVirtualDisplay initWithDescriptor failed after retries");
         return 0;
     }
 
-    NSMutableArray *modes = [NSMutableArray array];
-    void (^addRes)(int, int, int) = ^(int w, int h, int hz) {
-        id m = [(id<XDeskVirtualDisplayMode>)[modeCls alloc] initWithWidth:(unsigned int)w height:(unsigned int)h refreshRate:(double)hz];
-        if (m) [modes addObject:m];
-        if (hz != 60) {
-            id m60 = [(id<XDeskVirtualDisplayMode>)[modeCls alloc] initWithWidth:(unsigned int)w height:(unsigned int)h refreshRate:60.0];
-            if (m60) [modes addObject:m60];
+    BOOL applied = NO;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (attempt == 1) {
+            if (refresh_hz == 60) break;
+            refresh_hz = 60;
         }
-    };
-
-    addRes(width, height, refresh_hz);
-    int presets[4][2] = {
-        {3840, 2160},
-        {3440, 1440},
-        {2560, 1440},
-        {1920, 1080}
-    };
-    for (int i = 0; i < 4; i++) {
-        if (presets[i][0] != width || presets[i][1] != height) {
-            addRes(presets[i][0], presets[i][1], 120);
-        }
+        id mode = [(id<XDeskVirtualDisplayMode>)[modeCls alloc] initWithWidth:(unsigned int)width height:(unsigned int)height refreshRate:(double)refresh_hz];
+        if (!mode) continue;
+        id<XDeskVirtualDisplaySettings> settings = (id<XDeskVirtualDisplaySettings>)[[settingsCls alloc] init];
+        [settings setHiDPI:1];
+        [settings setModes:@[mode]];
+        applied = [vd applySettings:settings] && activateVirtualMode([vd displayID], width, height, refresh_hz);
+        if (applied) break;
     }
-
-    id<XDeskVirtualDisplaySettings> settings = (id<XDeskVirtualDisplaySettings>)[[settingsCls alloc] init];
-    [settings setHiDPI:1];
-    [settings setModes:modes];
-    if (![vd applySettings:settings]) {
-        [gCapturersLock unlock];
+    if (!applied) {
+        [gDisplayLock unlock];
         NSLog(@"[xdesk-mac] CGVirtualDisplay applySettings failed");
         return 0;
     }
 
-    gVirtualDisplay = vd;
     gVirtualDisplayID = (uint32_t)[vd displayID];
+    if (gVirtualDisplayID != 0) gVirtualDisplay = vd;
     uint32_t createdID = gVirtualDisplayID;
-    [gCapturersLock unlock];
+    [gDisplayLock unlock];
     NSLog(@"[xdesk-mac] created virtual display id=%u (%dx%d @ %dHz)", createdID, width, height, refresh_hz);
     return createdID;
+    }
 }
 
 int xdesk_mac_list_displays(XDeskDisplayInfo *out, int max_count) {
+    @autoreleasepool {
     if (out == NULL || max_count <= 0) {
         return 0;
     }
     CGDirectDisplayID ids[16];
     uint32_t count = 0;
     if (CGGetActiveDisplayList(16, ids, &count) != kCGErrorSuccess) {
-        return 0;
+        return -1;
     }
     CGDirectDisplayID mainID = CGMainDisplayID();
     int written = 0;
+    initCapturerRegistry();
+    [gDisplayLock lock];
+    uint32_t virtualID = gVirtualDisplayID;
+    [gDisplayLock unlock];
     int nonMainIdx = 2;
     for (uint32_t i = 0; i < count && written < max_count; i++) {
         CGDirectDisplayID did = ids[i];
@@ -907,8 +955,15 @@ int xdesk_mac_list_displays(XDeskDisplayInfo *out, int max_count) {
         info.height = (int)CGDisplayPixelsHigh(did);
         info.refresh_rate = displayRefreshRateForID(did);
         info.is_main = (did == mainID) ? 1 : 0;
-        info.is_virtual = (gVirtualDisplayID != 0 && did == (CGDirectDisplayID)gVirtualDisplayID) ? 1 : 0;
+        info.is_virtual = (virtualID != 0 && did == (CGDirectDisplayID)virtualID) ? 1 : 0;
         if (info.is_virtual) {
+            CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
+            if (mode != NULL) {
+                info.width = (int)CGDisplayModeGetPixelWidth(mode);
+                info.height = (int)CGDisplayModeGetPixelHeight(mode);
+                info.refresh_rate = (int)llround(CGDisplayModeGetRefreshRate(mode));
+                CGDisplayModeRelease(mode);
+            }
             snprintf(info.name, sizeof(info.name), "XDesk 虚拟屏");
         } else if (info.is_main) {
             snprintf(info.name, sizeof(info.name), "主显示器");
@@ -918,6 +973,7 @@ int xdesk_mac_list_displays(XDeskDisplayInfo *out, int max_count) {
         out[written++] = info;
     }
     return written;
+    }
 }
 
 void xdesk_mac_capture_request_keyframe(uint64_t handle) {
@@ -934,6 +990,7 @@ void xdesk_mac_capture_request_keyframe(uint64_t handle) {
 }
 
 void xdesk_mac_capture_stop(uint64_t handle) {
+    @autoreleasepool {
     initCapturerRegistry();
     [gCapturersLock lock];
     XDeskMacCapturer *capturer = gCapturers[@(handle)];
@@ -942,6 +999,7 @@ void xdesk_mac_capture_stop(uint64_t handle) {
 
     if (capturer != nil) {
         [capturer stop];
+    }
     }
 }
 
@@ -995,3 +1053,33 @@ void xdesk_mac_audio_toggle(uint64_t handle, int enabled) {
         c.audioEnabled = (enabled != 0);
     }
 }
+
+#include <stdatomic.h>
+
+void xdesk_init_display_events(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        [NSApp finishLaunching];
+    }
+}
+
+void xdesk_pump_display_events(void) {
+    @autoreleasepool {
+        NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                            untilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]
+                                               inMode:NSDefaultRunLoopMode
+                                              dequeue:YES];
+        if (event) [NSApp sendEvent:event];
+    }
+}
+
+static _Atomic(uint64_t) displayEpoch;
+static void displayChanged(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *context) {
+    atomic_fetch_add(&displayEpoch, 1);
+}
+void xdesk_watch_displays(int enabled) {
+    if (enabled) CGDisplayRegisterReconfigurationCallback(displayChanged, NULL);
+    else CGDisplayRemoveReconfigurationCallback(displayChanged, NULL);
+}
+uint64_t xdesk_display_epoch(void) { return atomic_load(&displayEpoch); }

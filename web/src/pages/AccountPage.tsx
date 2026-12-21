@@ -1,14 +1,11 @@
+import { AccountFeedback, type AccountMessage } from "../components/account/AccountFeedback";
+import { tr, locale } from "../i18n/index.ts";
+import { type DesktopInfo, sessionActivity, sessionIdentity } from "../lib/sessionDisplay";
 import React, { useEffect, useState } from "react";
 import { LogOut, Trash2 } from "lucide-react";
 import { AdminServerSection } from "../components/account/AdminServerSection";
 import { Button, Card, Input } from "../components/ui";
-import {
-  changePassword,
-  deleteSession,
-  fetchSessions,
-  SessionInfo,
-  User,
-} from "../lib/api";
+import { changePassword, deleteSession, fetchSessions, SessionInfo, User } from "../lib/api";
 import { getClientMode, getServerBaseUrl, invokeTauri } from "../lib/platform";
 
 interface AccountPageProps {
@@ -19,26 +16,32 @@ interface AccountPageProps {
 }
 
 export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout }: AccountPageProps) {
+  const [now, setNow] = useState(Date.now);
+
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [currentSid, setCurrentSid] = useState("");
-  const [desktopLabel, setDesktopLabel] = useState("");
+  const [localDesktop, setLocalDesktop] = useState<DesktopInfo | null>(null);
   const mode = getClientMode();
   const [confirmKickSessionId, setConfirmKickSessionId] = useState<string | null>(null);
 
   // Self password change
   const [curPw, setCurPw] = useState("");
   const [newPw, setNewPw] = useState("");
-  const [pwMsg, setPwMsg] = useState("");
+  const [pwMsg, setPwMsg] = useState<AccountMessage | null>(null);
+
+  useEffect(() => {
+    if (mode !== "desktop") return;
+    void invokeTauri<DesktopInfo>("get_device_info")
+      .then((info) => {
+        if (info?.os) setLocalDesktop(info);
+      })
+      .catch(() => {});
+  }, [mode]);
 
   const loadSessions = async () => {
     try {
-      if (mode === "desktop") {
-        const info = await invokeTauri<{ hostname: string; os: string; arch: string }>("get_device_info");
-        if (info?.hostname) {
-          setDesktopLabel(`${info.hostname} · ${info.os} (${info.arch})`);
-        }
-      }
       const s = await fetchSessions();
+      setNow(Date.now());
       setSessions(s.sessions);
       setCurrentSid(s.current_session_id);
     } catch {
@@ -47,19 +50,28 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
   };
 
   useEffect(() => {
-    void loadSessions();
+    const refresh = () => {
+      if (!document.hidden) void loadSessions();
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [user.id]);
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPwMsg("");
+    setPwMsg(null);
     try {
       await changePassword(curPw, newPw);
       setCurPw("");
       setNewPw("");
-      setPwMsg("密码已更新");
+      setPwMsg({ kind: "success", text: () => tr("passwordUpdated") });
     } catch (err) {
-      setPwMsg(err instanceof Error ? err.message : "修改失败");
+      setPwMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("changeFailed") });
     }
   };
 
@@ -77,139 +89,126 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
   };
 
   return (
-    <div className="max-w-[920px] mx-auto flex flex-col gap-4">
+    <div className="settings-page">
       {/* Account Summary */}
       <Card className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-col gap-1">
+        <div className="flex min-w-0 max-w-full flex-col gap-1 [overflow-wrap:anywhere]">
           <div className="flex items-center gap-2">
-            <h2 className="text-[16px] font-semibold">{user.username}</h2>
+            <h2 className="min-w-0 text-[16px] font-semibold">{user.username}</h2>
             {user.is_admin && (
-              <span className="px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] font-medium">
-                管理员
+              <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] font-medium">
+                {tr("admin")}
               </span>
             )}
           </div>
           <p className="text-[12px] font-mono text-light-muted-text dark:text-dark-muted-text">
-            自建服务端：{getServerBaseUrl()}
+            {tr("selfHostedServer")}{getServerBaseUrl()}
             {serverVersion ? ` · v${serverVersion}` : ""}
           </p>
         </div>
 
         <Button variant="secondary" size="md" onClick={onLogout}>
           <LogOut className="w-4 h-4" />
-          退出当前账号
+          {tr("signOut")}
         </Button>
       </Card>
 
-      {user.is_admin && (
-        <AdminServerSection currentUserId={user.id} onIceConfigUpdated={onIceConfigUpdated} />
-      )}
+      {user.is_admin && <AdminServerSection currentUserId={user.id} onIceConfigUpdated={onIceConfigUpdated} />}
 
       {/* Password Change */}
       {user.is_admin && (
         <div className="px-1 pt-2 text-[12px] font-medium text-light-muted-text dark:text-dark-muted-text">
-          个人账号与会话
+          {tr("accountSessions")}
         </div>
       )}
       <Card className="flex flex-col gap-4">
         <header>
-          <h2 className="text-[15px] font-semibold">修改登录密码</h2>
+          <h2 className="section-title">{tr("changePassword")}</h2>
         </header>
         <form onSubmit={handlePasswordSubmit} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">当前密码</span>
-            <Input
-              type="password"
-              required
-              value={curPw}
-              onChange={(e) => setCurPw(e.target.value)}
-            />
+            <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">{tr("currentPassword")}</span>
+            <Input type="password" required value={curPw} onChange={(e) => setCurPw(e.target.value)} />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">新密码（至少 6 位）</span>
-            <Input
-              type="password"
-              required
-              minLength={6}
-              value={newPw}
-              onChange={(e) => setNewPw(e.target.value)}
-            />
+            <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">{tr("newPasswordAtLeast6Characters")}</span>
+            <Input type="password" required minLength={6} value={newPw} onChange={(e) => setNewPw(e.target.value)} />
           </label>
           <Button type="submit" variant="primary" size="md">
-            更新密码
+            {tr("updatePassword")}
           </Button>
         </form>
-        {pwMsg && <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text">{pwMsg}</p>}
+        <AccountFeedback message={pwMsg} />
       </Card>
 
       {/* Active Sessions */}
       <Card className="flex flex-col gap-3">
         <header>
-          <h2 className="text-[15px] font-semibold">已登录会话</h2>
+          <h2 className="section-title">{tr("signedInSessions")}</h2>
           <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
-            可随时注销闲置或公共设备上的登录凭证
+            {tr("sessionHelp")}
           </p>
         </header>
         <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
-          {sessions.map((s) => (
-            <div key={s.id} className="py-3 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-[13px] font-medium flex items-center gap-2">
-                  <span>{s.device_name || "未知设备"}</span>
-                  {s.id === currentSid && (
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online text-[11px]">
-                      当前会话
+          {sessions.map((s) => {
+            const { title, client } = sessionIdentity(s.device_name, s.user_agent, s.id === currentSid ? localDesktop : null);
+            return (
+              <div key={s.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex-1 basis-52">
+                  <div className="text-[13px] font-medium flex items-center gap-2">
+                    <span className="truncate" data-tip={title} data-tip-truncate>
+                      {title}
                     </span>
-                  )}
+                    {s.id === currentSid && (
+                      <span className="shrink-0 px-2 py-0.5 rounded-full bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online text-[11px]">
+                        {tr("currentSession")}
+                      </span>
+                    )}
+                  </div>
+                  <details className="mt-1 text-xs text-light-muted-text dark:text-dark-muted-text">
+                    <summary className="cursor-pointer select-none [overflow-wrap:anywhere]">
+                      {client && `${client} · `}{sessionActivity(s.last_seen_at, now)}
+                    </summary>
+                    <p className="mt-1 break-all select-text">{s.user_agent}</p>
+                    {!!s.last_seen_at && <p>{tr("lastSeen")} {new Date(s.last_seen_at * 1000).toLocaleString(locale())}</p>}
+                  </details>
                 </div>
-                <div
-                  className="text-[12px] text-light-muted-text dark:text-dark-muted-text truncate"
-                  title={
-                    s.id === currentSid && mode === "desktop" && desktopLabel && s.user_agent.startsWith("Mozilla/")
-                      ? desktopLabel
-                      : s.user_agent
-                  }
-                >
-                  {s.id === currentSid && mode === "desktop" && desktopLabel && s.user_agent.startsWith("Mozilla/")
-                    ? desktopLabel
-                    : s.user_agent}
-                </div>
-              </div>
-              {s.id === currentSid && confirmKickSessionId === s.id ? (
-                <div className="shrink-0 flex items-center gap-1.5">
+                {s.id === currentSid && confirmKickSessionId === s.id ? (
+                  <div className="shrink-0 flex items-center gap-1.5">
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      onClick={() => {
+                        setConfirmKickSessionId(null);
+                        void handleKick(s.id);
+                      }}
+                    >
+                      {tr("confirmSignOut")}
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => setConfirmKickSessionId(null)}>
+                      {tr("cancel")}
+                    </Button>
+                  </div>
+                ) : (
                   <Button
-                    variant="danger"
+                    variant="secondary"
                     size="sm"
+                    className="shrink-0 !text-error-text dark:!text-hud-danger"
                     onClick={() => {
-                      setConfirmKickSessionId(null);
+                      if (s.id === currentSid) {
+                        setConfirmKickSessionId(s.id);
+                        return;
+                      }
                       void handleKick(s.id);
                     }}
                   >
-                    确认退出
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {tr("signOutLabel")}
                   </Button>
-                  <Button variant="ghost" size="sm" onClick={() => setConfirmKickSessionId(null)}>
-                    取消
-                  </Button>
-                </div>
-              ) : (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="shrink-0 !text-error"
-                  onClick={() => {
-                    if (s.id === currentSid) {
-                      setConfirmKickSessionId(s.id);
-                      return;
-                    }
-                    void handleKick(s.id);
-                  }}
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  下线
-                </Button>
-              )}
-            </div>
-          ))}
+                )}
+              </div>
+            );
+          })}
         </div>
       </Card>
     </div>

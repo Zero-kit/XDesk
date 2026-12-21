@@ -3,6 +3,7 @@
 #if defined(__linux__) && !defined(__ANDROID__)
 
 #include "ui_linux.h"
+#include "motion_linux.h"
 
 #include <SDL2/SDL.h>
 #include <libavcodec/avcodec.h>
@@ -752,6 +753,9 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     SDL_Cursor *active_cursor = NULL;
     int cur_lock = 0;
     int needs_redraw = 0;
+    XDeskPanelMotion metrics_motion = {0};
+    int metrics_visible = 0;
+    const int reduce_motion = SDL_GetHintBoolean("XDESK_REDUCE_MOTION", SDL_FALSE);
 
     while (1) {
         pthread_mutex_lock(&g_state.mu);
@@ -907,6 +911,10 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 SDL_Keymod mod = SDL_GetModState();
                 int ctrl_alt = ((mod & KMOD_CTRL) && (mod & KMOD_ALT));
 
+                if (ctrl_alt && ev.key.keysym.scancode >= SDL_SCANCODE_4 && ev.key.keysym.scancode <= SDL_SCANCODE_6) {
+                    if (down && !is_repeat) xdeskLinuxOpenTool(ev.key.keysym.scancode - SDL_SCANCODE_4);
+                    continue;
+                }
                 if (!is_repeat) {
                     if (down && (ev.key.keysym.scancode == SDL_SCANCODE_F11 || (ctrl_alt && ev.key.keysym.scancode == SDL_SCANCODE_F))) {
                         g_state.fullscreen = !g_state.fullscreen;
@@ -1039,6 +1047,14 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         }
         pthread_mutex_unlock(&g_state.mu);
 
+        int metrics_ready = show_metrics && metrics_tex && metrics_tw > 0 && metrics_th > 0;
+        uint32_t now = SDL_GetTicks();
+        if (metrics_ready && !metrics_visible) {
+            metrics_motion = (XDeskPanelMotion){now, now, !reduce_motion};
+            needs_redraw = 1;
+        }
+        metrics_visible = metrics_ready;
+        float progress = metrics_ready ? xdesk_panel_progress(&metrics_motion, now, &needs_redraw) : 1;
         if ((has_frame || needs_redraw) && tex) {
             needs_redraw = 0;
             int out_w = 0, out_h = 0;
@@ -1056,7 +1072,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             } else {
                 SDL_RenderCopyEx(ren, tex, NULL, &dst, (double)rot, NULL, SDL_FLIP_NONE);
             }
-            if (show_metrics && metrics_tex && metrics_tw > 0 && metrics_th > 0) {
+            if (metrics_ready) {
                 double sx = (cur_win_w > 0 && out_w > cur_win_w) ? ((double)out_w / (double)cur_win_w) : 1.0;
                 double sy = (cur_win_h > 0 && out_h > cur_win_h) ? ((double)out_h / (double)cur_win_h) : 1.0;
                 SDL_Rect mrc = {
@@ -1065,6 +1081,13 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                     (int)((double)metrics_tw * sx),
                     (int)((double)metrics_th * sy),
                 };
+                if (progress < 1) {
+                    float scale = XD_PANEL_SCALE + (1 - XD_PANEL_SCALE) * progress;
+                    mrc.y += (int)(XD_OFFSET * sy * (1 - progress));
+                    mrc.w = (int)(mrc.w * scale);
+                    mrc.h = (int)(mrc.h * scale);
+                }
+                SDL_SetTextureAlphaMod(metrics_tex, (Uint8)(255 * progress));
                 SDL_RenderCopy(ren, metrics_tex, NULL, &mrc);
             }
             SDL_RenderPresent(ren);

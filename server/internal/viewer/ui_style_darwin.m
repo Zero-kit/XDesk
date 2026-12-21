@@ -1,5 +1,6 @@
 #import "ui_darwin_internal.h"
 #import <Carbon/Carbon.h>
+#import "motion.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -138,6 +139,83 @@ BOOL isDarkAppearance(void) {
     return NO;
 }
 
+// Match the device page's 150 ms control transitions and 180 ms panel entrance.
+// Keep hit testing and the video layer independent of presentation transforms.
+static CAMediaTimingFunction *chromeEase(void) {
+    const float curve[] = {XD_CURVE};
+    return [CAMediaTimingFunction functionWithControlPoints:curve[0] :curve[1] :curve[2] :curve[3]];
+}
+
+static BOOL reduceMotion(void) {
+    return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+}
+
+static CABasicAnimation *chromeAnimation(NSString *path, id from, id to, CFTimeInterval duration) {
+    CABasicAnimation *animation = [CABasicAnimation animationWithKeyPath:path];
+    animation.fromValue = from;
+    animation.toValue = to;
+    animation.duration = duration;
+    animation.timingFunction = chromeEase();
+    return animation;
+}
+
+void xdeskSetChromeBackground(NSView *view, CGColorRef color) {
+    CALayer *layer = view.layer;
+    if (layer.backgroundColor && CGColorEqualToColor(layer.backgroundColor, color)) return;
+    CGColorRef start = layer.presentationLayer.backgroundColor ?: layer.backgroundColor;
+    if (start && view.window.isVisible && !reduceMotion()) {
+        [layer addAnimation:chromeAnimation(@"backgroundColor", (__bridge id)start, (__bridge id)color, XD_CONTROL_MS / 1000.0)
+                     forKey:@"xdesk.background"];
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.backgroundColor = color;
+    [CATransaction commit];
+}
+
+// AppKit may put the anchor at the origin. Scale around the visual center
+// without changing the anchor or the frame managed by the title bar.
+static NSValue *chromeScale(CALayer *layer, CGFloat scale, CGFloat dy) {
+    CGFloat dx = (0.5 - layer.anchorPoint.x) * layer.bounds.size.width * (1 - scale);
+    dy += (0.5 - layer.anchorPoint.y) * layer.bounds.size.height * (1 - scale);
+    CATransform3D t = CATransform3DMakeTranslation(dx, dy, 0);
+    return [NSValue valueWithCATransform3D:CATransform3DScale(t, scale, scale, 1)];
+}
+
+void xdeskAnimatePanelEntry(NSView *view) {
+    if (reduceMotion()) return;
+    CALayer *layer = view.layer;
+    [layer addAnimation:chromeAnimation(@"opacity", @0, @1, XD_PANEL_MS / 1000.0) forKey:@"xdesk.fade"];
+    [layer addAnimation:chromeAnimation(@"transform", chromeScale(layer, XD_PANEL_SCALE, layer.geometryFlipped ? XD_OFFSET : -XD_OFFSET),
+                                        [NSValue valueWithCATransform3D:CATransform3DIdentity], XD_PANEL_MS / 1000.0)
+                 forKey:@"xdesk.enter"];
+}
+
+void xdeskAnimatePress(NSView *view) {
+    if (reduceMotion()) return;
+    CALayer *layer = view.layer;
+    CAKeyframeAnimation *press = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
+    NSValue *rest = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+    press.values = @[rest, chromeScale(layer, XD_PRESSED_SCALE, 0), rest];
+    press.keyTimes = @[@0, @0.35, @1];
+    press.timingFunctions = @[chromeEase(), chromeEase()];
+    press.duration = XD_PRESS_MS / 1000.0;
+    [layer addAnimation:press forKey:@"xdesk.press"];
+}
+
+static void chromeHover(NSView *view, BOOL hovered) {
+    CGFloat alpha = hovered ? 0.82 : 1.0;
+    if (reduceMotion()) {
+        view.alphaValue = alpha;
+        return;
+    }
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = XD_CONTROL_MS / 1000.0;
+        context.timingFunction = chromeEase();
+        view.animator.alphaValue = alpha;
+    } completionHandler:nil];
+}
+
 void styleSegmentButton(NSButton *btn, BOOL active, BOOL dark) {
     btn.wantsLayer = YES;
     btn.bordered = NO;
@@ -147,13 +225,13 @@ void styleSegmentButton(NSButton *btn, BOOL active, BOOL dark) {
         CGColorRef bg = dark
             ? CGColorCreateGenericRGB(0.980, 0.980, 0.980, 1.0)  // #FAFAFA
             : CGColorCreateGenericRGB(0.094, 0.094, 0.106, 1.0); // #18181B
-        btn.layer.backgroundColor = bg;
+        xdeskSetChromeBackground(btn, bg);
         CGColorRelease(bg);
         fg = dark
             ? [NSColor colorWithSRGBRed:0.035 green:0.035 blue:0.043 alpha:1.0]
             : [NSColor whiteColor];
     } else {
-        btn.layer.backgroundColor = [NSColor clearColor].CGColor;
+        xdeskSetChromeBackground(btn, NSColor.clearColor.CGColor);
         fg = dark
             ? [NSColor colorWithSRGBRed:0.631 green:0.631 blue:0.667 alpha:1.0]  // #A1A1AA
             : [NSColor colorWithSRGBRed:0.322 green:0.322 blue:0.357 alpha:1.0]; // #52525B
@@ -177,7 +255,7 @@ void styleActionButton(NSButton *btn, BOOL danger, BOOL dark) {
         CGColorRef bd = dark
             ? CGColorCreateGenericRGB(0.973, 0.443, 0.443, 0.30)
             : CGColorCreateGenericRGB(0.996, 0.792, 0.792, 1.0); // #FECACA
-        btn.layer.backgroundColor = bg;
+        xdeskSetChromeBackground(btn, bg);
         btn.layer.borderColor = bd;
         CGColorRelease(bg);
         CGColorRelease(bd);
@@ -191,7 +269,7 @@ void styleActionButton(NSButton *btn, BOOL danger, BOOL dark) {
         CGColorRef bd = dark
             ? CGColorCreateGenericRGB(1.0, 1.0, 1.0, 0.12)
             : CGColorCreateGenericRGB(0.894, 0.894, 0.906, 1.0); // #E4E4E7
-        btn.layer.backgroundColor = bg;
+        xdeskSetChromeBackground(btn, bg);
         btn.layer.borderColor = bd;
         CGColorRelease(bg);
         CGColorRelease(bd);
@@ -220,7 +298,7 @@ void styleToggleButton(NSButton *btn, BOOL active, BOOL dark) {
     CGColorRef bd = dark
         ? CGColorCreateGenericRGB(0.063, 0.725, 0.506, 0.35)
         : CGColorCreateGenericRGB(0.655, 0.953, 0.816, 1.0); // #A7F3D0
-    btn.layer.backgroundColor = bg;
+    xdeskSetChromeBackground(btn, bg);
     btn.layer.borderColor = bd;
     CGColorRelease(bg);
     CGColorRelease(bd);
@@ -244,38 +322,36 @@ NSTextField *makeHudTextField(NSString *text, CGFloat size, NSColor *color) {
     return tf;
 }
 
+static void trackChromeHover(NSView *view) {
+    NSTrackingAreaOptions opts = NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect;
+    [view addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:opts owner:view userInfo:nil]];
+}
+
+@implementation XDeskChromePill
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) trackChromeHover(self);
+    return self;
+}
+- (void)mouseEntered:(NSEvent *)event { chromeHover(self, YES); }
+- (void)mouseExited:(NSEvent *)event { chromeHover(self, NO); }
+@end
+
 @interface XDeskChromeButton : NSButton
-@property (nonatomic, strong) NSTrackingArea *hoverArea;
-@property (nonatomic, assign) BOOL hovered;
 @end
 
 @implementation XDeskChromeButton
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    if (self.hoverArea) {
-        [self removeTrackingArea:self.hoverArea];
-    }
-    NSTrackingAreaOptions opts = NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect;
-    self.hoverArea = [[NSTrackingArea alloc] initWithRect:self.bounds options:opts owner:self userInfo:nil];
-    [self addTrackingArea:self.hoverArea];
-}
-- (void)mouseEntered:(NSEvent *)event {
-    self.hovered = YES;
-    self.alphaValue = 0.86;
-}
-- (void)mouseExited:(NSEvent *)event {
-    self.hovered = NO;
-    self.alphaValue = 1.0;
-}
+- (void)mouseEntered:(NSEvent *)event { if (self.enabled) chromeHover(self, YES); }
+- (void)mouseExited:(NSEvent *)event { chromeHover(self, NO); }
 - (void)mouseDown:(NSEvent *)event {
-    self.alphaValue = 0.72;
+    if (self.enabled) xdeskAnimatePress(self);
     [super mouseDown:event];
-    self.alphaValue = self.hovered ? 0.86 : 1.0;
 }
 @end
 
 NSButton *makeChromeBtn(NSString *title, NSRect frame, id target, SEL action) {
     XDeskChromeButton *btn = [[XDeskChromeButton alloc] initWithFrame:frame];
+    trackChromeHover(btn);
     btn.title = title;
     btn.target = target;
     btn.action = action;

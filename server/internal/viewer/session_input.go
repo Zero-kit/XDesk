@@ -154,9 +154,9 @@ func (s *Session) SendMouseWheelXY(dx, dy int) {
 func (s *Session) SetCmdCtrlSwap(on bool) {
 	s.cmdCtrlSwap.Store(on)
 	if on {
-		s.notifyTransientStatus("已开启 Cmd / Ctrl 键互换", 2*time.Second)
+		s.notifyTransientStatus(Localized("已开启 Cmd / Ctrl 键互换", "Cmd / Ctrl swap enabled"), 2*time.Second)
 	} else {
-		s.notifyTransientStatus("已关闭 Cmd / Ctrl 键互换", 2*time.Second)
+		s.notifyTransientStatus(Localized("已关闭 Cmd / Ctrl 键互换", "Cmd / Ctrl swap disabled"), 2*time.Second)
 	}
 }
 
@@ -216,7 +216,7 @@ func (s *Session) PreferH264() {
 	// trigger a reconnect so the new offer negotiates H.264 cleanly.
 	if !was && s.getMode() == "p2p" {
 		if a := s.attempt.Load(); a != nil {
-			go s.reconnectAttempt(a, "正在切换 H.264 解码...")
+			go s.reconnectAttempt(a, Localized("正在切换 H.264 解码...", "Switching to H.264 decoding…"))
 		}
 	}
 }
@@ -252,51 +252,40 @@ func (s *Session) RequestKeyframe() {
 func (s *Session) RefreshStream() {
 	s.RequestKeyframe()
 	s.sendControlPacket(map[string]any{"type": "capture.restart"})
-	s.notifyTransientStatus("已请求刷新画面", 2*time.Second)
+	s.notifyTransientStatus(Localized("已请求刷新画面", "Video refresh requested"), 2*time.Second)
 }
 
 func (s *Session) SendPowerAction(action string) {
 	s.sendControlPacket(map[string]any{"type": "system.power", "action": action})
-	s.notifyTransientStatus("已发送电源指令: "+action, 2*time.Second)
+	label := map[string]string{
+		"lock": Localized("锁屏", "Lock"), "sleep": Localized("睡眠", "Sleep"),
+		"restart": Localized("重启", "Restart"), "shutdown": Localized("关机", "Shut down"),
+	}[action]
+	if label == "" {
+		label = action
+	}
+	s.notifyTransientStatus(Localized("已发送电源指令: ", "Power command sent: ")+label, 2*time.Second)
 }
 
 func (s *Session) SetPrivacyBlackout(on bool) {
 	s.sendControlPacket(map[string]any{"type": "privacy.toggle", "enabled": on})
 	if on {
-		s.notifyTransientStatus("已开启远端隐私黑屏", 2*time.Second)
+		s.notifyTransientStatus(Localized("已开启远端隐私黑屏", "Remote screen blanked"), 2*time.Second)
 	} else {
-		s.notifyTransientStatus("已关闭远端隐私黑屏", 2*time.Second)
+		s.notifyTransientStatus(Localized("已关闭远端隐私黑屏", "Physical screen restored"), 2*time.Second)
 	}
-}
-
-type ViewerMetrics struct {
-	Mode        string `json:"mode"`
-	RemoteIP    string `json:"remote_ip"`
-	Codec       string `json:"codec"`
-	Width       int    `json:"width"`
-	Height      int    `json:"height"`
-	FPS         int    `json:"fps"`
-	FPSCap      int    `json:"fps_cap"`
-	BitrateKbps int    `json:"bitrate_kbps"`
-	RTTMs       int64  `json:"rtt_ms"`
-	Dropped     int64  `json:"dropped"`
-	Quality     string `json:"quality"`
-	AudioOn     bool   `json:"audio_on"`
-	Pipeline    string `json:"pipeline"`
-	FPSHistory  []int  `json:"fps_history"`
-	RTTHistory  []int  `json:"rtt_history"`
 }
 
 func (s *Session) MetricsData(videoW, videoH int) ViewerMetrics {
 	s.modeMu.RLock()
-	modeLabel := s.lastModeLabel
+	modeID, modeLabel := s.lastModeID, s.lastModeLabel
 	if modeLabel == "" {
-		modeLabel = s.transportMode
+		modeID = s.transportMode
 	}
 	remoteIP := s.remoteIP
 	codec := s.activeCodec
 	pipeline := s.pipeline
-	rttMs := s.lastRTTMs
+	rttMs := s.recentRTT(time.Now())
 	curFPS := s.lastFPS
 	curKbps := s.lastBitrateKbps
 	fpsHist := append([]int(nil), s.fpsHistory...)
@@ -312,9 +301,10 @@ func (s *Session) MetricsData(videoW, videoH int) ViewerMetrics {
 		codec = "—"
 	}
 	if modeLabel == "" {
-		modeLabel = "连接中"
+		modeLabel = Localized("连接中", "Connecting")
 	}
 	return ViewerMetrics{
+		ModeID:      modeID,
 		Mode:        modeLabel,
 		RemoteIP:    remoteIP,
 		Codec:       codec,
@@ -344,4 +334,3 @@ func (s *Session) MetricsJSON(videoW, videoH int) string {
 func (s *Session) MetricsSnapshot(videoW, videoH int) string {
 	return s.MetricsJSON(videoW, videoH)
 }
-

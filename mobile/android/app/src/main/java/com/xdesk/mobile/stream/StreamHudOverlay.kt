@@ -1,5 +1,17 @@
 package com.xdesk.mobile.stream
 
+import com.xdesk.mobile.msgText
+import com.xdesk.mobile.R
+import com.xdesk.mobile.ui.theme.MotionTokens
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -69,6 +81,9 @@ fun StreamHudOverlay(
     onCloseKeyboard: () -> Unit,
     onSubmitText: (String) -> Unit,
     onToggleVirtualMouse: () -> Unit,
+    onKeyLayout: () -> Unit,
+    onCursorSize: () -> Unit,
+    onExtend: () -> Unit,
     onCycleDisplay: () -> Unit,
     onToggleOrientation: () -> Unit,
     onToggleAudio: () -> Unit,
@@ -129,11 +144,15 @@ fun StreamHudOverlay(
         }
 
         // Top-left compact telemetry pill
-        if (showMetrics && statsText.isNotEmpty()) {
+        AnimatedVisibility(
+            visible = showMetrics && statsText.isNotEmpty(),
+            modifier = Modifier.align(Alignment.TopStart),
+            enter = fadeIn(tween(MotionTokens.panelMs, easing = MotionTokens.ease)) +
+                scaleIn(tween(MotionTokens.panelMs, easing = MotionTokens.ease), initialScale = MotionTokens.panelScale),
+            exit = fadeOut(tween(MotionTokens.controlMs)),
+        ) {
             Surface(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp),
+                modifier = Modifier.padding(10.dp),
                 shape = RoundedCornerShape(6.dp),
                 color = ZincSurface.copy(alpha = 0.80f),
                 border = BorderStroke(1.dp, ZincBorder),
@@ -198,7 +217,7 @@ fun StreamHudOverlay(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         Icons.Default.DashboardCustomize,
-                        contentDescription = "打开控制菜单",
+                        contentDescription = msgText(R.string.open_controls),
                         tint = if (latchedMods.isNotEmpty()) OnlineGreen else ZincText,
                         modifier = Modifier.size(20.dp),
                     )
@@ -253,7 +272,7 @@ fun StreamHudOverlay(
                             ) {
                                 PulseOnlineDot(color = OnlineGreen, active = statusText.isEmpty(), dotSize = 6.dp)
                                 Text(
-                                    deviceName.ifBlank { "远程桌面" },
+                                    deviceName.ifBlank { msgText(R.string.remote_desktop) },
                                     color = ZincText,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -288,25 +307,33 @@ fun StreamHudOverlay(
                         ) {
                             Icon(Icons.Default.PhoneDisabled, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("断开", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(msgText(R.string.disconnect), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HudTile(icon = Icons.Default.DashboardCustomize, label = msgText(R.string.virtual_keys), active = false,
+                                modifier = Modifier.weight(1f), onClick = onKeyLayout)
+                            HudTile(icon = Icons.Default.Mouse, label = msgText(R.string.pointer_size), active = false,
+                                modifier = Modifier.weight(1f), onClick = onCursorSize)
+                            HudTile(icon = Icons.Default.Monitor, label = msgText(R.string.wireless_display), active = false,
+                                modifier = Modifier.weight(1f), onClick = onExtend)
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             HudTile(
                                 icon = Icons.Default.TouchApp,
-                                label = if (touchMode == "trackpad") "触控板" else "直触",
+                                label = if (touchMode == "trackpad") msgText(R.string.trackpad) else msgText(R.string.direct_touch),
                                 active = touchMode == "direct",
                                 modifier = Modifier.weight(1f),
                                 onClick = onToggleTouchMode,
                             )
                             HudTile(
                                 icon = Icons.Default.Mouse,
-                                label = "浮鼠",
+                                label = msgText(R.string.pointer),
                                 active = virtualMouseOpen,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
@@ -316,14 +343,14 @@ fun StreamHudOverlay(
                             )
                             HudTile(
                                 icon = Icons.Default.Monitor,
-                                label = "切屏",
+                                label = msgText(R.string.display),
                                 active = false,
                                 modifier = Modifier.weight(1f),
                                 onClick = onCycleDisplay,
                             )
                             HudTile(
                                 icon = Icons.Default.ScreenRotation,
-                                label = if (isPortrait) "横屏" else "竖屏",
+                                label = if (isPortrait) msgText(R.string.landscape) else msgText(R.string.portrait),
                                 active = isPortrait,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
@@ -338,21 +365,21 @@ fun StreamHudOverlay(
                         ) {
                             HudTile(
                                 icon = if (audioOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                                label = if (audioOn) "声音开" else "已静音",
+                                label = if (audioOn) msgText(R.string.sound_on) else msgText(R.string.muted),
                                 active = audioOn,
                                 modifier = Modifier.weight(1f),
                                 onClick = onToggleAudio,
                             )
                             HudTile(
                                 icon = Icons.Default.Speed,
-                                label = "监控",
+                                label = msgText(R.string.stats),
                                 active = showMetrics,
                                 modifier = Modifier.weight(1f),
                                 onClick = onToggleMetrics,
                             )
                             HudTile(
                                 icon = Icons.Default.Keyboard,
-                                label = "软键盘",
+                                label = msgText(R.string.keyboard),
                                 active = false,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
@@ -363,7 +390,7 @@ fun StreamHudOverlay(
                             if (zoomScale > 1.01f) {
                                 HudTile(
                                     icon = Icons.Default.ZoomOutMap,
-                                    label = String.format("重置 %.1f×", zoomScale),
+                                    label = msgText(R.string.reset_zoom, zoomScale),
                                     active = true,
                                     modifier = Modifier.weight(1f),
                                     onClick = onResetZoom,
@@ -371,7 +398,7 @@ fun StreamHudOverlay(
                             } else {
                                 HudTile(
                                     icon = Icons.Default.ContentPasteGo,
-                                    label = "键入剪贴",
+                                    label = msgText(R.string.type_clipboard),
                                     active = false,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
@@ -384,7 +411,7 @@ fun StreamHudOverlay(
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("组合键与快捷键", color = ZincMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Text(msgText(R.string.key_combinations_and_shortcuts), color = ZincMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -420,6 +447,41 @@ fun StreamHudOverlay(
 }
 
 @Composable
+private fun HudSurface(
+    active: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val interactions = remember { MutableInteractionSource() }
+    val pressed by interactions.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        if (pressed) MotionTokens.pressedScale else 1f,
+        tween(if (pressed) MotionTokens.pressMs / 3 else MotionTokens.pressMs, easing = MotionTokens.ease),
+        label = "hudPress",
+    )
+    val background by animateColorAsState(
+        if (active) OnlineGreen.copy(alpha = 0.16f) else ZincSurfaceSubtle,
+        tween(MotionTokens.controlMs, easing = MotionTokens.ease),
+        label = "hudBackground",
+    )
+    val border by animateColorAsState(
+        if (active) OnlineGreen.copy(alpha = 0.50f) else ZincBorder,
+        tween(MotionTokens.controlMs, easing = MotionTokens.ease),
+        label = "hudBorder",
+    )
+    Surface(
+        onClick = onClick,
+        interactionSource = interactions,
+        modifier = modifier.graphicsLayer { scaleX = scale; scaleY = scale },
+        shape = RoundedCornerShape(10.dp),
+        color = background,
+        border = BorderStroke(1.dp, border),
+        content = content,
+    )
+}
+
+@Composable
 private fun HudTile(
     icon: ImageVector,
     label: String,
@@ -427,13 +489,7 @@ private fun HudTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = 58.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = if (active) OnlineGreen.copy(alpha = 0.16f) else ZincSurfaceSubtle,
-        border = BorderStroke(1.dp, if (active) OnlineGreen.copy(alpha = 0.50f) else ZincBorder),
-    ) {
+    HudSurface(active, modifier.heightIn(min = 58.dp), onClick) {
         Column(
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -450,7 +506,8 @@ private fun HudTile(
                 color = if (active) OnlineGreen else ZincMuted,
                 fontSize = 11.sp,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
+                maxLines = 2,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -464,13 +521,7 @@ private fun ModKeyPill(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(38.dp),
-        shape = RoundedCornerShape(8.dp),
-        color = if (active) OnlineGreen.copy(alpha = 0.20f) else ZincSurfaceSubtle,
-        border = BorderStroke(1.dp, if (active) OnlineGreen.copy(alpha = 0.55f) else ZincBorder),
-    ) {
+    HudSurface(active, modifier.height(38.dp), onClick) {
         Box(contentAlignment = Alignment.Center) {
             Text(
                 label,

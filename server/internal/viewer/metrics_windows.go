@@ -23,10 +23,13 @@ var (
 	winMetricsCB                   uintptr
 	winMetricsClass                = "XDeskWinMetricsHUD"
 	winMetricsMu                   sync.Mutex
-	winMetricsSnap                 ViewerMetrics
+	winMetricsSnap                 = ViewerMetrics{FPS: -1, BitrateKbps: -1, RTTMs: -1}
 )
 
 func winMetricsWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	if handleMotionEvent(hwnd, uintptr(msg), wParam) {
+		return 0
+	}
 	switch msg {
 	case wmEraseBkgnd:
 		return 1
@@ -39,7 +42,7 @@ func winMetricsWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr
 }
 
 func formatMetricsBitrate(kbps int) string {
-	if kbps <= 0 {
+	if kbps < 0 {
 		return "—"
 	}
 	if kbps >= 1000 {
@@ -110,7 +113,15 @@ func paintWinMetricsHUD(hwnd uintptr) {
 	dotS := sc(7)
 	dotX := pad
 	dotY := (hdrH - dotS) / 2
-	dotBrush, _, _ := procCreateSolidBrush.Call(pal.Green)
+	dotColor := pal.Green
+	if m.RTTMs < 0 {
+		dotColor = pal.TextMuted
+	} else if m.RTTMs > 80 {
+		dotColor = pal.RedFg
+	} else if m.RTTMs > 35 {
+		dotColor = cAmber
+	}
+	dotBrush, _, _ := procCreateSolidBrush.Call(dotColor)
 	dotPen, _, _ := procCreatePen.Call(5, 0, 0)
 	oldB, _, _ := procSelectObject.Call(memDC, dotBrush)
 	oldP, _, _ := procSelectObject.Call(memDC, dotPen)
@@ -121,7 +132,7 @@ func paintWinMetricsHUD(hwnd uintptr) {
 	procDeleteObject.Call(dotPen)
 
 	procSelectObject.Call(memDC, fontTitle)
-	drawWinText(memDC, "性能监控", winRect{Left: dotX + dotS + sc(7), Top: 0, Right: sc(120), Bottom: hdrH}, pal.HudText, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
+	drawWinText(memDC, Localized("性能监控", "Metrics"), winRect{Left: dotX + dotS + sc(7), Top: 0, Right: sc(120), Bottom: hdrH}, pal.HudText, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
 
 	// Right-aligned Codec + Mode badges
 	rx := w - pad
@@ -141,7 +152,7 @@ func paintWinMetricsHUD(hwnd uintptr) {
 
 	modeStr := m.Mode
 	if modeStr == "" {
-		modeStr = "连接中"
+		modeStr = Localized("连接中", "Connecting")
 	}
 	procSelectObject.Call(memDC, fontLbl)
 	mw := measureWinText(memDC, modeStr) + sc(14)
@@ -165,7 +176,7 @@ func paintWinMetricsHUD(hwnd uintptr) {
 	rowH := sc(42)
 
 	fpsVal := "—"
-	if m.FPS > 0 {
+	if m.FPS >= 0 {
 		fpsVal = fmt.Sprintf("%d FPS", m.FPS)
 	}
 	rttVal := "—"
@@ -190,10 +201,10 @@ func paintWinMetricsHUD(hwnd uintptr) {
 	if m.Dropped > 0 {
 		dropCol = pal.RedFg
 	}
-	audioVal := "静音"
+	audioVal := Localized("静音", "Muted")
 	audioCol := pal.TextMuted
 	if m.AudioOn {
-		audioVal = "开启"
+		audioVal = Localized("开启", "On")
 		audioCol = pal.Green
 	}
 
@@ -202,12 +213,12 @@ func paintWinMetricsHUD(hwnd uintptr) {
 		val string
 		col uintptr
 	}{
-		{"实时帧率", fpsVal, pal.HudText},
-		{"网络延迟", rttVal, rttCol},
-		{"实时码率", brVal, pal.HudText},
-		{"画面分辨率", resVal, pal.HudText},
-		{"累计丢帧", dropVal, dropCol},
-		{"远端音频", audioVal, audioCol},
+		{Localized("实时帧率", "FPS"), fpsVal, pal.HudText},
+		{Localized("网络延迟", "Latency"), rttVal, rttCol},
+		{Localized("实时码率", "Bitrate"), brVal, pal.HudText},
+		{Localized("画面分辨率", "Resolution"), resVal, pal.HudText},
+		{Localized("累计丢帧", "Dropped"), dropVal, dropCol},
+		{Localized("远端音频", "Remote audio"), audioVal, audioCol},
 	}
 
 	for i, c := range cells {
@@ -227,9 +238,9 @@ func paintWinMetricsHUD(hwnd uintptr) {
 	drawWinRoundBox(memDC, chartRC, sc(6), pal.TrackBg, pal.PillBorder, true)
 
 	procSelectObject.Call(memDC, fontLbl)
-	drawWinText(memDC, "FPS 趋势 (30s)", winRect{Left: chartRC.Left + sc(7), Top: chartRC.Top + sc(3), Right: chartRC.Right - sc(60), Bottom: chartRC.Top + sc(16)}, pal.TextMuted, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
+	drawWinText(memDC, Localized("FPS 趋势 (30s)", "FPS trend (30s)"), winRect{Left: chartRC.Left + sc(7), Top: chartRC.Top + sc(3), Right: chartRC.Right - sc(60), Bottom: chartRC.Top + sc(16)}, pal.TextMuted, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
 	if m.FPSCap > 0 {
-		capLbl := fmt.Sprintf("上限 %d", m.FPSCap)
+		capLbl := fmt.Sprintf(Localized("上限 %d", "Limit %d"), m.FPSCap)
 		drawWinText(memDC, capLbl, winRect{Left: chartRC.Right - sc(60), Top: chartRC.Top + sc(3), Right: chartRC.Right - sc(7), Bottom: chartRC.Top + sc(16)}, pal.TextMuted, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
 	}
 

@@ -1,4 +1,4 @@
-import { Dispatch, MutableRefObject, SetStateAction, useEffect, useRef } from "react";
+import { MutableRefObject, useEffect, useRef } from "react";
 import { ControllerPreferences } from "../lib/prefs";
 import { VideoWatch } from "../lib/videoWatch";
 
@@ -29,8 +29,7 @@ interface UseStreamStatsAndAbrOptions {
   mediaBytesRef: MutableRefObject<number>;
   watchRef: MutableRefObject<VideoWatch>;
   presented: () => void;
-  stats: StreamStats;
-  setStats: Dispatch<SetStateAction<StreamStats>>;
+  setStats: (sample: StreamStats) => void;
   userCeilingQualityRef: MutableRefObject<ControllerPreferences["quality"]>;
   abrStateRef: MutableRefObject<AbrState>;
   requestedQualityRef: MutableRefObject<ControllerPreferences["quality"]>;
@@ -63,7 +62,6 @@ export function useStreamStatsAndAbr({
   mediaBytesRef,
   watchRef,
   presented,
-  stats,
   setStats,
   userCeilingQualityRef,
   abrStateRef,
@@ -88,12 +86,27 @@ export function useStreamStatsAndAbr({
     let packetsPrev: { lost: number; received: number } | undefined;
     let lastTs = performance.now();
 
+    let poll = 0;
+    let lastReportAt = 0;
+    const clearReadings = () => {
+      latestStatsRef.current = { rttMs: null, packetLoss: null };
+      if (lastPC && (showMetricsRef.current || hadAudioRef.current)) {
+        setStats({ fps: null, videoKbps: null, rttMs: null, codec: "" });
+      }
+      lastPC = null;
+      hadAudioRef.current = false;
+    };
     const timer = window.setInterval(async () => {
+      const id = ++poll;
       const pc = pcRef.current;
-      if (!pc || pc.connectionState !== "connected") return;
+      if (!pc || pc.connectionState !== "connected") {
+        clearReadings();
+        return;
+      }
+      if (lastPC && (lastPC !== pc || performance.now() - lastReportAt > 3000)) clearReadings();
       const report = await pc.getStats().catch(() => null);
-      if (!report) return;
-      if (pc !== pcRef.current) return;
+      if (pc !== pcRef.current || id !== poll) return;
+      lastReportAt = performance.now();
       if (lastPC !== pc) {
         audioPrev = undefined;
         packetsPrev = undefined;
@@ -105,7 +118,7 @@ export function useStreamStatsAndAbr({
       const codecById = new Map<string, string>();
       const localCands = new Map<string, { type?: string }>();
       const remoteCands = new Map<string, { type?: string; address?: string; ip?: string }>();
-      report.forEach((stat) => {
+      report?.forEach((stat) => {
         if (stat.type === "codec" && stat.id && typeof stat.mimeType === "string") {
           const label = formatCodec(stat.mimeType);
           if (label) codecById.set(stat.id, label);
@@ -119,9 +132,9 @@ export function useStreamStatsAndAbr({
           });
         }
       });
-      const patch: Partial<StreamStats> = {};
-      let hasPatch = false;
-      report.forEach((stat) => {
+      // Each poll is a snapshot. Never carry a previous sample into a missing field.
+      const patch: StreamStats = { fps: null, videoKbps: null, rttMs: null, packetLoss: null, audioKbps: null, codec: "" };
+      report?.forEach((stat) => {
         if (stat.type === "inbound-rtp" && stat.kind === "audio" && typeof stat.bytesReceived === "number") {
           const ts = performance.now();
           const bytes = stat.bytesReceived;
@@ -132,7 +145,6 @@ export function useStreamStatsAndAbr({
           mediaBytesRef.current += Math.max(0, bytes - (audioPrev?.bytes ?? 0));
           audioPrev = { bytes, ts };
           patch.audioKbps = audioKbps;
-          hasPatch = true;
         } else if (stat.type === "inbound-rtp" && stat.kind === "video") {
           let packetLoss: number | null = null;
           if (typeof stat.packetsLost === "number" && typeof stat.packetsReceived === "number") {
@@ -170,7 +182,6 @@ export function useStreamStatsAndAbr({
           patch.videoKbps = videoKbps;
           patch.packetLoss = packetLoss;
           if (codecLabel) patch.codec = codecLabel;
-          hasPatch = true;
         } else if (stat.type === "candidate-pair" && stat.nominated) {
           const lc =
             typeof stat.localCandidateId === "string" ? localCands.get(stat.localCandidateId) : undefined;
@@ -190,32 +201,19 @@ export function useStreamStatsAndAbr({
           }
           if (routeType) patch.routeType = routeType;
           if (remoteIP) patch.remoteIP = remoteIP;
-          hasPatch = true;
         }
       });
-      if (hasPatch) {
-        if (patch.rttMs !== undefined) latestStatsRef.current.rttMs = patch.rttMs;
-        if (patch.packetLoss !== undefined) latestStatsRef.current.packetLoss = patch.packetLoss;
-        const hasAudioNow = Boolean(patch.audioKbps && patch.audioKbps > 0);
-        const audioFlipped = hasAudioNow !== hadAudioRef.current;
-        hadAudioRef.current = hasAudioNow;
-        if (showMetricsRef.current || audioFlipped) {
-          setStats((prev) => ({ ...prev, ...patch }));
-        }
-      }
+      latestStatsRef.current = { rttMs: patch.rttMs, packetLoss: patch.packetLoss };
+      const hasAudioNow = Boolean(patch.audioKbps && patch.audioKbps > 0);
+      const audioFlipped = hasAudioNow !== hadAudioRef.current;
+      hadAudioRef.current = hasAudioNow;
+      if (showMetricsRef.current || audioFlipped) setStats(patch);
     }, 1000);
-    return () => clearInterval(timer);
+    return () => {
+      ++poll;
+      clearInterval(timer);
+    };
   }, []);
-
-  // Keep latest WS-relay RTT synced into latestStatsRef when metrics are shown
-  useEffect(() => {
-    if (stats.rttMs !== null) {
-      latestStatsRef.current.rttMs = stats.rttMs;
-    }
-    if (stats.packetLoss !== undefined) {
-      latestStatsRef.current.packetLoss = stats.packetLoss;
-    }
-  }, [stats.rttMs, stats.packetLoss]);
 
   // Single-loop ABR: forward 1Hz network telemetry to the Host ABR controller instead of
   // switching discrete quality tiers on the client (which causes encoder restarts).
@@ -234,14 +232,14 @@ export function useStreamStatsAndAbr({
       return;
     }
     const timer = window.setInterval(() => {
-      const rttMs = latestStatsRef.current.rttMs ?? externalRttRef?.current ?? null;
-      const packetLoss = latestStatsRef.current.packetLoss;
+      const rttMs = pcRef.current ? latestStatsRef.current.rttMs : externalRttRef?.current ?? null;
+      const packetLoss = pcRef.current ? latestStatsRef.current.packetLoss : null;
       if (rttMs == null && packetLoss == null) return;
       sendCtrl(
         JSON.stringify({
           type: "abr.telemetry",
           rtt_ms: rttMs ?? -1,
-          loss_pct: packetLoss ?? 0,
+          loss_pct: packetLoss ?? undefined,
           dropped_delta: 0,
         }),
       );

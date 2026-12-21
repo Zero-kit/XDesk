@@ -1,3 +1,5 @@
+import { tr } from "../../i18n/index.ts";
+import { useMenuPlacement } from "../../hooks/useMenuPlacement";
 import { useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -26,9 +28,8 @@ import { ClientMode } from "../../lib/platform";
 import { ControllerPreferences, QUALITY_OPTIONS, SmartMouseMode } from "../../lib/prefs";
 import { MAX_TRANSFER_FILE_MB } from "../../lib/streamTransfer";
 import { SegmentedControl, WindowControls } from "../ui";
-import { DisplaysMenu, PowerMenu, RemoteDisplay, ShortcutsMenu } from "./StreamHudMenus";
-
-export type { RemoteDisplay } from "./StreamHudMenus";
+import { DisplaysMenu, PowerMenu, ShortcutsMenu } from "./StreamHudMenus";
+import { displayLabel, type RemoteDisplay } from "../../lib/displayWindows";
 
 interface StreamHudBarProps {
   mode: ClientMode;
@@ -88,6 +89,10 @@ interface StreamHudBarProps {
   pointerLocked: boolean;
 }
 
+function hudShortcut(key: "H" | "I") {
+  return (typeof navigator !== "undefined" && /mac/i.test(navigator.userAgent) ? "⌘⇧" : "Ctrl+Shift+") + key;
+}
+
 export function StreamHudBar({
   mode,
   deviceName,
@@ -142,105 +147,128 @@ export function StreamHudBar({
   pointerLocked,
 }: StreamHudBarProps) {
   const [hudExpanded, setHudExpanded] = useState(false);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [shortcutsPos, setShortcutsPos] = useState<{ top: number; left: number } | null>(null);
+  const [openMenu, setOpenMenu] = useState<"shortcuts" | "displays" | "power" | null>(null);
+  const [help, setHelp] = useState(false);
+  const [dock, setDock] = useState(() => Number(localStorage.getItem("xdesk.hud.x")) || 50);
+  const drag = useRef({ start: 0, moved: false });
+  const [idle, setIdle] = useState(false);
+  useEffect(() => {
+    setOpenMenu(null);
+    setHelp(false);
+    setIdle(false);
+    const timer = setTimeout(() => setIdle(true), 4500);
+    return () => clearTimeout(timer);
+  }, [hudCollapsed, hudExpanded]);
+  const shortcutsOpen = openMenu === "shortcuts";
   const shortcutsBtnRef = useRef<HTMLButtonElement | null>(null);
   const shortcutsMenuRef = useRef<HTMLDivElement | null>(null);
-  const [displaysOpen, setDisplaysOpen] = useState(false);
-  const [displaysPos, setDisplaysPos] = useState<{ top: number; left: number } | null>(null);
+  const displaysOpen = openMenu === "displays";
   const displaysBtnRef = useRef<HTMLButtonElement | null>(null);
   const displaysMenuRef = useRef<HTMLDivElement | null>(null);
-  const [powerOpen, setPowerOpen] = useState(false);
-  const [powerPos, setPowerPos] = useState<{ top: number; left: number } | null>(null);
+  const powerOpen = openMenu === "power";
   const powerBtnRef = useRef<HTMLButtonElement | null>(null);
   const powerMenuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  useMenuPlacement(shortcutsOpen, shortcutsBtnRef, shortcutsMenuRef);
+  useMenuPlacement(displaysOpen, displaysBtnRef, displaysMenuRef);
+  useMenuPlacement(powerOpen, powerBtnRef, powerMenuRef);
   useEffect(() => {
-    if (!shortcutsOpen && !displaysOpen && !powerOpen) return;
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (
-        shortcutsOpen &&
-        !shortcutsBtnRef.current?.contains(target) &&
-        !shortcutsMenuRef.current?.contains(target)
-      ) {
-        setShortcutsOpen(false);
-      }
-      if (
-        displaysOpen &&
-        !displaysBtnRef.current?.contains(target) &&
-        !displaysMenuRef.current?.contains(target)
-      ) {
-        setDisplaysOpen(false);
-      }
-      if (
-        powerOpen &&
-        !powerBtnRef.current?.contains(target) &&
-        !powerMenuRef.current?.contains(target)
-      ) {
-        setPowerOpen(false);
-      }
+    if (!openMenu) return;
+    const [anchor, panel] =
+      openMenu === "power"
+        ? [powerBtnRef, powerMenuRef]
+        : openMenu === "displays"
+          ? [displaysBtnRef, displaysMenuRef]
+          : [shortcutsBtnRef, shortcutsMenuRef];
+    const outside = (e: PointerEvent) => {
+      if (!anchor.current?.contains(e.target as Node) && !panel.current?.contains(e.target as Node)) setOpenMenu(null);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setShortcutsOpen(false);
-        setDisplaysOpen(false);
-        setPowerOpen(false);
-      }
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenu(null);
     };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", outside);
+    window.addEventListener("keydown", escape);
     return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", outside);
+      window.removeEventListener("keydown", escape);
     };
-  }, [shortcutsOpen, displaysOpen, powerOpen]);
+  }, [openMenu]);
 
   const activeDisplay = displays.find((d) => d.id === activeDisplayId);
   const activeDisplayLabel = activeDisplay
-    ? `${activeDisplay.name}${displays.length > 1 ? ` (${displays.indexOf(activeDisplay) + 1}/${displays.length})` : ""}`
-    : "显示器 —";
+    ? `${displayLabel(activeDisplay)}${displays.length > 1 ? ` (${displays.indexOf(activeDisplay) + 1}/${displays.length})` : ""}`
+    : tr("display");
 
   return (
-    <header className={`relative z-20 px-4 flex flex-col items-center gap-2 pointer-events-none ${hudCollapsed ? "pt-1.5" : "pt-3"}`}>
+    <header
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchMove={(e) => e.stopPropagation()}
+      onTouchEnd={(e) => e.stopPropagation()}
+      onMouseMove={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      className={`stream-controls relative z-20 px-4 flex flex-col items-center gap-2 pointer-events-none ${hudCollapsed ? "pt-1.5" : "pt-3"}`}
+    >
       {hudCollapsed ? (
-        <div className="pointer-events-auto group pt-0 pb-2 px-6 -mt-1.5 flex flex-col items-center">
+        <div
+          style={{ left: `clamp(68px, ${dock}%, 100% - 68px)` }}
+          className="absolute top-0 -translate-x-1/2 pointer-events-auto group touch-none"
+        >
           <button
             type="button"
-            title="展开控制栏 (Ctrl/Cmd+Shift+H)"
+            aria-label={tr("showControls")}
+            data-tip={tr("showControlsHint")} data-tip-kbd={hudShortcut("H")}
+            onPointerDown={(e) => {
+              drag.current = { start: e.clientX, moved: false };
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+              if (Math.abs(e.clientX - drag.current.start) > 4) drag.current.moved = true;
+              if (drag.current.moved) setDock(Math.max(1, Math.min(99, (e.clientX * 100) / innerWidth)));
+            }}
+            onPointerUp={(e) => {
+              if (drag.current.moved)
+                localStorage.setItem("xdesk.hud.x", String(Math.max(1, Math.min(99, (e.clientX * 100) / innerWidth))));
+            }}
             onClick={(e) => {
               e.stopPropagation();
-              onHudCollapsedChange(false);
+              if (!e.detail || !drag.current.moved) onHudCollapsedChange(false);
             }}
             onMouseDown={(e) => e.stopPropagation()}
             onMouseUp={(e) => e.stopPropagation()}
-            className="h-5 px-4 rounded-full bg-light-surface/75 dark:bg-dark-surface/75 group-hover:bg-light-surface/95 dark:group-hover:bg-dark-surface/95 backdrop-blur-md border border-light-border/70 dark:border-dark-border/70 text-light-muted-text dark:text-dark-muted-text group-hover:text-light-on-surface dark:group-hover:text-dark-on-surface flex items-center gap-1 transition-all duration-150 opacity-55 group-hover:opacity-100 shadow-sm"
+            className={`${idle ? "-translate-y-3/4" : "translate-y-0"} h-5 px-4 rounded-full bg-light-surface/75 dark:bg-dark-surface/75 group-hover:bg-light-surface/95 dark:group-hover:bg-dark-surface/95 backdrop-blur-md border border-light-border/70 dark:border-dark-border/70 text-light-muted-text dark:text-dark-muted-text group-hover:text-light-on-surface dark:group-hover:text-dark-on-surface flex items-center gap-1 transition-all duration-150 opacity-90 group-hover:translate-y-0 focus-visible:translate-y-0 shadow-sm`}
           >
             <ChevronDown className="w-3.5 h-3.5" />
             <span className="text-[11px] font-medium">XDesk</span>
+            {!idle && <small className="text-[10px]">{tr("toolbar")}</small>}
           </button>
         </div>
       ) : (
         <div
           onMouseMove={(e) => e.stopPropagation()}
           onWheel={(e) => e.stopPropagation()}
-          className="pointer-events-auto cursor-default bg-light-surface dark:bg-dark-surface max-w-full max-h-[75vh] overflow-auto border border-light-border dark:border-dark-border rounded-lg px-4 py-2 shadow-md flex flex-col gap-2 animate-panel-enter"
+          className={`${hudExpanded ? "hud-panel w-[1120px]" : ""} pointer-events-auto cursor-default bg-light-surface dark:bg-dark-surface max-w-full max-h-[75vh] overflow-auto border border-light-border dark:border-dark-border rounded-lg px-4 py-2 shadow-md flex flex-col gap-2 animate-panel-enter`}
           onClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
           onMouseUp={(e) => e.stopPropagation()}
         >
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1.5 pr-2 border-r border-light-border dark:border-dark-border">
-              <span className={`w-2 h-2 rounded-full shrink-0 ${connState === "connected" ? "bg-online" : connState === "error" ? "bg-error" : "bg-warning"}`} />
-              <span className="max-w-[160px] truncate text-[13px] text-light-on-surface dark:text-dark-on-surface font-semibold" title={deviceName}>
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${connState === "connected" ? "bg-online" : connState === "error" ? "bg-error" : "bg-warning"}`}
+              />
+              <span
+                className="max-w-[160px] truncate text-[13px] text-light-on-surface dark:text-dark-on-surface font-semibold"
+                data-tip={deviceName} data-tip-truncate
+              >
                 {deviceName}
               </span>
             </div>
 
             {viewOnly ? (
               <span className="px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] font-medium text-light-muted-text dark:text-dark-muted-text">
-                仅观看模式
+                {tr("viewOnly")}
               </span>
             ) : (
               <>
@@ -250,13 +278,7 @@ export function StreamHudBar({
                   aria-expanded={displaysOpen}
                   aria-haspopup="menu"
                   onClick={() => {
-                    if (!displaysOpen) {
-                      const rect = displaysBtnRef.current?.getBoundingClientRect();
-                      if (rect) {
-                        setDisplaysPos({ top: rect.bottom + 6, left: rect.left });
-                      }
-                    }
-                    setDisplaysOpen((v) => !v);
+                    setOpenMenu(displaysOpen ? null : "displays");
                   }}
                   disabled={!activeDisplay || displays.length < 1}
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
@@ -264,9 +286,13 @@ export function StreamHudBar({
                   }`}
                 >
                   <Monitor className="w-3.5 h-3.5" />
-                  <span>{activeDisplayLabel}</span>
+                  <span className="max-w-[160px] truncate" data-tip={activeDisplayLabel} data-tip-truncate>
+                    {activeDisplayLabel}
+                  </span>
                   {displays.length > 1 && (
-                    <ChevronDown className={`w-3 h-3 opacity-70 transition-transform ${displaysOpen ? "rotate-180" : ""}`} />
+                    <ChevronDown
+                      className={`w-3 h-3 opacity-70 transition-transform ${displaysOpen ? "rotate-180" : ""}`}
+                    />
                   )}
                 </button>
 
@@ -276,21 +302,17 @@ export function StreamHudBar({
                   aria-expanded={shortcutsOpen}
                   aria-haspopup="menu"
                   onClick={() => {
-                    if (!shortcutsOpen) {
-                      const rect = shortcutsBtnRef.current?.getBoundingClientRect();
-                      if (rect) {
-                        setShortcutsPos({ top: rect.bottom + 6, left: rect.left });
-                      }
-                    }
-                    setShortcutsOpen((v) => !v);
+                    setOpenMenu(shortcutsOpen ? null : "shortcuts");
                   }}
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
                     shortcutsOpen ? "bg-light-surface-subtle dark:bg-dark-surface-subtle" : ""
                   }`}
                 >
                   <Keyboard className="w-3.5 h-3.5" />
-                  <span>快捷键</span>
-                  <ChevronDown className={`w-3 h-3 opacity-70 transition-transform ${shortcutsOpen ? "rotate-180" : ""}`} />
+                  <span>{tr("shortcuts")}</span>
+                  <ChevronDown
+                    className={`w-3 h-3 opacity-70 transition-transform ${shortcutsOpen ? "rotate-180" : ""}`}
+                  />
                 </button>
               </>
             )}
@@ -301,20 +323,20 @@ export function StreamHudBar({
                 onClick={onReceiveClipboard}
                 className="rounded-sm px-2 py-1 text-[12px] bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
               >
-                粘贴远端文本
+                {tr("pasteRemoteText")}
               </button>
             )}
 
             <button
               type="button"
-              title={
+              data-tip={
                 audioOn
                   ? audioFailed
-                    ? "远端音频不可用"
+                    ? tr("remoteAudioUnavailable")
                     : audioKbps
-                      ? "点击静音远端声音"
-                      : "已开启，等待远端音频"
-                  : audioHint || "点击开启远端声音"
+                      ? tr("muteRemoteAudio")
+                      : tr("enabledWaitingForRemoteAudio")
+                  : audioHint || tr("enableRemoteAudio")
               }
               onClick={onToggleAudio}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
@@ -324,14 +346,16 @@ export function StreamHudBar({
               }`}
             >
               {audioOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-              <span>声音</span>
+              <span>{tr("audio")}</span>
             </button>
 
             {!viewOnly && (
               <button
                 type="button"
                 disabled={connState !== "connected"}
-                title={micOn ? "点击关闭麦克风透传" : "开启麦克风透传到远端（装有 VB-Cable / BlackHole 时自动优先接入）"}
+                data-tip={
+                  micOn ? tr("disableMicrophoneForwarding") : tr("microphoneHelp")
+                }
                 onClick={onToggleMic}
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
                   connState !== "connected"
@@ -342,7 +366,7 @@ export function StreamHudBar({
                 }`}
               >
                 {micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
-                <span>麦克风</span>
+                <span>{tr("microphone")}</span>
               </button>
             )}
 
@@ -352,276 +376,321 @@ export function StreamHudBar({
               className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
             >
               <Maximize2 className="w-3.5 h-3.5" />
-              <span>全屏</span>
+              <span>{tr("fullScreen")}</span>
             </button>
 
             <button
               type="button"
-              title="隐藏顶部菜单栏 (Ctrl/Cmd+Shift+H)"
+              data-tip={tr("hideToolbarHint")} data-tip-kbd={hudShortcut("H")}
               onClick={() => onHudCollapsedChange(true)}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface text-[12px] font-medium"
             >
               <EyeOff className="w-3.5 h-3.5" />
-              <span>隐藏</span>
+              <span>{tr("hide")}</span>
             </button>
 
             {needsLockGesture && !pointerLocked && connState === "connected" && (
               <span
-                title="检测到 3D 视角，点击画面可锁定鼠标"
+                data-tip={tr("pointerLockHint")}
                 className="px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] text-light-muted-text dark:text-dark-muted-text"
               >
-                点击锁鼠
+                {tr("clickToLock")}
               </span>
             )}
 
-            <button
-              type="button"
-              title={hudExpanded ? "收起更多工具与画质设置" : "展开更多工具与画质设置"}
-              aria-label={hudExpanded ? "收起更多工具与画质设置" : "展开更多工具与画质设置"}
-              aria-expanded={hudExpanded}
-              onClick={() => setHudExpanded((v) => !v)}
-              className="inline-flex items-center justify-center w-7 h-7 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
-            >
-              {hudExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-            </button>
+            <div className="ml-auto flex items-center gap-2">
+              <button
+                type="button"
+                className="inline-flex items-center justify-center w-7 h-7 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
+                aria-label={tr("shortcutReference")}
+                aria-expanded={help}
+                data-tip={tr("shortcutReference")}
+                onClick={() => setHelp(!help)}
+              >
+                ?
+              </button>
+              <button
+                type="button"
+                data-tip={hudExpanded ? tr("collapseToolsAndQualitySettings") : tr("expandToolsAndQualitySettings")}
+                aria-label={hudExpanded ? tr("collapseToolsAndQualitySettings") : tr("expandToolsAndQualitySettings")}
+                aria-expanded={hudExpanded}
+                onClick={() => setHudExpanded((v) => !v)}
+                className="inline-flex items-center justify-center w-7 h-7 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
+              >
+                {hudExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
 
-            <button
-              type="button"
-              onClick={onDisconnect}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-error-surface dark:bg-hud-danger-bg border border-error-border dark:border-hud-danger/30 text-error-text dark:text-hud-danger text-[12px] font-medium hover:opacity-90"
-            >
-              <PhoneOff className="w-3.5 h-3.5" />
-              <span>断开</span>
-            </button>
+              <span className="mx-2 h-5 border-l border-current opacity-30" />
+              <button
+                type="button"
+                onClick={onDisconnect}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-error-surface dark:bg-hud-danger-bg border border-error-border dark:border-hud-danger/30 text-error-text dark:text-hud-danger text-[12px] font-medium hover:opacity-90"
+              >
+                <PhoneOff className="w-3.5 h-3.5" />
+                <span>{tr("disconnect")}</span>
+              </button>
+            </div>
             {mode === "desktop" && <WindowControls />}
           </div>
 
+          {help && (
+            <div className="rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle px-3 py-1.5 text-[11px] text-light-muted-text dark:text-dark-muted-text">
+              {tr("streamShortcuts")}
+            </div>
+          )}
           {hudExpanded && (
             <div className="flex flex-col gap-2 pt-2 border-t border-light-border dark:border-dark-border text-[12px] text-light-muted-text dark:text-dark-muted-text animate-panel-enter">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={onSyncClipboard}
-                  disabled={clipMode === "off"}
-                  title={clipMode === "off" ? "剪贴板同步已关闭" : "发送本地文本到远端"}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
-                    clipMode === "off"
-                      ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                      : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
-                  }`}
-                >
-                  <ClipboardCheck className="w-3.5 h-3.5" />
-                  <span>剪贴板</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onTypeClipboard}
-                  title="将本地剪贴板内容模拟为键盘逐字输入（适用于锁屏框、密码框等无法粘贴场景）"
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
-                >
-                  <ClipboardType className="w-3.5 h-3.5" />
-                  <span>模拟键入</span>
-                </button>
-                <button
-                  type="button"
-                  title="保存当前远端画面截图"
-                  onClick={onCaptureScreenshot}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>截图</span>
-                </button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={(e) => {
-                    if (e.target.files && e.target.files.length > 0) {
-                      onSendFiles(e.target.files);
-                      e.target.value = "";
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  disabled={connState !== "connected"}
-                  title={`选择文件发送到远端 Downloads/XDesk（也支持直接拖拽，单个最大 ${MAX_TRANSFER_FILE_MB} MB）`}
-                  onClick={() => fileInputRef.current?.click()}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
-                    connState !== "connected"
-                      ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                      : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
-                  }`}
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>传文件</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={connState !== "connected"}
-                  title="请求关键帧并重启远端画面采集"
-                  onClick={onRefreshStream}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
-                    connState !== "connected"
-                      ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                      : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
-                  }`}
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>刷新画面</span>
-                </button>
-                <button
-                  type="button"
-                  title={showMetrics ? "隐藏性能监控面板 (Ctrl/Cmd+Shift+I)" : "显示性能监控面板 (Ctrl/Cmd+Shift+I)"}
-                  onClick={onToggleMetrics}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
-                    showMetrics
-                      ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                      : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
-                  }`}
-                >
-                  <Activity className="w-3.5 h-3.5" />
-                  <span>性能</span>
-                </button>
-                <button
-                  type="button"
-                  title={touchBarOpen ? "隐藏触控快捷虚拟按键栏" : "显示触控快捷虚拟按键栏与软键盘输入"}
-                  onClick={onToggleTouchBar}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
-                    touchBarOpen
-                      ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                      : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
-                  }`}
-                >
-                  <Smartphone className="w-3.5 h-3.5" />
-                  <span>虚拟按键</span>
-                </button>
-                <button
-                  type="button"
-                  title="开启后由远端绘制光标并隐藏本地鼠标，避免拖动窗口时出现双鼠标"
-                  onClick={onToggleRemoteCursor}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
-                    remoteCursorMode
-                      ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                      : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
-                  }`}
-                >
-                  <span>远端光标</span>
-                </button>
-                <button
-                  type="button"
-                  title="开启 4:4:4 全色度采样以提升代码与细小文字锐度（高带宽推荐，不支持时自动回退 4:2:0）"
-                  onClick={onToggleChroma444}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
-                    chroma444
-                      ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                      : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
-                  }`}
-                >
-                  <span>4:4:4 文字</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={connState !== "connected"}
-                  title={`浏览远端目录、下载远端文件或上传到指定文件夹（最大 ${MAX_TRANSFER_FILE_MB} MB）`}
-                  onClick={onOpenFileBrowser}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
-                    connState !== "connected"
-                      ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                      : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
-                  }`}
-                >
-                  <FolderOpen className="w-3.5 h-3.5" />
-                  <span>文件管理</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={connState !== "connected"}
-                  title="使远端物理屏幕变黑以保护隐私，远程操控不受影响（支持 Windows / macOS / Linux X11）"
-                  onClick={onTogglePrivacyBlackout}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
-                    privacyBlackout
-                      ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                      : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
-                  }`}
-                >
-                  <ShieldOff className="w-3.5 h-3.5" />
-                  <span>隐私黑屏</span>
-                </button>
-                <button
-                  ref={powerBtnRef}
-                  type="button"
-                  disabled={connState !== "connected"}
-                  aria-expanded={powerOpen}
-                  aria-haspopup="menu"
-                  title="远端锁屏、睡眠、重启或关机"
-                  onClick={() => {
-                    if (!powerOpen) {
-                      const rect = powerBtnRef.current?.getBoundingClientRect();
-                      if (rect) {
-                        setPowerPos({ top: rect.bottom + 6, left: rect.left });
-                      }
-                    }
-                    setPowerOpen((v) => !v);
-                  }}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
-                    connState !== "connected"
-                      ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                      : powerOpen
-                        ? "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
+              <div className="hud-tools">
+                <div role="group" aria-label={tr("quickTools")}>
+                  <small>{tr("quickTools")}</small>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSyncClipboard();
+                      setHudExpanded(false);
+                    }}
+                    disabled={clipMode === "off"}
+                    data-tip={clipMode === "off" ? tr("clipboardSyncIsOff") : tr("sendLocalTextToRemoteDevice")}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
+                      clipMode === "off"
+                        ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
                         : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
-                  }`}
-                >
-                  <Power className="w-3.5 h-3.5" />
-                  <span>电源</span>
-                  <ChevronDown className={`w-3 h-3 opacity-70 transition-transform ${powerOpen ? "rotate-180" : ""}`} />
-                </button>
+                    }`}
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5" />
+                    <span>{tr("clipboard")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onTypeClipboard();
+                      setHudExpanded(false);
+                    }}
+                    data-tip={tr("typeClipboardHelp")}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
+                  >
+                    <ClipboardType className="w-3.5 h-3.5" />
+                    <span>{tr("typeText")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onCaptureScreenshot();
+                      setHudExpanded(false);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>{tr("screenshot")}</span>
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files.length > 0) {
+                        onSendFiles(e.target.files);
+                        setHudExpanded(false);
+                        e.target.value = "";
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={connState !== "connected"}
+                    data-tip={tr("sendFilesHint", MAX_TRANSFER_FILE_MB)}
+                    onClick={() => fileInputRef.current?.click()}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
+                      connState !== "connected"
+                        ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
+                        : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
+                    }`}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{tr("sendFiles")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={connState !== "connected"}
+                    data-tip={tr("fileBrowserHint", MAX_TRANSFER_FILE_MB)}
+                    onClick={() => {
+                      onOpenFileBrowser();
+                      setHudExpanded(false);
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
+                      connState !== "connected"
+                        ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
+                        : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
+                    }`}
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    <span>{tr("fileManager")}</span>
+                  </button>
+                </div>
+                <div role="group" aria-label={tr("displayLabel")}>
+                  <small>{tr("displayLabel")}</small>
+                  <button
+                    type="button"
+                    disabled={connState !== "connected"}
+                    data-tip={tr("refreshVideoHint")}
+                    onClick={() => {
+                      onRefreshStream();
+                      setHudExpanded(false);
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
+                      connState !== "connected"
+                        ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
+                        : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
+                    }`}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>{tr("refreshVideo")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-tip={showMetrics ? tr("hideMetricsHint") : tr("showMetricsHint")} data-tip-kbd={hudShortcut("I")}
+                    onClick={onToggleMetrics}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
+                      showMetrics
+                        ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                        : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
+                    }`}
+                  >
+                    <Activity className="w-3.5 h-3.5" />
+                    <span>{tr("performance")}</span>
+                  </button>
+                  {(navigator.maxTouchPoints > 0 || touchBarOpen) && (
+                    <button
+                      type="button"
+                      data-tip={touchBarOpen ? tr("hideTouchShortcuts") : tr("showVirtualKeysHint")}
+                      onClick={onToggleTouchBar}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
+                        touchBarOpen
+                          ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                          : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
+                      }`}
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      <span>{tr("virtualKeys")}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-tip={tr("remoteCursorHelp")}
+                    onClick={onToggleRemoteCursor}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
+                      remoteCursorMode
+                        ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                        : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
+                    }`}
+                  >
+                    <span>{tr("remoteCursor")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-tip={tr("chromaHelp")}
+                    onClick={onToggleChroma444}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
+                      chroma444
+                        ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                        : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
+                    }`}
+                  >
+                    <span>{tr("label444Text")}</span>
+                  </button>
+                </div>
+                <div role="group" aria-label={tr("powerControls")}>
+                  <small>{tr("powerControls")}</small>
+                  <button
+                    type="button"
+                    disabled={connState !== "connected"}
+                    data-tip={tr("privacyModeHelp")}
+                    onClick={onTogglePrivacyBlackout}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
+                      privacyBlackout
+                        ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                        : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
+                    }`}
+                  >
+                    <ShieldOff className="w-3.5 h-3.5" />
+                    <span>{tr("blankScreen")}</span>
+                  </button>
+                  <button
+                    ref={powerBtnRef}
+                    type="button"
+                    disabled={connState !== "connected"}
+                    aria-expanded={powerOpen}
+                    aria-haspopup="menu"
+                    data-tip={tr("powerHelp")}
+                    onClick={() => {
+                      setOpenMenu(powerOpen ? null : "power");
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
+                      connState !== "connected"
+                        ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
+                        : powerOpen
+                          ? "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
+                          : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
+                    }`}
+                  >
+                    <Power className="w-3.5 h-3.5" />
+                    <span>{tr("power")}</span>
+                    <ChevronDown
+                      className={`w-3 h-3 opacity-70 transition-transform ${powerOpen ? "rotate-180" : ""}`}
+                    />
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2 border-t border-light-border/60 dark:border-dark-border/60">
+              <div className="hud-options pt-2 border-t border-light-border/60 dark:border-dark-border/60">
                 <div className="flex items-center gap-2">
-                  连接
+                  {tr("connectLabel")}
                   <SegmentedControl
-                    ariaLabel="连接模式"
+                    ariaLabel={tr("connectionMode")}
                     value={transportModePref}
                     onChange={onTransportPrefChange}
                     options={[
-                      { value: "auto", label: "自动" },
+                      { value: "auto", label: tr("autoLabel") },
                       { value: "turn", label: "TURN" },
-                      { value: "ws-relay", label: "WS 中转" },
+                      { value: "ws-relay", label: tr("wsRelay") },
                     ]}
                   />
                 </div>
                 <div className="flex items-center gap-2">
-                  鼠标
+                  {tr("mouse")}
                   <SegmentedControl
-                    ariaLabel="智能鼠标"
+                    ariaLabel={tr("smartMouse")}
                     value={smartMouse}
                     onChange={onSmartMouseChange}
                     options={[
-                      { value: "auto", label: "自动" },
-                      { value: "relative", label: "相对" },
-                      { value: "absolute", label: "绝对" },
+                      { value: "auto", label: tr("autoLabel") },
+                      { value: "relative", label: tr("relative") },
+                      { value: "absolute", label: tr("absolute") },
                     ]}
                   />
                 </div>
                 <div className="flex items-center gap-2">
-                  {applied ? `目标 ${applied.bitrate / 1000} Mbps` : "画质"}
+                  <span>{tr("quality")}{applied && <small>{applied.bitrate / 1000} Mbps</small>}</span>
                   <SegmentedControl
-                    ariaLabel="画质预设"
+                    ariaLabel={tr("qualityPreset")}
                     value={applied?.quality ?? null}
                     onChange={onQualityChange}
                     options={QUALITY_OPTIONS}
                   />
                 </div>
                 <div className="flex items-center gap-2">
-                  {applied ? `上限 ${applied.fps} FPS` : "待主机确认"}
+                  <span>
+                    {tr("frameRate")}<small>{applied ? tr("limit", applied.fps) : tr("pending")}</small>
+                  </span>
                   <SegmentedControl
-                    ariaLabel="帧率上限"
+                    ariaLabel={tr("frameRateLimit")}
                     value={applied?.fps === 60 || applied?.fps === 120 || applied?.fps === 144 ? applied.fps : null}
                     onChange={onFpsCapChange}
                     options={(mode === "desktop" ? ([60, 120, 144] as const) : ([60, 120] as const))
-                      .filter((value) => value === 60 || !activeDisplay?.refresh_rate || value <= activeDisplay.refresh_rate + 5)
+                      .filter(
+                        (value) =>
+                          value === 60 || !activeDisplay?.refresh_rate || value <= activeDisplay.refresh_rate + 5,
+                      )
                       .map((value) => ({
                         value,
                         label: String(value),
@@ -635,35 +704,28 @@ export function StreamHudBar({
         </div>
       )}
 
-      {shortcutsOpen && shortcutsPos && !hudCollapsed && (
+      {shortcutsOpen && !hudCollapsed && (
         <ShortcutsMenu
           menuRef={shortcutsMenuRef}
-          pos={shortcutsPos}
           deviceOs={deviceOs}
           onSendShortcut={onSendShortcut}
-          onClose={() => setShortcutsOpen(false)}
+          onClose={() => setOpenMenu(null)}
         />
       )}
 
-      {displaysOpen && displaysPos && !hudCollapsed && displays.length > 0 && (
+      {displaysOpen && !hudCollapsed && displays.length > 0 && (
         <DisplaysMenu
           menuRef={displaysMenuRef}
-          pos={displaysPos}
           displays={displays}
           activeDisplayId={activeDisplayId}
           onSelectDisplay={onSelectDisplay}
           onOpenDisplayWindow={onOpenDisplayWindow}
-          onClose={() => setDisplaysOpen(false)}
+          onClose={() => setOpenMenu(null)}
         />
       )}
 
-      {powerOpen && powerPos && !hudCollapsed && (
-        <PowerMenu
-          menuRef={powerMenuRef}
-          pos={powerPos}
-          onPowerAction={onPowerAction}
-          onClose={() => setPowerOpen(false)}
-        />
+      {powerOpen && !hudCollapsed && (
+        <PowerMenu menuRef={powerMenuRef} onPowerAction={onPowerAction} onClose={() => setOpenMenu(null)} />
       )}
 
       {toast && (

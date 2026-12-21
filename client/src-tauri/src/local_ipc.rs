@@ -162,6 +162,22 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
     }
 
     match path.as_str() {
+        "/open-tool" => {
+            #[derive(Deserialize)]
+            struct Tool { id: String, name: String, mode: String }
+            let Ok(req) = serde_json::from_slice::<Tool>(&body) else {
+                write_response(&mut stream, "400 Bad Request", "{}");
+                return;
+            };
+            if req.id.is_empty() || !matches!(req.mode.as_str(), "files"|"terminal"|"workspace") {
+                write_response(&mut stream, "400 Bad Request", "{}");
+                return;
+            }
+            match tauri::async_runtime::block_on(crate::open_tool_window(app.clone(),req.id,req.name,req.mode)) {
+                Ok(_) => write_response(&mut stream,"200 OK","{}"),
+                Err(_) => write_response(&mut stream,"500 Internal Server Error","{}"),
+            }
+        }
         "/open-file-manager" => {
             let Ok(req) = serde_json::from_slice::<OpenFileManagerReq>(&body) else {
                 write_response(
@@ -199,7 +215,7 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
             let title = req
                 .title
                 .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| "XDesk 文件传输".to_string());
+                .unwrap_or_else(|| crate::i18n::text("XDesk 文件传输", "XDesk File Transfer").to_string());
 
             if let Some(win) = app.get_webview_window("file-manager") {
                 let _ = win.set_title(&title);

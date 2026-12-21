@@ -20,8 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import com.xdesk.mobile.data.AuthSession
 import com.xdesk.mobile.data.HealthInfo
@@ -62,7 +60,7 @@ class MainActivity : ComponentActivity() {
                     shareAudio = pendingShareAudio,
                 )
             } else if (result.resultCode != Activity.RESULT_OK) {
-                Toast.makeText(this, "已取消屏幕共享授权", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, msgText(R.string.share_cancelled), Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -93,7 +91,7 @@ class MainActivity : ComponentActivity() {
 
             XDeskTheme(themeMode = themeMode) {
                 var session by remember { mutableStateOf<AuthSession?>(prefsStore.loadSession()) }
-                var activeTab by remember { mutableStateOf("devices") }
+                var activeTab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("devices") }
                 var health by remember { mutableStateOf<HealthInfo?>(null) }
                 var deviceUpdateTick by remember { mutableStateOf(0) }
                 val shareState by ScreenShareService.state.collectAsState()

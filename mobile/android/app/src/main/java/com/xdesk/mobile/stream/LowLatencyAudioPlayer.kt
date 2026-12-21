@@ -3,7 +3,6 @@ package com.xdesk.mobile.stream
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.os.Build
 
 /**
  * Low-latency stereo 48kHz PCM16 LE playback backed by Android AudioTrack.
@@ -35,9 +34,7 @@ class LowLatencyAudioPlayer {
                 )
                 .setBufferSizeInBytes(minBuf)
                 .setTransferMode(AudioTrack.MODE_STREAM)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            }
+            builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             val at = builder.build()
             at.play()
             track = at

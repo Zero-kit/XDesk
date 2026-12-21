@@ -124,20 +124,23 @@ func paintWinShadcnConfirm(hwnd uintptr) {
 	if hover == 1 {
 		cFill = cBtnHover
 	}
-	drawWinRoundBox(memDC, cancelRC, sc(6), cFill, cBorder, true)
-	drawWinText(memDC, "取消", cancelRC, cText, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+	drawWinRoundBox(memDC, cancelRC, sc(6), winControlColor(hwnd, 1, cFill), cBorder, true)
+	drawWinText(memDC, Localized("取消", "Cancel"), cancelRC, cText, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
 
 	okFill := cDangerBg
 	if hover == 2 {
 		okFill = cDangerHover
 	}
-	drawWinRoundBox(memDC, confirmRC, sc(6), okFill, cDangerBd, true)
+	drawWinRoundBox(memDC, confirmRC, sc(6), winControlColor(hwnd, 2, okFill), cDangerBd, true)
 	drawWinText(memDC, confirmLbl, confirmRC, cDangerFg, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
 
 	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, 0x00CC0020)
 }
 
 func winShadcnConfirmProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	if handleMotionEvent(hwnd, uintptr(msg), wParam) {
+		return 0
+	}
 	switch msg {
 	case wmSetCursor:
 		winConfirmState.mu.Lock()
@@ -238,6 +241,9 @@ func showShadcnWinConfirm(parentHwnd uintptr, title, desc, confirmLabel string) 
 	btnH := sc(30)
 	btnY := h - sc(18) - btnH
 	okW := sc(84)
+	if English() {
+		okW = sc(124)
+	}
 	cancelW := sc(72)
 	okRC := winRect{Left: w - sc(20) - okW, Top: btnY, Right: w - sc(20), Bottom: btnY + btnH}
 	cancelRC := winRect{Left: okRC.Left - sc(8) - cancelW, Top: btnY, Right: okRC.Left - sc(8), Bottom: btnY + btnH}
@@ -255,10 +261,10 @@ func showShadcnWinConfirm(parentHwnd uintptr, title, desc, confirmLabel string) 
 
 	inst, _, _ := procGetModuleHandleW.Call(0)
 	hwnd, _, _ := procCreateWindowExW.Call(
-		wsExTopmost|wsExToolWin,
+		wsExTopmost|wsExToolWin|wsExLayered,
 		uintptr(unsafe.Pointer(utf16Ptr("XDeskShadcnConfirm"))),
 		0,
-		wsPopup|wsVisible,
+		wsPopup,
 		uintptr(px), uintptr(py), uintptr(w), uintptr(h),
 		parentHwnd, 0, inst, 0,
 	)
@@ -272,6 +278,8 @@ func showShadcnWinConfirm(parentHwnd uintptr, title, desc, confirmLabel string) 
 		procDwmSetWindowAttribute.Call(hwnd, 34, uintptr(unsafe.Pointer(&borderCol)), 4)
 	}
 
+	fadeWinPanel(hwnd, 255)
+	procShowWindow.Call(hwnd, 5)
 	procSetFocus.Call(hwnd)
 	procInvalidateRect.Call(hwnd, 0, 1)
 

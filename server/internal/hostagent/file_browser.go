@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"xdesk/server/internal/messages"
 )
 
 type remoteFSEntry struct {
@@ -80,7 +82,7 @@ func (a *Agent) handleFSList(ps *peerSession, reqPath string) {
 	cleanPath := filepath.Clean(reqPath)
 	entries, err := os.ReadDir(cleanPath)
 	if err != nil {
-		payload, _ := json.Marshal(map[string]any{
+		payload, _ := messages.Marshal(map[string]any{
 			"type":  "fs.list.res",
 			"path":  cleanPath,
 			"error": err.Error(),
@@ -128,7 +130,19 @@ func (a *Agent) handleFSList(ps *peerSession, reqPath string) {
 	a.sendCtrlJSON(ps, payload)
 }
 
-func zipDirToTempFile(srcDir string, maxBytes int64) (string, int64, error) {
+type transferReader struct {
+	ctx context.Context
+	src io.Reader
+}
+
+func (r transferReader) Read(dst []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.src.Read(dst)
+}
+
+func zipDirToTempFile(ctx context.Context, srcDir string, maxBytes int64) (string, int64, error) {
 	tmp, err := os.CreateTemp("", "xdesk-dir-*.zip")
 	if err != nil {
 		return "", 0, err
@@ -139,6 +153,9 @@ func zipDirToTempFile(srcDir string, maxBytes int64) (string, int64, error) {
 	var totalRaw int64
 
 	walkErr := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			return nil
 		}
@@ -157,7 +174,7 @@ func zipDirToTempFile(srcDir string, maxBytes int64) (string, int64, error) {
 		}
 		totalRaw += info.Size()
 		if totalRaw > maxBytes*2 {
-			return fmt.Errorf("文件夹体积过大（超过上限）")
+			return fmt.Errorf("folder_too_large")
 		}
 		hdr, err := zip.FileInfoHeader(info)
 		if err != nil {
@@ -173,7 +190,7 @@ func zipDirToTempFile(srcDir string, maxBytes int64) (string, int64, error) {
 		if err != nil {
 			return nil
 		}
-		_, copyErr := io.Copy(w, f)
+		_, copyErr := io.Copy(w, transferReader{ctx, f})
 		_ = f.Close()
 		return copyErr
 	})
@@ -195,12 +212,12 @@ func zipDirToTempFile(srcDir string, maxBytes int64) (string, int64, error) {
 	}
 	if fi.Size() > maxBytes {
 		_ = os.Remove(tmpPath)
-		return "", 0, fmt.Errorf("压缩后超过 512 MB 上限")
+		return "", 0, fmt.Errorf("zip_too_large")
 	}
 	return tmpPath, fi.Size(), nil
 }
 
-func (ps *peerSession) registerFSGet(id string) (context.Context, func()) {
+func (ps *peerSession) registerFSGet(id string, rate int) (context.Context, func()) {
 	parent := ps.rootCtx
 	if parent == nil {
 		parent = context.Background()
@@ -209,16 +226,21 @@ func (ps *peerSession) registerFSGet(id string) (context.Context, func()) {
 	ps.fsCancelMu.Lock()
 	if ps.fsCancels == nil {
 		ps.fsCancels = make(map[string]context.CancelFunc)
+		ps.fsRates = make(map[string]int)
 	}
 	if old := ps.fsCancels[id]; old != nil {
 		old()
 	}
 	ps.fsCancels[id] = cancel
+	ps.fsRates[id] = rate
 	ps.fsCancelMu.Unlock()
 	return ctx, func() {
-		cancel()
 		ps.fsCancelMu.Lock()
-		delete(ps.fsCancels, id)
+		if ctx.Err() == nil {
+			delete(ps.fsCancels, id)
+			delete(ps.fsRates, id)
+		}
+		cancel()
 		ps.fsCancelMu.Unlock()
 	}
 }
@@ -228,13 +250,12 @@ func (ps *peerSession) cancelFSGet(id string) {
 	if fn := ps.fsCancels[id]; fn != nil {
 		fn()
 		delete(ps.fsCancels, id)
+		delete(ps.fsRates, id)
 	}
 	ps.fsCancelMu.Unlock()
 }
 
-func (a *Agent) handleFSGet(ps *peerSession, id, filePath string, useBinary bool, reqOffset int64) {
-	dlCtx, cleanup := ps.registerFSGet(id)
-	defer cleanup()
+func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath string, useBinary bool, reqOffset int64) {
 	select {
 	case fsGetSem <- struct{}{}:
 		defer func() { <-fsGetSem }()
@@ -243,22 +264,22 @@ func (a *Agent) handleFSGet(ps *peerSession, id, filePath string, useBinary bool
 	}
 
 	filePath = filepath.Clean(strings.TrimSpace(filePath))
-	sendErr := func(msg string) {
-		payload, _ := json.Marshal(map[string]any{
+	sendErr := func(msg string, args ...string) {
+		payload, _ := messages.Marshal(map[string]any{
 			"type":  "fs.file.ack",
 			"id":    id,
 			"ok":    false,
-			"error": msg,
+			"error": msg, "error_args": args,
 		})
-		a.sendCtrlJSON(ps, payload)
+		ps.sendControl(dlCtx, payload, false, true)
 	}
 	if filePath == "" {
-		sendErr("文件路径为空")
+		sendErr("path_missing")
 		return
 	}
 	info, err := os.Stat(filePath)
 	if err != nil {
-		sendErr("无法读取文件: " + err.Error())
+		sendErr("file_stat_failed", err.Error())
 		return
 	}
 	targetPath := filePath
@@ -266,9 +287,13 @@ func (a *Agent) handleFSGet(ps *peerSession, id, filePath string, useBinary bool
 	size := info.Size()
 	isDir := info.IsDir()
 	if isDir {
-		tmpZip, zipSize, zerr := zipDirToTempFile(filePath, maxTransferFileBytes)
+		tmpZip, zipSize, zerr := zipDirToTempFile(dlCtx, filePath, maxTransferFileBytes)
 		if zerr != nil {
-			sendErr("打包文件夹失败: " + zerr.Error())
+			if zerr.Error() == "folder_too_large" || zerr.Error() == "zip_too_large" {
+				sendErr(zerr.Error())
+			} else {
+				sendErr("zip_failed", zerr.Error())
+			}
 			return
 		}
 		defer os.Remove(tmpZip)
@@ -277,14 +302,17 @@ func (a *Agent) handleFSGet(ps *peerSession, id, filePath string, useBinary bool
 		size = zipSize
 	}
 	if size <= 0 {
-		sendErr("空文件无法下载")
+		sendErr("file_empty")
 		return
 	}
 	if size > maxTransferFileBytes {
-		sendErr("文件超过 512 MB 上限")
+		sendErr("file_too_large")
 		return
 	}
-	shaDigest, _ := computeFileSHA256(targetPath)
+	shaDigest, _ := transferSHA256(dlCtx, targetPath)
+	if dlCtx.Err() != nil {
+		return
+	}
 
 	offset := reqOffset
 	if isDir || offset < 0 || offset >= size {
@@ -293,7 +321,7 @@ func (a *Agent) handleFSGet(ps *peerSession, id, filePath string, useBinary bool
 
 	f, err := os.Open(targetPath)
 	if err != nil {
-		sendErr("打开文件失败: " + err.Error())
+		sendErr("file_open_failed", err.Error())
 		return
 	}
 	defer f.Close()
@@ -316,17 +344,33 @@ func (a *Agent) handleFSGet(ps *peerSession, id, filePath string, useBinary bool
 		"offset": offset,
 		"sha256": shaDigest,
 	})
-	a.sendCtrlJSON(ps, startMsg)
+	if !ps.sendControl(dlCtx, startMsg, false, true) {
+		return
+	}
 
 	buf := make([]byte, fsChunkBytes)
 	canBin := useBinary && len(id) > 0 && len(id) < 255
 	for idx := 0; idx < chunks; idx++ {
+		// Reserve space on the reliable channel for interactive controls.
+		for {
+			ps.ctrlLock.Lock()
+			ch := ps.ctrlCh
+			ps.ctrlLock.Unlock()
+			if len(ps.relayCtrlCh) < 8 && (ch == nil || ch.BufferedAmount() < 128*1024) {
+				break
+			}
+			select {
+			case <-dlCtx.Done():
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
 		if dlCtx.Err() != nil {
 			return
 		}
 		n, readErr := io.ReadFull(f, buf)
 		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
-			sendErr("读取文件失败: " + readErr.Error())
+			sendErr("file_read_failed", readErr.Error())
 			return
 		}
 		if n == 0 {
@@ -339,7 +383,9 @@ func (a *Agent) handleFSGet(ps *peerSession, id, filePath string, useBinary bool
 			copy(frame[2:2+len(id)], id)
 			binary.BigEndian.PutUint32(frame[2+len(id):6+len(id)], uint32(idx))
 			copy(frame[6+len(id):], buf[:n])
-			a.sendCtrlBinary(ps, frame)
+			if !ps.sendControl(dlCtx, frame, true, true) {
+				return
+			}
 		} else {
 			chunkMsg, _ := json.Marshal(map[string]any{
 				"type":  "fs.file.chunk",
@@ -347,9 +393,17 @@ func (a *Agent) handleFSGet(ps *peerSession, id, filePath string, useBinary bool
 				"index": idx,
 				"data":  base64.StdEncoding.EncodeToString(buf[:n]),
 			})
-			a.sendCtrlJSON(ps, chunkMsg)
+			if !ps.sendControl(dlCtx, chunkMsg, false, true) {
+				return
+			}
 		}
-		if idx%8 == 7 {
+		ps.fsCancelMu.Lock()
+		rate := ps.fsRates[id]
+		ps.fsCancelMu.Unlock()
+		if rate > 0 {
+			rate = max(64*1024, rate)
+			time.Sleep(time.Duration(n) * time.Second / time.Duration(rate))
+		} else if idx%8 == 7 {
 			time.Sleep(2 * time.Millisecond)
 		}
 	}
@@ -367,10 +421,10 @@ func (a *Agent) handleFSMkdir(ps *peerSession, dir, name string) {
 	dir = strings.TrimSpace(dir)
 	cleanName := sanitizeTransferFilename(name)
 	if dir == "" || cleanName == "" || cleanName == "." || cleanName == ".." {
-		payload, _ := json.Marshal(map[string]any{
+		payload, _ := messages.Marshal(map[string]any{
 			"type":  "fs.mkdir.res",
 			"ok":    false,
-			"error": "无效的文件夹名称或路径",
+			"error": "folder_invalid",
 		})
 		a.sendCtrlJSON(ps, payload)
 		return
@@ -392,10 +446,10 @@ func (a *Agent) handleFSMkdir(ps *peerSession, dir, name string) {
 func (a *Agent) handleFSDelete(ps *peerSession, reqPath string) {
 	clean := filepath.Clean(strings.TrimSpace(reqPath))
 	if isRootPath(clean) {
-		payload, _ := json.Marshal(map[string]any{
+		payload, _ := messages.Marshal(map[string]any{
 			"type":  "fs.op.res",
 			"ok":    false,
-			"error": "禁止删除根目录或磁盘根路径",
+			"error": "delete_root",
 		})
 		a.sendCtrlJSON(ps, payload)
 		return
@@ -413,10 +467,10 @@ func (a *Agent) handleFSRename(ps *peerSession, reqPath, newName string) {
 	clean := filepath.Clean(strings.TrimSpace(reqPath))
 	safeName := sanitizeTransferFilename(newName)
 	if isRootPath(clean) || safeName == "" || safeName == "." || safeName == ".." {
-		payload, _ := json.Marshal(map[string]any{
+		payload, _ := messages.Marshal(map[string]any{
 			"type":  "fs.op.res",
 			"ok":    false,
-			"error": "无效的路径或新名称",
+			"error": "rename_invalid",
 		})
 		a.sendCtrlJSON(ps, payload)
 		return

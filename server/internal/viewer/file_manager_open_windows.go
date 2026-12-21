@@ -22,7 +22,7 @@ func openFileManagerViaTauriIPC(rawURL string) bool {
 	}
 	payload, err := json.Marshal(map[string]string{
 		"url":   rawURL,
-		"title": "XDesk 文件传输",
+		"title": Localized("XDesk 文件传输", "XDesk File Transfer"),
 	})
 	if err != nil {
 		return false

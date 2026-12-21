@@ -1,0 +1,149 @@
+package hostagent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"xdesk/server/internal/stream"
+
+	"github.com/gorilla/websocket"
+)
+
+type signalingEnvelope struct {
+	Type        string          `json:"type"`
+	From        string          `json:"from,omitempty"`
+	To          string          `json:"to,omitempty"`
+	SessionID   string          `json:"session_id,omitempty"`
+	DeviceID    string          `json:"device_id,omitempty"`
+	Resolution  string          `json:"resolution,omitempty"`
+	RefreshRate int             `json:"refresh_rate,omitempty"`
+	Codecs      string          `json:"codecs,omitempty"`
+	LANIP       string          `json:"lan_ip,omitempty"`
+	MACAddress  string          `json:"mac_address,omitempty"`
+	Version     string          `json:"version,omitempty"`
+	CPUPercent  *int            `json:"cpu_percent,omitempty"`
+	MemPercent  *int            `json:"mem_percent,omitempty"`
+	Payload     json.RawMessage `json:"payload,omitempty"`
+}
+
+func (a *Agent) runWebSocketLoop(ctx context.Context) error {
+	a.ice.refresh(ctx, a.cfg.ServerURL, a.token)
+	wsURL := strings.Replace(a.cfg.ServerURL, "https://", "wss://", 1)
+	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
+	wsURL += fmt.Sprintf(
+		"/ws?role=host&device_id=%s",
+		url.QueryEscape(a.cfg.DeviceID),
+	)
+	hdr := http.Header{"Authorization": {"Bearer " + a.token}}
+
+	conn, _, err := websocket.DefaultDialer.DialContext(ctx, wsURL, hdr)
+	if err != nil {
+		return err
+	}
+	a.wsMu.Lock()
+	a.ws = conn
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	a.wsMu.Unlock()
+	defer func() {
+		a.wsMu.Lock()
+		a.ws = nil
+		a.wsMu.Unlock()
+		_ = conn.Close()
+	}()
+
+	hbCtx, hbCancel := context.WithCancel(ctx)
+	defer hbCancel()
+	go func() {
+		t := time.NewTicker(20 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-t.C:
+				cpuPct, memPct := CollectSystemMetrics()
+				a.sendWS(signalingEnvelope{
+					Type:        "device.heartbeat",
+					Resolution:  screenResolution(),
+					RefreshRate: PrimaryRefreshRate(),
+					LANIP:       localLANIP(),
+					Version:     Version,
+					CPUPercent:  sampledPercent(cpuPct),
+					MemPercent:  sampledPercent(memPct),
+				})
+			}
+		}
+	}()
+
+	for {
+		_, raw, err := stream.ReadWS(conn)
+		if err != nil {
+			return err
+		}
+		var env signalingEnvelope
+		if err := json.Unmarshal(raw, &env); err != nil {
+			continue
+		}
+		switch env.Type {
+		case "ws.ready":
+			log.Printf("[host] signaling ready, waiting for controller connections")
+			go func() { _, _ = CollectSystemMetrics() }()
+		case "device.preview.req":
+			go a.handlePreviewRequest(ctx)
+		case "rtc.offer", "quic.offer", "relay.request":
+			if env.From == "" || env.SessionID == "" {
+				continue
+			}
+			slot := a.reservePeer(ctx, env)
+			go a.connectPeer(slot, env)
+		case "rtc.ice":
+			a.handleRemoteICE(env)
+		case "rtc.hangup":
+			a.hangup(env)
+		case "device.wake":
+			if mac := strings.TrimSpace(env.MACAddress); mac != "" {
+				go func(targetMAC, targetDev string) {
+					if err := sendWakeOnLAN(targetMAC); err != nil {
+						log.Printf("[wol] failed to wake %s (%s): %v", targetDev, targetMAC, err)
+					} else {
+						log.Printf("[wol] magic packet sent for %s (%s)", targetDev, targetMAC)
+					}
+				}(mac, env.DeviceID)
+			}
+		case "device.command":
+			var cmd struct {
+				Action string `json:"action"`
+			}
+			if err := json.Unmarshal(env.Payload, &cmd); err == nil {
+				act := strings.ToLower(strings.TrimSpace(cmd.Action))
+				if act == "restart" || act == "shutdown" {
+					go func(a string) {
+						if err := executePowerAction(a); err != nil {
+							log.Printf("[command] power action=%s failed: %v", a, err)
+						} else {
+							log.Printf("[command] power action=%s executed", a)
+						}
+					}(act)
+				}
+			}
+		}
+	}
+}
+
+func (a *Agent) sendWS(env signalingEnvelope) {
+	a.wsMu.Lock()
+	defer a.wsMu.Unlock()
+	if a.ws != nil {
+		_ = a.ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if err := a.ws.WriteJSON(env); err != nil {
+			_ = a.ws.Close()
+		}
+	}
+}

@@ -170,7 +170,13 @@ func xdeskViewerOnShortcut(combo *C.char) {
 	s := uiSession
 	uiMu.RUnlock()
 	if s != nil {
-		s.SendShortcut(C.GoString(combo))
+		value := C.GoString(combo)
+		switch value {
+		case "files", "terminal", "workspace":
+			go s.openTool(value)
+		default:
+			s.SendShortcut(value)
+		}
 	}
 }
 
@@ -419,12 +425,12 @@ func xdeskViewerOpenFileManager() {
 	go func() {
 		u, err := s.OpenFileManager()
 		if err != nil {
-			s.notifyTransientStatus("无法打开文件传输窗口: "+err.Error(), 3000000000)
+			s.notifyTransientStatus(Localized("无法打开文件传输窗口: ", "Cannot open file transfer: ")+err.Error(), 3000000000)
 			return
 		}
-		title := "XDesk 文件传输"
+		title := Localized("XDesk 文件传输", "XDesk File Transfer")
 		if s.cfg.DeviceName != "" {
-			title = "XDesk 文件传输 — " + s.cfg.DeviceName
+			title = Localized("XDesk 文件传输 — ", "XDesk File Transfer — ") + s.cfg.DeviceName
 		}
 		cURL := C.CString(u)
 		cTitle := C.CString(title)
@@ -483,5 +489,3 @@ func xdeskViewerPowerAction(action *C.char) {
 		go s.SendPowerAction(C.GoString(action))
 	}
 }
-
-

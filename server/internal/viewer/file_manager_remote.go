@@ -29,7 +29,7 @@ func (fm *FileManager) handleRemoteList(w http.ResponseWriter, r *http.Request) 
 		"type": "fs.list",
 		"path": reqPath,
 	}) {
-		writeJSON(w, http.StatusOK, fmListResp{Path: reqPath, Error: "控制通道未就绪，请等待连接恢复"})
+		writeJSON(w, http.StatusOK, fmListResp{Path: reqPath, Error: Localized("控制通道未就绪，请等待连接恢复", "Control channel unavailable. Wait for reconnection")})
 		return
 	}
 
@@ -37,7 +37,7 @@ func (fm *FileManager) handleRemoteList(w http.ResponseWriter, r *http.Request) 
 	case resp := <-ch:
 		writeJSON(w, http.StatusOK, resp)
 	case <-time.After(10 * time.Second):
-		writeJSON(w, http.StatusOK, fmListResp{Path: reqPath, Error: "读取远端目录超时"})
+		writeJSON(w, http.StatusOK, fmListResp{Path: reqPath, Error: Localized("读取远端目录超时", "Remote directory request timed out")})
 	case <-r.Context().Done():
 		return
 	}
@@ -53,7 +53,7 @@ func (fm *FileManager) handleRemoteMkdir(w http.ResponseWriter, r *http.Request)
 		Name string `json:"name"`
 	}
 	if json.NewDecoder(r.Body).Decode(&req) != nil {
-		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: "参数错误"})
+		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: Localized("参数错误", "Invalid arguments")})
 		return
 	}
 
@@ -74,7 +74,7 @@ func (fm *FileManager) handleRemoteMkdir(w http.ResponseWriter, r *http.Request)
 		"dir":  strings.TrimSpace(req.Dir),
 		"name": strings.TrimSpace(req.Name),
 	}) {
-		writeJSON(w, http.StatusOK, fmMkdirResp{OK: false, Error: "控制通道未就绪"})
+		writeJSON(w, http.StatusOK, fmMkdirResp{OK: false, Error: Localized("控制通道未就绪", "Control channel unavailable")})
 		return
 	}
 
@@ -82,7 +82,7 @@ func (fm *FileManager) handleRemoteMkdir(w http.ResponseWriter, r *http.Request)
 	case resp := <-ch:
 		writeJSON(w, http.StatusOK, resp)
 	case <-time.After(5 * time.Second):
-		writeJSON(w, http.StatusOK, fmMkdirResp{OK: false, Error: "远端创建文件夹超时（被控端可能需升级到最新版本）"})
+		writeJSON(w, http.StatusOK, fmMkdirResp{OK: false, Error: Localized("远端创建文件夹超时（被控端可能需升级到最新版本）", "Remote folder creation timed out. The host may need an update")})
 	case <-r.Context().Done():
 		return
 	}
@@ -101,7 +101,7 @@ func (fm *FileManager) sendRemoteOp(r *http.Request, pkt map[string]any, timeout
 		fm.opWaitMu.Unlock()
 	}()
 	if !fm.sess.sendControlPacket(pkt) {
-		return fmMkdirResp{OK: false, Error: "控制通道未就绪"}
+		return fmMkdirResp{OK: false, Error: Localized("控制通道未就绪", "Control channel unavailable")}
 	}
 	select {
 	case resp := <-ch:
@@ -109,7 +109,7 @@ func (fm *FileManager) sendRemoteOp(r *http.Request, pkt map[string]any, timeout
 	case <-time.After(8 * time.Second):
 		return fmMkdirResp{OK: false, Error: timeoutMsg}
 	case <-r.Context().Done():
-		return fmMkdirResp{OK: false, Error: "请求已取消"}
+		return fmMkdirResp{OK: false, Error: Localized("请求已取消", "Request cancelled")}
 	}
 }
 
@@ -122,13 +122,13 @@ func (fm *FileManager) handleRemoteDelete(w http.ResponseWriter, r *http.Request
 		Path string `json:"path"`
 	}
 	if json.NewDecoder(r.Body).Decode(&req) != nil || strings.TrimSpace(req.Path) == "" {
-		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: "参数错误"})
+		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: Localized("参数错误", "Invalid arguments")})
 		return
 	}
 	resp := fm.sendRemoteOp(r, map[string]any{
 		"type": "fs.delete",
 		"path": strings.TrimSpace(req.Path),
-	}, "远端删除超时（被控端可能需升级到最新版本）")
+	}, Localized("远端删除超时（被控端可能需升级到最新版本）", "Remote deletion timed out. The host may need an update"))
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -142,13 +142,13 @@ func (fm *FileManager) handleRemoteRename(w http.ResponseWriter, r *http.Request
 		NewName string `json:"new_name"`
 	}
 	if json.NewDecoder(r.Body).Decode(&req) != nil || strings.TrimSpace(req.Path) == "" || strings.TrimSpace(req.NewName) == "" {
-		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: "参数错误"})
+		writeJSON(w, http.StatusBadRequest, fmMkdirResp{OK: false, Error: Localized("参数错误", "Invalid arguments")})
 		return
 	}
 	resp := fm.sendRemoteOp(r, map[string]any{
 		"type":     "fs.rename",
 		"path":     strings.TrimSpace(req.Path),
 		"new_name": strings.TrimSpace(req.NewName),
-	}, "远端重命名超时（被控端可能需升级到最新版本）")
+	}, Localized("远端重命名超时（被控端可能需升级到最新版本）", "Remote rename timed out. The host may need an update"))
 	writeJSON(w, http.StatusOK, resp)
 }

@@ -1,5 +1,10 @@
+#[macro_use]
+mod i18n;
+mod launcher;
+mod product;
 pub mod config;
 pub mod host_manager;
+mod virtual_display;
 pub mod local_ipc;
 pub mod macos_permissions;
 pub mod system_ops;
@@ -37,6 +42,11 @@ fn update_host_config(config: HostConfig) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn host_agent_running(manager: State<'_, HostProcessManager>) -> Result<bool, String> {
+    manager.is_running()
+}
+
+#[tauri::command]
 fn start_host_agent(
     app: tauri::AppHandle,
     manager: State<'_, HostProcessManager>,
@@ -66,9 +76,13 @@ fn start_host_agent(
         &token,
         &device_id,
         &device_name,
+        &cfg.launcher_args(),
+        cfg.allow_terminal,
+        cfg.disable_files,
         cfg.lock_on_disconnect,
         cfg.virtual_display,
         &cfg.virtual_display_res,
+        cfg.virtual_display_hz,
         cfg.privacy_screen,
         &cfg.encoder,
         resource_dir,
@@ -86,10 +100,11 @@ fn get_windows_service_status() -> WinServiceStatus {
 }
 
 #[tauri::command]
-fn install_windows_service(
+async fn install_windows_service(
+    config: Option<HostConfig>,
     manager: State<'_, HostProcessManager>,
 ) -> Result<WinServiceStatus, String> {
-    manager.install_windows_service()
+    manager.install_windows_service(config)
 }
 
 #[tauri::command]
@@ -245,6 +260,7 @@ async fn open_native_viewer(
         smart_mouse_mode.as_deref().unwrap_or("auto"),
     )
     .env("XDESK_TRANSPORT", transport_mode.as_deref().unwrap_or("auto"))
+    .env("XDESK_LANGUAGE", i18n::locale())
     .env("XDESK_THEME", theme.as_deref().unwrap_or("system"))
     .stdin(std::process::Stdio::null())
     .stdout(stdout_cfg)
@@ -270,19 +286,38 @@ async fn open_stream_window(
     app: tauri::AppHandle,
     device_id: String,
     device_name: String,
+    display_id: Option<u32>,
+    screen_index: Option<usize>,
+    extend: Option<bool>,
+    secondary: Option<bool>,
 ) -> Result<bool, String> {
     let clean: String = device_id
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    let label = format!("stream-{}", clean);
+    let suffix = if extend.unwrap_or(false) {
+        "-extend".to_string()
+    } else {
+        display_id.map(|id| format!("-display-{id}")).unwrap_or_default()
+    };
+    let label = format!("stream-{clean}{suffix}");
+    let monitor = screen_index.and_then(|i| app.available_monitors().ok()?.into_iter().nth(i));
+    let place = |win: &tauri::WebviewWindow| {
+        if let Some(m) = &monitor {
+            let _ = win.unmaximize();
+            let _ = win.set_position(*m.position());
+            let _ = win.maximize();
+        }
+    };
     if let Some(win) = app.get_webview_window(&label) {
+        place(&win);
         let _ = win.show();
         let _ = win.set_focus();
         return Ok(true);
     }
     let init_js = format!(
-        "window.__XDESK_STREAM_DEVICE_ID__ = {};",
+        "window.__XDESK_STREAM_OPTIONS__ = {}; window.__XDESK_STREAM_DEVICE_ID__ = {};",
+        serde_json::json!({"display":display_id,"extend":extend,"secondary":secondary}),
         serde_json::to_string(&device_id).unwrap_or_else(|_| "\"\"".to_string())
     );
     let builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
@@ -290,6 +325,45 @@ async fn open_stream_window(
         .inner_size(1280.0, 800.0)
         .min_inner_size(800.0, 500.0)
         .resizable(true)
+        .disable_drag_drop_handler()
+        .initialization_script(&init_js);
+    #[cfg(target_os = "windows")]
+    let builder = builder.decorations(false);
+    let win = builder.build().map_err(|e| e.to_string())?;
+    place(&win);
+    Ok(true)
+}
+
+#[tauri::command]
+async fn open_tool_window(
+    app: tauri::AppHandle,
+    device_id: String,
+    device_name: String,
+    tool_mode: String,
+) -> Result<bool, String> {
+    let mode = match tool_mode.as_str() { "terminal" => "terminal", "workspace" => "workspace", _ => "files" };
+    let clean: String = device_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let label = format!("tool-{}-{}", mode, clean);
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(true);
+    }
+    let init_js = format!(
+        "window.__XDESK_TOOL_DEVICE_ID__ = {}; window.__XDESK_TOOL_MODE__ = {};",
+        serde_json::to_string(&device_id).unwrap_or_else(|_| "\"\"".to_string()),
+        serde_json::to_string(mode).unwrap_or_else(|_| "\"files\"".to_string())
+    );
+    let title_suffix = match mode { "terminal" => crate::i18n::text("远程终端", "Remote terminal"), "workspace" => crate::i18n::text("多屏与启动器", "Displays & launcher"), _ => crate::i18n::text("文件管理", "File manager") };
+    let builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+        .title(format!("XDesk {} — {}", title_suffix, device_name))
+        .inner_size(960.0, 640.0)
+        .min_inner_size(640.0, 420.0)
+        .resizable(true)
+        .disable_drag_drop_handler()
         .initialization_script(&init_js);
     #[cfg(target_os = "windows")]
     let builder = builder.decorations(false);
@@ -419,9 +493,13 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            tray::set_language,
+            virtual_display::install_virtual_driver, virtual_display::linux_outputs,
             get_host_config,
+            launcher::choose_launcher, launcher::steam_games, launcher::test_launcher,
             update_host_config,
             start_host_agent,
+            host_agent_running,
             stop_host_agent,
             get_windows_service_status,
             install_windows_service,
@@ -436,6 +514,7 @@ pub fn run() {
             get_device_info,
             open_native_viewer,
             open_stream_window,
+            open_tool_window,
             close_current_window,
             window_minimize,
             window_toggle_maximize,

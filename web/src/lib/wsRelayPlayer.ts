@@ -1,3 +1,4 @@
+import { type MessageKey, tr } from "../i18n/index.ts";
 import { fetchWSTicket } from "./api";
 import { getWsBaseUrl } from "./platform";
 import { WSRelayAudioOutput } from "./wsRelayAudio";
@@ -8,7 +9,7 @@ import {
 } from "./wsRelayCodec";
 import { WebGL2FrameRenderer } from "./wsRelayWebGL";
 
-export interface WSRelayStats {
+interface WSRelayStats {
   fps: number;
   videoKbps: number;
   audioKbps: number;
@@ -26,7 +27,7 @@ export interface WSRelayPlayerOptions {
   onFrame?: () => void;
   onControlMessage?: (rawText: string) => void;
   onStats?: (stats: WSRelayStats) => void;
-  onAudioBlocked?: (message: string) => void;
+  onAudioBlocked?: (message: MessageKey, autoplayBlocked?: boolean) => void;
   onError?: (message: string) => void;
   onClose?: () => void;
 }
@@ -63,6 +64,7 @@ export class WSRelayPlayer {
   private statsTimer: number | null = null;
   private pingTimer: number | null = null;
   private lastRttMs: number | null = null;
+  private lastPongAt = 0;
   private activeCodecLabel = "";
 
   constructor(private opts: WSRelayPlayerOptions) {
@@ -127,8 +129,8 @@ export class WSRelayPlayer {
           } else if (m.type === "unsupported" && !this.unsupportedNotified) {
             this.unsupportedNotified = true;
             const msg = !window.isSecureContext
-              ? "WS 中转需要通过 HTTPS（或 localhost）访问才能启用浏览器 WebCodecs 解码，请切换 HTTPS 地址或改用桌面端"
-              : "当前浏览器不支持 WebCodecs 硬件解码，请使用最新版 Chrome / Edge / Safari 或桌面端";
+              ? tr("relayHttpsRequired")
+              : tr("webCodecsUnsupported");
             this.opts.onError?.(msg);
           }
         };
@@ -187,6 +189,8 @@ export class WSRelayPlayer {
     }
     return true;
   }
+
+  get bufferedAmount() { return this.ws?.bufferedAmount ?? 0; }
 
   sendCtrl(jsonText: string): boolean {
     return this.sendPacket(0x03, jsonText);
@@ -268,7 +272,7 @@ export class WSRelayPlayer {
     }
     if (this.closed) return;
     if (!ticket) {
-      this.opts.onError?.("无法获取中继连接票据，请检查登录状态");
+      this.opts.onError?.(tr("relayTicketFailed"));
       this.close();
       this.opts.onClose?.();
       return;
@@ -302,7 +306,7 @@ export class WSRelayPlayer {
           this.audio.decodeFrame(bytes.subarray(1));
         } catch {
           this.audio.setEnabled(false);
-          this.opts.onAudioBlocked?.("音频解码不可用");
+          this.opts.onAudioBlocked?.("audioDecodingUnavailable");
         }
       } else if (kind === 0x03) {
         const text = this.textDecoder.decode(bytes.subarray(1));
@@ -311,7 +315,8 @@ export class WSRelayPlayer {
           if (parsed.type === "relay.pong" && typeof parsed.ts === "number") {
             const rtt = Math.round(performance.now() - parsed.ts);
             if (rtt >= 0 && rtt < 60000) {
-              this.lastRttMs = Math.max(1, rtt);
+              this.lastRttMs = rtt;
+              this.lastPongAt = performance.now();
             }
             return;
           }
@@ -324,7 +329,7 @@ export class WSRelayPlayer {
 
     ws.onerror = () => {
       if (!this.closed) {
-        this.opts.onError?.("单端口中继连接异常，请确认服务端可访问");
+        this.opts.onError?.(tr("relayUnavailable"));
       }
     };
 
@@ -359,7 +364,8 @@ export class WSRelayPlayer {
         videoKbps,
         audioKbps,
         codec: this.activeCodecLabel,
-        rttMs: this.lastRttMs,
+        // Pings run every two seconds. Discard stale RTT after three intervals.
+        rttMs: now - this.lastPongAt < 6000 ? this.lastRttMs : null,
       });
     }, 1000);
     this.sendCtrl(JSON.stringify({ type: "relay.ping", ts: performance.now() }));
@@ -373,8 +379,8 @@ export class WSRelayPlayer {
       if (!this.unsupportedNotified) {
         this.unsupportedNotified = true;
         const msg = !window.isSecureContext
-          ? "WS 中转需要通过 HTTPS（或 localhost）访问才能启用浏览器 WebCodecs 解码，请切换 HTTPS 地址或改用桌面端"
-          : "当前浏览器不支持 WebCodecs 硬件解码，请使用最新版 Chrome / Edge / Safari 或桌面端";
+          ? tr("relayHttpsRequired")
+          : tr("webCodecsUnsupported");
         this.opts.onError?.(msg);
       }
       return null;

@@ -26,11 +26,11 @@ const WindowsServiceName = "XDeskHostService"
 var (
 	serviceWorkerMode atomic.Bool
 
-	advapi32Svc                = windows.NewLazySystemDLL("advapi32.dll")
-	kernel32Svc                = windows.NewLazySystemDLL("kernel32.dll")
-	wtsapi32Svc                = windows.NewLazySystemDLL("wtsapi32.dll")
-	userenvSvc                 = windows.NewLazySystemDLL("userenv.dll")
-	sasDLL                     = windows.NewLazySystemDLL("sas.dll")
+	advapi32Svc                 = windows.NewLazySystemDLL("advapi32.dll")
+	kernel32Svc                 = windows.NewLazySystemDLL("kernel32.dll")
+	wtsapi32Svc                 = windows.NewLazySystemDLL("wtsapi32.dll")
+	userenvSvc                  = windows.NewLazySystemDLL("userenv.dll")
+	sasDLL                      = windows.NewLazySystemDLL("sas.dll")
 	procWTSGetActiveConsole     = kernel32Svc.NewProc("WTSGetActiveConsoleSessionId")
 	procWTSQueryUserToken       = wtsapi32Svc.NewProc("WTSQueryUserToken")
 	procGetUserProfileDirectory = userenvSvc.NewProc("GetUserProfileDirectoryW")
@@ -317,53 +317,102 @@ func SendCtrlAltDel() bool {
 	return true
 }
 
+func waitServiceState(s *mgr.Service, target svc.State) error {
+	for i := 0; i < 75; i++ {
+		st, err := s.Query()
+		if err != nil {
+			return err
+		}
+		if st.State == target {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return fmt.Errorf(hostText("等待系统服务状态 %d 超时", "Timed out waiting for service state %d"), target)
+}
+
+func setServiceCommand(s *mgr.Service, cmd string) error {
+	ptr, err := windows.UTF16PtrFromString(cmd)
+	if err != nil {
+		return err
+	}
+	return windows.ChangeServiceConfig(s.Handle, windows.SERVICE_NO_CHANGE, windows.SERVICE_NO_CHANGE, windows.SERVICE_NO_CHANGE, ptr, nil, nil, nil, nil, nil, nil)
+}
+
 func InstallWindowsService(exePath string, workerArgs []string) error {
 	m, err := mgr.Connect()
 	if err != nil {
-		return fmt.Errorf("连接 Windows 服务管理器失败（请以管理员权限运行）: %w", err)
+		return fmt.Errorf(hostText("请以管理员权限运行 XDesk: %w", "Run XDesk as administrator: %w"), err)
 	}
 	defer m.Disconnect()
-
-	if existing, err := m.OpenService(WindowsServiceName); err == nil {
-		_, _ = existing.Control(svc.Stop)
-		for i := 0; i < 20; i++ {
-			st, err := existing.Query()
-			if err != nil || st.State == svc.Stopped {
-				break
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
-		_ = existing.Delete()
-		_ = existing.Close()
-		time.Sleep(400 * time.Millisecond)
-	}
-
 	args := append([]string{"-service-run"}, workerArgs...)
-	s, err := m.CreateService(
-		WindowsServiceName,
-		exePath,
-		mgr.Config{
-			DisplayName: "XDesk Remote Desktop Host",
-			Description: "XDesk 远程桌面后台服务（支持 UAC 安全桌面与锁屏交互）",
-			StartType:   mgr.StartAutomatic,
-		},
-		args...,
-	)
+	start := func(s *mgr.Service) error {
+		if err := s.Start(); err != nil {
+			return err
+		}
+		return waitServiceState(s, svc.Running)
+	}
+	existing, err := m.OpenService(WindowsServiceName)
+	if err == windows.ERROR_SERVICE_DOES_NOT_EXIST {
+		s, err := m.CreateService(WindowsServiceName, exePath, mgr.Config{DisplayName: "XDesk Remote Desktop Host", Description: hostText("XDesk 远程桌面后台服务（支持 UAC 安全桌面与锁屏交互）", "XDesk remote desktop service (UAC and lock screen support)"), StartType: mgr.StartAutomatic}, args...)
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		return start(s)
+	}
 	if err != nil {
-		return fmt.Errorf("创建 Windows 服务失败: %w", err)
+		return err
 	}
-	defer s.Close()
-
-	if err := s.Start(); err != nil {
-		return fmt.Errorf("启动 Windows 服务失败: %w", err)
+	defer existing.Close()
+	old, err := existing.Config()
+	if err != nil {
+		return err
 	}
-	return nil
+	st, err := existing.Query()
+	if err != nil {
+		return err
+	}
+	running := st.State == svc.Running
+	if running {
+		if _, err = existing.Control(svc.Stop); err != nil {
+			return err
+		}
+		if err = waitServiceState(existing, svc.Stopped); err != nil {
+			return err
+		}
+	} else if st.State != svc.Stopped {
+		return fmt.Errorf("%s", hostText("服务正在切换状态，请稍后重试", "Service state changing. Try again shortly"))
+	}
+	cmd := windows.ComposeCommandLine(append([]string{exePath}, args...))
+	if err = setServiceCommand(existing, cmd); err == nil {
+		err = start(existing)
+	}
+	if err == nil {
+		return nil
+	}
+	// Restore the exact SCM command line, including previously active permissions.
+	if restore := setServiceCommand(existing, old.BinaryPathName); restore != nil {
+		return fmt.Errorf(hostText("应用失败，恢复原配置失败: %w", "Apply and rollback failed: %w"), restore)
+	}
+	if running {
+		if status, e := existing.Query(); e == nil && status.State != svc.Stopped {
+			_, _ = existing.Control(svc.Stop)
+			if e = waitServiceState(existing, svc.Stopped); e != nil {
+				return fmt.Errorf(hostText("已恢复配置，请手动重启服务: %w", "Configuration restored. Restart the service manually: %w"), e)
+			}
+		}
+		if e := start(existing); e != nil {
+			return fmt.Errorf(hostText("已恢复配置，启动原服务失败: %w", "Configuration restored but service failed to start: %w"), e)
+		}
+	}
+	return fmt.Errorf(hostText("已恢复原服务配置: %w", "Previous service configuration restored: %w"), err)
 }
 
 func UninstallWindowsService() error {
 	m, err := mgr.Connect()
 	if err != nil {
-		return fmt.Errorf("连接 Windows 服务管理器失败（请以管理员权限运行）: %w", err)
+		return fmt.Errorf(hostText("连接 Windows 服务管理器失败（请以管理员权限运行）: %w", "Cannot connect to Windows Service Manager. Run as administrator: %w"), err)
 	}
 	defer m.Disconnect()
 
@@ -382,7 +431,7 @@ func UninstallWindowsService() error {
 		time.Sleep(200 * time.Millisecond)
 	}
 	if err := s.Delete(); err != nil {
-		return fmt.Errorf("卸载 Windows 服务失败: %w", err)
+		return fmt.Errorf(hostText("卸载 Windows 服务失败: %w", "Could not remove Windows service: %w"), err)
 	}
 	return nil
 }
@@ -392,13 +441,7 @@ type xdeskWindowsService struct {
 }
 
 func quoteWinArg(s string) string {
-	if s == "" {
-		return `""`
-	}
-	if !strings.ContainsAny(s, " \t\"") {
-		return s
-	}
-	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+	return syscall.EscapeArg(s)
 }
 
 func spawnWorkerInSession(sessionID uint32, exePath string, workerArgs []string) (windows.Handle, error) {
@@ -523,4 +566,34 @@ func (ws *xdeskWindowsService) Execute(_ []string, req <-chan svc.ChangeRequest,
 
 func RunAsWindowsService(workerArgs []string) error {
 	return svc.Run(WindowsServiceName, &xdeskWindowsService{workerArgs: workerArgs})
+}
+
+// The SCM can terminate the service without delivering Stop. Hold a process
+// handle (not a PID poll) so an orphan worker cannot keep a software device.
+func WatchServiceParent(stop func()) error {
+	pid := os.Getppid()
+	if pid <= 0 {
+		return fmt.Errorf("service parent missing")
+	}
+	parent, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return err
+	}
+	var created, self, exit, kernel, user windows.Filetime
+	if err = windows.GetProcessTimes(parent, &created, &exit, &kernel, &user); err == nil {
+		err = windows.GetProcessTimes(windows.CurrentProcess(), &self, &exit, &kernel, &user)
+	}
+	if err != nil || created.Nanoseconds() > self.Nanoseconds() {
+		windows.CloseHandle(parent)
+		return fmt.Errorf("cannot verify service parent %d", pid)
+	}
+	go func() {
+		_, _ = windows.WaitForSingleObject(parent, windows.INFINITE)
+		windows.CloseHandle(parent)
+		stop()
+		// A hung driver or capture shutdown must not keep the worker alive.
+		time.Sleep(8 * time.Second)
+		os.Exit(1)
+	}()
+	return nil
 }

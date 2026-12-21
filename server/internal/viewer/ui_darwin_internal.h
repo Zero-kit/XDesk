@@ -49,6 +49,11 @@
 uint16_t macKeyCodeToWindowsVK(unsigned short kc);
 NSCursor *cursorForRemoteShape(NSString *shape);
 BOOL isDarkAppearance(void);
+void xdeskSetChromeBackground(NSView *view, CGColorRef color);
+void xdeskAnimatePanelEntry(NSView *view);
+void xdeskAnimatePress(NSView *view);
+@interface XDeskChromePill : NSView
+@end
 void styleSegmentButton(NSButton *btn, BOOL active, BOOL dark);
 void styleActionButton(NSButton *btn, BOOL danger, BOOL dark);
 void styleToggleButton(NSButton *btn, BOOL active, BOOL dark);

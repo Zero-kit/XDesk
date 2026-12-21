@@ -2,16 +2,18 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoads</key>
     <true/>
   </dict>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>XDesk 需要屏幕录制权限以向同账号控制端串流本机画面。</string>
+  <string>XDesk needs screen recording access to stream this screen to devices signed in to your account.</string>
   <key>NSAudioCaptureUsageDescription</key>
-  <string>XDesk 需要系统音频录制权限以将本机声音同步到远端控制端。</string>
+  <string>XDesk needs access to system audio to stream sound to the remote client.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>XDesk 需要麦克风权限以支持远控音频透传。</string>
+  <string>XDesk needs microphone access to forward audio during remote sessions.</string>
 </dict>
 </plist>

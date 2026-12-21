@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"xdesk/server/internal/product"
 )
 
 var (
@@ -147,7 +149,7 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		fps = 60
 	}
 	if bitrateKbps <= 0 {
-		bitrateKbps = 8000
+		bitrateKbps = product.CaptureBitrateKbps
 	}
 	if tryWaylandNativeCapture(ctx, track, fps, bitrateKbps) {
 		return

@@ -3,6 +3,7 @@ WORKDIR /src
 COPY web/package*.json ./web/
 RUN cd web && npm ci
 COPY web ./web
+COPY server/internal/messages/catalog.json ./server/internal/messages/catalog.json
 RUN mkdir -p server/internal/webui/dist && cd web && npm run build
 
 FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS go-builder

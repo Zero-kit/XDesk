@@ -1,0 +1,21 @@
+{
+  "captureBitrateKbps": 8000,
+  "qualityKbps": {
+    "eco":      { "direct": 5000,  "relay": 2500 },
+    "balanced": { "direct": 15000, "relay": 6000 },
+    "original": { "direct": 35000, "relay": 12000 }
+  },
+  "desktopHost": {
+    "allow_remote_control": true,
+    "auto_start": true,
+    "allow_terminal": true,
+    "disable_files": false,
+    "lock_on_disconnect": false,
+    "virtual_display": true,
+    "virtual_display_hz": 60,
+    "virtual_display_res": "2560x1440",
+    "privacy_screen": false,
+    "encoder": "auto",
+    "input_injection": "sendinput"
+  }
+}

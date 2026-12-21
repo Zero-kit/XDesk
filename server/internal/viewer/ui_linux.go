@@ -383,3 +383,13 @@ func xdeskLinuxSaveWindowState(x, y, w, h, maximized C.int) {
 func StopNativeUI() {
 	C.xdesk_linux_stop()
 }
+
+//export xdeskLinuxOpenTool
+func xdeskLinuxOpenTool(index C.int) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil && index >= 0 && index < 3 {
+		go s.openTool([]string{"files", "terminal", "workspace"}[index])
+	}
+}

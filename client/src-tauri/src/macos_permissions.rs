@@ -165,7 +165,7 @@ mod mac {
     }
 
     fn login_keychain_path() -> Result<PathBuf, String> {
-        let home = std::env::var("HOME").map_err(|_| "无法获取用户主目录".to_string())?;
+        let home = std::env::var("HOME").map_err(|_| crate::i18n::text("无法获取用户主目录", "Cannot locate home directory").to_string())?;
         let db = PathBuf::from(&home).join("Library/Keychains/login.keychain-db");
         if db.exists() {
             return Ok(db);
@@ -180,7 +180,7 @@ mod mac {
     fn run_checked(cmd: &mut Command, action: &str) -> Result<(), String> {
         let out = cmd
             .output()
-            .map_err(|e| format!("{action} 启动失败: {e}"))?;
+            .map_err(|e| localized_format!("{action} 启动失败: {e}", "Could not start {action}: {e}"))?;
         if out.status.success() {
             return Ok(());
         }
@@ -188,9 +188,9 @@ mod mac {
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         let detail = if !err.is_empty() { err } else { stdout };
         if detail.is_empty() {
-            Err(format!("{action} 失败 (exit {:?})", out.status.code()))
+            Err(localized_format!("{action} 失败 (exit {:?})", "{action} failed (exit {:?})", out.status.code()))
         } else {
-            Err(format!("{action} 失败: {detail}"))
+            Err(localized_format!("{action} 失败: {detail}", "{action} failed: {detail}"))
         }
     }
 
@@ -208,7 +208,7 @@ mod mac {
 
         let tmp_dir = std::env::temp_dir().join(format!("xdesk-local-sign-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp_dir);
-        fs::create_dir_all(&tmp_dir).map_err(|e| format!("创建临时证书目录失败: {e}"))?;
+        fs::create_dir_all(&tmp_dir).map_err(|e| localized_format!("创建临时证书目录失败: {e}", "Could not create temporary certificate directory: {e}"))?;
 
         let result = (|| -> Result<(), String> {
             let cnf_path = tmp_dir.join("openssl.cnf");
@@ -233,7 +233,7 @@ keyUsage         = critical, digitalSignature\n\
 extendedKeyUsage = critical, codeSigning\n"
             );
             fs::write(&cnf_path, openssl_cnf)
-                .map_err(|e| format!("写入 OpenSSL 配置失败: {e}"))?;
+                .map_err(|e| localized_format!("写入 OpenSSL 配置失败: {e}", "Could not write OpenSSL configuration: {e}"))?;
 
             // Prefer macOS built-in LibreSSL (/usr/bin/openssl) so PKCS#12 is directly accepted by `security import`.
             let openssl_bin = if Path::new("/usr/bin/openssl").exists() {
@@ -259,7 +259,7 @@ extendedKeyUsage = critical, codeSigning\n"
                     .arg(&cert_path)
                     .arg("-config")
                     .arg(&cnf_path),
-                "生成本机自签证书",
+                crate::i18n::text("生成本机自签证书", "Generate local certificate"),
             )?;
 
             run_checked(
@@ -270,7 +270,7 @@ extendedKeyUsage = critical, codeSigning\n"
                     .arg(&key_path)
                     .arg("-in")
                     .arg(&cert_path),
-                "打包本机证书",
+                crate::i18n::text("打包本机证书", "Package local certificate"),
             )?;
 
             run_checked(
@@ -287,7 +287,7 @@ extendedKeyUsage = critical, codeSigning\n"
                         "-T",
                         "/usr/bin/security",
                     ]),
-                "导入证书到登录钥匙串",
+                crate::i18n::text("导入证书到登录钥匙串", "Import certificate into login keychain"),
             )?;
 
             run_checked(
@@ -295,7 +295,7 @@ extendedKeyUsage = critical, codeSigning\n"
                     .args(["add-trusted-cert", "-r", "trustRoot", "-p", "codeSign", "-k"])
                     .arg(&keychain)
                     .arg(&cert_path),
-                "信任代码签名证书（若取消了密码/触控 ID 验证请重试）",
+                crate::i18n::text("信任代码签名证书（若取消了密码/触控 ID 验证请重试）", "Trust signing certificate (retry if password or Touch ID verification was cancelled)"),
             )?;
 
             Ok(())
@@ -310,13 +310,13 @@ extendedKeyUsage = critical, codeSigning\n"
             Command::new("codesign")
                 .args(["--force", "--sign", LOCAL_SIGN_IDENTITY])
                 .arg(path),
-            &format!("签名 {}", path.file_name().and_then(|n| n.to_str()).unwrap_or("应用")),
+            &localized_format!("签名 {}", "Sign {}", path.file_name().and_then(|n| n.to_str()).unwrap_or(crate::i18n::text("应用", "app"))),
         )
     }
 
     pub fn setup_local_sign() -> Result<MacLocalSignStatus, String> {
         let Some(app_bundle) = current_app_bundle() else {
-            return Err("当前为开发模式运行，请安装正式版 XDesk.app 后再执行固定本地签名".to_string());
+            return Err(crate::i18n::text("当前为开发模式运行，请安装正式版 XDesk.app 后再执行固定本地签名", "Development mode. Install the release version of XDesk.app before configuring local signing").to_string());
         };
 
         ensure_local_sign_cert()?;
@@ -365,7 +365,7 @@ mod mac {
     }
 
     pub fn setup_local_sign() -> Result<MacLocalSignStatus, String> {
-        Err("仅 macOS 支持本地代码签名".to_string())
+        Err(crate::i18n::text("仅 macOS 支持本地代码签名", "Local code signing requires macOS").to_string())
     }
 }
 

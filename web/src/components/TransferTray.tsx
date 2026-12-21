@@ -1,0 +1,121 @@
+import { tr } from "../i18n/index.ts";
+import { useState } from "react";
+import { ChevronDown, X } from "lucide-react";
+import { Button, Select } from "./ui";
+import type { Transfers } from "../lib/transfers";
+
+export function TransferTray({ queue: q }: { queue: Transfers }) {
+  const [mini, setMini] = useState(false);
+  if (!q.tasks.length) return null;
+  const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+  return (
+    <aside
+      className="fixed z-[100] bottom-4 right-4 w-80 max-w-[calc(100vw-2rem)] rounded-md border border-light-border dark:border-dark-border bg-light-surface/95 dark:bg-dark-surface/95 text-light-on-surface dark:text-dark-on-surface backdrop-blur-md shadow-lg p-2.5 text-xs cursor-auto"
+      onClick={stop}
+      onMouseDown={stop}
+      onMouseUp={stop}
+      onMouseMove={stop}
+      onTouchStart={stop}
+      onTouchMove={stop}
+      onTouchEnd={stop}
+      onWheel={stop}
+    >
+      <div className="flex flex-wrap gap-1 items-center">
+        <Button variant="ghost" size="xs" className="mr-auto" aria-expanded={!mini} onClick={() => setMini(!mini)}>
+          {tr("fileTransfers")} {q.tasks.length}
+          <ChevronDown className={`h-3.5 w-3.5 transition-transform ${mini ? "-rotate-90" : ""}`} />
+        </Button>
+        <Select
+          aria-label={tr("transferSpeedLimit")}
+          data-tip={tr("transferLimitHelp")}
+          className="!h-7 !px-1.5 !py-0 !text-xs"
+          value={q.limit}
+          onChange={(e) => {
+            q.setRate(Number(e.target.value));
+          }}
+        >
+          {[0, 0.25, 0.5, 1, 2, 5, 10].map((n) => (
+            <option key={n} value={n}>
+              {n ? n + " MB/s" : tr("autoLimit")}
+            </option>
+          ))}
+        </Select>
+        <Button
+          size="xs"
+          variant="secondary"
+          disabled={!q.tasks.some((t) => q.finished(t))}
+          onClick={() => q.clearFinished()}
+        >
+          {tr("clear")}
+        </Button>
+      </div>
+      {!mini && (
+        <div className="mt-2 border-t border-light-border dark:border-dark-border max-h-[36vh] overflow-auto overscroll-contain">
+          {q.tasks.map((t) => {
+            const finished = q.finished(t);
+            const progress = t.total > 0 ? Math.min(100, Math.round((t.bytes * 100) / t.total)) : undefined;
+            return (
+              <div key={t.id} className="pt-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate flex-1" data-tip={t.name} data-tip-truncate>
+                    {"file" in t.source ? "↑" : "↓"} {t.name}
+                  </span>
+                  <span className="shrink-0 text-light-muted-text dark:text-dark-muted-text">{tr(t.state)}</span>
+                  {!finished ? (
+                    <Button variant="secondary" size="xs" onClick={() => q.cancel(t)}>
+                      {tr("cancel")}
+                    </Button>
+                  ) : (
+                    <>
+                      {t.state !== "completed" && (
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          onClick={() => {
+                            q.remove(t);
+                            q.add([t.source]);
+                          }}
+                        >
+                          {tr("retry")}
+                        </Button>
+                      )}
+                      <Button size="xs" variant="secondary" aria-label={tr("removeEntry")} data-tip={tr("removeEntry")} onClick={() => q.remove(t)}>
+                        <X className="h-3.5 w-3.5" />
+                      </Button>
+                    </>
+                  )}
+                </div>
+                {t.error ? (
+                  <p className="break-all text-error-text dark:text-hud-danger">{t.error}</p>
+                ) : (
+                  !finished && (
+                    <>
+                      <div
+                        role="progressbar"
+                        aria-label={t.name}
+                        aria-valuenow={progress}
+                        className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-light-border dark:bg-dark-border"
+                      >
+                        <div
+                          className={`h-full rounded-full bg-online ${progress === undefined ? "w-1/3 motion-safe:animate-pulse" : "transition-[width]"}`}
+                          style={progress === undefined ? undefined : { width: `${progress}%` }}
+                        />
+                      </div>
+                      {progress !== undefined && (
+                        <p className="mt-1 tabular-nums text-[11px] text-light-muted-text dark:text-dark-muted-text">
+                          {progress}%
+                          {t.speed > 0 &&
+                            tr("transferEta", (t.speed / 1048576).toFixed(2), Math.max(0, Math.ceil((t.total - t.bytes) / t.speed)))}
+                        </p>
+                      )}
+                    </>
+                  )
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </aside>
+  );
+}

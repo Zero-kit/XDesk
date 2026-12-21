@@ -1,0 +1,87 @@
+package main
+
+import (
+	"net/http"
+	"strings"
+
+	"xdesk/server/internal/messages"
+	"xdesk/server/internal/store"
+)
+
+func wantsEnglish(r *http.Request) bool {
+	return messages.PreferEnglish(r.Header.Get("Accept-Language"))
+}
+
+// Only translate server-authored descriptions on the response copy. Keep
+// stored events, user-provided device names and search/export data intact.
+var auditEnglish = strings.NewReplacer(
+	"更新设备名称/分组/备注或被控配置", "Updated device or remote access settings",
+	"移除设备", "Removed device",
+	"WoL 唤醒包已发送", "Wake-on-LAN packet sent",
+	"远程触发客户端更新", "Requested client update",
+	"远程重启设备", "Requested device restart",
+	"远程关闭设备", "Requested device shutdown",
+	"账号密码校验失败", "Incorrect username or password",
+	"账号登录成功", "Signed in",
+	"修改账号密码并注销其他会话", "Changed password and revoked other sessions",
+	"强制下线登录会话", "Revoked session",
+	"已请求启动授权应用", "Requested launch of an authorized app",
+	"应用启动失败", "App launch failed",
+	"已打开远程终端（普通用户）", "Opened remote terminal as a standard user",
+	"远程终端已退出", "Remote terminal exited",
+	"远程终端启动失败", "Remote terminal failed to start",
+	"被控端拒绝远程终端", "Host denied terminal access",
+	"被控端拒绝文件管理", "Host denied file access",
+	"已切换到文件管理", "Switched to file manager",
+	"已切换到远程终端", "Switched to remote terminal",
+	"远程连接已断开", "Disconnected",
+	"主动断开远程连接", "Disconnected by client",
+	"切换目标断开", "Disconnected to switch devices",
+	"发起远程桌面连接", "Started remote desktop connection",
+	"打开设备工作台", "Opened workspace",
+	"发起独立文件管理连接", "Started file manager session",
+	"发起远程终端连接", "Started terminal session",
+	"QUIC 直连", "Direct QUIC",
+	"WS 中转", "WS relay",
+	"多屏与启动器", "Displays and launcher",
+	"文件管理", "File manager",
+	"远程终端", "Remote terminal",
+	"耗时 ", "Duration ",
+	" 小时", " h", " 分钟", " min", " 分", " min", " 秒", " s",
+)
+
+func localizedAudit(logs []store.AuditLog, english bool) []store.AuditLog {
+	if !english {
+		return logs
+	}
+	copyLogs := make([]store.AuditLog, len(logs))
+	copy(copyLogs, logs)
+	for i := range copyLogs {
+		copyLogs[i].Detail = auditEnglish.Replace(copyLogs[i].Detail)
+	}
+	return copyLogs
+}
+
+func probeDiagnostic(raw string, english bool) (string, string) {
+	if raw == "" {
+		return "", ""
+	}
+	code, arg, _ := strings.Cut(raw, ":")
+	labels, ok := map[string][2]string{
+		"stun_timeout":    {"超时未收到 STUN 回包（请检查 UDP 端口映射与防火墙）", "STUN timed out. Check UDP port forwarding and firewall rules"},
+		"turn_timeout":    {"超时未收到 TURN 回包（请检查 UDP 端口与安全组）", "TURN timed out. Check UDP ports and security groups"},
+		"stun_missing":    {"未配置 STUN 地址", "STUN address not configured"},
+		"turn_missing":    {"未配置 TURN 地址", "TURN address not configured"},
+		"stun_malformed":  {"STUN 回包格式异常", "Malformed STUN response"},
+		"turn_malformed":  {"TURN 回包格式异常", "Malformed TURN response"},
+		"stun_unexpected": {"非预期 STUN 响应 ", "Unexpected STUN response "},
+		"turn_unexpected": {"非预期 TURN 响应 ", "Unexpected TURN response "},
+	}[code]
+	if !ok {
+		return "network_error", raw
+	}
+	if english {
+		return code, labels[1] + arg
+	}
+	return code, labels[0] + arg
+}

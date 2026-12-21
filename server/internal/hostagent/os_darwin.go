@@ -297,10 +297,6 @@ func InjectMouseButton(button int, down bool) {
 	C.xdesk_mac_mouse_button(C.int(button), C.int(d))
 }
 
-func InjectMouseWheel(delta int) {
-	InjectMouseWheelXY(0, delta)
-}
-
 func InjectMouseWheelXY(dx, dy int) {
 	if dx == 0 && dy == 0 {
 		return

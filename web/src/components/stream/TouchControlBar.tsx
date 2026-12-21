@@ -1,3 +1,4 @@
+import { tr } from "../../i18n/index.ts";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -122,16 +123,16 @@ export function TouchControlBar({
   return (
     <div
       {...stopEvents}
-      className="fixed bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[96vw] flex flex-col items-center gap-1.5 pointer-events-auto cursor-default"
+      className="stream-controls fixed bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[96vw] flex flex-col items-center gap-1.5 pointer-events-auto cursor-default"
     >
       {textOpen && (
         <div className="w-[min(460px,94vw)] px-2.5 py-1.5 rounded-lg bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md border border-light-border dark:border-dark-border shadow-lg flex items-center gap-1.5 animate-panel-enter">
           <button
             type="button"
-            title={
+            data-tip={
               typeDirect
-                ? "模拟键入：逐字键入，兼容锁屏框与密码框"
-                : "粘贴发送：写入剪贴板并粘贴，适合长文本"
+                ? tr("typingHint")
+                : tr("pasteHint")
             }
             onClick={() => setTypeDirect((v) => !v)}
             className={`h-8 px-2 rounded text-[11px] font-medium border shrink-0 transition-colors ${
@@ -140,7 +141,7 @@ export function TouchControlBar({
                 : "bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text"
             }`}
           >
-            {typeDirect ? "键入" : "粘贴"}
+            {typeDirect ? tr("type") : tr("paste")}
           </button>
           <Input
             ref={inputRef}
@@ -149,6 +150,7 @@ export function TouchControlBar({
             onChange={(e) => setTextValue(e.target.value)}
             onKeyDown={(e) => {
               e.stopPropagation();
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 if (textValue) {
@@ -162,27 +164,27 @@ export function TouchControlBar({
               }
             }}
             placeholder={
-              typeDirect ? "逐字模拟键入至远端（锁屏/密码框可用）…" : "输入文字粘贴至远端（支持中英文）…"
+              typeDirect ? tr("typingPlaceholder") : tr("pastePlaceholder")
             }
             className="h-8 flex-1 min-w-0 text-[13px]"
           />
           <Button variant="primary" size="xs" onClick={sendSoftKeyboardText} disabled={!textValue} className="h-8 px-2.5">
             <Send className="w-3.5 h-3.5" />
-            <span>发送</span>
+            <span>{tr("send")}</span>
           </Button>
-          <Button variant="secondary" size="xs" title="退格 (Backspace)" onClick={() => tapKey(0x08)} className="h-8 px-2">
+          <Button variant="secondary" size="xs" data-tip={tr("backspace")} aria-label={tr("backspace")} onClick={() => tapKey(0x08)} className="h-8 px-2">
             ⌫
           </Button>
         </div>
       )}
 
-      <div className="px-2.5 py-1.5 rounded-xl bg-light-surface/90 dark:bg-dark-surface/90 backdrop-blur-md border border-light-border dark:border-dark-border shadow-lg flex items-center gap-1 overflow-x-auto max-w-full">
+      <div className="px-2.5 py-1.5 rounded-xl bg-light-surface/90 dark:bg-dark-surface/90 backdrop-blur-md border border-light-border dark:border-dark-border shadow-lg flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-w-full">
         <button
           type="button"
-          title={
+          data-tip={
             touchMode === "trackpad"
-              ? "当前：触控板模式（单指移动光标、双击按住拖拽、双指滚动/缩放），点击切换为直触"
-              : "当前：直触模式（指哪点哪），点击切换为触控板模式"
+              ? tr("trackpadHelp")
+              : tr("directTouchHelp")
           }
           onClick={() => onTouchModeChange(touchMode === "trackpad" ? "direct" : "trackpad")}
           className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[12px] font-medium border shrink-0 transition-colors ${
@@ -192,13 +194,13 @@ export function TouchControlBar({
           }`}
         >
           {touchMode === "trackpad" ? <MousePointer2 className="w-3.5 h-3.5" /> : <Hand className="w-3.5 h-3.5" />}
-          <span>{touchMode === "trackpad" ? "触控板" : "直触"}</span>
+          <span>{touchMode === "trackpad" ? tr("trackpad") : tr("directTouch")}</span>
         </button>
 
         {zoomScale > 1.01 && (
           <button
             type="button"
-            title="点击还原 100% 缩放"
+            data-tip={tr("resetZoomTo100")}
             onClick={onResetZoom}
             className="px-1.5 py-1 rounded text-[11px] font-mono font-medium bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40 dark:text-online shrink-0"
           >
@@ -210,11 +212,13 @@ export function TouchControlBar({
 
         {modifiers.map((m) => {
           const active = latched.includes(m.vk);
+          const tip = m.label === "⌘" ? tr("commandKey") : undefined;
           return (
             <button
               key={m.label}
               type="button"
               onClick={() => toggleModifier(m.vk)}
+              aria-label={tip} data-tip={tip} aria-pressed={active}
               className={`px-2 py-1 rounded text-[12px] font-medium border shrink-0 transition-colors ${
                 active
                   ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40 dark:text-online"
@@ -243,7 +247,7 @@ export function TouchControlBar({
 
         <button
           type="button"
-          aria-label="左方向键"
+          aria-label={tr("leftArrow")} data-tip={tr("leftArrow")}
           onClick={() => tapKey(0x25)}
           className="p-1.5 rounded bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface shrink-0"
         >
@@ -251,7 +255,7 @@ export function TouchControlBar({
         </button>
         <button
           type="button"
-          aria-label="上方向键"
+          aria-label={tr("upArrow")} data-tip={tr("upArrow")}
           onClick={() => tapKey(0x26)}
           className="p-1.5 rounded bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface shrink-0"
         >
@@ -259,7 +263,7 @@ export function TouchControlBar({
         </button>
         <button
           type="button"
-          aria-label="下方向键"
+          aria-label={tr("downArrow")} data-tip={tr("downArrow")}
           onClick={() => tapKey(0x28)}
           className="p-1.5 rounded bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface shrink-0"
         >
@@ -267,7 +271,7 @@ export function TouchControlBar({
         </button>
         <button
           type="button"
-          aria-label="右方向键"
+          aria-label={tr("rightArrow")} data-tip={tr("rightArrow")}
           onClick={() => tapKey(0x27)}
           className="p-1.5 rounded bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface shrink-0"
         >
@@ -278,17 +282,16 @@ export function TouchControlBar({
 
         <button
           type="button"
-          title="读取本地剪贴板并模拟键盘逐字键入（锁屏框/密码框可用）"
+          data-tip={tr("typeClipboardHint")}
           onClick={onTypeClipboard}
           className="inline-flex items-center gap-1 px-2 py-1 rounded text-[12px] font-medium bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface active:opacity-70 shrink-0"
         >
           <ClipboardType className="w-3.5 h-3.5" />
-          <span>键入</span>
+          <span>{tr("type")}</span>
         </button>
 
         <button
           type="button"
-          title="呼出软键盘输入文字"
           onClick={() => {
             setTextOpen((v) => {
               const next = !v;
@@ -303,12 +306,12 @@ export function TouchControlBar({
           }`}
         >
           <Keyboard className="w-3.5 h-3.5" />
-          <span>键盘</span>
+          <span>{tr("keyboard")}</span>
         </button>
 
         <button
           type="button"
-          title="隐藏触控虚拟按键栏（三指轻点画面可再次呼出）"
+          data-tip={tr("hideVirtualKeysHint")} aria-label={tr("hideVirtualKeysHint")}
           onClick={onClose}
           className="p-1.5 rounded text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface shrink-0"
         >

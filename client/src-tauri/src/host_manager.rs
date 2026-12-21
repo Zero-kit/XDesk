@@ -16,16 +16,21 @@ pub struct WinServiceStatus {
     pub running: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 #[allow(dead_code)]
 struct HostLaunchParams {
+    language: &'static str,
     server_url: String,
     token: String,
     device_id: String,
     device_name: String,
+    launchers: String,
+    allow_terminal: bool,
+    disable_files: bool,
     lock_on_disconnect: bool,
     virtual_display: bool,
     virtual_display_res: String,
+    virtual_display_hz: u32,
     privacy_screen: bool,
     encoder: String,
     resource_dir: Option<PathBuf>,
@@ -94,6 +99,7 @@ impl HostProcessManager {
         Self::state_dir().join("host.pid")
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn is_xdesk_host_pid(pid: u32) -> bool {
         #[cfg(unix)]
         {
@@ -120,6 +126,7 @@ impl HostProcessManager {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn kill_stale_pid() {
         let pid_path = Self::pid_file_path();
         if let Ok(raw) = std::fs::read_to_string(&pid_path) {
@@ -152,7 +159,9 @@ impl HostProcessManager {
             match out {
                 Ok(o) if o.status.success() => {
                     let text = String::from_utf8_lossy(&o.stdout).to_ascii_uppercase();
-                    let running = text.contains("RUNNING");
+                    let running = text.contains("RUNNING") || text.lines().any(|line| {
+                        line.split_once(':').and_then(|(_,value)|value.split_whitespace().next()) == Some("4")
+                    });
                     WinServiceStatus {
                         supported: true,
                         installed: true,
@@ -176,27 +185,38 @@ impl HostProcessManager {
         }
     }
 
-    pub fn install_windows_service(&self) -> Result<WinServiceStatus, String> {
+    pub fn install_windows_service(&self, _config: Option<crate::config::HostConfig>) -> Result<WinServiceStatus, String> {
         #[cfg(not(target_os = "windows"))]
         {
-            Err("仅 Windows 支持系统服务模式".to_string())
+            Err(crate::i18n::text("仅 Windows 支持系统服务模式", "Service mode requires Windows").to_string())
         }
         #[cfg(target_os = "windows")]
         {
-            let params = self
+            let mut params = self
                 .last_params
                 .lock()
                 .ok()
                 .and_then(|g| g.clone())
-                .ok_or_else(|| "请先登录并开启「允许同账号控制本设备」后再安装系统服务".to_string())?;
+                .ok_or_else(|| crate::i18n::text("请先登录并开启「允许同账号控制本设备」后再安装系统服务", "Sign in and allow remote control from this account before installing the service").to_string())?;
+            if let Some(cfg) = _config {
+                params.allow_terminal = cfg.allow_terminal;
+                params.disable_files = cfg.disable_files;
+                params.launchers = cfg.launcher_args();
+                params.lock_on_disconnect = cfg.lock_on_disconnect;
+                params.privacy_screen = cfg.privacy_screen;
+                params.virtual_display = cfg.virtual_display;
+                params.virtual_display_res = cfg.virtual_display_res.clone();
+                params.virtual_display_hz = cfg.virtual_display_hz;
+            }
             let bin = Self::resolve_binary(params.resource_dir.clone())
-                .ok_or_else(|| "未找到 xdesk-host.exe".to_string())?;
+                .ok_or_else(|| crate::i18n::text("未找到 xdesk-host.exe", "xdesk-host.exe not found").to_string())?;
 
             self.stop();
             Self::kill_stale_pid();
 
             let mut cmd = Command::new(bin);
-            cmd.arg("-service-install")
+            cmd.env("XDESK_LANGUAGE", crate::i18n::locale())
+                .arg("-service-install")
                 .arg("-server")
                 .arg(&params.server_url)
                 .arg("-token")
@@ -206,19 +226,27 @@ impl HostProcessManager {
                 .arg("-name")
                 .arg(&params.device_name)
                 .creation_flags(CREATE_NO_WINDOW);
+            cmd.arg("-launchers").arg(&params.launchers);
+            if params.allow_terminal {
+                cmd.arg("-allow-terminal");
+            }
+            if params.disable_files {
+                cmd.arg("-disable-files");
+            }
             if params.lock_on_disconnect {
                 cmd.arg("-lock-on-disconnect");
             }
+            crate::virtual_display::configure(&mut cmd, params.virtual_display, &params.virtual_display_res, params.virtual_display_hz);
             if params.privacy_screen {
                 cmd.arg("-privacy-screen");
             }
-            let out = cmd.output().map_err(|e| format!("启动服务安装失败: {e}"))?;
+            let out = cmd.output().map_err(|e| localized_format!("启动服务安装失败: {e}", "Could not start service installation: {e}"))?;
             if !out.status.success() {
                 let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 let detail = if !err.is_empty() { err } else { stdout };
                 return Err(if detail.is_empty() {
-                    "安装 Windows 服务失败（请以管理员权限运行 XDesk）".to_string()
+                    crate::i18n::text("安装 Windows 服务失败（请以管理员权限运行 XDesk）", "Could not install Windows service. Run XDesk as administrator").to_string()
                 } else {
                     detail
                 });
@@ -230,7 +258,7 @@ impl HostProcessManager {
     pub fn uninstall_windows_service(&self) -> Result<WinServiceStatus, String> {
         #[cfg(not(target_os = "windows"))]
         {
-            Err("仅 Windows 支持系统服务模式".to_string())
+            Err(crate::i18n::text("仅 Windows 支持系统服务模式", "Service mode requires Windows").to_string())
         }
         #[cfg(target_os = "windows")]
         {
@@ -240,30 +268,36 @@ impl HostProcessManager {
                 .ok()
                 .and_then(|g| g.as_ref().and_then(|p| p.resource_dir.clone()));
             let bin = Self::resolve_binary(res_dir)
-                .ok_or_else(|| "未找到 xdesk-host.exe".to_string())?;
+                .ok_or_else(|| crate::i18n::text("未找到 xdesk-host.exe", "xdesk-host.exe not found").to_string())?;
             let out = Command::new(bin)
+                .env("XDESK_LANGUAGE", crate::i18n::locale())
                 .arg("-service-uninstall")
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
-                .map_err(|e| format!("卸载服务失败: {e}"))?;
+                .map_err(|e| localized_format!("卸载服务失败: {e}", "Could not remove service: {e}"))?;
             if !out.status.success() {
                 let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 return Err(if err.is_empty() {
-                    "卸载 Windows 服务失败（请以管理员权限运行 XDesk）".to_string()
+                    crate::i18n::text("卸载 Windows 服务失败（请以管理员权限运行 XDesk）", "Could not remove Windows service. Run XDesk as administrator").to_string()
                 } else {
                     err
                 });
             }
             let status = Self::query_windows_service_status();
-            if let Some(params) = self.last_params.lock().ok().and_then(|g| g.clone()) {
+            let restore = self.last_params.lock().ok().and_then(|g| g.clone());
+            if let Some(params) = restore {
                 let _ = self.start(
                     &params.server_url,
                     &params.token,
                     &params.device_id,
                     &params.device_name,
+                    &params.launchers,
+                    params.allow_terminal,
+                    params.disable_files,
                     params.lock_on_disconnect,
                     params.virtual_display,
                     &params.virtual_display_res,
+                    params.virtual_display_hz,
                     params.privacy_screen,
                     &params.encoder,
                     params.resource_dir,
@@ -280,33 +314,58 @@ impl HostProcessManager {
         token: &str,
         device_id: &str,
         device_name: &str,
+        launchers: &str,
+        allow_terminal: bool,
+        disable_files: bool,
         lock_on_disconnect: bool,
         virtual_display: bool,
         virtual_display_res: &str,
+        virtual_display_hz: u32,
         privacy_screen: bool,
         encoder: &str,
         resource_dir: Option<PathBuf>,
     ) -> Result<bool, String> {
-        if let Ok(mut guard) = self.last_params.lock() {
-            *guard = Some(HostLaunchParams {
-                server_url: server_url.to_string(),
-                token: token.to_string(),
-                device_id: device_id.to_string(),
-                device_name: device_name.to_string(),
-                lock_on_disconnect,
-                virtual_display,
-                virtual_display_res: virtual_display_res.to_string(),
-                privacy_screen,
-                encoder: encoder.to_string(),
-                resource_dir: resource_dir.clone(),
-            });
-        }
+        // Keep the whole check / stop / spawn / publish transaction atomic.
+        let mut child = self.child.lock().map_err(|e| e.to_string())?;
+        let params = HostLaunchParams {
+            language: crate::i18n::locale(),
+            server_url: server_url.to_string(),
+            token: token.to_string(),
+            device_id: device_id.to_string(),
+            device_name: device_name.to_string(),
+            launchers: launchers.to_owned(),
+            allow_terminal,
+            disable_files,
+            lock_on_disconnect,
+            virtual_display,
+            virtual_display_res: virtual_display_res.to_string(),
+            virtual_display_hz,
+            privacy_screen,
+            encoder: encoder.to_string(),
+            resource_dir: resource_dir.clone(),
+        };
+        let unchanged = {
+            let mut last = self.last_params.lock().map_err(|e| e.to_string())?;
+            let same = last.as_ref() == Some(&params);
+            *last = Some(params);
+            same
+        };
         #[cfg(target_os = "windows")]
         if Self::query_windows_service_status().running {
-            self.stop();
+            Self::stop_locked(&mut child)?;
             return Ok(true);
         }
-        self.stop();
+        if unchanged {
+            if let Some(current) = child.as_mut() {
+                if current.try_wait().map_err(|e| e.to_string())?.is_none() {
+                    return Ok(true);
+                }
+            }
+        }
+        Self::stop_locked(&mut child)?;
+        // macOS hosts coordinate with a kernel lock. A stale PID alone does
+        // not identify the owner, especially across application restarts.
+        #[cfg(not(target_os = "macos"))]
         Self::kill_stale_pid();
 
         let bin = match Self::resolve_binary(resource_dir) {
@@ -347,6 +406,7 @@ impl HostProcessManager {
             .arg(device_name)
             .arg("-ppid")
             .arg(std::process::id().to_string())
+            .env("XDESK_LANGUAGE", crate::i18n::locale())
             .env("XDESK_PARENT_PIPE", "1")
             .stdin(Stdio::piped())
             .env("XDESK_TOKEN", token)
@@ -362,49 +422,136 @@ impl HostProcessManager {
             }
         }
 
+        cmd.env("XDESK_LAUNCHERS", launchers);
+        if allow_terminal {
+            cmd.arg("-allow-terminal");
+        }
+        if disable_files {
+            cmd.arg("-disable-files");
+        }
         if lock_on_disconnect {
             cmd.arg("-lock-on-disconnect");
         }
-        if virtual_display {
-            cmd.arg("-virtual-display");
-            if !virtual_display_res.trim().is_empty() {
-                cmd.arg("-virtual-res").arg(virtual_display_res.trim());
-            }
-        }
+        crate::virtual_display::configure(&mut cmd, virtual_display, virtual_display_res, virtual_display_hz);
         if privacy_screen {
             cmd.arg("-privacy-screen");
         }
 
-        let child = cmd.spawn().map_err(|e| e.to_string())?;
-        let _ = std::fs::write(Self::pid_file_path(), child.id().to_string());
-        if let Ok(mut guard) = self.child.lock() {
-            *guard = Some(child);
-        }
+        let started = cmd.spawn().map_err(|e| e.to_string())?;
+        let _ = std::fs::write(Self::pid_file_path(), started.id().to_string());
+        *child = Some(started);
         Ok(true)
     }
 
+    pub fn is_running(&self) -> Result<bool, String> {
+        let mut guard = self.child.lock().map_err(|e| e.to_string())?;
+        if let Some(child) = guard.as_mut() {
+            if child.try_wait().map_err(|e| e.to_string())?.is_none() {
+                return Ok(true);
+            }
+            *guard = None;
+        }
+        drop(guard);
+        Ok(Self::query_windows_service_status().running)
+    }
+
     pub fn stop(&self) {
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(mut child) = guard.take() {
-                // Let the host restore the local audio state before forcing termination.
-                drop(child.stdin.take());
-                for _ in 0..100 {
-                    if matches!(child.try_wait(), Ok(Some(_))) {
-                        let _ = std::fs::remove_file(Self::pid_file_path());
-                        return;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-                #[cfg(target_os = "windows")]
-                {
-                    let mut tk = Command::new("taskkill");
-                    tk.creation_flags(CREATE_NO_WINDOW);
-                    let _ = tk.args(["/F", "/T", "/PID", &child.id().to_string()]).status();
-                }
-                let _ = child.kill();
-                let _ = child.wait();
+        if let Ok(mut child) = self.child.lock() {
+            if let Err(err) = Self::stop_locked(&mut child) {
+                eprintln!("[host] stop: {err}");
             }
         }
-        let _ = std::fs::remove_file(Self::pid_file_path());
+    }
+
+    fn stop_locked(slot: &mut Option<Child>) -> Result<(), String> {
+        let Some(child) = slot.as_mut() else { return Ok(()) };
+        let pid = child.id();
+        drop(child.stdin.take());
+        // Allow native screen streams to drain before escalating.
+        let attempts = if cfg!(target_os = "macos") { 160 } else { 100 };
+        for _ in 0..attempts {
+            if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        if child.try_wait().map_err(|e| e.to_string())?.is_none() {
+            #[cfg(target_os = "windows")]
+            {
+                let mut tk = Command::new("taskkill");
+                tk.creation_flags(CREATE_NO_WINDOW);
+                let _ = tk.args(["/F", "/T", "/PID", &pid.to_string()]).status();
+            }
+            child.kill().map_err(|e| e.to_string())?;
+            child.wait().map_err(|e| e.to_string())?;
+        }
+        *slot = None;
+        let path = Self::pid_file_path();
+        if std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse().ok()) == Some(pid) {
+            let _ = std::fs::remove_file(path);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod runtime_status_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_host_starts() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::{env, fs, thread};
+        if env::var_os("XDESK_TEST_HOST_MANAGER").is_none() {
+            // Keep HOME and PID files isolated from the installed desktop.
+            let dir = env::temp_dir().join(format!("xdesk-test-host-{}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let status = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "host_manager::runtime_status_tests::concurrent_host_starts"])
+                .env("XDESK_TEST_HOST_MANAGER", "1")
+                .env("HOME", &dir)
+                .env_remove("APPDATA")
+                .status().unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            assert!(status.success());
+            return;
+        }
+        let dir = HostProcessManager::state_dir();
+        fs::create_dir(&dir).unwrap();
+        let host = dir.join("xdesk-host");
+        fs::write(&host, "#!/bin/sh\necho start >> \"$HOME/.xdesk/events\"\nread line\necho stop >> \"$HOME/.xdesk/events\"\n").unwrap();
+        fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
+        let manager = HostProcessManager::default();
+        let start = |hz| manager.start("local", "test", "id", "host", "[]", false, false,
+            false, true, "1920x1080", hz, false, "auto", Some(dir.clone())).unwrap();
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| assert!(start(60)));
+            }
+        });
+        assert!(start(120));
+        manager.stop();
+        assert_eq!(fs::read_to_string(dir.join("events")).unwrap(), "start\nstop\nstart\nstop\n");
+        assert!(!HostProcessManager::pid_file_path().exists());
+    }
+
+    #[test]
+    fn runtime_status_tracks_process_exit() {
+        let manager = HostProcessManager::default();
+        assert!(!manager.is_running().unwrap());
+        let child = Command::new("/bin/sh")
+            .args(["-c", "read line"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        *manager.child.lock().unwrap() = Some(child);
+        assert!(manager.is_running().unwrap());
+        {
+            let mut guard = manager.child.lock().unwrap();
+            let child = guard.as_mut().unwrap();
+            drop(child.stdin.take());
+            child.wait().unwrap();
+        }
+        assert!(!manager.is_running().unwrap());
     }
 }

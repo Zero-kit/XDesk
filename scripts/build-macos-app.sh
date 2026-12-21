@@ -3,12 +3,11 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-VFOX_CARGO_BIN="/Users/zero/.version-fox/cache/rust/v-1.100.1/rust-1.100.1/cargo/bin"
-VFOX_RUSTC_BIN="/Users/zero/.version-fox/cache/rust/v-1.100.1/rust-1.100.1/rustc/bin"
-if [[ -d "$VFOX_CARGO_BIN" && -d "$VFOX_RUSTC_BIN" ]]; then
-  export PATH="$VFOX_CARGO_BIN:$VFOX_RUSTC_BIN:$PATH"
-fi
+python3 "$ROOT_DIR/scripts/sync-config.py" --check
 
+if [[ -n "${XDESK_SERVER_URL:-}" ]]; then
+  export VITE_SERVER_URL="${VITE_SERVER_URL:-$XDESK_SERVER_URL}"
+fi
 echo "==> Building embedded web frontend..."
 npm --prefix "$ROOT_DIR/web" run build
 touch "$ROOT_DIR/server/internal/webui/dist/.gitkeep"
@@ -23,8 +22,7 @@ echo "==> Building native macOS xdesk-viewer..."
 ICON_ICNS="$ROOT_DIR/client/src-tauri/icons/icon.icns"
 bash "$ROOT_DIR/scripts/sync-icons.sh"
 
-export XDESK_SERVER_URL="${XDESK_SERVER_URL:-http://localhost:8080}"
-echo "==> Building XDesk desktop binary (XDESK_SERVER_URL=$XDESK_SERVER_URL)..."
+echo "==> Building XDesk desktop binary (XDESK_SERVER_URL=${XDESK_SERVER_URL:-config/release.json})..."
 (cd "$ROOT_DIR/client/src-tauri" && cargo build --release --features custom-protocol ${CARGO_FLAGS:-})
 
 APP_DIR="$ROOT_DIR/bin/XDesk.app"
@@ -33,6 +31,11 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$ROOT_DIR/client/src-tauri/target/release/xdesk-client" "$APP_DIR/Contents/MacOS/xdesk-client"
 chmod +x "$APP_DIR/Contents/MacOS/xdesk-client"
+
+for lang in en zh-Hans; do
+  mkdir -p "$APP_DIR/Contents/Resources/$lang.lproj"
+  cp "$ROOT_DIR/client/src-tauri/$lang.lproj/InfoPlist.strings" "$APP_DIR/Contents/Resources/$lang.lproj/"
+done
 
 cp "$ROOT_DIR/bin/xdesk-host" "$APP_DIR/Contents/Resources/xdesk-host"
 chmod +x "$APP_DIR/Contents/Resources/xdesk-host"
@@ -44,14 +47,14 @@ if [[ -f "$ICON_ICNS" ]]; then
   cp "$ICON_ICNS" "$APP_DIR/Contents/Resources/icon.icns"
 fi
 
-APP_VERSION="$(python3 -c 'import json; print(json.load(open("client/src-tauri/tauri.conf.json"))["version"])' 2>/dev/null || echo '0.4.1')"
-python3 - "$ROOT_DIR/client/src-tauri/Info.plist" "$ROOT_DIR/client/src-tauri/tauri.conf.json" "$APP_DIR/Contents/Info.plist" "$APP_VERSION" <<'PY'
+python3 - "$ROOT_DIR/client/src-tauri/Info.plist" "$ROOT_DIR/client/src-tauri/tauri.conf.json" "$APP_DIR/Contents/Info.plist" <<'PY'
 import json, plistlib, sys
-base_plist, tauri_conf, out_plist, version = sys.argv[1:5]
+base_plist, tauri_conf, out_plist = sys.argv[1:4]
 with open(base_plist, "rb") as f:
     data = plistlib.load(f)
 with open(tauri_conf, "r", encoding="utf-8") as f:
     conf = json.load(f)
+version = conf["version"]
 data.update({
     "CFBundleExecutable": "xdesk-client",
     "CFBundleIdentifier": conf.get("identifier", "io.xdesk.client"),

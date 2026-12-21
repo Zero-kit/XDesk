@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="{{.language}}">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta name="theme-color" id="metaThemeColor" content="#09090b" />
-<title>XDesk 文件传输</title>
+<title>{{.xdeskFileTransfer}}</title>
 <style>
   :root {
     --bg: #09090b;
@@ -146,6 +146,14 @@
     background: #dc2626;
     color: #ffffff;
   }
+  .topbar-title, .pane-title, .badge { min-width: 0; }
+  .topbar-title > :not(.badge), .pane-tag, .topbar-right, .dot { flex-shrink: 0; }
+  #deviceName, #remoteTitle {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .topbar-title {
     display: flex;
     align-items: center;
@@ -218,12 +226,14 @@
     gap: 8px;
   }
   .pane-title-row {
+    flex-wrap: wrap;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
   }
   .pane-title {
+    max-width: 100%;
     display: flex;
     align-items: center;
     gap: 7px;
@@ -621,6 +631,9 @@
   }
   .modal-backdrop.show { display: flex; }
   .modal {
+    max-width: calc(100vw - 24px);
+    max-height: calc(100vh - 24px);
+    overflow: auto;
     width: 380px;
     background: var(--surface);
     border: 1px solid var(--border);
@@ -644,6 +657,12 @@
   }
   .btn-danger:hover { opacity: 0.9; }
   .modal-desc { font-size: 12.5px; color: var(--text-muted); line-height: 1.55; word-break: break-all; }
+  html:lang(en) .center-actions { width: 106px; }
+  html:lang(en) .xfer-btn { width: 102px; }
+  html:lang(en) .center-tip { padding: 0 6px; }
+  @media (max-width: 840px) {
+    .topbar-hint { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -651,15 +670,15 @@
   <div class="topbar" id="topbar">
     <div class="topbar-title">
       <span class="topbar-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></span>
-      <span>XDesk 文件传输</span>
-      <span class="badge"><span class="dot"></span><span id="deviceName">远端设备</span></span>
+      <span>{{.xdeskFileTransfer}}</span>
+      <span class="badge"><span class="dot"></span><span id="deviceName">{{.remoteDevice}}</span></span>
     </div>
     <div class="topbar-right">
-      <div class="topbar-hint">勾选或拖拽即可双向传输（自动打包 ZIP · 断点续传）</div>
+      <div class="topbar-hint">{{.selectOrDragFilesEither}}</div>
       <div class="win-controls">
-        <button class="win-btn" id="winMin" aria-label="最小化" title="最小化"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
-        <button class="win-btn" id="winMax" aria-label="最大化或还原" title="最大化 / 还原"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/></svg></button>
-        <button class="win-btn close" id="winClose" aria-label="关闭窗口" title="关闭"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+        <button class="win-btn" id="winMin" aria-label="{{.minimize}}" title="{{.minimize}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
+        <button class="win-btn" id="winMax" aria-label="{{.maximizeOrRestore}}" title="{{.maximizeRestore}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/></svg></button>
+        <button class="win-btn close" id="winClose" aria-label="{{.closeWindow}}" title="{{.close}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
       </div>
     </div>
   </div>
@@ -670,34 +689,34 @@
         <div class="pane-title-row">
           <div class="pane-title">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/></svg>
-            <span>本机电脑</span>
-            <span class="pane-tag">本地</span>
+            <span>{{.thisComputer}}</span>
+            <span class="pane-tag">{{.local}}</span>
           </div>
           <div class="shortcuts" id="localShortcuts"></div>
         </div>
         <div class="path-row">
-          <button class="icon-btn" id="localUp" title="上一级"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button>
+          <button class="icon-btn" id="localUp" title="{{.up}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button>
           <input class="path-input" id="localPath" spellcheck="false" />
-          <button class="icon-btn" id="localMkdir" title="新建文件夹"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span>新建</span></button>
-          <button class="icon-btn" id="localRefresh" title="刷新"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
+          <button class="icon-btn" id="localMkdir" title="{{.newFolder}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span>{{.new}}</span></button>
+          <button class="icon-btn" id="localRefresh" title="{{.refresh}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
         </div>
       </div>
       <div class="list-head">
-        <div><input type="checkbox" class="chk" id="localCheckAll" title="全选文件" /></div>
-        <div>名称</div>
-        <div class="size-col">大小</div>
+        <div><input type="checkbox" class="chk" id="localCheckAll" title="{{.selectAll}}" /></div>
+        <div>{{.name}}</div>
+        <div class="size-col">{{.size}}</div>
       </div>
       <div class="list-body" id="localList"></div>
       <div class="pane-footer">
-        <span id="localCount">0 项</span>
-        <span id="localSelected">未选择</span>
+        <span id="localCount">{{.items0}}</span>
+        <span id="localSelected">{{.noneSelected}}</span>
       </div>
     </div>
 
     <div class="center-actions">
-      <button class="xfer-btn primary" id="btnUpload" disabled><span>上传</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
-      <button class="xfer-btn secondary" id="btnDownload" disabled><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg><span>下载</span></button>
-      <div class="center-tip">双击文件夹进入<br/>拖拽行可互传</div>
+      <button class="xfer-btn primary" id="btnUpload" disabled><span>{{.upload}}</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+      <button class="xfer-btn secondary" id="btnDownload" disabled><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg><span>{{.download}}</span></button>
+      <div class="center-tip">{{.doubleClickToOpen}}<br/>{{.dragToTransfer}}</div>
     </div>
 
     <div class="pane" id="remotePane">
@@ -705,74 +724,74 @@
         <div class="pane-title-row">
           <div class="pane-title">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
-            <span id="remoteTitle">远端设备</span>
-            <span class="pane-tag">远端</span>
+            <span id="remoteTitle">{{.remoteDevice}}</span>
+            <span class="pane-tag">{{.remote}}</span>
           </div>
           <div class="shortcuts">
-            <button class="chip" id="remoteHome">主目录</button>
-            <button class="chip" id="remoteRoot">盘符 / 根</button>
+            <button class="chip" id="remoteHome">{{.home}}</button>
+            <button class="chip" id="remoteRoot">{{.drivesRoot}}</button>
           </div>
         </div>
         <div class="path-row">
-          <button class="icon-btn" id="remoteUp" title="上一级"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button>
+          <button class="icon-btn" id="remoteUp" title="{{.up}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button>
           <input class="path-input" id="remotePath" spellcheck="false" />
-          <button class="icon-btn" id="remoteMkdir" title="远端新建文件夹"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span>新建</span></button>
-          <button class="icon-btn" id="remoteRefresh" title="刷新"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
+          <button class="icon-btn" id="remoteMkdir" title="{{.newRemoteFolder}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span>{{.new}}</span></button>
+          <button class="icon-btn" id="remoteRefresh" title="{{.refresh}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
         </div>
       </div>
       <div class="list-head">
-        <div><input type="checkbox" class="chk" id="remoteCheckAll" title="全选文件" /></div>
-        <div>名称</div>
-        <div class="size-col">大小</div>
+        <div><input type="checkbox" class="chk" id="remoteCheckAll" title="{{.selectAll}}" /></div>
+        <div>{{.name}}</div>
+        <div class="size-col">{{.size}}</div>
       </div>
       <div class="list-body" id="remoteList"></div>
       <div class="pane-footer">
-        <span id="remoteCount">0 项</span>
-        <span id="remoteSelected">未选择</span>
+        <span id="remoteCount">{{.items0}}</span>
+        <span id="remoteSelected">{{.noneSelected}}</span>
       </div>
     </div>
   </div>
 
   <div class="queue">
     <div class="queue-head">
-      <span id="queueTitle">传输队列 (0)</span>
-      <button class="icon-btn" id="btnClearQueue" style="height:24px;font-size:11px;">清空已完成</button>
+      <span id="queueTitle">{{.transfers0}}</span>
+      <button class="icon-btn" id="btnClearQueue" style="height:24px;font-size:11px;">{{.clearFinished}}</button>
     </div>
     <div class="queue-body" id="queueBody">
-      <div class="empty" style="padding:26px;">暂无传输任务</div>
+      <div class="empty" style="padding:26px;">{{.noTransfers}}</div>
     </div>
   </div>
 </div>
 
 <div class="modal-backdrop" id="mkdirModal">
   <div class="modal">
-    <div class="modal-title" id="mkdirTitle">新建文件夹</div>
-    <input class="path-input" id="mkdirInput" placeholder="请输入文件夹名称" spellcheck="false" />
+    <div class="modal-title" id="mkdirTitle">{{.newFolder}}</div>
+    <input class="path-input" id="mkdirInput" placeholder="{{.enterFolderName}}" spellcheck="false" />
     <div class="modal-actions">
-      <button class="icon-btn" id="mkdirCancel">取消</button>
-      <button class="btn-ok" id="mkdirConfirm">创建</button>
+      <button class="icon-btn" id="mkdirCancel">{{.cancel}}</button>
+      <button class="btn-ok" id="mkdirConfirm">{{.create}}</button>
     </div>
   </div>
 </div>
 
 <div class="modal-backdrop" id="renameModal">
   <div class="modal">
-    <div class="modal-title" id="renameTitle">重命名</div>
-    <input class="path-input" id="renameInput" placeholder="请输入新名称" spellcheck="false" />
+    <div class="modal-title" id="renameTitle">{{.rename}}</div>
+    <input class="path-input" id="renameInput" placeholder="{{.enterNewName}}" spellcheck="false" />
     <div class="modal-actions">
-      <button class="icon-btn" id="renameCancel">取消</button>
-      <button class="btn-ok" id="renameConfirm">保存</button>
+      <button class="icon-btn" id="renameCancel">{{.cancel}}</button>
+      <button class="btn-ok" id="renameConfirm">{{.save}}</button>
     </div>
   </div>
 </div>
 
 <div class="modal-backdrop" id="deleteModal">
   <div class="modal">
-    <div class="modal-title" id="deleteTitle">确认删除</div>
+    <div class="modal-title" id="deleteTitle">{{.confirmDeletion}}</div>
     <div class="modal-desc" id="deleteDesc"></div>
     <div class="modal-actions">
-      <button class="icon-btn" id="deleteCancel">取消</button>
-      <button class="btn-danger" id="deleteConfirm">永久删除</button>
+      <button class="icon-btn" id="deleteCancel">{{.cancel}}</button>
+      <button class="btn-danger" id="deleteConfirm">{{.deletePermanently}}</button>
     </div>
   </div>
 </div>
@@ -782,7 +801,7 @@
 <script>
 const params = new URLSearchParams(location.search);
 const TOKEN = params.get("token") || "";
-const DEVICE = params.get("device") || "远端设备";
+const DEVICE = params.get("device") || "{{.remoteDevice}}";
 const THEME_PARAM = (params.get("theme") || "system").toLowerCase();
 const FRAMELESS = params.get("frameless") === "1";
 
@@ -841,7 +860,14 @@ const FOLDER_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" 
 const FILE_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>';
 document.getElementById("deviceName").textContent = DEVICE;
 document.getElementById("remoteTitle").textContent = DEVICE;
-document.title = `XDesk 文件传输 — ${DEVICE}`;
+// Measure after layout, including dynamically refreshed rows and resized panes.
+document.addEventListener("pointerover", (event) => {
+  const label = event.target.closest("#deviceName, #remoteTitle, .fname, .task-name");
+  if (!label || label.dataset.error) return;
+  if (label.scrollWidth > label.clientWidth) label.title = label.textContent;
+  else label.removeAttribute("title");
+});
+document.title = `{{.xdeskFileTransferLabel}}`;
 
 const state = {
   local: { path: "", parent: "", entries: [], selected: new Set(), loading: false, error: "" },
@@ -887,7 +913,7 @@ function renderPane(side) {
   upEl.disabled = !st.parent;
 
   if (st.loading) {
-    listEl.innerHTML = `<div class="empty">正在读取目录…</div>`;
+    listEl.innerHTML = `<div class="empty">{{.loadingDirectory}}</div>`;
     return;
   }
   if (st.error) {
@@ -895,9 +921,9 @@ function renderPane(side) {
     return;
   }
   if (!st.entries || st.entries.length === 0) {
-    listEl.innerHTML = `<div class="empty">目录为空</div>`;
-    countEl.textContent = "0 项";
-    selEl.textContent = "未选择";
+    listEl.innerHTML = `<div class="empty">{{.emptyDirectory}}</div>`;
+    countEl.textContent = "{{.items0}}";
+    selEl.textContent = "{{.noneSelected}}";
     chkAll.checked = false;
     updateCenterButtons();
     return;
@@ -930,17 +956,17 @@ function renderPane(side) {
 
     const nameCell = document.createElement("div");
     nameCell.className = "row-name";
-    nameCell.innerHTML = `<span class="ico ${entry.is_dir ? "dir" : ""}">${entry.is_dir ? FOLDER_SVG : FILE_SVG}</span><span class="fname" title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</span>`;
+    nameCell.innerHTML = `<span class="ico ${entry.is_dir ? "dir" : ""}">${entry.is_dir ? FOLDER_SVG : FILE_SVG}</span><span class="fname">${escapeHtml(entry.name)}</span>`;
     if (canSelect) {
       const acts = document.createElement("span");
       acts.className = "row-actions";
       const renBtn = document.createElement("button");
       renBtn.className = "row-act-btn";
-      renBtn.textContent = "改名";
+      renBtn.textContent = "{{.renameLabel}}";
       renBtn.onclick = (ev) => { ev.stopPropagation(); openRenameModal(side, entry); };
       const delBtn = document.createElement("button");
       delBtn.className = "row-act-btn del";
-      delBtn.textContent = "删除";
+      delBtn.textContent = "{{.delete}}";
       delBtn.onclick = (ev) => { ev.stopPropagation(); openDeleteModal(side, entry); };
       acts.appendChild(renBtn); acts.appendChild(delBtn);
       nameCell.appendChild(acts);
@@ -948,7 +974,7 @@ function renderPane(side) {
 
     const sizeCell = document.createElement("div");
     sizeCell.className = "row-size";
-    sizeCell.textContent = entry.is_dir ? "文件夹" : fmtBytes(entry.size);
+    sizeCell.textContent = entry.is_dir ? "{{.folder}}" : fmtBytes(entry.size);
 
     row.appendChild(chkCell);
     row.appendChild(nameCell);
@@ -992,7 +1018,7 @@ function renderPane(side) {
   listEl.innerHTML = "";
   listEl.appendChild(frag);
 
-  countEl.textContent = `${st.entries.length} 项`;
+  countEl.textContent = `{{.items}}`;
   let selBytes = 0, selDirs = 0;
   for (const e of st.entries) {
     if (st.selected.has(e.path)) {
@@ -1002,10 +1028,10 @@ function renderPane(side) {
   }
   if (st.selected.size > 0) {
     selEl.textContent = selDirs > 0
-      ? `已选 ${st.selected.size} 项（含 ${selDirs} 个文件夹将自动打包 ZIP）`
-      : `已选 ${st.selected.size} 个文件 (${fmtBytes(selBytes)})`;
+      ? `{{.selectedFoldersToZip}}`
+      : `{{.filesSelected}}`;
   } else {
-    selEl.textContent = "未选择";
+    selEl.textContent = "{{.noneSelected}}";
   }
   updateCenterButtons();
 }
@@ -1050,7 +1076,7 @@ async function loadDir(side, path = "") {
       }
     }
   } catch (e) {
-    st.error = "加载失败: " + e.message;
+    st.error = "{{.loadFailed}}" + e.message;
   } finally {
     st.loading = false;
     renderPane(side);
@@ -1060,7 +1086,7 @@ async function loadDir(side, path = "") {
 async function startUpload(paths) {
   if (!paths.length) return;
   if (!state.remote.path || state.remote.path === "/") {
-    showToast("请先在右侧进入具体的远端文件夹");
+    showToast("{{.openARemoteFolderOn}}");
     return;
   }
   try {
@@ -1069,19 +1095,19 @@ async function startUpload(paths) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ local_paths: paths, remote_dir: state.remote.path }),
     });
-    showToast(`已加入上传队列 (${res.queued} 个文件)`);
+    showToast(`{{.uploadsQueued}}`);
     state.local.selected.clear();
     renderPane("local");
     pollTransfers();
   } catch (e) {
-    showToast("上传请求失败: " + e.message);
+    showToast("{{.uploadRequestFailed}}" + e.message);
   }
 }
 
 async function startDownload(entries) {
   if (!entries.length) return;
   if (!state.local.path || state.local.path === "/") {
-    showToast("请先在左侧进入具体的本机文件夹");
+    showToast("{{.openALocalFolderOn}}");
     return;
   }
   try {
@@ -1093,12 +1119,12 @@ async function startDownload(entries) {
         local_dir: state.local.path,
       }),
     });
-    showToast(`已加入下载队列 (${res.queued} 个文件)`);
+    showToast(`{{.downloadsQueued}}`);
     state.remote.selected.clear();
     renderPane("remote");
     pollTransfers();
   } catch (e) {
-    showToast("下载请求失败: " + e.message);
+    showToast("{{.downloadRequestFailed}}" + e.message);
   }
 }
 
@@ -1106,11 +1132,11 @@ let mkdirTargetSide = null;
 function openMkdirModal(side) {
   const dir = state[side].path;
   if (!dir || dir === "/") {
-    showToast("请先进入具体目录后再新建文件夹");
+    showToast("{{.openADirectoryBeforeCreating}}");
     return;
   }
   mkdirTargetSide = side;
-  document.getElementById("mkdirTitle").textContent = side === "local" ? "在本机新建文件夹" : "在远端新建文件夹";
+  document.getElementById("mkdirTitle").textContent = side === "local" ? "{{.newLocalFolder}}" : "{{.newRemoteFolderLabel}}";
   const inp = document.getElementById("mkdirInput");
   inp.value = "";
   document.getElementById("mkdirModal").classList.add("show");
@@ -1134,13 +1160,13 @@ async function submitMkdirModal() {
       body: JSON.stringify({ dir, name }),
     });
     if (res.ok) {
-      showToast("文件夹已创建");
+      showToast("{{.folderCreated}}");
       loadDir(side, dir);
     } else {
-      showToast("创建失败: " + (res.error || "未知错误"));
+      showToast("{{.creationFailed}}" + (res.error || "{{.unknownError}}"));
     }
   } catch (e) {
-    showToast("创建失败: " + e.message);
+    showToast("{{.creationFailed}}" + e.message);
   }
 }
 document.getElementById("mkdirCancel").onclick = closeMkdirModal;
@@ -1155,7 +1181,7 @@ function createFolder(side) { openMkdirModal(side); }
 let renameCtx = null;
 function openRenameModal(side, entry) {
   renameCtx = { side, entry };
-  document.getElementById("renameTitle").textContent = (side === "local" ? "重命名本机" : "重命名远端") + (entry.is_dir ? "文件夹" : "文件");
+  document.getElementById("renameTitle").textContent = side === "local" ? (entry.is_dir ? "{{.renameLocalFolder}}" : "{{.renameLocalFile}}") : (entry.is_dir ? "{{.renameRemoteFolder}}" : "{{.renameRemoteFile}}");
   const inp = document.getElementById("renameInput");
   inp.value = entry.name;
   document.getElementById("renameModal").classList.add("show");
@@ -1178,13 +1204,13 @@ async function submitRenameModal() {
       body: JSON.stringify({ path: entry.path, new_name: newName }),
     });
     if (res.ok) {
-      showToast("已重命名");
+      showToast("{{.renamed}}");
       loadDir(side, state[side].path);
     } else {
-      showToast("重命名失败: " + (res.error || "未知错误"));
+      showToast("{{.renameFailed}}" + (res.error || "{{.unknownError}}"));
     }
   } catch (e) {
-    showToast("重命名失败: " + e.message);
+    showToast("{{.renameFailed}}" + e.message);
   }
 }
 document.getElementById("renameCancel").onclick = closeRenameModal;
@@ -1198,8 +1224,8 @@ document.getElementById("renameInput").addEventListener("keydown", (e) => {
 let deleteCtx = null;
 function openDeleteModal(side, entry) {
   deleteCtx = { side, entry };
-  document.getElementById("deleteTitle").textContent = (side === "local" ? "删除本机" : "删除远端") + (entry.is_dir ? "文件夹" : "文件");
-  document.getElementById("deleteDesc").textContent = `确定要永久删除 “${entry.name}” 吗？${entry.is_dir ? "该文件夹内的所有内容也会被一并删除，" : ""}此操作无法撤销。`;
+  document.getElementById("deleteTitle").textContent = side === "local" ? (entry.is_dir ? "{{.deleteLocalFolder}}" : "{{.deleteLocalFile}}") : (entry.is_dir ? "{{.deleteRemoteFolder}}" : "{{.deleteRemoteFile}}");
+  document.getElementById("deleteDesc").textContent = entry.is_dir ? `{{.deleteFolderWarning}}` : `{{.deleteFileWarning}}`;
   document.getElementById("deleteModal").classList.add("show");
 }
 function closeDeleteModal() {
@@ -1217,13 +1243,13 @@ async function submitDeleteModal() {
       body: JSON.stringify({ path: entry.path }),
     });
     if (res.ok) {
-      showToast("已删除");
+      showToast("{{.deleted}}");
       loadDir(side, state[side].path);
     } else {
-      showToast("删除失败: " + (res.error || "未知错误"));
+      showToast("{{.deleteFailed}}" + (res.error || "{{.unknownError}}"));
     }
   } catch (e) {
-    showToast("删除失败: " + e.message);
+    showToast("{{.deleteFailed}}" + e.message);
   }
 }
 document.getElementById("deleteCancel").onclick = closeDeleteModal;
@@ -1245,10 +1271,10 @@ function renderTransfers() {
   const title = document.getElementById("queueTitle");
   const tasks = state.tasks || [];
   const active = tasks.filter(t => t.status === "running" || t.status === "queued").length;
-  title.textContent = active > 0 ? `传输队列 (${tasks.length} · ${active} 进行中)` : `传输队列 (${tasks.length})`;
+  title.textContent = active > 0 ? `{{.transfersActive}}` : `{{.transfers}}`;
 
   if (tasks.length === 0) {
-    body.innerHTML = `<div class="empty" style="padding:26px;">暂无传输任务</div>`;
+    body.innerHTML = `<div class="empty" style="padding:26px;">{{.noTransfers}}</div>`;
     return;
   }
   const frag = document.createDocumentFragment();
@@ -1260,16 +1286,16 @@ function renderTransfers() {
     let rightHtml = "";
     if (t.status === "done") {
       if (!isUp && t.dest_path) {
-        rightHtml = `<button class="link-btn" data-reveal="${escapeHtml(t.dest_path)}">打开位置</button>`;
+        rightHtml = `<button class="link-btn" data-reveal="${escapeHtml(t.dest_path)}">{{.showInFolder}}</button>`;
       } else {
-        rightHtml = `<span class="status-done">已完成</span>`;
+        rightHtml = `<span class="status-done">{{.done}}</span>`;
       }
     } else if (t.status === "error") {
-      rightHtml = `<span class="status-err" title="${escapeHtml(t.error || "")}">失败</span>`;
+      rightHtml = `<span class="status-err" title="${escapeHtml(t.error || "")}">{{.failed}}</span>`;
     } else if (t.status === "canceled") {
-      rightHtml = `<span class="status-wait">已取消</span>`;
+      rightHtml = `<span class="status-wait">{{.cancelled}}</span>`;
     } else if (t.status === "queued" || t.status === "running") {
-      rightHtml = `<button class="link-btn" style="color:var(--danger)" data-cancel="${escapeHtml(t.id)}">取消</button>`;
+      rightHtml = `<button class="link-btn" style="color:var(--danger)" data-cancel="${escapeHtml(t.id)}">{{.cancel}}</button>`;
     }
 
     const speedText = t.status === "running" && t.speed_bps > 0
@@ -1277,8 +1303,8 @@ function renderTransfers() {
       : (t.size > 0 ? fmtBytes(t.size) : "—");
 
     row.innerHTML = `
-      <div><span class="dir-pill ${isUp ? "up" : "down"}">${isUp ? "上传" : "下载"}</span></div>
-      <div class="task-name" title="${escapeHtml(t.error ? t.name + " (" + t.error + ")" : t.name)}">${escapeHtml(t.name)}</div>
+      <div><span class="dir-pill ${isUp ? "up" : "down"}">${isUp ? "{{.upload}}" : "{{.download}}"}</span></div>
+      <div class="task-name">${escapeHtml(t.name)}</div>
       <div class="bar-wrap">
         <div class="bar-bg"><div class="${fillCls}" style="width:${Math.min(100, Math.max(0, t.pct || 0))}%"></div></div>
         <span class="task-pct">${t.pct || 0}%</span>
@@ -1286,6 +1312,11 @@ function renderTransfers() {
       <div class="task-speed">${speedText}</div>
       <div class="task-act">${rightHtml}</div>
     `;
+    if (t.error) {
+      const label = row.querySelector(".task-name");
+      label.dataset.error = "true";
+      label.title = t.name + " (" + t.error + ")";
+    }
     const btn = row.querySelector("[data-reveal]");
     if (btn) btn.onclick = () => revealPath(btn.getAttribute("data-reveal"));
     const cancelBtn = row.querySelector("[data-cancel]");
@@ -1372,7 +1403,7 @@ document.getElementById("btnClearQueue").onclick = async () => {
 
 async function uploadDroppedOSFiles(fileList) {
   if (!state.remote.path || state.remote.path === "/") {
-    showToast("请先在右侧进入具体的远端文件夹后再拖入文件");
+    showToast("{{.openARemoteFolderOnLabel}}");
     return;
   }
   let queued = 0;
@@ -1390,13 +1421,13 @@ async function uploadDroppedOSFiles(fileList) {
       });
       const data = await res.json();
       if (data.ok) queued++;
-      else showToast(`拖入上传失败 (${file.name}): ` + (data.error || ""));
+      else showToast(`{{.uploadFailed}}` + (data.error || ""));
     } catch (e) {
-      showToast(`拖入上传失败 (${file.name}): ` + e.message);
+      showToast(`{{.uploadFailed}}` + e.message);
     }
   }
   if (queued > 0) {
-    showToast(`已将 ${queued} 个拖入文件加入上传队列`);
+    showToast(`{{.droppedFilesQueued}}`);
     pollTransfers();
   }
 }

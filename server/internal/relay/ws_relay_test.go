@@ -132,3 +132,64 @@ func TestRelayMediaByteBudget(t *testing.T) {
 		t.Fatal("rejected frame leaked reservation")
 	}
 }
+
+func TestOrderedToolRelay(t *testing.T) {
+	sender := &relayPeer{doneCh: make(chan struct{})}
+	peer := &relayPeer{doneCh: make(chan struct{}), bulkCh: make(chan relayMsg, 1)}
+	large := append([]byte{3}, bytes.Repeat([]byte{1}, 32768)...)
+	small := []byte{3, 2}
+	if !peer.enqueueOrdered(websocket.BinaryMessage, large, sender) {
+		t.Fatal("first packet")
+	}
+	sent := make(chan bool, 1)
+	go func() { sent <- peer.enqueueOrdered(websocket.BinaryMessage, small, sender) }()
+	select {
+	case <-sent:
+		t.Fatal("full queue did not apply backpressure")
+	case <-time.After(20 * time.Millisecond):
+	}
+	if !bytes.Equal((<-peer.bulkCh).data, large) || !<-sent || !bytes.Equal((<-peer.bulkCh).data, small) {
+		t.Fatal("lost or reordered packet")
+	}
+}
+
+func TestDesktopFileFIFO(t *testing.T) {
+	sender := &relayPeer{doneCh: make(chan struct{})}
+	p := &relayPeer{doneCh: make(chan struct{}), bulkCh: make(chan relayMsg, 1), hiCh: make(chan relayMsg, 1)}
+	for _, packet := range [][]byte{
+		[]byte("\x03" + `{"type":"fs.file.start"}`),
+		append([]byte{3, 2}, bytes.Repeat([]byte{0}, 32768)...),
+		{3, 2, 1, 65, 0, 0, 0, 1, 0},
+		{3, 1, 1, 65, 0, 0, 0, 1, 0},
+		[]byte("\x03" + `{"data":"YQ==","type":"file.chunk"}`),
+	} {
+		if !p.enqueue(websocket.BinaryMessage, packet, sender) || len(p.bulkCh) != 1 || !bytes.Equal((<-p.bulkCh).data, packet) {
+			t.Fatal("file packet out of order")
+		}
+		p.queued.Add(-int64(len(packet)))
+	}
+	p.queued.Store(wsRelayMaxQueued)
+	done := make(chan bool, 1)
+	go func() { done <- p.enqueue(websocket.BinaryMessage, []byte{3, 2}, sender) }()
+	select {
+	case <-done:
+		t.Fatal("did not wait for byte budget")
+	case <-time.After(20 * time.Millisecond):
+	}
+	p.queued.Add(-wsRelayMaxQueued)
+	select {
+	case ok := <-done:
+		if !ok || p.queued.Load() != 2 {
+			t.Fatal("bad reservation")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("stalled after capacity freed")
+	}
+	if !p.enqueue(websocket.BinaryMessage, []byte{4, 0}, sender) || len(p.hiCh) != 1 {
+		t.Fatal("input queued behind file")
+	}
+	close(sender.doneCh)
+	if p.enqueue(websocket.BinaryMessage, []byte{3, 2}, sender) || p.queued.Load() != 4 {
+		t.Fatal("sender cancellation leaked capacity")
+	}
+}

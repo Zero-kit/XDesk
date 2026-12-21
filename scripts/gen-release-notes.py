@@ -2,9 +2,14 @@
 """Generate GitHub Release notes for a given git tag from commit history."""
 
 import argparse
+import json
+from pathlib import Path
 import re
 import subprocess
 import sys
+
+
+DEFAULT_REPO = json.loads((Path(__file__).resolve().parents[1] / "config/release.json").read_text(encoding="utf-8"))["githubRepo"]
 
 
 def git(*args: str) -> str:
@@ -37,7 +42,7 @@ def clean_release_subject(subject: str) -> str:
 
 
 def build_notes(tag: str, repo: str) -> str:
-    owner = repo.split("/")[0].lower() if "/" in repo else "zero-kit"
+    owner = repo.split("/")[0].lower() if "/" in repo else DEFAULT_REPO.split("/")[0].lower()
     prev_tag = find_prev_tag(tag)
 
     tag_subject = git("log", "-1", "--format=%s", tag)
@@ -101,6 +106,7 @@ def build_notes(tag: str, repo: str) -> str:
             "- **Windows**: `*-setup.exe` / `*.msi`",
             "- **macOS (Apple Silicon)**: `*.dmg`",
             "- **Linux**: `*.deb` / `*.AppImage`",
+            "- **Android**: `XDesk-android-*.apk`",
             "- **服务端二进制**: `xdesk-server-*`（校验文件见 `SHA256SUMS.txt`）",
             "",
         ]
@@ -110,8 +116,8 @@ def build_notes(tag: str, repo: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--tag", required=True, help="Target git tag (e.g. v0.4.1)")
-    parser.add_argument("--repo", default="Zero-kit/XDesk", help="GitHub owner/repo")
+    parser.add_argument("--tag", required=True, help="Target git tag (e.g. v1.2.3)")
+    parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub owner/repo")
     parser.add_argument("--output", default="", help="Output markdown file path (stdout if empty)")
     args = parser.parse_args()
 

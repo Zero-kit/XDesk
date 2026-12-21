@@ -8,6 +8,8 @@ import (
 // Track presentation independently of transport readiness. DDAgrab can be
 // silent indefinitely when the desktop is static (dup_frames=0).
 type videoWatch struct {
+	freezes                                uint64
+	frozen                                 time.Duration
 	mu                                     sync.Mutex
 	last                                   time.Time
 	stage                                  int
@@ -24,6 +26,7 @@ func (w *videoWatch) start(now time.Time) {
 func (w *videoWatch) reset() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.freezes, w.frozen = 0, 0
 	w.last = time.Time{}
 	w.stage = 0
 	w.presented = false
@@ -39,9 +42,19 @@ func (w *videoWatch) packet(now time.Time) {
 	}
 	w.pending = true
 }
+
+// Count presentation gaps >=250ms only after first display. On demand
+// capture, packet() starts the clock when fresh content actually arrives.
+func (w *videoWatch) stalled(now time.Time) bool {
+	return w.presented && (!w.demandOnly || w.pending) && now.Sub(w.last) >= 250*time.Millisecond
+}
 func (w *videoWatch) show(now time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.stalled(now) {
+		w.freezes++
+		w.frozen += now.Sub(w.last)
+	}
 	clear := !w.presented || w.stage != 0
 	w.last = now
 	w.stage = 0
@@ -83,10 +96,10 @@ func (s *Session) watchVideo(now time.Time) {
 		s.RequestKeyframe()
 	case 2:
 		if s.cb.OnStatus != nil {
-			s.cb.OnStatus("画面停滞，正在恢复采集…")
+			s.cb.OnStatus(Localized("画面停滞，正在恢复采集…", "Video stalled. Restarting capture…"))
 		}
 		s.sendControlPacket(map[string]any{"type": "capture.restart"})
 	case 3:
-		s.reconnectAttempt(a, "未收到可显示的视频帧，正在重新连接…")
+		s.reconnectAttempt(a, Localized("未收到可显示的视频帧，正在重新连接…", "No video frames received. Reconnecting…"))
 	}
 }

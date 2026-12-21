@@ -8,10 +8,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"xdesk/server/internal/messages"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/pion/interceptor/pkg/cc"
 	"github.com/pion/interceptor/pkg/gcc"
 	"github.com/pion/rtcp"
+	"github.com/pion/transport/v3/stdnet"
 	"github.com/pion/webrtc/v4"
 	"github.com/quic-go/quic-go"
 )
@@ -49,6 +52,11 @@ func sendLatestBitrate(ch chan int, kbps int) {
 
 func (a *Agent) pushHotBitrate(ps *peerSession, kbps int) {
 	ps.capLock.Lock()
+	// A route or preference change may have superseded this feedback.
+	if ps.abr != nil && kbps != ps.abr.Current() {
+		ps.capLock.Unlock()
+		return
+	}
 	if ps.bitrateCh == nil || ps.applied.FPS <= 0 || !supportsHotBitrate(ps.applied.Pipeline) {
 		ps.capLock.Unlock()
 		return
@@ -62,6 +70,43 @@ func (a *Agent) pushHotBitrate(ps *peerSession, kbps int) {
 	a.sendCaptureState(ps, applied)
 }
 
+// The viewer may request a direct preset before ICE selects a relay.
+func (ps *peerSession) routeBitrate(quality string) int {
+	if cap := stream.RelayBitrateCap(quality); ps.usingTURN && cap > 0 {
+		return min(ps.requestedKbps, cap)
+	}
+	return ps.requestedKbps
+}
+
+func (a *Agent) selectedPairChanged(ps *peerSession, pair *webrtc.ICECandidatePair) {
+	if pair == nil || pair.Local == nil || pair.Remote == nil {
+		return
+	}
+	relay := pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay
+	ps.capLock.Lock()
+	ps.usingTURN = relay
+	target := ps.routeBitrate(ps.targetQuality)
+	if target <= 0 || target == ps.targetBitrateKbps {
+		ps.capLock.Unlock()
+		return
+	}
+	ps.targetBitrateKbps = target
+	ps.abr.SetCeiling(target)
+	if ps.bitrateCh != nil && ps.applied.FPS > 0 && supportsHotBitrate(ps.applied.Pipeline) {
+		ps.applied.Bitrate = target
+		sendLatestBitrate(ps.bitrateCh, target)
+		state := ps.applied
+		ps.capLock.Unlock()
+		a.sendCaptureState(ps, state)
+		return
+	}
+	running := ps.capDone != nil
+	ps.capLock.Unlock()
+	if running {
+		go a.startCapture(ps, false)
+	}
+}
+
 func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	rootCtx := slot.ctx
 	var offer webrtc.SessionDescription
@@ -71,7 +116,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	}
 	offerHasH265 := strings.Contains(strings.ToUpper(offer.SDP), "H265/90000")
 
-	a.ensureFreshICE(rootCtx)
+	a.ice.ensureFresh(rootCtx, a.cfg.ServerURL, a.token)
 
 	me := &webrtc.MediaEngine{}
 	_ = me.RegisterDefaultCodecs()
@@ -105,14 +150,22 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		_ = webrtc.ConfigureTWCCHeaderExtensionSender(me, ir)
 	}
 	_ = webrtc.RegisterDefaultInterceptors(me, ir)
-	api := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithInterceptorRegistry(ir))
-	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: a.getICEServers()})
+	network, err := stdnet.NewNet()
 	if err != nil {
+		log.Printf("[rtc] enumerate network interfaces: %v", err)
+		return
+	}
+	sessCtx, cancel := context.WithCancel(rootCtx)
+	var settings webrtc.SettingEngine
+	settings.SetNet(sessionNet{Net: network, ctx: sessCtx})
+	api := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithInterceptorRegistry(ir), webrtc.WithSettingEngine(settings))
+	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: a.ice.snapshot()})
+	if err != nil {
+		cancel()
 		log.Printf("[rtc] NewPeerConnection error: %v", err)
 		return
 	}
 
-	sessCtx, cancel := context.WithCancel(rootCtx)
 	videoTrack, err := newRTCWriter(sessCtx, false, offerHasH265)
 	if err != nil {
 		cancel()
@@ -140,6 +193,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	}
 
 	ps := &peerSession{
+		recoveryID:         env.SessionID,
 		audioChange:        make(chan struct{}, 1),
 		captureAudioChange: make(chan struct{}, 1),
 		pc:                 pc,
@@ -148,6 +202,12 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		audioTrack:         audioTrack,
 		rootCtx:            sessCtx,
 		abr:                newHostABR(a.cfg.BitrateKbps),
+	}
+
+	if dtls := rtpSender.Transport(); dtls != nil && dtls.ICETransport() != nil {
+		dtls.ICETransport().OnSelectedCandidatePairChange(func(pair *webrtc.ICECandidatePair) {
+			a.selectedPairChanged(ps, pair)
+		})
 	}
 
 	startedAt := time.Now()
@@ -201,6 +261,11 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	}()
 
 	videoTrack.sent = &ps.videoSent
+	go videoTrack.paceLoop(ps, func() {
+		if next, ok := ps.abr.OnCongestionDrop(time.Now()); ok {
+			a.pushHotBitrate(ps, next)
+		}
+	})
 	if !a.attachPeer(slot, ps) {
 		return
 	}
@@ -225,12 +290,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		log.Printf("[rtc] peer=%s state=%s", env.From, state.String())
 		if state == webrtc.PeerConnectionStateConnected {
 			a.muteFor(slot)
-			ps.capLock.Lock()
-			id, started := ps.activeDisplayID, ps.capDone != nil
-			ps.capLock.Unlock()
-			if !started {
-				a.switchDisplay(ps, id)
-			}
+			a.startCapture(ps, true)
 			if audioTrack != nil {
 				ps.audioOnce.Do(func() { go ps.runAudio(sessCtx) })
 			}
@@ -303,6 +363,15 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	rootCtx := slot.ctx
 
+	var req struct {
+		Mode string `json:"mode"`
+	}
+	if len(env.Payload) > 0 {
+		_ = json.Unmarshal(env.Payload, &req)
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	headless := mode == "files" || mode == "terminal" || mode == "workspace"
+
 	wsBase := strings.Replace(a.cfg.ServerURL, "https://", "wss://", 1)
 	wsBase = strings.Replace(wsBase, "http://", "ws://", 1)
 	relayURL := fmt.Sprintf(
@@ -319,37 +388,61 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	}
 
 	sessCtx, cancel := context.WithCancel(rootCtx)
-	ctrlCh := make(chan []byte, 64)
-	mediaCh := make(chan []byte, 8)
-	now := time.Now()
+	ctrlCh := make(chan []byte, 128)
+	var mediaCh chan relayFrame
+	var videoTrack, audioTrack SampleWriter
+	var abr *hostABR
+	if !headless {
+		mediaCh = make(chan relayFrame, 8)
+		now := time.Now()
+		videoTrack = &wsSampleWriter{ctx: sessCtx, ch: mediaCh, frameType: 0x01, startTime: now}
+		audioTrack = &wsSampleWriter{ctx: sessCtx, ch: mediaCh, frameType: 0x02, startTime: now}
+		abr = newHostABR(a.cfg.BitrateKbps)
+	}
 	ps := &peerSession{
+		recoveryID:         env.SessionID,
 		audioChange:        make(chan struct{}, 1),
 		captureAudioChange: make(chan struct{}, 1),
 		cancel:             cancel,
 		rootCtx:            sessCtx,
 		relayWS:            conn,
 		relayCtrlCh:        ctrlCh,
-		relayMediaCh:       mediaCh,
-		videoTrack:         &wsSampleWriter{ctx: sessCtx, ch: mediaCh, frameType: 0x01, startTime: now},
-		audioTrack:         &wsSampleWriter{ctx: sessCtx, ch: mediaCh, frameType: 0x02, startTime: now},
-		abr:                newHostABR(a.cfg.BitrateKbps),
+		videoTrack:         videoTrack,
+		audioTrack:         audioTrack,
+		abr:                abr,
+		headless:           headless,
+		toolMode:           mode,
+		toolSessionID:      env.SessionID,
 	}
 
-	ps.videoTrack.(*wsSampleWriter).refresh = ps.requestKeyframe
+	if wsWriter, ok := ps.videoTrack.(*wsSampleWriter); ok {
+		wsWriter.refresh = ps.requestKeyframe
+		wsWriter.keys = &ps.keysGenerated
+	}
 	if !a.attachPeer(slot, ps) {
 		return
 	}
 
-	log.Printf("[ws-relay] host connected peer=%s session=%s", env.From, env.SessionID)
+	log.Printf("[ws-relay] host connected peer=%s session=%s mode=%s", env.From, env.SessionID, mode)
+
+	if reason := a.toolDenied(mode); reason != "" {
+		a.auditTool(ps, mode+".denied")
+		b, _ := messages.Marshal(map[string]any{"type": "session.denied", "error": reason})
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if conn.WriteMessage(websocket.BinaryMessage, append([]byte{3}, b...)) == nil {
+			// Give the controller time to consume the denial before the relay closes both sockets.
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			_, _, _ = conn.ReadMessage()
+		}
+		a.retirePeer(slot)
+		return
+	}
 
 	go func() {
 		writeBin := func(msg []byte) bool {
 			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			ok := conn.WriteMessage(websocket.BinaryMessage, msg) == nil
-			if ok && len(msg) > 6 && msg[0] == 1 {
-				ps.videoSent.Add(1)
-			}
-			return ok
+			return conn.WriteMessage(websocket.BinaryMessage, msg) == nil
+
 		}
 		for {
 			// Prioritize control/cursor messages over media frames.
@@ -370,22 +463,32 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 					a.retirePeer(slot)
 					return
 				}
-			case msg := <-mediaCh:
-				if !writeBin(msg) {
+			case frame := <-mediaCh:
+				if !writeBin(frame.data) {
 					a.retirePeer(slot)
 					return
 				}
+				frame.sent(ps)
 			}
 		}
 	}()
 
-	a.muteFor(slot)
-	a.switchDisplay(ps, 0)
-	if ps.audioTrack != nil {
-		ps.audioOnce.Do(func() { go ps.runAudio(sessCtx) })
+	if headless {
+		readyMsg, _ := json.Marshal(map[string]any{
+			"type": "session.ready",
+			"mode": mode,
+			"os":   runtime.GOOS,
+		})
+		a.sendCtrlJSON(ps, readyMsg)
+	} else {
+		a.muteFor(slot)
+		a.startCapture(ps, true)
+		if ps.audioTrack != nil {
+			ps.audioOnce.Do(func() { go ps.runAudio(sessCtx) })
+		}
+		go a.runSmartMouseLoop(sessCtx, ps)
+		go a.runClipboardSyncLoop(sessCtx, ps)
 	}
-	go a.runSmartMouseLoop(sessCtx, ps)
-	go a.runClipboardSyncLoop(sessCtx, ps)
 
 	for {
 		_, data, err := stream.ReadWS(conn)
@@ -398,7 +501,9 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		}
 		switch data[0] {
 		case 0x04:
-			ps.handleInputPacket(data[1:])
+			if !headless {
+				ps.handleInputPacket(data[1:])
+			}
 		case 0x03:
 			a.handleControlPacket(ps, data[1:])
 		}
@@ -433,9 +538,9 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 
-	a.ensureFreshICE(rootCtx)
+	a.ice.ensureFresh(rootCtx, a.cfg.ServerURL, a.token)
 	var stunURLs []string
-	for _, srv := range a.getICEServers() {
+	for _, srv := range a.ice.snapshot() {
 		for _, u := range srv.URLs {
 			if strings.HasPrefix(strings.ToLower(u), "stun:") {
 				stunURLs = append(stunURLs, u)
@@ -481,12 +586,13 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 
 	sessCtx, cancel := context.WithCancel(rootCtx)
 	ps := &peerSession{
+		recoveryID:         env.SessionID,
 		audioChange:        make(chan struct{}, 1),
 		captureAudioChange: make(chan struct{}, 1),
-		cancel:      cancel,
-		rootCtx:     sessCtx,
-		quicClose:   cleanup,
-		abr:         newHostABR(a.cfg.BitrateKbps),
+		cancel:             cancel,
+		rootCtx:            sessCtx,
+		quicClose:          cleanup,
+		abr:                newHostABR(a.cfg.BitrateKbps),
 	}
 
 	ps.audioMuted.Store(!req.Audio)
@@ -524,6 +630,9 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 	}
 
 	ps.quicConn = hc
+	if !baselineRecovery {
+		hc.SetKeyframeRetry(ps.requestKeyframe)
+	}
 	hc.SetOnCongestion(func(needIDR bool) {
 		if needIDR {
 			ps.requestKeyframe()
@@ -541,7 +650,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 			}
 		}
 	})
-	ps.videoTrack = &quicSampleWriter{hc: hc, sent: &ps.videoSent}
+	ps.videoTrack = &quicSampleWriter{hc: hc}
 	if req.Opus {
 		ps.audioTrack = quicAudioWriter{hc}
 	}
@@ -556,7 +665,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 	log.Printf("[quic] host connected peer=%s endpoints=%v", env.From, endpoints)
 	a.sendDisplayList(ps)
 	a.muteFor(slot)
-	a.switchDisplay(ps, 0)
+	a.startCapture(ps, true)
 	go a.runSmartMouseLoop(sessCtx, ps)
 	go a.runClipboardSyncLoop(sessCtx, ps)
 }

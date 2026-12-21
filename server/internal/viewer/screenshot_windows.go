@@ -5,6 +5,7 @@ package viewer
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/draw"
@@ -178,31 +179,31 @@ func readWinClipboardPNG() []byte {
 // and copies the screenshot to the Windows clipboard.
 func captureWinScreenshot(targetHwnd uintptr) (string, error) {
 	if targetHwnd == 0 {
-		return "", fmt.Errorf("窗口未就绪")
+		return "", errors.New(Localized("窗口未就绪", "Window not ready"))
 	}
 	var rc winRect
 	procGetClientRect.Call(targetHwnd, uintptr(unsafe.Pointer(&rc)))
 	w := int(rc.Right - rc.Left)
 	h := int(rc.Bottom - rc.Top)
 	if w <= 0 || h <= 0 {
-		return "", fmt.Errorf("画面尺寸无效")
+		return "", errors.New(Localized("画面尺寸无效", "Invalid frame size"))
 	}
 
 	hdcSrc, _, _ := procGetDC.Call(targetHwnd)
 	if hdcSrc == 0 {
-		return "", fmt.Errorf("获取窗口 DC 失败")
+		return "", errors.New(Localized("获取窗口 DC 失败", "Could not get window DC"))
 	}
 	defer procReleaseDC.Call(targetHwnd, hdcSrc)
 
 	hdcMem, _, _ := procCreateCompatibleDC.Call(hdcSrc)
 	if hdcMem == 0 {
-		return "", fmt.Errorf("创建内存 DC 失败")
+		return "", errors.New(Localized("创建内存 DC 失败", "Could not create memory DC"))
 	}
 	defer procDeleteDC.Call(hdcMem)
 
 	hBmp, _, _ := procCreateCompatibleBitmap.Call(hdcSrc, uintptr(w), uintptr(h))
 	if hBmp == 0 {
-		return "", fmt.Errorf("创建位图失败")
+		return "", errors.New(Localized("创建位图失败", "Could not create bitmap"))
 	}
 	defer procDeleteObject.Call(hBmp)
 
@@ -221,7 +222,7 @@ func captureWinScreenshot(targetHwnd uintptr) (string, error) {
 	buf := make([]byte, w*h*4)
 	r, _, _ := procGetDIBitsW.Call(hdcMem, hBmp, 0, uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&bih)), 0)
 	if r == 0 {
-		return "", fmt.Errorf("读取像素失败")
+		return "", errors.New(Localized("读取像素失败", "Could not read pixels"))
 	}
 
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))

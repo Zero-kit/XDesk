@@ -56,10 +56,10 @@ func newRelayPeer(conn *websocket.Conn, userID, authSessionID string) *relayPeer
 		conn:          conn,
 		userID:        userID,
 		authSessionID: authSessionID,
-		hiCh:    make(chan relayMsg, wsRelayHiQueueCap),
-		bulkCh:  make(chan relayMsg, wsRelayBulkQueueCap),
-		videoCh: make(chan relayMsg, wsRelayVideoQueueCap),
-		doneCh:  make(chan struct{}),
+		hiCh:          make(chan relayMsg, wsRelayHiQueueCap),
+		bulkCh:        make(chan relayMsg, wsRelayBulkQueueCap),
+		videoCh:       make(chan relayMsg, wsRelayVideoQueueCap),
+		doneCh:        make(chan struct{}),
 	}
 	go p.writeLoop()
 	return p
@@ -128,7 +128,13 @@ func (p *relayPeer) enqueue(msgType int, data []byte, sender *relayPeer) bool {
 		}
 	}
 
-	// Route large control payloads (file transfer chunks, clipboard images) to bulkCh
+	// Keep the file header, chunks and short tail in one FIFO. Input/audio
+	// still use the high-priority queue on a desktop connection.
+	if msgType == websocket.BinaryMessage && len(data) > 1 && data[0] == 3 && stream.IsFileControl(data[1:]) {
+		return p.enqueueOrdered(msgType, data, sender)
+	}
+
+	// Route other large control payloads (e.g. clipboard images) to bulkCh
 	// so they never starve or overflow hiCh used by interactive input and audio.
 	isBulk := msgType == websocket.BinaryMessage && len(data) >= wsRelayBulkThreshold && data[0] == 0x03
 	targetCh := p.hiCh
@@ -151,6 +157,40 @@ func (p *relayPeer) enqueue(msgType int, data []byte, sender *relayPeer) bool {
 		p.queued.Add(-n)
 		return false
 	}
+}
+
+// Tool sessions and desktop file transfers must preserve packet order.
+func (p *relayPeer) enqueueOrdered(msgType int, data []byte, sender *relayPeer) bool {
+	if msgType != websocket.BinaryMessage || len(data) == 0 || data[0] != 3 || len(data) > wsRelayCtrlReadMax {
+		return false
+	}
+	n := int64(len(data))
+	var senderDone <-chan struct{}
+	if sender != nil {
+		senderDone = sender.doneCh
+	}
+	deadline := time.After(10 * time.Second)
+	for p.queued.Add(n) > wsRelayMaxQueued {
+		p.queued.Add(-n)
+		select {
+		case <-senderDone:
+			return false
+		case <-p.doneCh:
+			return false
+		case <-deadline:
+			return false
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	select {
+	case p.bulkCh <- relayMsg{msgType: msgType, data: data}:
+		return true
+	case <-senderDone:
+	case <-p.doneCh:
+	case <-deadline:
+	}
+	p.queued.Add(-n)
+	return false
 }
 
 func (p *relayPeer) writeMsg(msg relayMsg) bool {
@@ -395,8 +435,15 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		if role == "controller" {
 			sender, peer = peer, sender
 		}
-		ok := sender == me && peer != nil && peer.enqueue(msgType, data, sender)
 		sess.mu.Unlock()
+		ok := sender == me && peer != nil
+		if ok {
+			if strings.HasPrefix(sessionID, "hl_") {
+				ok = peer.enqueueOrdered(msgType, data, sender)
+			} else {
+				ok = peer.enqueue(msgType, data, sender)
+			}
+		}
 		if !ok {
 			return
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -287,7 +288,7 @@ func TestDisplayTabsFollowHostConfirmation(t *testing.T) {
 	var tabs []DisplayTab
 	s := NewSession(Config{}, Callbacks{OnDisplays: func(next []DisplayTab) { tabs = next }})
 	s.handleControlText([]byte(`{"type":"displays.list","active_id":42,"displays":[{"id":42,"name":"A"},{"id":4294967294,"name":"B"}]}`))
-	if len(tabs) != 2 || tabs[0] != (DisplayTab{ID: 42, Name: "A", Active: true}) || tabs[1].ID != 4294967294 || tabs[1].Active {
+	if len(tabs) != 2 || !reflect.DeepEqual(tabs[0], DisplayTab{ID: 42, Name: "A", Active: true}) || tabs[1].ID != 4294967294 || tabs[1].Active {
 		t.Fatalf("initial tabs: %+v", tabs)
 	}
 	s.handleControlText([]byte(`{"type":"displays.list","active_id":4294967294,"displays":[{"id":4294967294,"name":"B"}]}`))

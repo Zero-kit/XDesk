@@ -35,6 +35,8 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		return
 	}
 	var pkt struct {
+		RefreshRate  int     `json:"refresh_rate"`
+		AddDisplay   bool    `json:"add_display"`
 		Width        int     `json:"width"`
 		Height       int     `json:"height"`
 		Hidden       *bool   `json:"hidden"`
@@ -249,7 +251,18 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	case "app.start":
 		a.launchApp(ps, pkt.ID)
 	case "display.extend":
-		a.requestExtension(ps, pkt.Width, pkt.Height)
+		a.requestExtensionMode(ps, pkt.Width, pkt.Height, pkt.RefreshRate, pkt.AddDisplay)
+	case "display.mode", "display.remove":
+		if ps.extending.CompareAndSwap(false, true) {
+			go func() {
+				defer ps.extending.Store(false)
+				if pkt.Type == "display.remove" {
+					a.removeExtension(ps, pkt.DisplayID)
+				} else {
+					a.configureExtension(ps, pkt.DisplayID, pkt.Width, pkt.Height, pkt.RefreshRate)
+				}
+			}()
+		}
 	case "display.select":
 		a.selectDisplay(ps, pkt.DisplayID)
 	case "capture.restart", "stream.visibility":

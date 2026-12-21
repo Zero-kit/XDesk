@@ -298,6 +298,9 @@ async fn open_stream_window(
     screen_index: Option<usize>,
     extend: Option<bool>,
     secondary: Option<bool>,
+    parent_hwnd: Option<usize>,
+    dock_token: Option<String>,
+    native_dock: Option<bool>,
 ) -> Result<bool, String> {
     let clean = window_device_id(&device_id);
     let suffix = if extend.unwrap_or(false) {
@@ -305,7 +308,18 @@ async fn open_stream_window(
     } else {
         display_id.map(|id| format!("-display-{id}")).unwrap_or_default()
     };
-    let label = format!("stream-{clean}{suffix}");
+    let docking_suffix = if parent_hwnd.is_some() {
+        "-native".to_string()
+    } else if let Some(id) = dock_token.as_deref() {
+        if id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            format!("-dock-{id}")
+        } else {
+            return Err("Invalid display docking identifier".into());
+        }
+    } else {
+        String::new()
+    };
+    let label = format!("stream-{clean}{suffix}{docking_suffix}");
     let monitor = screen_index.and_then(|i| app.available_monitors().ok()?.into_iter().nth(i));
     let place = |win: &tauri::WebviewWindow| {
         if let Some(m) = &monitor {
@@ -322,7 +336,7 @@ async fn open_stream_window(
     }
     let init_js = format!(
         "window.__XDESK_STREAM_OPTIONS__ = {}; window.__XDESK_STREAM_DEVICE_ID__ = {};",
-        serde_json::json!({"display":display_id,"extend":extend,"secondary":secondary}),
+        serde_json::json!({"display":display_id,"extend":extend,"secondary":secondary,"parentHwnd":parent_hwnd,"dockToken":dock_token,"nativeDock":native_dock}),
         serde_json::to_string(&device_id).unwrap_or_else(|_| "\"\"".to_string())
     );
     let builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
@@ -335,8 +349,76 @@ async fn open_stream_window(
     #[cfg(target_os = "windows")]
     let builder = builder.decorations(false);
     let win = builder.build().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if let (Some(hwnd), Some(display)) = (parent_hwnd, display_id) {
+        let owner_app = app.clone();
+        let owner_device = device_id.clone();
+        win.on_window_event(move |event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                let viewers = owner_app.state::<ViewerProcessMap>();
+                let _ = post_native_display(&viewers, &owner_device, display, hwnd, false, false);
+            }
+        });
+    }
     place(&win);
     Ok(true)
+}
+
+#[tauri::command]
+fn return_native_display(
+    window: tauri::WebviewWindow,
+    viewers: State<'_, ViewerProcessMap>,
+    device_id: String,
+    display_id: u32,
+    parent_hwnd: usize,
+    require_drop: bool,
+) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        let label = format!("stream-{}-display-{display_id}-native", window_device_id(&device_id));
+        if window.label() != label || parent_hwnd == 0 {
+            return Ok(false);
+        }
+        post_native_display(&viewers, &device_id, display_id, parent_hwnd, require_drop, true)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, viewers, device_id, display_id, parent_hwnd, require_drop);
+        Ok(false)
+    }
+}
+
+#[cfg(windows)]
+fn post_native_display(
+    viewers: &ViewerProcessMap,
+    device_id: &str,
+    display_id: u32,
+    parent_hwnd: usize,
+    require_drop: bool,
+    activate: bool,
+) -> Result<bool, String> {
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetCursorPos, GetWindowThreadProcessId, PostMessageW, WindowFromPoint, GA_ROOT,
+    };
+        let viewers = viewers.0.lock().map_err(|e| e.to_string())?;
+        let Some(viewer) = viewers.get(device_id) else { return Ok(false); };
+        let hwnd = HWND(parent_hwnd as *mut _);
+        unsafe {
+            let mut pid = 0;
+            if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 || pid != viewer.id() {
+                return Ok(false);
+            }
+            if require_drop {
+                let mut cursor = POINT::default();
+                GetCursorPos(&mut cursor).map_err(|e| e.to_string())?;
+                if GetAncestor(WindowFromPoint(cursor), GA_ROOT) != hwnd { return Ok(false); }
+            }
+            // Viewer WM_APP messages restore or unhide without selecting.
+            let message = if activate { 0x8005 } else { 0x8007 };
+            PostMessageW(hwnd, message, WPARAM(display_id as usize), LPARAM(0)).map_err(|e| e.to_string())?;
+        }
+        Ok(true)
 }
 
 #[tauri::command]
@@ -423,6 +505,11 @@ fn read_recent_viewer_log(max_lines: Option<usize>) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::{core::w, Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID};
+        let _ = SetCurrentProcessExplicitAppUserModelID(w!("io.xdesk.client"));
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             let silent = args
@@ -496,6 +583,7 @@ pub fn run() {
             get_device_info,
             open_native_viewer,
             open_stream_window,
+            return_native_display,
             tool_window::open_tool_window,
             close_current_window,
             window_minimize,

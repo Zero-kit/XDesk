@@ -102,24 +102,15 @@ func paintWinShadcnMenu(hwnd uintptr) {
 	cDanger := pal.MenuDangerFg
 	cDangerBg := pal.MenuDangerBg
 
-	bgBrush, _, _ := procCreateSolidBrush.Call(cBg)
-	procFillRect.Call(memDC, uintptr(unsafe.Pointer(&rc)), bgBrush)
-	procDeleteObject.Call(bgBrush)
-
-	// 1px outer border
-	borderPen, _, _ := procCreatePen.Call(0, 1, cBorder)
-	nullBrush, _, _ := procGetStockObject.Call(5)
-	oldP, _, _ := procSelectObject.Call(memDC, borderPen)
-	oldB, _, _ := procSelectObject.Call(memDC, nullBrush)
-	procRectangle.Call(memDC, 0, 0, uintptr(w), uintptr(h))
-	procSelectObject.Call(memDC, oldP)
-	procSelectObject.Call(memDC, oldB)
-	procDeleteObject.Call(borderPen)
+	if !beginWinChrome(memDC, rc, cBg) {
+		fillWinChromeRect(memDC, rc, cBg)
+	}
+	drawWinRoundBox(memDC, rc, sc(4), cBg, cBorder, true)
 
 	procSetBkMode.Call(memDC, 1) // TRANSPARENT
 	fontReg := makeWinFont(sc(12), 400, "Microsoft YaHei UI")
-	fontHdr := makeWinFont(sc(10), 600, "Microsoft YaHei UI")
-	fontHint := makeWinFont(sc(11), 400, "Consolas")
+	fontHdr := makeWinFont(sc(12), 700, "Microsoft YaHei UI")
+	fontHint := makeWinFont(sc(12), 400, "Consolas")
 	defer func() {
 		procDeleteObject.Call(fontReg)
 		procDeleteObject.Call(fontHdr)
@@ -140,9 +131,7 @@ func paintWinShadcnMenu(hwnd uintptr) {
 		if it.Separator {
 			sepY := (irc.Top + irc.Bottom) / 2
 			sepRC := winRect{Left: sc(1), Top: sepY, Right: w - sc(1), Bottom: sepY + 1}
-			sb, _, _ := procCreateSolidBrush.Call(cBorder)
-			procFillRect.Call(memDC, uintptr(unsafe.Pointer(&sepRC)), sb)
-			procDeleteObject.Call(sb)
+			fillWinChromeRect(memDC, sepRC, cBorder)
 			continue
 		}
 		if it.Header {
@@ -184,6 +173,9 @@ func paintWinShadcnMenu(hwnd uintptr) {
 		drawWinText(memDC, it.Label, lblRC, fg, dtSingleLine|dtVCenter|dtLeft|dtEndEllipsis|dtNoPrefix)
 	}
 
+	if !endWinChrome(memDC, hwnd) {
+		return
+	}
 	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, 0x00CC0020)
 }
 

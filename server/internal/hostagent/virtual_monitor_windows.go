@@ -20,9 +20,9 @@ type monitorSet map[string]bool
 
 // Only accept monitor interfaces belonging to children of the exact software
 // device. Driver names and DISPLAY numbers may be shared or recycled.
-func vddMonitors() (monitorSet, string) {
+func vddMonitors(instanceID string) (monitorSet, string) {
 	var node, child windows.DEVINST
-	instance := windows.StringToUTF16Ptr(vddInstance())
+	instance := windows.StringToUTF16Ptr(instanceID)
 	if r, _, _ := locateDevice.Call(uintptr(unsafe.Pointer(&node)), uintptr(unsafe.Pointer(instance)), 0); r != 0 {
 		return nil, fmt.Sprintf("locate=%d", r)
 	}

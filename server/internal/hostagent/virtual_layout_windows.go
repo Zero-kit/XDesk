@@ -31,7 +31,7 @@ type pathPlan struct {
 
 // A source can be routed to many targets. Prefer a positively identified
 // monitor and validate alternative unused sources for that same monitor.
-// Keep every active path, including clones and rotation, unchanged.
+// Preserve existing paths and move only an identified virtual clone leg.
 func extensionPaths(paths []ccdPath, sources, targets map[ccdEndpoint]bool, requireTarget bool) pathPlan {
 	var plan pathPlan
 	usedSources, usedTargets := map[ccdEndpoint]bool{}, map[ccdEndpoint]bool{}
@@ -122,6 +122,13 @@ func extensionPaths(paths []ccdPath, sources, targets map[ccdEndpoint]bool, requ
 		plan.candidates = append(preferred, alternate...)
 	}
 	return plan
+}
+
+// System projection can rebuild a simple physical-plus-virtual clone when
+// CCD has no independent source. Larger layouts require targeted changes.
+func canExtendClone(plan pathPlan, targets, monitors int) bool {
+	return plan.activeVDD && plan.reason == "matching target has no free source" &&
+		len(plan.active) == 1 && targets == 2 && monitors == 1
 }
 
 type vddActivation struct {

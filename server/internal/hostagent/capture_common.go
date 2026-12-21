@@ -101,15 +101,23 @@ type CodecAwareSampleWriter interface {
 }
 
 // DisplayInfo describes an active host monitor or virtual display.
+type DisplayMode struct {
+	Width       int `json:"width"`
+	Height      int `json:"height"`
+	RefreshRate int `json:"refresh_rate"`
+}
+
 type DisplayInfo struct {
-	NameEN      string `json:"name_en,omitempty"`
-	ID          uint32 `json:"id"`
-	Name        string `json:"name"`
-	Width       int    `json:"width"`
-	Height      int    `json:"height"`
-	RefreshRate int    `json:"refresh_rate"`
-	IsMain      bool   `json:"is_main"`
-	IsVirtual   bool   `json:"is_virtual"`
+	Modes       []DisplayMode `json:"modes,omitempty"`
+	NameEN      string        `json:"name_en,omitempty"`
+	ID          uint32        `json:"id"`
+	Name        string        `json:"name"`
+	Width       int           `json:"width"`
+	Height      int           `json:"height"`
+	RefreshRate int           `json:"refresh_rate"`
+	IsMain      bool          `json:"is_main"`
+	IsVirtual   bool          `json:"is_virtual"`
+	Managed     bool          `json:"managed,omitempty"`
 }
 
 // SplitAnnexB splits an Annex-B H.264 byte buffer into individual NALUs (without start codes).

@@ -13,7 +13,7 @@ var (
 	applyConfig       = user32.NewProc("SetDisplayConfig")
 )
 
-func matchesVDDSource(source ccdEndpoint, name string) bool {
+func matchesVDDSource(source ccdEndpoint, name, instance string) bool {
 	var info struct {
 		Kind, Size uint32
 		Source     ccdEndpoint
@@ -25,12 +25,12 @@ func matchesVDDSource(source ccdEndpoint, name string) bool {
 		return strings.EqualFold(syscall.UTF16ToString(info.Name[:]), name)
 	}
 	// A detached source need not have a GDI name yet.
-	return ownedAdapterLUID(source.Adapter)
+	return strings.EqualFold(adapterInstanceFromLUID(source.Adapter), instance)
 }
 
 // handled means CCD already owns the activation attempt. The GDI fallback
 // must not try to attach a detached name for a target routed elsewhere.
-func enableVDDPath(name string) (applied, handled bool) {
+func enableVDDPath(name, instance string, triedExtend *bool) (applied, handled bool) {
 	const allPaths = 1 // QDC_ALL_PATHS
 	var count, n uint32
 	status, _, _ := configBufferSizes.Call(allPaths, uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&n)))
@@ -44,7 +44,7 @@ func enableVDDPath(name string) (applied, handled bool) {
 		log.Printf("[display] QueryDisplayConfig status=%d", status)
 		return false, false
 	}
-	monitors, detail := vddMonitors()
+	monitors, detail := vddMonitors(instance)
 	sources, targets := map[ccdEndpoint]bool{}, map[ccdEndpoint]bool{}
 	named := 0
 	for _, p := range paths[:count] {
@@ -52,7 +52,7 @@ func enableVDDPath(name string) (applied, handled bool) {
 			continue
 		}
 		if _, ok := sources[p.Source]; !ok {
-			sources[p.Source] = matchesVDDSource(p.Source, name)
+			sources[p.Source] = matchesVDDSource(p.Source, name, instance)
 		}
 		if _, ok := targets[p.Target]; !ok {
 			path := targetMonitor(p.Target)
@@ -64,6 +64,15 @@ func enableVDDPath(name string) (applied, handled bool) {
 	}
 	plan := extensionPaths(paths[:count], sources, targets, len(monitors) > 0)
 	if len(plan.candidates) == 0 {
+		if !*triedExtend && canExtendClone(plan, len(targets), len(monitors)) {
+			*triedExtend = true
+			// The user requested an extension. Only fall back to the system
+			// projection control when the current layout is a two-target clone.
+			const extend, apply = 0x4, 0x80
+			code, _, _ := applyConfig.Call(0, 0, 0, 0, extend|apply)
+			log.Printf("[display] Windows extend topology %s status=%d", name, code)
+			return code == 0, true
+		}
 		log.Printf("[display] %s: %s (%s monitors=%d paths=%d active=%d availableTargets=%d named=%d unused=%d matchedTargets=%d matchedSources=%d)", name, plan.reason, detail, len(monitors), count, len(plan.active), len(targets), named, plan.freeTargets, plan.matchedTargets, plan.matchedSources)
 		return false, plan.activeVDD
 	}

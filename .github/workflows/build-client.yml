@@ -112,7 +112,7 @@ jobs:
           npm ci
           npm run build
 
-      - name: Generate Windows icon & version resources (.syso)
+      - name: Generate Windows manifest, icon, and version resources (.syso)
         if: matrix.target == 'windows'
         shell: pwsh
         run: |
@@ -123,8 +123,7 @@ jobs:
             }
           }
           if (-not $windres) {
-            Write-Warning "windres not found; skipping Windows .syso icon/version resource generation"
-            exit 0
+            throw "windres is required to embed the Windows viewer DPI manifest"
           }
           $ver = (Get-Content "client/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
           $parts = $ver.Split('-')[0].Split('.')
@@ -162,8 +161,13 @@ jobs:
               "  END",
               "END"
             )
+            if ($t.orig -eq "xdesk-viewer.exe") {
+              $manifestPath = (Resolve-Path "server/cmd/xdesk-viewer/windows.manifest").Path.Replace('\', '/')
+              $rcLines += "1 24 ""$manifestPath"""
+            }
             Set-Content -Path $rcPath -Value ($rcLines -join "`r`n") -Encoding ASCII
             & $windres --target=pe-x86-64 -i $rcPath -o $sysoPath
+            if ($LASTEXITCODE -ne 0) { throw "windres failed for $($t.orig)" }
             Remove-Item $rcPath -Force
           }
 

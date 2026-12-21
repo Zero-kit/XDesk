@@ -162,6 +162,8 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
                 id: String,
                 name: String,
                 display_id: u32,
+                parent_hwnd: Option<usize>,
+                dock_token: Option<String>,
             }
             let Ok(req) = serde_json::from_slice::<DisplayWindow>(&body) else {
                 write_response(&mut stream, "400 Bad Request", "{}");
@@ -172,11 +174,23 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
                 return;
             }
             match tauri::async_runtime::block_on(crate::open_stream_window(
-                app.clone(), req.id, req.name, Some(req.display_id), None, None, Some(true),
+                app.clone(), req.id, req.name, Some(req.display_id), None, None, Some(true), req.parent_hwnd, req.dock_token, Some(true),
             )) {
                 Ok(_) => write_response(&mut stream, "200 OK", "{}"),
                 Err(_) => write_response(&mut stream, "500 Internal Server Error", "{}"),
             }
+        }
+        "/display-window-open" => {
+            use tauri::Manager;
+            #[derive(Deserialize)]
+            struct DockedDisplay { id: String, display_id: u32, dock_token: String }
+            let Ok(req) = serde_json::from_slice::<DockedDisplay>(&body) else {
+                write_response(&mut stream, "400 Bad Request", "{}");
+                return;
+            };
+            let label = format!("stream-{}-display-{}-dock-{}", crate::window_device_id(&req.id), req.display_id, req.dock_token);
+            let status = if app.get_webview_window(&label).is_some() { "200 OK" } else { "404 Not Found" };
+            write_response(&mut stream, status, "{}");
         }
         "/open-tool" => {
             #[derive(Deserialize)]

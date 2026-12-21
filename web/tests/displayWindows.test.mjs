@@ -26,3 +26,15 @@ test("stream windows accept the same device ID through web and desktop launchers
   window.__XDESK_STREAM_DEVICE_ID__ = "a/b";
   assert.equal(streamDeviceId(), "a/b");
 });
+
+
+test("closing detached views restores the tab only after its last window closes", async () => {
+  const { finishDisplayDetach } = await import("../src/lib/displayWindows.ts");
+  const pending = new Map([["first", 2], ["second", 2], ["other", 3]]);
+  assert.equal(finishDisplayDetach(pending, "first", 3), false);
+  assert.equal(pending.size, 3);
+  assert.equal(finishDisplayDetach(pending, "first", 2), false);
+  assert.equal(finishDisplayDetach(pending, "second", 2), true);
+  assert.equal(finishDisplayDetach(pending, "second", 2), false);
+  assert.deepEqual([...pending], [["other", 3]]);
+});

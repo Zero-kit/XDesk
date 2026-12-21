@@ -115,7 +115,7 @@ static NSCursor *xdeskInvisibleCursor(void) {
 }
 
 - (NSCursor *)effectiveVideoCursor {
-    return self.remoteCursorMode ? xdeskInvisibleCursor() : (self.remoteCursor ?: [NSCursor arrowCursor]);
+    return (self.remoteCursorMode || self.suppressVideoCursor) ? xdeskInvisibleCursor() : (self.remoteCursor ?: [NSCursor arrowCursor]);
 }
 
 - (void)resetCursorRects {

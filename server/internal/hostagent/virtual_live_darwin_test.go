@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -98,7 +99,10 @@ func TestMacVirtualDisplayLive(t *testing.T) {
 			t.Fatal(err)
 		}
 		crashLive(t)
-		waitLive(t, "original desktop restored", func() bool { ds, ok := displaySnapshot(); return ok && len(ds) == 1 && ds[0] == base[0] })
+		waitLive(t, "original desktop restored", func() bool {
+			ds, ok := displaySnapshot()
+			return ok && len(ds) == 1 && reflect.DeepEqual(ds[0], base[0])
+		})
 		return
 	}
 	if os.Getenv("XDESK_LIVE_CHILD") == "1" {

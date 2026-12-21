@@ -114,7 +114,7 @@ export function DropdownMenuSeparator() {
   return <div className="-mx-1 my-1 h-px bg-light-border dark:bg-dark-border" />;
 }
 
-export function WindowControls({ className = "" }: { className?: string }) {
+export function WindowControls({ className = "", onClose }: { className?: string; onClose?: () => void }) {
   const isWinDesktop =
     typeof navigator !== "undefined" &&
     /windows/i.test(navigator.userAgent) &&
@@ -144,7 +144,7 @@ export function WindowControls({ className = "" }: { className?: string }) {
       <button
         type="button"
         aria-label={tr("closeWindow")} data-tip={tr("closeWindow")}
-        onClick={() => void invokeTauri("window_close")}
+        onClick={onClose ?? (() => void invokeTauri("window_close"))}
         className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-error hover:text-white transition-colors"
       >
         <X className="w-3.5 h-3.5" />
@@ -186,7 +186,7 @@ export function Switch({
   );
 }
 
-export interface SegmentOption<T extends string | number> {
+interface SegmentOption<T extends string | number> {
   value: T;
   label: string;
   mono?: boolean;

@@ -4,13 +4,15 @@ import { ChevronDown, X } from "lucide-react";
 import { Button, Select } from "./ui";
 import type { Transfers } from "../lib/transfers";
 
-export function TransferTray({ queue: q }: { queue: Transfers }) {
+export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: boolean }) {
   const [mini, setMini] = useState(false);
   if (!q.tasks.length) return null;
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   return (
     <aside
-      className="fixed z-[100] bottom-4 right-4 w-80 max-w-[calc(100vw-2rem)] rounded-md border border-light-border dark:border-dark-border bg-light-surface/95 dark:bg-dark-surface/95 text-light-on-surface dark:text-dark-on-surface backdrop-blur-md shadow-lg p-2.5 text-xs cursor-auto"
+      className={docked
+        ? "shrink-0 border-t border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface p-2.5 text-xs"
+        : "fixed z-[100] bottom-4 right-4 w-80 max-w-[calc(100vw-2rem)] rounded-md border border-light-border dark:border-dark-border bg-light-surface/95 dark:bg-dark-surface/95 text-light-on-surface dark:text-dark-on-surface backdrop-blur-md shadow-lg p-2.5 text-xs cursor-auto"}
       onClick={stop}
       onMouseDown={stop}
       onMouseUp={stop}
@@ -50,7 +52,7 @@ export function TransferTray({ queue: q }: { queue: Transfers }) {
         </Button>
       </div>
       {!mini && (
-        <div className="mt-2 border-t border-light-border dark:border-dark-border max-h-[36vh] overflow-auto overscroll-contain">
+        <div className="mt-2 border-t border-light-border dark:border-dark-border max-h-[36vh] max-sm:max-h-[18vh] overflow-auto overscroll-contain">
           {q.tasks.map((t) => {
             const finished = q.finished(t);
             const progress = t.total > 0 ? Math.min(100, Math.round((t.bytes * 100) / t.total)) : undefined;
@@ -60,7 +62,7 @@ export function TransferTray({ queue: q }: { queue: Transfers }) {
                   <span className="truncate flex-1" data-tip={t.name} data-tip-truncate>
                     {"file" in t.source ? "↑" : "↓"} {t.name}
                   </span>
-                  <span className="shrink-0 text-light-muted-text dark:text-dark-muted-text">{tr(t.state)}</span>
+                  <span className="shrink-0 text-light-muted-text dark:text-dark-muted-text">{tr(t.state === "confirming" && "path" in t.source ? "saving" : t.state)}</span>
                   {!finished ? (
                     <Button variant="secondary" size="xs" onClick={() => q.cancel(t)}>
                       {tr("cancel")}
@@ -71,10 +73,7 @@ export function TransferTray({ queue: q }: { queue: Transfers }) {
                         <Button
                           size="xs"
                           variant="secondary"
-                          onClick={() => {
-                            q.remove(t);
-                            q.add([t.source]);
-                          }}
+                          onClick={() => q.retry(t)}
                         >
                           {tr("retry")}
                         </Button>

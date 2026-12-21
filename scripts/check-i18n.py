@@ -37,7 +37,7 @@ for path in (android / "java").rglob("*.kt"):
 
 viewer = root / "server/internal/viewer"
 for path in [*viewer.glob("*.m"), *viewer.glob("*.go"), root / "server/cmd/xdesk-viewer/main.go"]:
-    if path.name.endswith("_test.go") or path.name in ("locale.go", "file_manager_locale.go"):
+    if path.name.endswith("_test.go") or path.name == "locale.go":
         continue
     for number, line in enumerate(path.read_text().splitlines(), 1):
         if line.strip().startswith(("//", "*", "/*")):
@@ -79,7 +79,7 @@ for lang in ("en", "zh-Hans"):
             failures.append(f"Info.plist: default does not match English for {name}")
 
 
-for path in [viewer / "filemanager.html", root / "web/index.html", root / "web/src/index.css"]:
+for path in [root / "web/index.html", root / "web/src/index.css"]:
     if han.search(path.read_text()):
         failures.append(f"{path.name}: move user-facing Chinese to the translation catalog")
 

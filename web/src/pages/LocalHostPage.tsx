@@ -715,7 +715,7 @@ function LauncherSettings({
         </div>
       )}
       {path && (!valid || duplicate) && (
-        <p className="text-xs text-amber-600">{duplicate ? tr("alreadyAdded") : tr("checkThePathOrGameId")}</p>
+        <p className="text-xs text-warning-text dark:text-warning">{duplicate ? tr("alreadyAdded") : tr("checkThePathOrGameId")}</p>
       )}
     </section>
   );

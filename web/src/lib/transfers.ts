@@ -1,8 +1,14 @@
+import { sha256 } from "@noble/hashes/sha2";
+import { bytesToHex } from "@noble/hashes/utils";
 import { tr } from "../i18n/index.ts";
-import type { StreamControlPacket } from "./streamControl";
+import type { TransferPacket } from "./fileProtocol";
 import { MAX_TRANSFER_FILE_BYTES } from "./streamTransfer.ts";
 
-type Source = { file: File; dir?: string } | { path: string; name: string };
+export type UploadFile = Pick<File, "name" | "size"> & {
+  slice(start: number, end: number): { arrayBuffer(): Promise<ArrayBuffer> };
+};
+type SaveDownload = (data: Blob, signal: AbortSignal) => Promise<void>;
+type Source = { file: UploadFile; dir?: string } | { path: string; name: string; save?: SaveDownload };
 export type Task = {
   id: string;
   source: Source;
@@ -15,15 +21,15 @@ export type Task = {
 };
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const MiB = 1024 ** 2;
+const CHUNK = 32768;
+export const FILE_READ_BYTES = 12 * CHUNK;
 
 export class Transfers {
   tasks: Task[] = [];
   limit = 0;
   private autoLimit = 0;
   private get rate() {
-    return this.autoLimit && this.limit
-      ? Math.min(this.autoLimit, this.limit)
-      : this.autoLimit || this.limit;
+    return this.autoLimit && this.limit ? Math.min(this.autoLimit, this.limit) : this.autoLimit || this.limit;
   }
   setRate(value: number, automatic = false) {
     const before = this.rate;
@@ -42,6 +48,7 @@ export class Transfers {
     if (!automatic) this.changed();
   }
   clearFinished() {
+    this.partial = undefined;
     this.tasks = this.tasks.filter((t) => !this.finished(t));
     this.changed();
   }
@@ -50,8 +57,22 @@ export class Transfers {
   refresh = (_dir?: string) => {};
   changed = () => {};
   private current?: Task;
+  private saving?: AbortController;
   private parts = new Map<number, Uint8Array>();
   private count = 0;
+  private probe?: (offset: number) => void;
+  private digest?: string;
+  private resumed = 0;
+  // Retain only the latest interrupted download. Reuse requires the same
+  // task source, contiguous chunks and the same host checksum.
+  private partial?: { source: Source; digest: string; chunks: Uint8Array[] };
+
+  private rememberDownload() {
+    if (!this.current || !("path" in this.current.source) || !this.digest || this.parts.size === this.count) return;
+    const chunks: Uint8Array[] = [];
+    while (this.parts.has(chunks.length)) chunks.push(this.parts.get(chunks.length)!);
+    if (chunks.length) this.partial = { source: this.current.source, digest: this.digest, chunks };
+  }
   private started = 0;
   private last = 0;
   private timer?: ReturnType<typeof setTimeout>;
@@ -73,8 +94,12 @@ export class Transfers {
     this.next();
   }
   reset() {
+    this.rememberDownload();
     clearTimeout(this.timer);
     this.parts.clear();
+    this.probe?.(0);
+    this.saving?.abort();
+    this.saving = undefined;
     this.current = undefined;
     for (const t of this.tasks)
       if (!this.finished(t)) {
@@ -86,7 +111,13 @@ export class Transfers {
   finished(t: Task) {
     return ["failed", "cancelled", "completed"].includes(t.state);
   }
+  retry(t: Task) {
+    if (t.state !== "failed" && t.state !== "cancelled") return;
+    this.tasks = this.tasks.filter((other) => other !== t);
+    this.add([t.source]);
+  }
   remove(t: Task) {
+    if (this.partial?.source === t.source) this.partial = undefined;
     if (!this.finished(t)) return;
     this.tasks = this.tasks.filter((other) => other !== t);
     this.changed();
@@ -100,6 +131,11 @@ export class Transfers {
   }
   private finish(t: Task, state: Task["state"], error?: string) {
     if (this.current !== t) return;
+    if (state === "failed") this.rememberDownload();
+    else if (this.partial?.source === t.source) this.partial = undefined;
+    this.probe?.(0);
+    this.saving?.abort();
+    this.saving = undefined;
     this.current = undefined;
     clearTimeout(this.timer);
     this.parts.clear();
@@ -121,7 +157,7 @@ export class Transfers {
     t.bytes += n;
     if (now - this.last < 120 && t.bytes !== t.total && n) return;
     this.last = now;
-    t.speed = (t.bytes * 1000) / Math.max(now - this.started, 1);
+    t.speed = ((t.bytes - this.resumed) * 1000) / Math.max(now - this.started, 1);
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.finish(t, "failed", tr("transferTimedOut")), 90000);
     this.changed();
@@ -133,18 +169,19 @@ export class Transfers {
     this.current = t;
     this.started = performance.now();
     this.count = 0;
+    this.resumed = 0;
+    this.digest = undefined;
     t.state = "transferring";
     this.progress(t, 0);
     if ("file" in t.source) {
-      void this.upload(t, t.source.file, t.source.dir).catch(() =>
-        this.finish(t, "failed", tr("readOrSendFailed")),
-      );
+      void this.upload(t, t.source.file, t.source.dir).catch(() => this.finish(t, "failed", tr("readOrSendFailed")));
     } else if (
       !this.send(
         JSON.stringify({
           type: "fs.get",
           id: t.id,
           path: t.source.path,
+          offset: this.partial?.source === t.source ? this.partial.chunks.length * CHUNK : 0,
           rate: this.rate * MiB,
         }),
       )
@@ -152,32 +189,40 @@ export class Transfers {
       this.finish(t, "failed", tr("connectionInterrupted"));
     }
   }
-  private async upload(t: Task, file: File, dir?: string) {
-    const size = file.size,
-      step = 32768,
-      chunks = Math.ceil(size / step);
-    if (!size || size > MAX_TRANSFER_FILE_BYTES)
-      return this.finish(t, "failed", tr("invalidFileSize"));
-    if (
-      !this.send(
-        JSON.stringify({
-          type: "file.start",
-          id: t.id,
-          name: file.name,
-          dir,
-          size,
-          chunks,
-        }),
-      )
-    )
-      throw Error();
+  private async upload(t: Task, file: UploadFile, dir?: string) {
+    const size = file.size;
+    if (!size || size > MAX_TRANSFER_FILE_BYTES) return this.finish(t, "failed", tr("invalidFileSize"));
+    const hash = sha256.create();
+    for (let pos = 0; pos < size; pos += FILE_READ_BYTES) {
+      const end = Math.min(size, pos + FILE_READ_BYTES);
+      const data = new Uint8Array(await file.slice(pos, end).arrayBuffer());
+      if (this.current !== t) return;
+      if (data.length !== end - pos) throw Error();
+      hash.update(data);
+    }
+    const meta = { id: t.id, name: file.name, size, dir, sha256: bytesToHex(hash.digest()) };
+    let offset = 0;
+    if (size > CHUNK) {
+      offset = await new Promise<number>((resolve) => {
+        const timer = setTimeout(() => done(0), 2000);
+        const done = (value: number) => {
+          clearTimeout(timer);
+          this.probe = undefined;
+          resolve(value > 0 && value < size && value % CHUNK === 0 ? value : 0);
+        };
+        this.probe = done;
+        if (!this.send(JSON.stringify({ type: "file.probe", ...meta }))) done(0);
+      });
+      if (this.current !== t) return;
+    }
+    const chunks = Math.ceil((size - offset) / CHUNK);
+    t.bytes = this.resumed = offset;
+    if (!this.send(JSON.stringify({ type: "file.start", ...meta, chunks, offset }))) throw Error();
     for (let index = 0; index < chunks; index++) {
       if (this.current !== t) return;
-      const data = new Uint8Array(
-        await file.slice(index * step, (index + 1) * step).arrayBuffer(),
-      );
-      while (this.current === t && this.buffered() > 128 * 1024)
-        await sleep(15);
+      const data = new Uint8Array(await file.slice(offset + index * CHUNK, offset + (index + 1) * CHUNK).arrayBuffer());
+      if (data.length !== Math.min(CHUNK, size - offset - index * CHUNK)) throw Error();
+      while (this.current === t && this.buffered() > 128 * 1024) await sleep(15);
       if (this.current !== t) return;
       const packet = {
         type: "file.chunk",
@@ -191,51 +236,67 @@ export class Transfers {
       await sleep(this.rate ? (data.length * 1000) / (this.rate * MiB) : 2);
     }
   }
-  receive(pkt: StreamControlPacket) {
+  receive(pkt: TransferPacket) {
     const t = this.current;
-    if (!t || t.id !== pkt.id) return;
+    if (!t || this.saving || t.id !== pkt.id) return;
     if ("file" in t.source) {
-      if (pkt.type === "file.ack")
-        this.finish(t, pkt.ok ? "completed" : "failed", pkt.error);
+      if (pkt.type === "file.probe.res") this.probe?.(pkt.offset ?? 0);
+      if (pkt.type === "file.ack") this.finish(t, pkt.ok ? "completed" : "failed", pkt.error);
       return;
     }
-    if (pkt.type === "fs.file.ack" && !pkt.ok)
-      return this.finish(t, "failed", pkt.error);
+    if (pkt.type === "fs.file.ack" && !pkt.ok) return this.finish(t, "failed", pkt.error);
     try {
       if (pkt.type === "fs.file.start") {
-        this.count = pkt.chunks ?? -1;
+        if (this.parts.size || this.count) throw Error();
+        const saved = this.partial?.source === t.source ? this.partial : undefined;
+        if (saved) this.partial = undefined;
+        const offset = pkt.offset ?? 0;
+        if (offset) {
+          if (
+            !saved ||
+            offset !== saved.chunks.length * CHUNK ||
+            saved.digest !== pkt.sha256 ||
+            offset >= (pkt.size ?? 0)
+          )
+            throw Error();
+          saved.chunks.forEach((chunk, index) => this.parts.set(index, chunk));
+          t.bytes = this.resumed = offset;
+        }
+        this.digest = pkt.sha256;
+        this.count = (pkt.chunks ?? -1) + offset / CHUNK;
         t.total = pkt.size ?? -1;
-        if (
-          t.total < 0 ||
-          t.total > MAX_TRANSFER_FILE_BYTES ||
-          this.count !== Math.ceil(t.total / 32768)
-        )
+        if (t.total < 0 || t.total > MAX_TRANSFER_FILE_BYTES || this.count !== Math.ceil(t.total / CHUNK))
           throw Error();
-        t.name = pkt.name || t.name;
+        if (!t.source.save) t.name = pkt.name || t.name;
         this.progress(t, 0);
-      } else if (
-        pkt.type === "fs.file.chunk" &&
-        pkt.index != null &&
-        pkt.data
-      ) {
-        const i = pkt.index;
+      } else if (pkt.type === "fs.file.chunk" && pkt.index != null && pkt.data) {
+        const i = pkt.index + this.resumed / CHUNK;
+        if (!Number.isInteger(pkt.index) || pkt.index < 0) throw Error();
         if (this.parts.has(i)) return;
         const data = Uint8Array.from(atob(pkt.data), (c) => c.charCodeAt(0));
-        if (
-          i < 0 ||
-          i >= this.count ||
-          data.length !== Math.min(32768, t.total - i * 32768)
-        )
-          throw Error();
+        if (i < 0 || i >= this.count || data.length !== Math.min(CHUNK, t.total - i * CHUNK)) throw Error();
         this.parts.set(i, data);
         this.progress(t, data.length);
       } else return;
       if (this.parts.size !== this.count) return;
-      const blob = new Blob(
-        Array.from({ length: this.count }, (_, i) =>
-          this.parts.get(i)!,
-        ) as BlobPart[],
-      );
+      if (this.digest) {
+        const hash = sha256.create();
+        for (let i = 0; i < this.count; i++) hash.update(this.parts.get(i)!);
+        if (bytesToHex(hash.digest()) !== this.digest.toLowerCase()) throw Error();
+      }
+      const blob = new Blob(Array.from({ length: this.count }, (_, i) => this.parts.get(i)!) as BlobPart[]);
+      if (t.source.save) {
+        this.parts.clear();
+        const controller = new AbortController();
+        this.saving = controller;
+        t.state = "confirming";
+        this.progress(t, 0);
+        void t.source.save(blob, controller.signal).then(
+          () => this.finish(t, "completed"),
+          () => this.finish(t, "failed", tr("saveFailed")),
+        );
+        return;
+      }
       const link = document.createElement("a");
       link.href = URL.createObjectURL(blob);
       link.download = t.name;

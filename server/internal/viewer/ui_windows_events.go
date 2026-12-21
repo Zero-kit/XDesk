@@ -153,17 +153,6 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		if showShadcnWinConfirm(hwnd, Localized("确认关机远端设备？", "Shut down remote device?"), Localized("该操作会立即在远端主机生效，未保存的工作可能会丢失。", "This takes effect immediately. Unsaved work on the remote device may be lost."), Localized("立即关机", "Shut down now")) {
 			go s.SendPowerAction("shutdown")
 		}
-	case cmdSendFile:
-		go func() {
-			u, err := s.OpenFileManager()
-			if err != nil {
-				s.notifyTransientStatus(Localized("无法打开文件传输窗口: ", "Cannot open file transfer: ")+err.Error(), 3000000000)
-				return
-			}
-			if err := openFileManagerWindow(u); err != nil {
-				s.notifyTransientStatus(Localized("打开文件传输窗口失败: ", "Could not open transfer window: ")+err.Error(), 3000000000)
-			}
-		}()
 	case cmdRefreshStream:
 		go s.RefreshStream()
 	case cmdDisconnect:

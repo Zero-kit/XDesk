@@ -784,7 +784,7 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 		}...)
 		showShadcnWinMenu(hwnd, hit.rect, menuItems)
 	case barHitClip:
-		handleWinCommand(hwnd, cmdSendFile)
+		handleWinCommand(hwnd, cmdToolFiles)
 	case barHitAudio:
 		handleWinCommand(hwnd, cmdToggleAudio)
 	case barHitFullscreen:

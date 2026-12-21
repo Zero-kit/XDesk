@@ -1,3 +1,4 @@
+import type { TransferPacket } from "./fileProtocol";
 import { localizeControl, type ControlMessages } from "../i18n/errors.ts";
 import { tr, powerLabel } from "../i18n/index.ts";
 import { Dispatch, MutableRefObject, SetStateAction } from "react";
@@ -5,14 +6,6 @@ import type { RemoteDisplay } from "./displayWindows";
 import { ClientMode, invokeTauri } from "./platform";
 import { ControllerPreferences, SmartMouseMode } from "./prefs";
 import { VideoWatch } from "./videoWatch";
-
-export interface RemoteFSEntry {
-  name: string;
-  path: string;
-  is_dir: boolean;
-  size: number;
-  mod_time: number;
-}
 
 export interface ClipImageAssembly {
   id: string;
@@ -22,7 +15,7 @@ export interface ClipImageAssembly {
   chunks: Array<Uint8Array | null>;
 }
 
-export interface StreamControlPacket extends ControlMessages {
+interface StreamControlPacket extends ControlMessages {
   type: string;
   status?: string;
   quality?: string;
@@ -53,7 +46,6 @@ export interface StreamControlPacket extends ControlMessages {
   degrees?: number;
   ok?: boolean;
   path?: string;
-  parent?: string;
   name?: string;
   action?: string;
   width?: number;
@@ -63,10 +55,9 @@ export interface StreamControlPacket extends ControlMessages {
   large?: number;
   small?: number;
   message?: string;
-  entries?: RemoteFSEntry[];
 }
 
-export interface StreamControlContext {
+interface StreamControlContext {
   mode: ClientMode;
   clipMode: string;
   autoClip: boolean;
@@ -98,9 +89,8 @@ export interface StreamControlContext {
   receiveClipboard: (text: string) => Promise<void>;
   showToast: (msg: string, durationMs?: number) => void;
   applyPointerLock: (shouldLock: boolean) => Promise<void>;
-  onFSList?: (pkt: StreamControlPacket) => void;
-  onFSFilePacket?: (pkt: StreamControlPacket) => void;
-  onFSOpResult?: (pkt: StreamControlPacket) => void;
+  onTransferPacket?: (pkt: TransferPacket) => void;
+
 }
 
 export async function dispatchControlMessage(
@@ -252,14 +242,8 @@ export async function dispatchControlMessage(
         ctx.clipImgAsmRef.current = null;
         ctx.showToast(tr("imagePermissionError"));
       }
-    } else if (pkt.type === "file.ack") {
-      ctx.onFSFilePacket?.(pkt);
-    } else if (pkt.type === "fs.list.res") {
-      ctx.onFSList?.(pkt);
-    } else if (pkt.type === "fs.file.start" || pkt.type === "fs.file.chunk" || pkt.type === "fs.file.ack") {
-      ctx.onFSFilePacket?.(pkt);
-    } else if (pkt.type === "fs.mkdir.res" || pkt.type === "fs.op.res" || pkt.type === "fs.rename.res" || pkt.type === "fs.delete.res") {
-      ctx.onFSOpResult?.(pkt);
+    } else if (pkt.type === "file.ack" || pkt.type === "file.probe.res") {
+      ctx.onTransferPacket?.(pkt);
     } else if (pkt.type === "system.power.ack") {
       ctx.showToast(pkt.ok ? tr("remotePowerActionSent", powerLabel(pkt.action || "")) : tr("powerActionFailed", pkt.error || ""), 3500);
     } else if (pkt.type === "gp.rumble" && typeof pkt.i === "number") {

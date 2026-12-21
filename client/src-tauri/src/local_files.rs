@@ -1,0 +1,439 @@
+// A folder grant belongs to the window that opened the system picker.
+// Paths from the webview are always relative to that folder.
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::Serialize;
+#[cfg(not(windows))]
+use std::process::Command;
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Component, Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+};
+use tauri::{State, WebviewWindow};
+use tempfile::NamedTempFile;
+
+type Result<T> = std::result::Result<T, String>;
+const BLOCK: usize = 384 * 1024;
+
+struct Grant {
+    id: u64,
+    root: PathBuf,
+    pending: HashMap<String, (NamedTempFile, PathBuf)>,
+}
+#[derive(Default)]
+pub struct LocalFiles(Mutex<HashMap<String, Grant>>);
+
+impl LocalFiles {
+    pub fn revoke(&self, label: &str) {
+        if let Ok(mut grants) = self.0.lock() {
+            grants.remove(label);
+        }
+    }
+
+    fn access<T>(
+        &self,
+        label: &str,
+        id: u64,
+        action: impl FnOnce(&mut Grant) -> Result<T>,
+    ) -> Result<T> {
+        let mut grants = self.0.lock().map_err(|e| e.to_string())?;
+        let grant = grants
+            .get_mut(label)
+            .filter(|g| g.id == id)
+            .ok_or_else(denied)?;
+        action(grant)
+    }
+}
+
+fn denied() -> String {
+    crate::i18n::text("请重新选择本机文件夹", "Select the local folder again").into()
+}
+
+fn child(dir: &Path, name: &str) -> Result<PathBuf> {
+    if name.contains(['/', '\\', '\0'])
+        || !matches!(
+            Path::new(name).components().next(),
+            Some(Component::Normal(_))
+        )
+    {
+        return Err(denied());
+    }
+    #[cfg(windows)]
+    if name.contains(':') || name.ends_with(['.', ' ']) {
+        return Err(denied());
+    }
+    Ok(dir.join(name))
+}
+
+impl Grant {
+    fn resolve(&self, parts: &[String]) -> Result<PathBuf> {
+        let mut path = self.root.clone();
+        for part in parts {
+            path = child(&path, part)?;
+        }
+        let real = path.canonicalize().map_err(|e| e.to_string())?;
+        if !real.starts_with(&self.root) {
+            return Err(denied());
+        }
+        Ok(real)
+    }
+
+    fn action(
+        &self,
+        parts: &[String],
+        action: &str,
+        name: &str,
+        new_name: Option<&str>,
+    ) -> Result<()> {
+        let dir = self.resolve(parts)?;
+        let path = child(&dir, name)?;
+        if action == "mkdir" {
+            return fs::create_dir(path).map_err(|e| e.to_string());
+        }
+        let info = path.symlink_metadata().map_err(|e| e.to_string())?;
+        if (!info.is_file() && !info.is_dir())
+            || !path
+                .canonicalize()
+                .map_err(|e| e.to_string())?
+                .starts_with(&self.root)
+        {
+            return Err(denied());
+        }
+        match action {
+            "delete" if info.is_dir() => fs::remove_dir_all(path),
+            "delete" => fs::remove_file(path),
+            "rename" => {
+                let dest = child(&dir, new_name.ok_or_else(denied)?)?;
+                if dest.symlink_metadata().is_ok() {
+                    return Err(crate::i18n::text("名称已存在", "Name already exists").into());
+                }
+                fs::rename(path, dest)
+            }
+            "reveal" => {
+                #[cfg(target_os = "macos")]
+                let result = Command::new("open").arg("-R").arg(path).spawn();
+                #[cfg(windows)]
+                let result = std::process::Command::new("explorer.exe")
+                    .arg("/select,")
+                    .arg(path)
+                    .spawn();
+                #[cfg(not(any(windows, target_os = "macos")))]
+                let result = Command::new("xdg-open").arg(dir).spawn();
+                let mut child = result.map_err(|e| e.to_string())?;
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                Ok(())
+            }
+            _ => return Err(denied()),
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    fn begin(&mut self, parts: &[String], name: &str) -> Result<String> {
+        let dir = self.resolve(parts)?;
+        let target = child(&dir, name)?;
+        let temp = NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        let key = temp
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        self.pending.insert(key.clone(), (temp, target));
+        Ok(key)
+    }
+
+    fn finish(&mut self, key: &str, commit: bool) -> Result<()> {
+        let (mut temp, target) = self.pending.remove(key).ok_or_else(denied)?;
+        if !commit {
+            return Ok(());
+        }
+        temp.flush().map_err(|e| e.to_string())?;
+        let stem = target.file_stem().unwrap().to_string_lossy();
+        let ext = target
+            .extension()
+            .map(|s| format!(".{}", s.to_string_lossy()))
+            .unwrap_or_default();
+        for index in 0..10000 {
+            let path = if index == 0 {
+                target.clone()
+            } else {
+                target.with_file_name(format!("{stem} ({index}){ext}"))
+            };
+            match temp.persist_noclobber(path) {
+                Ok(_) => return Ok(()),
+                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => temp = e.file,
+                Err(e) => return Err(e.error.to_string()),
+            }
+        }
+        Err(crate::i18n::text("同名文件过多", "Too many files with the same name").into())
+    }
+}
+
+#[tauri::command]
+pub async fn choose_local_folder(
+    window: WebviewWindow,
+    state: State<'_, LocalFiles>,
+) -> Result<Option<(u64, String)>> {
+    let label = window.label();
+    if !(label.starts_with("tool-files-") || label == "main") {
+        return Err(denied());
+    }
+    #[cfg(windows)]
+    let selected = {
+        use tauri_plugin_dialog::DialogExt;
+        let dialog = window.dialog().file().set_parent(&window);
+        let Some(path) =
+            tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder())
+                .await
+                .map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        path.into_path().map_err(|e| e.to_string())?
+    };
+    #[cfg(not(windows))]
+    let selected = {
+        #[cfg(target_os = "macos")]
+        let output = Command::new("/usr/bin/osascript")
+            .args(["-e", "POSIX path of (choose folder)"])
+            .output();
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let output = Command::new("zenity")
+            .args(["--file-selection", "--directory"])
+            .output()
+            .or_else(|_| {
+                Command::new("kdialog")
+                    .arg("--getexistingdirectory")
+                    .output()
+            });
+        let out = output.map_err(|e| e.to_string())?;
+        if !out.status.success() || out.stdout.is_empty() {
+            return Ok(None);
+        }
+        let raw = String::from_utf8(out.stdout).map_err(|e| e.to_string())?;
+        PathBuf::from(raw.trim_end_matches(['\r', '\n']))
+    };
+    if !selected.is_absolute() || !selected.is_dir() {
+        return Err(denied());
+    }
+    let root = selected.canonicalize().map_err(|e| e.to_string())?;
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    state.0.lock().map_err(|e| e.to_string())?.insert(
+        label.into(),
+        Grant {
+            id,
+            root,
+            pending: HashMap::new(),
+        },
+    );
+    Ok(Some((id, selected.display().to_string())))
+}
+
+#[derive(Serialize)]
+pub struct Entry {
+    name: String,
+    is_dir: bool,
+    size: u64,
+}
+
+#[tauri::command]
+pub async fn local_action(
+    window: WebviewWindow,
+    state: State<'_, LocalFiles>,
+    id: u64,
+    parts: Vec<String>,
+    action: String,
+    name: String,
+    new_name: Option<String>,
+) -> Result<()> {
+    state.access(window.label(), id, |g| {
+        g.action(&parts, &action, &name, new_name.as_deref())
+    })
+}
+
+#[tauri::command]
+pub async fn local_entries(
+    window: WebviewWindow,
+    state: State<'_, LocalFiles>,
+    id: u64,
+    parts: Vec<String>,
+) -> Result<Vec<Entry>> {
+    let dir = state.access(window.label(), id, |g| g.resolve(&parts))?;
+    let items = fs::read_dir(dir).map_err(|e| e.to_string())?;
+    Ok(items
+        .filter_map(|item| {
+            let item = item.ok()?;
+            let name = item.file_name().into_string().ok()?;
+            let info = item.metadata().ok()?;
+            if !info.is_dir() && !info.is_file() {
+                return None;
+            }
+            Some(Entry {
+                name,
+                is_dir: info.is_dir(),
+                size: info.len(),
+            })
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn local_read(
+    window: WebviewWindow,
+    state: State<'_, LocalFiles>,
+    id: u64,
+    parts: Vec<String>,
+    offset: u64,
+) -> Result<tauri::ipc::Response> {
+    let path = state.access(window.label(), id, |g| g.resolve(&parts))?;
+    if !path.is_file() {
+        return Err(denied());
+    }
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+    let mut data = Vec::with_capacity(BLOCK);
+    f.take(BLOCK as u64)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    Ok(tauri::ipc::Response::new(data))
+}
+
+#[tauri::command]
+pub async fn local_begin(
+    window: WebviewWindow,
+    state: State<'_, LocalFiles>,
+    id: u64,
+    parts: Vec<String>,
+    name: String,
+) -> Result<String> {
+    state.access(window.label(), id, |g| g.begin(&parts, &name))
+}
+#[tauri::command]
+pub async fn local_append(
+    window: WebviewWindow,
+    state: State<'_, LocalFiles>,
+    id: u64,
+    key: String,
+    data: String,
+) -> Result<()> {
+    let bytes = STANDARD.decode(data).map_err(|e| e.to_string())?;
+    if bytes.len() > BLOCK {
+        return Err(denied());
+    }
+    state.access(window.label(), id, |g| {
+        g.pending
+            .get_mut(&key)
+            .ok_or_else(denied)?
+            .0
+            .write_all(&bytes)
+            .map_err(|e| e.to_string())
+    })
+}
+#[tauri::command]
+pub async fn local_finish(
+    window: WebviewWindow,
+    state: State<'_, LocalFiles>,
+    id: u64,
+    key: String,
+    commit: bool,
+) -> Result<()> {
+    state.access(window.label(), id, |g| g.finish(&key, commit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grant(dir: &Path) -> Grant {
+        Grant {
+            root: dir.canonicalize().unwrap(),
+            id: 42,
+            pending: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn actions_require_granted_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = grant(dir.path());
+        g.action(&[], "mkdir", "folder", None).unwrap();
+        assert!(g.action(&[], "delete", "..", None).is_err());
+        assert!(g
+            .action(&[], "rename", "folder", Some("../escape"))
+            .is_err());
+        g.action(&[], "rename", "folder", Some("moved")).unwrap();
+        g.action(&[], "delete", "moved", None).unwrap();
+        assert!(!dir.path().join("moved").exists());
+    }
+
+    #[test]
+    fn writes_are_scoped_and_never_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = grant(dir.path());
+        let sub = dir.path().join("Café");
+        fs::create_dir(&sub).unwrap();
+        let parts = ["Café".into()];
+        for invalid in [
+            "..",
+            ".",
+            "",
+            "/absolute",
+            "../a",
+            "nested/file",
+            r"..\outside",
+        ] {
+            assert!(g.begin(&parts, invalid).is_err());
+        }
+        assert!(g.resolve(&["..".into()]).is_err());
+        fs::write(sub.join("one.txt"), "original").unwrap();
+        let key = g.begin(&parts, "one.txt").unwrap();
+        g.pending
+            .get_mut(&key)
+            .unwrap()
+            .0
+            .write_all(b"copy")
+            .unwrap();
+        g.finish(&key, true).unwrap();
+        assert_eq!(fs::read(sub.join("one.txt")).unwrap(), b"original");
+        assert_eq!(fs::read(sub.join("one (1).txt")).unwrap(), b"copy");
+        let key = g.begin(&parts, "cancel.txt").unwrap();
+        g.finish(&key, false).unwrap();
+        assert_eq!(fs::read_dir(sub).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn closing_window_drops_partial_files_and_invalidates_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = LocalFiles::default();
+        files
+            .0
+            .lock()
+            .unwrap()
+            .insert("a".into(), grant(dir.path()));
+        assert!(files.access("b", 42, |g| g.resolve(&[])).is_err());
+        assert!(files.access("a", 41, |g| g.resolve(&[])).is_err());
+        files
+            .access("a", 42, |g| g.begin(&[], "cancel.txt"))
+            .unwrap();
+        files.revoke("a");
+        assert!(files.access("a", 42, |g| g.resolve(&[])).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cannot_follow_a_link_outside_the_selected_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("outside")).unwrap();
+        assert!(grant(dir.path()).resolve(&["outside".into()]).is_err());
+    }
+}

@@ -1,0 +1,13 @@
+<resources>
+    <!-- Stored login labels can use either language regardless of the current locale. -->
+    <string-array name="generic_session_names" translatable="false">
+        <item>XDesk 桌面客户端</item>
+        <item>XDesk 桌面端</item>
+        <item>XDesk Web 控制端</item>
+        <item>Web 控制端</item>
+        <item>XDesk Desktop client</item>
+        <item>XDesk Desktop</item>
+        <item>XDesk Web client</item>
+        <item>Web client</item>
+    </string-array>
+</resources>

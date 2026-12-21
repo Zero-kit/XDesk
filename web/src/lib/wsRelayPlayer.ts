@@ -17,7 +17,7 @@ interface WSRelayStats {
   rttMs: number | null;
 }
 
-export interface WSRelayPlayerOptions {
+interface WSRelayPlayerOptions {
   sessionId: string;
   canvas: HTMLCanvasElement | null;
   audioEnabled: boolean;

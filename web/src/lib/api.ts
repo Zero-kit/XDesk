@@ -92,7 +92,7 @@ export interface RelayProbeResult {
   turn_error?: string;
 }
 
-export interface AuthResponse {
+interface AuthResponse {
   token: string;
   session_id: string;
   user: User;

@@ -30,7 +30,6 @@
     <string name="wake_http">"Wake failed (%1$s)"</string>
     <string name="audit_load_http">"Could not load audit log (%1$s)"</string>
     <string name="sessions_load_http">"Could not load sessions (%1$s)"</string>
-    <string name="unknown_device">"Unknown device"</string>
     <string name="session_revoke_http">"Could not revoke session (%1$s)"</string>
     <string name="incorrect_current_password">"Incorrect current password"</string>
     <string name="password_change_http">"Could not change password (%1$s)"</string>
@@ -130,6 +129,7 @@
     <string name="theme">"Theme"</string>
     <string name="dark">"Dark"</string>
     <string name="light">"Light"</string>
+    <string name="system_theme">"System"</string>
     <string name="system_language">"System"</string>
     <string name="streaming_input_defaults">"Streaming &amp; input defaults"</string>
     <string name="quality_preset">"Quality preset"</string>
@@ -157,7 +157,9 @@
     <string name="saving">"Saving…"</string>
     <string name="save_server_settings">"Save server settings"</string>
     <string name="account_security_sessions">"Account security &amp; sessions"</string>
-    <string name="reset_password">"Reset password"</string>
+    <string name="session_desktop">"Desktop"</string>
+    <string name="session_mobile">"Mobile"</string>
+    <string name="unknown_client">"Unknown client"</string>
     <string name="refresh_sessions">"Refresh sessions"</string>
     <string name="loading">"Loading…"</string>
     <string name="no_active_sessions">"No active sessions"</string>

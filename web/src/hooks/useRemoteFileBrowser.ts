@@ -1,50 +1,33 @@
 import { tr } from "../i18n/index.ts";
-import { useEffect, useReducer, useRef, useState } from "react";
-import type { RemoteFSEntry, StreamControlPacket } from "../lib/streamControl";
-import { Transfers } from "../lib/transfers";
+import { useRef, useState } from "react";
+import type { FileEntry, FilePacket } from "../lib/fileProtocol";
+import { useTransfers, type TransferChannel } from "./useTransfers";
 
-interface UseRemoteFileBrowserOptions {
-  sendCtrl: (jsonText: string) => boolean;
-  buffered: () => number;
+interface UseRemoteFileBrowserOptions extends TransferChannel {
   showToast: (msg: string, durationMs?: number) => void;
 }
 
 export function useRemoteFileBrowser({ sendCtrl, buffered, showToast }: UseRemoteFileBrowserOptions) {
-  const [fsOpen, setFsOpen] = useState(false);
   const [fsPath, setFsPath] = useState("");
   const [fsParent, setFsParent] = useState("");
-  const [fsEntries, setFsEntries] = useState<RemoteFSEntry[]>([]);
+  const [fsEntries, setFsEntries] = useState<FileEntry[]>([]);
   const [fsError, setFsError] = useState("");
   const [fsLoading, setFsLoading] = useState(false);
   const fsPathRef = useRef("");
-  const [queue] = useState(() => new Transfers());
-  const [, redraw] = useReducer((x) => x + 1, 0);
-  queue.changed = redraw;
-  queue.send = sendCtrl;
-  queue.buffered = buffered;
+  const queue = useTransfers({ sendCtrl, buffered });
   queue.refresh = (dir) => {
     if (dir === fsPathRef.current) requestFSList(dir);
   };
-  useEffect(
-    () => () => {
-      queue.changed = () => {};
-      queue.reset();
-    },
-    [queue],
-  );
-
   const requestFSList = (path: string) => {
     setFsLoading(true);
     setFsError("");
-    sendCtrl(JSON.stringify({ type: "fs.list", path }));
+    if (!sendCtrl(JSON.stringify({ type: "fs.list", path }))) {
+      setFsLoading(false);
+      setFsError(tr("connectionInterrupted"));
+    }
   };
 
-  const handleOpenFileBrowser = () => {
-    setFsOpen(true);
-    requestFSList(fsPathRef.current);
-  };
-
-  const handleDownloadRemoteFile = (entry: RemoteFSEntry) => {
+  const handleDownloadRemoteFile = (entry: FileEntry) => {
     queue.add([{ name: entry.name, path: entry.path }]);
   };
 
@@ -59,13 +42,13 @@ export function useRemoteFileBrowser({ sendCtrl, buffered, showToast }: UseRemot
     sendCtrl(JSON.stringify({ type: "fs.mkdir", dir, name: trimmed }));
   };
 
-  const handleRenameEntry = (entry: RemoteFSEntry, newName: string) => {
+  const handleRenameEntry = (entry: FileEntry, newName: string) => {
     const trimmed = newName.trim();
     if (!trimmed || trimmed === entry.name) return;
     sendCtrl(JSON.stringify({ type: "fs.rename", path: entry.path, new_name: trimmed }));
   };
 
-  const handleDeleteEntry = (entry: RemoteFSEntry) => {
+  const handleDeleteEntry = (entry: FileEntry) => {
     sendCtrl(JSON.stringify({ type: "fs.delete", path: entry.path }));
   };
 
@@ -73,7 +56,7 @@ export function useRemoteFileBrowser({ sendCtrl, buffered, showToast }: UseRemot
     queue.add(Array.from(files, (file) => ({ file, dir })));
   };
 
-  const handleFSListPacket = (pkt: StreamControlPacket) => {
+  const handleFSListPacket = (pkt: FilePacket) => {
     setFsLoading(false);
     if (pkt.error) {
       setFsError(pkt.error);
@@ -86,7 +69,7 @@ export function useRemoteFileBrowser({ sendCtrl, buffered, showToast }: UseRemot
     setFsEntries(Array.isArray(pkt.entries) ? pkt.entries : []);
   };
 
-  const handleFSOpPacket = (pkt: StreamControlPacket) => {
+  const handleFSOpPacket = (pkt: FilePacket) => {
     if (pkt.ok) {
       showToast(pkt.type === "fs.mkdir.res" ? tr("remoteFolderCreated") : tr("remoteFileOperationSucceeded"), 2500);
       requestFSList(fsPathRef.current);
@@ -95,27 +78,34 @@ export function useRemoteFileBrowser({ sendCtrl, buffered, showToast }: UseRemot
     }
   };
 
-  const handleFSFilePacket = (pkt: StreamControlPacket) => queue.receive(pkt);
-
   return {
     queue,
-    resetDownloads: () => queue.reset(),
-    fsOpen,
-    setFsOpen,
     fsPath,
     fsParent,
     fsEntries,
     fsError,
     fsLoading,
     requestFSList,
-    handleOpenFileBrowser,
     handleDownloadRemoteFile,
     handleCreateFolder,
     handleRenameEntry,
     handleDeleteEntry,
     handleUploadToDir,
-    handleFSListPacket,
-    handleFSOpPacket,
-    handleFSFilePacket,
+
+    receive(pkt: FilePacket) {
+      switch (pkt.type) {
+        case "fs.list.res":
+          handleFSListPacket(pkt);
+          break;
+        case "fs.mkdir.res":
+        case "fs.delete.res":
+        case "fs.rename.res":
+        case "fs.op.res":
+          handleFSOpPacket(pkt);
+          break;
+        default:
+          queue.receive(pkt);
+      }
+    },
   };
 }

@@ -396,7 +396,7 @@ class XDeskApi {
                                 add(
                                     SessionItem(
                                         id = o.optString("id"),
-                                        deviceName = o.optString("device_name", msgText(R.string.unknown_device)),
+                                        deviceName = if (o.isNull("device_name")) "" else o.optString("device_name"),
                                         userAgent = o.optString("user_agent"),
                                         createdAt = o.optLong("created_at", 0L),
                                         lastSeenAt = o.optLong("last_seen_at", 0L),

@@ -134,7 +134,6 @@ const (
 	cmdAltTab          = 1408
 	cmdDisconnect      = 1409
 	cmdRemoteCursor    = 1410
-	cmdSendFile        = 1411
 	cmdRefreshStream   = 1412
 	cmdChroma444       = 1413
 	cmdCaptureSysKeys  = 1414

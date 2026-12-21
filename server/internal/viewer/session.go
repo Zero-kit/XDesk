@@ -40,16 +40,24 @@ type Config struct {
 	FPSCap              int
 }
 
+type DisplayMode struct {
+	Width       int `json:"width"`
+	Height      int `json:"height"`
+	RefreshRate int `json:"refresh_rate"`
+}
+
 type DisplayTab struct {
-	Width       int    `json:"width"`
-	Height      int    `json:"height"`
-	RefreshRate int    `json:"refresh_rate"`
-	Main        bool   `json:"is_main"`
-	Virtual     bool   `json:"is_virtual"`
-	NameEN      string `json:"name_en,omitempty"`
-	ID          uint32 `json:"id"`
-	Name        string `json:"name"`
-	Active      bool   `json:"active"`
+	Modes       []DisplayMode `json:"modes"`
+	Width       int           `json:"width"`
+	Height      int           `json:"height"`
+	RefreshRate int           `json:"refresh_rate"`
+	Main        bool          `json:"is_main"`
+	Virtual     bool          `json:"is_virtual"`
+	Managed     bool          `json:"managed"`
+	NameEN      string        `json:"name_en,omitempty"`
+	ID          uint32        `json:"id"`
+	Name        string        `json:"name"`
+	Active      bool          `json:"active"`
 }
 
 type Callbacks struct {

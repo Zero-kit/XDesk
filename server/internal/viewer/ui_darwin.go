@@ -116,16 +116,30 @@ func SetNativeStreamState(quality string, fps, bitrate int, pipeline string) {
 }
 func renderNativeDisplays(tabs []DisplayTab) {
 	type segment struct {
-		ID     uint32 `json:"id"`
-		Label  string `json:"label"`
-		Tip    string `json:"tip"`
-		Active bool   `json:"active"`
+		ID      uint32        `json:"id"`
+		Label   string        `json:"label"`
+		Tip     string        `json:"tip"`
+		Active  bool          `json:"active"`
+		Hidden  bool          `json:"hidden"`
+		Managed bool          `json:"managed"`
+		Main    bool          `json:"main"`
+		Modes   []DisplayMode `json:"modes"`
 	}
 	segments := make([]segment, len(tabs))
 	for i, t := range tabs {
-		segments[i] = segment{t.ID, fmt.Sprint(i+1) + t.marker(), t.tooltip(), t.Active}
+		segments[i] = segment{t.ID, fmt.Sprint(i+1) + t.marker(), t.tooltip(), t.Active, macDisplayHidden(t.ID) && !t.Active, t.Managed, t.Main, t.Modes}
 	}
-	data, _ := json.Marshal(segments)
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	canAdd := s != nil && s.RemoteOS() == "windows" && len(tabs) > 0
+	count := 0
+	for _, tab := range tabs {
+		if tab.Managed {
+			count++
+		}
+	}
+	data, _ := json.Marshal(map[string]any{"displays": segments, "canAdd": canAdd && count < 4})
 	n := C.CString(string(data))
 	defer C.free(unsafe.Pointer(n))
 	C.xdesk_viewer_display(n)
@@ -415,7 +429,7 @@ func xdeskViewerSelectDisplay(id C.uint32_t) {
 	s := uiSession
 	uiMu.RUnlock()
 	if s != nil {
-		selectNativeDisplay(s, uint32(id))
+		setMacDisplayViewing(s, uint32(id), false, false)
 	}
 }
 
@@ -485,7 +499,7 @@ func xdeskViewerOpenDisplay(id C.uint32_t) {
 	s := uiSession
 	uiMu.RUnlock()
 	if s != nil {
-		go s.openDisplayWindow(uint32(id))
+		go s.detachMacDisplay(uint32(id))
 	}
 }
 
@@ -494,8 +508,32 @@ func xdeskViewerCycleDisplay() C.int {
 	uiMu.RLock()
 	s := uiSession
 	uiMu.RUnlock()
-	if cycleNativeDisplay(s) {
+	if cycleMacDisplay(s) {
 		return 1
 	}
 	return 0
+}
+
+//export xdeskViewerStopViewing
+func xdeskViewerStopViewing(id C.uint32_t) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		setMacDisplayViewing(s, uint32(id), true, false)
+	}
+}
+
+//export xdeskViewerDisplayCommand
+func xdeskViewerDisplayCommand(command C.int, id C.uint32_t, width, height, hz C.int) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s == nil || s.RemoteOS() != "windows" {
+		return
+	}
+	kinds := map[C.int]string{0: "display.extend", 1: "display.mode", 2: "display.remove"}
+	if kind := kinds[command]; kind != "" {
+		s.sendControlPacket(map[string]any{"type": kind, "display_id": uint32(id), "width": int(width), "height": int(height), "refresh_rate": int(hz), "add_display": command == 0})
+	}
 }

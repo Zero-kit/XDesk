@@ -76,39 +76,42 @@ const (
 	wsVisible          = 0x10000000
 	wsPopup            = 0x80000000
 
-	wmDestroy          = 0x0002
-	wmSize             = 0x0005
-	wmActivate         = 0x0006
-	wmKillFocus        = 0x0008
-	wmClose            = 0x0010
-	wmEraseBkgnd       = 0x0014
-	wmSetCursor        = 0x0020
-	wmGetMinMaxInfo    = 0x0024
-	wmSetIcon          = 0x0080
-	wmInput            = 0x00FF
-	wmKeyDown          = 0x0100
-	wmKeyUp            = 0x0101
-	wmSysKeyDown       = 0x0104
-	wmSysKeyUp         = 0x0105
-	wmCommand          = 0x0111
-	wmMouseMove        = 0x0200
-	wmLButtonDown      = 0x0201
-	wmLButtonUp        = 0x0202
-	wmRButtonDown      = 0x0204
-	wmRButtonUp        = 0x0205
-	wmMButtonDown      = 0x0207
-	wmMButtonUp        = 0x0208
-	wmMouseWheel       = 0x020A
-	wmXButtonDown      = 0x020B
-	wmMouseHWheel      = 0x020E
-	wmXButtonUp        = 0x020C
-	wmCaptureChanged   = 0x0215
-	wmDropFiles        = 0x0233
-	wmDpiChanged       = 0x02E0
-	wmAppUpdateUI      = 0x8001
-	wmAppCursorLock    = 0x8002
-	wmAppStop          = 0x8003
-	wmAppRefreshCursor = 0x8004
+	wmDestroy           = 0x0002
+	wmSize              = 0x0005
+	wmActivate          = 0x0006
+	wmKillFocus         = 0x0008
+	wmClose             = 0x0010
+	wmEraseBkgnd        = 0x0014
+	wmSetCursor         = 0x0020
+	wmGetMinMaxInfo     = 0x0024
+	wmSetIcon           = 0x0080
+	wmInput             = 0x00FF
+	wmKeyDown           = 0x0100
+	wmKeyUp             = 0x0101
+	wmSysKeyDown        = 0x0104
+	wmSysKeyUp          = 0x0105
+	wmCommand           = 0x0111
+	wmMouseMove         = 0x0200
+	wmLButtonDown       = 0x0201
+	wmLButtonUp         = 0x0202
+	wmRButtonDown       = 0x0204
+	wmRButtonUp         = 0x0205
+	wmMButtonDown       = 0x0207
+	wmMButtonUp         = 0x0208
+	wmMouseWheel        = 0x020A
+	wmXButtonDown       = 0x020B
+	wmMouseHWheel       = 0x020E
+	wmXButtonUp         = 0x020C
+	wmCaptureChanged    = 0x0215
+	wmDropFiles         = 0x0233
+	wmDpiChanged        = 0x02E0
+	wmAppUpdateUI       = 0x8001
+	wmAppCursorLock     = 0x8002
+	wmAppStop           = 0x8003
+	wmAppRefreshCursor  = 0x8004
+	wmAppRestoreDisplay = 0x8005
+	wmAppHideDisplay    = 0x8006
+	wmAppDetachedClosed = 0x8007
 
 	cfUnicodeText = 13
 	gmemMoveable  = 0x0002
@@ -134,6 +137,8 @@ const (
 	cmdAltTab          = 1408
 	cmdDisconnect      = 1409
 	cmdRemoteCursor    = 1410
+	cmdHiddenCursor    = 1440
+	cmdLocalCursor     = 1441
 	cmdRefreshStream   = 1412
 	cmdChroma444       = 1413
 	cmdCaptureSysKeys  = 1414
@@ -232,43 +237,46 @@ type rawInputMouse struct {
 }
 
 type winUIState struct {
-	mu              sync.Mutex
-	sess            *Session
-	renderer        *winRenderer
-	hwnd            uintptr
-	videoHwnd       uintptr
-	iconBig         uintptr
-	iconSm          uintptr
-	barItems        []barItem
-	hoverBarID      int
-	trackingBar     bool
-	baseTitle       string
-	statusText      string
-	statsText       string
-	quality         string
-	fps             int
-	maxFPS          int
-	transport       string
-	displayTabs     []DisplayTab
-	cursorShape     string
-	audioOn         bool
-	clipEnabled     bool
-	cursorLocked    bool
-	cursorHidden    bool
-	remoteCursor    bool
-	chroma444       bool
-	captureSysKeys  bool
-	privacyBlackout bool
-	cmdCtrlSwap     bool
-	fsShowBar       bool
-	showMetrics     bool
-	metricsHwnd     uintptr
-	customCursor    uintptr
-	capturing       bool
-	fullscreen      bool
-	savedStyle      uintptr
-	savedRect       winRect
-	lastClipText    string
+	mu               sync.Mutex
+	sess             *Session
+	renderer         *winRenderer
+	hwnd             uintptr
+	videoHwnd        uintptr
+	iconBig          uintptr
+	iconSm           uintptr
+	barItems         []barItem
+	hoverBarID       int
+	trackingBar      bool
+	baseTitle        string
+	statusText       string
+	statsText        string
+	quality          string
+	fps              int
+	maxFPS           int
+	transport        string
+	hiddenDisplays   map[uint32]bool
+	detachedDisplays map[uint32]bool
+	displayTabs      []DisplayTab
+	cursorShape      string
+	audioOn          bool
+	clipEnabled      bool
+	cursorLocked     bool
+	cursorHidden     bool
+	remoteCursor     bool
+	hiddenCursor     bool
+	chroma444        bool
+	captureSysKeys   bool
+	privacyBlackout  bool
+	cmdCtrlSwap      bool
+	fsShowBar        bool
+	showMetrics      bool
+	metricsHwnd      uintptr
+	customCursor     uintptr
+	capturing        bool
+	fullscreen       bool
+	savedStyle       uintptr
+	savedRect        winRect
+	lastClipText     string
 }
 
 type kbdLLHookStruct struct {
@@ -462,6 +470,13 @@ func RunNativeUI(title string, s *Session) {
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	defer releaseWinToolbarIcon()
+	defer releaseWinChrome()
+	shell := windows.NewLazySystemDLL("shell32.dll").NewProc("SetCurrentProcessExplicitAppUserModelID")
+	if shell.Find() == nil {
+		appID := windows.StringToUTF16Ptr("io.xdesk.client")
+		shell.Call(uintptr(unsafe.Pointer(appID)))
+	}
 
 	// Enable Per-Monitor DPI v2 awareness (DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4)
 	if procSetProcessDpiAwareness.Find() == nil {

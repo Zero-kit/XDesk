@@ -6,9 +6,10 @@ import (
 	"hash/crc32"
 	"log"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -26,14 +27,12 @@ var (
 	closeDevice  = cfgMgr.NewProc("SwDeviceClose")
 	changeMode   = user32.NewProc("ChangeDisplaySettingsExW")
 	vddMu        sync.Mutex
-	vddHandle    uintptr
-	vddID        uint32
-	instancePath atomic.Pointer[string]
+	vddDevices   sync.Map // output ID -> *virtualDevice
+	vddID        uint32   // automatic display
 
 	onCreated = syscall.NewCallback(func(handle, hr, context uintptr, id *uint16) uintptr {
 		if int32(hr) >= 0 && id != nil {
 			instance := windows.UTF16PtrToString(id)
-			instancePath.Store(&instance)
 			log.Printf("[display] created software device %s", instance)
 		}
 		if int32(hr) < 0 {
@@ -55,24 +54,27 @@ type softwareDevice struct {
 
 // DISPLAYn can be reused by a physical screen during PnP reconfiguration.
 // Keep the software instance in a separate ID for its entire lifetime.
-var softwareOutputID = crc32.ChecksumIEEE([]byte(`SWD\XDesk\XDeskVirtualDisplay`))
+type virtualDevice struct {
+	modeMu      sync.Mutex
+	modeSource  [32]uint16
+	modes       []DisplayMode
+	modeExpires time.Time
+	instance    string
+	handle      uintptr
+}
+
+const baseVDDInstance = "XDeskVirtualDisplay"
 
 type adapterInfo struct {
 	name                              string
 	virtual, owned, attached, primary bool
-}
-
-func vddInstance() string {
-	if instance := instancePath.Load(); instance != nil && *instance != "" {
-		return *instance
-	}
-	return `SWD\XDesk\XDeskVirtualDisplay`
+	ownedID                           uint32
 }
 
 // EnumDisplayDevices may expose a Control\Video key rather than a Class key.
 // Match the video GUID registered for this device, never just the driver model.
-func ownedAdapterKey(key string) bool {
-	path := `SYSTEM\CurrentControlSet\Enum\` + vddInstance()
+func ownedAdapterKey(key, instance string) bool {
+	path := `SYSTEM\CurrentControlSet\Enum\` + instance
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, path, registry.QUERY_VALUE)
 	if err != nil {
 		return false
@@ -99,9 +101,9 @@ var (
 )
 
 // Resolve the GDI source through its adapter LUID when the PnP key is opaque.
-func ownedAdapterPath(name [32]uint16) bool {
+func adapterInstanceFromName(name [32]uint16) string {
 	if openGDIAdapter.Find() != nil || closeGDIAdapter.Find() != nil || displayDeviceInfo.Find() != nil {
-		return false
+		return ""
 	}
 	var source struct {
 		Name     [32]uint16
@@ -111,13 +113,13 @@ func ownedAdapterPath(name [32]uint16) bool {
 	}
 	source.Name = name
 	if status, _, _ := openGDIAdapter.Call(uintptr(unsafe.Pointer(&source))); int32(status) < 0 {
-		return false
+		return ""
 	}
 	defer closeGDIAdapter.Call(uintptr(unsafe.Pointer(&source.Handle)))
-	return ownedAdapterLUID(source.LUID)
+	return adapterInstanceFromLUID(source.LUID)
 }
 
-func ownedAdapterLUID(luid [2]uint32) bool {
+func adapterInstanceFromLUID(luid [2]uint32) string {
 	var info struct {
 		Kind, Size uint32
 		LUID       [2]uint32
@@ -126,11 +128,14 @@ func ownedAdapterLUID(luid [2]uint32) bool {
 	}
 	info.Kind, info.Size, info.LUID = 4, uint32(unsafe.Sizeof(info)), luid
 	if status, _, _ := displayDeviceInfo.Call(uintptr(unsafe.Pointer(&info))); status != 0 {
-		return false
+		return ""
 	}
 	path := strings.TrimPrefix(syscall.UTF16ToString(info.Path[:]), `\\?\`)
 	instance, _, ok := strings.Cut(path, "#{")
-	return ok && strings.EqualFold(strings.ReplaceAll(instance, "#", `\`), vddInstance())
+	if !ok {
+		return ""
+	}
+	return strings.ReplaceAll(instance, "#", `\`)
 }
 
 var enumDisplayDevices = user32.NewProc("EnumDisplayDevicesW")
@@ -146,10 +151,14 @@ type displayDeviceW struct {
 func windowsAdapters() map[uint32]adapterInfo { return enumerateAdapters(false) }
 func enumerateAdapters(includeInactive bool) map[uint32]adapterInfo {
 	out := make(map[uint32]adapterInfo)
-	var monitors monitorSet
-	if instancePath.Load() != nil {
-		monitors, _ = vddMonitors()
-	}
+	monitors := map[uint32]monitorSet{}
+	instances := map[uint32]string{}
+	vddDevices.Range(func(k, v any) bool {
+		id, dev := k.(uint32), v.(*virtualDevice)
+		instances[id] = dev.instance
+		monitors[id], _ = vddMonitors(dev.instance)
+		return true
+	})
 	for i := uintptr(0); ; i++ {
 		var d displayDeviceW
 		d.Size = uint32(unsafe.Sizeof(d))
@@ -165,40 +174,51 @@ func enumerateAdapters(includeInactive bool) map[uint32]adapterInfo {
 			id = 1
 		}
 		desc := strings.ToLower(syscall.UTF16ToString(d.Description[:]))
-		owned := strings.EqualFold(syscall.UTF16ToString(d.ID[:]), vddInstance())
-		virtual := owned
+		virtual := false
 		for _, tag := range []string{"virtual display", "mttvdd", "sudovda", "iddsample", "parsec virtual", "rustdesk"} {
 			if strings.Contains(desc, tag) {
 				virtual = true
 				break
 			}
 		}
-		if !owned && (virtual || instancePath.Load() != nil) {
-			owned = ownedAdapterKey(syscall.UTF16ToString(d.Key[:])) || ownedAdapterPath(d.Name)
-			virtual = virtual || owned
+		var ownedID uint32
+		if len(instances) > 0 {
+			deviceID, key := syscall.UTF16ToString(d.ID[:]), syscall.UTF16ToString(d.Key[:])
+			adapterInstance := adapterInstanceFromName(d.Name)
+			for candidate, instance := range instances {
+				if strings.EqualFold(deviceID, instance) || strings.EqualFold(adapterInstance, instance) ||
+					ownedAdapterKey(key, instance) || (d.Flags&1 != 0 && d.Flags&4 == 0 && monitors[candidate].attachedTo(name)) {
+					if ownedID != 0 {
+						ownedID = 0
+						break
+					}
+					ownedID = candidate
+				}
+			}
 		}
-		if !owned && d.Flags&1 != 0 && d.Flags&4 == 0 && monitors.attachedTo(name) {
-			owned, virtual = true, true
-		}
-		out[id] = adapterInfo{name, virtual, owned, d.Flags&1 != 0, d.Flags&4 != 0}
+		out[id] = adapterInfo{name, virtual || ownedID != 0, ownedID != 0, d.Flags&1 != 0, d.Flags&4 != 0, ownedID}
+
 	}
 }
 
-func applyVirtualMode(name string, w, h, hz int) {
+func requestVirtualMode(name string, w, h, hz int) bool {
 	device := windows.StringToUTF16Ptr(name)
-	for _, rate := range []int{hz, 60} {
-		dm := devModeW{DmFields: 0x80000 | 0x100000 | 0x400000, DmPelsWidth: uint32(w), DmPelsHeight: uint32(h), DmDisplayFrequency: uint32(rate)}
-		dm.DmSize = uint16(unsafe.Sizeof(dm))
-		set := func(flags uintptr) bool {
-			r, _, _ := changeMode.Call(uintptr(unsafe.Pointer(device)), uintptr(unsafe.Pointer(&dm)), 0, flags, 0)
-			return int32(r) == 0
+	dm := devModeW{DmFields: 0x80000 | 0x100000 | 0x400000, DmPelsWidth: uint32(w), DmPelsHeight: uint32(h), DmDisplayFrequency: uint32(hz)}
+	dm.DmSize = uint16(unsafe.Sizeof(dm))
+	// Preserve the position assigned by Windows.
+	for _, flags := range []uintptr{2, 0} {
+		r, _, _ := changeMode.Call(uintptr(unsafe.Pointer(device)), uintptr(unsafe.Pointer(&dm)), 0, flags, 0)
+		if int32(r) != 0 {
+			log.Printf("[display] mode %s %dx%d@%d flags=%#x status=%d", name, w, h, hz, flags, int32(r))
+			return false
 		}
-		if set(2) && set(0) {
-			return
-		}
-		if rate == 60 {
-			break
-		}
+	}
+	return true
+}
+
+func applyVirtualMode(name string, w, h, hz int) {
+	if requestVirtualMode(name, w, h, hz) || (hz != 60 && requestVirtualMode(name, w, h, 60)) {
+		return
 	}
 	log.Printf("[display] requested %dx%d @ %d Hz unavailable, keeping driver mode", w, h, hz)
 }
@@ -220,17 +240,35 @@ func createExtension(w, h, hz int) (uint32, string) {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return 0, "extend_permission"
 	}
+	return newWindowsDisplay(w, h, hz, true)
+}
 
-	id, failure := setWindowsDisplay(true, w, h, hz, true)
-	if id == 0 {
-		instancePath.Store(nil)
-		waitForWindowsLayout()
+func closeExtension(id uint32) {
+	vddMu.Lock()
+	defer vddMu.Unlock()
+	closeWindowsDisplay(id)
+}
+
+func closeWindowsDisplay(id uint32) {
+	if value, ok := vddDevices.LoadAndDelete(id); ok {
+		closeDevice.Call(value.(*virtualDevice).handle)
 	}
-	return id, failure
 }
 
 func SetVirtualDisplay(enabled bool, w, h, hz int) uint32 {
-	id, _ := setWindowsDisplay(enabled, w, h, hz, false)
+	vddMu.Lock()
+	if !enabled {
+		closeWindowsDisplay(vddID)
+		vddID = 0
+		vddMu.Unlock()
+		return 0
+	}
+	id := vddID
+	vddMu.Unlock()
+	if id != 0 {
+		return id
+	}
+	id, _ = newWindowsDisplay(w, h, hz, false)
 	return id
 }
 
@@ -266,31 +304,35 @@ func attachExtension(name string, w, h, hz int) bool {
 
 // Keep the default SwDeviceLifetimeHandle. Windows removes this node even
 // when a service worker is terminated without running its Go defers.
-func setWindowsDisplay(enabled bool, w, h, hz int, extend bool) (uint32, string) {
+func newWindowsDisplay(w, h, hz int, extend bool) (uint32, string) {
 	vddMu.Lock()
 	defer vddMu.Unlock()
-	if !enabled {
-		if vddHandle != 0 {
-			closeDevice.Call(vddHandle)
-			vddHandle = 0
-			vddID = 0
-			instancePath.Store(nil)
-			if displayTransition.Load() {
-				waitForWindowsLayout()
-			}
-		}
-		return 0, ""
-	}
-	if vddHandle != 0 {
+	if !extend && vddID != 0 {
 		return vddID, ""
 	}
 	if createDevice.Find() != nil || closeDevice.Find() != nil || !windows.GetCurrentProcessToken().IsElevated() {
 		return 0, "extend_driver"
 	}
-	instancePath.Store(nil)
-	log.Printf("[display] creating virtual display extend=%v requested=%dx%d@%d", extend, w, h, hz)
+	var id uint32
+	var name, instance string
+	for slot := 1; slot <= 4; slot++ {
+		name = baseVDDInstance
+		if slot > 1 {
+			name += strconv.Itoa(slot)
+		}
+		instance = `SWD\XDesk\` + name
+		id = crc32.ChecksumIEEE([]byte(instance))
+		if _, exists := vddDevices.Load(id); !exists {
+			break
+		}
+		id = 0
+	}
+	if id == 0 {
+		return 0, "extend_limit"
+	}
+	log.Printf("[display] creating virtual display extend=%v requested=%dx%d@%d instance=%s", extend, w, h, hz, instance)
 	hardware := append(windows.StringToUTF16("MttVDD"), 0)
-	info := softwareDevice{instance: windows.StringToUTF16Ptr("XDeskVirtualDisplay"), hardware: &hardware[0], flags: 1 | 2 | 8, description: windows.StringToUTF16Ptr("XDesk Virtual Display")}
+	info := softwareDevice{instance: windows.StringToUTF16Ptr(name), hardware: &hardware[0], flags: 1 | 2 | 8, description: windows.StringToUTF16Ptr("XDesk Virtual Display")}
 	info.size = uint32(unsafe.Sizeof(info))
 	var handle uintptr
 	hr, _, _ := createDevice.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("XDesk"))), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(`HTREE\ROOT\0`))), uintptr(unsafe.Pointer(&info)), 0, 0, onCreated, 0, uintptr(unsafe.Pointer(&handle)))
@@ -299,7 +341,16 @@ func setWindowsDisplay(enabled bool, w, h, hz int, extend bool) (uint32, string)
 		log.Printf("[display] SwDeviceCreate: %#x", uint32(hr))
 		return 0, "extend_driver"
 	}
+	dev := &virtualDevice{instance: instance, handle: handle}
+	vddDevices.Store(id, dev)
 	var activation vddActivation
+	var triedExtend bool
+	// Global projection is safe to offer only for the first XDesk screen.
+	live := 0
+	vddDevices.Range(func(_, _ any) bool { live++; return live < 2 })
+	if live > 1 && !(live == 2 && vddID != 0) {
+		triedExtend = true
+	}
 	failure := "extend_driver"
 	start := time.Now()
 	var previous, configured string
@@ -309,7 +360,7 @@ func setWindowsDisplay(enabled bool, w, h, hz int, extend bool) (uint32, string)
 		adapters := enumerateAdapters(extend)
 		var activeCount, detachedCount int
 		for _, d := range adapters {
-			if !d.owned {
+			if d.ownedID != id {
 				continue
 			}
 			if d.attached {
@@ -356,7 +407,7 @@ func setWindowsDisplay(enabled bool, w, h, hz int, extend bool) (uint32, string)
 			if !selected.attached || (mode.DmPositionX == 0 && mode.DmPositionY == 0) {
 				previous = ""
 				activation.try(time.Now(), func() bool {
-					if applied, handled := enableVDDPath(selected.name); handled {
+					if applied, handled := enableVDDPath(selected.name, instance, &triedExtend); handled {
 						return applied
 					}
 					if attachExtension(selected.name, w, h, hz) {
@@ -375,11 +426,63 @@ func setWindowsDisplay(enabled bool, w, h, hz int, extend bool) (uint32, string)
 		if configured != selected.name {
 			applyVirtualMode(selected.name, w, h, hz)
 		}
-		vddHandle, vddID = handle, softwareOutputID
-		log.Printf("[display] matched %s as XDesk output %d", selected.name, vddID)
-		return vddID, ""
+		if !extend {
+			vddID = id
+		}
+		log.Printf("[display] matched %s as XDesk output %d", selected.name, id)
+		return id, ""
 	}
 	log.Printf("[display] no independent XDesk output after %s, closing software device", time.Since(start).Round(time.Millisecond))
-	closeDevice.Call(handle)
+	closeWindowsDisplay(id)
+	if extend {
+		waitForWindowsLayout()
+	}
 	return 0, failure
+}
+
+func supportedWindowsModes(id uint32, name [32]uint16) []DisplayMode {
+	v, ok := vddDevices.Load(id)
+	if !ok {
+		return nil
+	}
+	device := v.(*virtualDevice)
+	device.modeMu.Lock()
+	defer device.modeMu.Unlock()
+	if device.modeSource == name && time.Now().Before(device.modeExpires) {
+		return device.modes
+	}
+	device.modes = enumWindowsModes(name)
+	device.modeSource = name
+	device.modeExpires = time.Now().Add(2 * time.Second)
+	return device.modes
+}
+
+func enumWindowsModes(name [32]uint16) []DisplayMode {
+	seen := map[DisplayMode]bool{}
+	var modes []DisplayMode
+	for i := uintptr(0); i < 4096; i++ {
+		var dm devModeW
+		dm.DmSize = uint16(unsafe.Sizeof(dm))
+		r, _, _ := procEnumDisplaySettings.Call(uintptr(unsafe.Pointer(&name[0])), i, uintptr(unsafe.Pointer(&dm)))
+		if r == 0 {
+			break
+		}
+		mode := DisplayMode{int(dm.DmPelsWidth), int(dm.DmPelsHeight), int(dm.DmDisplayFrequency)}
+		if mode.Width < 640 || mode.Height < 480 || mode.RefreshRate < 24 || seen[mode] {
+			continue
+		}
+		seen[mode] = true
+		modes = append(modes, mode)
+	}
+	sort.Slice(modes, func(i, j int) bool {
+		left, right := modes[i], modes[j]
+		if left.Width != right.Width {
+			return left.Width < right.Width
+		}
+		if left.Height != right.Height {
+			return left.Height < right.Height
+		}
+		return left.RefreshRate < right.RefreshRate
+	})
+	return modes
 }

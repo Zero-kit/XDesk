@@ -60,7 +60,7 @@ export default {
         full: "9999px",
       },
       fontFamily: {
-        sans: ['"Inter"', '"Noto Sans SC"', '"PingFang SC"', "system-ui", "sans-serif"],
+        sans: ['"Segoe UI"', '"Microsoft YaHei UI"', '"Microsoft YaHei"', '"Inter"', '"Noto Sans SC"', '"PingFang SC"', "system-ui", "sans-serif"],
         mono: ['"Fira Code"', "ui-monospace", "SFMono-Regular", "monospace"],
       },
     },

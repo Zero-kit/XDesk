@@ -3,6 +3,7 @@ package hostagent
 import (
 	"context"
 	"log"
+	"reflect"
 	"runtime"
 	"slices"
 	"sync"
@@ -39,7 +40,7 @@ func (t *topology) stable(now time.Time, epoch uint64, ds []DisplayInfo, ok bool
 		*t = topology{}
 		return false
 	}
-	if t.since.IsZero() || epoch != t.epoch || !slices.Equal(ds, t.displays) {
+	if t.since.IsZero() || epoch != t.epoch || !reflect.DeepEqual(ds, t.displays) {
 		*t = topology{epoch, slices.Clone(ds), now}
 		return false
 	}
@@ -116,6 +117,10 @@ func (w *displayWatch) release(m *extensionManager) {
 	if m.owned != 0 || m.automatic != 0 {
 		w.set(false, 0, 0, 0)
 	}
+	for id := range m.manual {
+		closeExtension(id)
+	}
+	m.manual = nil
 	m.owned, m.automatic = 0, 0
 	m.users = nil
 	m.owners = nil
@@ -141,11 +146,11 @@ func (w *displayWatch) poll(now time.Time) {
 	if m.closed {
 		return
 	}
-	if !a.cfg.AutoVirtualDisplay && !a.cfg.VirtualDisplay && m.owned == 0 && len(a.displayPeers()) == 0 {
+	if !a.cfg.AutoVirtualDisplay && !a.cfg.VirtualDisplay && m.owned == 0 && len(m.manual) == 0 && len(a.displayPeers()) == 0 {
 		return
 	}
 	ds, ok := w.snapshot()
-	changed := !w.since.IsZero() && ok && !slices.Equal(w.displays, ds)
+	changed := !w.since.IsZero() && ok && !reflect.DeepEqual(w.displays, ds)
 	if changed {
 		w.retry = time.Time{}
 	}
@@ -154,7 +159,7 @@ func (w *displayWatch) poll(now time.Time) {
 		return
 	}
 	w.nextPoll = now.Add(time.Second)
-	if !slices.Equal(w.announced, ds) {
+	if !reflect.DeepEqual(w.announced, ds) {
 		w.announced = slices.Clone(ds)
 		for _, ps := range a.displayPeers() {
 			a.sendDisplaySnapshot(ps, ds)
@@ -169,6 +174,31 @@ func (w *displayWatch) poll(now time.Time) {
 		if ps.rootCtx.Err() != nil {
 			delete(m.owners, ps)
 		}
+	}
+	// Keep an extension while its requesting session is connected or another
+	// viewer is actively using it. A hotplug migration runs before removal.
+	for id, owner := range m.manual {
+		if owner.rootCtx.Err() == nil || remainingDisplay(ds, id) == 0 {
+			continue
+		}
+		used := false
+		for _, ps := range a.displayPeers() {
+			ps.capLock.Lock()
+			active := ps.activeDisplayID
+			ps.capLock.Unlock()
+			if active == id {
+				used = true
+				break
+			}
+		}
+		if used {
+			continue
+		}
+		closeExtension(id)
+		delete(m.manual, id)
+		w.topology = topology{}
+		w.nextPoll = time.Time{}
+		return
 	}
 	owned := m.automatic
 	if m.owned != 0 {
@@ -188,7 +218,7 @@ func (w *displayWatch) poll(now time.Time) {
 				return
 			}
 			fresh, valid := w.snapshot()
-			if !valid || epoch != w.epochNow() || !slices.Equal(ds, fresh) {
+			if !valid || epoch != w.epochNow() || !reflect.DeepEqual(ds, fresh) {
 				w.topology = topology{}
 				return
 			}
@@ -251,7 +281,7 @@ func (w *displayWatch) poll(now time.Time) {
 		return
 	}
 	fresh, valid := w.snapshot()
-	if valid && w.epochNow() == epoch && slices.Equal(ds, fresh) {
+	if valid && w.epochNow() == epoch && reflect.DeepEqual(ds, fresh) {
 		w.release(m)
 		for _, ps := range a.displayPeers() {
 			a.sendDisplayList(ps)

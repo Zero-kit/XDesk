@@ -68,6 +68,36 @@
 
 
 
+@interface XDeskDisplayTabButton : NSButton
+@property (nonatomic) uint32_t displayID;
+@property (nonatomic, weak) NSView *toolbar;
+@end
+
+@implementation XDeskDisplayTabButton
+- (void)mouseDown:(NSEvent *)initial {
+    NSWindow *window = self.window;
+    if (!window) return;
+    NSPoint start = initial.locationInWindow;
+    NSEventMask mask = NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp;
+    BOOL tearOff = NO;
+    for (;;) {
+        NSEvent *event = [window nextEventMatchingMask:mask];
+        if (!event) break;
+        NSPoint point = event.locationInWindow;
+        NSPoint toolbarPoint = [self.toolbar convertPoint:point fromView:nil];
+        tearOff = !NSPointInRect(toolbarPoint, self.toolbar.bounds) &&
+            hypot(point.x - start.x, point.y - start.y) >= 48.0;
+        if (event.type == NSEventTypeLeftMouseUp) {
+            [[NSCursor arrowCursor] set];
+            if (tearOff) xdeskViewerOpenDisplay(self.displayID);
+            else [self performClick:self];
+            break;
+        }
+        [(tearOff ? [NSCursor closedHandCursor] : [NSCursor arrowCursor]) set];
+    }
+}
+@end
+
 @interface XDeskViewerController : NSObject <NSWindowDelegate, NSMenuDelegate>
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, strong) XDeskVideoView *videoView;
@@ -77,6 +107,7 @@
 @property (nonatomic, strong) NSView *rightGroup;
 @property (nonatomic, strong) NSTextField *devLabel;
 @property (nonatomic, strong) NSView *displayTabs;
+@property (nonatomic) BOOL canAddDisplay;
 @property (nonatomic, strong) NSButton *displayMenu;
 @property (nonatomic, copy) NSArray *displayItems;
 
@@ -193,19 +224,23 @@
 - (void)layoutHudPill {
     if (!self.hudPill || !self.hudLabel || !self.leftGroup) return;
     CGFloat tabX = NSMaxX(self.devLabel.frame) + 8;
-    NSInteger count = self.displayItems.count;
+    NSInteger count = 0;
+    for (NSDictionary *item in self.displayItems) if (![item[@"hidden"] boolValue]) count++;
     CGFloat available = MAX(0, self.leftGroup.bounds.size.width - tabX);
+    BOOL show = self.displayItems.count > 1 || self.canAddDisplay;
     BOOL compact = available < count * 34 + 30;
-    CGFloat tabW = count < 2 ? 0 : MIN(available, compact ? 68 : count * 42 + 30);
-    self.displayTabs.hidden = count < 2;
+    CGFloat tabW = show ? MIN(available, compact ? 68 : count * 42 + 30) : 0;
+    self.displayTabs.hidden = !show || tabW < 24;
     self.displayTabs.frame = NSMakeRect(tabX, 7, tabW, 26);
-    CGFloat step = count > 1 && !compact ? (tabW - 30) / count : 0;
+    CGFloat step = count > 0 && !compact ? (tabW - 30) / count : 0;
     NSString *current = @"";
+    NSInteger index = 0;
     for (NSButton *btn in self.displayTabs.subviews) {
         if (btn == self.displayMenu) continue;
-        btn.hidden = compact;
-        if (!compact) btn.frame = NSMakeRect(3 + step * btn.tag, 3, step - 2, 20);
-        if ([self.displayItems[btn.tag][@"active"] boolValue]) current = self.displayItems[btn.tag][@"label"];
+        NSDictionary *item = self.displayItems[btn.tag];
+        btn.hidden = compact || [item[@"hidden"] boolValue];
+        if (!btn.hidden) btn.frame = NSMakeRect(3 + step * index++, 3, step - 2, 20);
+        if ([item[@"active"] boolValue]) current = item[@"label"];
     }
     self.displayMenu.title = compact ? [current stringByAppendingString:@" ▾"] : @"▾";
     self.displayMenu.frame = NSMakeRect(compact ? 3 : MAX(3, tabW - 27), 3, compact ? MAX(0, tabW - 6) : 24, 20);
@@ -336,9 +371,15 @@
 }
 - (void)showDisplayMenu:(NSButton *)sender {
     NSMutableArray *items = [NSMutableArray array];
+    NSMutableArray *visible = [NSMutableArray array];
+    NSDictionary *active = nil;
     for (NSDictionary *tab in self.displayItems) {
         uint32_t displayID = [tab[@"id"] unsignedIntValue];
-        [items addObject:[XDeskMenuItemSpec itemWithTitle:tab[@"tip"] hint:tab[@"label"]
+        BOOL hidden = [tab[@"hidden"] boolValue];
+        if (!hidden) [visible addObject:tab];
+        if ([tab[@"active"] boolValue]) active = tab;
+        NSString *title = hidden ? [XDText(@"恢复观看 · ", @"Resume viewing · ") stringByAppendingString:tab[@"tip"]] : tab[@"tip"];
+        [items addObject:[XDeskMenuItemSpec itemWithTitle:title hint:tab[@"label"]
             checked:[tab[@"active"] boolValue] danger:NO handler:^{ xdeskViewerSelectDisplay(displayID); }]];
     }
     [items addObject:[XDeskMenuItemSpec header:XDText(@"在新窗口打开", @"Open in new window")]];
@@ -347,7 +388,81 @@
         [items addObject:[XDeskMenuItemSpec itemWithTitle:tab[@"tip"] hint:@"↗" checked:NO
             danger:NO handler:^{ xdeskViewerOpenDisplay(displayID); }]];
     }
+    uint32_t activeID = [active[@"id"] unsignedIntValue];
+    if (active && visible.count > 1) {
+        [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"停止观看当前屏幕", @"Stop viewing active display")
+            hint:nil checked:NO danger:NO handler:^{ xdeskViewerStopViewing(activeID); }]];
+    }
+    if (self.canAddDisplay) {
+        [items addObject:[XDeskMenuItemSpec separator]];
+        [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"添加无线副屏", @"Add wireless display")
+            hint:@"+" checked:NO danger:NO handler:^{
+                dispatch_async(dispatch_get_main_queue(), ^{ [self showCreateModeMenu:sender]; });
+            }]];
+    }
+    if ([active[@"managed"] boolValue]) {
+        NSArray *modes = [active[@"modes"] isKindOfClass:NSArray.class] ? active[@"modes"] : @[];
+        if (modes.count) {
+            [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"调整分辨率与刷新率", @"Change resolution and refresh rate")
+                hint:nil checked:NO danger:NO handler:^{
+                    dispatch_async(dispatch_get_main_queue(), ^{ [self showModes:modes display:activeID command:1 anchor:sender]; });
+                }]];
+        }
+        if (self.displayItems.count > 1) {
+            [items addObject:[XDeskMenuItemSpec separator]];
+            [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"移除当前副屏", @"Remove active wireless display")
+                hint:nil checked:NO danger:YES handler:^{ xdeskViewerDisplayCommand(2, activeID, 0, 0, 0); }]];
+        }
+    }
     xdeskShowShadcnMenu(self.window, sender, items);
+}
+- (void)showCreateModeMenu:(NSView *)anchor {
+    NSArray *modes = nil;
+    for (NSDictionary *tab in self.displayItems) {
+        id value = tab[@"modes"];
+        if ([tab[@"managed"] boolValue] && [value isKindOfClass:NSArray.class] && [value count]) {
+            modes = value;
+            break;
+        }
+    }
+    if (!modes) modes = @[
+        @{@"width": @1920, @"height": @1080, @"refresh_rate": @60},
+        @{@"width": @1920, @"height": @1080, @"refresh_rate": @120},
+        @{@"width": @2560, @"height": @1440, @"refresh_rate": @60},
+        @{@"width": @2560, @"height": @1440, @"refresh_rate": @120},
+        @{@"width": @3840, @"height": @2160, @"refresh_rate": @60}
+    ];
+    [self showModes:modes display:0 command:0 anchor:anchor];
+}
+- (void)showModes:(NSArray *)modes display:(uint32_t)displayID command:(int)command anchor:(NSView *)anchor {
+    NSMutableArray *sizes = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSMutableArray *> *rates = [NSMutableDictionary dictionary];
+    for (NSDictionary *mode in modes) {
+        NSString *size = [NSString stringWithFormat:@"%@×%@", mode[@"width"], mode[@"height"]];
+        if (!rates[size]) { rates[size] = [NSMutableArray array]; [sizes addObject:size]; }
+        [rates[size] addObject:mode];
+    }
+    NSMutableArray *items = [NSMutableArray array];
+    if (command == 0) {
+        [items addObject:[XDeskMenuItemSpec header:XDText(@"添加无线副屏", @"Add wireless display")]];
+        [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"使用被控端默认设置", @"Use host defaults")
+            hint:nil checked:NO danger:NO handler:^{ xdeskViewerDisplayCommand(0, 0, 0, 0, 0); }]];
+    }
+    for (NSString *size in sizes) {
+        [items addObject:[XDeskMenuItemSpec itemWithTitle:size hint:nil checked:NO danger:NO handler:^{
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSMutableArray *refresh = [NSMutableArray array];
+                for (NSDictionary *mode in rates[size]) {
+                    NSString *hz = [NSString stringWithFormat:@"%@ Hz", mode[@"refresh_rate"]];
+                    [refresh addObject:[XDeskMenuItemSpec itemWithTitle:hz hint:nil checked:NO danger:NO handler:^{
+                        xdeskViewerDisplayCommand(command, displayID, [mode[@"width"] intValue], [mode[@"height"] intValue], [mode[@"refresh_rate"] intValue]);
+                    }]];
+                }
+                xdeskShowShadcnMenu(self.window, anchor, refresh);
+            });
+        }]];
+    }
+    xdeskShowShadcnMenu(self.window, anchor, items);
 }
 - (void)toggleAudio:(NSButton *)button {
     button.tag = !button.tag;
@@ -380,6 +495,7 @@
 - (void)toggleRemoteCursorMode:(NSMenuItem *)sender {
     if (!self.videoView) return;
     BOOL next = !self.videoView.remoteCursorMode;
+    self.videoView.suppressVideoCursor = NO;
     self.videoView.remoteCursorMode = next;
     if (self.remoteCursorMenuItem) {
         self.remoteCursorMenuItem.state = next ? NSControlStateValueOn : NSControlStateValueOff;
@@ -391,6 +507,16 @@
     if (!self.videoView.cursorLocked && self.videoView.pointerInside && self.window) {
         [[self.videoView effectiveVideoCursor] set];
     }
+    [self.window makeFirstResponder:self.videoView];
+}
+- (void)toggleHiddenCursor:(id)sender {
+    if (!self.videoView) return;
+    self.videoView.suppressVideoCursor = !self.videoView.suppressVideoCursor;
+    self.videoView.remoteCursorMode = NO;
+    self.remoteCursorMenuItem.state = NSControlStateValueOff;
+    xdeskViewerOnRemoteCursor(0);
+    [self.window invalidateCursorRectsForView:self.videoView];
+    if (!self.videoView.cursorLocked && self.videoView.pointerInside) [[self.videoView effectiveVideoCursor] set];
     [self.window makeFirstResponder:self.videoView];
 }
 - (void)toggleChroma444Mode:(id)sender {
@@ -573,6 +699,7 @@
     [items addObjectsFromArray:@[
         [XDeskMenuItemSpec separator],
         [XDeskMenuItemSpec header:XDText(@"显示与画面", @"Display & video")],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"隐藏光标", @"Hide cursor") hint:nil checked:self.videoView.suppressVideoCursor danger:NO handler:^{ [weakSelf toggleHiddenCursor:nil]; }],
         [XDeskMenuItemSpec itemWithTitle:XDText(@"4:4:4 清晰文字模式", @"4:4:4 sharp text") hint:nil checked:self.chroma444Mode danger:NO handler:^{ [weakSelf toggleChroma444Mode:nil]; }],
         [XDeskMenuItemSpec itemWithTitle:XDText(@"远端隐私黑屏", @"Blank remote screen") hint:nil checked:self.privacyBlackoutMode danger:NO handler:^{ [weakSelf togglePrivacyBlackout:nil]; }],
         [XDeskMenuItemSpec itemWithTitle:XDText(@"性能监控面板", @"Performance panel") hint:@"⌘⇧I" checked:metricsOn danger:NO handler:^{ [weakSelf toggleMetricsOverlay:nil]; }],
@@ -723,18 +850,27 @@ void xdesk_viewer_display(const char *json) {
     @autoreleasepool {
         NSData *data = [NSData dataWithBytes:json length:strlen(json)];
         id value = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        NSArray *items = [value isKindOfClass:NSArray.class] ? value : @[];
+        NSDictionary *snapshot = [value isKindOfClass:NSDictionary.class] ? value : @{};
+        NSArray *items = [snapshot[@"displays"] isKindOfClass:NSArray.class] ? snapshot[@"displays"] : @[];
         dispatch_async(dispatch_get_main_queue(), ^{
             NSView *track = gController.displayTabs;
             BOOL rebuild = gController.displayItems.count != items.count;
             gController.displayItems = items;
+            gController.canAddDisplay = [snapshot[@"canAdd"] boolValue];
             if (rebuild) {
                 for (NSButton *btn in track.subviews.copy) {
                     if (btn != gController.displayMenu) [btn removeFromSuperview];
                 }
-                if (items.count > 1) {
+                if (items.count > 0) {
                     for (NSInteger i = 0; i < items.count; ++i) {
-                        NSButton *btn = makeChromeBtn(items[i][@"label"], NSZeroRect, gController, @selector(selectDisplay:));
+                        XDeskDisplayTabButton *btn = [[XDeskDisplayTabButton alloc] initWithFrame:NSZeroRect];
+                        btn.title = items[i][@"label"];
+                        btn.bordered = NO;
+                        btn.wantsLayer = YES;
+                        btn.target = gController;
+                        btn.action = @selector(selectDisplay:);
+                        btn.toolbar = gController.titleBar;
+                        btn.displayID = [items[i][@"id"] unsignedIntValue];
                         btn.tag = i;
                         [track addSubview:btn];
                     }
@@ -743,6 +879,7 @@ void xdesk_viewer_display(const char *json) {
             for (NSButton *btn in track.subviews) {
                 if (btn == gController.displayMenu) continue;
                 NSDictionary *item = items[btn.tag];
+                ((XDeskDisplayTabButton *)btn).displayID = [item[@"id"] unsignedIntValue];
                 if (![btn.title isEqualToString:item[@"label"]]) btn.title = item[@"label"];
                 if (![btn.toolTip isEqualToString:item[@"tip"]]) {
                     btn.toolTip = item[@"tip"];

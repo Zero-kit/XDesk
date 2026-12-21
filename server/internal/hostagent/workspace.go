@@ -112,6 +112,7 @@ type extensionManager struct {
 	// A Windows session that requested a temporary desktop can switch away
 	// without destroying the tab. Only active selections override hotplug routing.
 	owners map[*peerSession]bool
+	manual map[uint32]*peerSession
 }
 
 // Only explicit selections retain a wireless extension. Sessions temporarily
@@ -155,6 +156,10 @@ func (a *Agent) selectDisplay(ps *peerSession, id uint32) {
 
 // Keep relay reads and heartbeats running while Windows enumerates the adapter.
 func (a *Agent) requestExtension(ps *peerSession, w, h int) {
+	a.requestExtensionMode(ps, w, h, 0, false)
+}
+
+func (a *Agent) requestExtensionMode(ps *peerSession, w, h, hz int, add bool) {
 	if runtime.GOOS != "windows" {
 		a.extendDisplay(ps, w, h)
 		return
@@ -162,7 +167,12 @@ func (a *Agent) requestExtension(ps *peerSession, w, h int) {
 	if ps.extending.CompareAndSwap(false, true) {
 		go func() {
 			defer ps.extending.Store(false)
-			a.extendDisplay(ps, w, h)
+			m := &a.extension
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if !m.closed && ps.rootCtx.Err() == nil {
+				a.windowsExtension(ps, w, h, hz, add)
+			}
 		}()
 	}
 }
@@ -291,4 +301,112 @@ func TestLocalLauncher(raw string) error {
 		return fmt.Errorf("%s", hostText("请选择一个有效应用", "Choose a valid app"))
 	}
 	return launchLocal(items[0])
+}
+
+func (a *Agent) configureExtension(ps *peerSession, id uint32, w, h, hz int) {
+	m := &a.extension
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || ps.rootCtx.Err() != nil {
+		return
+	}
+	notify := func(key string, args ...string) {
+		msg, _ := messages.Marshal(map[string]any{"type": "gp.notice", "message": key, "message_args": args})
+		a.sendCtrlJSON(ps, msg)
+	}
+	if (m.manual[id] == nil && (runtime.GOOS != "windows" || m.automatic != id || id == 0)) || w < 640 || w > 7680 || h < 480 || h > 7680 || hz < 24 || hz > 360 {
+		notify("extend_mode_unavailable")
+		return
+	}
+	displayTransition.Store(true)
+	defer displayTransition.Store(false)
+	if !setManualMode(id, w, h, hz) {
+		notify("extend_mode_unavailable")
+		return
+	}
+	var check topology
+	for attempt := 0; attempt < 30; attempt++ {
+		displays, valid := displaySnapshot()
+		if check.stable(time.Now(), 0, displays, valid) {
+			for _, d := range displays {
+				if d.ID != id {
+					continue
+				}
+				for _, viewer := range a.displayPeers() {
+					viewer.capLock.Lock()
+					active := viewer.activeDisplayID
+					viewer.capLock.Unlock()
+					if active == id {
+						a.selectOutput(viewer, id)
+					} else {
+						a.sendDisplaySnapshot(viewer, displays)
+					}
+				}
+				notify("extend_mode_changed", strconv.Itoa(d.Width), strconv.Itoa(d.Height), strconv.Itoa(d.RefreshRate))
+				return
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	notify("extend_mode_unconfirmed")
+	a.sendDisplayList(ps)
+}
+
+func remainingDisplay(displays []DisplayInfo, removed uint32) uint32 {
+	if primary := physicalTarget(displays, removed); primary != 0 {
+		return primary
+	}
+	for _, display := range displays {
+		if display.ID != 0 && display.ID != removed && display.IsMain {
+			return display.ID
+		}
+	}
+	for _, display := range displays {
+		if display.ID != 0 && display.ID != removed {
+			return display.ID
+		}
+	}
+	return 0
+}
+
+func (a *Agent) removeExtension(ps *peerSession, id uint32) {
+	m := &a.extension
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || ps.rootCtx.Err() != nil {
+		return
+	}
+	notify := func(key string) {
+		msg, _ := messages.Marshal(map[string]any{"type": "gp.notice", "message": key})
+		a.sendCtrlJSON(ps, msg)
+	}
+	auto := runtime.GOOS == "windows" && id != 0 && m.automatic == id
+	if !auto && m.manual[id] != ps {
+		notify("extend_remove_owner")
+		return
+	}
+	displays, valid := displaySnapshot()
+	target := remainingDisplay(displays, id)
+	if !valid || !hasDisplay(displays, id) || target == 0 {
+		notify("extend_remove_no_primary")
+		return
+	}
+	displayTransition.Store(true)
+	defer displayTransition.Store(false)
+	for _, viewer := range a.displayPeers() {
+		viewer.capLock.Lock()
+		active := viewer.activeDisplayID
+		viewer.capLock.Unlock()
+		if active == id {
+			a.selectOutput(viewer, target)
+		}
+	}
+	if auto {
+		SetVirtualDisplay(false, 0, 0, 0)
+		m.automatic = 0
+	} else {
+		closeExtension(id)
+		delete(m.manual, id)
+	}
+	notify("extend_removed")
 }

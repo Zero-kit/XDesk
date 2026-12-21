@@ -110,7 +110,21 @@ export function App() {
   }, [mode, isSubWindow, user, hostConfig.allow_remote_control]);
 
   const [activeStreamDevice, setActiveStreamDevice] = useState<Device | null>(null);
-  const [activeToolTarget, setActiveToolTarget] = useState<{ device: Device; tool: HeadlessMode } | null>(null);
+  const [activeToolTarget, setActiveToolTarget] = useState<{ device: Pick<Device, "id" | "name" | "os">; tool: HeadlessMode } | null>(null);
+  useEffect(() => {
+    if (mode !== "desktop" || isSubWindow) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event").then(({ listen }) =>
+      listen<{ id: string; name: string }>("xdesk-open-workspace", ({ payload }) => {
+        if (!disposed) setActiveToolTarget({
+          device: { ...payload, os: "" },
+          tool: "workspace",
+        });
+      }),
+    ).then(stop => { if (disposed) stop(); else unlisten = stop; }).catch(() => {});
+    return () => { disposed = true; unlisten?.(); };
+  }, [mode, isSubWindow]);
   const localDeviceId = getOrCreateLocalDeviceId();
   const ctrlSocketRef = useRef<SignalingSocket | null>(null);
 
@@ -402,7 +416,7 @@ export function App() {
         <HeadlessPage
           key={resolvedToolTarget.device.id}
           mode={mode}
-          device={resolvedToolTarget.device}
+          device={target ?? resolvedToolTarget.device}
           inline={Boolean(activeToolTarget)}
           initialTool={resolvedToolTarget.tool}
           openDesktop={mode === "desktop" && target ? () => handleConnectDevice(target) : undefined}

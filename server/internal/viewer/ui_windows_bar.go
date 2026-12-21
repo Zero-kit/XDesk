@@ -4,7 +4,7 @@ package viewer
 
 import (
 	"fmt"
-	"slices"
+
 	"strings"
 	"syscall"
 	"time"
@@ -250,6 +250,27 @@ func drawWinCaptionButton(hdc uintptr, rc winRect, id int, hoverID int, maximize
 	if penW < 1 {
 		penW = 1
 	}
+	if chrome.dc == hdc {
+		line := func(x, y, x2, y2 int32) { chromeLine(hdc, x, y, x2, y2, penW, fg) }
+		box := func(l, t, r, b int32) { line(l, t, r, t); line(r, t, r, b); line(r, b, l, b); line(l, b, l, t) }
+		switch id {
+		case barHitWinMin:
+			line(cx-s, cy, cx+s, cy)
+		case barHitWinMax:
+			if maximized {
+				off := sc(2)
+				line(cx-s+off, cy-s, cx+s, cy-s)
+				line(cx+s, cy-s, cx+s, cy+s-off)
+				box(cx-s, cy-s+off, cx+s-off, cy+s)
+			} else {
+				box(cx-s, cy-s, cx+s, cy+s)
+			}
+		case barHitWinClose:
+			line(cx-s, cy-s, cx+s, cy+s)
+			line(cx+s, cy-s, cx-s, cy+s)
+		}
+		return
+	}
 	pen, _, _ := procCreatePen.Call(0, uintptr(penW), fg)
 	nullBrush, _, _ := procGetStockObject.Call(5) // NULL_BRUSH
 	oldP, _, _ := procSelectObject.Call(hdc, pen)
@@ -303,6 +324,9 @@ func measureWinText(hdc uintptr, s string) int32 {
 	if err != nil || len(u16) <= 1 {
 		return 0
 	}
+	if width, ok := measureChromeText(hdc, u16); ok {
+		return width
+	}
 	var sz winSize
 	procGetTextExtentPoint32W.Call(hdc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&sz)))
 	return sz.CX
@@ -316,11 +340,17 @@ func drawWinText(hdc uintptr, s string, rc winRect, color uintptr, flags uintptr
 	if err != nil || len(u16) <= 1 {
 		return
 	}
+	if chromeText(hdc, u16, rc, color, flags) {
+		return
+	}
 	procSetTextColor.Call(hdc, color)
 	procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(&u16[0])), uintptr(len(u16)-1), uintptr(unsafe.Pointer(&rc)), flags)
 }
 
 func drawWinRoundBox(hdc uintptr, rc winRect, radius int32, fillColor uintptr, borderColor uintptr, hasBorder bool) {
+	if chromeRoundBox(hdc, rc, radius, fillColor, borderColor, hasBorder) {
+		return
+	}
 	brush, _, _ := procCreateSolidBrush.Call(fillColor)
 	var pen uintptr
 	if hasBorder {
@@ -366,7 +396,8 @@ func paintWinToolbar(hwnd uintptr) {
 	winUI.mu.Lock()
 	fs := winUI.fullscreen
 	baseTitle := winUI.baseTitle
-	tabs := winUI.displayTabs
+	tabs := visibleWinDisplays(winUI.displayTabs)
+	allTabs := len(winUI.displayTabs)
 	session := winUI.sess
 	statusText := winUI.statusText
 	statsText := winUI.statsText
@@ -420,24 +451,20 @@ func paintWinToolbar(hwnd uintptr) {
 	cGrayDot := pal.GrayDot
 
 	barRect := winRect{Left: 0, Top: 0, Right: w, Bottom: h}
-	bgBrush, _, _ := procCreateSolidBrush.Call(cBarBg)
-	procFillRect.Call(memDC, uintptr(unsafe.Pointer(&barRect)), bgBrush)
-	procDeleteObject.Call(bgBrush)
+	if !beginWinChrome(memDC, barRect, cBarBg) {
+		fillWinChromeRect(memDC, barRect, cBarBg)
+	}
 
 	sepRect := winRect{Left: 0, Top: h - 1, Right: w, Bottom: h}
-	sepBrush, _, _ := procCreateSolidBrush.Call(cSep)
-	procFillRect.Call(memDC, uintptr(unsafe.Pointer(&sepRect)), sepBrush)
-	procDeleteObject.Call(sepBrush)
+	fillWinChromeRect(memDC, sepRect, cSep)
 
 	procSetBkMode.Call(memDC, 1) // TRANSPARENT
 
-	fontSemi := makeWinFont(sc(12), 600, "Microsoft YaHei UI")
-	fontReg := makeWinFont(sc(11), 500, "Microsoft YaHei UI")
-	fontMono := makeWinFont(sc(11), 500, "Consolas")
+	fontSemi := makeWinFont(sc(13), 700, "Microsoft YaHei UI")
+	fontReg := makeWinFont(sc(13), 400, "Microsoft YaHei UI")
 	defer func() {
 		procDeleteObject.Call(fontSemi)
 		procDeleteObject.Call(fontReg)
-		procDeleteObject.Call(fontMono)
 	}()
 
 	items := make([]barItem, 0, 17)
@@ -462,9 +489,7 @@ func paintWinToolbar(hwnd uintptr) {
 	// Subtle vertical divider between XDesk controls and window buttons
 	rx -= sc(8)
 	divRC := winRect{Left: rx, Top: pillY + sc(4), Right: rx + 1, Bottom: pillY + pillH - sc(4)}
-	divBrush, _, _ := procCreateSolidBrush.Call(cSep)
-	procFillRect.Call(memDC, uintptr(unsafe.Pointer(&divRC)), divBrush)
-	procDeleteObject.Call(divBrush)
+	fillWinChromeRect(memDC, divRC, cSep)
 	rx -= sc(8)
 
 	// --- Right group layout (right-to-left) ---
@@ -577,10 +602,10 @@ func paintWinToolbar(hwnd uintptr) {
 
 	// --- Left group layout ---
 	lx := sc(12)
-	if iconSm != 0 {
-		iconS := sc(16)
-		iconY := (h - iconS) / 2
-		procDrawIconEx.Call(memDC, uintptr(lx), uintptr(iconY), iconSm, uintptr(iconS), uintptr(iconS), 0, 0, 0x0003) // DI_NORMAL
+	iconS := sc(16)
+	icon := loadWinToolbarIcon(iconS, iconSm)
+	iconX := lx
+	if icon != 0 {
 		lx += iconS + sc(8)
 	}
 	shortName := strings.TrimSpace(strings.TrimPrefix(baseTitle, "XDesk — "))
@@ -596,12 +621,9 @@ func paintWinToolbar(hwnd uintptr) {
 		devW = sc(40)
 	}
 	canExtend := session != nil && session.RemoteOS() == "windows"
-	for _, t := range tabs {
-		if t.Virtual {
-			canExtend = false
-		}
-	}
-	showDisplays := len(tabs) > 1 || (len(tabs) == 1 && canExtend)
+	canExtend = canExtend && windowsExtensionAvailable(tabs)
+
+	showDisplays := allTabs > 1 || (len(tabs) == 1 && canExtend)
 	extra := sc(30)
 	if canExtend {
 		extra += sc(28)
@@ -691,7 +713,7 @@ func paintWinToolbar(hwnd uintptr) {
 			}
 		}
 	}
-	procSelectObject.Call(memDC, fontMono)
+	procSelectObject.Call(memDC, fontReg)
 	availW := rightBound - lx
 	if availW >= sc(84) {
 		textW := measureWinText(memDC, hudStr)
@@ -714,18 +736,10 @@ func paintWinToolbar(hwnd uintptr) {
 		if connected {
 			dotCol = cGreen
 		}
-		dotBrush, _, _ := procCreateSolidBrush.Call(dotCol)
-		dotPen, _, _ := procCreatePen.Call(5, 0, 0)
-		oldB, _, _ := procSelectObject.Call(memDC, dotBrush)
-		oldP, _, _ := procSelectObject.Call(memDC, dotPen)
 		dotS := sc(7)
 		dotX := rc.Left + sc(9)
 		dotY := rc.Top + (pillH-dotS)/2
-		procEllipse.Call(memDC, uintptr(dotX), uintptr(dotY), uintptr(dotX+dotS), uintptr(dotY+dotS))
-		procSelectObject.Call(memDC, oldB)
-		procSelectObject.Call(memDC, oldP)
-		procDeleteObject.Call(dotBrush)
-		procDeleteObject.Call(dotPen)
+		fillWinChromeDot(memDC, dotX, dotY, dotS, dotCol)
 
 		txtRC := winRect{Left: rc.Left + sc(22), Top: rc.Top, Right: rc.Right - sc(18), Bottom: rc.Bottom}
 		drawWinText(memDC, hudStr, txtRC, cTextMain, dtSingleLine|dtVCenter|dtLeft|dtEndEllipsis|dtNoPrefix)
@@ -740,8 +754,13 @@ func paintWinToolbar(hwnd uintptr) {
 	winUI.mu.Lock()
 	winUI.barItems = items
 	winUI.mu.Unlock()
+	if !endWinChrome(memDC, hwnd) {
+		return
+	}
 	syncDisplayTips(hwnd, items)
-
+	if icon != 0 {
+		procDrawIconEx.Call(memDC, uintptr(iconX), uintptr((h-iconS)/2), icon, uintptr(iconS), uintptr(iconS), 0, 0, 0x0003)
+	}
 	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, 0x00CC0020) // SRCCOPY
 }
 
@@ -756,9 +775,18 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 	}
 	s := winUI.sess
 	tabs := winUI.displayTabs
+	visibleTabs := visibleWinDisplays(tabs)
+	hidden := make(map[uint32]bool, len(winUI.hiddenDisplays))
+	for id, isHidden := range winUI.hiddenDisplays {
+		hidden[id] = isHidden
+	}
+	for id, isHidden := range winUI.detachedDisplays {
+		hidden[id] = isHidden
+	}
 	tr := winUI.transport
 	locked := winUI.cursorLocked
 	remoteCur := winUI.remoteCursor
+	hiddenCur := winUI.hiddenCursor
 	chroma444 := winUI.chroma444
 	capSysKeys := winUI.captureSysKeys
 	privacyOn := winUI.privacyBlackout
@@ -778,7 +806,7 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 	switch hit.id {
 	case barHitExtend:
 		if s != nil {
-			go s.requestWindowsExtension()
+			s.pickWindowsExtension(hwnd, hit.rect, tabs)
 		}
 	case barHitDisplay:
 		if s == nil || len(tabs) == 0 {
@@ -786,24 +814,65 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 		}
 		menu := make([]winMenuItem, 0, 2*len(tabs)+1)
 		for i, t := range tabs {
-			menu = append(menu, winMenuItem{Label: t.tooltip(), Hint: fmt.Sprint(i+1) + t.marker(), Checked: t.Active, Cmd: uintptr(i + 1)})
+			label := t.tooltip()
+			if hidden[t.ID] && !t.Active {
+				label = Localized("恢复观看 · ", "Resume viewing · ") + label
+			}
+			menu = append(menu, winMenuItem{Label: label, Hint: fmt.Sprint(i+1) + t.marker(), Checked: t.Active, Cmd: uintptr(i + 1)})
 		}
 		menu = append(menu, winMenuItem{Header: true, Label: Localized("在新窗口打开", "Open in new window")})
 		for i, t := range tabs {
 			menu = append(menu, winMenuItem{Label: t.tooltip(), Hint: "↗", Cmd: uintptr(len(tabs) + i + 1)})
 		}
 		extendChoice := 2*len(tabs) + 1
-		if s.RemoteOS() == "windows" && !slices.ContainsFunc(tabs, func(t DisplayTab) bool { return t.Virtual }) {
+		if s.RemoteOS() == "windows" && windowsExtensionAvailable(tabs) {
 			menu = append(menu, winMenuItem{Separator: true}, winMenuItem{Label: Localized("添加无线副屏", "Add wireless display"), Hint: "+", Cmd: uintptr(extendChoice)})
+		}
+		modeChoice := extendChoice + 1
+		removeChoice := modeChoice + 1
+		stopChoice := removeChoice + 1
+		var stopID uint32
+		if len(visibleTabs) > 1 {
+			for _, tab := range visibleTabs {
+				if tab.Active {
+					stopID = tab.ID
+					break
+				}
+			}
+			if stopID != 0 {
+				menu = append(menu, winMenuItem{Label: Localized("停止观看当前屏幕", "Stop viewing active display"), Cmd: uintptr(stopChoice)})
+			}
+		}
+		var modeTarget *DisplayTab
+		for i, tab := range tabs {
+			if !tab.Active || !tab.Managed || s.RemoteOS() != "windows" {
+				continue
+			}
+			modeTarget = &tabs[i]
+			if len(tab.Modes) > 0 {
+				menu = append(menu, winMenuItem{Label: Localized("调整分辨率与刷新率", "Change resolution and refresh rate"), Cmd: uintptr(modeChoice)})
+			}
+			if len(tabs) > 1 {
+				menu = append(menu, winMenuItem{Separator: true}, winMenuItem{Label: Localized("移除当前副屏", "Remove active wireless display"), Danger: true, Cmd: uintptr(removeChoice)})
+			}
+			break
 		}
 		// Resolve the choice against the same snapshot even if displays are reordered while the menu is open.
 		choice := int(pickWinMenu(hwnd, hit.rect, menu))
-		if choice == extendChoice {
-			go s.requestWindowsExtension()
+		if choice == stopChoice && stopID != 0 {
+			stopWinDisplay(s, stopID)
+		} else if modeTarget != nil && choice == removeChoice {
+			s.sendControlPacket(map[string]any{"type": "display.remove", "display_id": modeTarget.ID})
+		} else if modeTarget != nil && choice == modeChoice {
+			if mode, ok := pickDisplayMode(hwnd, hit.rect, modeTarget.Modes); ok {
+				s.sendControlPacket(map[string]any{"type": "display.mode", "display_id": modeTarget.ID, "width": mode.Width, "height": mode.Height, "refresh_rate": mode.RefreshRate})
+			}
+		} else if choice == extendChoice {
+			s.pickWindowsExtension(hwnd, hit.rect, tabs)
 		} else if choice > len(tabs) {
-			go s.openDisplayWindow(tabs[choice-len(tabs)-1].ID)
+			go s.detachWinDisplay(hwnd, tabs[choice-len(tabs)-1].ID)
 		} else if choice > 0 {
-			selectNativeDisplay(s, tabs[choice-1].ID)
+			restoreWinDisplay(s, tabs[choice-1].ID)
 		}
 	case barHitTransport:
 		showShadcnWinMenu(hwnd, hit.rect, []winMenuItem{
@@ -865,7 +934,10 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 			{Separator: true},
 			{Label: Localized("键鼠与工具", "Input & tools"), Header: true},
 			{Label: Localized("锁定/解锁鼠标", "Lock/unlock pointer"), Hint: "Ctrl+Alt+L", Cmd: cmdToggleLock, Checked: locked},
-			{Label: Localized("远端光标", "Remote cursor"), Cmd: cmdRemoteCursor, Checked: remoteCur},
+			{Header: true, Label: Localized("光标", "Cursor")},
+			{Label: Localized("本地", "Local"), Cmd: cmdLocalCursor, Checked: !remoteCur && !hiddenCur},
+			{Label: Localized("远端", "Remote"), Cmd: cmdRemoteCursor, Checked: remoteCur},
+			{Label: Localized("隐藏", "Hidden"), Cmd: cmdHiddenCursor, Checked: hiddenCur},
 			{Label: Localized("拦截系统键 (Win / Alt+Tab)", "Capture system keys (Win / Alt+Tab)"), Cmd: cmdCaptureSysKeys, Checked: capSysKeys},
 			{Label: Localized("Cmd / Ctrl 键互换", "Swap Cmd / Ctrl"), Cmd: cmdCmdCtrlSwap, Checked: swapOn},
 			{Label: Localized("一键截图 (存至桌面)", "Save screenshot to desktop"), Cmd: cmdScreenshot},
@@ -899,8 +971,110 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 	}
 }
 
-func (s *Session) requestWindowsExtension() {
-	if !s.sendControlPacket(map[string]any{"type": "display.extend", "width": 1920, "height": 1080}) {
+func (s *Session) pickWindowsExtension(hwnd uintptr, anchor winRect, tabs []DisplayTab) {
+	for _, tab := range tabs {
+		if tab.Managed && len(tab.Modes) > 0 {
+			mode, ok := pickDisplayMode(hwnd, anchor, tab.Modes)
+			if ok {
+				s.requestWindowsExtension(mode)
+			}
+			return
+		}
+	}
+	// A driver cannot advertise modes for a monitor that does not exist yet.
+	// Offer a desired initial mode, then display the host's actual selection.
+	modes := []DisplayMode{{1920, 1080, 60}, {1920, 1080, 120}, {2560, 1440, 60}, {2560, 1440, 120}, {3840, 2160, 60}}
+	menu := []winMenuItem{{Label: Localized("使用被控端默认设置", "Use host defaults"), Cmd: 1}}
+	for i, m := range modes {
+		menu = append(menu, winMenuItem{Label: fmt.Sprintf("%d×%d @ %d Hz", m.Width, m.Height, m.RefreshRate), Cmd: uintptr(i + 2)})
+	}
+	choice := int(pickWinMenu(hwnd, anchor, menu))
+	if choice == 1 {
+		s.requestWindowsExtension(DisplayMode{})
+	} else if choice >= 2 && choice <= len(menu) {
+		s.requestWindowsExtension(modes[choice-2])
+	}
+}
+
+func pickDisplayMode(hwnd uintptr, anchor winRect, modes []DisplayMode) (DisplayMode, bool) {
+	if len(modes) == 0 {
+		return DisplayMode{}, false
+	}
+	type resolution struct{ width, height int }
+	var resolutions []resolution
+	rates := map[resolution][]DisplayMode{}
+	for _, mode := range modes {
+		size := resolution{mode.Width, mode.Height}
+		if len(rates[size]) == 0 {
+			resolutions = append(resolutions, size)
+		}
+		rates[size] = append(rates[size], mode)
+	}
+	menu := make([]winMenuItem, 0, len(resolutions)+1)
+	menu = append(menu, winMenuItem{Header: true, Label: Localized("分辨率", "Resolution")})
+	for i, size := range resolutions {
+		menu = append(menu, winMenuItem{Label: fmt.Sprintf("%d×%d", size.width, size.height), Cmd: uintptr(i + 1)})
+	}
+	choice := int(pickDisplayModePage(hwnd, anchor, menu))
+	if choice <= 0 || choice > len(resolutions) {
+		return DisplayMode{}, false
+	}
+	options := rates[resolutions[choice-1]]
+	if len(options) == 1 {
+		return options[0], true
+	}
+	menu = []winMenuItem{{Header: true, Label: Localized("刷新率", "Refresh rate")}}
+	for i, mode := range options {
+		menu = append(menu, winMenuItem{Label: fmt.Sprintf("%d Hz", mode.RefreshRate), Cmd: uintptr(i + 1)})
+	}
+	choice = int(pickDisplayModePage(hwnd, anchor, menu))
+	if choice <= 0 || choice > len(options) {
+		return DisplayMode{}, false
+	}
+	return options[choice-1], true
+}
+
+func pickDisplayModePage(hwnd uintptr, anchor winRect, items []winMenuItem) uintptr {
+	if len(items) < 2 {
+		return 0
+	}
+	const pageSize = 8
+	header, options := items[0], items[1:]
+	page := 0
+	for {
+		start, end := page*pageSize, min((page+1)*pageSize, len(options))
+		menu := []winMenuItem{header}
+		menu = append(menu, options[start:end]...)
+		const previous, next = ^uintptr(0) - 1, ^uintptr(0) - 2
+		if page > 0 {
+			menu = append(menu, winMenuItem{Label: Localized("上一页", "Previous page"), Cmd: previous})
+		}
+		if end < len(options) {
+			menu = append(menu, winMenuItem{Label: Localized("下一页", "Next page"), Cmd: next})
+		}
+		switch choice := pickWinMenu(hwnd, anchor, menu); choice {
+		case previous:
+			page--
+		case next:
+			page++
+		default:
+			return choice
+		}
+	}
+}
+
+func (s *Session) requestWindowsExtension(m DisplayMode) {
+	if !s.sendControlPacket(map[string]any{"type": "display.extend", "add_display": true, "width": m.Width, "height": m.Height, "refresh_rate": m.RefreshRate}) {
 		s.notifyTransientStatus(Localized("无线副屏请求发送失败，请检查连接", "Could not request a wireless display. Check the connection."), 4*time.Second)
 	}
+}
+
+func windowsExtensionAvailable(tabs []DisplayTab) bool {
+	managed := 0
+	for _, tab := range tabs {
+		if tab.Managed {
+			managed++
+		}
+	}
+	return len(tabs) > 0 && managed < 4
 }

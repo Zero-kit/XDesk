@@ -62,6 +62,58 @@ func loadWinViewerIcons(hInst uintptr) (uintptr, uintptr) {
 	return 0, 0
 }
 
+// Toolbar icons belong to the native UI thread. Keep the shell's fixed
+// window icons separate and replace only the DPI-specific toolbar handle.
+var toolbarIcon struct {
+	size   int32
+	handle uintptr
+}
+
+var procLoadIconWithScaleDown = windows.NewLazySystemDLL("comctl32.dll").NewProc("LoadIconWithScaleDown")
+
+func releaseWinToolbarIcon() {
+	if toolbarIcon.handle != 0 {
+		procDestroyIcon.Call(toolbarIcon.handle)
+	}
+	toolbarIcon.size, toolbarIcon.handle = 0, 0
+}
+
+func loadWinToolbarIcon(size int32, small uintptr) uintptr {
+	if toolbarIcon.size == size {
+		if toolbarIcon.handle != 0 {
+			return toolbarIcon.handle
+		}
+		return small
+	}
+	releaseWinToolbarIcon()
+	toolbarIcon.size = size
+	if size == 16 && small != 0 {
+		return small
+	}
+	module, _, _ := procGetModuleHandleW.Call(0)
+	if procLoadIconWithScaleDown.Find() == nil {
+		var icon uintptr
+		result, _, _ := procLoadIconWithScaleDown.Call(module, 1, uintptr(size), uintptr(size), uintptr(unsafe.Pointer(&icon)))
+		if int32(result) >= 0 && icon != 0 {
+			toolbarIcon.handle = icon
+			return icon
+		}
+	}
+	// Debug builds may lack the v6 activation context. Pick an existing
+	// larger resource so DrawIconEx still scales down at fractional DPI.
+	for _, source := range []int32{16, 32, 48, 64, 128, 256} {
+		if source < size {
+			continue
+		}
+		icon, _, _ := procLoadImageW.Call(module, 1, 1, uintptr(source), uintptr(source), 0)
+		if icon != 0 {
+			toolbarIcon.handle = icon
+			return icon
+		}
+		break
+	}
+	return small
+}
 
 func normalizedWinMouse(videoHwnd uintptr, lParam uintptr) (float64, float64) {
 	var rc winRect
@@ -86,15 +138,8 @@ func normalizedWinMouse(videoHwnd uintptr, lParam uintptr) (float64, float64) {
 			rawW, rawH = rawH, rawW
 		}
 		if rawW > 0 && rawH > 0 {
-			viewRatio := cw / ch
-			vidRatio := rawW / rawH
-			if viewRatio > vidRatio {
-				vw = ch * vidRatio
-				vx = (cw - vw) * 0.5
-			} else {
-				vh = cw / vidRatio
-				vy = (ch - vh) * 0.5
-			}
+			x, y, w, h, _ := fitVideoViewport(int(cw), int(ch), int(rawW), int(rawH))
+			vx, vy, vw, vh = float64(x), float64(y), float64(w), float64(h)
 		}
 	}
 	nx := (mx - vx) / vw
@@ -227,7 +272,6 @@ func handleWinDropFiles(hDrop uintptr, s *Session) {
 		}(paths)
 	}
 }
-
 
 // winLowLevelKeyHook intercepts Win / Alt+Tab / Alt+Esc / Ctrl+Esc when the viewer
 // window is focused so system shortcuts go to the remote host instead of local Windows.

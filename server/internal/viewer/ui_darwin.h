@@ -15,6 +15,8 @@ void xdesk_viewer_pcm(const int16_t *samples, int frames);
 extern int xdeskViewerCycleDisplay(void);
 extern void xdeskViewerOpenDisplay(uint32_t id);
 extern void xdeskViewerSelectDisplay(uint32_t id);
+extern void xdeskViewerStopViewing(uint32_t id);
+extern void xdeskViewerDisplayCommand(int command,uint32_t id,int width,int height,int hz);
 extern void xdeskViewerOnAudio(int on);
 extern void xdeskViewerOnRemoteCursor(int on);
 extern void xdeskViewerOnChroma444(int on);

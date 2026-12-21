@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ClipboardCopy, FolderOpen } from "lucide-react";
 import { MacLocalSignStatus, MacPermissions, MacPermissionsCard } from "../components/host/MacPermissionsCard";
 import { ConfirmDialog, Button, Card, Input, Select, SegmentedControl, SettingRow, Switch } from "../components/ui";
-import { getServerBaseUrl, invokeTauri, invokeTauriStrict } from "../lib/platform";
+import { getDesktopInfo, getServerBaseUrl, localPlatform, invokeTauri, invokeTauriStrict } from "../lib/platform";
 import { DEFAULT_HOST_CONFIG, LocalHostConfig } from "../lib/prefs";
 import { APP_VERSION } from "../lib/product";
 
@@ -26,7 +26,7 @@ interface WinServiceStatus {
 }
 
 export function LocalHostPage({ config, onChange, hostRunning }: LocalHostPageProps) {
-  const windowsHost = /windows/i.test(navigator.userAgent);
+  const windowsHost = localPlatform() === "windows";
   const [linux, setLinux] = useState<LinuxOutputs | null>(null);
   const [driver, setDriver] = useState<"idle" | "busy" | "ready" | "error">("idle");
   const installDriver = async () => {
@@ -149,7 +149,7 @@ export function LocalHostPage({ config, onChange, hostRunning }: LocalHostPagePr
   };
 
   return (
-    <div className="settings-page">
+    <div className="settings-page w-full">
       <ConfirmDialog
         open={confirmRestart}
         title={tr("applySettingsAndRestartService")}
@@ -232,19 +232,6 @@ export function LocalHostPage({ config, onChange, hostRunning }: LocalHostPagePr
                 />
               }
             />
-            {pending && (
-              <div className="my-2 flex flex-wrap items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2">
-                <span role="status" className="mr-auto text-xs text-warning-text dark:text-amber-300">{tr("servicePendingWarning")}</span>
-                <Button onClick={() => setDraft({})}>{tr("discardChanges")}</Button>
-                <Button
-                  variant="primary"
-                  disabled={!config.allow_remote_control}
-                  onClick={() => setConfirmRestart(true)}
-                >
-                  {tr("applyAndRestartService")}
-                </Button>
-              </div>
-            )}
           </fieldset>
           <SettingRow
             title={tr("startInBackgroundAtLogin")}
@@ -305,7 +292,6 @@ export function LocalHostPage({ config, onChange, hostRunning }: LocalHostPagePr
             items={config.launchers ?? []}
             onChange={(items) => update("launchers", items)}
           />
-          {pending && <p className="secondary-text mt-3">{tr("applyServiceChangesHint")}</p>}
         </fieldset>
       </Card>
 
@@ -462,7 +448,7 @@ export function LocalHostPage({ config, onChange, hostRunning }: LocalHostPagePr
               onClick={() => {
                 void (async () => {
                   const [devInfo, recentHostLog, recentViewerLog] = await Promise.all([
-                    invokeTauri<{ hostname: string; os: string; arch: string }>("get_device_info"),
+                    getDesktopInfo(),
                     invokeTauri<string>("read_recent_host_log", { maxLines: 60 }),
                     invokeTauri<string>("read_recent_viewer_log", { maxLines: 60 }),
                   ]);
@@ -497,6 +483,19 @@ export function LocalHostPage({ config, onChange, hostRunning }: LocalHostPagePr
           </p>
         )}
       </Card>
+      {pending && (
+        <div className="sticky bottom-4 z-20 shadow-md flex flex-wrap items-center gap-2 rounded-md border border-warning/30 bg-amber-50 dark:bg-zinc-900 px-3 py-2">
+          <span role="status" className="mr-auto text-xs text-warning-text dark:text-amber-300">{tr("servicePendingWarning")}</span>
+          <Button disabled={svcBusy} onClick={() => setDraft({})}>{tr("discardChanges")}</Button>
+          <Button
+            variant="primary"
+            disabled={svcBusy || !config.allow_remote_control}
+            onClick={() => setConfirmRestart(true)}
+          >
+            {tr("applyAndRestartService")}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

@@ -3,9 +3,10 @@ import { controlError, serverMessage, localizeControl, type ControlMessages } fr
 import { tr } from "../i18n/index.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchWSTicket, SignalingEnvelope, SignalingSocket } from "../lib/api";
+import type { HeadlessMode } from "../lib/toolWindow";
 import { getWsBaseUrl } from "../lib/platform";
 
-export type HeadlessMode = "files" | "terminal" | "workspace";
+
 export type HeadlessStatus = "connecting" | "connected" | "error";
 
 export interface HeadlessControlPacket extends ControlMessages {

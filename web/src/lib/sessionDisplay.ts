@@ -1,11 +1,5 @@
-import { formatOsName } from "./deviceOs.ts";
+import { type DesktopInfo, formatOsName } from "./deviceOs.ts";
 import { tr, translate } from "../i18n/index.ts";
-
-export interface DesktopInfo {
-  hostname: string;
-  os: string;
-  arch: string;
-}
 
 function desktopInfo(ua: string): DesktopInfo | undefined {
   const match = ua.trim().match(/^(.+?)\s+·\s+(macos|darwin|windows|linux)\s*\(([^()]+)\)$/i);

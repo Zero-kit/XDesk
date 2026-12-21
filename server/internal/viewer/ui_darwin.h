@@ -42,7 +42,7 @@ extern void xdeskViewerOnPrefs(char *quality, int fps);
 extern void xdeskViewerOnTransportMode(char *mode);
 void xdesk_viewer_set_transport_mode(const char *mode);
 extern void xdeskViewerOnShortcut(char *combo);
-extern int xdeskViewerRemoteOSCode(void); // 0=windows, 1=darwin, 2=linux
+extern int xdeskViewerRemoteOSCode(void); // -1=unknown, 0=windows, 1=darwin, 2=linux
 extern void xdeskViewerHidden(int hidden);
 extern void xdeskViewerPresented(void);
 extern void xdeskViewerOnRequestKeyframe(void);

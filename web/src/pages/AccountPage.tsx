@@ -1,12 +1,13 @@
 import { AccountFeedback, type AccountMessage } from "../components/account/AccountFeedback";
 import { tr, locale } from "../i18n/index.ts";
-import { type DesktopInfo, sessionActivity, sessionIdentity } from "../lib/sessionDisplay";
+import type { DesktopInfo } from "../lib/deviceOs";
+import { sessionActivity, sessionIdentity } from "../lib/sessionDisplay";
 import React, { useEffect, useState } from "react";
 import { ChevronRight, LogOut, Trash2 } from "lucide-react";
 import { AdminServerSection } from "../components/account/AdminServerSection";
 import { Button, Card, Input } from "../components/ui";
 import { changePassword, deleteSession, fetchSessions, SessionInfo, User } from "../lib/api";
-import { getClientMode, getServerBaseUrl, invokeTauri } from "../lib/platform";
+import { getClientMode, getServerBaseUrl, getDesktopInfo } from "../lib/platform";
 
 interface AccountPageProps {
   user: User;
@@ -31,7 +32,7 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
 
   useEffect(() => {
     if (mode !== "desktop") return;
-    void invokeTauri<DesktopInfo>("get_device_info")
+    void getDesktopInfo()
       .then((info) => {
         if (info?.os) setLocalDesktop(info);
       })

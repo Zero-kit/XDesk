@@ -338,9 +338,7 @@ func (s *Session) runAttempt() error {
 		s.cb.OnStatus(fmt.Sprintf(Localized("正在连接 %s...", "Connecting to %s…"), s.cfg.DeviceName))
 	}
 
-	wsBase := strings.Replace(s.cfg.ServerURL, "https://", "wss://", 1)
-	wsBase = strings.Replace(wsBase, "http://", "ws://", 1)
-	wsURL := fmt.Sprintf("%s/ws?role=controller", wsBase)
+	wsURL := stream.ControllerSignalURL(s.cfg.ServerURL)
 	hdr := http.Header{"Authorization": {"Bearer " + s.cfg.Token}}
 
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)

@@ -1,3 +1,4 @@
+import { isMacOs } from "../../lib/deviceOs";
 import { tr } from "../../i18n/index.ts";
 import { RefObject } from "react";
 import { ExternalLink } from "lucide-react";
@@ -39,7 +40,7 @@ const LINUX_SHORTCUT_ITEMS: readonly ShortcutItem[] = [
 
 function shortcutsForOS(deviceOs?: string): readonly ShortcutItem[] {
   const norm = (deviceOs || "").toLowerCase();
-  if (norm.includes("mac") || norm.includes("darwin")) return MAC_SHORTCUT_ITEMS;
+  if (isMacOs(deviceOs)) return MAC_SHORTCUT_ITEMS;
   if (norm.includes("linux")) return LINUX_SHORTCUT_ITEMS;
   return WIN_SHORTCUT_ITEMS;
 }

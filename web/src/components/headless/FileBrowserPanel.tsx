@@ -30,6 +30,7 @@ interface FileBrowserPanelProps {
   entries: FileEntry[];
   error: string;
   loading: boolean;
+  onEditPath?: (path: string) => void;
   onNavigate: (path: string) => void;
   onTransfer: (entry: FileEntry) => void;
   onUploadToDir?: (files: FileList, dir: string) => void;
@@ -58,6 +59,7 @@ export function FileBrowserPanel({
   entries,
   error,
   loading,
+  onEditPath,
   onNavigate,
   onTransfer,
   onUploadToDir,
@@ -65,6 +67,7 @@ export function FileBrowserPanel({
   onRename,
   onDelete,
 }: FileBrowserPanelProps) {
+  const [editingPath, setEditingPath] = useState(false);
   const uploadRef = useRef<HTMLInputElement | null>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
@@ -78,6 +81,7 @@ export function FileBrowserPanel({
     setRenamingPath(null);
     setRenameValue("");
     setDeletingPath(null);
+    setEditingPath(false);
   }, [currentPath]);
 
   const submitCreateFolder = () => {
@@ -119,13 +123,45 @@ export function FileBrowserPanel({
             <ArrowUp className="w-3.5 h-3.5" />
             <span>{tr("up")}</span>
           </Button>
-          <span
-            className="font-mono text-light-muted-text dark:text-dark-muted-text truncate"
-            data-tip={currentPath}
-            data-tip-truncate
-          >
-            {currentPath || (connected ? tr("home") : tr("waitingForConnection"))}
-          </span>
+          {editingPath && onEditPath ? (
+            <Input
+              autoFocus
+              aria-label={tr("editFolderPath")}
+              className="min-w-0 flex-1 h-7 px-1.5 py-0 text-xs font-mono"
+              defaultValue={currentPath}
+              onFocus={(e) => e.currentTarget.select()}
+              onBlur={() => setEditingPath(false)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                if (e.key !== "Enter" && e.key !== "Escape") return;
+                e.preventDefault();
+                e.stopPropagation();
+                setEditingPath(false);
+                const target = e.currentTarget.value.trim();
+                if (e.key === "Enter" && target && connected && !loading) onEditPath(target);
+              }}
+            />
+          ) : onEditPath && connected ? (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => setEditingPath(true)}
+              aria-label={tr("editFolderPath")}
+              data-tip={currentPath}
+              data-tip-truncate
+              className="min-w-0 flex-1 h-7 text-left font-mono truncate rounded px-1 hover:bg-light-surface dark:hover:bg-dark-surface text-light-muted-text dark:text-dark-muted-text"
+            >
+              {currentPath || tr("home")}
+            </button>
+          ) : (
+            <span
+              className="font-mono text-light-muted-text dark:text-dark-muted-text truncate"
+              data-tip={currentPath}
+              data-tip-truncate
+            >
+              {currentPath || (connected ? tr("home") : tr("waitingForConnection"))}
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 ml-auto">

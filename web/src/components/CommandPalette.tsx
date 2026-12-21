@@ -1,10 +1,11 @@
+import type { QuickTool } from "../lib/toolWindow";
 import { formatOsName } from "../lib/deviceOs";
 import { DeviceOsIcon } from "./devices/DeviceOsIcon";
 import { tr } from "../i18n/index.ts";
 import { useEffect, useState } from "react";
 import { Search, X } from "lucide-react";
 import { Device } from "../lib/api";
-import { ClientMode } from "../lib/platform";
+import { isApplePlatform, ClientMode } from "../lib/platform";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -12,7 +13,7 @@ interface CommandPaletteProps {
   devices: Device[];
   mode: ClientMode;
   localDeviceId?: string;
-  onOpenTool: (device: Device, tool: "files" | "terminal") => void;
+  onOpenTool: (device: Device, tool: QuickTool) => void;
   onConnectDevice: (device: Device) => void;
 }
 
@@ -153,7 +154,7 @@ export function CommandPalette({
           )}
         </div>
         <div className="border-t border-light-border dark:border-dark-border px-4 py-2 text-xs text-light-muted-text dark:text-dark-muted-text">
-          {tr("paletteShortcuts")}
+          {tr("paletteShortcuts", isApplePlatform() ? "⌥" : "Alt")}
         </div>
       </div>
     </div>

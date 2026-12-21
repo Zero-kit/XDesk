@@ -10,6 +10,8 @@ export interface LocalItem {
 
 export interface LocalFolder {
   path: string;
+  parent?: string;
+  drives?: boolean;
   action?(action: "mkdir" | "delete" | "rename" | "reveal", name: string, newName?: string): Promise<void>;
   list(): Promise<LocalItem[]>;
   child(name: string): Promise<LocalFolder>;
@@ -17,14 +19,38 @@ export interface LocalFolder {
   save(name: string, data: Blob, signal: AbortSignal): Promise<void>;
 }
 
-function nativeFolder(id: number, root: string, parts: string[]): LocalFolder {
+interface FolderInfo {
+  id: number;
+  path: string;
+  parent: string;
+  entries: LocalItem[];
+}
+
+export async function browseFolder(target: string): Promise<LocalFolder> {
+  return nativeFolder(await invoke<FolderInfo>("local_browse", { target }));
+}
+
+function nativeFolder(info: FolderInfo, parts: string[] = []): LocalFolder {
+  const { id, path: root } = info;
+  let first = !parts.length;
   const args = { id, parts };
   const sep = root.includes("\\") ? "\\" : "/";
   return {
     path: parts.length ? root.replace(/[\\/]$/, "") + sep + parts.join(sep) : root,
-    action: (action, name, newName) => invoke("local_action", { ...args, action, name, newName }),
-    list: () => invoke("local_entries", args),
-    child: async (name) => nativeFolder(id, root, [...parts, name]),
+    parent: !parts.length ? info.parent : undefined,
+    drives: id === 0,
+    action:
+      id === 0 ? undefined : (action, name, newName) => invoke("local_action", { ...args, action, name, newName }),
+    async list() {
+      if (first) {
+        first = false;
+        return info.entries;
+      }
+      return id === 0
+        ? (await invoke<FolderInfo>("local_browse", { target: "/" })).entries
+        : invoke<LocalItem[]>("local_entries", args);
+    },
+    child: async (name) => nativeFolder(info, [...parts, name]),
     async file({ name, size }) {
       // Read several transport packets per IPC call without loading the whole file.
       let offset = -1;
@@ -77,8 +103,8 @@ export function canChooseFolder() {
 
 export async function chooseFolder(): Promise<LocalFolder | undefined> {
   if (isTauriRuntime()) {
-    const picked = await invoke<[number, string] | null>("choose_local_folder");
-    return picked ? nativeFolder(picked[0], picked[1], []) : undefined;
+    const picked = await invoke<FolderInfo | null>("choose_local_folder");
+    return picked ? nativeFolder(picked) : undefined;
   }
   const dir = await picker()?.call(window, { mode: "readwrite" });
   return dir && browserFolder(dir, dir.name);

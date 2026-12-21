@@ -1,6 +1,9 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+// Development should stay local even when a desktop build points to a deployed server.
+const devServer = "http://localhost:8080";
+
 export default defineConfig({
   plugins: [react()],
   define: {
@@ -11,11 +14,11 @@ export default defineConfig({
     fs: { allow: [".", "../server/internal/messages"] },
     proxy: {
       "/api": {
-        target: "http://localhost:8080",
+        target: devServer,
         changeOrigin: true,
       },
       "/ws": {
-        target: "ws://localhost:8080",
+        target: devServer.replace(/^http/, "ws"),
         ws: true,
       },
     },

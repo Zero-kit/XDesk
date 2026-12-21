@@ -71,13 +71,15 @@ async function openTool(platform, tool = "terminal", desktop = false) {
   );
   await page.goto("http://localhost/?" + tool + "=demo");
   if (desktop)
-    await page.evaluate((mac) => {
+    await page.evaluate((platform) => {
       window.desktop = true;
       window.calls = [];
       window.__TAURI_INTERNALS__ = { invoke: async (cmd) => window.calls.push(cmd) };
-      Object.defineProperty(navigator, "userAgent", { value: mac ? "Macintosh" : "Windows NT" });
-      Object.defineProperty(navigator, "maxTouchPoints", { value: mac ? 0 : 1 });
-    }, platform === "MacIntel");
+      Object.defineProperty(navigator, "userAgent", {
+        value: platform === "MacIntel" ? "Macintosh" : platform === "Win32" ? "Windows NT" : "Linux",
+      });
+      Object.defineProperty(navigator, "maxTouchPoints", { value: platform === "Win32" ? 1 : 0 });
+    }, platform);
   for (const file of fixture.outputFiles) {
     if (file.path.endsWith(".css")) await page.addStyleTag({ content: file.text });
     else await page.addScriptTag({ content: file.text });
@@ -182,11 +184,13 @@ async function checkPlatform(platform) {
 async function checkDesktop(platform, tool) {
   const { page, errors } = await openTool(platform, tool, true);
   await page.setViewportSize({ width: 640, height: 420 });
-  const header = page.locator("header[data-tauri-drag-region]");
+  const header = page.locator("header");
   await header.getByText("Demo", { exact: true }).waitFor();
   const mac = platform === "MacIntel";
+  const windows = platform === "Win32";
+  assert.equal(await header.evaluate((el) => el.hasAttribute("data-tauri-drag-region")), mac || windows);
   const close = header.getByRole("button", { name: "Close window" });
-  assert.equal(await close.count(), mac ? 0 : 1);
+  assert.equal(await close.count(), windows ? 1 : 0);
   assert.equal(await header.evaluate((el) => getComputedStyle(el).paddingLeft), mac ? "76px" : "12px");
   assert.equal((await header.boundingBox()).height, 48);
   if (tool === "workspace") {
@@ -199,12 +203,12 @@ async function checkDesktop(platform, tool) {
     assert.equal(await page.getByText("Demo", { exact: true }).count(), 1);
   } else {
     await page.getByRole("tab", { name: "zsh 1" }).waitFor();
-    if (!mac) await page.getByRole("button", { name: "Ctrl+C" }).waitFor();
+    if (windows) await page.getByRole("button", { name: "Ctrl+C" }).waitFor();
     await page.evaluate(() => relays[0].receive({ type: "pty.exit", id: "term_0", code: 0 }));
     await page.getByRole("button", { name: "Reopen" }).click();
     await page.waitForFunction(() => messages.filter((p) => p.type === "pty.open").length === 2);
   }
-  if (!mac) {
+  if (windows) {
     await header.getByRole("button", { name: "Minimize" }).click();
     await header.getByRole("button", { name: "Maximize or restore" }).click();
     await page.waitForFunction(() => calls.includes("window_minimize") && calls.includes("window_toggle_maximize"));
@@ -215,7 +219,9 @@ async function checkDesktop(platform, tool) {
   await page.close();
 }
 try {
-  for (const tool of ["workspace", "files", "terminal"]) await checkDesktop("MacIntel", tool);
+  for (const platform of ["MacIntel", "Linux x86_64"]) {
+    for (const tool of ["workspace", "files", "terminal"]) await checkDesktop(platform, tool);
+  }
   await checkDesktop("Win32", "terminal");
   console.log("Tool headers, workspace feedback, touch controls and terminal restart passed.");
   for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) await checkPlatform(platform);

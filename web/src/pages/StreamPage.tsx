@@ -12,7 +12,7 @@ import { dispatchControlMessage } from "../lib/streamControl";
 import { ControllerPreferences, SmartMouseMode } from "../lib/prefs";
 import { getTargetBitrateKbps } from "../lib/streamPresets";
 import { StreamHudBar } from "../components/stream/StreamHudBar";
-import { openToolWindow } from "../lib/toolWindow";
+import { openToolWindow, type QuickTool } from "../lib/toolWindow";
 import { StreamMetricsOverlay } from "../components/stream/StreamMetricsOverlay";
 import { StreamStageOverlay } from "../components/stream/StreamStageOverlay";
 import { TouchControlBar } from "../components/stream/TouchControlBar";
@@ -23,7 +23,7 @@ import { useStreamInput } from "../hooks/useStreamInput";
 import { useTouchInput } from "../hooks/useTouchInput";
 import { useMicPassthrough } from "../hooks/useMicPassthrough";
 import { useTransfers } from "../hooks/useTransfers";
-import { captureStageScreenshot } from "../lib/streamTransfer";
+import { captureStageScreenshot } from "../lib/streamImages";
 import { useStreamChannels } from "../hooks/useStreamChannels";
 import { useStreamClipboard } from "../hooks/useStreamClipboard";
 
@@ -284,10 +284,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   } = useStreamClipboard(clipMode, sendCtrl, showToast);
 
   const queue = useTransfers({ sendCtrl, buffered });
-  const handleOpenFileBrowser = () => {
-    void openToolWindow(mode, device, "files").then((opened) => {
-      if (!opened) showToast(tr(mode === "desktop" ? "toolWindowFailed" : "allowPopups"));
-    });
+  const handleOpenTool = (tool: QuickTool) => {
+    void openToolWindow(mode, device, tool, { notify: showToast });
   };
   useEffect(()=>{ if (connState !== "connected") queue.reset(); },[connState,queue]);
 
@@ -620,7 +618,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         onToggleChroma444={handleToggleChroma444}
         privacyBlackout={privacyBlackout}
         onTogglePrivacyBlackout={handleTogglePrivacyBlackout}
-        onOpenFileBrowser={handleOpenFileBrowser}
+        onOpenTool={handleOpenTool}
         onPowerAction={handlePowerAction}
         onOpenDisplayWindow={handleOpenDisplayWindow}
         applied={applied}

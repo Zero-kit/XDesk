@@ -26,7 +26,7 @@ import {
   User,
 } from "../lib/api";
 import {
-  clearCustomServerUrl,
+  getDesktopInfo,
   ClientMode,
   getDefaultDesktopServerUrl,
   getServerBaseUrl,
@@ -138,36 +138,17 @@ export function LoginPage({
     }
   };
 
-  const handleSaveServerUrl = () => {
-    const clean = serverDraft.trim().replace(/\/+$/, "");
+  const saveServerUrl = (url: string) => {
+    const clean = url.trim().replace(/\/+$/, "");
     setCustomServerUrl(clean);
+    setServerDraft(clean || getDefaultDesktopServerUrl());
     setEditingServer(false);
     if (mode === "desktop") {
-      void (async () => {
-        const cfg = await invokeTauri<Record<string, unknown>>("get_host_config");
-        if (cfg) {
-          await invokeTauri("update_host_config", {
-            config: { ...cfg, custom_server_url: clean || null },
-          });
-        }
-      })();
-    }
-    onServerUrlChange();
-  };
-
-  const handleResetServerUrl = () => {
-    clearCustomServerUrl();
-    setServerDraft(getDefaultDesktopServerUrl());
-    setEditingServer(false);
-    if (mode === "desktop") {
-      void (async () => {
-        const cfg = await invokeTauri<Record<string, unknown>>("get_host_config");
-        if (cfg) {
-          await invokeTauri("update_host_config", {
-            config: { ...cfg, custom_server_url: null },
-          });
-        }
-      })();
+      void invokeTauri<Record<string, unknown>>("get_host_config").then((cfg) => {
+        if (cfg) return invokeTauri("update_host_config", {
+          config: { ...cfg, custom_server_url: clean || null },
+        });
+      });
     }
     onServerUrlChange();
   };
@@ -180,7 +161,7 @@ export function LoginPage({
       let deviceName = mode === "desktop" ? tr("xdeskDesktopClient") : tr("xdeskWebClient");
       let clientInfo: string | undefined;
       if (mode === "desktop") {
-        const info = await invokeTauri<{ hostname: string; os: string; arch: string }>("get_device_info");
+        const info = await getDesktopInfo();
         if (info?.hostname) {
           deviceName = info.hostname;
           clientInfo = `${info.hostname} · ${info.os} (${info.arch})`;
@@ -382,7 +363,7 @@ export function LoginPage({
                     onKeyDown={(e) => {
                       if (e.nativeEvent.isComposing || !["Enter", "Escape"].includes(e.key)) return;
                       e.preventDefault();
-                      if (e.key === "Enter") handleSaveServerUrl();
+                      if (e.key === "Enter") saveServerUrl(serverDraft);
                       else setEditingServer(false);
                     }}
                     onChange={(e) => setServerDraft(e.target.value)}
@@ -390,10 +371,10 @@ export function LoginPage({
                     className="h-8 font-mono text-[12px]"
                   />
                   <div className="flex items-center justify-end gap-2">
-                    <Button variant="secondary" size="sm" onClick={handleResetServerUrl}>
+                    <Button variant="secondary" size="sm" onClick={() => saveServerUrl("")}>
                       {tr("reset")}
                     </Button>
-                    <Button variant="primary" size="sm" onClick={handleSaveServerUrl}>
+                    <Button variant="primary" size="sm" onClick={() => saveServerUrl(serverDraft)}>
                       {tr("saveAndTest")}
                     </Button>
                   </div>

@@ -8,8 +8,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
+	"xdesk/server/internal/product"
 	"xdesk/server/internal/stream"
 
 	"github.com/pion/webrtc/v4"
@@ -18,7 +20,25 @@ import (
 var ErrTransport = errors.New("ICE server request failed")
 
 func Fallback() []webrtc.ICEServer {
-	return []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}
+	return []webrtc.ICEServer{{URLs: []string{product.FallbackSTUNURL}}}
+}
+
+// STUNAddresses returns UDP probe targets in server order, without URI parameters.
+func STUNAddresses(servers []webrtc.ICEServer) []string {
+	var targets []string
+	for _, server := range servers {
+		for _, raw := range server.URLs {
+			scheme, rest, ok := strings.Cut(strings.TrimSpace(raw), ":")
+			if !ok || !strings.EqualFold(scheme, "stun") {
+				continue
+			}
+			address, _, _ := strings.Cut(rest, "?")
+			if address != "" {
+				targets = append(targets, address)
+			}
+		}
+	}
+	return targets
 }
 
 func Fetch(ctx context.Context, serverURL, token string) ([]webrtc.ICEServer, error) {

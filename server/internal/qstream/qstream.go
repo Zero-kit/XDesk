@@ -32,8 +32,8 @@ const (
 	CodecH265 = 2
 	CodecAV1  = 3
 
-	MsgAuth   = 0x01
-	MsgAuthOK = 0x02
+	MsgAuth    = 0x01
+	MsgAuthOK  = 0x02
 	MsgCtrl    = 0x03
 	MsgInput   = 0x04
 	MsgOpus    = 0x05
@@ -114,7 +114,7 @@ func ServerTLSConfig(cert tls.Certificate) *tls.Config {
 }
 
 // DiscoverEndpoints collects active LAN IPv4, public global IPv6, and STUN server-reflexive endpoints.
-func DiscoverEndpoints(udpConn *net.UDPConn, stunURLs []string) []string {
+func DiscoverEndpoints(udpConn *net.UDPConn, stunAddresses []string) []string {
 	if udpConn == nil {
 		return nil
 	}
@@ -168,15 +168,7 @@ func DiscoverEndpoints(udpConn *net.UDPConn, stunURLs []string) []string {
 		add(ep)
 	}
 
-	for _, raw := range stunURLs {
-		if !strings.HasPrefix(strings.ToLower(raw), "stun:") {
-			continue
-		}
-		hostPort := strings.TrimPrefix(raw, "stun:")
-		hostPort = strings.TrimPrefix(hostPort, "STUN:")
-		if idx := strings.Index(hostPort, "?"); idx >= 0 {
-			hostPort = hostPort[:idx]
-		}
+	for _, hostPort := range stunAddresses {
 		raddr, err := net.ResolveUDPAddr("udp4", hostPort)
 		if err != nil {
 			continue

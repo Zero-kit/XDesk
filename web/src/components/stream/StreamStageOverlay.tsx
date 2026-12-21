@@ -4,7 +4,7 @@ import { Monitor, RefreshCw } from "lucide-react";
 import { Button } from "../ui";
 import { ConnState } from "../../hooks/useStreamConnection";
 import { LocalTouchCursor } from "../../hooks/useTouchInput";
-import { MAX_TRANSFER_FILE_MB } from "../../lib/streamTransfer";
+import { MAX_TRANSFER_FILE_MB } from "../../lib/product";
 import { ViewportTransform } from "../../lib/touchMath";
 
 interface StreamStageOverlayProps {

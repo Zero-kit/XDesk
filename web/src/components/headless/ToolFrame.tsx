@@ -1,10 +1,10 @@
-import { Folder, RefreshCw, Terminal, X } from "lucide-react";
+import { ArrowLeft, Folder, RefreshCw, Terminal, X } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { tr } from "../../i18n";
 import type { HeadlessStatus } from "../../hooks/useHeadlessSession";
 import { formatOsName } from "../../lib/deviceOs";
 import { openDisplayWindow } from "../../lib/displayWindows";
-import { isMacDesktop } from "../../lib/platform";
+import { isMacDesktop, localPlatform } from "../../lib/platform";
 import { openToolWindow } from "../../lib/toolWindow";
 import type { HeadlessPageProps } from "../../pages/headlessTypes";
 import { Button, WindowControls } from "../ui";
@@ -36,6 +36,7 @@ export function ToolFrame({
   mode,
   initialTool,
   openDesktop,
+  inline,
   onClose,
   status,
   remoteOS,
@@ -45,7 +46,7 @@ export function ToolFrame({
   toast,
   notify,
 }: Props) {
-  const windows = mode === "desktop" && /windows/i.test(navigator.userAgent);
+  const windows = mode === "desktop" && localPlatform() === "windows";
   const mac = isMacDesktop(mode);
   const drag = windows || mac || undefined;
   const os = formatOsName(remoteOS || device.os);
@@ -101,9 +102,7 @@ export function ToolFrame({
                 aria-label={other}
                 data-tip={other}
                 onClick={() => {
-                  void openToolWindow(mode, device, files ? "terminal" : "files").then((ok) => {
-                    if (!ok) notify?.(tr(mode === "desktop" ? "toolWindowFailed" : "allowPopups"));
-                  });
+                  void openToolWindow(mode, device, files ? "terminal" : "files", { notify });
                 }}
               >
                 <Icon className="size-4" />
@@ -118,6 +117,11 @@ export function ToolFrame({
                 {tr("openDesktop")}
               </Button>
             </>
+          )}
+          {inline && mode === "desktop" && (
+            <Button variant="ghost" size="xs" onClick={onClose}>
+              <ArrowLeft className="size-4" />{tr("backToDevices")}
+            </Button>
           )}
           {windows && <WindowControls onClose={onClose} />}
           {mode === "web" && (

@@ -2,8 +2,11 @@
 
 package product
 
-const Version = "0.5.1"
+const Version = "0.5.2"
 const DefaultServerURL = "http://localhost:8080"
+const FallbackSTUNURL = "stun:stun.l.google.com:19302"
+const MaxTransferFileMB = 512
+const FileChunkBytes = 32768
 const CaptureBitrateKbps = 8000
 const VirtualResolution = "2560x1440"
 const VirtualWidth = 2560

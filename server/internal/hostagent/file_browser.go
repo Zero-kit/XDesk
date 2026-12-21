@@ -27,8 +27,6 @@ type remoteFSEntry struct {
 	ModTime int64  `json:"mod_time"`
 }
 
-const fsChunkBytes = 32 * 1024
-
 // Limit concurrent remote file/folder downloads so repeated large directory zips cannot exhaust /tmp.
 var fsGetSem = make(chan struct{}, 2)
 

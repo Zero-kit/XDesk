@@ -2,7 +2,7 @@ import { tr } from "../i18n/index.ts";
 import React from "react";
 import { twMerge as cn } from "tailwind-merge";
 import { Minus, Square, X } from "lucide-react";
-import { invokeTauri } from "../lib/platform";
+import { invokeTauri, localPlatform, isTauriRuntime } from "../lib/platform";
 
 export function Card({
   children,
@@ -115,12 +115,7 @@ export function DropdownMenuSeparator() {
 }
 
 export function WindowControls({ className = "", onClose }: { className?: string; onClose?: () => void }) {
-  const isWinDesktop =
-    typeof navigator !== "undefined" &&
-    /windows/i.test(navigator.userAgent) &&
-    typeof window !== "undefined" &&
-    "__TAURI_INTERNALS__" in window;
-
+  const isWinDesktop = isTauriRuntime() && localPlatform() === "windows";
   if (!isWinDesktop) return null;
 
   return (

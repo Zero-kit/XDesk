@@ -186,15 +186,17 @@ func xdeskViewerRemoteOSCode() C.int {
 	s := uiSession
 	uiMu.RUnlock()
 	if s == nil {
-		return 0
+		return -1
 	}
 	switch s.RemoteOS() {
-	case "darwin":
+	case "windows":
+		return 0
+	case "darwin", "macos":
 		return 1
 	case "linux":
 		return 2
 	default:
-		return 0
+		return -1
 	}
 }
 

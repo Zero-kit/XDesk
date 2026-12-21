@@ -20,7 +20,7 @@ import { CommandPalette } from "./CommandPalette";
 import { WindowControls } from "./ui";
 import { XDeskLogo } from "./XDeskLogo";
 import { Device, HealthInfo } from "../lib/api";
-import { ClientMode, getServerBaseUrl, isMacDesktop } from "../lib/platform";
+import { primaryShortcut, ClientMode, getServerBaseUrl, isMacDesktop } from "../lib/platform";
 import { ThemeMode } from "../lib/theme";
 import {
   checkForUpdates,
@@ -185,7 +185,7 @@ export function AppShell({
   const visibleNav = navItems.filter((n) => (mode === "desktop" ? true : !n.desktopOnly));
   const currentTitle = visibleNav.find((n) => n.id === activeTab)?.label || tr("myDevices");
   const versionMismatch = Boolean(health?.version && health.version !== APP_VERSION);
-  const searchShortcut = typeof navigator !== "undefined" && /mac/i.test(navigator.userAgent) ? "⌘K" : "Ctrl+K";
+  const searchShortcut = primaryShortcut("K");
   const mac = isMacDesktop(mode);
   const onlineCount = devices.filter((d) => d.online).length;
   const serverUrl = getServerBaseUrl();

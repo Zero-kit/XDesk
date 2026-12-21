@@ -2,6 +2,7 @@
 mod i18n;
 mod launcher;
 mod local_files;
+mod tool_window;
 mod product;
 pub mod config;
 pub mod host_manager;
@@ -339,64 +340,6 @@ async fn open_stream_window(
 }
 
 #[tauri::command]
-async fn open_tool_window(
-    app: tauri::AppHandle,
-    device_id: String,
-    device_name: String,
-    tool_mode: String,
-    new_window: Option<bool>,
-) -> Result<bool, String> {
-    let mode = match tool_mode.as_str() { "terminal" => "terminal", "workspace" => "workspace", _ => "files" };
-    let clean = window_device_id(&device_id);
-    let base = format!("tool-{mode}-{clean}");
-    let extra = mode == "terminal" && new_window.unwrap_or(false);
-    let existing = if extra { None } else {
-        app.get_webview_window(&base).or_else(|| {
-            if mode != "terminal" { return None; }
-            let prefix = format!("{base}-");
-            app.webview_windows().into_iter().find(|(label, _)| label.starts_with(&prefix)).map(|(_, win)| win)
-        })
-    };
-    if let Some(win) = existing {
-        let _ = win.unminimize();
-        let _ = win.eval("window.dispatchEvent(new Event('xdesk:activate-tool'))");
-        let _ = win.show();
-        let _ = win.set_focus();
-        return Ok(true);
-    }
-    let label = if extra {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        format!("{base}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
-    } else {
-        base
-    };
-    let init_js = format!(
-        "window.__XDESK_TOOL_DEVICE_ID__ = {}; window.__XDESK_TOOL_MODE__ = {};",
-        serde_json::to_string(&device_id).unwrap_or_else(|_| "\"\"".to_string()),
-        serde_json::to_string(mode).unwrap_or_else(|_| "\"files\"".to_string())
-    );
-    let title_suffix = match mode { "terminal" => crate::i18n::text("远程终端", "Remote terminal"), "workspace" => crate::i18n::text("多屏与启动器", "Displays & launcher"), _ => crate::i18n::text("文件管理", "File manager") };
-    let builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
-        .title(format!("XDesk {} — {}", title_suffix, device_name))
-        .inner_size(960.0, 640.0)
-        .min_inner_size(640.0, 420.0)
-        .resizable(true)
-        .disable_drag_drop_handler()
-        .initialization_script(&init_js);
-    #[cfg(target_os = "macos")]
-    let builder = builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true)
-        // Align the native buttons with ToolFrame's 48px header.
-        .traffic_light_position(tauri::LogicalPosition::new(10.0, 26.0));
-    #[cfg(target_os = "windows")]
-    let builder = builder.decorations(false);
-    builder.build().map_err(|e| e.to_string())?;
-    Ok(true)
-}
-
-#[tauri::command]
 async fn close_current_window(window: tauri::WebviewWindow) {
     if window.label().starts_with("tool-terminal-") {
         // The terminal UI already confirmed closure. Avoid requesting it twice.
@@ -532,6 +475,7 @@ pub fn run() {
             tray::set_language,
             virtual_display::install_virtual_driver, virtual_display::linux_outputs,
             get_host_config,
+            local_files::local_browse,
             local_files::choose_local_folder, local_files::local_entries, local_files::local_read,
             local_files::local_action, local_files::local_begin, local_files::local_append, local_files::local_finish,
             launcher::choose_launcher, launcher::steam_games, launcher::test_launcher,
@@ -552,7 +496,7 @@ pub fn run() {
             get_device_info,
             open_native_viewer,
             open_stream_window,
-            open_tool_window,
+            tool_window::open_tool_window,
             close_current_window,
             window_minimize,
             window_toggle_maximize,

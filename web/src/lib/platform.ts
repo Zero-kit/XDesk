@@ -1,10 +1,30 @@
 import { tr } from "../i18n/index.ts";
+import type { DesktopInfo } from "./deviceOs.ts";
 import { DEFAULT_SERVER_URL } from "./product.ts";
 
 export type ClientMode = "desktop" | "web";
 
+export function localPlatform(): "windows" | "macos" | "linux" {
+  if (typeof navigator === "undefined") return "linux";
+  if (/windows/i.test(navigator.userAgent) || /^Win/i.test(navigator.platform)) return "windows";
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? "macos" : "linux";
+}
+
+export function isApplePlatform(): boolean {
+  return localPlatform() === "macos";
+}
+
+export function primaryShortcut(key: string, shift = false) {
+  if (isApplePlatform()) return (shift ? "⌘⇧" : "⌘") + key;
+  return (shift ? "Ctrl+Shift+" : "Ctrl+") + key;
+}
+
+export function getDesktopInfo() {
+  return invokeTauri<DesktopInfo>("get_device_info");
+}
+
 export function isMacDesktop(mode: ClientMode): boolean {
-  return mode === "desktop" && /Macintosh|Mac OS X/i.test(navigator.userAgent);
+  return mode === "desktop" && isApplePlatform();
 }
 
 export function isTauriRuntime(): boolean {
@@ -40,10 +60,6 @@ export function setCustomServerUrl(url: string): void {
   } else {
     localStorage.removeItem(CUSTOM_SERVER_KEY);
   }
-}
-
-export function clearCustomServerUrl(): void {
-  localStorage.removeItem(CUSTOM_SERVER_KEY);
 }
 
 export function getDefaultDesktopServerUrl(): string {

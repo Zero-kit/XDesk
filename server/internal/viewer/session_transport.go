@@ -3,10 +3,8 @@ package viewer
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -261,10 +259,7 @@ func (s *Session) startWSRelay(a *attempt) {
 		}
 	}
 
-	wsBase := strings.Replace(s.cfg.ServerURL, "https://", "wss://", 1)
-	wsBase = strings.Replace(wsBase, "http://", "ws://", 1)
-	relayURL := fmt.Sprintf("%s/ws/relay?session_id=%s&role=controller",
-		wsBase, url.QueryEscape(a.id))
+	relayURL := stream.RelayURL(s.cfg.ServerURL, a.id, "controller")
 	hdr := http.Header{"Authorization": {"Bearer " + s.cfg.Token}}
 
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)

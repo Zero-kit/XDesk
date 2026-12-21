@@ -9,6 +9,10 @@
 #import <QuartzCore/QuartzCore.h>
 #import <VideoToolbox/VideoToolbox.h>
 
+@interface XDeskVideoView ()
+@property(nonatomic) BOOL switchingDisplay;
+@end
+
 @implementation XDeskVideoView
 
 - (instancetype)initWithFrame:(NSRect)frameRect {
@@ -427,6 +431,11 @@ BOOL xdeskSendPasteboardText(void) {
 
 - (void)keyDown:(NSEvent *)event {
     NSEventModifierFlags flags = event.modifierFlags;
+    if (event.keyCode == kVK_ANSI_D) {
+        if (!event.isARepeat) self.switchingDisplay = (flags & NSEventModifierFlagControl) &&
+            (flags & NSEventModifierFlagOption) && xdeskViewerCycleDisplay();
+        if (self.switchingDisplay) return;
+    }
     if (!event.isARepeat) {
         if (event.keyCode == kVK_ANSI_F && (flags & NSEventModifierFlagControl) && (flags & NSEventModifierFlagOption)) {
             [self.window toggleFullScreen:nil];
@@ -452,6 +461,10 @@ BOOL xdeskSendPasteboardText(void) {
 }
 
 - (void)keyUp:(NSEvent *)event {
+    if (event.keyCode == kVK_ANSI_D && self.switchingDisplay) {
+        self.switchingDisplay = NO;
+        return;
+    }
     uint16_t vk = macKeyCodeToWindowsVK(event.keyCode);
     if (vk > 0) xdeskViewerOnKey(vk, 0);
 }

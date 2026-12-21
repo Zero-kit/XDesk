@@ -18,7 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class HardwareVideoDecoder(
     private val surface: Surface,
-    private val onSizeChanged: (width: Int, height: Int) -> Unit,
+    initialRotation: Int,
+    private val onSizeChanged: (width: Int, height: Int, rotation: Int) -> Unit,
     private val onRequestKeyframe: () -> Unit,
     private val onPresented: () -> Unit,
     private val onPreferH264: () -> Unit,
@@ -67,6 +68,8 @@ class HardwareVideoDecoder(
     private val queue = ArrayBlockingQueue<EncodedFrame>(3)
     private val lock = Any()
     private var codec: MediaCodec? = null
+    @Volatile private var requestedRotation = initialRotation
+    private var configuredRotation = initialRotation
     private var currentMime: String = ""
     private var waitingForKeyFrame = true
     private val bufferInfo = MediaCodec.BufferInfo()
@@ -145,9 +148,17 @@ class HardwareVideoDecoder(
         }
     }
 
-    private fun configureLocked(mime: String) {
+    fun setRotation(degrees: Int) {
+        if (requestedRotation == degrees) return
+        requestedRotation = degrees
+        // Surface rotation is fixed at configure time. Switch on a decodable frame.
+        onRequestKeyframe()
+    }
+
+    private fun configureLocked(mime: String, rotation: Int) {
         releaseCodecLocked()
         val format = MediaFormat.createVideoFormat(mime, 1920, 1080).apply {
+            setInteger(MediaFormat.KEY_ROTATION, rotation)
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, inputCapacity)
             if (!safeSettings) {
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
@@ -160,6 +171,7 @@ class HardwareVideoDecoder(
         codec = dec
         dec.configure(format, surface, null, 0)
         dec.start()
+        configuredRotation = rotation
         currentMime = mime
         waitingForKeyFrame = true
         ptsUs = 0L
@@ -188,7 +200,9 @@ class HardwareVideoDecoder(
             try {
                 if (frame != null && (codec == null || currentMime != mime)) {
                     if (!frame.isKey) return
-                    configureLocked(mime)
+                    configureLocked(mime, requestedRotation)
+                } else if (frame?.isKey == true && configuredRotation != requestedRotation) {
+                    configureLocked(mime, requestedRotation)
                 }
                 val dec = codec ?: return
                 if (frame != null) {
@@ -241,7 +255,7 @@ class HardwareVideoDecoder(
                     val w = if (fmt.containsKey(MediaFormat.KEY_WIDTH)) fmt.getInteger(MediaFormat.KEY_WIDTH) else 0
                     val h = if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) fmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
                     if (w > 0 && h > 0) {
-                        onSizeChanged(w, h)
+                        onSizeChanged(w, h, configuredRotation)
                     }
                 }
                 else -> break

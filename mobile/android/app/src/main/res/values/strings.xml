@@ -320,4 +320,7 @@
     <string name="audit">"Audit"</string>
     <string name="account">"Account"</string>
     <string name="remote_tools">Remote tools</string>
+    <string name="display_primary">"Primary"</string>
+    <string name="display_virtual">"Virtual"</string>
+    <string name="display_switch_failed">"Could not switch displays"</string>
 </resources>

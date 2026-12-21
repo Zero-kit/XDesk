@@ -56,7 +56,7 @@ func main() {
 		OnClipboard:      viewer.SetNativeClipboard,
 		OnClipboardImage: viewer.SetNativeClipboardImage,
 		OnStreamState:    viewer.SetNativeStreamState,
-		OnDisplay:        viewer.SetNativeDisplay,
+		OnDisplays:       viewer.SetNativeDisplays,
 		OnVideoFrame: func(annexB []byte, codec string) {
 			viewer.EnqueueNativeFrame(annexB, codec == "H.265")
 		},

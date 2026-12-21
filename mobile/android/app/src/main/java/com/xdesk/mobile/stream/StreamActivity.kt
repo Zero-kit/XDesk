@@ -64,6 +64,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
+    private var requestedRotation = 0
+    private var displayedRotation = 0
+    private var videoBounds = VideoBounds(0, 0, 1, 1)
     private var videoW = 0
     private var videoH = 0
     private var remoteCursorLocked = false
@@ -79,6 +82,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var virtualMouseOpen by mutableStateOf(false)
     private var keyboardDialogOpen by mutableStateOf(false)
     private var latchedMods by mutableStateOf(setOf<Int>())
+    private var displayTabs by mutableStateOf<List<DisplayTab>>(emptyList())
+    private val displayViewports = mutableMapOf<Long, ViewportState>()
     private var viewport by mutableStateOf(ViewportState())
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -109,7 +114,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             getTouchMode = { touchMode },
             isRemoteLocked = { remoteCursorLocked },
             getStageSize = { stageContainer.width.toFloat() to stageContainer.height.toFloat() },
-            screenToVideoNorm = { x, y -> screenToVideoNorm(x, y) },
+            getVideoBounds = { videoBounds },
             getViewport = { viewport },
             onViewportChange = { applyViewportTransform(it) },
             onCursorUpdate = { nx, ny, dragging, show -> cursorOverlay.update(nx, ny, dragging, show) },
@@ -194,9 +199,11 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                             toolbarVisible = false
                             session?.sendShortcut("xdesk.extend.${root.width}.${root.height}")
                         },
-                        onCycleDisplay = {
-                            val ok = session?.cycleDisplay() ?: false
-                            if (!ok) Toast.makeText(this@StreamActivity, msgText(R.string.only_one_display_available), Toast.LENGTH_SHORT).show()
+                        displayTabs = displayTabs,
+                        onSelectDisplay = { id ->
+                            if (session?.selectDisplay(id) != true) {
+                                Toast.makeText(this@StreamActivity, msgText(R.string.display_switch_failed), Toast.LENGTH_SHORT).show()
+                            }
                         },
                         onToggleOrientation = {
                             isPortrait = !isPortrait
@@ -216,15 +223,10 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         onHideToolbar = { toolbarVisible = false },
                         onDisconnect = { finish() },
                         onVirtualMouseDrag = { dx, dy ->
-                            val w = surfaceView.width.coerceAtLeast(1).toFloat()
-                            val h = surfaceView.height.coerceAtLeast(1).toFloat()
-                            touchController.cursorNx = (touchController.cursorNx + dx * 1.15f / (w * viewport.scale)).coerceIn(0f, 1f)
-                            touchController.cursorNy = (touchController.cursorNy + dy * 1.15f / (h * viewport.scale)).coerceIn(0f, 1f)
-                            cursorOverlay.update(touchController.cursorNx, touchController.cursorNy, false, !remoteCursorLocked)
                             if (remoteCursorLocked) {
                                 session?.sendMouseRel(dx.roundToInt().toLong(), dy.roundToInt().toLong())
                             } else {
-                                session?.sendMouseAbs(touchController.cursorNx.toDouble(), touchController.cursorNy.toDouble())
+                                touchController.moveCursor(dx * 1.15f, dy * 1.15f)
                             }
                         },
                         onVirtualMouseClick = { btn ->
@@ -253,49 +255,26 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         ctrl.hide(WindowInsetsCompat.Type.systemBars())
     }
 
-    /**
-     * Fit SurfaceView & CursorOverlayView to the exact video aspect ratio inside the stage
-     * so 16:9 PC desktops never stretch on 20:9 full-screen phones.
-     */
     private fun updateVideoAspectLayout() {
-        val sw = stageContainer.width
-        val sh = stageContainer.height
-        if (sw <= 0 || sh <= 0 || videoW <= 0 || videoH <= 0) return
-
-        val stageRatio = sw.toFloat() / sh.toFloat()
-        val videoRatio = videoW.toFloat() / videoH.toFloat()
-        val targetW: Int
-        val targetH: Int
-        if (videoRatio > stageRatio) {
-            targetW = sw
-            targetH = (sw / videoRatio).roundToInt().coerceIn(1, sh)
-        } else {
-            targetH = sh
-            targetW = (sh * videoRatio).roundToInt().coerceIn(1, sw)
+        val bounds = VideoBounds.fit(stageContainer.width, stageContainer.height, videoW, videoH, displayedRotation)
+        videoBounds = bounds
+        if (surfaceView.layoutParams.width != bounds.width || surfaceView.layoutParams.height != bounds.height) {
+            surfaceView.layoutParams = FrameLayout.LayoutParams(bounds.width, bounds.height, Gravity.CENTER)
+            cursorOverlay.layoutParams = FrameLayout.LayoutParams(bounds.width, bounds.height, Gravity.CENTER)
         }
-        if (surfaceView.layoutParams.width != targetW || surfaceView.layoutParams.height != targetH) {
-            surfaceView.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
-            cursorOverlay.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
-        }
-    }
-
-    private fun screenToVideoNorm(x: Float, y: Float): Pair<Float, Float> {
-        val ux = (x - viewport.tx) / viewport.scale
-        val uy = (y - viewport.ty) / viewport.scale
-        val left = surfaceView.left.toFloat()
-        val top = surfaceView.top.toFloat()
-        val w = surfaceView.width.coerceAtLeast(1).toFloat()
-        val h = surfaceView.height.coerceAtLeast(1).toFloat()
-        return ((ux - left) / w).coerceIn(0f, 1f) to ((uy - top) / h).coerceIn(0f, 1f)
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         videoDecoder = HardwareVideoDecoder(
             surface = holder.surface,
-            onSizeChanged = { w, h ->
-                videoW = w
-                videoH = h
-                mainHandler.post { updateVideoAspectLayout() }
+            initialRotation = requestedRotation,
+            onSizeChanged = { w, h, rotation ->
+                mainHandler.post {
+                    videoW = w
+                    videoH = h
+                    displayedRotation = rotation
+                    updateVideoAspectLayout()
+                }
             },
             onRequestKeyframe = { session?.requestKeyframe() },
             onPresented = { session?.videoPresented() },
@@ -398,7 +377,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                 }
             }
 
-            override fun onVideoRotation(degrees: Long) {}
+            override fun onVideoRotation(degrees: Long) {
+                mainHandler.post {
+                    requestedRotation = VideoBounds.rotation(degrees)
+                    videoDecoder?.setRotation(requestedRotation)
+                }
+            }
 
             override fun onGamepadRumble(index: Long, large: Long, small: Long) {
                 val amp = (large.coerceIn(0, 255) * 0.7f + small.coerceIn(0, 255) * 0.3f).toInt().coerceIn(0, 255)
@@ -412,6 +396,30 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             }
 
             override fun onDisplay(name: String?) {}
+
+            override fun onDisplays(tabsJSON: String?) {
+                val tabs = runCatching {
+                    val list = org.json.JSONArray(tabsJSON ?: "[]")
+                    List(list.length()) { i ->
+                        val tab = list.getJSONObject(i)
+                        DisplayTab(
+                            id = tab.getLong("id"), name = tab.getString("name"), active = tab.getBoolean("active"),
+                            main = tab.optBoolean("is_main"), virtual = tab.optBoolean("is_virtual"),
+                            width = tab.optInt("width"), height = tab.optInt("height"), hz = tab.optInt("refresh_rate"),
+                        )
+                    }
+                }.getOrNull() ?: return
+                mainHandler.post {
+                    val old = displayTabs.find { it.active }?.id
+                    val next = tabs.find { it.active }?.id
+                    if (old != next) {
+                        if (old != null) displayViewports[old] = viewport
+                        applyViewportTransform(displayViewports[next] ?: ViewportState())
+                    }
+                    displayViewports.keys.retainAll(tabs.map { it.id }.toSet())
+                    displayTabs = tabs
+                }
+            }
         })
         session?.start()
     }

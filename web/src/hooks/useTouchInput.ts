@@ -1,4 +1,4 @@
-import { RefObject, TouchEvent as ReactTouchEvent, useCallback, useEffect, useRef, useState } from "react";
+import { RefObject, TouchEvent as ReactTouchEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { encodeMouseAbs, encodeMouseRel, encodeMouseWheel } from "../lib/inputBinary";
 import {
   IDENTITY_VIEWPORT,
@@ -18,6 +18,7 @@ export interface LocalTouchCursor {
 }
 
 interface UseTouchInputOptions {
+  activeDisplayId: number | null;
   connState: "connecting" | "connected" | "error";
   stageRef: RefObject<HTMLDivElement | null>;
   remoteCursorLocked: boolean;
@@ -72,6 +73,7 @@ function haptic(ms = 12) {
 }
 
 export function useTouchInput({
+  activeDisplayId,
   connState,
   stageRef,
   remoteCursorLocked,
@@ -126,6 +128,17 @@ export function useTouchInput({
       momentumRafRef.current = null;
     }
   }, []);
+
+  const savedViews = useRef(new Map<number, ViewportTransform>());
+  useLayoutEffect(() => {
+    stopMomentum();
+    const next = activeDisplayId == null ? IDENTITY_VIEWPORT : savedViews.current.get(activeDisplayId) ?? IDENTITY_VIEWPORT;
+    viewportRef.current = next;
+    setViewport(next);
+    return () => {
+      if (activeDisplayId != null) savedViews.current.set(activeDisplayId, viewportRef.current);
+    };
+  }, [activeDisplayId, stopMomentum]);
 
   const stRef = useRef<TouchState>({
     mode: "none",

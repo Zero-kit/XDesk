@@ -12,7 +12,9 @@ extern void xdeskViewerSaveWindowState(int x, int y, int w, int h, int maximized
 void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enabled);
 int xdesk_played_audio(void);
 void xdesk_viewer_pcm(const int16_t *samples, int frames);
-extern void xdeskViewerNextDisplay(void);
+extern int xdeskViewerCycleDisplay(void);
+extern void xdeskViewerOpenDisplay(uint32_t id);
+extern void xdeskViewerSelectDisplay(uint32_t id);
 extern void xdeskViewerOnAudio(int on);
 extern void xdeskViewerOnRemoteCursor(int on);
 extern void xdeskViewerOnChroma444(int on);

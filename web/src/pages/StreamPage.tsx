@@ -402,6 +402,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     handleTouchEnd,
     handleTouchCancel,
   } = useTouchInput({
+    activeDisplayId,
     connState,
     stageRef,
     remoteCursorLocked,

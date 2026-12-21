@@ -320,4 +320,7 @@
     <string name="audit">"审计"</string>
     <string name="account">"我的"</string>
     <string name="remote_tools">远程工具</string>
+    <string name="display_primary">"主屏"</string>
+    <string name="display_virtual">"虚拟屏"</string>
+    <string name="display_switch_failed">"切换显示器失败"</string>
 </resources>

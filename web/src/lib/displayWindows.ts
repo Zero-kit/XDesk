@@ -5,6 +5,16 @@ export function displayLabel(display: RemoteDisplay): string {
   return locale() === "en-US" && display.name_en ? display.name_en : display.name;
 }
 
+export function displayTip(display: RemoteDisplay): string {
+  const { width, height, refresh_rate: hz } = display;
+  const size = width > 0 && height > 0 ? `${width}×${height}` : "";
+  const spec = size + (hz > 0 ? `${size ? "@" : ""}${hz}Hz` : "");
+  const badges = [display.is_main && tr("primary"), display.is_virtual && tr("virtual")].filter(Boolean).join(" / ");
+  const name = [displayLabel(display), spec].filter(Boolean).join(" · ");
+  if (!badges) return name;
+  return locale() === "en-US" ? `${name} (${badges})` : `${name}（${badges}）`;
+}
+
 export interface RemoteDisplay {
   name_en?: string;
   id: number;

@@ -249,7 +249,7 @@ type winUIState struct {
 	fps             int
 	maxFPS          int
 	transport       string
-	displayName     string
+	displayTabs     []DisplayTab
 	cursorShape     string
 	audioOn         bool
 	clipEnabled     bool
@@ -326,9 +326,9 @@ func SetNativeStreamState(quality string, fps, _ int, _ string) {
 	}
 }
 
-func SetNativeDisplay(name string) {
+func renderNativeDisplays(tabs []DisplayTab) {
 	winUI.mu.Lock()
-	winUI.displayName = name
+	winUI.displayTabs = tabs
 	hwnd := winUI.hwnd
 	winUI.mu.Unlock()
 	if hwnd != 0 {

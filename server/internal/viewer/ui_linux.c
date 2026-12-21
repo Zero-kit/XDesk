@@ -37,6 +37,9 @@ typedef struct {
 
     char base_title[256];
     char display_name[128];
+    int tab_count, tab_active, tabs_dirty;
+    uint32_t tab_ids[XD_TAB_MAX];
+    uint8_t tab_pixels[XD_TAB_MAX * XD_TAB_W * XD_TAB_H * 4];
     char status_text[256];
     char stats_text[256];
     char cursor_shape[32];
@@ -750,6 +753,11 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
 
     SDL_Texture *tex = NULL;
     int tex_w = 0, tex_h = 0, tex_nv12 = -1;
+    SDL_Texture *tabs_tex = NULL;
+    int tab_count = 0, active_tab = -1, tabs_visible = 0;
+    uint32_t tab_pressed = 0;
+    uint32_t tab_edge_since = 0;
+    uint32_t tab_ids[XD_TAB_MAX];
     SDL_Texture *metrics_tex = NULL;
     int metrics_tw = 0, metrics_th = 0;
     SDL_Cursor *active_cursor = NULL;
@@ -766,6 +774,20 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
 
     while (1) {
         pthread_mutex_lock(&g_state.mu);
+        if (g_state.tabs_dirty) {
+            g_state.tabs_dirty = 0;
+            tab_count = g_state.tab_count;
+            active_tab = g_state.tab_active;
+            memcpy(tab_ids, g_state.tab_ids, sizeof(tab_ids));
+            if (tabs_tex) SDL_DestroyTexture(tabs_tex);
+            tabs_tex = NULL;
+            if (tab_count > 1) {
+                int width = tab_count * XD_TAB_W;
+                tabs_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, width, XD_TAB_H);
+                if (tabs_tex) SDL_UpdateTexture(tabs_tex, NULL, g_state.tab_pixels, width * 4);
+            }
+            needs_redraw = 1;
+        }
         int run = g_state.running;
         int dirty_title = g_state.title_dirty;
         int has_status = g_state.status_text[0] != 0;
@@ -850,8 +872,27 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             SDL_SetRelativeMouseMode(cur_lock ? SDL_TRUE : SDL_FALSE);
         }
 
+        int ww, wh, mouse_y;
+        SDL_GetWindowSize(win, &ww, &wh);
+        uint32_t mouse_buttons = SDL_GetMouseState(NULL, &mouse_y);
+        int tab_width = tab_count ? SDL_min(XD_TAB_W, ww / tab_count) : 0;
+        int tab_left = (ww - tab_width * tab_count) / 2;
+        // Reveal only after dwelling at the edge. Ordinary title-bar clicks and drags
+        // must still reach the host, even directly underneath the hidden strip.
+        int can_show = tabs_tex && !cur_lock && tab_width > 0 && wh > 0 &&
+            SDL_GetMouseFocus() == win && mouse_y >= 0;
+        int show_tabs = can_show && tabs_visible && mouse_y < 45;
+        if (can_show && !tabs_visible && mouse_y < 4 && !mouse_buttons) {
+            uint32_t tick = SDL_GetTicks();
+            if (!tab_edge_since) tab_edge_since = tick;
+            show_tabs = tick - tab_edge_since >= 150;
+        } else {
+            tab_edge_since = 0;
+        }
+        if (show_tabs != tabs_visible) { tabs_visible = show_tabs; needs_redraw = 1; }
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) tab_pressed = 0;
             if (ev.type == SDL_QUIT) {
                 pthread_mutex_lock(&g_state.mu);
                 g_state.running = 0;
@@ -898,6 +939,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                     }
                 }
             } else if (ev.type == SDL_MOUSEMOTION) {
+                if (tab_pressed || (tabs_visible && !ev.motion.state && ev.motion.y < XD_TAB_H &&
+                    ev.motion.x >= tab_left && ev.motion.x < tab_left + tab_width * tab_count)) continue;
                 if (cur_lock) {
                     if (ev.motion.xrel != 0 || ev.motion.yrel != 0) {
                         xdeskLinuxOnMouseRel(ev.motion.xrel, ev.motion.yrel);
@@ -909,6 +952,19 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 }
             } else if (ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEBUTTONUP) {
                 int down = (ev.type == SDL_MOUSEBUTTONDOWN) ? 1 : 0;
+                uint32_t mask = ev.button.button > 0 && ev.button.button <= 32 ? 1u << (ev.button.button - 1) : 0;
+                if (!down && (tab_pressed & mask)) {
+                    tab_pressed &= ~mask;
+                    continue;
+                }
+                int x = ev.button.x - tab_left;
+                if (down && tabs_visible && x >= 0 && x < tab_width * tab_count &&
+                    ev.button.y >= 0 && ev.button.y < XD_TAB_H) {
+                    int i = x / tab_width;
+                    tab_pressed |= mask;
+                    if (ev.button.button == SDL_BUTTON_LEFT && i != active_tab) xdeskLinuxSelectDisplay(tab_ids[i]);
+                    continue;
+                }
                 int btn = 0;
                 if (ev.button.button == SDL_BUTTON_RIGHT) btn = 2;
                 else if (ev.button.button == SDL_BUTTON_MIDDLE) btn = 1;
@@ -1110,6 +1166,10 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 SDL_SetTextureAlphaMod(metrics_tex, (Uint8)(255 * progress));
                 SDL_RenderCopy(ren, metrics_tex, NULL, &mrc);
             }
+            if (tabs_visible) {
+                SDL_Rect bar = {tab_left * out_w / ww, 0, tab_width * tab_count * out_w / ww, XD_TAB_H * out_h / wh};
+                SDL_RenderCopy(ren, tabs_tex, NULL, &bar);
+            }
             SDL_RenderPresent(ren);
             if (has_frame) {
                 xdeskLinuxPresented();
@@ -1161,6 +1221,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     pthread_mutex_unlock(&g_state.audio_mu);
 
     if (active_cursor) SDL_FreeCursor(active_cursor);
+    if (tabs_tex) SDL_DestroyTexture(tabs_tex);
     if (metrics_tex) SDL_DestroyTexture(metrics_tex);
     if (tex) SDL_DestroyTexture(tex);
     for (int i = 0; i < 4; i++) {
@@ -1245,6 +1306,19 @@ void xdesk_linux_set_stream_state(const char *quality, int fps, int bitrate, con
     (void)fps;
     (void)bitrate;
     (void)pipeline;
+}
+
+void xdesk_linux_tabs(const uint8_t *pixels, const uint32_t *ids, int count, int active) {
+    if (count < 0 || count > XD_TAB_MAX) return;
+    pthread_mutex_lock(&g_state.mu);
+    g_state.tab_count = count;
+    g_state.tab_active = active;
+    if (count) {
+        memcpy(g_state.tab_ids, ids, count * sizeof(*ids));
+        memcpy(g_state.tab_pixels, pixels, count * XD_TAB_W * XD_TAB_H * 4);
+    }
+    g_state.tabs_dirty = 1;
+    pthread_mutex_unlock(&g_state.mu);
 }
 
 void xdesk_linux_set_display(const char *name) {

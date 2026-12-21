@@ -32,7 +32,6 @@ type quicAudioWriter struct{ hc *qstream.HostConn }
 func (w quicAudioWriter) WriteSample(s media.Sample) error { return w.hc.WriteAudio(s.Data) }
 
 type quicSampleWriter struct {
-	sent      *atomic.Uint64
 	hc        *qstream.HostConn
 	forceH264 atomic.Bool
 	isHEVC    atomic.Bool
@@ -62,26 +61,45 @@ func (w *quicSampleWriter) SetActiveCodecName(codec string) {
 	}
 }
 
-func (w *quicSampleWriter) WriteSample(s media.Sample) error {
+func (w *quicSampleWriter) WriteSample(s media.Sample) error { return w.writeTracked(s, nil) }
+func (w *quicSampleWriter) writeTracked(s media.Sample, first *atomic.Bool) error {
 	if w.hc == nil || len(s.Data) == 0 {
 		return nil
 	}
-	var err error
 	if w.isAV1.Load() {
-		err = w.hc.WriteVideoFrameCodec(s.Data, qstream.CodecAV1, IsAV1Keyframe(s.Data))
-	} else {
-		err = w.hc.WriteVideoFrame(s.Data, w.isHEVC.Load())
+		return w.hc.WriteTrackedVideo(s.Data, qstream.CodecAV1, IsAV1Keyframe(s.Data), first)
 	}
-	if err == nil && w.sent != nil {
-		w.sent.Add(1)
+	hevc := w.isHEVC.Load()
+	codec := byte(qstream.CodecH264)
+	if hevc {
+		codec = qstream.CodecH265
 	}
-	return err
+	return w.hc.WriteTrackedVideo(s.Data, codec, qstream.ContainsIDR(s.Data, hevc), first)
+}
+
+type relayFrame struct {
+	data  []byte
+	first *atomic.Bool
+}
+
+func (f relayFrame) sent(ps *peerSession) {
+	msg := f.data
+	if len(msg) > 6 && msg[0] == 1 {
+		ps.videoSent.Add(1)
+		if msg[1]&1 != 0 && (msg[1]&4 != 0 || qstream.ContainsIDR(msg[6:], msg[1]&2 != 0)) {
+			ps.keysSent.Add(1)
+			if f.first != nil {
+				f.first.Store(true)
+			}
+		}
+	}
 }
 
 type wsSampleWriter struct {
+	keys         *atomic.Uint64
 	refresh      func()
 	ctx          context.Context
-	ch           chan []byte
+	ch           chan relayFrame
 	frameType    byte
 	startTime    time.Time
 	droppedDelta atomic.Bool
@@ -113,7 +131,8 @@ func (w *wsSampleWriter) SetActiveCodecName(codec string) {
 	}
 }
 
-func (w *wsSampleWriter) WriteSample(s media.Sample) error {
+func (w *wsSampleWriter) WriteSample(s media.Sample) error { return w.writeTracked(s, nil) }
+func (w *wsSampleWriter) writeTracked(s media.Sample, first *atomic.Bool) error {
 	if len(s.Data) == 0 || w.ctx.Err() != nil {
 		return nil
 	}
@@ -143,6 +162,9 @@ func (w *wsSampleWriter) WriteSample(s media.Sample) error {
 				}
 			}
 		}
+		if isKey && w.keys != nil && (av1 || qstream.ContainsIDR(s.Data, hevc)) {
+			w.keys.Add(1)
+		}
 		if !isKey && w.droppedDelta.Load() {
 			return nil
 		}
@@ -168,7 +190,7 @@ func (w *wsSampleWriter) WriteSample(s media.Sample) error {
 	select {
 	case <-w.ctx.Done():
 		return nil
-	case w.ch <- pkt:
+	case w.ch <- relayFrame{pkt, first}:
 		if isKey {
 			w.droppedDelta.Store(false)
 		}
@@ -181,7 +203,7 @@ func (w *wsSampleWriter) WriteSample(s media.Sample) error {
 			}
 			select {
 			case <-w.ctx.Done():
-			case w.ch <- pkt:
+			case w.ch <- relayFrame{pkt, first}:
 				w.droppedDelta.Store(false)
 			default:
 			}
@@ -194,4 +216,3 @@ func (w *wsSampleWriter) WriteSample(s media.Sample) error {
 	}
 	return nil
 }
-

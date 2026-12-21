@@ -80,6 +80,12 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		s.SendShortcut("Cmd+Option+Esc")
 	case cmdMacLock:
 		s.SendShortcut("Ctrl+Cmd+Q")
+	case cmdToolFiles:
+		go s.openTool("files")
+	case cmdToolTerminal:
+		go s.openTool("terminal")
+	case cmdToolWorkspace:
+		go s.openTool("workspace")
 	case cmdLinuxTerm:
 		s.SendShortcut("Ctrl+Alt+T")
 	case cmdRemoteCursor:
@@ -118,18 +124,19 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		go func() {
 			name, err := captureWinScreenshot(vhwnd)
 			if err != nil {
-				s.notifyTransientStatus("截图失败: "+err.Error(), 3000000000)
+				s.notifyTransientStatus(Localized("截图失败: ", "Screenshot failed: ")+err.Error(), 3000000000)
 			} else {
-				s.notifyTransientStatus("已截图并复制: "+name, 3000000000)
+				s.notifyTransientStatus(Localized("已截图并复制: ", "Screenshot copied: ")+name, 3000000000)
 			}
 		}()
 	case cmdMetricsHUD:
-		ensureWinMetricsHUD(hwnd)
+		mh := ensureWinMetricsHUD(hwnd)
 		winUI.mu.Lock()
 		winUI.showMetrics = !winUI.showMetrics
 		show := winUI.showMetrics
 		winUI.mu.Unlock()
 		if show {
+			fadeWinPanel(mh, 232)
 			updateWinMetricsHUD()
 		} else {
 			positionWinMetricsHUD()
@@ -139,22 +146,22 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 	case cmdPowerSleep:
 		go s.SendPowerAction("sleep")
 	case cmdPowerRestart:
-		if showShadcnWinConfirm(hwnd, "确认重启远端设备？", "该操作会立即在远端主机生效，未保存的工作可能会丢失。", "立即重启") {
+		if showShadcnWinConfirm(hwnd, Localized("确认重启远端设备？", "Restart remote device?"), Localized("该操作会立即在远端主机生效，未保存的工作可能会丢失。", "This takes effect immediately. Unsaved work on the remote device may be lost."), Localized("立即重启", "Restart now")) {
 			go s.SendPowerAction("restart")
 		}
 	case cmdPowerShutdown:
-		if showShadcnWinConfirm(hwnd, "确认关机远端设备？", "该操作会立即在远端主机生效，未保存的工作可能会丢失。", "立即关机") {
+		if showShadcnWinConfirm(hwnd, Localized("确认关机远端设备？", "Shut down remote device?"), Localized("该操作会立即在远端主机生效，未保存的工作可能会丢失。", "This takes effect immediately. Unsaved work on the remote device may be lost."), Localized("立即关机", "Shut down now")) {
 			go s.SendPowerAction("shutdown")
 		}
 	case cmdSendFile:
 		go func() {
 			u, err := s.OpenFileManager()
 			if err != nil {
-				s.notifyTransientStatus("无法打开文件传输窗口: "+err.Error(), 3000000000)
+				s.notifyTransientStatus(Localized("无法打开文件传输窗口: ", "Cannot open file transfer: ")+err.Error(), 3000000000)
 				return
 			}
 			if err := openFileManagerWindow(u); err != nil {
-				s.notifyTransientStatus("打开文件传输窗口失败: "+err.Error(), 3000000000)
+				s.notifyTransientStatus(Localized("打开文件传输窗口失败: ", "Could not open transfer window: ")+err.Error(), 3000000000)
 			}
 		}()
 	case cmdRefreshStream:
@@ -307,6 +314,9 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 }
 
 func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	if handleMotionEvent(hwnd, uintptr(msg), wParam) {
+		return 0
+	}
 	winUI.mu.Lock()
 	s := winUI.sess
 	locked := winUI.cursorLocked
@@ -466,7 +476,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 			go s.ResetInput()
 		}
 	case wmActivate:
-		if (wParam & 0xffff) != 0 && clipOn && s != nil {
+		if (wParam&0xffff) != 0 && clipOn && s != nil {
 			if txt := readWinClipboardText(); txt != "" {
 				winUI.mu.Lock()
 				changed := txt != winUI.lastClipText
@@ -579,5 +589,3 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
 	return ret
 }
-
-

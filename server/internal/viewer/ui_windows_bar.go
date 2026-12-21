@@ -12,17 +12,17 @@ import (
 )
 
 var (
-	dwmapiDLL                      = windows.NewLazySystemDLL("dwmapi.dll")
-	gdi32DLL                       = windows.NewLazySystemDLL("gdi32.dll")
-	uxthemeDLL                     = windows.NewLazySystemDLL("uxtheme.dll")
-	procDwmSetWindowAttribute      = dwmapiDLL.NewProc("DwmSetWindowAttribute")
-	procDwmExtendFrameIntoClient   = dwmapiDLL.NewProc("DwmExtendFrameIntoClientArea")
+	dwmapiDLL                    = windows.NewLazySystemDLL("dwmapi.dll")
+	gdi32DLL                     = windows.NewLazySystemDLL("gdi32.dll")
+	uxthemeDLL                   = windows.NewLazySystemDLL("uxtheme.dll")
+	procDwmSetWindowAttribute    = dwmapiDLL.NewProc("DwmSetWindowAttribute")
+	procDwmExtendFrameIntoClient = dwmapiDLL.NewProc("DwmExtendFrameIntoClientArea")
 
-	procBeginPaint        = user32DLL.NewProc("BeginPaint")
-	procEndPaint          = user32DLL.NewProc("EndPaint")
-	procInvalidateRect    = user32DLL.NewProc("InvalidateRect")
-	procFillRect          = user32DLL.NewProc("FillRect")
-	procDrawTextW         = user32DLL.NewProc("DrawTextW")
+	procBeginPaint     = user32DLL.NewProc("BeginPaint")
+	procEndPaint       = user32DLL.NewProc("EndPaint")
+	procInvalidateRect = user32DLL.NewProc("InvalidateRect")
+	procFillRect       = user32DLL.NewProc("FillRect")
+	procDrawTextW      = user32DLL.NewProc("DrawTextW")
 
 	procGetDpiForWindow   = user32DLL.NewProc("GetDpiForWindow")
 	procTrackMouseEvent   = user32DLL.NewProc("TrackMouseEvent")
@@ -60,11 +60,11 @@ const (
 
 	wsChild = 0x40000000
 
-	htClient      = 1
-	htCaption     = 2
-	htTop         = 12
-	htTopLeft     = 13
-	htTopRight    = 14
+	htClient   = 1
+	htCaption  = 2
+	htTop      = 12
+	htTopLeft  = 13
+	htTopRight = 14
 
 	dtSingleLine  = 0x00000020
 	dtVCenter     = 0x00000004
@@ -72,8 +72,6 @@ const (
 	dtLeft        = 0x00000000
 	dtEndEllipsis = 0x00008000
 	dtNoPrefix    = 0x00000800
-
-
 
 	barHitNone = iota
 	barHitDisplay
@@ -381,6 +379,7 @@ func paintWinToolbar(hwnd uintptr) {
 		return
 	}
 
+	motionFor(hwnd).barHeight = h
 	dpi := winDPI(hwnd)
 	sc := func(v int32) int32 { return scaleDPI(v, dpi) }
 
@@ -470,7 +469,7 @@ func paintWinToolbar(hwnd uintptr) {
 		if hoverID == id {
 			fill = hover
 		}
-		drawWinRoundBox(memDC, rc, rad, fill, bd, true)
+		drawWinRoundBox(memDC, pressedWinRect(hwnd, id, rc), rad, winControlColor(hwnd, id, fill), bd, true)
 		if bold {
 			procSelectObject.Call(memDC, fontSemi)
 		} else {
@@ -481,19 +480,19 @@ func paintWinToolbar(hwnd uintptr) {
 		rx -= sc(6)
 	}
 
-	addRightBtn(barHitDisconnect, "断开", sc(46), cRedBg, cRedHover, cRedBd, cRedFg, false)
+	addRightBtn(barHitDisconnect, Localized("断开", "End"), sc(46), cRedBg, cRedHover, cRedBd, cRedFg, false)
 	if fs {
-		addRightBtn(barHitFullscreen, "退出全屏", sc(64), cPillBg, cPillHover, cPillBorder, cTextMain, false)
+		addRightBtn(barHitFullscreen, Localized("退出全屏", "Exit full"), sc(64), cPillBg, cPillHover, cPillBorder, cTextMain, false)
 	} else {
-		addRightBtn(barHitFullscreen, "全屏", sc(46), cPillBg, cPillHover, cPillBorder, cTextMain, false)
+		addRightBtn(barHitFullscreen, Localized("全屏", "Full"), sc(46), cPillBg, cPillHover, cPillBorder, cTextMain, false)
 	}
 	if audioOn {
-		addRightBtn(barHitAudio, "声音", sc(48), cGreenBg, cGreenBg, cGreenBd, cGreen, true)
+		addRightBtn(barHitAudio, Localized("声音", "Audio"), sc(48), cGreenBg, cGreenBg, cGreenBd, cGreen, true)
 	} else {
-		addRightBtn(barHitAudio, "声音", sc(48), cPillBg, cPillHover, cPillBorder, cTextMuted, false)
+		addRightBtn(barHitAudio, Localized("声音", "Audio"), sc(48), cPillBg, cPillHover, cPillBorder, cTextMuted, false)
 	}
-	addRightBtn(barHitClip, "文件", sc(48), cPillBg, cPillHover, cPillBorder, cTextMain, false)
-	addRightBtn(barHitShortcut, "操作 ▾", sc(60), cPillBg, cPillHover, cPillBorder, cTextMain, false)
+	addRightBtn(barHitClip, Localized("文件", "Files"), sc(48), cPillBg, cPillHover, cPillBorder, cTextMain, false)
+	addRightBtn(barHitShortcut, Localized("操作 ▾", "Tools ▾"), sc(60), cPillBg, cPillHover, cPillBorder, cTextMain, false)
 
 	// FPS segmented control (hide options above the active display's refresh rate)
 	allFpsDefs := []struct {
@@ -521,17 +520,16 @@ func paintWinToolbar(hwnd uintptr) {
 	for _, fd := range fpsDefs {
 		rc := winRect{Left: fx, Top: pillY + sc(3), Right: fx + fd.w, Bottom: pillY + pillH - sc(3)}
 		active := fps == fd.val
+		fill, fg := cTrackBg, cTextMuted
+		procSelectObject.Call(memDC, fontReg)
 		if active {
-			drawWinRoundBox(memDC, rc, sc(4), cActiveBg, 0, false)
+			fill, fg = cActiveBg, cActiveFg
 			procSelectObject.Call(memDC, fontSemi)
-			drawWinText(memDC, fd.lbl, rc, cActiveFg, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
-		} else {
-			if hoverID == fd.id {
-				drawWinRoundBox(memDC, rc, sc(4), cPillHover, 0, false)
-			}
-			procSelectObject.Call(memDC, fontReg)
-			drawWinText(memDC, fd.lbl, rc, cTextMuted, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+		} else if hoverID == fd.id {
+			fill = cPillHover
 		}
+		drawWinRoundBox(memDC, pressedWinRect(hwnd, fd.id, rc), sc(4), winControlColor(hwnd, fd.id, fill), 0, false)
+		drawWinText(memDC, fd.lbl, rc, winControlColor(hwnd, -fd.id, fg), dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
 		items = append(items, barItem{id: fd.id, rect: rc})
 		fx += fd.w
 	}
@@ -547,26 +545,25 @@ func paintWinToolbar(hwnd uintptr) {
 		key string
 		lbl string
 	}{
-		{barHitQualEco, "eco", "省流"},
-		{barHitQualBal, "balanced", "均衡"},
-		{barHitQualOrg, "original", "原画"},
+		{barHitQualEco, "eco", Localized("省流", "Eco")},
+		{barHitQualBal, "balanced", Localized("均衡", "Bal.")},
+		{barHitQualOrg, "original", Localized("原画", "Orig.")},
 	}
 	qx := qualTrack.Left + sc(3)
 	qw := sc(42)
 	for _, qd := range qualDefs {
 		rc := winRect{Left: qx, Top: pillY + sc(3), Right: qx + qw, Bottom: pillY + pillH - sc(3)}
 		active := qual == qd.key
+		fill, fg := cTrackBg, cTextMuted
+		procSelectObject.Call(memDC, fontReg)
 		if active {
-			drawWinRoundBox(memDC, rc, sc(4), cActiveBg, 0, false)
+			fill, fg = cActiveBg, cActiveFg
 			procSelectObject.Call(memDC, fontSemi)
-			drawWinText(memDC, qd.lbl, rc, cActiveFg, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
-		} else {
-			if hoverID == qd.id {
-				drawWinRoundBox(memDC, rc, sc(4), cPillHover, 0, false)
-			}
-			procSelectObject.Call(memDC, fontReg)
-			drawWinText(memDC, qd.lbl, rc, cTextMuted, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+		} else if hoverID == qd.id {
+			fill = cPillHover
 		}
+		drawWinRoundBox(memDC, pressedWinRect(hwnd, qd.id, rc), sc(4), winControlColor(hwnd, qd.id, fill), 0, false)
+		drawWinText(memDC, qd.lbl, rc, winControlColor(hwnd, -qd.id, fg), dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
 		items = append(items, barItem{id: qd.id, rect: rc})
 		qx += qw
 	}
@@ -601,7 +598,7 @@ func paintWinToolbar(hwnd uintptr) {
 	// Display switcher pill
 	dispLabel := dispName
 	if dispLabel == "" {
-		dispLabel = "主显示器"
+		dispLabel = Localized("主显示器", "Primary")
 	}
 	procSelectObject.Call(memDC, fontReg)
 	dispW := measureWinText(memDC, dispLabel) + sc(18)
@@ -617,14 +614,14 @@ func paintWinToolbar(hwnd uintptr) {
 		if hoverID == barHitDisplay {
 			fill = cPillHover
 		}
-		drawWinRoundBox(memDC, rc, rad, fill, cPillBorder, true)
+		drawWinRoundBox(memDC, pressedWinRect(hwnd, barHitDisplay, rc), rad, winControlColor(hwnd, barHitDisplay, fill), cPillBorder, true)
 		drawWinText(memDC, dispLabel, winRect{Left: rc.Left + sc(6), Top: rc.Top, Right: rc.Right - sc(6), Bottom: rc.Bottom}, cTextMain, dtSingleLine|dtVCenter|dtCenter|dtEndEllipsis|dtNoPrefix)
 		items = append(items, barItem{id: barHitDisplay, rect: rc})
 		lx += dispW + sc(8)
 	}
 
 	// Status & transport capsule (content-fitted, never stretches over empty space)
-	hudStr := "连接中..."
+	hudStr := Localized("连接中...", "Connecting…")
 	connected := false
 	if statusText != "" {
 		hudStr = statusText
@@ -653,7 +650,7 @@ func paintWinToolbar(hwnd uintptr) {
 		if hoverID == barHitTransport {
 			fill = cPillHover
 		}
-		drawWinRoundBox(memDC, rc, rad, fill, cPillBorder, true)
+		drawWinRoundBox(memDC, pressedWinRect(hwnd, barHitTransport, rc), rad, winControlColor(hwnd, barHitTransport, fill), cPillBorder, true)
 
 		// Status dot
 		dotCol := cGrayDot
@@ -710,14 +707,17 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 	metricsOn := winUI.showMetrics
 	winUI.mu.Unlock()
 
+	if hit.id != barHitNone {
+		pressWinControl(hwnd, hit.id)
+	}
 	switch hit.id {
 	case barHitDisplay:
 		handleWinCommand(hwnd, cmdNextDisplay)
 	case barHitTransport:
 		showShadcnWinMenu(hwnd, hit.rect, []winMenuItem{
-			{Label: "自动 (优先直连)", Cmd: cmdTransAuto, Checked: tr == "auto"},
-			{Label: "TURN 中继 (UDP)", Cmd: cmdTransTurn, Checked: tr == "turn"},
-			{Label: "WS 中转 (单端口)", Cmd: cmdTransWS, Checked: tr == "ws-relay"},
+			{Label: Localized("自动 (优先直连)", "Auto (prefer direct)"), Cmd: cmdTransAuto, Checked: tr == "auto"},
+			{Label: Localized("TURN 中继 (UDP)", "TURN relay (UDP)"), Cmd: cmdTransTurn, Checked: tr == "turn"},
+			{Label: Localized("WS 中转 (单端口)", "WS relay (single port)"), Cmd: cmdTransWS, Checked: tr == "ws-relay"},
 		})
 	case barHitQualEco:
 		handleWinCommand(hwnd, cmdQualEco)
@@ -736,51 +736,51 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 		if s != nil {
 			remoteOS = s.RemoteOS()
 		}
-		var shortcutItems []winMenuItem
-		shortcutItems = append(shortcutItems, winMenuItem{Label: "常用快捷键", Header: true})
+		var shortcutItems = []winMenuItem{{Label: Localized("设备工具", "Device tools"), Header: true}, {Label: Localized("文件管理", "File manager"), Cmd: cmdToolFiles}, {Label: Localized("远程终端", "Remote terminal"), Cmd: cmdToolTerminal}, {Label: Localized("多屏与启动器", "Displays & launcher"), Cmd: cmdToolWorkspace}}
+		shortcutItems = append(shortcutItems, winMenuItem{Label: Localized("常用快捷键", "Common shortcuts"), Header: true})
 		switch remoteOS {
 		case "darwin":
 			shortcutItems = append(shortcutItems,
-				winMenuItem{Label: "聚焦搜索", Hint: "⌘+Space", Cmd: cmdMacSpotlight},
-				winMenuItem{Label: "切换应用", Hint: "⌘+Tab", Cmd: cmdMacCmdTab},
-				winMenuItem{Label: "强制退出", Hint: "⌘+⌥+Esc", Cmd: cmdMacForceQuit},
-				winMenuItem{Label: "锁定屏幕", Hint: "⌃+⌘+Q", Cmd: cmdMacLock},
+				winMenuItem{Label: Localized("聚焦搜索", "Spotlight"), Hint: "⌘+Space", Cmd: cmdMacSpotlight},
+				winMenuItem{Label: Localized("切换应用", "Switch apps"), Hint: "⌘+Tab", Cmd: cmdMacCmdTab},
+				winMenuItem{Label: Localized("强制退出", "Force quit"), Hint: "⌘+⌥+Esc", Cmd: cmdMacForceQuit},
+				winMenuItem{Label: Localized("锁定屏幕", "Lock screen"), Hint: "⌃+⌘+Q", Cmd: cmdMacLock},
 			)
 		case "linux":
 			shortcutItems = append(shortcutItems,
-				winMenuItem{Label: "显示桌面", Hint: "Super+D", Cmd: cmdWinD},
-				winMenuItem{Label: "切换窗口", Hint: "Alt+Tab", Cmd: cmdAltTab},
-				winMenuItem{Label: "打开终端", Hint: "Ctrl+Alt+T", Cmd: cmdLinuxTerm},
+				winMenuItem{Label: Localized("显示桌面", "Show desktop"), Hint: "Super+D", Cmd: cmdWinD},
+				winMenuItem{Label: Localized("切换窗口", "Switch windows"), Hint: "Alt+Tab", Cmd: cmdAltTab},
+				winMenuItem{Label: Localized("打开终端", "Open terminal"), Hint: "Ctrl+Alt+T", Cmd: cmdLinuxTerm},
 			)
 		default:
 			shortcutItems = append(shortcutItems,
-				winMenuItem{Label: "发送 Ctrl+Alt+Del", Cmd: cmdCAD},
-				winMenuItem{Label: "任务管理器", Hint: "Ctrl+Shift+Esc", Cmd: cmdCSE},
-				winMenuItem{Label: "显示桌面", Hint: "Win+D", Cmd: cmdWinD},
-				winMenuItem{Label: "切换窗口", Hint: "Alt+Tab", Cmd: cmdAltTab},
+				winMenuItem{Label: Localized("发送 Ctrl+Alt+Del", "Send Ctrl+Alt+Del"), Cmd: cmdCAD},
+				winMenuItem{Label: Localized("任务管理器", "Task Manager"), Hint: "Ctrl+Shift+Esc", Cmd: cmdCSE},
+				winMenuItem{Label: Localized("显示桌面", "Show desktop"), Hint: "Win+D", Cmd: cmdWinD},
+				winMenuItem{Label: Localized("切换窗口", "Switch windows"), Hint: "Alt+Tab", Cmd: cmdAltTab},
 			)
 		}
 		menuItems := append(shortcutItems, []winMenuItem{
 			{Separator: true},
-			{Label: "显示与画面", Header: true},
-			{Label: "4:4:4 清晰文字模式", Cmd: cmdChroma444, Checked: chroma444},
-			{Label: "远端隐私黑屏", Cmd: cmdPrivacyBlackout, Checked: privacyOn},
-			{Label: "性能监控面板", Hint: "Ctrl+Shift+I", Cmd: cmdMetricsHUD, Checked: metricsOn},
-			{Label: "刷新画面", Cmd: cmdRefreshStream},
+			{Label: Localized("显示与画面", "Display & video"), Header: true},
+			{Label: Localized("4:4:4 清晰文字模式", "4:4:4 sharp text"), Cmd: cmdChroma444, Checked: chroma444},
+			{Label: Localized("远端隐私黑屏", "Blank remote screen"), Cmd: cmdPrivacyBlackout, Checked: privacyOn},
+			{Label: Localized("性能监控面板", "Performance panel"), Hint: "Ctrl+Shift+I", Cmd: cmdMetricsHUD, Checked: metricsOn},
+			{Label: Localized("刷新画面", "Refresh video"), Cmd: cmdRefreshStream},
 			{Separator: true},
-			{Label: "键鼠与工具", Header: true},
-			{Label: "锁定/解锁鼠标", Hint: "Ctrl+Alt+L", Cmd: cmdToggleLock, Checked: locked},
-			{Label: "远端光标模式 (防双鼠标)", Cmd: cmdRemoteCursor, Checked: remoteCur},
-			{Label: "拦截系统键 (Win / Alt+Tab)", Cmd: cmdCaptureSysKeys, Checked: capSysKeys},
-			{Label: "Cmd / Ctrl 键互换", Cmd: cmdCmdCtrlSwap, Checked: swapOn},
-			{Label: "一键截图 (存至桌面)", Cmd: cmdScreenshot},
-			{Label: "同步本地剪贴板", Cmd: cmdSyncClip},
+			{Label: Localized("键鼠与工具", "Input & tools"), Header: true},
+			{Label: Localized("锁定/解锁鼠标", "Lock/unlock pointer"), Hint: "Ctrl+Alt+L", Cmd: cmdToggleLock, Checked: locked},
+			{Label: Localized("远端光标", "Remote cursor"), Cmd: cmdRemoteCursor, Checked: remoteCur},
+			{Label: Localized("拦截系统键 (Win / Alt+Tab)", "Capture system keys (Win / Alt+Tab)"), Cmd: cmdCaptureSysKeys, Checked: capSysKeys},
+			{Label: Localized("Cmd / Ctrl 键互换", "Swap Cmd / Ctrl"), Cmd: cmdCmdCtrlSwap, Checked: swapOn},
+			{Label: Localized("一键截图 (存至桌面)", "Save screenshot to desktop"), Cmd: cmdScreenshot},
+			{Label: Localized("同步本地剪贴板", "Sync local clipboard"), Cmd: cmdSyncClip},
 			{Separator: true},
-			{Label: "远端电源", Header: true},
-			{Label: "远端锁屏", Cmd: cmdPowerLock},
-			{Label: "远端睡眠", Cmd: cmdPowerSleep},
-			{Label: "远端重启", Cmd: cmdPowerRestart, Danger: true},
-			{Label: "远端关机", Cmd: cmdPowerShutdown, Danger: true},
+			{Label: Localized("远端电源", "Remote power"), Header: true},
+			{Label: Localized("远端锁屏", "Lock remote device"), Cmd: cmdPowerLock},
+			{Label: Localized("远端睡眠", "Sleep remote device"), Cmd: cmdPowerSleep},
+			{Label: Localized("远端重启", "Remote restart"), Cmd: cmdPowerRestart, Danger: true},
+			{Label: Localized("远端关机", "Remote shutdown"), Cmd: cmdPowerShutdown, Danger: true},
 		}...)
 		showShadcnWinMenu(hwnd, hit.rect, menuItems)
 	case barHitClip:

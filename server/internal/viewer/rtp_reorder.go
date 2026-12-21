@@ -18,6 +18,7 @@ func seqDiff(a, b uint16) int {
 }
 
 type rtpFrameAssembler struct {
+	stats               *recoveryStats
 	isHEVC              bool
 	maxWait             time.Duration
 	hasExpected         bool
@@ -293,7 +294,11 @@ func (a *rtpFrameAssembler) shouldSkipGap(gapSeq uint16, now time.Time) bool {
 	if !hasAfter {
 		return false
 	}
-	return now.Sub(earliest) >= a.maxWait
+	expired := now.Sub(earliest) >= a.maxWait
+	if expired && a.stats != nil {
+		a.stats.timeout()
+	}
+	return expired
 }
 
 func (a *rtpFrameAssembler) lowestBufferedSeq() uint16 {

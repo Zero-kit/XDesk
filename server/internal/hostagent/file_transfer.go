@@ -1,10 +1,11 @@
 package hostagent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
+
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"xdesk/server/internal/messages"
 	"xdesk/server/internal/stream"
 )
 
@@ -34,13 +36,16 @@ type fileReceiver struct {
 }
 
 func computeFileSHA256(path string) (string, error) {
+	return transferSHA256(context.Background(), path)
+}
+func transferSHA256(ctx context.Context, path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, transferReader{ctx, f}); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
@@ -174,7 +179,7 @@ func (fr *fileReceiver) start(id, name, targetDir string, size int64, chunks int
 	fr.resetLocked(fr.expectedSHA == "")
 
 	if id == "" || size <= 0 || size > maxTransferFileBytes || chunks <= 0 || chunks > 32768 {
-		return fmt.Errorf("文件大小超出限制（最大 512 MB）或参数无效")
+		return fmt.Errorf("file_invalid_size")
 	}
 	if offset < 0 || offset >= size {
 		offset = 0
@@ -254,7 +259,7 @@ func (fr *fileReceiver) addChunkRaw(id string, index int, raw []byte) (done bool
 	}
 	if fr.written+int64(len(raw)) > maxTransferFileBytes {
 		fr.resetLocked(true)
-		return true, "", fmt.Errorf("文件超过 512 MB 上限")
+		return true, "", fmt.Errorf("file_too_large")
 	}
 	if _, err := fr.file.Write(raw); err != nil {
 		fr.resetLocked(false)
@@ -279,7 +284,7 @@ func (fr *fileReceiver) addChunkRaw(id string, index int, raw []byte) (done bool
 		gotSHA, serr := computeFileSHA256(tmp)
 		if serr != nil || !strings.EqualFold(gotSHA, expectedSHA) {
 			_ = os.Remove(tmp)
-			return true, "", fmt.Errorf("SHA-256 校验失败，文件可能已损坏")
+			return true, "", fmt.Errorf("file_checksum")
 		}
 	}
 
@@ -291,7 +296,7 @@ func (fr *fileReceiver) addChunkRaw(id string, index int, raw []byte) (done bool
 }
 
 func (a *Agent) sendFileAck(ps *peerSession, id string, ok bool, path, errMsg string) {
-	payload, _ := json.Marshal(map[string]any{
+	payload, _ := messages.Marshal(map[string]any{
 		"type":  "file.ack",
 		"id":    id,
 		"ok":    ok,

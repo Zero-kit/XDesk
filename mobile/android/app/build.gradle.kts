@@ -4,6 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val releaseConfig = groovy.json.JsonSlurper().parse(rootProject.file("../../config/release.json")) as Map<*, *>
 val defaultServerUrl: String = (System.getenv("XDESK_DEFAULT_SERVER_URL") ?: "").trim()
 val releaseKeystorePath: String = (System.getenv("ANDROID_KEYSTORE_PATH") ?: "").trim()
 val releaseKeystorePassword: String = (System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "").trim()
@@ -22,8 +23,9 @@ android {
         applicationId = "com.xdesk.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.4.1"
+        versionCode = releaseConfig["androidVersionCode"] as Int
+        versionName = releaseConfig["version"] as String
+        buildConfigField("String", "GITHUB_REPO", groovy.json.JsonOutput.toJson(releaseConfig["githubRepo"]))
 
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"${defaultServerUrl.replace("\"", "\\\"")}\"")
 

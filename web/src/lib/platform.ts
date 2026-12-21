@@ -1,3 +1,6 @@
+import { tr } from "../i18n/index.ts";
+import { DEFAULT_SERVER_URL } from "./product.ts";
+
 export type ClientMode = "desktop" | "web";
 
 export function isTauriRuntime(): boolean {
@@ -21,7 +24,7 @@ export function getClientMode(): ClientMode {
 
 const CUSTOM_SERVER_KEY = "xdesk_custom_server_url";
 
-export function getCustomServerUrl(): string {
+function getCustomServerUrl(): string {
   if (typeof window === "undefined") return "";
   return (localStorage.getItem(CUSTOM_SERVER_KEY) || "").trim();
 }
@@ -45,7 +48,7 @@ export function getDefaultDesktopServerUrl(): string {
   if (typeof window !== "undefined" && window.location.origin.startsWith("http")) {
     return window.location.origin;
   }
-  return "http://localhost:8080";
+  return DEFAULT_SERVER_URL;
 }
 
 export function getServerBaseUrl(): string {
@@ -57,7 +60,7 @@ export function getServerBaseUrl(): string {
   if (typeof window !== "undefined" && window.location.origin.startsWith("http")) {
     return window.location.origin;
   }
-  return "http://localhost:8080";
+  return DEFAULT_SERVER_URL;
 }
 
 export function getWsBaseUrl(): string {
@@ -83,7 +86,7 @@ export async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>
 
 export async function invokeTauriStrict<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isTauriRuntime()) {
-    throw new Error("非桌面端运行环境");
+    throw new Error(tr("desktopClientRequired"));
   }
   const { invoke } = await import("@tauri-apps/api/core");
   return await invoke<T>(cmd, args);

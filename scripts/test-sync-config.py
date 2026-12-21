@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Exercise the actual bump command against disposable package manifests."""
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class SharedConfigTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for rel in ("scripts/sync-config.py", "scripts/bump-version.sh",
+                    "config/release.json", "config/stream.json",
+                    "web/package.json", "web/package-lock.json",
+                    "client/src-tauri/tauri.conf.json", "client/src-tauri/Cargo.toml",
+                    "client/src-tauri/Cargo.lock"):
+            dest = self.root / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / rel, dest)
+        self.release = self.root / "config/release.json"
+        self.sync()
+
+    def sync(self, *args, success=True):
+        run = subprocess.run([sys.executable, "scripts/sync-config.py", *args],
+                             cwd=self.root, text=True, capture_output=True)
+        self.assertEqual(run.returncode == 0, success, run.stderr)
+
+    def test_bump(self):
+        old = json.loads(self.release.read_text())
+        version = "9.8.7-rc.1" if old["version"] != "9.8.7-rc.1" else "9.8.7"
+        for _ in range(2):
+            subprocess.run(["bash", "scripts/bump-version.sh", version], cwd=self.root, check=True)
+        self.sync("--check", "--tag", "v" + version)
+        self.sync("--check", "--tag", "v" + old["version"], success=False)
+        self.assertEqual(json.loads(self.release.read_text())["androidVersionCode"], old["androidVersionCode"] + 1)
+        lock = json.loads((self.root / "web/package-lock.json").read_text())
+        self.assertEqual(lock["version"], version)
+        self.assertEqual(lock["packages"][""]["version"], version)
+        for rel in ("client/src-tauri/Cargo.lock", "client/src-tauri/Cargo.toml",
+                    "client/src-tauri/tauri.conf.json", "server/internal/product/config_generated.go",
+                    "web/src/lib/product.ts", "web/package.json"):
+            self.assertIn(f'"{version}"', (self.root / rel).read_text())
+
+    def test_read_only_check_and_resync(self):
+        config = self.root / "config/stream.json"
+        stream = json.loads(config.read_text())
+        host = stream["desktopHost"]
+        host["virtual_display_hz"] = 180 - host["virtual_display_hz"]
+        config.write_text(json.dumps(stream))
+        self.sync("--check", success=False)
+        self.sync("--check", success=False)
+        self.sync()
+        self.sync("--check")
+        for rel in ("client/src-tauri/src/product.rs", "server/internal/product/config_generated.go",
+                    "web/src/lib/product.ts"):
+            self.assertIn(str(host["virtual_display_hz"]), (self.root / rel).read_text())
+
+    def test_reject_invalid_before_writing(self):
+        before = self.release.read_bytes()
+        for invalid in ("1.2", "1.2.3-rc..1", "1.02.3", "1.2.3-01"):
+            self.sync("--version", invalid, success=False)
+        (self.root / "client/src-tauri/Cargo.lock").write_text("")
+        self.sync("--version", "1.2.3", success=False)
+        self.assertEqual(self.release.read_bytes(), before)
+        self.assertEqual((self.root / "web/package.json").read_bytes(), (ROOT / "web/package.json").read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main()

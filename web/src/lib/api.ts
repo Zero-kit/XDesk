@@ -1,3 +1,5 @@
+import { locale } from "../i18n/index.ts";
+import { serverMessage } from "../i18n/errors.ts";
 import { getServerBaseUrl, getWsBaseUrl } from "./platform";
 
 export interface User {
@@ -122,10 +124,10 @@ export function getOrCreateLocalDeviceId(): string {
 
 export class ApiError extends Error {
   constructor(
-    message: string,
+    public readonly code: string,
     public status: number,
   ) {
-    super(message);
+    super(serverMessage(code));
     this.name = "ApiError";
   }
 }
@@ -134,6 +136,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    "Accept-Language": locale(),
     ...(init.headers as Record<string, string> | undefined),
   };
   if (token) {
@@ -162,7 +165,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 export async function fetchHealth(): Promise<HealthInfo> {
   const t0 = performance.now();
   const res = await request<HealthInfo>("/api/health");
-  res.rttMs = Math.max(1, Math.round(performance.now() - t0));
+  res.rttMs = Math.round(performance.now() - t0);
   return res;
 }
 
@@ -274,8 +277,8 @@ export function sendDeviceCommand(
   });
 }
 
-export function listAuditLogs(): Promise<{ logs: AuditLog[] }> {
-  return request("/api/audit-logs");
+export function listAuditLogs(last?: AuditLog): Promise<{ logs: AuditLog[]; more?: boolean }> {
+  return request("/api/audit-logs"+(last ? `?before=${last.created_at}&id=${last.id}` : ""));
 }
 
 export function fetchAdminSettings(): Promise<AdminSettings> {

@@ -12,10 +12,13 @@ import "C"
 import (
 	"context"
 	"log"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
+
+	"xdesk/server/internal/product"
 
 	"github.com/pion/webrtc/v4/pkg/media"
 )
@@ -27,6 +30,8 @@ type macEncodedFrame struct {
 }
 
 type macCaptureTarget struct {
+	ctx        context.Context
+	stopped    chan struct{}
 	meter      *captureCounters
 	track      SampleWriter
 	codecSet   func(bool)
@@ -43,6 +48,24 @@ var (
 
 	macCaptureTargets sync.Map // uint64 -> *macCaptureTarget
 )
+
+//export xdeskCaptureCancelled
+func xdeskCaptureCancelled(h C.uint64_t) C.int {
+	if v, ok := macCaptureTargets.Load(uint64(h)); ok && v.(*macCaptureTarget).ctx.Err() == nil {
+		return 0
+	}
+	return 1
+}
+
+//export xdeskCaptureStopped
+func xdeskCaptureStopped(h C.uint64_t) {
+	if v, ok := macCaptureTargets.Load(uint64(h)); ok {
+		select {
+		case v.(*macCaptureTarget).stopped <- struct{}{}:
+		default:
+		}
+	}
+}
 
 //export xdeskFreshFrame
 func xdeskFreshFrame(h C.uint64_t) {
@@ -85,6 +108,14 @@ func xdeskAudioFailed(h C.uint64_t) {
 	if v, ok := macCaptureTargets.Load(uint64(h)); ok {
 		markAudioError(v.(*macCaptureTarget).audioTrack, true)
 	}
+}
+
+//export xdeskHasAudioTrack
+func xdeskHasAudioTrack(handle C.uint64_t) C.int {
+	if v, ok := macCaptureTargets.Load(uint64(handle)); ok && v.(*macCaptureTarget).audioTrack != nil {
+		return 1
+	}
+	return 0
 }
 
 //export xdeskAudioWanted
@@ -145,7 +176,7 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 		fps = 60
 	}
 	if bitrateKbps <= 0 {
-		bitrateKbps = 8000
+		bitrateKbps = product.CaptureBitrateKbps
 	}
 
 	markAudioError(audioTrack, false)
@@ -181,6 +212,8 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 	}
 	sendCh := make(chan macEncodedFrame, 4)
 	target := &macCaptureTarget{
+		ctx:        ctx,
+		stopped:    make(chan struct{}, 1),
 		meter:      meter,
 		track:      observeCapture(ctx, track, pipeLabel, fps, bitrateKbps, 0),
 		codecSet:   codecSetter,
@@ -191,6 +224,8 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 	}
 	macCaptureTargets.Store(handle, target)
 	defer macCaptureTargets.Delete(handle)
+	ctx, cancelSender := context.WithCancel(ctx)
+	defer cancelSender()
 
 	go func() {
 		for {
@@ -198,6 +233,9 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 			case <-ctx.Done():
 				return
 			case f := <-sendCh:
+				if ctx.Err() != nil {
+					return
+				}
 				if target.codecSet != nil {
 					target.codecSet(f.isHEVC)
 				}
@@ -219,6 +257,9 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 	}
 	rc := C.xdesk_mac_capture_start(C.uint64_t(handle), C.uint32_t(displayID), C.int(fps), C.int(bitrateKbps), chroma444Flag, hevcFlag)
 	if rc != 0 {
+		if ctx.Err() != nil {
+			return
+		}
 		log.Printf("[capture] macOS native ScreenCaptureKit start failed (code=%d); ensure Screen Recording permission is granted and hardware encoding is available", rc)
 		return
 	}
@@ -227,6 +268,7 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 		C.xdesk_mac_cursor_toggle(C.uint64_t(handle), 1)
 	}
 
+	defer C.xdesk_mac_capture_stop(C.uint64_t(handle))
 	var changed <-chan struct{}
 	if w, ok := audioTrack.(sessionAudioWriter); ok {
 		changed = w.ps.captureAudioChange
@@ -234,7 +276,9 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 	for {
 		select {
 		case <-ctx.Done():
-			C.xdesk_mac_capture_stop(C.uint64_t(handle))
+			return
+		case <-target.stopped:
+			cancelSender()
 			return
 		case <-ctrl.refresh:
 			C.xdesk_mac_capture_request_keyframe(C.uint64_t(handle))
@@ -264,12 +308,26 @@ func SetVirtualDisplay(enabled bool, width, height, refreshHz int) uint32 {
 	return uint32(C.xdesk_mac_virtual_display_set(en, C.int(width), C.int(height), C.int(refreshHz)))
 }
 
-func ListDisplays() []DisplayInfo {
+func displayEvents() func()       { C.xdesk_watch_displays(1); return func() { C.xdesk_watch_displays(0) } }
+func displayEpoch() uint64        { return uint64(C.xdesk_display_epoch()) }
+func ListDisplays() []DisplayInfo { ds, _ := displaySnapshot(); return ds }
+func displaySnapshot() ([]DisplayInfo, bool) {
 	var raw [16]C.XDeskDisplayInfo
 	n := int(C.xdesk_mac_list_displays(&raw[0], 16))
+	if n < 0 {
+		return nil, false
+	}
 	out := make([]DisplayInfo, 0, n)
+	next := 2
 	for i := 0; i < n; i++ {
-		out = append(out, DisplayInfo{
+		nameEN := "Primary display"
+		if raw[i].is_virtual != 0 {
+			nameEN = "XDesk virtual display"
+		} else if raw[i].is_main == 0 {
+			nameEN = "Display " + strconv.Itoa(next)
+			next++
+		}
+		out = append(out, DisplayInfo{NameEN: nameEN,
 			ID:          uint32(raw[i].id),
 			Name:        C.GoString(&raw[i].name[0]),
 			Width:       int(raw[i].width),
@@ -279,5 +337,21 @@ func ListDisplays() []DisplayInfo {
 			IsVirtual:   raw[i].is_virtual != 0,
 		})
 	}
-	return out
+	return out, true
+}
+
+// RunWithDisplayEvents must run on the locked macOS main thread. AppKit
+// dispatches reconfiguration notifications and refreshes the mode cache here.
+func RunWithDisplayEvents(run func()) {
+	C.xdesk_init_display_events()
+	done := make(chan struct{})
+	go func() { defer close(done); run() }()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+			C.xdesk_pump_display_events()
+		}
+	}
 }

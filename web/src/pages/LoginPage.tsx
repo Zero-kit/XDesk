@@ -1,3 +1,5 @@
+import { locale, tr } from "../i18n/index.ts";
+import { LanguageSelect } from "../i18n/LanguageSelect";
 import React, { useEffect, useState } from "react";
 import {
   ArrowRight,
@@ -33,13 +35,13 @@ import {
 } from "../lib/platform";
 import { ThemeMode } from "../lib/theme";
 import {
-  APP_VERSION,
   checkForUpdates,
   installSilentUpdate,
   subscribeUpdateProgress,
   UpdateCheckResult,
   UpdateProgress,
 } from "../lib/updater";
+import { APP_VERSION } from "../lib/product";
 
 interface LoginPageProps {
   mode: ClientMode;
@@ -71,6 +73,11 @@ export function LoginPage({
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const language = locale();
+  useEffect(() => {
+    setError("");
+    setUpdateHint("");
+  }, [language]);
   const [loading, setLoading] = useState(false);
   const [editingServer, setEditingServer] = useState(false);
   const [serverDraft, setServerDraft] = useState(() => getServerBaseUrl());
@@ -96,11 +103,11 @@ export function LoginPage({
       const res = await checkForUpdates();
       setUpdateInfo(res);
       if (!res.hasUpdate && !res.isBuilding) {
-        setUpdateHint("已是最新");
+        setUpdateHint(tr("upToDate"));
         window.setTimeout(() => setUpdateHint(""), 3000);
       }
     } catch {
-      setUpdateHint("检查失败");
+      setUpdateHint(tr("checkFailed"));
       window.setTimeout(() => setUpdateHint(""), 3000);
     } finally {
       setCheckingUpdate(false);
@@ -118,13 +125,13 @@ export function LoginPage({
       if (!ok) {
         setUpdating(false);
         setUpdateProgress(null);
-        setUpdateHint("更新失败");
+        setUpdateHint(tr("updateFailed"));
         window.setTimeout(() => setUpdateHint(""), 3000);
       }
     } catch {
       setUpdating(false);
       setUpdateProgress(null);
-      setUpdateHint("更新失败");
+      setUpdateHint(tr("updateFailed"));
       window.setTimeout(() => setUpdateHint(""), 3000);
     } finally {
       unlisten();
@@ -170,7 +177,7 @@ export function LoginPage({
     setError("");
     setLoading(true);
     try {
-      let deviceName = mode === "desktop" ? "XDesk 桌面客户端" : "XDesk Web 控制端";
+      let deviceName = mode === "desktop" ? tr("xdeskDesktopClient") : tr("xdeskWebClient");
       let clientInfo: string | undefined;
       if (mode === "desktop") {
         const info = await invokeTauri<{ hostname: string; os: string; arch: string }>("get_device_info");
@@ -201,12 +208,7 @@ export function LoginPage({
 
       onSuccess(res.user, res.session_id);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "请求失败";
-      if (msg === "invalid_credentials") setError("用户名或密码不正确");
-      else if (msg === "registration_closed") setError("管理员已关闭新用户注册");
-      else if (msg === "username_already_exists") setError("该用户名已注册");
-      else if (msg === "invalid_username_or_password_min_6") setError("请输入至少 2 位用户名且密码不少于 6 位");
-      else setError(msg);
+      setError(err instanceof Error ? err.message : tr("requestFailed"));
     } finally {
       setLoading(false);
     }
@@ -225,12 +227,7 @@ export function LoginPage({
       });
       onSuccess(pendingAuth.user, pendingAuth.sessionId);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "保存失败";
-      if (msg === "invalid_turn_public_port") {
-        setError("对外 STUN / TURN 端口需为 1–65535 的数字");
-      } else {
-        setError(msg);
-      }
+      setError(err instanceof Error ? err.message : tr("saveFailed"));
     } finally {
       setSavingSetup(false);
     }
@@ -246,18 +243,19 @@ export function LoginPage({
           className="fixed top-0 left-0 right-0 h-11 z-10"
         />
       )}
-      {/* Subtle Top-Right Theme Toggle + Windows Window Controls */}
+      {/* Language, theme and window controls */}
       <div className="absolute top-3 right-4 z-20 flex items-center gap-1.5">
+        <LanguageSelect />
         <div
           role="group"
-          aria-label="主题切换"
+          aria-label={tr("theme")}
           className="inline-flex items-center p-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border"
         >
           {(
             [
-              { id: "light", label: "浅色模式", icon: <Sun className="w-4 h-4" /> },
-              { id: "dark", label: "深色模式", icon: <Moon className="w-4 h-4" /> },
-              { id: "system", label: "跟随系统", icon: <Contrast className="w-4 h-4" /> },
+              { id: "light", label: tr("light"), icon: <Sun className="w-4 h-4" /> },
+              { id: "dark", label: tr("dark"), icon: <Moon className="w-4 h-4" /> },
+              { id: "system", label: tr("system"), icon: <Contrast className="w-4 h-4" /> },
             ] as const
           ).map((t) => {
             const active = theme === t.id;
@@ -265,7 +263,7 @@ export function LoginPage({
               <button
                 key={t.id}
                 type="button"
-                aria-label={t.label}
+                aria-label={t.label} data-tip={t.label}
                 aria-pressed={active}
                 onClick={() => onThemeChange(t.id)}
                 className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors ${
@@ -294,20 +292,20 @@ export function LoginPage({
             <h1 className="text-[22px] font-semibold tracking-tight text-light-on-surface dark:text-dark-on-surface">
               {showWizard
                 ? setupStep === 1
-                  ? "初始化 XDesk 服务端"
-                  : "确认网络与中继配置"
+                  ? tr("setUpXdeskServer")
+                  : tr("reviewNetworkAndRelaySettings")
                 : mode === "desktop"
-                  ? "XDesk 桌面端"
-                  : "XDesk Web 控制端"}
+                  ? tr("xdeskDesktopLabel")
+                  : tr("xdeskWebClient")}
             </h1>
             <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
               {showWizard
                 ? setupStep === 1
-                  ? "第 1 步：创建首个管理员账号，后续可在后台管理成员与中继"
-                  : "第 2 步：核对自动识别的公网地址与中继端口，反代部署可在此补填"
+                  ? tr("adminStepHelp")
+                  : tr("networkStepHelp")
                 : mode === "desktop"
-                  ? "零配置自建低延迟串流 · 登录后自动同步设备"
-                  : "零配置浏览器直连自托管远程桌面与低延迟串流"}
+                  ? tr("desktopLoginSubtitle")
+                  : tr("webLoginSubtitle")}
             </p>
           </div>
 
@@ -321,7 +319,7 @@ export function LoginPage({
                 }`}
               >
                 {setupStep > 1 ? <Check className="w-3.5 h-3.5" /> : <span>1</span>}
-                <span>创建管理员</span>
+                <span>{tr("createAdmin")}</span>
               </span>
               <span className="w-6 h-px bg-light-border dark:bg-dark-border" />
               <span
@@ -332,7 +330,7 @@ export function LoginPage({
                 }`}
               >
                 <span>2</span>
-                <span>网络确认</span>
+                <span>{tr("checkNetwork")}</span>
               </span>
             </div>
           )}
@@ -340,12 +338,11 @@ export function LoginPage({
           {setupStep === 1 && (
             <>
               {/* Server Status Pill (Desktop allows optional click-to-edit custom URL) */}
-              <div className="w-full px-3.5 py-2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
+              <div className="w-full px-3.5 py-2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0 max-w-full">
                   <Lock className="w-3.5 h-3.5 text-light-on-surface-subtle dark:text-dark-on-surface-subtle shrink-0" />
                   <span
-                    className="font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle truncate"
-                    title={serverUrl}
+                    className="font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle break-all"
                   >
                     {serverUrl}
                   </span>
@@ -353,13 +350,13 @@ export function LoginPage({
                 <div className="flex items-center gap-2 shrink-0">
                   <span className={`inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums ${health ? "text-emerald-text dark:text-online" : "text-error"}`}>
                     <span className={`w-2 h-2 rounded-full ${health ? "bg-online" : "bg-error"}`} />
-                    {health ? `在线 ${health.rttMs ?? 12}ms` : "离线"}
+                    {!health ? tr("offline") : health.rttMs == null ? tr("online") : tr("onlineMs", health.rttMs)}
                   </span>
                   {mode === "desktop" && (
                     <button
                       type="button"
-                      title="自定义自建服务器地址"
-                      aria-label="自定义自建服务器地址"
+                      data-tip={tr("customServerAddress")}
+                      aria-label={tr("customServerAddress")}
                       onClick={() => {
                         setServerDraft(serverUrl);
                         setEditingServer((v) => !v);
@@ -375,21 +372,29 @@ export function LoginPage({
               {mode === "desktop" && editingServer && (
                 <div className="w-full p-3 rounded border border-light-border dark:border-dark-border bg-light-background dark:bg-dark-background flex flex-col gap-2 text-left animate-panel-enter">
                   <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
-                    自定义服务端地址（如内网 IP 或新域名）
+                    {tr("serverAddressHint")}
                   </span>
                   <Input
                     type="url"
+                    autoFocus
+                    aria-label={tr("serverAddressHint")}
                     value={serverDraft}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || !["Enter", "Escape"].includes(e.key)) return;
+                      e.preventDefault();
+                      if (e.key === "Enter") handleSaveServerUrl();
+                      else setEditingServer(false);
+                    }}
                     onChange={(e) => setServerDraft(e.target.value)}
                     placeholder="https://desk.myserver.io"
                     className="h-8 font-mono text-[12px]"
                   />
                   <div className="flex items-center justify-end gap-2">
                     <Button variant="secondary" size="sm" onClick={handleResetServerUrl}>
-                      恢复默认
+                      {tr("reset")}
                     </Button>
                     <Button variant="primary" size="sm" onClick={handleSaveServerUrl}>
-                      保存并测速
+                      {tr("saveAndTest")}
                     </Button>
                   </div>
                 </div>
@@ -402,7 +407,7 @@ export function LoginPage({
           <form key="step-1" className="flex flex-col gap-4 animate-page-enter" onSubmit={handleSubmit}>
             <label className="flex flex-col gap-1.5">
               <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
-                {isFirstSetup ? "管理员用户名" : "用户名"}
+                {isFirstSetup ? tr("adminUsername") : tr("username")}
               </span>
               <Input
                 type="text"
@@ -411,14 +416,14 @@ export function LoginPage({
                 autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="输入用户名（至少 2 位）"
+                placeholder={tr("usernameAtLeast2Characters")}
                 className="h-10 text-[14px]"
               />
             </label>
 
             <label className="flex flex-col gap-1.5">
               <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
-                密码
+                {tr("password")}
               </span>
               <Input
                 type="password"
@@ -427,7 +432,7 @@ export function LoginPage({
                 autoComplete={isFirstSetup || isRegister ? "new-password" : "current-password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="输入访问密码（至少 6 位）"
+                placeholder={tr("passwordAtLeast6Characters")}
                 className="h-10 text-[14px]"
               />
             </label>
@@ -438,18 +443,18 @@ export function LoginPage({
               </div>
             )}
 
-            <Button type="submit" variant="primary" size="md" disabled={loading} className="mt-1 w-full !py-2.5 !text-[14px]">
+            <Button type="submit" variant="primary" size="md" disabled={loading} className="mt-1 h-10 w-full text-[14px]">
               {loading ? (
-                "处理中..."
+                tr("processing")
               ) : isFirstSetup ? (
                 <>
-                  <span>创建管理员并继续</span>
+                  <span>{tr("createAdminAndContinue")}</span>
                   <ArrowRight className="w-4 h-4" />
                 </>
               ) : isRegister ? (
-                "注册并登录"
+                tr("registerAndSignIn")
               ) : (
-                "登录"
+                tr("signInLabel")
               )}
             </Button>
           </form>
@@ -479,7 +484,7 @@ export function LoginPage({
               }}
               className="hover:text-light-on-surface dark:hover:text-dark-on-surface underline underline-offset-4"
             >
-              {isRegister ? "已有账号？返回登录" : "没有账号？注册新账号"}
+              {isRegister ? tr("alreadyRegisteredSignIn") : tr("needAnAccountRegister")}
             </button>
           </div>
         )}
@@ -499,13 +504,13 @@ export function LoginPage({
                     <Download className="w-3 h-3" />
                     {updating
                       ? updateProgress?.stage === "verifying"
-                        ? "校验中..."
+                        ? tr("verifying")
                         : updateProgress?.stage === "installing"
-                          ? "安装中..."
+                          ? tr("installing")
                           : updateProgress && updateProgress.pct >= 0
-                            ? `下载 ${updateProgress.pct}%`
-                            : "下载中..."
-                      : `更新到 ${updateInfo.latestVersion}`}
+                            ? tr("downloadPercent", updateProgress.pct)
+                            : tr("downloadBusy")
+                      : tr("updateTo", updateInfo.latestVersion)}
                   </button>
                 ) : (
                   <button
@@ -516,10 +521,10 @@ export function LoginPage({
                   >
                     <RefreshCw className={`w-3 h-3 ${checkingUpdate ? "animate-spin" : ""}`} />
                     {checkingUpdate
-                      ? "检查中..."
+                      ? tr("checkingLabel")
                       : updateInfo?.isBuilding
-                        ? `${updateInfo.latestVersion} 构建中`
-                        : updateHint || "检查更新"}
+                        ? tr("building", updateInfo.latestVersion)
+                        : updateHint || tr("checkForUpdates")}
                   </button>
                 )}
               </div>
@@ -547,13 +552,17 @@ export function LoginPage({
                 </div>
               )}
             </div>
-          ) : (
+          ) : health?.version ? (
             <div className="pt-3 border-t border-light-border dark:border-dark-border flex items-center justify-between text-[12px] text-light-muted-text dark:text-dark-muted-text">
-              <span className="font-mono tabular-nums">服务端 v{health?.version || APP_VERSION}</span>
-              {health?.version && health.version !== APP_VERSION && (
+              <span className="font-mono tabular-nums">{tr("serverV")}{health.version}</span>
+              {health?.version !== APP_VERSION && (
                 <span className="font-mono text-[11px] tabular-nums">Web v{APP_VERSION}</span>
               )}
             </div>
+          ) : (
+            <span className="self-center font-mono text-[11px] tabular-nums text-light-muted-text dark:text-dark-muted-text">
+              Web v{APP_VERSION}
+            </span>
           ))}
       </main>
     </div>

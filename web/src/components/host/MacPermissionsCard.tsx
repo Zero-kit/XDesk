@@ -1,3 +1,4 @@
+import { tr } from "../../i18n/index.ts";
 import { useState } from "react";
 import { ExternalLink, KeyRound, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Button, Card, SettingRow } from "../ui";
@@ -44,12 +45,12 @@ export function MacPermissionsCard({
     if (signing) return;
     setSigning(true);
     setSignDone(false);
-    setSignMsg("正在生成/应用本机签名证书，若弹出系统密码或触控 ID 验证请确认…");
+    setSignMsg(tr("signingProgress"));
     try {
       const next = await invokeTauriStrict<MacLocalSignStatus>("setup_macos_local_sign");
       onSignStatusChange(next);
       setSignDone(true);
-      setSignMsg("已完成本机固定签名。重启 XDesk 后确认一次录屏/辅助功能权限，后续自动更新将自动保留权限。");
+      setSignMsg(tr("signingComplete"));
     } catch (err) {
       setSignMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -64,7 +65,7 @@ export function MacPermissionsCard({
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
-            <h2 className="text-[15px] font-semibold">macOS 系统权限</h2>
+            <h2 className="text-[15px] font-semibold">{tr("macosPermissions")}</h2>
             <span
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${
                 allPermsReady
@@ -77,23 +78,23 @@ export function MacPermissionsCard({
               ) : (
                 <ShieldAlert className="w-3 h-3" />
               )}
-              {allPermsReady ? "权限完整" : "缺少受控权限"}
+              {allPermsReady ? tr("allPermissionsGranted") : tr("hostPermissionsRequired")}
             </span>
           </div>
           <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text mt-0.5">
-            本机作为被控端采集屏幕并接收键鼠操作前，需授权屏幕录制与辅助功能
+            {tr("hostPermissionsHelp")}
           </p>
         </div>
         <Button variant="secondary" size="sm" onClick={onRefresh}>
           <RefreshCw className="w-3.5 h-3.5" />
-          刷新状态
+          {tr("refreshStatus")}
         </Button>
       </header>
 
       <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
         <SettingRow
-          title="屏幕录制（Screen Recording）"
-          description="允许 ScreenCaptureKit 捕获桌面画面并硬件编码推流"
+          title={tr("screenRecording")}
+          description={tr("screenRecordingHelp")}
           control={
             <div className="flex items-center gap-2">
               <span
@@ -103,23 +104,23 @@ export function MacPermissionsCard({
                     : "bg-error-surface text-error-text border border-error-border dark:bg-hud-danger-bg dark:text-hud-danger dark:border-hud-danger/30"
                 }`}
               >
-                {perms.screen_recording ? "已授权" : "未授权"}
+                {perms.screen_recording ? tr("granted") : tr("denied")}
               </span>
               {!perms.screen_recording && (
                 <Button variant="primary" size="sm" onClick={() => onRequestPerm("screen")}>
-                  请求授权
+                  {tr("requestAccess")}
                 </Button>
               )}
               <Button variant="secondary" size="sm" onClick={() => void openSettings("screen")}>
                 <ExternalLink className="w-3 h-3" />
-                系统设置
+                {tr("systemSettings")}
               </Button>
             </div>
           }
         />
         <SettingRow
-          title="辅助功能（Accessibility）"
-          description="允许将控制端的鼠标移动、点击与键盘按键注入本机"
+          title={tr("accessibility")}
+          description={tr("accessibilityHelp")}
           control={
             <div className="flex items-center gap-2">
               <span
@@ -129,29 +130,29 @@ export function MacPermissionsCard({
                     : "bg-error-surface text-error-text border border-error-border dark:bg-hud-danger-bg dark:text-hud-danger dark:border-hud-danger/30"
                 }`}
               >
-                {perms.accessibility ? "已授权" : "未授权"}
+                {perms.accessibility ? tr("granted") : tr("denied")}
               </span>
               {!perms.accessibility && (
                 <Button variant="primary" size="sm" onClick={() => onRequestPerm("accessibility")}>
-                  请求授权
+                  {tr("requestAccess")}
                 </Button>
               )}
               <Button variant="secondary" size="sm" onClick={() => void openSettings("accessibility")}>
                 <ExternalLink className="w-3 h-3" />
-                系统设置
+                {tr("systemSettings")}
               </Button>
             </div>
           }
         />
         {signStatus?.supported && (
           <SettingRow
-            title="固定本地签名（避免更新后权限失效）"
+            title={tr("localSigning")}
             description={
               signStatus.app_signed
-                ? "已使用本机专属证书 \"XDesk Local Sign\" 签名，后续自动更新将自动沿用此签名"
+                ? tr("localSigningReady")
                 : !signStatus.can_sign_app
-                  ? "当前为开发模式运行，安装正式版 XDesk.app 后可一键固定本机签名"
-                  : "在本机生成并信任专属自签证书，之后自动更新不再重置录屏与辅助功能权限（首次需验证本机密码/触控 ID）"
+                  ? tr("localSigningDev")
+                  : tr("localSigningHelp")
             }
             control={
               <div className="flex items-center gap-2">
@@ -162,12 +163,12 @@ export function MacPermissionsCard({
                       : "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text border border-light-border dark:border-dark-border"
                   }`}
                 >
-                  {signStatus.app_signed ? "已固定" : "未固定"}
+                  {signStatus.app_signed ? tr("configured") : tr("notConfigured")}
                 </span>
                 {!signStatus.app_signed && signStatus.can_sign_app && (
                   <Button variant="primary" size="sm" disabled={signing} onClick={() => void handleSetupLocalSign()}>
                     <KeyRound className="w-3 h-3" />
-                    {signing ? "签名中…" : signStatus.has_cert ? "重新签名" : "一键固定签名"}
+                    {signing ? tr("signing") : signStatus.has_cert ? tr("signAgain") : tr("setUpSigning")}
                   </Button>
                 )}
               </div>
@@ -182,7 +183,7 @@ export function MacPermissionsCard({
           </p>
           {signDone && (
             <Button variant="primary" size="sm" className="shrink-0" onClick={() => void invokeTauri("restart_app")}>
-              立即重启 XDesk
+              {tr("restartXdeskNow")}
             </Button>
           )}
         </div>

@@ -18,9 +18,12 @@ typedef struct {
 } XDeskDisplayInfo;
 
 // Exported from Go (capture_darwin.go)
+extern int xdeskCaptureCancelled(uint64_t handle);
+extern void xdeskCaptureStopped(uint64_t handle);
 extern void xdeskFreshFrame(uint64_t handle);
 extern void xdeskOnEncodedH264(uint64_t handle, void *data, int length, int isKeyframe, int isHEVC);
 extern void xdeskAudioFailed(uint64_t handle);
+extern int xdeskHasAudioTrack(uint64_t handle);
 extern int xdeskAudioWanted(uint64_t handle);
 void xdesk_mac_audio_toggle(uint64_t handle, int enabled);
 extern void xdeskOnAudioPCM(uint64_t handle, void *data, int length);
@@ -37,6 +40,10 @@ const char *xdesk_mac_cursor_shape(void);
 void xdesk_mac_gpu(char *buf, int size);
 int xdesk_mac_primary_refresh_rate(void);
 uint32_t xdesk_mac_virtual_display_set(int enabled, int width, int height, int refresh_hz);
+void xdesk_init_display_events(void);
+void xdesk_pump_display_events(void);
+void xdesk_watch_displays(int enabled);
+uint64_t xdesk_display_epoch(void);
 int xdesk_mac_list_displays(XDeskDisplayInfo *out, int max_count);
 
 #ifdef __cplusplus

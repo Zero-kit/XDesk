@@ -1,5 +1,6 @@
 //go:build darwin && cgo
 
+#import "locale_darwin.h"
 #import "ui_darwin_internal.h"
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
@@ -43,6 +44,7 @@
         _dark = dark;
         self.wantsLayer = YES;
         self.layer.cornerRadius = 5.0;
+        self.layer.backgroundColor = NSColor.clearColor.CGColor;
 
         if (spec.checked) {
             NSTextField *chk = [NSTextField labelWithString:@"✓"];
@@ -97,7 +99,7 @@
 
 - (void)applyHoverColor {
     if (!self.hovered) {
-        self.layer.backgroundColor = [NSColor clearColor].CGColor;
+        xdeskSetChromeBackground(self, NSColor.clearColor.CGColor);
         return;
     }
     CGColorRef bg = NULL;
@@ -110,7 +112,7 @@
             ? CGColorCreateGenericRGB(0.153, 0.153, 0.165, 1.0) // #27272A
             : CGColorCreateGenericRGB(0.957, 0.957, 0.961, 1.0); // #F4F4F5
     }
-    self.layer.backgroundColor = bg;
+    xdeskSetChromeBackground(self, bg);
     CGColorRelease(bg);
 }
 
@@ -167,7 +169,7 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
     CGFloat rowH = 24.0;
     CGFloat hdrH = 19.0;
     CGFloat sepH = 7.0;
-    CGFloat menuW = 246.0;
+    CGFloat menuW = XDUseEnglish() ? 292.0 : 246.0;
     CGFloat totalH = pad * 2.0;
     for (XDeskMenuItemSpec *sp in items) {
         if (sp.isSeparator) totalH += sepH;
@@ -248,7 +250,9 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
         [box addSubview:row];
     }
 
+    panel.animationBehavior = NSWindowAnimationBehaviorNone;
     panel.contentView = box;
+    xdeskAnimatePanelEntry(box);
     gShadcnMenuPanel = panel;
     [panel orderFront:nil];
 
@@ -311,7 +315,7 @@ void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *m
     if (gConfirmTarget) [gConfirmTarget closeDialog];
 
     BOOL dark = isDarkAppearance();
-    CGFloat w = 360.0, h = 148.0;
+    CGFloat w = XDUseEnglish() ? 400.0 : 360.0, h = 148.0;
     NSRect pf = parentWindow.frame;
     NSRect frame = NSMakeRect(NSMidX(pf) - w * 0.5, NSMidY(pf) - h * 0.5, w, h);
 
@@ -360,16 +364,19 @@ void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *m
     mLbl.frame = NSMakeRect(20, 56, w - 40, 44);
     [box addSubview:mLbl];
 
-    NSButton *cancelBtn = makeChromeBtn(@"取消", NSMakeRect(w - 172, 16, 70, 30), target, @selector(cancelAction:));
+    CGFloat okWidth = XDUseEnglish() ? 120.0 : 74.0;
+    NSButton *cancelBtn = makeChromeBtn(XDText(@"取消", @"Cancel"), NSMakeRect(w - 98 - okWidth, 16, 70, 30), target, @selector(cancelAction:));
     styleActionButton(cancelBtn, NO, dark);
     cancelBtn.keyEquivalent = @"\033";
     [box addSubview:cancelBtn];
 
-    NSButton *okBtn = makeChromeBtn(confirmTitle ?: @"确认", NSMakeRect(w - 94, 16, 74, 30), target, @selector(confirmAction:));
+    NSButton *okBtn = makeChromeBtn(confirmTitle ?: XDText(@"确认", @"Confirm"), NSMakeRect(w - 20 - okWidth, 16, okWidth, 30), target, @selector(confirmAction:));
     styleActionButton(okBtn, danger, dark);
     okBtn.keyEquivalent = @"\r";
     [box addSubview:okBtn];
 
+    panel.animationBehavior = NSWindowAnimationBehaviorNone;
     panel.contentView = box;
+    xdeskAnimatePanelEntry(box);
     [panel makeKeyAndOrderFront:nil];
 }

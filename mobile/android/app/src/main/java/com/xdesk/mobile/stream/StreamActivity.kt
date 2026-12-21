@@ -1,5 +1,7 @@
 package com.xdesk.mobile.stream
 
+import com.xdesk.mobile.msgText
+import com.xdesk.mobile.R
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -50,6 +52,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var prefsStore: PrefsStore
     private lateinit var surfaceView: SurfaceView
+    private lateinit var gameKeys: GameKeyOverlay
     private lateinit var cursorOverlay: CursorOverlayView
     private lateinit var stageContainer: FrameLayout
     private lateinit var audioPlayer: LowLatencyAudioPlayer
@@ -67,7 +70,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var remoteCursorLocked = false
     private var deviceOs = ""
 
-    private var statusText by mutableStateOf("正在连接…")
+    private var statusText by mutableStateOf(msgText(R.string.connecting_label))
     private var statsText by mutableStateOf("")
     private var showMetrics by mutableStateOf(false)
     private var toolbarVisible by mutableStateOf(false)
@@ -143,9 +146,15 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
         root.addView(touchLayer, FrameLayout.LayoutParams(-1, -1))
 
+        gameKeys = GameKeyOverlay(this, intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty()) { code, down ->
+            if (code < 0) session?.sendMouseButtonRel((-code - 1).toLong(), down)
+            else session?.sendKey(code.toLong(), down)
+        }
+        root.addView(gameKeys, FrameLayout.LayoutParams(-1, -1))
+
         val composeHud = ComposeView(this).apply {
             setContent {
-                XDeskTheme {
+                XDeskTheme(themeMode = prefsStore.getThemeMode()) {
                     StreamHudOverlay(
                         deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME).orEmpty(),
                         deviceOs = deviceOs,
@@ -166,9 +175,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                             prefsStore.saveStreamPrefs(prefsStore.loadStreamPrefs().copy(touchMode = next))
                             cursorOverlay.visibility = if (next == "trackpad" && !remoteCursorLocked) View.VISIBLE else View.GONE
                             val tip = when {
-                                next == "direct" && remoteCursorLocked -> "已切到直触（远端当前锁定光标，暂保持相对移动）"
-                                next == "direct" -> "已切换到直触模式"
-                                else -> "已切换到触控板模式"
+                                next == "direct" && remoteCursorLocked -> msgText(R.string.direct_touch_locked)
+                                next == "direct" -> msgText(R.string.direct_touch_enabled)
+                                else -> msgText(R.string.trackpad_enabled)
                             }
                             Toast.makeText(this@StreamActivity, tip, Toast.LENGTH_SHORT).show()
                         },
@@ -180,9 +189,15 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         onCloseKeyboard = { keyboardDialogOpen = false },
                         onSubmitText = { session?.sendTypeText(it) },
                         onToggleVirtualMouse = { virtualMouseOpen = !virtualMouseOpen },
+                        onKeyLayout = { toolbarVisible = false; gameKeys.menu() },
+                        onCursorSize = { toolbarVisible = false; cursorOverlay.chooseSize() },
+                        onExtend = {
+                            toolbarVisible = false
+                            session?.sendShortcut("xdesk.extend.${root.width}.${root.height}")
+                        },
                         onCycleDisplay = {
                             val ok = session?.cycleDisplay() ?: false
-                            if (!ok) Toast.makeText(this@StreamActivity, "当前仅有单个显示器", Toast.LENGTH_SHORT).show()
+                            if (!ok) Toast.makeText(this@StreamActivity, msgText(R.string.only_one_display_available), Toast.LENGTH_SHORT).show()
                         },
                         onToggleOrientation = {
                             isPortrait = !isPortrait
@@ -198,7 +213,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                             if (audioOn) audioPlayer.start() else audioPlayer.write(null)
                         },
                         onToggleMetrics = { showMetrics = !showMetrics },
-                        onShowToolbar = { toolbarVisible = true },
+                        onShowToolbar = { gameKeys.release(); toolbarVisible = true },
                         onHideToolbar = { toolbarVisible = false },
                         onDisconnect = { finish() },
                         onVirtualMouseDrag = { dx, dy ->
@@ -352,7 +367,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
             override fun onError(msg: String?) {
                 mainHandler.post {
-                    statusText = "连接错误: ${msg.orEmpty()}"
+                    statusText = msgText(R.string.connection_error, msg.orEmpty())
                     Toast.makeText(this@StreamActivity, statusText, Toast.LENGTH_SHORT).show()
                 }
             }
@@ -402,6 +417,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         session?.requestKeyframe()
     }
 
+    override fun onPause() {
+        gameKeys.release()
+        releaseLatchedModifiers()
+        super.onPause()
+    }
+
     override fun onDestroy() {
         networkCallback?.let { cb -> runCatching { connectivityManager?.unregisterNetworkCallback(cb) } }
         networkCallback = null
@@ -416,6 +437,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         super.onDestroy()
     }
 
+    // Activity's public key callback is inherited through AndroidX Core's restricted
+    // compatibility class. Preserve the superclass dispatch for non-gamepad keys.
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (gamepadController.handleKeyEvent(event)) return true
         return super.dispatchKeyEvent(event)
@@ -438,6 +462,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private fun applyViewportTransform(next: ViewportState) {
+        cursorOverlay.zoom = next.scale
         viewport = next
         stageContainer.pivotX = 0f
         stageContainer.pivotY = 0f
@@ -467,10 +492,10 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
         if (text.isEmpty()) {
-            Toast.makeText(this, "手机剪贴板为空", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, msgText(R.string.phone_clipboard_empty), Toast.LENGTH_SHORT).show()
             return
         }
         session?.sendTypeText(text)
-        Toast.makeText(this, "已开始模拟键入剪贴板内容", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, msgText(R.string.typing_clipboard_contents), Toast.LENGTH_SHORT).show()
     }
 }

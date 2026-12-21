@@ -1,0 +1,79 @@
+// Run after npm run build with the same Playwright setup as i18n-layout.mjs.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { readdirSync, readFileSync } from "node:fs";
+import { build } from "esbuild";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const assets = "../server/internal/webui/dist/assets/";
+const css = readFileSync(assets + readdirSync(assets).find(name => /^index-.*\.css$/.test(name)), "utf8");
+const fixture = await build({
+  bundle: true, write: false, jsx: "automatic",
+  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
+  stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
+    import { createRoot } from "react-dom/client";
+    import { LocalHostPage } from "./src/pages/LocalHostPage";
+    import { LoginPage } from "./src/pages/LoginPage";
+    import { DeviceCard } from "./src/components/devices/DeviceCard";
+    import { DEFAULT_HOST_CONFIG } from "./src/lib/prefs";
+    import { setLanguage } from "./src/i18n";
+    setLanguage("en-US");
+    window.__TAURI_INTERNALS__ = { invoke: async cmd => {
+      if (cmd === "get_windows_service_status") return { installed: true, running: true };
+      if (cmd === "steam_games") return [{ name: "Demo".repeat(50), kind: "steam", target: "123" }];
+      return null;
+    } };
+    createRoot(document.querySelector("#root")).render(<>
+      <LoginPage mode="desktop" health={null} theme="system" onServerUrlChange={() => {}} />
+      <div className="settings-page"><LocalHostPage config={DEFAULT_HOST_CONFIG} hostRunning onChange={() => {}} /></div>
+      <DeviceCard device={{ id: "1", name: "Remote", os: "darwin", codecs: "h264", online: true, allow_remote_control: true }}
+        mode="desktop" onRegisterEl={() => {}} />
+    </>);
+  ` },
+});
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+try {
+  for (const hasTouch of [false, true]) {
+    const page = await browser.newPage({
+      hasTouch, reducedMotion: "reduce", userAgent: "Windows NT 10.0", viewport: { width: 1100, height: 800 },
+    });
+    page.setDefaultTimeout(3000);
+    await page.route("**/*", route => route.fulfill({ contentType: "text/html", body:
+      `<!doctype html><html lang="en"><style>${css}</style><body><div id="root"></div></body></html>` }));
+    await page.goto("http://localhost/");
+    await page.addScriptTag({ content: fixture.outputFiles[0].text });
+    const edit = page.getByRole("button", { name: "Custom server address" });
+    const address = page.locator("input[type=url]");
+    await edit.click();
+    assert.ok(await address.evaluate(el => document.activeElement === el));
+    await address.fill("https://cancel.invalid");
+    await address.press("Escape");
+    await edit.click();
+    assert.notEqual(await address.inputValue(), "https://cancel.invalid");
+    await address.fill("https://save.invalid/");
+    await address.press("Enter");
+    await address.waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => localStorage.getItem("xdesk_custom_server_url")), "https://save.invalid");
+    assert.equal((await page.locator("button[type=submit]").boundingBox()).height, 40);
+    const controls = page.getByLabel("Item type").locator("..").locator("input,select,button");
+    const heights = await controls.evaluateAll(els => els.map(e => e.offsetHeight));
+    assert.deepEqual(heights, Array(6).fill(hasTouch ? 40 : 36));
+    const refresh = page.getByRole("button", { name: "Refresh preview" });
+    assert.equal(await refresh.evaluate(el => getComputedStyle(el).opacity), hasTouch ? "1" : "0");
+    await refresh.focus();
+    await refresh.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+    assert.equal(await refresh.evaluate(el => getComputedStyle(el).opacity), "1");
+    await page.getByRole("button", { name: "Scan Steam" }).click();
+    await page.getByRole("checkbox", { name: /Demo/ }).check();
+    const add = page.getByRole("button", { name: "Add selected games (1)" });
+    await page.setViewportSize({ width: 320, height: 740 });
+    await add.waitFor();
+    assert.ok(await add.evaluate(el => el.getBoundingClientRect().right <= innerWidth));
+    await add.click();
+    await page.getByText(/Service changes pending/).waitFor();
+    await page.close();
+  }
+  console.log("Desktop settings, touch refresh and launcher interactions passed.");
+} finally {
+  await browser.close();
+}

@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"xdesk/server/internal/messages"
 	"xdesk/server/internal/stream"
 )
 
@@ -75,7 +77,7 @@ func zipLocalDirToTemp(dirPath string) (string, string, int64, error) {
 		}
 		totalWritten += info.Size()
 		if totalWritten > maxZipBytes {
-			return fmt.Errorf("文件夹总大小超过 512 MB 限制")
+			return errors.New(Localized("文件夹总大小超过 512 MB 限制", "Folder exceeds the 512 MB limit"))
 		}
 		hdr, err := zip.FileInfoHeader(info)
 		if err != nil {
@@ -191,7 +193,7 @@ func (fm *FileManager) runUploadJob(job fmJob) {
 		fm.updateTask(job.taskID, func(t *fmTransferTask) {
 			if err == context.Canceled || fm.isTaskCanceled(job.taskID) {
 				t.Status = "canceled"
-				t.Error = "已取消"
+				t.Error = Localized("已取消", "Cancelled")
 			} else {
 				t.Status = "error"
 				t.Error = err.Error()
@@ -282,7 +284,7 @@ func (fm *FileManager) runDownloadJob(job fmJob) {
 	}) {
 		fm.updateTask(job.taskID, func(t *fmTransferTask) {
 			t.Status = "error"
-			t.Error = "控制通道未就绪"
+			t.Error = Localized("控制通道未就绪", "Control channel unavailable")
 		})
 		return
 	}
@@ -309,14 +311,14 @@ func (fm *FileManager) runDownloadJob(job fmJob) {
 		fm.abortDownload(dlID, context.Canceled, fm.isTaskCanceled(job.taskID))
 		fm.updateTask(job.taskID, func(t *fmTransferTask) {
 			t.Status = "canceled"
-			t.Error = "已取消"
+			t.Error = Localized("已取消", "Cancelled")
 		})
 	case <-timer.C:
 		fm.sess.sendControlPacket(map[string]any{"type": "fs.get.cancel", "id": dlID})
-		fm.abortDownload(dlID, fmt.Errorf("下载超时"), false)
+		fm.abortDownload(dlID, errors.New(Localized("下载超时", "Download timed out")), false)
 		fm.updateTask(job.taskID, func(t *fmTransferTask) {
 			t.Status = "error"
-			t.Error = "下载超时"
+			t.Error = Localized("下载超时", "Download timed out")
 		})
 	}
 }
@@ -383,7 +385,7 @@ func (fm *FileManager) handleDownloadChunkRaw(dlID string, rawBytes []byte) {
 			gotSHA, serr := computeLocalFileSHA256(tmpPath)
 			if serr != nil || !strings.EqualFold(gotSHA, expectedSHA) {
 				_ = os.Remove(tmpPath)
-				finalErr = fmt.Errorf("SHA-256 校验失败，请重新下载")
+				finalErr = errors.New(Localized("SHA-256 校验失败，请重新下载", "SHA-256 verification failed. Download again"))
 			}
 		}
 		if finalErr == nil {
@@ -422,15 +424,20 @@ func (fm *FileManager) handleControlPacket(raw []byte) bool {
 		return true
 	}
 	var head struct {
+		messages.Fields
 		Type string `json:"type"`
 	}
 	if json.Unmarshal(raw, &head) != nil {
 		return false
 	}
+	localError := func(fallback string) string {
+		return messages.Text(head.ErrorCode, head.ErrorArgs, fallback, english.Load())
+	}
 	switch head.Type {
 	case "fs.list.res":
 		var resp fmListResp
 		if json.Unmarshal(raw, &resp) == nil {
+			resp.Error = localError(resp.Error)
 			fm.listWaitMu.Lock()
 			ch := fm.listWaitCh
 			fm.listWaitMu.Unlock()
@@ -446,6 +453,7 @@ func (fm *FileManager) handleControlPacket(raw []byte) bool {
 	case "fs.mkdir.res":
 		var resp fmMkdirResp
 		if json.Unmarshal(raw, &resp) == nil {
+			resp.Error = localError(resp.Error)
 			fm.mkdirWaitMu.Lock()
 			ch := fm.mkdirWaitCh
 			fm.mkdirWaitMu.Unlock()
@@ -461,6 +469,7 @@ func (fm *FileManager) handleControlPacket(raw []byte) bool {
 	case "fs.op.res":
 		var resp fmMkdirResp
 		if json.Unmarshal(raw, &resp) == nil {
+			resp.Error = localError(resp.Error)
 			fm.opWaitMu.Lock()
 			ch := fm.opWaitCh
 			fm.opWaitMu.Unlock()
@@ -486,7 +495,7 @@ func (fm *FileManager) handleControlPacket(raw []byte) bool {
 			fm.ackMu.Unlock()
 			if ch != nil {
 				select {
-				case ch <- fileAckMsg{OK: pkt.OK, Path: pkt.Path, Error: pkt.Error}:
+				case ch <- fileAckMsg{OK: pkt.OK, Path: pkt.Path, Error: localError(pkt.Error)}:
 				default:
 				}
 				return true
@@ -592,9 +601,9 @@ func (fm *FileManager) handleControlPacket(raw []byte) bool {
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(raw, &pkt) == nil && !pkt.OK {
-			errMsg := pkt.Error
+			errMsg := localError(pkt.Error)
 			if errMsg == "" {
-				errMsg = "远端读取文件失败"
+				errMsg = Localized("远端读取文件失败", "Could not read remote file")
 			}
 			fm.abortDownload(pkt.ID, fmt.Errorf("%s", errMsg), false)
 		}

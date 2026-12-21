@@ -1,21 +1,24 @@
+import { tr } from "../i18n/index.ts";
+import { DESKTOP_HOST } from "./product.ts";
+
 export type QualityPreset = "eco" | "balanced" | "original";
-export const QUALITY_ORDER: readonly QualityPreset[] = ["eco", "balanced", "original"];
-export const QUALITY_LABEL: Record<QualityPreset, string> = {
-  eco: "省流",
-  balanced: "均衡",
-  original: "原画",
+const QUALITY_ORDER: readonly QualityPreset[] = ["eco", "balanced", "original"];
+const QUALITY_LABEL: Record<QualityPreset, string> = {
+  get eco() { return tr("dataSaver"); },
+  get balanced() { return tr("balanced"); },
+  get original() { return tr("original"); },
 };
 export const QUALITY_OPTIONS: { value: QualityPreset; label: string }[] = QUALITY_ORDER.map(
-  (value) => ({ value, label: QUALITY_LABEL[value] }),
+  (value) => ({ value, get label() { return QUALITY_LABEL[value]; } }),
 );
-export type FpsCap = 60 | 120 | 144;
-export type CodecPref = "auto" | "av1" | "h265" | "h264";
-export type ChromaMode = "420" | "444";
+type FpsCap = 60 | 120 | 144;
+type CodecPref = "auto" | "av1" | "h265" | "h264";
+type ChromaMode = "420" | "444";
 export type SmartMouseMode = "auto" | "relative" | "absolute";
-export type ClipboardSyncMode = "text_only" | "text_image" | "off";
-export type WebClipboardMode = "auto_focus" | "manual_only" | "off";
-export type CmdCtrlSwapMode = "auto" | "on" | "off";
-export type TransportPref = "auto" | "turn" | "ws-relay";
+type ClipboardSyncMode = "text_only" | "text_image" | "off";
+type WebClipboardMode = "auto_focus" | "manual_only" | "off";
+type CmdCtrlSwapMode = "auto" | "on" | "off";
+type TransportPref = "auto" | "turn" | "ws-relay";
 
 export interface ControllerPreferences {
   transportMode: TransportPref;
@@ -36,13 +39,17 @@ export interface ControllerPreferences {
   webClipboardMode: WebClipboardMode;
 }
 
-export type VirtualDisplayRes = "1920x1080" | "2560x1440" | "3840x2160" | "3440x1440";
+type VirtualDisplayRes = "1920x1080" | "2560x1440" | "3840x2160" | "3440x1440";
 
 export interface LocalHostConfig {
   allow_remote_control: boolean;
   auto_start: boolean;
+  allow_terminal: boolean;
+  launchers: { name: string; kind: "app" | "steam"; target: string; icon?: string }[];
+  disable_files: boolean;
   lock_on_disconnect: boolean;
   virtual_display: boolean;
+  virtual_display_hz: 60 | 120;
   virtual_display_res: VirtualDisplayRes;
   privacy_screen: boolean;
   encoder: "auto" | "native" | "nvenc" | "amf" | "qsv" | "videotoolbox";
@@ -70,14 +77,8 @@ export const DEFAULT_PREFS: ControllerPreferences = {
 };
 
 export const DEFAULT_HOST_CONFIG: LocalHostConfig = {
-  allow_remote_control: true,
-  auto_start: true,
-  lock_on_disconnect: false,
-  virtual_display: true,
-  virtual_display_res: "2560x1440",
-  privacy_screen: false,
-  encoder: "auto",
-  input_injection: "sendinput",
+  ...DESKTOP_HOST,
+  launchers: [],
 };
 
 export function loadControllerPrefs(): ControllerPreferences {
@@ -101,7 +102,7 @@ export function loadLocalHostFallback(): LocalHostConfig {
     if (!raw) return DEFAULT_HOST_CONFIG;
     return { ...DEFAULT_HOST_CONFIG, ...JSON.parse(raw) };
   } catch {
-    return DEFAULT_HOST_CONFIG;
+    return { ...DEFAULT_HOST_CONFIG, allow_terminal: false };
   }
 }
 

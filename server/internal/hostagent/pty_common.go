@@ -1,0 +1,231 @@
+package hostagent
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"log"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"xdesk/server/internal/messages"
+)
+
+type ptyHandle interface {
+	io.ReadWriteCloser
+	Resize(cols, rows int) error
+	Wait() int
+	Shell() string
+}
+
+type ptySession struct {
+	id     string
+	handle ptyHandle
+	once   sync.Once
+	done   chan struct{}
+	input  chan []byte
+}
+
+func (p *ptySession) close() {
+	p.once.Do(func() {
+		close(p.done)
+		if p.handle != nil {
+			_ = p.handle.Close()
+		}
+	})
+}
+
+func (ps *peerSession) closeAllPTYs() {
+	ps.ptyMu.Lock()
+	items := make([]*ptySession, 0, len(ps.ptys))
+	for _, s := range ps.ptys {
+		items = append(items, s)
+	}
+	ps.ptys = nil
+	ps.ptyMu.Unlock()
+	for _, s := range items {
+		s.close()
+	}
+}
+
+func (a *Agent) handlePTYOpen(ps *peerSession, id string, cols, rows int) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		id = "default"
+	}
+	if cols <= 0 {
+		cols = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+	cols = min(500, max(20, cols))
+	rows = min(200, max(5, rows))
+
+	ps.ptyMu.Lock()
+	busy := len(ps.ptys) > 0
+	ps.ptyMu.Unlock()
+	if busy || ps.rootCtx.Err() != nil {
+		return
+	}
+	h, err := startLocalPTY(cols, rows)
+	if err != nil {
+		a.auditTool(ps, "terminal.failed")
+		log.Printf("[pty] open id=%s failed: %v", id, err)
+		raw, _ := messages.Marshal(map[string]any{
+			"type":  "pty.exit",
+			"id":    id,
+			"code":  -1,
+			"error": err.Error(),
+		})
+		a.sendCtrlJSON(ps, raw)
+		return
+	}
+
+	sess := &ptySession{id: id, handle: h, done: make(chan struct{}), input: make(chan []byte, 32)}
+	ps.ptyMu.Lock()
+	if ps.rootCtx.Err() != nil {
+		ps.ptyMu.Unlock()
+		sess.close()
+		go h.Wait()
+		return
+	}
+	if ps.ptys == nil {
+		ps.ptys = make(map[string]*ptySession)
+	}
+	ps.ptys[id] = sess
+	ps.ptyMu.Unlock()
+	// Keep the WS reader available for hangup even if the child stops reading.
+	go func() {
+		for {
+			select {
+			case <-sess.done:
+				return
+			case <-ps.rootCtx.Done():
+				return
+			case data := <-sess.input:
+				n, err := h.Write(data)
+				if err != nil || n != len(data) {
+					sess.close()
+					return
+				}
+			}
+		}
+	}()
+
+	a.auditTool(ps, "terminal.open")
+	log.Printf("[pty] opened id=%s shell=%s size=%dx%d", id, h.Shell(), cols, rows)
+	opened, _ := json.Marshal(map[string]any{
+		"type":  "pty.opened",
+		"id":    id,
+		"shell": h.Shell(),
+		"os":    runtime.GOOS,
+	})
+	a.sendCtrlJSON(ps, opened)
+
+	go func() {
+		defer func() {
+			sess.close()
+			ps.ptyMu.Lock()
+			if ps.ptys[id] == sess {
+				delete(ps.ptys, id)
+			}
+			ps.ptyMu.Unlock()
+		}()
+		buf := make([]byte, 8192)
+		for {
+			n, rerr := h.Read(buf)
+			if n > 0 && ps.rootCtx.Err() == nil {
+				out, _ := json.Marshal(map[string]any{
+					"type": "pty.output",
+					"id":   id,
+					"data": base64.StdEncoding.EncodeToString(buf[:n]),
+				})
+				a.sendCtrlJSON(ps, out)
+			}
+			if rerr != nil {
+				break
+			}
+		}
+		code := h.Wait()
+		a.auditTool(ps, "terminal.close")
+		ps.ptyMu.Lock()
+		current := ps.ptys[id] == sess
+		if current {
+			delete(ps.ptys, id)
+		}
+		ps.ptyMu.Unlock()
+		if current && ps.rootCtx.Err() == nil {
+			exitMsg, _ := json.Marshal(map[string]any{
+				"type": "pty.exit",
+				"id":   id,
+				"code": code,
+			})
+			a.sendCtrlJSON(ps, exitMsg)
+		}
+		log.Printf("[pty] closed id=%s code=%d", id, code)
+	}()
+}
+
+func (a *Agent) handlePTYInput(ps *peerSession, id, b64Data string) {
+	if b64Data == "" {
+		return
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		id = "default"
+	}
+	ps.ptyMu.Lock()
+	sess := ps.ptys[id]
+	ps.ptyMu.Unlock()
+	if sess == nil || sess.handle == nil {
+		return
+	}
+	data, err := base64.StdEncoding.DecodeString(b64Data)
+	if err != nil || len(data) == 0 {
+		return
+	}
+	select {
+	case sess.input <- data:
+	case <-sess.done:
+	case <-ps.rootCtx.Done():
+	case <-time.After(10 * time.Second):
+		// Never skip input and continue with a partial command.
+		sess.close()
+	}
+}
+
+func (a *Agent) handlePTYResize(ps *peerSession, id string, cols, rows int) {
+	if cols <= 0 || rows <= 0 {
+		return
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		id = "default"
+	}
+	ps.ptyMu.Lock()
+	sess := ps.ptys[id]
+	ps.ptyMu.Unlock()
+	if sess == nil || sess.handle == nil {
+		return
+	}
+	_ = sess.handle.Resize(min(500, max(20, cols)), min(200, max(5, rows)))
+}
+
+func (a *Agent) handlePTYClose(ps *peerSession, id string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		id = "default"
+	}
+	ps.ptyMu.Lock()
+	sess := ps.ptys[id]
+	if sess != nil {
+		delete(ps.ptys, id)
+	}
+	ps.ptyMu.Unlock()
+	if sess != nil {
+		sess.close()
+	}
+}

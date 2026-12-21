@@ -58,7 +58,9 @@ func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
 	ok := a.peers[slot.id] == slot && slot.ctx.Err() == nil && slot.peer == nil
 	if ok {
 		slot.peer = ps
-		a.hadPeer = true
+		if !ps.headless {
+			a.hadPeer = true
+		}
 	}
 	a.peersMu.Unlock()
 	if !ok {
@@ -92,7 +94,13 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 	// A replacement can arrive while capture is draining. Check again before
 	// changing machine-wide input, mute or lock state.
 	a.peersMu.Lock()
-	shouldCleanup := len(a.peers) == 0 && a.hadPeer
+	desktopPeers := 0
+	for _, s := range a.peers {
+		if s.peer == nil || !s.peer.headless {
+			desktopPeers++
+		}
+	}
+	shouldCleanup := desktopPeers == 0 && a.hadPeer
 	if shouldCleanup {
 		a.hadPeer = false
 	}

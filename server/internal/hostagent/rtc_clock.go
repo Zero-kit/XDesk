@@ -2,7 +2,6 @@ package hostagent
 
 import (
 	"context"
-	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -100,11 +99,6 @@ func (p *h265Payloader) Payload(mtu uint16, payload []byte) [][]byte {
 	return out
 }
 
-type rtcBatch struct {
-	packets []*rtp.Packet
-	isKey   bool
-}
-
 type rtcWriter struct {
 	*webrtc.TrackLocalStaticRTP
 	sent       *atomic.Uint64
@@ -115,7 +109,7 @@ type rtcWriter struct {
 	preferHEVC bool
 	activeHEVC atomic.Bool
 	ctx        context.Context
-	paceCh     chan rtcBatch
+	video      *rtcVideoQueue
 }
 
 func newRTCWriter(ctx context.Context, audio bool, useHEVC bool) (*rtcWriter, error) {
@@ -142,11 +136,8 @@ func newRTCWriter(ctx context.Context, audio bool, useHEVC bool) (*rtcWriter, er
 		ctx:                 ctx,
 	}
 	w.activeHEVC.Store(useHEVC)
-	// Offload video RTP pacing to a dedicated goroutine so large IDR bursts never
-	// stall the capture/encoder callback thread with synchronous sleeps.
 	if !audio && ctx != nil {
-		w.paceCh = make(chan rtcBatch, 32)
-		go w.paceLoop()
+		w.video = &rtcVideoQueue{wake: make(chan struct{}, 1)}
 	}
 	return w, nil
 }
@@ -163,95 +154,23 @@ func (w *rtcWriter) SetActiveCodec(hevc bool) {
 	w.activeHEVC.Store(hevc)
 }
 
-func (w *rtcWriter) paceLoop() {
-	loggedErr := false
-	for {
-		select {
-		case <-w.ctx.Done():
-			return
-		case batch := <-w.paceCh:
-			packets := batch.packets
-			// Pace large video bursts (e.g. 150-400 packet IDR frames) asynchronously
-			// so UDP socket buffers don't overflow without blocking the encoder thread.
-			pace := len(packets) > 20
-			wrote := false
-			for i, pkt := range packets {
-				if w.ctx.Err() != nil {
-					return
-				}
-				if err := w.WriteRTP(pkt); err != nil {
-					if !loggedErr {
-						loggedErr = true
-						log.Printf("[rtc] WriteRTP failed (hevc=%v): %v", w.isHEVC, err)
-					}
-					break
-				}
-				wrote = true
-				if pace && (i+1)%16 == 0 && i+1 < len(packets) {
-					time.Sleep(120 * time.Microsecond)
-				}
-			}
-			if wrote && w.sent != nil {
-				w.sent.Add(1)
-			}
-		}
-	}
-}
+func (w *rtcWriter) WriteSample(s media.Sample) error { return w.writeTracked(s, nil) }
 
-func (w *rtcWriter) WriteSample(s media.Sample) error {
+func (w *rtcWriter) writeTracked(s media.Sample, first *atomic.Bool) error {
 	if len(s.Data) == 0 {
 		return nil
 	}
-	w.mu.Lock()
-	w.packets.SkipSamples(w.clock.advance(time.Now()))
-	packets := w.packets.Packetize(s.Data, 0)
-	w.mu.Unlock()
-	if len(packets) == 0 {
+	if w.video != nil {
+		if err := w.ctx.Err(); err != nil {
+			return err
+		}
+		w.video.enqueueTracked(s.Data, w.isHEVC, first)
 		return nil
 	}
-	if w.paceCh != nil {
-		isKey := false
-		if w.isHEVC {
-			for _, nalu := range SplitAnnexB(s.Data) {
-				if len(nalu) > 0 {
-					nt := (nalu[0] >> 1) & 0x3F
-					if nt >= 16 && nt <= 21 {
-						isKey = true
-						break
-					}
-				}
-			}
-		} else {
-			for _, nalu := range SplitAnnexB(s.Data) {
-				if len(nalu) > 0 && (nalu[0]&0x1F) == 5 {
-					isKey = true
-					break
-				}
-			}
-		}
-		batch := rtcBatch{packets: packets, isKey: isKey}
-		select {
-		case <-w.ctx.Done():
-			return w.ctx.Err()
-		case w.paceCh <- batch:
-			return nil
-		default:
-			if isKey {
-				// Evict one stale queued frame so the fresh IDR goes out immediately.
-				select {
-				case <-w.paceCh:
-				default:
-				}
-				select {
-				case <-w.ctx.Done():
-					return w.ctx.Err()
-				case w.paceCh <- batch:
-				default:
-				}
-			}
-			return nil
-		}
-	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.packets.SkipSamples(w.clock.advance(time.Now()))
+	packets := w.packets.Packetize(s.Data, 0)
 	for _, pkt := range packets {
 		if err := w.WriteRTP(pkt); err != nil {
 			return err

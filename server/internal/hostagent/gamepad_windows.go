@@ -131,7 +131,7 @@ func InjectGamepadState(index int, buttons uint16, lt, rt uint8, lx, ly, rx, ry 
 			fn := noticeHandler
 			rumbleMu.RUnlock()
 			if fn != nil {
-				go fn("被控端未安装 ViGEmBus 驱动，远程手柄暂不可用")
+				go fn("gamepad_windows")
 			}
 		})
 		return

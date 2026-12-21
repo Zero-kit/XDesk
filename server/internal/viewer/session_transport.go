@@ -109,7 +109,7 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 			s.handleControlText(data)
 		},
 		func(_ error) {
-			s.reconnectAttempt(a, "QUIC 连接已断开，正在自动重连...")
+			s.reconnectAttempt(a, Localized("QUIC 连接已断开，正在自动重连...", "QUIC disconnected. Reconnecting…"))
 		},
 	)
 	dialCancel()
@@ -187,15 +187,15 @@ func (s *Session) SetTransportMode(mode string) {
 	s.cfg.TransportMode = norm
 	s.prefsMu.Unlock()
 
-	label := "自动"
+	label := Localized("自动", "Auto")
 	if norm == "turn" {
-		label = "TURN 中继"
+		label = Localized("TURN 中继", "TURN relay")
 	} else if norm == "ws-relay" {
-		label = "WS 中转"
+		label = Localized("WS 中转", "WS relay")
 	}
 	a := s.attempt.Load()
 	if a != nil {
-		s.reconnectAttempt(a, "正在切换到 "+label+"...")
+		s.reconnectAttempt(a, Localized("正在切换到 ", "Switching to ")+label+"...")
 	}
 }
 
@@ -234,11 +234,11 @@ func (s *Session) startWSRelay(a *attempt) {
 	if s.cb.OnStatus != nil {
 		switch strings.ToLower(strings.TrimSpace(s.cfg.TransportMode)) {
 		case "ws-relay":
-			s.cb.OnStatus("正在通过 WS 中转连接...")
+			s.cb.OnStatus(Localized("正在通过 WS 中转连接...", "Connecting via WS relay…"))
 		case "turn":
-			s.cb.OnStatus("TURN 中继未连通，已切换 WS 中转...")
+			s.cb.OnStatus(Localized("TURN 中继未连通，已切换 WS 中转...", "TURN failed. Switched to WS relay…"))
 		default:
-			s.cb.OnStatus("P2P 受限，已切换 WS 中转...")
+			s.cb.OnStatus(Localized("P2P 受限，已切换 WS 中转...", "P2P unavailable. Switched to WS relay…"))
 		}
 	}
 
@@ -250,7 +250,7 @@ func (s *Session) startWSRelay(a *attempt) {
 
 	conn, _, err := websocket.DefaultDialer.DialContext(s.ctx, relayURL, hdr)
 	if err != nil {
-		s.reconnectAttempt(a, "中继连接失败，正在自动重连...")
+		s.reconnectAttempt(a, Localized("中继连接失败，正在自动重连...", "Relay failed. Reconnecting…"))
 		return
 	}
 
@@ -276,7 +276,7 @@ func (s *Session) startWSRelay(a *attempt) {
 		_, data, err := stream.ReadWS(conn)
 		if err != nil {
 			if s.ctx.Err() == nil {
-				s.reconnectAttempt(a, "单端口中继已断开，正在自动重连...")
+				s.reconnectAttempt(a, Localized("单端口中继已断开，正在自动重连...", "Single-port relay disconnected. Reconnecting…"))
 			}
 			return
 		}

@@ -1,3 +1,4 @@
+#import "locale_darwin.h"
 #import "ui_darwin.h"
 #import "ui_darwin_internal.h"
 
@@ -245,10 +246,10 @@ extern void xdesk_viewer_close_file_manager(void);
     f.origin.x = 16.0;
     self.leftGroup.frame = f;
     if (self.fullscreenButton) {
-        self.fullscreenButton.title = @"退出全屏";
+        self.fullscreenButton.title = XDText(@"退出全屏", @"Exit full");
         [self applyTitleBarTheme];
     }
-    xdeskViewerNotifyStatus((char *)"已进入全屏 · 按 ⌃⌘F 或移至顶部退出");
+    xdeskViewerNotifyStatus((char *)XDString("已进入全屏 · 按 ⌃⌘F 或移至顶部退出", "Full screen · Press ⌃⌘F or move to the top to exit"));
     [self layoutHudPill];
     [self layoutStatusBanner];
 }
@@ -258,7 +259,7 @@ extern void xdesk_viewer_close_file_manager(void);
     f.origin.x = 78.0;
     self.leftGroup.frame = f;
     if (self.fullscreenButton) {
-        self.fullscreenButton.title = @"全屏";
+        self.fullscreenButton.title = XDText(@"全屏", @"Full");
         [self applyTitleBarTheme];
     }
     [self layoutHudPill];
@@ -322,12 +323,13 @@ extern void xdesk_viewer_close_file_manager(void);
 - (void)selectFPS120:(id)sender { [self requestQuality:"" fps:120]; }
 - (void)selectFPS144:(id)sender { [self requestQuality:"" fps:144]; }
 - (void)nextDisplay:(id)sender {
+    xdeskAnimatePress(self.tabPill);
     xdeskViewerNextDisplay();
     [self.window makeFirstResponder:self.videoView];
 }
 - (void)toggleAudio:(NSButton *)button {
     button.tag = !button.tag;
-    button.toolTip = button.tag ? @"已开启，等待远端音频" : @"点击开启远端声音";
+    button.toolTip = button.tag ? XDText(@"已开启，等待远端音频", @"Enabled, waiting for remote audio") : XDText(@"点击开启远端声音", @"Enable remote audio");
     [self applyTitleBarTheme];
     xdeskViewerOnAudio((int)button.tag);
 }
@@ -337,10 +339,10 @@ extern void xdesk_viewer_close_file_manager(void);
     }
     if ([sender isKindOfClass:[NSButton class]]) {
         NSButton *button = (NSButton *)sender;
-        button.title = !xdeskClipboardEnabled ? @"已关闭" : @"已发送";
+        button.title = !xdeskClipboardEnabled ? XDText(@"已关闭", @"Off") : XDText(@"已发送", @"Sent");
         [self applyTitleBarTheme];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            button.title = @"剪贴板";
+            button.title = XDText(@"剪贴板", @"Clipboard");
             [self applyTitleBarTheme];
         });
     }
@@ -421,7 +423,7 @@ extern void xdesk_viewer_close_file_manager(void);
 }
 - (void)takeScreenshot:(id)sender {
     if (!self.videoView || !self.videoView.latestPixelBuffer) {
-        xdeskViewerNotifyStatus((char *)"暂无可截取的视频画面");
+        xdeskViewerNotifyStatus((char *)XDString("暂无可截取的视频画面", "No frame to capture"));
         return;
     }
     CVPixelBufferRef pb = CVPixelBufferRetain(self.videoView.latestPixelBuffer);
@@ -432,7 +434,7 @@ extern void xdesk_viewer_close_file_manager(void);
             NSCIImageRep *ciRep = [NSCIImageRep imageRepWithCIImage:ci];
             NSSize sz = ciRep.size;
             if (sz.width <= 0 || sz.height <= 0) {
-                xdeskViewerNotifyStatus((char *)"截图失败");
+                xdeskViewerNotifyStatus((char *)XDString("截图失败", "Screenshot failed"));
                 return;
             }
             NSBitmapImageRep *bmp = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
@@ -451,7 +453,7 @@ extern void xdesk_viewer_close_file_manager(void);
             [NSGraphicsContext restoreGraphicsState];
             NSData *pngData = [bmp representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
             if (!pngData.length) {
-                xdeskViewerNotifyStatus((char *)"截图编码失败");
+                xdeskViewerNotifyStatus((char *)XDString("截图编码失败", "Screenshot encoding failed"));
                 return;
             }
             NSDateFormatter *df = [NSDateFormatter new];
@@ -464,7 +466,7 @@ extern void xdesk_viewer_close_file_manager(void);
                 NSPasteboard *board = NSPasteboard.generalPasteboard;
                 [board clearContents];
                 [board setData:pngData forType:NSPasteboardTypePNG];
-                NSString *msg = [NSString stringWithFormat:@"已截图并复制: %@", fileName];
+                NSString *msg = [NSString stringWithFormat:XDText(@"已截图并复制: %@", @"Screenshot copied: %@"), fileName];
                 xdeskViewerNotifyStatus((char *)msg.UTF8String);
             });
         }
@@ -477,9 +479,9 @@ extern void xdesk_viewer_close_file_manager(void);
         __weak typeof(self) weakSelf = self;
         xdeskShowShadcnConfirm(
             self.window,
-            [NSString stringWithFormat:@"确认%@远端设备？", confirmLabel],
-            @"该操作会立即在远端主机生效，未保存的工作可能会丢失。",
-            [NSString stringWithFormat:@"立即%@", confirmLabel],
+            [NSString stringWithFormat:XDText(@"确认%@远端设备？", @"%@ remote device?"), confirmLabel],
+            XDText(@"该操作会立即在远端主机生效，未保存的工作可能会丢失。", @"This takes effect immediately. Unsaved work on the remote device may be lost."),
+            [NSString stringWithFormat:XDText(@"立即%@", @"%@ now"), confirmLabel],
             YES,
             ^{
                 xdeskViewerPowerAction((char *)actStr.UTF8String);
@@ -493,8 +495,8 @@ extern void xdesk_viewer_close_file_manager(void);
 }
 - (void)powerLock:(id)sender { [self triggerPowerAction:"lock" confirmLabel:nil]; }
 - (void)powerSleep:(id)sender { [self triggerPowerAction:"sleep" confirmLabel:nil]; }
-- (void)powerRestart:(id)sender { [self triggerPowerAction:"restart" confirmLabel:@"重启"]; }
-- (void)powerShutdown:(id)sender { [self triggerPowerAction:"shutdown" confirmLabel:@"关机"]; }
+- (void)powerRestart:(id)sender { [self triggerPowerAction:"restart" confirmLabel:XDText(@"重启", @"Restart")]; }
+- (void)powerShutdown:(id)sender { [self triggerPowerAction:"shutdown" confirmLabel:XDText(@"关机", @"Shut down")]; }
 - (void)showActionsMenu:(id)sender {
     NSView *anchor = [sender isKindOfClass:[NSView class]] ? (NSView *)sender : nil;
     if (!anchor || !self.window) return;
@@ -504,48 +506,52 @@ extern void xdesk_viewer_close_file_manager(void);
     BOOL metricsOn = self.metricsOverlay ? !self.metricsOverlay.hidden : NO;
     int remoteOS = xdeskViewerRemoteOSCode();
     NSMutableArray<XDeskMenuItemSpec *> *items = [NSMutableArray array];
-    [items addObject:[XDeskMenuItemSpec header:@"常用快捷键"]];
+    [items addObject:[XDeskMenuItemSpec header:XDText(@"设备工具", @"Device tools")]];
+    [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"文件管理", @"File manager") hint:@"" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"files"); }]];
+    [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"远程终端", @"Remote terminal") hint:@"" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"terminal"); }]];
+    [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"多屏与启动器", @"Displays & launcher") hint:@"" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"workspace"); }]];
+    [items addObject:[XDeskMenuItemSpec header:XDText(@"常用快捷键", @"Common shortcuts")]];
     if (remoteOS == 1) {
         [items addObjectsFromArray:@[
-            [XDeskMenuItemSpec itemWithTitle:@"聚焦搜索" hint:@"⌘+Space" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Space"); }],
-            [XDeskMenuItemSpec itemWithTitle:@"切换应用" hint:@"⌘+Tab" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Tab"); }],
-            [XDeskMenuItemSpec itemWithTitle:@"强制退出" hint:@"⌘+⌥+Esc" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Option+Esc"); }],
-            [XDeskMenuItemSpec itemWithTitle:@"锁定屏幕" hint:@"⌃+⌘+Q" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Cmd+Q"); }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"聚焦搜索", @"Spotlight") hint:@"⌘+Space" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Space"); }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"切换应用", @"Switch apps") hint:@"⌘+Tab" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Tab"); }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"强制退出", @"Force quit") hint:@"⌘+⌥+Esc" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Option+Esc"); }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"锁定屏幕", @"Lock screen") hint:@"⌃+⌘+Q" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Cmd+Q"); }],
         ]];
     } else if (remoteOS == 2) {
         [items addObjectsFromArray:@[
-            [XDeskMenuItemSpec itemWithTitle:@"显示桌面" hint:@"Super+D" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Super+D"); }],
-            [XDeskMenuItemSpec itemWithTitle:@"切换窗口" hint:@"Alt+Tab" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Alt+Tab"); }],
-            [XDeskMenuItemSpec itemWithTitle:@"打开终端" hint:@"Ctrl+Alt+T" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Alt+T"); }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"显示桌面", @"Show desktop") hint:@"Super+D" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Super+D"); }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"切换窗口", @"Switch windows") hint:@"Alt+Tab" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Alt+Tab"); }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"打开终端", @"Open terminal") hint:@"Ctrl+Alt+T" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Alt+T"); }],
         ]];
     } else {
         [items addObjectsFromArray:@[
-            [XDeskMenuItemSpec itemWithTitle:@"发送 Ctrl+Alt+Del" hint:nil checked:NO danger:NO handler:^{ [weakSelf sendCtrlAltDel:nil]; }],
-            [XDeskMenuItemSpec itemWithTitle:@"任务管理器" hint:@"Ctrl+Shift+Esc" checked:NO danger:NO handler:^{ [weakSelf sendCtrlShiftEsc:nil]; }],
-            [XDeskMenuItemSpec itemWithTitle:@"显示桌面" hint:@"Win+D" checked:NO danger:NO handler:^{ [weakSelf sendWinD:nil]; }],
-            [XDeskMenuItemSpec itemWithTitle:@"切换窗口" hint:@"Alt+Tab" checked:NO danger:NO handler:^{ [weakSelf sendAltTab:nil]; }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"发送 Ctrl+Alt+Del", @"Send Ctrl+Alt+Del") hint:nil checked:NO danger:NO handler:^{ [weakSelf sendCtrlAltDel:nil]; }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"任务管理器", @"Task Manager") hint:@"Ctrl+Shift+Esc" checked:NO danger:NO handler:^{ [weakSelf sendCtrlShiftEsc:nil]; }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"显示桌面", @"Show desktop") hint:@"Win+D" checked:NO danger:NO handler:^{ [weakSelf sendWinD:nil]; }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"切换窗口", @"Switch windows") hint:@"Alt+Tab" checked:NO danger:NO handler:^{ [weakSelf sendAltTab:nil]; }],
         ]];
     }
     [items addObjectsFromArray:@[
         [XDeskMenuItemSpec separator],
-        [XDeskMenuItemSpec header:@"显示与画面"],
-        [XDeskMenuItemSpec itemWithTitle:@"4:4:4 清晰文字模式" hint:nil checked:self.chroma444Mode danger:NO handler:^{ [weakSelf toggleChroma444Mode:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"远端隐私黑屏" hint:nil checked:self.privacyBlackoutMode danger:NO handler:^{ [weakSelf togglePrivacyBlackout:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"性能监控面板" hint:@"⌘⇧I" checked:metricsOn danger:NO handler:^{ [weakSelf toggleMetricsOverlay:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"刷新画面" hint:nil checked:NO danger:NO handler:^{ [weakSelf refreshStream:nil]; }],
+        [XDeskMenuItemSpec header:XDText(@"显示与画面", @"Display & video")],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"4:4:4 清晰文字模式", @"4:4:4 sharp text") hint:nil checked:self.chroma444Mode danger:NO handler:^{ [weakSelf toggleChroma444Mode:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"远端隐私黑屏", @"Blank remote screen") hint:nil checked:self.privacyBlackoutMode danger:NO handler:^{ [weakSelf togglePrivacyBlackout:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"性能监控面板", @"Performance panel") hint:@"⌘⇧I" checked:metricsOn danger:NO handler:^{ [weakSelf toggleMetricsOverlay:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"刷新画面", @"Refresh video") hint:nil checked:NO danger:NO handler:^{ [weakSelf refreshStream:nil]; }],
         [XDeskMenuItemSpec separator],
-        [XDeskMenuItemSpec header:@"键鼠与工具"],
-        [XDeskMenuItemSpec itemWithTitle:@"锁定/解锁鼠标" hint:@"⌃⌥L" checked:locked danger:NO handler:^{ [weakSelf toggleCursorLock:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"远端光标模式 (防双鼠标)" hint:nil checked:remoteCur danger:NO handler:^{ [weakSelf toggleRemoteCursorMode:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"Cmd / Ctrl 键互换" hint:nil checked:self.cmdCtrlSwapMode danger:NO handler:^{ [weakSelf toggleCmdCtrlSwap:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"一键截图 (存至桌面)" hint:nil checked:NO danger:NO handler:^{ [weakSelf takeScreenshot:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"同步本地剪贴板" hint:nil checked:NO danger:NO handler:^{ [weakSelf syncClipboard:nil]; }],
+        [XDeskMenuItemSpec header:XDText(@"键鼠与工具", @"Input & tools")],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"锁定/解锁鼠标", @"Lock/unlock pointer") hint:@"⌃⌥L" checked:locked danger:NO handler:^{ [weakSelf toggleCursorLock:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"远端光标", @"Remote cursor") hint:nil checked:remoteCur danger:NO handler:^{ [weakSelf toggleRemoteCursorMode:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"Cmd / Ctrl 键互换", @"Swap Cmd / Ctrl") hint:nil checked:self.cmdCtrlSwapMode danger:NO handler:^{ [weakSelf toggleCmdCtrlSwap:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"一键截图 (存至桌面)", @"Save screenshot to desktop") hint:nil checked:NO danger:NO handler:^{ [weakSelf takeScreenshot:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"同步本地剪贴板", @"Sync local clipboard") hint:nil checked:NO danger:NO handler:^{ [weakSelf syncClipboard:nil]; }],
         [XDeskMenuItemSpec separator],
-        [XDeskMenuItemSpec header:@"远端电源"],
-        [XDeskMenuItemSpec itemWithTitle:@"远端锁屏" hint:nil checked:NO danger:NO handler:^{ [weakSelf powerLock:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"远端睡眠" hint:nil checked:NO danger:NO handler:^{ [weakSelf powerSleep:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"远端重启…" hint:nil checked:NO danger:YES handler:^{ [weakSelf powerRestart:nil]; }],
-        [XDeskMenuItemSpec itemWithTitle:@"远端关机…" hint:nil checked:NO danger:YES handler:^{ [weakSelf powerShutdown:nil]; }],
+        [XDeskMenuItemSpec header:XDText(@"远端电源", @"Remote power")],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"远端锁屏", @"Lock remote device") hint:nil checked:NO danger:NO handler:^{ [weakSelf powerLock:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"远端睡眠", @"Sleep remote device") hint:nil checked:NO danger:NO handler:^{ [weakSelf powerSleep:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"远端重启…", @"Restart remote device…") hint:nil checked:NO danger:YES handler:^{ [weakSelf powerRestart:nil]; }],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"远端关机…", @"Shut down remote device…") hint:nil checked:NO danger:YES handler:^{ [weakSelf powerShutdown:nil]; }],
     ]];
     xdeskShowShadcnMenu(self.window, anchor, items);
 }
@@ -581,6 +587,7 @@ extern void xdesk_viewer_close_file_manager(void);
     [self.window makeFirstResponder:self.videoView];
 }
 - (void)showTransportMenu:(id)sender {
+    xdeskAnimatePress(self.hudPill);
     NSView *anchor = self.hudPill ?: self.hudLabel;
     if (!anchor || !self.window) return;
     __weak typeof(self) weakSelf = self;
@@ -592,15 +599,16 @@ extern void xdesk_viewer_close_file_manager(void);
         [weakSelf.window makeFirstResponder:weakSelf.videoView];
     };
     NSArray<XDeskMenuItemSpec *> *items = @[
-        [XDeskMenuItemSpec itemWithTitle:@"自动 (优先直连)" hint:nil checked:[cur isEqualToString:@"auto"] danger:NO handler:^{ pick(@"auto"); }],
-        [XDeskMenuItemSpec itemWithTitle:@"TURN 中继 (UDP)" hint:nil checked:[cur isEqualToString:@"turn"] danger:NO handler:^{ pick(@"turn"); }],
-        [XDeskMenuItemSpec itemWithTitle:@"WS 中转 (单端口)" hint:nil checked:[cur isEqualToString:@"ws-relay"] danger:NO handler:^{ pick(@"ws-relay"); }],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"自动 (优先直连)", @"Auto (prefer direct)") hint:nil checked:[cur isEqualToString:@"auto"] danger:NO handler:^{ pick(@"auto"); }],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"TURN 中继 (UDP)", @"TURN relay (UDP)") hint:nil checked:[cur isEqualToString:@"turn"] danger:NO handler:^{ pick(@"turn"); }],
+        [XDeskMenuItemSpec itemWithTitle:XDText(@"WS 中转 (单端口)", @"WS relay (single port)") hint:nil checked:[cur isEqualToString:@"ws-relay"] danger:NO handler:^{ pick(@"ws-relay"); }],
     ];
     xdeskShowShadcnMenu(self.window, anchor, items);
 }
 - (void)toggleMetricsOverlay:(id)sender {
     if (self.metricsOverlay) {
         self.metricsOverlay.hidden = !self.metricsOverlay.hidden;
+        if (!self.metricsOverlay.hidden) xdeskAnimatePanelEntry(self.metricsOverlay);
     }
     [self.window makeFirstResponder:self.videoView];
 }
@@ -665,7 +673,7 @@ void xdesk_viewer_stream_state(const char *quality, int fps, int bitrate, const 
             gController.currentQuality = fps > 0 ? preset : nil;
             gController.currentFPS = fps;
             NSString *info = fps > 0 ?
-                [NSString stringWithFormat:@"%@ · 上限 %d FPS · 目标 %d kbps", backend, fps, bitrate] : @"等待主机确认";
+                [NSString stringWithFormat:XDText(@"%@ · 上限 %d FPS · 目标 %d kbps", @"%@ · Limit %d FPS · Target %d kbps"), backend, fps, bitrate] : XDText(@"等待主机确认", @"Waiting for host confirmation");
             for (NSButton *button in gController.qualityButtons) button.toolTip = info;
             for (NSButton *button in gController.fpsButtons) button.toolTip = info;
             [gController refreshHudSelections];
@@ -678,7 +686,7 @@ void xdesk_viewer_display(const char *name) {
         NSString *display = name ? [NSString stringWithUTF8String:name] : @"";
         dispatch_async(dispatch_get_main_queue(), ^{
             gController.tabLabel.stringValue = display.length ? display : @"—";
-            gController.tabLabel.toolTip = [display stringByAppendingString:@" · 点击切换显示器"];
+            gController.tabLabel.toolTip = [display stringByAppendingString:XDText(@" · 点击切换显示器", @" · Click to change display")];
         });
     }
 }
@@ -759,22 +767,22 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         NSMenuItem *appMenuItem = [NSMenuItem new];
         [menubar addItem:appMenuItem];
         NSMenu *appMenu = [NSMenu new];
-        NSMenuItem *quitItem = [appMenu addItemWithTitle:@"断开并关闭串流窗口" action:@selector(disconnectAndClose:) keyEquivalent:@"q"];
+        NSMenuItem *quitItem = [appMenu addItemWithTitle:XDText(@"断开并关闭串流窗口", @"Disconnect and close stream window") action:@selector(disconnectAndClose:) keyEquivalent:@"q"];
         quitItem.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagOption;
         quitItem.target = gController;
         [appMenuItem setSubmenu:appMenu];
 
         NSMenuItem *qualItem = [NSMenuItem new];
         [menubar addItem:qualItem];
-        NSMenu *qualMenu = [[NSMenu alloc] initWithTitle:@"画质"];
-        [[qualMenu addItemWithTitle:@"原画 (35 Mbps)" action:@selector(selectQualityOriginal:) keyEquivalent:@""] setTarget:gController];
-        [[qualMenu addItemWithTitle:@"均衡 (15 Mbps)" action:@selector(selectQualityBalanced:) keyEquivalent:@""] setTarget:gController];
-        [[qualMenu addItemWithTitle:@"省流 (5 Mbps)" action:@selector(selectQualityEco:) keyEquivalent:@""] setTarget:gController];
+        NSMenu *qualMenu = [[NSMenu alloc] initWithTitle:XDText(@"画质", @"Quality")];
+        [[qualMenu addItemWithTitle:XDText(@"原画 (35 Mbps)", @"Original (35 Mbps)") action:@selector(selectQualityOriginal:) keyEquivalent:@""] setTarget:gController];
+        [[qualMenu addItemWithTitle:XDText(@"均衡 (15 Mbps)", @"Balanced (15 Mbps)") action:@selector(selectQualityBalanced:) keyEquivalent:@""] setTarget:gController];
+        [[qualMenu addItemWithTitle:XDText(@"省流 (5 Mbps)", @"Data saver (5 Mbps)") action:@selector(selectQualityEco:) keyEquivalent:@""] setTarget:gController];
         [qualItem setSubmenu:qualMenu];
 
         NSMenuItem *fpsItem = [NSMenuItem new];
         [menubar addItem:fpsItem];
-        NSMenu *fpsMenu = [[NSMenu alloc] initWithTitle:@"帧率"];
+        NSMenu *fpsMenu = [[NSMenu alloc] initWithTitle:XDText(@"帧率", @"Frame rate")];
         [[fpsMenu addItemWithTitle:@"60 FPS" action:@selector(selectFPS60:) keyEquivalent:@""] setTarget:gController];
         [[fpsMenu addItemWithTitle:@"120 FPS" action:@selector(selectFPS120:) keyEquivalent:@""] setTarget:gController];
         [[fpsMenu addItemWithTitle:@"144 FPS" action:@selector(selectFPS144:) keyEquivalent:@""] setTarget:gController];
@@ -782,23 +790,23 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
 
         NSMenuItem *actItem = [NSMenuItem new];
         [menubar addItem:actItem];
-        NSMenu *actMenu = [[NSMenu alloc] initWithTitle:@"操作"];
-        [[actMenu addItemWithTitle:@"发送 Ctrl+Alt+Del" action:@selector(sendCtrlAltDel:) keyEquivalent:@""] setTarget:gController];
-        [[actMenu addItemWithTitle:@"发送 Ctrl+Shift+Esc (任务管理器)" action:@selector(sendCtrlShiftEsc:) keyEquivalent:@""] setTarget:gController];
-        [[actMenu addItemWithTitle:@"发送 Win+D (显示桌面)" action:@selector(sendWinD:) keyEquivalent:@""] setTarget:gController];
-        [[actMenu addItemWithTitle:@"发送 Alt+Tab (切换窗口)" action:@selector(sendAltTab:) keyEquivalent:@""] setTarget:gController];
-        [[actMenu addItemWithTitle:@"锁定/解锁鼠标 (Ctrl+Option+L)" action:@selector(toggleCursorLock:) keyEquivalent:@""] setTarget:gController];
-        NSMenuItem *remoteCurItem = [actMenu addItemWithTitle:@"远端光标模式 (防双鼠标)" action:@selector(toggleRemoteCursorMode:) keyEquivalent:@""];
+        NSMenu *actMenu = [[NSMenu alloc] initWithTitle:XDText(@"操作", @"Actions")];
+        [[actMenu addItemWithTitle:XDText(@"发送 Ctrl+Alt+Del", @"Send Ctrl+Alt+Del") action:@selector(sendCtrlAltDel:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:XDText(@"发送 Ctrl+Shift+Esc (任务管理器)", @"Send Ctrl+Shift+Esc (Task Manager)") action:@selector(sendCtrlShiftEsc:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:XDText(@"发送 Win+D (显示桌面)", @"Send Win+D (Show desktop)") action:@selector(sendWinD:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:XDText(@"发送 Alt+Tab (切换窗口)", @"Send Alt+Tab (Switch windows)") action:@selector(sendAltTab:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:XDText(@"锁定/解锁鼠标 (Ctrl+Option+L)", @"Lock/unlock pointer (Ctrl+Option+L)") action:@selector(toggleCursorLock:) keyEquivalent:@""] setTarget:gController];
+        NSMenuItem *remoteCurItem = [actMenu addItemWithTitle:XDText(@"远端光标", @"Remote cursor") action:@selector(toggleRemoteCursorMode:) keyEquivalent:@""];
         remoteCurItem.state = NSControlStateValueOff;
         remoteCurItem.target = gController;
         gController.remoteCursorMenuItem = remoteCurItem;
-        NSMenuItem *chromaItem = [actMenu addItemWithTitle:@"4:4:4 清晰文字模式" action:@selector(toggleChroma444Mode:) keyEquivalent:@""];
+        NSMenuItem *chromaItem = [actMenu addItemWithTitle:XDText(@"4:4:4 清晰文字模式", @"4:4:4 sharp text") action:@selector(toggleChroma444Mode:) keyEquivalent:@""];
         chromaItem.state = NSControlStateValueOff;
         chromaItem.target = gController;
         gController.chroma444MenuItem = chromaItem;
-        NSMenuItem *mouseModeItem = [[NSMenuItem alloc] initWithTitle:@"鼠标模式" action:nil keyEquivalent:@""];
-        NSMenu *mouseModeMenu = [[NSMenu alloc] initWithTitle:@"鼠标模式"];
-        NSArray<NSString *> *modeTitles = @[@"自动 (跟随远端)", @"相对 (3D 游戏锁定)", @"绝对 (桌面指针)"];
+        NSMenuItem *mouseModeItem = [[NSMenuItem alloc] initWithTitle:XDText(@"鼠标模式", @"Mouse mode") action:nil keyEquivalent:@""];
+        NSMenu *mouseModeMenu = [[NSMenu alloc] initWithTitle:XDText(@"鼠标模式", @"Mouse mode")];
+        NSArray<NSString *> *modeTitles = @[XDText(@"自动 (跟随远端)", @"Auto (follow host)"), XDText(@"相对 (3D 游戏锁定)", @"Relative (3D games)"), XDText(@"绝对 (桌面指针)", @"Absolute (desktop)")];
         for (NSInteger i = 0; i < (NSInteger)modeTitles.count; i++) {
             NSMenuItem *mi = [mouseModeMenu addItemWithTitle:modeTitles[i] action:@selector(selectMouseMode:) keyEquivalent:@""];
             mi.tag = i;
@@ -808,9 +816,9 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         [mouseModeItem setSubmenu:mouseModeMenu];
         [actMenu addItem:mouseModeItem];
 
-        NSMenuItem *transportMenuItem = [[NSMenuItem alloc] initWithTitle:@"连接模式" action:nil keyEquivalent:@""];
-        NSMenu *transportMenu = [[NSMenu alloc] initWithTitle:@"连接模式"];
-        NSArray<NSString *> *tTitles = @[@"自动 (优先直连)", @"TURN 中继 (UDP)", @"WS 中转 (单端口)"];
+        NSMenuItem *transportMenuItem = [[NSMenuItem alloc] initWithTitle:XDText(@"连接模式", @"Connection mode") action:nil keyEquivalent:@""];
+        NSMenu *transportMenu = [[NSMenu alloc] initWithTitle:XDText(@"连接模式", @"Connection mode")];
+        NSArray<NSString *> *tTitles = @[XDText(@"自动 (优先直连)", @"Auto (prefer direct)"), XDText(@"TURN 中继 (UDP)", @"TURN relay (UDP)"), XDText(@"WS 中转 (单端口)", @"WS relay (single port)")];
         for (NSInteger i = 0; i < (NSInteger)tTitles.count; i++) {
             NSMenuItem *ti = [transportMenu addItemWithTitle:tTitles[i] action:@selector(selectTransportMode:) keyEquivalent:@""];
             ti.tag = i;
@@ -821,30 +829,30 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         [transportMenuItem setSubmenu:transportMenu];
         [actMenu addItem:transportMenuItem];
         [actMenu addItem:[NSMenuItem separatorItem]];
-        NSMenuItem *privItem = [actMenu addItemWithTitle:@"远端隐私黑屏" action:@selector(togglePrivacyBlackout:) keyEquivalent:@""];
+        NSMenuItem *privItem = [actMenu addItemWithTitle:XDText(@"远端隐私黑屏", @"Blank remote screen") action:@selector(togglePrivacyBlackout:) keyEquivalent:@""];
         privItem.state = NSControlStateValueOff;
         privItem.target = gController;
         gController.privacyMenuItem = privItem;
-        NSMenuItem *swapItem = [actMenu addItemWithTitle:@"Cmd / Ctrl 键互换" action:@selector(toggleCmdCtrlSwap:) keyEquivalent:@""];
+        NSMenuItem *swapItem = [actMenu addItemWithTitle:XDText(@"Cmd / Ctrl 键互换", @"Swap Cmd / Ctrl") action:@selector(toggleCmdCtrlSwap:) keyEquivalent:@""];
         swapItem.state = NSControlStateValueOff;
         swapItem.target = gController;
         gController.cmdCtrlSwapMenuItem = swapItem;
-        [[actMenu addItemWithTitle:@"一键截图 (存至桌面并复制)" action:@selector(takeScreenshot:) keyEquivalent:@""] setTarget:gController];
-        [[actMenu addItemWithTitle:@"性能监控面板 (⌘⇧I)" action:@selector(toggleMetricsOverlay:) keyEquivalent:@""] setTarget:gController];
-        [[actMenu addItemWithTitle:@"文件传输…" action:@selector(sendFileFromPanel:) keyEquivalent:@""] setTarget:gController];
-        [[actMenu addItemWithTitle:@"同步本地剪贴板" action:@selector(syncClipboard:) keyEquivalent:@""] setTarget:gController];
-        [[actMenu addItemWithTitle:@"刷新画面" action:@selector(refreshStream:) keyEquivalent:@""] setTarget:gController];
-        NSMenuItem *powerSubItem = [[NSMenuItem alloc] initWithTitle:@"远端电源" action:nil keyEquivalent:@""];
-        NSMenu *powerSubMenu = [[NSMenu alloc] initWithTitle:@"远端电源"];
-        [[powerSubMenu addItemWithTitle:@"锁屏" action:@selector(powerLock:) keyEquivalent:@""] setTarget:gController];
-        [[powerSubMenu addItemWithTitle:@"睡眠" action:@selector(powerSleep:) keyEquivalent:@""] setTarget:gController];
-        [[powerSubMenu addItemWithTitle:@"重启…" action:@selector(powerRestart:) keyEquivalent:@""] setTarget:gController];
-        [[powerSubMenu addItemWithTitle:@"关机…" action:@selector(powerShutdown:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:XDText(@"一键截图 (存至桌面并复制)", @"Save screenshot to desktop and copy") action:@selector(takeScreenshot:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:XDText(@"性能监控面板 (⌘⇧I)", @"Performance panel (⌘⇧I)") action:@selector(toggleMetricsOverlay:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:XDText(@"文件传输…", @"File transfer…") action:@selector(sendFileFromPanel:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:XDText(@"同步本地剪贴板", @"Sync local clipboard") action:@selector(syncClipboard:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:XDText(@"刷新画面", @"Refresh video") action:@selector(refreshStream:) keyEquivalent:@""] setTarget:gController];
+        NSMenuItem *powerSubItem = [[NSMenuItem alloc] initWithTitle:XDText(@"远端电源", @"Remote power") action:nil keyEquivalent:@""];
+        NSMenu *powerSubMenu = [[NSMenu alloc] initWithTitle:XDText(@"远端电源", @"Remote power")];
+        [[powerSubMenu addItemWithTitle:XDText(@"锁屏", @"Lock") action:@selector(powerLock:) keyEquivalent:@""] setTarget:gController];
+        [[powerSubMenu addItemWithTitle:XDText(@"睡眠", @"Sleep") action:@selector(powerSleep:) keyEquivalent:@""] setTarget:gController];
+        [[powerSubMenu addItemWithTitle:XDText(@"重启…", @"Restart…") action:@selector(powerRestart:) keyEquivalent:@""] setTarget:gController];
+        [[powerSubMenu addItemWithTitle:XDText(@"关机…", @"Shut down…") action:@selector(powerShutdown:) keyEquivalent:@""] setTarget:gController];
         [powerSubItem setSubmenu:powerSubMenu];
         [actMenu addItem:powerSubItem];
         [actMenu addItem:[NSMenuItem separatorItem]];
-        [[actMenu addItemWithTitle:@"切换全屏" action:@selector(toggleFullscreen:) keyEquivalent:@""] setTarget:gController];
-        [[actMenu addItemWithTitle:@"显示/隐藏性能指标" action:@selector(toggleMetrics:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:XDText(@"切换全屏", @"Toggle full screen") action:@selector(toggleFullscreen:) keyEquivalent:@""] setTarget:gController];
+        [[actMenu addItemWithTitle:XDText(@"显示/隐藏性能指标", @"Toggle metrics") action:@selector(toggleMetrics:) keyEquivalent:@""] setTarget:gController];
         [actItem setSubmenu:actMenu];
 
         [NSApp setMainMenu:menubar];
@@ -926,7 +934,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         gController.devLabel = devLbl;
 
         CGFloat tabX = devW + 10.0;
-        NSView *tabPill = [[NSView alloc] initWithFrame:NSMakeRect(tabX, 7, 72, 26)];
+        NSView *tabPill = [[XDeskChromePill alloc] initWithFrame:NSMakeRect(tabX, 7, 72, 26)];
         tabPill.wantsLayer = YES;
         tabPill.layer.cornerRadius = 6.0;
         tabPill.layer.borderWidth = 1.0;
@@ -950,11 +958,11 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         leftGroup.frame = NSMakeRect(78, 0, rect.size.width - rightW - 98, titleBarH);
         leftGroup.autoresizingMask = NSViewWidthSizable;
 
-        NSView *hudPill = [[NSView alloc] initWithFrame:NSMakeRect(pillX, 7, 120, 26)];
+        NSView *hudPill = [[XDeskChromePill alloc] initWithFrame:NSMakeRect(pillX, 7, 120, 26)];
         hudPill.wantsLayer = YES;
         hudPill.layer.cornerRadius = 6.0;
         hudPill.layer.borderWidth = 1.0;
-        hudPill.toolTip = @"点击实时切换连接模式（自动 / TURN 中继 / WS 中转）";
+        hudPill.toolTip = XDText(@"点击实时切换连接模式（自动 / TURN 中继 / WS 中转）", @"Change connection mode (Auto / TURN / WS relay)");
         [hudPill addGestureRecognizer:[[NSClickGestureRecognizer alloc] initWithTarget:gController action:@selector(showTransportMenu:)]];
 
         NSView *dot = [[NSView alloc] initWithFrame:NSMakeRect(8, 9.5, 7, 7)];
@@ -966,7 +974,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         [hudPill addSubview:dot];
         gController.statusDot = dot;
 
-        NSTextField *hudLabel = makeHudTextField(@"连接中...", 11.0, [NSColor secondaryLabelColor]);
+        NSTextField *hudLabel = makeHudTextField(XDText(@"连接中...", @"Connecting…"), 11.0, [NSColor secondaryLabelColor]);
         hudLabel.frame = NSMakeRect(21, 5, 80, 16);
         hudLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         [hudPill addSubview:hudLabel];
@@ -996,9 +1004,9 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         NSView *qualTrack = [[NSView alloc] initWithFrame:NSMakeRect(0, 7, 138, 26)];
         qualTrack.wantsLayer = YES;
         qualTrack.layer.cornerRadius = 6.0;
-        NSButton *bEco = makeChromeBtn(@"省流", NSMakeRect(3, 3, 42, 20), gController, @selector(selectQualityEco:));
-        NSButton *bBal = makeChromeBtn(@"均衡", NSMakeRect(48, 3, 42, 20), gController, @selector(selectQualityBalanced:));
-        NSButton *bOrg = makeChromeBtn(@"原画", NSMakeRect(93, 3, 42, 20), gController, @selector(selectQualityOriginal:));
+        NSButton *bEco = makeChromeBtn(XDText(@"省流", @"Eco"), NSMakeRect(3, 3, 42, 20), gController, @selector(selectQualityEco:));
+        NSButton *bBal = makeChromeBtn(XDText(@"均衡", @"Bal."), NSMakeRect(48, 3, 42, 20), gController, @selector(selectQualityBalanced:));
+        NSButton *bOrg = makeChromeBtn(XDText(@"原画", @"Orig."), NSMakeRect(93, 3, 42, 20), gController, @selector(selectQualityOriginal:));
         [gController.qualityButtons addObjectsFromArray:@[bEco, bBal, bOrg]];
         [qualTrack addSubview:bEco];
         [qualTrack addSubview:bBal];
@@ -1019,20 +1027,20 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         [rightGroup addSubview:fpsTrack];
         gController.fpsTrack = fpsTrack;
 
-        NSButton *bAct = makeChromeBtn(@"操作 ▾", NSMakeRect(272, 7, 66, 26), gController, @selector(showActionsMenu:));
-        bAct.toolTip = @"快捷键、显示、键鼠与电源操作";
-        NSButton *bClip = makeChromeBtn(@"文件", NSMakeRect(344, 7, 48, 26), gController, @selector(sendFileFromPanel:));
-        bClip.toolTip = @"打开双栏文件传输窗口";
+        NSButton *bAct = makeChromeBtn(XDText(@"操作 ▾", @"Tools ▾"), NSMakeRect(272, 7, 66, 26), gController, @selector(showActionsMenu:));
+        bAct.toolTip = XDText(@"快捷键、显示、键鼠与电源操作", @"Shortcuts, display, input and power");
+        NSButton *bClip = makeChromeBtn(XDText(@"文件", @"Files"), NSMakeRect(344, 7, 48, 26), gController, @selector(sendFileFromPanel:));
+        bClip.toolTip = XDText(@"打开双栏文件传输窗口", @"Open dual-pane file manager");
         [rightGroup addSubview:bClip];
-        NSButton *sound = makeChromeBtn(@"声音", NSMakeRect(398, 7, 48, 26), gController, @selector(toggleAudio:));
+        NSButton *sound = makeChromeBtn(XDText(@"声音", @"Audio"), NSMakeRect(398, 7, 48, 26), gController, @selector(toggleAudio:));
         sound.tag = audio_enabled;
         gController.soundButton = sound;
-        sound.toolTip = audio_enabled ? @"已开启，等待远端音频" : @"点击开启远端声音";
+        sound.toolTip = audio_enabled ? XDText(@"已开启，等待远端音频", @"Enabled, waiting for remote audio") : XDText(@"点击开启远端声音", @"Enable remote audio");
         [rightGroup addSubview:sound];
-        NSButton *bFull = makeChromeBtn(@"全屏", NSMakeRect(452, 7, 62, 26), gController, @selector(toggleFullscreen:));
-        bFull.toolTip = @"切换全屏 (⌃⌘F / ⌃⌥F)";
+        NSButton *bFull = makeChromeBtn(XDText(@"全屏", @"Full"), NSMakeRect(452, 7, 62, 26), gController, @selector(toggleFullscreen:));
+        bFull.toolTip = XDText(@"切换全屏 (⌃⌘F / ⌃⌥F)", @"Toggle full screen (⌃⌘F / ⌃⌥F)");
         gController.fullscreenButton = bFull;
-        NSButton *bDisc = makeChromeBtn(@"断开", NSMakeRect(520, 7, 46, 26), gController, @selector(disconnectAndClose:));
+        NSButton *bDisc = makeChromeBtn(XDText(@"断开", @"End"), NSMakeRect(520, 7, 46, 26), gController, @selector(disconnectAndClose:));
         [gController.actionButtons addObjectsFromArray:@[bAct, bClip, bFull]];
         gController.disconnectButton = bDisc;
         [rightGroup addSubview:bAct];
@@ -1042,8 +1050,8 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
 
         [rootView addSubview:titleBar];
         [gController applyTitleBarTheme];
-        for (NSButton *button in gController.qualityButtons) button.toolTip = @"等待主机确认";
-        for (NSButton *button in gController.fpsButtons) button.toolTip = @"等待主机确认";
+        for (NSButton *button in gController.qualityButtons) button.toolTip = XDText(@"等待主机确认", @"Waiting for host confirmation");
+        for (NSButton *button in gController.fpsButtons) button.toolTip = XDText(@"等待主机确认", @"Waiting for host confirmation");
 
         // Click-through centered status banner (hidden once frames arrive)
         XDeskPassthroughBox *banner = [[XDeskPassthroughBox alloc] initWithFrame:NSMakeRect(0, 0, 500, 38)];
@@ -1058,7 +1066,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         banner.layer.cornerRadius = 8.0;
         banner.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
 
-        NSTextField *stLabel = makeHudTextField(@"等待视频流…", 12.5, [NSColor colorWithSRGBRed:0.980 green:0.980 blue:0.980 alpha:1.0]);
+        NSTextField *stLabel = makeHudTextField(XDText(@"等待视频流…", @"Waiting for video…"), 12.5, [NSColor colorWithSRGBRed:0.980 green:0.980 blue:0.980 alpha:1.0]);
         stLabel.alignment = NSTextAlignmentCenter;
         [banner addSubview:stLabel];
         [videoView addSubview:banner];
@@ -1068,6 +1076,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
 
         XDeskMetricsCardView *metricsBox = [[XDeskMetricsCardView alloc] initWithFrame:NSMakeRect(14, videoView.bounds.size.height - 210, 326, 196)];
         metricsBox.autoresizingMask = NSViewMaxXMargin | NSViewMinYMargin;
+        metricsBox.wantsLayer = YES;
         metricsBox.hidden = YES;
         [videoView addSubview:metricsBox];
         gController.metricsOverlay = metricsBox;
@@ -1108,14 +1117,14 @@ void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {
             }
             if (hdStr != nil && hdStr.length > 0) {
                 if (gController.soundButton.tag) {
-                    gController.soundButton.toolTip = xdesk_played_audio() ? @"正在播放远端声音（点击静音）" : @"已开启，等待远端音频";
+                    gController.soundButton.toolTip = xdesk_played_audio() ? XDText(@"正在播放远端声音（点击静音）", @"Playing remote audio (click to mute)") : XDText(@"已开启，等待远端音频", @"Enabled, waiting for remote audio");
                 }
                 NSString *displayHud = hdStr;
                 if (gController.videoView && gController.videoView.videoWidth > 0 && gController.videoView.videoHeight > 0) {
                     displayHud = [NSString stringWithFormat:@"%@ · %d×%d", hdStr, gController.videoView.videoWidth, gController.videoView.videoHeight];
                 }
                 gController.hudLabel.stringValue = displayHud;
-                gController.hudPill.toolTip = [displayHud stringByAppendingString:@"\n点击切换连接模式（自动 / TURN 中继 / WS 中转）"];
+                gController.hudPill.toolTip = [displayHud stringByAppendingString:XDText(@"\n点击切换连接模式（自动 / TURN 中继 / WS 中转）", @"\nChange connection mode (Auto / TURN / WS relay)")];
                 [gController layoutHudPill];
                 gController.statusDot.layer.backgroundColor = [NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:1.0].CGColor;
             }

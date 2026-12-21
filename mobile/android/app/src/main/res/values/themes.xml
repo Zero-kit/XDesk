@@ -7,6 +7,5 @@
 
     <style name="Theme.XDesk.Fullscreen" parent="android:Theme.Material.NoActionBar.Fullscreen">
         <item name="android:windowBackground">#000000</item>
-        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 </resources>

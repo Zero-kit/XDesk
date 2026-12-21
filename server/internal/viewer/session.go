@@ -12,10 +12,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gorilla/websocket"
-	"github.com/pion/webrtc/v4"
+	"xdesk/server/internal/iceconfig"
+	"xdesk/server/internal/messages"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
+
+	"github.com/gorilla/websocket"
+	"github.com/pion/webrtc/v4"
 )
 
 type Config struct {
@@ -38,20 +41,20 @@ type Config struct {
 }
 
 type Callbacks struct {
-	OnPCM           func([]int16)
-	OnStreamState   func(quality string, fps, bitrate int, pipeline string)
+	OnPCM            func([]int16)
+	OnStreamState    func(quality string, fps, bitrate int, pipeline string)
 	OnDisplay        func(string)
 	OnClipboard      func(string)
 	OnClipboardImage func([]byte)
 	OnVideoFrame     func(annexB []byte, codec string)
-	OnStatus        func(status string)
-	OnStats         func(statsLine string)
-	OnCursorShape   func(shape string)
-	OnCursorImage   func(pngBase64 string, hotX, hotY int)
-	OnCursorState   func(locked bool, x, y int)
-	OnVideoRotation func(degrees int)
-	OnGamepadRumble func(index int, large, small uint8)
-	OnError         func(msg string)
+	OnStatus         func(status string)
+	OnStats          func(statsLine string)
+	OnCursorShape    func(shape string)
+	OnCursorImage    func(pngBase64 string, hotX, hotY int)
+	OnCursorState    func(locked bool, x, y int)
+	OnVideoRotation  func(degrees int)
+	OnGamepadRumble  func(index int, large, small uint8)
+	OnError          func(msg string)
 }
 
 type signalingMsg struct {
@@ -87,21 +90,23 @@ type Session struct {
 	quicTimerMu sync.Mutex
 	quicTimer   *time.Timer
 
-	modeMu        sync.RWMutex
-	transportMode string // "quic" | "p2p" | "ws-relay"
-	remoteIP      string
-	remoteOS      string
-	activeCodec   string
-	hostRates     string
+	modeMu           sync.RWMutex
+	transportMode    string // "quic" | "p2p" | "ws-relay"
+	remoteIP         string
+	remoteOS         string
+	activeCodec      string
+	hostAudioFailed  bool
 	pipeline         string
-	rtt              string
+	lastPongAt       time.Time
 	lastRTTMs        int64
 	lastFPS          int
 	lastBitrateKbps  int
 	lastModeLabel    string
+	lastModeID       string
 	fpsHistory       []int
 	rttHistory       []int
 	pingAt           time.Time
+	gapBudget        gapBudget
 	wsRelaySince     time.Time
 	lastDirectProbe  time.Time
 	directProbeFails int
@@ -176,14 +181,16 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 		audio: audioPlayback{enabled: cfg.AudioEnabled, play: cb.OnPCM},
 		cb:    cb,
 
-		transportMode:  "p2p",
-		lastRTTMs:      -1,
-		quality:        cfg.Quality,
-		ceilingQuality: cfg.Quality,
-		fpsCap:         cfg.FPSCap,
-		mouseAbsCh:     make(chan [2]float64, 1),
-		mouseRelCh:     make(chan struct{}, 1),
-		reconnectCh:    make(chan struct{}, 1),
+		transportMode:   "p2p",
+		lastRTTMs:       -1,
+		lastFPS:         -1,
+		lastBitrateKbps: -1,
+		quality:         cfg.Quality,
+		ceilingQuality:  cfg.Quality,
+		fpsCap:          cfg.FPSCap,
+		mouseAbsCh:      make(chan [2]float64, 1),
+		mouseRelCh:      make(chan struct{}, 1),
+		reconnectCh:     make(chan struct{}, 1),
 	}
 	s.cmdCtrlSwap.Store(cfg.CmdCtrlSwap)
 	s.chroma444.Store(cfg.Chroma444)
@@ -210,7 +217,7 @@ func (s *Session) Start(parentCtx context.Context) error {
 		case <-s.reconnectCh:
 		default:
 			if err != nil && s.cb.OnStatus != nil {
-				s.cb.OnStatus("连接已断开，正在自动重连...")
+				s.cb.OnStatus(Localized("连接已断开，正在自动重连...", "Disconnected. Reconnecting…"))
 			}
 		}
 		s.resetAttempt()
@@ -283,9 +290,14 @@ func (s *Session) resetAttempt() {
 	s.transportMode = "p2p"
 	s.remoteIP = ""
 	s.activeCodec = ""
-	s.hostRates, s.pipeline, s.rtt = "", "", ""
+	s.hostAudioFailed, s.pipeline = false, ""
+	s.lastPongAt = time.Time{}
+	s.lastFPS, s.lastBitrateKbps = -1, -1
+	s.fpsHistory, s.rttHistory = nil, nil
+	s.lastModeLabel, s.lastModeID = "", ""
 	s.lastRTTMs = -1
 	s.pingAt = time.Time{}
+	s.gapBudget = gapBudget{}
 	s.wsRelaySince = time.Time{}
 	s.lastDirectProbe = time.Time{}
 	s.modeMu.Unlock()
@@ -314,7 +326,7 @@ func (s *Session) resetAttempt() {
 func (s *Session) runAttempt() error {
 	a := s.attempt.Load()
 	if s.cb.OnStatus != nil {
-		s.cb.OnStatus(fmt.Sprintf("正在连接 %s...", s.cfg.DeviceName))
+		s.cb.OnStatus(fmt.Sprintf(Localized("正在连接 %s...", "Connecting to %s…"), s.cfg.DeviceName))
 	}
 
 	iceServers := s.fetchICEServers()
@@ -330,7 +342,7 @@ func (s *Session) runAttempt() error {
 
 	conn, _, err := websocket.DefaultDialer.DialContext(s.ctx, wsURL, hdr)
 	if err != nil {
-		return fmt.Errorf("信令连接失败: %w", err)
+		return fmt.Errorf(Localized("信令连接失败: %w", "Signaling connection failed: %w"), err)
 	}
 	s.wsMu.Lock()
 	if !s.live(a) {
@@ -385,13 +397,13 @@ func (s *Session) runAttempt() error {
 			s.clearP2PTimer()
 			switch msg.Error {
 			case "host_remote_control_disabled":
-				s.reconnectAttempt(a, "目标设备未开启被控权限，正在重试...")
+				s.reconnectAttempt(a, Localized("目标设备未开启被控权限，正在重试...", "Remote access disabled. Retrying…"))
 				return nil
 			case "target_offline":
-				s.reconnectAttempt(a, "设备离线，等待重新上线...")
+				s.reconnectAttempt(a, Localized("设备离线，等待重新上线...", "Waiting for device to come online…"))
 				return nil
 			default:
-				s.reconnectAttempt(a, "连接异常 ("+msg.Error+")，正在自动重连...")
+				s.reconnectAttempt(a, Localized("连接异常 (", "Connection error (")+msg.Error+Localized(")，正在自动重连...", "). Reconnecting…"))
 				return nil
 			}
 		}
@@ -464,55 +476,11 @@ func (s *Session) Close() {
 }
 
 func (s *Session) fetchICEServers() []webrtc.ICEServer {
-	fallback := []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}
-	ctx, cancel := context.WithTimeout(s.ctx, 4*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.ServerURL+"/api/ice", nil)
-	if err != nil {
-		return fallback
+	servers, _ := iceconfig.Fetch(s.ctx, s.cfg.ServerURL, s.cfg.Token)
+	if len(servers) == 0 {
+		return iceconfig.Fallback()
 	}
-	req.Header.Set("Authorization", "Bearer "+s.cfg.Token)
-	resp, err := stream.APIClient.Do(req)
-	if err != nil {
-		return fallback
-	}
-	defer resp.Body.Close()
-
-	var out struct {
-		ICEServers []struct {
-			URLs       any    `json:"urls"`
-			Username   string `json:"username"`
-			Credential string `json:"credential"`
-		} `json:"ice_servers"`
-	}
-	if json.NewDecoder(resp.Body).Decode(&out) != nil {
-		return fallback
-	}
-	var res []webrtc.ICEServer
-	for _, srv := range out.ICEServers {
-		var urls []string
-		switch v := srv.URLs.(type) {
-		case string:
-			urls = []string{v}
-		case []any:
-			for _, item := range v {
-				if str, ok := item.(string); ok {
-					urls = append(urls, str)
-				}
-			}
-		}
-		if len(urls) > 0 {
-			res = append(res, webrtc.ICEServer{
-				URLs:       urls,
-				Username:   srv.Username,
-				Credential: srv.Credential,
-			})
-		}
-	}
-	if len(res) == 0 {
-		return fallback
-	}
-	return res
+	return servers
 }
 
 func (s *Session) clearP2PTimer() {
@@ -555,11 +523,13 @@ func (s *Session) handleControlText(raw []byte) {
 		Displays    []struct {
 			ID          uint32 `json:"id"`
 			Name        string `json:"name"`
+			NameEN      string `json:"name_en"`
 			RefreshRate int    `json:"refresh_rate"`
 		} `json:"displays"`
-		Text     string `json:"text"`
-		Type     string `json:"type"`
-		Status   string `json:"status"`
+		Text   string `json:"text"`
+		Type   string `json:"type"`
+		Status string `json:"status"`
+		messages.Fields
 		Error    string `json:"error"`
 		OK       bool   `json:"ok"`
 		Path     string `json:"path"`
@@ -589,6 +559,12 @@ func (s *Session) handleControlText(raw []byte) {
 	}
 	if json.Unmarshal(raw, &pkt) != nil {
 		return
+	}
+	if pkt.ErrorCode != "" {
+		pkt.Error = messages.Text(pkt.ErrorCode, pkt.ErrorArgs, pkt.Error, english.Load())
+	}
+	if pkt.MessageCode != "" {
+		pkt.Message = messages.Text(pkt.MessageCode, pkt.MessageArgs, pkt.Message, english.Load())
 	}
 	if pkt.Type == "gp.rumble" {
 		if s.cb.OnGamepadRumble != nil {
@@ -626,26 +602,19 @@ func (s *Session) handleControlText(raw []byte) {
 	if pkt.Type == "relay.pong" {
 		s.modeMu.Lock()
 		if !s.pingAt.IsZero() && pkt.TS == s.pingAt.UnixMilli() {
-			rttMs := time.Since(s.pingAt).Milliseconds()
+			now := time.Now()
+			rtt := now.Sub(s.pingAt)
+			s.gapBudget.observe(now, rtt)
+			rttMs := rtt.Milliseconds()
 			s.lastRTTMs = rttMs
-			s.rtt = fmt.Sprintf(" · RTT %d ms", rttMs)
+			s.lastPongAt = now
 		}
 		s.modeMu.Unlock()
 		return
 	}
 	if pkt.Type == "stream.metrics" {
-		rates := ""
-		if pkt.AudioFailed {
-			rates = " · 远端音频不可用"
-		}
-		if pkt.Capture != nil {
-			rates += fmt.Sprintf(" · 采集 %d FPS", *pkt.Capture)
-		}
-		if pkt.Send != nil {
-			rates += fmt.Sprintf(" · 发送 %d FPS", *pkt.Send)
-		}
 		s.modeMu.Lock()
-		s.hostRates = rates
+		s.hostAudioFailed = pkt.AudioFailed
 		s.modeMu.Unlock()
 		return
 	}
@@ -656,7 +625,7 @@ func (s *Session) handleControlText(raw []byte) {
 			s.modeMu.Unlock()
 		}
 		if pkt.Pipeline != "" && !pkt.Chroma444 && s.chroma444.CompareAndSwap(true, false) {
-			s.notifyTransientStatus("远端显卡不支持 4:4:4 硬编，已自动回退 4:2:0", 3*time.Second)
+			s.notifyTransientStatus(Localized("远端显卡不支持 4:4:4 硬编，已自动回退 4:2:0", "Remote GPU lacks 4:4:4 encoding. Switched to 4:2:0"), 3*time.Second)
 		}
 		w := &s.attempt.Load().watch
 		w.mu.Lock()
@@ -667,7 +636,7 @@ func (s *Session) handleControlText(raw []byte) {
 	if pkt.Type == "stream.state" && s.cb.OnStreamState != nil {
 		s.modeMu.Lock()
 		s.pipeline = pkt.Pipeline
-		s.hostRates = ""
+		s.hostAudioFailed = false
 		s.modeMu.Unlock()
 		s.cb.OnStreamState(pkt.Quality, pkt.FPS, pkt.Bitrate, pkt.Pipeline)
 		return
@@ -679,6 +648,9 @@ func (s *Session) handleControlText(raw []byte) {
 		for i, d := range pkt.Displays {
 			if d.ID == pkt.ActiveID {
 				name = d.Name
+				if d.NameEN != "" {
+					name = Localized(d.Name, d.NameEN)
+				}
 				maxHz = d.RefreshRate
 				if len(pkt.Displays) > 1 {
 					s.nextDisplay.Store(pkt.Displays[(i+1)%len(pkt.Displays)].ID)
@@ -722,9 +694,9 @@ func (s *Session) handleControlText(raw []byte) {
 		}
 		return
 	}
-	if pkt.Type == "host.status" && pkt.Status == "ok" && strings.Contains(pkt.Error, "跳过") {
+	if pkt.Type == "host.status" && pkt.Status == "ok" && (pkt.ErrorCode == "h265_fallback" || (pkt.ErrorCode == "" && legacyCodecFallback(pkt.Error))) {
 		if s.cb.OnStatus != nil {
-			s.cb.OnStatus("H.265 编码未启用，已回退: " + pkt.Error)
+			s.cb.OnStatus(Localized("H.265 编码未启用，已回退: ", "H.265 unavailable. Using fallback: ") + pkt.Error)
 		}
 		return
 	}
@@ -742,19 +714,19 @@ func (s *Session) handleControlText(raw []byte) {
 	}
 	if pkt.Type == "file.ack" {
 		if pkt.OK {
-			msg := "文件已发送至远端 Downloads/XDesk"
+			msg := Localized("文件已发送至远端 Downloads/XDesk", "File sent to Downloads/XDesk on remote device")
 			if pkt.Path != "" {
-				msg = "已发送至远端: " + pkt.Path
+				msg = Localized("已发送至远端: ", "Sent to remote device: ") + pkt.Path
 			}
 			s.notifyTransientStatus(msg, 3*time.Second)
 		} else if pkt.Error != "" {
-			s.notifyTransientStatus("文件传输失败: "+pkt.Error, 3*time.Second)
+			s.notifyTransientStatus(Localized("文件传输失败: ", "Transfer failed: ")+pkt.Error, 3*time.Second)
 		}
 		return
 	}
 	if pkt.Type == "host.status" && pkt.Status == "error" && pkt.Error != "" {
 		if s.cb.OnStatus != nil {
-			s.cb.OnStatus("被控端采集异常: " + pkt.Error)
+			s.cb.OnStatus(Localized("被控端采集异常: ", "Host capture error: ") + pkt.Error)
 		}
 	}
 }
@@ -775,4 +747,3 @@ func (s *Session) sendSignaling(msg signalingMsg) {
 		}
 	}
 }
-

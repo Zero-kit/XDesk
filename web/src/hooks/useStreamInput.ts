@@ -193,8 +193,9 @@ export function useStreamInput({
       if (vk > 0) {
         if (down) {
           pressedKeysRef.current.add(vk);
-        } else {
-          pressedKeysRef.current.delete(vk);
+        } else if (!pressedKeysRef.current.delete(vk)) {
+          // A local dialog may have consumed the matching keydown.
+          return;
         }
         sendCtrl(JSON.stringify({ type: "key", vk, down }));
       }
@@ -225,7 +226,7 @@ export function useStreamInput({
     const isLocalEditableTarget = (target: EventTarget | null) => {
       if (!(target instanceof HTMLElement)) return false;
       const tag = target.tagName;
-      return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (isLocalEditableTarget(e.target)) return;

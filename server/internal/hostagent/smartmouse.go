@@ -152,12 +152,3 @@ func (w *centerWarpTracker) observe(x, y, cx, cy int, nowMs int64) bool {
 	w.hasPrev = true
 	return w.hits >= 2 && nowMs-w.lastHit <= 600
 }
-
-func (w *centerWarpTracker) reset() {
-	w.mu.Lock()
-	w.hasPrev = false
-	w.hits = 0
-	w.lastHit = 0
-	w.lastMove = 0
-	w.mu.Unlock()
-}

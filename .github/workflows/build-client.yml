@@ -9,7 +9,7 @@ on:
       server_url:
         description: "Default baked-in server URL (can be changed anytime on the client login screen)"
         required: false
-        default: "http://localhost:8080"
+        default: ""
       platform:
         description: "Target platform to build"
         type: choice
@@ -75,6 +75,13 @@ jobs:
         run: |
           git clone --depth=1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
 
+      - name: Verify shared settings and release tag
+        shell: bash
+        run: |
+          args=(--check)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then args+=(--tag "$GITHUB_REF_NAME"); fi
+          python scripts/sync-config.py "${args[@]}"
+
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -92,10 +99,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsdl2-dev libavcodec-dev libavutil-dev pkg-config
 
+      - name: Read desktop server fallback
+        shell: bash
+        run: node -p '"DEFAULT_DESKTOP_URL=" + require("./config/release.json").defaultServerUrl' >> "$GITHUB_ENV"
+
       - name: Build Web frontend
         working-directory: web
         env:
-          VITE_SERVER_URL: ${{ inputs.server_url || 'http://localhost:8080' }}
+          VITE_SERVER_URL: ${{ inputs.server_url || env.DEFAULT_DESKTOP_URL }}
         run: |
           npm ci
           npm run build
@@ -115,7 +126,7 @@ jobs:
             exit 0
           }
           $ver = (Get-Content "client/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
-          $parts = $ver.Split('.')
+          $parts = $ver.Split('-')[0].Split('.')
           $vComma = "$($parts[0]),$($parts[1]),$($parts[2]),0"
           $iconPath = (Resolve-Path "client/src-tauri/icons/icon.ico").Path.Replace('\', '/')
 
@@ -221,8 +232,8 @@ jobs:
         shell: bash
         working-directory: client
         env:
-          VITE_SERVER_URL: ${{ inputs.server_url || 'http://localhost:8080' }}
-          XDESK_SERVER_URL: ${{ inputs.server_url || 'http://localhost:8080' }}
+          VITE_SERVER_URL: ${{ inputs.server_url || env.DEFAULT_DESKTOP_URL }}
+          XDESK_SERVER_URL: ${{ inputs.server_url || env.DEFAULT_DESKTOP_URL }}
         run: npx --yes @tauri-apps/cli@2 build --config src-tauri/tauri.ci.conf.json
 
       - name: Generate SHA-256 checksums for installers

@@ -5,10 +5,24 @@ package mobilecore
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"sync"
 
+	"xdesk/server/internal/messages"
 	"xdesk/server/internal/viewer"
 )
+
+// SetLanguage applies the Android application language to stream callbacks.
+func SetLanguage(tag string) { viewer.SetLanguage(tag) }
+
+// ControlMessage resolves structured host replies for the Android launcher.
+func ControlMessage(code, argsJSON, fallback string) string {
+	var args []string
+	if argsJSON != "" && json.Unmarshal([]byte(argsJSON), &args) != nil {
+		return fallback
+	}
+	return messages.Text(code, args, fallback, viewer.English())
+}
 
 // Config holds connection and preference settings passed from Kotlin/Swift.
 // All fields use gomobile-compatible primitive types.

@@ -33,7 +33,6 @@ var (
 	procPrivacyTranslateMsg   = privacyUser32.NewProc("TranslateMessage")
 	procPrivacyDispatchMsg    = privacyUser32.NewProc("DispatchMessageW")
 	procPrivacyPostMessage    = privacyUser32.NewProc("PostMessageW")
-	procPrivacyPostQuit       = privacyUser32.NewProc("PostQuitMessage")
 	procPrivacySetWindowPos   = privacyUser32.NewProc("SetWindowPos")
 	procPrivacyUpdateWindow   = privacyUser32.NewProc("UpdateWindow")
 	procPrivacyInvalidateRect = privacyUser32.NewProc("InvalidateRect")
@@ -57,30 +56,30 @@ var (
 )
 
 const (
-	privacyWSPopup          = 0x80000000
-	privacyWSExTopmost      = 0x00000008
-	privacyWSExTransparent  = 0x00000020
-	privacyWSExToolWindow   = 0x00000080
-	privacyWSExLayered      = 0x00080000
-	privacyWSExNoActivate   = 0x08000000
-	privacyLWAAlpha         = 0x00000002
-	privacyWDAExcludeCap    = 0x00000011 // WDA_EXCLUDEFROMCAPTURE (Win10 2004+ / Win11)
-	privacyWMClose          = 0x0010
-	privacyWMDestroy        = 0x0002
-	privacyWMPaint          = 0x000F
-	privacyWMEraseBkgnd     = 0x0014
-	privacyWMNCHitTest      = 0x0084
-	privacyWMTimer          = 0x0113
-	privacyBlackBrush       = 4 // BLACK_BRUSH
-	privacySWPNoActivate    = 0x0010
-	privacySWPShowWindow    = 0x0040
-	privacySWPNoMove        = 0x0002
-	privacySWPNoSize        = 0x0001
-	privacyTopmostTimerID   = 1
-	privacyWHKeyboardLL     = 13
-	privacyWHMouseLL        = 14
-	privacyLLKHFInjected    = 0x10
-	privacyLLMHFInjected    = 0x01
+	privacyWSPopup         = 0x80000000
+	privacyWSExTopmost     = 0x00000008
+	privacyWSExTransparent = 0x00000020
+	privacyWSExToolWindow  = 0x00000080
+	privacyWSExLayered     = 0x00080000
+	privacyWSExNoActivate  = 0x08000000
+	privacyLWAAlpha        = 0x00000002
+	privacyWDAExcludeCap   = 0x00000011 // WDA_EXCLUDEFROMCAPTURE (Win10 2004+ / Win11)
+	privacyWMClose         = 0x0010
+	privacyWMDestroy       = 0x0002
+	privacyWMPaint         = 0x000F
+	privacyWMEraseBkgnd    = 0x0014
+	privacyWMNCHitTest     = 0x0084
+	privacyWMTimer         = 0x0113
+	privacyBlackBrush      = 4 // BLACK_BRUSH
+	privacySWPNoActivate   = 0x0010
+	privacySWPShowWindow   = 0x0040
+	privacySWPNoMove       = 0x0002
+	privacySWPNoSize       = 0x0001
+	privacyTopmostTimerID  = 1
+	privacyWHKeyboardLL    = 13
+	privacyWHMouseLL       = 14
+	privacyLLKHFInjected   = 0x10
+	privacyLLMHFInjected   = 0x01
 )
 
 type privacyRect struct {
@@ -91,12 +90,12 @@ type privacyRect struct {
 }
 
 type privacyPaintStruct struct {
-	HDC       uintptr
-	FErase    int32
-	RcPaint   privacyRect
-	FRestore  int32
-	FIncUpd   int32
-	RgbRes    [32]byte
+	HDC      uintptr
+	FErase   int32
+	RcPaint  privacyRect
+	FRestore int32
+	FIncUpd  int32
+	RgbRes   [32]byte
 }
 
 type privacyWndClassExW struct {

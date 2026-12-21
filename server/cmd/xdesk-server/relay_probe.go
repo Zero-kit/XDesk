@@ -68,20 +68,20 @@ func probeSTUNBinding(addr string, timeout time.Duration) (ok bool, rttMs int64,
 	buf := make([]byte, 512)
 	n, err := conn.Read(buf)
 	if err != nil {
-		return false, 0, "超时未收到 STUN 回包（请检查 UDP 端口映射与防火墙）"
+		return false, 0, "stun_timeout"
 	}
 	rtt := time.Since(start).Milliseconds()
 	if rtt < 1 {
 		rtt = 1
 	}
 	if n < 20 {
-		return false, rtt, "STUN 回包格式异常"
+		return false, rtt, "stun_malformed"
 	}
 	msgType := binary.BigEndian.Uint16(buf[0:2])
 	if msgType == 0x0101 {
 		return true, rtt, ""
 	}
-	return false, rtt, fmt.Sprintf("非预期 STUN 响应 0x%04x", msgType)
+	return false, rtt, fmt.Sprintf("stun_unexpected:0x%04x", msgType)
 }
 
 func probeTURNAllocate(addr string, timeout time.Duration) (ok bool, rttMs int64, errMsg string) {
@@ -108,21 +108,21 @@ func probeTURNAllocate(addr string, timeout time.Duration) (ok bool, rttMs int64
 	buf := make([]byte, 512)
 	n, err := conn.Read(buf)
 	if err != nil {
-		return false, 0, "超时未收到 TURN 回包（请检查 UDP 端口与安全组）"
+		return false, 0, "turn_timeout"
 	}
 	rtt := time.Since(start).Milliseconds()
 	if rtt < 1 {
 		rtt = 1
 	}
 	if n < 20 {
-		return false, rtt, "TURN 回包格式异常"
+		return false, rtt, "turn_malformed"
 	}
 	msgType := binary.BigEndian.Uint16(buf[0:2])
 	// 0x0113 = Allocate Error Response (401 Unauthorized challenge), 0x0103 = Allocate Success.
 	if msgType == 0x0113 || msgType == 0x0103 {
 		return true, rtt, ""
 	}
-	return false, rtt, fmt.Sprintf("非预期 TURN 响应 0x%04x", msgType)
+	return false, rtt, fmt.Sprintf("turn_unexpected:0x%04x", msgType)
 }
 
 func (s *Server) handleAdminTestRelay(w http.ResponseWriter, r *http.Request) {
@@ -155,17 +155,21 @@ func (s *Server) handleAdminTestRelay(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	stunOK, stunRTT, stunErr := false, int64(0), "未配置 STUN 地址"
+	stunOK, stunRTT, stunErr := false, int64(0), "stun_missing"
 	if stunHost != "" && stunPort != "" {
 		stunOK, stunRTT, stunErr = probeSTUNBinding(net.JoinHostPort(stunHost, stunPort), 2*time.Second)
 	}
 
-	turnOK, turnRTT, turnErr := false, int64(0), "未配置 TURN 地址"
+	turnOK, turnRTT, turnErr := false, int64(0), "turn_missing"
 	if turnHost != "" && turnPort != "" {
 		turnOK, turnRTT, turnErr = probeTURNAllocate(net.JoinHostPort(turnHost, turnPort), 2*time.Second)
 	}
 
+	stunCode, stunDetail := probeDiagnostic(stunErr, wantsEnglish(r))
+	turnCode, turnDetail := probeDiagnostic(turnErr, wantsEnglish(r))
+	w.Header().Add("Vary", "Accept-Language")
 	writeJSON(w, http.StatusOK, map[string]any{
+		"stun_error_code": stunCode, "turn_error_code": turnCode,
 		"stun_url":         effSTUN,
 		"turn_url":         effTURN,
 		"relay_ip":         relayIP,
@@ -173,9 +177,9 @@ func (s *Server) handleAdminTestRelay(w http.ResponseWriter, r *http.Request) {
 		"resolved_ip":      resolvedIP,
 		"stun_ok":          stunOK,
 		"stun_rtt_ms":      stunRTT,
-		"stun_error":       stunErr,
+		"stun_error":       stunDetail,
 		"turn_ok":          turnOK,
 		"turn_rtt_ms":      turnRTT,
-		"turn_error":       turnErr,
+		"turn_error":       turnDetail,
 	})
 }

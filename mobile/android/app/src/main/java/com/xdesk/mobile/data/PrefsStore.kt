@@ -50,7 +50,7 @@ class PrefsStore(context: Context) {
         sp.edit().putString("server_url", url.trim().trimEnd('/')).apply()
     }
 
-    fun getThemeMode(): String = sp.getString("theme_mode", "dark") ?: "dark"
+    fun getThemeMode(): String = sp.getString("theme_mode", "system") ?: "system"
 
     fun setThemeMode(mode: String) {
         sp.edit().putString("theme_mode", mode).apply()

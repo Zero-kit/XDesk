@@ -1,0 +1,9 @@
+{
+  "controlMs": 150,
+  "panelMs": 180,
+  "pressMs": 200,
+  "pressedScale": 0.98,
+  "panelScale": 0.97,
+  "offset": 4,
+  "ease": [0.22, 1, 0.36, 1]
+}

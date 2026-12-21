@@ -56,13 +56,17 @@ func ScaledEncodeSize(srcW, srcH, bitrateKbps int) (int, int) {
 // and lightweight client telemetry (RTT, packet loss, dropped frames), outputting
 // smoothed, hysteresis-filtered bitrate targets within [abrFloorKbps, ceiling].
 type hostABR struct {
-	mu          sync.Mutex
-	enabled     bool
-	ceilingKbps int
-	currentKbps int
-	lastChange  time.Time
-	badStreak   int
-	goodStreak  int
+	mu              sync.Mutex
+	enabled         bool
+	ceilingKbps     int
+	currentKbps     int
+	lastChange      time.Time
+	badStreak       int
+	goodStreak      int
+	rttWindow       [30]int64 // most recent valid 1 Hz samples
+	rttIndex        int
+	lastRTT         time.Time
+	holdGrowthUntil time.Time
 }
 
 func newHostABR(ceilingKbps int) *hostABR {
@@ -79,6 +83,10 @@ func newHostABR(ceilingKbps int) *hostABR {
 func (a *hostABR) SetEnabled(enabled bool) (int, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.enabled == enabled {
+		return 0, false
+	}
+	a.resetDelay()
 	a.enabled = enabled
 	a.badStreak = 0
 	a.goodStreak = 0
@@ -95,6 +103,11 @@ func (a *hostABR) SetCeiling(ceilingKbps int) {
 		ceilingKbps = abrFloorKbps
 	}
 	a.mu.Lock()
+	if a.ceilingKbps == ceilingKbps {
+		a.mu.Unlock()
+		return
+	}
+	a.resetDelay()
 	a.ceilingKbps = ceilingKbps
 	a.currentKbps = ceilingKbps
 	a.lastChange = time.Time{}
@@ -148,6 +161,9 @@ func (a *hostABR) ObserveBandwidth(estKbps int, now time.Time) (int, bool) {
 	}
 
 	if target > cur {
+		if now.Before(a.holdGrowthUntil) {
+			return 0, false
+		}
 		if !a.lastChange.IsZero() && now.Sub(a.lastChange) < abrRecoverCooldown {
 			return 0, false
 		}
@@ -209,7 +225,7 @@ func (a *hostABR) ObserveLoss(lossPct float64, now time.Time) (int, bool) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.enabled || a.currentKbps >= a.ceilingKbps {
+	if !a.enabled || now.Before(a.holdGrowthUntil) || a.currentKbps >= a.ceilingKbps {
 		return 0, false
 	}
 	if !a.lastChange.IsZero() && now.Sub(a.lastChange) < abrRecoverCooldown {
@@ -227,6 +243,34 @@ func (a *hostABR) ObserveLoss(lossPct float64, now time.Time) (int, bool) {
 	return next, true
 }
 
+func (a *hostABR) resetDelay() {
+	a.rttWindow = [30]int64{}
+	a.rttIndex = 0
+	a.lastRTT = time.Time{}
+	a.holdGrowthUntil = time.Time{}
+}
+
+// Estimate excess delay relative to the recent path, ignoring missing RTT.
+// Expire old samples after a pause so a new route can learn its own baseline.
+func (a *hostABR) excessDelay(ms int64, now time.Time) int64 {
+	if ms <= 0 {
+		return 0
+	}
+	if now.Sub(a.lastRTT) > 5*time.Second {
+		a.resetDelay()
+	}
+	a.lastRTT = now
+	a.rttWindow[a.rttIndex] = ms
+	a.rttIndex = (a.rttIndex + 1) % len(a.rttWindow)
+	base := ms
+	for _, sample := range a.rttWindow {
+		if sample > 0 && sample < base {
+			base = sample
+		}
+	}
+	return ms - base
+}
+
 // ObserveTelemetry consumes 1Hz client-reported RTT, packet loss, and dropped-frame deltas
 // so Web/Viewer clients act purely as telemetry reporters under Host single-loop ABR.
 func (a *hostABR) ObserveTelemetry(rttMs int64, lossPct float64, droppedDelta int64, now time.Time) (int, bool) {
@@ -235,8 +279,12 @@ func (a *hostABR) ObserveTelemetry(rttMs int64, lossPct float64, droppedDelta in
 	if !a.enabled {
 		return 0, false
 	}
-	isBad := lossPct >= 3.0 || droppedDelta >= 2 || rttMs >= 140
-	isGood := lossPct <= 0.5 && droppedDelta == 0 && (rttMs < 0 || rttMs <= 100)
+	delay := a.excessDelay(rttMs, now)
+	isBad := lossPct >= 3.0 || droppedDelta >= 2 || delay >= 30
+	isGood := lossPct <= 0.5 && droppedDelta == 0 && delay < 15
+	if delay >= 15 || isBad {
+		a.holdGrowthUntil = now.Add(abrRecoverCooldown)
+	}
 	if isBad {
 		a.badStreak++
 		a.goodStreak = 0
@@ -249,7 +297,11 @@ func (a *hostABR) ObserveTelemetry(rttMs int64, lossPct float64, droppedDelta in
 	}
 	if a.badStreak >= 2 && (a.lastChange.IsZero() || now.Sub(a.lastChange) >= abrDropCooldown) {
 		a.badStreak = 0
-		next := int(float64(a.currentKbps) * 0.78)
+		factor := 0.78
+		if delay >= 60 {
+			factor = 0.60
+		}
+		next := int(float64(a.currentKbps) * factor)
 		if next < abrFloorKbps {
 			next = abrFloorKbps
 		}
@@ -258,7 +310,7 @@ func (a *hostABR) ObserveTelemetry(rttMs int64, lossPct float64, droppedDelta in
 			a.lastChange = now
 			return next, true
 		}
-	} else if a.goodStreak >= 5 && a.currentKbps < a.ceilingKbps && (a.lastChange.IsZero() || now.Sub(a.lastChange) >= abrRecoverCooldown) {
+	} else if a.goodStreak >= 5 && !now.Before(a.holdGrowthUntil) && a.currentKbps < a.ceilingKbps && (a.lastChange.IsZero() || now.Sub(a.lastChange) >= abrRecoverCooldown) {
 		a.goodStreak = 0
 		next := int(float64(a.currentKbps) * 1.15)
 		if next > a.ceilingKbps {

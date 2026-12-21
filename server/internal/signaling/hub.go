@@ -13,6 +13,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"xdesk/server/internal/auth"
+	"xdesk/server/internal/messages"
 	"xdesk/server/internal/store"
 	"xdesk/server/internal/stream"
 )
@@ -41,15 +42,16 @@ type Message struct {
 	LANIP       string          `json:"lan_ip,omitempty"`
 	MACAddress  string          `json:"mac_address,omitempty"`
 	Version     string          `json:"version,omitempty"`
-	CPUPercent  int             `json:"cpu_percent,omitempty"`
-	MemPercent  int             `json:"mem_percent,omitempty"`
+	CPUPercent  *int            `json:"cpu_percent,omitempty"`
+	MemPercent  *int            `json:"mem_percent,omitempty"`
 	Payload     json.RawMessage `json:"payload,omitempty"`
 	Error       string          `json:"error,omitempty"`
 }
 
 type HostMetrics struct {
-	CPUPercent int
-	MemPercent int
+	sampledAt  time.Time
+	CPUPercent *int
+	MemPercent *int
 }
 
 type devicePreview struct {
@@ -123,10 +125,28 @@ func (h *Hub) IsHostOnline(userID, deviceID string) bool {
 	return ok
 }
 
-func (h *Hub) GetHostMetrics(userID, deviceID string) (cpu, mem int) {
+func validPercent(n *int) *int {
+	if n == nil || *n < 0 || *n > 100 {
+		return nil
+	}
+	return n
+}
+
+func percentSignature(n *int) int {
+	if validPercent(n) == nil {
+		return -1
+	}
+	return *n
+}
+
+func (h *Hub) GetHostMetrics(userID, deviceID string) (cpu, mem *int) {
 	h.mu.RLock()
 	m := h.metrics[userID+":"+deviceID]
 	h.mu.RUnlock()
+	// Hosts normally report every 20s. Expire after two missed reports plus jitter.
+	if time.Since(m.sampledAt) > 45*time.Second {
+		return nil, nil
+	}
 	return m.CPUPercent, m.MemPercent
 }
 
@@ -389,7 +409,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 			sourceDevice = strings.TrimSpace(sess.DeviceName)
 		}
 		if sourceDevice == "" {
-			sourceDevice = "Web 控制端"
+			sourceDevice = messages.Text("web_client", nil, "Web", messages.PreferEnglish(r.Header.Get("Accept-Language")))
 		}
 	}
 
@@ -440,6 +460,7 @@ func (h *Hub) registerPeer(p *peer) {
 		if old := room.hosts[p.deviceID]; old != nil && old != p {
 			_ = old.conn.Close()
 		}
+		delete(h.metrics, p.userID+":"+p.deviceID)
 		room.hosts[p.deviceID] = p
 	} else {
 		room.controllers[p.id] = p
@@ -547,6 +568,19 @@ func (h *Hub) writeLoop(p *peer) {
 	}
 }
 
+// Accept only known events from the registered host. Never persist shell
+// input, output, or user-supplied error strings in the audit trail.
+var toolAuditDetails = map[string]string{
+	"app.start": "已请求启动授权应用", "app.failed": "应用启动失败",
+	"terminal.open":   "已打开远程终端（普通用户）",
+	"terminal.close":  "远程终端已退出",
+	"terminal.failed": "远程终端启动失败",
+	"terminal.denied": "被控端拒绝远程终端",
+	"files.denied":    "被控端拒绝文件管理",
+	"files.active":    "已切换到文件管理",
+	"terminal.active": "已切换到远程终端",
+}
+
 func (h *Hub) readLoop(p *peer) {
 	p.conn.SetReadLimit(512 * 1024)
 	_ = p.conn.SetReadDeadline(time.Now().Add(65 * time.Second))
@@ -568,6 +602,21 @@ func (h *Hub) readLoop(p *peer) {
 		}
 
 		switch msg.Type {
+		case "tool.audit":
+			if p.role != "host" || msg.SessionID == "" {
+				continue
+			}
+			var event string
+			if json.Unmarshal(msg.Payload, &event) != nil {
+				continue
+			}
+			detail := toolAuditDetails[event]
+			if detail == "" {
+				continue
+			}
+			if dev, err := h.store.GetDevice(p.userID, p.deviceID); err == nil {
+				_ = h.store.AddAuditLog(store.AuditLog{UserID: p.userID, DeviceID: p.deviceID, DeviceName: dev.Name, Action: "session.tool", Detail: detail, SourceDevice: dev.Name})
+			}
 		case "device.heartbeat":
 			if p.role == "host" {
 				lanIP := strings.TrimSpace(msg.LANIP)
@@ -575,10 +624,10 @@ func (h *Hub) readLoop(p *peer) {
 					lanIP = ""
 				}
 				_ = h.store.TouchDevice(p.userID, p.deviceID, msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.Version, msg.AllowRemote)
-				cpu := max(0, min(100, msg.CPUPercent))
-				mem := max(0, min(100, msg.MemPercent))
 				h.mu.Lock()
-				h.metrics[p.userID+":"+p.deviceID] = HostMetrics{CPUPercent: cpu, MemPercent: mem}
+				if room := h.rooms[p.userID]; room != nil && room.hosts[p.deviceID] == p {
+					h.metrics[p.userID+":"+p.deviceID] = HostMetrics{sampledAt: time.Now(), CPUPercent: validPercent(msg.CPUPercent), MemPercent: validPercent(msg.MemPercent)}
+				}
 				h.mu.Unlock()
 
 				allowSig := ""
@@ -589,7 +638,7 @@ func (h *Hub) readLoop(p *peer) {
 						allowSig = "0"
 					}
 				}
-				hbSig := fmt.Sprintf("%s|%d|%s|%s|%s|%s|%d|%d", msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.Version, allowSig, cpu, mem)
+				hbSig := fmt.Sprintf("%s|%d|%s|%s|%s|%s|%d|%d", msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.Version, allowSig, percentSignature(msg.CPUPercent), percentSignature(msg.MemPercent))
 				if hbSig != p.lastHBSig {
 					p.lastHBSig = hbSig
 					h.BroadcastDeviceUpdate(p.userID, p.deviceID)
@@ -655,10 +704,27 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 			}
 			sender.lastAuditSessID = key
 			modeDesc := "WebRTC"
+			detailPrefix := "发起远程桌面连接"
 			if msg.Type == "quic.offer" {
 				modeDesc = "QUIC 直连"
 			} else if msg.Type == "relay.request" {
 				modeDesc = "WS 中转"
+				var req struct {
+					Mode string `json:"mode"`
+				}
+				if len(msg.Payload) > 0 && json.Unmarshal(msg.Payload, &req) == nil {
+					switch strings.ToLower(strings.TrimSpace(req.Mode)) {
+					case "workspace":
+						modeDesc = "多屏与启动器"
+						detailPrefix = "打开设备工作台"
+					case "files":
+						modeDesc = "文件管理"
+						detailPrefix = "发起独立文件管理连接"
+					case "terminal":
+						modeDesc = "远程终端"
+						detailPrefix = "发起远程终端连接"
+					}
+				}
 			}
 			sender.activeTargetID = targetDev.ID
 			sender.activeTargetName = targetDev.Name
@@ -671,7 +737,7 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 				SourceDevice: sender.sourceDevice,
 				Action:       "session.connect",
 				RemoteIP:     sender.remoteIP,
-				Detail:       "发起远程桌面连接 (" + modeDesc + ")",
+				Detail:       detailPrefix + " (" + modeDesc + ")",
 			})
 		}
 	} else if sender.role == "controller" && msg.Type == "rtc.hangup" {

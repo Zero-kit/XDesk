@@ -1,5 +1,7 @@
 package com.xdesk.mobile.stream
 
+import com.xdesk.mobile.msgText
+import com.xdesk.mobile.R
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -134,7 +136,7 @@ fun BoxScope.ImeKeyboardBridge(
                 modifier = Modifier.size(14.dp),
             )
             Text(
-                if (composingText.isNotEmpty()) composingText else "键盘直输",
+                if (composingText.isNotEmpty()) composingText else msgText(R.string.direct_typing),
                 color = ZincText,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
@@ -154,11 +156,11 @@ fun BoxScope.ImeKeyboardBridge(
             ) {
                 Icon(
                     Icons.Default.KeyboardHide,
-                    contentDescription = "收起键盘",
+                    contentDescription = msgText(R.string.hide_keyboard),
                     tint = ZincMuted,
                     modifier = Modifier.size(14.dp),
                 )
-                Text("收起", color = ZincMuted, fontSize = 12.sp)
+                Text(msgText(R.string.collapse), color = ZincMuted, fontSize = 12.sp)
             }
         }
     }

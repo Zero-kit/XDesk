@@ -12,21 +12,35 @@ import (
 	"syscall"
 	"time"
 
+	"xdesk/server/internal/product"
+
 	"xdesk/server/internal/hostagent"
 )
 
+func init() {
+	if runtime.GOOS == "darwin" {
+		runtime.LockOSThread()
+	}
+}
+
 func main() {
-	serverURL := flag.String("server", envOr("XDESK_SERVER_URL", "http://localhost:8080"), "XDesk server base URL")
+	serverURL := flag.String("server", envOr("XDESK_SERVER_URL", product.DefaultServerURL), "XDesk server base URL")
 	token := flag.String("token", envOr("XDESK_TOKEN", ""), "Pre-authenticated JWT token (used by desktop sidecar)")
 	username := flag.String("username", envOr("XDESK_USERNAME", ""), "Account username")
 	password := flag.String("password", envOr("XDESK_PASSWORD", ""), "Account password")
 	deviceID := flag.String("id", envOr("XDESK_DEVICE_ID", ""), "Persistent device ID (optional)")
 	deviceName := flag.String("name", envOr("XDESK_DEVICE_NAME", ""), "Device display name (optional)")
 	fps := flag.Int("fps", 0, "Target capture FPS (0 = auto match display refresh rate up to 120)")
-	bitrate := flag.Int("bitrate", 8000, "Target H.264 bitrate in kbps")
+	bitrate := flag.Int("bitrate", product.CaptureBitrateKbps, "Target H.264 bitrate in kbps")
+	testLauncher := flag.Bool("test-launcher", false, "Test one locally configured launch entry")
+	launchers := flag.String("launchers", envOr("XDESK_LAUNCHERS", "[]"), "Local application and Steam allowlist (JSON)")
+	allowTerminal := flag.Bool("allow-terminal", false, "Allow a separate remote terminal session")
+	disableFiles := flag.Bool("disable-files", false, "Disable remote file operations")
 	lockOnDisconnect := flag.Bool("lock-on-disconnect", false, "Lock Windows workstation when last viewer disconnects")
-	virtualDisplay := flag.Bool("virtual-display", false, "Create virtual display on supported platforms (macOS)")
-	virtualRes := flag.String("virtual-res", "2560x1440", "Virtual display resolution WxH (e.g. 2560x1440, 3840x2160)")
+	virtualDisplay := flag.Bool("virtual-display", false, "Create a virtual display on supported platforms")
+	autoVirtual := flag.Bool("auto-virtual-display", false, "Create a virtual display only when no display is attached")
+	virtualHz := flag.Int("virtual-hz", product.VirtualHz, "Preferred virtual display refresh rate (60 or 120)")
+	virtualRes := flag.String("virtual-res", product.VirtualResolution, "Virtual display resolution WxH (e.g. 2560x1440, 3840x2160)")
 	privacyScreen := flag.Bool("privacy-screen", false, "Mute local speakers while remote viewer is connected")
 	ppid := flag.Int("ppid", 0, "Parent PID to monitor; exit automatically if parent dies")
 	serviceInstall := flag.Bool("service-install", false, "Install and start Windows SYSTEM host service")
@@ -34,6 +48,12 @@ func main() {
 	serviceRun := flag.Bool("service-run", false, "Run as Windows Service Control Manager entrypoint")
 	serviceWorker := flag.Bool("service-worker", false, "Internal flag: run as SYSTEM session worker with UAC/Lock Screen desktop access")
 	flag.Parse()
+	if *testLauncher {
+		if err := hostagent.TestLocalLauncher(*launchers); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	if *serviceUninstall {
 		if err := hostagent.UninstallWindowsService(); err != nil {
@@ -56,12 +76,28 @@ func main() {
 		if *fps > 0 {
 			args = append(args, "-fps", strconv.Itoa(*fps))
 		}
-		if *bitrate > 0 && *bitrate != 8000 {
+		if *bitrate > 0 && *bitrate != product.CaptureBitrateKbps {
 			args = append(args, "-bitrate", strconv.Itoa(*bitrate))
+		}
+		if *launchers != "[]" {
+			args = append(args, "-launchers", *launchers)
+		}
+		if *allowTerminal {
+			args = append(args, "-allow-terminal")
+		}
+		if *disableFiles {
+			args = append(args, "-disable-files")
 		}
 		if *lockOnDisconnect {
 			args = append(args, "-lock-on-disconnect")
 		}
+		if *autoVirtual {
+			args = append(args, "-auto-virtual-display")
+		}
+		if *virtualDisplay {
+			args = append(args, "-virtual-display")
+		}
+		args = append(args, "-virtual-res", *virtualRes, "-virtual-hz", strconv.Itoa(*virtualHz))
 		if *privacyScreen {
 			args = append(args, "-privacy-screen")
 		}
@@ -96,6 +132,21 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *serviceWorker {
+		if err := hostagent.WatchServiceParent(stop); err != nil {
+			log.Fatalf("[service] parent: %v", err)
+		}
+	}
+	if runtime.GOOS == "darwin" && *ppid > 0 {
+		// The desktop may disappear without waiting for this child. Leave a
+		// grace period for native teardown, shorter than the ownership wait.
+		go func() {
+			<-ctx.Done()
+			time.Sleep(4500 * time.Millisecond)
+			log.Print("[host] shutdown deadline exceeded")
+			os.Exit(1)
+		}()
+	}
 	if os.Getenv("XDESK_PARENT_PIPE") == "1" {
 		go func() { var b [1]byte; _, _ = os.Stdin.Read(b[:]); stop() }()
 	}
@@ -119,7 +170,7 @@ func main() {
 		}(*ppid)
 	}
 
-	vw, vh := 2560, 1440
+	vw, vh := product.VirtualWidth, product.VirtualHeight
 	if parts := strings.Split(strings.ToLower(strings.TrimSpace(*virtualRes)), "x"); len(parts) == 2 {
 		if w, err := strconv.Atoi(parts[0]); err == nil && w >= 640 && w <= 7680 {
 			vw = w
@@ -138,16 +189,31 @@ func main() {
 		DeviceName:           *deviceName,
 		FPS:                  *fps,
 		BitrateKbps:          *bitrate,
+		Launchers:            *launchers,
+		AllowTerminal:        *allowTerminal,
+		DisableFiles:         *disableFiles,
 		LockOnDisconnect:     *lockOnDisconnect,
 		VirtualDisplay:       *virtualDisplay,
+		AutoVirtualDisplay:   *autoVirtual,
+		VirtualDisplayHz:     *virtualHz,
 		VirtualDisplayWidth:  vw,
 		VirtualDisplayHeight: vh,
 		PrivacyScreen:        *privacyScreen,
 	})
 
-	if err := agent.Run(ctx); err != nil && ctx.Err() == nil {
-		log.Fatalf("host agent exited with error: %v", err)
+	release, err := acquireHost(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Fatalf("[host] acquire ownership: %v", err)
+		}
+		return
 	}
+	defer release()
+	hostagent.RunWithDisplayEvents(func() {
+		if err := agent.Run(ctx); err != nil && ctx.Err() == nil {
+			log.Fatalf("host agent exited with error: %v", err)
+		}
+	})
 }
 
 func envOr(k, fallback string) string {

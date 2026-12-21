@@ -1,3 +1,4 @@
+@import "./motion.css";
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -16,24 +17,28 @@
 
   button:not(:disabled) {
     transition-property: color, background-color, border-color, opacity, transform, box-shadow;
-    transition-duration: 150ms;
-    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    transition-duration: var(--motion-control);
+    transition-timing-function: var(--motion-ease);
   }
 
   button:focus-visible,
   a:focus-visible,
   input:focus-visible,
+  select:focus-visible,
+  summary:focus-visible,
   textarea:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 2px #fafafa, 0 0 0 4px #18181b;
+    box-shadow: 0 0 0 2px rgb(39 39 42 / 60%);
   }
 
   .dark button:focus-visible,
   .dark a:focus-visible,
   .dark input:focus-visible,
+  .dark select:focus-visible,
+  .dark summary:focus-visible,
   .dark textarea:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 2px #09090b, 0 0 0 4px #d4d4d8;
+    box-shadow: 0 0 0 2px rgb(228 228 231 / 65%);
   }
 
   /* Slim shadcn Zinc scrollbars (replaces thick native Windows scrollbars) */
@@ -80,7 +85,7 @@
 @keyframes xdesk-panel-enter {
   from {
     opacity: 0;
-    transform: translateY(-4px);
+    transform: translateY(calc(-1 * var(--motion-offset)));
   }
   to {
     opacity: 1;
@@ -91,7 +96,7 @@
 @keyframes xdesk-modal-enter {
   from {
     opacity: 0;
-    transform: scale(0.97) translateY(4px);
+    transform: scale(var(--motion-panel-scale)) translateY(var(--motion-offset));
   }
   to {
     opacity: 1;
@@ -147,25 +152,25 @@
 
 @layer utilities {
   .animate-page-enter {
-    animation: xdesk-page-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: xdesk-page-enter 220ms var(--motion-ease) both;
   }
   .animate-panel-enter {
-    animation: xdesk-panel-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: xdesk-panel-enter var(--motion-panel) var(--motion-ease) both;
   }
   .animate-modal-enter {
-    animation: xdesk-modal-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: xdesk-modal-enter var(--motion-panel) var(--motion-ease) both;
   }
   .animate-backdrop-enter {
     animation: xdesk-backdrop-enter 160ms ease-out both;
   }
   .animate-toast-enter {
-    animation: xdesk-toast-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: xdesk-toast-enter var(--motion-panel) var(--motion-ease) both;
   }
   .animate-card-enter {
-    animation: xdesk-card-enter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: xdesk-card-enter 240ms var(--motion-ease) both;
   }
   .animate-pulse-ring {
-    animation: xdesk-pulse-ring 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    animation: xdesk-pulse-ring 2.2s var(--motion-ease) infinite;
   }
 }
 
@@ -179,4 +184,113 @@
   .animate-pulse-ring {
     animation: none !important;
   }
+}
+
+@layer components {
+  .settings-page { @apply mx-auto flex max-w-[920px] min-w-0 flex-col gap-4 sm:gap-5; }
+  .section-title { @apply text-[15px] font-semibold leading-6 text-light-on-surface dark:text-dark-on-surface; }
+  .secondary-text { @apply text-[13px] leading-relaxed text-light-muted-text dark:text-dark-muted-text; }
+  @media (pointer: coarse) {
+    .ui-button, .settings-page [role="tab"], .settings-page input:not([type="checkbox"]), .settings-page select {
+      min-height: 40px;
+    }
+  }
+}
+
+/* Touch and hybrid devices need a visible refresh target at any viewport width. */
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .group:not(:hover) .preview-refresh:not(:focus-visible) { opacity: 0; }
+}
+
+.device-heading, .device-actions, .hud-panel, .audit-list { container-type: inline-size; }
+@container (width < 310px) {
+  .device-actions:lang(en) .ui-button { padding-inline: 6px; }
+  .device-actions:lang(en) .ui-button svg { display: none; }
+}
+
+@container (width < 132px) {
+  .device-version { display: none; }
+}
+
+.hud-tools, .hud-options { display: grid; gap: 8px 16px; }
+.hud-tools > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 94px), 1fr));
+  gap: 4px;
+}
+.hud-tools small { grid-column: 1 / -1; font-size: 11px; }
+.hud-tools button { justify-content: center; min-height: 30px; white-space: nowrap; }
+.hud-options > div { justify-content: space-between; flex-wrap: wrap; }
+.hud-options small { display: block; font-variant-numeric: tabular-nums; }
+@container (min-width: 510px) {
+  .hud-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hud-tools > div { display: flex; flex-wrap: wrap; align-items: center; }
+  .hud-tools small { margin-right: 6px; }
+}
+@container (min-width: 1020px) {
+  .hud-options { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .hud-tools { grid-template-columns: 5fr 5fr 2fr; }
+  .hud-tools > div { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .hud-tools > div:last-child { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (pointer: coarse) {
+  .hud-tools button, .hud-options button { min-height: 38px; }
+}
+
+.audit-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 12px 16px;
+  gap: 8px 12px;
+  align-items: center;
+}
+.audit-row > * { min-width: 0; }
+.audit-head { display: none; }
+@container (width < 820px) {
+  .audit-row > :nth-child(n+3) { grid-column: 1 / -1; }
+  .audit-row > :empty { display: none; }
+}
+@container (min-width: 820px) {
+  .audit-row {
+    display: grid;
+    grid-template-columns: 136px 116px minmax(0, 1fr) minmax(0, 1.3fr) 124px;
+  }
+  .audit-row:has(details[open]) { align-items: start; }
+}
+
+.device-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(300px, (100% - 32px) / 3)), 1fr));
+}
+
+/* English tool labels need more room than the compact Chinese HUD grid. */
+:lang(en) .hud-tools button { white-space: normal; line-height: 1.25; }
+@container (min-width: 1020px) {
+  :lang(en) .hud-tools { grid-template-columns: 1fr 1fr; }
+  :lang(en) .hud-tools > div:last-child {
+    display: flex;
+    grid-column: 1 / -1;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+}
+
+@keyframes tip-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* Independent scale keeps positioning transforms intact on floating controls. */
+@media (prefers-reduced-motion: no-preference) {
+  .stream-controls button:enabled {
+    transition: background-color var(--motion-control) var(--motion-ease),
+      color var(--motion-control) var(--motion-ease), border-color var(--motion-control) var(--motion-ease),
+      opacity var(--motion-control) var(--motion-ease), scale var(--motion-press) var(--motion-ease);
+  }
+  .stream-controls button:enabled:active {
+    scale: var(--motion-pressed-scale);
+    transition-duration: calc(var(--motion-press) * 0.35);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stream-controls button, .stream-controls button svg { transition: none !important; }
 }

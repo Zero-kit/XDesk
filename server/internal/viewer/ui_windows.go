@@ -76,63 +76,62 @@ const (
 	wsVisible          = 0x10000000
 	wsPopup            = 0x80000000
 
-	wmDestroy       = 0x0002
-	wmSize          = 0x0005
-	wmActivate      = 0x0006
-	wmKillFocus     = 0x0008
-	wmClose         = 0x0010
-	wmEraseBkgnd    = 0x0014
-	wmSetCursor     = 0x0020
-	wmGetMinMaxInfo = 0x0024
-	wmSetIcon       = 0x0080
-	wmInput         = 0x00FF
-	wmKeyDown       = 0x0100
-	wmKeyUp         = 0x0101
-	wmSysKeyDown    = 0x0104
-	wmSysKeyUp      = 0x0105
-	wmCommand       = 0x0111
-	wmMouseMove     = 0x0200
-	wmLButtonDown   = 0x0201
-	wmLButtonUp     = 0x0202
-	wmRButtonDown   = 0x0204
-	wmRButtonUp     = 0x0205
-	wmMButtonDown   = 0x0207
-	wmMButtonUp     = 0x0208
-	wmMouseWheel     = 0x020A
-	wmXButtonDown    = 0x020B
-	wmMouseHWheel    = 0x020E
-	wmXButtonUp      = 0x020C
-	wmCaptureChanged = 0x0215
-	wmDropFiles      = 0x0233
-	wmDpiChanged     = 0x02E0
+	wmDestroy          = 0x0002
+	wmSize             = 0x0005
+	wmActivate         = 0x0006
+	wmKillFocus        = 0x0008
+	wmClose            = 0x0010
+	wmEraseBkgnd       = 0x0014
+	wmSetCursor        = 0x0020
+	wmGetMinMaxInfo    = 0x0024
+	wmSetIcon          = 0x0080
+	wmInput            = 0x00FF
+	wmKeyDown          = 0x0100
+	wmKeyUp            = 0x0101
+	wmSysKeyDown       = 0x0104
+	wmSysKeyUp         = 0x0105
+	wmCommand          = 0x0111
+	wmMouseMove        = 0x0200
+	wmLButtonDown      = 0x0201
+	wmLButtonUp        = 0x0202
+	wmRButtonDown      = 0x0204
+	wmRButtonUp        = 0x0205
+	wmMButtonDown      = 0x0207
+	wmMButtonUp        = 0x0208
+	wmMouseWheel       = 0x020A
+	wmXButtonDown      = 0x020B
+	wmMouseHWheel      = 0x020E
+	wmXButtonUp        = 0x020C
+	wmCaptureChanged   = 0x0215
+	wmDropFiles        = 0x0233
+	wmDpiChanged       = 0x02E0
 	wmAppUpdateUI      = 0x8001
 	wmAppCursorLock    = 0x8002
 	wmAppStop          = 0x8003
 	wmAppRefreshCursor = 0x8004
 
-
 	cfUnicodeText = 13
 	gmemMoveable  = 0x0002
 
 	// Command IDs
-	cmdQualEco      = 1001
-	cmdQualBalanced = 1002
-	cmdQualOriginal = 1003
-	cmdFPS60        = 1101
-	cmdFPS120       = 1102
-	cmdFPS144       = 1103
-	cmdTransAuto    = 1201
-	cmdTransTurn    = 1202
-	cmdTransWS      = 1203
-	cmdNextDisplay  = 1301
-	cmdToggleAudio  = 1401
-	cmdSyncClip     = 1402
-	cmdToggleLock   = 1403
-	cmdFullscreen   = 1404
-	cmdCAD          = 1405
-	cmdCSE          = 1406
-	cmdWinD         = 1407
-	cmdAltTab       = 1408
+	cmdQualEco         = 1001
+	cmdQualBalanced    = 1002
+	cmdQualOriginal    = 1003
+	cmdFPS60           = 1101
+	cmdFPS120          = 1102
+	cmdFPS144          = 1103
+	cmdTransAuto       = 1201
+	cmdTransTurn       = 1202
+	cmdTransWS         = 1203
+	cmdNextDisplay     = 1301
+	cmdToggleAudio     = 1401
+	cmdSyncClip        = 1402
+	cmdToggleLock      = 1403
+	cmdFullscreen      = 1404
+	cmdCAD             = 1405
+	cmdCSE             = 1406
+	cmdWinD            = 1407
+	cmdAltTab          = 1408
 	cmdDisconnect      = 1409
 	cmdRemoteCursor    = 1410
 	cmdSendFile        = 1411
@@ -152,6 +151,9 @@ const (
 	cmdMacForceQuit    = 1432
 	cmdMacLock         = 1433
 	cmdLinuxTerm       = 1434
+	cmdToolFiles       = 1435
+	cmdToolTerminal    = 1436
+	cmdToolWorkspace   = 1437
 )
 
 type wndClassExW struct {
@@ -231,29 +233,29 @@ type rawInputMouse struct {
 }
 
 type winUIState struct {
-	mu           sync.Mutex
-	sess         *Session
-	renderer     *winRenderer
-	hwnd         uintptr
-	videoHwnd    uintptr
-	iconBig      uintptr
-	iconSm       uintptr
-	barItems     []barItem
-	hoverBarID   int
-	trackingBar  bool
-	baseTitle    string
-	statusText   string
-	statsText    string
-	quality      string
-	fps          int
-	maxFPS       int
-	transport    string
-	displayName  string
-	cursorShape  string
-	audioOn      bool
-	clipEnabled  bool
-	cursorLocked bool
-	cursorHidden bool
+	mu              sync.Mutex
+	sess            *Session
+	renderer        *winRenderer
+	hwnd            uintptr
+	videoHwnd       uintptr
+	iconBig         uintptr
+	iconSm          uintptr
+	barItems        []barItem
+	hoverBarID      int
+	trackingBar     bool
+	baseTitle       string
+	statusText      string
+	statsText       string
+	quality         string
+	fps             int
+	maxFPS          int
+	transport       string
+	displayName     string
+	cursorShape     string
+	audioOn         bool
+	clipEnabled     bool
+	cursorLocked    bool
+	cursorHidden    bool
 	remoteCursor    bool
 	chroma444       bool
 	captureSysKeys  bool
@@ -262,13 +264,12 @@ type winUIState struct {
 	fsShowBar       bool
 	showMetrics     bool
 	metricsHwnd     uintptr
-	metricsText     string
 	customCursor    uintptr
 	capturing       bool
 	fullscreen      bool
 	savedStyle      uintptr
-	savedRect      winRect
-	lastClipText   string
+	savedRect       winRect
+	lastClipText    string
 }
 
 type kbdLLHookStruct struct {
@@ -290,8 +291,6 @@ var (
 	winVidWndProcCB uintptr
 	winKBHookCB     uintptr
 )
-
-
 
 func EnqueueNativeFrame(annexB []byte, isHEVC bool) {
 	winUI.mu.Lock()
@@ -555,7 +554,6 @@ func RunNativeUI(title string, s *Session) {
 		posY = 20
 	}
 
-
 	hwnd, _, _ := procCreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(className)),
@@ -657,8 +655,6 @@ func RunNativeUI(title string, s *Session) {
 	stopWinAudioLoop()
 	s.Close()
 }
-
-
 
 func refreshWinTitleAndBar() {
 	winUI.mu.Lock()
@@ -783,7 +779,7 @@ func toggleWinFullscreen(hwnd uintptr) {
 			0x0020|0x0040, // SWP_FRAMECHANGED | SWP_SHOWWINDOW
 		)
 		if s != nil {
-			s.notifyTransientStatus("已进入全屏 · 按 F11 / Ctrl+Alt+F 或移至顶部退出", 3000000000)
+			s.notifyTransientStatus(Localized("已进入全屏 · 按 F11 / Ctrl+Alt+F 或移至顶部退出", "Full screen · Press F11 / Ctrl+Alt+F or move to the top to exit"), 3000000000)
 		}
 	} else {
 		winUI.mu.Lock()
@@ -803,6 +799,3 @@ func toggleWinFullscreen(hwnd uintptr) {
 	}
 	layoutWinChildren(hwnd)
 }
-
-
-

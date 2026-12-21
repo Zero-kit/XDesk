@@ -1,3 +1,4 @@
+use crate::product;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -6,23 +7,37 @@ use std::path::PathBuf;
 pub fn baked_server_url() -> String {
     option_env!("XDESK_SERVER_URL")
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or("http://localhost:8080")
+        .unwrap_or(product::DEFAULT_SERVER_URL)
         .trim_end_matches('/')
         .to_string()
 }
 
+fn default_allow_terminal() -> bool {
+    product::ALLOW_TERMINAL
+}
+
+fn default_virtual_hz() -> u32 { product::VIRTUAL_DISPLAY_HZ }
+
 fn default_virtual_res() -> String {
-    "2560x1440".to_string()
+    product::VIRTUAL_DISPLAY_RES.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HostConfig {
     pub allow_remote_control: bool,
     pub auto_start: bool,
+    #[serde(default = "default_allow_terminal")]
+    pub allow_terminal: bool,
+    #[serde(default)]
+    pub launchers: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub disable_files: bool,
     pub lock_on_disconnect: bool,
     pub virtual_display: bool,
     #[serde(default = "default_virtual_res")]
     pub virtual_display_res: String,
+    #[serde(default = "default_virtual_hz")]
+    pub virtual_display_hz: u32,
     pub privacy_screen: bool,
     pub encoder: String,
     pub input_injection: String,
@@ -33,14 +48,18 @@ pub struct HostConfig {
 impl Default for HostConfig {
     fn default() -> Self {
         Self {
-            allow_remote_control: true,
-            auto_start: true,
-            lock_on_disconnect: false,
-            virtual_display: true,
+            allow_remote_control: product::ALLOW_REMOTE_CONTROL,
+            auto_start: product::AUTO_START,
+            allow_terminal: default_allow_terminal(),
+            launchers: Vec::new(),
+            disable_files: product::DISABLE_FILES,
+            lock_on_disconnect: product::LOCK_ON_DISCONNECT,
+            virtual_display: product::VIRTUAL_DISPLAY,
             virtual_display_res: default_virtual_res(),
-            privacy_screen: false,
-            encoder: "auto".to_string(),
-            input_injection: "sendinput".to_string(),
+            virtual_display_hz: default_virtual_hz(),
+            privacy_screen: product::PRIVACY_SCREEN,
+            encoder: product::ENCODER.to_string(),
+            input_injection: product::INPUT_INJECTION.to_string(),
             custom_server_url: None,
         }
     }
@@ -66,12 +85,17 @@ pub fn config_path() -> PathBuf {
 
 pub fn load_host_config() -> HostConfig {
     let path = config_path();
-    if let Ok(raw) = fs::read_to_string(path) {
-        if let Ok(cfg) = serde_json::from_str::<HostConfig>(&raw) {
-            return cfg;
+    match fs::read_to_string(path) {
+        Ok(raw) => {
+            if let Ok(cfg) = serde_json::from_str::<HostConfig>(&raw) {
+                return cfg;
+            }
         }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return HostConfig::default(),
+        Err(_) => {}
     }
-    HostConfig::default()
+    // A damaged or unreadable file may contain an explicit opt-out.
+    HostConfig { allow_terminal: false, ..HostConfig::default() }
 }
 
 pub fn save_host_config(cfg: &HostConfig) -> Result<(), String> {
@@ -200,5 +224,38 @@ X-GNOME-Autostart-enabled=true\n",
             exe.to_string_lossy()
         );
         let _ = fs::write(path, desktop);
+    }
+}
+
+impl HostConfig {
+    pub fn launcher_args(&self) -> String {
+        let mut items = self.launchers.clone();
+        for item in &mut items {
+            if let Some(obj) = item.as_object_mut() { obj.remove("icon"); }
+        }
+        serde_json::Value::Array(items).to_string()
+    }
+}
+
+#[cfg(test)]
+mod host_config_tests {
+    use super::HostConfig;
+
+    #[test]
+    fn legacy_refresh_rate() {
+        let mut saved = serde_json::to_value(HostConfig::default()).unwrap();
+        saved.as_object_mut().unwrap().remove("virtual_display_hz");
+        assert_eq!(serde_json::from_value::<HostConfig>(saved).unwrap().virtual_display_hz, crate::product::VIRTUAL_DISPLAY_HZ);
+    }
+
+    #[test]
+    fn terminal_defaults_on_and_respects_saved_choice() {
+        let defaults = HostConfig::default();
+        assert!(defaults.allow_terminal);
+        let mut saved = serde_json::to_value(defaults).unwrap();
+        saved.as_object_mut().unwrap().remove("allow_terminal");
+        assert!(serde_json::from_value::<HostConfig>(saved.clone()).unwrap().allow_terminal);
+        saved["allow_terminal"] = false.into();
+        assert!(!serde_json::from_value::<HostConfig>(saved).unwrap().allow_terminal);
     }
 }

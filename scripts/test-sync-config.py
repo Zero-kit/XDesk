@@ -51,6 +51,8 @@ class SharedConfigTest(unittest.TestCase):
     def test_read_only_check_and_resync(self):
         config = self.root / "config/stream.json"
         stream = json.loads(config.read_text())
+        stream["fallbackStunUrl"] = "stun:relay.example.org:3478"
+        stream["maxTransferFileMB"] = 77
         host = stream["desktopHost"]
         host["virtual_display_hz"] = 180 - host["virtual_display_hz"]
         config.write_text(json.dumps(stream))
@@ -61,6 +63,14 @@ class SharedConfigTest(unittest.TestCase):
         for rel in ("client/src-tauri/src/product.rs", "server/internal/product/config_generated.go",
                     "web/src/lib/product.ts"):
             self.assertIn(str(host["virtual_display_hz"]), (self.root / rel).read_text())
+
+        for rel in ("server/internal/product/config_generated.go", "web/src/lib/product.ts"):
+            generated = (self.root / rel).read_text()
+            self.assertIn(stream["fallbackStunUrl"], generated)
+            self.assertIn(" = 77", generated)
+        for key, value in (("maxTransferFileMB", 1025), ("fallbackStunUrl", "stun:server:99999")):
+            config.write_text(json.dumps({**stream, key: value}))
+            self.sync(success=False)
 
     def test_reject_invalid_before_writing(self):
         before = self.release.read_bytes()

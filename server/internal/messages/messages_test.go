@@ -2,9 +2,12 @@ package messages
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
+
+	"xdesk/server/internal/product"
 )
 
 func TestBilingualMessages(t *testing.T) {
@@ -38,5 +41,19 @@ func TestControlMessage(t *testing.T) {
 	}
 	if Text("unknown", nil, "fallback", true) != "fallback" {
 		t.Fatal("unknown code")
+	}
+}
+
+func TestFileLimitMessages(t *testing.T) {
+	limit := strconv.Itoa(product.MaxTransferFileMB)
+	for _, code := range []string{"file_invalid_size", "file_too_large", "zip_too_large"} {
+		packet := map[string]any{"error": code}
+		if _, err := Marshal(packet); err != nil {
+			t.Fatal(err)
+		}
+		args, _ := packet["error_args"].([]string)
+		if !strings.Contains(packet["error"].(string), limit+" MB") || !strings.Contains(Text(code, args, "", true), limit+" MB") {
+			t.Fatalf("missing transfer limit: %v", packet)
+		}
 	}
 }

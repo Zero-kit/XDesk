@@ -1,3 +1,4 @@
+import type { HeadlessMode } from "../../lib/toolWindow";
 import { DeviceOsIcon } from "./DeviceOsIcon";
 import { formatOsName, isMobileOs } from "../../lib/deviceOs";
 import { tr } from "../../i18n/index.ts";
@@ -42,7 +43,7 @@ interface DeviceCardProps {
   wakeStatus?: string;
   onRegisterEl: (id: string, el: HTMLElement | null) => void;
   onConnect: (device: Device) => void;
-  onOpenTool: (device: Device, tool: "files" | "terminal" | "workspace") => void;
+  onOpenTool: (device: Device, tool: HeadlessMode) => void;
   onRefreshPreview: (id: string) => void;
   onToggleMenu: () => void;
   onStartRename: () => void;

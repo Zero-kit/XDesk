@@ -1,6 +1,4 @@
 import { tr } from "../i18n/index.ts";
-export const MAX_TRANSFER_FILE_MB = 512;
-export const MAX_TRANSFER_FILE_BYTES = MAX_TRANSFER_FILE_MB * 1024 * 1024;
 
 export async function sendClipboardImagePayload(
   file: Blob,

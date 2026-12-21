@@ -68,7 +68,7 @@
 
 
 
-@interface XDeskViewerController : NSObject <NSWindowDelegate>
+@interface XDeskViewerController : NSObject <NSWindowDelegate, NSMenuDelegate>
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, strong) XDeskVideoView *videoView;
 @property (nonatomic, strong) XDeskTitleBar *titleBar;
@@ -348,22 +348,6 @@
     [self.window makeFirstResponder:self.videoView];
 }
 
-- (void)sendCtrlAltDel:(id)sender {
-    xdeskViewerOnShortcut((char *)"Ctrl+Alt+Del");
-    [self.window makeFirstResponder:self.videoView];
-}
-- (void)sendCtrlShiftEsc:(id)sender {
-    xdeskViewerOnShortcut((char *)"Ctrl+Shift+Esc");
-    [self.window makeFirstResponder:self.videoView];
-}
-- (void)sendWinD:(id)sender {
-    xdeskViewerOnShortcut((char *)"Win+D");
-    [self.window makeFirstResponder:self.videoView];
-}
-- (void)sendAltTab:(id)sender {
-    xdeskViewerOnShortcut((char *)"Alt+Tab");
-    [self.window makeFirstResponder:self.videoView];
-}
 - (void)toggleCursorLock:(id)sender {
     if (self.videoView) {
         [self.videoView setCursorLockState:!self.videoView.cursorLocked];
@@ -496,6 +480,53 @@
 - (void)powerSleep:(id)sender { [self triggerPowerAction:"sleep" confirmLabel:nil]; }
 - (void)powerRestart:(id)sender { [self triggerPowerAction:"restart" confirmLabel:XDText(@"重启", @"Restart")]; }
 - (void)powerShutdown:(id)sender { [self triggerPowerAction:"shutdown" confirmLabel:XDText(@"关机", @"Shut down")]; }
+- (NSArray<XDeskMenuItemSpec *> *)remoteShortcuts {
+    int remoteOS = xdeskViewerRemoteOSCode();
+    if (remoteOS < 0) return @[];
+    if (remoteOS == 1) {
+        return @[
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"聚焦搜索", @"Spotlight") hint:@"⌘+Space" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Space"); }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"切换应用", @"Switch apps") hint:@"⌘+Tab" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Tab"); }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"强制退出", @"Force quit") hint:@"⌘+⌥+Esc" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Option+Esc"); }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"锁定屏幕", @"Lock screen") hint:@"⌃+⌘+Q" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Cmd+Q"); }],
+        ];
+    } else if (remoteOS == 2) {
+        return @[
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"显示桌面", @"Show desktop") hint:@"Super+D" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Super+D"); }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"切换窗口", @"Switch windows") hint:@"Alt+Tab" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Alt+Tab"); }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"打开终端", @"Open terminal") hint:@"Ctrl+Alt+T" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Alt+T"); }],
+        ];
+    } else {
+        return @[
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"发送 Ctrl+Alt+Del", @"Send Ctrl+Alt+Del") hint:nil checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Alt+Del"); }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"任务管理器", @"Task Manager") hint:@"Ctrl+Shift+Esc" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Shift+Esc"); }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"显示桌面", @"Show desktop") hint:@"Win+D" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Win+D"); }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"切换窗口", @"Switch windows") hint:@"Alt+Tab" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Alt+Tab"); }],
+        ];
+    }
+}
+
+- (void)sendRemoteShortcut:(NSMenuItem *)sender {
+    XDeskMenuItemSpec *spec = sender.representedObject;
+    if (spec.handler) spec.handler();
+    [self.window makeFirstResponder:self.videoView];
+}
+
+// The host OS arrives after the application menu is created. Replace only the
+// shortcut section on open, preserving the state of the remaining menu items.
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    while (menu.numberOfItems && [menu itemAtIndex:0].action == @selector(sendRemoteShortcut:)) {
+        [menu removeItemAtIndex:0];
+    }
+    NSInteger index = 0;
+    for (XDeskMenuItemSpec *spec in [self remoteShortcuts]) {
+        NSString *label = spec.hint.length ? [NSString stringWithFormat:@"%@ (%@)", spec.title, spec.hint] : spec.title;
+        NSMenuItem *item = [menu insertItemWithTitle:label action:@selector(sendRemoteShortcut:) keyEquivalent:@"" atIndex:index++];
+        item.target = self;
+        item.representedObject = spec;
+    }
+}
+
 - (void)showActionsMenu:(id)sender {
     NSView *anchor = [sender isKindOfClass:[NSView class]] ? (NSView *)sender : nil;
     if (!anchor || !self.window) return;
@@ -503,33 +534,15 @@
     BOOL locked = self.videoView ? self.videoView.cursorLocked : NO;
     BOOL remoteCur = self.videoView ? self.videoView.remoteCursorMode : NO;
     BOOL metricsOn = self.metricsOverlay ? !self.metricsOverlay.hidden : NO;
-    int remoteOS = xdeskViewerRemoteOSCode();
     NSMutableArray<XDeskMenuItemSpec *> *items = [NSMutableArray array];
     [items addObject:[XDeskMenuItemSpec header:XDText(@"设备工具", @"Device tools")]];
     [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"文件管理", @"File manager") hint:@"" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"files"); }]];
     [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"远程终端", @"Remote terminal") hint:@"" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"terminal"); }]];
     [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"多屏与启动器", @"Displays & launcher") hint:@"" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"workspace"); }]];
-    [items addObject:[XDeskMenuItemSpec header:XDText(@"常用快捷键", @"Common shortcuts")]];
-    if (remoteOS == 1) {
-        [items addObjectsFromArray:@[
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"聚焦搜索", @"Spotlight") hint:@"⌘+Space" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Space"); }],
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"切换应用", @"Switch apps") hint:@"⌘+Tab" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Tab"); }],
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"强制退出", @"Force quit") hint:@"⌘+⌥+Esc" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Option+Esc"); }],
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"锁定屏幕", @"Lock screen") hint:@"⌃+⌘+Q" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Cmd+Q"); }],
-        ]];
-    } else if (remoteOS == 2) {
-        [items addObjectsFromArray:@[
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"显示桌面", @"Show desktop") hint:@"Super+D" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Super+D"); }],
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"切换窗口", @"Switch windows") hint:@"Alt+Tab" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Alt+Tab"); }],
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"打开终端", @"Open terminal") hint:@"Ctrl+Alt+T" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Alt+T"); }],
-        ]];
-    } else {
-        [items addObjectsFromArray:@[
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"发送 Ctrl+Alt+Del", @"Send Ctrl+Alt+Del") hint:nil checked:NO danger:NO handler:^{ [weakSelf sendCtrlAltDel:nil]; }],
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"任务管理器", @"Task Manager") hint:@"Ctrl+Shift+Esc" checked:NO danger:NO handler:^{ [weakSelf sendCtrlShiftEsc:nil]; }],
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"显示桌面", @"Show desktop") hint:@"Win+D" checked:NO danger:NO handler:^{ [weakSelf sendWinD:nil]; }],
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"切换窗口", @"Switch windows") hint:@"Alt+Tab" checked:NO danger:NO handler:^{ [weakSelf sendAltTab:nil]; }],
-        ]];
+    NSArray<XDeskMenuItemSpec *> *shortcuts = [self remoteShortcuts];
+    if (shortcuts.count) {
+        [items addObject:[XDeskMenuItemSpec header:XDText(@"常用快捷键", @"Common shortcuts")]];
+        [items addObjectsFromArray:shortcuts];
     }
     [items addObjectsFromArray:@[
         [XDeskMenuItemSpec separator],
@@ -790,10 +803,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         NSMenuItem *actItem = [NSMenuItem new];
         [menubar addItem:actItem];
         NSMenu *actMenu = [[NSMenu alloc] initWithTitle:XDText(@"操作", @"Actions")];
-        [[actMenu addItemWithTitle:XDText(@"发送 Ctrl+Alt+Del", @"Send Ctrl+Alt+Del") action:@selector(sendCtrlAltDel:) keyEquivalent:@""] setTarget:gController];
-        [[actMenu addItemWithTitle:XDText(@"发送 Ctrl+Shift+Esc (任务管理器)", @"Send Ctrl+Shift+Esc (Task Manager)") action:@selector(sendCtrlShiftEsc:) keyEquivalent:@""] setTarget:gController];
-        [[actMenu addItemWithTitle:XDText(@"发送 Win+D (显示桌面)", @"Send Win+D (Show desktop)") action:@selector(sendWinD:) keyEquivalent:@""] setTarget:gController];
-        [[actMenu addItemWithTitle:XDText(@"发送 Alt+Tab (切换窗口)", @"Send Alt+Tab (Switch windows)") action:@selector(sendAltTab:) keyEquivalent:@""] setTarget:gController];
+        actMenu.delegate = gController;
         [[actMenu addItemWithTitle:XDText(@"锁定/解锁鼠标 (Ctrl+Option+L)", @"Lock/unlock pointer (Ctrl+Option+L)") action:@selector(toggleCursorLock:) keyEquivalent:@""] setTarget:gController];
         NSMenuItem *remoteCurItem = [actMenu addItemWithTitle:XDText(@"远端光标", @"Remote cursor") action:@selector(toggleRemoteCursorMode:) keyEquivalent:@""];
         remoteCurItem.state = NSControlStateValueOff;

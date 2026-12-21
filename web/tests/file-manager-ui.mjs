@@ -25,9 +25,15 @@ const fixture = await build({
     window.sent = [];
     window.writes = [];
     if (!location.search) window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
-      if(cmd === "choose_local_folder") return [7, "/home/demo"];
-      if(cmd === "local_entries") return args.parts.length ? [] :
-        [{name: "Documents", is_dir: true}, {name: "local.txt", is_dir:false, size:5}];
+      const entries = [{name:"Documents",is_dir:true}, {name:"local.txt",is_dir:false,size:5}];
+      if(cmd === "local_browse" || cmd === "choose_local_folder") {
+        const target = args?.target ?? "home";
+        const path = {home:"/home/demo",desktop:"/home/demo/Desktop",downloads:"/home/demo/Downloads",documents:"/home/demo/Documents"}[target] ?? target;
+        if (path === "/" && window.testDrives) return {id:0,path,parent:"",entries:[{name:"C:/",is_dir:true,size:0}]};
+        if (path === "/missing") throw Error("missing");
+        return {id:7,path,parent:path === "/" ? "" : path.slice(0,path.lastIndexOf("/")) || "/",entries};
+      }
+      if(cmd === "local_entries") return args.parts.length ? [] : entries;
       if(cmd === "local_read") return new TextEncoder().encode("local").buffer;
       if(cmd === "local_begin") { writes.push(args); return "tmp"; }
       if(cmd === "local_append") writes.push(atob(args.data));
@@ -60,7 +66,46 @@ try {
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   const local = page.getByRole("region", { name: "Local" });
   const remote = page.getByRole("region", { name: "Remote" });
-  await local.getByText("Choose local folder").click();
+  const up = local.getByRole("button", { name: "Up", exact: true });
+  await local.getByText("/home/demo", { exact: true }).waitFor();
+  await local.getByRole("button", { name: "Downloads", exact: true }).click();
+  await local.getByText("/home/demo/Downloads").waitFor();
+  await local.getByText("Documents", { exact: true }).click();
+  await local.getByText("/home/demo/Downloads/Documents").waitFor();
+  await up.click();
+  await local.getByText("/home/demo/Downloads").waitFor();
+  await up.click();
+  await local.getByText("/home/demo", { exact: true }).waitFor();
+  await up.click();
+  await local.getByText("/home", { exact: true }).waitFor();
+  await up.click();
+  await local.getByText("/", { exact: true }).waitFor();
+  assert.ok(await up.isDisabled());
+  const editPath = async (pane, path, key = "Enter") => {
+    await pane.getByRole("button", { name: /Edit path/ }).click();
+    const input = pane.getByRole("textbox", { name: /Edit path/ });
+    await input.fill(path);
+    await input.press(key);
+  };
+  await editPath(local, "/discard", "Escape");
+  await local.getByText("/", { exact: true }).waitFor();
+  await editPath(local, "/some folder");
+  await local.getByText("/some folder").waitFor();
+  await editPath(local, "/missing");
+  await local.getByText("/some folder").waitFor();
+  await page.evaluate(() => (window.testDrives = true));
+  await editPath(local, "/");
+  await local.getByText("C:/").waitFor();
+  assert.ok(await remote.getByText("Download", { exact: true }).isDisabled());
+  await local.getByText("C:/").click();
+  await local.getByText("local.txt").waitFor();
+  assert.ok(await remote.getByText("Download", { exact: true }).isEnabled());
+  await editPath(remote, "D:/discard", "Escape");
+  assert.equal(await page.evaluate(() => sent.length), 0);
+  await editPath(remote, "D:/games");
+  assert.deepEqual(await page.evaluate(() => sent.pop()), { type: "fs.list", path: "D:/games" });
+  await page.evaluate(() => fs.receive({ type: "fs.list.res", path: "D:/work", entries: fs.fsEntries }));
+  await local.getByText("Browse…").click();
   await local.getByText("local.txt").click();
   await remote.getByText("remote.txt").click();
   assert.equal(await page.evaluate(() => fs.queue.tasks.length), 0);
@@ -70,7 +115,7 @@ try {
   assert.deepEqual(await page.evaluate(() => fs.queue.tasks.map((t) => t.name)), ["local.txt", "remote.txt"]);
   await page.reload();
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
-  await local.getByText("Choose local folder").click();
+  await local.getByText("Browse…").click();
   await local.getByText("local.txt").dragTo(remote);
   await page.waitForFunction(() => sent.some((p) => p.type === "file.chunk"));
   await page.evaluate(() => {

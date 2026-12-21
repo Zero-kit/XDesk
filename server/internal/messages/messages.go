@@ -4,7 +4,10 @@ package messages
 import (
 	_ "embed"
 	"encoding/json"
+	"strconv"
 	"strings"
+
+	"xdesk/server/internal/product"
 )
 
 //go:embed catalog.json
@@ -48,6 +51,11 @@ func Marshal(packet map[string]any) ([]byte, error) {
 			continue
 		}
 		args, _ := packet[field+"_args"].([]string)
+		switch code {
+		case "file_invalid_size", "file_too_large", "zip_too_large":
+			args = []string{strconv.Itoa(product.MaxTransferFileMB)}
+			packet[field+"_args"] = args
+		}
 		packet[field+"_code"] = code
 		packet[field] = Text(code, args, code, false)
 	}

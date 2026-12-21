@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 python3 "$ROOT_DIR/scripts/sync-config.py" --check
+bash "$ROOT_DIR/scripts/sync-icons.sh" --check
 
 if [[ -n "${XDESK_SERVER_URL:-}" ]]; then
   export VITE_SERVER_URL="${VITE_SERVER_URL:-$XDESK_SERVER_URL}"
@@ -20,7 +21,6 @@ echo "==> Building native macOS xdesk-viewer..."
 (cd "$ROOT_DIR/server" && CGO_ENABLED=1 go build -ldflags="-s -w" -o ../bin/xdesk-viewer ./cmd/xdesk-viewer)
 
 ICON_ICNS="$ROOT_DIR/client/src-tauri/icons/icon.icns"
-bash "$ROOT_DIR/scripts/sync-icons.sh"
 
 echo "==> Building XDesk desktop binary (XDESK_SERVER_URL=${XDESK_SERVER_URL:-config/release.json})..."
 (cd "$ROOT_DIR/client/src-tauri" && cargo build --release --features custom-protocol ${CARGO_FLAGS:-})

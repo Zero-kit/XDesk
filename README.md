@@ -43,7 +43,7 @@
 
 - **快速连接**　按 `Ctrl+K`（macOS 为 `⌘K`）搜索设备名、分组、备注、系统或显卡。用方向键选择设备，按 `Enter` 连接。选中支持相应工具的桌面主机时，按 `Shift+Enter` 打开文件管理，按 `Alt+Enter` 打开终端。
 - **整理设备**　在设备操作菜单中选择「重命名」或「分组与备注」。输入框内按 `Enter` 保存，按 `Esc` 取消。当前分组的最后一台设备移出或被删除后，设备墙自动回到「全部」。
-- Windows 和 macOS 原生 Viewer 在「操作 → 设备工具」中打开独立文件管理、远程终端或多屏与启动器。Linux 原生 Viewer 的对应快捷键依次为 `Ctrl + Alt + 4 / 5 / 6`。这些入口由桌面客户端提供，打开工具时保留原有串流。
+- Windows 和 macOS 原生 Viewer 在「操作 → 设备工具」中打开独立文件管理、远程终端或多屏与启动器。Linux 原生 Viewer 的对应快捷键依次为 `Ctrl + Alt + 4 / 5 / 6`，首帧显示后标题栏会短暂提示常用快捷键。这些入口由桌面客户端提供，打开工具时保留原有串流。
 - Web 串流顶部的 XDesk 胶囊可水平拖动并记住位置，闲置后贴顶收起。点胶囊或按 `Ctrl / ⌘ + Shift + H` 展开，在「?」中查看快捷键。截图、模拟键入、传文件、打开文件管理和刷新画面后会收起更多工具。画质和帧率可以连续调整。
 - Web 串流页和独立文件页可批量上传文件。传输面板显示进度、平均速度和预计剩余时间，支持折叠、限速、取消、重试与清理记录。文件按队列传输，上传完成以主机确认写入为准。串流拥堵时自动降低文件传输速度。单个文件上限 512 MiB。
 - Web 与桌面客户端的审计页可按设备筛选、展开长详情、每次加载 100 条记录。筛选和导出作用于已加载的记录。
@@ -86,8 +86,8 @@ Android 客户端支持 Android 8.0（API 26）及以上版本，APK 包含 `arm
 - 终端窗口内点击「＋」新建标签，点击窗口图标另开终端窗口。双击标签可重命名，拖动可排序。每个标签都有自己的连接和 Shell，切到后台仍可运行，关闭标签或断线会结束对应会话，重连会启动新的 Shell。
 - 终端中按 `⌘T`、`⌘W`、`⌘N`（macOS）或 `Ctrl+Shift+T`、`Ctrl+Shift+W`、`Ctrl+Shift+N`（Windows / Linux）分别新建标签、关闭当前标签、新建窗口。`Ctrl+T/W/N` 留给远端 Shell。浏览器可能保留这些快捷键，Web 端可用标签栏按钮。
 
-- 独立文件页分为本机和远端两栏。点击「选择本机文件夹」授权访问，在两栏打开目标目录，再拖放文件、双击文件名或点击「上传」「下载」。文件夹可打包为 ZIP 上传或下载。桌面端支持在授权目录中新建文件夹、重命名、删除和定位文件。传输任务使用发起时的目录，桌面端下载遇到同名文件会自动编号。
-- Web 端支持目录授权的浏览器可选本机文件夹，其他浏览器通过文件选择器上传、浏览器下载目录接收。Linux 桌面端的文件夹选择器需要 Zenity 或 KDialog。
+- 独立文件页分为本机和远端两栏。桌面端默认打开本机主目录，可用快捷按钮跳转到桌面、下载、文档，或点击「浏览…」选择目录。点击路径栏可粘贴绝对路径，按 Enter 跳转、Esc 取消。点击「上级」可返回文件系统根目录或 Windows 盘符列表。在两栏打开目标目录，再拖放文件、双击文件名或点击「上传」「下载」。文件夹可打包为 ZIP 上传或下载。桌面端支持在有权限的目录中新建文件夹、重命名、删除和定位文件。传输任务使用发起时的目录，桌面端下载遇到同名文件会自动编号。
+- Web 端支持目录授权的浏览器可选本机文件夹，浏览范围止于所选目录，其他浏览器通过文件选择器上传、浏览器下载目录接收。Linux 桌面端的文件夹选择器需要 Zenity 或 KDialog。
 - 桌面客户端默认开启「允许远程终端」和「允许文件管理与传输」。同账号设备可在本机执行命令。可在「被控安全与无人值守」中分别关闭，已保存的关闭设置会保留。独立命令行 Host 需用 `-allow-terminal` 开启终端，用 `-disable-files` 禁用文件操作。
 - Windows 系统服务模式下，调整终端、文件或启动器设置后，用管理员权限点击「应用并重启服务」。重启会中断远程连接。服务启动失败时会尝试恢复原配置。终端只使用已登录用户的非提权令牌，无法取得时拒绝启动。macOS 和 Linux 禁止用 root 启动远程终端。
 - 终端能够执行用户权限范围内的命令，包括访问文件。文件管理开关只管控 XDesk 文件协议。仅在受信设备上启用终端，公网部署请使用 HTTPS/WSS 和可信的中转服务器。
@@ -229,7 +229,9 @@ flowchart LR
 | 要调整的内容 | 维护入口 |
 | --- | --- |
 | 发布版本、Android 构建号、GitHub 更新仓库和桌面默认服务地址 | [config/release.json](config/release.json) |
-| 直连与中继码率（kbps）、采集初始码率、桌面主机和虚拟屏默认值 | [config/stream.json](config/stream.json) |
+| 文件传输上限、备用 STUN 地址、直连与中继码率（kbps）、采集初始码率、桌面主机和虚拟屏默认值 | [config/stream.json](config/stream.json) |
+
+应用图标以 `client/src-tauri/icons/icon.png` 为源图。换图后安装 Pillow，执行 `bash scripts/sync-icons.sh`，将各端生成的图标与 `config/icons.sha256` 一起提交。日常构建只校验已提交的资源。
 
 调整默认值后，在仓库根目录运行 `python3 scripts/sync-config.py`，将生成的源码、包清单及锁文件一起提交。已保存的用户设置优先。命令行 Host 的授权选项和移动端触控偏好由各端独立管理。
 
@@ -252,6 +254,7 @@ bash scripts/build-macos-app.sh
 
 ```bash
 python3 scripts/sync-config.py --check
+bash scripts/sync-icons.sh --check
 python3 scripts/test-sync-config.py
 python3 scripts/sync-motion.py --check
 python3 scripts/check-i18n.py
@@ -289,7 +292,7 @@ python3 scripts/check-i18n.py
 - **画质与自适应码率**　各画质档位的直连目标和中继上限见 [stream.json](config/stream.json) 的 `qualityKbps`。开启 ABR 后，主机根据丢包、丢帧、相对近期基线增加的延迟和传输拥塞调整码率。网络恢复后，码率逐步回升至当前画质上限。实际帧率还受主机刷新率限制。
 
 - **浏览器声音与设备墙预览**：Web 端若被浏览器自动播放策略拦截静音，首次点击或触控远程画面会自动解除静音恢复声音（WS 中转音频需通过 HTTPS 或 `localhost` 访问）；设备墙实时预览需服务端同步至 `v0.3.16+`，macOS 被控端需授予「屏幕录制」权限。
-- **实时切换连接模式与常用快捷键**：macOS 原生窗口可点击顶部状态栏或在菜单栏切换（`⌃⌘F` / `⌃⌥F` 全屏、`⌘⇧I` 性能监控）；Windows 原生窗口可在顶部工具栏切换（`F11` / `Ctrl+Alt+F` 全屏、`Ctrl+Shift+I` 性能监控）；Linux 原生窗口支持 `Ctrl+Alt+M` 切连接模式、`Ctrl+Shift+I` 性能监控、`F11` / `Ctrl+Alt+F` 全屏、`Ctrl+Alt+L` 锁定鼠标、`Ctrl+Alt+1/2/3` 切换画质；Web 串流页展开顶部控制栏即可切换（`Ctrl/Cmd+Shift+I` 或 `O` 性能监控）。
+- **实时切换连接模式与常用快捷键**：macOS 原生窗口可点击顶部状态栏或在菜单栏切换（`⌃⌘F` / `⌃⌥F` 全屏、`⌘⇧I` 性能监控）；Windows 原生窗口可在顶部工具栏切换（`F11` / `Ctrl+Alt+F` 全屏、`Ctrl+Shift+I` 性能监控）；Linux 原生窗口支持 `Ctrl+Alt+M` 切连接模式、`Ctrl+Shift+I` 性能监控、`F11` / `Ctrl+Alt+F` 全屏、`Ctrl+Alt+L` 锁定鼠标、`Ctrl+Alt+D` 切换显示器、`Ctrl+Alt+1/2/3` 切换画质；Web 串流页展开顶部控制栏即可切换（`Ctrl/Cmd+Shift+I` 或 `O` 性能监控）。
 - **静态降帧检查**：Windows 和 macOS 原生路径静止时目标约为 `1 FPS`，Windows FFmpeg 硬编路径完全静止时可能为 `0 FPS`；时钟、光标闪烁或移动窗口时会立刻恢复。
 - **Windows 显卡编码路径**：在「本机被控设置 → 视频编码偏好」可指定优先 AMD AMF / NVIDIA NVENC / Intel QSV。查看 `%APPDATA%\.xdesk\host.log` 中的 `[capture] active pipeline=` 确认实际路径。运行 `xdesk-gpu-check.exe`（加 `-hevc` 或 `-audio`）可单独压测原生 GPU 编码与 WASAPI 音频采集。
 - **剪贴板**：三端被控端均支持文本 + 图片（PNG，上限 4 MiB）同步（macOS `NSPasteboard`、Windows Win32 API、Linux `wl-clipboard` / `xclip`）。纯浏览器通过非 HTTPS 访问时受限于浏览器权限，可按 `Ctrl/Cmd+V` 发送或点击顶部「粘贴远端文本」接收。

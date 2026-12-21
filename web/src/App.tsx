@@ -1,6 +1,6 @@
-import { openToolWindow } from "./lib/toolWindow";
+import { openToolWindow, toolWindowTarget as readToolTarget, type HeadlessMode } from "./lib/toolWindow";
 import { tr, locale, subscribeLanguage, languageSnapshot } from "./i18n/index.ts";
-import { useSyncExternalStore, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useSyncExternalStore, useEffect, useRef, useState } from "react";
 import { AppShell, NavTab } from "./components/AppShell";
 import {
   ApiError,
@@ -18,7 +18,8 @@ import {
   updateDevice,
   User,
 } from "./lib/api";
-import { getClientMode, getServerBaseUrl, invokeTauri } from "./lib/platform";
+import { shouldSwapCmdCtrl } from "./lib/deviceOs";
+import { getDesktopInfo, isApplePlatform, getClientMode, getServerBaseUrl, invokeTauri } from "./lib/platform";
 import {
   ControllerPreferences,
   loadControllerPrefs,
@@ -29,47 +30,45 @@ import {
   saveLocalHostFallback,
 } from "./lib/prefs";
 import { applyTheme, getSavedTheme, ThemeMode } from "./lib/theme";
-import { APP_VERSION } from "./lib/product";
-import { HeadlessMode } from "./hooks/useHeadlessSession";
+import { APP_VERSION, FALLBACK_STUN_URL } from "./lib/product";
 import { AccountPage } from "./pages/AccountPage";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
 import { DevicesPage } from "./pages/DevicesPage";
-import { HeadlessPage } from "./pages/HeadlessPage";
+import { openDisplayWindow, streamDeviceId as readStreamDeviceId } from "./lib/displayWindows";
 import { LocalHostPage } from "./pages/LocalHostPage";
 import { LoginPage } from "./pages/LoginPage";
 import { StreamInputPage } from "./pages/StreamInputPage";
-import { StreamPage } from "./pages/StreamPage";
+
+const StreamPage = lazy(() => import("./pages/StreamPage").then(m => ({ default: m.StreamPage })));
+const HeadlessPage = lazy(() => import("./pages/HeadlessPage").then(m => ({ default: m.HeadlessPage })));
+
+function WindowLoading({ dark }: { dark: boolean }) {
+  return (
+    <div role="status" className={`min-h-screen grid place-items-center text-xs ${dark
+      ? "bg-zinc-950 text-zinc-400"
+      : "bg-light-background text-light-muted-text dark:bg-dark-background dark:text-dark-muted-text"}`}>
+      {tr("connecting")}
+    </div>
+  );
+}
+
+async function localIdentity() {
+  const info = await getDesktopInfo();
+  return { name: info?.hostname || (isApplePlatform() ? "Mac" : "Desktop"), os: info?.os };
+}
+
+function startHost(deviceId: string, deviceName: string) {
+  void invokeTauri("start_host_agent", {
+    token: getStoredToken(), deviceId, deviceName, serverUrl: getServerBaseUrl(),
+  });
+}
 
 export function App() {
   useSyncExternalStore(subscribeLanguage, languageSnapshot);
   const mode = getClientMode();
   const language = locale();
-  const [streamDeviceId] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
-    const fromQuery = new URLSearchParams(window.location.search).get("stream");
-    if (fromQuery) return fromQuery;
-    const injected = (window as unknown as { __XDESK_STREAM_DEVICE_ID__?: string })
-      .__XDESK_STREAM_DEVICE_ID__;
-    return injected && injected.trim() ? injected.trim() : null;
-  });
-  const [toolWindowTarget] = useState<{ deviceId: string; tool: HeadlessMode } | null>(() => {
-    if (typeof window === "undefined") return null;
-    const qs = new URLSearchParams(window.location.search);
-    const workspaceId = qs.get("workspace");
-    if (workspaceId) return { deviceId: workspaceId, tool: "workspace" };
-    const filesId = qs.get("files");
-    if (filesId) return { deviceId: filesId, tool: "files" };
-    const termId = qs.get("terminal");
-    if (termId) return { deviceId: termId, tool: "terminal" };
-    const w = window as unknown as {
-      __XDESK_TOOL_DEVICE_ID__?: string;
-      __XDESK_TOOL_MODE__?: string;
-    };
-    if (w.__XDESK_TOOL_DEVICE_ID__?.trim() && (w.__XDESK_TOOL_MODE__ === "files" || w.__XDESK_TOOL_MODE__ === "terminal" || w.__XDESK_TOOL_MODE__ === "workspace")) {
-      return { deviceId: w.__XDESK_TOOL_DEVICE_ID__.trim(), tool: w.__XDESK_TOOL_MODE__ };
-    }
-    return null;
-  });
+  const [streamDeviceId] = useState(readStreamDeviceId);
+  const [toolWindowTarget] = useState(readToolTarget);
   const isSubWindow = Boolean(streamDeviceId || toolWindowTarget);
   useEffect(() => {
     if (mode === "desktop" && !isSubWindow) void invokeTauri("set_language", { language });
@@ -81,7 +80,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("devices");
   const [devices, setDevices] = useState<Device[]>([]);
   const [iceServers, setIceServers] = useState<RTCIceServer[]>([
-    { urls: "stun:stun.l.google.com:19302" },
+    { urls: FALLBACK_STUN_URL },
   ]);
   const [prefs, setPrefs] = useState<ControllerPreferences>(() => loadControllerPrefs());
   const [hostConfig, setHostConfig] = useState<LocalHostConfig>(() => loadLocalHostFallback());
@@ -119,6 +118,12 @@ export function App() {
     applyTheme(theme);
   }, [theme]);
 
+  const refreshIce = () => {
+    void fetchICE().then(({ ice_servers }) => {
+      if (ice_servers?.length) setIceServers(ice_servers);
+    }).catch(() => {});
+  };
+
   const refreshHealth = async () => {
     try {
       const h = await fetchHealth();
@@ -151,10 +156,6 @@ export function App() {
           if (cancelled) return;
           setUser(me.user);
           setAuthReady(true);
-          const iceRes = await fetchICE().catch(() => null);
-          if (!cancelled && iceRes?.ice_servers?.length) {
-            setIceServers(iceRes.ice_servers);
-          }
         } catch (err) {
           if (cancelled) return;
           if (err instanceof ApiError && err.status === 401) {
@@ -195,35 +196,24 @@ export function App() {
   useEffect(() => {
     if (!user) return;
     void refreshDevices();
-    void fetchICE()
-      .then((res) => {
-        if (res.ice_servers?.length) setIceServers(res.ice_servers);
-      })
-      .catch(() => {});
+    refreshIce();
 
     // Desktop main window auto-registers this machine and starts the managed background xdesk-host sidecar.
     // Secondary ?stream=... windows skip host registration so they don't spawn a competing host agent.
     if (mode === "desktop" && !isSubWindow) {
       void (async () => {
-        const fallbackName = navigator.userAgent.includes("Mac") ? "Mac" : "Desktop";
-        const devInfo = await invokeTauri<{ hostname: string; os: string }>("get_device_info");
-        const localName = devInfo?.hostname || fallbackName;
+        const { name: localName, os } = await localIdentity();
         await registerDevice({
           id: localDeviceId,
           name: localName,
-          os: devInfo?.os,
+          os,
           version: APP_VERSION,
           allow_remote_control: hostConfig.allow_remote_control,
         });
         await refreshDevices();
 
         if (hostConfig.allow_remote_control) {
-          void invokeTauri("start_host_agent", {
-            token: getStoredToken(),
-            deviceId: localDeviceId,
-            deviceName: localName,
-            serverUrl: getServerBaseUrl(),
-          });
+          startHost(localDeviceId, localName);
         }
       })();
     }
@@ -234,11 +224,7 @@ export function App() {
       if (msg.type === "ws.ready") {
         void refreshDevices();
         void refreshHealth();
-        void fetchICE()
-          .then((res) => {
-            if (res.ice_servers?.length) setIceServers(res.ice_servers);
-          })
-          .catch(() => {});
+        refreshIce();
       } else if (msg.type === "device.status") {
         void refreshDevices();
       } else if (
@@ -307,16 +293,9 @@ export function App() {
     saveLocalHostFallback(next);
     await invokeTauri("update_host_config", { config: next });
     if (user && mode === "desktop") {
-      const fallbackName = navigator.userAgent.includes("Mac") ? "Mac" : "Desktop";
-      const devInfo = await invokeTauri<{ hostname: string; os: string }>("get_device_info");
-      const localName = devInfo?.hostname || fallbackName;
       if (next.allow_remote_control) {
-        void invokeTauri("start_host_agent", {
-          token: getStoredToken(),
-          deviceId: localDeviceId,
-          deviceName: localName,
-          serverUrl: getServerBaseUrl(),
-        });
+        const { name } = await localIdentity();
+        startHost(localDeviceId, name);
       } else {
         void invokeTauri("stop_host_agent");
       }
@@ -345,15 +324,9 @@ export function App() {
   }, []);
 
   const handleConnectDevice = (d: Device) => {
+    const openStream = () => openDisplayWindow(mode, d, {}).catch(() => setActiveStreamDevice(d));
     if (mode === "desktop") {
-      const localIsMac = /mac/i.test(navigator.userAgent);
-      const remoteIsMac = /mac|darwin/i.test(d.os || "");
-      const cmdCtrlSwap =
-        prefs.cmdCtrlSwap === "on"
-          ? true
-          : prefs.cmdCtrlSwap === "off"
-            ? false
-            : localIsMac !== remoteIsMac;
+      const cmdCtrlSwap = shouldSwapCmdCtrl(prefs.cmdCtrlSwap, isApplePlatform(), d.os);
       void invokeTauri<boolean>("open_native_viewer", {
         deviceId: d.id,
         deviceName: d.name,
@@ -371,20 +344,16 @@ export function App() {
         transportMode: prefs.transportMode,
         theme,
       }).then((nativeOk) => {
-        if (nativeOk === true) return;
-        void invokeTauri<boolean>("open_stream_window", { deviceId: d.id, deviceName: d.name }).then(
-          (ok) => {
-            if (ok !== true) setActiveStreamDevice(d);
-          },
-        );
+        if (nativeOk !== true) void openStream();
       });
       return;
     }
-    const url = `${window.location.origin}/?stream=${encodeURIComponent(d.id)}`;
-    const win = window.open(url, "_blank");
-    if (!win) {
-      setActiveStreamDevice(d);
-    }
+    void openStream();
+  };
+
+  const closeWindow = () => {
+    if (mode === "desktop") void invokeTauri("close_current_window");
+    else window.close();
   };
 
   const handleOpenTool = (device: Device, tool: HeadlessMode) => {
@@ -427,29 +396,19 @@ export function App() {
     : null);
 
   if (resolvedToolTarget) {
+    const target = devices.find(d => d.id === resolvedToolTarget.device.id);
     return (
-      <HeadlessPage
-        key={resolvedToolTarget.device.id}
-        mode={mode}
-        device={resolvedToolTarget.device}
-        initialTool={resolvedToolTarget.tool}
-        openDesktop={mode==="desktop" ? ()=>{
-          const target=devices.find(d=>d.id===resolvedToolTarget.device.id);
-          if(target) handleConnectDevice(target);
-          else void invokeTauri("open_stream_window",{deviceId:resolvedToolTarget.device.id,deviceName:resolvedToolTarget.device.name});
-        }:undefined}
-        onClose={() => {
-          if (toolWindowTarget) {
-            if (mode === "desktop") {
-              void invokeTauri("close_current_window");
-            } else {
-              window.close();
-            }
-            return;
-          }
-          setActiveToolTarget(null);
-        }}
-      />
+      <Suspense fallback={<WindowLoading dark={resolvedToolTarget.tool === "terminal"} />}>
+        <HeadlessPage
+          key={resolvedToolTarget.device.id}
+          mode={mode}
+          device={resolvedToolTarget.device}
+          inline={Boolean(activeToolTarget)}
+          initialTool={resolvedToolTarget.tool}
+          openDesktop={mode === "desktop" && target ? () => handleConnectDevice(target) : undefined}
+          onClose={toolWindowTarget ? closeWindow : () => setActiveToolTarget(null)}
+        />
+      </Suspense>
     );
   }
 
@@ -459,28 +418,26 @@ export function App() {
 
   if (streamTarget) {
     return (
-      <StreamPage
-        mode={mode}
-        device={streamTarget}
-        iceServers={iceServers}
-        prefs={prefs}
-        onPrefsChange={handlePrefsChange}
-        onDisconnect={() => {
-          if (streamDeviceId) {
-            if (window.parent !== window) {
-              window.parent.postMessage("xdesk.stream.closed", location.origin);
+      <Suspense fallback={<WindowLoading dark />}>
+        <StreamPage
+          mode={mode}
+          device={streamTarget}
+          iceServers={iceServers}
+          prefs={prefs}
+          onPrefsChange={handlePrefsChange}
+          onDisconnect={() => {
+            if (streamDeviceId) {
+              if (window.parent !== window) {
+                window.parent.postMessage("xdesk.stream.closed", location.origin);
+                return;
+              }
+              closeWindow();
               return;
             }
-            if (mode === "desktop") {
-              void invokeTauri("close_current_window");
-            } else {
-              window.close();
-            }
-            return;
-          }
-          setActiveStreamDevice(null);
-        }}
-      />
+            setActiveStreamDevice(null);
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -520,13 +477,7 @@ export function App() {
           <AccountPage
             user={user}
             serverVersion={health?.version}
-            onIceConfigUpdated={() => {
-              void fetchICE()
-                .then((res) => {
-                  if (res.ice_servers?.length) setIceServers(res.ice_servers);
-                })
-                .catch(() => {});
-            }}
+            onIceConfigUpdated={refreshIce}
             onLogout={handleLogout}
           />
         )}

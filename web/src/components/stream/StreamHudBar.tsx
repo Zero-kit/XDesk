@@ -1,3 +1,4 @@
+import type { QuickTool } from "../../lib/toolWindow";
 import { tr } from "../../i18n/index.ts";
 import { useMenuPlacement } from "../../hooks/useMenuPlacement";
 import { useEffect, useRef, useState } from "react";
@@ -10,6 +11,7 @@ import {
   ClipboardType,
   EyeOff,
   FolderOpen,
+  Terminal,
   Keyboard,
   Maximize2,
   Mic,
@@ -24,9 +26,9 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { ClientMode } from "../../lib/platform";
+import { primaryShortcut, ClientMode } from "../../lib/platform";
 import { ControllerPreferences, QUALITY_OPTIONS, SmartMouseMode } from "../../lib/prefs";
-import { MAX_TRANSFER_FILE_MB } from "../../lib/streamTransfer";
+import { MAX_TRANSFER_FILE_MB } from "../../lib/product";
 import { SegmentedControl, WindowControls } from "../ui";
 import { DisplaysMenu, PowerMenu, ShortcutsMenu } from "./StreamHudMenus";
 import { displayLabel, type RemoteDisplay } from "../../lib/displayWindows";
@@ -74,7 +76,7 @@ interface StreamHudBarProps {
   onToggleChroma444: () => void;
   privacyBlackout: boolean;
   onTogglePrivacyBlackout: () => void;
-  onOpenFileBrowser: () => void;
+  onOpenTool: (tool: QuickTool) => void;
   onPowerAction: (action: "lock" | "sleep" | "restart" | "shutdown") => void;
   onOpenDisplayWindow?: (displayId: number) => void;
   applied: {
@@ -89,8 +91,8 @@ interface StreamHudBarProps {
   pointerLocked: boolean;
 }
 
-function hudShortcut(key: "H" | "I") {
-  return (typeof navigator !== "undefined" && /mac/i.test(navigator.userAgent) ? "⌘⇧" : "Ctrl+Shift+") + key;
+function hudShortcut(key: "H" | "I" | "O") {
+  return primaryShortcut(key, true);
 }
 
 export function StreamHudBar({
@@ -136,7 +138,7 @@ export function StreamHudBar({
   onToggleChroma444,
   privacyBlackout,
   onTogglePrivacyBlackout,
-  onOpenFileBrowser,
+  onOpenTool,
   onPowerAction,
   onOpenDisplayWindow,
   applied,
@@ -435,7 +437,8 @@ export function StreamHudBar({
 
           {help && (
             <div className="rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle px-3 py-1.5 text-[11px] text-light-muted-text dark:text-dark-muted-text">
-              {tr("streamShortcuts")}
+              {tr("streamShortcuts", hudShortcut("H"), hudShortcut("I"), hudShortcut("O"))}
+              {navigator.maxTouchPoints > 0 && <> · {tr("touchKeysShortcut")}</>}
             </div>
           )}
           {hudExpanded && (
@@ -510,23 +513,22 @@ export function StreamHudBar({
                     <Upload className="w-3.5 h-3.5" />
                     <span>{tr("sendFiles")}</span>
                   </button>
-                  <button
-                    type="button"
-                    disabled={connState !== "connected"}
-                    data-tip={tr("fileBrowserHint", MAX_TRANSFER_FILE_MB)}
-                    onClick={() => {
-                      onOpenFileBrowser();
-                      setHudExpanded(false);
-                    }}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
-                      connState !== "connected"
-                        ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                        : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
-                    }`}
-                  >
-                    <FolderOpen className="w-3.5 h-3.5" />
-                    <span>{tr("fileManager")}</span>
-                  </button>
+                  {(["files", "terminal"] as const).map((tool) => (
+                    <button
+                      key={tool}
+                      type="button"
+                      disabled={connState !== "connected"}
+                      data-tip={tool === "files" ? tr("fileBrowserHint", MAX_TRANSFER_FILE_MB) : undefined}
+                      onClick={() => {
+                        onOpenTool(tool);
+                        setHudExpanded(false);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed enabled:hover:bg-light-surface-subtle dark:enabled:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
+                    >
+                      {tool === "files" ? <FolderOpen className="size-3.5" /> : <Terminal className="size-3.5" />}
+                      <span>{tr(tool === "files" ? "fileManager" : "remoteTerminal")}</span>
+                    </button>
+                  ))}
                 </div>
                 <div role="group" aria-label={tr("displayLabel")}>
                   <small>{tr("displayLabel")}</small>

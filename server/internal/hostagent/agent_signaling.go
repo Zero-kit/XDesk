@@ -3,10 +3,8 @@ package hostagent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -34,12 +32,7 @@ type signalingEnvelope struct {
 
 func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 	a.ice.refresh(ctx, a.cfg.ServerURL, a.token)
-	wsURL := strings.Replace(a.cfg.ServerURL, "https://", "wss://", 1)
-	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
-	wsURL += fmt.Sprintf(
-		"/ws?role=host&device_id=%s",
-		url.QueryEscape(a.cfg.DeviceID),
-	)
+	wsURL := stream.HostSignalURL(a.cfg.ServerURL, a.cfg.DeviceID)
 	hdr := http.Header{"Authorization": {"Bearer " + a.token}}
 
 	conn, _, err := websocket.DefaultDialer.DialContext(ctx, wsURL, hdr)

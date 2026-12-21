@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { tr } from "../i18n/index.ts";
 import type { ControllerPreferences } from "../lib/prefs";
 import type { ClipImageAssembly } from "../lib/streamControl";
-import { sendClipboardImagePayload } from "../lib/streamTransfer";
+import { sendClipboardImagePayload } from "../lib/streamImages";
 
 export function useStreamClipboard(
   clipMode: ControllerPreferences["desktopClipboardMode" | "webClipboardMode"],

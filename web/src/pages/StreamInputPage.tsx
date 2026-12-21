@@ -1,6 +1,6 @@
 import { tr } from "../i18n/index.ts";
 import { Card, SegmentedControl, SettingRow, Switch } from "../components/ui";
-import { ClientMode } from "../lib/platform";
+import { primaryShortcut, ClientMode } from "../lib/platform";
 import { ControllerPreferences, QUALITY_OPTIONS } from "../lib/prefs";
 
 interface StreamInputPageProps {
@@ -284,7 +284,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
           />
           <SettingRow
             title={mode === "desktop" ? tr("automaticTwoWayClipboardSync") : tr("browserClipboardSync")}
-            description={mode === "desktop" ? tr("clipboardSyncHelp") : tr("plainTextSyncSupported")}
+            description={mode === "desktop" ? tr("clipboardSyncHelp", primaryShortcut("V")) : tr("plainTextSyncSupported")}
             control={
               mode === "desktop" ? (
                 <SegmentedControl

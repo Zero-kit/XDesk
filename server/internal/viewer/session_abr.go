@@ -8,6 +8,7 @@ import (
 
 	"github.com/pion/stun/v3"
 	"github.com/pion/webrtc/v4"
+	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/stream"
 )
 
@@ -263,29 +264,11 @@ func (s *Session) maybeProbeDirectUpgrade(now time.Time) {
 }
 
 func (s *Session) probeUDPReachable() bool {
-	servers := s.fetchICEServers()
-	var target string
-	for _, srv := range servers {
-		for _, u := range srv.URLs {
-			low := strings.ToLower(strings.TrimSpace(u))
-			if strings.HasPrefix(low, "stun:") {
-				hp := u[5:]
-				if idx := strings.Index(hp, "?"); idx >= 0 {
-					hp = hp[:idx]
-				}
-				if hp != "" {
-					target = hp
-					break
-				}
-			}
-		}
-		if target != "" {
-			break
-		}
-	}
-	if target == "" {
+	targets := iceconfig.STUNAddresses(s.fetchICEServers())
+	if len(targets) == 0 {
 		return false
 	}
+	target := targets[0]
 	raddr, err := net.ResolveUDPAddr("udp4", target)
 	if err != nil {
 		return false

@@ -1,5 +1,5 @@
-// A folder grant belongs to the window that opened the system picker.
-// Paths from the webview are always relative to that folder.
+// Only navigation accepts an absolute path. Reads, writes and mutations use a
+// window-bound grant ID and checked components relative to that directory.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
 #[cfg(not(windows))]
@@ -14,7 +14,7 @@ use std::{
         Mutex,
     },
 };
-use tauri::{State, WebviewWindow};
+use tauri::{Manager, State, WebviewWindow};
 use tempfile::NamedTempFile;
 
 type Result<T> = std::result::Result<T, String>;
@@ -29,6 +29,20 @@ struct Grant {
 pub struct LocalFiles(Mutex<HashMap<String, Grant>>);
 
 impl LocalFiles {
+    // A drive list has no writable root. Navigation must never discard pending writes.
+    fn switch_folder(&self, label: &str, next: Option<Grant>) -> Result<()> {
+        let mut grants = self.0.lock().map_err(|e| e.to_string())?;
+        if grants.get(label).is_some_and(|g| !g.pending.is_empty()) {
+            return Err(denied());
+        }
+        if let Some(grant) = next {
+            grants.insert(label.into(), grant);
+        } else {
+            grants.remove(label);
+        }
+        Ok(())
+    }
+
     pub fn revoke(&self, label: &str) {
         if let Ok(mut grants) = self.0.lock() {
             grants.remove(label);
@@ -180,9 +194,9 @@ impl Grant {
 pub async fn choose_local_folder(
     window: WebviewWindow,
     state: State<'_, LocalFiles>,
-) -> Result<Option<(u64, String)>> {
+) -> Result<Option<FolderInfo>> {
     let label = window.label();
-    if !(label.starts_with("tool-files-") || label == "main") {
+    if !file_window(label) {
         return Err(denied());
     }
     #[cfg(windows)]
@@ -220,21 +234,118 @@ pub async fn choose_local_folder(
         let raw = String::from_utf8(out.stdout).map_err(|e| e.to_string())?;
         PathBuf::from(raw.trim_end_matches(['\r', '\n']))
     };
-    if !selected.is_absolute() || !selected.is_dir() {
+    grant_folder(&state, label, selected).map(Some)
+}
+
+fn file_window(label: &str) -> bool {
+    label.starts_with("tool-files-") || label == "main"
+}
+
+#[derive(Serialize)]
+pub struct FolderInfo {
+    id: u64,
+    path: String,
+    parent: String,
+    entries: Vec<Entry>,
+}
+
+fn display_path(path: &Path) -> String {
+    let display = path.display().to_string();
+    #[cfg(windows)]
+    let display = if let Some(share) = display.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{share}")
+    } else {
+        display.strip_prefix(r"\\?\").unwrap_or(&display).to_owned()
+    };
+    display
+}
+
+fn grant_folder(state: &LocalFiles, label: &str, selected: PathBuf) -> Result<FolderInfo> {
+    if !file_window(label) || !selected.is_absolute() {
         return Err(denied());
     }
     let root = selected.canonicalize().map_err(|e| e.to_string())?;
+    let entries = read_entries(&root)?;
+    let path = display_path(&root);
+    let parent = root.parent().map(display_path).unwrap_or_else(|| {
+        if cfg!(windows) {
+            "/".into()
+        } else {
+            String::new()
+        }
+    });
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    state.0.lock().map_err(|e| e.to_string())?.insert(
-        label.into(),
-        Grant {
+    state.switch_folder(
+        label,
+        Some(Grant {
             id,
             root,
             pending: HashMap::new(),
-        },
-    );
-    Ok(Some((id, selected.display().to_string())))
+        }),
+    )?;
+    Ok(FolderInfo {
+        id,
+        path,
+        parent,
+        entries,
+    })
+}
+
+#[cfg(windows)]
+fn drive_list() -> FolderInfo {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLogicalDrives() -> u32;
+    }
+    // No drive is opened until the user selects one.
+    let mask = unsafe { GetLogicalDrives() };
+    let entries = (b'A'..=b'Z')
+        .filter(|letter| mask & (1 << (*letter - b'A')) != 0)
+        .map(|letter| Entry {
+            name: format!("{}:\\", letter as char),
+            is_dir: true,
+            size: 0,
+        })
+        .collect();
+    FolderInfo {
+        id: 0,
+        path: "/".into(),
+        parent: String::new(),
+        entries,
+    }
+}
+
+#[tauri::command]
+pub async fn local_browse(
+    window: WebviewWindow,
+    state: State<'_, LocalFiles>,
+    target: String,
+) -> Result<FolderInfo> {
+    let label = window.label();
+    if !file_window(label) {
+        return Err(denied());
+    }
+    let paths = window.path();
+    let selected = match target.as_str() {
+        "home" => paths.home_dir(),
+        "downloads" => paths.download_dir(),
+        "desktop" => paths.desktop_dir(),
+        "documents" => paths.document_dir(),
+        #[cfg(windows)]
+        "/" => {
+            state.switch_folder(label, None)?;
+            return Ok(drive_list());
+        }
+        _ => {
+            #[cfg(windows)]
+            if !matches!(Path::new(&target).components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_))) {
+                return Err(denied());
+            }
+            Ok(PathBuf::from(target))
+        }
+    }.map_err(|e| e.to_string())?;
+    grant_folder(&state, label, selected)
 }
 
 #[derive(Serialize)]
@@ -267,6 +378,10 @@ pub async fn local_entries(
     parts: Vec<String>,
 ) -> Result<Vec<Entry>> {
     let dir = state.access(window.label(), id, |g| g.resolve(&parts))?;
+    read_entries(&dir)
+}
+
+fn read_entries(dir: &Path) -> Result<Vec<Entry>> {
     let items = fs::read_dir(dir).map_err(|e| e.to_string())?;
     Ok(items
         .filter_map(|item| {
@@ -358,6 +473,38 @@ mod tests {
             id: 42,
             pending: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn navigation_replaces_only_the_current_idle_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = dir.path().join("Downloads");
+        fs::create_dir(&child).unwrap();
+        let state = LocalFiles::default();
+        let label = "tool-files-test";
+        assert!(grant_folder(&state, "tool-terminal-test", child.clone()).is_err());
+        assert!(grant_folder(&state, label, "../relative".into()).is_err());
+        let info = grant_folder(&state, label, child).unwrap();
+        assert_eq!(
+            info.parent,
+            display_path(&dir.path().canonicalize().unwrap())
+        );
+        assert!(state.access("main", info.id, |g| g.resolve(&[])).is_err());
+        let key = state
+            .access(label, info.id, |g| g.begin(&[], "pending"))
+            .unwrap();
+        assert!(state.switch_folder(label, None).is_err());
+        assert!(grant_folder(&state, label, info.parent.clone().into()).is_err());
+        state
+            .access(label, info.id, |g| g.finish(&key, false))
+            .unwrap();
+        let parent = grant_folder(&state, label, info.parent.into()).unwrap();
+        assert_eq!(parent.entries[0].name, "Downloads");
+        assert!(state.access(label, info.id, |g| g.resolve(&[])).is_err());
+        assert_eq!(
+            state.access(label, parent.id, |g| g.resolve(&[])).unwrap(),
+            dir.path().canonicalize().unwrap()
+        );
     }
 
     #[test]

@@ -17,6 +17,7 @@ import (
 	"image"
 	"image/draw"
 	"image/png"
+	"os"
 	"sync"
 	"unsafe"
 )
@@ -365,7 +366,14 @@ func RunNativeUI(title string, s *Session) {
 		}
 		C.xdesk_linux_set_initial_window(C.int(st.X), C.int(st.Y), C.int(st.Width), C.int(st.Height), hasPos, maxFlag)
 	}
-	C.xdesk_linux_run(cTitle, clip, audio, cMode)
+	var tools *C.char
+	if os.Getenv("XDESK_TAURI_IPC") != "" && os.Getenv("XDESK_TAURI_IPC_TOKEN") != "" {
+		tools = C.CString(Localized("Ctrl+Alt+4 文件 · Ctrl+Alt+5 终端 · Ctrl+Alt+6 多屏与应用", "Ctrl+Alt+4 Files · Ctrl+Alt+5 Terminal · Ctrl+Alt+6 Displays & apps"))
+		defer C.free(unsafe.Pointer(tools))
+	}
+	controls := C.CString(Localized("Ctrl+Alt+1/2/3 画质 · Ctrl+Alt+D 切屏 · Ctrl+Shift+I 性能", "Ctrl+Alt+1/2/3 Quality · Ctrl+Alt+D Display · Ctrl+Shift+I Stats"))
+	defer C.free(unsafe.Pointer(controls))
+	C.xdesk_linux_run(cTitle, clip, audio, cMode, tools, controls)
 }
 
 //export xdeskLinuxSaveWindowState

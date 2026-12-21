@@ -1,4 +1,6 @@
 {
+  "fallbackStunUrl": "stun:stun.l.google.com:19302",
+  "maxTransferFileMB": 512,
   "captureBitrateKbps": 8000,
   "qualityKbps": {
     "eco":      { "direct": 5000,  "relay": 2500 },

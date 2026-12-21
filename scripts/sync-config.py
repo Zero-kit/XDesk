@@ -18,8 +18,14 @@ def read(path):
 def validate(release, stream):
     if set(release) != {"version", "androidVersionCode", "githubRepo", "defaultServerUrl"}:
         raise ValueError("Missing or unknown release field")
-    if set(stream) != {"captureBitrateKbps", "qualityKbps", "desktopHost"}:
+    if set(stream) != {"fallbackStunUrl", "maxTransferFileMB", "captureBitrateKbps", "qualityKbps", "desktopHost"}:
         raise ValueError("Missing or unknown stream field")
+    stun = stream["fallbackStunUrl"]
+    if not isinstance(stun, str) or not re.fullmatch(r"stun:(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\]):[0-9]{1,5}", stun) or not 1 <= int(stun.rsplit(":", 1)[1]) <= 65535:
+        raise ValueError("Expected stun:host:port")
+    limit = stream["maxTransferFileMB"]
+    if type(limit) is not int or not 1 <= limit <= 1024:
+        raise ValueError("Transfer limit must fit the protocol's 32768 chunks")
     url = release["defaultServerUrl"]
     parts = urlsplit(url)
     if (not url.startswith(("https://", "http://")) or not parts.hostname or parts.port == 0
@@ -65,6 +71,10 @@ def outputs(release, stream):
     version = release["version"]
     repo = json.dumps(release["githubRepo"])
     url = json.dumps(release["defaultServerUrl"])
+    # Wire format shared by send, receive and resume. Changing it requires a protocol revision.
+    chunk_bytes = 32 * 1024
+    stun = json.dumps(stream["fallbackStunUrl"])
+    limit = stream["maxTransferFileMB"]
     files = {}
 
     def patch(path, prefix, count=1):
@@ -90,6 +100,9 @@ package product
 
 const Version = "{version}"
 const DefaultServerURL = {url}
+const FallbackSTUNURL = {stun}
+const MaxTransferFileMB = {limit}
+const FileChunkBytes = {chunk_bytes}
 const CaptureBitrateKbps = {stream["captureBitrateKbps"]}
 const VirtualResolution = "{res}"
 const VirtualWidth = {width}
@@ -112,6 +125,9 @@ var qualityKbps = map[string]struct{ direct, relay int }{
         f'export const APP_VERSION = "{version}";\n'
         f'export const GITHUB_REPO = {repo};\n'
         f'export const DEFAULT_SERVER_URL = {url};\n'
+        f'export const FALLBACK_STUN_URL = {stun};\n'
+        f'export const MAX_TRANSFER_FILE_MB = {limit};\n'
+        f'export const FILE_CHUNK_BYTES = {chunk_bytes};\n'
         f'export const DESKTOP_HOST = {json.dumps(host, indent=2)} as const;\n'
         f'export const QUALITY_KBPS = {json.dumps(rates, indent=2)} as const;\n')
     return files

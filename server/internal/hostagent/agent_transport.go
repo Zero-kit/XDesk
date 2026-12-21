@@ -3,16 +3,15 @@ package hostagent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/messages"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
@@ -372,13 +371,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	headless := mode == "files" || mode == "terminal" || mode == "workspace"
 
-	wsBase := strings.Replace(a.cfg.ServerURL, "https://", "wss://", 1)
-	wsBase = strings.Replace(wsBase, "http://", "ws://", 1)
-	relayURL := fmt.Sprintf(
-		"%s/ws/relay?session_id=%s&role=host",
-		wsBase,
-		url.QueryEscape(env.SessionID),
-	)
+	relayURL := stream.RelayURL(a.cfg.ServerURL, env.SessionID, "host")
 	hdr := http.Header{"Authorization": {"Bearer " + a.token}}
 
 	conn, _, err := websocket.DefaultDialer.DialContext(rootCtx, relayURL, hdr)
@@ -539,15 +532,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 	}
 
 	a.ice.ensureFresh(rootCtx, a.cfg.ServerURL, a.token)
-	var stunURLs []string
-	for _, srv := range a.ice.snapshot() {
-		for _, u := range srv.URLs {
-			if strings.HasPrefix(strings.ToLower(u), "stun:") {
-				stunURLs = append(stunURLs, u)
-			}
-		}
-	}
-	endpoints := qstream.DiscoverEndpoints(udpConn, stunURLs)
+	endpoints := qstream.DiscoverEndpoints(udpConn, iceconfig.STUNAddresses(a.ice.snapshot()))
 
 	tr := &quic.Transport{Conn: udpConn}
 	ln, err := tr.Listen(qstream.ServerTLSConfig(cert), qstream.QUICConfig())

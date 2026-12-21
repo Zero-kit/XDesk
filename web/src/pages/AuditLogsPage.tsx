@@ -324,7 +324,7 @@ export function AuditLogsPage() {
           <div className="py-16 px-4 text-center flex flex-col items-center gap-2.5">
             <ClipboardList className="w-7 h-7 text-light-muted-text dark:text-dark-muted-text opacity-70" />
             <div className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
-              {loading ? tr("loadingAuditLog") : tr("noMatchingEvents")}
+              {loading ? tr("loadingAuditLog") : more ? tr("noLoadedMatches", logs.length) : tr("noMatchingEvents")}
             </div>
             {!loading && (
               <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text">

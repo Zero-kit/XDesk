@@ -1,3 +1,7 @@
+import { MAX_TRANSFER_FILE_MB } from "./product.ts";
+
+export const MAX_TRANSFER_FILE_BYTES = MAX_TRANSFER_FILE_MB * 1024 * 1024;
+
 export interface FileEntry {
   name: string;
   path: string;

@@ -331,3 +331,18 @@ func TestExtensionTabSurvivesSwitchUntilDisconnect(t *testing.T) {
 		t.Fatal("temporary screen leaked after disconnect")
 	}
 }
+
+func TestRemovingVirtualDisplayKeepsAnotherOutput(t *testing.T) {
+	first := DisplayInfo{ID: 7, IsMain: true, IsVirtual: true}
+	second := DisplayInfo{ID: 9, IsVirtual: true}
+	physical := DisplayInfo{ID: 2}
+	if got := remainingDisplay([]DisplayInfo{first}, first.ID); got != 0 {
+		t.Fatalf("last virtual display is removable via %d", got)
+	}
+	if got := remainingDisplay([]DisplayInfo{first, second}, first.ID); got != second.ID {
+		t.Fatalf("headless machine should fall back to second virtual display, got %d", got)
+	}
+	if got := remainingDisplay([]DisplayInfo{first, second, physical}, first.ID); got != physical.ID {
+		t.Fatalf("expected the physical display when available, got %d", got)
+	}
+}

@@ -43,7 +43,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		refreshWinTitleAndBar()
 		go s.SetTransportMode("ws-relay")
 	case cmdNextDisplay:
-		cycleNativeDisplay(s)
+		cycleWinDisplay(s)
 	case cmdToggleAudio:
 		winUI.mu.Lock()
 		next := !winUI.audioOn
@@ -88,12 +88,12 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		go s.openTool("workspace")
 	case cmdLinuxTerm:
 		s.SendShortcut("Ctrl+Alt+T")
-	case cmdRemoteCursor:
+	case cmdLocalCursor, cmdRemoteCursor, cmdHiddenCursor:
 		winUI.mu.Lock()
-		next := !winUI.remoteCursor
-		winUI.remoteCursor = next
+		winUI.remoteCursor = id == cmdRemoteCursor
+		winUI.hiddenCursor = id == cmdHiddenCursor
 		winUI.mu.Unlock()
-		s.SetRemoteCursor(next)
+		s.SetRemoteCursor(id == cmdRemoteCursor)
 		applyWinVideoCursor()
 	case cmdChroma444:
 		winUI.mu.Lock()
@@ -164,7 +164,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 func applyWinVideoCursor() {
 	winUI.mu.Lock()
 	locked := winUI.cursorLocked
-	remoteCur := winUI.remoteCursor
+	remoteCur := winUI.remoteCursor || winUI.hiddenCursor
 	shape := winUI.cursorShape
 	customCur := winUI.customCursor
 	winUI.mu.Unlock()
@@ -304,6 +304,8 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 
 // Accessed on the window thread only.
 var displayKeyDown bool
+var draggingDisplay *DisplayTab
+var displayDragOrigin winPoint
 
 func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	if handleMotionEvent(hwnd, uintptr(msg), wParam) {
@@ -315,9 +317,19 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	clipOn := winUI.clipEnabled
 	hoverID := winUI.hoverBarID
 	tracking := winUI.trackingBar
+	fullScreen := winUI.fullscreen
 	winUI.mu.Unlock()
 
 	switch msg {
+	case wmAppHideDisplay:
+		hideWinDisplay(s, uint32(wParam), true)
+		return 0
+	case wmAppDetachedClosed:
+		detachedWinDisplayClosed(uint32(wParam))
+		return 0
+	case wmAppRestoreDisplay:
+		restoreWinDisplay(s, uint32(wParam))
+		return 0
 	case wmAppUpdateUI:
 		refreshWinTitleAndBar()
 		updateWinMetricsHUD()
@@ -428,6 +440,15 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	case wmMouseMove:
 		mx := int32(int16(lParam & 0xffff))
 		my := int32(int16((lParam >> 16) & 0xffff))
+		if draggingDisplay != nil {
+			cursor := uintptr(32649) // IDC_HAND
+			if winTearOffReady(hwnd, fullScreen, mx, my) {
+				cursor = 32646
+			} // IDC_SIZEALL
+			h, _, _ := procLoadCursorW.Call(0, cursor)
+			procSetCursor.Call(h)
+			return 0
+		}
 		nextHover := hitTestWinBar(mx, my)
 		if !tracking {
 			tme := trackMouseEventStruct{
@@ -460,7 +481,39 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	case wmLButtonDown:
 		mx := int32(int16(lParam & 0xffff))
 		my := int32(int16((lParam >> 16) & 0xffff))
+		winUI.mu.Lock()
+		for _, item := range winUI.barItems {
+			if item.display != nil && ptInRect(item.rect, mx, my) {
+				tab := *item.display
+				draggingDisplay = &tab
+				displayDragOrigin = winPoint{mx, my}
+				break
+			}
+		}
+		winUI.mu.Unlock()
+		if draggingDisplay != nil {
+			procSetCapture.Call(hwnd)
+			return 0
+		}
 		handleWinBarClick(hwnd, mx, my)
+		return 0
+	case wmLButtonUp:
+		if draggingDisplay == nil {
+			return 0
+		}
+		tab := *draggingDisplay
+		draggingDisplay = nil
+		procReleaseCapture.Call()
+		mx := int32(int16(lParam & 0xffff))
+		my := int32(int16((lParam >> 16) & 0xffff))
+		if winTearOffReady(hwnd, fullScreen, mx, my) && s != nil {
+			go s.detachWinDisplay(hwnd, tab.ID)
+		} else if s != nil && !tab.Active {
+			selectNativeDisplay(s, tab.ID)
+		}
+		return 0
+	case wmCaptureChanged:
+		draggingDisplay = nil
 		return 0
 	case wmKillFocus:
 		applyWinCursorLock(hwnd, false)
@@ -520,7 +573,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		isRepeat := (lParam & (1 << 30)) != 0
 		if vk == 0x44 {
 			if !isRepeat {
-				displayKeyDown = keyDown(0x11) && keyDown(0x12) && cycleNativeDisplay(s)
+				displayKeyDown = keyDown(0x11) && keyDown(0x12) && cycleWinDisplay(s)
 			}
 			if displayKeyDown {
 				return 0
@@ -595,4 +648,13 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	}
 	ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
 	return ret
+}
+
+func winTearOffReady(hwnd uintptr, fullscreen bool, x, y int32) bool {
+	var rc winRect
+	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	rc.Bottom = winToolbarHeight(hwnd, fullscreen)
+	dx, dy := int64(x-displayDragOrigin.X), int64(y-displayDragOrigin.Y)
+	threshold := int64(scaleDPI(48, winDPI(hwnd)))
+	return !ptInRect(rc, x, y) && dx*dx+dy*dy >= threshold*threshold
 }

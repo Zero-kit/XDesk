@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -107,7 +108,7 @@ func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitr
 		}
 		err := refreshableFFmpeg(ctx, func(child context.Context) error {
 			current, err := stableCaptureOutput(child)
-			if err != nil || current != d {
+			if err != nil || !reflect.DeepEqual(current, d) {
 				log.Printf("[capture] refreshing display output: previous=%+v current=%+v err=%v", d, current, err)
 				return errOutputChanged
 			}

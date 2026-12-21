@@ -54,36 +54,37 @@ type winRenderer struct {
 	videoH   atomic.Int32
 
 	// D3D11 resources (owned by render goroutine)
-	dev       *comObj
-	dc        *comObj
-	swapChain *comObj
-	rtv       *comObj
-	dxgiMgr   *comObj
-	vs        *comObj
-	ps        *comObj
-	psAYUV    *comObj
-	sampler   *comObj
-	cbuf      *comObj
+	dev          *comObj
+	dc           *comObj
+	swapChain    *comObj
+	rtv          *comObj
+	dxgiMgr      *comObj
+	vs           *comObj
+	ps           *comObj
+	psAYUV       *comObj
+	sampler      *comObj
+	pointSampler *comObj
+	cbuf         *comObj
 
-	nv12Tex   *comObj
-	srvY      *comObj
-	srvUV     *comObj
-	nv12W     uint32
-	nv12H     uint32
+	nv12Tex *comObj
+	srvY    *comObj
+	srvUV   *comObj
+	nv12W   uint32
+	nv12H   uint32
 
-	ayuvTex   *comObj
-	srvAYUV   *comObj
-	ayuvW     uint32
-	ayuvH     uint32
-	useAYUV   bool
+	ayuvTex *comObj
+	srvAYUV *comObj
+	ayuvW   uint32
+	ayuvH   uint32
+	useAYUV bool
 
-	swTexY    *comObj
-	swTexUV   *comObj
-	swSrvY    *comObj
-	swSrvUV   *comObj
-	swW       uint32
-	swH       uint32
-	useSW     bool
+	swTexY  *comObj
+	swTexUV *comObj
+	swSrvY  *comObj
+	swSrvUV *comObj
+	swW     uint32
+	swH     uint32
+	useSW   bool
 
 	codedW    uint32
 	codedH    uint32
@@ -94,14 +95,14 @@ type winRenderer struct {
 	colorMode float32
 
 	// Media Foundation decoder (owned by render goroutine)
-	mft            *comObj
-	mftEventGen    *comObj
-	mftIsHEVC      bool
-	mftIsAsync     bool
-	asyncNeedInput int
-	mftOutInfo     mftOutputStreamInfo
-	awaitingIDR    bool
-	droppedQueued  atomic.Bool
+	mft               *comObj
+	mftEventGen       *comObj
+	mftIsHEVC         bool
+	mftIsAsync        bool
+	asyncNeedInput    int
+	mftOutInfo        mftOutputStreamInfo
+	awaitingIDR       bool
+	droppedQueued     atomic.Bool
 	lastKeyframeAt    time.Time
 	framePTS          int64
 	presentedCount    uint64
@@ -232,8 +233,6 @@ func (r *winRenderer) run() {
 		}
 	}
 }
-
-
 
 func annexBHasIDR(data []byte, isHEVC bool) bool {
 	n := len(data)
@@ -499,7 +498,7 @@ func makeMFVideoType(isHEVC bool) (*comObj, error) {
 	mt.call(24, unsafe.Pointer(&mfMtMajorType), unsafe.Pointer(&mfMediaTypeVideo))
 	mt.call(24, unsafe.Pointer(&mfMtSubtype), unsafe.Pointer(&subtype))
 	mt.call(22, unsafe.Pointer(&mfMtFrameSize), uint64(1920)<<32|uint64(1080)) // Initial hint; decoder updates via STREAM_CHANGE
-	mt.call(21, unsafe.Pointer(&mfMtInterlaceMode), 2)                        // Progressive
+	mt.call(21, unsafe.Pointer(&mfMtInterlaceMode), 2)                         // Progressive
 	return mt, nil
 }
 

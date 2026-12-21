@@ -94,6 +94,9 @@ func TestWindowsExtendClonedVDD(t *testing.T) {
 	if !plan.activeVDD || len(plan.candidates) != 0 {
 		t.Fatalf("clone has no unused source: %+v", plan)
 	}
+	if !canExtendClone(plan, 2, 1) || canExtendClone(plan, 3, 1) || canExtendClone(plan, 2, 2) {
+		t.Fatalf("projection fallback must only accept the two-target clone: %+v", plan)
+	}
 	independent := alternate
 	independent.Flags = 1
 	plan = extensionPaths([]ccdPath{physical, independent}, nil, targets, true)

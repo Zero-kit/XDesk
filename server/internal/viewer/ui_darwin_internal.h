@@ -31,6 +31,7 @@
 @property (nonatomic, assign) BOOL cursorLocked;
 @property (nonatomic, assign) BOOL cursorHidden;
 @property (nonatomic, assign) BOOL remoteCursorMode;
+@property (nonatomic, assign) BOOL suppressVideoCursor;
 @property (nonatomic, assign) NSInteger mouseMode;
 @property (nonatomic, assign) BOOL remoteWantsLock;
 - (NSCursor *)effectiveVideoCursor;

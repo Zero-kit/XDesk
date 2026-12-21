@@ -29,6 +29,16 @@ pub(crate) async fn open_tool_window(
     tool_mode: ToolMode,
     new_window: Option<bool>,
 ) -> Result<bool, String> {
+    if tool_mode == ToolMode::Workspace {
+        use tauri::Emitter;
+        let main = app.get_webview_window("main").ok_or("Main window is unavailable")?;
+        main.emit("xdesk-open-workspace", serde_json::json!({"id": device_id, "name": device_name}))
+            .map_err(|e| e.to_string())?;
+        main.show().map_err(|e| e.to_string())?;
+        let _ = main.unminimize();
+        main.set_focus().map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
     let (mode, title_suffix) = tool_mode.details();
     let clean = crate::window_device_id(&device_id);
     let base = format!("tool-{mode}-{clean}");

@@ -33,7 +33,7 @@ func enumDisplayObject(parent *comObj, index int) (*comObj, error) {
 
 // Enumerate actual attached DXGI outputs. Device names stay independent of
 // adapter enumeration order. A zero ID always requests the current primary.
-func walkOutputs(adapters map[uint32]adapterInfo, visit func(winOutput, *comObj, *comObj) bool) error {
+func walkOutputs(adapters map[uint32]adapterInfo, ownerModeList bool, visit func(winOutput, *comObj, *comObj) bool) error {
 	if unsafe.Sizeof(uintptr(0)) != 8 {
 		return fmt.Errorf("DXGI requires a 64-bit host")
 	}
@@ -80,7 +80,7 @@ func walkOutputs(adapters map[uint32]adapterInfo, visit func(winOutput, *comObj,
 					return fmt.Errorf("display topology changed during enumeration")
 				}
 				if adapter.owned {
-					id = softwareOutputID
+					id = adapter.ownedID
 				}
 				main := d.Left == 0 && d.Top == 0
 				label := name
@@ -100,7 +100,10 @@ func walkOutputs(adapters map[uint32]adapterInfo, visit func(winOutput, *comObj,
 				} else if d.Rotation >= 1 && d.Rotation <= 4 {
 					rotation = int(d.Rotation-1) * 90
 				}
-				info := DisplayInfo{ID: id, IsVirtual: adapter.virtual, Name: label, NameEN: nameEN, IsMain: main, Width: int(d.Right - d.Left), Height: int(d.Bottom - d.Top), RefreshRate: hz}
+				info := DisplayInfo{ID: id, IsVirtual: adapter.virtual, Managed: adapter.owned, Name: label, NameEN: nameEN, IsMain: main, Width: int(d.Right - d.Left), Height: int(d.Bottom - d.Top), RefreshRate: hz}
+				if adapter.owned && ownerModeList {
+					info.Modes = supportedWindowsModes(adapter.ownedID, d.Name)
+				}
 				if visit(winOutput{info, int(d.Left), int(d.Top), i, j, rotation}, a, o) {
 					o.release()
 					a.release()
@@ -121,7 +124,7 @@ func displaySnapshot() ([]DisplayInfo, bool) {
 	adapters := windowsAdapters()
 	var list []DisplayInfo
 	cache := make(map[uint32]winOutput)
-	err := walkOutputs(adapters, func(d winOutput, _, _ *comObj) bool {
+	err := walkOutputs(adapters, true, func(d winOutput, _, _ *comObj) bool {
 		list = append(list, d.DisplayInfo)
 		cache[d.ID] = d
 		if d.IsMain {
@@ -145,7 +148,7 @@ func displaySnapshot() ([]DisplayInfo, bool) {
 
 func findOutput(id uint32, owner *desktopGPU) (winOutput, error) {
 	var selected winOutput
-	err := walkOutputs(windowsAdapters(), func(d winOutput, a, o *comObj) bool {
+	err := walkOutputs(windowsAdapters(), false, func(d winOutput, a, o *comObj) bool {
 		if d.ID != id && !(id == 0 && d.IsMain) {
 			return false
 		}

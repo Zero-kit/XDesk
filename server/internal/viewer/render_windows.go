@@ -80,10 +80,11 @@ type d3d11Box struct {
 }
 
 type shaderParams struct {
-	UVScaleX  float32
-	UVScaleY  float32
-	Rotation  float32 // 0, 1 (90), 2 (180), 3 (270)
-	ColorMode float32 // 0: BT.709 video, 1: BT.601 video, 2: BT.709 full, 3: BT.601 full
+	UVScaleX                         float32
+	UVScaleY                         float32
+	Rotation                         float32 // 0, 1 (90), 2 (180), 3 (270)
+	ColorMode                        float32 // 0: BT.709 video, 1: BT.601 video, 2: BT.709 full, 3: BT.601 full
+	TexelX, TexelY, Sharpen, padding float32
 }
 
 const nv12HLSL = `
@@ -91,6 +92,9 @@ cbuffer Params : register(b0) {
     float2 uvScale;
     float rotation;
     float colorMode;
+    float2 texel;
+    float sharpen;
+    float padding;
 };
 
 struct VSOut {
@@ -142,9 +146,26 @@ float4 yuvToRGBA(float y, float2 cbcr) {
     return float4(saturate(float3(r, g, b)), 1.0);
 }
 
+// A bounded contrast-adaptive luma pass. Leave chroma and exact 1:1 untouched.
+float sharpLuma(float2 uv, float center, bool packed) {
+    if (sharpen == 0) return center;
+    float2 lo = texel * 0.5;
+    float2 hi = max(lo, uvScale - lo);
+    float2 x = float2(texel.x, 0), y = float2(0, texel.y);
+    float2 u = clamp(uv-x, lo, hi), v = clamp(uv+x, lo, hi);
+    float2 t = clamp(uv-y, lo, hi), b = clamp(uv+y, lo, hi);
+    float4 n;
+    if (packed) n = float4(texAYUV.Sample(samp,u).b, texAYUV.Sample(samp,v).b, texAYUV.Sample(samp,t).b, texAYUV.Sample(samp,b).b);
+    else n = float4(texY.Sample(samp,u), texY.Sample(samp,v), texY.Sample(samp,t), texY.Sample(samp,b));
+    float low = min(center,min(min(n.x,n.y),min(n.z,n.w)));
+    float high = max(center,max(max(n.x,n.y),max(n.z,n.w)));
+    float weight = -sharpen * sqrt(saturate(min(low,1-high) / max(high,0.001)));
+    return clamp((center + weight * dot(n,float4(1,1,1,1))) / (1 + 4 * weight),low,high);
+}
+
 float4 PSMain(VSOut i) : SV_Target {
     float2 uv = mapUV(i.uv);
-    float y = texY.Sample(samp, uv);
+    float y = sharpLuma(uv, texY.Sample(samp, uv), false);
     float2 cbcr = texUV.Sample(samp, uv) - float2(0.5, 0.5);
     return yuvToRGBA(y, cbcr);
 }
@@ -153,7 +174,7 @@ float4 PSMainAYUV(VSOut i) : SV_Target {
     float2 uv = mapUV(i.uv);
     // DXGI_FORMAT_AYUV viewed as R8G8B8A8_UNORM stores (V, U, Y, A) in (r, g, b, a).
     float4 s = texAYUV.Sample(samp, uv);
-    return yuvToRGBA(s.b, float2(s.g - 0.5, s.r - 0.5));
+    return yuvToRGBA(sharpLuma(uv, s.b, true), float2(s.g - 0.5, s.r - 0.5));
 }
 `
 
@@ -313,8 +334,14 @@ func (r *winRenderer) initShaders() error {
 		return err
 	}
 
+	sampDesc.Filter = 0 // MIN_MAG_MIP_POINT
+	r.pointSampler, err = r.dev.object("CreateSamplerState(point)", 23, unsafe.Pointer(&sampDesc))
+	if err != nil {
+		return err
+	}
+
 	cbDesc := d3d11BufferDesc{
-		ByteWidth: 16,
+		ByteWidth: uint32(unsafe.Sizeof(shaderParams{})),
 		Usage:     0,
 		BindFlags: 4, // D3D11_BIND_CONSTANT_BUFFER
 	}
@@ -472,20 +499,9 @@ func (r *winRenderer) drawNV12() {
 	if swap {
 		dispW, dispH = visH, visW
 	}
-	vp := d3d11Viewport{Width: float32(r.swapW), Height: float32(r.swapH), MaxDepth: 1.0}
-	if dispW > 0 && dispH > 0 {
-		viewRatio := float64(r.swapW) / float64(r.swapH)
-		vidRatio := dispW / dispH
-		if viewRatio > vidRatio {
-			w := float64(r.swapH) * vidRatio
-			vp.TopLeftX = float32((float64(r.swapW) - w) * 0.5)
-			vp.Width = float32(w)
-		} else {
-			h := float64(r.swapW) / vidRatio
-			vp.TopLeftY = float32((float64(r.swapH) - h) * 0.5)
-			vp.Height = float32(h)
-		}
-	}
+	x, y, w, h, exact := fitVideoViewport(int(r.swapW), int(r.swapH), int(dispW), int(dispH))
+	vp := d3d11Viewport{TopLeftX: float32(x), TopLeftY: float32(y), Width: float32(w), Height: float32(h), MaxDepth: 1}
+
 	r.dc.call(44, 1, unsafe.Pointer(&vp))
 
 	params := shaderParams{
@@ -493,10 +509,18 @@ func (r *winRenderer) drawNV12() {
 		UVScaleY:  float32(visH / float64(texH)),
 		Rotation:  float32(rot / 90),
 		ColorMode: r.colorMode,
+		TexelX:    1 / float32(texW), TexelY: 1 / float32(texH),
+	}
+	if !exact {
+		params.Sharpen = 0.10
 	}
 	r.dc.call(48, r.cbuf, 0, 0, unsafe.Pointer(&params), 0, 0)
 
-	samps := [1]*comObj{r.sampler}
+	sampler := r.sampler
+	if exact {
+		sampler = r.pointSampler
+	}
+	samps := [1]*comObj{sampler}
 	cbs := [1]*comObj{r.cbuf}
 	r.dc.call(17, 0)                               // IASetInputLayout(nil)
 	r.dc.call(24, 4)                               // PRIMITIVE_TOPOLOGY_TRIANGLELIST
@@ -617,6 +641,10 @@ func (r *winRenderer) releaseAll() {
 	if r.cbuf != nil {
 		r.cbuf.release()
 		r.cbuf = nil
+	}
+	if r.pointSampler != nil {
+		r.pointSampler.release()
+		r.pointSampler = nil
 	}
 	if r.sampler != nil {
 		r.sampler.release()

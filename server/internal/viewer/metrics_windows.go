@@ -86,9 +86,9 @@ func paintWinMetricsHUD(hwnd uintptr) {
 	}
 
 	// Card background + 1px border
-	bgBrush, _, _ := procCreateSolidBrush.Call(pal.HudBg)
-	procFillRect.Call(memDC, uintptr(unsafe.Pointer(&rc)), bgBrush)
-	procDeleteObject.Call(bgBrush)
+	if !beginWinChrome(memDC, rc, pal.HudBg) {
+		fillWinChromeRect(memDC, rc, pal.HudBg)
+	}
 	drawWinRoundBox(memDC, rc, sc(10), pal.HudBg, pal.HudBorder, true)
 
 	winMetricsMu.Lock()
@@ -96,10 +96,10 @@ func paintWinMetricsHUD(hwnd uintptr) {
 	winMetricsMu.Unlock()
 
 	procSetBkMode.Call(memDC, 1) // TRANSPARENT
-	fontTitle := makeWinFont(sc(12), 600, "Microsoft YaHei UI")
-	fontLbl := makeWinFont(sc(10), 500, "Microsoft YaHei UI")
-	fontVal := makeWinFont(sc(13), 600, "Consolas")
-	fontPill := makeWinFont(sc(10), 600, "Consolas")
+	fontTitle := makeWinFont(sc(13), 700, "Microsoft YaHei UI")
+	fontLbl := makeWinFont(sc(12), 400, "Microsoft YaHei UI")
+	fontVal := makeWinFont(sc(13), 700, "Consolas")
+	fontPill := makeWinFont(sc(12), 700, "Consolas")
 	defer func() {
 		procDeleteObject.Call(fontTitle)
 		procDeleteObject.Call(fontLbl)
@@ -121,15 +121,7 @@ func paintWinMetricsHUD(hwnd uintptr) {
 	} else if m.RTTMs > 35 {
 		dotColor = cAmber
 	}
-	dotBrush, _, _ := procCreateSolidBrush.Call(dotColor)
-	dotPen, _, _ := procCreatePen.Call(5, 0, 0)
-	oldB, _, _ := procSelectObject.Call(memDC, dotBrush)
-	oldP, _, _ := procSelectObject.Call(memDC, dotPen)
-	procEllipse.Call(memDC, uintptr(dotX), uintptr(dotY), uintptr(dotX+dotS), uintptr(dotY+dotS))
-	procSelectObject.Call(memDC, oldB)
-	procSelectObject.Call(memDC, oldP)
-	procDeleteObject.Call(dotBrush)
-	procDeleteObject.Call(dotPen)
+	fillWinChromeDot(memDC, dotX, dotY, dotS, dotColor)
 
 	procSelectObject.Call(memDC, fontTitle)
 	drawWinText(memDC, Localized("性能监控", "Metrics"), winRect{Left: dotX + dotS + sc(7), Top: 0, Right: sc(120), Bottom: hdrH}, pal.HudText, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
@@ -166,9 +158,7 @@ func paintWinMetricsHUD(hwnd uintptr) {
 
 	// Header divider
 	sepRC := winRect{Left: sc(1), Top: hdrH, Right: w - sc(1), Bottom: hdrH + 1}
-	sepB, _, _ := procCreateSolidBrush.Call(pal.Sep)
-	procFillRect.Call(memDC, uintptr(unsafe.Pointer(&sepRC)), sepB)
-	procDeleteObject.Call(sepB)
+	fillWinChromeRect(memDC, sepRC, pal.Sep)
 
 	// --- 2x3 Structured Metric Grid ---
 	gridTop := hdrH + sc(10)
@@ -265,29 +255,21 @@ func paintWinMetricsHUD(hwnd uintptr) {
 			if penW < 1 {
 				penW = 1
 			}
-			linePen, _, _ := procCreatePen.Call(0, uintptr(penW), pal.Green)
-			oldLP, _, _ := procSelectObject.Call(memDC, linePen)
+			var previous winPoint
 			n := len(m.FPSHistory)
 			for i, v := range m.FPSHistory {
-				px := plotL + (plotW*int32(i))/int32(n-1)
-				if v < 0 {
-					v = 0
+				point := winPoint{plotL + (plotW*int32(i))/int32(n-1), plotB - (plotH*int32(min(max(v, 0), maxV)))/int32(maxV)}
+				if i > 0 {
+					strokeWinChromeLine(memDC, previous, point, penW, pal.Green)
 				}
-				if v > maxV {
-					v = maxV
-				}
-				py := plotB - (plotH*int32(v))/int32(maxV)
-				if i == 0 {
-					procMoveToEx.Call(memDC, uintptr(px), uintptr(py), 0)
-				} else {
-					procLineTo.Call(memDC, uintptr(px), uintptr(py))
-				}
+				previous = point
 			}
-			procSelectObject.Call(memDC, oldLP)
-			procDeleteObject.Call(linePen)
 		}
 	}
 
+	if !endWinChrome(memDC, hwnd) {
+		return
+	}
 	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, 0x00CC0020)
 }
 

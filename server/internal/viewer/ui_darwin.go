@@ -11,7 +11,9 @@ package viewer
 import "C"
 
 import (
+	"context"
 	"encoding/json"
+	"os"
 	"sync"
 	"unsafe"
 )
@@ -385,7 +387,13 @@ func RunNativeUI(title string, s *Session) {
 		}
 		C.xdesk_viewer_set_initial_window(C.int(st.X), C.int(st.Y), C.int(st.Width), C.int(st.Height), hasPos, maxFlag)
 	}
-	C.xdesk_viewer_run(cTitle, enabled, audio)
+	initialTheme, _ := parseViewerTheme(os.Getenv("XDESK_THEME"))
+	themeContext, stopTheme := context.WithCancel(context.Background())
+	defer stopTheme()
+	go watchViewerTheme(themeContext, initialTheme, func(theme viewerTheme) {
+		C.xdesk_viewer_refresh_theme(C.int(theme))
+	})
+	C.xdesk_viewer_run(cTitle, enabled, audio, C.int(initialTheme))
 }
 
 //export xdeskViewerSaveWindowState

@@ -3,8 +3,7 @@
 package viewer
 
 import (
-	"os"
-	"strings"
+	"sync/atomic"
 
 	"golang.org/x/sys/windows/registry"
 )
@@ -23,6 +22,7 @@ type winThemePalette struct {
 	TextMuted       uintptr
 	Green           uintptr
 	GreenBg         uintptr
+	GreenHover      uintptr
 	GreenBd         uintptr
 	RedBg           uintptr
 	RedHover        uintptr
@@ -48,11 +48,13 @@ type winThemePalette struct {
 	DwmCaption      uint32
 }
 
+var winViewerTheme atomic.Int32
+
 func isWinDarkTheme() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("XDESK_THEME"))) {
-	case "dark":
+	switch viewerTheme(winViewerTheme.Load()) {
+	case themeDark:
 		return true
-	case "light":
+	case themeLight:
 		return false
 	}
 	k, err := registry.OpenKey(
@@ -87,6 +89,7 @@ func curWinPalette() winThemePalette {
 			TextMuted:       rgbColor(161, 161, 170), // #A1A1AA
 			Green:           rgbColor(16, 185, 129),  // #10B981
 			GreenBg:         rgbColor(16, 56, 44),    // emerald dark tint
+			GreenHover:      rgbColor(20, 73, 55),
 			GreenBd:         rgbColor(20, 120, 88),
 			RedBg:           rgbColor(64, 24, 26),
 			RedHover:        rgbColor(84, 28, 30),
@@ -114,7 +117,7 @@ func curWinPalette() winThemePalette {
 	}
 	return winThemePalette{
 		Dark:            false,
-		BarBg:           rgbColor(244, 244, 245), // #F4F4F5
+		BarBg:           rgbColor(255, 255, 255), // #FFFFFF
 		Sep:             rgbColor(228, 228, 231), // #E4E4E7
 		PillBg:          rgbColor(255, 255, 255), // #FFFFFF
 		PillHover:       rgbColor(244, 244, 245), // #F4F4F5
@@ -126,6 +129,7 @@ func curWinPalette() winThemePalette {
 		TextMuted:       rgbColor(113, 113, 122), // #71717A
 		Green:           rgbColor(4, 120, 87),    // #047857
 		GreenBg:         rgbColor(236, 253, 245), // #ECFDF5
+		GreenHover:      rgbColor(209, 250, 229),
 		GreenBd:         rgbColor(167, 243, 208), // #A7F3D0
 		RedBg:           rgbColor(254, 242, 242), // #FEF2F2
 		RedHover:        rgbColor(254, 226, 226), // #FEE2E2
@@ -148,6 +152,6 @@ func curWinPalette() winThemePalette {
 		HudBorder:       rgbColor(212, 212, 216), // #D4D4D8
 		HudText:         rgbColor(24, 24, 27),    // #18181B
 		DwmBorder:       uint32(rgbColor(228, 228, 231)),
-		DwmCaption:      uint32(rgbColor(244, 244, 245)),
+		DwmCaption:      uint32(rgbColor(255, 255, 255)),
 	}
 }

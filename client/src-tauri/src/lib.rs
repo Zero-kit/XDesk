@@ -587,6 +587,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             tray::set_language,
+            local_ipc::set_viewer_theme,
             virtual_display::virtual_driver_status, virtual_display::install_virtual_driver, virtual_display::linux_outputs,
             get_host_config,
             local_files::local_browse,

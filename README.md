@@ -120,6 +120,8 @@ docker compose up -d --build
 
 使用预构建镜像时，在 [docker-compose.yml](docker-compose.yml) 中启用 `image: ghcr.io/zero-kit/xdesk-server:latest` 并移除 `build` 段，执行 `docker compose pull && docker compose up -d`。镜像支持 `linux/amd64` 和 `linux/arm64`。
 
+测试环境可用 `ghcr.io/zero-kit/xdesk-server:dev` 跟踪最新预览版，或使用 `:0.6.2-dev.1` 这样的固定标签部署指定预览版。
+
 #### 升级与数据备份
 
 升级前建议先对 SQLite 数据库做一致性备份（避免直接拷贝运行中的 WAL 文件）：
@@ -294,7 +296,11 @@ python3 scripts/check-i18n.py
 
 ### GitHub Actions 自动打包
 
-日常改动推到 `dev`，由 GitHub CI 和 Android 正式签名构建验证。通过后为准备发版的提交推送与共享配置一致的 `v*` 标签。正式发布后将 `main` 快进到该发行提交。标签流水线将安装包、服务端二进制及校验文件上传到 GitHub Release 草稿，验齐后发布。带预发布后缀的标签发布为预览版。
+日常改动推到 `dev` 跑 GitHub CI 和 Android 签名构建。需要发预览版时，为选定的提交推送与共享配置一致的标签，例如 `v0.6.2-dev.1`。正式标签（如 `v0.6.2`）打在以当前 `main` 为基线的单笔发布提交上。正式发布后推进 `main`，再把 `main` 正常合并回 `dev`。
+
+[统一发布流水线](.github/workflows/release.yml) 先创建 GitHub Release 草稿，再并行构建服务端二进制、多架构 Docker 镜像、Windows/macOS/Linux 安装包和 Android 签名 APK。全端通过并验齐资产后，预览版自动公开，再推进 Docker `:dev`。正式版由维护者公开，公开后自动推进 Docker `:latest`。
+
+镜像推进失败时，可在 GitHub Actions 的 **Promote XDesk Docker Image** 中输入已公开的版本标签重试。自动与手动推进使用同一套资产检查和 SemVer 防倒退规则。
 
 桌面和 Android 均可在账号页的「更新渠道」设置中切换稳定版和预览版。稳定版只跟踪 GitHub 的正式发布，预览版也可接收更新的预发布版本。更新器按版本顺序升级，Android 还会检查已发布的构建号。
 

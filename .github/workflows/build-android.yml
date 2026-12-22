@@ -1,6 +1,12 @@
 name: Build Android APK
 
 on:
+  workflow_call:
+    inputs:
+      server_url:
+        type: string
+        required: false
+        default: ""
   workflow_dispatch:
     inputs:
       server_url:
@@ -10,8 +16,6 @@ on:
   push:
     branches:
       - dev
-    tags:
-      - "v*"
 
 permissions:
   contents: write

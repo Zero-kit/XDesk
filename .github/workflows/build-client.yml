@@ -1,9 +1,16 @@
 name: Build XDesk Unified Client
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_call:
+    inputs:
+      server_url:
+        type: string
+        required: false
+        default: ""
+      platform:
+        type: string
+        required: false
+        default: "all"
   workflow_dispatch:
     inputs:
       server_url:

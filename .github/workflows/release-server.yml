@@ -1,6 +1,12 @@
 name: Build & Publish XDesk Server
 
 on:
+  workflow_call:
+    inputs:
+      push_docker:
+        type: boolean
+        required: false
+        default: true
   workflow_dispatch:
     inputs:
       push_docker:
@@ -13,9 +19,6 @@ on:
         type: string
         required: false
         default: ""
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: write
@@ -44,25 +47,6 @@ jobs:
           args=(--check)
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then args+=(--tag "$GITHUB_REF_NAME"); fi
           python scripts/sync-config.py "${args[@]}"
-
-      - name: Create the GitHub Release draft
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | [.tag_name, .draft] | @tsv')
-          existing=$(awk -F '\t' -v tag="$GITHUB_REF_NAME" '$1 == tag { print $2 }' <<< "$releases")
-          case "$existing" in
-            true) exit 0 ;;
-            "") ;;
-            *) echo "::error::Expected a single unpublished release for $GITHUB_REF_NAME."; exit 1 ;;
-          esac
-          python3 scripts/gen-release-notes.py \
-            --tag "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --output release-notes.md
-          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$GITHUB_REF_NAME" --notes-file release-notes.md)
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" "${args[@]}"
 
       - uses: actions/setup-node@v4
         with:
@@ -148,6 +132,8 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/xdesk-server
+          flavor: |
+            latest=false
           tags: |
             type=semver,pattern={{version}}
             type=sha

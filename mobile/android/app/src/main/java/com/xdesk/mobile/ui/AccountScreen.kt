@@ -217,6 +217,8 @@ fun AccountScreen(
             AppUpdateSection()
         }
 
+        SectionCard { AboutContent() }
+
         // Screen Sharing (View-Only) Card
         SectionCard {
             Row(

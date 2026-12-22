@@ -76,7 +76,8 @@ export function DevicesPage({
   const sortedDevices = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
     const filtered = devices.filter(d =>
-      (!onlineOnly || d.online) && (activeGroup === null || d.group_name?.trim() === activeGroup) &&
+      (!onlineOnly || d.online) &&
+      (activeGroup === null || d.group_name?.trim() === activeGroup) &&
       (!term || [d.name, d.group_name, d.notes, d.id].some(value => value?.toLocaleLowerCase().includes(term))),
     );
     return filtered.sort((a, b) =>
@@ -343,76 +344,84 @@ export function DevicesPage({
           }}>{tr("clearDeviceFilters")}</Button>
         </div>
       ) : (
-        <div className="device-grid grid gap-4 items-stretch">
-          {sortedDevices.map((d, idx) => (
-            <DeviceCard
-              key={d.id}
-              device={d}
-              index={idx}
-              mode={mode}
-              localDeviceId={localDeviceId}
-              serverVersion={serverVersion}
-              onlineCount={onlineCount}
-              previewUrl={d.online && d.allow_remote_control ? previews[d.id] : undefined}
-              refreshingPreview={refreshingPreviewId === d.id}
-              menuOpen={menuOpenId === d.id}
-              commandStatus={commandStatus[d.id]}
-              renaming={renamingId === d.id}
-              renameText={renameText}
-              editingMeta={editingMetaId === d.id}
-              metaGroup={metaGroup}
-              metaNotes={metaNotes}
-              waking={wakingId === d.id}
-              wakeStatus={wakeStatus[d.id]}
-              onRegisterEl={registerCardEl}
-              onConnect={onConnect}
-              favorite={Boolean(preferences[d.id]?.favorite)}
-              onToggleFavorite={() => {
-                setPreferences(updateDevicePreference(d.id, { favorite: !preferences[d.id]?.favorite }));
-                setMenuOpenId(null);
-              }}
-              onOpenTool={onOpenTool}
-              onRefreshPreview={(id) => void loadPreview(id, true)}
-              onToggleMenu={() => {
-                setConfirmDeleteId(null);
-                setConfirmCmd(null);
-                setMenuOpenId(menuOpenId === d.id ? null : d.id);
-              }}
-              onStartRename={() => {
-                setMenuOpenId(null);
-                setConfirmDeleteId(null);
-                setConfirmCmd(null);
-                setRenamingId(d.id);
-                setRenameText(d.name);
-              }}
-              onRenameTextChange={setRenameText}
-              onRenameCancel={()=>{setRenameText(d.name); setRenamingId(null)}}
-              onRenameSubmit={() => void handleRenameSubmit(d.id)}
-              onStartEditMeta={() => {
-                setMenuOpenId(null);
-                setConfirmDeleteId(null);
-                setConfirmCmd(null);
-                setEditingMetaId(d.id);
-                setMetaGroup(d.group_name || "");
-                setMetaNotes(d.notes || "");
-              }}
-              onMetaGroupChange={setMetaGroup}
-              onMetaNotesChange={setMetaNotes}
-              onMetaCancel={() => setEditingMetaId(null)}
-              onMetaSubmit={() => void handleMetaSubmit(d.id)}
-              onRequestDelete={() => {
-                setConfirmCmd(null);
-                setMenuOpenId(null); setConfirmDeleteId(d.id);
-              }}
-              onRequestCommand={(action) => {
-                setConfirmDeleteId(null);
-                setMenuOpenId(null); setConfirmCmd({ id: d.id, action });
-              }}
-              onSendCommand={(action) => void handleSendCommand(d.id, action)}
-              onWake={() => void handleWake(d.id)}
-            />
-          ))}
-        </div>
+        [
+          { label: "computerDevices" as const, devices: sortedDevices.filter(d => !isMobileOs(d.os)) },
+          { label: "mobileDevices" as const, devices: sortedDevices.filter(d => isMobileOs(d.os)) },
+        ].filter(section => section.devices.length > 0).map(section => (
+          <section key={section.label} aria-label={tr(section.label)} className="space-y-3">
+            <h2 className="section-title">{tr(section.label)}</h2>
+            <div className="device-grid grid gap-4 items-stretch">
+              {section.devices.map((d, idx) => (
+                <DeviceCard
+                  key={d.id}
+                  device={d}
+                  index={idx}
+                  mode={mode}
+                  localDeviceId={localDeviceId}
+                  serverVersion={serverVersion}
+                  onlineCount={onlineCount}
+                  previewUrl={d.online && d.allow_remote_control ? previews[d.id] : undefined}
+                  refreshingPreview={refreshingPreviewId === d.id}
+                  menuOpen={menuOpenId === d.id}
+                  commandStatus={commandStatus[d.id]}
+                  renaming={renamingId === d.id}
+                  renameText={renameText}
+                  editingMeta={editingMetaId === d.id}
+                  metaGroup={metaGroup}
+                  metaNotes={metaNotes}
+                  waking={wakingId === d.id}
+                  wakeStatus={wakeStatus[d.id]}
+                  onRegisterEl={registerCardEl}
+                  onConnect={onConnect}
+                  favorite={Boolean(preferences[d.id]?.favorite)}
+                  onToggleFavorite={() => {
+                    setPreferences(updateDevicePreference(d.id, { favorite: !preferences[d.id]?.favorite }));
+                    setMenuOpenId(null);
+                  }}
+                  onOpenTool={onOpenTool}
+                  onRefreshPreview={(id) => void loadPreview(id, true)}
+                  onToggleMenu={() => {
+                    setConfirmDeleteId(null);
+                    setConfirmCmd(null);
+                    setMenuOpenId(menuOpenId === d.id ? null : d.id);
+                  }}
+                  onStartRename={() => {
+                    setMenuOpenId(null);
+                    setConfirmDeleteId(null);
+                    setConfirmCmd(null);
+                    setRenamingId(d.id);
+                    setRenameText(d.name);
+                  }}
+                  onRenameTextChange={setRenameText}
+                  onRenameCancel={()=>{setRenameText(d.name); setRenamingId(null)}}
+                  onRenameSubmit={() => void handleRenameSubmit(d.id)}
+                  onStartEditMeta={() => {
+                    setMenuOpenId(null);
+                    setConfirmDeleteId(null);
+                    setConfirmCmd(null);
+                    setEditingMetaId(d.id);
+                    setMetaGroup(d.group_name || "");
+                    setMetaNotes(d.notes || "");
+                  }}
+                  onMetaGroupChange={setMetaGroup}
+                  onMetaNotesChange={setMetaNotes}
+                  onMetaCancel={() => setEditingMetaId(null)}
+                  onMetaSubmit={() => void handleMetaSubmit(d.id)}
+                  onRequestDelete={() => {
+                    setConfirmCmd(null);
+                    setMenuOpenId(null); setConfirmDeleteId(d.id);
+                  }}
+                  onRequestCommand={(action) => {
+                    setConfirmDeleteId(null);
+                    setMenuOpenId(null); setConfirmCmd({ id: d.id, action });
+                  }}
+                  onSendCommand={(action) => void handleSendCommand(d.id, action)}
+                  onWake={() => void handleWake(d.id)}
+                />
+              ))}
+            </div>
+          </section>
+        ))
       )}
       <ConfirmDialog open={!!target} danger title={tr("confirmAction", action, target?.name)}
         description={confirmDeleteId?tr("removeDeviceWarning"):tr("disconnectWarning")}

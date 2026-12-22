@@ -5,6 +5,11 @@ plugins {
 }
 
 val releaseConfig = groovy.json.JsonSlurper().parse(rootProject.file("../../config/release.json")) as Map<*, *>
+val releaseHistoryAssets = layout.buildDirectory.dir("generated/releaseHistory/assets")
+val copyReleaseHistory by tasks.registering(Sync::class) {
+    from(rootProject.file("../../config/release-history.json"))
+    into(releaseHistoryAssets)
+}
 val defaultServerUrl: String = (System.getenv("XDESK_DEFAULT_SERVER_URL") ?: "").trim()
 val releaseKeystorePath: String = (System.getenv("ANDROID_KEYSTORE_PATH") ?: "").trim()
 val releaseKeystorePassword: String = (System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "").trim()
@@ -18,6 +23,7 @@ val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
 android {
     namespace = "com.xdesk.mobile"
     compileSdk = 35
+    sourceSets.getByName("main").assets.srcDir(releaseHistoryAssets)
 
     defaultConfig {
         applicationId = "com.xdesk.mobile"
@@ -75,6 +81,8 @@ android {
         }
     }
 }
+
+tasks.named("preBuild") { dependsOn(copyReleaseHistory) }
 
 dependencies {
     testImplementation("junit:junit:4.13.2")

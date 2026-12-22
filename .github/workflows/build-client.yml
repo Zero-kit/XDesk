@@ -293,6 +293,23 @@ jobs:
           XDESK_SERVER_URL: ${{ inputs.server_url || env.DEFAULT_DESKTOP_URL }}
         run: npx --yes @tauri-apps/cli@2 build --config src-tauri/tauri.ci.conf.json
 
+      - name: Verify Windows NSIS and MSI installers
+        if: matrix.target == 'windows'
+        shell: bash
+        run: |
+          shopt -s nullglob
+          nsis=(client/src-tauri/target/release/bundle/nsis/*.exe)
+          msi=(client/src-tauri/target/release/bundle/msi/*.msi)
+          if (( ${#nsis[@]} == 0 )); then
+            echo "::error::Expected at least one NSIS installer under bundle/nsis/"
+            exit 1
+          fi
+          if (( ${#msi[@]} == 0 )); then
+            echo "::error::Expected at least one MSI installer under bundle/msi/"
+            exit 1
+          fi
+          echo "Found Windows installers: ${nsis[*]} ${msi[*]}"
+
       - name: Verify macOS application signature
         if: matrix.target == 'macos'
         shell: bash

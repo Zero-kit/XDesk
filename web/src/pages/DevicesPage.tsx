@@ -2,8 +2,8 @@ import { devicePreferences, devicePreferencesEvent, updateDevicePreference } fro
 import type { HeadlessMode } from "../lib/toolWindow";
 import { isMobileOs } from "../lib/deviceOs";
 import { tr } from "../i18n/index.ts";
-import { useEffect, useMemo, useState } from "react";
-import { Download, Monitor } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Download, Monitor, Search, X } from "lucide-react";
 import { ApiError, deleteDevice, Device, sendDeviceCommand, updateDevice, wakeDevice } from "../lib/api";
 import { ClientMode } from "../lib/platform";
 import { compareSemver } from "../lib/updater";
@@ -14,6 +14,8 @@ import { DeviceCard } from "../components/devices/DeviceCard";
 interface DevicesPageProps {
   mode: ClientMode;
   devices: Device[];
+  loading?: boolean;
+  loadFailed?: boolean;
   localDeviceId: string;
   serverVersion?: string;
   onRefresh: () => Promise<void>;
@@ -24,6 +26,8 @@ interface DevicesPageProps {
 export function DevicesPage({
   mode,
   devices,
+  loading = false,
+  loadFailed = false,
   localDeviceId,
   serverVersion,
   onRefresh,
@@ -58,6 +62,7 @@ export function DevicesPage({
 
   const [onlineOnly, setOnlineOnly] = useState(false);
   const [query, setQuery] = useState("");
+  const searchInput = useRef<HTMLInputElement>(null);
   const [preferences, setPreferences] = useState(devicePreferences);
   useEffect(() => {
     const update = () => setPreferences(devicePreferences());
@@ -236,14 +241,24 @@ export function DevicesPage({
       {devices.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-light-muted-text dark:text-dark-muted-text">
           <div className="flex flex-wrap items-center gap-2">
-            <Input value={query} onChange={event => setQuery(event.target.value)} type="search"
-              aria-label={tr("searchDevices")} placeholder={tr("searchDevices")} className="h-8 w-44" />
+            <div className="relative w-44 max-w-full">
+              <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" />
+              <Input ref={searchInput} value={query} onChange={event => setQuery(event.target.value)} type="search"
+                aria-label={tr("searchDevices")} placeholder={tr("searchDevices")}
+                className="h-8 pl-8 pr-8 [&::-webkit-search-cancel-button]:hidden" />
+              {query && (
+                <Button variant="ghost" size="xs" className="absolute inset-y-0 right-0 h-8 w-8 px-0"
+                  aria-label={tr("clearDeviceSearch")} data-tip={tr("clearDeviceSearch")} onClick={() => { setQuery(""); searchInput.current?.focus(); }}>
+                  <X className="size-3.5" />
+                </Button>
+              )}
+            </div>
             <span className="tabular-nums">{tr("deviceCounts", devices.length, onlineCount)}</span>
             <button
               type="button"
               aria-pressed={onlineOnly}
               onClick={() => setOnlineOnly((v) => !v)}
-              className="rounded-full border border-light-border dark:border-dark-border px-2 py-0.5 text-[11px] hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle aria-pressed:bg-online/10 aria-pressed:text-emerald-text dark:aria-pressed:text-online"
+              className="h-7 rounded-md border border-light-border dark:border-dark-border px-2.5 text-xs hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle aria-pressed:bg-online/10 aria-pressed:text-emerald-text dark:aria-pressed:text-online"
             >
               {tr("onlineOnly")}
             </button>
@@ -251,8 +266,9 @@ export function DevicesPage({
               <div className="flex flex-wrap items-center gap-1 ml-2">
                 <button
                   type="button"
+                  aria-pressed={activeGroup === null}
                   onClick={() => setSelectedGroup(null)}
-                  className={`px-2 py-0.5 rounded-full text-[11px] border ${
+                  className={`h-7 px-2.5 rounded-md text-xs border ${
                     activeGroup === null
                       ? "bg-light-on-surface dark:bg-dark-on-surface text-light-surface dark:text-dark-surface border-transparent"
                       : "border-light-border dark:border-dark-border hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
@@ -264,8 +280,9 @@ export function DevicesPage({
                   <button
                     key={g}
                     type="button"
+                    aria-pressed={activeGroup === g}
                     onClick={() => setSelectedGroup(g)}
-                    className={`px-2 py-0.5 rounded-full text-[11px] border ${
+                    className={`h-7 px-2.5 rounded-md text-xs border ${
                       activeGroup === g
                         ? "bg-light-on-surface dark:bg-dark-on-surface text-light-surface dark:text-dark-surface border-transparent"
                         : "border-light-border dark:border-dark-border hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
@@ -291,16 +308,40 @@ export function DevicesPage({
         </div>
       )}
 
-      {devices.length === 0 ? (
+      {loading && devices.length === 0 ? (
+        <div role="status" className="device-grid grid gap-4">
+          <span className="sr-only">{tr("loadingDevices")}</span>
+          {[0, 1, 2].map(index => (
+            <div key={index} aria-hidden="true" className="flex flex-col gap-3 rounded-lg border border-light-border bg-light-surface p-3.5 dark:border-dark-border dark:bg-dark-surface motion-safe:animate-pulse">
+              <div className="h-32 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle" />
+              <div className="h-9 w-3/5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle" />
+              <div className="mt-3 h-9 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle" />
+            </div>
+          ))}
+        </div>
+      ) : devices.length === 0 ? (
         <div className="rounded-lg bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border p-12 text-center flex flex-col items-center gap-3">
           <Monitor className="w-8 h-8 text-light-muted-text dark:text-dark-muted-text" />
-          <div className="section-title">{tr("noRegisteredDevices")}</div>
-          <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text max-w-md">
-            {tr("noDevicesHelp")}
-          </p>
+          <div className="section-title" role="status">{tr(loadFailed ? "couldNotLoadDevices" : "noRegisteredDevices")}</div>
+          {loadFailed ? (
+            <Button variant="secondary" size="sm" onClick={() => void onRefresh()}>{tr("retry")}</Button>
+          ) : (
+            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text max-w-md">
+              {tr("noDevicesHelp")}
+            </p>
+          )}
         </div>
       ) : sortedDevices.length === 0 ? (
-        <p role="status" className="secondary-text text-center py-10">{tr("noMatchingDevices")}</p>
+        <div className="flex flex-col items-center gap-3 py-10 text-center">
+          <Search aria-hidden="true" className="size-7 text-light-muted-text dark:text-dark-muted-text" />
+          <p role="status" className="secondary-text">{tr("noMatchingDevices")}</p>
+          <Button variant="secondary" size="sm" onClick={() => {
+            setQuery("");
+            setOnlineOnly(false);
+            setSelectedGroup(null);
+            searchInput.current?.focus();
+          }}>{tr("clearDeviceFilters")}</Button>
+        </div>
       ) : (
         <div className="device-grid grid gap-4 items-stretch">
           {sortedDevices.map((d, idx) => (

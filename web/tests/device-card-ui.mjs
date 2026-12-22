@@ -1,0 +1,110 @@
+// Run after npm run build with the Playwright setup used by i18n-layout.mjs.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { readdirSync, readFileSync } from "node:fs";
+import { build } from "esbuild";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const assets = "../server/internal/webui/dist/assets/";
+const css = readFileSync(assets + readdirSync(assets).find(name => /^index-.*\.css$/.test(name)), "utf8");
+const fixture = await build({
+  bundle: true, write: false, jsx: "automatic",
+  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
+  stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
+    import { useState } from "react";
+    import { DevicesPage } from "./src/pages/DevicesPage";
+    import { createRoot } from "react-dom/client";
+    import { StreamOverlayContext } from "./src/components/ui";
+    import { TransferTray } from "./src/components/TransferTray";
+    import { setLanguage } from "./src/i18n";
+    setLanguage(document.body.dataset.language);
+    const queue = {
+      tasks: [{ id: "file", name: "test.txt", source: {path: "/test.txt"}, state: "completed" }],
+      limit: 0, finished: () => true, setRate() {},
+    };
+    const device = {
+      id: "remote", name: "ONEXPLAYER Test Workstation", os: "windows",
+      gpu: "AMD Radeon", version: "0.6.0", codecs: "h264", group_name: "Work",
+      online: true, allow_remote_control: true,
+    };
+    function Fixture() {
+      const [loading, setLoading] = useState(true);
+      window.finishDeviceLoad = () => setLoading(false);
+      return <>
+        <main className="w-full max-w-sm">
+          <DevicesPage loading={loading} devices={loading ? [] : [device]} mode="desktop" onConnect={(_, viewOnly) => {
+            document.body.dataset.connection = viewOnly ? "view" : "control";
+          }} />
+        </main>
+        <StreamOverlayContext.Provider value={true}>
+          <TransferTray queue={queue} />
+        </StreamOverlayContext.Provider>
+      </>;
+    }
+    createRoot(document.querySelector("#root")).render(<Fixture />);
+  ` },
+});
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+try {
+  const page = await browser.newPage({ viewport: { width: 360, height: 760 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(4000);
+  for (const [lang, descriptions] of [
+    ["en-US", [/Use the keyboard/, /Follow the remote cursor/]],
+    ["zh-CN", [/可操作键鼠与剪贴板/, /跟随远端光标/]],
+  ]) {
+    await page.setContent(`<!doctype html><html lang="${lang}"><style>${css}</style><body class="p-3" data-language="${lang}"><div id="root"></div></body></html>`);
+    await page.addScriptTag({ content: fixture.outputFiles[0].text });
+    const english = lang === "en-US";
+    await page.getByRole("status").getByText(english ? "Loading devices" : "正在加载设备").waitFor({ state: "attached" });
+    assert.equal(await page.locator("article").count(), 0);
+    await page.evaluate(() => window.finishDeviceLoad());
+    const article = page.locator("article");
+    await article.waitFor();
+    const search = page.getByRole("searchbox");
+    await search.fill("unmatched device");
+    await page.getByRole("status").getByText(english ? "No matching devices" : "未找到匹配设备").waitFor();
+    await page.getByRole("button", { name: english ? "Clear filters" : "清空筛选" }).click();
+    assert.equal(await search.inputValue(), "");
+    await search.fill("ONEX");
+    await page.getByRole("button", { name: english ? "Clear search" : "清空搜索" }).click();
+    assert.equal(await search.inputValue(), "");
+
+    const trigger = article.locator(".device-connect-menu");
+    const primary = trigger.locator("xpath=preceding-sibling::button");
+    const menu = page.getByRole("menu");
+    const items = menu.getByRole("menuitem");
+    const version = article.locator(".device-heading").getByText("v0.6.0");
+    await version.waitFor();
+    assert.ok(await version.evaluate(el => el.parentElement.previousElementSibling.querySelector("h2") !== null));
+    await trigger.click();
+    await items.first().waitFor();
+    await page.evaluate(() => Promise.all(document.getAnimations().map(a => a.finished)));
+    const [anchor, panel] = await Promise.all([primary.boundingBox(), menu.boundingBox()]);
+    assert.ok(Math.abs(anchor.x - panel.x) <= 1);
+    assert.ok(panel.width >= 220 && panel.x + panel.width <= 360);
+    for (const [index, description] of descriptions.entries()) {
+      assert.match(await items.nth(index).textContent(), description);
+      assert.equal(await items.nth(index).locator("svg").count(), 1);
+    }
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    assert.ok(await trigger.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Enter");
+    await items.first().waitFor();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    assert.equal(await page.locator("body").getAttribute("data-connection"), "view");
+    await primary.click();
+    assert.equal(await page.locator("body").getAttribute("data-connection"), "control");
+    const tray = page.locator("aside");
+    assert.ok(await tray.evaluate(el => Boolean(el.closest(".dark"))));
+    assert.match(await tray.evaluate(el => getComputedStyle(el).backgroundColor), /9, 9, 11/);
+    await tray.getByRole("combobox").click();
+    assert.ok(await page.getByRole("listbox").evaluate(el => Boolean(el.closest(".dark"))));
+    await page.keyboard.press("Escape");
+    await page.goto("about:blank");
+  }
+  console.log("Passed device skeletons, filter clearing, connection menu keyboard navigation and dark stream transfers.");
+} finally {
+  await browser.close();
+}

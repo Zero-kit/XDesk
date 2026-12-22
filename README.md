@@ -294,10 +294,12 @@ python3 scripts/check-i18n.py
 
 ### GitHub Actions 自动打包
 
-以下工作流支持手动构建和推送 `v*` 标签触发。发布前会校验共享配置及版本标签。
+日常改动推到 `dev`，由 GitHub CI 和 Android 正式签名构建验证。通过后为准备发版的提交推送与共享配置一致的 `v*` 标签。正式发布后将 `main` 快进到该发行提交。标签流水线将安装包、服务端二进制及校验文件上传到 GitHub Release 草稿，验齐后发布。带预发布后缀的标签发布为预览版。
+
+桌面和 Android 均可在账号页的「更新渠道」设置中切换稳定版和预览版。稳定版只跟踪 GitHub 的正式发布，预览版也可接收更新的预发布版本。更新器按版本顺序升级，Android 还会检查已发布的构建号。
 
 - **服务端**（[.github/workflows/release-server.yml](.github/workflows/release-server.yml)）构建多架构 Docker 镜像，以及 Linux（amd64、arm64）、macOS（arm64）和 Windows（amd64）服务端程序。
-- **Android**（[.github/workflows/build-android.yml](.github/workflows/build-android.yml)）通过 gomobile 生成双架构 `xdeskcore.aar`，再用 Gradle 打包。配置签名密钥后生成 Release APK，否则生成调试 APK。需要覆盖安装时请保持签名一致。
+- **Android**（[.github/workflows/build-android.yml](.github/workflows/build-android.yml)）通过 gomobile 生成双架构 `xdeskcore.aar`，再用 Gradle 打包。`dev` 和版本标签需要正式签名，手动构建可在签名密钥缺失时生成调试 APK。需要覆盖安装时请保持签名一致。
 - **三端桌面客户端**（[.github/workflows/build-client.yml](.github/workflows/build-client.yml)）构建 Windows（`.exe`/`.msi`，内置 `xdesk-host.exe`、`xdesk-viewer.exe` 与 LGPL `ffmpeg.exe`）、macOS（`.dmg`）与 Linux（`.deb`/`.AppImage`，内置 `xdesk-host` 与 `xdesk-viewer`）安装包，推送版本标签时上传至 GitHub Release。
 
 ---

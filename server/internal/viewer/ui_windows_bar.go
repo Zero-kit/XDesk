@@ -181,15 +181,25 @@ func winResizeBorderY(hwnd uintptr) int32 {
 	return winMetricDPI(33, dpi) + winMetricDPI(92, dpi)
 }
 
-func enableWinDarkMenus() {
+var winMenuThemeMode uintptr
+
+func setWinMenuTheme(dark bool) {
+	mode := uintptr(3) // ForceLight
+	if dark {
+		mode = 2 // ForceDark
+	}
+	if winMenuThemeMode == mode {
+		return
+	}
+	winMenuThemeMode = mode
 	// uxtheme.dll undocumented ordinals on Win10 1903+ / Win11:
-	// #135 SetPreferredAppMode(ForceDark=2), #136 FlushMenuThemes()
-	if uxthemeDLL.Load() != nil {
+	// #135 SetPreferredAppMode, #136 FlushMenuThemes()
+	if windows.RtlGetVersion().BuildNumber < 18362 || uxthemeDLL.Load() != nil {
 		return
 	}
 	if h := uxthemeDLL.Handle(); h != 0 {
 		if p135, err := windows.GetProcAddressByOrdinal(windows.Handle(h), 135); err == nil && p135 != 0 {
-			_, _, _ = syscall.SyscallN(p135, 2)
+			_, _, _ = syscall.SyscallN(p135, mode)
 		}
 		if p136, err := windows.GetProcAddressByOrdinal(windows.Handle(h), 136); err == nil && p136 != 0 {
 			_, _, _ = syscall.SyscallN(p136)
@@ -202,9 +212,7 @@ func enableWinDarkTitleBar(hwnd uintptr) {
 		return
 	}
 	pal := curWinPalette()
-	if pal.Dark {
-		enableWinDarkMenus()
-	}
+	setWinMenuTheme(pal.Dark)
 	if procDwmSetWindowAttribute.Find() == nil {
 		dark := int32(0)
 		if pal.Dark {
@@ -516,7 +524,25 @@ func paintWinToolbar(hwnd uintptr) {
 		} else {
 			procSelectObject.Call(memDC, fontReg)
 		}
-		drawWinText(memDC, label, rc, fg, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+		if id == barHitShortcut {
+			const flags = dtSingleLine | dtVCenter | dtCenter | dtNoPrefix
+			textW := measureWinText(memDC, label)
+			iconW, gap := sc(6), sc(5)
+			left := rc.Left + (bw-textW-gap-iconW)/2
+			textRect := winRect{Left: left, Top: rc.Top, Right: left + textW, Bottom: rc.Bottom}
+			drawWinText(memDC, label, textRect, fg, flags)
+			x := textRect.Right + gap
+			y := rc.Top + (pillH-sc(4))/2
+			pen, _, _ := procCreatePen.Call(0, uintptr(sc(1)), fg)
+			old, _, _ := procSelectObject.Call(memDC, pen)
+			procMoveToEx.Call(memDC, uintptr(x), uintptr(y), 0)
+			procLineTo.Call(memDC, uintptr(x+iconW/2), uintptr(y+sc(4)))
+			procLineTo.Call(memDC, uintptr(x+iconW+1), uintptr(y-1))
+			procSelectObject.Call(memDC, old)
+			procDeleteObject.Call(pen)
+		} else {
+			drawWinText(memDC, label, rc, fg, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+		}
 		items = append(items, barItem{id: id, rect: rc})
 		rx -= sc(6)
 	}
@@ -528,31 +554,31 @@ func paintWinToolbar(hwnd uintptr) {
 		addRightBtn(barHitFullscreen, Localized("全屏", "Full"), sc(46), cPillBg, cPillHover, cPillBorder, cTextMain, false)
 	}
 	if audioOn {
-		addRightBtn(barHitAudio, Localized("声音", "Audio"), sc(48), cGreenBg, cGreenBg, cGreenBd, cGreen, true)
+		addRightBtn(barHitAudio, Localized("声音", "Audio"), sc(48), cGreenBg, pal.GreenHover, cGreenBd, cGreen, true)
 	} else {
 		addRightBtn(barHitAudio, Localized("声音", "Audio"), sc(48), cPillBg, cPillHover, cPillBorder, cTextMuted, false)
 	}
 	if session != nil && session.ViewOnly() {
-		addRightBtn(barHitResumeControl, Localized("仅观看", "View only"), sc(78), cGreenBg, cGreenBg, cGreenBd, cGreen, true)
+		addRightBtn(barHitResumeControl, Localized("仅观看", "View only"), sc(78), cGreenBg, pal.GreenHover, cGreenBd, cGreen, true)
 		items[len(items)-1].tip = Localized("仅观看 · 点此恢复控制", "View only · Click to resume control")
 	} else {
 		addRightBtn(barHitClip, Localized("文件", "Files"), sc(48), cPillBg, cPillHover, cPillBorder, cTextMain, false)
 	}
-	toolsLabel, toolsWidth := Localized("操作 ▾", "Tools ▾"), sc(60)
+	toolsLabel, toolsWidth := Localized("操作", "Tools"), sc(60)
 	var inputHints []string
 	if keysCaptured {
-		toolsLabel, toolsWidth = Localized("键盘 ▾", "Keys ▾"), sc(62)
+		toolsLabel, toolsWidth = Localized("键盘", "Keys"), sc(62)
 		inputHints = append(inputHints, Localized("系统键已拦截 · Ctrl+Alt+K 关闭", "System keys captured · Ctrl+Alt+K to release"))
 	}
 	if pointerLocked {
-		toolsLabel, toolsWidth = Localized("鼠标 ▾", "Pointer ▾"), sc(76)
+		toolsLabel, toolsWidth = Localized("鼠标", "Pointer"), sc(76)
 		inputHints = append(inputHints, Localized("鼠标已锁定 · Ctrl+Alt+L 解锁", "Pointer locked · Ctrl+Alt+L to unlock"))
 	}
 	if keysCaptured && pointerLocked {
-		toolsLabel, toolsWidth = Localized("键鼠 ▾", "Keys + pointer ▾"), sc(112)
+		toolsLabel, toolsWidth = Localized("键鼠", "Keys + pointer"), sc(112)
 	}
 	if len(inputHints) != 0 {
-		addRightBtn(barHitShortcut, toolsLabel, toolsWidth, cGreenBg, cGreenBg, cGreenBd, cGreen, true)
+		addRightBtn(barHitShortcut, toolsLabel, toolsWidth, cGreenBg, pal.GreenHover, cGreenBd, cGreen, true)
 		items[len(items)-1].tip = strings.Join(inputHints, "\n")
 	} else {
 		addRightBtn(barHitShortcut, toolsLabel, toolsWidth, cPillBg, cPillHover, cPillBorder, cTextMain, false)

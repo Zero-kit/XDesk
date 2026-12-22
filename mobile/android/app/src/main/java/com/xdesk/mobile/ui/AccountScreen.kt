@@ -1,5 +1,8 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincButtonVariant
+import com.xdesk.mobile.ui.components.ZincIconButton
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.widget.Toast
@@ -20,7 +23,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -35,6 +37,7 @@ import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.share.ScreenShareState
 import com.xdesk.mobile.ui.components.ZincDialog
 import com.xdesk.mobile.ui.components.ZincInput
+import com.xdesk.mobile.ui.components.ZincOptionRow
 import com.xdesk.mobile.ui.components.ZincSwitch
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
@@ -235,9 +238,9 @@ fun AccountScreen(
                 }
                 Spacer(Modifier.width(8.dp))
                 if (shareState.sharing) {
-                    Button(
+                    ZincButton(
                         onClick = onStopScreenShare,
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.danger, contentColor = Color.White),
+                        variant = ZincButtonVariant.Danger,
                         shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
@@ -246,7 +249,7 @@ fun AccountScreen(
                         Text(msgText(R.string.stop), fontSize = 12.sp)
                     }
                 } else {
-                    Button(
+                    ZincButton(
                         onClick = onStartScreenShare,
                         shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -355,7 +358,7 @@ fun AccountScreen(
                 if (adminErr.isNotEmpty()) {
                     Text(adminErr, color = colors.danger, fontSize = 11.sp)
                 }
-                Button(
+                ZincButton(
                     enabled = !adminSaving,
                     onClick = {
                         adminSaving = true
@@ -393,7 +396,8 @@ fun AccountScreen(
             ) {
                 Text(msgText(R.string.account_security_sessions), modifier = Modifier.weight(1f).padding(end = 8.dp), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
+                    ZincButton(
+                        variant = ZincButtonVariant.Outline,
                         onClick = { pwdDialogOpen = true },
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, colors.border),
@@ -403,7 +407,7 @@ fun AccountScreen(
                         Spacer(Modifier.width(4.dp))
                         Text(msgText(R.string.change_password_label), color = colors.text, fontSize = 12.sp)
                     }
-                    IconButton(onClick = { if (!loadingSessions) loadSessions() }, modifier = Modifier.size(32.dp)) {
+                    ZincIconButton(onClick = { if (!loadingSessions) loadSessions() }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.Refresh, contentDescription = msgText(R.string.refresh_sessions), tint = colors.muted, modifier = Modifier.size(16.dp))
                     }
                 }
@@ -475,7 +479,8 @@ fun AccountScreen(
                                     Text(timeMeta, color = colors.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                                 }
                                 if (!isCur) {
-                                    TextButton(
+                                    ZincButton(
+                                        variant = ZincButtonVariant.Text,
                                         onClick = {
                                             scope.launch {
                                                 api.revokeSession(session, s.id)
@@ -501,7 +506,8 @@ fun AccountScreen(
         }
 
         // Logout button
-        OutlinedButton(
+        ZincButton(
+            variant = ZincButtonVariant.Outline,
             onClick = onLogout,
             modifier = Modifier.fillMaxWidth().height(44.dp),
             shape = RoundedCornerShape(8.dp),
@@ -589,45 +595,6 @@ private fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 private fun PrefLabel(text: String) {
     Text(text, color = XDeskColors.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-}
-
-@Composable
-private fun ZincOptionRow(
-    options: List<Pair<String, String>>,
-    selected: String,
-    onSelect: (String) -> Unit,
-) {
-    val colors = XDeskColors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.surfaceSubtle, RoundedCornerShape(8.dp))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        options.forEach { (value, label) ->
-            val active = value == selected
-            Surface(
-                onClick = { onSelect(value) },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(6.dp),
-                color = if (active) colors.surface else Color.Transparent,
-                border = if (active) BorderStroke(1.dp, colors.border) else null,
-            ) {
-                Box(
-                    modifier = Modifier.padding(vertical = 7.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        label,
-                        color = if (active) colors.text else colors.muted,
-                        fontSize = 12.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    )
-                }
-            }
-        }
-    }
 }
 
 @Composable

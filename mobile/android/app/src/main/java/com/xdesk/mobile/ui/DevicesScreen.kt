@@ -1,5 +1,8 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincButtonVariant
+import com.xdesk.mobile.ui.components.ZincIconButton
 import com.xdesk.mobile.data.compareSemver
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
@@ -37,9 +40,12 @@ import com.xdesk.mobile.data.HealthInfo
 import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.share.ScreenShareState
 import com.xdesk.mobile.ui.components.ZincDialog
+import com.xdesk.mobile.ui.components.ZincPullToRefresh
 import com.xdesk.mobile.ui.components.ZincInput
 import com.xdesk.mobile.ui.theme.XDeskColors
 import com.xdesk.mobile.ui.theme.staggeredCardEnter
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -61,8 +67,10 @@ fun DevicesScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var devices by remember { mutableStateOf<List<DeviceItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    var devices by remember(session.token) { mutableStateOf<List<DeviceItem>>(emptyList()) }
+    var loading by remember(session.token) { mutableStateOf(true) }
+    var loaded by remember(session.token) { mutableStateOf(false) }
+    var loadJob by remember(session.token) { mutableStateOf<Job?>(null) }
     var errorMsg by remember { mutableStateOf("") }
     var activeGroup by remember { mutableStateOf("ALL") }
     var searchQuery by remember { mutableStateOf("") }
@@ -76,10 +84,13 @@ fun DevicesScreen(
     var confirmAction by remember { mutableStateOf<Pair<DeviceItem, String>?>(null) } // "reboot" | "shutdown" | "delete"
 
     fun refresh() {
+        loadJob?.cancel()
         loading = true
         errorMsg = ""
-        scope.launch {
-            api.listDevices(session)
+        loadJob = scope.launch {
+            val result = api.listDevices(session)
+            ensureActive()
+            result
                 .onSuccess { devices = it }
                 .onFailure {
                     if (it is SecurityException) {
@@ -89,6 +100,7 @@ fun DevicesScreen(
                     }
                 }
             loading = false
+            loaded = true
         }
     }
 
@@ -246,7 +258,8 @@ fun DevicesScreen(
                             fontWeight = FontWeight.Medium,
                         )
                     }
-                    TextButton(
+                    ZincButton(
+                        variant = ZincButtonVariant.Text,
                         onClick = onStopScreenShare,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     ) {
@@ -322,7 +335,7 @@ fun DevicesScreen(
             height = 38.dp,
             trailing = if (searchQuery.isNotEmpty()) {
                 {
-                    IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(24.dp)) {
+                    ZincIconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(24.dp)) {
                         Icon(Icons.Default.Close, contentDescription = msgText(R.string.clear), tint = colors.muted, modifier = Modifier.size(14.dp))
                     }
                 }
@@ -365,63 +378,77 @@ fun DevicesScreen(
             Text(errorMsg, color = colors.danger, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
         }
 
-        if (loading && devices.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = colors.online, strokeWidth = 2.5.dp)
-            }
-        } else if (filteredDevices.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Default.Computer, contentDescription = null, tint = colors.muted, modifier = Modifier.size(32.dp))
-                    Text(msgText(R.string.no_matching_devices), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text(msgText(R.string.no_devices_hint), color = colors.muted, fontSize = 12.sp)
-                }
-            }
-        } else {
+        ZincPullToRefresh(
+            isRefreshing = loading && loaded,
+            onRefresh = { if (!loading) refresh() },
+            modifier = Modifier.fillMaxSize(),
+        ) {
             LazyColumn(
+                modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
-                itemsIndexed(filteredDevices, key = { _, it -> it.id }) { idx, dev ->
-                    Box(modifier = Modifier.staggeredCardEnter(idx)) {
-                        ZincDeviceCard(
-                            session = session,
-                            api = api,
-                            device = dev,
-                            isSelf = dev.id == localDeviceId,
-                            serverVersion = health?.version.orEmpty(),
-                            onlineCount = onlineCount,
-                            shareState = shareState,
-                            onConnect = { onConnect(dev, false) },
-                            onViewOnly = { onConnect(dev, true) },
-                            onStartScreenShare = onStartScreenShare,
-                            onStopScreenShare = onStopScreenShare,
-                            onRename = {
-                                renameTarget = dev
-                                renameText = dev.name
-                            },
-                            onEditMeta = {
-                                metaTarget = dev
-                                metaGroup = dev.groupName
-                                metaNotes = dev.notes
-                            },
-                            onRemoteUpdate = {
-                                scope.launch {
-                                    api.sendDeviceCommand(session, dev.id, "update")
-                                        .onSuccess { Toast.makeText(context, msgText(R.string.remote_update_requested), Toast.LENGTH_SHORT).show() }
-                                        .onFailure { Toast.makeText(context, it.message ?: msgText(R.string.command_failed), Toast.LENGTH_SHORT).show() }
+                if (!loaded && devices.isEmpty()) {
+                    items(3) { DeviceCardSkeleton(announceLoading = it == 0) }
+                } else if (filteredDevices.isEmpty()) {
+                    item {
+                        Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(if (devices.isEmpty()) Icons.Default.Computer else Icons.Default.Search, contentDescription = null, tint = colors.muted, modifier = Modifier.size(32.dp))
+                                Text(msgText(R.string.no_matching_devices), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                if (devices.isEmpty()) {
+                                    Text(msgText(R.string.no_devices_hint), color = colors.muted, fontSize = 12.sp)
+                                } else {
+                                    ZincButton(
+                                        variant = ZincButtonVariant.Outline,
+                                        onClick = { activeGroup = "ALL"; searchQuery = "" },
+                                    ) { Text(msgText(R.string.clear_device_filters), fontSize = 12.sp) }
                                 }
-                            },
-                            onRequestPower = { action -> confirmAction = dev to action },
-                            onRequestDelete = { confirmAction = dev to "delete" },
-                            onWake = {
-                                scope.launch {
-                                    api.wakeDevice(session, dev.id)
-                                        .onSuccess { Toast.makeText(context, msgText(R.string.wake_on_lan_packet_sent), Toast.LENGTH_SHORT).show() }
-                                        .onFailure { Toast.makeText(context, it.message ?: msgText(R.string.wake_failed), Toast.LENGTH_SHORT).show() }
-                                }
-                            },
-                        )
+                            }
+                        }
+                    }
+                } else {
+                    itemsIndexed(filteredDevices, key = { _, it -> it.id }) { idx, dev ->
+                        Box(modifier = Modifier.staggeredCardEnter(idx)) {
+                            ZincDeviceCard(
+                                session = session,
+                                api = api,
+                                device = dev,
+                                isSelf = dev.id == localDeviceId,
+                                serverVersion = health?.version.orEmpty(),
+                                onlineCount = onlineCount,
+                                shareState = shareState,
+                                onConnect = { onConnect(dev, false) },
+                                onViewOnly = { onConnect(dev, true) },
+                                onStartScreenShare = onStartScreenShare,
+                                onStopScreenShare = onStopScreenShare,
+                                onRename = {
+                                    renameTarget = dev
+                                    renameText = dev.name
+                                },
+                                onEditMeta = {
+                                    metaTarget = dev
+                                    metaGroup = dev.groupName
+                                    metaNotes = dev.notes
+                                },
+                                onRemoteUpdate = {
+                                    scope.launch {
+                                        api.sendDeviceCommand(session, dev.id, "update")
+                                            .onSuccess { Toast.makeText(context, msgText(R.string.remote_update_requested), Toast.LENGTH_SHORT).show() }
+                                            .onFailure { Toast.makeText(context, it.message ?: msgText(R.string.command_failed), Toast.LENGTH_SHORT).show() }
+                                    }
+                                },
+                                onRequestPower = { action -> confirmAction = dev to action },
+                                onRequestDelete = { confirmAction = dev to "delete" },
+                                onWake = {
+                                    scope.launch {
+                                        api.wakeDevice(session, dev.id)
+                                            .onSuccess { Toast.makeText(context, msgText(R.string.wake_on_lan_packet_sent), Toast.LENGTH_SHORT).show() }
+                                            .onFailure { Toast.makeText(context, it.message ?: msgText(R.string.wake_failed), Toast.LENGTH_SHORT).show() }
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }

@@ -10,7 +10,10 @@ extern "C" {
 void xdesk_linux_set_icon(const uint8_t *rgba, int w, int h);
 void xdesk_linux_set_initial_window(int x, int y, int w, int h, int has_pos, int maximized);
 void xdesk_linux_set_metrics_rgba(const uint8_t *rgba, int w, int h);
-void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode, const char *tools_hint, const char *controls_hint, int view_only, const char *view_label);
+#define XD_VIEW_W 34
+#define XD_VIEW_H 26
+
+void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode, const char *tools_hint, const char *controls_hint, int view_only, const char *view_label, const char *enable_view_hint, const char *resume_hint, const uint8_t *view_pixels);
 void xdesk_linux_enqueue_frame(const uint8_t *data, int len, int is_hevc);
 void xdesk_linux_pcm(const int16_t *samples, int frames);
 void xdesk_linux_set_status(const char *status_text, const char *stats_text);

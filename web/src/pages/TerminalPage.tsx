@@ -10,8 +10,6 @@ import { isApplePlatform } from "../lib/platform";
 import { openToolWindow } from "../lib/toolWindow";
 import type { HeadlessPageProps } from "./headlessTypes";
 
-const tabAction =
-  "text-zinc-400 dark:text-zinc-400 hover:bg-zinc-800 dark:hover:bg-zinc-800 hover:text-zinc-100 dark:hover:text-zinc-100";
 const TerminalPanel = lazy(() => import("../components/headless/TerminalPanel"));
 
 interface Tab {
@@ -234,7 +232,7 @@ export function TerminalPage(props: HeadlessPageProps) {
                 <Button
                   size="xs"
                   variant="ghost"
-                  className={`${tabAction} p-1 h-6`}
+                  className="h-6 rounded-md p-1"
                   data-tip={tr("closeTerminalTab")}
                   data-tip-kbd={active === id ? mod + "W" : undefined}
                   aria-label={tr("closeTerminalTab") + " " + label}
@@ -249,7 +247,7 @@ export function TerminalPage(props: HeadlessPageProps) {
         <Button
           size="xs"
           variant="ghost"
-          className={`${tabAction} px-1.5`}
+          className="rounded-md px-1.5"
           aria-label={tr("newTerminalTab")}
           data-tip={tr("newTerminalTab")}
           data-tip-kbd={mod + "T"}
@@ -260,7 +258,7 @@ export function TerminalPage(props: HeadlessPageProps) {
         <Button
           size="xs"
           variant="ghost"
-          className={`${tabAction} px-1.5 ml-auto`}
+          className="ml-auto rounded-md px-1.5"
           aria-label={tr("newTerminalWindow")}
           data-tip={tr("newTerminalWindow")}
           data-tip-kbd={mod + "N"}

@@ -51,6 +51,8 @@ struct GitHubAsset {
 #[derive(Deserialize)]
 struct GitHubRelease {
     tag_name: String,
+    #[serde(default)]
+    draft: bool,
     html_url: Option<String>,
     #[serde(default)]
     assets: Vec<GitHubAsset>,
@@ -63,6 +65,10 @@ fn parse_github_release(body: &str) -> Result<LatestReleaseInfo, String> {
             "Could not parse release metadata: {e}"
         )
     })?;
+    Ok(release_info(rel))
+}
+
+fn release_info(rel: GitHubRelease) -> LatestReleaseInfo {
     let release_url = rel
         .html_url
         .filter(|u| !u.is_empty())
@@ -78,11 +84,11 @@ fn parse_github_release(body: &str) -> Result<LatestReleaseInfo, String> {
             build_id: None,
         })
         .collect();
-    Ok(LatestReleaseInfo {
+    LatestReleaseInfo {
         tag_name: rel.tag_name,
         release_url,
         assets,
-    })
+    }
 }
 
 #[test]
@@ -102,11 +108,42 @@ fn parses_github_release_json() {
     assert_eq!(info.assets[0].updated_at, "2026-12-22T00:00:00Z");
 }
 
-pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
+fn select_preview_release(body: &str) -> Result<LatestReleaseInfo, String> {
+    let releases: Vec<GitHubRelease> = serde_json::from_str(body).map_err(|err| err.to_string())?;
+    releases
+        .into_iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| {
+            let version = semver::Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
+            Some((version, release))
+        })
+        .max_by(|(left, _), (right, _)| left.cmp_precedence(right))
+        .map(|(_, release)| release_info(release))
+        .ok_or_else(|| localized_format!("找不到可用的发布版本", "No published release found"))
+}
+
+#[test]
+fn preview_channel_selects_by_version_and_excludes_drafts() {
+    let body = r#"[
+        {"tag_name":"v0.7.0-rc.2"},
+        {"tag_name":"nightly"},
+        {"tag_name":"v0.7.0-rc.10"},
+        {"tag_name":"v1.0.0","draft":true},
+        {"tag_name":"v0.6.9"}
+    ]"#;
+    assert_eq!(select_preview_release(body).unwrap().tag_name, "v0.7.0-rc.10");
+    assert_eq!(
+        select_preview_release(r#"[{"tag_name":"v0.7.0-rc.10"},{"tag_name":"v0.7.0"}]"#).unwrap().tag_name,
+        "v0.7.0"
+    );
+}
+
+pub fn check_latest_release(preview: bool) -> Result<LatestReleaseInfo, String> {
     update_log(&format!("check client={}", env!("CARGO_PKG_VERSION")));
-    let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
-    let body = get_text("releases/latest", &api_url, 10, 15)?;
-    let mut info = parse_github_release(&body)?;
+    let path = if preview { "releases?per_page=30" } else { "releases/latest" };
+    let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/{path}");
+    let body = get_text(path, &api_url, 10, 15)?;
+    let mut info = if preview { select_preview_release(&body)? } else { parse_github_release(&body)? };
 
     if info.tag_name.trim_start_matches('v') == env!("CARGO_PKG_VERSION") {
         let platform = if cfg!(target_os = "windows") {

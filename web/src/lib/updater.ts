@@ -67,10 +67,23 @@ function pickPlatformAsset(
   );
 }
 
+export type UpdateChannel = "stable" | "preview";
+
+const updateChannelKey = "xdesk_update_channel";
+
+export function getUpdateChannel(): UpdateChannel {
+  return typeof localStorage !== "undefined" && localStorage.getItem(updateChannelKey) === "preview"
+    ? "preview" : "stable";
+}
+
+export function setUpdateChannel(channel: UpdateChannel) {
+  localStorage.setItem(updateChannelKey, channel);
+}
+
 export async function checkForUpdates(currentVersionOverride?: string): Promise<UpdateCheckResult> {
   let rel: GitHubReleaseResponse;
   if (isTauriRuntime()) {
-    rel = await invokeTauriStrict<GitHubReleaseResponse>("check_update");
+    rel = await invokeTauriStrict<GitHubReleaseResponse>("check_update", { preview: !currentVersionOverride && getUpdateChannel() === "preview" });
   } else {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 8000);

@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"sync"
 	"unsafe"
+
+	"golang.org/x/image/vector"
 )
 
 //go:embed icon_32.png
@@ -450,7 +452,70 @@ func RunNativeUI(title string, s *Session) {
 	}
 	viewLabel := C.CString(Localized("仅观看", "View only"))
 	defer C.free(unsafe.Pointer(viewLabel))
-	C.xdesk_linux_run(cTitle, clip, audio, cMode, tools, controls, viewOnly, viewLabel)
+	enableView := C.CString(Localized("切换到仅观看 (Ctrl+Alt+V)", "Switch to view only (Ctrl+Alt+V)"))
+	defer C.free(unsafe.Pointer(enableView))
+	resumeControl := C.CString(Localized("恢复控制 (Ctrl+Alt+V)", "Resume control (Ctrl+Alt+V)"))
+	defer C.free(unsafe.Pointer(resumeControl))
+	viewPixels := linuxViewButtonPixels()
+	C.xdesk_linux_run(cTitle, clip, audio, cMode, tools, controls, viewOnly, viewLabel,
+		enableView, resumeControl, (*C.uint8_t)(unsafe.Pointer(&viewPixels[0])))
+}
+
+// Render the four mode/hover combinations once at twice the logical size.
+func linuxViewButtonPixels() []byte {
+	w, h := int(C.XD_VIEW_W)*2, int(C.XD_VIEW_H)*2
+	var pixels []byte
+	for i, fill := range []color.NRGBA{
+		{39, 39, 42, 255}, {63, 63, 70, 255},
+		{16, 56, 44, 255}, {20, 73, 55, 255},
+	} {
+		ink := color.NRGBA{244, 244, 245, 255}
+		border := color.NRGBA{82, 82, 91, 255}
+		if i >= 2 {
+			ink, border = color.NRGBA{110, 231, 183, 255}, color.NRGBA{20, 120, 88, 255}
+		}
+		img := image.NewNRGBA(image.Rect(0, 0, w, h))
+		r := vector.NewRasterizer(w, h)
+		paint := func(c color.NRGBA) {
+			r.Draw(img, img.Bounds(), image.NewUniform(c), image.Point{})
+			r.Reset(w, h)
+		}
+		pill := func(inset float32) {
+			right, bottom := float32(w)-inset, float32(h)-inset
+			cy := float32(h) / 2
+			leftCenter, rightCenter := cy, float32(w)-cy
+			r.MoveTo(leftCenter, inset)
+			r.LineTo(rightCenter, inset)
+			r.CubeTo(right+2, inset, right+2, bottom, rightCenter, bottom)
+			r.LineTo(leftCenter, bottom)
+			r.CubeTo(inset-2, bottom, inset-2, inset, leftCenter, inset)
+			r.ClosePath()
+		}
+		pill(1)
+		paint(border)
+		pill(3)
+		paint(fill)
+
+		cx, cy := float32(w)/2, float32(h)/2
+		eye := func(rx, ry float32) {
+			r.MoveTo(cx-rx, cy)
+			r.QuadTo(cx, cy-ry, cx+rx, cy)
+			r.QuadTo(cx, cy+ry, cx-rx, cy)
+			r.ClosePath()
+		}
+		eye(17, 22)
+		paint(ink)
+		eye(13, 16)
+		paint(fill)
+		const radius = 4.0
+		r.MoveTo(cx-radius, cy)
+		r.CubeTo(cx-radius, cy-5.33, cx+radius, cy-5.33, cx+radius, cy)
+		r.CubeTo(cx+radius, cy+5.33, cx-radius, cy+5.33, cx-radius, cy)
+		r.ClosePath()
+		paint(ink)
+		pixels = append(pixels, img.Pix...)
+	}
+	return pixels
 }
 
 //export xdeskLinuxSaveWindowState

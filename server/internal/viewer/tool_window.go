@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -16,24 +17,26 @@ func (s *Session) openTool(mode string) {
 	s.openDesktopWindow("/open-tool", map[string]any{"id": s.cfg.DeviceID, "name": s.cfg.DeviceName, "mode": mode, "pid": os.Getpid()})
 }
 
-func desktopWindowRequest(path string, payload map[string]any) int {
+func desktopRequest(ctx context.Context, path string, payload map[string]any) (*http.Response, error) {
 	base, token := os.Getenv("XDESK_TAURI_IPC"), os.Getenv("XDESK_TAURI_IPC_TOKEN")
-	if base == "" || token == "" {
-		return 0
-	}
 	body, _ := json.Marshal(payload)
-	req, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(string(body)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+path, strings.NewReader(string(body)))
 	if err != nil {
-		return 0
+		return nil, err
 	}
 	req.Header.Set("X-XDesk-IPC-Token", token)
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
-	if resp != nil {
-		defer resp.Body.Close()
+	return (&http.Client{Timeout: 5 * time.Second}).Do(req)
+}
+
+func desktopWindowRequest(path string, payload map[string]any) int {
+	if os.Getenv("XDESK_TAURI_IPC") == "" || os.Getenv("XDESK_TAURI_IPC_TOKEN") == "" {
+		return 0
 	}
+	resp, err := desktopRequest(context.Background(), path, payload)
 	if err != nil {
 		return 0
 	}
+	defer resp.Body.Close()
 	return resp.StatusCode
 }
 

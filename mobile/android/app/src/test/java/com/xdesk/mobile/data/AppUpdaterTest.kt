@@ -61,6 +61,15 @@ class AppUpdaterTest {
     }
 
     @Test
+    fun previewChannelSelectsLatestPublishedVersion() {
+        assertEquals(
+            "v0.7.0-rc.10",
+            newestPublishedTag(listOf("v0.7.0-rc.2" to false, "nightly" to false, "v1.0.0" to true, "v0.7.0-rc.10" to false)),
+        )
+        assertEquals("v0.7.0", newestPublishedTag(listOf("v0.7.0-rc.10" to false, "v0.7.0" to false)))
+    }
+
+    @Test
     fun restrictsApkUrlsToTheReleaseAndItsHttpsAssetHosts() {
         val release = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/download/v1/XDesk.apk"
         val cdn = "https://release-assets.githubusercontent.com/assets/XDesk.apk".toHttpUrl()

@@ -18,15 +18,19 @@ import {
 } from "lucide-react";
 import { CommandPalette } from "./CommandPalette";
 import { WindowControls } from "./ui";
+import { UpdateChannelContext } from "./account/UpdateChannelSettings";
 import { XDeskLogo } from "./XDeskLogo";
 import { Device, HealthInfo } from "../lib/api";
 import { primaryShortcut, ClientMode, getServerBaseUrl, isMacDesktop } from "../lib/platform";
 import { ThemeMode } from "../lib/theme";
 import {
   checkForUpdates,
+  getUpdateChannel,
+  setUpdateChannel,
   installSilentUpdate,
   openExternalUrl,
   subscribeUpdateProgress,
+  UpdateChannel,
   UpdateCheckResult,
   UpdateProgress,
 } from "../lib/updater";
@@ -67,6 +71,7 @@ export function AppShell({
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [channel, setChannel] = useState(getUpdateChannel);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [updateStatus, setUpdateHint] = useState<"" | "upToDate" | "checkFailed" | "installerNotReady" | "updateFailed">("");
   const updateHint = updateStatus && tr(updateStatus);
@@ -106,6 +111,14 @@ export function AppShell({
     } finally {
       setCheckingUpdate(false);
     }
+  };
+
+  const selectUpdateChannel = (next: UpdateChannel) => {
+    if (next === channel || checkingUpdate || updating) return;
+    setUpdateChannel(next);
+    setChannel(next);
+    setUpdateInfo(null);
+    void runUpdateCheck(true);
   };
 
   const handleSilentUpdate = async () => {
@@ -286,7 +299,7 @@ export function AppShell({
                     type="button"
                     onClick={() => onTabChange(item.id)}
                     aria-current={active ? "page" : undefined}
-                    className={`flex items-center gap-2.5 px-2.5 py-2 rounded text-[13px] whitespace-nowrap shrink-0 active:scale-[0.98] transition-all duration-150 ${
+                    className={`flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13px] whitespace-nowrap shrink-0 active:scale-[0.98] transition-all duration-150 ${
                       active
                         ? "font-semibold bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
                         : "font-medium text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface"
@@ -309,7 +322,7 @@ export function AppShell({
           </div>
 
           {/* Bottom Compact Status Card */}
-          <div className="hidden md:flex rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border p-2.5 flex-col gap-1.5">
+          <div className="hidden md:flex rounded-lg bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border p-2.5 flex-col gap-1.5">
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between gap-1">
                 <span className="inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-light-on-surface-subtle dark:text-dark-on-surface-subtle">
@@ -350,9 +363,21 @@ export function AppShell({
                   <ChevronRight className="ml-auto w-3.5 h-3.5" aria-hidden="true" />
                 </button>
                 <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">
-                  <span className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums">
-                    v{APP_VERSION}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums">
+                      v{APP_VERSION}
+                    </span>
+                    {channel === "preview" && (
+                      <button
+                        type="button"
+                        data-tip={tr("updateChannel")}
+                        onClick={() => onTabChange("account")}
+                        className="rounded-md border border-light-border px-1.5 text-[10px] text-light-muted-text hover:text-light-on-surface dark:border-dark-border dark:text-dark-muted-text dark:hover:text-dark-on-surface"
+                      >
+                        {tr("previewChannel")}
+                      </button>
+                    )}
+                  </div>
                   {updating ? (
                     <span className="inline-flex items-center gap-1 text-[11px] text-emerald-text dark:text-online font-medium font-mono tabular-nums">
                       <RefreshCw className="w-3 h-3 animate-spin" />
@@ -548,7 +573,13 @@ export function AppShell({
           </header>
 
           <div className="flex-1 md:overflow-y-auto">
-            <main className="p-3 sm:p-5 lg:p-6 max-w-[1200px] w-full mx-auto">{children}</main>
+            <main className="p-3 sm:p-5 lg:p-6 max-w-[1200px] w-full mx-auto">
+              <UpdateChannelContext.Provider value={mode === "desktop"
+                ? { channel, disabled: checkingUpdate || updating, select: selectUpdateChannel }
+                : null}>
+                {children}
+              </UpdateChannelContext.Provider>
+            </main>
           </div>
         </div>
       </div>

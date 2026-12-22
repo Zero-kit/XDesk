@@ -80,6 +80,8 @@ export function App() {
   const [authReady, setAuthReady] = useState(false);
   const [activeTab, setActiveTab] = useState<NavTab>("devices");
   const [devices, setDevices] = useState<Device[]>([]);
+  const [deviceListStatus, setDeviceListStatus] = useState<"loading" | "ready" | "error">("loading");
+  const deviceRequest = useRef(0);
   const [iceServers, setIceServers] = useState<RTCIceServer[]>([
     { urls: FALLBACK_STUN_URL },
   ]);
@@ -138,7 +140,13 @@ export function App() {
 
   useEffect(() => {
     applyTheme(theme);
-  }, [theme]);
+    if (mode === "desktop" && !isSubWindow) void invokeTauri("set_viewer_theme", { theme });
+    if (theme !== "system") return;
+    const preference = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const onChange = () => applyTheme(theme);
+    preference?.addEventListener?.("change", onChange);
+    return () => preference?.removeEventListener?.("change", onChange);
+  }, [theme, mode, isSubWindow]);
 
   const refreshIce = () => {
     void fetchICE().then(({ ice_servers }) => {
@@ -207,11 +215,15 @@ export function App() {
   }, []);
 
   const refreshDevices = async () => {
+    const request = ++deviceRequest.current;
+    setDeviceListStatus(status => status === "error" ? "loading" : status);
     try {
       const res = await fetchDevices();
+      if (request !== deviceRequest.current) return;
       setDevices(res.devices);
+      setDeviceListStatus("ready");
     } catch {
-      // ignore
+      if (request === deviceRequest.current) setDeviceListStatus("error");
     }
   };
 
@@ -332,7 +344,9 @@ export function App() {
     void invokeTauri("stop_host_agent");
     setStoredToken("");
     setUser(null);
+    ++deviceRequest.current;
     setDevices([]);
+    setDeviceListStatus("loading");
     setActiveStreamDevice(null);
     setActiveToolTarget(null);
     setHostServiceDraft({});
@@ -491,6 +505,8 @@ export function App() {
           <DevicesPage
             mode={mode}
             devices={devices}
+            loading={deviceListStatus === "loading"}
+            loadFailed={deviceListStatus === "error"}
             localDeviceId={localDeviceId}
             serverVersion={health?.version}
             onRefresh={refreshDevices}

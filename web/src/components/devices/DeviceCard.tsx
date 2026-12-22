@@ -1,4 +1,4 @@
-import { ChevronDown, Eye, Star } from "lucide-react";
+import { ChevronDown, Eye, MonitorPlay, Star } from "lucide-react";
 import type { HeadlessMode } from "../../lib/toolWindow";
 import { DeviceOsIcon } from "./DeviceOsIcon";
 import { formatOsName, isMobileOs } from "../../lib/deviceOs";
@@ -121,8 +121,9 @@ export function DeviceCard({
   const [connectMenuOpen, setConnectMenuOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const connectAnchor = useRef<HTMLButtonElement>(null);
+  const connectAnchor = useRef<HTMLDivElement>(null);
   const connectPanel = useRef<HTMLDivElement>(null);
+  const connectTrigger = useRef<HTMLButtonElement>(null);
   useMenuPlacement(menuOpen, anchor, panel);
   useMenuPlacement(connectMenuOpen, connectAnchor, connectPanel);
   useEffect(() => {
@@ -136,6 +137,7 @@ export function DeviceCard({
       if (e.key === "Escape") {
         e.stopPropagation();
         setConnectMenuOpen(false);
+        connectTrigger.current?.focus();
       }
     };
     window.addEventListener("pointerdown", onPointerDown, true);
@@ -145,12 +147,33 @@ export function DeviceCard({
       window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [connectMenuOpen]);
+  useEffect(() => {
+    const menu = connectPanel.current;
+    if (!connectMenuOpen || !menu) return;
+    const onMenuKey = (e: KeyboardEvent) => {
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+      const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+      const current = items.findIndex((item) => item === document.activeElement);
+      const last = items.length - 1;
+      const next = e.key === "Home" ? 0
+        : e.key === "End" ? last
+        : e.key === "ArrowDown" ? (current + 1) % items.length
+        : current <= 0 ? last : current - 1;
+      e.preventDefault();
+      e.stopPropagation();
+      items[next]?.focus();
+    };
+    menu.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+    menu.addEventListener("keydown", onMenuKey);
+    return () => menu.removeEventListener("keydown", onMenuKey);
+  }, [connectMenuOpen]);
   const isSelf = d.id === localDeviceId;
   const isMobileDevice = isMobileOs(d.os);
   const systemLabel = [formatOsName(d.os), d.gpu].filter(Boolean).join(" · ");
   const isMobileController = !d.allow_remote_control && isMobileDevice;
   const isMobileSharing = d.online && d.allow_remote_control && isMobileDevice;
   const blockSelfConnect = mode === "desktop" && isSelf;
+  const connectionLabel = isMobileSharing ? tr("watchScreen") : mode === "web" ? tr("connectViaWeb") : tr("connectLabel");
   const canConnect = d.online && d.allow_remote_control && !blockSelfConnect;
   const canRemoteManage = d.online && d.allow_remote_control && !isSelf && !isMobileDevice;
   const isOutdated = Boolean(serverVersion && d.version && compareSemver(serverVersion, d.version) > 0);
@@ -168,7 +191,7 @@ export function DeviceCard({
   const memPct = d.mem_percent;
   const hasMetrics = d.online && (cpuPct != null || memPct != null);
   const metricsPill = hasMetrics ? (
-    <div className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded bg-black/60 text-white/95 font-mono text-[10px] leading-tight backdrop-blur-sm tabular-nums">
+    <div className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-full bg-black/60 text-white/95 font-mono text-[10px] leading-tight backdrop-blur-sm tabular-nums">
       CPU {cpuPct == null ? "—" : <span className={metricValueClass(cpuPct)}>{cpuPct}%</span>}
       {tr("ramSeparator")}
       {memPct == null ? "—" : <span className={metricValueClass(memPct)}>{memPct}%</span>}
@@ -220,6 +243,7 @@ export function DeviceCard({
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshingPreview ? "animate-spin" : ""}`} />
             </button>
+            <div aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-md ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]" />
             {metricsPill}
           </div>
         ) : (
@@ -273,18 +297,6 @@ export function DeviceCard({
                     {favorite && <Star className="ml-1 inline size-3 fill-current text-amber-500" aria-label={tr("starredDevice")} />}
                   </h2>
                 )}
-                {d.version && !renaming && (
-                  <span
-                    data-tip={isOutdated ? tr("clientOutdated", d.version, serverVersion) : undefined}
-                    className={`device-version shrink-0 font-mono text-[11px] ${
-                      isOutdated
-                        ? "text-warning-text dark:text-warning"
-                        : "text-light-muted-text dark:text-dark-muted-text"
-                    }`}
-                  >
-                    v{d.version}
-                  </span>
-                )}
               </div>
               <div className="flex h-5 items-center gap-1.5">
                 {isSelf && (
@@ -298,6 +310,21 @@ export function DeviceCard({
                 >
                   {systemLabel}
                 </span>
+                {d.version && systemLabel && !renaming && (
+                  <span aria-hidden="true" className="shrink-0 text-xs text-light-muted-text dark:text-dark-muted-text">·</span>
+                )}
+                {d.version && !renaming && (
+                  <span
+                    data-tip={isOutdated ? tr("clientOutdated", d.version, serverVersion) : undefined}
+                    className={`device-version shrink-0 font-mono text-[11px] ${
+                      isOutdated
+                        ? "text-warning-text dark:text-warning"
+                        : "text-light-muted-text dark:text-dark-muted-text"
+                    }`}
+                  >
+                    v{d.version}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -494,13 +521,13 @@ export function DeviceCard({
       <footer className="device-actions pt-4 border-t border-light-border dark:border-dark-border">
         {canConnect ? (
           <div className="flex items-center gap-1.5">
-            <div className="relative flex min-w-0 flex-1 items-stretch">
-              <Button variant="primary" size="md" className={isMobileDevice ? "flex-1" : "flex-1 rounded-r-none"} onClick={() => { setConnectMenuOpen(false); onConnect(d); }}>
-                {isMobileSharing ? tr("watchScreen") : mode === "web" ? tr("connectViaWeb") : tr("connectLabel")}
+            <div ref={connectAnchor} className="relative flex min-w-0 flex-1 items-stretch">
+              <Button variant="primary" size="md" className={isMobileDevice ? "min-w-0 flex-1" : "min-w-0 flex-1 rounded-r-none"} onClick={() => { setConnectMenuOpen(false); onConnect(d); }}>
+                <span className="truncate" data-tip={connectionLabel} data-tip-truncate>{connectionLabel}</span>
               </Button>
               {!isMobileDevice && (
                 <Button
-                  ref={connectAnchor}
+                  ref={connectTrigger}
                   variant="primary"
                   size="md"
                   className="device-connect-menu rounded-l-none border-l border-l-light-on-primary/20 dark:border-l-dark-on-primary/20 px-2"
@@ -517,14 +544,21 @@ export function DeviceCard({
                 createPortal(
                   <DropdownMenuContent
                     menuRef={connectPanel}
-                    className="fixed z-50 [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5"
+                    className="fixed z-50 min-w-[min(220px,calc(100vw_-_16px))] [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5"
                   >
                     <DropdownMenuItem onClick={() => { setConnectMenuOpen(false); onConnect(d); }}>
-                      <span>{tr("controlMode")}</span>
+                      <MonitorPlay className="size-4 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                      <span className="flex flex-col">
+                        <span className="font-semibold">{tr("controlMode")}</span>
+                        <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{tr("connectControlDescription")}</span>
+                      </span>
                     </DropdownMenuItem>
                     <DropdownMenuItem onClick={() => { setConnectMenuOpen(false); onConnect(d, true); }}>
-                      <Eye className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
-                      <span>{tr("viewOnly")}</span>
+                      <Eye className="size-4 shrink-0 text-emerald-text dark:text-online" />
+                      <span className="flex flex-col">
+                        <span className="font-semibold">{tr("viewOnly")}</span>
+                        <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{tr("connectViewOnlyDescription")}</span>
+                      </span>
                     </DropdownMenuItem>
                   </DropdownMenuContent>,
                   document.body,

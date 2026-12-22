@@ -1,5 +1,7 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.ui.components.ZincIconButton
+import com.xdesk.mobile.ui.components.ZincDropdownMenu
 import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.layout.Box
@@ -20,10 +22,10 @@ fun LanguageMenu(modifier: Modifier = Modifier) {
     val app = activity.application as XDeskApplication
     var expanded by remember { mutableStateOf(false) }
     Box(modifier) {
-        IconButton(onClick = { expanded = true }) {
+        ZincIconButton(onClick = { expanded = true }) {
             Icon(Icons.Default.Language, msgText(R.string.language), tint = XDeskColors.text)
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        ZincDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             listOf(
                 "" to R.string.system_language,
                 "zh-CN" to R.string.language_chinese,

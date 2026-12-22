@@ -1,5 +1,9 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincButtonVariant
+import com.xdesk.mobile.ui.components.ZincOptionRow
+import androidx.compose.ui.platform.LocalDensity
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.widget.Toast
@@ -21,6 +25,9 @@ import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.BuildConfig
 import com.xdesk.mobile.data.AppUpdateInfo
 import com.xdesk.mobile.data.AppUpdater
+import com.xdesk.mobile.data.UpdateChannel
+import com.xdesk.mobile.data.getUpdateChannel
+import com.xdesk.mobile.data.setUpdateChannel
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
 
@@ -30,6 +37,7 @@ internal fun AppUpdateSection() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val updater = remember { AppUpdater() }
+    var channel by remember { mutableStateOf(getUpdateChannel(context)) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var updateHint by remember { mutableStateOf("") }
@@ -38,12 +46,34 @@ internal fun AppUpdateSection() {
     var downloadedBytes by remember { mutableStateOf(0L) }
     var totalBytes by remember { mutableStateOf(-1L) }
 
+    fun checkForUpdates(selected: UpdateChannel) {
+        if (checkingUpdate || downloading) return
+        checkingUpdate = true
+        updateHint = ""
+        scope.launch {
+            try {
+                updater.checkForUpdates(selected)
+                    .onSuccess { info ->
+                        updateInfo = info
+                        updateHint = when {
+                            info.isBuilding -> msgText(R.string.update_building, info.latestVersion)
+                            !info.hasUpdate -> msgText(R.string.up_to_date)
+                            else -> ""
+                        }
+                    }
+                    .onFailure { updateHint = msgText(R.string.check_failed) }
+            } finally {
+                checkingUpdate = false
+            }
+        }
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column {
+        Column(Modifier.weight(1f)) {
             Text(msgText(R.string.android_client), color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Text(
                 msgText(R.string.current_version, BuildConfig.VERSION_NAME) + if (updateHint.isNotEmpty()) " · $updateHint" else "",
@@ -54,7 +84,7 @@ internal fun AppUpdateSection() {
         }
         val upd = updateInfo
         if (upd != null && upd.hasUpdate) {
-            Button(
+            ZincButton(
                 enabled = !downloading,
                 onClick = {
                     downloading = true
@@ -83,30 +113,38 @@ internal fun AppUpdateSection() {
                 Text(if (downloading) msgText(R.string.downloading) else msgText(R.string.update_version, upd.updateVersionLabel), fontSize = 12.sp)
             }
         } else {
-            OutlinedButton(
+            ZincButton(
+                variant = ZincButtonVariant.Outline,
                 enabled = !checkingUpdate,
-                onClick = {
-                    checkingUpdate = true
-                    updateHint = ""
-                    scope.launch {
-                        updater.checkForUpdates()
-                            .onSuccess { info ->
-                                updateInfo = info
-                                if (info.isBuilding) {
-                                    updateHint = msgText(R.string.update_building, info.latestVersion)
-                                } else if (!info.hasUpdate) {
-                                    updateHint = msgText(R.string.up_to_date)
-                                }
-                            }
-                            .onFailure { updateHint = msgText(R.string.check_failed) }
-                        checkingUpdate = false
-                    }
-                },
+                onClick = { checkForUpdates(channel) },
                 shape = RoundedCornerShape(8.dp),
                 border = BorderStroke(1.dp, colors.border),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 Text(if (checkingUpdate) msgText(R.string.checking) else msgText(R.string.check_for_updates), color = colors.text, fontSize = 12.sp)
+            }
+        }
+    }
+    fun selectChannel(next: UpdateChannel) {
+        if (next == channel || checkingUpdate || downloading) return
+        channel = next
+        setUpdateChannel(context, next)
+        updateInfo = null
+        checkForUpdates(next)
+    }
+
+    HorizontalDivider(color = colors.border)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.2f
+        if (stacked) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                UpdateChannelLabel()
+                UpdateChannelOptions(channel, !checkingUpdate && !downloading, onSelect = ::selectChannel)
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                UpdateChannelLabel(Modifier.weight(1f))
+                UpdateChannelOptions(channel, !checkingUpdate && !downloading, Modifier.width(150.dp), onSelect = ::selectChannel)
             }
         }
     }
@@ -132,4 +170,32 @@ internal fun AppUpdateSection() {
             )
         }
     }
+}
+
+@Composable
+private fun UpdateChannelLabel(modifier: Modifier = Modifier) {
+    val colors = XDeskColors
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(msgText(R.string.update_channel), color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Text(msgText(R.string.update_channel_help), color = colors.muted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun UpdateChannelOptions(
+    channel: UpdateChannel,
+    enabled: Boolean,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    onSelect: (UpdateChannel) -> Unit,
+) {
+    ZincOptionRow(
+        options = listOf(
+            UpdateChannel.Stable to msgText(R.string.stable_channel),
+            UpdateChannel.Preview to msgText(R.string.preview_channel),
+        ),
+        selected = channel,
+        modifier = modifier,
+        enabled = enabled,
+        onSelect = onSelect,
+    )
 }

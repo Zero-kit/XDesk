@@ -192,7 +192,7 @@
     if (self.titleBar) {
         CGColorRef barBg = dark
             ? CGColorCreateGenericRGB(0.094, 0.094, 0.106, 1.0) // #18181B
-            : CGColorCreateGenericRGB(0.957, 0.957, 0.961, 1.0); // #F4F4F5
+            : CGColorCreateGenericRGB(1.0, 1.0, 1.0, 1.0); // #FFFFFF
         self.titleBar.layer.backgroundColor = barBg;
         CGColorRelease(barBg);
     }
@@ -240,8 +240,9 @@
 
     [self refreshHudSelections];
     for (NSButton *btn in self.actionButtons) {
-        styleActionButton(btn, NO, dark);
+        if (btn.action != @selector(openFileManager:)) styleActionButton(btn, NO, dark);
     }
+    [self refreshViewModeButton];
     if (self.soundButton) {
         styleToggleButton(self.soundButton, self.soundButton.tag != 0, dark);
     }
@@ -625,15 +626,45 @@
     }
     [self.window makeFirstResponder:self.videoView];
 }
+- (void)refreshViewModeButton {
+    if (self.actionButtons.count < 2) return;
+    NSButton *button = self.actionButtons[1];
+    BOOL viewOnly = self.videoView.viewOnly;
+    button.title = viewOnly ? XDText(@"仅观看", @"View only") : XDText(@"文件", @"Files");
+    button.toolTip = viewOnly ? XDText(@"仅观看 · 点此恢复控制", @"View only · Click to resume control") : XDText(@"打开双栏文件传输窗口", @"Open dual-pane file manager");
+    styleToggleButton(button, viewOnly, isDarkAppearance());
+
+    NSRect frame = button.frame;
+    CGFloat width = MAX(48, ceil(button.attributedTitle.size.width) + 18);
+    CGFloat delta = width - frame.size.width;
+    if (delta == 0) return;
+
+    CGFloat previousEnd = NSMaxX(frame);
+    frame.size.width = width;
+    button.frame = frame;
+    for (NSView *view in self.rightGroup.subviews) {
+        if (NSMinX(view.frame) < previousEnd) continue;
+        NSRect shifted = view.frame;
+        shifted.origin.x += delta;
+        view.frame = shifted;
+    }
+    NSRect rightFrame = self.rightGroup.frame;
+    rightFrame.origin.x -= delta;
+    rightFrame.size.width += delta;
+    self.rightGroup.frame = rightFrame;
+    NSRect leftFrame = self.leftGroup.frame;
+    leftFrame.size.width -= delta;
+    self.leftGroup.frame = leftFrame;
+    [self layoutHudPill];
+}
+
 - (void)toggleViewOnly:(id)sender {
     if (!self.videoView) return;
     BOOL next = !self.videoView.viewOnly;
     self.videoView.viewOnly = next;
     xdeskViewerSetViewOnly(next ? 1 : 0);
     if (next) [self.videoView setCursorLockState:NO];
-    NSButton *fileButton = self.actionButtons.count > 1 ? self.actionButtons[1] : nil;
-    fileButton.title = next ? XDText(@"仅观看", @"View") : XDText(@"文件", @"Files");
-    fileButton.toolTip = next ? XDText(@"仅观看 · 点此恢复控制", @"View only · Click to resume control") : XDText(@"打开双栏文件传输窗口", @"Open dual-pane file manager");
+    [self refreshViewModeButton];
     [self.window invalidateCursorRectsForView:self.videoView];
     if (self.videoView.pointerInside) [[self.videoView effectiveVideoCursor] set];
 }
@@ -1103,21 +1134,26 @@ void xdesk_viewer_set_transport_mode(const char *mode) {
     });
 }
 
-void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enabled) {
+static void setViewerAppearance(int theme) {
+    if (@available(macOS 10.14, *)) {
+        NSApp.appearance = theme == 1 ? [NSAppearance appearanceNamed:NSAppearanceNameAqua]
+            : theme == 2 ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua] : nil;
+    }
+}
+
+void xdesk_viewer_refresh_theme(int theme) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        setViewerAppearance(theme);
+        [gController applyTitleBarTheme];
+    });
+}
+
+void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enabled, int theme) {
     xdeskClipboardEnabled = clipboard_enabled != 0;
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-        if (@available(macOS 10.14, *)) {
-            const char *envTheme = getenv("XDESK_THEME");
-            if (envTheme) {
-                if (strcmp(envTheme, "dark") == 0) {
-                    NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-                } else if (strcmp(envTheme, "light") == 0) {
-                    NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
-                }
-            }
-        }
+        setViewerAppearance(theme);
         applyXDeskAppIcon();
 
         gController = [XDeskViewerController new];
@@ -1383,8 +1419,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
 
         NSButton *bAct = makeChromeBtn(XDText(@"操作 ▾", @"Tools ▾"), NSMakeRect(272, 7, 66, 26), gController, @selector(showActionsMenu:));
         bAct.toolTip = XDText(@"快捷键、显示、键鼠与电源操作", @"Shortcuts, display, input and power");
-        NSButton *bClip = makeChromeBtn(videoView.viewOnly ? XDText(@"仅观看", @"View") : XDText(@"文件", @"Files"), NSMakeRect(344, 7, 48, 26), gController, @selector(openFileManager:));
-        bClip.toolTip = videoView.viewOnly ? XDText(@"仅观看 · 点此恢复控制", @"View only · Click to resume control") : XDText(@"打开双栏文件传输窗口", @"Open dual-pane file manager");
+        NSButton *bClip = makeChromeBtn(XDText(@"文件", @"Files"), NSMakeRect(344, 7, 48, 26), gController, @selector(openFileManager:));
         [rightGroup addSubview:bClip];
         NSButton *sound = makeChromeBtn(XDText(@"声音", @"Audio"), NSMakeRect(398, 7, 48, 26), gController, @selector(toggleAudio:));
         sound.tag = audio_enabled;

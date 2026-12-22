@@ -269,6 +269,11 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         },
                         onVirtualMouseWheel = { dy -> session?.sendMouseWheelXY(0, dy.toLong()) },
                     )
+                    if (!viewOnly) {
+                        if (!toolbarVisible && statusText.isEmpty()) gameKeys.EditorBar()
+                        gameKeys.Dialogs()
+                        cursorOverlay.SizeDialog()
+                    }
                 }
             }
         }
@@ -578,6 +583,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (watching) {
             releaseLatchedModifiers()
             gameKeys.release()
+            gameKeys.dismissDialogs()
+            cursorOverlay.dismissSizePicker()
             keyboardDialogOpen = false
             virtualMouseOpen = false
         } else if (next != touchMode) {

@@ -100,6 +100,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: dist-server/*
           append_body: false
           body_path: release-notes.md
@@ -140,7 +142,6 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository_owner }}/xdesk-server
           tags: |
-            type=raw,value=latest
             type=semver,pattern={{version}}
             type=sha
 

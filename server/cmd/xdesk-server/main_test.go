@@ -83,8 +83,10 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 
 	// 2. Register first user (becomes admin)
 	code, reg := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
-		"username": "admin",
-		"password": "password123",
+		"username":    "admin",
+		"password":    "password123",
+		"device_name": "XDesk 桌面客户端",
+		"client_info": "Control-Mac · macOS (arm64)",
 	})
 	if code != 200 {
 		t.Fatalf("register failed: %d %v", code, reg)
@@ -167,6 +169,18 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 		t.Fatalf("expected controller ws.ready, got %v %v", m, err)
 	}
 
+	// Connect the terminal relay before the host reports audit events.
+	request := signaling.Message{
+		Type: "relay.request", To: "dev_win4080", SessionID: "hl_test",
+		Payload: json.RawMessage(`{"mode":"terminal"}`),
+	}
+	if err := ctrlWS.WriteJSON(request); err != nil {
+		t.Fatal(err)
+	}
+	if err := hostWS.ReadJSON(&m); err != nil || m.Type != "relay.request" || m.SessionID != "hl_test" {
+		t.Fatalf("expected terminal relay request, got %v %v", m, err)
+	}
+
 	// Only allowlisted host-side audit events should reach the account log.
 	for _, event := range []string{"unknown", "terminal.open", "terminal.close"} {
 		raw, _ := json.Marshal(event)
@@ -185,18 +199,102 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 	if code != 200 {
 		t.Fatal("audit logs", code)
 	}
+	var expectedSource string
+	for _, v := range audit["logs"].([]any) {
+		entry := v.(map[string]any)
+		if entry["action"] == "session.connect" {
+			expectedSource, _ = entry["source_device"].(string)
+		}
+	}
+	if expectedSource != "Control-Mac" {
+		t.Fatalf("expected the controller hostname, got %q", expectedSource)
+	}
 	tools := 0
 	for _, v := range audit["logs"].([]any) {
 		entry := v.(map[string]any)
 		if entry["action"] == "session.tool" {
-			if entry["device_id"] != "dev_win4080" {
-				t.Fatal("wrong device")
+			if entry["device_id"] != "dev_win4080" || entry["device_name"] != "WIN-GAMING-4080" ||
+				entry["source_device"] != expectedSource {
+				t.Fatalf("unexpected tool audit direction: %v", entry)
 			}
 			tools++
 		}
 	}
 	if tools != 2 {
 		t.Fatalf("expected two tool audit events, got %d", tools)
+	}
+
+	for _, sessionID := range []string{"hl_stale", "hl_test"} {
+		if err := ctrlWS.WriteJSON(signaling.Message{
+			Type: "rtc.hangup", To: "dev_win4080", SessionID: sessionID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := hostWS.ReadJSON(&m); err != nil || m.SessionID != sessionID {
+			t.Fatalf("expected relayed hangup %s, got %v %v", sessionID, m, err)
+		}
+		_, audit = doJSON(t, "GET", ts.URL+"/api/audit-logs", token, nil)
+		disconnects := 0
+		for _, v := range audit["logs"].([]any) {
+			entry := v.(map[string]any)
+			if entry["action"] == "session.disconnect" {
+				disconnects++
+				if entry["source_device"] != "Control-Mac" || entry["device_name"] != "WIN-GAMING-4080" {
+					t.Fatalf("unexpected disconnect direction: %v", entry)
+				}
+			}
+		}
+		if (sessionID == "hl_stale" && disconnects != 0) || (sessionID == "hl_test" && disconnects != 1) {
+			t.Fatalf("session %s produced %d disconnect audits", sessionID, disconnects)
+		}
+	}
+
+	fileRequest := signaling.Message{
+		Type: "relay.request", To: "dev_win4080", SessionID: "hl_files",
+		Payload: json.RawMessage(`{"mode":"files"}`),
+	}
+	if err := ctrlWS.WriteJSON(fileRequest); err != nil {
+		t.Fatal(err)
+	}
+	if err := hostWS.ReadJSON(&m); err != nil || m.SessionID != fileRequest.SessionID {
+		t.Fatalf("expected file manager relay, got %v %v", m, err)
+	}
+	fileEvents := map[string]string{
+		"files.active":        "已切换到文件管理",
+		"files.upload.ok":     "文件上传已保存到被控端",
+		"files.download.ok":   "被控端已发送全部文件数据",
+		"files.delete.ok":     "文件删除操作成功",
+		"files.rename.failed": "文件重命名失败",
+	}
+	for event := range fileEvents {
+		raw, _ := json.Marshal(event)
+		if err := hostWS.WriteJSON(signaling.Message{Type: "tool.audit", SessionID: fileRequest.SessionID, Payload: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := hostWS.WriteJSON(signaling.Message{Type: "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := hostWS.ReadJSON(&pong); err != nil || pong.Type != "pong" {
+		t.Fatalf("file audit sync: %v %s", err, pong.Type)
+	}
+	code, audit = doJSON(t, "GET", ts.URL+"/api/audit-logs", token, nil)
+	if code != 200 {
+		t.Fatal("file audit logs", code)
+	}
+	seenFileDetails := map[string]bool{}
+	for _, v := range audit["logs"].([]any) {
+		entry := v.(map[string]any)
+		if entry["action"] == "session.tool" && entry["source_device"] == "Control-Mac" &&
+			entry["device_name"] == "WIN-GAMING-4080" {
+			detail, _ := entry["detail"].(string)
+			seenFileDetails[detail] = true
+		}
+	}
+	for _, detail := range fileEvents {
+		if !seenFileDetails[detail] {
+			t.Fatalf("missing file audit with controller → host direction: %s", detail)
+		}
 	}
 
 	// Verify device list shows online = true

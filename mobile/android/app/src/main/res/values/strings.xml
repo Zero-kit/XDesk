@@ -345,8 +345,14 @@
     <string name="stream_unlisted_modes_hint">The driver did not list these modes for this display. Windows may reject the change.</string>
     <string name="stream_view_only">View only</string>
     <string name="stream_control_mode">Control mode</string>
+    <string name="connect_control_description">Use touch and keyboard input</string>
+    <string name="connect_view_description">Follow the remote cursor with local input disabled</string>
     <string name="stream_connection_mode">Connection mode</string>
     <string name="stream_resume_control">View only · Resume control</string>
     <string name="update_building">v%1$s is still building, try again shortly</string>
     <string name="update_checksum_mismatch">Downloaded APK checksum mismatch</string>
+    <string name="show_password">Show password</string>
+    <string name="hide_password">Hide password</string>
+    <string name="clear_device_filters">Clear filters</string>
+    <string name="loading_devices">Loading devices</string>
 </resources>

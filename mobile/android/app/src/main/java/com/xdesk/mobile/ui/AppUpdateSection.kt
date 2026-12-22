@@ -1,5 +1,7 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.widget.Toast
@@ -54,7 +56,7 @@ internal fun AppUpdateSection() {
         }
         val upd = updateInfo
         if (upd != null && upd.hasUpdate) {
-            Button(
+            ZincButton(
                 enabled = !downloading,
                 onClick = {
                     downloading = true
@@ -83,7 +85,8 @@ internal fun AppUpdateSection() {
                 Text(if (downloading) msgText(R.string.downloading) else msgText(R.string.update_version, upd.updateVersionLabel), fontSize = 12.sp)
             }
         } else {
-            OutlinedButton(
+            ZincButton(
+                variant = ZincButtonVariant.Outline,
                 enabled = !checkingUpdate,
                 onClick = {
                     checkingUpdate = true

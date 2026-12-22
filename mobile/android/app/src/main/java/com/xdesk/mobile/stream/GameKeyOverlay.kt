@@ -3,14 +3,36 @@ package com.xdesk.mobile.stream
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.annotation.SuppressLint
-import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.widget.*
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincButtonVariant
+import com.xdesk.mobile.ui.components.ZincDialog
+import com.xdesk.mobile.ui.components.ZincInput
+import com.xdesk.mobile.ui.theme.XDeskColors
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -41,9 +63,13 @@ internal fun mappedKeys(combo: String): List<Int>? {
 class GameKeyOverlay(context: Context, device: String, private val send: (Int, Boolean) -> Unit) : FrameLayout(context) {
     private val store = context.getSharedPreferences("stream_game_keys", Context.MODE_PRIVATE)
     private val prefix = "pad.$device."
-    private var profile = store.getInt(prefix+"profile", 0)
+    private var profile by mutableStateOf(store.getInt(prefix+"profile", 0))
     private var visible = store.getBoolean(prefix+"enabled", false)
-    private var edit = false
+    private var edit by mutableStateOf(false)
+    private enum class Panel { Menu, Profiles, Opacity, Reset }
+    private data class KeyEdit(val key: PadKey, val adding: Boolean)
+    private var panel by mutableStateOf<Panel?>(null)
+    private var keyEdit by mutableStateOf<KeyEdit?>(null)
     private var alphaPct = 75
     private var keys = mutableListOf<PadKey>()
     private val holds = mutableMapOf<View, List<Int>>()
@@ -84,7 +110,10 @@ class GameKeyOverlay(context: Context, device: String, private val send: (Int, B
 
     override fun onSizeChanged(w: Int,h: Int,oldW: Int,oldH: Int) {
         super.onSizeChanged(w,h,oldW,oldH)
-        if (w>0 && h>0) load()
+        if (w > 0 && h > 0) {
+            keyEdit = null
+            load()
+        }
     }
 
     private fun setKeys(view: View, next: List<Int>) {
@@ -108,43 +137,144 @@ class GameKeyOverlay(context: Context, device: String, private val send: (Int, B
 
     override fun onDetachedFromWindow() { release(); super.onDetachedFromWindow() }
 
+    fun dismissDialogs() {
+        panel = null
+        keyEdit = null
+    }
+
     fun menu() {
         release()
-        val options = arrayOf(if (visible) msgText(R.string.hide_keys) else msgText(R.string.show_keys), msgText(R.string.profile)+profiles[profile],
-            msgText(R.string.edit_layout), msgText(R.string.key_opacity, alphaPct), msgText(R.string.reset_layout))
-        AlertDialog.Builder(context).setTitle(msgText(R.string.virtual_keys)).setItems(options) { _, n ->
-            when (n) {
-                0 -> { visible = !visible; edit=false; save(); rebuild() }
-                1 -> AlertDialog.Builder(context).setTitle(msgText(R.string.choose_profile)).setItems(profiles) { _,i ->
-                    profile=i; visible=true; load(); save()
-                }.show()
-                2 -> { visible=true; edit=true; rebuild() }
-                3 -> AlertDialog.Builder(context).setItems(arrayOf("40%","60%","75%","90%")) { _,i ->
-                    alphaPct=listOf(40,60,75,90)[i]; save(); rebuild()
-                }.show()
-                4 -> AlertDialog.Builder(context).setMessage(msgText(R.string.reset_profile_prompt))
-                    .setPositiveButton(msgText(R.string.restore)) { _,_ -> keys=defaults(); save(); rebuild() }.setNegativeButton(msgText(R.string.cancel),null).show()
-            }
-        }.show()
+        panel = Panel.Menu
     }
 
     private fun customize(key: PadKey, adding: Boolean) {
-        val form=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(20),0,dp(20),0) }
-        val field=EditText(context).apply { setSingleLine(); setText(key.combo); selectAll() }
-        val size=SeekBar(context).apply { max=118; progress=key.size-32 }
-        form.addView(field)
-        form.addView(TextView(context).apply { text=msgText(R.string.key_mapping_help) })
-        form.addView(size)
-        val builder=AlertDialog.Builder(context).setTitle(if(adding) msgText(R.string.add_key) else msgText(R.string.edit_key))
-            .setView(form).setNegativeButton(msgText(R.string.cancel),null).setPositiveButton(msgText(R.string.ok),null)
-        if(!adding) builder.setNeutralButton(msgText(R.string.label_delete)) { _,_ -> keys.removeAll { it === key }; rebuild() }
-        val dialog=builder.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val value=field.text.toString().uppercase(Locale.ROOT).replace(" ","")
-            if(value!="WASD" && mappedKeys(value)==null) {field.error=msgText(R.string.enter_a_valid_key_or_shortcut);return@setOnClickListener}
-            key.combo=value;key.size=size.progress+32
-            if(adding) keys.add(key)
-            dialog.dismiss();rebuild()
+        release()
+        keyEdit = KeyEdit(key, adding)
+    }
+
+    @Composable
+    fun Dialogs() {
+        when (panel) {
+            Panel.Menu -> {
+                val options = listOf(
+                    if (visible) msgText(R.string.hide_keys) else msgText(R.string.show_keys),
+                    msgText(R.string.profile) + layoutName,
+                    msgText(R.string.edit_layout),
+                    msgText(R.string.key_opacity, alphaPct),
+                    msgText(R.string.reset_layout),
+                )
+                KeyChoices(msgText(R.string.virtual_keys), options) { index ->
+                    panel = when (index) {
+                        0 -> { visible = !visible; edit = false; save(); rebuild(); null }
+                        1 -> Panel.Profiles
+                        2 -> { visible = true; edit = true; rebuild(); null }
+                        3 -> Panel.Opacity
+                        else -> Panel.Reset
+                    }
+                }
+            }
+            Panel.Profiles -> KeyChoices(msgText(R.string.choose_profile), profiles.toList(), profile) {
+                profile = it
+                visible = true
+                load()
+                save()
+                panel = null
+            }
+            Panel.Opacity -> {
+                val opacities = listOf(40, 60, 75, 90)
+                KeyChoices(msgText(R.string.key_opacity, alphaPct), opacities.map { "$it%" }, opacities.indexOf(alphaPct)) {
+                    alphaPct = opacities[it]
+                    save()
+                    rebuild()
+                    panel = null
+                }
+            }
+            Panel.Reset -> ZincDialog(
+                title = msgText(R.string.reset_layout),
+                onDismiss = { panel = null },
+                confirmText = msgText(R.string.restore),
+                onConfirm = { keys = defaults(); save(); rebuild(); panel = null },
+                danger = true,
+            ) { Text(msgText(R.string.reset_profile_prompt), color = XDeskColors.muted) }
+            null -> Unit
+        }
+        keyEdit?.let { request ->
+            var combo by remember(request) { mutableStateOf(request.key.combo) }
+            var size by remember(request) { mutableIntStateOf(request.key.size) }
+            var invalid by remember(request) { mutableStateOf(false) }
+            ZincDialog(
+                title = msgText(if (request.adding) R.string.add_key else R.string.edit_key),
+                onDismiss = { keyEdit = null },
+                confirmText = msgText(R.string.ok),
+                onConfirm = {
+                    val value = combo.uppercase(Locale.ROOT).replace(" ", "")
+                    if (value != "WASD" && mappedKeys(value) == null) {
+                        invalid = true
+                    } else {
+                        request.key.combo = value
+                        request.key.size = size
+                        if (request.adding) keys.add(request.key)
+                        keyEdit = null
+                        rebuild()
+                    }
+                },
+            ) {
+                ZincInput(value = combo, onValueChange = { combo = it; invalid = false })
+                Text(
+                    msgText(if (invalid) R.string.enter_a_valid_key_or_shortcut else R.string.key_mapping_help),
+                    color = if (invalid) XDeskColors.danger else XDeskColors.muted,
+                )
+                Slider(
+                    value = size.toFloat(), onValueChange = { size = it.roundToInt() }, valueRange = 32f..150f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = XDeskColors.primary,
+                        activeTrackColor = XDeskColors.primary,
+                        inactiveTrackColor = XDeskColors.surfaceSubtle,
+                    ),
+                )
+                if (!request.adding) {
+                    ZincButton(
+                        variant = ZincButtonVariant.Danger,
+                        onClick = { keys.removeAll { it === request.key }; keyEdit = null; rebuild() },
+                    ) { Text(msgText(R.string.label_delete)) }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun KeyChoices(title: String, options: List<String>, selected: Int = -1, onSelect: (Int) -> Unit) {
+        ZincDialog(title = title, onDismiss = { panel = null }) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                options.forEachIndexed { index, label ->
+                    ZincButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        variant = if (index == selected) ZincButtonVariant.Primary else ZincButtonVariant.Outline,
+                        onClick = { onSelect(index) },
+                    ) { Text(label) }
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun EditorBar() {
+        if (!edit) return
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            Row(
+                Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ZincButton(
+                    variant = ZincButtonVariant.Outline,
+                    onClick = { customize(PadKey("Q", 0.5f, 0.5f), true) },
+                ) { Text(msgText(R.string.key)) }
+                ZincButton(
+                    variant = ZincButtonVariant.Outline,
+                    onClick = { edit = false; visible = store.getBoolean(prefix + "enabled", false); load() },
+                ) { Text(msgText(R.string.cancel)) }
+                ZincButton(onClick = { edit = false; save(); rebuild() }) { Text(msgText(R.string.save)) }
+            }
         }
     }
 
@@ -164,7 +294,7 @@ class GameKeyOverlay(context: Context, device: String, private val send: (Int, B
                 textSize=if(pad) 15f else 12f
                 setTextColor(Color.WHITE)
                 background=GradientDrawable().apply {
-                    cornerRadius=side/2f;setColor(0xB5141822.toInt());setStroke(dp(1),if(edit) 0xff34d399.toInt() else 0xaaffffff.toInt())
+                    cornerRadius=side/2f;setColor(0xBF27272A.toInt());setStroke(dp(1),if(edit) 0xff34d399.toInt() else 0xaaffffff.toInt())
                 }
                 alpha=alphaPct/100f
                 x=key.x*maxX; y=key.y*maxY
@@ -197,13 +327,6 @@ class GameKeyOverlay(context: Context, device: String, private val send: (Int, B
             }
             addView(button,LayoutParams(side,side))
         }
-        if(edit) {
-            val bar=LinearLayout(context)
-            fun action(title:String, fn:()->Unit) = bar.addView(Button(context).apply { text=title; setOnClickListener { fn() } })
-            action(msgText(R.string.key)){customize(PadKey("Q",.5f,.5f),true)}
-            action(msgText(R.string.cancel)){edit=false;visible=store.getBoolean(prefix+"enabled",false);load()}
-            action(msgText(R.string.save)){edit=false;save();rebuild()}
-            addView(bar,LayoutParams(-2,-2,Gravity.TOP or Gravity.CENTER_HORIZONTAL))
-        }
+
     }
 }

@@ -13,13 +13,18 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,10 +33,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +90,7 @@ fun ZincInput(
 ) {
     val colors = XDeskColors
     var focused by remember { mutableStateOf(false) }
+    var passwordVisible by remember(isPassword) { mutableStateOf(false) }
     val borderColor by animateColorAsState(
         targetValue = if (focused) colors.text.copy(alpha = 0.45f) else colors.border,
         animationSpec = tween(150),
@@ -102,7 +110,8 @@ fun ZincInput(
             value = value,
             onValueChange = onValueChange,
             singleLine = true,
-            visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+            visualTransformation = if (isPassword && !passwordVisible) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = if (isPassword) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
             textStyle = TextStyle(
                 color = colors.text,
                 fontSize = 13.sp,
@@ -144,8 +153,16 @@ fun ZincInput(
                         }
                         innerTextField()
                     }
-                    if (trailing != null) {
-                        trailing()
+                    trailing?.invoke()
+                    if (isPassword) {
+                        ZincIconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = msgText(if (passwordVisible) R.string.hide_password else R.string.show_password),
+                                tint = colors.muted,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
                     }
                 }
             },
@@ -215,8 +232,8 @@ fun ZincSwitch(
 fun ZincDialog(
     title: String,
     onDismiss: () -> Unit,
-    confirmText: String,
-    onConfirm: () -> Unit,
+    confirmText: String? = null,
+    onConfirm: () -> Unit = {},
     confirmEnabled: Boolean = true,
     danger: Boolean = false,
     dismissText: String = msgText(R.string.cancel),
@@ -230,9 +247,9 @@ fun ZincDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth()
                 .padding(horizontal = 24.dp)
-                .widthIn(max = 380.dp),
+                .widthIn(max = 380.dp)
+                .fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),
             color = colors.surface,
             border = BorderStroke(1.dp, colors.border),
@@ -249,6 +266,7 @@ fun ZincDialog(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Column(
+                    modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     content = content,
                 )
@@ -275,23 +293,14 @@ fun ZincDialog(
                             )
                         }
                     }
-                    Surface(
-                        onClick = { if (confirmEnabled) onConfirm() },
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (danger) {
-                            colors.dangerSurface.copy(alpha = if (confirmEnabled) 1f else 0.5f)
-                        } else {
-                            colors.primary.copy(alpha = if (confirmEnabled) 1f else 0.5f)
-                        },
-                        border = if (danger) BorderStroke(1.dp, colors.danger.copy(alpha = if (confirmEnabled) 0.35f else 0.2f)) else null,
-                    ) {
-                        Text(
-                            confirmText,
-                            color = if (danger) colors.danger.copy(alpha = if (confirmEnabled) 1f else 0.5f) else colors.onPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        )
+                    if (confirmText != null) {
+                        ZincButton(
+                            onClick = onConfirm,
+                            enabled = confirmEnabled,
+                            variant = if (danger) ZincButtonVariant.Danger else ZincButtonVariant.Primary,
+                        ) {
+                            Text(confirmText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }

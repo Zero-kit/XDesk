@@ -327,6 +327,19 @@ fun StreamHudOverlay(
                 }
             }
 
+            if (viewOnly) {
+                val shape = RoundedCornerShape(8.dp)
+                Row(
+                    Modifier.fillMaxWidth().clip(shape).background(colors.onlineSurface)
+                        .border(1.dp, colors.onlineBorder, shape).padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HudIcon(StreamHudIcons.Eye, null, Modifier.size(14.dp), tint = colors.online)
+                    HudText(msgText(R.string.connect_view_description), color = colors.online, fontSize = 11.sp)
+                }
+            }
+
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ShadcnActionButton(modifier = Modifier.weight(1f).height(58.dp), shape = RoundedCornerShape(12.dp), enabled = !viewOnly, onClick = { onHideToolbar(); onOpenKeyboard() }) {
                     Tile(StreamHudIcons.Keyboard, msgText(R.string.keyboard))

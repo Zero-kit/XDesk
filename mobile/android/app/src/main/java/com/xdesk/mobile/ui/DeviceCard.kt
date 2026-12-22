@@ -1,12 +1,23 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincDialog
+import com.xdesk.mobile.ui.components.ZincButtonVariant
+import com.xdesk.mobile.ui.components.ZincIconButton
+import com.xdesk.mobile.ui.components.ZincDropdownMenu
 import com.xdesk.mobile.data.compareSemver
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.graphics.BitmapFactory
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,6 +28,7 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -25,13 +37,15 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -140,6 +154,7 @@ internal fun ZincDeviceCard(
                     .fillMaxWidth()
                     .height(132.dp)
                     .clip(RoundedCornerShape(8.dp))
+                    .border(1.dp, colors.border.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
                     .background(colors.surfaceSubtle)
                     .clickable(enabled = canConnect, onClick = onConnect),
                 contentAlignment = Alignment.Center,
@@ -204,7 +219,7 @@ internal fun ZincDeviceCard(
                     val cpu = device.cpuPercent?.let { "${it.toInt()}%" } ?: "—"
                     val mem = device.memPercent?.let { "${it.toInt()}%" } ?: "—"
                     Surface(
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(999.dp),
                         color = Color.Black.copy(alpha = 0.62f),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -215,7 +230,7 @@ internal fun ZincDeviceCard(
                             color = Color.White.copy(alpha = 0.95f),
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
                 }
@@ -259,6 +274,17 @@ internal fun ZincDeviceCard(
                             if (isSelf) {
                                 MiniTag(msgText(R.string.this_device), colors.surfaceSubtle, colors.border, colors.muted)
                             }
+                            val osGpu = listOf(formatOsName(device.os), device.gpu).filter { it.isNotBlank() }.joinToString(" · ")
+                            if (osGpu.isNotBlank()) {
+                                Text(
+                                    osGpu,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    color = colors.muted,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             if (device.version.isNotBlank()) {
                                 MiniTag(
                                     "v${device.version}",
@@ -266,16 +292,6 @@ internal fun ZincDeviceCard(
                                     if (isOutdated) colors.warning.copy(alpha = 0.35f) else colors.border,
                                     if (isOutdated) colors.warning else colors.muted,
                                     mono = true,
-                                )
-                            }
-                            val osGpu = listOf(formatOsName(device.os), device.gpu).filter { it.isNotBlank() }.joinToString(" · ")
-                            if (osGpu.isNotBlank()) {
-                                Text(
-                                    osGpu,
-                                    color = colors.muted,
-                                    fontSize = 11.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -318,16 +334,13 @@ internal fun ZincDeviceCard(
                     }
 
                     Box {
-                        IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(28.dp)) {
+                        ZincIconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Default.MoreVert, contentDescription = msgText(R.string.device_actions), tint = colors.muted, modifier = Modifier.size(16.dp))
                         }
-                        DropdownMenu(
+                        ZincDropdownMenu(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false },
-                            containerColor = colors.surface,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, colors.border),
-                            shadowElevation = 4.dp,
+
                         ) {
                             DropdownMenuItem(
                                 text = { Text(msgText(R.string.rename), color = colors.text, fontSize = 13.sp) },
@@ -424,42 +437,63 @@ internal fun ZincDeviceCard(
             HorizontalDivider(color = colors.border)
             when {
                 canConnect -> {
-                    Row(Modifier.fillMaxWidth()) {
-                        Button(
-                            onClick = onConnect,
-                            modifier = Modifier.weight(1f).height(38.dp),
-                            shape = if (isMobileDevice) RoundedCornerShape(8.dp) else RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp),
-                        ) {
-                            Text(if (isMobileSharing) msgText(R.string.watch_screen) else msgText(R.string.connect_label), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        if (!isMobileDevice) Box {
-                            Button(
-                                onClick = { connectMenuExpanded = true },
-                                modifier = Modifier.width(44.dp).height(38.dp),
-                                shape = RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp),
-                                contentPadding = PaddingValues(0.dp),
+                    Box(Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth()) {
+                            ZincButton(
+                                onClick = onConnect,
+                                modifier = Modifier.weight(1f).height(38.dp),
+                                shape = if (isMobileDevice) RoundedCornerShape(8.dp) else RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp),
                             ) {
-                                Text("▾", modifier = Modifier.semantics { contentDescription = msgText(R.string.stream_connection_mode) })
+                                Text(if (isMobileSharing) msgText(R.string.watch_screen) else msgText(R.string.connect_label), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
-                            DropdownMenu(
+                            if (!isMobileDevice) {
+                                Box {
+                                    ZincButton(
+                                        onClick = { connectMenuExpanded = true },
+                                        modifier = Modifier.width(44.dp).height(38.dp),
+                                        shape = RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp),
+                                        contentPadding = PaddingValues(0.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.KeyboardArrowDown,
+                                            contentDescription = msgText(R.string.stream_connection_mode),
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    VerticalDivider(
+                                        Modifier.align(Alignment.CenterStart).height(38.dp),
+                                        color = colors.onPrimary.copy(alpha = 0.2f),
+                                    )
+                                }
+                            }
+                        }
+                        if (!isMobileDevice) {
+                            ZincDropdownMenu(
                                 expanded = connectMenuExpanded,
                                 onDismissRequest = { connectMenuExpanded = false },
-                                containerColor = colors.surface,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, colors.border),
-                                shadowElevation = 4.dp,
+                                modifier = Modifier.widthIn(min = 220.dp),
+
                             ) {
-                                DropdownMenuItem(text = { Text(msgText(R.string.stream_control_mode)) },
-                                    onClick = { connectMenuExpanded = false; onConnect() })
-                                DropdownMenuItem(text = { Text(msgText(R.string.stream_view_only)) },
-                                    onClick = { connectMenuExpanded = false; onViewOnly() })
+                                ConnectionMenuItem(
+                                    R.string.stream_control_mode,
+                                    R.string.connect_control_description,
+                                    Icons.Default.Computer,
+                                    colors.muted,
+                                ) { connectMenuExpanded = false; onConnect() }
+                                ConnectionMenuItem(
+                                    R.string.stream_view_only,
+                                    R.string.connect_view_description,
+                                    Icons.Default.Visibility,
+                                    colors.online,
+                                ) { connectMenuExpanded = false; onViewOnly() }
                             }
                         }
                     }
                 }
                 isSelf -> {
                     if (shareState.sharing) {
-                        OutlinedButton(
+                        ZincButton(
+                            variant = ZincButtonVariant.Outline,
                             onClick = onStopScreenShare,
                             modifier = Modifier.fillMaxWidth().height(38.dp),
                             shape = RoundedCornerShape(8.dp),
@@ -471,7 +505,8 @@ internal fun ZincDeviceCard(
                             Text(msgText(R.string.stop_sharing_this_screen), fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
                     } else {
-                        OutlinedButton(
+                        ZincButton(
+                            variant = ZincButtonVariant.Outline,
                             onClick = onStartScreenShare,
                             modifier = Modifier.fillMaxWidth().height(38.dp),
                             shape = RoundedCornerShape(8.dp),
@@ -496,7 +531,8 @@ internal fun ZincDeviceCard(
                             fontSize = 12.sp,
                             modifier = Modifier.weight(1f),
                         )
-                        OutlinedButton(
+                        ZincButton(
+                            variant = ZincButtonVariant.Outline,
                             onClick = onWake,
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, colors.border),
@@ -575,36 +611,77 @@ private fun LauncherDialog(
         }.onFailure { message = msgText(R.string.app_list_error) }
         busy = false
     }
-    AlertDialog(
-        onDismissRequest = dismiss,
-        title = { Text(msgText(R.string.apps_games)) },
+    ZincDialog(
+        title = msgText(R.string.apps_games),
+        onDismiss = dismiss,
+        dismissText = msgText(R.string.close),
+        confirmText = msgText(if (launchAccepted) R.string.connect_now else R.string.open_desktop_label),
+        onConfirm = { dismiss(); connect() },
+        confirmEnabled = !busy,
+    ) {
+        Text(message, color = XDeskColors.muted)
+        androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 220.dp)) {
+            items(apps.size) { index ->
+                val (id, name) = apps[index]
+                ZincButton(
+                    variant = ZincButtonVariant.Outline,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        busy = true
+                        launchAccepted = false
+                        message = msgText(R.string.requesting_launch)
+                        scope.launch {
+                            val result = runCatching { api.workspace(session, device.id, id) }.getOrNull()
+                            launchAccepted = result?.optBoolean("ok") == true
+                            message = result?.optString("message")?.takeIf { it.isNotBlank() }
+                                ?: msgText(R.string.app_launch_timeout)
+                            busy = false
+                        }
+                    },
+                ) { Text(name) }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun ConnectionMenuItem(title: Int, description: Int, icon: ImageVector, iconTint: Color, onClick: () -> Unit) {
+    val colors = XDeskColors
+    DropdownMenuItem(
         text = {
-            Column {
-                Text(message)
-                androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                    items(apps.size) { index ->
-                        val (id, name) = apps[index]
-                        OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
-                            busy = true
-                            launchAccepted = false
-                            message = msgText(R.string.requesting_launch)
-                            scope.launch {
-                                val result = runCatching { api.workspace(session, device.id, id) }.getOrNull()
-                                launchAccepted = result?.optBoolean("ok") == true
-                                message = result?.optString("message")?.takeIf { it.isNotBlank() }
-                                    ?: msgText(R.string.app_launch_timeout)
-                                busy = false
-                            }
-                        }) { Text(name) }
-                    }
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(msgText(title), color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(msgText(description), color = colors.muted, fontSize = 11.sp)
             }
         },
-        dismissButton = { TextButton(onClick = dismiss) { Text(msgText(R.string.close)) } },
-        confirmButton = {
-            TextButton(enabled = !busy, onClick = { dismiss(); connect() }) {
-                Text(msgText(if (launchAccepted) R.string.connect_now else R.string.open_desktop_label))
-            }
-        },
+        leadingIcon = { Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp)) },
+        onClick = onClick,
     )
+}
+
+@Composable
+internal fun DeviceCardSkeleton(announceLoading: Boolean) {
+    val colors = XDeskColors
+    val loadingLabel = msgText(R.string.loading_devices)
+    val alpha by rememberInfiniteTransition(label = "device skeleton").animateFloat(
+        initialValue = 1f,
+        targetValue = 0.6f,
+        animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
+        label = "skeleton opacity",
+    )
+    val shape = RoundedCornerShape(8.dp)
+    Surface(
+        modifier = Modifier.fillMaxWidth().clearAndSetSemantics {
+            if (announceLoading) contentDescription = loadingLabel
+        },
+        shape = shape, color = colors.surface, border = BorderStroke(1.dp, colors.border),
+    ) {
+        Column(Modifier.padding(12.dp).alpha(alpha), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.fillMaxWidth().height(132.dp).background(colors.surfaceSubtle, shape))
+            Box(Modifier.fillMaxWidth(0.6f).height(36.dp).background(colors.surfaceSubtle, shape))
+            Box(Modifier.fillMaxWidth().height(38.dp).background(colors.surfaceSubtle, shape))
+        }
+    }
 }

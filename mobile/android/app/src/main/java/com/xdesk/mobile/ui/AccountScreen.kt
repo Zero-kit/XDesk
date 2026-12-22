@@ -1,5 +1,8 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincButtonVariant
+import com.xdesk.mobile.ui.components.ZincIconButton
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.widget.Toast
@@ -235,9 +238,9 @@ fun AccountScreen(
                 }
                 Spacer(Modifier.width(8.dp))
                 if (shareState.sharing) {
-                    Button(
+                    ZincButton(
                         onClick = onStopScreenShare,
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.danger, contentColor = Color.White),
+                        variant = ZincButtonVariant.Danger,
                         shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
@@ -246,7 +249,7 @@ fun AccountScreen(
                         Text(msgText(R.string.stop), fontSize = 12.sp)
                     }
                 } else {
-                    Button(
+                    ZincButton(
                         onClick = onStartScreenShare,
                         shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -355,7 +358,7 @@ fun AccountScreen(
                 if (adminErr.isNotEmpty()) {
                     Text(adminErr, color = colors.danger, fontSize = 11.sp)
                 }
-                Button(
+                ZincButton(
                     enabled = !adminSaving,
                     onClick = {
                         adminSaving = true
@@ -393,7 +396,8 @@ fun AccountScreen(
             ) {
                 Text(msgText(R.string.account_security_sessions), modifier = Modifier.weight(1f).padding(end = 8.dp), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
+                    ZincButton(
+                        variant = ZincButtonVariant.Outline,
                         onClick = { pwdDialogOpen = true },
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, colors.border),
@@ -403,7 +407,7 @@ fun AccountScreen(
                         Spacer(Modifier.width(4.dp))
                         Text(msgText(R.string.change_password_label), color = colors.text, fontSize = 12.sp)
                     }
-                    IconButton(onClick = { if (!loadingSessions) loadSessions() }, modifier = Modifier.size(32.dp)) {
+                    ZincIconButton(onClick = { if (!loadingSessions) loadSessions() }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.Refresh, contentDescription = msgText(R.string.refresh_sessions), tint = colors.muted, modifier = Modifier.size(16.dp))
                     }
                 }
@@ -475,7 +479,8 @@ fun AccountScreen(
                                     Text(timeMeta, color = colors.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                                 }
                                 if (!isCur) {
-                                    TextButton(
+                                    ZincButton(
+                                        variant = ZincButtonVariant.Text,
                                         onClick = {
                                             scope.launch {
                                                 api.revokeSession(session, s.id)
@@ -501,7 +506,8 @@ fun AccountScreen(
         }
 
         // Logout button
-        OutlinedButton(
+        ZincButton(
+            variant = ZincButtonVariant.Outline,
             onClick = onLogout,
             modifier = Modifier.fillMaxWidth().height(44.dp),
             shape = RoundedCornerShape(8.dp),

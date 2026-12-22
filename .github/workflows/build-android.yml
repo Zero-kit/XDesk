@@ -68,7 +68,7 @@ jobs:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
         run: |
           mkdir -p ../mobile/android/app/libs
-          go get golang.org/x/mobile/bind
+          go get -tool golang.org/x/mobile/cmd/gobind
           gomobile bind \
             -target=android/arm64,android/amd64 \
             -androidapi=26 \

@@ -12,8 +12,8 @@ func TestSmartMouseAsymmetricDebounce(t *testing.T) {
 	}
 
 	// Single-frame flicker to visible at 116ms must NOT unlock
-	_, changed = d.Evaluate(CursorSample{CursorShowing: true, X: 400, Y: 300}, 116)
-	if changed || !d.CurrentState().Locked {
+	st, changed = d.Evaluate(CursorSample{CursorShowing: true, X: 400, Y: 300}, 116)
+	if changed || !st.Locked {
 		t.Fatalf("expected flicker not to unlock")
 	}
 

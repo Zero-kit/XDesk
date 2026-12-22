@@ -1,7 +1,9 @@
+#[cfg(not(windows))]
+use std::path::Path;
 use serde_json::{json, Value};
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Command,
 };
 

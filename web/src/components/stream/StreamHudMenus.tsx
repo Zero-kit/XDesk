@@ -4,7 +4,7 @@ import { type RefObject, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "../ui";
 
-import { displayLabel, type DisplayMode, type RemoteDisplay } from "../../lib/displayWindows";
+import { displayLabel, displayModeKey, extensionModeChoices, type DisplayMode, type RemoteDisplay } from "../../lib/displayWindows";
 
 interface ShortcutItem {
   combo: string;
@@ -76,6 +76,8 @@ interface DisplaysMenuProps {
   menuRef: RefObject<HTMLDivElement>;
   displays: RemoteDisplay[];
   activeDisplayId: number | null;
+  contextDisplayId?: number | null;
+  busy?: string;
   onSelectDisplay: (id: number) => void;
   onOpenDisplayWindow?: (displayId: number) => void;
   onCreateDisplay?: (mode?: DisplayMode) => void;
@@ -91,6 +93,8 @@ export function DisplaysMenu({
   menuRef,
   displays,
   activeDisplayId,
+  contextDisplayId,
+  busy,
   onSelectDisplay,
   onOpenDisplayWindow,
   onDisplayMode,
@@ -101,37 +105,45 @@ export function DisplaysMenu({
   onRemoveDisplay,
   onClose,
 }: DisplaysMenuProps) {
-  const managed = displays.find(d => d.id === activeDisplayId && d.managed);
+  const target = displays.find(d => d.id === (contextDisplayId ?? activeDisplayId));
+  const managed = target?.managed ? target : undefined;
+  const context = contextDisplayId != null;
   const available = managed?.modes ?? [];
-  const creation = displays.find(d => d.managed && d.modes?.length)?.modes ??
-    [ [1920,1080,60], [1920,1080,120], [2560,1440,60], [2560,1440,120], [3840,2160,60] ]
-      .map(([width, height, refresh_rate]) => ({width, height, refresh_rate}));
+  const creation = extensionModeChoices(displays, activeDisplayId);
   return (
     <DropdownMenuContent menuRef={menuRef} className="stream-controls fixed min-w-[220px] max-w-[calc(100vw-16px)] max-h-[75vh] overflow-y-auto">
-      {onCreateDisplay ? (
+      {busy && <div className="px-2 py-1 text-xs" role="status">{busy}</div>}
+      {!busy && onCreateDisplay && (
         <>
           <div className="px-2 pt-1 text-xs font-semibold">{tr("addWirelessDisplay")}</div>
-          <DisplayModePicker key="create" modes={creation} allowDefault
+          <DisplayModePicker key="create" modes={creation.supported} presets={creation.presets} allowDefault
             onApply={mode => { onCreateDisplay(mode); onClose(); }} />
         </>
-      ) : managed && <>
+      )}
+      {context && target && <div className="px-2 py-1 text-xs font-semibold">{displayLabel(target)}</div>}
+      {context && target && onOpenDisplayWindow && displays.length > 1 && <DropdownMenuItem onClick={() => {
+        onOpenDisplayWindow(target.id); onClose();
+      }}>{tr("openDisplayHint")}</DropdownMenuItem>}
+      {!onCreateDisplay && target && canStopViewing && onStopViewing && <DropdownMenuItem onClick={() => {
+        onStopViewing(target.id); onClose();
+      }}>{tr(context ? "stopViewingThisDisplay" : "stopViewingDisplay")}</DropdownMenuItem>}
+      {!busy && !onCreateDisplay && managed && <>
         <div className="px-2 py-1 text-xs font-semibold">{tr("wirelessDisplayMode")}</div>
         <div className="px-2 text-xs">{managed.width}×{managed.height} @ {managed.refresh_rate} Hz</div>
-        {onDisplayMode && available.length>0 && <DisplayModePicker key={managed.id} modes={available}
+        {onDisplayMode && available.length > 0 && <DisplayModePicker key={managed.id} modes={available}
           current={managed} onApply={mode => {
             if (mode) onDisplayMode(managed.id, mode.width, mode.height, mode.refresh_rate);
             onClose();
           }} />}
-        {onRemoveDisplay && displays.length>1 && <DropdownMenuItem danger onClick={() => {
-          onRemoveDisplay(managed.id);
-          onClose();
-        }}>{tr("removeWirelessDisplay")}</DropdownMenuItem>}
-        <DropdownMenuSeparator />
+        {onRemoveDisplay && managed.is_virtual && managed.removable && displays.length > 1 && <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem danger onClick={() => {
+            onRemoveDisplay(managed.id); onClose();
+          }}>{tr("displayRemoveConfirm")}</DropdownMenuItem>
+        </>}
       </>}
-      {!onCreateDisplay && activeDisplayId != null && canStopViewing && onStopViewing && <DropdownMenuItem onClick={() => {
-        onStopViewing(activeDisplayId); onClose();
-      }}>{tr("stopViewingDisplay")}</DropdownMenuItem>}
-      {!onCreateDisplay && displays.map((d) => {
+      {!onCreateDisplay && !context && <DropdownMenuSeparator />}
+      {!onCreateDisplay && !context && displays.map((d) => {
         const isActive = d.id === activeDisplayId;
         return (
           <div key={d.id} className="flex items-center rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle transition-colors">
@@ -225,26 +237,37 @@ export function PowerMenu({ menuRef, onPowerAction, onClose }: PowerMenuProps) {
 }
 
 
-const modeValue = (mode: DisplayMode) => `${mode.width}×${mode.height} @ ${mode.refresh_rate} Hz`;
+const modeValue = displayModeKey;
 
-function DisplayModePicker({ modes, current, allowDefault, onApply }: {
+function DisplayModePicker({ modes, presets, current, allowDefault, onApply }: {
   modes: DisplayMode[];
+  presets?: readonly DisplayMode[];
   current?: DisplayMode;
   allowDefault?: boolean;
   onApply: (mode?: DisplayMode) => void;
 }) {
-  const [value, setValue] = useState(() => current ? modeValue(current) : "");
-  return <div className="p-2 flex items-center gap-2 text-xs">
-    <select aria-label={tr("wirelessDisplayMode")} value={value} onChange={e => setValue(e.target.value)}
-      className="min-w-0 flex-1 rounded border border-light-border bg-light-surface px-2 py-1 text-light-on-surface dark:border-dark-border dark:bg-dark-surface dark:text-dark-on-surface">
-      <option value="" disabled={!allowDefault}>{allowDefault ? tr("useHostDisplayDefaults") : tr("wirelessDisplayMode")}</option>
-      {current && !modes.some(mode => modeValue(mode)===modeValue(current)) && <option value={modeValue(current)} disabled>{modeValue(current)}</option>}
-      {modes.map(mode => <option key={modeValue(mode)} value={modeValue(mode)}>{modeValue(mode)}</option>)}
-    </select>
-    <button className="shrink-0 px-2 py-1 rounded hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
-      disabled={!allowDefault && !modes.some(mode => modeValue(mode)===value)}
-      onClick={() => onApply(modes.find(mode => modeValue(mode)===value))}>
-      {allowDefault ? tr("addWirelessDisplay") : tr("applyDisplayMode")}
-    </button>
+  const [showMore, setShowMore] = useState(false);
+  const presetValues = new Set(presets?.map(modeValue));
+  const additional = presets ? modes.filter(mode => !presetValues.has(modeValue(mode))) : modes;
+  const currentValue = current && modeValue(current);
+  const options = (choices: readonly DisplayMode[]) => choices.map(mode => (
+    <DropdownMenuItem key={modeValue(mode)} tabIndex={0} checked={current ? currentValue === modeValue(mode) : undefined}
+      onClick={() => onApply(mode)}>
+      <span className="font-mono">{modeValue(mode)}</span>
+    </DropdownMenuItem>
+  ));
+  return <div className="p-1">
+    {allowDefault && <DropdownMenuItem onClick={() => onApply()}>{tr("useHostDisplayDefaults")}</DropdownMenuItem>}
+    {presets ? <>
+      {options(presets)}
+      {additional.length > 0 && <>
+        <DropdownMenuSeparator />
+        <button type="button" aria-expanded={showMore} onClick={() => setShowMore(!showMore)}
+          className="w-full rounded-sm px-2 py-1.5 text-left text-xs hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle">
+          {tr("moreDisplayResolutions")} <span aria-hidden="true">{showMore ? "▴" : "▾"}</span>
+        </button>
+        {showMore && options(additional)}
+      </>}
+    </> : options(modes)}
   </div>;
 }

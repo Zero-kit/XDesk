@@ -23,7 +23,29 @@ data class AppUpdateInfo(
     val downloadUrl: String,
     val releaseUrl: String,
     val assetName: String,
-)
+    val latestBuildCode: Int? = null,
+) {
+    val updateVersionLabel: String
+        get() = if (currentVersion == latestVersion && latestBuildCode != null) {
+            "$latestVersion ($latestBuildCode)"
+        } else latestVersion
+}
+
+private val androidBuildMarker = Regex("""XDesk-android-build-([1-9][0-9]*)-([a-f0-9]{64})\.txt""")
+
+internal fun sameVersionAndroidBuild(
+    installedVersion: String,
+    releaseVersion: String,
+    installedBuildCode: Int,
+    apkDigest: String,
+    uploadedAssetNames: List<String>,
+): Int? {
+    if (installedVersion != releaseVersion || !apkDigest.startsWith("sha256:")) return null
+    return uploadedAssetNames.mapNotNull { name ->
+        val (code, checksum) = androidBuildMarker.matchEntire(name)?.destructured ?: return@mapNotNull null
+        code.toIntOrNull()?.takeIf { it > installedBuildCode && apkDigest == "sha256:$checksum" }
+    }.maxOrNull()
+}
 
 class AppUpdater {
     companion object {
@@ -69,32 +91,45 @@ class AppUpdater {
                 val rel = JSONObject(body)
                 val current = normalizeVersion(BuildConfig.VERSION_NAME)
                 val latest = normalizeVersion(rel.optString("tag_name", current))
+                val canonicalApk = "XDesk-android-v$latest.apk"
                 val releaseUrl = rel.optString("html_url", "https://github.com/$GITHUB_REPO/releases/latest")
                 val assets = rel.optJSONArray("assets")
 
                 var downloadUrl = ""
                 var assetName = ""
+                var apkDigest = ""
+                val uploadedAssetNames = mutableListOf<String>()
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
-                        val a = assets.getJSONObject(i)
+                        val a = assets.optJSONObject(i) ?: continue
+                        if (a.optString("state") != "uploaded") continue
                         val name = a.optString("name")
-                        if (name.endsWith(".apk", ignoreCase = true)) {
+                        uploadedAssetNames += name
+                        val url = a.optString("browser_download_url")
+                        if (url.isNotBlank() && name.endsWith(".apk", ignoreCase = true) &&
+                            (downloadUrl.isEmpty() || name.equals(canonicalApk, ignoreCase = true) ||
+                                (name.contains("android", ignoreCase = true) && !assetName.contains("android", ignoreCase = true)))
+                        ) {
                             assetName = name
-                            downloadUrl = a.optString("browser_download_url")
-                            if (name.contains("android", ignoreCase = true)) break
+                            downloadUrl = url
+                            apkDigest = a.optString("digest")
                         }
                     }
                 }
 
                 val cmp = compareSemver(latest, current)
+                val newerBuild = sameVersionAndroidBuild(
+                    current, latest, BuildConfig.VERSION_CODE, apkDigest, uploadedAssetNames,
+                )
                 AppUpdateInfo(
-                    hasUpdate = cmp > 0 && downloadUrl.isNotBlank(),
+                    hasUpdate = (cmp > 0 || newerBuild != null) && downloadUrl.isNotBlank(),
                     isBuilding = cmp > 0 && downloadUrl.isBlank(),
                     currentVersion = current,
                     latestVersion = latest,
                     downloadUrl = downloadUrl,
                     releaseUrl = releaseUrl,
                     assetName = assetName,
+                    latestBuildCode = newerBuild,
                 )
             }
         }

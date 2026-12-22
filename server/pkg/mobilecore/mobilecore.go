@@ -351,6 +351,18 @@ func (s *Session) SelectDisplay(id int64) bool {
 	return false
 }
 
+func (s *Session) ChangeWirelessDisplay(command string, id int64, width, height, hz int) bool {
+	if vs := s.active(); vs != nil && id >= 0 && id <= 1<<32-1 {
+		return vs.ChangeWirelessDisplay(command, uint32(id), viewer.DisplayMode{Width: width, Height: height, RefreshRate: hz})
+	}
+	return false
+}
+
+func (s *Session) DisplayOperationPending() bool {
+	vs := s.active()
+	return vs != nil && vs.DisplayOperationPending()
+}
+
 func (s *Session) CycleDisplay() bool {
 	if vs := s.active(); vs != nil {
 		return vs.CycleDisplay()

@@ -8,19 +8,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.xdesk.mobile.ui.theme.OnlineGreen
-import com.xdesk.mobile.ui.theme.ZincMuted
-import com.xdesk.mobile.ui.theme.ZincSurface
-import com.xdesk.mobile.ui.theme.ZincText
+import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.truncate
@@ -31,25 +26,35 @@ import kotlin.math.truncate
  */
 @Composable
 fun BoxScope.FloatingVirtualMouse(
+    maxX: Float,
+    maxY: Float,
+    xRatio: Float,
+    yRatio: Float,
+    onPosition: (Float, Float) -> Unit,
     onDrag: (dx: Float, dy: Float) -> Unit,
     onClickBtn: (btn: Int) -> Unit,
     onWheel: (dy: Int) -> Unit,
 ) {
-    var offX by remember { mutableStateOf(60f) }
-    var offY by remember { mutableStateOf(140f) }
+    val colors = XDeskColors
+    var offX by remember(maxX, xRatio) { mutableFloatStateOf(maxX * xRatio) }
+    var offY by remember(maxY, yRatio) { mutableFloatStateOf(maxY * yRatio) }
+    val savePosition by rememberUpdatedState(onPosition)
+    val dragPointer by rememberUpdatedState(onDrag)
     Column(
         modifier = Modifier
             .align(Alignment.TopStart)
             .offset { IntOffset(offX.roundToInt(), offY.roundToInt()) }
             .width(74.dp)
-            .background(ZincSurface.copy(alpha = 0.86f), RoundedCornerShape(16.dp))
-            .border(1.dp, OnlineGreen.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-            .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
+            .background(colors.surface.copy(alpha = 0.86f), RoundedCornerShape(16.dp))
+            .border(1.dp, colors.border, RoundedCornerShape(16.dp))
+            .pointerInput(maxX, maxY) {
+                detectDragGestures(onDragEnd = {
+                    savePosition(if (maxX > 0) offX / maxX else xRatio, if (maxY > 0) offY / maxY else yRatio)
+                }) { change, dragAmount ->
                     change.consume()
-                    offX += dragAmount.x
-                    offY += dragAmount.y
-                    onDrag(dragAmount.x, dragAmount.y)
+                    offX = (offX + dragAmount.x).coerceIn(0f, maxX)
+                    offY = (offY + dragAmount.y).coerceIn(0f, maxY)
+                    dragPointer(dragAmount.x, dragAmount.y)
                 }
             }
             .padding(5.dp),
@@ -61,24 +66,24 @@ fun BoxScope.FloatingVirtualMouse(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(Color(0xFF27272A), RoundedCornerShape(topStart = 11.dp, bottomStart = 6.dp))
+                    .background(colors.surfaceSubtle, RoundedCornerShape(topStart = 11.dp, bottomStart = 6.dp))
                     .clickable { onClickBtn(0) },
                 contentAlignment = Alignment.Center,
-            ) { Text(msgText(R.string.left), color = ZincText, fontSize = 11.sp) }
+            ) { HudText(msgText(R.string.left), color = colors.text, fontSize = 11.sp) }
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(Color(0xFF27272A), RoundedCornerShape(topEnd = 11.dp, bottomEnd = 6.dp))
+                    .background(colors.surfaceSubtle, RoundedCornerShape(topEnd = 11.dp, bottomEnd = 6.dp))
                     .clickable { onClickBtn(2) },
                 contentAlignment = Alignment.Center,
-            ) { Text(msgText(R.string.right), color = ZincText, fontSize = 11.sp) }
+            ) { HudText(msgText(R.string.right), color = colors.text, fontSize = 11.sp) }
         }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(22.dp)
-                .background(Color(0xFF1F1F23), RoundedCornerShape(8.dp))
+                .background(colors.surfaceSubtle.copy(alpha = 0.75f), RoundedCornerShape(8.dp))
                 .pointerInput(Unit) {
                     var accum = 0f
                     detectDragGestures { change, dragAmount ->
@@ -92,6 +97,6 @@ fun BoxScope.FloatingVirtualMouse(
                     }
                 },
             contentAlignment = Alignment.Center,
-        ) { Text(msgText(R.string.wheel), color = ZincMuted, fontSize = 10.sp) }
+        ) { HudText(msgText(R.string.wheel), color = colors.muted, fontSize = 10.sp) }
     }
 }

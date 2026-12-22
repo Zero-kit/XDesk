@@ -80,7 +80,7 @@ internal fun AppUpdateSection() {
             ) {
                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(if (downloading) msgText(R.string.downloading) else msgText(R.string.update_version, upd.latestVersion), fontSize = 12.sp)
+                Text(if (downloading) msgText(R.string.downloading) else msgText(R.string.update_version, upd.updateVersionLabel), fontSize = 12.sp)
             }
         } else {
             OutlinedButton(

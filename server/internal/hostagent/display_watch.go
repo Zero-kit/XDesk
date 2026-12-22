@@ -196,6 +196,7 @@ func (w *displayWatch) poll(now time.Time) {
 		}
 		closeExtension(id)
 		delete(m.manual, id)
+		owner.manualDisplays.Delete(id)
 		w.topology = topology{}
 		w.nextPoll = time.Time{}
 		return

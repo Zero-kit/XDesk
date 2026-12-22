@@ -78,6 +78,7 @@ export function DropdownMenuItem({
   onClick,
   danger = false,
   checked,
+  tabIndex,
   active = false,
   className = "",
 }: {
@@ -85,6 +86,7 @@ export function DropdownMenuItem({
   onClick: () => void;
   danger?: boolean;
   checked?: boolean;
+  tabIndex?: number;
   active?: boolean;
   className?: string;
 }) {
@@ -93,7 +95,7 @@ export function DropdownMenuItem({
       type="button"
       role={checked === undefined ? "menuitem" : "menuitemradio"}
       aria-checked={checked}
-      tabIndex={checked === undefined ? undefined : -1}
+      tabIndex={tabIndex ?? (checked === undefined ? undefined : -1)}
       onClick={onClick}
       className={cn(
         "w-full px-2 py-1.5 rounded-sm flex items-center justify-between gap-3 text-left text-[12px] transition-colors",
@@ -185,6 +187,8 @@ interface SegmentOption<T extends string | number> {
   value: T;
   label: React.ReactNode;
   tip?: string;
+  action?: React.ReactNode;
+  onContextMenu?: React.MouseEventHandler<HTMLButtonElement>;
   mono?: boolean;
   disabled?: boolean;
 }
@@ -217,12 +221,13 @@ export function SegmentedControl<T extends string | number>({
     >
       {options.map((opt) => {
         const active = opt.value === value;
-        return (
+        const button = (
           <button
             key={String(opt.value)}
             role="tab"
             aria-selected={active}
             data-tip={opt.tip}
+            onContextMenu={opt.onContextMenu}
             tabIndex={scrollable && value != null && !active ? -1 : undefined}
             onKeyUp={scrollable ? (event) => {
               if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) event.stopPropagation();
@@ -232,7 +237,7 @@ export function SegmentedControl<T extends string | number>({
               if (!keys.includes(event.key)) return;
               event.preventDefault();
               event.stopPropagation();
-              const tabs = Array.from(event.currentTarget.parentElement!.querySelectorAll<HTMLButtonElement>("button:enabled"));
+              const tabs = Array.from(track.current!.querySelectorAll<HTMLButtonElement>('[role="tab"]:enabled'));
               const delta = event.key === "ArrowLeft" ? -1 : 1;
               const i = (tabs.indexOf(event.currentTarget) + delta + tabs.length) % tabs.length;
               const next = tabs[event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : i];
@@ -255,6 +260,11 @@ export function SegmentedControl<T extends string | number>({
             {opt.label}
           </button>
         );
+        return opt.action ? (
+          <div key={String(opt.value)} role="presentation" className="group/tab flex shrink-0 items-center">
+            {button}{opt.action}
+          </div>
+        ) : button;
       })}
     </div>
   );
@@ -343,6 +353,7 @@ interface ConfirmDialogProps {
   confirmLabel?: string;
   cancelLabel?: string;
   danger?: boolean;
+  confirmOnEnter?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -354,10 +365,18 @@ export function ConfirmDialog({
   confirmLabel = tr("confirm"),
   cancelLabel = tr("cancel"),
   danger = false,
+  confirmOnEnter = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
   const [ready, setReady] = React.useState(false);
+  const dialogRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (!open || !confirmOnEnter) return;
+    const previous = document.activeElement;
+    dialogRef.current?.querySelector("button")?.focus();
+    return () => { if (previous instanceof HTMLElement) previous.focus(); };
+  }, [open, confirmOnEnter]);
   React.useEffect(() => {
     if (!open || !danger) return;
     const timer = window.setTimeout(() => setReady(true), 350);
@@ -366,16 +385,23 @@ export function ConfirmDialog({
   React.useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCancel();
+      if (e.key === "Escape" || (confirmOnEnter && e.key === "Enter")) {
+        if (confirmOnEnter) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+        if (e.key === "Escape") onCancel();
+        else if ((!danger || ready) && !e.repeat) onConfirm();
+      }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onCancel]);
+    window.addEventListener("keydown", onKey, confirmOnEnter);
+    return () => window.removeEventListener("keydown", onKey, confirmOnEnter);
+  }, [open, onCancel, onConfirm, confirmOnEnter, danger, ready]);
 
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 cursor-default animate-backdrop-enter"
+      className="fixed inset-0 z-50 pointer-events-auto bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 cursor-default animate-backdrop-enter"
       onClick={(e) => {
         e.stopPropagation();
         onCancel();
@@ -384,8 +410,11 @@ export function ConfirmDialog({
       onMouseUp={(e) => e.stopPropagation()}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
+        aria-label={title}
+        onKeyDown={confirmOnEnter ? e => e.stopPropagation() : undefined}
         className="w-full max-w-sm bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg shadow-xl p-6 flex flex-col gap-4 animate-modal-enter"
         onClick={(e) => e.stopPropagation()}
       >

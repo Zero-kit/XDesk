@@ -5,7 +5,7 @@ import { Button, ConfirmDialog, Input } from "../components/ui";
 import { ToolFrame, useToolToast } from "../components/headless/ToolFrame";
 import { SessionStatusDot } from "../components/headless/SessionStatusDot";
 import { useTerminalSession, type TerminalState } from "../hooks/useTerminalSession";
-import { useTerminalClose } from "../hooks/useTerminalClose";
+import { useToolClose } from "../hooks/useToolClose";
 import { isApplePlatform } from "../lib/platform";
 import { openToolWindow } from "../lib/toolWindow";
 import type { HeadlessPageProps } from "./headlessTypes";
@@ -71,7 +71,7 @@ export function TerminalPage(props: HeadlessPageProps) {
   const selected = tabs.find((t) => t.id === active)!;
   const session = selected.session;
   const running = tabs.filter((t) => t.session?.status === "connected" && !t.session.exited).length;
-  const close = useTerminalClose(running, props.onClose);
+  const close = useToolClose(running > 0, props.onClose);
   const apple = isApplePlatform();
   const mod = apple ? "⌘" : "Ctrl+Shift+";
 

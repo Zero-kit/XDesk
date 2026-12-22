@@ -85,19 +85,16 @@ export function StreamStageOverlay({
       )}
 
       <div style={viewportStyle} className="absolute inset-0 pointer-events-none select-none">
-        {transportMode === "ws-relay" ? (
-          <canvas ref={canvasRef} style={rotatedStyle} className={mediaClassName} />
-        ) : (
-          <video
-            ref={videoRef}
-            onLoadedData={onVideoLoadedData}
-            autoPlay
-            playsInline
-            muted={!audioOn}
-            style={rotatedStyle}
-            className={mediaClassName}
-          />
-        )}
+        {transportMode === "ws-relay" && <canvas ref={canvasRef} style={rotatedStyle} className={mediaClassName} />}
+        <video
+          ref={videoRef}
+          onLoadedData={transportMode === "p2p" ? onVideoLoadedData : undefined}
+          autoPlay
+          playsInline
+          muted={transportMode === "ws-relay" || !audioOn}
+          style={rotatedStyle}
+          className={`${mediaClassName} ${transportMode === "ws-relay" ? "opacity-0" : ""}`}
+        />
 
         {connState === "connected" && localCursor?.visible && (
           <div

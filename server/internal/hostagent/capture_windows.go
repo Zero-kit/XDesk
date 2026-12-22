@@ -249,6 +249,12 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	hadFFmpegSuccess := false
 	nativeUnsupported := false
 	for ctx.Err() == nil {
+		if !only {
+			tryWindowsVirtualCapture(ctx, track, fps, bitrateKbps)
+			if ctx.Err() != nil {
+				return
+			}
+		}
 		var nativeErr error
 		ctrl := controls(ctx)
 		if !nativeUnsupported && !ctrl.remoteCursor && !ctrl.chroma444 {

@@ -99,7 +99,7 @@ type RelayServer struct {
 
 // Start launches a lightweight embedded STUN + TURN server on UDP addr (e.g. ":3478").
 // credsFn is invoked on incoming allocations so live admin UI credential updates take effect immediately.
-func Start(addr, publicIP, realm string, minPort, maxPort uint16, credsFn func() (username, password string)) (*RelayServer, error) {
+func Start(addr, publicIP, realm string, minPort, maxPort uint16, credsFn func() (username, password string), listeners ...net.Listener) (*RelayServer, error) {
 	if addr == "" {
 		addr = ":3478"
 	}
@@ -131,9 +131,17 @@ func Start(addr, publicIP, realm string, minPort, maxPort uint16, credsFn func()
 		address: "0.0.0.0",
 	}
 
+	listenerConfigs := make([]turn.ListenerConfig, 0, len(listeners))
+	for _, listener := range listeners {
+		listenerConfigs = append(listenerConfigs, turn.ListenerConfig{
+			Listener: listener, RelayAddressGenerator: gen, PermissionHandler: allowTURNPeerIP,
+		})
+	}
+
 	srv, err := turn.NewServer(turn.ServerConfig{
-		Realm:         realm,
-		LoggerFactory: logging.NewDefaultLoggerFactory(),
+		Realm:           realm,
+		ListenerConfigs: listenerConfigs,
+		LoggerFactory:   logging.NewDefaultLoggerFactory(),
 		AuthHandler: func(username, rlm string, srcAddr net.Addr) ([]byte, bool) {
 			u, p := credsFn()
 			if u == "" || p == "" {

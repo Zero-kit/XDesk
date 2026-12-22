@@ -9,7 +9,7 @@ export type UploadFile = Pick<File, "name" | "size"> & {
   slice(start: number, end: number): { arrayBuffer(): Promise<ArrayBuffer> };
 };
 type SaveDownload = (data: Blob, signal: AbortSignal) => Promise<void>;
-type Source = { file: UploadFile; dir?: string } | { path: string; name: string; save?: SaveDownload };
+type Source = { release?: () => void } & ({ file: UploadFile; dir?: string } | { path: string; name: string; save?: SaveDownload });
 export type Task = {
   id: string;
   source: Source;
@@ -22,7 +22,7 @@ export type Task = {
 };
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const MiB = 1024 ** 2;
-export const FILE_READ_BYTES = 12 * CHUNK;
+export const FILE_READ_BYTES = 384 * 1024;
 
 export class Transfers {
   tasks: Task[] = [];
@@ -49,6 +49,7 @@ export class Transfers {
   }
   clearFinished() {
     this.partial = undefined;
+    this.tasks.filter(t => this.finished(t)).forEach(t => this.release(t));
     this.tasks = this.tasks.filter((t) => !this.finished(t));
     this.changed();
   }
@@ -108,6 +109,15 @@ export class Transfers {
       }
     this.changed();
   }
+  dispose() {
+    this.reset();
+    this.tasks.forEach(t => this.release(t));
+    this.tasks = [];
+  }
+  private release(t: Task) {
+    t.source.release?.();
+    t.source.release = undefined;
+  }
   finished(t: Task) {
     return ["failed", "cancelled", "completed"].includes(t.state);
   }
@@ -119,6 +129,7 @@ export class Transfers {
   remove(t: Task) {
     if (this.partial?.source === t.source) this.partial = undefined;
     if (!this.finished(t)) return;
+    this.release(t);
     this.tasks = this.tasks.filter((other) => other !== t);
     this.changed();
   }
@@ -150,7 +161,10 @@ export class Transfers {
       } catch {
         // A disconnected channel may reject cancellation. Finish the local task.
       }
-    } else if ("file" in t.source) this.refresh(t.source.dir);
+    } else {
+      this.release(t);
+      if ("file" in t.source) this.refresh(t.source.dir);
+    }
     this.changed();
     queueMicrotask(() => this.next());
   }
@@ -232,8 +246,10 @@ export class Transfers {
     if (!this.sendUploadPacket(t, { type: "file.start", ...meta, chunks, offset })) return;
     for (let index = 0; index < chunks; index++) {
       if (this.current !== t) return;
-      const data = new Uint8Array(await file.slice(offset + index * CHUNK, offset + (index + 1) * CHUNK).arrayBuffer());
-      if (data.length !== Math.min(CHUNK, size - offset - index * CHUNK)) throw Error();
+      const start = offset + index * CHUNK;
+      const end = Math.min(start + CHUNK, size);
+      const data = new Uint8Array(await file.slice(start, end).arrayBuffer());
+      if (data.length !== end - start) throw new Error("File length changed while reading");
       while (this.current === t && this.buffered() > 128 * 1024) await sleep(15);
       if (this.current !== t) return;
       const packet = {

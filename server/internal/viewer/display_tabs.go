@@ -2,7 +2,10 @@ package viewer
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
 func (d DisplayTab) marker() string {
@@ -43,4 +46,79 @@ func (d DisplayTab) tooltip() string {
 		text += Localized("（", " (") + strings.Join(badges, " / ") + Localized("）", ")")
 	}
 	return text
+}
+
+// Managed displays can reuse a slot after removal. Forget any local
+// hiding state for outputs that left the host inventory.
+func pruneHiddenDisplays(displays []DisplayTab, hidden ...map[uint32]bool) {
+	if len(displays) == 0 {
+		return
+	}
+	for _, group := range hidden {
+		for id := range group {
+			if !slices.ContainsFunc(displays, func(t DisplayTab) bool { return t.ID == id }) {
+				delete(group, id)
+			}
+		}
+	}
+}
+
+type displayOperation struct {
+	id, kind string
+	refresh  func()
+}
+
+func (s *Session) requestDisplayOperation(kind string, id uint32, mode DisplayMode, refresh func()) bool {
+	op := &displayOperation{id: strconv.FormatUint(s.nextDisplayOperation.Add(1), 10), kind: kind, refresh: refresh}
+	if !s.displayOperation.CompareAndSwap(nil, op) {
+		return false
+	}
+	refresh()
+	if !s.sendControlPacket(map[string]any{
+		"type": kind, "id": op.id, "display_id": id, "add_display": kind == "display.extend",
+		"width": mode.Width, "height": mode.Height, "refresh_rate": mode.RefreshRate,
+	}) {
+		s.finishDisplayOperation(op)
+		s.notifyTransientStatus(Localized("显示器请求发送失败，请检查连接", "Could not send the display request. Check the connection."), 4*time.Second)
+		return false
+	}
+	time.AfterFunc(45*time.Second, func() { s.finishDisplayOperation(op) })
+	return true
+}
+
+// ChangeWirelessDisplay is used by the mobile bindings. The host validates the
+// requested mode, ownership and the remaining display topology.
+func (s *Session) ChangeWirelessDisplay(command string, id uint32, mode DisplayMode) bool {
+	switch command {
+	case "display.extend", "display.mode", "display.remove":
+		return s.requestDisplayOperation(command, id, mode, func() {})
+	default:
+		return false
+	}
+}
+
+func (s *Session) DisplayOperationPending() bool { return s.displayOperation.Load() != nil }
+
+func (s *Session) finishDisplayOperation(op *displayOperation) {
+	if op != nil && s.displayOperation.CompareAndSwap(op, nil) {
+		op.refresh()
+	}
+}
+
+func (s *Session) displayBusy() string {
+	if s == nil {
+		return ""
+	}
+	op := s.displayOperation.Load()
+	if op == nil {
+		return ""
+	}
+	switch op.kind {
+	case "display.extend":
+		return Localized("正在创建无线副屏…", "Adding wireless display…")
+	case "display.mode":
+		return Localized("正在应用显示模式…", "Applying display mode…")
+	default:
+		return Localized("正在移除无线副屏…", "Removing wireless display…")
+	}
 }

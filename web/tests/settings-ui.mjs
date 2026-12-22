@@ -12,6 +12,7 @@ const fixture = await build({
   define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
   stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
     import { createRoot } from "react-dom/client";
+    import { useState } from "react";
     import { LocalHostPage } from "./src/pages/LocalHostPage";
     import { LoginPage } from "./src/pages/LoginPage";
     import { DeviceCard } from "./src/components/devices/DeviceCard";
@@ -23,12 +24,20 @@ const fixture = await build({
       if (cmd === "steam_games") return [{ name: "Demo".repeat(50), kind: "steam", target: "123" }];
       return null;
     } };
-    createRoot(document.querySelector("#root")).render(<>
+    function Fixture() {
+      const [hostVisible, setHostVisible] = useState(true);
+      const [draft, setDraft] = useState({});
+      const [svcBusy, setSvcBusy] = useState(false);
+      window.showHostSettings = setHostVisible;
+      return <>
       <LoginPage mode="desktop" health={null} theme="system" onServerUrlChange={() => {}} />
-      <div className="settings-page"><LocalHostPage config={DEFAULT_HOST_CONFIG} hostRunning onChange={() => {}} /></div>
+      {hostVisible && <div className="settings-page"><LocalHostPage config={DEFAULT_HOST_CONFIG} hostRunning
+        onChange={() => {}} draft={draft} setDraft={setDraft} svcBusy={svcBusy} setSvcBusy={setSvcBusy} /></div>}
       <DeviceCard device={{ id: "1", name: "Remote", os: "darwin", codecs: "h264", online: true, allow_remote_control: true }}
         mode="desktop" onRegisterEl={() => {}} />
-    </>);
+      </>;
+    }
+    createRoot(document.querySelector("#root")).render(<Fixture />);
   ` },
 });
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
@@ -71,6 +80,10 @@ try {
     assert.ok(await add.evaluate(el => el.getBoundingClientRect().right <= innerWidth));
     await add.click();
     const warning = page.getByText(/Service changes pending/);
+    await warning.waitFor();
+    await page.evaluate(() => window.showHostSettings(false));
+    await warning.waitFor({ state: "detached" });
+    await page.evaluate(() => window.showHostSettings(true));
     await warning.waitFor();
     await page.evaluate(() => document.querySelector(".settings-page").scrollIntoView());
     const bar = await warning.locator("..").boundingBox();

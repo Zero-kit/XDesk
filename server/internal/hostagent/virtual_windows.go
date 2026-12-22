@@ -60,6 +60,8 @@ type virtualDevice struct {
 	modes       []DisplayMode
 	modeExpires time.Time
 	instance    string
+	slot        int
+	automatic   bool
 	handle      uintptr
 }
 
@@ -315,7 +317,8 @@ func newWindowsDisplay(w, h, hz int, extend bool) (uint32, string) {
 	}
 	var id uint32
 	var name, instance string
-	for slot := 1; slot <= 4; slot++ {
+	slot := 1
+	for ; slot <= 4; slot++ {
 		name = baseVDDInstance
 		if slot > 1 {
 			name += strconv.Itoa(slot)
@@ -341,7 +344,7 @@ func newWindowsDisplay(w, h, hz int, extend bool) (uint32, string) {
 		log.Printf("[display] SwDeviceCreate: %#x", uint32(hr))
 		return 0, "extend_driver"
 	}
-	dev := &virtualDevice{instance: instance, handle: handle}
+	dev := &virtualDevice{instance: instance, handle: handle, slot: slot, automatic: !extend}
 	vddDevices.Store(id, dev)
 	var activation vddActivation
 	var triedExtend bool
@@ -460,15 +463,16 @@ func supportedWindowsModes(id uint32, name [32]uint16) []DisplayMode {
 func enumWindowsModes(name [32]uint16) []DisplayMode {
 	seen := map[DisplayMode]bool{}
 	var modes []DisplayMode
-	for i := uintptr(0); i < 4096; i++ {
+	// Enumerate to exhaustion. Index zero refreshes the driver mode table.
+	for i := uintptr(0); ; i++ {
 		var dm devModeW
 		dm.DmSize = uint16(unsafe.Sizeof(dm))
 		r, _, _ := procEnumDisplaySettings.Call(uintptr(unsafe.Pointer(&name[0])), i, uintptr(unsafe.Pointer(&dm)))
 		if r == 0 {
 			break
 		}
-		mode := DisplayMode{int(dm.DmPelsWidth), int(dm.DmPelsHeight), int(dm.DmDisplayFrequency)}
-		if mode.Width < 640 || mode.Height < 480 || mode.RefreshRate < 24 || seen[mode] {
+		mode := DisplayMode{Width: int(dm.DmPelsWidth), Height: int(dm.DmPelsHeight), RefreshRate: int(dm.DmDisplayFrequency)}
+		if !supportedExtensionMode(mode.Width, mode.Height, mode.RefreshRate) || seen[mode] {
 			continue
 		}
 		seen[mode] = true

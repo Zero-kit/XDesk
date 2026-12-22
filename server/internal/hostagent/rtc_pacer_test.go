@@ -52,16 +52,16 @@ func TestRTCKeyReplacesQueuedVideo(t *testing.T) {
 			idr = []byte{0, 0, 1, 64, 1, 0, 0, 1, 66, 1, 0, 0, 1, 68, 1, 0, 0, 1, 38, 1}
 		}
 		q := new(rtcVideoQueue)
-		q.enqueue(delta, hevc)
+		q.enqueueTracked(delta, hevc, nil)
 		buf := bytes.Clone(idr)
-		q.enqueue(buf, hevc)
+		q.enqueueTracked(buf, hevc, nil)
 		clear(buf)
 		q.writeFailed()
 		f, refresh := q.next(time.Now())
 		if refresh || !f.key || !bytes.Equal(f.data, idr) {
 			t.Fatal("latest independent frame must survive a failed send")
 		}
-		q.enqueue(delta, hevc)
+		q.enqueueTracked(delta, hevc, nil)
 		q.writeFailed()
 		if _, refresh := q.next(time.Now()); !refresh {
 			t.Fatal("missing refresh after failed send")

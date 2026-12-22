@@ -194,6 +194,9 @@ mkdir -p bin
 | `XDESK_TURN_MIN_PORT` / `XDESK_TURN_MAX_PORT` | `49152` / `49252` | TURN 中继 UDP 转发端口段 |
 | `XDESK_DISABLE_TURN` | `false` | 设为 `true` 可停用内置 TURN |
 | `XDESK_STUN_URL` / `XDESK_TURN_URL` | 留空 | 自定义 STUN 和 TURN 地址 |
+| `XDESK_TURN_TLS_CERT` / `XDESK_TURN_TLS_KEY` | 留空 | 同时设置证书链和私钥文件路径可开启内置 TURN over TLS |
+| `XDESK_TURN_TLS_HOST` | 跟随公网主机名 | 证书覆盖且客户端可访问的 TURN TLS 主机名 |
+| `XDESK_TURN_TLS_ADDR` | `:443` | 独立 TURN TLS 监听地址。与 HTTPS 使用不同监听地址，或经 TCP 入口按域名分流。Docker 也需映射此 TCP 端口 |
 | `XDESK_TURN_USER` / `XDESK_TURN_PASS` | 留空 | 外部 TURN 服务的用户名和密码 |
 | `XDESK_TURN_DENY_PRIVATE` | `false` | 设为 `true` 时禁止 TURN 中继转发至私网/回环地址（公网 VPS 部署推荐开启防 SSRF） |
 | `XDESK_TRUSTED_PROXIES` | `loopback` | 允许采信 `X-Forwarded-For/Host` 的反代来源（支持 `loopback` / `private` / `none` / `all` 或逗号分隔 IP/CIDR） |

@@ -13,7 +13,7 @@ var (
 	applyConfig       = user32.NewProc("SetDisplayConfig")
 )
 
-func matchesVDDSource(source ccdEndpoint, name, instance string) bool {
+func displaySourceName(source ccdEndpoint) string {
 	var info struct {
 		Kind, Size uint32
 		Source     ccdEndpoint
@@ -21,8 +21,15 @@ func matchesVDDSource(source ccdEndpoint, name, instance string) bool {
 	}
 	info.Kind, info.Size, info.Source = 1, uint32(unsafe.Sizeof(info)), source
 	status, _, _ := displayDeviceInfo.Call(uintptr(unsafe.Pointer(&info)))
-	if status == 0 && info.Name[0] != 0 {
-		return strings.EqualFold(syscall.UTF16ToString(info.Name[:]), name)
+	if status != 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(info.Name[:])
+}
+
+func matchesVDDSource(source ccdEndpoint, name, instance string) bool {
+	if sourceName := displaySourceName(source); sourceName != "" {
+		return strings.EqualFold(sourceName, name)
 	}
 	// A detached source need not have a GDI name yet.
 	return strings.EqualFold(adapterInstanceFromLUID(source.Adapter), instance)
@@ -97,4 +104,41 @@ func enableVDDPath(name, instance string, triedExtend *bool) (applied, handled b
 	}
 	log.Printf("[display] SetDisplayConfig validate %s routes=%d status=%d", name, len(plan.candidates), last)
 	return false, plan.activeVDD
+}
+
+// Match monitor model names to active GDI sources. A cloned source can have
+// several models, so leave its name to the desktop-level fallback.
+func windowsMonitorNames() map[string]string {
+	const activePaths = 2
+	for attempt := 0; attempt < 2; attempt++ {
+		var count, n uint32
+		if status, _, _ := configBufferSizes.Call(activePaths, uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&n))); status != 0 || count == 0 || n == 0 {
+			return nil
+		}
+		paths, modes := make([]ccdPath, count), make([]ccdMode, n)
+		status, _, _ := queryConfig.Call(activePaths, uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&paths[0])), uintptr(unsafe.Pointer(&n)), uintptr(unsafe.Pointer(&modes[0])), 0)
+		if status == 122 {
+			continue
+		}
+		if status != 0 {
+			return nil
+		}
+		names := make(map[string]string)
+		for _, path := range paths[:count] {
+			key := strings.ToUpper(displaySourceName(path.Source))
+			if key == "" {
+				continue
+			}
+			if _, duplicate := names[key]; duplicate {
+				names[key] = ""
+				continue
+			}
+			names[key] = ""
+			if target, ok := queryTargetDeviceName(path.Target); ok && target.Flags&1 != 0 {
+				names[key] = strings.TrimSpace(syscall.UTF16ToString(target.Friendly[:]))
+			}
+		}
+		return names
+	}
+	return nil
 }

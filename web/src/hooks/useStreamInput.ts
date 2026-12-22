@@ -555,5 +555,6 @@ export function useStreamInput({
     handleMouseMove,
     handleMouseButton,
     handleWheel,
+    inputIsIdle: () => pressedKeysRef.current.size === 0 && pressedButtonsRef.current.size === 0,
   };
 }

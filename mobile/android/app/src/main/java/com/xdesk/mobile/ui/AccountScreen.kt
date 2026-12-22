@@ -286,7 +286,7 @@ fun AccountScreen(
 
             PrefLabel(msgText(R.string.quality_preset))
             ZincOptionRow(
-                options = listOf("low" to msgText(R.string.data_saver), "balanced" to msgText(R.string.balanced), "high" to msgText(R.string.original)),
+                options = listOf("eco" to msgText(R.string.data_saver), "balanced" to msgText(R.string.balanced), "original" to msgText(R.string.original)),
                 selected = prefs.quality,
                 onSelect = { updatePrefs(prefs.copy(quality = it)) },
             )

@@ -19,6 +19,7 @@ func (s *Session) SendStreamPrefs(quality string, fpsCap int) {
 func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling bool) {
 	s.prefsMu.Lock()
 	if quality != "" {
+		quality = stream.CanonicalQuality(quality)
 		s.quality = quality
 		if updateCeiling {
 			s.ceilingQuality = quality

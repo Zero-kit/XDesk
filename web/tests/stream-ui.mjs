@@ -23,6 +23,8 @@ const fixture = await build({
     import { StreamStageOverlay } from "./src/components/stream/StreamStageOverlay";
     import { TouchControlBar } from "./src/components/stream/TouchControlBar";
     import { openToolWindow } from "./src/lib/toolWindow";
+    import { useStreamDisplays } from "./src/hooks/useStreamDisplays";
+    import { readDisplayEvent } from "./src/lib/displayProtocol";
     import { setLanguage } from "./src/i18n";
     setLanguage("en-US");
     window.sent = [];
@@ -40,18 +42,31 @@ const fixture = await build({
       <StreamInputPage mode="desktop" prefs={DEFAULT_PREFS} />
       <CommandPalette open devices={[]} mode="desktop" />
     </>);
-    window.showDisplays = (active = 1, count = 5, os = "", hidden = []) => root.render(<StreamHudBar
-      deviceOs={os} onExtendDisplay={() => sent.push("extend")}
+    window.showDisplays = (active = 1, count = 5, os = "", hidden = [], busy = "", virtualOnly = false) => root.render(<StreamHudBar
+      deviceOs={os} displayBusy={busy} onExtendDisplay={mode => sent.push(["extend", mode ?? null])}
       onDisplayMode={(...mode) => sent.push(mode)}
       onRemoveDisplay={id => sent.push(["remove", id])}
       onOpenDisplayWindow={id => sent.push(["detach", id])}
       hiddenDisplayIds={new Set(hidden)} onStopViewing={id => sent.push(["stop", id])}
       onResumeViewing={id => sent.push(["resume", id])}
       displays={Array.from({ length: count }, (_, i) => ({
-        id: i + 1, name: "Display " + (i + 1), is_main: i === 0, is_virtual: os === "windows" ? i > 0 : i === 1, managed: os === "windows" && i > 0,
+        id: i + 1, name: "Display " + (i + 1), is_main: i === 0, is_virtual: os === "windows" ? virtualOnly || i > 0 : i === 1,
+        managed: os === "windows" && (virtualOnly || i > 0), removable: os === "windows" && (virtualOnly || i > 0),
         width: 2560, height: 1440, refresh_rate: 60, modes: i>0 ? [{width:1920,height:1080,refresh_rate:144},{width:2560,height:1440,refresh_rate:60}] : undefined,
       }))}
       activeDisplayId={active} onSelectDisplay={id => sent.push(id)} connState="connected" />);
+    function DisplaySessionFixture() {
+      const session = useStreamDisplays({
+        mode: "web", device: {id:"display-session", name:"Fixture", os:"windows"}, options: {},
+        connState: "connected", sendCtrl: raw => (sent.push(JSON.parse(raw)), true),
+        showToast: () => {}, onDisconnect: () => {},
+      });
+      window.receiveDisplaySnapshot = (displays, active_id) =>
+        session.onDisplayEvent(readDisplayEvent({type:"displays.list", displays, active_id}));
+      window.resetDisplaySession = session.resetDisplays;
+      return <output data-testid="display-session">{session.displays.length}/{session.activeDisplayId}</output>;
+    }
+    window.showDisplaySession = () => root.render(<DisplaySessionFixture />);
     window.showTools = () => root.render(<StreamHudBar displays={[{id:1,name:"Display 1"},{id:2,name:"Display 2"}]} activeDisplayId={1} connState="connected"
       onOpenTool={tool => openToolWindow("web", {id:"pc/1",name:"Demo"}, tool)} />);
     window.showPanels = () => root.render(<>
@@ -60,7 +75,7 @@ const fixture = await build({
       <StreamMetricsOverlay stats={{fps:120, rttMs:1234, videoKbps:65000}}
         fpsCap={120} fpsHistory={[]} expanded={false} />
     </>);
-    window.showHost = () => root.render(<LocalHostPage config={DEFAULT_HOST_CONFIG} />);
+    window.showHost = () => root.render(<LocalHostPage config={DEFAULT_HOST_CONFIG} draft={{}} setDraft={() => {}} svcBusy={false} setSvcBusy={() => {}} />);
     window.showError = () => root.render(<StreamStageOverlay connState="error" connError={"x".repeat(500)} />);
   ` },
 });
@@ -162,14 +177,17 @@ try {
   await page.evaluate(() => window.showDisplays(1, 1, "windows"));
   await tab(0).waitFor();
   await button("Add wireless display").click();
-  assert.equal(await page.getByRole("menu").getByRole("menuitem").count(), 0);
-  await page.getByRole("menu").getByRole("button",{name:"Add wireless display",exact:true}).click();
-  assert.equal(await page.evaluate(() => sent.at(-1)), "extend");
+  const createMenu = page.getByRole("menu");
+  await createMenu.getByRole("menuitem", {name:"Use host defaults", exact:true}).click();
+  assert.deepEqual(await page.evaluate(() => sent.at(-1)), ["extend", null]);
   await page.setViewportSize({width: 1000,height: 650});
   await page.evaluate(() => window.showDisplays(2, 2, "windows"));
   await button("Add wireless display").click();
-  await page.getByRole("menu").getByRole("button",{name:"Add wireless display",exact:true}).click();
-  assert.equal(await page.evaluate(() => sent.at(-1)), "extend");
+  await createMenu.getByRole("menuitem", {name:"2560×1440 @ 60 Hz"}).waitFor();
+  assert.equal(await createMenu.getByRole("menuitem", {name:"1920×1080 @ 144 Hz"}).count(), 0);
+  await createMenu.getByRole("button", {name:"More resolutions"}).click();
+  await createMenu.getByRole("menuitem", {name:"1920×1080 @ 144 Hz"}).click();
+  assert.deepEqual(await page.evaluate(() => sent.at(-1)), ["extend", {width:1920,height:1080,refresh_rate:144}]);
   // Pointer movement below the tear-off threshold still selects the tab.
   await page.evaluate(() => window.showDisplays(1, 2, "windows"));
   const secondLabel = tab(1).getByText("Display 2", {exact:true});
@@ -190,22 +208,63 @@ try {
   await page.evaluate(() => window.showDisplays(2,2,"windows"));
   const menuLabel = "Select a display or open in a new window";
   await button(menuLabel).click();
-  await page.getByRole("combobox", {name:"Active wireless display mode"}).selectOption("1920×1080 @ 144 Hz");
-  await button("Apply display mode").click();
+  const currentMode = page.getByRole("menuitemradio", {name:"2560×1440 @ 60 Hz"});
+  assert.equal(await currentMode.getAttribute("aria-checked"), "true");
+  await page.getByRole("menuitemradio", {name:"1920×1080 @ 144 Hz"}).click();
   assert.deepEqual(await page.evaluate(() => sent.at(-1)), [2, 1920, 1080, 144]);
   await button(menuLabel).click();
   await page.getByRole("menuitem",{name:"Stop viewing active display",exact:true}).click();
   assert.deepEqual(await page.evaluate(() => sent.at(-1)), ["stop",2]);
   await page.evaluate(() => window.showDisplays(1,2,"windows",[2]));
   await tab(1).waitFor({state:"hidden"});
-  await button(menuLabel).click();
+  const hiddenMenu = button(menuLabel + " · 1 hidden displays");
+  await hiddenMenu.click();
   await page.getByRole("menuitem",{name:/Resume viewing.*Display 2/}).click();
   assert.deepEqual(await page.evaluate(() => sent.at(-1)), ["resume",2]);
-  await page.evaluate(() => window.showDisplays(2,2,"windows"));
-  await tab(1).waitFor();
-  await button(menuLabel).click();
-  await page.getByRole("menuitem", {name:"Remove active wireless display", exact:true}).click();
+
+  await page.evaluate(() => window.showDisplays(1,2,"windows"));
+  const close = button("Remove Display 2?");
+  assert.equal(await button("Remove Display 1?").count(), 0);
+  await tab(0).hover();
+  await close.waitFor({state:"hidden"});
+  await tab(1).hover();
+  await close.waitFor();
+  await close.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("Remove Display 2?", {exact:true}).waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({state:"hidden"});
+  assert.deepEqual(await page.evaluate(() => sent.at(-1)), ["resume",2]);
+
+  await tab(1).click({button:"right"});
+  assert.equal(await tab(0).getAttribute("aria-selected"), "true");
+  await page.getByRole("menuitem", {name:"Stop viewing this display", exact:true}).click();
+  assert.deepEqual(await page.evaluate(() => sent.at(-1)), ["stop",2]);
+  await tab(1).click({button:"right"});
+  await page.getByRole("menuitem", {name:"Remove display", exact:true}).click();
+  await dialog.getByText("Remove Display 2?", {exact:true}).waitFor();
+  await dialog.getByRole("button", {name:"Remove display", exact:true}).evaluate(el => new Promise(resolve => {
+    if (!el.disabled) return resolve();
+    const observer = new MutationObserver(() => { if (!el.disabled) { observer.disconnect(); resolve(); } });
+    observer.observe(el, {attributes:true, attributeFilter:["disabled"]});
+  }));
+  await page.keyboard.press("Enter");
+  await dialog.waitFor({state:"hidden"});
   assert.deepEqual(await page.evaluate(() => sent.at(-1)), ["remove", 2]);
+
+  await page.evaluate(() => window.showDisplays(1,1,"windows",[],"",true));
+  await tab(0).waitFor();
+  assert.equal(await button("Remove Display 1?").count(), 0);
+  await tab(0).click({button:"right"});
+  assert.equal(await page.getByRole("menuitem", {name:"Remove display", exact:true}).count(), 0);
+  await page.keyboard.press("Escape");
+
+  await page.evaluate(() => window.showDisplays(2,2,"windows",[],"Applying display mode…"));
+  assert.ok(await button("Applying display mode…").isDisabled());
+  await button(menuLabel).click();
+  await page.getByRole("menu").getByRole("status").waitFor();
+  assert.equal(await page.getByRole("menuitemradio").count(), 0);
+  await page.keyboard.press("Escape");
   await page.evaluate(() => window.showDisplays(2, 5, "windows"));
   await tab(4).waitFor();
   await button("Add wireless display").waitFor({state:"hidden"});
@@ -260,6 +319,22 @@ try {
   await page.evaluate(() => { window.driver = "ready"; });
   await button("Retry").click();
   await button("Installed").waitFor();
+  await page.evaluate(() => { sent.length = 0; window.showDisplaySession(); });
+  const displaySession = page.getByTestId("display-session");
+  await displaySession.waitFor();
+  const inventory = [{id: 1, is_main: true}, {id: 2}];
+  const snapshot = id => page.evaluate(([displays, activeId]) => window.receiveDisplaySnapshot(displays, activeId), [inventory, id]);
+  await snapshot(1);
+  await page.waitForFunction(() => document.querySelector('[data-testid="display-session"]').textContent === "2/1");
+  await snapshot(2);
+  await page.waitForFunction(() => document.querySelector('[data-testid="display-session"]').textContent === "2/2");
+  await page.evaluate(() => window.resetDisplaySession());
+  await page.waitForFunction(() => document.querySelector('[data-testid="display-session"]').textContent === "0/");
+  await snapshot(1);
+  await page.waitForFunction(() => sent.some(packet => packet.type === "display.select" && packet.display_id === 2));
+  await page.evaluate(() => window.receiveDisplaySnapshot(null, 1));
+  await page.waitForFunction(() => document.querySelector('[data-testid="display-session"]').textContent === "0/");
+  console.log("Display session restores its confirmed screen and clears an empty legacy snapshot");
   console.log("Windows driver status across navigation and retry passed");
   console.log("Stream HUD, IME, file window reuse and narrow error layout passed");
 } finally {

@@ -2,6 +2,7 @@ package hostagent
 
 import (
 	"context"
+	"encoding/json"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -344,5 +345,30 @@ func TestRemovingVirtualDisplayKeepsAnotherOutput(t *testing.T) {
 	}
 	if got := remainingDisplay([]DisplayInfo{first, second, physical}, first.ID); got != physical.ID {
 		t.Fatalf("expected the physical display when available, got %d", got)
+	}
+}
+
+func TestDisplaySnapshotUsesAnArrayAndScopesRemoval(t *testing.T) {
+	ps := &peerSession{rootCtx: context.Background(), relayCtrlCh: make(chan []byte, 1)}
+	a := &Agent{}
+	a.sendDisplaySnapshot(ps, nil)
+	var packet struct {
+		Displays json.RawMessage `json:"displays"`
+		ActiveID uint32          `json:"active_id"`
+	}
+	if err := json.Unmarshal((<-ps.relayCtrlCh)[1:], &packet); err != nil || string(packet.Displays) != "[]" || packet.ActiveID != 0 {
+		t.Fatalf("empty inventory: %+v (%v)", packet, err)
+	}
+	ps.manualDisplays.Store(uint32(2), true)
+	a.sendDisplaySnapshot(ps, []DisplayInfo{{ID: 1, IsMain: true}, {ID: 2, Managed: true}, {ID: 3, Managed: true}})
+	if err := json.Unmarshal((<-ps.relayCtrlCh)[1:], &packet); err != nil || packet.ActiveID != 1 {
+		t.Fatalf("inventory: %+v (%v)", packet, err)
+	}
+	var displays []struct {
+		Removable bool `json:"removable"`
+	}
+	if err := json.Unmarshal(packet.Displays, &displays); err != nil || len(displays) != 3 ||
+		displays[0].Removable || !displays[1].Removable || displays[2].Removable {
+		t.Fatalf("display capabilities: %+v (%v)", displays, err)
 	}
 }

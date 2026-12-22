@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"xdesk/server/internal/displayprotocol"
 
 	"xdesk/server/internal/messages"
 )
@@ -80,10 +81,13 @@ func (a *Agent) sendDisplaySnapshot(ps *peerSession, displays []DisplayInfo) {
 			}
 		}
 	}
-	payload, _ := json.Marshal(map[string]any{
-		"type":      "displays.list",
-		"displays":  displays,
-		"active_id": active,
+	visible := wireDisplays(displays)
+	for i := range visible {
+		_, owned := ps.manualDisplays.Load(visible[i].ID)
+		visible[i].Removable = visible[i].Managed && (owned || displays[i].automatic)
+	}
+	payload, _ := json.Marshal(displayprotocol.Snapshot{
+		Type: "displays.list", Displays: visible, ActiveID: active,
 	})
 	a.sendCtrlJSON(ps, payload)
 }

@@ -24,8 +24,14 @@ const fixture = await build({
     setLanguage("en-US");
     window.sent = [];
     window.writes = [];
+    const readBlock = 384 * 1024;
+    const dmgSize = readBlock + 32768 + 17;
+    function dmgBytes(offset, length) {
+      return Uint8Array.from({ length }, (_, i) => ((offset + i) * 31 + Math.floor((offset + i) / 1024)) % 256);
+    }
     if (!location.search) window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
       const entries = [{name:"Documents",is_dir:true}, {name:"local.txt",is_dir:false,size:5}];
+      if (window.testNativeReads) entries.push({name:"XDesk-test.dmg", is_dir:false, size:dmgSize});
       if(cmd === "local_browse" || cmd === "choose_local_folder") {
         const target = args?.target ?? "home";
         const path = {home:"/home/demo",desktop:"/home/demo/Desktop",downloads:"/home/demo/Downloads",documents:"/home/demo/Documents"}[target] ?? target;
@@ -34,7 +40,14 @@ const fixture = await build({
         return {id:7,path,parent:path === "/" ? "" : path.slice(0,path.lastIndexOf("/")) || "/",entries};
       }
       if(cmd === "local_entries") return args.parts.length ? [] : entries;
-      if(cmd === "local_read") return new TextEncoder().encode("local").buffer;
+      if (cmd === "local_read") {
+        if (args.parts.at(-1) !== "XDesk-test.dmg") return new TextEncoder().encode("local").buffer;
+        // On the macOS postMessage IPC path, Tauri serializes raw responses as byte arrays.
+        const bytes = dmgBytes(args.offset, Math.min(window.testNativeReads === "array" ? 65539 : readBlock, dmgSize - args.offset));
+        return window.testNativeReads === "array" ? Array.from(bytes) : bytes.buffer;
+      }
+      if(cmd === "local_pin") return 8;
+      if(cmd === "local_unpin") return;
       if(cmd === "local_begin") { writes.push(args); return "tmp"; }
       if(cmd === "local_append") writes.push(atob(args.data));
       if(cmd === "local_finish") writes.push(args.commit);
@@ -138,15 +151,15 @@ try {
   });
   await remote.getByText("remote.txt").dragTo(local);
   await page.waitForFunction(() => sent.some((p) => p.type === "fs.get"));
-  await local.getByText("Documents").click();
-  await local.getByText("/home/demo/Documents").waitFor();
+  await local.getByRole("button", { name: "Downloads", exact: true }).click();
+  await local.getByText("/home/demo/Downloads").waitFor();
   await page.evaluate(() => {
     const { id } = sent.find((p) => p.type === "fs.get");
     fs.receive({ type: "fs.file.start", id, name: "../wrong", size: 6, chunks: 1 });
     fs.receive({ type: "fs.file.chunk", id, index: 0, data: btoa("remote") });
   });
   await page.waitForFunction(() => writes.length === 3);
-  assert.deepEqual(await page.evaluate(() => writes), [{ id: 7, parts: [], name: "remote.txt" }, "remote", true]);
+  assert.deepEqual(await page.evaluate(() => writes), [{ id: 8, parts: [], name: "remote.txt" }, "remote", true]);
   await remote.getByText("ZIP").click();
   assert.equal(await page.evaluate(() => fs.queue.tasks.at(-1).name), "Archive.zip");
   for (const width of [960, 640, 360]) {
@@ -164,6 +177,34 @@ try {
   });
   await remote.getByText("Upload here").waitFor();
   assert.ok(await remote.getByRole("button", { name: "Upload here" }).isDisabled());
+  const expected = Buffer.from(Uint8Array.from({ length: 384 * 1024 + 32768 + 17 }, (_, i) => (i * 31 + Math.floor(i / 1024)) % 256));
+  const verifyUpload = async (name) => {
+    await page.waitForFunction(name => sent.some(packet => packet.type === "file.probe" && packet.name === name) ||
+      fs.queue.tasks.some(task => task.name === name && task.state === "failed"), name);
+    const { probe, error } = await page.evaluate(name => ({
+      probe: sent.find(packet => packet.type === "file.probe" && packet.name === name),
+      error: fs.queue.tasks.find(task => task.name === name)?.error,
+    }), name);
+    assert.ok(probe, error);
+    await page.evaluate(id => fs.receive({type: "file.probe.res", id, offset: 0}), probe.id);
+    await page.waitForFunction(id => fs.queue.tasks.some(task => task.id === id && task.state === "confirming"), probe.id);
+    const received = await page.evaluate(id => sent.filter(packet => packet.type === "file.chunk" && packet.id === id).map(packet => packet.data), probe.id);
+    assert.deepEqual(Buffer.concat(received.map(chunk => Buffer.from(chunk, "base64"))), expected);
+    await page.evaluate(id => {
+      fs.receive({type: "file.ack", id, ok: true});
+      fs.receive({type: "fs.list.res", path: "D:/work", entries: fs.fsEntries});
+    }, probe.id);
+  };
+  for (const responseType of ["array", "binary"]) {
+    await page.evaluate(type => {
+      window.testNativeReads = type;
+      window.sent.length = 0;
+      fs.receive({ type: "fs.list.res", path: "D:/work", entries: fs.fsEntries });
+    }, responseType);
+    await local.getByRole("button", { name: "Downloads", exact: true }).click();
+    await local.getByText("XDesk-test.dmg").dblclick();
+    await verifyUpload("XDesk-test.dmg");
+  }
   // Use Chromium's real origin-private filesystem for the directory handle API.
   await page.goto("http://localhost/?web");
   await page.evaluate(async () => {
@@ -196,6 +237,16 @@ try {
   );
   await local.getByText("remote.txt", { exact: true }).dragTo(remote);
   await page.waitForFunction(() => sent.some((p) => p.type === "file.chunk" && atob(p.data) === "original"));
+  await page.evaluate(() => {
+    fs.queue.reset();
+    window.sent.length = 0;
+    fs.receive({type: "fs.list.res", path: "D:/work", entries: fs.fsEntries});
+  });
+  await remote.locator('input[type="file"]').setInputFiles({
+    name: "browser-test.dmg", mimeType: "application/octet-stream", buffer: expected,
+  });
+  await verifyUpload("browser-test.dmg");
+  console.log("Verified multi-block DMG uploads through native array, native binary and browser file inputs");
   console.log("Verified both drag directions, pinned download folder, ZIP, Windows drive list and narrow panes");
 } finally {
   await browser.close();

@@ -1,9 +1,9 @@
-import { invokeTauriStrict } from "../lib/platform";
 import { isMobileOs } from "../lib/deviceOs";
 import { useStreamAudio } from "../hooks/useStreamAudio";
 import { tr, powerLabel } from "../i18n/index.ts";
 import { TransferTray } from "../components/TransferTray";
-import { finishDisplayDetach, openDisplayWindow, streamOptions, type DisplayMode, type RemoteDisplay } from "../lib/displayWindows";
+import { displayLabel, streamOptions } from "../lib/displayWindows";
+import { useStreamDisplays } from "../hooks/useStreamDisplays";
 import { VideoWatch } from "../lib/videoWatch";
 import { StreamRetry } from "../lib/streamRetry";
 import { useEffect, useRef, useState } from "react";
@@ -52,7 +52,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [connStage, setConnStage] = useState(tr("connectingToRemoteDesktop"));
   const [connError, setConnError] = useState("");
   const [transportMode, setTransportMode] = useState<"p2p" | "ws-relay">("p2p");
-  const [hudCollapsed, setHudCollapsed] = useState(!options.extend && mode !== "desktop");
+  const [hudCollapsed, setHudCollapsed] = useState(false);
   const [showMetrics, setShowMetrics] = useState(false);
   const showMetricsRef = useRef(false);
   showMetricsRef.current = showMetrics;
@@ -117,86 +117,6 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [needsLockGesture, setNeedsLockGesture] = useState(false);
   const smartMouseRef = useRef<SmartMouseMode>(prefs.smartMouseMode);
   const remoteCursorLockedRef = useRef(false);
-  const [displays, setDisplays] = useState<RemoteDisplay[]>([]);
-  const [activeDisplayId, setActiveDisplayId] = useState<number | null>(null);
-  const [stoppedDisplays, setStoppedDisplays] = useState<Set<number>>(() => new Set());
-  const [detachedDisplays, setDetachedDisplays] = useState<Set<number>>(() => new Set());
-  const hiddenDisplays = new Set([...stoppedDisplays, ...detachedDisplays]);
-  const pendingDock = useRef(new Map<string, number>());
-  const dockChannel = useRef<BroadcastChannel | null>(null);
-  const dockGeneration = useRef(0);
-  const resumeDisplay = (id: number) => {
-    if (id !== activeDisplayId && !sendCtrl(JSON.stringify({ type: "display.select", display_id: id }))) return false;
-    setStoppedDisplays(prev => {
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
-    setDetachedDisplays(prev => {
-      const next = new Set(prev); next.delete(id); return next;
-    });
-    return true;
-  };
-  const stopViewing = (id: number, temporary = false) => {
-    const fallback = displays.find(d => d.is_main && d.id !== id && !hiddenDisplays.has(d.id)) ??
-      displays.find(d => d.id !== id && !hiddenDisplays.has(d.id));
-    if (!fallback) return;
-    if (id === activeDisplayId && !sendCtrl(JSON.stringify({ type: "display.select", display_id: fallback.id }))) return;
-    (temporary ? setDetachedDisplays : setStoppedDisplays)(prev => new Set(prev).add(id));
-  };
-  const dockReceiver = useRef<(token: string, id: number) => void>(() => {});
-  dockReceiver.current = (token, id) => {
-    if (pendingDock.current.get(token) !== id || !displays.some(d => d.id === id)) return;
-    if (!resumeDisplay(id)) return;
-    pendingDock.current.delete(token);
-    dockChannel.current?.postMessage({ type: "returned", token, id });
-  };
-  const onDisconnectRef = useRef(onDisconnect);
-  onDisconnectRef.current = onDisconnect;
-  useEffect(() => {
-    if (typeof BroadcastChannel === "undefined") return;
-    const generation = ++dockGeneration.current;
-    const channel = new BroadcastChannel(`xdesk-display-${device.id}`);
-    dockChannel.current = channel;
-    channel.onmessage = ({data}) => {
-      if (!data || typeof data.token !== "string" || !Number.isInteger(data.id)) return;
-      if (data.type === "closed") {
-        if (finishDisplayDetach(pendingDock.current, data.token, data.id)) {
-          setDetachedDisplays(prev => { const next = new Set(prev); next.delete(data.id); return next; });
-        }
-      } else if (data.type === "return") dockReceiver.current(data.token, data.id);
-      else if (data.type === "returned" && data.token === options.dockToken && data.id === options.display) onDisconnectRef.current();
-    };
-    const notifyClosed = () => {
-      if (options.dockToken && options.display != null)
-        channel.postMessage({ type: "closed", token: options.dockToken, id: options.display });
-    };
-    window.addEventListener("pagehide", notifyClosed);
-    return () => {
-      window.removeEventListener("pagehide", notifyClosed);
-      dockChannel.current = null;
-      // React StrictMode immediately reopens the channel in development.
-      // Confirm an actual unmount before notifying the parent.
-      window.setTimeout(() => {
-        if (dockGeneration.current === generation) notifyClosed();
-        channel.close();
-      }, 0);
-    };
-  }, [device.id, options.dockToken, options.display]);
-  const returnDisplay = async (requireDrop: boolean) => {
-    if (options.display == null || !displays.some(d => d.id === options.display)) return;
-    if (options.parentHwnd && mode === "desktop") {
-      try {
-        if (await invokeTauriStrict<boolean>("return_native_display", {
-          deviceId: device.id, displayId: options.display, parentHwnd: options.parentHwnd, requireDrop,
-        })) onDisconnect();
-      } catch (error) { showToast(String(error)); }
-    } else if (!requireDrop && options.nativeDock) {
-      onDisconnect();
-    } else if (!requireDrop && options.dockToken) {
-      dockChannel.current?.postMessage({ type: "return", token: options.dockToken, id: options.display });
-    }
-  };
   const [dragOverFile, setDragOverFile] = useState(false);
   const [clipToast, setClipToast] = useState("");
   const clipToastTimerRef = useRef<number | null>(null);
@@ -210,6 +130,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       setClipToast("");
     }, durationMs);
   };
+  const {
+    displays, activeDisplayId, hiddenDisplays, displayBusy, displayOperationPending,
+    resetDisplays, onDisplayEvent, requestExtension, selectDisplay, changeDisplayMode, removeDisplay,
+    resumeDisplay, stopViewing, returnDisplay, handleOpenDisplayWindow, onDisplayDrop,
+  } = useStreamDisplays({ connState, mode, device, options, sendCtrl, showToast, onDisconnect });
   const [hostPipeline, setHostPipeline] = useState("");
   const [rates, setRates] = useState<{ capture?: number; send?: number; audioFailed?: boolean }>({});
   const [stats, setStats] = useState<StreamStats>({
@@ -238,57 +163,29 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     setFpsHistory([]);
     setStats({ rttMs: null, fps: null, videoKbps: null, codec: "" });
   }, [showMetrics]);
-  const initialDisplayAppliedRef = useRef(false);
   const resetReportedState = () => {
     relayRttRef.current = null;
     queue.reset();
-    initialDisplayAppliedRef.current = false;
     setRates({});
     setStats({ rttMs: null, fps: null, videoKbps: null, codec: "", routeType: "", remoteIP: "" });
     setFpsHistory([]);
     setPrivacyBlackout(false);
     setApplied(null);
     setHostPipeline("");
-    setActiveDisplayId(null);
-    setDisplays([]);
+    resetDisplays();
   };
 
-  const requestExtension = (requested?: DisplayMode) => {
-    const windows = /^(win32|windows)/i.test(device.os ?? "");
-    return sendCtrl(JSON.stringify({
-      type: "display.extend",
-      ...(windows ? { add_display: true, ...requested } : {
-        width: Math.round(innerWidth * devicePixelRatio),
-        height: Math.round(innerHeight * devicePixelRatio),
-      }),
-    }));
-  };
-
+  const windowDisplay = options.display == null ? undefined :
+    displays.find(d => d.id === activeDisplayId) ?? displays.find(d => d.id === options.display);
+  const windowDisplayName = windowDisplay ? displayLabel(windowDisplay) : "";
   useEffect(() => {
-    if (connState !== "connected") {
-      initialDisplayAppliedRef.current = false;
-      return;
+    const title = windowDisplayName ? `${device.name} — ${windowDisplayName}` : device.name ? `${device.name} · XDesk` : "XDesk";
+    document.title = title;
+    if (mode === "desktop" && options.secondary) {
+      void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => getCurrentWindow().setTitle(title)).catch(() => {});
     }
-    if (initialDisplayAppliedRef.current || displays.length === 0) return;
-    if (options.extend) {
-      initialDisplayAppliedRef.current = requestExtension();
-    } else if (options.display != null) {
-      if (!displays.some(d => d.id === options.display)) {
-        initialDisplayAppliedRef.current = true;
-        showToast(tr("displayDisconnected"));
-        return;
-      }
-      initialDisplayAppliedRef.current = activeDisplayId === options.display ||
-        sendCtrl(JSON.stringify({ type: "display.select", display_id: options.display }));
-    }
-  }, [connState, displays, activeDisplayId]);
-
-  useEffect(() => {
-    document.title = device.name ? `${device.name} · XDesk` : "XDesk";
-    return () => {
-      document.title = "XDesk";
-    };
-  }, [device.name]);
+    return () => { document.title = "XDesk"; };
+  }, [device.name, mode, options.secondary, windowDisplayName]);
 
 
 
@@ -406,15 +303,6 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     executePowerAction(action);
   };
 
-  const handleOpenDisplayWindow = (displayId: number) => {
-    const dockToken = crypto.randomUUID?.() ?? Math.random().toString(36).slice(2);
-    pendingDock.current.set(dockToken, displayId);
-    void openDisplayWindow(mode, device, { display: displayId, secondary: true, dockToken })
-      .then(() => { if (pendingDock.current.has(dockToken)) stopViewing(displayId, true); })
-      .catch(e => { pendingDock.current.delete(dockToken); showToast(String(e)); });
-  };
-
-
   const {
     applyPointerLock,
     requestLockIfNeeded,
@@ -422,6 +310,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     handleMouseMove,
     handleMouseButton,
     handleWheel,
+    inputIsIdle,
   } = useStreamInput({
     mode,
     deviceOs: device.os,
@@ -468,8 +357,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       setHostPipeline,
       setConnError,
       setConnState,
-      setDisplays,
-      setActiveDisplayId,
+      onDisplayEvent,
       setRemoteCursorShape,
       setRemoteCursorCSS,
       setVideoRotation,
@@ -491,6 +379,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     handleTouchMove,
     handleTouchEnd,
     handleTouchCancel,
+    touchInputIsIdle,
   } = useTouchInput({
     activeDisplayId,
     connState,
@@ -502,8 +391,15 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     onThreeFingerTap: () => setTouchBarOpen((v) => !v),
   });
 
+  const relayCanUpgrade = useRef<() => boolean>(() => false);
+  relayCanUpgrade.current = () => connState === "connected" && !privacyBlackout && !micOn &&
+    !options.extend && !options.secondary && !displayOperationPending() &&
+    !displays.some(d => d.managed) && displays.some(d => d.id === activeDisplayId && d.is_main) &&
+    inputIsIdle() && touchInputIsIdle() && !queue.tasks.some(t => !queue.finished(t));
+
   const { startConnection } = useStreamConnection({
     deviceId: device.id,
+    relayCanUpgrade,
     iceServers,
     transportPrefRef,
     codecPrefRef,
@@ -682,17 +578,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         onResumeViewing={resumeDisplay}
         onReturnDisplay={options.parentHwnd || options.dockToken ? returnDisplay : undefined}
         displayDockData={options.dockToken && options.display != null ? JSON.stringify({token: options.dockToken, id: options.display}) : undefined}
-        onDisplayDrop={data => {
-          try {
-            const {token,id} = JSON.parse(data);
-            if (typeof token === "string" && Number.isInteger(id)) dockReceiver.current(token,id);
-          } catch { /* Ignore other applications' drag data. */ }
-        }}
-        onRemoveDisplay={(id) => sendCtrl(JSON.stringify({type: "display.remove", display_id: id}))}
-        onDisplayMode={(id, width, height, refresh_rate) => sendCtrl(JSON.stringify({
-          type: "display.mode", display_id: id, width, height, refresh_rate,
-        }))}
-        onSelectDisplay={(id) => sendCtrl(JSON.stringify({ type: "display.select", display_id: id }))}
+        onDisplayDrop={onDisplayDrop}
+        displayBusy={displayBusy}
+        onRemoveDisplay={removeDisplay}
+        onDisplayMode={changeDisplayMode}
+        onSelectDisplay={selectDisplay}
         onSendShortcut={sendShortcut}
         clipMode={clipMode}
         canReceiveClip={canReceive}

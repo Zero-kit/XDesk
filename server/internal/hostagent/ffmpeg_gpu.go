@@ -184,15 +184,6 @@ func buildAV1Candidates(gopStr, brStr, bufStr, grab string) []ffmpegHWCandidate 
 	}
 }
 
-func buildWindowsFFmpegCandidates(fps, bitrateKbps int, preferHEVC bool) []ffmpegHWCandidate {
-	return windowsCandidatesForOutput(fps, bitrateKbps, preferHEVC, 0, 0)
-}
-func windowsCandidatesForOutput(fps, bitrateKbps int, preferHEVC bool, adapter, output int) []ffmpegHWCandidate {
-	return windowsCandidatesForOutputWithCodec(fps, bitrateKbps, preferHEVC, false, adapter, output)
-}
-func windowsCandidatesForOutputWithCodec(fps, bitrateKbps int, preferHEVC, preferAV1 bool, adapter, output int) []ffmpegHWCandidate {
-	return windowsCandidatesForOutputFull(fps, bitrateKbps, preferHEVC, preferAV1, false, adapter, output)
-}
 func buildChroma444Candidates(gopStr, brStr, bufStr, grab string, preferHEVC bool) []ffmpegHWCandidate {
 	dl444 := grab + ",hwdownload,format=bgra,format=yuv444p"
 	var cands []ffmpegHWCandidate
@@ -241,21 +232,29 @@ func buildChroma444Candidates(gopStr, brStr, bufStr, grab string, preferHEVC boo
 	return cands
 }
 
-func windowsCandidatesForOutputFull(fps, bitrateKbps int, preferHEVC, preferAV1, drawMouse bool, adapter, output int) []ffmpegHWCandidate {
-	return windowsCandidatesForOutputChroma(fps, bitrateKbps, preferHEVC, preferAV1, drawMouse, false, adapter, output)
-}
-
-func windowsCandidatesForOutputChroma(fps, bitrateKbps int, preferHEVC, preferAV1, drawMouse, chroma444 bool, adapter, output int) []ffmpegHWCandidate {
+func windowsDXGICandidates(fps, bitrateKbps int, preferHEVC, preferAV1, drawMouse, chroma444 bool, adapter, output int) []ffmpegHWCandidate {
 	fpsStr := strconv.Itoa(fps)
-	gopStr := strconv.Itoa(fps)
-	brStr := strconv.Itoa(bitrateKbps) + "k"
-	bufStr := strconv.Itoa(bitrateKbps*2) + "k"
 	dm := 0
 	if drawMouse {
 		dm = 1
 	}
 	grab := fmt.Sprintf("ddagrab=output_idx=%d:framerate=%s:draw_mouse=%d:dup_frames=0", output, fpsStr, dm)
+	return windowsCaptureCandidates(fps, bitrateKbps, preferHEVC, preferAV1, chroma444, adapter, grab)
+}
 
+func windowsGraphicsCaptureSource(monitor uintptr, fps int, captureCursor bool) string {
+	cursor := 0
+	if captureCursor {
+		cursor = 1
+	}
+	return fmt.Sprintf("gfxcapture=hmonitor=%d:max_framerate=%d:capture_cursor=%d:dup_frames=0", monitor, fps, cursor)
+}
+
+func windowsCaptureCandidates(fps, bitrateKbps int, preferHEVC, preferAV1, chroma444 bool, adapter int, grab string) []ffmpegHWCandidate {
+	gopStr := strconv.Itoa(fps)
+	brStr := strconv.Itoa(bitrateKbps) + "k"
+	bufStr := strconv.Itoa(bitrateKbps*2) + "k"
+	source, _, _ := strings.Cut(grab, "=")
 	var all []ffmpegHWCandidate
 	if chroma444 {
 		all = append(all, buildChroma444Candidates(gopStr, brStr, bufStr, grab, preferHEVC)...)
@@ -379,6 +378,7 @@ func windowsCandidatesForOutputChroma(fps, bitrateKbps int, preferHEVC, preferAV
 		},
 	)
 	for i := range all {
+		all[i].name = source + strings.TrimPrefix(all[i].name, "ddagrab")
 		args := all[i].args
 		for j, arg := range args {
 			if strings.HasPrefix(arg, "d3d11va=") {

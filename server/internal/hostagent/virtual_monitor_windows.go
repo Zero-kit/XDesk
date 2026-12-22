@@ -47,18 +47,26 @@ func vddMonitors(instanceID string) (monitorSet, string) {
 
 // DISPLAYCONFIG_TARGET_DEVICE_NAME identifies the monitor independently of
 // the GDI source that Windows chooses to drive it.
+type ccdTargetDeviceName struct {
+	Kind, Size            uint32
+	Target                ccdEndpoint
+	Flags, Technology     uint32
+	Manufacturer, Product uint16
+	Connector             uint32
+	Friendly              [64]uint16
+	Path                  [128]uint16
+}
+
+func queryTargetDeviceName(target ccdEndpoint) (ccdTargetDeviceName, bool) {
+	info := ccdTargetDeviceName{Kind: 2, Target: target}
+	info.Size = uint32(unsafe.Sizeof(info))
+	status, _, _ := displayDeviceInfo.Call(uintptr(unsafe.Pointer(&info)))
+	return info, status == 0
+}
+
 func targetMonitor(target ccdEndpoint) string {
-	var info struct {
-		Kind, Size            uint32
-		Target                ccdEndpoint
-		Flags, Technology     uint32
-		Manufacturer, Product uint16
-		Connector             uint32
-		Friendly              [64]uint16
-		Path                  [128]uint16
-	}
-	info.Kind, info.Size, info.Target = 2, uint32(unsafe.Sizeof(info)), target
-	if r, _, _ := displayDeviceInfo.Call(uintptr(unsafe.Pointer(&info))); r != 0 {
+	info, ok := queryTargetDeviceName(target)
+	if !ok {
 		return ""
 	}
 	return strings.ToLower(windows.UTF16ToString(info.Path[:]))

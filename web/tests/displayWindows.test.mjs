@@ -38,3 +38,29 @@ test("closing detached views restores the tab only after its last window closes"
   assert.equal(finishDisplayDetach(pending, "second", 2), false);
   assert.deepEqual([...pending], [["other", 3]]);
 });
+
+test("creation offers common presets and preserves uncommon driver modes", async () => {
+  const { extensionModeChoices } = await import("../src/lib/displayWindows.ts");
+  const common = { width: 1920, height: 1080, refresh_rate: 120 };
+  const uncommon = { width: 3440, height: 1440, refresh_rate: 165 };
+  assert.equal(extensionModeChoices([], null).presets.length, 5);
+  const modes = [common, uncommon];
+  assert.deepEqual(extensionModeChoices([
+    { id: 2, managed: true, modes },
+    { id: 3, managed: false, modes: [uncommon] },
+  ], 2), { presets: [common], supported: modes });
+});
+
+
+test("display snapshots carry an authoritative empty inventory and validate active IDs", async () => {
+  const { readDisplayEvent } = await import("../src/lib/displayProtocol.ts");
+  for (const displays of [null, []]) {
+    assert.deepEqual(readDisplayEvent({type:"displays.list", displays, active_id: 42}),
+      {type:"snapshot", displays:[], activeId:null});
+  }
+  const displays = [{id: 4294967294}];
+  assert.deepEqual(readDisplayEvent({type:"displays.list", displays, active_id: 4294967294}),
+    {type:"snapshot", displays, activeId:4294967294});
+  assert.deepEqual(readDisplayEvent({type:"display.operation_done", id:"3"}), {type:"operationDone", id:"3"});
+  assert.equal(readDisplayEvent({type:"cursor.shape", id:"3"}), undefined);
+});

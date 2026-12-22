@@ -105,6 +105,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		winUI.mu.Lock()
 		winUI.captureSysKeys = !winUI.captureSysKeys
 		winUI.mu.Unlock()
+		refreshWinTitleAndBar()
 	case cmdPrivacyBlackout:
 		winUI.mu.Lock()
 		next := !winUI.privacyBlackout
@@ -303,7 +304,7 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 }
 
 // Accessed on the window thread only.
-var displayKeyDown bool
+var displayKeyDown, captureKeyDown bool
 var draggingDisplay *DisplayTab
 var displayDragOrigin winPoint
 
@@ -340,9 +341,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	case wmAppRefreshCursor:
 		applyWinVideoCursor()
 		return 0
-	case wmAppStop:
-		procDestroyWindow.Call(hwnd)
-		return 0
+
 	case wmCommand:
 		handleWinCommand(hwnd, wParam&0xffff)
 		return 0
@@ -478,12 +477,15 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 			refreshWinTitleAndBar()
 		}
 		return 0
+	case wmRButtonUp:
+		showWinDisplayContext(hwnd, int32(int16(lParam&0xffff)), int32(int16((lParam>>16)&0xffff)))
+		return 0
 	case wmLButtonDown:
 		mx := int32(int16(lParam & 0xffff))
 		my := int32(int16((lParam >> 16) & 0xffff))
 		winUI.mu.Lock()
 		for _, item := range winUI.barItems {
-			if item.display != nil && ptInRect(item.rect, mx, my) {
+			if item.display != nil && !item.remove && ptInRect(item.rect, mx, my) {
 				tab := *item.display
 				draggingDisplay = &tab
 				displayDragOrigin = winPoint{mx, my}
@@ -579,6 +581,17 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 				return 0
 			}
 		}
+		if vk == 0x4B {
+			if !isRepeat {
+				captureKeyDown = keyDown(0x11) && keyDown(0x12)
+				if captureKeyDown {
+					handleWinCommand(hwnd, cmdCaptureSysKeys)
+				}
+			}
+			if captureKeyDown {
+				return 0
+			}
+		}
 		if !isRepeat {
 			if vk == 0x7A || (vk == 0x46 && keyDown(0x11) && keyDown(0x12)) { // F11 or Ctrl+Alt+F
 				toggleWinFullscreen(hwnd)
@@ -607,6 +620,10 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		return 0
 	case wmKeyUp, wmSysKeyUp:
 		vk := uint16(wParam & 0xffff)
+		if vk == 0x4B && captureKeyDown {
+			captureKeyDown = false
+			return 0
+		}
 		if vk == 0x44 && displayKeyDown {
 			displayKeyDown = false
 			return 0

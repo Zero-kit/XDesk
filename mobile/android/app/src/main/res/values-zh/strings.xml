@@ -323,6 +323,7 @@
     <string name="stream_add_display">添加无线副屏</string>
     <string name="stream_display_busy">正在应用显示器更改…</string>
     <string name="stream_confirm_disconnect">断开当前串流？</string>
+    <string name="stream_disconnect_description">当前远程桌面会话将结束。</string>
     <string name="stream_remove_display">移除副屏</string>
     <string name="stream_remove_display_description">此屏幕上的窗口将移到另一块可用屏幕。</string>
     <string name="stream_back">返回</string>

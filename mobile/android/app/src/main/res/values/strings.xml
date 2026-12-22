@@ -323,6 +323,7 @@
     <string name="stream_add_display">Add wireless display</string>
     <string name="stream_display_busy">Applying display change…</string>
     <string name="stream_confirm_disconnect">Disconnect this session?</string>
+    <string name="stream_disconnect_description">The current remote desktop session will end.</string>
     <string name="stream_remove_display">Remove display</string>
     <string name="stream_remove_display_description">Windows on this display will move to another available display.</string>
     <string name="stream_back">Back</string>

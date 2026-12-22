@@ -1,13 +1,21 @@
 package com.xdesk.mobile.stream
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -18,10 +26,13 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.AbsoluteRoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.toggleable
@@ -39,12 +50,12 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mouse
-import androidx.compose.material3.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -57,16 +68,17 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import android.content.res.Configuration
 import com.xdesk.mobile.R
 import com.xdesk.mobile.data.StreamPrefs
@@ -75,7 +87,6 @@ import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun StreamHudOverlay(
     deviceName: String,
@@ -137,6 +148,23 @@ fun StreamHudOverlay(
     var confirmDisconnect by remember { mutableStateOf(false) }
     var qualityMenuOpen by remember(toolbarVisible) { mutableStateOf(false) }
     val managed = displayTabs.firstOrNull { it.id == manageId && it.managed }
+    val dismiss = {
+        when {
+            qualityMenuOpen -> qualityMenuOpen = false
+            showCreate || manageId != null -> {
+                showCreate = false
+                manageId = null
+            }
+            else -> onHideToolbar()
+        }
+    }
+    BackHandler(enabled = !keyboardDialogOpen && (toolbarVisible || confirmDisconnect || confirmRemove != null)) {
+        when {
+            confirmDisconnect -> confirmDisconnect = false
+            confirmRemove != null -> confirmRemove = null
+            else -> dismiss()
+        }
+    }
     val removing = displayTabs.firstOrNull { it.id == confirmRemove && it.managed && it.removable }
 
     LaunchedEffect(toolbarVisible) {
@@ -157,40 +185,31 @@ fun StreamHudOverlay(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         if (statusText.isNotEmpty()) {
-            Surface(Modifier.align(Alignment.Center).widthIn(max = 320.dp), shape = RoundedCornerShape(12.dp),
-                color = colors.surface, border = BorderStroke(1.dp, colors.border)) {
-                Column(Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(statusText, color = colors.text, fontSize = 13.sp)
-                    if (canReconnect || showDelayedRetry) TextButton(onClick = onReconnect) { Text(msgText(R.string.stream_reconnect)) }
+            Column(
+                Modifier.align(Alignment.Center).widthIn(max = 320.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(colors.surface)
+                    .border(1.dp, colors.border, RoundedCornerShape(12.dp)).padding(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HudText(statusText, fontSize = 13.sp)
+                if (canReconnect || showDelayedRetry) {
+                    ShadcnActionButton(onClick = onReconnect) { HudText(msgText(R.string.stream_reconnect)) }
                 }
             }
         }
 
         if (showMetrics && statsText.isNotEmpty()) {
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(10.dp),
-                shape = RoundedCornerShape(6.dp),
-                color = colors.surface.copy(alpha = .85f),
-            ) {
-                Text(statsText, Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    color = colors.text, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-            }
+            HudText(statsText, Modifier.align(Alignment.TopStart)
+                .windowInsetsPadding(WindowInsets.displayCutout).padding(10.dp)
+                .clip(RoundedCornerShape(6.dp)).background(colors.surface.copy(alpha = .85f))
+                .padding(horizontal = 8.dp, vertical = 4.dp), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
         }
 
         if (displayBusy && !toolbarVisible) {
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(10.dp),
-                shape = RoundedCornerShape(8.dp),
-                color = colors.surface,
-            ) {
-                Text(msgText(R.string.stream_display_busy), Modifier.padding(8.dp), color = colors.text, fontSize = 11.sp)
-            }
+            HudText(msgText(R.string.stream_display_busy), Modifier.align(Alignment.TopEnd)
+                .windowInsetsPadding(WindowInsets.displayCutout).padding(10.dp)
+                .clip(RoundedCornerShape(8.dp)).background(colors.surface).padding(8.dp), fontSize = 11.sp)
         }
 
         if (virtualMouseOpen) {
@@ -210,246 +229,320 @@ fun StreamHudOverlay(
             )
         }
 
-        if (toolbarVisible) {
-            val dismiss = {
-                if (showCreate || manageId != null) {
-                    showCreate = false
-                    manageId = null
-                } else onHideToolbar()
-            }
-            HudDrawer(landscape, showCreate || managed != null, dismiss) {
-                when {
-                    showCreate || managed != null -> {
-                        val create = showCreate
-                        val driverModes = if (create) {
-                            val eligible = displayTabs.filter { it.managed && it.modes.isNotEmpty() }
-                            (eligible.firstOrNull { it.active } ?: eligible.firstOrNull())?.modes.orEmpty()
-                        } else managed?.modes.orEmpty()
-                        DisplayModePanel(
-                            title = if (create) msgText(R.string.stream_add_display) else managed?.name.orEmpty(),
-                            modes = driverModes, current = managed?.let { WirelessDisplayMode(it.width, it.height, it.hz) },
-                            create = create, onBack = dismiss,
-                            onMode = { mode ->
-                                onDisplayCommand(if (create) "display.extend" else "display.mode", managed?.id ?: 0L, mode)
-                                showCreate = false
-                                manageId = null
-                                onHideToolbar()
-                            },
-                            onRemove = if (!create && managed?.removable == true && displayTabs.size > 1 && !displayBusy) {
-                                { confirmRemove = managed.id }
-                            } else null,
-                            busy = displayBusy,
-                        )
-                    }
-                    else -> {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                    Box(Modifier.size(6.dp).background(if (statusText.isEmpty()) colors.online else colors.muted, RoundedCornerShape(50)))
-                                    Text(deviceName.ifBlank { msgText(R.string.remote_desktop) }, fontWeight = FontWeight.SemiBold,
-                                        color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                Text(listOf(hudStatsText, qualityLabel(streamQuality)).filter { it.isNotBlank() }.joinToString(" · "),
-                                    color = colors.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+        ShadcnDrawer(toolbarVisible, landscape, showCreate || managed != null, dismiss) {
+            when {
+                showCreate || managed != null -> {
+                    val create = showCreate
+                    val driverModes = if (create) {
+                        val eligible = displayTabs.filter { it.managed && it.modes.isNotEmpty() }
+                        (eligible.firstOrNull { it.active } ?: eligible.firstOrNull())?.modes.orEmpty()
+                    } else managed?.modes.orEmpty()
+                    DisplayModePanel(
+                        title = if (create) msgText(R.string.stream_add_display) else managed?.name.orEmpty(),
+                        modes = driverModes, current = managed?.let { WirelessDisplayMode(it.width, it.height, it.hz) },
+                        create = create, onBack = dismiss,
+                        onMode = { mode ->
+                            onDisplayCommand(if (create) "display.extend" else "display.mode", managed?.id ?: 0L, mode)
+                            showCreate = false
+                            manageId = null
+                            onHideToolbar()
+                        },
+                        onRemove = if (!create && managed?.removable == true && displayTabs.size > 1 && !displayBusy) {
+                            { confirmRemove = managed.id }
+                        } else null,
+                        busy = displayBusy,
+                    )
+                }
+                else -> {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Box(Modifier.size(7.dp).background(if (statusText.isEmpty()) colors.online else colors.muted, RoundedCornerShape(50)))
+                                HudText(deviceName.ifBlank { msgText(R.string.remote_desktop) }, fontWeight = FontWeight.SemiBold,
+                                    color = colors.text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            Row(Modifier.height(32.dp).clip(RoundedCornerShape(8.dp))
-                                .background(colors.dangerSurface).clickable(role = Role.Button) { confirmDisconnect = true }
-                                .padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.CallEnd, null, Modifier.size(14.dp), tint = colors.danger)
-                                Text(msgText(R.string.disconnect), color = colors.danger, fontSize = 12.sp)
-                            }
+                            HudText(listOf(hudStatsText, qualityLabel(streamQuality)).filter { it.isNotBlank() }.joinToString(" · "),
+                                color = colors.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        HorizontalDivider(thickness = .5.dp, color = colors.border)
+                        ShadcnActionButton(height = 30.dp, fill = colors.dangerSurface, foreground = colors.danger,
+                            padding = PaddingValues(horizontal = 12.dp), onClick = { confirmDisconnect = true }) {
+                            Icon(Icons.Default.CallEnd, null, Modifier.size(13.dp), tint = colors.danger)
+                            Spacer(Modifier.width(5.dp))
+                            HudText(msgText(R.string.disconnect), fontSize = 12.sp)
+                        }
+                    }
+                    HudDivider(.5.dp, colors.border)
 
-                        if (displayTabs.isNotEmpty()) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(Modifier.weight(1f).clip(RoundedCornerShape(11.dp)).background(colors.surface)
-                                    .padding(3.dp).horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    displayTabs.forEach { tab ->
-                                        key(tab.id) {
-                                            val canManage = tab.active && tab.managed
-                                            Row(
-                                                Modifier.clip(RoundedCornerShape(9.dp))
-                                                    .background(if (tab.active) colors.primary else Color.Transparent),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                HudItem(tab.active, fill = Color.Transparent, onClick = {
-                                                    if (!tab.active) onSelectDisplay(tab.id)
-                                                    onHideToolbar()
-                                                }, onLongClick = if (tab.managed) ({ manageId = tab.id }) else null) {
-                                                    if (tab.main) Text("★ ", color = if (tab.active) colors.onPrimary else colors.warning)
-                                                    Text(tab.name, Modifier.widthIn(max = 130.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                }
-                                                if (canManage) {
-                                                    val manageLabel = msgText(R.string.stream_manage_display, tab.name)
-                                                    HudItem(tab.active, fill = Color.Transparent,
-                                                        modifier = Modifier.semantics { contentDescription = manageLabel },
-                                                        onClick = { manageId = tab.id }) { Text("⋯") }
-                                                }
+                    if (displayTabs.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(Modifier.weight(1f).clip(RoundedCornerShape(11.dp)).background(colors.surface)
+                                .padding(3.dp).horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                displayTabs.forEach { tab ->
+                                    key(tab.id) {
+                                        val canManage = tab.active && tab.managed
+                                        Row(
+                                            Modifier.clip(RoundedCornerShape(8.dp))
+                                                .background(if (tab.active) colors.primary else Color.Transparent),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            ShadcnActionButton(tab.active, fill = Color.Transparent, foreground = if (tab.active) colors.onPrimary else colors.muted, onClick = {
+                                                if (!tab.active) onSelectDisplay(tab.id)
+                                                onHideToolbar()
+                                            }, onLongClick = if (tab.managed) ({ manageId = tab.id }) else null) {
+                                                if (tab.main) HudText("★ ", color = if (tab.active) colors.onPrimary else colors.warning)
+                                                HudText(tab.name, Modifier.widthIn(max = 130.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            if (canManage) {
+                                                val manageLabel = msgText(R.string.stream_manage_display, tab.name)
+                                                ShadcnActionButton(tab.active, fill = Color.Transparent, foreground = if (tab.active) colors.onPrimary else colors.muted,
+                                                    modifier = Modifier.semantics { contentDescription = manageLabel },
+                                                    onClick = { manageId = tab.id }) { HudText("⋯") }
                                             }
                                         }
                                     }
                                 }
-                                if (remoteIsWindows && displayTabs.count { it.managed } < 4) {
-                                    val addLabel = msgText(R.string.stream_add_display)
-                                    HudItem(enabled = !displayBusy, onClick = { showCreate = true },
-                                        modifier = Modifier.size(36.dp).semantics { contentDescription = addLabel },
-                                        padding = PaddingValues(0.dp)) {
-                                        if (displayBusy) Text("…") else Icon(Icons.Default.Add, null, Modifier.size(18.dp))
-                                    }
-                                } else if (deviceOs.contains("mac", true) || deviceOs.contains("darwin", true)) {
-                                    TextButton(enabled = !displayBusy, onClick = {
-                                        onDisplayCommand("display.extend", 0, null)
-                                        onHideToolbar()
-                                    }) { Text(msgText(R.string.wireless_display)) }
+                            }
+                            if (remoteIsWindows && displayTabs.count { it.managed } < 4) {
+                                val addLabel = msgText(R.string.stream_add_display)
+                                ShadcnActionButton(enabled = !displayBusy, onClick = { showCreate = true },
+                                    modifier = Modifier.size(36.dp).semantics { contentDescription = addLabel },
+                                    shape = RoundedCornerShape(11.dp), padding = PaddingValues(0.dp)) {
+                                    if (displayBusy) HudText("…") else Icon(Icons.Default.Add, null, Modifier.size(18.dp), tint = LocalHudForeground.current)
+                                }
+                            } else if (remoteIsMac) {
+                                ShadcnActionButton(enabled = !displayBusy, onClick = {
+                                    onDisplayCommand("display.extend", 0, null)
+                                    onHideToolbar()
+                                }) { HudText(msgText(R.string.wireless_display)) }
+                            }
+                        }
+                    }
+                    if (displayBusy) HudText(msgText(R.string.stream_display_busy), color = colors.muted, fontSize = 12.sp)
+
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(colors.surface).padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        ShadcnActionButton(touchMode == "trackpad", Modifier.weight(1f), fill = if (touchMode == "trackpad") null else Color.Transparent,
+                            foreground = if (touchMode == "trackpad") colors.onPrimary else colors.muted, onClick = { if (touchMode != "trackpad") onToggleTouchMode() }) {
+                            HudText(msgText(R.string.trackpad))
+                        }
+                        ShadcnActionButton(touchMode == "direct", Modifier.weight(1f), fill = if (touchMode == "direct") null else Color.Transparent,
+                            foreground = if (touchMode == "direct") colors.onPrimary else colors.muted, onClick = { if (touchMode != "direct") onToggleTouchMode() }) {
+                            HudText(msgText(R.string.direct_touch))
+                        }
+                    }
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ShadcnActionButton(modifier = Modifier.weight(1f).height(56.dp), shape = RoundedCornerShape(12.dp), onClick = { onHideToolbar(); onOpenKeyboard() }) {
+                            Tile(Icons.Default.Keyboard, msgText(R.string.keyboard))
+                        }
+                        ShadcnActionButton(modifier = Modifier.weight(1f).height(56.dp), shape = RoundedCornerShape(12.dp), foreground = if (audioOn) colors.text else colors.muted, onClick = onToggleAudio) {
+                            Tile(if (audioOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                msgText(if (audioOn) R.string.sound_on else R.string.muted))
+                        }
+                        ShadcnActionButton(modifier = Modifier.weight(1f).height(56.dp), shape = RoundedCornerShape(12.dp), onClick = { onTypeClipboard(); onHideToolbar() }) {
+                            Tile(Icons.Default.ContentPasteGo, msgText(R.string.type_clipboard))
+                        }
+                        ShadcnActionButton(virtualMouseOpen, Modifier.weight(1f).height(56.dp), shape = RoundedCornerShape(12.dp), onClick = { onToggleVirtualMouse(); onHideToolbar() }) {
+                            Tile(Icons.Default.Mouse, msgText(R.string.pointer))
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf("Ctrl" to 0x11, (if (remoteIsMac) "Opt" else "Alt") to 0x12,
+                            "Shift" to 0x10, (if (remoteIsMac) "⌘" else "Win") to 0x5B).forEach { (label, code) ->
+                            ShadcnActionButton(active = code in latchedMods, onClick = { onToggleMod(code) }) {
+                                HudText(label, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                        listOf("Esc" to 0x1B, "Tab" to 0x09, "Del" to 0x2E, "Enter" to 0x0D).forEach { (label, code) ->
+                            ShadcnActionButton(onClick = { onTapKey(code) }) { HudText(label, fontSize = 11.sp, fontFamily = FontFamily.Monospace) }
+                        }
+                    }
+
+                    ShadcnGroupCard {
+                        SettingRow(Icons.Default.ScreenRotation, msgText(R.string.stream_orientation), onToggleOrientation,
+                            value = msgText(if (isPortrait) R.string.portrait else R.string.landscape))
+                        SettingDivider()
+                        SettingRow(Icons.Default.Tune, msgText(R.string.quality_preset), { qualityMenuOpen = !qualityMenuOpen },
+                            value = qualityLabel(streamQuality))
+                        AnimatedVisibility(qualityMenuOpen) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf("eco", "balanced", "original").forEach { quality ->
+                                    val selected = qualityLabel(quality) == qualityLabel(streamQuality)
+                                    ShadcnActionButton(
+                                        modifier = Modifier.weight(1f),
+                                        fill = if (selected) colors.surfaceSubtle else Color.Transparent,
+                                        foreground = if (selected) colors.text else colors.muted,
+                                        onClick = { onQuality(quality); qualityMenuOpen = false },
+                                    ) { HudText(qualityLabel(quality), fontSize = 11.sp, maxLines = 1) }
                                 }
                             }
                         }
-                        if (displayBusy) Text(msgText(R.string.stream_display_busy), color = colors.muted, fontSize = 12.sp)
-
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(colors.surface).padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            HudItem(touchMode == "trackpad", Modifier.weight(1f), fill = if (touchMode == "trackpad") null else Color.Transparent, onClick = { if (touchMode != "trackpad") onToggleTouchMode() }) {
-                                Text(msgText(R.string.trackpad))
-                            }
-                            HudItem(touchMode == "direct", Modifier.weight(1f), fill = if (touchMode == "direct") null else Color.Transparent, onClick = { if (touchMode != "direct") onToggleTouchMode() }) {
-                                Text(msgText(R.string.direct_touch))
-                            }
-                        }
-
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            HudItem(modifier = Modifier.weight(1f).height(56.dp), shape = RoundedCornerShape(12.dp), onClick = { onHideToolbar(); onOpenKeyboard() }) {
-                                Tile(Icons.Default.Keyboard, msgText(R.string.keyboard))
-                            }
-                            HudItem(modifier = Modifier.weight(1f).height(56.dp), shape = RoundedCornerShape(12.dp), onClick = onToggleAudio) {
-                                Tile(if (audioOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                                    msgText(if (audioOn) R.string.sound_on else R.string.muted))
-                            }
-                            HudItem(modifier = Modifier.weight(1f).height(56.dp), shape = RoundedCornerShape(12.dp), onClick = { onTypeClipboard(); onHideToolbar() }) {
-                                Tile(Icons.Default.ContentPasteGo, msgText(R.string.type_clipboard))
-                            }
-                            HudItem(virtualMouseOpen, Modifier.weight(1f).height(56.dp), shape = RoundedCornerShape(12.dp), onClick = { onToggleVirtualMouse(); onHideToolbar() }) {
-                                Tile(Icons.Default.Mouse, msgText(R.string.pointer))
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            listOf("Ctrl" to 0x11, (if (remoteIsMac) "Opt" else "Alt") to 0x12,
-                                "Shift" to 0x10, (if (remoteIsMac) "⌘" else "Win") to 0x5B).forEach { (label, code) ->
-                                HudItem(fill = if (code in latchedMods) colors.border else colors.surface, onClick = { onToggleMod(code) }) { Text(label, fontFamily = FontFamily.Monospace) }
-                            }
-                            listOf("Esc" to 0x1B, "Tab" to 0x09, "Del" to 0x2E, "Enter" to 0x0D).forEach { (label, code) ->
-                                HudItem(onClick = { onTapKey(code) }) { Text(label, fontFamily = FontFamily.Monospace) }
-                            }
-                        }
-
-                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.surface)) {
-                            SettingRow(Icons.Default.ScreenRotation, msgText(R.string.stream_orientation), onToggleOrientation,
-                                value = msgText(if (isPortrait) R.string.portrait else R.string.landscape))
+                        SettingDivider()
+                        SettingRow(Icons.Default.Insights, msgText(R.string.stats), onToggleMetrics, checked = showMetrics)
+                        SettingDivider()
+                        SettingRow(Icons.Default.Gamepad, msgText(R.string.virtual_keys), onKeyLayout, value = keyLayoutName)
+                        SettingDivider()
+                        SettingRow(Icons.Default.Mouse, msgText(R.string.pointer_size), onCursorSize, value = "$cursorSizePercent%")
+                        if (zoomScale > 1.01f) {
                             SettingDivider()
-                            Box {
-                                SettingRow(Icons.Default.Tune, msgText(R.string.quality_preset), { qualityMenuOpen = true },
-                                    value = qualityLabel(streamQuality))
-                                DropdownMenu(expanded = qualityMenuOpen, onDismissRequest = { qualityMenuOpen = false }) {
-                                    listOf("eco", "balanced", "original").forEach { quality ->
-                                        DropdownMenuItem(text = { Text(qualityLabel(quality)) }, onClick = {
-                                            qualityMenuOpen = false
-                                            onQuality(quality)
-                                        })
-                                    }
-                                }
-                            }
-                            SettingDivider()
-                            SettingRow(Icons.Default.Insights, msgText(R.string.stats), onToggleMetrics, checked = showMetrics)
-                            SettingDivider()
-                            SettingRow(Icons.Default.Gamepad, msgText(R.string.virtual_keys), onKeyLayout, value = keyLayoutName)
-                            SettingDivider()
-                            SettingRow(Icons.Default.Mouse, msgText(R.string.pointer_size), onCursorSize, value = "$cursorSizePercent%")
-                            if (zoomScale > 1.01f) {
-                                SettingDivider()
-                                SettingRow(Icons.Default.ZoomOut, msgText(R.string.reset_zoom, zoomScale), onResetZoom)
-                            }
+                            SettingRow(Icons.Default.ZoomOut, msgText(R.string.reset_zoom, zoomScale), onResetZoom)
                         }
                     }
                 }
             }
         }
 
-        if (confirmDisconnect) {
-            AlertDialog(onDismissRequest = { confirmDisconnect = false },
-                title = { Text(msgText(R.string.stream_confirm_disconnect)) },
-                dismissButton = { TextButton(onClick = { confirmDisconnect = false }) { Text(msgText(R.string.cancel)) } },
-                confirmButton = { TextButton(onClick = onDisconnect) { Text(msgText(R.string.disconnect), color = colors.danger) } })
-        }
-        if (confirmRemove != null) {
-            AlertDialog(onDismissRequest = { confirmRemove = null },
-                title = { Text(msgText(R.string.stream_remove_display)) },
-                text = { Text(msgText(R.string.stream_remove_display_description)) },
-                dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text(msgText(R.string.cancel)) } },
-                confirmButton = {
-                    TextButton(enabled = removing != null && displayTabs.size > 1 && !displayBusy, onClick = {
-                        removing?.let { onDisplayCommand("display.remove", it.id, null) }
-                        confirmRemove = null
-                        manageId = null
-                        onHideToolbar()
-                    }) { Text(msgText(R.string.stream_remove_display), color = colors.danger) }
-                })
-        }
         if (keyboardDialogOpen) ImeKeyboardBridge(onSubmitText = onSubmitText, onTapKey = onTapKey, onClose = onCloseKeyboard)
+        when {
+            confirmDisconnect -> ShadcnConfirm(
+                title = msgText(R.string.stream_confirm_disconnect),
+                description = msgText(R.string.stream_disconnect_description),
+                confirmLabel = msgText(R.string.disconnect),
+                onCancel = { confirmDisconnect = false },
+                onConfirm = onDisconnect,
+            )
+            confirmRemove != null -> ShadcnConfirm(
+                title = msgText(R.string.stream_remove_display),
+                description = msgText(R.string.stream_remove_display_description),
+                confirmLabel = msgText(R.string.stream_remove_display),
+                enabled = removing != null && displayTabs.size > 1 && !displayBusy,
+                onCancel = { confirmRemove = null },
+                onConfirm = {
+                    removing?.let { onDisplayCommand("display.remove", it.id, null) }
+                    confirmRemove = null
+                    manageId = null
+                    onHideToolbar()
+                },
+            )
+        }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HudDrawer(landscape: Boolean, secondary: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun ShadcnDrawer(
+    visible: Boolean, landscape: Boolean, secondary: Boolean, onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val colors = XDeskColors
-    val panel: @Composable () -> Unit = {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+    val dismiss by rememberUpdatedState(onDismiss)
+    val drawerTitle = msgText(R.string.open_controls)
+    val threshold = with(LocalDensity.current) { 60.dp.toPx() }
+    var dragging by remember(landscape) { mutableStateOf(false) }
+    var drag by remember(landscape) { mutableFloatStateOf(0f) }
+    val animatedDrag by animateFloatAsState(
+        drag, if (dragging) snap() else spring(dampingRatio = Spring.DampingRatioNoBouncy), label = "drawer drag",
+    )
+    fun finishDrag() {
+        val shouldDismiss = drag >= threshold
+        dragging = false
+        drag = 0f
+        if (shouldDismiss) dismiss()
     }
-    if (landscape) {
-        Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .50f)).clickable(onClick = onDismiss))
-                var visible by remember { mutableStateOf(false) }
-                var dragX by remember { mutableFloatStateOf(0f) }
-                val dismissThreshold = with(LocalDensity.current) { 60.dp.toPx() }
-                val dismiss by rememberUpdatedState(onDismiss)
-                LaunchedEffect(Unit) { visible = true }
-                AnimatedVisibility(visible, Modifier.align(Alignment.CenterEnd), enter = slideInHorizontally { it }) {
-                    Surface(Modifier.offset { IntOffset(dragX.roundToInt(), 0) }
-                        .width((maxWidth * .42f).coerceIn(320.dp, 360.dp).coerceAtMost(maxWidth)).fillMaxHeight(),
-                        shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
-                        color = colors.bg, contentColor = colors.text) {
-                        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                            panel()
-                            Box(Modifier.align(Alignment.CenterStart).width(12.dp).height(72.dp)
-                                .pointerInput(dismissThreshold) {
-                                    detectHorizontalDragGestures(
-                                        onDragCancel = { dragX = 0f },
-                                        onDragEnd = {
-                                            if (dragX >= dismissThreshold) dismiss()
-                                            dragX = 0f
-                                        },
-                                    ) { change, delta ->
-                                        change.consume()
-                                        dragX = (dragX + delta).coerceAtLeast(0f)
-                                    }
-                                }, contentAlignment = Alignment.Center) {
-                                Box(Modifier.size(2.dp, 28.dp).background(colors.muted.copy(alpha = .50f), RoundedCornerShape(50)))
+    fun cancelDrag() {
+        dragging = false
+        drag = 0f
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        AnimatedVisibility(visible, Modifier.matchParentSize(), enter = fadeIn(tween(180)), exit = fadeOut(tween(160))) {
+            HudScrim(.55f, onDismiss)
+        }
+        val shape = if (landscape) RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
+            else RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+        val bounds = if (landscape) Modifier.width((maxWidth * .42f).coerceIn(320.dp, 360.dp).coerceAtMost(maxWidth)).fillMaxHeight()
+            else Modifier.fillMaxWidth().heightIn(max = maxHeight * if (secondary) .58f else .82f)
+        val slide = tween<IntOffset>(220, easing = FastOutSlowInEasing)
+        AnimatedVisibility(
+            visible,
+            Modifier.align(if (landscape) Alignment.CenterEnd else Alignment.BottomCenter),
+            enter = if (landscape) slideInHorizontally(slide) { it } else slideInVertically(slide) { it },
+            exit = if (landscape) slideOutHorizontally(slide) { it } else slideOutVertically(slide) { it },
+        ) {
+            Box(bounds.offset {
+                val distance = if (dragging) drag else animatedDrag
+                if (landscape) IntOffset(distance.roundToInt(), 0) else IntOffset(0, distance.roundToInt())
+            }.clip(shape).background(colors.bg).semantics { paneTitle = drawerTitle }.blockHudTouches()) {
+                if (landscape) {
+                    Box(Modifier.align(Alignment.CenterStart).fillMaxHeight().width(1.dp).background(colors.border))
+                    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+                        Box(Modifier.align(Alignment.CenterStart).size(14.dp, 72.dp).pointerInput(threshold) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { dragging = true },
+                                onDragEnd = ::finishDrag,
+                                onDragCancel = ::cancelDrag,
+                            ) { change, delta ->
+                                change.consume()
+                                drag = (drag + delta).coerceAtLeast(0f)
                             }
+                        }, contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(3.dp, 28.dp).background(colors.border, CircleShape))
                         }
+                    }
+                } else {
+                    Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(1.dp).background(colors.border))
+                    Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars)) {
+                        Box(Modifier.fillMaxWidth().pointerInput(threshold) {
+                            detectVerticalDragGestures(
+                                onDragStart = { dragging = true },
+                                onDragEnd = ::finishDrag,
+                                onDragCancel = ::cancelDrag,
+                            ) { change, delta ->
+                                change.consume()
+                                drag = (drag + delta).coerceAtLeast(0f)
+                            }
+                        }.padding(top = 10.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(36.dp, 4.dp).background(colors.border, CircleShape))
+                        }
+                        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
                     }
                 }
             }
         }
-    } else {
-        val limit = LocalConfiguration.current.screenHeightDp.dp * if (secondary) .55f else .82f
-        ModalBottomSheet(onDismissRequest = onDismiss, modifier = Modifier.heightIn(max = limit), sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.bg, contentColor = colors.text) { panel() }
+    }
+}
+
+@Composable
+private fun HudScrim(alpha: Float, onDismiss: () -> Unit) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = alpha))
+        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss))
+}
+
+private fun Modifier.blockHudTouches() = pointerInput(Unit) {
+    awaitPointerEventScope { while (true) awaitPointerEvent() }
+}
+
+@Composable
+private fun ShadcnConfirm(
+    title: String, description: String, confirmLabel: String, onCancel: () -> Unit,
+    onConfirm: () -> Unit, enabled: Boolean = true,
+) {
+    val colors = XDeskColors
+    val shape = RoundedCornerShape(16.dp)
+    Box(Modifier.fillMaxSize()) {
+        HudScrim(.65f, onCancel)
+        Column(Modifier.align(Alignment.Center).windowInsetsPadding(WindowInsets.safeDrawing)
+            .widthIn(max = 300.dp).fillMaxWidth(.86f).clip(shape).background(colors.bg)
+            .border(1.dp, colors.border, shape).semantics { paneTitle = title }.blockHudTouches().padding(16.dp)) {
+            HudText(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            HudText(description, color = colors.muted, fontSize = 12.sp, lineHeight = 18.sp)
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                ShadcnActionButton(height = 32.dp, fill = colors.surfaceSubtle,
+                    padding = PaddingValues(horizontal = 12.dp), onClick = onCancel) { HudText(msgText(R.string.cancel)) }
+                ShadcnActionButton(height = 32.dp, fill = colors.dangerSolid, foreground = Color.White,
+                    padding = PaddingValues(horizontal = 12.dp), enabled = enabled, onClick = onConfirm) {
+                    HudText(confirmLabel, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
     }
 }
 
@@ -533,7 +626,7 @@ private fun FloatingHudButton(
                                 idle = false
                                 dragging = true
                             }
-                            x = (x + delta.x).coerceIn(0f, widthPx)
+                            x = (x + delta.x).coerceIn(0f, maxX)
                             y = (y + delta.y).coerceIn(0f, maxY)
                             change.consume()
                         }
@@ -567,21 +660,60 @@ private fun FloatingHudButton(
     }
 }
 
+private val LocalHudForeground = staticCompositionLocalOf { Color.Unspecified }
+
+@Composable
+private fun HudText(
+    text: String, modifier: Modifier = Modifier, color: Color = Color.Unspecified,
+    fontSize: TextUnit = 13.sp, fontWeight: FontWeight? = null, fontFamily: FontFamily? = null,
+    lineHeight: TextUnit = TextUnit.Unspecified, maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+) {
+    val inherited = LocalHudForeground.current
+    Text(text, modifier, color = when {
+        color != Color.Unspecified -> color
+        inherited != Color.Unspecified -> inherited
+        else -> XDeskColors.text
+    }, fontSize = fontSize, fontWeight = fontWeight, fontFamily = fontFamily,
+        lineHeight = lineHeight, maxLines = maxLines, overflow = overflow)
+}
+
+@Composable
+private fun HudDivider(height: Dp, color: Color) {
+    Box(Modifier.fillMaxWidth().height(height).background(color))
+}
+
+@Composable
+private fun ShadcnGroupCard(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(XDeskColors.surface), content = content)
+}
+
+@Composable
+private fun ShadcnSwitch(checked: Boolean) {
+    val colors = XDeskColors
+    val track by animateColorAsState(if (checked) colors.online else colors.surfaceSubtle, label = "switch track")
+    val knob by animateDpAsState(if (checked) 18.dp else 2.dp, label = "switch knob")
+    Box(Modifier.size(36.dp, 20.dp).clip(CircleShape).background(track)) {
+        Box(Modifier.offset(x = knob, y = 2.dp).size(16.dp).background(Color.White, CircleShape))
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HudItem(
+private fun ShadcnActionButton(
     active: Boolean = false, modifier: Modifier = Modifier, enabled: Boolean = true,
     onClick: () -> Unit, onLongClick: (() -> Unit)? = null,
-    fill: Color? = null, shape: RoundedCornerShape = RoundedCornerShape(9.dp),
-    padding: PaddingValues = PaddingValues(horizontal = 8.dp, vertical = 7.dp),
+    fill: Color? = null, foreground: Color? = null, shape: RoundedCornerShape = RoundedCornerShape(8.dp),
+    height: Dp = 30.dp, padding: PaddingValues = PaddingValues(horizontal = 8.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
     val colors = XDeskColors
-    val foreground = if (active) colors.onPrimary else if (enabled) colors.text else colors.muted
-    CompositionLocalProvider(LocalContentColor provides foreground) {
-        Row(modifier.heightIn(min = 36.dp).clip(shape)
+    val textColor = if (!enabled) colors.muted else foreground ?: if (active) colors.onPrimary else colors.text
+    CompositionLocalProvider(LocalHudForeground provides textColor) {
+        Row(modifier.heightIn(min = height).clip(shape)
             .background(fill ?: if (active) colors.primary else colors.surface)
-            .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
+            .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
+                role = Role.Button, enabled = enabled, onClick = onClick, onLongClick = onLongClick)
             .padding(padding),
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
             content = content)
@@ -592,30 +724,32 @@ private fun HudItem(
 private fun Tile(icon: ImageVector, label: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
-        Icon(icon, null, Modifier.size(18.dp))
-        Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(icon, null, Modifier.size(18.dp), tint = LocalHudForeground.current)
+        HudText(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 private fun SettingDivider() {
-    HorizontalDivider(thickness = .5.dp, color = XDeskColors.border.copy(alpha = .6f))
+    HudDivider(.5.dp, XDeskColors.border.copy(alpha = .6f))
 }
 
 @Composable
 private fun SettingRow(icon: ImageVector, label: String, onClick: () -> Unit, value: String? = null, checked: Boolean? = null) {
     val colors = XDeskColors
-    val action = if (checked == null) Modifier.clickable(onClick = onClick)
-        else Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = { onClick() })
-    Row(Modifier.fillMaxWidth().height(44.dp).then(action).padding(horizontal = 12.dp),
+    val interaction = remember { MutableInteractionSource() }
+    val action = if (checked == null) Modifier.clickable(interactionSource = interaction, indication = null, onClick = onClick)
+        else Modifier.toggleable(value = checked, interactionSource = interaction, indication = null,
+            role = Role.Switch, onValueChange = { onClick() })
+    Row(Modifier.fillMaxWidth().height(44.dp).then(action).padding(horizontal = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, Modifier.size(16.dp), tint = colors.muted)
-        Text(label, Modifier.weight(1f), color = colors.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        HudText(label, Modifier.weight(1f), color = colors.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (checked != null) {
-            Switch(checked = checked, onCheckedChange = null, modifier = Modifier.scale(.72f))
+            ShadcnSwitch(checked)
         } else {
-            value?.let { Text(it, color = colors.muted, fontSize = 12.sp) }
-            Icon(Icons.Default.ChevronRight, null, Modifier.size(16.dp), tint = colors.muted)
+            value?.let { HudText(it, color = colors.muted, fontSize = 12.sp) }
+            Icon(Icons.Default.ChevronRight, null, Modifier.size(14.dp), tint = colors.muted)
         }
     }
 }
@@ -630,31 +764,39 @@ private fun DisplayModePanel(
     val presets = if (create) commonDisplayModes.filter { modes.isEmpty() || it in modes } else modes
     val remaining = if (create) modes.filterNot { it in presets } else emptyList()
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = onBack) { Text(msgText(R.string.stream_back)) }
-        Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        ShadcnActionButton(height = 28.dp, fill = Color.Transparent, onClick = onBack) {
+            HudText("‹ " + msgText(R.string.stream_back), fontSize = 12.sp)
+        }
+        Spacer(Modifier.width(6.dp))
+        HudText(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
     if (create) {
-        HudItem(active = !busy, modifier = Modifier.fillMaxWidth(), enabled = !busy,
-            shape = RoundedCornerShape(12.dp), padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        ShadcnActionButton(active = !busy, modifier = Modifier.fillMaxWidth(), enabled = !busy,
+            shape = RoundedCornerShape(12.dp), padding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
             onClick = { onMode(null) }) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(msgText(R.string.stream_host_defaults), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text(msgText(R.string.stream_host_defaults_detail), fontSize = 10.sp, color = LocalContentColor.current.copy(alpha = .72f))
+                HudText(msgText(R.string.stream_host_defaults), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                HudText(msgText(R.string.stream_host_defaults_detail), fontSize = 11.sp, color = LocalHudForeground.current.copy(alpha = .60f))
             }
-            Text(msgText(R.string.stream_quick_create), Modifier.padding(start = 8.dp), fontSize = 10.sp)
+            Spacer(Modifier.width(8.dp))
+            HudText(msgText(R.string.stream_quick_create), Modifier.clip(CircleShape)
+                .background(LocalHudForeground.current.copy(alpha = .10f)).padding(horizontal = 8.dp, vertical = 3.dp), fontSize = 10.sp)
         }
-        if (presets.isNotEmpty()) Text(msgText(R.string.stream_common_presets), color = XDeskColors.muted, fontSize = 11.sp)
+        if (presets.isNotEmpty()) HudText(msgText(R.string.stream_common_presets), color = XDeskColors.muted, fontSize = 11.sp)
     }
     DisplayModeGrid(presets, current, busy, onMode)
     if (remaining.isNotEmpty()) {
-        TextButton(onClick = { expanded = !expanded }) {
-            Text(msgText(R.string.stream_more_modes) + if (expanded) " ▴" else " ▾")
+        ShadcnActionButton(fill = Color.Transparent, onClick = { expanded = !expanded }) {
+            HudText(msgText(R.string.stream_more_modes) + if (expanded) " ▴" else " ▾")
         }
         if (expanded) DisplayModeGrid(remaining, current, busy, onMode)
     }
     if (onRemove != null) {
-        HorizontalDivider(color = XDeskColors.border)
-        TextButton(onClick = onRemove) { Text(msgText(R.string.stream_remove_display), color = XDeskColors.danger) }
+        HudDivider(.5.dp, XDeskColors.border)
+        ShadcnActionButton(modifier = Modifier.fillMaxWidth(), height = 38.dp, shape = RoundedCornerShape(10.dp),
+            fill = XDeskColors.dangerSurface, foreground = XDeskColors.danger, onClick = onRemove) {
+            HudText(msgText(R.string.stream_remove_display))
+        }
     }
 }
 
@@ -667,11 +809,11 @@ private fun DisplayModeGrid(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             pair.forEach { mode ->
                 val selected = mode == current
-                HudItem(active = selected, modifier = Modifier.weight(1f), enabled = !busy,
-                    onClick = { onMode(mode) }) {
+                ShadcnActionButton(active = selected, modifier = Modifier.weight(1f), enabled = !busy, shape = RoundedCornerShape(10.dp),
+                    padding = PaddingValues(horizontal = 10.dp, vertical = 7.dp), onClick = { onMode(mode) }) {
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("${mode.width}×${mode.height}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text("${mode.hz} Hz", fontSize = 10.sp,
+                        HudText("${mode.width}×${mode.height}", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                        HudText("${mode.hz} Hz", fontSize = 10.sp,
                             color = if (selected) XDeskColors.onPrimary.copy(alpha = .72f) else XDeskColors.muted)
                     }
                 }

@@ -92,6 +92,9 @@ jobs:
             echo "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/xdesk-release.jks"
             echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "path=${RUNNER_TEMP}/xdesk-release.jks" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is required to publish an Android release APK."
+            exit 1
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
             echo "::warning::ANDROID_KEYSTORE_BASE64 not set; falling back to debug APK (signature will change on each build)."
@@ -122,6 +125,14 @@ jobs:
           fi
           ls -lh "XDesk-android-${VERSION}.apk"
 
+      - name: Record Android build code for same-version updates
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          apk="XDesk-android-${GITHUB_REF_NAME}.apk"
+          code=$(python3 -c 'import json; print(json.load(open("config/release.json"))["androidVersionCode"])')
+          read -r digest _ < <(sha256sum "$apk")
+          printf '%s\n' "$GITHUB_SHA" > "XDesk-android-build-$code-$digest.txt"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -133,5 +144,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: XDesk-android-*.apk
+          files: |
+            XDesk-android-*.apk
+            XDesk-android-build-*.txt
           fail_on_unmatched_files: true

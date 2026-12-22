@@ -37,7 +37,7 @@ typedef struct {
 
     char base_title[256];
     char display_name[128];
-    int tab_count, tab_active, tabs_dirty;
+    int tab_count, tab_active, tab_management, tabs_dirty;
     uint32_t tab_ids[XD_TAB_MAX];
     uint8_t tab_pixels[XD_TAB_MAX * XD_TAB_W * XD_TAB_H * 4];
     char status_text[256];
@@ -754,7 +754,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     SDL_Texture *tex = NULL;
     int tex_w = 0, tex_h = 0, tex_nv12 = -1;
     SDL_Texture *tabs_tex = NULL;
-    int tab_count = 0, active_tab = -1, tabs_visible = 0;
+    int tab_count = 0, active_tab = -1, management_tab = -1, tabs_visible = 0;
+    int display_shortcut_down = 0;
     uint32_t tab_pressed = 0;
     uint32_t tab_edge_since = 0;
     uint32_t tab_ids[XD_TAB_MAX];
@@ -772,16 +773,18 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     uint32_t hint_elapsed = 0, last_tick = 0;
     const int reduce_motion = SDL_GetHintBoolean("XDESK_REDUCE_MOTION", SDL_FALSE);
 
+    xdeskLinuxDisplaysReady();
     while (1) {
         pthread_mutex_lock(&g_state.mu);
         if (g_state.tabs_dirty) {
             g_state.tabs_dirty = 0;
             tab_count = g_state.tab_count;
             active_tab = g_state.tab_active;
+            management_tab = g_state.tab_management;
             memcpy(tab_ids, g_state.tab_ids, sizeof(tab_ids));
             if (tabs_tex) SDL_DestroyTexture(tabs_tex);
             tabs_tex = NULL;
-            if (tab_count > 1) {
+            if (tab_count > 1 || management_tab >= 0) {
                 int width = tab_count * XD_TAB_W;
                 tabs_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, width, XD_TAB_H);
                 if (tabs_tex) SDL_UpdateTexture(tabs_tex, NULL, g_state.tab_pixels, width * 4);
@@ -953,6 +956,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             } else if (ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEBUTTONUP) {
                 int down = (ev.type == SDL_MOUSEBUTTONDOWN) ? 1 : 0;
                 uint32_t mask = ev.button.button > 0 && ev.button.button <= 32 ? 1u << (ev.button.button - 1) : 0;
+                if (down) tab_pressed &= ~mask;
                 if (!down && (tab_pressed & mask)) {
                     tab_pressed &= ~mask;
                     continue;
@@ -962,7 +966,14 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                     ev.button.y >= 0 && ev.button.y < XD_TAB_H) {
                     int i = x / tab_width;
                     tab_pressed |= mask;
-                    if (ev.button.button == SDL_BUTTON_LEFT && i != active_tab) xdeskLinuxSelectDisplay(tab_ids[i]);
+                    if (i == management_tab && ev.button.button == SDL_BUTTON_LEFT) {
+                        xdeskLinuxManageDisplay(0);
+                    } else if (i != management_tab && ev.button.button == SDL_BUTTON_RIGHT) {
+                        xdeskLinuxManageDisplay(tab_ids[i]);
+                    } else if (i != active_tab && ev.button.button == SDL_BUTTON_LEFT) {
+                        xdeskLinuxSelectDisplay(tab_ids[i]);
+                    }
+                    needs_redraw = 1;
                     continue;
                 }
                 int btn = 0;
@@ -987,6 +998,19 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 SDL_Keymod mod = SDL_GetModState();
                 int ctrl_alt = ((mod & KMOD_CTRL) && (mod & KMOD_ALT));
 
+                if (ev.key.keysym.scancode == SDL_SCANCODE_M) {
+                    if (down && !is_repeat) {
+                        display_shortcut_down = ctrl_alt && management_tab >= 0;
+                        if (display_shortcut_down) {
+                            xdeskLinuxManageDisplay(0);
+                            continue;
+                        }
+                    }
+                    if (display_shortcut_down) {
+                        if (!down) display_shortcut_down = 0;
+                        continue;
+                    }
+                }
                 if (ctrl_alt && ev.key.keysym.scancode >= SDL_SCANCODE_4 && ev.key.keysym.scancode <= SDL_SCANCODE_6) {
                     if (down && !is_repeat) xdeskLinuxOpenTool(ev.key.keysym.scancode - SDL_SCANCODE_4);
                     continue;
@@ -1236,12 +1260,6 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     xdeskLinuxOnWindowClosed();
 }
 
-void xdesk_linux_stop(void) {
-    pthread_mutex_lock(&g_state.mu);
-    g_state.running = 0;
-    pthread_mutex_unlock(&g_state.mu);
-}
-
 void xdesk_linux_enqueue_frame(const uint8_t *data, int len, int is_hevc) {
     if (!data || len <= 0) return;
     // Allocate AV_INPUT_BUFFER_PADDING_SIZE zeroed tail bytes as required by FFmpeg bitstream readers.
@@ -1308,11 +1326,32 @@ void xdesk_linux_set_stream_state(const char *quality, int fps, int bitrate, con
     (void)pipeline;
 }
 
-void xdesk_linux_tabs(const uint8_t *pixels, const uint32_t *ids, int count, int active) {
+int xdesk_linux_pick_display_menu(const char *title, const char *message, const char *const *labels, int count, const char *cancel) {
+    enum { MENU_MAX = 12 };
+    if (count < 1 || count > MENU_MAX) return -1;
+    SDL_MessageBoxButtonData buttons[MENU_MAX + 1];
+    for (int i = 0; i < count; i++) {
+        buttons[i] = (SDL_MessageBoxButtonData){0, i, labels[i]};
+    }
+    buttons[count] = (SDL_MessageBoxButtonData){SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, -1, cancel};
+    SDL_MessageBoxData box = {
+        .flags = SDL_MESSAGEBOX_INFORMATION,
+        .window = SDL_GetKeyboardFocus(),
+        .title = title,
+        .message = message,
+        .numbuttons = count + 1,
+        .buttons = buttons,
+    };
+    int choice = -1;
+    return SDL_ShowMessageBox(&box, &choice) == 0 ? choice : -2;
+}
+
+void xdesk_linux_tabs(const uint8_t *pixels, const uint32_t *ids, int count, int active, int management) {
     if (count < 0 || count > XD_TAB_MAX) return;
     pthread_mutex_lock(&g_state.mu);
     g_state.tab_count = count;
     g_state.tab_active = active;
+    g_state.tab_management = management;
     if (count) {
         memcpy(g_state.tab_ids, ids, count * sizeof(*ids));
         memcpy(g_state.tab_pixels, pixels, count * XD_TAB_W * XD_TAB_H * 4);

@@ -1,3 +1,4 @@
+import { devicePreferences, devicePreferencesEvent, updateDevicePreference } from "../lib/devicePreferences";
 import type { HeadlessMode } from "../lib/toolWindow";
 import { isMobileOs } from "../lib/deviceOs";
 import { tr } from "../i18n/index.ts";
@@ -6,7 +7,7 @@ import { Download, Monitor } from "lucide-react";
 import { ApiError, deleteDevice, Device, sendDeviceCommand, updateDevice, wakeDevice } from "../lib/api";
 import { ClientMode } from "../lib/platform";
 import { compareSemver } from "../lib/updater";
-import { Button, ConfirmDialog } from "../components/ui";
+import { Button, ConfirmDialog, Input } from "../components/ui";
 import { useDevicePreviews } from "../hooks/useDevicePreviews";
 import { DeviceCard } from "../components/devices/DeviceCard";
 
@@ -56,19 +57,31 @@ export function DevicesPage({
   }, [activeGroup, selectedGroup]);
 
   const [onlineOnly, setOnlineOnly] = useState(false);
+  const [query, setQuery] = useState("");
+  const [preferences, setPreferences] = useState(devicePreferences);
+  useEffect(() => {
+    const update = () => setPreferences(devicePreferences());
+    window.addEventListener(devicePreferencesEvent, update);
+    window.addEventListener("storage", update);
+    return () => {
+      window.removeEventListener(devicePreferencesEvent, update);
+      window.removeEventListener("storage", update);
+    };
+  }, []);
   const sortedDevices = useMemo(() => {
-    const filtered = devices.filter((d) => (!onlineOnly || d.online) && (activeGroup === null || d.group_name?.trim() === activeGroup));
-    return filtered.sort((a, b) => {
-      if (localDeviceId) {
-        if (a.id === localDeviceId && b.id !== localDeviceId) return -1;
-        if (b.id === localDeviceId && a.id !== localDeviceId) return 1;
-      }
-      if (a.online !== b.online) {
-        return a.online ? -1 : 1;
-      }
-      return a.id.localeCompare(b.id);
-    });
-  }, [devices, localDeviceId, activeGroup, onlineOnly]);
+    const term = query.trim().toLocaleLowerCase();
+    const filtered = devices.filter(d =>
+      (!onlineOnly || d.online) && (activeGroup === null || d.group_name?.trim() === activeGroup) &&
+      (!term || [d.name, d.group_name, d.notes, d.id].some(value => value?.toLocaleLowerCase().includes(term))),
+    );
+    return filtered.sort((a, b) =>
+      Number(Boolean(preferences[b.id]?.favorite)) - Number(Boolean(preferences[a.id]?.favorite)) ||
+      Number(b.id === localDeviceId) - Number(a.id === localDeviceId) ||
+      (preferences[b.id]?.connectedAt ?? 0) - (preferences[a.id]?.connectedAt ?? 0) ||
+      Number(b.online) - Number(a.online) ||
+      a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+    );
+  }, [devices, localDeviceId, activeGroup, onlineOnly, query, preferences]);
 
   const { previews, refreshingPreviewId, loadPreview, registerCardEl } = useDevicePreviews(
     sortedDevices,
@@ -217,6 +230,8 @@ export function DevicesPage({
       {devices.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-light-muted-text dark:text-dark-muted-text">
           <div className="flex flex-wrap items-center gap-2">
+            <Input value={query} onChange={event => setQuery(event.target.value)} type="search"
+              aria-label={tr("searchDevices")} placeholder={tr("searchDevices")} className="h-8 w-44" />
             <span className="tabular-nums">{tr("deviceCounts", devices.length, onlineCount)}</span>
             <button
               type="button"
@@ -304,6 +319,11 @@ export function DevicesPage({
               wakeStatus={wakeStatus[d.id]}
               onRegisterEl={registerCardEl}
               onConnect={onConnect}
+              favorite={Boolean(preferences[d.id]?.favorite)}
+              onToggleFavorite={() => {
+                setPreferences(updateDevicePreference(d.id, { favorite: !preferences[d.id]?.favorite }));
+                setMenuOpenId(null);
+              }}
               onOpenTool={onOpenTool}
               onRefreshPreview={(id) => void loadPreview(id, true)}
               onToggleMenu={() => {

@@ -18,7 +18,7 @@ def read(path):
 def validate(release, stream):
     if set(release) != {"version", "androidVersionCode", "githubRepo", "defaultServerUrl"}:
         raise ValueError("Missing or unknown release field")
-    if set(stream) != {"fallbackStunUrl", "maxTransferFileMB", "captureBitrateKbps", "qualityKbps", "desktopHost"}:
+    if set(stream) != {"fallbackStunUrl", "maxTransferFileMB", "captureBitrateKbps", "qualityKbps", "desktopHost", "displayPresets", "localFileBlockBytes"}:
         raise ValueError("Missing or unknown stream field")
     stun = stream["fallbackStunUrl"]
     if not isinstance(stun, str) or not re.fullmatch(r"stun:(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\]):[0-9]{1,5}", stun) or not 1 <= int(stun.rsplit(":", 1)[1]) <= 65535:
@@ -56,6 +56,24 @@ def validate(release, stream):
         "1920x1080", "2560x1440", "3840x2160", "3440x1440"
     ):
         raise ValueError("Unsupported virtual display setting")
+    block = stream["localFileBlockBytes"]
+    if type(block) is not int or not 1 <= block <= 1024 * 1024:
+        raise ValueError("Invalid local file IPC block size")
+    modes = stream["displayPresets"]
+    if not isinstance(modes, list) or not modes:
+        raise ValueError("Expected display presets")
+    seen = set()
+    for mode in modes:
+        bounds = {"width": (640, 7680), "height": (480, 7680), "refresh_rate": (24, 360)}
+        if not isinstance(mode, dict) or set(mode) != set(bounds):
+            raise ValueError("Expected a display mode with width, height and refresh_rate")
+        if any(type(mode[k]) is not int or not minimum <= mode[k] <= maximum
+               for k, (minimum, maximum) in bounds.items()):
+            raise ValueError("Display preset is outside the supported range")
+        identity = tuple(mode[k] for k in bounds)
+        if identity in seen:
+            raise ValueError("Duplicate display preset")
+        seen.add(identity)
     rates = stream["qualityKbps"]
     if set(rates) != {"eco", "balanced", "original"}:
         raise ValueError("Missing or unknown quality preset")
@@ -120,7 +138,16 @@ var qualityKbps = map[string]struct{ direct, relay int }{
     for key, value in host.items():
         typ = {bool: "bool", int: "u32", str: "&str"}[type(value)]
         rust += f'pub const {key.upper()}: {typ} = {json.dumps(value)};\n'
-    files["client/src-tauri/src/product.rs"] = rust
+    files["client/src-tauri/src/product.rs"] = rust + f'pub const LOCAL_FILE_BLOCK_BYTES: usize = {stream["localFileBlockBytes"]};\n'
+    modes = stream["displayPresets"]
+    go_modes = "".join(f'\t{{Width: {m["width"]}, Height: {m["height"]}, RefreshRate: {m["refresh_rate"]}}},\n' for m in modes)
+    files["server/internal/displayprotocol/presets_generated.go"] = HEADER + (
+        "package displayprotocol\n\nvar Presets = [...]Mode{\n" + go_modes + "}\n"
+    )
+    kotlin_modes = "".join(f'    WirelessDisplayMode({m["width"]}, {m["height"]}, {m["refresh_rate"]}),\n' for m in modes)
+    files["mobile/android/app/src/main/java/com/xdesk/mobile/stream/DisplayPresetsGenerated.kt"] = HEADER + (
+        "package com.xdesk.mobile.stream\n\ninternal val commonDisplayModes = listOf(\n" + kotlin_modes + ")\n"
+    )
     files["web/src/lib/product.ts"] = HEADER + (
         f'export const APP_VERSION = "{version}";\n'
         f'export const GITHUB_REPO = {repo};\n'
@@ -128,6 +155,8 @@ var qualityKbps = map[string]struct{ direct, relay int }{
         f'export const FALLBACK_STUN_URL = {stun};\n'
         f'export const MAX_TRANSFER_FILE_MB = {limit};\n'
         f'export const FILE_CHUNK_BYTES = {chunk_bytes};\n'
+        f'export const LOCAL_FILE_BLOCK_BYTES = {stream["localFileBlockBytes"]};\n'
+        f'export const DISPLAY_PRESETS = {json.dumps(modes, indent=2)} as const;\n'
         f'export const DESKTOP_HOST = {json.dumps(host, indent=2)} as const;\n'
         f'export const QUALITY_KBPS = {json.dumps(rates, indent=2)} as const;\n')
     return files

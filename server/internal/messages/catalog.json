@@ -15,6 +15,7 @@
   "extend_unsupported": ["当前被控系统暂不支持创建无线副屏", "Wireless display unavailable on this host"],
   "extend_no_primary": ["当前缺少可用的主显示器，无法添加独立副屏", "A primary display is required to extend the desktop"],
   "extend_ready": ["已连接无线副屏 · {0} × {1}", "Wireless display connected · {0} × {1}"],
+  "extend_busy": ["正在处理另一项显示器操作，请稍后再试。", "Another display operation is in progress. Try again shortly."],
   "extend_starting": ["正在创建无线副屏，请等待系统识别显示器…", "Creating the wireless display. Waiting for the host to detect it…"],
   "extend_permission": ["请在 Windows 被控端启用并重启 XDesk 系统服务，或以管理员身份启动 XDesk。", "Enable and restart the XDesk system service on the Windows host, or run XDesk as administrator."],
   "extend_limit": ["已达到四块 XDesk 虚拟屏的上限。", "The limit of four XDesk virtual displays has been reached."],

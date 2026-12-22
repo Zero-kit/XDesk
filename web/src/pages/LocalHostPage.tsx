@@ -1,5 +1,5 @@
 import { tr } from "../i18n/index.ts";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { ClipboardCopy, FolderOpen } from "lucide-react";
 import { MacLocalSignStatus, MacPermissions, MacPermissionsCard } from "../components/host/MacPermissionsCard";
 import { ConfirmDialog, Button, Card, Input, Select, SegmentedControl, SettingRow, Switch } from "../components/ui";
@@ -11,6 +11,10 @@ interface LocalHostPageProps {
   hostRunning: boolean | null;
   config: LocalHostConfig;
   onChange: (next: LocalHostConfig) => void;
+  draft: Partial<LocalHostConfig>;
+  setDraft: Dispatch<SetStateAction<Partial<LocalHostConfig>>>;
+  svcBusy: boolean;
+  setSvcBusy: Dispatch<SetStateAction<boolean>>;
 }
 
 interface LinuxOutputs {
@@ -72,18 +76,16 @@ function WindowsDriverRow({ running }: { running: boolean }) {
   />;
 }
 
-export function LocalHostPage({ config, onChange, hostRunning }: LocalHostPageProps) {
+export function LocalHostPage({ config, onChange, hostRunning, draft, setDraft, svcBusy, setSvcBusy }: LocalHostPageProps) {
   const windowsHost = localPlatform() === "windows";
   const [linux, setLinux] = useState<LinuxOutputs | null>(null);
   const [perms, setPerms] = useState<MacPermissions | null>(null);
   const [signStatus, setSignStatus] = useState<MacLocalSignStatus | null>(null);
   const [winSvc, setWinSvc] = useState<WinServiceStatus | null>(null);
-  const [draft, setDraft] = useState<Partial<LocalHostConfig>>({});
   const pending = !!winSvc?.installed && Object.keys(draft).length > 0;
   const saved = config;
   if (pending) config = { ...config, ...draft };
   const [confirmRestart, setConfirmRestart] = useState(false);
-  const [svcBusy, setSvcBusy] = useState(false);
   const [svcMsg, setSvcMsg] = useState("");
   const [diagMsg, setDiagMsg] = useState("");
 
@@ -100,7 +102,6 @@ export function LocalHostPage({ config, onChange, hostRunning }: LocalHostPagePr
       setSignStatus(signRes);
     }
     if (svcRes) {
-      if (!svcRes.installed) setDraft({});
       setWinSvc(svcRes);
     }
   }, []);
@@ -131,6 +132,7 @@ export function LocalHostPage({ config, onChange, hostRunning }: LocalHostPagePr
         install ? "install_windows_service" : "uninstall_windows_service",
       );
       setWinSvc(next);
+      if (!next.installed) setDraft({});
       setSvcMsg(
         install
           ? tr("serviceEnabled")
@@ -176,7 +178,13 @@ export function LocalHostPage({ config, onChange, hostRunning }: LocalHostPagePr
       if (!next.running) throw new Error(tr("serviceNotReady"));
       setWinSvc(next);
       onChange(config);
-      setDraft({});
+      setDraft(current => {
+        const remaining = { ...current };
+        for (const key of Object.keys(draft) as (keyof LocalHostConfig)[]) {
+          if (current[key] === draft[key]) delete remaining[key];
+        }
+        return remaining;
+      });
       setSvcMsg(tr("serviceRestarted"));
     } catch (e) {
       setSvcMsg(String(e));

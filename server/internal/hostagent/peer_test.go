@@ -117,7 +117,7 @@ func TestVirtualDesktopCoordinates(t *testing.T) {
 }
 
 func TestGPUCandidatesMatchOutput(t *testing.T) {
-	for _, c := range windowsCandidatesForOutput(60, 5000, true, 2, 1) {
+	for _, c := range windowsDXGICandidates(60, 5000, true, false, false, false, 2, 1) {
 		line := strings.Join(c.args, " ")
 		if !strings.Contains(line, "ddagrab=output_idx=1:") || (!strings.Contains(line, "d3d11va=d3d:2 ") && !strings.Contains(line, "d3d11va=dx:2 ")) {
 			t.Fatal(line)

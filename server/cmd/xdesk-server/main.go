@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -92,6 +94,7 @@ type Server struct {
 	wsRelay        *relay.WSRelay
 	authLimiter    *authRateLimiter
 	sharedTURNPort bool
+	turnTLSURL     string
 	handler        http.Handler
 }
 
@@ -355,6 +358,30 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// A dedicated TLS listener can be mapped to TCP 443 on a separate address.
+func optionalTURNTLSListener(certFile, keyFile, publicHost, address string) (net.Listener, string, error) {
+	if certFile == "" && keyFile == "" {
+		return nil, "", nil
+	}
+	host, _ := splitHostPortLoose(publicHost)
+	if certFile == "" || keyFile == "" || host == "" {
+		return nil, "", fmt.Errorf("certificate, key and public host are required")
+	}
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := cert.Leaf.VerifyHostname(host); err != nil {
+		return nil, "", err
+	}
+	listener, err := tls.Listen("tcp", address, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+	if err != nil {
+		return nil, "", err
+	}
+	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+	return listener, "turns:" + net.JoinHostPort(host, port) + "?transport=tcp", nil
+}
+
 func (s *Server) handleICE(w http.ResponseWriter, r *http.Request) {
 	stunURL, turnURL, turnUser, turnPass, _, _ := s.resolveEffectiveICE(r)
 
@@ -366,6 +393,11 @@ func (s *Server) handleICE(w http.ResponseWriter, r *http.Request) {
 		turn["credential"] = turnPass
 	}
 	iceServers = append(iceServers, turn)
+	if s.turnTLSURL != "" {
+		user, secret := s.embeddedTURNCredentials()
+		username, password := relay.IssueTempCredentials(user, secret, 12*time.Hour)
+		iceServers = append(iceServers, map[string]any{"urls": s.turnTLSURL, "username": username, "credential": password})
+	}
 
 	// Append public STUN fallbacks so P2P hole-punching still works when deployed behind TCP-only frp.
 	for _, pubSTUN := range []string{
@@ -491,13 +523,30 @@ func main() {
 	srv := NewServer(cfg, st)
 
 	if !cfg.DisableEmbeddedTURN {
+		var listeners []net.Listener
+		tlsListener, tlsURL, err := optionalTURNTLSListener(
+			os.Getenv("XDESK_TURN_TLS_CERT"), os.Getenv("XDESK_TURN_TLS_KEY"),
+			envOr("XDESK_TURN_TLS_HOST", srv.effectivePublicHost()), envOr("XDESK_TURN_TLS_ADDR", ":443"),
+		)
+		if err != nil {
+			log.Printf("[turn] TLS listener disabled: %v", err)
+		} else if tlsListener != nil {
+			listeners = append(listeners, tlsListener)
+		}
 		turnSrv, err := relay.Start(":"+srv.cfg.TURNPort, "", "xdesk.local", cfg.TURNMinPort, cfg.TURNMaxPort, func() (string, string) {
 			return srv.embeddedTURNCredentials()
-		})
+		}, listeners...)
 		if err != nil {
+			if tlsListener != nil {
+				_ = tlsListener.Close()
+			}
 			log.Printf("[turn] embedded STUN/TURN skipped: %v", err)
 		} else {
 			srv.SetRelay(turnSrv)
+			srv.turnTLSURL = tlsURL
+			if tlsListener != nil {
+				log.Printf("[turn] TLS listener active on %s", tlsListener.Addr())
+			}
 			if effHost := srv.effectivePublicHost(); effHost != "" {
 				turnSrv.UpdateHost(effHost)
 			}

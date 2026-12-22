@@ -1,5 +1,6 @@
 // Only navigation accepts an absolute path. Reads, writes and mutations use a
 // window-bound grant ID and checked components relative to that directory.
+use crate::product::LOCAL_FILE_BLOCK_BYTES as BLOCK;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
 #[cfg(not(windows))]
@@ -18,7 +19,6 @@ use tauri::{Manager, State, WebviewWindow};
 use tempfile::NamedTempFile;
 
 type Result<T> = std::result::Result<T, String>;
-const BLOCK: usize = 384 * 1024;
 
 struct Grant {
     id: u64,
@@ -26,27 +26,67 @@ struct Grant {
     pending: HashMap<String, (NamedTempFile, PathBuf)>,
 }
 #[derive(Default)]
-pub struct LocalFiles(Mutex<HashMap<String, Grant>>);
+struct WindowGrants {
+    browsing: Option<Grant>,
+    transfers: HashMap<u64, Grant>,
+}
+
+#[derive(Default)]
+pub struct LocalFiles(Mutex<HashMap<String, WindowGrants>>);
+
+static NEXT_GRANT: AtomicU64 = AtomicU64::new(1);
 
 impl LocalFiles {
-    // A drive list has no writable root. Navigation must never discard pending writes.
     fn switch_folder(&self, label: &str, next: Option<Grant>) -> Result<()> {
-        let mut grants = self.0.lock().map_err(|e| e.to_string())?;
-        if grants.get(label).is_some_and(|g| !g.pending.is_empty()) {
+        let mut windows = self.0.lock().map_err(|e| e.to_string())?;
+        let grants = windows.entry(label.into()).or_default();
+        if grants
+            .browsing
+            .as_ref()
+            .is_some_and(|g| !g.pending.is_empty())
+        {
             return Err(denied());
         }
-        if let Some(grant) = next {
-            grants.insert(label.into(), grant);
-        } else {
-            grants.remove(label);
-        }
+        grants.browsing = next;
         Ok(())
     }
 
     pub fn revoke(&self, label: &str) {
-        if let Ok(mut grants) = self.0.lock() {
-            grants.remove(label);
+        if let Ok(mut windows) = self.0.lock() {
+            windows.remove(label);
         }
+    }
+
+    fn pin(&self, label: &str, id: u64, parts: &[String]) -> Result<u64> {
+        let mut windows = self.0.lock().map_err(|e| e.to_string())?;
+        let grants = windows.get_mut(label).ok_or_else(denied)?;
+        let browsing = grants
+            .browsing
+            .as_ref()
+            .filter(|g| g.id == id)
+            .ok_or_else(denied)?;
+        let root = browsing.resolve(parts)?;
+        if !root.is_dir() {
+            return Err(denied());
+        }
+        let id = NEXT_GRANT.fetch_add(1, Ordering::Relaxed);
+        grants.transfers.insert(
+            id,
+            Grant {
+                id,
+                root,
+                pending: HashMap::new(),
+            },
+        );
+        Ok(id)
+    }
+
+    fn unpin(&self, label: &str, id: u64) -> Result<()> {
+        let mut windows = self.0.lock().map_err(|e| e.to_string())?;
+        if let Some(grants) = windows.get_mut(label) {
+            grants.transfers.remove(&id);
+        }
+        Ok(())
     }
 
     fn access<T>(
@@ -55,10 +95,13 @@ impl LocalFiles {
         id: u64,
         action: impl FnOnce(&mut Grant) -> Result<T>,
     ) -> Result<T> {
-        let mut grants = self.0.lock().map_err(|e| e.to_string())?;
+        let mut windows = self.0.lock().map_err(|e| e.to_string())?;
+        let grants = windows.get_mut(label).ok_or_else(denied)?;
         let grant = grants
-            .get_mut(label)
+            .browsing
+            .as_mut()
             .filter(|g| g.id == id)
+            .or_else(|| grants.transfers.get_mut(&id))
             .ok_or_else(denied)?;
         action(grant)
     }
@@ -274,8 +317,7 @@ fn grant_folder(state: &LocalFiles, label: &str, selected: PathBuf) -> Result<Fo
             String::new()
         }
     });
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let id = NEXT_GRANT.fetch_add(1, Ordering::Relaxed);
     state.switch_folder(
         label,
         Some(Grant {
@@ -401,6 +443,25 @@ fn read_entries(dir: &Path) -> Result<Vec<Entry>> {
 }
 
 #[tauri::command]
+pub async fn local_pin(
+    window: WebviewWindow,
+    state: State<'_, LocalFiles>,
+    id: u64,
+    parts: Vec<String>,
+) -> Result<u64> {
+    state.pin(window.label(), id, &parts)
+}
+
+#[tauri::command]
+pub async fn local_unpin(
+    window: WebviewWindow,
+    state: State<'_, LocalFiles>,
+    id: u64,
+) -> Result<()> {
+    state.unpin(window.label(), id)
+}
+
+#[tauri::command]
 pub async fn local_read(
     window: WebviewWindow,
     state: State<'_, LocalFiles>,
@@ -508,6 +569,29 @@ mod tests {
     }
 
     #[test]
+    fn transfers_keep_their_directory_after_navigation() {
+        let dir = tempfile::tempdir().unwrap();
+        let next = tempfile::tempdir().unwrap();
+        let state = LocalFiles::default();
+        let label = "tool-files-test";
+        let first = grant_folder(&state, label, dir.path().into()).unwrap();
+        let pinned = state.pin(label, first.id, &[]).unwrap();
+        let key = state
+            .access(label, pinned, |g| g.begin(&[], "saved"))
+            .unwrap();
+        grant_folder(&state, label, next.path().into()).unwrap();
+        assert!(state.access(label, first.id, |g| g.resolve(&[])).is_err());
+        assert!(state.access("other", pinned, |g| g.resolve(&[])).is_err());
+        state
+            .access(label, pinned, |g| g.finish(&key, true))
+            .unwrap();
+        assert!(dir.path().join("saved").exists());
+        assert!(!next.path().join("saved").exists());
+        state.unpin(label, pinned).unwrap();
+        assert!(state.access(label, pinned, |g| g.resolve(&[])).is_err());
+    }
+
+    #[test]
     fn actions_require_granted_children() {
         let dir = tempfile::tempdir().unwrap();
         let g = grant(dir.path());
@@ -560,11 +644,7 @@ mod tests {
     fn closing_window_drops_partial_files_and_invalidates_access() {
         let dir = tempfile::tempdir().unwrap();
         let files = LocalFiles::default();
-        files
-            .0
-            .lock()
-            .unwrap()
-            .insert("a".into(), grant(dir.path()));
+        files.switch_folder("a", Some(grant(dir.path()))).unwrap();
         assert!(files.access("b", 42, |g| g.resolve(&[])).is_err());
         assert!(files.access("a", 41, |g| g.resolve(&[])).is_err());
         files

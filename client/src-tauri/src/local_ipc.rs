@@ -207,13 +207,7 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
                 write_response(&mut stream, "400 Bad Request", "{}");
                 return;
             }
-            match tauri::async_runtime::block_on(crate::tool_window::open_tool_window(
-                app.clone(),
-                req.id,
-                req.name,
-                req.mode,
-                None,
-            )) {
+            match crate::tool_window::open_native_tool(app, req.id, req.name, req.mode) {
                 Ok(_) => write_response(&mut stream, "200 OK", "{}"),
                 Err(_) => write_response(&mut stream, "500 Internal Server Error", "{}"),
             }

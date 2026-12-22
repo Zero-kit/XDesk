@@ -32,10 +32,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.xdesk.mobile.ui.theme.OnlineGreen
-import com.xdesk.mobile.ui.theme.ZincMuted
-import com.xdesk.mobile.ui.theme.ZincSurface
-import com.xdesk.mobile.ui.theme.ZincText
+import com.xdesk.mobile.ui.theme.XDeskColors
 
 /**
  * Direct immersive IME keyboard bridge that summons the system soft keyboard without a blocking
@@ -48,6 +45,7 @@ fun BoxScope.ImeKeyboardBridge(
     onTapKey: (Int) -> Unit,
     onClose: () -> Unit,
 ) {
+    val colors = XDeskColors
     val sentinel = "\u200B"
     var fieldValue by remember { mutableStateOf(TextFieldValue(sentinel, TextRange(sentinel.length))) }
     val focusRequester = remember { FocusRequester() }
@@ -119,10 +117,11 @@ fun BoxScope.ImeKeyboardBridge(
     Surface(
         modifier = Modifier
             .align(Alignment.TopCenter)
+            .windowInsetsPadding(WindowInsets.displayCutout)
             .padding(top = 12.dp),
         shape = RoundedCornerShape(999.dp),
-        color = ZincSurface.copy(alpha = 0.88f),
-        border = BorderStroke(1.dp, OnlineGreen.copy(alpha = 0.50f)),
+        color = colors.surface.copy(alpha = 0.88f),
+        border = BorderStroke(1.dp, colors.border),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -132,12 +131,12 @@ fun BoxScope.ImeKeyboardBridge(
             Icon(
                 Icons.Default.Keyboard,
                 contentDescription = null,
-                tint = OnlineGreen,
+                tint = colors.text,
                 modifier = Modifier.size(14.dp),
             )
             Text(
                 if (composingText.isNotEmpty()) composingText else msgText(R.string.direct_typing),
-                color = ZincText,
+                color = colors.text,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
@@ -157,10 +156,10 @@ fun BoxScope.ImeKeyboardBridge(
                 Icon(
                     Icons.Default.KeyboardHide,
                     contentDescription = msgText(R.string.hide_keyboard),
-                    tint = ZincMuted,
+                    tint = colors.muted,
                     modifier = Modifier.size(14.dp),
                 )
-                Text(msgText(R.string.collapse), color = ZincMuted, fontSize = 12.sp)
+                Text(msgText(R.string.collapse), color = colors.muted, fontSize = 12.sp)
             }
         }
     }

@@ -3,6 +3,7 @@ package hostagent
 import (
 	"fmt"
 	"hash/crc32"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -13,6 +14,8 @@ type winOutput struct {
 	DisplayInfo
 	left, top                int
 	adapter, index, rotation int
+	device                   string
+	monitor                  uintptr
 }
 
 var outputCache atomic.Pointer[map[uint32]winOutput]
@@ -83,14 +86,6 @@ func walkOutputs(adapters map[uint32]adapterInfo, ownerModeList bool, visit func
 					id = adapter.ownedID
 				}
 				main := d.Left == 0 && d.Top == 0
-				label := name
-				nameEN := "Primary display"
-				if main {
-					label = "主显示器"
-				} else {
-					nameEN = "Display " + strings.TrimPrefix(name, `\\.\DISPLAY`)
-					label = fmt.Sprintf("显示器 %s", strings.TrimPrefix(name, `\\.\DISPLAY`))
-				}
 				var dm devModeW
 				dm.DmSize = uint16(unsafe.Sizeof(dm))
 				hz, rotation := 0, 0
@@ -100,11 +95,17 @@ func walkOutputs(adapters map[uint32]adapterInfo, ownerModeList bool, visit func
 				} else if d.Rotation >= 1 && d.Rotation <= 4 {
 					rotation = int(d.Rotation-1) * 90
 				}
-				info := DisplayInfo{ID: id, IsVirtual: adapter.virtual, Managed: adapter.owned, Name: label, NameEN: nameEN, IsMain: main, Width: int(d.Right - d.Left), Height: int(d.Bottom - d.Top), RefreshRate: hz}
+				info := DisplayInfo{ID: id, IsVirtual: adapter.virtual, Managed: adapter.owned, IsMain: main, Width: int(d.Right - d.Left), Height: int(d.Bottom - d.Top), RefreshRate: hz}
 				if adapter.owned && ownerModeList {
+					if value, ok := vddDevices.Load(id); ok {
+						dev := value.(*virtualDevice)
+						info.Name = fmt.Sprintf("虚拟屏 %d", dev.slot)
+						info.NameEN = fmt.Sprintf("Virtual %d", dev.slot)
+						info.automatic = dev.automatic
+					}
 					info.Modes = supportedWindowsModes(adapter.ownedID, d.Name)
 				}
-				if visit(winOutput{info, int(d.Left), int(d.Top), i, j, rotation}, a, o) {
+				if visit(winOutput{info, int(d.Left), int(d.Top), i, j, rotation, strings.ToUpper(name), d.Monitor}, a, o) {
 					o.release()
 					a.release()
 					return nil
@@ -122,16 +123,52 @@ func ListDisplays() []DisplayInfo {
 }
 func displaySnapshot() ([]DisplayInfo, bool) {
 	adapters := windowsAdapters()
-	var list []DisplayInfo
+	var outputs []winOutput
 	cache := make(map[uint32]winOutput)
 	err := walkOutputs(adapters, true, func(d winOutput, _, _ *comObj) bool {
-		list = append(list, d.DisplayInfo)
+		outputs = append(outputs, d)
 		cache[d.ID] = d
 		if d.IsMain {
 			cache[0] = d
 		}
 		return false
 	})
+	names := windowsMonitorNames()
+	sort.SliceStable(outputs, func(i, j int) bool {
+		a, b := outputs[i], outputs[j]
+		if a.IsMain != b.IsMain {
+			return a.IsMain
+		}
+		if a.left != b.left {
+			return a.left < b.left
+		}
+		if a.top != b.top {
+			return a.top < b.top
+		}
+		return a.ID < b.ID
+	})
+	var list []DisplayInfo
+	physical := 0
+	for _, output := range outputs {
+		d := output.DisplayInfo
+		if !d.Managed {
+			name := names[output.device]
+			if !d.IsVirtual {
+				physical++
+			}
+			switch {
+			case name != "":
+				d.Name, d.NameEN = name, name
+			case d.IsMain:
+				d.Name, d.NameEN = "主屏", "Primary display"
+			case d.IsVirtual:
+				d.Name, d.NameEN = "外部虚拟屏", "External virtual display"
+			default:
+				d.Name, d.NameEN = fmt.Sprintf("显示器 %d", physical), fmt.Sprintf("Display %d", physical)
+			}
+		}
+		list = append(list, d)
+	}
 	if err != nil || len(list) != len(adapters) {
 		return list, false
 	}

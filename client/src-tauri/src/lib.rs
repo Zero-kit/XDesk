@@ -3,6 +3,7 @@ mod i18n;
 mod launcher;
 mod local_files;
 mod tool_window;
+mod viewer_window;
 mod product;
 pub mod config;
 pub mod host_manager;
@@ -194,16 +195,21 @@ async fn open_native_viewer(
     transport_mode: Option<String>,
     theme: Option<String>,
 ) -> Result<bool, String> {
+    let main_stream = primary_stream_label(&device_id);
+    if let Some(window) = app.get_webview_window(&main_stream) {
+        viewer_window::activate(&window);
+        return Ok(true);
+    }
     // Deduplicate: if a native viewer for this device is already running, do not spawn a second one.
-    if let Ok(mut map) = viewers.0.lock() {
-        if let Some(child) = map.get_mut(&device_id) {
-            match child.try_wait() {
-                Ok(None) => return Ok(true),
-                _ => {
-                    map.remove(&device_id);
-                }
-            }
+    let mut map = viewers.0.lock().map_err(|e| e.to_string())?;
+    if let Some(child) = map.get_mut(&device_id) {
+        if child.try_wait().ok().is_some_and(|status| status.is_none()) {
+            let pid = child.id();
+            drop(map);
+            let _ = app.run_on_main_thread(move || viewer_window::focus_native_viewer(pid));
+            return Ok(true);
         }
+        map.remove(&device_id);
     }
     let Some(bin) = resolve_sidecar_binary(&app, "xdesk-viewer") else {
         return Ok(false);
@@ -277,9 +283,7 @@ async fn open_native_viewer(
         cmd.creation_flags(0x08000000);
     }
     let child = cmd.spawn().map_err(|e| e.to_string())?;
-    if let Ok(mut map) = viewers.0.lock() {
-        map.insert(device_id, child);
-    }
+    map.insert(device_id, child);
     Ok(true)
 }
 
@@ -287,6 +291,10 @@ async fn open_native_viewer(
 // prevents a device name from colliding with display window suffixes.
 fn window_device_id(id: &str) -> String {
     id.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn primary_stream_label(id: &str) -> String {
+    format!("stream-{}", window_device_id(id))
 }
 
 #[tauri::command]
@@ -302,7 +310,6 @@ async fn open_stream_window(
     dock_token: Option<String>,
     native_dock: Option<bool>,
 ) -> Result<bool, String> {
-    let clean = window_device_id(&device_id);
     let suffix = if extend.unwrap_or(false) {
         "-extend".to_string()
     } else {
@@ -319,7 +326,13 @@ async fn open_stream_window(
     } else {
         String::new()
     };
-    let label = format!("stream-{clean}{suffix}{docking_suffix}");
+    let label = format!("{}{suffix}{docking_suffix}", primary_stream_label(&device_id));
+    if suffix.is_empty() && docking_suffix.is_empty() && !secondary.unwrap_or(false) {
+        if let Some(pid) = viewer_window::running_viewer_pid(&app, &device_id) {
+            let _ = app.run_on_main_thread(move || viewer_window::focus_native_viewer(pid));
+            return Ok(true);
+        }
+    }
     let monitor = screen_index.and_then(|i| app.available_monitors().ok()?.into_iter().nth(i));
     let place = |win: &tauri::WebviewWindow| {
         if let Some(m) = &monitor {
@@ -330,8 +343,7 @@ async fn open_stream_window(
     };
     if let Some(win) = app.get_webview_window(&label) {
         place(&win);
-        let _ = win.show();
-        let _ = win.set_focus();
+        viewer_window::activate(&win);
         return Ok(true);
     }
     let init_js = format!(
@@ -349,6 +361,8 @@ async fn open_stream_window(
     #[cfg(target_os = "windows")]
     let builder = builder.decorations(false);
     let win = builder.build().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    tray::sync_activation_policy(&app, None);
     #[cfg(windows)]
     if let (Some(hwnd), Some(display)) = (parent_hwnd, display_id) {
         let owner_app = app.clone();
@@ -423,8 +437,8 @@ fn post_native_display(
 
 #[tauri::command]
 async fn close_current_window(window: tauri::WebviewWindow) {
-    if window.label().starts_with("tool-terminal-") {
-        // The terminal UI already confirmed closure. Avoid requesting it twice.
+    if window.label().starts_with("tool-terminal-") || window.label().starts_with("tool-files-") {
+        // The tool UI already approved closure. Avoid requesting it twice.
         let _ = window.destroy();
     } else {
         let _ = window.close();
@@ -523,6 +537,7 @@ pub fn run() {
         .manage(local_files::LocalFiles::default())
         .manage(HostProcessManager::default())
         .manage(ViewerProcessMap::default())
+        .manage(tool_window::ToolOpeners::default())
         .setup(|app| {
             #[cfg(windows)]
             app.handle().plugin(tauri_plugin_dialog::init())?;
@@ -545,16 +560,18 @@ pub fn run() {
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {
                 window.state::<local_files::LocalFiles>().revoke(window.label());
+                tool_window::return_to_opener(window.app_handle(), window.label());
+                #[cfg(target_os = "macos")]
+                tray::sync_activation_policy(window.app_handle(), Some(window.label()));
             }
             // Hide main WebView window to tray on close; secondary stream windows close cleanly.
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    tool_window::dismiss_workspace_before_hiding(window.app_handle());
                     let _ = window.hide();
                     #[cfg(target_os = "macos")]
-                    let _ = window
-                        .app_handle()
-                        .set_activation_policy(tauri::ActivationPolicy::Accessory);
-                    api.prevent_close();
+                    tray::sync_activation_policy(window.app_handle(), Some("main"));
                 }
             }
         })
@@ -564,6 +581,7 @@ pub fn run() {
             get_host_config,
             local_files::local_browse,
             local_files::choose_local_folder, local_files::local_entries, local_files::local_read,
+            local_files::local_pin, local_files::local_unpin,
             local_files::local_action, local_files::local_begin, local_files::local_append, local_files::local_finish,
             launcher::choose_launcher, launcher::steam_games, launcher::test_launcher,
             update_host_config,
@@ -585,6 +603,7 @@ pub fn run() {
             open_stream_window,
             return_native_display,
             tool_window::open_tool_window,
+            tool_window::return_from_workspace,
             close_current_window,
             window_minimize,
             window_toggle_maximize,

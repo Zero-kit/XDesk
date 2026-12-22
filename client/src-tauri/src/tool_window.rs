@@ -1,4 +1,96 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
 use tauri::Manager;
+
+use crate::viewer_window::{activate, focus_native_viewer, running_viewer_pid};
+
+#[derive(Default)]
+pub(crate) struct ToolOpeners(Mutex<HashMap<String, ToolOpener>>);
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum ToolOpener {
+    StreamWindow(String),
+    NativeViewer { device_id: String, pid: u32 },
+}
+
+fn remember_opener(app: &tauri::AppHandle, label: &str, opener: Option<ToolOpener>) {
+    if let Ok(mut openers) = app.state::<ToolOpeners>().0.lock() {
+        if let Some(opener) = opener {
+            openers.insert(label.to_owned(), opener);
+        } else {
+            openers.remove(label);
+        }
+    }
+}
+
+fn take_opener(app: &tauri::AppHandle, label: &str) -> Option<ToolOpener> {
+    app.state::<ToolOpeners>()
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut openers| openers.remove(label))
+}
+
+pub(crate) fn return_to_opener(app: &tauri::AppHandle, label: &str) {
+    let Some(opener) = take_opener(app, label) else {
+        return;
+    };
+    let owner = app.clone();
+    let closing_label = label.to_owned();
+    let _ = app.run_on_main_thread(move || {
+        if owner.webview_windows().values().any(|window| {
+            window.label() != "main"
+                && window.label() != closing_label
+                && window.is_focused().unwrap_or(false)
+                && owner
+                    .state::<ToolOpeners>()
+                    .0
+                    .lock()
+                    .ok()
+                    .and_then(|openers| openers.get(window.label()).cloned())
+                    .as_ref()
+                    != Some(&opener)
+        }) {
+            return;
+        }
+        focus_opener(&owner, opener);
+    });
+}
+
+fn focus_opener(app: &tauri::AppHandle, opener: ToolOpener) {
+    match opener {
+        ToolOpener::StreamWindow(label) => {
+            if let Some(window) = app.get_webview_window(&label) {
+                activate(&window);
+            }
+        }
+        ToolOpener::NativeViewer { device_id, pid } => {
+            // A viewer reopened for this device is a different window.
+            if running_viewer_pid(app, &device_id) == Some(pid) {
+                focus_native_viewer(pid);
+            }
+        }
+    }
+}
+
+pub(crate) fn dismiss_workspace_before_hiding(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    let Some(main) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = main.emit("xdesk-close-workspace", ());
+    // Give focus back while the main window still owns activation rights.
+    if let Some(opener) = take_opener(app, "main") {
+        focus_opener(app, opener);
+    }
+}
+
+#[tauri::command]
+pub(crate) fn return_from_workspace(window: tauri::WebviewWindow) {
+    if window.label() == "main" {
+        return_to_opener(window.app_handle(), "main");
+    }
+}
 
 #[derive(serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -24,19 +116,64 @@ impl ToolMode {
 #[tauri::command]
 pub(crate) async fn open_tool_window(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     device_id: String,
     device_name: String,
     tool_mode: ToolMode,
     new_window: Option<bool>,
 ) -> Result<bool, String> {
+    let opener = window
+        .label()
+        .starts_with("stream-")
+        .then(|| ToolOpener::StreamWindow(window.label().to_owned()))
+        .or_else(|| {
+            app.state::<ToolOpeners>()
+                .0
+                .lock()
+                .ok()
+                .and_then(|openers| openers.get(window.label()).cloned())
+        });
+    open_tool(&app, device_id, device_name, tool_mode, new_window, opener)
+}
+
+pub(crate) fn open_native_tool(
+    app: &tauri::AppHandle,
+    device_id: String,
+    device_name: String,
+    tool_mode: ToolMode,
+) -> Result<bool, String> {
+    let opener = if cfg!(any(target_os = "macos", windows)) {
+        running_viewer_pid(app, &device_id).map(|pid| ToolOpener::NativeViewer {
+            device_id: device_id.clone(),
+            pid,
+        })
+    } else {
+        None
+    };
+    open_tool(app, device_id, device_name, tool_mode, None, opener)
+}
+
+fn open_tool(
+    app: &tauri::AppHandle,
+    device_id: String,
+    device_name: String,
+    tool_mode: ToolMode,
+    new_window: Option<bool>,
+    opener: Option<ToolOpener>,
+) -> Result<bool, String> {
     if tool_mode == ToolMode::Workspace {
         use tauri::Emitter;
-        let main = app.get_webview_window("main").ok_or("Main window is unavailable")?;
-        main.emit("xdesk-open-workspace", serde_json::json!({"id": device_id, "name": device_name}))
-            .map_err(|e| e.to_string())?;
-        main.show().map_err(|e| e.to_string())?;
-        let _ = main.unminimize();
-        main.set_focus().map_err(|e| e.to_string())?;
+        let main = app
+            .get_webview_window("main")
+            .ok_or("Main window is unavailable")?;
+        let return_to_stream = opener.is_some();
+        remember_opener(app, "main", opener);
+        main.emit(
+            "xdesk-open-workspace",
+            serde_json::json!({"id": device_id, "name": device_name, "returnToStream": return_to_stream}),
+        )
+        .map_err(|e| e.to_string())?;
+        activate(&main);
         return Ok(true);
     }
     let (mode, title_suffix) = tool_mode.details();
@@ -58,10 +195,9 @@ pub(crate) async fn open_tool_window(
         })
     };
     if let Some(win) = existing {
-        let _ = win.unminimize();
+        remember_opener(app, win.label(), opener);
         let _ = win.eval("window.dispatchEvent(new Event('xdesk:activate-tool'))");
-        let _ = win.show();
-        let _ = win.set_focus();
+        activate(&win);
         return Ok(true);
     }
     let label = if extra {
@@ -77,7 +213,7 @@ pub(crate) async fn open_tool_window(
         serde_json::json!(mode)
     );
     let builder =
-        tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+        tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App("index.html".into()))
             .title(format!("XDesk {} — {}", title_suffix, device_name))
             .inner_size(960.0, 640.0)
             .min_inner_size(640.0, 420.0)
@@ -93,6 +229,9 @@ pub(crate) async fn open_tool_window(
     #[cfg(target_os = "windows")]
     let builder = builder.decorations(false);
     builder.build().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    crate::tray::sync_activation_policy(app, None);
+    remember_opener(app, &label, opener);
     Ok(true)
 }
 

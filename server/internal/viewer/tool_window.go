@@ -16,10 +16,6 @@ func (s *Session) openTool(mode string) {
 	s.openDesktopWindow("/open-tool", map[string]any{"id": s.cfg.DeviceID, "name": s.cfg.DeviceName, "mode": mode})
 }
 
-func (s *Session) openDisplayWindow(id uint32) {
-	s.openDesktopWindow("/open-display", map[string]any{"id": s.cfg.DeviceID, "name": s.cfg.DeviceName, "display_id": id})
-}
-
 func desktopWindowRequest(path string, payload map[string]any) int {
 	base, token := os.Getenv("XDESK_TAURI_IPC"), os.Getenv("XDESK_TAURI_IPC_TOKEN")
 	if base == "" || token == "" {

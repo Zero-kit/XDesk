@@ -45,17 +45,29 @@ const fixture = await build({
         const pkt = JSON.parse(typeof raw==="string" ? raw : new TextDecoder().decode(raw.slice(1)));
         messages.push({...pkt,relay:relays.indexOf(this)});
         if (pkt.type==="pty.open") this.receive({type:"pty.opened", id:pkt.id,shell:"/bin/zsh"});
-        if (pkt.type==="workspace.list") this.receive({type:"workspace.list", displays:[], apps:[]});
+        if (pkt.type==="fs.list") this.receive({
+          type:"fs.list.res", path:"/remote", entries:[{name:"large.bin",path:"/remote/large.bin",size:10485760,is_dir:false}]
+        });
+        if (pkt.type==="workspace.list") this.receive({
+          type:"workspace.list", extend:true, apps:[{id:"notes",name:"Notes",kind:"app"}],
+          displays:[
+            {id:1,name:"Main monitor",width:2560,height:1600,is_main:true},
+            {id:2,name:"Second monitor",width:1920,height:1080,is_virtual:true}
+          ]
+        });
       }
       close(){this.readyState=3;this.onclose?.();}
     };
+    const fromStream = window.desktop && tool === "workspace" && !window.workspaceFromDevices;
     createRoot(document.getElementById("root")).render(<HeadlessPage mode={window.desktop ? "desktop" : "web"} initialTool={tool}
+      inline={fromStream} returnToStream={fromStream}
+      openDesktop={window.desktop && tool === "workspace" ? () => window.desktopOpens = (window.desktopOpens ?? 0) + 1 : undefined}
       device={{id:"demo",name:"Demo",os:"darwin"}} onClose={()=>window.didClose=true}/>);
   `,
   },
 });
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
-async function openTool(platform, tool = "terminal", desktop = false) {
+async function openTool(platform, tool = "terminal", desktop = false, workspaceFromDevices = false) {
   const page = await browser.newPage({ viewport: { width: 800, height: 480 } });
   await page.addInitScript((value) => Object.defineProperty(navigator, "platform", { value }), platform);
   page.setDefaultTimeout(5000);
@@ -71,15 +83,31 @@ async function openTool(platform, tool = "terminal", desktop = false) {
   );
   await page.goto("http://localhost/?" + tool + "=demo");
   if (desktop)
-    await page.evaluate((platform) => {
+    await page.evaluate(({ platform, tool, workspaceFromDevices }) => {
       window.desktop = true;
+      window.workspaceFromDevices = workspaceFromDevices;
       window.calls = [];
-      window.__TAURI_INTERNALS__ = { invoke: async (cmd) => window.calls.push(cmd) };
+      window.callArgs = [];
+      window.__TAURI_INTERNALS__ = {
+        metadata: { currentWindow: { label: "tool-" + tool + "-demo" } },
+        transformCallback: (handler) => handler,
+        invoke: async (cmd, args) => {
+          window.calls.push(cmd);
+          window.callArgs.push({ cmd, args });
+          if (cmd === "plugin:event|listen") {
+            if (args.event === "tauri://close-requested") window.requestNativeClose = () => args.handler({ id: 1, payload: null });
+            return 1;
+          }
+          if (cmd === "local_browse") return { id: 1, path: "/local", parent: "/", entries: [] };
+          if (cmd === "local_pin") return 2;
+        }
+      };
+      if (tool === "files") window.__XDESK_TOOL_DEVICE_ID__ = "demo";
       Object.defineProperty(navigator, "userAgent", {
         value: platform === "MacIntel" ? "Macintosh" : platform === "Win32" ? "Windows NT" : "Linux",
       });
       Object.defineProperty(navigator, "maxTouchPoints", { value: platform === "Win32" ? 1 : 0 });
-    }, platform);
+    }, { platform, tool, workspaceFromDevices });
   for (const file of fixture.outputFiles) {
     if (file.path.endsWith(".css")) await page.addStyleTag({ content: file.text });
     else await page.addScriptTag({ content: file.text });
@@ -196,8 +224,28 @@ async function checkDesktop(platform, tool) {
   if (tool === "workspace") {
     await page.getByRole("heading", { name: "Remote displays" }).waitFor();
     assert.equal(await page.getByRole("status").count(), 0);
-    await page.evaluate(() => relays[0].receive({ type: "app.result", message: "App launched" }));
-    await page.getByRole("status").filter({ hasText: "App launched" }).waitFor();
+    await page.getByRole("button", { name: "Open desktop" }).click();
+    await page.getByRole("button", { name: /Main monitor.*Back to stream/ }).click();
+    await page.waitForFunction(() => window.desktopOpens === 2);
+    assert.equal(await page.evaluate(() => calls.includes("open_stream_window")), false);
+    await page.getByRole("button", { name: /Second monitor.*Open in new window/ }).click();
+    await page.getByRole("button", { name: "Wireless display (new window)" }).click();
+    await page.waitForFunction(() => calls.filter((cmd) => cmd === "open_stream_window").length === 2);
+    const windowRequests = await page.evaluate(() => callArgs.filter(({ cmd }) => cmd === "open_stream_window").map(({ args }) => args));
+    assert.equal(windowRequests.length, 2);
+    assert.equal(windowRequests[0].displayId, 2);
+    assert.equal(windowRequests[1].extend && windowRequests[1].secondary, true);
+    await page.getByRole("button", { name: "Multi-view" }).click();
+    await page.waitForFunction(() => window.desktopOpens === 3);
+    const multiView = await page.evaluate(() => callArgs.filter(({ cmd }) => cmd === "open_stream_window").slice(2));
+    assert.deepEqual(multiView.map(({ args }) => [args.displayId, args.screenIndex, args.secondary]), [[2, 1, true]]);
+    await page.getByRole("button", { name: /Notes/ }).click();
+    await page.evaluate(() => relays[0].receive({ type: "app.result", id: "notes", ok: false, message: "App failed" }));
+    await page.getByRole("status").filter({ hasText: "App failed" }).waitFor();
+    assert.equal(await page.evaluate(() => !!window.didClose), false);
+    await page.getByRole("button", { name: /Notes/ }).click();
+    await page.evaluate(() => relays[0].receive({ type: "app.result", id: "notes", ok: true, message: "App launched" }));
+    await page.waitForFunction(() => window.didClose === true);
   } else if (tool === "files") {
     await page.getByRole("region", { name: "Remote" }).waitFor();
     assert.equal(await page.getByText("Demo", { exact: true }).count(), 1);
@@ -223,6 +271,32 @@ try {
     for (const tool of ["workspace", "files", "terminal"]) await checkDesktop(platform, tool);
   }
   await checkDesktop("Win32", "terminal");
+  const fileGuard = await openTool("MacIntel", "files", true);
+  const filePage = fileGuard.page;
+  await filePage.waitForFunction(() => typeof window.requestNativeClose === "function");
+  await filePage.getByRole("region", { name: "Remote" }).getByText("large.bin", { exact: true }).dblclick();
+  await filePage.waitForFunction(() => messages.some(p => p.type === "fs.get"));
+  await filePage.evaluate(() => window.requestNativeClose());
+  const confirmClose = filePage.getByRole("dialog");
+  await confirmClose.getByText(/interrupts active transfers/).waitFor();
+  await confirmClose.getByRole("button", { name: "Cancel" }).click();
+  await confirmClose.waitFor({ state: "hidden" });
+  assert.equal(await filePage.evaluate(() => !!window.didClose || calls.includes("plugin:window|destroy")), false);
+  await filePage.evaluate(() => window.requestNativeClose());
+  await confirmClose.getByRole("button", { name: "Close window" }).click();
+  await filePage.waitForFunction(() => window.didClose === true);
+  assert.deepEqual(fileGuard.errors, []);
+  await filePage.close();
+  const fromDevices = await openTool("MacIntel", "workspace", true, true);
+  await fromDevices.page.getByRole("button", { name: /Notes/ }).click();
+  await fromDevices.page.evaluate(() => relays[0].receive({ type: "app.result", id: "notes", ok: true, message: "App launched" }));
+  const launchAction = fromDevices.page.getByRole("button", { name: "Open desktop" }).first();
+  await fromDevices.page.getByRole("status").filter({ hasText: "App launched" }).waitFor();
+  assert.equal(await fromDevices.page.getByRole("button", { name: "Open desktop", exact: true }).count(), 2);
+  await launchAction.click();
+  await fromDevices.page.waitForFunction(() => window.desktopOpens === 1 && !window.didClose);
+  assert.deepEqual(fromDevices.errors, []);
+  await fromDevices.page.close();
   console.log("Tool headers, workspace feedback, touch controls and terminal restart passed.");
   for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) await checkPlatform(platform);
 } finally {

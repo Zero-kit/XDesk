@@ -16,6 +16,7 @@ import android.view.View
 class CursorOverlayView(context: Context) : View(context) {
     private val prefs = context.getSharedPreferences("cursor", Context.MODE_PRIVATE)
     private var percent = prefs.getInt("size", 75)
+    val sizePercent: Int get() = percent
     var zoom = 1f
         set(value) { field = value.coerceAtLeast(1f); invalidate() }
 

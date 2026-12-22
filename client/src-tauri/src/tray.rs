@@ -17,6 +17,19 @@ pub fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn sync_activation_policy(app: &tauri::AppHandle, closing: Option<&str>) {
+    let has_windows = app.webview_windows().values().any(|window| {
+        Some(window.label()) != closing
+            && (window.is_visible().unwrap_or(true) || window.is_minimized().unwrap_or(false))
+    });
+    let _ = app.set_activation_policy(if has_windows {
+        tauri::ActivationPolicy::Regular
+    } else {
+        tauri::ActivationPolicy::Accessory
+    });
+}
+
 pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(
         app,

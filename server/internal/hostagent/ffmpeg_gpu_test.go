@@ -14,7 +14,7 @@ import (
 
 func TestWindowsHardwareOnly(t *testing.T) {
 	for _, hevc := range []bool{false, true} {
-		cs := buildWindowsFFmpegCandidates(60, 5000, hevc)
+		cs := windowsDXGICandidates(60, 5000, hevc, false, false, false, 0, 0)
 		var names []string
 		if hevc {
 			names = append(names,
@@ -63,6 +63,32 @@ func TestWindowsHardwareOnly(t *testing.T) {
 				if strings.Contains(line, key) {
 					t.Error(line)
 				}
+			}
+		}
+	}
+}
+
+func TestWindowsGraphicsCaptureUsesMonitorAndCursorSetting(t *testing.T) {
+	for _, showCursor := range []bool{false, true} {
+		grab := windowsGraphicsCaptureSource(65539, 120, showCursor)
+		want := "gfxcapture=hmonitor=65539:max_framerate=120:capture_cursor=0:dup_frames=0"
+		if showCursor {
+			want = strings.Replace(want, "capture_cursor=0", "capture_cursor=1", 1)
+		}
+		if grab != want {
+			t.Fatalf("capture source = %q, want %q", grab, want)
+		}
+		candidates := windowsCaptureCandidates(120, 8000, true, true, true, 2, grab)
+		if len(candidates) == 0 {
+			t.Fatal("no hardware encoders for Windows Graphics Capture")
+		}
+		for _, candidate := range candidates {
+			args := strings.Join(candidate.args, " ")
+			if !strings.HasPrefix(candidate.name, "gfxcapture+") ||
+				!strings.Contains(args, "-filter_complex "+grab) ||
+				!strings.Contains(args, "-stats_mux_pre pipe:2") ||
+				strings.Contains(args, "ddagrab") {
+				t.Errorf("%s: %s", candidate.name, args)
 			}
 		}
 	}

@@ -26,6 +26,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.view.WindowCompat
@@ -36,6 +37,8 @@ import com.xdesk.core.mobilecore.Listener
 import com.xdesk.core.mobilecore.Mobilecore
 import com.xdesk.core.mobilecore.Session
 import com.xdesk.mobile.data.PrefsStore
+import com.xdesk.mobile.data.StreamPrefs
+import com.xdesk.mobile.messageLocale
 import com.xdesk.mobile.ui.theme.XDeskTheme
 import kotlin.math.roundToInt
 
@@ -74,7 +77,13 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private var statusText by mutableStateOf(msgText(R.string.connecting_label))
     private var statsText by mutableStateOf("")
+    private var hudStatsText by mutableStateOf("")
     private var showMetrics by mutableStateOf(false)
+    private var hudPrefs by mutableStateOf(StreamPrefs())
+    private var canReconnect by mutableStateOf(false)
+    private var displayBusy by mutableStateOf(false)
+    private var streamQuality by mutableStateOf("balanced")
+    @Volatile private var sessionGeneration = 0
     private var toolbarVisible by mutableStateOf(false)
     private var touchMode by mutableStateOf("trackpad")
     private var audioOn by mutableStateOf(true)
@@ -93,8 +102,18 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         prefsStore = PrefsStore(this)
         val prefs = prefsStore.loadStreamPrefs()
+        hudPrefs = prefs
         touchMode = prefs.touchMode
         audioOn = prefs.audioEnabled
+        streamQuality = prefs.quality
+        applyOrientation(prefs.landscape)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (keyboardDialogOpen) keyboardDialogOpen = false
+                else if (toolbarVisible) toolbarVisible = false
+                else showToolbar()
+            }
+        })
         deviceOs = intent.getStringExtra(EXTRA_DEVICE_OS).orEmpty()
 
         vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -164,19 +183,35 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         deviceOs = deviceOs,
                         statusText = statusText,
                         statsText = statsText,
+                        hudStatsText = hudStatsText,
+                        prefs = hudPrefs,
+                        canReconnect = canReconnect,
+                        onReconnect = ::reconnect,
+                        displayBusy = displayBusy,
+                        streamQuality = streamQuality,
+                        onQuality = { quality ->
+                            streamQuality = quality
+                            savePrefs { copy(quality = quality) }
+                            session?.sendStreamPrefs(quality, hudPrefs.fpsCap.toLong())
+                        },
+                        onFabPosition = { right, ratio -> savePrefs { copy(fabOnRight = right, fabYRatio = ratio) } },
+                        onMousePosition = { x, y -> savePrefs { copy(mouseXRatio = x, mouseYRatio = y) } },
+                        onDisplayCommand = ::requestDisplayCommand,
                         showMetrics = showMetrics,
                         toolbarVisible = toolbarVisible,
                         touchMode = touchMode,
                         zoomScale = viewport.scale,
                         audioOn = audioOn,
                         isPortrait = isPortrait,
+                        cursorSizePercent = cursorOverlay.sizePercent,
+                        keyLayoutName = gameKeys.layoutName,
                         virtualMouseOpen = virtualMouseOpen,
                         keyboardDialogOpen = keyboardDialogOpen,
                         latchedMods = latchedMods,
                         onToggleTouchMode = {
                             val next = if (touchMode == "trackpad") "direct" else "trackpad"
                             touchMode = next
-                            prefsStore.saveStreamPrefs(prefsStore.loadStreamPrefs().copy(touchMode = next))
+                            savePrefs { copy(touchMode = next) }
                             cursorOverlay.visibility = if (next == "trackpad" && !remoteCursorLocked) View.VISIBLE else View.GONE
                             val tip = when {
                                 next == "direct" && remoteCursorLocked -> msgText(R.string.direct_touch_locked)
@@ -195,10 +230,6 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         onToggleVirtualMouse = { virtualMouseOpen = !virtualMouseOpen },
                         onKeyLayout = { toolbarVisible = false; gameKeys.menu() },
                         onCursorSize = { toolbarVisible = false; cursorOverlay.chooseSize() },
-                        onExtend = {
-                            toolbarVisible = false
-                            session?.sendShortcut("xdesk.extend.${root.width}.${root.height}")
-                        },
                         displayTabs = displayTabs,
                         onSelectDisplay = { id ->
                             if (session?.selectDisplay(id) != true) {
@@ -206,20 +237,18 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                             }
                         },
                         onToggleOrientation = {
-                            isPortrait = !isPortrait
-                            requestedOrientation = if (isPortrait) {
-                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                            } else {
-                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                            }
+                            val landscape = isPortrait
+                            applyOrientation(landscape)
+                            savePrefs { copy(landscape = landscape) }
                         },
                         onToggleAudio = {
                             audioOn = !audioOn
+                            savePrefs { copy(audioEnabled = audioOn) }
                             session?.setAudio(audioOn)
                             if (audioOn) audioPlayer.start() else audioPlayer.write(null)
                         },
                         onToggleMetrics = { showMetrics = !showMetrics },
-                        onShowToolbar = { gameKeys.release(); toolbarVisible = true },
+                        onShowToolbar = ::showToolbar,
                         onHideToolbar = { toolbarVisible = false },
                         onDisconnect = { finish() },
                         onVirtualMouseDrag = { dx, dy ->
@@ -246,6 +275,59 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
         root.addView(composeHud, FrameLayout.LayoutParams(-1, -1, Gravity.FILL))
         setContentView(root)
+    }
+
+    private fun savePrefs(update: StreamPrefs.() -> StreamPrefs) {
+        hudPrefs = prefsStore.loadStreamPrefs().update()
+        prefsStore.saveStreamPrefs(hudPrefs)
+    }
+
+    private fun applyOrientation(landscape: Boolean) {
+        isPortrait = !landscape
+        requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+    }
+
+    private fun showToolbar() {
+        gameKeys.release()
+        toolbarVisible = true
+    }
+
+    private fun reconnect() {
+        gameKeys.release()
+        releaseLatchedModifiers()
+        sessionGeneration++
+        session?.close()
+        session = null
+        displayBusy = false
+        canReconnect = false
+        statusText = msgText(R.string.connecting_label)
+        statsText = ""
+        hudStatsText = ""
+        audioPlayer.write(null)
+        if (surfaceView.holder.surface.isValid) {
+            videoDecoder?.release()
+            surfaceCreated(surfaceView.holder)
+        }
+    }
+
+    private fun requestDisplayCommand(command: String, id: Long, mode: WirelessDisplayMode?) {
+        val current = session ?: return
+        if (displayBusy) return
+        if (!current.changeWirelessDisplay(command, id, (mode?.width ?: 0).toLong(),
+                (mode?.height ?: 0).toLong(), (mode?.hz ?: 0).toLong())) {
+            Toast.makeText(this, msgText(R.string.display_command_failed), Toast.LENGTH_SHORT).show()
+            return
+        }
+        displayBusy = true
+        val check = object : Runnable {
+            override fun run() {
+                if (session !== current) return
+                displayBusy = current.displayOperationPending()
+                if (displayBusy) mainHandler.postDelayed(this, 150)
+            }
+        }
+        mainHandler.postDelayed(check, 150)
     }
 
     private fun hideSystemBars() {
@@ -333,36 +415,42 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             setABREnabled(prefs.abrEnabled)
         }
 
+        val generation = ++sessionGeneration
+        fun postForSession(update: () -> Unit) {
+            mainHandler.post { if (generation == sessionGeneration) update() }
+        }
         session = Mobilecore.newSession(cfg, object : Listener {
             override fun onVideoFrame(annexB: ByteArray?, codec: String?) {
-                if (annexB != null && annexB.isNotEmpty()) {
+                if (generation == sessionGeneration && annexB != null && annexB.isNotEmpty()) {
                     videoDecoder?.decodeFrame(annexB, codec ?: "h264")
                 }
             }
 
             override fun onAudioPCM(pcm16LE: ByteArray?) {
-                if (audioOn) audioPlayer.write(pcm16LE)
+                if (generation == sessionGeneration && audioOn) audioPlayer.write(pcm16LE)
             }
 
             override fun onStatus(status: String?) {
-                mainHandler.post { statusText = status.orEmpty() }
+                postForSession {
+                    statusText = status.orEmpty()
+                    if (statusText.isEmpty()) canReconnect = false
+                }
             }
 
             override fun onError(msg: String?) {
-                mainHandler.post {
+                postForSession {
                     statusText = msgText(R.string.connection_error, msg.orEmpty())
-                    Toast.makeText(this@StreamActivity, statusText, Toast.LENGTH_SHORT).show()
+                    canReconnect = true
                 }
             }
 
             override fun onStreamState(quality: String?, fps: Long, bitrateKbps: Long, pipeline: String?) {
-                // The stream preferences may arrive before video or be reset
-                // on disconnect. Only the presentation callback clears status.
+                if (!quality.isNullOrBlank()) postForSession { streamQuality = quality }
             }
 
             override fun onCursorState(locked: Boolean, x: Long, y: Long) {
                 remoteCursorLocked = locked
-                mainHandler.post {
+                postForSession {
                     cursorOverlay.visibility = if (locked || touchMode != "trackpad") View.GONE else View.VISIBLE
                 }
             }
@@ -371,14 +459,14 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
             override fun onClipboard(text: String?) {
                 if (text.isNullOrEmpty()) return
-                mainHandler.post {
+                postForSession {
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     cm?.setPrimaryClip(ClipData.newPlainText("XDesk", text))
                 }
             }
 
             override fun onVideoRotation(degrees: Long) {
-                mainHandler.post {
+                postForSession {
                     requestedRotation = VideoBounds.rotation(degrees)
                     videoDecoder?.setRotation(requestedRotation)
                 }
@@ -392,24 +480,31 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             }
 
             override fun onStats(statsLine: String?) {
-                mainHandler.post { statsText = statsLine.orEmpty() }
+                postForSession {
+                    statsText = statsLine.orEmpty()
+                    hudStatsText = runCatching {
+                        val snapshot = org.json.JSONObject(session?.metricsJSON(videoW.toLong(), videoH.toLong()).orEmpty())
+                        val path = when (snapshot.optString("mode_id")) {
+                            "p2p" -> "P2P"
+                            "lan" -> "LAN"
+                            "turn" -> "TURN"
+                            "ws-relay" -> "WS"
+                            else -> snapshot.optString("mode")
+                        }
+                        val rtt = snapshot.optLong("rtt_ms", -1)
+                        listOfNotNull(path.takeIf { it.isNotBlank() }, if (rtt >= 0) "${rtt} ms" else null,
+                            "${snapshot.optInt("fps")} fps").joinToString(" · ")
+                    }.getOrDefault("")
+                }
             }
 
             override fun onDisplay(name: String?) {}
 
             override fun onDisplays(tabsJSON: String?) {
                 val tabs = runCatching {
-                    val list = org.json.JSONArray(tabsJSON ?: "[]")
-                    List(list.length()) { i ->
-                        val tab = list.getJSONObject(i)
-                        DisplayTab(
-                            id = tab.getLong("id"), name = tab.getString("name"), active = tab.getBoolean("active"),
-                            main = tab.optBoolean("is_main"), virtual = tab.optBoolean("is_virtual"),
-                            width = tab.optInt("width"), height = tab.optInt("height"), hz = tab.optInt("refresh_rate"),
-                        )
-                    }
+                    decodeDisplayTabs(tabsJSON, english = messageLocale().language != "zh")
                 }.getOrNull() ?: return
-                mainHandler.post {
+                postForSession {
                     val old = displayTabs.find { it.active }?.id
                     val next = tabs.find { it.active }?.id
                     if (old != next) {
@@ -437,6 +532,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        sessionGeneration++
+        mainHandler.removeCallbacksAndMessages(null)
         networkCallback?.let { cb -> runCatching { connectivityManager?.unregisterNetworkCallback(cb) } }
         networkCallback = null
         StreamKeepAliveService.stop(this)

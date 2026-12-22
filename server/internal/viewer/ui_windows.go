@@ -107,7 +107,6 @@ const (
 	wmDpiChanged        = 0x02E0
 	wmAppUpdateUI       = 0x8001
 	wmAppCursorLock     = 0x8002
-	wmAppStop           = 0x8003
 	wmAppRefreshCursor  = 0x8004
 	wmAppRestoreDisplay = 0x8005
 	wmAppHideDisplay    = 0x8006
@@ -337,6 +336,7 @@ func SetNativeStreamState(quality string, fps, _ int, _ string) {
 func renderNativeDisplays(tabs []DisplayTab) {
 	winUI.mu.Lock()
 	winUI.displayTabs = tabs
+	pruneHiddenDisplays(tabs, winUI.hiddenDisplays, winUI.detachedDisplays)
 	hwnd := winUI.hwnd
 	winUI.mu.Unlock()
 	if hwnd != 0 {
@@ -421,15 +421,6 @@ func SetNativeVideoRotation(degrees int) {
 	winUI.mu.Unlock()
 	if r != nil {
 		r.setRotation(degrees)
-	}
-}
-
-func StopNativeUI() {
-	winUI.mu.Lock()
-	hwnd := winUI.hwnd
-	winUI.mu.Unlock()
-	if hwnd != 0 {
-		procPostMessageW.Call(hwnd, wmAppStop, 0, 0)
 	}
 }
 

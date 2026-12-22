@@ -265,13 +265,26 @@ func renderNativeDisplays(tabs []DisplayTab) {
 			name = tab.Name
 		}
 	}
-	if len(tabs) < 2 {
-		C.xdesk_linux_tabs(nil, nil, 0, -1)
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	manage := s != nil && s.RemoteOS() == "windows" && len(tabs) > 0
+	if len(tabs) < 2 && !manage {
+		C.xdesk_linux_tabs(nil, nil, 0, -1, -1)
 	} else {
 		count := min(len(tabs), int(C.XD_TAB_MAX))
+		management := -1
+		if manage {
+			count = min(count, int(C.XD_TAB_MAX)-1)
+			management = count
+		}
 		w, h := int(C.XD_TAB_W), int(C.XD_TAB_H)
-		cv := newRGBACanvas(w*count, h)
-		ids := make([]C.uint32_t, count)
+		total := count
+		if manage {
+			total++
+		}
+		cv := newRGBACanvas(w*total, h)
+		ids := make([]C.uint32_t, total)
 		active := -1
 		for i, t := range tabs[:count] {
 			ids[i] = C.uint32_t(t.ID)
@@ -284,7 +297,15 @@ func renderNativeDisplays(tabs []DisplayTab) {
 			label := strconv.Itoa(i+1) + t.marker()
 			cv.drawText(i*w+(w-len([]rune(label))*12)/2, (h-14)/2, label, 2, fg)
 		}
-		C.xdesk_linux_tabs((*C.uint8_t)(unsafe.Pointer(&cv.pix[0])), &ids[0], C.int(count), C.int(active))
+		if manage {
+			label := "+"
+			if s.displayBusy() != "" {
+				label = "..."
+			}
+			cv.fillRect(count*w, 0, w-2, h, color.NRGBA{39, 39, 42, 255})
+			cv.drawText(count*w+(w-len(label)*12)/2, (h-14)/2, label, 2, color.NRGBA{244, 244, 245, 255})
+		}
+		C.xdesk_linux_tabs((*C.uint8_t)(unsafe.Pointer(&cv.pix[0])), &ids[0], C.int(len(ids)), C.int(active), C.int(management))
 	}
 
 	n := C.CString(name)
@@ -411,7 +432,7 @@ func RunNativeUI(title string, s *Session) {
 		tools = C.CString(Localized("Ctrl+Alt+4 文件 · Ctrl+Alt+5 终端 · Ctrl+Alt+6 多屏与应用", "Ctrl+Alt+4 Files · Ctrl+Alt+5 Terminal · Ctrl+Alt+6 Displays & apps"))
 		defer C.free(unsafe.Pointer(tools))
 	}
-	controls := C.CString(Localized("Ctrl+Alt+1/2/3 画质 · Ctrl+Alt+D 切屏 · Ctrl+Shift+I 性能", "Ctrl+Alt+1/2/3 Quality · Ctrl+Alt+D Display · Ctrl+Shift+I Stats"))
+	controls := C.CString(Localized("Ctrl+Alt+1/2/3 画质 · Ctrl+Alt+D 切屏 · Ctrl+Alt+M 管理显示器 · Ctrl+Shift+I 性能", "Ctrl+Alt+1/2/3 Quality · Ctrl+Alt+D Display · Ctrl+Alt+M Manage displays · Ctrl+Shift+I Stats"))
 	defer C.free(unsafe.Pointer(controls))
 	C.xdesk_linux_run(cTitle, clip, audio, cMode, tools, controls)
 }
@@ -426,10 +447,6 @@ func xdeskLinuxSaveWindowState(x, y, w, h, maximized C.int) {
 		HasPos:    true,
 		Maximized: maximized != 0,
 	})
-}
-
-func StopNativeUI() {
-	C.xdesk_linux_stop()
 }
 
 //export xdeskLinuxOpenTool

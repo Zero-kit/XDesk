@@ -557,5 +557,6 @@ export function useTouchInput({
     handleTouchMove,
     handleTouchEnd,
     handleTouchCancel,
+    touchInputIsIdle: () => stRef.current.mode === "none" && momentumRafRef.current == null,
   };
 }

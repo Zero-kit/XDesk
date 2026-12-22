@@ -1,5 +1,6 @@
 import { invokeTauriStrict as invoke, isTauriRuntime } from "./platform.ts";
-import { FILE_READ_BYTES as block, type UploadFile } from "./transfers.ts";
+import type { UploadFile } from "./transfers.ts";
+import { LOCAL_FILE_BLOCK_BYTES as block } from "./product.ts";
 
 export interface LocalItem {
   name: string;
@@ -13,6 +14,7 @@ export interface LocalFolder {
   parent?: string;
   drives?: boolean;
   action?(action: "mkdir" | "delete" | "rename" | "reveal", name: string, newName?: string): Promise<void>;
+  pin?(): Promise<{ folder: LocalFolder; release: () => void }>;
   list(): Promise<LocalItem[]>;
   child(name: string): Promise<LocalFolder>;
   file(item: LocalItem): Promise<UploadFile>;
@@ -39,6 +41,13 @@ function nativeFolder(info: FolderInfo, parts: string[] = []): LocalFolder {
     path: parts.length ? root.replace(/[\\/]$/, "") + sep + parts.join(sep) : root,
     parent: !parts.length ? info.parent : undefined,
     drives: id === 0,
+    pin: id === 0 ? undefined : async () => {
+      const pinnedId = await invoke<number>("local_pin", args);
+      return {
+        folder: nativeFolder({ id: pinnedId, path: root, parent: "", entries: [] }),
+        release: () => { void invoke("local_unpin", { id: pinnedId }).catch(() => {}); },
+      };
+    },
     action:
       id === 0 ? undefined : (action, name, newName) => invoke("local_action", { ...args, action, name, newName }),
     async list() {
@@ -52,20 +61,36 @@ function nativeFolder(info: FolderInfo, parts: string[] = []): LocalFolder {
     },
     child: async (name) => nativeFolder(info, [...parts, name]),
     async file({ name, size }) {
-      // Read several transport packets per IPC call without loading the whole file.
+      // A cached IPC block may cover multiple transport chunks. A caller
+      // can also request a larger range without changing the native limit.
       let offset = -1;
-      let buffer: ArrayBuffer;
+      let buffer = new Uint8Array(0);
       return {
         name,
         size,
         slice(start, end) {
           return {
             async arrayBuffer() {
-              if (start === 0 || offset < 0 || start < offset || end > offset + buffer.byteLength) {
-                buffer = await invoke("local_read", { id, parts: [...parts, name], offset: start });
-                offset = start;
+              const length = Math.max(0, Math.min(size, end) - start);
+              const data = new Uint8Array(length);
+              let copied = 0;
+              while (copied < length) {
+                const position = start + copied;
+                if (position === 0 || position < offset || position >= offset + buffer.byteLength) {
+                  // Tauri postMessage may return raw bytes as a JSON array.
+                  const result = await invoke<ArrayBuffer | number[]>("local_read", {
+                    id, parts: [...parts, name], offset: position,
+                  });
+                  buffer = Array.isArray(result) ? Uint8Array.from(result) : new Uint8Array(result);
+                  offset = position;
+                  if (!buffer.byteLength) break;
+                }
+                const from = position - offset;
+                const count = Math.min(length - copied, buffer.byteLength - from);
+                data.set(buffer.subarray(from, from + count), copied);
+                copied += count;
               }
-              return buffer.slice(start - offset, end - offset);
+              return copied === length ? data.buffer : data.buffer.slice(0, copied);
             },
           };
         },

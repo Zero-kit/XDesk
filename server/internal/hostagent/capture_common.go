@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/displayprotocol"
 	"xdesk/server/internal/product"
 
 	"github.com/pion/webrtc/v4/pkg/media"
@@ -100,24 +101,34 @@ type CodecAwareSampleWriter interface {
 	SetActiveCodec(isHEVC bool)
 }
 
-// DisplayInfo describes an active host monitor or virtual display.
-type DisplayMode struct {
-	Width       int `json:"width"`
-	Height      int `json:"height"`
-	RefreshRate int `json:"refresh_rate"`
+type DisplayMode = displayprotocol.Mode
+
+// DisplayInfo is the host's topology entry. Removal capability is calculated
+// for the receiving session before publishing an inventory.
+type DisplayInfo struct {
+	Modes       []DisplayMode
+	NameEN      string
+	ID          uint32
+	Name        string
+	Width       int
+	Height      int
+	RefreshRate int
+	IsMain      bool
+	IsVirtual   bool
+	Managed     bool
+	automatic   bool
 }
 
-type DisplayInfo struct {
-	Modes       []DisplayMode `json:"modes,omitempty"`
-	NameEN      string        `json:"name_en,omitempty"`
-	ID          uint32        `json:"id"`
-	Name        string        `json:"name"`
-	Width       int           `json:"width"`
-	Height      int           `json:"height"`
-	RefreshRate int           `json:"refresh_rate"`
-	IsMain      bool          `json:"is_main"`
-	IsVirtual   bool          `json:"is_virtual"`
-	Managed     bool          `json:"managed,omitempty"`
+func wireDisplays(inventory []DisplayInfo) []displayprotocol.Display {
+	displays := make([]displayprotocol.Display, 0, len(inventory))
+	for _, d := range inventory {
+		displays = append(displays, displayprotocol.Display{
+			ID: d.ID, Name: d.Name, NameEN: d.NameEN, Width: d.Width, Height: d.Height,
+			RefreshRate: d.RefreshRate, IsMain: d.IsMain, IsVirtual: d.IsVirtual,
+			Managed: d.Managed, Modes: d.Modes,
+		})
+	}
+	return displays
 }
 
 // SplitAnnexB splits an Annex-B H.264 byte buffer into individual NALUs (without start codes).

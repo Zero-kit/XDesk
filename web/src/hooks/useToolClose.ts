@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isTauriRuntime } from "../lib/platform";
 
-export function useTerminalClose(count: number, onClose: () => void) {
+export function useToolClose(hasPendingWork: boolean, onClose: () => void) {
   const [confirming, setConfirming] = useState(false);
   const closing = useRef(false);
   const finish = useCallback(() => {
@@ -9,9 +9,9 @@ export function useTerminalClose(count: number, onClose: () => void) {
     onClose();
   }, [onClose]);
   const request = useCallback(() => {
-    if (count) setConfirming(true);
+    if (hasPendingWork) setConfirming(true);
     else finish();
-  }, [count, finish]);
+  }, [hasPendingWork, finish]);
   const current = useRef(request);
   current.current = request;
 
@@ -23,15 +23,15 @@ export function useTerminalClose(count: number, onClose: () => void) {
           event.preventDefault();
           current.current();
         }),
-      );
+      ).catch(() => undefined);
       return () => {
-        void subscription.then((unlisten) => unlisten());
+        void subscription.then((unlisten) => unlisten?.()).catch(() => {});
       };
     }
   }, []);
 
   useEffect(() => {
-    if (isTauriRuntime() || !count) return;
+    if (isTauriRuntime() || !hasPendingWork) return;
     const warn = (event: BeforeUnloadEvent) => {
       if (closing.current) return;
       event.preventDefault();
@@ -39,6 +39,6 @@ export function useTerminalClose(count: number, onClose: () => void) {
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [count]);
+  }, [hasPendingWork]);
   return { request, finish, confirming, cancel: () => setConfirming(false) };
 }

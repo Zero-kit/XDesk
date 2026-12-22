@@ -55,6 +55,7 @@ func (a *Agent) windowsExtension(ps *peerSession, width, height, hz int, add boo
 					m.manual = make(map[uint32]*peerSession)
 				}
 				m.manual[id] = ps
+				ps.manualDisplays.Store(id, true)
 				a.selectOutput(ps, id)
 				notify("extend_ready_mode", strconv.Itoa(d.Width), strconv.Itoa(d.Height), strconv.Itoa(d.RefreshRate))
 				return

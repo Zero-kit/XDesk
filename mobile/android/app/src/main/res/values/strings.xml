@@ -75,7 +75,6 @@
     <string name="direct_touch_locked">"Direct touch enabled. Relative movement stays active while the remote pointer is locked."</string>
     <string name="direct_touch_enabled">"Direct touch enabled"</string>
     <string name="trackpad_enabled">"Trackpad enabled"</string>
-    <string name="only_one_display_available">"Only one display available"</string>
     <string name="connection_error">"Connection error: %1$s"</string>
     <string name="phone_clipboard_empty">"Phone clipboard empty"</string>
     <string name="typing_clipboard_contents">"Typing clipboard contents"</string>
@@ -86,7 +85,6 @@
     <string name="trackpad">"Trackpad"</string>
     <string name="direct_touch">"Direct touch"</string>
     <string name="pointer">"Pointer"</string>
-    <string name="display">"Display"</string>
     <string name="landscape">"Landscape"</string>
     <string name="portrait">"Portrait"</string>
     <string name="sound_on">"Sound on"</string>
@@ -95,7 +93,6 @@
     <string name="keyboard">"Keyboard"</string>
     <string name="reset_zoom">"Reset %.1f×"</string>
     <string name="type_clipboard">"Type clipboard"</string>
-    <string name="key_combinations_and_shortcuts">"Key combinations and shortcuts"</string>
     <string name="remote_computer">"Remote computer"</string>
     <string name="xdesk_remote_session">"XDesk remote session"</string>
     <string name="return_to_desktop">"Connected to %1$s · Tap to return to desktop"</string>
@@ -252,6 +249,7 @@
     <string name="app_launch_timeout">"No launch result received. Connect to the desktop to check."</string>
     <string name="close">"Close"</string>
     <string name="open_desktop_label">"Open desktop"</string>
+    <string name="connect_now">Connect now</string>
     <string name="could_not_load">"Could not load"</string>
     <string name="my_devices">"My devices"</string>
     <string name="device_counts">"Devices: %1$s · Online: %2$s"</string>
@@ -320,7 +318,20 @@
     <string name="audit">"Audit"</string>
     <string name="account">"Account"</string>
     <string name="remote_tools">Remote tools</string>
-    <string name="display_primary">"Primary"</string>
-    <string name="display_virtual">"Virtual"</string>
     <string name="display_switch_failed">"Could not switch displays"</string>
+    <string name="stream_reconnect">Reconnect</string>
+    <string name="stream_add_display">Add wireless display</string>
+    <string name="stream_display_busy">Applying display change…</string>
+    <string name="stream_confirm_disconnect">Disconnect this session?</string>
+    <string name="stream_remove_display">Remove display</string>
+    <string name="stream_remove_display_description">Windows on this display will move to another available display.</string>
+    <string name="stream_back">Back</string>
+    <string name="stream_manage_display">Manage %1$s</string>
+    <string name="stream_orientation">Orientation</string>
+    <string name="stream_host_defaults_detail">Resolution and refresh rate from the host</string>
+    <string name="stream_quick_create">Create</string>
+    <string name="stream_common_presets">Common presets</string>
+    <string name="stream_host_defaults">Use host defaults</string>
+    <string name="stream_more_modes">More driver modes</string>
+    <string name="display_command_failed">Could not send the display request</string>
 </resources>

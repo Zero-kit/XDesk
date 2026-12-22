@@ -154,6 +154,13 @@ void xdeskDismissShadcnMenu(void) {
     }
 }
 
+void xdeskShowShadcnSubmenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDeskMenuItemSpec *> *items) {
+    // This handoff follows a deliberate menu selection, so it should not
+    // inherit the click-through debounce used by the toolbar button.
+    gLastMenuDismissAt = 0;
+    xdeskShowShadcnMenu(parentWindow, anchorView, items);
+}
+
 void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDeskMenuItemSpec *> *items) {
     if (!parentWindow || !anchorView || !items.count) return;
     if (gShadcnMenuPanel) {

@@ -39,10 +39,6 @@ func NewSmartMouseDetector(unlockDebounceMs int64) *SmartMouseDetector {
 	}
 }
 
-func (d *SmartMouseDetector) CurrentState() CursorLockState {
-	return CursorLockState{Locked: d.locked, X: d.lastX, Y: d.lastY}
-}
-
 // Evaluate processes a sample at timestamp nowMs and returns (nextState, changed).
 func (d *SmartMouseDetector) Evaluate(s CursorSample, nowMs int64) (CursorLockState, bool) {
 	// While local privacy blackout is active, ignore bare hidden-cursor glitches

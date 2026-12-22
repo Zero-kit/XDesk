@@ -48,6 +48,7 @@ class GameKeyOverlay(context: Context, device: String, private val send: (Int, B
     private var keys = mutableListOf<PadKey>()
     private val holds = mutableMapOf<View, List<Int>>()
     private val profiles = arrayOf(msgText(R.string.action_games), msgText(R.string.office_shortcuts), msgText(R.string.custom))
+    val layoutName: String get() = profiles.getOrElse(profile) { profiles.first() }
     private fun dp(v: Int) = (resources.displayMetrics.density * v).roundToInt()
     private fun layoutKey() = prefix + profile + if (width > height) ".wide" else ".tall"
 

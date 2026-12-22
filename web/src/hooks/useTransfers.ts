@@ -16,7 +16,7 @@ export function useTransfers({ sendCtrl, buffered }: TransferChannel) {
     queue.changed = redraw;
     return () => {
       queue.changed = () => {};
-      queue.reset();
+      queue.dispose();
     };
   }, [queue]);
 

@@ -37,6 +37,7 @@ export function ToolFrame({
   initialTool,
   openDesktop,
   inline,
+  returnToStream,
   onClose,
   status,
   remoteOS,
@@ -120,7 +121,7 @@ export function ToolFrame({
           )}
           {inline && mode === "desktop" && (
             <Button variant="ghost" size="xs" onClick={onClose}>
-              <ArrowLeft className="size-4" />{tr("backToDevices")}
+              <ArrowLeft className="size-4" />{tr(returnToStream ? "backToStream" : "backToDevices")}
             </Button>
           )}
           {windows && <WindowControls onClose={onClose} />}

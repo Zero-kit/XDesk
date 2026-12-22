@@ -26,7 +26,7 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 		ClipboardEnabled: true,
 		DeviceID:         "host_test",
 		DeviceName:       "TestHost",
-		Quality:          "eco",
+		Quality:          "low",
 		FPSCap:           120,
 	}, Callbacks{OnPCM: func(data []int16) { pcm <- len(data) }})
 	sess.ctx, sess.cancel = context.WithCancel(ctx)
@@ -171,7 +171,7 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 	if !sess.SendClipboard("测试文本") {
 		t.Fatal("clipboard send failed")
 	}
-	sess.SendStreamPrefs("", 144)
+	sess.SendStreamPrefs("low", 144)
 	var initial, changed, seenMA, seenMB, seenClipboard bool
 	waitDeadline := time.After(3 * time.Second)
 	for !(initial && changed && seenMA && seenMB && seenClipboard) {
@@ -298,5 +298,30 @@ func TestDisplayTabsFollowHostConfirmation(t *testing.T) {
 	s.handleControlText([]byte(`{"type":"displays.list","displays":[]}`))
 	if len(tabs) != 0 {
 		t.Fatalf("stale tabs: %+v", tabs)
+	}
+}
+
+func TestDisplayOperationCompletionMatchesRequest(t *testing.T) {
+	s := NewSession(Config{}, Callbacks{})
+	refreshes := 0
+	op := &displayOperation{id: "2", kind: "display.mode", refresh: func() { refreshes++ }}
+	s.displayOperation.Store(op)
+	s.handleControlText([]byte(`{"type":"display.operation_done","id":"1"}`))
+	if s.displayBusy() == "" || refreshes != 0 {
+		t.Fatal("an earlier completion cleared the current operation")
+	}
+	s.handleControlText([]byte(`{"type":"display.operation_done","id":"2"}`))
+	s.handleControlText([]byte(`{"type":"display.operation_done","id":"2"}`))
+	if s.displayBusy() != "" || refreshes != 1 {
+		t.Fatal("operation should clear exactly once on matching completion")
+	}
+}
+
+func TestHiddenDisplayStateIsPrunedAfterRemoval(t *testing.T) {
+	stopped := map[uint32]bool{2: true, 3: true}
+	detached := map[uint32]bool{3: true, 4: true}
+	pruneHiddenDisplays([]DisplayTab{{ID: 1}, {ID: 2}, {ID: 4}}, stopped, detached)
+	if !reflect.DeepEqual(stopped, map[uint32]bool{2: true}) || !reflect.DeepEqual(detached, map[uint32]bool{4: true}) {
+		t.Fatalf("stopped=%v detached=%v", stopped, detached)
 	}
 }

@@ -67,7 +67,6 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
   const canUpload = Boolean(
     connected && !packing && !error && !fs.fsLoading && remoteDir && !(remoteDir === "/" && /^win/i.test(deviceOs)),
   );
-  const transferring = fs.queue.tasks.some((t) => !fs.queue.finished(t));
 
   useEffect(() => {
     if (!local) return;
@@ -110,7 +109,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
     }
   };
 
-  const locked = busy || transferring || packing;
+  const locked = busy || packing;
   const jump = (target: string) => {
     if (!locked) void selectFolder(() => browseFolder(target));
   };
@@ -127,19 +126,27 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
   };
 
   const upload = async (item: LocalItem) => {
-    if (!canUpload || local?.drives) return;
+    if (!canUpload || busy || local?.drives) return;
+    let release: (() => void) | undefined;
     try {
       if (item.is_dir) setPacking(true);
+      const lease = !item.is_dir ? await local?.pin?.() : undefined;
+      release = lease?.release;
+      const source = lease?.folder ?? local;
       const file =
         item.is_dir && local
           ? await (await import("../../lib/folderArchive")).folderArchive(await local.child(item.name), item.name)
-          : local
-            ? await local.file(item)
+          : source
+            ? await source.file(item)
             : item.file;
-      if (file) fs.queue.add([{ file, dir: remoteDir }]);
+      if (file) {
+        fs.queue.add([{ file, dir: remoteDir, release }]);
+        release = undefined;
+      }
     } catch {
       notify(tr(item.is_dir ? "archiveFailed" : "localFolderFailed"));
     } finally {
+      release?.();
       if (item.is_dir) setPacking(false);
     }
   };
@@ -159,14 +166,21 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
     if (!local && !isTauriRuntime()) return fs.handleDownloadRemoteFile(entry);
     const target = local ?? (await selectFolder());
     if (!target) return;
-    // Pin both destination and filename to this user action, including retries.
+    let lease: Awaited<ReturnType<NonNullable<LocalFolder["pin"]>>> | undefined;
+    try {
+      lease = await target.pin?.();
+    } catch {
+      notify(tr("localFolderFailed"));
+      return;
+    }
     const name = entry.name + (entry.is_dir ? ".zip" : "");
     fs.queue.add([
       {
         path: entry.path,
         name,
+        release: lease?.release,
         save: async (blob, signal) => {
-          await target.save(name, blob, signal);
+          await (lease?.folder ?? target).save(name, blob, signal);
           if (!signal.aborted && activeFolder.current === target) setRevision((v) => v + 1);
         },
       },
@@ -277,7 +291,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
             loading={busy}
             error={localError ? tr("localFolderFailed") : ""}
             canTransfer={canUpload && !busy && !local?.drives}
-            canEdit={!!local?.action && !busy && !packing && !transferring}
+            canEdit={!!local?.action && !busy && !packing}
             currentPath={path}
             parentPath={folders.at(-2)?.path ?? (!locked ? local?.parent : "") ?? ""}
             onEditPath={isTauriRuntime() && !locked ? jump : undefined}
@@ -308,7 +322,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
           <div className={`flex flex-1 min-h-0 flex-col justify-center items-center px-5 gap-3 text-center ${muted}`}>
             <FolderOpen className="size-8 max-sm:hidden" strokeWidth={1.4} />
             <p className="max-w-64 text-xs leading-relaxed">{tr(folderMode ? "dualPaneHelp" : "browserFilesHelp")}</p>
-            <Button variant="secondary" size="sm" disabled={busy || transferring || packing} onClick={choose}>
+            <Button variant="secondary" size="sm" disabled={locked} onClick={choose}>
               {chooseLabel}
             </Button>
           </div>

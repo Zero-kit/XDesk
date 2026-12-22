@@ -35,7 +35,7 @@ test("documented controller entries cover every platform", () => {
   const linux = read(viewer + "ui_linux.go");
   const ipc = read("client/src-tauri/src/local_ipc.rs");
   assert(ipc.includes("mode: crate::tool_window::ToolMode"));
-  assert(ipc.includes("crate::tool_window::open_tool_window("));
+  assert(ipc.includes("crate::tool_window::open_native_tool("));
   const shell = read("client/src-tauri/src/tool_window.rs");
   const card = read("web/src/components/devices/DeviceCard.tsx");
   for (const [mode, label, key] of [

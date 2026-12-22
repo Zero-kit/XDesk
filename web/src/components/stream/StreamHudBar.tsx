@@ -27,11 +27,12 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import { isApplePlatform, primaryShortcut, ClientMode } from "../../lib/platform";
 import { ControllerPreferences, QUALITY_OPTIONS, SmartMouseMode } from "../../lib/prefs";
 import { MAX_TRANSFER_FILE_MB } from "../../lib/product";
-import { SegmentedControl, WindowControls } from "../ui";
+import { ConfirmDialog, SegmentedControl, WindowControls } from "../ui";
 import { DisplaysMenu, PowerMenu, ShortcutsMenu } from "./StreamHudMenus";
 import { displayDockMime, displayLabel, displayTip, type DisplayMode, type RemoteDisplay } from "../../lib/displayWindows";
 
@@ -53,6 +54,7 @@ interface StreamHudBarProps {
   onReturnDisplay?: (requireDrop: boolean) => void;
   displayDockData?: string;
   onDisplayDrop?: (data: string) => void;
+  displayBusy?: string;
   onRemoveDisplay?: (id: number) => void;
   onDisplayMode?: (id: number, width: number, height: number, hz: number) => void;
   hiddenCursor?: boolean;
@@ -126,6 +128,7 @@ export function StreamHudBar({
   displayDockData,
   onDisplayDrop,
   onDisplayMode,
+  displayBusy,
   onRemoveDisplay,
   hiddenCursor,
   onCursorModeChange,
@@ -172,6 +175,9 @@ export function StreamHudBar({
 }: StreamHudBarProps) {
   const [hudExpanded, setHudExpanded] = useState(false);
   const [creatingDisplay, setCreatingDisplay] = useState(false);
+  const [contextDisplay, setContextDisplay] = useState<number | null>(null);
+  const contextAnchor = useRef<HTMLButtonElement | null>(null);
+  const [removeDisplay, setRemoveDisplay] = useState<RemoteDisplay | null>(null);
   const [openMenu, setOpenMenu] = useState<"shortcuts" | "displays" | "power" | null>(null);
   const [help, setHelp] = useState(false);
   const [dock, setDock] = useState(() => Number(localStorage.getItem("xdesk.hud.x")) || 50);
@@ -191,7 +197,7 @@ export function StreamHudBar({
   const hasDisplayMenu = displays.length > 1 || displays.some(d => d.managed);
   const displaysBtnRef = useRef<HTMLButtonElement | null>(null);
   const addDisplayBtnRef = useRef<HTMLButtonElement | null>(null);
-  const displayAnchor = creatingDisplay ? addDisplayBtnRef : displaysBtnRef;
+  const displayAnchor = contextDisplay != null ? contextAnchor : creatingDisplay ? addDisplayBtnRef : displaysBtnRef;
   const displaysMenuRef = useRef<HTMLDivElement | null>(null);
   const powerOpen = openMenu === "power";
   const powerBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -200,8 +206,9 @@ export function StreamHudBar({
 
   useMenuPlacement(shortcutsOpen, shortcutsBtnRef, shortcutsMenuRef);
   useEffect(() => {
-    if (displaysOpen && (creatingDisplay ? displays.length === 0 : !hasDisplayMenu)) setOpenMenu(null);
-  }, [displaysOpen, displays.length, creatingDisplay, hasDisplayMenu]);
+    if (displaysOpen && (contextDisplay != null ? !displays.some(d => d.id === contextDisplay) :
+      creatingDisplay ? displays.length === 0 : !hasDisplayMenu)) setOpenMenu(null);
+  }, [displaysOpen, displays, contextDisplay, creatingDisplay, hasDisplayMenu]);
   useMenuPlacement(displaysOpen, displayAnchor, displaysMenuRef);
   useMenuPlacement(powerOpen, powerBtnRef, powerMenuRef);
   useEffect(() => {
@@ -282,7 +289,16 @@ export function StreamHudBar({
     };
   }, [displays, hiddenDisplayIds, selectedDisplay, connState, viewOnly, onSelectDisplay]);
   const canExtend = onExtendDisplay && /^(win32|windows)/i.test(deviceOs ?? "") && displays.length > 0 && displays.filter(d => d.managed).length < 4;
-  const displayMenuHint = tr("displayMenuHint");
+  const hiddenCount = displays.length - visibleDisplays.length;
+  const displayMenuHint = hiddenCount ? `${tr("displayMenuHint")} · ${tr("displayHiddenCount", hiddenCount)}` : tr("displayMenuHint");
+  const canRemoveDisplay = (d: RemoteDisplay) => Boolean(d.managed && d.is_virtual && d.removable && displays.length > 1 && !displayBusy && onRemoveDisplay);
+  const requestRemoveDisplay = (id: number) => {
+    const display = displays.find(d => d.id === id);
+    if (display && canRemoveDisplay(display)) {
+      if (document.pointerLockElement) document.exitPointerLock();
+      setRemoveDisplay(display);
+    }
+  };
 
   return (
     <header
@@ -361,7 +377,7 @@ export function StreamHudBar({
                     <PanelTopOpen className="size-3.5" />{tr("returnDisplayTab")}
                   </button>
                 )}
-                {(displays.length > 1 || (canExtend && displays.length === 1)) && (
+                {(hasDisplayMenu || (canExtend && displays.length === 1)) && (
                   <div className="flex items-center gap-1 min-w-0 pr-2 border-r border-light-border dark:border-dark-border">
                     <div className="flex min-w-0 max-w-[min(420px,66vw)]"
                       onDragOver={e => {
@@ -382,6 +398,19 @@ export function StreamHudBar({
                         options={visibleDisplays.map((display, index) => ({
                           value: display.id,
                           tip: displayTip(display),
+                          onContextMenu: (event) => {
+                            event.preventDefault();
+                            if (displays.length < 2 && !display.managed) return;
+                            if (contextDisplay !== display.id) contextAnchor.current = event.currentTarget;
+                            setContextDisplay(display.id);
+                            setCreatingDisplay(false);
+                            setOpenMenu("displays");
+                          },
+                          action: canRemoveDisplay(display) ? (
+                            <button type="button" aria-label={tr("displayRemoveTitle", displayLabel(display))} data-tip={tr("displayRemoveConfirm")}
+                              className={`mr-0.5 rounded-sm p-1 text-light-muted-text hover:bg-red-500/15 hover:text-red-500 dark:text-dark-muted-text dark:hover:text-red-400 ${display.id === selectedDisplay ? "" : "invisible group-hover/tab:visible group-focus-within/tab:visible"}`}
+                              onClick={() => requestRemoveDisplay(display.id)}><X className="size-3" /></button>
+                          ) : undefined,
                           label: (
                             <span className={`flex items-center gap-1.5 ${tearOffReady ? "cursor-grabbing" : ""}`}
                               draggable={Boolean(onReturnDisplay && display.id === selectedDisplay)}
@@ -429,18 +458,20 @@ export function StreamHudBar({
                         }))}
                       />
                     </div>
-                    {canExtend && (
-                      <button ref={addDisplayBtnRef} type="button" aria-label={tr("addWirelessDisplay")} data-tip={tr("addWirelessDisplay")}
-                        onClick={() => { setCreatingDisplay(true); setOpenMenu(displaysOpen && creatingDisplay ? null : "displays"); }}
+                    {(canExtend || displayBusy) && (
+                      <button ref={addDisplayBtnRef} type="button" aria-label={displayBusy || tr("addWirelessDisplay")} data-tip={displayBusy || tr("addWirelessDisplay")}
+                        disabled={Boolean(displayBusy)} aria-busy={Boolean(displayBusy)}
+                        onClick={() => { setContextDisplay(null); setCreatingDisplay(true); setOpenMenu(displaysOpen && creatingDisplay ? null : "displays"); }}
                         className="rounded-sm p-1 text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle">
-                        <Plus className="w-3.5 h-3.5" />
+                        {displayBusy ? <RefreshCw className="size-3.5 motion-safe:animate-spin" /> : <Plus className="size-3.5" />}
                       </button>
                     )}
                     {hasDisplayMenu && <button ref={displaysBtnRef} type="button" aria-expanded={displaysOpen}
                       aria-haspopup="menu" aria-label={displayMenuHint} data-tip={displayMenuHint}
-                      onClick={() => { setCreatingDisplay(false); setOpenMenu(displaysOpen ? null : "displays"); }}
-                      className="rounded-sm p-1 text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle">
+                      onClick={() => { setContextDisplay(null); setCreatingDisplay(false); setOpenMenu(displaysOpen && !creatingDisplay && contextDisplay == null ? null : "displays"); }}
+                      className="relative rounded-sm p-1 text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle">
                       <ChevronDown className="w-3.5 h-3.5" />
+                      {hiddenCount > 0 && <span className="absolute right-0 top-0 size-1.5 rounded-full bg-online" aria-hidden="true" />}
                     </button>}
                   </div>
                 )}
@@ -866,11 +897,13 @@ export function StreamHudBar({
         />
       )}
 
-      {displaysOpen && !hudCollapsed && (creatingDisplay || hasDisplayMenu) && (
+      {displaysOpen && !hudCollapsed && (contextDisplay != null || creatingDisplay || hasDisplayMenu) && (
         <DisplaysMenu
           menuRef={displaysMenuRef}
           displays={displays}
           activeDisplayId={selectedDisplay}
+          contextDisplayId={contextDisplay}
+          busy={displayBusy}
           onSelectDisplay={selectDisplay}
           onOpenDisplayWindow={onOpenDisplayWindow}
           onDisplayMode={onDisplayMode}
@@ -878,10 +911,22 @@ export function StreamHudBar({
           canStopViewing={visibleDisplays.length > 1}
           hiddenDisplayIds={hiddenDisplayIds}
           onStopViewing={onStopViewing}
-          onRemoveDisplay={onRemoveDisplay}
+          onRemoveDisplay={requestRemoveDisplay}
           onClose={() => setOpenMenu(null)}
         />
       )}
+
+      {removeDisplay && <ConfirmDialog open danger confirmOnEnter
+        title={tr("displayRemoveTitle", displayLabel(removeDisplay))}
+        description={tr("displayRemoveDescription")}
+        confirmLabel={tr("displayRemoveConfirm")}
+        onCancel={() => setRemoveDisplay(null)}
+        onConfirm={() => {
+          const current = displays.find(d => d.id === removeDisplay.id);
+          if (current && canRemoveDisplay(current)) onRemoveDisplay?.(current.id);
+          setRemoveDisplay(null);
+        }} />}
+      {displayBusy && <div role="status" className="sr-only">{displayBusy}</div>}
 
       {powerOpen && !hudCollapsed && (
         <PowerMenu menuRef={powerMenuRef} onPowerAction={onPowerAction} onClose={() => setOpenMenu(null)} />

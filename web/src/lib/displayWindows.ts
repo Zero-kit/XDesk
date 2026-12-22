@@ -1,3 +1,6 @@
+import { DISPLAY_PRESETS } from "./product.ts";
+import type { DisplayMode, RemoteDisplay } from "./displayProtocol.ts";
+export type { DisplayMode, RemoteDisplay } from "./displayProtocol.ts";
 import { locale, tr } from "../i18n/index.ts";
 import { type ClientMode, invokeTauriStrict } from "./platform.ts";
 
@@ -15,27 +18,8 @@ export function displayTip(display: RemoteDisplay): string {
   return locale() === "en-US" ? `${name} (${badges})` : `${name}（${badges}）`;
 }
 
-export interface DisplayMode {
-  width: number;
-  height: number;
-  refresh_rate: number;
-}
-
-export interface RemoteDisplay {
-  name_en?: string;
-  id: number;
-  name: string;
-  width: number;
-  height: number;
-  refresh_rate: number;
-  is_main: boolean;
-  is_virtual: boolean;
-  managed?: boolean;
-  modes?: DisplayMode[];
-}
-
 type DeviceTarget = { id: string; name: string };
-interface StreamOptions {
+export interface StreamOptions {
   display?: number;
   extend?: boolean;
   secondary?: boolean;
@@ -93,4 +77,19 @@ export function finishDisplayDetach(pending: Map<string, number>, token: string,
   if (pending.get(token) !== id) return false;
   pending.delete(token);
   return ![...pending.values()].includes(id);
+}
+
+export function displayModeKey(mode: DisplayMode): string {
+  return `${mode.width}×${mode.height} @ ${mode.refresh_rate} Hz`;
+}
+
+export function extensionModeChoices(displays: RemoteDisplay[], activeId: number | null) {
+  const known = displays.filter(display => display.managed && display.modes?.length);
+  const reference = known.find(display => display.id === activeId) ?? known[0];
+  const supported = reference?.modes ?? [];
+  const supportedKeys = new Set(supported.map(displayModeKey));
+  const presets = supported.length === 0
+    ? DISPLAY_PRESETS
+    : DISPLAY_PRESETS.filter(mode => supportedKeys.has(displayModeKey(mode)));
+  return { presets, supported };
 }

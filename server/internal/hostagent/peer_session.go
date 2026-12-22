@@ -44,6 +44,7 @@ type peerSession struct {
 	targetQuality       string
 	targetCodec         string
 	extending           atomic.Bool
+	manualDisplays      sync.Map
 	activeDisplayID     uint32
 	keyframes           chan struct{}
 	bitrateCh           chan int

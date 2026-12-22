@@ -256,6 +256,8 @@ XDesk/
   - SQLite 表结构变更必须使用事务包裹并维护 `PRAGMA user_version`。
   - 部署与 Release Notes 文档必须包含完整端口（含 TURN UDP 端口段 `49152-49252`）及 SQLite WAL 安全备份命令。
 - **发布流水线契约（与更新器强耦合，改动前必须核对）**：
+  - **双分支流转与草稿验齐发布**：日常改动推到 `dev`，由 GitHub CI 与 Android 正式签名构建验证；发版时为准备发版的提交推送与 `config/release.json` 一致的 `v*` 标签，正式发布后将 `main` 快进到该发行提交。由 `release-server` 创建 GitHub Release 草稿，各端上传到同一草稿，验齐后再发布；带 `-` 预发布后缀的标签（如 `v0.6.2-rc.1`）自动标记为 `prerelease`。
+  - **双渠道更新策略（`stable` / `preview`）**：桌面端与 Android 均支持切换稳定版 / 预览版更新渠道。稳定版仅跟踪 GitHub 正式发布（`/releases/latest`），预览版查询 `/releases` 并按 SemVer 顺序接收更新的预发布版本（Android 同时校验已发布构建号）。
   - **Tag 强一致门禁**：推送 `v*` 标签并行触发 `release-server`、`build-client`、`build-android` 三条工作流，均以 `sync-config.py --check --tag` 校验标签与 `config/release.json` 一致。
   - **桌面端先传安装包、后传 `SHA256SUMS-{target}.txt`**：`web/src/lib/desktopBuild.ts` 与 Rust `updater.rs` 依赖校验文件内的 `# XDesk build: <run_id>-<run_attempt>` 及 `updated_at >= 安装包上传时间` 判定同版本重建就绪，上传顺序不可颠倒。
   - **Android 正式发版强制 Release 签名 + 摘要标记**：`v*` 标签缺少 `ANDROID_KEYSTORE_BASE64` 必须直接失败（仅 `workflow_dispatch` 允许回退 Debug 签名）；附带的 `XDesk-android-build-{code}-{sha256}.txt` 同时承担同版本覆盖更新与 SHA-256 兜底校验。

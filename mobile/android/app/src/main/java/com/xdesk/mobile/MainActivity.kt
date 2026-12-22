@@ -209,7 +209,7 @@ class MainActivity : ComponentActivity() {
                                         requestScreenShare(current, localDeviceId, shareCodec, shareAudio)
                                     },
                                     onStopScreenShare = { ScreenShareService.stop(this@MainActivity) },
-                                    onConnect = { dev ->
+                                    onConnect = { dev, viewOnly ->
                                         startActivity(
                                             Intent(this@MainActivity, StreamActivity::class.java).apply {
                                                 putExtra(StreamActivity.EXTRA_SERVER_URL, current.serverUrl)
@@ -217,6 +217,7 @@ class MainActivity : ComponentActivity() {
                                                 putExtra(StreamActivity.EXTRA_DEVICE_ID, dev.id)
                                                 putExtra(StreamActivity.EXTRA_DEVICE_NAME, dev.name)
                                                 putExtra(StreamActivity.EXTRA_DEVICE_OS, dev.os)
+                                                putExtra(StreamActivity.EXTRA_VIEW_ONLY, viewOnly)
                                             }
                                         )
                                     },

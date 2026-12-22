@@ -1,5 +1,6 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.data.compareSemver
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.widget.Toast
@@ -52,7 +53,7 @@ fun DevicesScreen(
     shareState: ScreenShareState,
     onStartScreenShare: () -> Unit,
     onStopScreenShare: () -> Unit,
-    onConnect: (DeviceItem) -> Unit,
+    onConnect: (DeviceItem, Boolean) -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -391,7 +392,8 @@ fun DevicesScreen(
                             serverVersion = health?.version.orEmpty(),
                             onlineCount = onlineCount,
                             shareState = shareState,
-                            onConnect = { onConnect(dev) },
+                            onConnect = { onConnect(dev, false) },
+                            onViewOnly = { onConnect(dev, true) },
                             onStartScreenShare = onStartScreenShare,
                             onStopScreenShare = onStopScreenShare,
                             onRename = {

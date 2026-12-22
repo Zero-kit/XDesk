@@ -8,11 +8,16 @@ import androidx.core.content.FileProvider
 import com.xdesk.mobile.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class AppUpdateInfo(
@@ -24,6 +29,7 @@ data class AppUpdateInfo(
     val releaseUrl: String,
     val assetName: String,
     val latestBuildCode: Int? = null,
+    val apkDigest: String = "",
 ) {
     val updateVersionLabel: String
         get() = if (currentVersion == latestVersion && latestBuildCode != null) {
@@ -32,6 +38,36 @@ data class AppUpdateInfo(
 }
 
 private val androidBuildMarker = Regex("""XDesk-android-build-([1-9][0-9]*)-([a-f0-9]{64})\.txt""")
+private val sha256DigestPattern = Regex("""^sha256:([a-fA-F0-9]{64})$""")
+
+private fun MessageDigest.hexDigest(): String = digest().joinToString("") { "%02x".format(it) }
+
+internal fun File.matchesApkSha256(expectedHex: String): Boolean {
+    if (!isFile) return false
+    return try {
+        val sha256 = MessageDigest.getInstance("SHA-256")
+        inputStream().use { input ->
+            val buffer = ByteArray(16 * 1024)
+            var size = input.read(buffer)
+            while (size != -1) {
+                sha256.update(buffer, 0, size)
+                size = input.read(buffer)
+            }
+        }
+        sha256.hexDigest() == expectedHex
+    } catch (_: IOException) {
+        false
+    }
+}
+
+internal fun isOfficialApkUrl(url: HttpUrl, redirected: Boolean): Boolean {
+    if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty()) return false
+    return when (url.host) {
+        "github.com" -> url.encodedPath.startsWith("/${BuildConfig.GITHUB_REPO}/releases/download/")
+        "release-assets.githubusercontent.com", "objects.githubusercontent.com" -> redirected
+        else -> false
+    }
+}
 
 internal fun sameVersionAndroidBuild(
     installedVersion: String,
@@ -47,6 +83,47 @@ internal fun sameVersionAndroidBuild(
     }.maxOrNull()
 }
 
+private fun normalizeVersion(v: String): String = v.trim().removePrefix("v").removePrefix("V")
+
+internal fun compareSemver(a: String, b: String): Int {
+    fun splitVersion(v: String): Pair<List<Int>, List<String>> {
+        val clean = normalizeVersion(v).substringBefore("+")
+        val dash = clean.indexOf('-')
+        val coreStr = if (dash >= 0) clean.substring(0, dash) else clean
+        val preStr = if (dash >= 0) clean.substring(dash + 1) else ""
+        val core = coreStr.split(".").map { it.toIntOrNull() ?: 0 }
+        val pre = if (preStr.isNotEmpty()) preStr.split(".") else emptyList()
+        return core to pre
+    }
+    val (pa, preA) = splitVersion(a)
+    val (pb, preB) = splitVersion(b)
+    val len = maxOf(pa.size, pb.size, 3)
+    for (i in 0 until len) {
+        val va = pa.getOrElse(i) { 0 }
+        val vb = pb.getOrElse(i) { 0 }
+        if (va > vb) return 1
+        if (va < vb) return -1
+    }
+    if (preA.isEmpty() && preB.isEmpty()) return 0
+    if (preA.isEmpty()) return 1
+    if (preB.isEmpty()) return -1
+    val preLen = maxOf(preA.size, preB.size)
+    for (i in 0 until preLen) {
+        val ia = preA.getOrNull(i) ?: return -1
+        val ib = preB.getOrNull(i) ?: return 1
+        if (ia == ib) continue
+        val na = ia.toIntOrNull()
+        val nb = ib.toIntOrNull()
+        return when {
+            na != null && nb != null -> na.compareTo(nb)
+            na != null -> -1
+            nb != null -> 1
+            else -> ia.compareTo(ib)
+        }
+    }
+    return 0
+}
+
 class AppUpdater {
     companion object {
         private const val GITHUB_REPO = BuildConfig.GITHUB_REPO
@@ -58,21 +135,6 @@ class AppUpdater {
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
-
-    private fun normalizeVersion(v: String): String = v.trim().removePrefix("v").removePrefix("V")
-
-    fun compareSemver(a: String, b: String): Int {
-        val pa = normalizeVersion(a).substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }
-        val pb = normalizeVersion(b).substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }
-        val len = maxOf(pa.size, pb.size, 3)
-        for (i in 0 until len) {
-            val va = pa.getOrElse(i) { 0 }
-            val vb = pb.getOrElse(i) { 0 }
-            if (va > vb) return 1
-            if (va < vb) return -1
-        }
-        return 0
-    }
 
     suspend fun checkForUpdates(): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
         runCatching {
@@ -117,6 +179,13 @@ class AppUpdater {
                     }
                 }
 
+                if (!sha256DigestPattern.matches(apkDigest)) {
+                    val markerDigest = uploadedAssetNames.mapNotNull { name ->
+                        val (code, checksum) = androidBuildMarker.matchEntire(name)?.destructured ?: return@mapNotNull null
+                        code.toIntOrNull()?.let { it to "sha256:$checksum" }
+                    }.maxByOrNull { it.first }?.second
+                    if (markerDigest != null) apkDigest = markerDigest
+                }
                 val cmp = compareSemver(latest, current)
                 val newerBuild = sameVersionAndroidBuild(
                     current, latest, BuildConfig.VERSION_CODE, apkDigest, uploadedAssetNames,
@@ -130,29 +199,50 @@ class AppUpdater {
                     releaseUrl = releaseUrl,
                     assetName = assetName,
                     latestBuildCode = newerBuild,
+                    apkDigest = apkDigest,
                 )
             }
         }
+    }
+
+    private val downloadClient = client.newBuilder().followRedirects(false).build()
+
+    private fun openApkDownload(downloadUrl: String): Response {
+        var url = downloadUrl.toHttpUrlOrNull()
+        repeat(6) { hop ->
+            val current = url?.takeIf { isOfficialApkUrl(it, redirected = hop > 0) }
+                ?: throw IOException(msgText(R.string.download_failed))
+            val request = Request.Builder()
+                .url(current)
+                .header("User-Agent", "XDesk-Android/${BuildConfig.VERSION_NAME}")
+                .build()
+            val response = downloadClient.newCall(request).execute()
+            if (!response.isRedirect) return response
+            url = response.use { it.header("Location")?.let(current::resolve) }
+        }
+        throw IOException(msgText(R.string.download_failed))
     }
 
     suspend fun downloadApk(
         context: Context,
         downloadUrl: String,
         version: String,
+        expectedDigest: String,
         onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            val expectedHex = sha256DigestPattern.matchEntire(expectedDigest.trim())
+                ?.groupValues?.get(1)?.lowercase()
+                ?: throw IllegalStateException(msgText(R.string.update_checksum_mismatch))
+
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-            dir.listFiles()?.forEach { runCatching { it.delete() } }
-
-            val target = File(dir, "XDesk-android-${normalizeVersion(version)}.apk")
-            val req = Request.Builder()
-                .url(downloadUrl)
-                .header("User-Agent", "XDesk-Android/${BuildConfig.VERSION_NAME}")
-                .get()
-                .build()
-
-            client.newCall(req).execute().use { resp ->
+            val target = File(dir, "XDesk-android-${normalizeVersion(version)}-$expectedHex.apk")
+            if (target.matchesApkSha256(expectedHex)) {
+                val size = target.length()
+                withContext(Dispatchers.Main) { onProgress(100, size, size) }
+                return@runCatching target
+            }
+            openApkDownload(downloadUrl).use { resp ->
                 if (!resp.isSuccessful) {
                     throw IllegalStateException(msgText(R.string.update_download_http, resp.code))
                 }
@@ -160,27 +250,40 @@ class AppUpdater {
                 val total = body.contentLength()
                 var downloaded = 0L
                 var lastEmitAt = 0L
+                val sha256 = MessageDigest.getInstance("SHA-256")
 
                 withContext(Dispatchers.Main) { onProgress(0, 0L, total) }
 
-                body.byteStream().use { input ->
-                    FileOutputStream(target).use { output ->
-                        val buf = ByteArray(16 * 1024)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            output.write(buf, 0, n)
-                            downloaded += n
-                            val now = System.currentTimeMillis()
-                            if (now - lastEmitAt >= 80L) {
-                                lastEmitAt = now
-                                val pct = if (total > 0) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else -1
-                                val dlSnap = downloaded
-                                withContext(Dispatchers.Main) { onProgress(pct, dlSnap, total) }
+                val partial = File.createTempFile("xdesk-update-", ".part", dir)
+                try {
+                    body.byteStream().use { input ->
+                        FileOutputStream(partial).use { output ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                sha256.update(buf, 0, n)
+                                output.write(buf, 0, n)
+                                downloaded += n
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmitAt >= 80L) {
+                                    lastEmitAt = now
+                                    val pct = if (total > 0) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else -1
+                                    val dlSnap = downloaded
+                                    withContext(Dispatchers.Main) { onProgress(pct, dlSnap, total) }
+                                }
                             }
+                            output.flush()
                         }
-                        output.flush()
                     }
+                    if (sha256.hexDigest() != expectedHex) {
+                        throw IllegalStateException(msgText(R.string.update_checksum_mismatch))
+                    }
+                    if (!partial.renameTo(target)) {
+                        throw IOException(msgText(R.string.download_failed))
+                    }
+                } finally {
+                    partial.delete()
                 }
                 val finalSize = target.length()
                 withContext(Dispatchers.Main) { onProgress(100, finalSize, if (total > 0) total else finalSize) }
@@ -190,6 +293,18 @@ class AppUpdater {
     }
 
     fun launchInstaller(context: Context, apkFile: File) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            val settingsIntent = Intent(
+                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                android.net.Uri.parse("package:${context.packageName}"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(settingsIntent)
+            return
+        }
         val uri = FileProvider.getUriForFile(
             context,
             "${BuildConfig.APPLICATION_ID}.fileprovider",

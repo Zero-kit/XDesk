@@ -96,22 +96,27 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
     <div className="settings-page">
       {/* Account Summary */}
       <Card className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex min-w-0 max-w-full flex-col gap-1 [overflow-wrap:anywhere]">
-          <div className="flex items-center gap-2">
-            <h2 className="min-w-0 text-[16px] font-semibold">{user.username}</h2>
-            {user.is_admin && (
-              <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] font-medium">
-                {tr("admin")}
-              </span>
-            )}
+        <div className="flex min-w-0 max-w-full items-center gap-3">
+          <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-full border border-light-border bg-light-surface-subtle font-semibold dark:border-dark-border dark:bg-dark-surface-subtle">
+            {Array.from(user.username.trim())[0]?.toLocaleUpperCase(locale())}
+          </span>
+          <div className="flex min-w-0 flex-col gap-1 [overflow-wrap:anywhere]">
+            <div className="flex items-center gap-2">
+              <h2 className="min-w-0 text-[16px] font-semibold">{user.username}</h2>
+              {user.is_admin && (
+                <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] font-medium">
+                  {tr("admin")}
+                </span>
+              )}
+            </div>
+            <p className="text-[12px] font-mono text-light-muted-text dark:text-dark-muted-text">
+              {tr("selfHostedServer")}{getServerBaseUrl()}
+              {serverVersion ? ` · v${serverVersion}` : ""}
+            </p>
           </div>
-          <p className="text-[12px] font-mono text-light-muted-text dark:text-dark-muted-text">
-            {tr("selfHostedServer")}{getServerBaseUrl()}
-            {serverVersion ? ` · v${serverVersion}` : ""}
-          </p>
         </div>
 
-        <Button variant="secondary" size="md" onClick={onLogout}>
+        <Button variant="secondary" size="md" onClick={onLogout} className="hover:bg-error-surface hover:text-error-text dark:hover:bg-hud-danger-bg dark:hover:text-hud-danger">
           <LogOut className="w-4 h-4" />
           {tr("signOut")}
         </Button>

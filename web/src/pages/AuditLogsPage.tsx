@@ -232,15 +232,30 @@ export function AuditLogsPage() {
         />
 
         <div className="flex min-w-0 w-full flex-wrap items-center gap-2 sm:w-auto justify-end">
-          <SegmentedControl
-            ariaLabel={tr("timeRange")}
+          <Select
+            className="h-8 w-28 text-xs"
+            aria-label={tr("timeRange")}
+            data-tip={tr("timeRange")}
             value={timeRange}
-            onChange={setTimeRange}
+            onValueChange={value => setTimeRange(value as TimeRange)}
             options={[
-              { value: "all", label: tr("all") },
+              { value: "all", label: tr("anyTime") },
               { value: "24h", label: "24h" },
               { value: "7d", label: tr("label7Days") },
               { value: "30d", label: tr("label30Days") },
+            ]}
+          />
+          <Select
+            className="h-8 w-40 min-w-0 max-w-full text-xs"
+            aria-label={tr("filterByDevice")}
+            data-tip={tr("filterByDevice")}
+            value={device}
+            onValueChange={setDevice}
+            options={[
+              { value: "", label: tr("allDevices") },
+              ...Array.from(
+                new Map(logs.filter((l) => l.device_id).map((l) => [l.device_id, l.device_name || l.device_id])),
+              ).map(([id, name]) => ({ value: id, label: name })),
             ]}
           />
           <div className="relative w-full sm:w-52">
@@ -267,18 +282,6 @@ export function AuditLogsPage() {
       <div className="rounded-lg bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border audit-list">
         <div className="rounded-t-lg px-4 py-2.5 bg-light-surface-subtle dark:bg-dark-surface-subtle border-b border-light-border dark:border-dark-border flex items-center justify-between text-[11px] font-medium text-light-muted-text dark:text-dark-muted-text">
           <span>{tr("loadedCount", logs.length)}</span>
-          <Select
-            className="h-7 max-w-[40%] px-2 py-0 text-[12px]"
-            aria-label={tr("filterByDevice")}
-            value={device}
-            onValueChange={setDevice}
-            options={[
-              { value: "", label: tr("allDevices") },
-              ...Array.from(
-                new Map(logs.filter((l) => l.device_id).map((l) => [l.device_id, l.device_name || l.device_id])),
-              ).map(([id, name]) => ({ value: id, label: name })),
-            ]}
-          />
           <span className="font-mono tabular-nums">{tr("totalCount", filtered.length)}</span>
         </div>
 

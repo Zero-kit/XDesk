@@ -286,7 +286,7 @@ export function AppShell({
                     type="button"
                     onClick={() => onTabChange(item.id)}
                     aria-current={active ? "page" : undefined}
-                    className={`flex items-center gap-2.5 px-2.5 py-2 rounded text-[13px] whitespace-nowrap shrink-0 active:scale-[0.98] transition-all duration-150 ${
+                    className={`flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13px] whitespace-nowrap shrink-0 active:scale-[0.98] transition-all duration-150 ${
                       active
                         ? "font-semibold bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
                         : "font-medium text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface"
@@ -309,7 +309,7 @@ export function AppShell({
           </div>
 
           {/* Bottom Compact Status Card */}
-          <div className="hidden md:flex rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border p-2.5 flex-col gap-1.5">
+          <div className="hidden md:flex rounded-lg bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border p-2.5 flex-col gap-1.5">
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between gap-1">
                 <span className="inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-light-on-surface-subtle dark:text-dark-on-surface-subtle">

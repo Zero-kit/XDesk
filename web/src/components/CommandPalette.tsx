@@ -99,13 +99,13 @@ export function CommandPalette({
             type="button"
             onClick={onClose}
             aria-label={tr("close")} data-tip={tr("close")} data-tip-kbd="Esc"
-            className="p-1 rounded hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text"
+            className="p-1 rounded-md hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="max-h-72 overflow-y-auto p-2 divide-y divide-light-border/50 dark:divide-dark-border/50">
+        <div className="max-h-72 overflow-y-auto p-2 space-y-0.5">
           {filteredDevices.length === 0 ? (
             <div className="py-8 text-center text-[13px] text-light-muted-text dark:text-dark-muted-text">
               {tr("noMatchingDevices")}
@@ -125,7 +125,7 @@ export function CommandPalette({
                     onClose();
                     onConnectDevice(d);
                   }}
-                  className={`w-full px-3 py-2.5 rounded flex items-center justify-between gap-3 text-left transition-colors disabled:opacity-50 ${
+                  className={`w-full px-3 py-2.5 rounded-md flex items-center justify-between gap-3 text-left transition-colors disabled:opacity-50 ${
                     isSelected
                       ? "bg-light-surface-subtle dark:bg-dark-surface-subtle"
                       : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
@@ -153,8 +153,18 @@ export function CommandPalette({
             })
           )}
         </div>
-        <div className="border-t border-light-border dark:border-dark-border px-4 py-2 text-xs text-light-muted-text dark:text-dark-muted-text">
-          {tr("paletteShortcuts", isApplePlatform() ? "⌥" : "Alt")}
+        <div className="flex flex-wrap gap-x-3 gap-y-1 border-t border-light-border dark:border-dark-border px-4 py-2 text-xs text-light-muted-text dark:text-dark-muted-text">
+          {[
+            ["↵", tr("connect")],
+            ["⇧ ↵", tr("files")],
+            [isApplePlatform() ? "⌥ ↵" : "Alt ↵", tr("terminal")],
+            ["Esc", tr("close")],
+          ].map(([shortcut, label]) => (
+            <span key={shortcut} className="inline-flex items-center gap-1.5">
+              <kbd className="rounded-md border border-light-border bg-light-surface-subtle px-1 font-mono text-[11px] dark:border-dark-border dark:bg-dark-surface-subtle">{shortcut}</kbd>
+              {label}
+            </span>
+          ))}
         </div>
       </div>
     </div>

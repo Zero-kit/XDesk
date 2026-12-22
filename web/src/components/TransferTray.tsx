@@ -7,13 +7,18 @@ import type { Transfers } from "../lib/transfers";
 export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: boolean }) {
   const [mini, setMini] = useState(false);
   const streamOverlay = useContext(StreamOverlayContext);
+  const floatingInStream = streamOverlay && !docked;
   if (!q.tasks.length) return null;
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   const tray = (
     <aside
       className={docked
         ? "shrink-0 border-t border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface p-2.5 text-xs"
-        : "fixed z-[100] bottom-4 right-4 w-80 max-w-[calc(100vw-2rem)] rounded-md border border-light-border dark:border-dark-border bg-light-surface/95 dark:bg-dark-surface/95 text-light-on-surface dark:text-dark-on-surface backdrop-blur-md shadow-lg p-2.5 text-xs cursor-auto"}
+        : `fixed z-[100] bottom-4 right-4 w-80 max-w-[calc(100vw-2rem)] rounded-md border backdrop-blur-md shadow-lg p-2.5 text-xs cursor-auto ${
+          floatingInStream
+            ? "border-white/10 bg-zinc-950/90 text-zinc-100"
+            : "border-light-border dark:border-dark-border bg-light-surface/95 dark:bg-dark-surface/95 text-light-on-surface dark:text-dark-on-surface"
+        }`}
       onClick={stop}
       onMouseDown={stop}
       onMouseUp={stop}
@@ -116,5 +121,5 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
       )}
     </aside>
   );
-  return streamOverlay && !docked ? <div className="contents dark">{tray}</div> : tray;
+  return floatingInStream ? <div className="contents dark">{tray}</div> : tray;
 }

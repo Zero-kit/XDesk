@@ -14,6 +14,8 @@ const fixture = await build({
     import { createRoot } from "react-dom/client";
     import { useState } from "react";
     import { LocalHostPage } from "./src/pages/LocalHostPage";
+    import { AuditLogsPage } from "./src/pages/AuditLogsPage";
+    import { CommandPalette } from "./src/components/CommandPalette";
     import { LoginPage } from "./src/pages/LoginPage";
     import { DeviceCard } from "./src/components/devices/DeviceCard";
     import { DEFAULT_HOST_CONFIG } from "./src/lib/prefs";
@@ -28,11 +30,16 @@ const fixture = await build({
       const [hostVisible, setHostVisible] = useState(true);
       const [draft, setDraft] = useState({});
       const [svcBusy, setSvcBusy] = useState(false);
+      const [palette, setPalette] = useState(false);
       window.showHostSettings = setHostVisible;
+      window.showPalette = () => setPalette(true);
       return <>
       <LoginPage mode="desktop" health={null} theme="system" onServerUrlChange={() => {}} />
       {hostVisible && <div className="settings-page"><LocalHostPage config={DEFAULT_HOST_CONFIG} hostRunning
         onChange={() => {}} draft={draft} setDraft={setDraft} svcBusy={svcBusy} setSvcBusy={setSvcBusy} /></div>}
+      <div id="audit"><AuditLogsPage /></div>
+      <CommandPalette open={palette} onClose={() => setPalette(false)} devices={[]}
+        mode="desktop" onOpenTool={() => {}} onConnectDevice={() => {}} />
       <DeviceCard device={{ id: "1", name: "Remote", os: "darwin", codecs: "h264", online: true, allow_remote_control: true }}
         mode="desktop" onRegisterEl={() => {}} />
       </>;
@@ -47,10 +54,47 @@ try {
       hasTouch, reducedMotion: "reduce", userAgent: "Windows NT 10.0", viewport: { width: 1100, height: 800 },
     });
     page.setDefaultTimeout(3000);
-    await page.route("**/*", route => route.fulfill({ contentType: "text/html", body:
-      `<!doctype html><html lang="en"><style>${css}</style><body><div id="root"></div></body></html>` }));
+    await page.route("**/*", route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === "/api/audit-logs") {
+        return route.fulfill({ json: { logs: [
+          { id: 1, created_at: Math.floor(Date.now() / 1000), device_id: "host-a", device_name: "Alpha Device",
+            source_device: "", action: "session.start", remote_ip: "", detail: "Alpha event" },
+          { id: 2, created_at: 1, device_id: "host-b", device_name: "Beta Device",
+            source_device: "", action: "session.start", remote_ip: "", detail: "Beta event" },
+        ] } });
+      }
+      return route.fulfill({ contentType: "text/html", body:
+        `<!doctype html><html lang="en"><style>${css}</style><body><div id="root"></div></body></html>` });
+    });
     await page.goto("http://localhost/");
     await page.addScriptTag({ content: fixture.outputFiles[0].text });
+    const password = page.getByLabel("Password", { exact: true });
+    const show = page.getByRole("button", { name: "Show password" });
+    await password.fill("fixture-secret");
+    await show.click();
+    assert.equal(await password.getAttribute("type"), "text");
+    await page.getByRole("button", { name: "Hide password" }).click();
+    assert.equal(await password.getAttribute("type"), "password");
+    assert.equal(await password.inputValue(), "fixture-secret");
+    assert.equal(await show.getAttribute("type"), "button");
+    await page.evaluate(() => window.showPalette());
+    const shortcuts = page.locator("kbd");
+    await shortcuts.first().waitFor();
+    assert.deepEqual(await shortcuts.allTextContents(), ["↵", "⇧ ↵", "Alt ↵", "Esc"]);
+    await page.keyboard.press("Escape");
+    await shortcuts.first().waitFor({ state: "detached" });
+    const audit = page.locator("#audit");
+    const timeRange = audit.getByRole("combobox", { name: "Time range" });
+    const deviceFilter = audit.getByRole("combobox", { name: "Filter by device" });
+    assert.equal(await audit.locator(".audit-list [role=combobox]").count(), 0);
+    await audit.locator('span[data-tip="Beta event"]').waitFor();
+    await deviceFilter.click();
+    await page.getByRole("option", { name: "Beta Device" }).click();
+    await audit.locator('span[data-tip="Alpha event"]').waitFor({ state: "detached" });
+    await timeRange.click();
+    await page.getByRole("option", { name: "24h" }).click();
+    await audit.locator('span[data-tip="Beta event"]').waitFor({ state: "detached" });
     const edit = page.getByRole("button", { name: "Custom server address" });
     const address = page.locator("input[type=url]");
     await edit.click();

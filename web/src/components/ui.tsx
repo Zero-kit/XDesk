@@ -1,8 +1,18 @@
 import { tr } from "../i18n/index.ts";
 import React from "react";
-import { twMerge as cn } from "tailwind-merge";
-import { Minus, Square, X } from "lucide-react";
+import { clsx, type ClassValue } from "clsx";
+import { twMerge } from "tailwind-merge";
+import { cva } from "class-variance-authority";
+import * as SelectPrimitive from "@radix-ui/react-select";
+import * as SwitchPrimitive from "@radix-ui/react-switch";
+import * as CheckboxPrimitive from "@radix-ui/react-checkbox";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
+import { Check, ChevronDown, Minus, Square, X } from "lucide-react";
 import { invokeTauri, localPlatform, isTauriRuntime } from "../lib/platform";
+
+export function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs));
+}
 
 export function Card({
   children,
@@ -25,8 +35,135 @@ export function Card({
 
 const fieldClass = "h-9 min-w-0 rounded-md border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface px-3 py-1.5 text-[13px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text dark:placeholder:text-dark-muted-text transition-colors hover:border-light-border-strong dark:hover:border-dark-border-strong focus:outline-none disabled:cursor-not-allowed disabled:opacity-50";
 
-export function Select({ className = "", ...props }: React.SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select className={cn(fieldClass, className)} {...props} />;
+export const StreamOverlayContext = React.createContext(false);
+
+function useFullscreenContainer() {
+  const [container, setContainer] = React.useState<HTMLElement | undefined>();
+  React.useEffect(() => {
+    const update = () => setContainer(document.fullscreenElement instanceof HTMLElement ? document.fullscreenElement : undefined);
+    update();
+    document.addEventListener("fullscreenchange", update);
+    return () => document.removeEventListener("fullscreenchange", update);
+  }, []);
+  return container;
+}
+
+const EMPTY_SELECT_VALUE = "__xdesk_empty__";
+
+export interface SelectOption {
+  value: string;
+  label: string;
+}
+
+export function Select({
+  value,
+  onValueChange,
+  options,
+  className = "",
+  disabled,
+  placeholder,
+  "aria-label": ariaLabel,
+  "data-tip": dataTip,
+}: {
+  value: string;
+  onValueChange: (value: string) => void;
+  options: SelectOption[];
+  className?: string;
+  disabled?: boolean;
+  placeholder?: string;
+  "aria-label"?: string;
+  "data-tip"?: string;
+}) {
+  const container = useFullscreenContainer();
+  const streamOverlay = React.useContext(StreamOverlayContext);
+  const mappedValue = value === "" ? EMPTY_SELECT_VALUE : value;
+  return (
+    <SelectPrimitive.Root
+      value={mappedValue}
+      onValueChange={(next) => onValueChange(next === EMPTY_SELECT_VALUE ? "" : next)}
+      disabled={disabled}
+    >
+      <SelectPrimitive.Trigger
+        aria-label={ariaLabel}
+        data-tip={dataTip}
+        className={cn(
+          fieldClass,
+          "inline-flex items-center justify-between gap-2 overflow-hidden whitespace-nowrap [&>span]:truncate",
+          className,
+        )}
+      >
+        <SelectPrimitive.Value placeholder={placeholder} />
+        <SelectPrimitive.Icon asChild>
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
+        </SelectPrimitive.Icon>
+      </SelectPrimitive.Trigger>
+      <SelectPrimitive.Portal container={container}>
+        <div
+          className={streamOverlay ? "dark" : undefined}
+          data-stream-local-input
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          onTouchMove={(e) => e.stopPropagation()}
+          onTouchEnd={(e) => e.stopPropagation()}
+          onTouchCancel={(e) => e.stopPropagation()}
+        >
+        <SelectPrimitive.Content
+          position="popper"
+          sideOffset={4}
+          className="z-[120] max-h-60 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-md border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-md animate-modal-enter"
+        >
+          <SelectPrimitive.Viewport className="p-1">
+            {options.map((opt) => (
+              <SelectPrimitive.Item
+                key={opt.value === "" ? EMPTY_SELECT_VALUE : opt.value}
+                value={opt.value === "" ? EMPTY_SELECT_VALUE : opt.value}
+                className="relative flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-[12px] outline-none data-[highlighted]:bg-light-surface-subtle dark:data-[highlighted]:bg-dark-surface-subtle data-[disabled]:pointer-events-none data-[disabled]:opacity-50"
+              >
+                <SelectPrimitive.ItemText>{opt.label}</SelectPrimitive.ItemText>
+                <SelectPrimitive.ItemIndicator>
+                  <Check className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                </SelectPrimitive.ItemIndicator>
+              </SelectPrimitive.Item>
+            ))}
+          </SelectPrimitive.Viewport>
+        </SelectPrimitive.Content>
+        </div>
+      </SelectPrimitive.Portal>
+    </SelectPrimitive.Root>
+  );
+}
+
+export function Checkbox({
+  checked,
+  disabled,
+  onCheckedChange,
+  className = "",
+  "aria-label": ariaLabel,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  onCheckedChange: (checked: boolean) => void;
+  className?: string;
+  "aria-label"?: string;
+}) {
+  return (
+    <CheckboxPrimitive.Root
+      checked={checked}
+      disabled={disabled}
+      aria-label={ariaLabel}
+      onCheckedChange={(next) => onCheckedChange(next === true)}
+      className={cn(
+        "peer inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-light-border-strong dark:border-dark-border-strong bg-light-surface dark:bg-dark-surface text-light-on-primary dark:text-dark-on-primary transition-colors data-[state=checked]:border-light-primary data-[state=checked]:bg-light-primary dark:data-[state=checked]:border-dark-primary dark:data-[state=checked]:bg-dark-primary disabled:cursor-not-allowed disabled:opacity-50",
+        className,
+      )}
+    >
+      <CheckboxPrimitive.Indicator className="flex items-center justify-center text-current">
+        <Check className="h-3 w-3 stroke-[2.5]" />
+      </CheckboxPrimitive.Indicator>
+    </CheckboxPrimitive.Root>
+  );
 }
 
 export const Input = React.forwardRef<
@@ -160,26 +297,16 @@ export function Switch({
   label?: string;
 }) {
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
+    <SwitchPrimitive.Root
+      checked={checked}
       aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 ${
-        checked
-          ? "bg-light-primary dark:bg-dark-primary"
-          : "bg-light-border-strong dark:bg-dark-border-strong"
-      }`}
+      onCheckedChange={onChange}
+      className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-150 bg-light-border-strong dark:bg-dark-border-strong data-[state=checked]:bg-light-primary dark:data-[state=checked]:bg-dark-primary"
     >
-      <span
-        className={`pointer-events-none inline-block h-4 w-4 rounded-full shadow-sm transition-transform duration-150 ${
-          checked
-            ? "translate-x-4 bg-light-on-primary dark:bg-dark-on-primary"
-            : "translate-x-0 bg-light-surface dark:bg-dark-muted-text"
-        }`}
+      <SwitchPrimitive.Thumb
+        className="pointer-events-none inline-block h-4 w-4 rounded-full shadow-sm transition-transform duration-150 translate-x-0 bg-light-surface dark:bg-dark-muted-text data-[state=checked]:translate-x-4 data-[state=checked]:bg-light-on-primary dark:data-[state=checked]:bg-dark-on-primary"
       />
-    </button>
+    </SwitchPrimitive.Root>
   );
 }
 
@@ -192,6 +319,8 @@ interface SegmentOption<T extends string | number> {
   mono?: boolean;
   disabled?: boolean;
 }
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect;
 
 export function SegmentedControl<T extends string | number>({
   value,
@@ -207,7 +336,7 @@ export function SegmentedControl<T extends string | number>({
   scrollable?: boolean;
 }) {
   const track = React.useRef<HTMLDivElement>(null);
-  React.useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!scrollable) return;
     track.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [scrollable, value]);
@@ -310,41 +439,52 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   size?: ButtonSize;
 }
 
-const BUTTON_VARIANT_CLASS: Record<ButtonVariant, string> = {
-  primary:
-    "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary border border-transparent hover:opacity-90 shadow-sm",
-  secondary:
-    "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface border border-light-border dark:border-dark-border hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle",
-  ghost:
-    "bg-transparent text-light-muted-text dark:text-dark-muted-text border border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface",
-  danger:
-    "bg-error-surface dark:bg-hud-danger-bg text-error-text dark:text-hud-danger border border-error-border dark:border-hud-danger/30 hover:opacity-90",
-};
+const buttonVariants = cva(
+  "ui-button inline-flex shrink-0 whitespace-nowrap items-center justify-center font-medium transition-all duration-150 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100",
+  {
+    variants: {
+      variant: {
+        primary:
+          "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary border border-transparent hover:opacity-90 shadow-sm",
+        secondary:
+          "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface border border-light-border dark:border-dark-border hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle",
+        ghost:
+          "bg-transparent text-light-muted-text dark:text-dark-muted-text border border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface",
+        danger:
+          "bg-error-surface dark:bg-hud-danger-bg text-error-text dark:text-hud-danger border border-error-border dark:border-hud-danger/30 hover:opacity-90",
+      },
+      size: {
+        xs: "h-7 px-2 rounded-sm text-[11px] gap-1",
+        sm: "h-8 px-3 rounded-md text-[12px] gap-1.5",
+        md: "h-9 px-4 rounded-md text-[13px] gap-1.5",
+      },
+    },
+    defaultVariants: {
+      variant: "secondary",
+      size: "sm",
+    },
+  },
+);
 
-const BUTTON_SIZE_CLASS: Record<ButtonSize, string> = {
-  xs: "h-7 px-2 rounded-sm text-[11px] gap-1",
-  sm: "h-8 px-3 rounded-md text-[12px] gap-1.5",
-  md: "h-9 px-4 rounded-md text-[13px] gap-1.5",
-};
-
-export function Button({
-  variant = "secondary",
-  size = "sm",
-  type = "button",
-  className = "",
-  ...props
-}: ButtonProps) {
+export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function Button(
+  {
+    variant = "secondary",
+    size = "sm",
+    type = "button",
+    className = "",
+    ...props
+  },
+  ref,
+) {
   return (
     <button
+      ref={ref}
       type={type}
-      className={cn(
-        "ui-button inline-flex shrink-0 whitespace-nowrap items-center justify-center font-medium transition-all duration-150 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100",
-        BUTTON_VARIANT_CLASS[variant], BUTTON_SIZE_CLASS[size], className,
-      )}
+      className={cn(buttonVariants({ variant, size }), className)}
       {...props}
     />
   );
-}
+});
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -369,74 +509,73 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const container = useFullscreenContainer();
+  const streamOverlay = React.useContext(StreamOverlayContext);
   const [ready, setReady] = React.useState(false);
-  const dialogRef = React.useRef<HTMLDivElement>(null);
-  React.useEffect(() => {
-    if (!open || !confirmOnEnter) return;
-    const previous = document.activeElement;
-    dialogRef.current?.querySelector("button")?.focus();
-    return () => { if (previous instanceof HTMLElement) previous.focus(); };
-  }, [open, confirmOnEnter]);
   React.useEffect(() => {
     if (!open || !danger) return;
     const timer = window.setTimeout(() => setReady(true), 350);
     return () => { window.clearTimeout(timer); setReady(false); };
   }, [open, danger, title]);
-  React.useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" || (confirmOnEnter && e.key === "Enter")) {
-        if (confirmOnEnter) {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-        }
-        if (e.key === "Escape") onCancel();
-        else if ((!danger || ready) && !e.repeat) onConfirm();
-      }
-    };
-    window.addEventListener("keydown", onKey, confirmOnEnter);
-    return () => window.removeEventListener("keydown", onKey, confirmOnEnter);
-  }, [open, onCancel, onConfirm, confirmOnEnter, danger, ready]);
 
-  if (!open) return null;
+  const stopBubble = (e: React.SyntheticEvent) => e.stopPropagation();
+
   return (
-    <div
-      className="fixed inset-0 z-50 pointer-events-auto bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 cursor-default animate-backdrop-enter"
-      onClick={(e) => {
-        e.stopPropagation();
-        onCancel();
-      }}
-      onMouseDown={(e) => e.stopPropagation()}
-      onMouseUp={(e) => e.stopPropagation()}
-    >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        onKeyDown={confirmOnEnter ? e => e.stopPropagation() : undefined}
-        className="w-full max-w-sm bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg shadow-xl p-6 flex flex-col gap-4 animate-modal-enter"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex flex-col gap-1.5">
-          <h3 className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface">
-            {title}
-          </h3>
-          {description && (
-            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text leading-relaxed">
-              {description}
-            </p>
-          )}
+    <DialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
+      <DialogPrimitive.Portal container={container}>
+        <div className={streamOverlay ? "dark" : undefined} data-stream-local-input>
+        <DialogPrimitive.Overlay
+          onClick={stopBubble}
+          onMouseDown={stopBubble}
+          onMouseUp={stopBubble}
+          onWheel={stopBubble}
+          onTouchStart={stopBubble}
+          onTouchMove={stopBubble}
+          onTouchEnd={stopBubble}
+          onTouchCancel={stopBubble}
+          className="fixed inset-0 z-50 pointer-events-auto bg-black/50 backdrop-blur-sm animate-backdrop-enter"
+        />
+        <DialogPrimitive.Content
+          onClick={stopBubble}
+          onMouseDown={stopBubble}
+          onMouseUp={stopBubble}
+          onWheel={stopBubble}
+          onTouchStart={stopBubble}
+          onTouchMove={stopBubble}
+          onTouchEnd={stopBubble}
+          onTouchCancel={stopBubble}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (confirmOnEnter && !(e.target instanceof HTMLElement && e.target.closest("button")) && e.key === "Enter" && !e.repeat && (!danger || ready)) {
+              e.preventDefault();
+              onConfirm();
+            }
+          }}
+          className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-sm [translate:-50%_-50%] pointer-events-auto bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg shadow-xl p-6 flex flex-col gap-4 cursor-default animate-modal-enter focus:outline-none"
+        >
+          <div className="flex flex-col gap-1.5">
+            <DialogPrimitive.Title className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+              {title}
+            </DialogPrimitive.Title>
+            {description ? (
+              <DialogPrimitive.Description className="text-[13px] text-light-muted-text dark:text-dark-muted-text leading-relaxed">
+                {description}
+              </DialogPrimitive.Description>
+            ) : (
+              <DialogPrimitive.Description className="sr-only">{title}</DialogPrimitive.Description>
+            )}
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="secondary" size="sm" onClick={onCancel}>
+              {cancelLabel}
+            </Button>
+            <Button variant={danger ? "danger" : "primary"} size="sm" disabled={danger && !ready} onClick={onConfirm}>
+              {confirmLabel}
+            </Button>
+          </div>
+        </DialogPrimitive.Content>
         </div>
-        <div className="flex items-center justify-end gap-2">
-          <Button variant="secondary" size="sm" onClick={onCancel}>
-            {cancelLabel}
-          </Button>
-          <Button variant={danger ? "danger" : "primary"} size="sm" disabled={danger && !ready} onClick={onConfirm}>
-            {confirmLabel}
-          </Button>
-        </div>
-      </div>
-    </div>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   );
 }

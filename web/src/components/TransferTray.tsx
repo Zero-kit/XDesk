@@ -1,14 +1,15 @@
 import { tr } from "../i18n/index.ts";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { ChevronDown, X } from "lucide-react";
-import { Button, Select } from "./ui";
+import { Button, Select, StreamOverlayContext } from "./ui";
 import type { Transfers } from "../lib/transfers";
 
 export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: boolean }) {
   const [mini, setMini] = useState(false);
+  const streamOverlay = useContext(StreamOverlayContext);
   if (!q.tasks.length) return null;
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
-  return (
+  const tray = (
     <aside
       className={docked
         ? "shrink-0 border-t border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface p-2.5 text-xs"
@@ -31,17 +32,15 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
           aria-label={tr("transferSpeedLimit")}
           data-tip={tr("transferLimitHelp")}
           className="!h-7 !px-1.5 !py-0 !text-xs"
-          value={q.limit}
-          onChange={(e) => {
-            q.setRate(Number(e.target.value));
+          value={String(q.limit)}
+          onValueChange={(next) => {
+            q.setRate(Number(next));
           }}
-        >
-          {[0, 0.25, 0.5, 1, 2, 5, 10].map((n) => (
-            <option key={n} value={n}>
-              {n ? n + " MB/s" : tr("autoLimit")}
-            </option>
-          ))}
-        </Select>
+          options={[0, 0.25, 0.5, 1, 2, 5, 10].map((n) => ({
+            value: String(n),
+            label: n ? n + " MB/s" : tr("autoLimit"),
+          }))}
+        />
         <Button
           size="xs"
           variant="secondary"
@@ -117,4 +116,5 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
       )}
     </aside>
   );
+  return streamOverlay && !docked ? <div className="contents dark">{tray}</div> : tray;
 }

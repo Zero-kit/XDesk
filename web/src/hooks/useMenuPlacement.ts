@@ -1,11 +1,14 @@
-import { useLayoutEffect, type RefObject } from "react";
+import { useEffect, useLayoutEffect, type RefObject } from "react";
 import { menuPlacement } from "../lib/menuPlacement";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
 export function useMenuPlacement(
   open: boolean,
   anchor: RefObject<HTMLElement>,
   menu: RefObject<HTMLElement>,
 ) {
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const button = anchor.current,
       panel = menu.current;
     if (!open || !button || !panel) return;

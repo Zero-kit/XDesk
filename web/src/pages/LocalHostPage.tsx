@@ -2,7 +2,7 @@ import { tr } from "../i18n/index.ts";
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { ClipboardCopy, FolderOpen } from "lucide-react";
 import { MacLocalSignStatus, MacPermissions, MacPermissionsCard } from "../components/host/MacPermissionsCard";
-import { ConfirmDialog, Button, Card, Input, Select, SegmentedControl, SettingRow, Switch } from "../components/ui";
+import { ConfirmDialog, Button, Card, Checkbox, Input, Select, SegmentedControl, SettingRow, Switch } from "../components/ui";
 import { getDesktopInfo, getServerBaseUrl, localPlatform, invokeTauri, invokeTauriStrict } from "../lib/platform";
 import { DEFAULT_HOST_CONFIG, LocalHostConfig } from "../lib/prefs";
 import { APP_VERSION } from "../lib/product";
@@ -665,15 +665,16 @@ function LauncherSettings({
         <Select
           aria-label={tr("itemType")}
           value={kind}
-          onChange={(e) => {
-            setKind(e.target.value === "steam" ? "steam" : "app");
+          onValueChange={(next) => {
+            setKind(next === "steam" ? "steam" : "app");
             setTarget("");
             setIcon("");
           }}
-        >
-          <option value="app">{tr("app")}</option>
-          <option value="steam">{tr("steamGame")}</option>
-        </Select>
+          options={[
+            { value: "app", label: tr("app") },
+            { value: "steam", label: tr("steamGame") },
+          ]}
+        />
         <Input
           className="flex-1 basis-32"
           placeholder={tr("displayName")}
@@ -716,13 +717,11 @@ function LauncherSettings({
           <div className="max-h-48 space-y-0.5 overflow-y-auto rounded-md border border-light-border dark:border-dark-border p-1">
             {games.map((g) => (
               <label key={g.target} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-[13px] hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle has-[:disabled]:cursor-default has-[:disabled]:opacity-50">
-                <input
-                  type="checkbox"
-                  className="h-4 w-4 shrink-0 accent-zinc-800 dark:accent-zinc-200"
+                <Checkbox
                   checked={selected.includes(g.target)}
                   disabled={items.some((t) => t.kind === "steam" && t.target === g.target)}
-                  onChange={(e) =>
-                    setSelected(e.target.checked ? [...selected, g.target] : selected.filter((id) => id !== g.target))
+                  onCheckedChange={(checked) =>
+                    setSelected(checked ? [...selected, g.target] : selected.filter((id) => id !== g.target))
                   }
                 />
                 <span className="min-w-0 truncate" data-tip={g.name} data-tip-truncate>{g.name}</span>

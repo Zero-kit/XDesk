@@ -112,7 +112,7 @@ export function App() {
     };
   }, [mode, isSubWindow, user, hostConfig.allow_remote_control]);
 
-  const [activeStreamDevice, setActiveStreamDevice] = useState<Pick<Device, "id" | "name" | "os"> | null>(null);
+  const [activeStreamDevice, setActiveStreamDevice] = useState<(Pick<Device, "id" | "name" | "os"> & { viewOnly?: boolean }) | null>(null);
   const [activeToolTarget, setActiveToolTarget] = useState<{ device: Pick<Device, "id" | "name" | "os">; tool: HeadlessMode; returnToStream?: boolean } | null>(null);
   useEffect(() => {
     if (mode !== "desktop" || isSubWindow) return;
@@ -346,14 +346,15 @@ export function App() {
     return () => window.removeEventListener("xdesk:unauthorized", onUnauthorized);
   }, []);
 
-  const handleConnectDevice = (d: Pick<Device, "id" | "name" | "os">) => {
+  const handleConnectDevice = (d: Pick<Device, "id" | "name" | "os">, viewOnly = false) => {
     updateDevicePreference(d.id, { connectedAt: Date.now() });
-    const openStream = () => openDisplayWindow(mode, d, {}).catch(() => setActiveStreamDevice(d));
+    const openStream = () => openDisplayWindow(mode, d, { viewOnly }).catch(() => setActiveStreamDevice({ ...d, viewOnly }));
     if (mode === "desktop") {
       const cmdCtrlSwap = shouldSwapCmdCtrl(prefs.cmdCtrlSwap, isApplePlatform(), d.os);
       void invokeTauri<boolean>("open_native_viewer", {
         deviceId: d.id,
         deviceName: d.name,
+        viewOnly,
         token: getStoredToken(),
         serverUrl: getServerBaseUrl(),
         quality: prefs.quality,
@@ -452,6 +453,7 @@ export function App() {
         <StreamPage
           mode={mode}
           device={streamTarget}
+          initialViewOnly={activeStreamDevice?.viewOnly}
           iceServers={iceServers}
           prefs={prefs}
           onPrefsChange={handlePrefsChange}

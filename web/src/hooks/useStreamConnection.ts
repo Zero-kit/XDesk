@@ -1,7 +1,7 @@
 import { serverMessage } from "../i18n/errors.ts";
 import { type MessageKey, tr } from "../i18n/index.ts";
 import { MutableRefObject, useEffect, useRef } from "react";
-import { SignalingEnvelope, SignalingSocket } from "../lib/api";
+import { PROTOCOL_VERSION, SignalingEnvelope, SignalingSocket } from "../lib/api";
 import { ControllerPreferences } from "../lib/prefs";
 import { StreamRetry } from "../lib/streamRetry";
 import { VideoWatch } from "../lib/videoWatch";
@@ -189,6 +189,8 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
 
     const pc = new RTCPeerConnection({
       iceServers: p.iceServers,
+      bundlePolicy: "max-bundle",
+      rtcpMuxPolicy: "require",
       ...(p.transportPrefRef.current === "turn" ? { iceTransportPolicy: "relay" as const } : {}),
     });
     if (!probe) p.pcRef.current = pc;
@@ -420,6 +422,19 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       if (!active() && msg.type !== "rtc.error") return;
       try {
         if (msg.type === "ws.ready") {
+          if (msg.protocol_version !== undefined && msg.protocol_version !== PROTOCOL_VERSION) {
+            if (!promoted) { abandonProbe(); return; }
+            abandoned = true;
+            clearP2PFallbackTimer();
+            p.watchRef.current.failed = true;
+            p.retryRef.current.cancel();
+            p.socketRef.current = null;
+            sock.close();
+            pc.close();
+            p.setConnError(`${tr("requestFailed")} (protocol v${msg.protocol_version} != v${PROTOCOL_VERSION})`);
+            p.setConnState("error");
+            return;
+          }
           signalingReady = true;
           if (!probe && (p.transportPrefRef.current === "ws-relay" ||
               (p.transportPrefRef.current === "auto" && relayFirst.current && typeof VideoDecoder !== "undefined" &&

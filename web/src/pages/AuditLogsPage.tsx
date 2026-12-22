@@ -20,7 +20,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { AuditLog, listAuditLogs } from "../lib/api";
-import { Button, Input, Select } from "../components/ui";
+import { Button, Input, SegmentedControl, Select } from "../components/ui";
 
 type AuditFilter = "all" | "session" | "device" | "auth";
 type TimeRange = "all" | "24h" | "7d" | "30d";
@@ -219,65 +219,30 @@ export function AuditLogsPage() {
     <div className="flex flex-col gap-5">
       {/* Filter & Search Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          role="group"
-          aria-label={tr("filterByEventType")}
-          className="grid w-full grid-cols-2 sm:inline-flex sm:w-auto items-stretch p-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border"
-        >
-          {(
-            [
-              { id: "all", label: tr("all") },
-              { id: "session", label: tr("remoteConnection") },
-              { id: "device", label: tr("deviceManagement") },
-              { id: "auth", label: tr("accountSecurityLabel") },
-            ] as const
-          ).map((tab) => {
-            const active = filter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setFilter(tab.id)}
-                className={`px-1.5 sm:px-3 py-1 rounded-sm text-[12px] font-medium transition-colors ${
-                  active
-                    ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm"
-                    : "text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
+        <SegmentedControl
+          ariaLabel={tr("filterByEventType")}
+          value={filter}
+          onChange={setFilter}
+          options={[
+            { value: "all", label: tr("all") },
+            { value: "session", label: tr("remoteConnection") },
+            { value: "device", label: tr("deviceManagement") },
+            { value: "auth", label: tr("accountSecurityLabel") },
+          ]}
+        />
 
         <div className="flex min-w-0 w-full flex-wrap items-center gap-2 sm:w-auto justify-end">
-          <div
-            role="group"
-            aria-label={tr("timeRange")}
-            className="inline-flex items-center p-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border"
-          >
-            {(
-              [
-                { id: "all", label: tr("all") },
-                { id: "24h", label: "24h" },
-                { id: "7d", label: tr("label7Days") },
-                { id: "30d", label: tr("label30Days") },
-              ] as const
-            ).map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                onClick={() => setTimeRange(r.id)}
-                className={`px-2 py-1 rounded-sm text-[11px] font-medium transition-colors ${
-                  timeRange === r.id
-                    ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm"
-                    : "text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
-                }`}
-              >
-                {r.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            ariaLabel={tr("timeRange")}
+            value={timeRange}
+            onChange={setTimeRange}
+            options={[
+              { value: "all", label: tr("all") },
+              { value: "24h", label: "24h" },
+              { value: "7d", label: tr("label7Days") },
+              { value: "30d", label: tr("label30Days") },
+            ]}
+          />
           <div className="relative w-full sm:w-52">
             <Search className="w-3.5 h-3.5 text-light-muted-text dark:text-dark-muted-text absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <Input
@@ -306,17 +271,14 @@ export function AuditLogsPage() {
             className="h-7 max-w-[40%] px-2 py-0 text-[12px]"
             aria-label={tr("filterByDevice")}
             value={device}
-            onChange={(e) => setDevice(e.target.value)}
-          >
-            <option value="">{tr("allDevices")}</option>
-            {Array.from(
-              new Map(logs.filter((l) => l.device_id).map((l) => [l.device_id, l.device_name || l.device_id])),
-            ).map(([id, name]) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </Select>
+            onValueChange={setDevice}
+            options={[
+              { value: "", label: tr("allDevices") },
+              ...Array.from(
+                new Map(logs.filter((l) => l.device_id).map((l) => [l.device_id, l.device_name || l.device_id])),
+              ).map(([id, name]) => ({ value: id, label: name })),
+            ]}
+          />
           <span className="font-mono tabular-nums">{tr("totalCount", filtered.length)}</span>
         </div>
 
@@ -365,17 +327,17 @@ export function AuditLogsPage() {
                       {meta.label}
                     </span>
                   </span>
-                  <div className="flex items-center gap-1.5 font-medium">
+                  <div className="flex items-start gap-1.5 font-medium">
                     {item.source_device && (
-                      <span className="truncate" data-tip={item.source_device} data-tip-truncate>
+                      <span className="min-w-0 break-words">
                         {item.source_device}
                       </span>
                     )}
                     {item.source_device && item.device_name && (
-                      <ArrowRight className="w-3.5 h-3.5 text-light-muted-text dark:text-dark-muted-text shrink-0" />
+                      <ArrowRight aria-hidden="true" className="mt-0.5 w-3.5 h-3.5 text-light-muted-text dark:text-dark-muted-text shrink-0" />
                     )}
                     {item.device_name && (
-                      <span className="truncate" data-tip={item.device_name} data-tip-truncate>
+                      <span className="min-w-0 break-words">
                         {item.device_name}
                       </span>
                     )}

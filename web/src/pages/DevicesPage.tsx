@@ -17,7 +17,7 @@ interface DevicesPageProps {
   localDeviceId: string;
   serverVersion?: string;
   onRefresh: () => Promise<void>;
-  onConnect: (device: Device) => void;
+  onConnect: (device: Device, viewOnly?: boolean) => void;
   onOpenTool: (device: Device, tool: HeadlessMode) => void;
 }
 
@@ -33,7 +33,7 @@ export function DevicesPage({
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmCmd, setConfirmCmd] = useState<{ id: string; action: "reboot" | "shutdown" } | null>(null);
-  const [commandStatus, setCommandStatus] = useState<Record<string, string>>({});
+  const [commandStatus, setCommandStatus] = useState<Record<string, { text: string; error?: boolean }>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
   const [wakingId, setWakingId] = useState<string | null>(null);
@@ -113,6 +113,18 @@ export function DevicesPage({
     };
   }, [menuOpenId]);
 
+  const showDeviceStatus = (id: string, text: string, error = false) => {
+    setCommandStatus((prev) => ({ ...prev, [id]: { text, error } }));
+    window.setTimeout(() => {
+      setCommandStatus((prev) => {
+        if (prev[id]?.text !== text) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }, 4000);
+  };
+
   const handleRenameSubmit = async (id: string) => {
     if (!renameText.trim()) {
       setRenamingId(null);
@@ -122,8 +134,9 @@ export function DevicesPage({
       await updateDevice(id, { name: renameText.trim() });
       setRenamingId(null);
       await onRefresh();
-    } catch {
+    } catch (err) {
       setRenamingId(null);
+      showDeviceStatus(id, err instanceof ApiError ? err.message : tr("commandFailed"), true);
     }
   };
 
@@ -132,8 +145,9 @@ export function DevicesPage({
       await updateDevice(id, { group_name: metaGroup.trim(), notes: metaNotes.trim() });
       setEditingMetaId(null);
       await onRefresh();
-    } catch {
+    } catch (err) {
       setEditingMetaId(null);
+      showDeviceStatus(id, err instanceof ApiError ? err.message : tr("commandFailed"), true);
     }
   };
 
@@ -144,8 +158,8 @@ export function DevicesPage({
     try {
       await deleteDevice(id);
       await onRefresh();
-    } catch {
-      // ignore
+    } catch (err) {
+      showDeviceStatus(id, err instanceof ApiError ? err.message : tr("commandFailed"), true);
     }
   };
 
@@ -160,18 +174,10 @@ export function DevicesPage({
     };
     try {
       await sendDeviceCommand(id, action);
-      setCommandStatus((prev) => ({ ...prev, [id]: labelMap[action] }));
+      showDeviceStatus(id, labelMap[action]);
     } catch (err) {
       const message = err instanceof ApiError ? err.message : tr("commandFailed");
-      setCommandStatus((prev) => ({ ...prev, [id]: message }));
-    } finally {
-      window.setTimeout(() => {
-        setCommandStatus((prev) => {
-          const next = { ...prev };
-          delete next[id];
-          return next;
-        });
-      }, 4000);
+      showDeviceStatus(id, message, true);
     }
   };
 

@@ -2,10 +2,11 @@
 #import <Foundation/Foundation.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static inline BOOL XDUseEnglish(void) {
     const char *language = getenv("XDESK_LANGUAGE");
-    return language && strcmp(language, "en-US") == 0;
+    return language && strncasecmp(language, "en", 2) == 0;
 }
 static inline NSString *XDText(NSString *zh, NSString *en) {
     return XDUseEnglish() ? en : zh;

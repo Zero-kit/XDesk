@@ -3,6 +3,7 @@ package hostagent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -14,20 +15,21 @@ import (
 )
 
 type signalingEnvelope struct {
-	Type        string          `json:"type"`
-	From        string          `json:"from,omitempty"`
-	To          string          `json:"to,omitempty"`
-	SessionID   string          `json:"session_id,omitempty"`
-	DeviceID    string          `json:"device_id,omitempty"`
-	Resolution  string          `json:"resolution,omitempty"`
-	RefreshRate int             `json:"refresh_rate,omitempty"`
-	Codecs      string          `json:"codecs,omitempty"`
-	LANIP       string          `json:"lan_ip,omitempty"`
-	MACAddress  string          `json:"mac_address,omitempty"`
-	Version     string          `json:"version,omitempty"`
-	CPUPercent  *int            `json:"cpu_percent,omitempty"`
-	MemPercent  *int            `json:"mem_percent,omitempty"`
-	Payload     json.RawMessage `json:"payload,omitempty"`
+	Type            string          `json:"type"`
+	ProtocolVersion int             `json:"protocol_version,omitempty"`
+	From            string          `json:"from,omitempty"`
+	To              string          `json:"to,omitempty"`
+	SessionID       string          `json:"session_id,omitempty"`
+	DeviceID        string          `json:"device_id,omitempty"`
+	Resolution      string          `json:"resolution,omitempty"`
+	RefreshRate     int             `json:"refresh_rate,omitempty"`
+	Codecs          string          `json:"codecs,omitempty"`
+	LANIP           string          `json:"lan_ip,omitempty"`
+	MACAddress      string          `json:"mac_address,omitempty"`
+	Version         string          `json:"version,omitempty"`
+	CPUPercent      *int            `json:"cpu_percent,omitempty"`
+	MemPercent      *int            `json:"mem_percent,omitempty"`
+	Payload         json.RawMessage `json:"payload,omitempty"`
 }
 
 func (a *Agent) runWebSocketLoop(ctx context.Context) error {
@@ -86,6 +88,9 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 		}
 		switch env.Type {
 		case "ws.ready":
+			if env.ProtocolVersion != 0 && env.ProtocolVersion != stream.ProtocolVersion {
+				return fmt.Errorf("%w: server v%d, host v%d", stream.ErrProtocolMismatch, env.ProtocolVersion, stream.ProtocolVersion)
+			}
 			log.Printf("[host] signaling ready, waiting for controller connections")
 			go func() { _, _ = CollectSystemMetrics() }()
 		case "device.preview.req":

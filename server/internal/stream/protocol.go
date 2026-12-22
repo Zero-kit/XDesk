@@ -2,13 +2,20 @@ package stream
 
 import (
 	"encoding/binary"
+	"errors"
 	"math"
+	"net"
 
 	"xdesk/server/internal/product"
 )
 
+var ErrProtocolMismatch = errors.New("protocol version mismatch")
+
 // Compact binary input frame types (< 0x20 so they never collide with '{' JSON frames).
 const (
+	// ProtocolVersion identifies the current signaling & control wire protocol.
+	ProtocolVersion = 1
+
 	InputBinMouseRel   byte = 0x10 // [0x10][dx:int16 BE][dy:int16 BE]
 	InputBinMouseAbs   byte = 0x11 // [0x11][x:uint16 BE (0..65535)][y:uint16 BE (0..65535)]
 	InputBinMouseWheel byte = 0x12 // [0x12][dx:int16 BE][dy:int16 BE]
@@ -19,6 +26,21 @@ const (
 	FileChunkBytes       = product.FileChunkBytes
 	MaxTransferFileBytes = MaxTransferFileMB * 1024 * 1024
 )
+
+// IsProxyFakeIP reports whether ip falls in RFC 2544 benchmarking range 198.18.0.0/15,
+// commonly assigned by local TUN/proxy adapters and never reachable as a real peer endpoint.
+func IsProxyFakeIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	ip4 := ip.To4()
+	return ip4 != nil && ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19)
+}
+
+// AllowICEIP filters out proxy Fake-IP addresses while keeping LAN, VPN/CGNAT (100.64.0.0/10), and IPv6.
+func AllowICEIP(ip net.IP) bool {
+	return !IsProxyFakeIP(ip)
+}
 
 func clampInt16(v int) int16 {
 	if v > math.MaxInt16 {

@@ -24,6 +24,7 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
   const [localDesktop, setLocalDesktop] = useState<DesktopInfo | null>(null);
   const mode = getClientMode();
   const [confirmKickSessionId, setConfirmKickSessionId] = useState<string | null>(null);
+  const [sessionMsg, setSessionMsg] = useState<AccountMessage | null>(null);
 
   // Self password change
   const [curPw, setCurPw] = useState("");
@@ -45,8 +46,9 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
       setNow(Date.now());
       setSessions(s.sessions);
       setCurrentSid(s.current_session_id);
-    } catch {
-      // ignore
+      setSessionMsg(null);
+    } catch (err) {
+      setSessionMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("requestFailed") });
     }
   };
 
@@ -77,6 +79,7 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
   };
 
   const handleKick = async (id: string) => {
+    setSessionMsg(null);
     try {
       await deleteSession(id);
       if (id === currentSid) {
@@ -84,8 +87,8 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
         return;
       }
       await loadSessions();
-    } catch {
-      // ignore
+    } catch (err) {
+      setSessionMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("requestFailed") });
     }
   };
 
@@ -150,6 +153,7 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
             {tr("sessionHelp")}
           </p>
         </header>
+        <AccountFeedback message={sessionMsg} />
         <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
           {sessions.map((s) => {
             const { title, client } = sessionIdentity(s.device_name, s.user_agent, s.id === currentSid ? localDesktop : null);

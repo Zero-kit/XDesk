@@ -625,8 +625,21 @@
     }
     [self.window makeFirstResponder:self.videoView];
 }
-- (void)toggleRemoteCursorMode:(NSMenuItem *)sender {
+- (void)toggleViewOnly:(id)sender {
     if (!self.videoView) return;
+    BOOL next = !self.videoView.viewOnly;
+    self.videoView.viewOnly = next;
+    xdeskViewerSetViewOnly(next ? 1 : 0);
+    if (next) [self.videoView setCursorLockState:NO];
+    NSButton *fileButton = self.actionButtons.count > 1 ? self.actionButtons[1] : nil;
+    fileButton.title = next ? XDText(@"仅观看", @"View") : XDText(@"文件", @"Files");
+    fileButton.toolTip = next ? XDText(@"仅观看 · 点此恢复控制", @"View only · Click to resume control") : XDText(@"打开双栏文件传输窗口", @"Open dual-pane file manager");
+    [self.window invalidateCursorRectsForView:self.videoView];
+    if (self.videoView.pointerInside) [[self.videoView effectiveVideoCursor] set];
+}
+
+- (void)toggleRemoteCursorMode:(NSMenuItem *)sender {
+    if (!self.videoView || self.videoView.viewOnly) return;
     BOOL next = !self.videoView.remoteCursorMode;
     self.videoView.suppressVideoCursor = NO;
     self.videoView.remoteCursorMode = next;
@@ -643,7 +656,7 @@
     [self.window makeFirstResponder:self.videoView];
 }
 - (void)toggleHiddenCursor:(id)sender {
-    if (!self.videoView) return;
+    if (!self.videoView || self.videoView.viewOnly) return;
     self.videoView.suppressVideoCursor = !self.videoView.suppressVideoCursor;
     self.videoView.remoteCursorMode = NO;
     self.remoteCursorMenuItem.state = NSControlStateValueOff;
@@ -662,6 +675,10 @@
     [self.window makeFirstResponder:self.videoView];
 }
 - (void)openFileManager:(id)sender {
+    if (self.videoView.viewOnly && self.actionButtons.count > 1 && sender == self.actionButtons[1]) {
+        [self toggleViewOnly:sender];
+        return;
+    }
     xdeskViewerOnShortcut((char *)"files");
 }
 - (void)refreshStream:(id)sender {
@@ -670,11 +687,11 @@
 }
 - (void)togglePrivacyBlackout:(id)sender {
     BOOL next = !self.privacyBlackoutMode;
+    if (!xdeskViewerSetPrivacyBlackout(next ? 1 : 0)) return;
     self.privacyBlackoutMode = next;
     if (self.privacyMenuItem) {
         self.privacyMenuItem.state = next ? NSControlStateValueOn : NSControlStateValueOff;
     }
-    xdeskViewerSetPrivacyBlackout(next ? 1 : 0);
     [self.window makeFirstResponder:self.videoView];
 }
 - (void)toggleCmdCtrlSwap:(id)sender {
@@ -817,6 +834,8 @@
     BOOL remoteCur = self.videoView ? self.videoView.remoteCursorMode : NO;
     BOOL metricsOn = self.metricsOverlay ? !self.metricsOverlay.hidden : NO;
     NSMutableArray<XDeskMenuItemSpec *> *items = [NSMutableArray array];
+    [items addObject:[XDeskMenuItemSpec itemWithTitle:self.videoView.viewOnly ? XDText(@"恢复控制", @"Resume control") : XDText(@"仅观看", @"View only")
+                                                hint:@"⌃⌥V" checked:self.videoView.viewOnly danger:NO handler:^{ [weakSelf toggleViewOnly:nil]; }]];
     [items addObject:[XDeskMenuItemSpec header:XDText(@"设备工具", @"Device tools")]];
     [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"文件管理", @"File manager") hint:@"" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"files"); }]];
     [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"远程终端", @"Remote terminal") hint:@"" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"terminal"); }]];
@@ -1235,6 +1254,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
 
         XDeskVideoView *videoView = [[XDeskVideoView alloc] initWithFrame:NSMakeRect(0, 0, rect.size.width, rect.size.height - titleBarH)];
         videoView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        videoView.viewOnly = xdeskViewerIsViewOnly() != 0;
         gController.videoView = videoView;
         [rootView addSubview:videoView];
 
@@ -1363,8 +1383,8 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
 
         NSButton *bAct = makeChromeBtn(XDText(@"操作 ▾", @"Tools ▾"), NSMakeRect(272, 7, 66, 26), gController, @selector(showActionsMenu:));
         bAct.toolTip = XDText(@"快捷键、显示、键鼠与电源操作", @"Shortcuts, display, input and power");
-        NSButton *bClip = makeChromeBtn(XDText(@"文件", @"Files"), NSMakeRect(344, 7, 48, 26), gController, @selector(openFileManager:));
-        bClip.toolTip = XDText(@"打开双栏文件传输窗口", @"Open dual-pane file manager");
+        NSButton *bClip = makeChromeBtn(videoView.viewOnly ? XDText(@"仅观看", @"View") : XDText(@"文件", @"Files"), NSMakeRect(344, 7, 48, 26), gController, @selector(openFileManager:));
+        bClip.toolTip = videoView.viewOnly ? XDText(@"仅观看 · 点此恢复控制", @"View only · Click to resume control") : XDText(@"打开双栏文件传输窗口", @"Open dual-pane file manager");
         [rightGroup addSubview:bClip];
         NSButton *sound = makeChromeBtn(XDText(@"声音", @"Audio"), NSMakeRect(398, 7, 48, 26), gController, @selector(toggleAudio:));
         sound.tag = audio_enabled;

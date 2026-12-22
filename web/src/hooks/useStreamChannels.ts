@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useCallback, useRef } from "react";
 import type { WSRelayPlayer } from "../lib/wsRelayPlayer";
 
 export function useStreamChannels() {
@@ -7,7 +7,7 @@ export function useStreamChannels() {
   const wsRelayRef = useRef<WSRelayPlayer | null>(null);
   const transportModeRef = useRef<"p2p" | "ws-relay">("p2p");
 
-  const sendInputRt = (payload: Uint8Array): boolean => {
+  const sendInputRt = useCallback((payload: Uint8Array): boolean => {
     if (transportModeRef.current === "ws-relay") {
       if (!wsRelayRef.current) return false;
       wsRelayRef.current.sendInputBinary(payload);
@@ -17,9 +17,9 @@ export function useStreamChannels() {
     if (!ch || ch.readyState !== "open") return false;
     ch.send(payload as Uint8Array<ArrayBuffer>);
     return true;
-  };
+  }, []);
 
-  const sendCtrl = (jsonText: string): boolean => {
+  const sendCtrl = useCallback((jsonText: string): boolean => {
     if (transportModeRef.current === "ws-relay") {
       if (!wsRelayRef.current) return false;
       return wsRelayRef.current.sendCtrl(jsonText);
@@ -28,7 +28,7 @@ export function useStreamChannels() {
     if (!ch || ch.readyState !== "open") return false;
     ch.send(jsonText);
     return true;
-  };
+  }, []);
 
   const buffered = () => transportModeRef.current === "ws-relay"
     ? wsRelayRef.current?.bufferedAmount ?? 0

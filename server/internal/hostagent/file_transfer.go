@@ -296,6 +296,7 @@ func (fr *fileReceiver) addChunkRaw(id string, index int, raw []byte) (done bool
 }
 
 func (a *Agent) sendFileAck(ps *peerSession, id string, ok bool, path, errMsg string) {
+	a.auditFileResult(ps, "upload", ok)
 	payload, _ := messages.Marshal(map[string]any{
 		"type":  "file.ack",
 		"id":    id,

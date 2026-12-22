@@ -12,53 +12,58 @@ use std::os::windows::process::CommandExt;
 pub fn launch_silent_installer(installer: &Path, current_exe: &Path) -> Result<(), String> {
     use std::process::Stdio;
 
-    let inst_str = installer.to_string_lossy();
-    let exe_str = current_exe.to_string_lossy();
-    let is_msi = inst_str.to_ascii_lowercase().ends_with(".msi");
+    let install_dir = current_exe.parent().unwrap_or_else(|| Path::new(""));
+    let is_msi = installer.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("msi"));
 
     let install_line = if is_msi {
-        format!("start /wait \"\" msiexec /i \"{inst_str}\" /qn /norestart")
+        r#"start /wait "" msiexec /i "%XDESK_UPDATE_INSTALLER%" /qn /norestart"#
     } else {
-        format!("start /wait \"\" \"{inst_str}\" /S")
+        r#"start /wait "" "%XDESK_UPDATE_INSTALLER%" /S"#
     };
 
     let bat_path = std::env::temp_dir().join("xdesk-apply-update.cmd");
     let log_path = std::env::temp_dir().join("xdesk-update.log");
-    let log_str = log_path.to_string_lossy();
     // Do NOT pass /T when killing xdesk-client.exe, otherwise cmd.exe kills itself
     // if the parent process is still exiting when the timer expires.
     let script = format!(
         "@echo off\r\n\
+setlocal DisableDelayedExpansion\r\n\
 chcp 65001 >nul\r\n\
-echo [%date% %time%] update started >> \"{log_str}\"\r\n\
+echo [%date% %time%] update started >> \"%XDESK_UPDATE_LOG%\"\r\n\
 ping -n 3 127.0.0.1 >nul\r\n\
 set \"SVC_WAS_RUNNING=0\"\r\n\
 sc query XDeskHostService 2>nul | find /I \"RUNNING\" >nul && set \"SVC_WAS_RUNNING=1\"\r\n\
 if \"%SVC_WAS_RUNNING%\"==\"1\" (\r\n\
-  sc stop XDeskHostService >> \"{log_str}\" 2>&1\r\n\
+  sc stop XDeskHostService >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
   ping -n 2 127.0.0.1 >nul\r\n\
 )\r\n\
-taskkill /F /T /IM xdesk-host.exe >> \"{log_str}\" 2>&1\r\n\
-taskkill /F /IM xdesk-viewer.exe >> \"{log_str}\" 2>&1\r\n\
-taskkill /F /IM ffmpeg.exe >> \"{log_str}\" 2>&1\r\n\
-taskkill /F /IM xdesk-client.exe >> \"{log_str}\" 2>&1\r\n\
+taskkill /F /T /IM xdesk-host.exe >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
+taskkill /F /IM xdesk-viewer.exe >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
+powershell -NoProfile -NonInteractive -Command \"$d = $env:XDESK_INSTDIR.TrimEnd('\\') + '\\'; Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith($d, [System.StringComparison]::OrdinalIgnoreCase) }} | Stop-Process -Force -ErrorAction SilentlyContinue\" >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
+taskkill /F /IM xdesk-client.exe >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
 ping -n 2 127.0.0.1 >nul\r\n\
 {install_line}\r\n\
 set \"INSTALL_RC=%ERRORLEVEL%\"\r\n\
-echo [%date% %time%] installer exit code=%INSTALL_RC% >> \"{log_str}\"\r\n\
+echo [%date% %time%] installer exit code=%INSTALL_RC% >> \"%XDESK_UPDATE_LOG%\"\r\n\
 if \"%INSTALL_RC%\"==\"0\" (\r\n\
-  del /f /q \"{inst_str}\" >nul 2>&1\r\n\
+  del /f /q \"%XDESK_UPDATE_INSTALLER%\" >nul 2>&1\r\n\
 )\r\n\
 if \"%SVC_WAS_RUNNING%\"==\"1\" (\r\n\
-  sc start XDeskHostService >> \"{log_str}\" 2>&1\r\n\
+  sc start XDeskHostService >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
 )\r\n\
-start \"\" \"{exe_str}\"\r\n\
+start \"\" \"%XDESK_UPDATE_EXE%\"\r\n\
 del /f /q \"%~f0\" >nul 2>&1\r\n"
     );
     fs::write(&bat_path, script).map_err(|e| localized_format!("写入更新脚本失败: {e}", "Could not write update script: {e}"))?;
 
     Command::new("cmd")
-        .args(["/C", &bat_path.to_string_lossy()])
+        .args(["/D", "/V:OFF", "/S", "/C"])
+        .raw_arg(r#"""%XDESK_UPDATE_SCRIPT%"""#)
+        .env("XDESK_UPDATE_SCRIPT", &bat_path)
+        .env("XDESK_UPDATE_LOG", &log_path)
+        .env("XDESK_UPDATE_INSTALLER", installer)
+        .env("XDESK_UPDATE_EXE", current_exe)
+        .env("XDESK_INSTDIR", install_dir)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

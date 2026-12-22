@@ -14,7 +14,7 @@ import androidx.compose.ui.graphics.Color
 val ZincBg = Color(0xFF09090B)
 val ZincSurface = Color(0xFF18181B)
 val ZincSurfaceSubtle = Color(0xFF27272A)
-val ZincBorder = Color(0xFF3F3F46)
+val ZincBorder = Color(0xFF27272A)
 val ZincText = Color(0xFFFAFAFA)
 val ZincMuted = Color(0xFFA1A1AA)
 val OnlineGreen = Color(0xFF10B981)
@@ -51,13 +51,13 @@ private val DarkPalette = XDeskPalette(
     text = Color(0xFFFAFAFA),
     muted = Color(0xFFA1A1AA),
     primary = Color(0xFFFAFAFA),
-    onPrimary = Color(0xFF09090B),
+    onPrimary = Color(0xFF18181B),
     online = Color(0xFF10B981),
     onlineSurface = Color(0x2610B981),
     onlineBorder = Color(0x4D10B981),
-    danger = Color(0xFFEF4444),
+    danger = Color(0xFFF87171),
     dangerSolid = Color(0xFFDC2626),
-    dangerSurface = Color(0x26EF4444),
+    dangerSurface = Color(0xFF3B181C),
     warning = Color(0xFFF59E0B),
     warningSurface = Color(0x26F59E0B),
 )
@@ -68,17 +68,17 @@ private val LightPalette = XDeskPalette(
     surface = Color(0xFFFFFFFF),
     surfaceSubtle = Color(0xFFF4F4F5),
     border = Color(0xFFE4E4E7),
-    text = Color(0xFF09090B),
+    text = Color(0xFF18181B),
     muted = Color(0xFF71717A),
     primary = Color(0xFF18181B),
-    onPrimary = Color(0xFFFAFAFA),
-    online = Color(0xFF059669),
+    onPrimary = Color(0xFFFFFFFF),
+    online = Color(0xFF047857),
     onlineSurface = Color(0xFFECFDF5),
     onlineBorder = Color(0xFFA7F3D0),
     danger = Color(0xFFDC2626),
     dangerSolid = Color(0xFFDC2626),
     dangerSurface = Color(0xFFFEF2F2),
-    warning = Color(0xFFD97706),
+    warning = Color(0xFFB45309),
     warningSurface = Color(0xFFFFFBEB),
 )
 

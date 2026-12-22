@@ -93,6 +93,7 @@ const (
 	barHitWinMin
 	barHitWinMax
 	barHitWinClose
+	barHitResumeControl
 )
 
 type dwmMargins struct {
@@ -409,12 +410,15 @@ func paintWinToolbar(hwnd uintptr) {
 	fps := winUI.fps
 	maxFPS := winUI.maxFPS
 	audioOn := winUI.audioOn
-	keysCaptured := winUI.captureSysKeys
+	keysCaptured := winUI.captureSysKeys && (session == nil || !session.ViewOnly())
 	pointerLocked := winUI.cursorLocked
 	hoverID := winUI.hoverBarID
 	iconSm := winUI.iconSm
 	r := winUI.renderer
 	winUI.mu.Unlock()
+	if session != nil && session.ViewOnly() {
+		baseTitle += " · " + Localized("仅观看", "View only")
+	}
 
 	h := winToolbarHeight(hwnd, fs)
 	if w <= 0 || h <= 0 {
@@ -528,7 +532,12 @@ func paintWinToolbar(hwnd uintptr) {
 	} else {
 		addRightBtn(barHitAudio, Localized("声音", "Audio"), sc(48), cPillBg, cPillHover, cPillBorder, cTextMuted, false)
 	}
-	addRightBtn(barHitClip, Localized("文件", "Files"), sc(48), cPillBg, cPillHover, cPillBorder, cTextMain, false)
+	if session != nil && session.ViewOnly() {
+		addRightBtn(barHitResumeControl, Localized("仅观看", "View only"), sc(78), cGreenBg, cGreenBg, cGreenBd, cGreen, true)
+		items[len(items)-1].tip = Localized("仅观看 · 点此恢复控制", "View only · Click to resume control")
+	} else {
+		addRightBtn(barHitClip, Localized("文件", "Files"), sc(48), cPillBg, cPillHover, cPillBorder, cTextMain, false)
+	}
 	toolsLabel, toolsWidth := Localized("操作 ▾", "Tools ▾"), sc(60)
 	var inputHints []string
 	if keysCaptured {
@@ -986,7 +995,13 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 				winMenuItem{Label: Localized("切换窗口", "Switch windows"), Hint: "Alt+Tab", Cmd: cmdAltTab},
 			)
 		}
-		menuItems := append(shortcutItems, []winMenuItem{
+		viewOnly := s != nil && s.ViewOnly()
+		viewLabel := Localized("仅观看", "View only")
+		if viewOnly {
+			viewLabel = Localized("恢复控制", "Resume control")
+		}
+		menuItems := append([]winMenuItem{{Label: viewLabel, Hint: "Ctrl+Alt+V", Cmd: cmdViewOnly, Checked: viewOnly}}, shortcutItems...)
+		menuItems = append(menuItems, []winMenuItem{
 			{Separator: true},
 			{Label: Localized("显示与画面", "Display & video"), Header: true},
 			{Label: Localized("4:4:4 清晰文字模式", "4:4:4 sharp text"), Cmd: cmdChroma444, Checked: chroma444},
@@ -1012,6 +1027,8 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 			{Label: Localized("远端关机", "Remote shutdown"), Cmd: cmdPowerShutdown, Danger: true},
 		}...)
 		showShadcnWinMenu(hwnd, hit.rect, menuItems)
+	case barHitResumeControl:
+		handleWinCommand(hwnd, cmdViewOnly)
 	case barHitClip:
 		handleWinCommand(hwnd, cmdToolFiles)
 	case barHitAudio:

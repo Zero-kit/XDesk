@@ -126,7 +126,7 @@ func (t webrtcMediaTransport) SendCtrlRaw(raw []byte, binary bool) bool {
 }
 
 func (s *Session) sendInputBinary(raw []byte) {
-	if len(raw) == 0 {
+	if len(raw) == 0 || s.ViewOnly() {
 		return
 	}
 	s.lastInputUnixMs.Store(time.Now().UnixMilli())
@@ -134,6 +134,54 @@ func (s *Session) sendInputBinary(raw []byte) {
 }
 
 func (s *Session) sendControlPacket(v any) bool {
+	fields, _ := v.(map[string]any)
+	if fields["type"] == "key" || fields["type"] == "mb" || fields["type"] == "input.reset" {
+		s.inputPolicyMu.Lock()
+		defer s.inputPolicyMu.Unlock()
+	}
+	if s.ViewOnly() {
+		switch fields["type"] {
+		case "stream.prefs", "stream.visibility", "audio.prefs", "relay.ping", "abr.telemetry",
+			"keyframe.req", "capture.restart", "file.cancel",
+			"display.select", "display.list":
+		default:
+			return false
+		}
+	}
+	if !s.sendControlUnchecked(v) {
+		return false
+	}
+	switch fields["type"] {
+	case "key":
+		if key, ok := fields["vk"].(uint16); ok {
+			if fields["down"] == true {
+				if s.heldKeys == nil {
+					s.heldKeys = make(map[uint16]bool)
+				}
+				s.heldKeys[key] = true
+			} else {
+				delete(s.heldKeys, key)
+			}
+		}
+	case "mb":
+		if button, ok := fields["btn"].(int); ok {
+			if fields["dn"] == true {
+				if s.heldButtons == nil {
+					s.heldButtons = make(map[int]bool)
+				}
+				s.heldButtons[button] = true
+			} else {
+				delete(s.heldButtons, button)
+			}
+		}
+	case "input.reset":
+		clear(s.heldKeys)
+		clear(s.heldButtons)
+	}
+	return true
+}
+
+func (s *Session) sendControlUnchecked(v any) bool {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return false
@@ -142,7 +190,7 @@ func (s *Session) sendControlPacket(v any) bool {
 }
 
 func (s *Session) sendControlRaw(raw []byte) bool {
-	if len(raw) == 0 {
+	if len(raw) == 0 || s.ViewOnly() {
 		return false
 	}
 	return s.activeTransport().SendCtrlRaw(raw, true)

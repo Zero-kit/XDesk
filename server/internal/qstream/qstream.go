@@ -153,8 +153,7 @@ func DiscoverEndpoints(udpConn *net.UDPConn, stunAddresses []string) []string {
 					continue
 				}
 				if ip4 := ipNet.IP.To4(); ip4 != nil {
-					// Skip virtual proxy/TUN benchmark ranges like 198.18.0.0/15.
-					if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
+					if stream.IsProxyFakeIP(ip4) {
 						continue
 					}
 					add(net.JoinHostPort(ip4.String(), portStr))
@@ -168,37 +167,95 @@ func DiscoverEndpoints(udpConn *net.UDPConn, stunAddresses []string) []string {
 		add(ep)
 	}
 
-	for _, hostPort := range stunAddresses {
-		raddr, err := net.ResolveUDPAddr("udp4", hostPort)
-		if err != nil {
-			continue
-		}
-		msg, err := stun.Build(stun.TransactionID, stun.BindingRequest)
-		if err != nil {
-			continue
-		}
-		_ = udpConn.SetReadDeadline(time.Now().Add(350 * time.Millisecond))
-		_, _ = udpConn.WriteToUDP(msg.Raw, raddr)
-		buf := make([]byte, 1500)
-		n, _, err := udpConn.ReadFromUDP(buf)
-		_ = udpConn.SetReadDeadline(time.Time{})
-		if err != nil || n <= 0 {
-			continue
-		}
-		resp := &stun.Message{Raw: buf[:n]}
-		if resp.Decode() == nil && resp.TransactionID == msg.TransactionID {
-			var xorAddr stun.XORMappedAddress
-			if xorAddr.GetFrom(resp) == nil && xorAddr.IP != nil {
-				add(fmt.Sprintf("%s:%d", xorAddr.IP.String(), xorAddr.Port))
-				break
-			}
-		}
+	if len(stunAddresses) > 0 {
+		add(discoverSTUNEndpoint(udpConn, stunAddresses, time.Now().Add(300*time.Millisecond)))
 	}
 
 	if len(endpoints) == 0 {
 		add(fmt.Sprintf("127.0.0.1:%d", port))
 	}
 	return endpoints
+}
+
+func discoverSTUNEndpoint(udpConn *net.UDPConn, addresses []string, deadline time.Time) string {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	if err := udpConn.SetDeadline(deadline); err != nil {
+		cancel()
+		return ""
+	}
+
+	var pending sync.Map
+	var probes sync.WaitGroup
+	sent := make(chan struct{}, len(addresses))
+	for _, addr := range addresses {
+		probes.Add(1)
+		go func(hostPort string) {
+			defer probes.Done()
+			host, port, err := net.SplitHostPort(hostPort)
+			if err != nil {
+				return
+			}
+			portNumber, err := net.DefaultResolver.LookupPort(ctx, "udp", port)
+			if err != nil {
+				return
+			}
+			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
+			if err != nil || len(ips) == 0 {
+				return
+			}
+			msg, err := stun.Build(stun.TransactionID, stun.BindingRequest)
+			if err != nil {
+				return
+			}
+			pending.Store(msg.TransactionID, struct{}{})
+			target := &net.UDPAddr{IP: ips[0].AsSlice(), Port: portNumber}
+			if _, err := udpConn.WriteToUDP(msg.Raw, target); err != nil {
+				pending.Delete(msg.TransactionID)
+				return
+			}
+			sent <- struct{}{}
+		}(addr)
+	}
+	finished := make(chan struct{})
+	go func() {
+		probes.Wait()
+		close(sent)
+		close(finished)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+		_ = udpConn.SetDeadline(time.Time{})
+	}()
+
+	// Read after the first send while slower DNS lookups continue in parallel.
+	select {
+	case _, ok := <-sent:
+		if !ok {
+			return ""
+		}
+	case <-ctx.Done():
+		return ""
+	}
+
+	buf := make([]byte, 1500)
+	for {
+		n, _, err := udpConn.ReadFromUDP(buf)
+		if err != nil {
+			return ""
+		}
+		resp := &stun.Message{Raw: buf[:n]}
+		if resp.Decode() != nil {
+			continue
+		}
+		if _, ok := pending.Load(resp.TransactionID); !ok {
+			continue
+		}
+		var mapped stun.XORMappedAddress
+		if mapped.GetFrom(resp) == nil && mapped.IP != nil {
+			return net.JoinHostPort(mapped.IP.String(), strconv.Itoa(mapped.Port))
+		}
+	}
 }
 
 var framedBufPool = sync.Pool{

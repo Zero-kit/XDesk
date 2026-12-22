@@ -20,7 +20,8 @@ class SharedConfigTest(unittest.TestCase):
                     "config/release.json", "config/stream.json",
                     "web/package.json", "web/package-lock.json",
                     "client/src-tauri/tauri.conf.json", "client/src-tauri/Cargo.toml",
-                    "client/src-tauri/Cargo.lock"):
+                    "client/src-tauri/Cargo.lock",
+                    "server/cmd/xdesk-viewer/windows.manifest"):
             dest = self.root / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / rel, dest)
@@ -47,6 +48,7 @@ class SharedConfigTest(unittest.TestCase):
                     "client/src-tauri/tauri.conf.json", "server/internal/product/config_generated.go",
                     "web/src/lib/product.ts", "web/package.json"):
             self.assertIn(f'"{version}"', (self.root / rel).read_text())
+        self.assertIn(f'version="{version.split("-")[0]}.0"', (self.root / "server/cmd/xdesk-viewer/windows.manifest").read_text())
 
     def test_read_only_check_and_resync(self):
         config = self.root / "config/stream.json"

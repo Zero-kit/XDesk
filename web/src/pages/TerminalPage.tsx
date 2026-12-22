@@ -151,7 +151,7 @@ export function TerminalPage(props: HeadlessPageProps) {
       reconnect={session?.reconnect}
       remoteOS={session?.remoteOS}
     >
-      <div className="flex items-center gap-1 px-2 py-1 bg-zinc-900 border-b border-zinc-800 shrink-0">
+      <div className="flex items-center gap-1 px-2 py-1 bg-light-surface-subtle dark:bg-dark-surface-subtle border-b border-light-border dark:border-dark-border shrink-0">
         <div
           role="tablist"
           aria-label={tr("terminalTabs")}
@@ -181,10 +181,10 @@ export function TerminalPage(props: HeadlessPageProps) {
                   if (dragging.current) move(dragging.current, id);
                   dragging.current = undefined;
                 }}
-                className={`shrink-0 flex items-center rounded-md pl-2 pr-1 gap-1 text-xs h-8 ${active === id ? "bg-zinc-950 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"}`}
+                className={`shrink-0 flex items-center rounded-md pl-2 pr-1 gap-1 text-xs h-8 ${active === id ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm" : "text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"}`}
               >
                 {state?.exited ? (
-                  <span className="size-2 rounded-full bg-zinc-400" />
+                  <span className="size-2 rounded-full bg-light-muted-text dark:bg-dark-muted-text" />
                 ) : state?.status !== "connected" ? (
                   <SessionStatusDot status={state?.status ?? "connecting"} />
                 ) : null}

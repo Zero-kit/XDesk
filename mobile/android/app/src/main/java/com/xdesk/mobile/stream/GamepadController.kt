@@ -68,6 +68,16 @@ class GamepadController(
         return true
     }
 
+    fun reset() {
+        buttons = 0
+        lt = 0
+        rt = 0
+        lx = 0
+        ly = 0
+        rx = 0
+        ry = 0
+    }
+
     private fun emit() {
         onState(0, buttons, lt, rt, lx, ly, rx, ry)
     }

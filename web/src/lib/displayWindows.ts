@@ -23,6 +23,7 @@ export interface StreamOptions {
   display?: number;
   extend?: boolean;
   secondary?: boolean;
+  viewOnly?: boolean;
   screenIndex?: number;
   dockToken?: string;
   parentHwnd?: number;
@@ -44,6 +45,7 @@ export function streamOptions(): StreamOptions {
     display: Number(params.get("display")) || undefined,
     extend: params.get("extend") === "1",
     secondary: params.get("secondary") === "1",
+    ...(params.has("view") ? { viewOnly: params.get("view") === "1" } : {}),
     ...(dockToken ? { dockToken } : {}),
   };
 }
@@ -54,6 +56,7 @@ export function streamUrl(device: DeviceTarget, options: StreamOptions) {
   if (options.display != null) url.searchParams.set("display", String(options.display));
   if (options.extend) url.searchParams.set("extend", "1");
   if (options.secondary) url.searchParams.set("secondary", "1");
+  if (options.viewOnly != null) url.searchParams.set("view", options.viewOnly ? "1" : "0");
   if (options.dockToken) url.searchParams.set("dock", options.dockToken);
   return url.href;
 }
@@ -62,7 +65,7 @@ export async function openDisplayWindow(mode: ClientMode, device: DeviceTarget, 
   if (mode === "desktop") {
     await invokeTauriStrict("open_stream_window", {
       deviceId: device.id, deviceName: device.name, displayId: options.display,
-      screenIndex: options.screenIndex, extend: options.extend, secondary: options.secondary, dockToken: options.dockToken,
+      screenIndex: options.screenIndex, extend: options.extend, secondary: options.secondary, viewOnly: options.viewOnly, dockToken: options.dockToken,
     });
   } else if (!window.open(streamUrl(device, options), "_blank")) {
     throw new Error(tr("allowPopups"));

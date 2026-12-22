@@ -242,7 +242,7 @@ fun LoginScreen(
                                         )
                                         Text(
                                             when {
-                                                checkingHealth -> msgText(R.string.test)
+                                                checkingHealth -> msgText(R.string.checking)
                                                 online -> msgText(R.string.online_ms, h.rttMs)
                                                 else -> msgText(R.string.offline)
                                             },
@@ -472,7 +472,7 @@ fun LoginScreen(
                                         downloadedBytes = 0L
                                         totalBytes = -1L
                                         scope.launch {
-                                            updater.downloadApk(context, upd.downloadUrl, upd.latestVersion) { pct, dl, tot ->
+                                            updater.downloadApk(context, upd.downloadUrl, upd.latestVersion, upd.apkDigest) { pct, dl, tot ->
                                                 downloadPct = pct
                                                 downloadedBytes = dl
                                                 totalBytes = tot

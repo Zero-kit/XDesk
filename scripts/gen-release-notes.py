@@ -98,6 +98,7 @@ def build_notes(tag: str, repo: str) -> str:
             "```bash",
             "docker run -d --name xdesk-server --restart unless-stopped \\",
             "  -p 8080:8080 -p 8080:8080/udp \\",
+            "  -p 49152-49252:49152-49252/udp \\",
             "  -v xdesk-data:/app/data \\",
             f"  ghcr.io/{owner}/xdesk-server:latest",
             "```",

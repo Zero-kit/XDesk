@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -47,17 +48,18 @@ type ScreenHostListener interface {
 }
 
 type hostEnvelope struct {
-	Type        string          `json:"type"`
-	From        string          `json:"from,omitempty"`
-	To          string          `json:"to,omitempty"`
-	SessionID   string          `json:"session_id,omitempty"`
-	DeviceID    string          `json:"device_id,omitempty"`
-	AllowRemote *bool           `json:"allow_remote_control,omitempty"`
-	Resolution  string          `json:"resolution,omitempty"`
-	RefreshRate int             `json:"refresh_rate,omitempty"`
-	Codecs      string          `json:"codecs,omitempty"`
-	Version     string          `json:"version,omitempty"`
-	Payload     json.RawMessage `json:"payload,omitempty"`
+	ProtocolVersion int             `json:"protocol_version,omitempty"`
+	Type            string          `json:"type"`
+	From            string          `json:"from,omitempty"`
+	To              string          `json:"to,omitempty"`
+	SessionID       string          `json:"session_id,omitempty"`
+	DeviceID        string          `json:"device_id,omitempty"`
+	AllowRemote     *bool           `json:"allow_remote_control,omitempty"`
+	Resolution      string          `json:"resolution,omitempty"`
+	RefreshRate     int             `json:"refresh_rate,omitempty"`
+	Codecs          string          `json:"codecs,omitempty"`
+	Version         string          `json:"version,omitempty"`
+	Payload         json.RawMessage `json:"payload,omitempty"`
 }
 
 type shareViewer struct {
@@ -326,7 +328,11 @@ func (h *ScreenHost) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := h.runWSLoop(ctx); err != nil && ctx.Err() == nil {
+		if err := h.runWSLoop(ctx); errors.Is(err, stream.ErrProtocolMismatch) {
+			h.notifyError(err.Error())
+			h.Stop()
+			return
+		} else if err != nil && ctx.Err() == nil {
 			h.notifyStatus("reconnecting")
 		}
 		select {
@@ -404,6 +410,10 @@ func (h *ScreenHost) runWSLoop(ctx context.Context) error {
 			continue
 		}
 		switch env.Type {
+		case "ws.ready":
+			if env.ProtocolVersion != 0 && env.ProtocolVersion != stream.ProtocolVersion {
+				return fmt.Errorf("%w: server v%d, host v%d", stream.ErrProtocolMismatch, env.ProtocolVersion, stream.ProtocolVersion)
+			}
 		case "rtc.offer":
 			if env.From != "" && env.SessionID != "" {
 				go h.handleOffer(ctx, env)

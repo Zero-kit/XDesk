@@ -65,19 +65,29 @@ type peerSession struct {
 	clipImgAsm          clipboardImageAssembler
 	headless            bool
 	toolMode            string
-	toolSessionID       string
 	fileRecv            fileReceiver
 	fsCancelMu          sync.Mutex
 	fsCancels           map[string]context.CancelFunc
 	fsRates             map[string]int
 	ptyMu               sync.Mutex
 	ptys                map[string]*ptySession
+	activeGamepads      atomic.Uint32
 	lastKeyMs           atomic.Int64
 	lastMenuKeyMs       atomic.Int64
 }
 
+func (ps *peerSession) resetGamepads() {
+	mask := ps.activeGamepads.Swap(0)
+	for i := 0; i < 4; i++ {
+		if mask&(1<<uint(i)) != 0 {
+			InjectGamepadState(i, 0, 0, 0, 0, 0, 0, 0)
+		}
+	}
+}
+
 func (ps *peerSession) shutdown() {
 	ps.cancel()
+	ps.resetGamepads()
 	ps.closeAllPTYs()
 	ps.fileRecv.close()
 	ps.capLock.Lock()

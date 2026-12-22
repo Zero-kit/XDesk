@@ -279,6 +279,8 @@ export const catalog = {
   showControls: ["展开控制栏", "Show controls"],
   showControlsHint: ["展开控制栏 · 拖动调整位置", "Show controls · Drag to reposition"],
   toolbar: ["工具栏", "Toolbar"],
+  controlMode: ["控制模式", "Control mode"],
+  resumeControl: ["恢复控制", "Resume control"],
   viewOnly: ["仅观看模式", "View only"],
   shortcuts: ["快捷键", "Shortcuts"],
   pasteRemoteText: ["粘贴远端文本", "Paste remote text"],

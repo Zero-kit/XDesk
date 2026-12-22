@@ -7,6 +7,7 @@ import { ControllerPreferences, SmartMouseMode } from "../lib/prefs";
 import { VideoWatch } from "../lib/videoWatch";
 
 interface UseStreamInputOptions {
+  viewOnly: boolean;
   mode: ClientMode;
   deviceOs?: string;
   connState: "connecting" | "connected" | "error";
@@ -36,6 +37,7 @@ interface UseStreamInputOptions {
 }
 
 export function useStreamInput({
+  viewOnly,
   mode,
   deviceOs,
   connState,
@@ -75,6 +77,8 @@ export function useStreamInput({
     y: 0.5,
     raf: 0,
   });
+  const releaseControls = useRef<(resetHost?: boolean) => void>();
+  const releaseGamepads = useRef<() => void>();
   const pressedKeysRef = useRef<Set<number>>(new Set());
   const pressedButtonsRef = useRef<Set<number>>(new Set());
   const cachedRectRef = useRef<{ el: HTMLElement | null; rect: DOMRect | null }>({ el: null, rect: null });
@@ -106,6 +110,7 @@ export function useStreamInput({
   }, []);
 
   const applyPointerLock = async (shouldLock: boolean) => {
+    if (viewOnly && shouldLock) return;
     const stage = stageRef.current;
     const navKb = (navigator as Navigator & { keyboard?: { lock: (keys?: string[]) => Promise<void>; unlock?: () => void } }).keyboard;
     if (!shouldLock) {
@@ -113,9 +118,7 @@ export function useStreamInput({
       if (document.pointerLockElement) {
         document.exitPointerLock();
       }
-      if (!document.fullscreenElement) {
-        navKb?.unlock?.();
-      }
+      navKb?.unlock?.();
       if (mode === "desktop") {
         void invokeTauri("set_native_cursor_lock", {
           locked: false,
@@ -163,6 +166,11 @@ export function useStreamInput({
   useEffect(() => {
     const onLockChange = () => {
       const locked = document.pointerLockElement === stageRef.current;
+      if (locked && viewOnly) {
+        void applyPointerLock(false);
+        setPointerLocked(false);
+        return;
+      }
       setPointerLocked(locked);
       if (locked) {
         lockEnteredAtRef.current = performance.now();
@@ -194,7 +202,7 @@ export function useStreamInput({
         sendCtrl(JSON.stringify({ type: "key", vk, down }));
       }
     };
-    const releaseAllInputs = () => {
+    const releaseAllInputs = (resetHost = true) => {
       for (const vk of pressedKeysRef.current) {
         sendCtrl(JSON.stringify({ type: "key", vk, down: false }));
       }
@@ -215,10 +223,12 @@ export function useStreamInput({
       relAccumRef.current.dy = 0;
       relFracRef.current.dx = 0;
       relFracRef.current.dy = 0;
-      sendCtrl(JSON.stringify({ type: "input.reset" }));
+      if (resetHost) sendCtrl(JSON.stringify({ type: "input.reset" }));
     };
+    releaseControls.current = releaseAllInputs;
     const isLocalEditableTarget = (target: EventTarget | null) => {
       if (!(target instanceof HTMLElement)) return false;
+      if (target.closest("[data-stream-local-input]")) return true;
       const tag = target.tagName;
       return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
     };
@@ -234,7 +244,7 @@ export function useStreamInput({
         setShowMetrics((v) => !v);
         return;
       }
-      if (connState !== "connected") return;
+      if (viewOnly || connState !== "connected") return;
       const isPasteCombo = autoClip && (e.ctrlKey || e.metaKey) && e.code === "KeyV";
       // Always preventDefault (even when local CJK IME sets isComposing/keyCode=229) so physical e.code
       // goes straight to the remote host's IME without popping up a local candidate window.
@@ -268,6 +278,7 @@ export function useStreamInput({
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
+    if (viewOnly) return;
       if (isLocalEditableTarget(e.target)) return;
       if (connState !== "connected") return;
       if (pastePending && /^(KeyV|ControlLeft|ControlRight|MetaLeft|MetaRight)$/.test(e.code)) {
@@ -277,6 +288,7 @@ export function useStreamInput({
       sendKey(e.code, false);
     };
     const onPaste = (e: ClipboardEvent) => {
+      if (viewOnly || isLocalEditableTarget(e.target)) return;
       if (connState !== "connected" || !autoClip) return;
       const items = e.clipboardData?.items;
       if (items && (clipMode === "text_image" || clipMode === "auto_focus")) {
@@ -333,7 +345,7 @@ export function useStreamInput({
     };
     const onFullscreenChange = () => {
       const navKb = (navigator as Navigator & { keyboard?: { lock: (keys?: string[]) => Promise<void>; unlock?: () => void } }).keyboard;
-      if (document.fullscreenElement && prefs.keyboardLock) {
+      if (!viewOnly && document.fullscreenElement && prefs.keyboardLock) {
         void navKb?.lock().catch(() => {});
       } else if (!document.pointerLockElement) {
         navKb?.unlock?.();
@@ -344,7 +356,8 @@ export function useStreamInput({
     document.addEventListener("fullscreenchange", onFullscreenChange);
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("focus", onWindowFocus);
-    window.addEventListener("blur", releaseAllInputs);
+    const onBlur = () => releaseAllInputs();
+    window.addEventListener("blur", onBlur);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("paste", onPaste);
@@ -354,20 +367,26 @@ export function useStreamInput({
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("focus", onWindowFocus);
-      window.removeEventListener("blur", releaseAllInputs);
+      window.removeEventListener("blur", onBlur);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("paste", onPaste);
       const navKb = (navigator as Navigator & { keyboard?: { unlock?: () => void } }).keyboard;
       navKb?.unlock?.();
     };
-  }, [connState, pointerLocked, autoClip, prefs.cmdCtrlSwap, prefs.keyboardLock]);
+  }, [connState, pointerLocked, autoClip, prefs.cmdCtrlSwap, prefs.keyboardLock, viewOnly, deviceOs, clipMode]);
 
   // Poll connected Gamepads at ~125Hz and forward compact 14-byte binary XUSB reports over input-rt
   useEffect(() => {
-    if (connState !== "connected" || typeof navigator.getGamepads !== "function") return;
+    if (viewOnly || connState !== "connected" || typeof navigator.getGamepads !== "function") return;
     const prevHash = new Map<number, string>();
     const activeSlots = new Set<number>();
+    releaseGamepads.current = () => {
+      if (activeSlots.size === 0) return;
+      for (const i of activeSlots) sendInputRt(encodeGamepad(i, 0, 0, 0, 0, 0, 0, 0));
+      sendCtrl(JSON.stringify({ type: "gamepad.reset" }));
+      activeSlots.clear();
+    };
     const toI16 = (v: number) => Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
     const toU8 = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
     const timer = window.setInterval(() => {
@@ -412,10 +431,14 @@ export function useStreamInput({
         sendInputRt(encodeGamepad(i, mask, lt, rt, lx, ly, rx, ry));
       }
     }, 8);
-    return () => window.clearInterval(timer);
-  }, [connState]);
+    return () => {
+      window.clearInterval(timer);
+      releaseGamepads.current = undefined;
+    };
+  }, [connState, viewOnly]);
 
   const requestLockIfNeeded = async () => {
+    if (viewOnly) return;
     const shouldLock =
       smartMouse === "relative" || (smartMouse === "auto" && remoteCursorLockedRef.current);
     if (!shouldLock) return;
@@ -465,6 +488,7 @@ export function useStreamInput({
   };
 
   const handleMouseMove = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (viewOnly || (e.target instanceof Element && e.target.closest("[data-stream-local-input]"))) return;
     const isLocked = document.pointerLockElement === stageRef.current || pointerLocked;
     const useRelative = isLocked && smartMouseRef.current !== "absolute";
     if (useRelative) {
@@ -523,6 +547,7 @@ export function useStreamInput({
   };
 
   const handleMouseButton = (e: ReactMouseEvent<HTMLDivElement>, down: boolean) => {
+    if (viewOnly) return;
     const isLocked = document.pointerLockElement === stageRef.current || pointerLocked;
     if (down && !isLocked) {
       void requestLockIfNeeded();
@@ -542,6 +567,7 @@ export function useStreamInput({
   };
 
   const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
+    if (viewOnly || (e.target instanceof Element && e.target.closest("[data-stream-local-input]"))) return;
     if (e.deltaY === 0 && e.deltaX === 0) return;
     const dy = e.deltaY === 0 ? 0 : e.deltaY < 0 ? 120 : -120;
     const dx = e.deltaX === 0 ? 0 : e.deltaX > 0 ? 120 : -120;
@@ -555,6 +581,7 @@ export function useStreamInput({
     handleMouseMove,
     handleMouseButton,
     handleWheel,
+    releaseLocalInputs: () => { releaseControls.current?.(false); releaseGamepads.current?.(); },
     inputIsIdle: () => pressedKeysRef.current.size === 0 && pressedButtonsRef.current.size === 0,
   };
 }

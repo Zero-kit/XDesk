@@ -4,6 +4,39 @@
 @tailwind utilities;
 
 @layer base {
+  :root {
+    --background: 0 0% 98%;
+    --foreground: 240 6% 10%;
+    --card: 0 0% 100%;
+    --card-foreground: 240 6% 10%;
+    --muted: 240 5% 96%;
+    --muted-foreground: 240 4% 46%;
+    --border: 240 6% 90%;
+    --input: 240 6% 90%;
+    --primary: 240 6% 10%;
+    --primary-foreground: 0 0% 100%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+    --ring: 240 5% 26%;
+    --radius: 0.5rem;
+  }
+
+  .dark {
+    --background: 240 10% 4%;
+    --foreground: 0 0% 98%;
+    --card: 240 6% 10%;
+    --card-foreground: 0 0% 98%;
+    --muted: 240 4% 16%;
+    --muted-foreground: 240 5% 65%;
+    --border: 240 4% 16%;
+    --input: 240 4% 16%;
+    --primary: 0 0% 98%;
+    --primary-foreground: 240 6% 10%;
+    --destructive: 0 91% 71%;
+    --destructive-foreground: 240 6% 10%;
+    --ring: 240 5% 84%;
+  }
+
   html,
   body,
   #root {
@@ -28,7 +61,7 @@
   summary:focus-visible,
   textarea:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 2px rgb(39 39 42 / 60%);
+    box-shadow: 0 0 0 2px hsl(var(--ring) / 0.6);
   }
 
   .dark button:focus-visible,
@@ -38,7 +71,7 @@
   .dark summary:focus-visible,
   .dark textarea:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 2px rgb(228 228 231 / 65%);
+    box-shadow: 0 0 0 2px hsl(var(--ring) / 0.65);
   }
 
   /* Slim shadcn Zinc scrollbars (replaces thick native Windows scrollbars) */
@@ -205,7 +238,7 @@
 .device-heading, .device-actions, .hud-panel, .audit-list { container-type: inline-size; }
 @container (width < 310px) {
   .device-actions:lang(en) .ui-button { padding-inline: 6px; }
-  .device-actions:lang(en) .ui-button svg { display: none; }
+  .device-actions:lang(en) .ui-button:not(.device-connect-menu) svg { display: none; }
 }
 
 @container (width < 132px) {
@@ -230,10 +263,11 @@
 @container (min-width: 1020px) {
   .hud-options { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .hud-tools { grid-template-columns: 6fr 5fr 2fr; }
+  .hud-tools:has(> div:only-child) { grid-template-columns: 1fr; }
   .hud-tools > div:first-child { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .hud-tools > div:first-child button { padding-inline: 3px; white-space: normal; }
   .hud-tools > div { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
-  .hud-tools > div:last-child { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hud-tools > div:last-child:not(:only-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (pointer: coarse) {
   .hud-tools button, .hud-options button { min-height: 38px; }

@@ -11,6 +11,7 @@ import (
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
+	"xdesk/server/internal/stream"
 )
 
 func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) error {
@@ -41,8 +42,14 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 	if err := register(m, i); err != nil {
 		return err
 	}
-	api := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(i))
-	rtcCfg := webrtc.Configuration{ICEServers: iceServers}
+	var settings webrtc.SettingEngine
+	settings.SetIPFilter(stream.AllowICEIP)
+	api := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(i), webrtc.WithSettingEngine(settings))
+	rtcCfg := webrtc.Configuration{
+		ICEServers:    iceServers,
+		BundlePolicy:  webrtc.BundlePolicyMaxBundle,
+		RTCPMuxPolicy: webrtc.RTCPMuxPolicyRequire,
+	}
 	if s.preferredTransport() == "turn" {
 		rtcCfg.ICETransportPolicy = webrtc.ICETransportPolicyRelay
 	}

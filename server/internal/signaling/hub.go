@@ -1,7 +1,6 @@
 package signaling
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -22,15 +21,10 @@ func allowWSOrigin(r *http.Request) bool {
 	return stream.AllowOrigin(r, r.Header.Get("Origin"))
 }
 
-const (
-	previewCacheTTL    = 20 * time.Second
-	previewWaitTimeout = 4500 * time.Millisecond
-	previewMaxBytes    = 256 * 1024
-)
-
 type Message struct {
-	Type        string          `json:"type"`
-	From        string          `json:"from,omitempty"`
+	Type            string          `json:"type"`
+	ProtocolVersion int             `json:"protocol_version,omitempty"`
+	From            string          `json:"from,omitempty"`
 	To          string          `json:"to,omitempty"`
 	SessionID   string          `json:"session_id,omitempty"`
 	DeviceID    string          `json:"device_id,omitempty"`
@@ -54,13 +48,6 @@ type HostMetrics struct {
 	MemPercent *int
 }
 
-type devicePreview struct {
-	data      []byte
-	updatedAt time.Time
-	lastReqAt time.Time
-	waiters   []chan []byte
-}
-
 type peer struct {
 	id               string
 	userID           string
@@ -74,6 +61,8 @@ type peer struct {
 	activeTargetName string
 	activeMode       string
 	activeSince      time.Time
+	auditSessionID   string // protected by Hub.mu
+	auditTargetID    string // protected by Hub.mu
 	lastHBSig        string
 	conn             *websocket.Conn
 	sendCh           chan []byte
@@ -148,88 +137,6 @@ func (h *Hub) GetHostMetrics(userID, deviceID string) (cpu, mem *int) {
 		return nil, nil
 	}
 	return m.CPUPercent, m.MemPercent
-}
-
-// StorePreview saves an online host's latest JPEG thumbnail in memory (never SQLite)
-// and wakes any in-flight preview requests waiting for a fresh frame.
-func (h *Hub) StorePreview(userID, deviceID string, jpegData []byte) {
-	if len(jpegData) == 0 || len(jpegData) > previewMaxBytes {
-		return
-	}
-	cp := make([]byte, len(jpegData))
-	copy(cp, jpegData)
-	key := userID + ":" + deviceID
-
-	h.mu.Lock()
-	entry := h.previews[key]
-	if entry == nil {
-		entry = &devicePreview{}
-		h.previews[key] = entry
-	}
-	entry.data = cp
-	entry.updatedAt = time.Now()
-	waiters := entry.waiters
-	entry.waiters = nil
-	h.mu.Unlock()
-
-	for _, ch := range waiters {
-		select {
-		case ch <- cp:
-		default:
-		}
-	}
-}
-
-// GetOrRequestPreview returns a cached JPEG thumbnail if fresh (<20s and !force),
-// or asks the online host to capture a single frame on demand and waits briefly.
-func (h *Hub) GetOrRequestPreview(ctx context.Context, userID, deviceID string, force bool) ([]byte, bool) {
-	key := userID + ":" + deviceID
-	now := time.Now()
-
-	h.mu.Lock()
-	room := h.rooms[userID]
-	var hostPeer *peer
-	if room != nil {
-		hostPeer = room.hosts[deviceID]
-	}
-	if hostPeer == nil {
-		h.mu.Unlock()
-		return nil, false
-	}
-	entry := h.previews[key]
-	if entry == nil {
-		entry = &devicePreview{}
-		h.previews[key] = entry
-	}
-	if !force && len(entry.data) > 0 && now.Sub(entry.updatedAt) < previewCacheTTL {
-		out := entry.data
-		h.mu.Unlock()
-		return out, true
-	}
-	shouldReq := force || now.Sub(entry.lastReqAt) >= 5*time.Second
-	if shouldReq {
-		entry.lastReqAt = now
-	}
-	waitCh := make(chan []byte, 1)
-	entry.waiters = append(entry.waiters, waitCh)
-	fallback := entry.data
-	h.mu.Unlock()
-
-	if shouldReq {
-		req, _ := json.Marshal(Message{Type: "device.preview.req", DeviceID: deviceID})
-		h.trySend(hostPeer, req)
-	}
-
-	timer := time.NewTimer(previewWaitTimeout)
-	defer timer.Stop()
-	select {
-	case data := <-waitCh:
-		return data, len(data) > 0
-	case <-timer.C:
-		return fallback, len(fallback) > 0
-	case <-ctx.Done():
-		return nil, false
-	}
 }
 
 // DisconnectSession closes all active signaling sockets belonging to the given session.
@@ -406,7 +313,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	sourceDevice := ""
 	if role == "controller" && claims.SessionID != "" {
 		if sess, serr := h.store.GetSession(claims.SessionID); serr == nil {
-			sourceDevice = strings.TrimSpace(sess.DeviceName)
+			sourceDevice = sess.AuditDeviceName()
 		}
 		if sourceDevice == "" {
 			sourceDevice = messages.Text("web_client", nil, "Web", messages.PreferEnglish(r.Header.Get("Accept-Language")))
@@ -435,9 +342,10 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	welcome, _ := json.Marshal(Message{
-		Type:     "ws.ready",
-		To:       p.id,
-		DeviceID: deviceID,
+		Type:            "ws.ready",
+		ProtocolVersion: stream.ProtocolVersion,
+		To:              p.id,
+		DeviceID:        deviceID,
 	})
 	h.trySend(p, welcome)
 
@@ -497,55 +405,6 @@ func (h *Hub) unregisterPeer(p *peer) {
 	}
 }
 
-func formatAuditDuration(d time.Duration) string {
-	sec := int(d.Seconds())
-	if sec < 1 {
-		sec = 1
-	}
-	if sec < 60 {
-		return fmt.Sprintf("%d 秒", sec)
-	}
-	min := sec / 60
-	remSec := sec % 60
-	if min < 60 {
-		if remSec == 0 {
-			return fmt.Sprintf("%d 分钟", min)
-		}
-		return fmt.Sprintf("%d 分 %d 秒", min, remSec)
-	}
-	hour := min / 60
-	remMin := min % 60
-	if remMin == 0 {
-		return fmt.Sprintf("%d 小时", hour)
-	}
-	return fmt.Sprintf("%d 小时 %d 分", hour, remMin)
-}
-
-func (h *Hub) logControllerDisconnect(p *peer, reason string) {
-	if p.role != "controller" || p.activeTargetID == "" || p.activeSince.IsZero() {
-		return
-	}
-	dur := formatAuditDuration(time.Since(p.activeSince))
-	detail := reason + " · 耗时 " + dur
-	if p.activeMode != "" {
-		detail = reason + " (" + p.activeMode + ") · 耗时 " + dur
-	}
-	_ = h.store.AddAuditLog(store.AuditLog{
-		UserID:       p.userID,
-		DeviceID:     p.activeTargetID,
-		DeviceName:   p.activeTargetName,
-		SourceDevice: p.sourceDevice,
-		Action:       "session.disconnect",
-		RemoteIP:     p.remoteIP,
-		Detail:       detail,
-	})
-	p.activeTargetID = ""
-	p.activeTargetName = ""
-	p.activeMode = ""
-	p.activeSince = time.Time{}
-	p.lastAuditSessID = ""
-}
-
 func (h *Hub) writeLoop(p *peer) {
 	ticker := time.NewTicker(25 * time.Second)
 	defer ticker.Stop()
@@ -566,19 +425,6 @@ func (h *Hub) writeLoop(p *peer) {
 			}
 		}
 	}
-}
-
-// Accept only known events from the registered host. Never persist shell
-// input, output, or user-supplied error strings in the audit trail.
-var toolAuditDetails = map[string]string{
-	"app.start": "已请求启动授权应用", "app.failed": "应用启动失败",
-	"terminal.open":   "已打开远程终端（普通用户）",
-	"terminal.close":  "远程终端已退出",
-	"terminal.failed": "远程终端启动失败",
-	"terminal.denied": "被控端拒绝远程终端",
-	"files.denied":    "被控端拒绝文件管理",
-	"files.active":    "已切换到文件管理",
-	"terminal.active": "已切换到远程终端",
 }
 
 func (h *Hub) readLoop(p *peer) {
@@ -615,7 +461,11 @@ func (h *Hub) readLoop(p *peer) {
 				continue
 			}
 			if dev, err := h.store.GetDevice(p.userID, p.deviceID); err == nil {
-				_ = h.store.AddAuditLog(store.AuditLog{UserID: p.userID, DeviceID: p.deviceID, DeviceName: dev.Name, Action: "session.tool", Detail: detail, SourceDevice: dev.Name})
+				source, remoteIP := h.toolAuditSource(p, msg.SessionID)
+				_ = h.store.AddAuditLog(store.AuditLog{
+					UserID: p.userID, DeviceID: p.deviceID, DeviceName: dev.Name,
+					Action: "session.tool", Detail: detail, SourceDevice: source, RemoteIP: remoteIP,
+				})
 			}
 		case "device.heartbeat":
 			if p.role == "host" {
@@ -698,37 +548,36 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 		if key == "" {
 			key = msg.To + ":" + msg.Type
 		}
+		modeDesc := "WebRTC"
+		detailPrefix := "发起远程桌面连接"
+		if msg.Type == "quic.offer" {
+			modeDesc = "QUIC 直连"
+		} else if msg.Type == "relay.request" {
+			modeDesc = "WS 中转"
+			var req struct {
+				Mode string `json:"mode"`
+			}
+			if len(msg.Payload) > 0 && json.Unmarshal(msg.Payload, &req) == nil {
+				switch strings.ToLower(strings.TrimSpace(req.Mode)) {
+				case "workspace":
+					modeDesc = "多屏与启动器"
+					detailPrefix = "打开设备工作台"
+				case "files":
+					modeDesc = "文件管理"
+					detailPrefix = "发起独立文件管理连接"
+				case "terminal":
+					modeDesc = "远程终端"
+					detailPrefix = "发起远程终端连接"
+				}
+			}
+		}
 		if sender.lastAuditSessID != key {
 			if sender.activeTargetID != "" && sender.activeTargetID != targetDev.ID {
 				h.logControllerDisconnect(sender, "切换目标断开")
 			}
 			sender.lastAuditSessID = key
-			modeDesc := "WebRTC"
-			detailPrefix := "发起远程桌面连接"
-			if msg.Type == "quic.offer" {
-				modeDesc = "QUIC 直连"
-			} else if msg.Type == "relay.request" {
-				modeDesc = "WS 中转"
-				var req struct {
-					Mode string `json:"mode"`
-				}
-				if len(msg.Payload) > 0 && json.Unmarshal(msg.Payload, &req) == nil {
-					switch strings.ToLower(strings.TrimSpace(req.Mode)) {
-					case "workspace":
-						modeDesc = "多屏与启动器"
-						detailPrefix = "打开设备工作台"
-					case "files":
-						modeDesc = "文件管理"
-						detailPrefix = "发起独立文件管理连接"
-					case "terminal":
-						modeDesc = "远程终端"
-						detailPrefix = "发起远程终端连接"
-					}
-				}
-			}
 			sender.activeTargetID = targetDev.ID
 			sender.activeTargetName = targetDev.Name
-			sender.activeMode = modeDesc
 			sender.activeSince = time.Now()
 			_ = h.store.AddAuditLog(store.AuditLog{
 				UserID:       sender.userID,
@@ -740,8 +589,16 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 				Detail:       detailPrefix + " (" + modeDesc + ")",
 			})
 		}
-	} else if sender.role == "controller" && msg.Type == "rtc.hangup" {
+		sender.activeMode = modeDesc
+	} else if sender.role == "controller" && msg.Type == "rtc.hangup" &&
+		sender.activeTargetID == msg.To && (msg.SessionID == "" || sender.lastAuditSessID == msg.SessionID) {
 		h.logControllerDisconnect(sender, "主动断开远程连接")
+	}
+
+	if isConnectReq && msg.SessionID != "" {
+		h.mu.Lock()
+		sender.auditSessionID, sender.auditTargetID = msg.SessionID, targetDev.ID
+		h.mu.Unlock()
 	}
 
 	msg.From = sender.id

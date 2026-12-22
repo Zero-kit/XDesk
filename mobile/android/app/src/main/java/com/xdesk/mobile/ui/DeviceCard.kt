@@ -1,5 +1,6 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.data.compareSemver
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.graphics.BitmapFactory
@@ -28,6 +29,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -66,18 +69,6 @@ internal fun formatLastSeen(ts: Long): String {
     }
 }
 
-internal fun compareSemver(a: String, b: String): Int {
-    val pa = a.removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
-    val pb = b.removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
-    val len = maxOf(pa.size, pb.size)
-    for (i in 0 until len) {
-        val va = pa.getOrElse(i) { 0 }
-        val vb = pb.getOrElse(i) { 0 }
-        if (va != vb) return va.compareTo(vb)
-    }
-    return 0
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ZincDeviceCard(
@@ -89,6 +80,7 @@ internal fun ZincDeviceCard(
     onlineCount: Int,
     shareState: ScreenShareState,
     onConnect: () -> Unit,
+    onViewOnly: () -> Unit,
     onStartScreenShare: () -> Unit,
     onStopScreenShare: () -> Unit,
     onRename: () -> Unit,
@@ -111,6 +103,7 @@ internal fun ZincDeviceCard(
     var refreshingPreview by remember { mutableStateOf(false) }
     var showLauncher by remember(device.id, canRemoteManage) { mutableStateOf(false) }
     if (showLauncher && canRemoteManage) LauncherDialog(session, api, device, { showLauncher = false }, onConnect)
+    var connectMenuExpanded by remember(device.id) { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(device.id, canRemoteManage) {
@@ -431,12 +424,37 @@ internal fun ZincDeviceCard(
             HorizontalDivider(color = colors.border)
             when {
                 canConnect -> {
-                    Button(
-                        onClick = onConnect,
-                        modifier = Modifier.fillMaxWidth().height(38.dp),
-                        shape = RoundedCornerShape(8.dp),
-                    ) {
-                        Text(if (isMobileSharing) msgText(R.string.watch_screen) else msgText(R.string.connect_label), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Row(Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = onConnect,
+                            modifier = Modifier.weight(1f).height(38.dp),
+                            shape = if (isMobileDevice) RoundedCornerShape(8.dp) else RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp),
+                        ) {
+                            Text(if (isMobileSharing) msgText(R.string.watch_screen) else msgText(R.string.connect_label), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        if (!isMobileDevice) Box {
+                            Button(
+                                onClick = { connectMenuExpanded = true },
+                                modifier = Modifier.width(44.dp).height(38.dp),
+                                shape = RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp),
+                                contentPadding = PaddingValues(0.dp),
+                            ) {
+                                Text("▾", modifier = Modifier.semantics { contentDescription = msgText(R.string.stream_connection_mode) })
+                            }
+                            DropdownMenu(
+                                expanded = connectMenuExpanded,
+                                onDismissRequest = { connectMenuExpanded = false },
+                                containerColor = colors.surface,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, colors.border),
+                                shadowElevation = 4.dp,
+                            ) {
+                                DropdownMenuItem(text = { Text(msgText(R.string.stream_control_mode)) },
+                                    onClick = { connectMenuExpanded = false; onConnect() })
+                                DropdownMenuItem(text = { Text(msgText(R.string.stream_view_only)) },
+                                    onClick = { connectMenuExpanded = false; onViewOnly() })
+                            }
+                        }
                     }
                 }
                 isSelf -> {

@@ -164,9 +164,14 @@ fun ZincSwitch(
 ) {
     val colors = XDeskColors
     val trackColor by animateColorAsState(
-        targetValue = if (checked) colors.online else colors.surfaceSubtle,
+        targetValue = if (checked) colors.primary else colors.surfaceSubtle,
         animationSpec = tween(160),
         label = "switchTrack",
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = if (checked) colors.onPrimary else if (colors.isDark) colors.muted else Color.White,
+        animationSpec = tween(160),
+        label = "switchThumbColor",
     )
     val borderColor by animateColorAsState(
         targetValue = if (checked) Color.Transparent else colors.border,
@@ -196,7 +201,7 @@ fun ZincSwitch(
             modifier = Modifier
                 .offset(x = thumbOffset)
                 .size(16.dp)
-                .background(Color.White, CircleShape),
+                .background(thumbColor, CircleShape),
         )
     }
 }
@@ -274,14 +279,15 @@ fun ZincDialog(
                         onClick = { if (confirmEnabled) onConfirm() },
                         shape = RoundedCornerShape(8.dp),
                         color = if (danger) {
-                            colors.danger.copy(alpha = if (confirmEnabled) 1f else 0.5f)
+                            colors.dangerSurface.copy(alpha = if (confirmEnabled) 1f else 0.5f)
                         } else {
                             colors.primary.copy(alpha = if (confirmEnabled) 1f else 0.5f)
                         },
+                        border = if (danger) BorderStroke(1.dp, colors.danger.copy(alpha = if (confirmEnabled) 0.35f else 0.2f)) else null,
                     ) {
                         Text(
                             confirmText,
-                            color = if (danger) Color.White else colors.onPrimary,
+                            color = if (danger) colors.danger.copy(alpha = if (confirmEnabled) 1f else 0.5f) else colors.onPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),

@@ -8,7 +8,7 @@
 
 `macOS` · `Windows` · `Linux` · `Web` · `Android` · [`AGPL-3.0`](LICENSE) · `Docker: ghcr.io/zero-kit/xdesk-server`
 
-[核心特性](#核心特性) · [跨端功能矩阵](docs/feature-matrix.md) · [虚拟显示器](docs/virtual-display.md) · [平台支持](#平台与硬件支持) · [快速部署](#快速部署) · [架构概览](#架构概览) · [本地构建](#本地构建) · [排查指南](#排查指南)
+[核心特性](#核心特性) · [设计文档](DESIGN.md) · [跨端功能矩阵](docs/feature-matrix.md) · [虚拟显示器](docs/virtual-display.md) · [平台支持](#平台与硬件支持) · [快速部署](#快速部署) · [架构概览](#架构概览) · [本地构建](#本地构建) · [排查指南](#排查指南)
 
 </div>
 
@@ -43,6 +43,7 @@
 
 - **快速连接**　按 `Ctrl+K`（macOS 为 `⌘K`）搜索设备名、分组、备注、系统或显卡。用方向键选择设备，按 `Enter` 连接。选中支持相应工具的桌面主机时，按 `Shift+Enter` 打开文件管理，按 `Alt+Enter` 打开终端。
 - **整理设备**　在设备操作菜单中选择「重命名」或「分组与备注」。输入框内按 `Enter` 保存，按 `Esc` 取消。当前分组的最后一台设备移出或被删除后，设备墙自动回到「全部」。
+- **仅观看模式**　在设备卡片「连接」旁的下拉菜单中选择「仅观看」，或在串流内按 `Ctrl+Alt+V`（macOS 为 `⌃⌥V`）随时切换与恢复控制。进入后自动释放本地按键、触控拖拽与手柄状态，屏蔽输入与剪贴板发送，并保留多屏切换。
 - Windows 和 macOS 原生 Viewer 在「操作 → 设备工具」中打开独立文件管理、远程终端或多屏与启动器。Linux 原生 Viewer 的对应快捷键依次为 `Ctrl + Alt + 4 / 5 / 6`，首帧显示后标题栏会短暂提示常用快捷键。这些入口由桌面客户端提供，打开工具时保留原有串流。
 - Web 串流顶部的 XDesk 胶囊可水平拖动并记住位置，闲置后贴顶收起。点胶囊或按 `Ctrl / ⌘ + Shift + H` 展开，在「?」中查看快捷键。截图、模拟键入、传文件、打开文件管理和刷新画面后会收起更多工具。画质和帧率可以连续调整。
 - Web 串流页和独立文件页可批量上传文件。传输面板显示进度、平均速度和预计剩余时间，支持折叠、限速、取消、重试与清理记录。文件按队列传输，上传完成以主机确认写入为准。串流拥堵时自动降低文件传输速度。单个文件上限 512 MiB。
@@ -118,6 +119,18 @@ docker compose up -d --build
 打开 `http://localhost:8080`，按向导创建首个管理员账号。其他设备填写可访问的服务器地址。首次启动时，服务端会生成 JWT 签名密钥并保存在 SQLite 中。若使用外部密钥，请通过 `XDESK_JWT_SECRET` 持续传入同一值。
 
 使用预构建镜像时，在 [docker-compose.yml](docker-compose.yml) 中启用 `image: ghcr.io/zero-kit/xdesk-server:latest` 并移除 `build` 段，执行 `docker compose pull && docker compose up -d`。镜像支持 `linux/amd64` 和 `linux/arm64`。
+
+#### 升级与数据备份
+
+升级前建议先对 SQLite 数据库做一致性备份（避免直接拷贝运行中的 WAL 文件）：
+
+```bash
+sqlite3 data/xdesk.db ".backup data/xdesk.db.bak"
+# 或先停止容器再备份整个 ./data 目录：
+docker compose stop && cp -a data data.bak && docker compose up -d
+```
+
+生产环境推荐使用固定版本标签（例如 `ghcr.io/zero-kit/xdesk-server:0.5.6`），变更标签后执行 `docker compose pull && docker compose up -d` 即可完成升级。
 
 **默认端口**
 
@@ -251,6 +264,8 @@ bash scripts/build-macos-app.sh
 
 脚本会校验共享配置，构建内嵌 Web、原生 Host、Viewer 和 Tauri 客户端，生成 `bin/XDesk.app`。可用 `XDESK_SERVER_URL` 指定默认服务器，用 `CODESIGN_IDENTITY` 指定签名身份。脚本会自动查找本地签名证书，找不到时使用临时签名。
 
+Windows / Linux 桌面安装包及 Android APK 的完整依赖与打包步骤可分别参考 [build-client.yml](.github/workflows/build-client.yml) 和 [build-android.yml](.github/workflows/build-android.yml)。
+
 ### 回归测试
 
 在仓库根目录执行。Go 竞态检测需要启用 CGO 和本机编译工具链，Linux 原生 Viewer 还需 SDL2、FFmpeg 开发库和 pkg-config。各平台依赖可参考 [CI 工作流](.github/workflows/ci.yml)。
@@ -263,7 +278,7 @@ python3 scripts/sync-motion.py --check
 python3 scripts/check-i18n.py
 (cd web && npm ci && npm run typecheck && npm test && npm run build)
 (cd server && go vet ./... && go test -race -timeout=90s ./...)
-(cd client/src-tauri && cargo test --lib)
+(cd client/src-tauri && cargo check --tests && cargo test --lib)
 ```
 
 浏览器回归使用生产构建产物和本地模拟数据。请先在 Web 测试环境中安装 Playwright 和 Chromium。自定义浏览器路径可通过 `CHROMIUM_PATH` 指定。
@@ -294,8 +309,8 @@ python3 scripts/check-i18n.py
 
 - **画质与自适应码率**　各画质档位的直连目标和中继上限见 [stream.json](config/stream.json) 的 `qualityKbps`。开启 ABR 后，主机根据丢包、丢帧、相对近期基线增加的延迟和传输拥塞调整码率。网络恢复后，码率逐步回升至当前画质上限。实际帧率还受主机刷新率限制。
 
-- **浏览器声音与设备墙预览**：Web 端若被浏览器自动播放策略拦截静音，首次点击或触控远程画面会自动解除静音恢复声音（WS 中转音频需通过 HTTPS 或 `localhost` 访问）；设备墙实时预览需服务端同步至 `v0.3.16+`，macOS 被控端需授予「屏幕录制」权限。
-- **实时切换连接模式与常用快捷键**：macOS 原生窗口可点击顶部状态栏或在菜单栏切换（`⌃⌘F` / `⌃⌥F` 全屏、`⌘⇧I` 性能监控）；Windows 原生窗口可在顶部工具栏切换（`F11` / `Ctrl+Alt+F` 全屏、`Ctrl+Shift+I` 性能监控）；Linux 原生窗口支持 `Ctrl+Alt+M` 切连接模式、`Ctrl+Shift+I` 性能监控、`F11` / `Ctrl+Alt+F` 全屏、`Ctrl+Alt+L` 锁定鼠标、`Ctrl+Alt+D` 切换显示器、`Ctrl+Alt+1/2/3` 切换画质；Web 串流页展开顶部控制栏即可切换（`Ctrl/Cmd+Shift+I` 或 `O` 性能监控）。
+- **浏览器声音与设备墙预览**：Web 端若被浏览器自动播放策略拦截静音，首次点击或触控远程画面会自动解除静音恢复声音（WS 中转音频需通过 HTTPS 或 `localhost` 访问）；macOS 被控端需授予「屏幕录制」权限。
+- **实时切换连接模式与常用快捷键**：macOS 原生窗口可点击顶部状态栏或在菜单栏切换（`⌃⌘F` / `⌃⌥F` 全屏、`⌃⌥V` 仅观看、`⌘⇧I` 性能监控）；Windows 原生窗口可在顶部工具栏切换（`F11` / `Ctrl+Alt+F` 全屏、`Ctrl+Alt+V` 仅观看、`Ctrl+Shift+I` 性能监控）；Linux 原生窗口支持 `Ctrl+Alt+M` 切连接模式、`Ctrl+Shift+I` 性能监控、`F11` / `Ctrl+Alt+F` 全屏、`Ctrl+Alt+L` 锁定鼠标、`Ctrl+Alt+D` 切换显示器、`Ctrl+Alt+1/2/3` 切换画质；Web 串流页展开顶部控制栏即可切换（`Ctrl+Alt+V` / `⌃⌥V` 仅观看、`Ctrl/Cmd+Shift+I` 或 `O` 性能监控）。
 - **静态降帧检查**：Windows 和 macOS 原生路径静止时目标约为 `1 FPS`，Windows FFmpeg 硬编路径完全静止时可能为 `0 FPS`；时钟、光标闪烁或移动窗口时会立刻恢复。
 - **Windows 显卡编码路径**：在「本机被控设置 → 视频编码偏好」可指定优先 AMD AMF / NVIDIA NVENC / Intel QSV。查看 `%APPDATA%\.xdesk\host.log` 中的 `[capture] active pipeline=` 确认实际路径。运行 `xdesk-gpu-check.exe`（加 `-hevc` 或 `-audio`）可单独压测原生 GPU 编码与 WASAPI 音频采集。
 - **剪贴板**：三端被控端均支持文本 + 图片（PNG，上限 4 MiB）同步（macOS `NSPasteboard`、Windows Win32 API、Linux `wl-clipboard` / `xclip`）。纯浏览器通过非 HTTPS 访问时受限于浏览器权限，可按 `Ctrl/Cmd+V` 发送或点击顶部「粘贴远端文本」接收。

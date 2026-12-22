@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - 'codex/v*-test'
   pull_request:
 
 concurrency:
@@ -116,6 +117,10 @@ jobs:
           fi
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "client/src-tauri -> target"
 
       - name: Install Linux Tauri dependencies
         run: |

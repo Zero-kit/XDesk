@@ -91,8 +91,18 @@ class TouchGestureController(
         mainHandler.removeCallbacks(longPressRunnable)
     }
 
+    fun cancelGesture() {
+        cleanup()
+        cursorDragging = false
+        tapDragArmed = false
+        lastTapAt = 0L
+        pinchStartDist = 0f
+        mode = Mode.NONE
+    }
+
     fun onTouch(ev: MotionEvent): Boolean {
         val now = SystemClock.uptimeMillis()
+        val viewOnly = getTouchMode() == "view"
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 mainHandler.removeCallbacks(longPressRunnable)
@@ -112,7 +122,7 @@ class TouchGestureController(
                     val (nx, ny) = screenToVideoNorm(ev.x, ev.y)
                     onMouseAbs(nx, ny)
                 }
-                mainHandler.postDelayed(longPressRunnable, 420L)
+                if (!viewOnly) mainHandler.postDelayed(longPressRunnable, 420L)
                 return true
             }
 
@@ -135,7 +145,7 @@ class TouchGestureController(
                     lastY = my
                     pinchStartDist = hypot((ev.getX(0) - ev.getX(1)).toDouble(), (ev.getY(0) - ev.getY(1)).toDouble()).toFloat()
                     pinchStartScale = getViewport().scale
-                    mode = Mode.PENDING
+                    mode = if (viewOnly) Mode.PINCH else Mode.PENDING
                 }
                 return true
             }
@@ -189,6 +199,7 @@ class TouchGestureController(
                     return true
                 }
 
+                if (viewOnly) return true
                 val rawDx = ev.x - lastX
                 val rawDy = ev.y - lastY
                 lastX = ev.x
@@ -258,7 +269,7 @@ class TouchGestureController(
                     onMouseButton(0, false, nx, ny)
                     cursorDragging = false
                     if (getTouchMode() == "trackpad") onCursorUpdate(cursorNx, cursorNy, false, true)
-                } else if (mode == Mode.PENDING && ev.actionMasked == MotionEvent.ACTION_UP) {
+                } else if (!viewOnly && mode == Mode.PENDING && ev.actionMasked == MotionEvent.ACTION_UP) {
                     val btn = if (maxFingers >= 2) 2 else 0
                     if (isRemoteLocked()) {
                         onMouseButtonRel(btn, true)

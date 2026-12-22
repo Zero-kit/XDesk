@@ -37,6 +37,7 @@ func main() {
 	sess := viewer.NewSession(viewer.Config{
 		WaitForPresentation: true,
 		ServerURL:           *serverURL,
+		ViewOnly:            os.Getenv("XDESK_VIEW_ONLY") == "1",
 		AudioEnabled:        os.Getenv("XDESK_AUDIO") == "1",
 		ClipboardEnabled:    os.Getenv("XDESK_CLIPBOARD") == "1",
 		ABREnabled:          os.Getenv("XDESK_ABR") == "1",

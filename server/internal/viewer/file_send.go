@@ -111,6 +111,9 @@ func (s *Session) probeUploadOffset(ctx context.Context, id, name, targetDir str
 
 // SendFile streams a local file to the remote host's default Downloads/XDesk directory.
 func (s *Session) SendFile(filePath string) {
+	if s.ViewOnly() {
+		return
+	}
 	if _, err := s.SendFileToDir("", filePath, "", nil); err != nil {
 		s.notifyTransientStatus(err.Error(), 3*time.Second)
 	}

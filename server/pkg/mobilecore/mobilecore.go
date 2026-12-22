@@ -36,6 +36,7 @@ type Config struct {
 	Codec            string // "auto" | "h265" | "h264" | "av1"
 	TransportMode    string // "auto" | "turn" | "ws-relay"
 	AudioEnabled     bool
+	ViewOnly         bool
 	ClipboardEnabled bool
 	ABREnabled       bool
 }
@@ -90,6 +91,7 @@ func NewSession(cfg *Config, listener Listener) *Session {
 
 	vcfg := viewer.Config{
 		WaitForPresentation: true,
+		ViewOnly:            cfg.ViewOnly,
 		AudioEnabled:        cfg.AudioEnabled,
 		ClipboardEnabled:    cfg.ClipboardEnabled,
 		ABREnabled:          cfg.ABREnabled,
@@ -232,6 +234,12 @@ func (s *Session) active() *viewer.Session {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.session
+}
+
+func (s *Session) SetViewOnly(on bool) {
+	if vs := s.active(); vs != nil {
+		vs.SetViewOnly(on)
+	}
 }
 
 func (s *Session) SendMouseAbs(nx, ny float64) {

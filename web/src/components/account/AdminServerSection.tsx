@@ -27,6 +27,7 @@ export function AdminServerSection({
 }: AdminServerSectionProps) {
   const [adminCfg, setAdminCfg] = useState<AdminSettings | null>(null);
   const [adminUsers, setAdminUsers] = useState<User[]>([]);
+  const [adminMsg, setAdminMsg] = useState<AccountMessage | null>(null);
 
   // ICE / STUN / TURN draft
   const [publicHost, setPublicHost] = useState("");
@@ -59,8 +60,9 @@ export function AdminServerSection({
       setTurnUser(adm.turn_user);
       setTurnPass(adm.turn_pass);
       setAdminUsers(usrList.users);
-    } catch {
-      // ignore
+      setAdminMsg(null);
+    } catch (err) {
+      setAdminMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("requestFailed") });
     }
   };
 
@@ -69,11 +71,12 @@ export function AdminServerSection({
   }, [currentUserId]);
 
   const handleToggleRegistration = async (next: boolean) => {
+    setAdminMsg(null);
     try {
       const updated = await patchAdminSettings({ registration_open: next });
       setAdminCfg(updated);
-    } catch {
-      // ignore
+    } catch (err) {
+      setAdminMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("saveFailed") });
     }
   };
 
@@ -159,6 +162,7 @@ export function AdminServerSection({
       <div className="px-1 pt-2 text-[12px] font-medium text-light-muted-text dark:text-dark-muted-text">
         {tr("administration")}
       </div>
+      <AccountFeedback message={adminMsg} />
 
       {adminCfg && (
         <Card className="flex flex-col gap-4">

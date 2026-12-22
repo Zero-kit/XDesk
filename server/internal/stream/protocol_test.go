@@ -2,6 +2,7 @@ package stream
 
 import (
 	"math"
+	"net"
 	"testing"
 )
 
@@ -33,5 +34,22 @@ func TestBinaryInputRoundTrip(t *testing.T) {
 	idx, btn, lt, rt, lx, ly, rx, ry, gok := DecodeBinaryGamepad(gp[:])
 	if !gok || idx != 2 || btn != 0x9401 || lt != 200 || rt != 15 || lx != -32768 || ly != 32767 || rx != -1234 || ry != 5678 {
 		t.Fatalf("gamepad roundtrip failed: ok=%v idx=%d btn=%x lt=%d rt=%d sticks=(%d,%d,%d,%d)", gok, idx, btn, lt, rt, lx, ly, rx, ry)
+	}
+}
+
+func TestAllowICEIP(t *testing.T) {
+	blocked := []string{"198.18.0.1", "198.18.12.34", "198.19.255.254"}
+	for _, s := range blocked {
+		ip := net.ParseIP(s)
+		if !IsProxyFakeIP(ip) || AllowICEIP(ip) {
+			t.Fatalf("expected %s to be filtered as proxy Fake-IP", s)
+		}
+	}
+	allowed := []string{"192.168.1.1", "10.0.0.5", "100.64.0.1", "127.0.0.1", "198.17.255.254", "198.20.0.1", "2001:db8::1", "::1"}
+	for _, s := range allowed {
+		ip := net.ParseIP(s)
+		if IsProxyFakeIP(ip) || !AllowICEIP(ip) {
+			t.Fatalf("expected %s to be allowed", s)
+		}
 	}
 }

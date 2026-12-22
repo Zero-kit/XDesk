@@ -2,7 +2,7 @@ import { useLocalizedText } from "../i18n/useLocalizedText";
 import { controlError, serverMessage, localizeControl, type ControlMessages } from "../i18n/errors.ts";
 import { tr } from "../i18n/index.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchWSTicket, SignalingEnvelope, SignalingSocket } from "../lib/api";
+import { PROTOCOL_VERSION, fetchWSTicket, SignalingEnvelope, SignalingSocket } from "../lib/api";
 import type { HeadlessMode } from "../lib/toolWindow";
 import { getWsBaseUrl } from "../lib/platform";
 
@@ -121,6 +121,7 @@ export function useHeadlessSession({
               return;
             }
             if (pkt.type === "session.ready" && pkt.mode === initialMode) {
+              if (initialMode === "files") sendCtrl(JSON.stringify({ type: "tool.active" }));
               setStatus("connected");
               setError("");
               if (typeof pkt.os === "string" && pkt.os) {
@@ -157,6 +158,12 @@ export function useHeadlessSession({
     sock.onMessage((msg: SignalingEnvelope) => {
       if (sockRef.current !== sock) return;
       if (msg.type === "ws.ready") {
+        if (msg.protocol_version !== undefined && msg.protocol_version !== PROTOCOL_VERSION) {
+          setStatus("error");
+          setError(() => `${tr("requestFailed")} (protocol v${msg.protocol_version} != v${PROTOCOL_VERSION})`);
+          cleanup();
+          return;
+        }
         void startRelay();
       } else if (msg.type === "rtc.error" && (!msg.session_id || msg.session_id === sid)) {
         setStatus("error");
@@ -166,7 +173,7 @@ export function useHeadlessSession({
     });
 
     sock.connect();
-  }, [cleanup, deviceId, initialMode]);
+  }, [cleanup, deviceId, initialMode, sendCtrl]);
 
   useEffect(() => {
     connect();

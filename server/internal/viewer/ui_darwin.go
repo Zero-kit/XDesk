@@ -410,6 +410,27 @@ func xdeskViewerOnAudio(on C.int) {
 	}
 }
 
+//export xdeskViewerIsViewOnly
+func xdeskViewerIsViewOnly() C.int {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil && s.ViewOnly() {
+		return 1
+	}
+	return 0
+}
+
+//export xdeskViewerSetViewOnly
+func xdeskViewerSetViewOnly(on C.int) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		s.SetViewOnly(on != 0)
+	}
+}
+
 //export xdeskViewerOnRemoteCursor
 func xdeskViewerOnRemoteCursor(on C.int) {
 	uiMu.RLock()
@@ -469,13 +490,14 @@ func xdeskViewerRefreshStream() {
 }
 
 //export xdeskViewerSetPrivacyBlackout
-func xdeskViewerSetPrivacyBlackout(on C.int) {
+func xdeskViewerSetPrivacyBlackout(on C.int) C.int {
 	uiMu.RLock()
 	s := uiSession
 	uiMu.RUnlock()
-	if s != nil {
-		s.SetPrivacyBlackout(on != 0)
+	if s != nil && s.SetPrivacyBlackout(on != 0) {
+		return 1
 	}
+	return 0
 }
 
 //export xdeskViewerSetCmdCtrlSwap

@@ -1,0 +1,59 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { compareSemver } from "../src/lib/semver.ts";
+import { APP_VERSION } from "../src/lib/product.ts";
+import { localPlatform } from "../src/lib/platform.ts";
+import { checkForUpdates } from "../src/lib/updater.ts";
+
+test("compareSemver orders core and prerelease versions properly", () => {
+  assert.equal(compareSemver("1.2.3", "1.2.3-rc.1"), 1);
+  assert.equal(compareSemver("1.2.3-rc.1", "1.2.3"), -1);
+  assert.equal(compareSemver("1.2.3-rc.2", "1.2.3-rc.1"), 1);
+  assert.equal(compareSemver("1.2.3-rc.10", "1.2.3-rc.2"), 1);
+  assert.equal(compareSemver("1.2.3-rc.1", "1.2.3-rc.1"), 0);
+  assert.equal(compareSemver("v1.2.4", "1.2.3"), 1);
+  assert.equal(compareSemver("1.2.3-alpha.1", "1.2.3-beta.1"), -1);
+  assert.equal(compareSemver("1.2.3-1", "1.2.3-alpha"), -1);
+});
+
+test("desktop update waits for the matching platform checksum manifest", async (t) => {
+  const tag_name = `v${Number(APP_VERSION.split(".")[0]) + 1}.0.0`;
+  const platform = localPlatform();
+  const name = { windows: "XDesk-setup.exe", macos: "XDesk.dmg", linux: "XDesk.AppImage" }[platform];
+  const installer = {
+    name,
+    browser_download_url: `https://example.test/${name}`,
+    updated_at: "2026-12-22T12:00:00Z",
+    state: "uploaded",
+  };
+  const manifest = {
+    name: `SHA256SUMS-${platform}.txt`,
+    updated_at: "2026-12-22T12:00:01Z",
+    state: "uploaded",
+  };
+  let assets = [installer];
+  t.mock.method(globalThis, "fetch", async () => Response.json({ tag_name, assets }));
+  globalThis.window = { setTimeout, clearTimeout };
+  t.after(() => { delete globalThis.window; });
+
+  for (const releaseAssets of [
+    [installer],
+    [installer, { ...manifest, name: "SHA256SUMS-other.txt" }],
+    [installer, { ...manifest, state: "new" }],
+    [installer, { ...manifest, updated_at: "2026-12-22T11:59:59Z" }],
+  ]) {
+    assets = releaseAssets;
+    const result = await checkForUpdates();
+    assert.equal(result.hasUpdate, false);
+    assert.equal(result.isBuilding, true);
+  }
+
+  const server = await checkForUpdates(APP_VERSION);
+  assert.equal(server.hasUpdate, true);
+  assert.equal(server.isBuilding, false);
+
+  assets = [installer, manifest];
+  const result = await checkForUpdates();
+  assert.equal(result.hasUpdate, true);
+  assert.equal(result.isBuilding, false);
+});

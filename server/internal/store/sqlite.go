@@ -35,6 +35,24 @@ type Session struct {
 	LastSeenAt int64  `json:"last_seen_at"`
 }
 
+// AuditDeviceName uses desktop metadata saved by older clients when the login
+// session still has a generic client label.
+func (sess Session) AuditDeviceName() string {
+	name := strings.TrimSpace(sess.DeviceName)
+	switch strings.ToLower(name) {
+	case "", "xdesk 桌面客户端", "xdesk 桌面端", "xdesk desktop client", "xdesk desktop":
+		host, platform, ok := strings.Cut(strings.TrimSpace(sess.UserAgent), " · ")
+		os, arch, structured := strings.Cut(platform, " (")
+		if ok && structured && strings.HasSuffix(arch, ")") && strings.TrimSpace(host) != "" {
+			switch strings.ToLower(os) {
+			case "macos", "darwin", "linux", "windows":
+				return strings.TrimSpace(host)
+			}
+		}
+	}
+	return name
+}
+
 type Device struct {
 	ID                 string `json:"id"`
 	UserID             string `json:"user_id"`
@@ -135,6 +153,8 @@ CREATE TABLE IF NOT EXISTS devices (
 	mac_address TEXT NOT NULL DEFAULT '',
 	lan_ip TEXT NOT NULL DEFAULT '',
 	version TEXT NOT NULL DEFAULT '',
+	group_name TEXT NOT NULL DEFAULT '',
+	notes TEXT NOT NULL DEFAULT '',
 	last_seen_at INTEGER NOT NULL
 );
 
@@ -158,21 +178,25 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_user_time ON audit_logs(user_id, creat
 
 INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', 'true');
 `
-	if _, err := s.db.Exec(schema); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
 		return err
 	}
-	for _, stmt := range []string{
-		`ALTER TABLE devices ADD COLUMN lan_ip TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE devices ADD COLUMN version TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE devices ADD COLUMN group_name TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE devices ADD COLUMN notes TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE audit_logs ADD COLUMN source_device TEXT NOT NULL DEFAULT ''`,
-	} {
-		if _, err := s.db.Exec(stmt); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+	defer func() { _ = tx.Rollback() }()
+
+	var version int
+	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(schema); err != nil {
+		return err
+	}
+	if version < 1 {
+		if _, err := tx.Exec(`PRAGMA user_version = 1`); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) CountUsers() (int, error) {

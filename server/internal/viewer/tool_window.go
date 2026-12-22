@@ -10,10 +10,10 @@ import (
 
 // Open a separate desktop-shell window without moving the active stream.
 func (s *Session) openTool(mode string) {
-	if mode != "files" && mode != "terminal" && mode != "workspace" {
+	if s.ViewOnly() || (mode != "files" && mode != "terminal" && mode != "workspace") {
 		return
 	}
-	s.openDesktopWindow("/open-tool", map[string]any{"id": s.cfg.DeviceID, "name": s.cfg.DeviceName, "mode": mode})
+	s.openDesktopWindow("/open-tool", map[string]any{"id": s.cfg.DeviceID, "name": s.cfg.DeviceName, "mode": mode, "pid": os.Getpid()})
 }
 
 func desktopWindowRequest(path string, payload map[string]any) int {

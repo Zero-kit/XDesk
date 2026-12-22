@@ -171,6 +171,9 @@ func (ps *peerSession) handleInputPacket(raw []byte) {
 		return
 	}
 	if idx, btn, lt, rt, lx, ly, rx, ry, ok := stream.DecodeBinaryGamepad(raw); ok {
+		if idx >= 0 && idx < 4 {
+			ps.activeGamepads.Or(1 << uint(idx))
+		}
 		InjectGamepadState(idx, btn, lt, rt, lx, ly, rx, ry)
 		return
 	}

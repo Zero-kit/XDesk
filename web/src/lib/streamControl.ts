@@ -60,6 +60,7 @@ interface StreamControlPacket extends ControlMessages {
 interface StreamControlContext {
   mode: ClientMode;
   clipMode: string;
+  viewOnlyRef?: MutableRefObject<boolean>;
   autoClip: boolean;
   watchRef: MutableRefObject<VideoWatch>;
   pendingClipRef: MutableRefObject<string>;
@@ -276,7 +277,7 @@ export async function dispatchControlMessage(
     } else if (pkt.type === "cursor.state" && typeof pkt.locked === "boolean") {
       ctx.setRemoteCursorLocked(pkt.locked);
       ctx.remoteCursorLockedRef.current = pkt.locked;
-      if (ctx.smartMouseRef.current === "auto") {
+      if (!ctx.viewOnlyRef?.current && ctx.smartMouseRef.current === "auto") {
         if (ctx.mode === "desktop") {
           void invokeTauri("set_native_cursor_lock", {
             locked: pkt.locked,

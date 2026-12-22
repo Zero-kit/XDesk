@@ -355,6 +355,7 @@
     <string name="hide_password">隐藏密码</string>
     <string name="clear_device_filters">清空筛选</string>
     <string name="loading_devices">正在加载设备</string>
+    <string name="update_channel_help">预览版可提前体验仍在测试的功能。</string>
     <string name="update_channel">更新渠道</string>
     <string name="stable_channel">稳定版</string>
     <string name="preview_channel">预览版</string>

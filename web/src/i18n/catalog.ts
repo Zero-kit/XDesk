@@ -35,6 +35,7 @@ export const catalog = {
   updateVersion: ["v{0} · 更新", "v{0} · Update"],
   installerBuildingHint: ["v{0} 安装包仍在构建中，点击重新检查", "The v{0} installer is still building. Click to check again"],
   buildingVersion: ["v{0} 构建中", "Building v{0}"],
+  updateChannelHelp: ["预览版可提前体验仍在测试的功能。", "Preview releases provide early access to features still in testing."],
   updateChannel: ["更新渠道", "Update channel"],
   stableChannel: ["稳定版", "Stable"],
   previewChannel: ["预览版", "Preview"],

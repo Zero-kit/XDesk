@@ -17,7 +17,8 @@ import {
   Contrast,
 } from "lucide-react";
 import { CommandPalette } from "./CommandPalette";
-import { Select, WindowControls } from "./ui";
+import { WindowControls } from "./ui";
+import { UpdateChannelContext } from "./account/UpdateChannelSettings";
 import { XDeskLogo } from "./XDeskLogo";
 import { Device, HealthInfo } from "../lib/api";
 import { primaryShortcut, ClientMode, getServerBaseUrl, isMacDesktop } from "../lib/platform";
@@ -29,6 +30,7 @@ import {
   installSilentUpdate,
   openExternalUrl,
   subscribeUpdateProgress,
+  UpdateChannel,
   UpdateCheckResult,
   UpdateProgress,
 } from "../lib/updater";
@@ -109,6 +111,14 @@ export function AppShell({
     } finally {
       setCheckingUpdate(false);
     }
+  };
+
+  const selectUpdateChannel = (next: UpdateChannel) => {
+    if (next === channel || checkingUpdate || updating) return;
+    setUpdateChannel(next);
+    setChannel(next);
+    setUpdateInfo(null);
+    void runUpdateCheck(true);
   };
 
   const handleSilentUpdate = async () => {
@@ -352,28 +362,22 @@ export function AppShell({
                   {tr("hostPrefix")} {hostRunning == null ? "—" : hostRunning ? tr("running") : tr("stopped")}
                   <ChevronRight className="ml-auto w-3.5 h-3.5" aria-hidden="true" />
                 </button>
-                <Select
-                  aria-label={tr("updateChannel")}
-                  data-tip={tr("updateChannel")}
-                  className="h-7 w-full px-2 py-0 text-xs"
-                  value={channel}
-                  disabled={checkingUpdate || updating}
-                  options={[
-                    { value: "stable", label: tr("stableChannel") },
-                    { value: "preview", label: tr("previewChannel") },
-                  ]}
-                  onValueChange={value => {
-                    const next = value === "preview" ? "preview" : "stable";
-                    setUpdateChannel(next);
-                    setChannel(next);
-                    setUpdateInfo(null);
-                    void runUpdateCheck(false);
-                  }}
-                />
                 <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">
-                  <span className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums">
-                    v{APP_VERSION}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums">
+                      v{APP_VERSION}
+                    </span>
+                    {channel === "preview" && (
+                      <button
+                        type="button"
+                        data-tip={tr("updateChannel")}
+                        onClick={() => onTabChange("account")}
+                        className="rounded-md border border-light-border px-1.5 text-[10px] text-light-muted-text hover:text-light-on-surface dark:border-dark-border dark:text-dark-muted-text dark:hover:text-dark-on-surface"
+                      >
+                        {tr("previewChannel")}
+                      </button>
+                    )}
+                  </div>
                   {updating ? (
                     <span className="inline-flex items-center gap-1 text-[11px] text-emerald-text dark:text-online font-medium font-mono tabular-nums">
                       <RefreshCw className="w-3 h-3 animate-spin" />
@@ -569,7 +573,13 @@ export function AppShell({
           </header>
 
           <div className="flex-1 md:overflow-y-auto">
-            <main className="p-3 sm:p-5 lg:p-6 max-w-[1200px] w-full mx-auto">{children}</main>
+            <main className="p-3 sm:p-5 lg:p-6 max-w-[1200px] w-full mx-auto">
+              <UpdateChannelContext.Provider value={mode === "desktop"
+                ? { channel, disabled: checkingUpdate || updating, select: selectUpdateChannel }
+                : null}>
+                {children}
+              </UpdateChannelContext.Provider>
+            </main>
           </div>
         </div>
       </div>

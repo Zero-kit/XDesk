@@ -14,6 +14,8 @@ const fixture = await build({
     import { createRoot } from "react-dom/client";
     import { useState } from "react";
     import { LocalHostPage } from "./src/pages/LocalHostPage";
+    import { AccountPage } from "./src/pages/AccountPage";
+    import { AppShell } from "./src/components/AppShell";
     import { AuditLogsPage } from "./src/pages/AuditLogsPage";
     import { CommandPalette } from "./src/components/CommandPalette";
     import { LoginPage } from "./src/pages/LoginPage";
@@ -21,7 +23,12 @@ const fixture = await build({
     import { DEFAULT_HOST_CONFIG } from "./src/lib/prefs";
     import { setLanguage } from "./src/i18n";
     setLanguage("en-US");
-    window.__TAURI_INTERNALS__ = { invoke: async cmd => {
+    window.releaseChecks = [];
+    window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+      if (cmd === "check_update") {
+        window.releaseChecks.push(args.preview);
+        return { tag_name: "v0.6.1", assets: [] };
+      }
       if (cmd === "get_windows_service_status") return { installed: true, running: true };
       if (cmd === "steam_games") return [{ name: "Demo".repeat(50), kind: "steam", target: "123" }];
       return null;
@@ -44,7 +51,14 @@ const fixture = await build({
         mode="desktop" onRegisterEl={() => {}} />
       </>;
     }
-    createRoot(document.querySelector("#root")).render(<Fixture />);
+    function Channels() {
+      const [tab, setTab] = useState("account");
+      window.setChannelTab = setTab;
+      return <AppShell mode="desktop" activeTab={tab} onTabChange={setTab} theme="system" devices={[]}>
+        {tab === "account" && <AccountPage user={{ id: "1", username: "Tester" }} onLogout={() => {}} />}
+      </AppShell>;
+    }
+    createRoot(document.querySelector("#root")).render(location.search ? <Channels /> : <Fixture />);
   ` },
 });
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
@@ -56,6 +70,7 @@ try {
     page.setDefaultTimeout(3000);
     await page.route("**/*", route => {
       const url = new URL(route.request().url());
+      if (url.pathname === "/api/auth/sessions") return route.fulfill({ json: { sessions: [], current_session_id: "" } });
       if (url.pathname === "/api/audit-logs") {
         return route.fulfill({ json: { logs: [
           { id: 1, created_at: Math.floor(Date.now() / 1000), device_id: "host-a", device_name: "Alpha Device",
@@ -134,9 +149,32 @@ try {
     assert.ok(bar.y >= 0 && bar.y + bar.height <= 740 && bar.x + bar.width <= 320);
     await page.getByRole("button", { name: "Discard changes" }).click();
     await warning.waitFor({state:"detached"});
+    await page.goto("http://localhost/?channels");
+    await page.addScriptTag({ content: fixture.outputFiles[0].text });
+    const channels = page.getByRole("tablist", { name: "Update channel" });
+    const stable = channels.getByRole("tab", { name: "Stable" });
+    const preview = channels.getByRole("tab", { name: "Preview" });
+    await stable.waitFor();
+    await page.waitForFunction(() => window.releaseChecks.length === 1);
+    assert.equal(await stable.getAttribute("aria-selected"), "true");
+    await preview.click();
+    await page.waitForFunction(() => window.releaseChecks.at(-1) === true);
+    assert.equal(await preview.getAttribute("aria-selected"), "true");
+    assert.equal(await page.evaluate(() => localStorage.getItem("xdesk_update_channel")), "preview");
+    assert.equal(await page.locator("aside").getByRole("combobox", { name: "Update channel" }).count(), 0);
+
+    await page.setViewportSize({ width: 1024, height: 760 });
+    await page.evaluate(() => window.setChannelTab("devices"));
+    await channels.waitFor({ state: "detached" });
+    await page.locator("aside").getByRole("button", { name: "Preview", exact: true }).click();
+    await channels.waitFor();
+    await stable.click();
+    await page.waitForFunction(() => window.releaseChecks.at(-1) === false);
+    assert.equal(await stable.getAttribute("aria-selected"), "true");
+    assert.equal(await page.locator("aside").getByRole("button", { name: "Preview", exact: true }).count(), 0);
     await page.close();
   }
-  console.log("Desktop settings, touch refresh and launcher interactions passed.");
+  console.log("Desktop settings, touch controls, launcher interactions and update channel navigation passed.");
 } finally {
   await browser.close();
 }

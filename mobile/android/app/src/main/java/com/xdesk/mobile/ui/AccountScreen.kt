@@ -23,7 +23,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +37,7 @@ import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.share.ScreenShareState
 import com.xdesk.mobile.ui.components.ZincDialog
 import com.xdesk.mobile.ui.components.ZincInput
+import com.xdesk.mobile.ui.components.ZincOptionRow
 import com.xdesk.mobile.ui.components.ZincSwitch
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
@@ -595,45 +595,6 @@ private fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 private fun PrefLabel(text: String) {
     Text(text, color = XDeskColors.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-}
-
-@Composable
-private fun ZincOptionRow(
-    options: List<Pair<String, String>>,
-    selected: String,
-    onSelect: (String) -> Unit,
-) {
-    val colors = XDeskColors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.surfaceSubtle, RoundedCornerShape(8.dp))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        options.forEach { (value, label) ->
-            val active = value == selected
-            Surface(
-                onClick = { onSelect(value) },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(6.dp),
-                color = if (active) colors.surface else Color.Transparent,
-                border = if (active) BorderStroke(1.dp, colors.border) else null,
-            ) {
-                Box(
-                    modifier = Modifier.padding(vertical = 7.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        label,
-                        color = if (active) colors.text else colors.muted,
-                        fontSize = 12.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    )
-                }
-            }
-        }
-    }
 }
 
 @Composable

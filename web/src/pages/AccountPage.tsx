@@ -4,6 +4,7 @@ import type { DesktopInfo } from "../lib/deviceOs";
 import { sessionActivity, sessionIdentity } from "../lib/sessionDisplay";
 import React, { useEffect, useState } from "react";
 import { ChevronRight, LogOut, Trash2 } from "lucide-react";
+import { UpdateChannelSettings } from "../components/account/UpdateChannelSettings";
 import { AdminServerSection } from "../components/account/AdminServerSection";
 import { Button, Card, Input } from "../components/ui";
 import { changePassword, deleteSession, fetchSessions, SessionInfo, User } from "../lib/api";
@@ -121,6 +122,8 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
           {tr("signOut")}
         </Button>
       </Card>
+
+      <UpdateChannelSettings />
 
       {user.is_admin && <AdminServerSection currentUserId={user.id} onIceConfigUpdated={onIceConfigUpdated} />}
 

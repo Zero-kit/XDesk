@@ -137,6 +137,7 @@ const (
 	cmdDisconnect      = 1409
 	cmdRemoteCursor    = 1410
 	cmdHiddenCursor    = 1440
+	cmdViewOnly        = 1442
 	cmdLocalCursor     = 1441
 	cmdRefreshStream   = 1412
 	cmdChroma444       = 1413
@@ -665,6 +666,9 @@ func refreshWinTitleAndBar() {
 	winUI.mu.Lock()
 	hwnd := winUI.hwnd
 	base := winUI.baseTitle
+	if s := winUI.sess; s != nil && s.ViewOnly() {
+		base += " · " + Localized("仅观看", "View only")
+	}
 	fs := winUI.fullscreen
 	winUI.mu.Unlock()
 
@@ -683,6 +687,14 @@ func refreshWinTitleAndBar() {
 }
 
 func applyWinCursorLock(hwnd uintptr, lock bool) {
+	if lock {
+		winUI.mu.Lock()
+		s := winUI.sess
+		winUI.mu.Unlock()
+		if s != nil && s.ViewOnly() {
+			return
+		}
+	}
 	winUI.mu.Lock()
 	if winUI.cursorLocked == lock {
 		winUI.mu.Unlock()

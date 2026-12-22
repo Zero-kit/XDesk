@@ -88,7 +88,20 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		go s.openTool("workspace")
 	case cmdLinuxTerm:
 		s.SendShortcut("Ctrl+Alt+T")
+	case cmdViewOnly:
+		s.SetViewOnly(!s.ViewOnly())
+		if s.ViewOnly() {
+			winUI.mu.Lock()
+			video := winUI.videoHwnd
+			winUI.mu.Unlock()
+			applyWinCursorLock(video, false)
+		}
+		applyWinVideoCursor()
+		refreshWinTitleAndBar()
 	case cmdLocalCursor, cmdRemoteCursor, cmdHiddenCursor:
+		if s.ViewOnly() {
+			return
+		}
 		winUI.mu.Lock()
 		winUI.remoteCursor = id == cmdRemoteCursor
 		winUI.hiddenCursor = id == cmdHiddenCursor
@@ -109,9 +122,12 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 	case cmdPrivacyBlackout:
 		winUI.mu.Lock()
 		next := !winUI.privacyBlackout
-		winUI.privacyBlackout = next
 		winUI.mu.Unlock()
-		s.SetPrivacyBlackout(next)
+		if s.SetPrivacyBlackout(next) {
+			winUI.mu.Lock()
+			winUI.privacyBlackout = next
+			winUI.mu.Unlock()
+		}
 	case cmdCmdCtrlSwap:
 		winUI.mu.Lock()
 		next := !winUI.cmdCtrlSwap
@@ -165,7 +181,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 func applyWinVideoCursor() {
 	winUI.mu.Lock()
 	locked := winUI.cursorLocked
-	remoteCur := winUI.remoteCursor || winUI.hiddenCursor
+	remoteCur := winUI.remoteCursor || winUI.hiddenCursor || (winUI.sess != nil && winUI.sess.ViewOnly())
 	shape := winUI.cursorShape
 	customCur := winUI.customCursor
 	winUI.mu.Unlock()
@@ -304,7 +320,7 @@ func winVideoWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 }
 
 // Accessed on the window thread only.
-var displayKeyDown, captureKeyDown bool
+var displayKeyDown, captureKeyDown, viewKeyDown bool
 var draggingDisplay *DisplayTab
 var displayDragOrigin winPoint
 
@@ -592,6 +608,17 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 				return 0
 			}
 		}
+		if vk == 0x56 {
+			if !isRepeat {
+				viewKeyDown = keyDown(0x11) && keyDown(0x12)
+				if viewKeyDown {
+					handleWinCommand(hwnd, cmdViewOnly)
+				}
+			}
+			if viewKeyDown {
+				return 0
+			}
+		}
 		if !isRepeat {
 			if vk == 0x7A || (vk == 0x46 && keyDown(0x11) && keyDown(0x12)) { // F11 or Ctrl+Alt+F
 				toggleWinFullscreen(hwnd)
@@ -620,6 +647,10 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		return 0
 	case wmKeyUp, wmSysKeyUp:
 		vk := uint16(wParam & 0xffff)
+		if vk == 0x56 && viewKeyDown {
+			viewKeyDown = false
+			return 0
+		}
 		if vk == 0x4B && captureKeyDown {
 			captureKeyDown = false
 			return 0

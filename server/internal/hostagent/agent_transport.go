@@ -157,8 +157,13 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	sessCtx, cancel := context.WithCancel(rootCtx)
 	var settings webrtc.SettingEngine
 	settings.SetNet(sessionNet{Net: network, ctx: sessCtx})
+	settings.SetIPFilter(stream.AllowICEIP)
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithInterceptorRegistry(ir), webrtc.WithSettingEngine(settings))
-	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: a.ice.snapshot()})
+	pc, err := api.NewPeerConnection(webrtc.Configuration{
+		ICEServers:    a.ice.snapshot(),
+		BundlePolicy:  webrtc.BundlePolicyMaxBundle,
+		RTCPMuxPolicy: webrtc.RTCPMuxPolicyRequire,
+	})
 	if err != nil {
 		cancel()
 		log.Printf("[rtc] NewPeerConnection error: %v", err)
@@ -405,7 +410,6 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		abr:                abr,
 		headless:           headless,
 		toolMode:           mode,
-		toolSessionID:      env.SessionID,
 	}
 
 	if wsWriter, ok := ps.videoTrack.(*wsSampleWriter); ok {

@@ -27,9 +27,6 @@ func (s *Session) sendCurrentPrefs() {
 	if s.preferH264.Load() {
 		s.RequestCodec("h264")
 	}
-	if s.remoteCursor.Load() {
-		s.SetRemoteCursor(true)
-	}
 	if s.chroma444.Load() {
 		s.SetChroma444(true)
 	}
@@ -87,6 +84,9 @@ func (s *Session) mouseMoveLoop() {
 }
 
 func (s *Session) SendMouseAbs(nx, ny float64) {
+	if s.ViewOnly() {
+		return
+	}
 	s.lastPtMu.Lock()
 	s.lastPtX = nx
 	s.lastPtY = ny
@@ -107,6 +107,9 @@ func (s *Session) SendMouseAbs(nx, ny float64) {
 }
 
 func (s *Session) SendMouseRel(dx, dy int) {
+	if s.ViewOnly() {
+		return
+	}
 	if dx == 0 && dy == 0 {
 		return
 	}
@@ -178,9 +181,12 @@ func (s *Session) SendKey(vk uint16, down bool) {
 
 // SendGamepadState forwards an XUSB-compatible controller report as a compact 14-byte binary frame.
 func (s *Session) SendGamepadState(index int, buttons uint16, lt, rt uint8, lx, ly, rx, ry int16) {
-	if index < 0 || index > 3 || !s.connected.Load() {
+	s.inputPolicyMu.Lock()
+	defer s.inputPolicyMu.Unlock()
+	if index < 0 || index > 3 || !s.connected.Load() || s.ViewOnly() {
 		return
 	}
+	s.inputGamepads |= 1 << index
 	pkt := stream.EncodeGamepad(index, buttons, lt, rt, lx, ly, rx, ry)
 	s.sendInputBinary(pkt[:])
 }
@@ -227,7 +233,52 @@ func (s *Session) PreferH264() {
 
 func (s *Session) SetRemoteCursor(on bool) {
 	s.remoteCursor.Store(on)
-	s.sendControlPacket(map[string]any{"type": "stream.prefs", "remote_cursor": on})
+	s.sendCursorPreference()
+}
+
+func (s *Session) sendCursorPreference() {
+	s.sendControlPacket(map[string]any{"type": "stream.prefs", "remote_cursor": s.remoteCursor.Load() || s.ViewOnly()})
+}
+
+func (s *Session) ViewOnly() bool { return s.viewOnly.Load() }
+
+func (s *Session) SetViewOnly(on bool) {
+	s.inputPolicyMu.Lock()
+	defer s.inputPolicyMu.Unlock()
+	if s.viewOnly.Swap(on) == on {
+		return
+	}
+	if on {
+		for key := range s.heldKeys {
+			s.sendControlUnchecked(map[string]any{"type": "key", "vk": key, "down": false})
+		}
+		for button := range s.heldButtons {
+			s.sendControlUnchecked(map[string]any{"type": "mb", "btn": button, "dn": false})
+		}
+		clear(s.heldKeys)
+		clear(s.heldButtons)
+		if s.connected.Load() {
+			hadGamepads := s.inputGamepads != 0
+			for i := 0; i < 4; i++ {
+				if s.inputGamepads&(1<<i) != 0 {
+					pkt := stream.EncodeGamepad(i, 0, 0, 0, 0, 0, 0, 0)
+					s.activeTransport().SendInputRaw(pkt[:], true)
+				}
+			}
+			if hadGamepads {
+				s.sendControlUnchecked(map[string]any{"type": "gamepad.reset"})
+			}
+		}
+		s.inputGamepads = 0
+		s.mouseRelMu.Lock()
+		s.mouseRelDX, s.mouseRelDY = 0, 0
+		s.mouseRelMu.Unlock()
+		select {
+		case <-s.mouseAbsCh:
+		default:
+		}
+	}
+	s.sendCursorPreference()
 }
 
 func (s *Session) SetChroma444(on bool) {
@@ -260,7 +311,9 @@ func (s *Session) RefreshStream() {
 }
 
 func (s *Session) SendPowerAction(action string) {
-	s.sendControlPacket(map[string]any{"type": "system.power", "action": action})
+	if !s.sendControlPacket(map[string]any{"type": "system.power", "action": action}) {
+		return
+	}
 	label := map[string]string{
 		"lock": Localized("锁屏", "Lock"), "sleep": Localized("睡眠", "Sleep"),
 		"restart": Localized("重启", "Restart"), "shutdown": Localized("关机", "Shut down"),
@@ -271,13 +324,16 @@ func (s *Session) SendPowerAction(action string) {
 	s.notifyTransientStatus(Localized("已发送电源指令: ", "Power command sent: ")+label, 2*time.Second)
 }
 
-func (s *Session) SetPrivacyBlackout(on bool) {
-	s.sendControlPacket(map[string]any{"type": "privacy.toggle", "enabled": on})
+func (s *Session) SetPrivacyBlackout(on bool) bool {
+	if !s.sendControlPacket(map[string]any{"type": "privacy.toggle", "enabled": on}) {
+		return false
+	}
 	if on {
 		s.notifyTransientStatus(Localized("已开启远端隐私黑屏", "Remote screen blanked"), 2*time.Second)
 	} else {
 		s.notifyTransientStatus(Localized("已关闭远端隐私黑屏", "Physical screen restored"), 2*time.Second)
 	}
+	return true
 }
 
 func (s *Session) MetricsData(videoW, videoH int) ViewerMetrics {

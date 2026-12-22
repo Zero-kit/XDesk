@@ -36,7 +36,20 @@ func TestICECacheRefresh(t *testing.T) {
 	got[0].URLs = nil
 	c.fetched = time.Now().Add(-time.Minute)
 	c.ensureFresh(ctx, srv.URL, "test")
+	if calls.Load() != 1 {
+		t.Fatalf("expected cache hit within refresh threshold, got %d calls", calls.Load())
+	}
+	// Stale cache triggers background refresh without blocking or replacing valid servers.
+	c.fetched = time.Now().Add(-(iceCacheTTL + time.Minute))
 	c.ensureFresh(ctx, srv.URL, "test")
+	deadline := time.Now().Add(2 * time.Second)
+	for calls.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	for c.refreshing.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	c.refresh(ctx, srv.URL, "test")
 	if calls.Load() != 3 || len(c.snapshot()[0].URLs) != 1 {
 		t.Fatal("empty or malformed response replaced cached ICE servers")
 	}

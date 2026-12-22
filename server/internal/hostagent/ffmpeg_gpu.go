@@ -15,13 +15,14 @@ const packetPrefix = "XDESK-"
 // Read the muxer's packet sizes from stderr to deliver that slice immediately.
 // Never infer packet boundaries from pipe reads, which may split a large IDR.
 func readVideoPacket(stats *bufio.Scanner, video io.Reader) ([]byte, error) {
-	var diagnostic string
+	// Keep the first errors, since FFmpeg often ends with a generic muxer summary.
+	var diagnostics []string
 	for stats.Scan() {
 		line := stats.Text()
 		_, size, ok := strings.Cut(line, packetPrefix)
 		if !ok {
-			if len(line) > 0 {
-				diagnostic = line
+			if line = strings.TrimSpace(line); line != "" && len(diagnostics) < 6 {
+				diagnostics = append(diagnostics, line)
 			}
 			continue
 		}
@@ -35,13 +36,14 @@ func readVideoPacket(stats *bufio.Scanner, video io.Reader) ([]byte, error) {
 		}
 		return data, nil
 	}
-	if err := stats.Err(); err != nil {
-		return nil, err
+	err := stats.Err()
+	if err == nil {
+		err = io.EOF
 	}
-	if diagnostic != "" {
-		return nil, fmt.Errorf("ffmpeg: %s", diagnostic)
+	if len(diagnostics) != 0 {
+		return nil, fmt.Errorf("ffmpeg: %s: %w", strings.Join(diagnostics, " | "), err)
 	}
-	return nil, io.EOF
+	return nil, err
 }
 
 type ffmpegHWCandidate struct {
@@ -242,12 +244,29 @@ func windowsDXGICandidates(fps, bitrateKbps int, preferHEVC, preferAV1, drawMous
 	return windowsCaptureCandidates(fps, bitrateKbps, preferHEVC, preferAV1, chroma444, adapter, grab)
 }
 
-func windowsGraphicsCaptureSource(monitor uintptr, fps int, captureCursor bool) string {
+type graphicsCaptureOptions struct {
+	supported bool
+	dupFrames bool
+}
+
+func parseGraphicsCaptureOptions(help string) graphicsCaptureOptions {
+	return graphicsCaptureOptions{
+		supported: strings.Contains(help, "capture_cursor") && strings.Contains(help, "hmonitor") &&
+			strings.Contains(help, "max_framerate"),
+		dupFrames: strings.Contains(help, "dup_frames"),
+	}
+}
+
+func windowsGraphicsCaptureSource(monitor uintptr, fps int, captureCursor, disableDuplicateFrames bool) string {
 	cursor := 0
 	if captureCursor {
 		cursor = 1
 	}
-	return fmt.Sprintf("gfxcapture=hmonitor=%d:max_framerate=%d:capture_cursor=%d:dup_frames=0", monitor, fps, cursor)
+	source := fmt.Sprintf("gfxcapture=hmonitor=%d:max_framerate=%d:capture_cursor=%d", monitor, fps, cursor)
+	if disableDuplicateFrames {
+		source += ":dup_frames=0"
+	}
+	return source
 }
 
 func windowsCaptureCandidates(fps, bitrateKbps int, preferHEVC, preferAV1, chroma444 bool, adapter int, grab string) []ffmpegHWCandidate {

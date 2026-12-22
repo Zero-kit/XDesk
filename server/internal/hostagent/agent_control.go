@@ -104,6 +104,8 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		return
 	}
 	switch pkt.Type {
+	case "gamepad.reset":
+		ps.resetGamepads()
 	case "tool.active":
 		a.auditTool(ps, ps.toolMode+".active")
 	case "relay.ping":

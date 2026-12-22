@@ -2,14 +2,36 @@ package viewer
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"xdesk/server/internal/stream"
+
 	"github.com/gorilla/websocket"
 )
+
+func TestProtocolMismatchEndsViewerSession(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.WriteJSON(signalingMsg{Type: "ws.ready", ProtocolVersion: stream.ProtocolVersion + 1})
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	session := NewSession(Config{ServerURL: server.URL, Token: "test", DeviceID: "host"}, Callbacks{})
+	if err := session.Start(ctx); !errors.Is(err, stream.ErrProtocolMismatch) {
+		t.Fatalf("expected terminal protocol mismatch, got %v", err)
+	}
+}
 
 func TestRelayPresentationAndInput(t *testing.T) {
 	input := make(chan struct{}, 1)

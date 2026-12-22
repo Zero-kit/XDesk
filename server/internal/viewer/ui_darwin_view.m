@@ -10,6 +10,7 @@
 #import <VideoToolbox/VideoToolbox.h>
 
 @interface XDeskVideoView ()
+@property(nonatomic, assign) BOOL switchingViewOnly;
 @property(nonatomic) BOOL switchingDisplay;
 @end
 
@@ -115,7 +116,7 @@ static NSCursor *xdeskInvisibleCursor(void) {
 }
 
 - (NSCursor *)effectiveVideoCursor {
-    return (self.remoteCursorMode || self.suppressVideoCursor) ? xdeskInvisibleCursor() : (self.remoteCursor ?: [NSCursor arrowCursor]);
+    return (self.viewOnly || self.remoteCursorMode || self.suppressVideoCursor) ? xdeskInvisibleCursor() : (self.remoteCursor ?: [NSCursor arrowCursor]);
 }
 
 - (void)resetCursorRects {
@@ -150,7 +151,7 @@ static NSCursor *xdeskInvisibleCursor(void) {
 }
 
 - (void)setCursorLockState:(BOOL)locked {
-    BOOL canLock = locked && self.window && self.window.isKeyWindow && NSApp.isActive;
+    BOOL canLock = locked && !self.viewOnly && self.window && self.window.isKeyWindow && NSApp.isActive;
     if (canLock) {
         BOOL changed = !self.cursorLocked;
         if (changed) {
@@ -413,7 +414,7 @@ BOOL xdeskSendPasteboardText(void) {
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
-    if (self.window && self.window.isKeyWindow && (event.modifierFlags & NSEventModifierFlagCommand)) {
+    if (!self.viewOnly && self.window && self.window.isKeyWindow && (event.modifierFlags & NSEventModifierFlagCommand)) {
         NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
         // Keep Ctrl+Option+Q for local disconnect and Ctrl+Cmd+F for local fullscreen toggle.
         if (event.keyCode == kVK_ANSI_Q && (mods & NSEventModifierFlagControl) && (mods & NSEventModifierFlagOption)) {
@@ -431,6 +432,13 @@ BOOL xdeskSendPasteboardText(void) {
 
 - (void)keyDown:(NSEvent *)event {
     NSEventModifierFlags flags = event.modifierFlags;
+    if (event.keyCode == kVK_ANSI_V) {
+        if (!event.isARepeat) {
+            self.switchingViewOnly = (flags & NSEventModifierFlagControl) && (flags & NSEventModifierFlagOption);
+            if (self.switchingViewOnly) [NSApp sendAction:@selector(toggleViewOnly:) to:nil from:self];
+        }
+        if (self.switchingViewOnly) return;
+    }
     if (event.keyCode == kVK_ANSI_D) {
         if (!event.isARepeat) self.switchingDisplay = (flags & NSEventModifierFlagControl) &&
             (flags & NSEventModifierFlagOption) && xdeskViewerCycleDisplay();
@@ -461,6 +469,10 @@ BOOL xdeskSendPasteboardText(void) {
 }
 
 - (void)keyUp:(NSEvent *)event {
+    if (event.keyCode == kVK_ANSI_V && self.switchingViewOnly) {
+        self.switchingViewOnly = NO;
+        return;
+    }
     if (event.keyCode == kVK_ANSI_D && self.switchingDisplay) {
         self.switchingDisplay = NO;
         return;

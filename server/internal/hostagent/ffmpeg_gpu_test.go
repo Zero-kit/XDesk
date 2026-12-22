@@ -70,7 +70,7 @@ func TestWindowsHardwareOnly(t *testing.T) {
 
 func TestWindowsGraphicsCaptureUsesMonitorAndCursorSetting(t *testing.T) {
 	for _, showCursor := range []bool{false, true} {
-		grab := windowsGraphicsCaptureSource(65539, 120, showCursor)
+		grab := windowsGraphicsCaptureSource(65539, 120, showCursor, true)
 		want := "gfxcapture=hmonitor=65539:max_framerate=120:capture_cursor=0:dup_frames=0"
 		if showCursor {
 			want = strings.Replace(want, "capture_cursor=0", "capture_cursor=1", 1)
@@ -94,6 +94,20 @@ func TestWindowsGraphicsCaptureUsesMonitorAndCursorSetting(t *testing.T) {
 	}
 }
 
+func TestWindowsGraphicsCaptureWithoutDuplicateFrameOption(t *testing.T) {
+	options := parseGraphicsCaptureOptions("hmonitor max_framerate capture_cursor")
+	if !options.supported || options.dupFrames {
+		t.Fatalf("base gfxcapture options rejected: %+v", options)
+	}
+	grab := windowsGraphicsCaptureSource(65539, 60, false, options.dupFrames)
+	if want := "gfxcapture=hmonitor=65539:max_framerate=60:capture_cursor=0"; grab != want {
+		t.Fatalf("capture source = %q, want %q", grab, want)
+	}
+	if parseGraphicsCaptureOptions("hmonitor max_framerate dup_frames").supported {
+		t.Fatal("gfxcapture without cursor control must not be selected")
+	}
+}
+
 func TestVideoPacket(t *testing.T) {
 	data := bytes.Repeat([]byte{3}, 131072)
 	src := bytes.NewReader(append(data, 4))
@@ -108,6 +122,16 @@ func TestVideoPacket(t *testing.T) {
 		if _, err := readVideoPacket(bufio.NewScanner(strings.NewReader(packetPrefix+size)), strings.NewReader("x")); err == nil {
 			t.Fatal(size)
 		}
+	}
+}
+
+func TestVideoPacketPreservesFFmpegStartupError(t *testing.T) {
+	stats := bufio.NewScanner(strings.NewReader(
+		"[Parsed_gfxcapture_0] Could not create capture session\n" +
+			"[out#0/h264] Nothing was written into output file\n"))
+	_, err := readVideoPacket(stats, strings.NewReader(""))
+	if err == nil || !strings.Contains(err.Error(), "Could not create capture session") {
+		t.Fatalf("missing original FFmpeg error: %v", err)
 	}
 }
 

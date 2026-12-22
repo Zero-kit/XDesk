@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -25,6 +26,7 @@ import (
 type Config struct {
 	WaitForPresentation bool
 	AudioEnabled        bool
+	ViewOnly            bool
 	ClipboardEnabled    bool
 	ABREnabled          bool
 	CmdCtrlSwap         bool
@@ -77,12 +79,13 @@ type Callbacks struct {
 }
 
 type signalingMsg struct {
-	Type      string          `json:"type"`
-	From      string          `json:"from,omitempty"`
-	To        string          `json:"to,omitempty"`
-	SessionID string          `json:"session_id,omitempty"`
-	Payload   json.RawMessage `json:"payload,omitempty"`
-	Error     string          `json:"error,omitempty"`
+	Type            string          `json:"type"`
+	ProtocolVersion int             `json:"protocol_version,omitempty"`
+	From            string          `json:"from,omitempty"`
+	To              string          `json:"to,omitempty"`
+	SessionID       string          `json:"session_id,omitempty"`
+	Payload         json.RawMessage `json:"payload,omitempty"`
+	Error           string          `json:"error,omitempty"`
 }
 
 type Session struct {
@@ -139,6 +142,11 @@ type Session struct {
 	hidden           atomic.Bool
 	preferH264       atomic.Bool
 	remoteCursor     atomic.Bool
+	viewOnly         atomic.Bool
+	inputGamepads    uint32
+	inputPolicyMu    sync.Mutex
+	heldKeys         map[uint16]bool
+	heldButtons      map[int]bool
 	chroma444        atomic.Bool
 	cmdCtrlSwap      atomic.Bool
 	clipImgAsm       viewerClipImageAssembler
@@ -212,6 +220,7 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 		mouseRelCh:      make(chan struct{}, 1),
 		reconnectCh:     make(chan struct{}, 1),
 	}
+	s.viewOnly.Store(cfg.ViewOnly)
 	s.cmdCtrlSwap.Store(cfg.CmdCtrlSwap)
 	s.chroma444.Store(cfg.Chroma444)
 	s.preferH264.Store(strings.EqualFold(strings.TrimSpace(cfg.Codec), "h264"))
@@ -241,6 +250,11 @@ func (s *Session) run() error {
 			return nil
 		}
 		err := s.runAttempt()
+		if errors.Is(err, stream.ErrProtocolMismatch) {
+			s.resetAttempt()
+			s.cancel()
+			return err
+		}
 		if s.ctx.Err() != nil {
 			return nil
 		}
@@ -300,6 +314,11 @@ func (s *Session) resetAttempt() {
 
 	s.finishDisplayOperation(s.displayOperation.Load())
 	s.connected.Store(false)
+	s.inputPolicyMu.Lock()
+	clear(s.heldKeys)
+	clear(s.heldButtons)
+	s.inputGamepads = 0
+	s.inputPolicyMu.Unlock()
 	s.gotFirstFrame.Store(false)
 	s.frameCounter.Store(0)
 
@@ -418,6 +437,14 @@ func (s *Session) runAttempt() error {
 		case "ws.ready":
 			if ready {
 				continue
+			}
+			if msg.ProtocolVersion != 0 && msg.ProtocolVersion != stream.ProtocolVersion {
+				timeout.Stop()
+				errMsg := fmt.Sprintf("%s (protocol v%d != v%d)", Localized("协议版本不匹配，请更新客户端或服务端", "Protocol version mismatch. Please update client or server"), msg.ProtocolVersion, stream.ProtocolVersion)
+				if s.cb.OnError != nil {
+					s.cb.OnError(errMsg)
+				}
+				return fmt.Errorf("%w: %s", stream.ErrProtocolMismatch, errMsg)
 			}
 			ready = true
 			timeout.Stop()
@@ -590,7 +617,7 @@ func (s *Session) handleControlText(raw []byte) {
 		return
 	}
 	if pkt.Type == "gp.rumble" {
-		if s.cb.OnGamepadRumble != nil {
+		if !s.ViewOnly() && s.cb.OnGamepadRumble != nil {
 			s.cb.OnGamepadRumble(pkt.I, pkt.Large, pkt.Small)
 		}
 		return
@@ -703,19 +730,19 @@ func (s *Session) handleControlText(raw []byte) {
 		return
 	}
 	if pkt.Type == "clipboard.text" {
-		if s.cfg.ClipboardEnabled && s.cb.OnClipboard != nil && pkt.Text != "" && !strings.ContainsRune(pkt.Text, 0) {
+		if !s.ViewOnly() && s.cfg.ClipboardEnabled && s.cb.OnClipboard != nil && pkt.Text != "" && !strings.ContainsRune(pkt.Text, 0) {
 			s.cb.OnClipboard(pkt.Text)
 		}
 		return
 	}
 	if pkt.Type == "clipboard.image.start" {
-		if s.cfg.ClipboardEnabled {
+		if !s.ViewOnly() && s.cfg.ClipboardEnabled {
 			s.clipImgAsm.start(pkt.ID, pkt.Hash, pkt.Size, pkt.Chunks)
 		}
 		return
 	}
 	if pkt.Type == "clipboard.image.chunk" {
-		if s.cfg.ClipboardEnabled {
+		if !s.ViewOnly() && s.cfg.ClipboardEnabled {
 			if pngBytes, done := s.clipImgAsm.addChunk(pkt.ID, pkt.Index, pkt.Data); done && s.cb.OnClipboardImage != nil {
 				s.cb.OnClipboardImage(pngBytes)
 			}

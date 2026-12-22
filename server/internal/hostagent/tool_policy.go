@@ -41,9 +41,9 @@ func (a *Agent) permits(ps *peerSession, kind string) bool {
 }
 
 func (a *Agent) auditTool(ps *peerSession, event string) {
-	if ps.toolSessionID == "" {
+	if ps.recoveryID == "" {
 		return
 	}
 	payload, _ := json.Marshal(event)
-	a.sendWS(signalingEnvelope{Type: "tool.audit", SessionID: ps.toolSessionID, Payload: payload})
+	a.sendWS(signalingEnvelope{Type: "tool.audit", SessionID: ps.recoveryID, Payload: payload})
 }

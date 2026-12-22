@@ -8,6 +8,8 @@ on:
         required: false
         default: ""
   push:
+    branches:
+      - "codex/v*-test"
     tags:
       - "v*"
 
@@ -92,8 +94,8 @@ jobs:
             echo "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/xdesk-release.jks"
             echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "path=${RUNNER_TEMP}/xdesk-release.jks" >> "$GITHUB_OUTPUT"
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "::error::ANDROID_KEYSTORE_BASE64 is required to publish an Android release APK."
+          elif [[ "$GITHUB_REF" == refs/tags/v* || "$GITHUB_REF" == refs/heads/codex/v*-test ]]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is required for release verification and publication."
             exit 1
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"

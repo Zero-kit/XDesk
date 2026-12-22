@@ -370,8 +370,6 @@ async fn open_stream_window(
     #[cfg(target_os = "windows")]
     let builder = builder.decorations(false);
     let win = builder.build().map_err(|e| e.to_string())?;
-    #[cfg(target_os = "macos")]
-    tray::sync_activation_policy(&app, None);
     #[cfg(windows)]
     if let (Some(hwnd), Some(display)) = (parent_hwnd, display_id) {
         let owner_app = app.clone();
@@ -384,6 +382,7 @@ async fn open_stream_window(
         });
     }
     place(&win);
+    viewer_window::activate(&win);
     Ok(true)
 }
 

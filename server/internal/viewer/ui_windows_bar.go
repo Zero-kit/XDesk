@@ -567,7 +567,7 @@ func paintWinToolbar(hwnd uintptr) {
 	toolsLabel, toolsWidth := Localized("操作", "Tools"), sc(60)
 	var inputHints []string
 	if keysCaptured {
-		toolsLabel, toolsWidth = Localized("键盘", "Keys"), sc(62)
+		toolsLabel, toolsWidth = Localized("系统键拦截", "Keys captured"), sc(116)
 		inputHints = append(inputHints, Localized("系统键已拦截 · Ctrl+Alt+K 关闭", "System keys captured · Ctrl+Alt+K to release"))
 	}
 	if pointerLocked {

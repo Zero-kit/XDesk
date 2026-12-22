@@ -544,17 +544,21 @@ export function DeviceCard({
                 createPortal(
                   <DropdownMenuContent
                     menuRef={connectPanel}
-                    className="fixed z-50 min-w-[min(220px,calc(100vw_-_16px))] [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5"
+                    className="fixed z-50 w-[min(220px,calc(100vw_-_16px))] [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5"
                   >
                     <DropdownMenuItem onClick={() => { setConnectMenuOpen(false); onConnect(d); }}>
-                      <MonitorPlay className="size-4 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                      <span className="grid size-7 shrink-0 place-items-center rounded-md bg-light-surface-subtle text-light-on-surface dark:bg-dark-surface-subtle dark:text-dark-on-surface" aria-hidden="true">
+                        <MonitorPlay className="size-4" />
+                      </span>
                       <span className="flex flex-col">
                         <span className="font-semibold">{tr("controlMode")}</span>
                         <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{tr("connectControlDescription")}</span>
                       </span>
                     </DropdownMenuItem>
                     <DropdownMenuItem onClick={() => { setConnectMenuOpen(false); onConnect(d, true); }}>
-                      <Eye className="size-4 shrink-0 text-emerald-text dark:text-online" />
+                      <span className="grid size-7 shrink-0 place-items-center rounded-md bg-emerald-surface text-emerald-text dark:bg-online/15 dark:text-online" aria-hidden="true">
+                        <Eye className="size-4" />
+                      </span>
                       <span className="flex flex-col">
                         <span className="font-semibold">{tr("viewOnly")}</span>
                         <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{tr("connectViewOnlyDescription")}</span>

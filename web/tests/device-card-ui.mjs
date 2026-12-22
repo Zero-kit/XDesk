@@ -49,8 +49,8 @@ try {
   const page = await browser.newPage({ viewport: { width: 360, height: 760 }, reducedMotion: "reduce" });
   page.setDefaultTimeout(4000);
   for (const [lang, descriptions] of [
-    ["en-US", [/Use the keyboard/, /Follow the remote cursor/]],
-    ["zh-CN", [/可操作键鼠与剪贴板/, /跟随远端光标/]],
+    ["en-US", [/Stream with remote keyboard/, /Watch the remote screen without sending input/]],
+    ["zh-CN", [/打开串流，可操作远端键鼠/, /观看远端画面，不向远端发送操作/]],
   ]) {
     await page.setContent(`<!doctype html><html lang="${lang}"><style>${css}</style><body class="p-3" data-language="${lang}"><div id="root"></div></body></html>`);
     await page.addScriptTag({ content: fixture.outputFiles[0].text });
@@ -85,10 +85,15 @@ try {
     for (const [index, description] of descriptions.entries()) {
       assert.match(await items.nth(index).textContent(), description);
       assert.equal(await items.nth(index).locator("svg").count(), 1);
+      assert.ok(await items.nth(index).locator("svg").isVisible());
     }
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
     assert.ok(await trigger.evaluate(el => el === document.activeElement));
+    await trigger.click();
+    await items.first().click();
+    assert.equal(await page.locator("body").getAttribute("data-connection"), "control");
+    await trigger.focus();
     await page.keyboard.press("Enter");
     await items.first().waitFor();
     await page.keyboard.press("ArrowDown");

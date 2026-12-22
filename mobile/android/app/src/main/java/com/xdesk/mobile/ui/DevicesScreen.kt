@@ -342,10 +342,9 @@ fun DevicesScreen(
             } else null,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = if (groups.isNotEmpty()) 8.dp else 10.dp),
+                .padding(bottom = 8.dp),
         )
 
-        // Group filter chips
         if (groups.isNotEmpty()) {
             Row(
                 modifier = Modifier
@@ -353,6 +352,7 @@ fun DevicesScreen(
                     .horizontalScroll(rememberScrollState())
                     .padding(bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 (listOf("ALL" to msgText(R.string.all)) + groups.map { it to it }).forEach { (id, label) ->
                     val active = activeGroup == id
@@ -408,46 +408,54 @@ fun DevicesScreen(
                         }
                     }
                 } else {
-                    itemsIndexed(filteredDevices, key = { _, it -> it.id }) { idx, dev ->
-                        Box(modifier = Modifier.staggeredCardEnter(idx)) {
-                            ZincDeviceCard(
-                                session = session,
-                                api = api,
-                                device = dev,
-                                isSelf = dev.id == localDeviceId,
-                                serverVersion = health?.version.orEmpty(),
-                                onlineCount = onlineCount,
-                                shareState = shareState,
-                                onConnect = { onConnect(dev, false) },
-                                onViewOnly = { onConnect(dev, true) },
-                                onStartScreenShare = onStartScreenShare,
-                                onStopScreenShare = onStopScreenShare,
-                                onRename = {
-                                    renameTarget = dev
-                                    renameText = dev.name
-                                },
-                                onEditMeta = {
-                                    metaTarget = dev
-                                    metaGroup = dev.groupName
-                                    metaNotes = dev.notes
-                                },
-                                onRemoteUpdate = {
-                                    scope.launch {
-                                        api.sendDeviceCommand(session, dev.id, "update")
-                                            .onSuccess { Toast.makeText(context, msgText(R.string.remote_update_requested), Toast.LENGTH_SHORT).show() }
-                                            .onFailure { Toast.makeText(context, it.message ?: msgText(R.string.command_failed), Toast.LENGTH_SHORT).show() }
-                                    }
-                                },
-                                onRequestPower = { action -> confirmAction = dev to action },
-                                onRequestDelete = { confirmAction = dev to "delete" },
-                                onWake = {
-                                    scope.launch {
-                                        api.wakeDevice(session, dev.id)
-                                            .onSuccess { Toast.makeText(context, msgText(R.string.wake_on_lan_packet_sent), Toast.LENGTH_SHORT).show() }
-                                            .onFailure { Toast.makeText(context, it.message ?: msgText(R.string.wake_failed), Toast.LENGTH_SHORT).show() }
-                                    }
-                                },
-                            )
+                    val (mobile, computers) = filteredDevices.partition { isMobileOs(it.os) }
+                    for ((title, sectionDevices) in listOf(R.string.computer_devices to computers, R.string.mobile_devices to mobile)) {
+                        if (sectionDevices.isEmpty()) continue
+                        item(key = title) {
+                            Text(msgText(title), color = colors.text, fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+                        }
+                        itemsIndexed(sectionDevices, key = { _, it -> it.id }) { idx, dev ->
+                            Box(modifier = Modifier.staggeredCardEnter(idx)) {
+                                ZincDeviceCard(
+                                    session = session,
+                                    api = api,
+                                    device = dev,
+                                    isSelf = dev.id == localDeviceId,
+                                    serverVersion = health?.version.orEmpty(),
+                                    onlineCount = onlineCount,
+                                    shareState = shareState,
+                                    onConnect = { onConnect(dev, false) },
+                                    onViewOnly = { onConnect(dev, true) },
+                                    onStartScreenShare = onStartScreenShare,
+                                    onStopScreenShare = onStopScreenShare,
+                                    onRename = {
+                                        renameTarget = dev
+                                        renameText = dev.name
+                                    },
+                                    onEditMeta = {
+                                        metaTarget = dev
+                                        metaGroup = dev.groupName
+                                        metaNotes = dev.notes
+                                    },
+                                    onRemoteUpdate = {
+                                        scope.launch {
+                                            api.sendDeviceCommand(session, dev.id, "update")
+                                                .onSuccess { Toast.makeText(context, msgText(R.string.remote_update_requested), Toast.LENGTH_SHORT).show() }
+                                                .onFailure { Toast.makeText(context, it.message ?: msgText(R.string.command_failed), Toast.LENGTH_SHORT).show() }
+                                        }
+                                    },
+                                    onRequestPower = { action -> confirmAction = dev to action },
+                                    onRequestDelete = { confirmAction = dev to "delete" },
+                                    onWake = {
+                                        scope.launch {
+                                            api.wakeDevice(session, dev.id)
+                                                .onSuccess { Toast.makeText(context, msgText(R.string.wake_on_lan_packet_sent), Toast.LENGTH_SHORT).show() }
+                                                .onFailure { Toast.makeText(context, it.message ?: msgText(R.string.wake_failed), Toast.LENGTH_SHORT).show() }
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }

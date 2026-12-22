@@ -29,6 +29,7 @@
 @property (nonatomic, strong) NSCursor *remoteCursor;
 @property (nonatomic, assign) BOOL pointerInside;
 @property (nonatomic, assign) BOOL cursorLocked;
+@property (nonatomic, copy) void (^cursorLockChanged)(void);
 @property (nonatomic, assign) BOOL cursorHidden;
 @property (nonatomic, assign) BOOL remoteCursorMode;
 @property (nonatomic, assign) BOOL suppressVideoCursor;

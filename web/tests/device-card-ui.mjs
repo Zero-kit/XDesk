@@ -32,7 +32,9 @@ const fixture = await build({
       window.finishDeviceLoad = () => setLoading(false);
       return <>
         <main className="w-full max-w-sm">
-          <DevicesPage loading={loading} devices={loading ? [] : [device]} mode="desktop" onConnect={(_, viewOnly) => {
+          <DevicesPage loading={loading} devices={loading ? [] : [
+            device, { ...device, id: "phone", name: "Test Phone", os: "android", allow_remote_control: false },
+          ]} mode="desktop" onConnect={(_, viewOnly) => {
             document.body.dataset.connection = viewOnly ? "view" : "control";
           }} />
         </main>
@@ -58,16 +60,21 @@ try {
     await page.getByRole("status").getByText(english ? "Loading devices" : "正在加载设备").waitFor({ state: "attached" });
     assert.equal(await page.locator("article").count(), 0);
     await page.evaluate(() => window.finishDeviceLoad());
-    const article = page.locator("article");
+    const computers = page.getByRole("region", { name: english ? "Computers" : "电脑" });
+    const mobile = page.getByRole("region", { name: english ? "Mobile devices" : "移动端" });
+    const article = computers.locator("article");
     await article.waitFor();
+    await mobile.locator("article").getByText("Test Phone", { exact: true }).waitFor();
     const search = page.getByRole("searchbox");
     await search.fill("unmatched device");
     await page.getByRole("status").getByText(english ? "No matching devices" : "未找到匹配设备").waitFor();
     await page.getByRole("button", { name: english ? "Clear filters" : "清空筛选" }).click();
     assert.equal(await search.inputValue(), "");
     await search.fill("ONEX");
+    await mobile.waitFor({ state: "hidden" });
     await page.getByRole("button", { name: english ? "Clear search" : "清空搜索" }).click();
     assert.equal(await search.inputValue(), "");
+    await mobile.waitFor();
 
     const trigger = article.locator(".device-connect-menu");
     const primary = trigger.locator("xpath=preceding-sibling::button");

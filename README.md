@@ -296,13 +296,11 @@ python3 scripts/check-i18n.py
 
 ### GitHub Actions 自动打包
 
-日常改动推到 `dev` 跑 GitHub CI 和 Android 签名构建。需要发预览版时，为选定的提交推送与共享配置一致的标签，例如 `v0.6.2-dev.1`。正式标签（如 `v0.6.2`）打在以当前 `main` 为基线的单笔发布提交上。正式发布后推进 `main`，再把 `main` 正常合并回 `dev`。
-
-[统一发布流水线](.github/workflows/release.yml) 先创建 GitHub Release 草稿，再并行构建服务端二进制、多架构 Docker 镜像、Windows/macOS/Linux 安装包和 Android 签名 APK。全端通过并验齐资产后，预览版自动公开，再推进 Docker `:dev`。正式版由维护者公开，公开后自动推进 Docker `:latest`。
-
-镜像推进失败时，可在 GitHub Actions 的 **Promote XDesk Docker Image** 中输入已公开的版本标签重试。自动与手动推进使用同一套资产检查和 SemVer 防倒退规则。
+推送到 `dev` 会运行 GitHub CI 和 Android 签名构建。推送预览版或正式版的版本标签后，[发布流水线](.github/workflows/release.yml)构建各端产物和 Docker 镜像。分支流转、产物验收、发布顺序与镜像重试流程见[工程规范与发布契约](docs/engineering-standards.md#4-运维升级与构建产物红线)。
 
 桌面和 Android 均可在账号页的「更新渠道」设置中切换稳定版和预览版。稳定版只跟踪 GitHub 的正式发布，预览版也可接收更新的预发布版本。更新器按版本顺序升级，Android 还会检查已发布的构建号。
+
+「账号 → 关于 XDesk」提供当前版本、项目源码和内置更新记录。正式构建仅展示正式版记录，预览构建同时展示预览版记录。准备新版本时，在 [config/release-history.json](config/release-history.json) 补上对应的中文更新内容与英文摘要。
 
 - **服务端**（[.github/workflows/release-server.yml](.github/workflows/release-server.yml)）构建多架构 Docker 镜像，以及 Linux（amd64、arm64）、macOS（arm64）和 Windows（amd64）服务端程序。
 - **Android**（[.github/workflows/build-android.yml](.github/workflows/build-android.yml)）通过 gomobile 生成双架构 `xdeskcore.aar`，再用 Gradle 打包。`dev` 和版本标签需要正式签名，手动构建可在签名密钥缺失时生成调试 APK。需要覆盖安装时请保持签名一致。

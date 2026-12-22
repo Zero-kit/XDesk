@@ -1,5 +1,11 @@
 <resources>
     <string name="app_name">"XDesk"</string>
+    <string name="computer_devices">Computers</string>
+    <string name="mobile_devices">Mobile devices</string>
+    <string name="about_xdesk">About XDesk</string>
+    <string name="project_source">Project source</string>
+    <string name="release_history">Release history</string>
+    <string name="hide_release_history">Hide release history</string>
     <string name="language">"Language"</string>
     <string name="language_chinese">"简体中文"</string>
     <string name="language_english">"English"</string>

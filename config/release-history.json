@@ -1,0 +1,477 @@
+[
+  {
+    "version": "0.6.2-dev.2",
+    "changes": [
+      "桌面、Web 和 Android 的账号页新增「关于 XDesk」，提供项目源码链接及按构建类型区分的内置更新记录。",
+      "「我的设备」现在分区展示电脑与移动端，继续支持搜索和自定义分组。",
+      "Windows 与 macOS 原生查看器固定显示「操作」菜单，使用高亮、提示与菜单勾选反馈键鼠状态。"
+    ],
+    "summaryEn": "Added an About page and built-in release history, grouped computers and mobile devices, and made native viewer Tools menus keep a stable label when input is captured."
+  },
+  {
+    "version": "0.6.2-dev.1",
+    "changes": [
+      "安卓串流仅观看时移除顶部常驻提示，可从工具栏恢复控制。",
+      "Web 仅观看默认保留本机指针，观看设置提供远端光标、截图和分窗。",
+      "改进设备卡连接菜单、桌面副屏开窗和串流组合键入口。",
+      "全端预览产物验齐后自动公开，并更新 Docker 预览镜像。"
+    ],
+    "summaryEn": "Removed the persistent Android viewing banner, added Web viewing controls, and automated preview release and Docker promotion."
+  },
+  {
+    "version": "0.6.1",
+    "changes": [
+      "桌面与 Android 在账号页提供稳定版和预览版切换，切换后自动检查更新。",
+      "改进 Web 和 Android 的设备卡片、连接菜单、设备搜索、加载占位及密码显隐。",
+      "Android 设备和审计页支持下拉刷新，统一虚拟按键编辑、指针大小和应用启动弹窗。",
+      "改善原生查看器仅观看反馈及主题跟随，修复 Windows 顶栏重复箭头。",
+      "修复浅色终端悬停颜色，改进命令面板、账号摘要和审计筛选栏。"
+    ],
+    "summaryEn": "Added stable and preview update channels and improved device lists, sign-in, and native viewers."
+  },
+  {
+    "version": "0.6.0",
+    "changes": [
+      "Web、原生查看器和 Android 完善仅观看模式。切换时释放已按下的键鼠和手柄，观看时仍可切换已有屏幕。",
+      "修复 Web 全屏下确认框偏移、下拉菜单不可见以及弹窗内输入误传到远端的问题。改进 Android 串流控制栏和双向横屏下的操作体验。",
+      "QUIC 的 STUN 探测统一使用 300 毫秒预算。明确提示信令协议版本错配，后台直连探测失败时保留当前中转会话。",
+      "桌面更新在校验文件就绪后开放安装，并支持通过显式 HTTPS 代理下载。Android 会校验 APK，授权返回后可复用已下载的安装包。本版 APK 沿用 `v0.5.6` 的签名证书。",
+      "改进服务端预览请求清理、操作审计和数据库迁移。修复 ARM64 Docker 镜像装入 AMD64 二进制的问题，并在构建阶段检查目标架构。"
+    ],
+    "summaryEn": "Improved view-only streaming, display switching, input isolation, verified updates, and multi-architecture builds."
+  },
+  {
+    "version": "0.5.6",
+    "changes": [
+      "优化多屏管理、Android 控制与串流。",
+      "完善 Android 串流控制抽屉，适配双向横屏安全区。",
+      "支持 Android 同版本覆盖更新。"
+    ],
+    "summaryEn": "Improved multi-display controls, Android streaming controls, landscape insets, and same-version updates."
+  },
+  {
+    "version": "0.5.5",
+    "changes": [
+      "Windows 被控端支持多块会话虚拟屏，单屏复制场景可尝试自动扩展。支持创建前选规格、使用驱动提供的实际模式实时切换，并在删除时保留至少一块活动屏幕。",
+      "Windows、macOS 和 Web 查看器改进多屏标签和独立窗口操作。拆窗增加 48 像素阈值，关闭独立窗口恢复标签，停止观看和删除副屏是独立操作。",
+      "Windows 原生查看器使用 Direct2D 与 DirectWrite 绘制顶栏、菜单和性能面板，加入 PerMonitorV2 清单及按 DPI 选取的图标。",
+      "Windows 串流视口对齐整数像素，1:1 使用点采样，缩放时对亮度做轻度对比度锐化。",
+      "增加光标模式选择，Windows 主程序与查看器共用任务栏应用标识，多屏与启动器在主程序内打开。"
+    ],
+    "summaryEn": "Added multiple virtual displays and improved detached display windows and Windows viewer rendering."
+  },
+  {
+    "version": "0.5.4",
+    "changes": [
+      "Windows 查看器与 Web 支持在串流顶栏添加无线副屏，在同一窗口切换主屏和副屏。",
+      "改进 Windows 虚拟显示器识别、激活和重试。虚拟屏与主屏共用显示源时，尝试为虚拟屏分配空闲源，保留主屏显示路径。",
+      "设置页重新查询 Windows 驱动库状态，切换页面后仍能正确显示已安装。",
+      "区分本地文件读取失败、连接发送失败和上传中断。失败时释放队列，允许后续任务继续。",
+      "Docker 中继日志记录工具窗口的异常断开和转发失败，包含方向、帧大小和队列占用。",
+      "同版本桌面更新检测门槛改为 10 分钟，并使用发布构建标识识别已安装的包。"
+    ],
+    "summaryEn": "Improved Windows virtual display activation, driver status, and file transfer error reporting."
+  },
+  {
+    "version": "0.5.3",
+    "changes": [
+      "Web、Windows、macOS、Linux 和 Android 支持按标签切换显示器，主屏和虚拟屏分别标记为 ★ 和 V。",
+      "Web 和桌面查看器支持 Ctrl+Alt+D 切屏（macOS 为 ⌃⌥D），点击后立即高亮目标屏幕。Linux 将鼠标移至窗口顶部即可唤出标签。",
+      "Web、Windows 和 macOS 可从显示器菜单在新窗口打开指定屏幕。",
+      "Android 根据主机报告的角度旋转串流画面，并校正触控、鼠标及缩放后的坐标。",
+      "Web 和 Android 在同一会话中分别记住各屏幕的缩放和平移位置。"
+    ],
+    "summaryEn": "Added display tabs and new display windows and corrected Android stream rotation and touch coordinates."
+  },
+  {
+    "version": "0.5.2",
+    "changes": [
+      "本机文件浏览、跨端工具窗口与共享配置优化。"
+    ],
+    "summaryEn": "Added local file browsing and improved cross-platform tool windows and shared configuration."
+  },
+  {
+    "version": "0.5.1",
+    "changes": [
+      "设备管理与串流共用独立文件窗口，支持双向拖放、文件夹打包和传输队列。",
+      "远程终端支持多标签、多窗口、重命名和排序，保留远端 Shell 的 Ctrl 快捷键。",
+      "macOS 文件、终端和多屏工具窗口采用一体化顶栏，精简状态信息。",
+      "Android 优化账号会话、设备系统名称、主题与密码文案，应用与游戏入口移至设备菜单。",
+      "修复 Android 串流首帧等待和中继回退问题，改进断线提示。"
+    ],
+    "summaryEn": "Added dual-pane file management, multi-tab terminals, and improved Android account and device screens."
+  },
+  {
+    "version": "0.5.0",
+    "changes": [
+      "桌面端、Web 和 Android 支持中英文界面，统一设备名称、登录会话和操作提示。",
+      "改进无显示器场景下的虚拟屏管理、显示器热插拔、多会话采集和退出回收。",
+      "优化串流工具栏、触控键盘和性能面板，修复中文输入法选词时误发送的问题。",
+      "串流文件管理支持拖放上传到当前目录，按 Esc 可取消编辑或关闭弹窗。",
+      "统一版本与跨端配置校验，修复服务端测试入口和 Android 发布附件上传。"
+    ],
+    "summaryEn": "Added Chinese and English interfaces and improved virtual displays, streaming controls, and file uploads."
+  },
+  {
+    "version": "0.4.1",
+    "changes": [
+      "Android 采用 Zinc 界面，修复闪退、直触和沉浸式软键盘问题，支持多编码屏幕共享。",
+      "补齐操作审计与 CSV 导出，加入远程更新和电源控制。",
+      "支持 Android 固定 Release 签名，改进桌面设备名显示和 Web 深色指标卡片。"
+    ],
+    "summaryEn": "Added audit exports, power controls, signed Android builds, and improved Android screen sharing and input."
+  },
+  {
+    "version": "0.4.0",
+    "changes": [
+      "新增全原生 Android 客户端（Jetpack Compose + gomobile 纯 Go 内核 + MediaCodec 独立线程零拷贝硬解 + AudioTrack 低延迟音频）。",
+      "补齐 Android 专属体验：触控板加速曲线/本地 0ms 光标/1×–4× 捏合缩放/全面屏宽高比自适应/单手悬浮虚拟鼠标/横竖屏切换/后台保活服务/蓝牙手柄震动/运行时硬解检测/应用内检测更新与进度条下载安装。",
+      "桌面端与 Android 端均补齐更新下载实时进度条（下载百分比、已下载/总 MB、SHA-256 校验与安装阶段提示）。",
+      "新增 GitHub Actions Android 云打包工作流（SHA-256 仓库兼容 + Android 15+ 16KB 页对齐）并同步 bump-version.sh。",
+      "重做 Web 移动端触控板手势、视口缩放与本地光标，三端被控端新增 input.type 剪贴板模拟键入。",
+      "统一双栏文件传输窗口、Win 串流页与主界面 28×28 圆角窗口按钮及 #DC2626 关闭悬浮色。",
+      "修复远端不支持 4:4:4 硬编时每次 ABR/stream.state 刷新反复弹出回退提示的问题。"
+    ],
+    "summaryEn": "Introduced the native Android app, touch controls, and live download progress for client updates."
+  },
+  {
+    "version": "0.3.19",
+    "changes": [
+      "全平台原生手柄与震动、纯二进制实时输入及模块解耦。",
+      "清理未引用的早期 UI 静态原型稿 (docs/)。",
+      "移除已完成历史 Release 回刷的临时 workflow。",
+      "统一 Win 串流窗口圆角按钮、设备墙高负载高亮与核心模块解耦。",
+      "按 git 提交历史自动生成 Release 说明、支持一键刷新历史版本并更新 README。"
+    ],
+    "summaryEn": "Added native gamepad input, rumble feedback, and binary input messages."
+  },
+  {
+    "version": "0.3.18",
+    "changes": [
+      "设备墙卡片对齐：所有设备卡片顶部预览/状态区统一固定为 128px（h-32），保持同排卡片标题与按钮水平对齐。",
+      "修复 Win 控 Mac 黑屏 1080p：Windows 解码器新增首帧停滞检测（连续喂入 15 帧无出帧自动回退 4:2:0 或 H.264）。",
+      "修复回退链：applyStreamPrefs 保留已触发的 preferH264 状态，WebRTC 模式下 PreferH264 自动触发重连以重新协商 H.264 SDP 轨道。"
+    ],
+    "summaryEn": "Aligned device cards and fixed Windows HEVC startup stalls and WebRTC fallback."
+  },
+  {
+    "version": "0.3.17",
+    "changes": [
+      "修复 Win 控 Mac 黑屏：WebRTC H.265 改为通配符 fmtp + PT 116 并补充 ClockRate 与协商/发包日志；4:4:4 或偏好 H.264 时不在 Offer 中注册 H.265；macOS H.265 锁定轨道禁止误切 H.264；Windows 端 HEVC 首帧失败与 Web Worker HEVC 失败均自动回退 H.264。",
+      "修复 Host ABR 恢复死区：允许贴合回满至当前画质上限，放宽外网/中转健康恢复 RTT 阈值至 100ms。",
+      "设备墙紧凑预览与懒加载：预览区压缩为 128px 紧凑条（离线/本机改 36px 轻量状态条），新增 IntersectionObserver 视口 + 分组懒加载；macOS 改用 sips 硬件缩放并放宽服务端等待超时至 4.5s。",
+      "Web 端声音自动恢复：被浏览器自动播放策略拦截静音时弹出轻提示，首次点击/触控画面自动解除静音恢复远端声音。"
+    ],
+    "summaryEn": "Fixed Windows-to-Mac video fallback, bitrate recovery, device preview loading, and Web audio playback."
+  },
+  {
+    "version": "0.3.16",
+    "changes": [
+      "Web 端串流加速：WebRTC setCodecPreferences 优先协商 H.265、WS 中继动态切换 H.265 (ws_hevc)，以及 WSRelayPlayer 独立 Web Worker + OffscreenCanvas WebGL2 解码渲染。",
+      "设备墙实时概览与资源监控：三端零外部进程采集 CPU/内存占用，新增 /api/devices/{id}/preview（隐私黑屏保护、20s 缓存、Windows GDI 避免 DXGI 冲突）与 16:9 卡片实时缩略图。",
+      "安全与桌面端收尾：新增 /api/auth/ws-ticket 30s 一次性 WS 票据、TURN RFC 8489 12h HMAC-SHA1 临时凭证，桌面端原生 Viewer 参数补全与同设备进程去重/退出清理。",
+      "交互优化：⌘K 命令面板支持方向键与回车导航，串流 HUD 展开面板重构为双行紧凑分组布局。"
+    ],
+    "summaryEn": "Added Web H.265 worker decoding, live device previews, and temporary signaling and TURN credentials."
+  },
+  {
+    "version": "0.3.15",
+    "changes": [
+      "WebRTC 异步 Pacer 与 H.265 协商、Host 单环 ABR、WebGL2/AudioWorklet 渲染及全链路安全加固。"
+    ],
+    "summaryEn": "Improved WebRTC pacing, H.265 negotiation, adaptive bitrate, and browser rendering."
+  },
+  {
+    "version": "0.3.14",
+    "changes": [
+      "三端指针缓存与防双指针、智能鼠标快解、三端隐私黑屏增强。",
+      "安装 Linux viewer CGO 依赖以支持 Go race 测试。",
+      "兼容 Git SHA-256 仓库拉取。"
+    ],
+    "summaryEn": "Improved cursor handling, smart mouse detection, and screen blanking across desktops."
+  },
+  {
+    "version": "0.3.13",
+    "changes": [
+      "串流协议与低延迟优化、三端 4:4:4 与静默自启、macOS 独立音频采集、单源资产管理与死代码清理。",
+      "同步 README.md 特性、平台音频/Wayland 支持及快捷键说明。"
+    ],
+    "summaryEn": "Reduced streaming latency and improved desktop 4:4:4, startup, and macOS audio capture."
+  },
+  {
+    "version": "0.3.12",
+    "changes": [
+      "修复 macOS 文件传输红绿灯重叠与 Windows/Linux 隐私黑屏细节。",
+      "补齐 macOS Objective-C 文件构建约束并修复 Windows frameless URL 跨平台编译。",
+      "统一三端与 Web 性能监控、主题同步、隐私黑屏与独立审计日志页。"
+    ],
+    "summaryEn": "Unified performance metrics, themes, screen blanking, and audit logs, and fixed native window issues."
+  },
+  {
+    "version": "0.3.11",
+    "changes": [
+      "文件断点续传校验、移动端触控与麦克风透传、全端 shadcn 统一化。"
+    ],
+    "summaryEn": "Added verified resumable transfers, mobile touch controls, microphone pass-through, and a unified UI."
+  },
+  {
+    "version": "0.3.10",
+    "changes": [
+      "修复 macOS 内存泄漏与音视频/IME 问题，增强原生串流与二进制文件传输。"
+    ],
+    "summaryEn": "Fixed macOS memory, audio/video and input issues and improved native streaming and file transfers."
+  },
+  {
+    "version": "0.3.9",
+    "changes": [
+      "优化 Windows 串流 Mac 异步 HEVC 解码与 Retina 分辨率并补齐小键盘映射。"
+    ],
+    "summaryEn": "Improved Windows HEVC decoding of Mac streams, Retina handling, and numeric keypad mapping."
+  },
+  {
+    "version": "0.3.8",
+    "changes": [
+      "修复 AMD UAC/Windows 服务模式问题并新增原生双栏文件传输弹窗。"
+    ],
+    "summaryEn": "Fixed Windows service and AMD capture issues and added a native dual-pane file transfer window."
+  },
+  {
+    "version": "0.3.7",
+    "changes": [
+      "修复 Windows UAC 安全桌面切换线程冲突与误报 GPU 不可用、锁定 UAC 键鼠注入线程、新增系统服务日志并清理 Linux vet 提示。"
+    ],
+    "summaryEn": "Fixed Windows secure-desktop capture and input and added service logs."
+  },
+  {
+    "version": "0.3.6",
+    "changes": [
+      "修复 Windows UAC 安全桌面切换断流、Windows MFT 异步发送与峰值码率上限、macOS/Linux 解码防堆积及 Web WS 中转防花屏。"
+    ],
+    "summaryEn": "Fixed Windows secure-desktop interruptions and improved encoder limits and video buffering."
+  },
+  {
+    "version": "0.3.5",
+    "changes": [
+      "修复 Linux cgo 编译误收 ObjC 文件与 Windows SyscallN 调用报错。",
+      "修复 Win 控 Mac 卡顿（macOS 原生 HEVC、峰值码率限制、零帧缓冲与异步发送）、QUIC 切 GOP 优化、相对鼠标微聚合及全端按钮与深色菜单风格统一。"
+    ],
+    "summaryEn": "Improved Windows-to-Mac streaming latency, native input, and desktop menus."
+  },
+  {
+    "version": "0.3.4",
+    "changes": [
+      "双向文件管理、远端电源与隐私黑屏、手柄透传、双屏独立窗口、主机侧 ABR/DRS 与 4:4:4 清晰文字、动态帧率与分辨率匹配、实时路由 IP 监控及模块解耦。"
+    ],
+    "summaryEn": "Added two-way file management, power controls, screen blanking, gamepads, and detached display windows."
+  },
+  {
+    "version": "0.3.3",
+    "changes": [
+      "跨平台进程与窗口图标、单实例防多开、托盘左键唤起、原生拖拽传文件、macOS 一键固定签名与重启、Windows 系统服务模式及核心模块解耦。"
+    ],
+    "summaryEn": "Improved native window icons, tray controls, file drag-and-drop, and desktop service integration."
+  },
+  {
+    "version": "0.3.2",
+    "changes": [
+      "隐藏 Windows 更新黑框、清理残留 viewer 进程并落盘 viewer.log。",
+      "Windows 单栏标题栏与 Async MFT 解码修复、远端光标模式、macOS 码率热更新、D3D11 色彩自适应及 Web 串流顶栏精简。"
+    ],
+    "summaryEn": "Improved Windows decoding and updater behavior, remote cursors, macOS bitrate updates, and Web controls."
+  },
+  {
+    "version": "0.3.1",
+    "changes": [
+      "初始化向导、Web 公网配置与中继检测、局域网唤醒、拖拽传文件、日志诊断及全局动效。"
+    ],
+    "summaryEn": "Added initial setup, relay diagnostics, Wake-on-LAN, drag-and-drop transfers, and logs."
+  },
+  {
+    "version": "0.3.0",
+    "changes": [
+      "新增 Windows/Linux 原生 Viewer、QUIC AV1、显卡编码优化、模块解耦、AGPL-3.0 协议与 README 重构。"
+    ],
+    "summaryEn": "Added native Windows and Linux viewers, AV1 over QUIC, and hardware encoding improvements."
+  },
+  {
+    "version": "0.2.23",
+    "changes": [
+      "连接模式切换、中继省流限速及传输链路优化。",
+      "新增连接模式切换（auto/turn/ws-relay）并移除 XDESK_PUBLIC_IP。"
+    ],
+    "summaryEn": "Added connection mode selection and relay bitrate controls."
+  },
+  {
+    "version": "0.2.22",
+    "changes": [
+      "明确展示内置中继内外端口与内网 Relay IP 提示，启动时自动解析 XDESK_PUBLIC_HOST。"
+    ],
+    "summaryEn": "Clarified relay ports and added automatic public-host name resolution."
+  },
+  {
+    "version": "0.2.21",
+    "changes": [
+      "上报并刷新局域网 IP、自适应码率与跨平台 Cmd/Ctrl 互换、macOS 原生剪贴板、安全加固与样式统一。"
+    ],
+    "summaryEn": "Added local address reporting, adaptive bitrate, Cmd/Ctrl mapping, and macOS clipboard improvements."
+  },
+  {
+    "version": "0.2.20",
+    "changes": [
+      "同步自定义服务器地址、补齐启动自启与 Linux 自启、登录页检查更新并移除用户名样例。"
+    ],
+    "summaryEn": "Synchronized custom server addresses, improved startup options, and added login-screen update checks."
+  },
+  {
+    "version": "0.2.19",
+    "changes": [
+      "精简控制栏并默认收起、修复打字/看视频误锁、适配 macOS/Linux 智能鼠标与 IME/侧键/滚轮。"
+    ],
+    "summaryEn": "Simplified the stream toolbar and improved mouse locking, IME, side buttons, and scrolling."
+  },
+  {
+    "version": "0.2.18",
+    "changes": [
+      "修复智能鼠标误判第一人称、自定义光标缩放与防闪烁、统一语义色 token 及 AV1 硬编探测。"
+    ],
+    "summaryEn": "Improved smart mouse detection, cursor scaling, and AV1 hardware encoding detection."
+  },
+  {
+    "version": "0.2.17",
+    "changes": [
+      "修复网页端第一人称浮点鼠标位移、补全 Windows 扫描码与侧键及剪贴板图片同步。"
+    ],
+    "summaryEn": "Corrected Web relative mouse movement and added Windows scan codes, side buttons, and clipboard images."
+  },
+  {
+    "version": "0.2.16",
+    "changes": [
+      "WebSocket Origin 校验、未响应窗口修复、远端真实光标、快捷键与界面优化。"
+    ],
+    "summaryEn": "Improved WebSocket Origin validation, window responsiveness, remote cursors, and shortcuts."
+  },
+  {
+    "version": "0.2.15",
+    "changes": [
+      "恢复 d3d_windows BindFlags=8 避免 AMD 原生 MFT 输出纯黑帧。"
+    ],
+    "summaryEn": "Restored Windows D3D texture flags to fix black output with native AMD encoding."
+  },
+  {
+    "version": "0.2.14",
+    "changes": [
+      "修复 AMD/Windows H.264 采集回退、Windows 残留按键重置与原生端智能鼠标，完成稳定性边界修复。"
+    ],
+    "summaryEn": "Improved Windows H.264 capture fallback, input release, and smart mouse handling."
+  },
+  {
+    "version": "0.2.13",
+    "changes": [
+      "Windows 客户端默认提权运行并改为计划任务自启，精简原生端 HUD 指标。"
+    ],
+    "summaryEn": "Improved Windows elevation, scheduled startup, and native HUD metrics."
+  },
+  {
+    "version": "0.2.12",
+    "changes": [
+      "优化 Web 串流 HUD 与连接遮罩，修复切窗口后键鼠状态残留。"
+    ],
+    "summaryEn": "Improved the Web stream HUD and fixed stuck input after switching windows."
+  },
+  {
+    "version": "0.2.11",
+    "changes": [
+      "完善原生硬编、音频与多会话恢复，修复 Windows 更新检查。"
+    ],
+    "summaryEn": "Improved native encoding, audio and multi-session recovery, and fixed Windows update checks."
+  },
+  {
+    "version": "0.2.10",
+    "changes": [
+      "持久化随机 JWT 密钥到 SQLite 并优化服务端重启时的前端自动重连恢复。"
+    ],
+    "summaryEn": "Persisted the server JWT key and improved reconnection after server restarts."
+  },
+  {
+    "version": "0.2.9",
+    "changes": [
+      "优化鼠标跟手度、跨系统按键映射、401 自动登出与 macOS Dock 隐藏，并移除 Web 演示推流。",
+      "安全加固、双向剪贴板同步、自动更新可靠性与多会话回调优化。"
+    ],
+    "summaryEn": "Improved cross-platform input, clipboard sync, session recovery, and update reliability."
+  },
+  {
+    "version": "0.2.8",
+    "changes": [
+      "修正 Windows DMDO_90/DMDO_270 旋转角度映射防止画面倒置。"
+    ],
+    "summaryEn": "Corrected Windows encoder interlace metadata to prevent rotated video output."
+  },
+  {
+    "version": "0.2.7",
+    "changes": [
+      "显式命名 D3D11 设备修复新版 FFmpeg 下 Invalid filter device 导致 AMD 硬编失败，并移除 nvenc 无效参数。"
+    ],
+    "summaryEn": "Fixed AMD encoder initialization with newer FFmpeg by selecting the D3D11 device explicitly."
+  },
+  {
+    "version": "0.2.6",
+    "changes": [
+      "串流页显示 H.265 编码回退原因便于定位。"
+    ],
+    "summaryEn": "Displayed H.265 fallback reasons on the streaming page."
+  },
+  {
+    "version": "0.2.5",
+    "changes": [
+      "修复更新器误匹配与检查失败并优化 Windows 零拷贝 H.265 编码优先级。"
+    ],
+    "summaryEn": "Fixed incorrect update detection and improved priority for Windows zero-copy H.265 encoding."
+  },
+  {
+    "version": "0.2.4",
+    "changes": [
+      "恢复 Windows 零拷贝 D3D11 硬编并改由客户端 GPU 0 耗时旋转、修复 hevc_amf 启用 H.265 与 macOS 自定义标题栏。"
+    ],
+    "summaryEn": "Restored Windows zero-copy D3D11 encoding and improved rotation, AMD HEVC, and macOS window controls."
+  },
+  {
+    "version": "0.2.3",
+    "changes": [
+      "支持 H.265/HEVC 硬编串流、断线自动重连与 Windows 原地无感覆盖升级。"
+    ],
+    "summaryEn": "Added H.265 hardware streaming, automatic reconnection, and seamless Windows updates."
+  },
+  {
+    "version": "0.2.2",
+    "changes": [
+      "更新检查和下载支持读取系统代理，修复 Windows Schannel 吊销校验失败。",
+      "修复 Windows 旋转画面硬件编码。"
+    ],
+    "summaryEn": "Fixed Windows rotated-screen hardware encoding and made update downloads use the system proxy."
+  },
+  {
+    "version": "0.2.1",
+    "changes": [
+      "自动适配 Windows 旋转屏/掌机竖屏物理面板方向（ddagrab + GPU 硬编）。"
+    ],
+    "summaryEn": "Added automatic rotation handling for Windows portrait displays and handheld devices."
+  },
+  {
+    "version": "0.2.0",
+    "changes": [
+      "接入 quic-go 独立高速通道、Windows FFmpeg GPU 硬件管线、macOS VideoToolbox 零缓冲原生端与应用内静默更新。"
+    ],
+    "summaryEn": "Added a QUIC data path, Windows GPU encoding, macOS VideoToolbox, and silent desktop updates."
+  },
+  {
+    "version": "0.1.0",
+    "changes": [
+      "发布自托管远程桌面和串流系统，支持 Web 和桌面终端、单端口 WebSocket 中继。",
+      "桌面客户端支持自动检查更新；串流工具栏支持即时调整画质和帧率。",
+      "优化 macOS Retina 和 Windows 原生分辨率编码，修复硬编、窗口白屏、鼠标坐标和控制栏点击问题。",
+      "提供多架构服务端镜像、跨平台二进制和桌面客户端构建流程。"
+    ],
+    "summaryEn": "Introduced self-hosted remote desktops, native-resolution streaming, and desktop update checks."
+  }
+]

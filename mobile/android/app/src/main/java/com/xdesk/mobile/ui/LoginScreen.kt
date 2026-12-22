@@ -1,5 +1,6 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.ui.components.ZincButton
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.widget.Toast
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.BuildConfig
 import com.xdesk.mobile.data.AppUpdateInfo
 import com.xdesk.mobile.data.AppUpdater
+import com.xdesk.mobile.data.getUpdateChannel
 import com.xdesk.mobile.data.AuthSession
 import com.xdesk.mobile.data.HealthInfo
 import com.xdesk.mobile.data.XDeskApi
@@ -380,16 +382,16 @@ fun LoginScreen(
                             }
                         }
 
-                        Button(
+                        ZincButton(
                             onClick = {
                                 if (serverUrl.isBlank()) {
                                     editingServer = true
                                     errorMsg = msgText(R.string.enter_server_address_first)
-                                    return@Button
+                                    return@ZincButton
                                 }
                                 if (username.trim().length < 2 || password.length < 6) {
                                     errorMsg = msgText(R.string.invalid_credentials_length)
-                                    return@Button
+                                    return@ZincButton
                                 }
                                 loading = true
                                 errorMsg = ""
@@ -515,7 +517,7 @@ fun LoginScreen(
                                             checkingUpdate = true
                                             updateHint = ""
                                             scope.launch {
-                                                updater.checkForUpdates()
+                                                updater.checkForUpdates(getUpdateChannel(context))
                                                     .onSuccess { info ->
                                                         updateInfo = info
                                                         if (!info.hasUpdate) updateHint = msgText(R.string.up_to_date)

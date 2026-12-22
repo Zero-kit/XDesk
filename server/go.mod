@@ -15,6 +15,7 @@ require (
 	github.com/pion/webrtc/v4 v4.0.8
 	github.com/quic-go/quic-go v0.48.2
 	golang.org/x/crypto v0.31.0
+	golang.org/x/image v0.23.0
 	golang.org/x/sys v0.28.0
 	modernc.org/sqlite v1.34.5
 )

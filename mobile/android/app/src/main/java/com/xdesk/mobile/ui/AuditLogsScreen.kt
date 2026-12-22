@@ -1,5 +1,6 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.ui.components.ZincIconButton
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.content.Intent
@@ -34,9 +35,12 @@ import androidx.core.content.FileProvider
 import com.xdesk.mobile.data.AuditLogItem
 import com.xdesk.mobile.data.AuthSession
 import com.xdesk.mobile.data.XDeskApi
+import com.xdesk.mobile.ui.components.ZincPullToRefresh
 import com.xdesk.mobile.ui.components.ZincInput
 import com.xdesk.mobile.ui.theme.XDeskColors
 import com.xdesk.mobile.ui.theme.staggeredCardEnter
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -99,21 +103,27 @@ fun AuditLogsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var logs by remember { mutableStateOf<List<AuditLogItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    var logs by remember(session.token) { mutableStateOf<List<AuditLogItem>>(emptyList()) }
+    var loading by remember(session.token) { mutableStateOf(true) }
+    var loaded by remember(session.token) { mutableStateOf(false) }
+    var loadJob by remember(session.token) { mutableStateOf<Job?>(null) }
     var filter by remember { mutableStateOf("all") }
     var dateRange by remember { mutableStateOf("all") } // "all" | "today" | "7d" | "30d"
     var query by remember { mutableStateOf("") }
 
     fun load() {
+        loadJob?.cancel()
         loading = true
-        scope.launch {
-            api.listAuditLogs(session)
+        loadJob = scope.launch {
+            val result = api.listAuditLogs(session)
+            ensureActive()
+            result
                 .onSuccess { logs = it }
                 .onFailure {
                     if (it is SecurityException) onLogout()
                 }
             loading = false
+            loaded = true
         }
     }
 
@@ -306,7 +316,7 @@ fun AuditLogsScreen(
             height = 38.dp,
             trailing = if (query.isNotEmpty()) {
                 {
-                    IconButton(onClick = { query = "" }, modifier = Modifier.size(24.dp)) {
+                    ZincIconButton(onClick = { query = "" }, modifier = Modifier.size(24.dp)) {
                         Icon(Icons.Default.Close, contentDescription = msgText(R.string.clear), tint = colors.muted, modifier = Modifier.size(14.dp))
                     }
                 }
@@ -316,26 +326,37 @@ fun AuditLogsScreen(
                 .padding(bottom = 10.dp),
         )
 
-        if (loading && logs.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = colors.online, strokeWidth = 2.5.dp)
-            }
-        } else if (filtered.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = null, tint = colors.muted, modifier = Modifier.size(32.dp))
-                    Text(msgText(R.string.no_matching_events), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text(msgText(R.string.audit_empty_hint), color = colors.muted, fontSize = 12.sp)
-                }
-            }
-        } else {
+        ZincPullToRefresh(
+            isRefreshing = loading && loaded,
+            onRefresh = { if (!loading) load() },
+            modifier = Modifier.fillMaxSize(),
+        ) {
             LazyColumn(
+                modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
-                itemsIndexed(filtered, key = { _, it -> it.id }) { idx, item ->
-                    Box(modifier = Modifier.staggeredCardEnter(idx)) {
-                        AuditRowCard(item)
+                if (!loaded && logs.isEmpty()) {
+                    item {
+                        Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = colors.muted, strokeWidth = 2.5.dp)
+                        }
+                    }
+                } else if (filtered.isEmpty()) {
+                    item {
+                        Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = null, tint = colors.muted, modifier = Modifier.size(32.dp))
+                                Text(msgText(R.string.no_matching_events), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text(msgText(R.string.audit_empty_hint), color = colors.muted, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                } else {
+                    itemsIndexed(filtered, key = { _, it -> it.id }) { idx, item ->
+                        Box(modifier = Modifier.staggeredCardEnter(idx)) {
+                            AuditRowCard(item)
+                        }
                     }
                 }
             }

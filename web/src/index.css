@@ -224,7 +224,7 @@
   .section-title { @apply text-[15px] font-semibold leading-6 text-light-on-surface dark:text-dark-on-surface; }
   .secondary-text { @apply text-[13px] leading-relaxed text-light-muted-text dark:text-dark-muted-text; }
   @media (pointer: coarse) {
-    .ui-button, .settings-page [role="tab"], .settings-page input:not([type="checkbox"]), .settings-page select {
+    .ui-button, .settings-page [role="tab"], .settings-page input:not([type="checkbox"]), .settings-page [role="combobox"] {
       min-height: 40px;
     }
   }

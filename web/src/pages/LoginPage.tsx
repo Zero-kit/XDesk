@@ -1,11 +1,13 @@
 import { locale, tr } from "../i18n/index.ts";
 import { LanguageSelect } from "../i18n/LanguageSelect";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import {
   ArrowRight,
   Check,
   Contrast,
   Download,
+  Eye,
+  EyeOff,
   Lock,
   Moon,
   Pencil,
@@ -72,6 +74,8 @@ export function LoginPage({
 
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [passwordVisible, setPasswordVisible] = useState(false);
+  const passwordId = useId();
   const [error, setError] = useState("");
   const language = locale();
   useEffect(() => {
@@ -230,7 +234,7 @@ export function LoginPage({
         <div
           role="group"
           aria-label={tr("theme")}
-          className="inline-flex items-center p-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border"
+          className="inline-flex items-center p-0.5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border"
         >
           {(
             [
@@ -319,7 +323,7 @@ export function LoginPage({
           {setupStep === 1 && (
             <>
               {/* Server Status Pill (Desktop allows optional click-to-edit custom URL) */}
-              <div className="w-full px-3.5 py-2 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex flex-wrap items-center justify-between gap-2">
+              <div className="w-full px-3.5 py-2 rounded-lg bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0 max-w-full">
                   <Lock className="w-3.5 h-3.5 text-light-on-surface-subtle dark:text-dark-on-surface-subtle shrink-0" />
                   <span
@@ -342,7 +346,7 @@ export function LoginPage({
                         setServerDraft(serverUrl);
                         setEditingServer((v) => !v);
                       }}
-                      className="p-1 rounded hover:bg-light-surface dark:hover:bg-dark-surface text-light-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
+                      className="p-1 rounded-md hover:bg-light-surface dark:hover:bg-dark-surface text-light-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
                     >
                       <Pencil className="w-3 h-3" />
                     </button>
@@ -351,7 +355,7 @@ export function LoginPage({
               </div>
 
               {mode === "desktop" && editingServer && (
-                <div className="w-full p-3 rounded border border-light-border dark:border-dark-border bg-light-background dark:bg-dark-background flex flex-col gap-2 text-left animate-panel-enter">
+                <div className="w-full p-3 rounded-lg border border-light-border dark:border-dark-border bg-light-background dark:bg-dark-background flex flex-col gap-2 text-left animate-panel-enter">
                   <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
                     {tr("serverAddressHint")}
                   </span>
@@ -402,24 +406,39 @@ export function LoginPage({
               />
             </label>
 
-            <label className="flex flex-col gap-1.5">
-              <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor={passwordId} className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
                 {tr("password")}
-              </span>
-              <Input
-                type="password"
-                required
-                minLength={6}
-                autoComplete={isFirstSetup || isRegister ? "new-password" : "current-password"}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={tr("passwordAtLeast6Characters")}
-                className="h-10 text-[14px]"
-              />
-            </label>
+              </label>
+              <div className="relative">
+                <Input
+                  id={passwordId}
+                  type={passwordVisible ? "text" : "password"}
+                  required
+                  minLength={6}
+                  autoComplete={isFirstSetup || isRegister ? "new-password" : "current-password"}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={tr("passwordAtLeast6Characters")}
+                  className="h-10 pr-11 text-[14px] [&::-ms-reveal]:hidden"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="absolute inset-y-0 right-0 h-10 w-10 px-0 text-light-muted-text dark:text-dark-muted-text"
+                  aria-label={tr(passwordVisible ? "hidePassword" : "showPassword")}
+                  data-tip={tr(passwordVisible ? "hidePassword" : "showPassword")}
+                  aria-controls={passwordId}
+                  onClick={() => setPasswordVisible(v => !v)}
+                >
+                  {passwordVisible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                </Button>
+              </div>
+            </div>
 
             {error && (
-              <div className="px-3 py-2 rounded bg-error/10 border border-error/30 text-error text-[12px] animate-panel-enter">
+              <div className="px-3 py-2 rounded-md bg-error/10 border border-error/30 text-error text-[12px] animate-panel-enter">
                 {error}
               </div>
             )}
@@ -480,7 +499,7 @@ export function LoginPage({
                     type="button"
                     disabled={updating}
                     onClick={() => void handleInstallUpdate()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online font-medium hover:opacity-90 disabled:opacity-60"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online font-medium hover:opacity-90 disabled:opacity-60"
                   >
                     <Download className="w-3 h-3" />
                     {updating

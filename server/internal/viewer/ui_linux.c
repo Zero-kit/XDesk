@@ -661,7 +661,7 @@ void xdesk_linux_gamepad_rumble(int index, uint8_t large, uint8_t small) {
     pthread_mutex_unlock(&g_state.mu);
 }
 
-void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode, const char *tools_hint, const char *controls_hint, int view_only, const char *view_label) {
+void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled, const char *transport_mode, const char *tools_hint, const char *controls_hint, int view_only, const char *view_label, const char *enable_view_hint, const char *resume_hint, const uint8_t *view_pixels) {
     memset(&g_state, 0, sizeof(g_state));
     pthread_mutex_init(&g_state.mu, NULL);
     pthread_mutex_init(&g_state.q_mu, NULL);
@@ -762,6 +762,17 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     SDL_Texture *tex = NULL;
     int tex_w = 0, tex_h = 0, tex_nv12 = -1;
     SDL_Texture *tabs_tex = NULL;
+    SDL_Texture *view_textures[4] = {0};
+    int has_view_button = 1;
+    const int tw = XD_VIEW_W * 2, th = XD_VIEW_H * 2;
+    for (int i = 0; i < 4; i++) {
+        view_textures[i] = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, tw, th);
+        if (!view_textures[i] ||
+            SDL_UpdateTexture(view_textures[i], NULL, view_pixels + i * tw * th * 4, tw * 4) != 0 ||
+            SDL_SetTextureBlendMode(view_textures[i], SDL_BLENDMODE_BLEND) != 0) {
+            has_view_button = 0;
+        }
+    }
     int tab_count = 0, active_tab = -1, management_tab = -1, tabs_visible = 0;
     int display_shortcut_down = 0;
     uint32_t tab_pressed = 0;
@@ -773,7 +784,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     int cur_lock = 0;
     int view_key = 0;
     int cursor_visible = 1;
-    int view_button_visible = g_state.view_only;
+    int view_button_visible = has_view_button && g_state.view_only;
+    int view_hover = 0;
     int needs_redraw = 0;
     XDeskPanelMotion metrics_motion = {0};
     int metrics_visible = 0;
@@ -855,7 +867,6 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             }
             last_tick = tick;
         }
-        if (dirty_title) refresh_window_title(win, presented ? hints[hint_index] : NULL);
         if (dirty_clip && g_state.clipboard_enabled) {
             SDL_SetClipboardText(clip_buf);
         }
@@ -889,9 +900,9 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         int ww, wh, mouse_x, mouse_y;
         SDL_GetWindowSize(win, &ww, &wh);
         uint32_t mouse_buttons = SDL_GetMouseState(&mouse_x, &mouse_y);
-        SDL_Rect view_button = {ww - 40, 4, 34, 26};
-        int show_view_button = g_state.view_only || (!cur_lock && SDL_GetMouseFocus() == win &&
-            mouse_x >= ww - 48 && mouse_y >= 0 && mouse_y < 36);
+        SDL_Rect view_button = {ww - XD_VIEW_W - 6, 4, XD_VIEW_W, XD_VIEW_H};
+        int show_view_button = has_view_button && (g_state.view_only ||
+            (!cur_lock && SDL_GetMouseFocus() == win && mouse_x >= ww - 48 && mouse_y >= 0 && mouse_y < 36));
         if (show_view_button != view_button_visible) {
             view_button_visible = show_view_button;
             needs_redraw = 1;
@@ -912,7 +923,18 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         }
         if (show_tabs != tabs_visible) { tabs_visible = show_tabs; needs_redraw = 1; }
         SDL_Point pointer = {mouse_x, mouse_y};
-        int show_cursor = !g_state.view_only || tabs_visible || SDL_PointInRect(&pointer, &view_button)
+        int hover = view_button_visible && SDL_GetMouseFocus() == win && SDL_PointInRect(&pointer, &view_button);
+        if (hover != view_hover) {
+            view_hover = hover;
+            dirty_title = 1;
+            needs_redraw = 1;
+        }
+        if (dirty_title) {
+            const char *hint = view_hover ? (g_state.view_only ? resume_hint : enable_view_hint)
+                : (presented ? hints[hint_index] : NULL);
+            refresh_window_title(win, hint);
+        }
+        int show_cursor = !g_state.view_only || tabs_visible || view_hover
             || SDL_GetMouseFocus() != win;
         if (show_cursor != cursor_visible) {
             SDL_ShowCursor(show_cursor ? SDL_ENABLE : SDL_DISABLE);
@@ -992,7 +1014,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                     tab_pressed |= mask;
                     g_state.view_only = !g_state.view_only;
                     xdeskLinuxSetViewOnly(g_state.view_only);
-                    refresh_window_title(win, NULL);
+                    refresh_window_title(win, g_state.view_only ? resume_hint : enable_view_hint);
                     needs_redraw = 1;
                     continue;
                 }
@@ -1042,7 +1064,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                             cur_lock = 0;
                             SDL_SetRelativeMouseMode(SDL_FALSE);
                         }
-                        refresh_window_title(win, NULL);
+                        refresh_window_title(win, view_hover ? (g_state.view_only ? resume_hint : enable_view_hint) : NULL);
                         needs_redraw = 1;
                         continue;
                     }
@@ -1250,18 +1272,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             if (view_button_visible && ww > 0 && wh > 0) {
                 SDL_Rect vr = {view_button.x * out_w / ww, view_button.y * out_h / wh,
                     view_button.w * out_w / ww, view_button.h * out_h / wh};
-                SDL_SetRenderDrawColor(ren, g_state.view_only ? 228 : 39,
-                    g_state.view_only ? 228 : 39, g_state.view_only ? 231 : 42, 255);
-                SDL_RenderFillRect(ren, &vr);
-                Uint8 ink = g_state.view_only ? 24 : 244;
-                SDL_SetRenderDrawColor(ren, ink, ink, ink, 255);
-                int cx = vr.x + vr.w / 2, cy = vr.y + vr.h / 2;
-                int rx = vr.w / 4, ry = vr.h / 5;
-                SDL_Point eye[] = {{cx-rx,cy},{cx-rx/2,cy-ry},{cx+rx/2,cy-ry},
-                    {cx+rx,cy},{cx+rx/2,cy+ry},{cx-rx/2,cy+ry},{cx-rx,cy}};
-                SDL_RenderDrawLines(ren, eye, (int)(sizeof(eye) / sizeof(eye[0])));
-                SDL_Rect pupil = {cx-1, cy-1, 3, 3};
-                SDL_RenderFillRect(ren, &pupil);
+                SDL_Texture *button = view_textures[g_state.view_only * 2 + view_hover];
+                if (button) SDL_RenderCopy(ren, button, NULL, &vr);
             }
             SDL_RenderPresent(ren);
             if (has_frame) {
@@ -1269,7 +1281,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 if (!presented) {
                     presented = 1;
                     last_tick = SDL_GetTicks();
-                    refresh_window_title(win, hints[hint_index]);
+                    refresh_window_title(win, view_hover ? (g_state.view_only ? resume_hint : enable_view_hint) : hints[hint_index]);
                 }
             }
         } else {
@@ -1316,6 +1328,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     if (active_cursor) SDL_FreeCursor(active_cursor);
     if (tabs_tex) SDL_DestroyTexture(tabs_tex);
     if (metrics_tex) SDL_DestroyTexture(metrics_tex);
+    for (int i = 0; i < 4; i++) if (view_textures[i]) SDL_DestroyTexture(view_textures[i]);
     if (tex) SDL_DestroyTexture(tex);
     for (int i = 0; i < 4; i++) {
         if (gp_slots[i].ctrl) {

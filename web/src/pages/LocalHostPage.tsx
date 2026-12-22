@@ -664,6 +664,7 @@ function LauncherSettings({
       <div className="flex flex-wrap items-center gap-2">
         <Select
           aria-label={tr("itemType")}
+          data-tip={tr("itemType")}
           value={kind}
           onValueChange={(next) => {
             setKind(next === "steam" ? "steam" : "app");

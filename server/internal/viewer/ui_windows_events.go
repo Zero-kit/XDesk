@@ -347,6 +347,10 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	case wmAppRestoreDisplay:
 		restoreWinDisplay(s, uint32(wParam))
 		return 0
+	case wmAppThemeChanged, 0x001A, 0x031A: // WM_SETTINGCHANGE, WM_THEMECHANGED
+		enableWinDarkTitleBar(hwnd)
+		refreshWinTitleAndBar()
+		updateWinMetricsHUD()
 	case wmAppUpdateUI:
 		refreshWinTitleAndBar()
 		updateWinMetricsHUD()

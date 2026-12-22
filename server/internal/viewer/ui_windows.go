@@ -3,6 +3,8 @@
 package viewer
 
 import (
+	"context"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -111,6 +113,7 @@ const (
 	wmAppRestoreDisplay = 0x8005
 	wmAppHideDisplay    = 0x8006
 	wmAppDetachedClosed = 0x8007
+	wmAppThemeChanged   = 0x8008
 
 	cfUnicodeText = 13
 	gmemMoveable  = 0x0002
@@ -460,6 +463,8 @@ func RunNativeUI(title string, s *Session) {
 	if s == nil {
 		return
 	}
+	initialTheme, _ := parseViewerTheme(os.Getenv("XDESK_THEME"))
+	winViewerTheme.Store(int32(initialTheme))
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer releaseWinToolbarIcon()
@@ -638,6 +643,13 @@ func RunNativeUI(title string, s *Session) {
 	}
 	procUpdateWindow.Call(hwnd)
 	procSetFocus.Call(hwnd)
+
+	themeContext, stopTheme := context.WithCancel(context.Background())
+	defer stopTheme()
+	go watchViewerTheme(themeContext, initialTheme, func(theme viewerTheme) {
+		winViewerTheme.Store(int32(theme))
+		procPostMessageW.Call(hwnd, wmAppThemeChanged, 0, 0)
+	})
 
 	var msg winMsg
 	for {

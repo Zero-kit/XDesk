@@ -1,11 +1,30 @@
 use serde::Deserialize;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use tauri::AppHandle;
+use std::sync::Mutex;
+use tauri::{AppHandle, Manager};
 
 pub struct LocalIpcState {
     pub addr: String,
     pub token: String,
+    viewer_theme: Mutex<Option<ViewerTheme>>,
+}
+
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewerTheme {
+    System,
+    Light,
+    Dark,
+}
+
+#[tauri::command]
+pub fn set_viewer_theme(
+    state: tauri::State<'_, LocalIpcState>,
+    theme: ViewerTheme,
+) -> Result<(), String> {
+    *state.viewer_theme.lock().map_err(|err| err.to_string())? = Some(theme);
+    Ok(())
 }
 
 fn generate_token() -> String {
@@ -22,6 +41,7 @@ pub fn start_local_ipc(app: AppHandle) -> LocalIpcState {
             return LocalIpcState {
                 addr: String::new(),
                 token,
+                viewer_theme: Mutex::new(None),
             };
         }
     };
@@ -41,7 +61,11 @@ pub fn start_local_ipc(app: AppHandle) -> LocalIpcState {
         }
     });
 
-    LocalIpcState { addr, token }
+    LocalIpcState {
+        addr,
+        token,
+        viewer_theme: Mutex::new(None),
+    }
 }
 
 fn write_response(stream: &mut TcpStream, status: &str, body: &str) {
@@ -133,6 +157,18 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
     }
 
     match path.as_str() {
+        "/viewer-theme" => {
+            let theme = app
+                .state::<LocalIpcState>()
+                .viewer_theme
+                .lock()
+                .ok()
+                .and_then(|theme| *theme);
+            match theme.and_then(|theme| serde_json::to_string(&theme).ok()) {
+                Some(body) => write_response(&mut stream, "200 OK", &body),
+                None => write_response(&mut stream, "204 No Content", ""),
+            }
+        }
         "/open-display" => {
             #[derive(Deserialize)]
             struct DisplayWindow {
@@ -158,7 +194,6 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
             }
         }
         "/display-window-open" => {
-            use tauri::Manager;
             #[derive(Deserialize)]
             struct DockedDisplay { id: String, display_id: u32, dock_token: String }
             let Ok(req) = serde_json::from_slice::<DockedDisplay>(&body) else {

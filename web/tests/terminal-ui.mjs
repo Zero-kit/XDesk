@@ -127,7 +127,17 @@ async function checkPlatform(platform) {
     await page.evaluate((value) => document.documentElement.classList.toggle("dark", value), dark);
     assert.equal(
       await tab("zsh 1").evaluate((el) => getComputedStyle(el.parentElement).backgroundColor),
-      "rgb(9, 9, 11)",
+      dark ? "rgb(24, 24, 27)" : "rgb(255, 255, 255)",
+    );
+    const newTab = button("New terminal tab");
+    await newTab.hover();
+    assert.equal(
+      await newTab.evaluate(async el => {
+        await new Promise(requestAnimationFrame);
+        await Promise.allSettled(el.getAnimations().map(animation => animation.finished));
+        return getComputedStyle(el).backgroundColor.replace(/^rgba/, "rgb").replace(/, 1\)$/, ")");
+      }),
+      dark ? "rgb(39, 39, 42)" : "rgb(244, 244, 245)",
     );
     assert.ok(
       await page

@@ -8,6 +8,16 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.view.View
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincButtonVariant
+import com.xdesk.mobile.ui.components.ZincDialog
 
 /**
  * Local 0ms-latency software cursor overlay rendered directly atop the video view
@@ -15,20 +25,32 @@ import android.view.View
  */
 class CursorOverlayView(context: Context) : View(context) {
     private val prefs = context.getSharedPreferences("cursor", Context.MODE_PRIVATE)
-    private var percent = prefs.getInt("size", 75)
-    val sizePercent: Int get() = percent
+    var sizePercent by mutableStateOf(prefs.getInt("size", 75))
+        private set
+    private var sizePickerOpen by mutableStateOf(false)
     var zoom = 1f
         set(value) { field = value.coerceAtLeast(1f); invalidate() }
 
-    fun chooseSize() {
-        val sizes = listOf(60, 75, 100)
-        android.app.AlertDialog.Builder(context).setTitle(msgText(R.string.pointer_size))
-            .setSingleChoiceItems(arrayOf(msgText(R.string.small_60), msgText(R.string.compact_75), msgText(R.string.original_100)), sizes.indexOf(percent)) { dialog, i ->
-                percent = sizes[i]
-                prefs.edit().putInt("size", percent).apply()
-                invalidate()
-                dialog.dismiss()
-            }.show()
+    fun chooseSize() { sizePickerOpen = true }
+    fun dismissSizePicker() { sizePickerOpen = false }
+
+    @Composable
+    fun SizeDialog() {
+        if (!sizePickerOpen) return
+        ZincDialog(title = msgText(R.string.pointer_size), onDismiss = { sizePickerOpen = false }) {
+            listOf(60 to R.string.small_60, 75 to R.string.compact_75, 100 to R.string.original_100).forEach { (size, label) ->
+                ZincButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    variant = if (size == sizePercent) ZincButtonVariant.Primary else ZincButtonVariant.Outline,
+                    onClick = {
+                        sizePercent = size
+                        prefs.edit().putInt("size", size).apply()
+                        invalidate()
+                        sizePickerOpen = false
+                    },
+                ) { Text(msgText(label)) }
+            }
+        }
     }
 
     private var nx = 0.5f
@@ -64,7 +86,7 @@ class CursorOverlayView(context: Context) : View(context) {
         val x = nx * width
         val y = ny * height
         canvas.save()
-        val scale = percent / (100f * zoom)
+        val scale = sizePercent / (100f * zoom)
         canvas.scale(scale, scale, x, y)
         if (dragging) {
             canvas.drawCircle(x, y, 22f, ringPaint)

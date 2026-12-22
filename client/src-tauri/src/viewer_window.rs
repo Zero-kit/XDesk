@@ -11,6 +11,11 @@ pub(crate) fn running_viewer_pid(app: &tauri::AppHandle, device: &str) -> Option
         .map(|_| viewer.id())
 }
 
+pub(crate) fn matches_viewer_pid(app: &tauri::AppHandle, device: &str, pid: u32) -> bool {
+    running_viewer_pid(app, device) == Some(pid)
+        || running_viewer_pid(app, &format!("view:{device}")) == Some(pid)
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn focus_native_viewer(pid: u32) {
     use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};

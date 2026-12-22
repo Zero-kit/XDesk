@@ -1,7 +1,9 @@
 import { tr } from "../i18n/index.ts";
-import { invokeTauri, invokeTauriStrict, isTauriRuntime, localPlatform } from "./platform";
-import { newerDesktopBuild } from "./desktopBuild.ts";
-import { APP_VERSION, GITHUB_REPO } from "./product";
+import { invokeTauri, invokeTauriStrict, isTauriRuntime, localPlatform } from "./platform.ts";
+import { desktopChecksumManifest, newerDesktopBuild } from "./desktopBuild.ts";
+import { APP_VERSION, GITHUB_REPO } from "./product.ts";
+export { compareSemver } from "./semver.ts";
+import { compareSemver } from "./semver.ts";
 
 const APP_BUILD_TIME =
   typeof __XDESK_BUILD_TIME__ === "string" ? __XDESK_BUILD_TIME__ : "";
@@ -25,6 +27,8 @@ interface GitHubReleaseAsset {
   browser_download_url?: string;
   download_url?: string;
   updated_at?: string;
+  build_id?: string;
+  state?: string;
 }
 
 interface GitHubReleaseResponse {
@@ -37,25 +41,6 @@ interface GitHubReleaseResponse {
 
 function normalizeVersion(v: string): string {
   return v.trim().replace(/^v/i, "");
-}
-
-export function compareSemver(a: string, b: string): number {
-  const pa = normalizeVersion(a)
-    .split("-")[0]
-    .split(".")
-    .map((n) => parseInt(n, 10) || 0);
-  const pb = normalizeVersion(b)
-    .split("-")[0]
-    .split(".")
-    .map((n) => parseInt(n, 10) || 0);
-  const len = Math.max(pa.length, pb.length, 3);
-  for (let i = 0; i < len; i++) {
-    const va = pa[i] ?? 0;
-    const vb = pb[i] ?? 0;
-    if (va > vb) return 1;
-    if (va < vb) return -1;
-  }
-  return 0;
 }
 
 function pickPlatformAsset(
@@ -110,20 +95,25 @@ export async function checkForUpdates(currentVersionOverride?: string): Promise<
   const latestVersion = normalizeVersion(rel.tag_name);
   const releaseUrl =
     rel.release_url || rel.html_url || `https://github.com/${GITHUB_REPO}/releases/latest`;
-  const assets = Array.isArray(rel.assets) ? rel.assets : [];
+  const assets = Array.isArray(rel.assets)
+    ? rel.assets.filter((asset) => asset.state === undefined || asset.state === "uploaded")
+    : [];
   const matched = pickPlatformAsset(assets);
   const downloadUrl =
     matched?.download_url || matched?.browser_download_url || "";
   const publishedAt = matched?.updated_at || rel.published_at || "";
 
   const semverCmp = compareSemver(latestVersion, currentVersion);
-  const isNewerSameTagBuild = !isServerCheck && semverCmp === 0 && Boolean(matched) &&
-    newerDesktopBuild(APP_BUILD_ID, APP_BUILD_TIME, publishedAt, localPlatform(), assets);
+  const platform = localPlatform();
+  const desktopReady = !isServerCheck && Boolean(downloadUrl) &&
+    Boolean(desktopChecksumManifest(matched?.updated_at ?? "", platform, assets));
+  const isRebuild = desktopReady && semverCmp === 0 &&
+    newerDesktopBuild(APP_BUILD_ID, APP_BUILD_TIME, publishedAt, platform, assets);
 
   return {
-    hasUpdate: isServerCheck ? semverCmp > 0 : Boolean(matched) && (semverCmp > 0 || isNewerSameTagBuild),
-    isRebuild: !isServerCheck && Boolean(matched) && semverCmp === 0 && isNewerSameTagBuild,
-    isBuilding: !isServerCheck && !matched && semverCmp > 0,
+    hasUpdate: isServerCheck ? semverCmp > 0 : (desktopReady && semverCmp > 0) || isRebuild,
+    isRebuild,
+    isBuilding: !isServerCheck && !desktopReady && semverCmp > 0,
     currentVersion,
     latestVersion,
     downloadUrl,

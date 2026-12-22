@@ -1,11 +1,14 @@
 use std::fs;
 use std::io::Write;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::process::Command;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(target_os = "windows")]
 use super::CREATE_NO_WINDOW;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
+
+const MAX_UPDATE_LOG_BYTES: u64 = 512 * 1024;
 
 fn has_proxy_env() -> bool {
     [
@@ -58,33 +61,41 @@ fn detect_system_proxy() -> Option<String> {
     if enabled != "0x1" && enabled != "1" {
         return None;
     }
-    let raw = reg_query_value(subkey, "ProxyServer")?.trim().to_string();
-    if raw.is_empty() {
-        return None;
-    }
-    let chosen = if raw.contains('=') {
+    windows_proxy_url(&reg_query_value(subkey, "ProxyServer")?)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_proxy_url(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let (endpoint, default_scheme) = if raw.contains('=') {
         let mut https_ep = None;
         let mut http_ep = None;
         let mut socks_ep = None;
         for part in raw.split(';') {
-            let p = part.trim();
-            if let Some(v) = p.strip_prefix("https=") {
-                https_ep = Some(v.trim().to_string());
-            } else if let Some(v) = p.strip_prefix("http=") {
-                http_ep = Some(v.trim().to_string());
-            } else if let Some(v) = p.strip_prefix("socks=") {
-                socks_ep = Some(format!("socks5h://{}", v.trim()));
+            let Some((kind, value)) = part.split_once('=') else { continue; };
+            let endpoint = value.trim();
+            if endpoint.is_empty() {
+                continue;
+            }
+            match kind.trim() {
+                "https" => https_ep = Some((endpoint, "http")),
+                "http" => http_ep = Some((endpoint, "http")),
+                "socks" => socks_ep = Some((endpoint, "socks5")),
+                _ => {}
             }
         }
         https_ep.or(http_ep).or(socks_ep)?
     } else {
-        raw
+        (raw, "http")
     };
-    if chosen.contains("://") {
-        Some(chosen)
-    } else {
-        Some(format!("http://{chosen}"))
+    if endpoint.is_empty() {
+        return None;
     }
+    Some(if endpoint.contains("://") {
+        endpoint.to_owned()
+    } else {
+        format!("{default_scheme}://{endpoint}")
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -118,10 +129,10 @@ fn detect_system_proxy() -> Option<String> {
             }
         }
     }
-    if map.get("SOCKSEnable").map(|v| v == "1").unwrap_or(false) {
-        if let (Some(h), Some(p)) = (map.get("SOCKSProxy"), map.get("SOCKSPort")) {
-            if !h.is_empty() && !p.is_empty() {
-                return Some(format!("socks5h://{h}:{p}"));
+    if map.get("SOCKSEnable").is_some_and(|enabled| enabled == "1") {
+        if let (Some(host), Some(port)) = (map.get("SOCKSProxy"), map.get("SOCKSPort")) {
+            if !host.is_empty() && !port.is_empty() {
+                return Some(format!("socks5://{host}:{port}"));
             }
         }
     }
@@ -133,54 +144,22 @@ fn detect_system_proxy() -> Option<String> {
     None
 }
 
-pub(super) fn curl_binary() -> Command {
-    #[cfg(target_os = "windows")]
-    let cmd = {
-        let mut c = Command::new("curl.exe");
-        c.creation_flags(CREATE_NO_WINDOW);
-
-        c
-    };
-    #[cfg(not(target_os = "windows"))]
-    let cmd = Command::new("curl");
-    cmd
-}
-
-pub(super) fn new_curl_command() -> Command {
-    let mut cmd = curl_binary();
-    #[cfg(target_os = "windows")]
-    cmd.arg("--ssl-no-revoke");
-
-    if let Some(proxy) = detect_system_proxy() {
-        cmd.args(["-x", &proxy]);
-    }
-    cmd
-}
-
-pub(super) fn truncate_stderr(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    let compact: String = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut out = compact.chars().take(180).collect::<String>();
-    if compact.chars().count() > 180 {
-        out.push_str("...");
-    }
-    out
-}
-
 pub(super) fn update_log(message: &str) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    if let Ok(mut file) = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(std::env::temp_dir().join("xdesk-update.log"))
-    {
+    let path = std::env::temp_dir().join("xdesk-update.log");
+    let truncate = fs::metadata(&path)
+        .map(|m| m.len() > MAX_UPDATE_LOG_BYTES)
+        .unwrap_or(false);
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).write(true);
+    if truncate {
+        opts.truncate(true);
+    } else {
+        opts.append(true);
+    }
+    if let Ok(mut file) = opts.open(path) {
         let _ = writeln!(
             file,
             "[{}] [pid={}] {}",
@@ -191,53 +170,179 @@ pub(super) fn update_log(message: &str) {
     }
 }
 
-pub(super) fn run_curl(stage: &str, cmd: &mut Command) -> std::io::Result<std::process::Output> {
-    let proxy = if cmd.get_args().any(|a| a == "-x") {
-        "system"
-    } else if has_proxy_env() {
+fn build_agent(connect_secs: u64, read_secs: u64) -> Result<(ureq::Agent, &'static str), String> {
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+    let mut builder = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(connect_secs)))
+        .timeout_per_read(Some(Duration::from_secs(read_secs)))
+        .user_agent(format!("XDesk-Desktop/{}", env!("CARGO_PKG_VERSION")))
+        .tls_config(TlsConfig::builder()
+            .provider(TlsProvider::NativeTls)
+            .root_certs(RootCerts::PlatformVerifier)
+            .build());
+    let proxy_label = if has_proxy_env() {
         "env"
+    } else if let Some(proxy_url) = detect_system_proxy() {
+        let proxy = ureq::Proxy::new(&proxy_url).map_err(|_| {
+            crate::i18n::text("系统代理地址无效", "Invalid system proxy address").to_string()
+        })?;
+        builder = builder.proxy(Some(proxy));
+        "system"
     } else {
         "default"
     };
+    Ok((builder.build().into(), proxy_label))
+}
+
+pub(super) fn get_response(
+    stage: &str,
+    url: &str,
+    connect_secs: u64,
+    read_secs: u64,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let (agent, proxy) = build_agent(connect_secs, read_secs)?;
     let start = Instant::now();
-    let result = cmd.output();
-    // Avoid logging raw arguments or stderr, which can contain proxy credentials.
-    let status = match &result {
-        Ok(out) => {
-            let code = out.status.code().unwrap_or(-1);
-            let reason = match code {
-                0 => "ok",
-                5 => "proxy DNS",
-                6 => "DNS",
-                7 => "connect",
-                22 => "HTTP error",
-                28 => "timeout",
-                35 => "TLS handshake",
-                43 => "bad argument",
-                60 => "certificate",
-                _ => "curl error",
-            };
-            let mut detail = format!("exit={code} {reason}");
-            if stage == "releases/latest" {
-                for line in String::from_utf8_lossy(&out.stdout).lines() {
-                    if line.starts_with("HTTP/") {
-                        if let Some(status) = line
-                            .split_whitespace()
-                            .nth(1)
-                            .and_then(|v| v.parse::<u16>().ok())
-                        {
-                            detail.push_str(&format!(" http={status}"));
-                        }
+    let mut req = agent.get(url);
+    if url.starts_with("https://api.github.com/") {
+        req = req.header("Accept", "application/vnd.github+json");
+    }
+    match req.call() {
+        Ok(resp) => {
+            update_log(&format!(
+                "{stage} proxy={proxy} elapsed_ms={} http={}",
+                start.elapsed().as_millis(),
+                resp.status()
+            ));
+            Ok(resp)
+        }
+        Err(ureq::Error::StatusCode(code)) => {
+            update_log(&format!(
+                "{stage} proxy={proxy} elapsed_ms={} http={code}",
+                start.elapsed().as_millis()
+            ));
+            Err(localized_format!(
+                "请求失败 (HTTP {code})",
+                "Request failed (HTTP {code})"
+            ))
+        }
+        Err(t) => {
+            update_log(&format!(
+                "{stage} proxy={proxy} elapsed_ms={} transport error",
+                start.elapsed().as_millis()
+            ));
+            Err(localized_format!(
+                "网络请求失败: {t}",
+                "Network request failed: {t}"
+            ))
+        }
+    }
+}
+
+pub(super) fn get_text(
+    stage: &str,
+    url: &str,
+    connect_secs: u64,
+    read_secs: u64,
+) -> Result<String, String> {
+    let resp = get_response(stage, url, connect_secs, read_secs)?;
+    resp.into_body().read_to_string().map_err(|e| {
+        localized_format!("读取响应内容失败: {e}", "Could not read response body: {e}")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpListener;
+
+    #[test]
+    fn explicit_https_proxy_is_supported() {
+        let secure = windows_proxy_url("http=plain.example:8080;https=https://secure.example:443").unwrap();
+        assert_eq!(secure, "https://secure.example:443");
+        assert_eq!(ureq::Proxy::new(&secure).unwrap().protocol(), ureq::ProxyProtocol::Https);
+        assert_eq!(windows_proxy_url("https=plain.example:8080").as_deref(), Some("http://plain.example:8080"));
+        assert_eq!(windows_proxy_url("socks=socks5://local.example:1080").as_deref(), Some("socks5://local.example:1080"));
+    }
+
+    #[test]
+    fn updater_uses_the_environment_proxy() {
+        const WORKER: &str = "XDESK_UPDATE_PROXY_TEST_WORKER";
+        if let Ok(scheme) = std::env::var(WORKER) {
+            let (agent, label) = build_agent(2, 2).unwrap();
+            assert_eq!(label, "env");
+            let result = agent.get("http://127.0.0.1:1/update").call();
+            if scheme == "https" {
+                assert!(result.is_err(), "the probe does not provide a trusted TLS peer");
+            } else {
+                assert_eq!(result.unwrap().into_body().read_to_string().unwrap(), "proxied");
+            }
+            return;
+        }
+
+        for scheme in ["http", "https"] {
+            probe_environment_proxy(WORKER, scheme);
+        }
+    }
+
+    fn probe_environment_proxy(worker: &str, scheme: &str) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "updater::http::tests::updater_uses_the_environment_proxy"])
+            .env(worker, scheme)
+            .env_remove("ALL_PROXY")
+            .env_remove("all_proxy")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .env("HTTPS_PROXY", format!("{scheme}://{address}"))
+            .spawn()
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut connection = loop {
+            match listener.accept() {
+                Ok((connection, _)) => break connection,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < end => {
+                    if let Some(status) = child.try_wait().unwrap() {
+                        panic!("proxy test subprocess exited before connecting: {status}");
                     }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("proxy test did not receive a connection: {e}");
                 }
             }
-            detail
+        };
+        connection.set_nonblocking(false).unwrap();
+        connection.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        if scheme == "https" {
+            let mut record_type = [0];
+            connection.read_exact(&mut record_type).unwrap();
+            assert_eq!(record_type, [0x16], "expected a TLS handshake before writing CONNECT");
+            drop(connection);
+            assert!(child.wait().unwrap().success());
+            return;
         }
-        Err(err) => format!("spawn error={err}"),
-    };
-    update_log(&format!(
-        "{stage} proxy={proxy} elapsed_ms={} {status}",
-        start.elapsed().as_millis()
-    ));
-    result
+        let mut reader = BufReader::new(connection.try_clone().unwrap());
+        let mut read_request = |prefix: &str| {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with(prefix), "unexpected request: {line}");
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+        };
+        read_request("CONNECT 127.0.0.1:1 ");
+        connection.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").unwrap();
+        read_request("GET /update ");
+        connection.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nproxied").unwrap();
+        assert!(child.wait().unwrap().success());
+    }
 }

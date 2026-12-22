@@ -105,7 +105,6 @@ fun StreamHudOverlay(
     keyboardDialogOpen: Boolean,
     latchedMods: Set<Int>,
     onSelectTouchMode: (String) -> Unit,
-    onResumeControl: () -> Unit,
     onResetZoom: () -> Unit,
     onToggleMod: (Int) -> Unit,
     onTapKey: (Int) -> Unit,
@@ -188,17 +187,6 @@ fun StreamHudOverlay(
                 if (canReconnect || showDelayedRetry) {
                     ShadcnActionButton(onClick = onReconnect) { HudText(msgText(R.string.stream_reconnect)) }
                 }
-            }
-        }
-
-        if (viewOnly && !toolbarVisible && statusText.isEmpty()) {
-            ShadcnActionButton(
-                modifier = Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 8.dp),
-                height = 26.dp, fill = colors.surface.copy(alpha = .88f), onClick = onResumeControl,
-            ) {
-                HudIcon(StreamHudIcons.Eye, null, Modifier.size(12.dp), tint = colors.muted)
-                Spacer(Modifier.width(5.dp))
-                HudText(msgText(R.string.stream_resume_control), fontSize = 11.sp)
             }
         }
 

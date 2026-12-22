@@ -348,7 +348,6 @@
     <string name="connect_control_description">Use touch and keyboard input</string>
     <string name="connect_view_description">Follow the remote cursor with local input disabled</string>
     <string name="stream_connection_mode">Connection mode</string>
-    <string name="stream_resume_control">View only · Resume control</string>
     <string name="update_building">v%1$s is still building, try again shortly</string>
     <string name="update_checksum_mismatch">Downloaded APK checksum mismatch</string>
     <string name="show_password">Show password</string>

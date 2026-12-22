@@ -4,7 +4,7 @@ package viewer
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework AudioToolbox -framework Cocoa -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon -framework GameController -framework CoreHaptics
+#cgo LDFLAGS: -framework AudioToolbox -framework Cocoa -framework VideoToolbox -framework CoreMedia -framework CoreImage -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon -framework GameController -framework CoreHaptics
 #include <stdlib.h>
 #include "ui_darwin.h"
 */
@@ -12,7 +12,6 @@ import "C"
 
 import (
 	"encoding/json"
-	"fmt"
 	"sync"
 	"unsafe"
 )
@@ -82,6 +81,16 @@ func xdeskViewerOnKey(vk, down C.int) {
 	}
 }
 
+//export xdeskViewerResetInput
+func xdeskViewerResetInput() {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	if s != nil {
+		s.ResetInput()
+	}
+}
+
 //export xdeskViewerOnPrefs
 func xdeskViewerOnPrefs(quality *C.char, fps C.int) {
 	uiMu.RLock()
@@ -115,31 +124,41 @@ func SetNativeStreamState(quality string, fps, bitrate int, pipeline string) {
 	C.xdesk_viewer_stream_state(q, C.int(fps), C.int(bitrate), p)
 }
 func renderNativeDisplays(tabs []DisplayTab) {
+	macViewTabs.Lock()
+	pruneHiddenDisplays(tabs, macViewTabs.stopped, macViewTabs.detached)
+	macViewTabs.Unlock()
 	type segment struct {
-		ID      uint32        `json:"id"`
-		Label   string        `json:"label"`
-		Tip     string        `json:"tip"`
-		Active  bool          `json:"active"`
-		Hidden  bool          `json:"hidden"`
-		Managed bool          `json:"managed"`
-		Main    bool          `json:"main"`
-		Modes   []DisplayMode `json:"modes"`
+		ID        uint32        `json:"id"`
+		Label     string        `json:"label"`
+		Tip       string        `json:"tip"`
+		Active    bool          `json:"active"`
+		Hidden    bool          `json:"hidden"`
+		Managed   bool          `json:"managed"`
+		Removable bool          `json:"removable"`
+		Name      string        `json:"name"`
+		Width     int           `json:"width"`
+		Height    int           `json:"height"`
+		Hz        int           `json:"refresh_rate"`
+		Main      bool          `json:"main"`
+		Modes     []DisplayMode `json:"modes"`
 	}
 	segments := make([]segment, len(tabs))
 	for i, t := range tabs {
-		segments[i] = segment{t.ID, fmt.Sprint(i+1) + t.marker(), t.tooltip(), t.Active, macDisplayHidden(t.ID) && !t.Active, t.Managed, t.Main, t.Modes}
+		label := t.Name
+		if mark := t.marker(); mark != "" {
+			label = mark + " " + label
+		}
+		segments[i] = segment{ID: t.ID, Label: label, Tip: t.tooltip(), Active: t.Active,
+			Hidden: macDisplayHidden(t.ID) && !t.Active, Managed: t.Managed,
+			Removable: t.Managed && t.Virtual && t.Removable && len(tabs) > 1,
+			Name:      t.Name, Width: t.Width, Height: t.Height, Hz: t.RefreshRate, Main: t.Main, Modes: t.Modes}
 	}
 	uiMu.RLock()
 	s := uiSession
 	uiMu.RUnlock()
-	canAdd := s != nil && s.RemoteOS() == "windows" && len(tabs) > 0
-	count := 0
-	for _, tab := range tabs {
-		if tab.Managed {
-			count++
-		}
-	}
-	data, _ := json.Marshal(map[string]any{"displays": segments, "canAdd": canAdd && count < 4})
+	canAdd := s != nil && s.RemoteOS() == "windows" && canAddManagedDisplay(tabs)
+	presets, supported := extensionModeChoices(tabs)
+	data, _ := json.Marshal(map[string]any{"displays": segments, "canAdd": canAdd, "creationPresets": presets, "creationModes": supported, "busy": s.displayBusy()})
 	n := C.CString(string(data))
 	defer C.free(unsafe.Pointer(n))
 	C.xdesk_viewer_display(n)
@@ -381,10 +400,6 @@ func xdeskViewerSaveWindowState(x, y, w, h, maximized C.int) {
 	})
 }
 
-func StopNativeUI() {
-	C.xdesk_viewer_stop()
-}
-
 //export xdeskViewerOnAudio
 func xdeskViewerOnAudio(on C.int) {
 	uiMu.RLock()
@@ -534,6 +549,15 @@ func xdeskViewerDisplayCommand(command C.int, id C.uint32_t, width, height, hz C
 	}
 	kinds := map[C.int]string{0: "display.extend", 1: "display.mode", 2: "display.remove"}
 	if kind := kinds[command]; kind != "" {
-		s.sendControlPacket(map[string]any{"type": kind, "display_id": uint32(id), "width": int(width), "height": int(height), "refresh_rate": int(hz), "add_display": command == 0})
+		if command == 2 {
+			nativeSelection.mu.Lock()
+			allowed := canRemoveManagedDisplay(nativeSelection.confirmed, uint32(id))
+			nativeSelection.mu.Unlock()
+			if !allowed {
+				return
+			}
+		}
+		mode := DisplayMode{Width: int(width), Height: int(height), RefreshRate: int(hz)}
+		s.requestDisplayOperation(kind, uint32(id), mode, refreshMacDisplays)
 	}
 }

@@ -501,7 +501,7 @@ fun LoginScreen(
                                             modifier = Modifier.size(12.dp),
                                         )
                                         Text(
-                                            if (downloading && downloadPct >= 0) msgText(R.string.download_percent, downloadPct) else if (downloading) msgText(R.string.download_busy) else msgText(R.string.update_to, upd.latestVersion),
+                                            if (downloading && downloadPct >= 0) msgText(R.string.download_percent, downloadPct) else if (downloading) msgText(R.string.download_busy) else msgText(R.string.update_to, upd.updateVersionLabel),
                                             color = colors.online,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Medium,

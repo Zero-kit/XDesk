@@ -1,6 +1,6 @@
 import { tr } from "../i18n/index.ts";
 import { ToolFrame } from "../components/headless/ToolFrame";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppWindow, Gamepad2, Monitor, RefreshCw } from "lucide-react";
 import type { HeadlessPageProps } from "./headlessTypes";
 import { Button } from "../components/ui";
@@ -24,6 +24,8 @@ export function WorkspacePage(props: HeadlessPageProps) {
   const { device, mode } = props;
   const [catalog, setCatalog] = useState<Catalog>();
   const [launching, setLaunching] = useState(false);
+  const [launchAccepted, setLaunchAccepted] = useState(false);
+  const pendingLaunch = useRef<string | null>(null);
   const [message, setMessage] = useState("");
   const [grid, setGrid] = useState<RemoteDisplay[]>([]);
   useEffect(() => {
@@ -49,41 +51,64 @@ export function WorkspacePage(props: HeadlessPageProps) {
         setMessage("");
       }
       if (pkt.type === "app.result") {
+        if (pkt.id !== pendingLaunch.current) return;
+        pendingLaunch.current = null;
         setLaunching(false);
         setMessage(String(pkt.message));
+        setLaunchAccepted(pkt.ok === true);
+        if (pkt.ok === true && props.returnToStream) props.onClose();
       }
     },
   });
   const refresh = () => {
+    setLaunchAccepted(false);
     setMessage(tr("loadingDeviceInformation"));
     if (!sendCtrl(JSON.stringify({ type: "workspace.list" }))) setMessage(tr("connectionInterrupted"));
   };
   useEffect(() => {
     if (status === "connected") refresh();
-    else setCatalog(undefined);
+    else {
+      setCatalog(undefined);
+      pendingLaunch.current = null;
+      setLaunching(false);
+      setLaunchAccepted(false);
+    }
   }, [status, sendCtrl]);
 
   useEffect(() => {
     if (!launching) return;
     const timer = window.setTimeout(() => {
+      pendingLaunch.current = null;
       setLaunching(false);
       setMessage(tr("launchTimeout"));
     }, 15000);
     return () => clearTimeout(timer);
   }, [launching]);
   const launch = (id: string) => {
-    const sent = sendCtrl(JSON.stringify({ type: "app.start", id }));
-    setLaunching(sent);
-    setMessage(sent ? tr("requestingLaunch") : tr("connectionInterrupted"));
+    pendingLaunch.current = id;
+    setLaunching(true);
+    setLaunchAccepted(false);
+    setMessage(tr("requestingLaunch"));
+    if (!sendCtrl(JSON.stringify({ type: "app.start", id }))) {
+      pendingLaunch.current = null;
+      setLaunching(false);
+      setMessage(tr("connectionInterrupted"));
+    }
   };
   const open = (options: Parameters<typeof openDisplayWindow>[2]) =>
-    openDisplayWindow(mode, device, options).catch((e) => setMessage(String(e)));
+    openDisplayWindow(mode, device, options).then(() => true, (e) => {
+      setMessage(String(e));
+      return false;
+    });
   const displays = catalog?.displays ?? [];
+  const openDesktop = props.openDesktop ?? (() => void open({}));
   const showAll = async () => {
     if (mode === "web") return setGrid(displays);
     for (const [i, d] of displays.entries()) {
-      await open({ display: d.id, screenIndex: i, secondary: i !== 0 });
+      if (d.is_main && props.openDesktop) continue;
+      if (!(await open({ display: d.id, screenIndex: i, secondary: !d.is_main }))) return;
     }
+    if (props.openDesktop && displays.some(d => d.is_main)) props.openDesktop();
   };
 
   const tile =
@@ -127,16 +152,20 @@ export function WorkspacePage(props: HeadlessPageProps) {
         </div>
       ) : (
         <div className="overflow-auto px-3 pb-3 sm:px-5 sm:pb-5 settings-page w-full">
-          {(status !== "connected" || !!message) && (
+          {(status !== "connected" || !!message || launchAccepted) && (
             <div
-              role="status"
-              className="sticky top-0 z-10 shrink-0 py-3 border-b border-light-border dark:border-dark-border bg-light-background dark:bg-dark-background text-xs break-words"
+              className="sticky top-0 z-10 flex items-center gap-2 py-3 border-b border-light-border dark:border-dark-border bg-light-background dark:bg-dark-background text-xs break-words"
             >
-              {status === "error"
-                ? error || tr("connectionLost")
-                : status === "connecting"
-                  ? tr("connectingLabel")
-                  : message}
+              <span role="status" className="flex-1">
+                {status === "error"
+                  ? error || tr("connectionLost")
+                  : status === "connecting"
+                    ? tr("connectingLabel")
+                    : message}
+              </span>
+              {status === "connected" && launchAccepted && !props.returnToStream && (
+                <Button size="xs" onClick={openDesktop}>{tr("openDesktopLabel")}</Button>
+              )}
             </div>
           )}
           {catalog && (
@@ -149,22 +178,29 @@ export function WorkspacePage(props: HeadlessPageProps) {
                   </Button>
                 )}
                 {catalog.extend && (
-                  <Button onClick={() => open({ extend: true, secondary: true })}>{tr("wirelessDisplay")}</Button>
+                  <Button onClick={() => open({ extend: true, secondary: true })}>{tr("wirelessDisplayNewWindow")}</Button>
                 )}
-                <Button onClick={() => open({})}>{tr("openDesktopLabel")}</Button>
+                <Button onClick={openDesktop}>{tr("openDesktopLabel")}</Button>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
-                {displays.map((d) => (
-                  <button key={d.id} className={tile} onClick={() => open({ display: d.id })}>
-                    <Monitor className={tileIcon} size={24} />
-                    <span className="min-w-0 truncate" data-tip={displayLabel(d)} data-tip-truncate>
-                      {displayLabel(d)} {d.is_main ? tr("primaryLabel") : d.is_virtual ? tr("virtualLabel") : ""}
-                      <small className="block text-light-muted-text dark:text-dark-muted-text">
-                        {d.width} × {d.height}
-                      </small>
-                    </span>
-                  </button>
-                ))}
+                {displays.map((d) => {
+                  const openPrimary = mode === "desktop" && d.is_main ? props.openDesktop : undefined;
+                  const action = openPrimary
+                    ? tr(props.returnToStream ? "backToStream" : "openDesktopLabel")
+                    : tr("openDisplayInNewWindow");
+                  return (
+                    <button key={d.id} className={tile} onClick={openPrimary ?? (() => void open({ display: d.id }))}>
+                      <Monitor className={tileIcon} size={24} />
+                      <span className="min-w-0 truncate" data-tip={displayLabel(d)} data-tip-truncate>
+                        {displayLabel(d)} {d.is_main ? tr("primaryLabel") : d.is_virtual ? tr("virtualLabel") : ""}
+                        <small className="block text-light-muted-text dark:text-dark-muted-text">
+                          {d.width} × {d.height}
+                        </small>
+                      </span>
+                      <small className="ml-auto max-w-[45%] text-right text-light-muted-text dark:text-dark-muted-text">{action}</small>
+                    </button>
+                  );
+                })}
               </div>
               <p className="secondary-text">
                 {mode === "desktop" ? tr("desktopMultiViewHelp") : tr("webMultiViewHelp")}

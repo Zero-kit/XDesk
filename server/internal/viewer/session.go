@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/displayprotocol"
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/messages"
 	"xdesk/server/internal/qstream"
@@ -40,11 +41,7 @@ type Config struct {
 	FPSCap              int
 }
 
-type DisplayMode struct {
-	Width       int `json:"width"`
-	Height      int `json:"height"`
-	RefreshRate int `json:"refresh_rate"`
-}
+type DisplayMode = displayprotocol.Mode
 
 type DisplayTab struct {
 	Modes       []DisplayMode `json:"modes"`
@@ -54,6 +51,7 @@ type DisplayTab struct {
 	Main        bool          `json:"is_main"`
 	Virtual     bool          `json:"is_virtual"`
 	Managed     bool          `json:"managed"`
+	Removable   bool          `json:"removable"`
 	NameEN      string        `json:"name_en,omitempty"`
 	ID          uint32        `json:"id"`
 	Name        string        `json:"name"`
@@ -88,9 +86,11 @@ type signalingMsg struct {
 }
 
 type Session struct {
-	cfg     Config
-	cb      Callbacks
-	attempt atomic.Pointer[attempt]
+	cfg                  Config
+	cb                   Callbacks
+	attempt              atomic.Pointer[attempt]
+	displayOperation     atomic.Pointer[displayOperation]
+	nextDisplayOperation atomic.Uint64
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -194,6 +194,7 @@ func randomSessionID() string {
 }
 
 func NewSession(cfg Config, cb Callbacks) *Session {
+	cfg.Quality = stream.CanonicalQuality(cfg.Quality)
 	cfg.ServerURL = strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
 	s := &Session{
 		cfg:   cfg,
@@ -297,6 +298,7 @@ func (s *Session) resetAttempt() {
 	}
 	s.quicMu.Unlock()
 
+	s.finishDisplayOperation(s.displayOperation.Load())
 	s.connected.Store(false)
 	s.gotFirstFrame.Store(false)
 	s.frameCounter.Store(0)
@@ -529,21 +531,21 @@ func (s *Session) clearQUICTimer() {
 
 func (s *Session) handleControlText(raw []byte) {
 	var pkt struct {
-		TS          int64        `json:"ts"`
-		AudioFailed bool         `json:"audio_failed"`
-		Capture     *int         `json:"capture_fps"`
-		Send        *int         `json:"send_fps"`
-		OS          string       `json:"os"`
-		Quality     string       `json:"quality"`
-		FPS         int          `json:"fps_cap"`
-		Bitrate     int          `json:"bitrate_kbps"`
-		Pipeline    string       `json:"pipeline"`
-		Chroma444   bool         `json:"chroma_444"`
-		ActiveID    uint32       `json:"active_id"`
-		Displays    []DisplayTab `json:"displays"`
-		Text        string       `json:"text"`
-		Type        string       `json:"type"`
-		Status      string       `json:"status"`
+		TS          int64                     `json:"ts"`
+		AudioFailed bool                      `json:"audio_failed"`
+		Capture     *int                      `json:"capture_fps"`
+		Send        *int                      `json:"send_fps"`
+		OS          string                    `json:"os"`
+		Quality     string                    `json:"quality"`
+		FPS         int                       `json:"fps_cap"`
+		Bitrate     int                       `json:"bitrate_kbps"`
+		Pipeline    string                    `json:"pipeline"`
+		Chroma444   bool                      `json:"chroma_444"`
+		ActiveID    uint32                    `json:"active_id"`
+		Displays    []displayprotocol.Display `json:"displays"`
+		Text        string                    `json:"text"`
+		Type        string                    `json:"type"`
+		Status      string                    `json:"status"`
 		messages.Fields
 		Error    string `json:"error"`
 		OK       bool   `json:"ok"`
@@ -580,6 +582,12 @@ func (s *Session) handleControlText(raw []byte) {
 	}
 	if pkt.MessageCode != "" {
 		pkt.Message = messages.Text(pkt.MessageCode, pkt.MessageArgs, pkt.Message, english.Load())
+	}
+	if pkt.Type == "display.operation_done" {
+		if op := s.displayOperation.Load(); op != nil && op.id == pkt.ID {
+			s.finishDisplayOperation(op)
+		}
+		return
 	}
 	if pkt.Type == "gp.rumble" {
 		if s.cb.OnGamepadRumble != nil {
@@ -672,8 +680,11 @@ func (s *Session) handleControlText(raw []byte) {
 			if d.NameEN != "" {
 				label = Localized(d.Name, d.NameEN)
 			}
-			d.Name, d.Active = label, d.ID == pkt.ActiveID
-			tabs = append(tabs, d)
+			tabs = append(tabs, DisplayTab{
+				ID: d.ID, Name: label, NameEN: d.NameEN, Width: d.Width, Height: d.Height,
+				RefreshRate: d.RefreshRate, Main: d.IsMain, Virtual: d.IsVirtual, Managed: d.Managed,
+				Removable: d.Removable, Modes: d.Modes, Active: d.ID == pkt.ActiveID,
+			})
 			if d.ID == pkt.ActiveID {
 				name = label
 				maxHz = d.RefreshRate

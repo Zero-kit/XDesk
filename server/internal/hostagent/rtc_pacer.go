@@ -58,7 +58,6 @@ func rtcFrameKind(data []byte, hevc bool) (key, headersOnly bool) {
 	}
 }
 
-func (q *rtcVideoQueue) enqueue(data []byte, hevc bool) { q.enqueueTracked(data, hevc, nil) }
 func (q *rtcVideoQueue) enqueueTracked(data []byte, hevc bool, first *atomic.Bool) {
 	// Capture buffers can be reused as soon as WriteSample returns.
 	key, headersOnly := rtcFrameKind(data, hevc)

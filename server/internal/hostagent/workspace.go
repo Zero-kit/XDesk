@@ -67,7 +67,7 @@ func launchCatalog(raw string) []launchEntry {
 }
 
 func (a *Agent) sendWorkspace(ps *peerSession) {
-	raw, _ := json.Marshal(map[string]any{"type": "workspace.list", "apps": launchCatalog(a.cfg.Launchers), "displays": ListDisplays(), "extend": runtime.GOOS == "windows" || runtime.GOOS == "darwin"})
+	raw, _ := json.Marshal(map[string]any{"type": "workspace.list", "apps": launchCatalog(a.cfg.Launchers), "displays": wireDisplays(ListDisplays()), "extend": runtime.GOOS == "windows" || runtime.GOOS == "darwin"})
 	a.sendCtrlJSON(ps, raw)
 }
 
@@ -156,25 +156,42 @@ func (a *Agent) selectDisplay(ps *peerSession, id uint32) {
 
 // Keep relay reads and heartbeats running while Windows enumerates the adapter.
 func (a *Agent) requestExtension(ps *peerSession, w, h int) {
-	a.requestExtensionMode(ps, w, h, 0, false)
+	a.requestExtensionMode(ps, w, h, 0, false, "")
 }
 
-func (a *Agent) requestExtensionMode(ps *peerSession, w, h, hz int, add bool) {
-	if runtime.GOOS != "windows" {
-		a.extendDisplay(ps, w, h)
+func (a *Agent) requestExtensionMode(ps *peerSession, w, h, hz int, add bool, requestID string) {
+	a.runDisplayOperation(ps, requestID, func() {
+		if runtime.GOOS != "windows" {
+			a.extendDisplay(ps, w, h)
+			return
+		}
+		m := &a.extension
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if !m.closed && ps.rootCtx.Err() == nil {
+			a.windowsExtension(ps, w, h, hz, add)
+		}
+	})
+}
+
+func (a *Agent) runDisplayOperation(ps *peerSession, requestID string, operation func()) {
+	finish := func() {
+		if requestID != "" {
+			packet, _ := json.Marshal(map[string]any{"type": "display.operation_done", "id": requestID})
+			ps.sendControl(ps.rootCtx, packet, false, true)
+		}
+	}
+	if !ps.extending.CompareAndSwap(false, true) {
+		packet, _ := messages.Marshal(map[string]any{"type": "gp.notice", "message": "extend_busy"})
+		a.sendCtrlJSON(ps, packet)
+		finish()
 		return
 	}
-	if ps.extending.CompareAndSwap(false, true) {
-		go func() {
-			defer ps.extending.Store(false)
-			m := &a.extension
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			if !m.closed && ps.rootCtx.Err() == nil {
-				a.windowsExtension(ps, w, h, hz, add)
-			}
-		}()
-	}
+	go func() {
+		defer finish()
+		defer ps.extending.Store(false)
+		operation()
+	}()
 }
 
 func (a *Agent) extendDisplay(ps *peerSession, width, height int) {
@@ -303,6 +320,10 @@ func TestLocalLauncher(raw string) error {
 	return launchLocal(items[0])
 }
 
+func supportedExtensionMode(w, h, hz int) bool {
+	return w >= 640 && w <= 7680 && h >= 480 && h <= 7680 && hz >= 24 && hz <= 360
+}
+
 func (a *Agent) configureExtension(ps *peerSession, id uint32, w, h, hz int) {
 	m := &a.extension
 	m.mu.Lock()
@@ -314,7 +335,7 @@ func (a *Agent) configureExtension(ps *peerSession, id uint32, w, h, hz int) {
 		msg, _ := messages.Marshal(map[string]any{"type": "gp.notice", "message": key, "message_args": args})
 		a.sendCtrlJSON(ps, msg)
 	}
-	if (m.manual[id] == nil && (runtime.GOOS != "windows" || m.automatic != id || id == 0)) || w < 640 || w > 7680 || h < 480 || h > 7680 || hz < 24 || hz > 360 {
+	if (m.manual[id] == nil && (runtime.GOOS != "windows" || m.automatic != id || id == 0)) || !supportedExtensionMode(w, h, hz) {
 		notify("extend_mode_unavailable")
 		return
 	}
@@ -401,12 +422,19 @@ func (a *Agent) removeExtension(ps *peerSession, id uint32) {
 			a.selectOutput(viewer, target)
 		}
 	}
+	// Output selection can take time. Validate the fallback again immediately
+	// before closing the software device.
+	if latest, valid := displaySnapshot(); !valid || !hasDisplay(latest, target) || !hasDisplay(latest, id) {
+		notify("extend_remove_no_primary")
+		return
+	}
 	if auto {
 		SetVirtualDisplay(false, 0, 0, 0)
 		m.automatic = 0
 	} else {
 		closeExtension(id)
 		delete(m.manual, id)
+		ps.manualDisplays.Delete(id)
 	}
 	notify("extend_removed")
 }

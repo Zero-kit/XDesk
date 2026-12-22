@@ -1,3 +1,4 @@
+import { Star } from "lucide-react";
 import type { HeadlessMode } from "../../lib/toolWindow";
 import { DeviceOsIcon } from "./DeviceOsIcon";
 import { formatOsName, isMobileOs } from "../../lib/deviceOs";
@@ -42,6 +43,8 @@ interface DeviceCardProps {
   waking: boolean;
   wakeStatus?: string;
   onRegisterEl: (id: string, el: HTMLElement | null) => void;
+  favorite?: boolean;
+  onToggleFavorite?: () => void;
   onConnect: (device: Device) => void;
   onOpenTool: (device: Device, tool: HeadlessMode) => void;
   onRefreshPreview: (id: string) => void;
@@ -95,6 +98,8 @@ export function DeviceCard({
   waking,
   wakeStatus,
   onRegisterEl,
+  favorite,
+  onToggleFavorite,
   onConnect,
   onOpenTool,
   onRefreshPreview,
@@ -241,6 +246,7 @@ export function DeviceCard({
                     data-tip={d.name} data-tip-truncate
                   >
                     {d.name}
+                    {favorite && <Star className="ml-1 inline size-3 fill-current text-amber-500" aria-label={tr("starredDevice")} />}
                   </h2>
                 )}
                 {d.version && !renaming && (
@@ -326,6 +332,10 @@ export function DeviceCard({
                   <div data-device-menu={d.id}>
                     <DropdownMenuContent menuRef={panel} className="fixed w-44 min-w-0 shadow-lg [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5">
                       <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("device")}</small>
+                      {onToggleFavorite && <DropdownMenuItem onClick={onToggleFavorite}>
+                        <span className="flex items-center gap-2"><Star className={favorite ? "size-3.5 fill-current" : "size-3.5"} />
+                          {tr(favorite ? "unstarDevice" : "starDevice")}</span>
+                      </DropdownMenuItem>}
                       <DropdownMenuItem onClick={onStartRename}>
                         <Pencil className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
                         <span>{tr("rename")}</span>

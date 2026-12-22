@@ -58,5 +58,7 @@ func TestNativeDisplayWindowRequest(t *testing.T) {
 	t.Setenv("XDESK_TAURI_IPC", server.URL)
 	t.Setenv("XDESK_TAURI_IPC_TOKEN", "fixture")
 	s := &Session{cfg: Config{DeviceID: "device", DeviceName: "Office"}}
-	s.openDisplayWindow(4294967294)
+	if !s.openDesktopWindow("/open-display", map[string]any{"id": s.cfg.DeviceID, "name": s.cfg.DeviceName, "display_id": uint32(4294967294)}) {
+		t.Fatal("display window request failed")
+	}
 }

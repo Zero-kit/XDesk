@@ -1,6 +1,15 @@
 package main
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"net"
+	"os"
+	"path/filepath"
+
+	"github.com/pion/turn/v4"
+
 	"bytes"
 	"encoding/json"
 	"net/http"
@@ -567,5 +576,68 @@ func TestFirstAdminAutoDetectAndEnvDefaultPreservation(t *testing.T) {
 	})
 	if code != 200 || devRes["device"].(map[string]any)["version"] != "0.3.1" {
 		t.Fatalf("expected device version 0.3.1 persisted, got %d %v", code, devRes)
+	}
+}
+
+func TestTURNOverTLSAllocation(t *testing.T) {
+	https := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer https.Close()
+	cert := https.TLS.Certificates[0]
+	dir := t.TempDir()
+	certFile := filepath.Join(dir, "certificate.pem")
+	keyFile := filepath.Join(dir, "key.pem")
+	privateKey, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string][]byte{
+		certFile: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}),
+		keyFile:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privateKey}),
+	} {
+		if err := os.WriteFile(path, content, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listener, address, err := optionalTURNTLSListener(certFile, keyFile, "127.0.0.1", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if address != "turns:"+listener.Addr().String()+"?transport=tcp" {
+		t.Fatal(address)
+	}
+	server, err := relay.Start("127.0.0.1:0", "127.0.0.1", "xdesk.local", 0, 0,
+		func() (string, string) { return "xdesk", "test-secret" }, listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(https.Certificate())
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", listener.Addr().String(),
+		&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	username, password := relay.IssueTempCredentials("xdesk", "test-secret", time.Minute)
+	client, err := turn.NewClient(&turn.ClientConfig{
+		Conn: turn.NewSTUNConn(conn), TURNServerAddr: listener.Addr().String(), Username: username, Password: password,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.Listen(); err != nil {
+		t.Fatal(err)
+	}
+	allocation, err := client.Allocate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer allocation.Close()
+	if allocation.LocalAddr() == nil {
+		t.Fatal("allocation address is missing")
 	}
 }

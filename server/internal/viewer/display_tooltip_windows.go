@@ -33,12 +33,10 @@ var displayTips struct {
 func syncDisplayTips(owner uintptr, items []barItem) {
 	var tips []displayTip
 	for _, item := range items {
-		if item.display != nil {
+		if item.tip != "" {
+			tips = append(tips, displayTip{item.rect, item.tip})
+		} else if item.display != nil {
 			tips = append(tips, displayTip{item.rect, item.display.tooltip()})
-		} else if item.id == barHitExtend {
-			tips = append(tips, displayTip{item.rect, Localized("添加无线副屏", "Add wireless display")})
-		} else if item.id == barHitDisplay {
-			tips = append(tips, displayTip{item.rect, Localized("选择显示器或在新窗口打开", "Select a display or open in a new window")})
 		}
 	}
 	if slices.Equal(tips, displayTips.tools) {

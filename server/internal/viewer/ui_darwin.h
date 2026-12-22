@@ -34,7 +34,6 @@ void xdesk_viewer_set_cursor_shape(const char *shape);
 void xdesk_viewer_set_cursor_image(const char *png_base64, int hot_x, int hot_y);
 void xdesk_viewer_set_cursor_lock(int locked);
 void xdesk_viewer_set_rotation(int degrees);
-void xdesk_viewer_stop(void);
 
 extern void xdeskViewerOnMouseMove(double nx, double ny);
 extern void xdeskViewerOnMouseRel(int dx, int dy);
@@ -42,6 +41,7 @@ extern void xdeskViewerOnMouseButton(int btn, int down, double nx, double ny);
 extern void xdeskViewerOnMouseButtonRel(int btn, int down);
 extern void xdeskViewerOnWheelXY(int dx, int dy);
 extern void xdeskViewerOnKey(int vk, int down);
+extern void xdeskViewerResetInput(void);
 extern void xdeskViewerOnPrefs(char *quality, int fps);
 extern void xdeskViewerOnTransportMode(char *mode);
 void xdesk_viewer_set_transport_mode(const char *mode);

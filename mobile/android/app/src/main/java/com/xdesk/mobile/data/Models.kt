@@ -59,7 +59,7 @@ data class HealthInfo(
 )
 
 data class StreamPrefs(
-    val quality: String = "balanced",     // "low" | "balanced" | "high"
+    val quality: String = "balanced",     // "eco" | "balanced" | "original"
     val fpsCap: Int = 60,                 // 30 | 60 | 120 | 144
     val codec: String = "auto",           // "auto" | "h265" | "h264"
     val transportMode: String = "auto",   // "auto" | "turn" | "ws-relay"
@@ -67,4 +67,16 @@ data class StreamPrefs(
     val audioEnabled: Boolean = true,
     val abrEnabled: Boolean = true,
     val clipboardEnabled: Boolean = true,
+    val landscape: Boolean = true,
+    val fabOnRight: Boolean = false,
+    val fabYRatio: Float = 0.42f,
+    val mouseXRatio: Float = 0.15f,
+    val mouseYRatio: Float = 0.3f,
 )
+
+
+internal fun canonicalStreamQuality(value: String?): String = when (value) {
+    "eco", "low" -> "eco"
+    "original", "high" -> "original"
+    else -> "balanced"
+}

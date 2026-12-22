@@ -2,6 +2,14 @@
   "fallbackStunUrl": "stun:stun.l.google.com:19302",
   "maxTransferFileMB": 512,
   "captureBitrateKbps": 8000,
+  "localFileBlockBytes": 393216,
+  "displayPresets": [
+    { "width": 1920, "height": 1080, "refresh_rate": 60 },
+    { "width": 1920, "height": 1080, "refresh_rate": 120 },
+    { "width": 2560, "height": 1440, "refresh_rate": 60 },
+    { "width": 2560, "height": 1440, "refresh_rate": 120 },
+    { "width": 3840, "height": 2160, "refresh_rate": 60 }
+  ],
   "qualityKbps": {
     "eco":      { "direct": 5000,  "relay": 2500 },
     "balanced": { "direct": 15000, "relay": 6000 },

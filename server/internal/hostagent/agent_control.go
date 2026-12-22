@@ -144,6 +144,11 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			newFPS = pkt.FPSCap
 			newFPS = min(144, max(15, newFPS))
 		}
+		preset := stream.CanonicalQuality(pkt.Quality)
+		if preset != pkt.Quality && pkt.BitrateKbps == 0 {
+			// Older Android builds sent the legacy ID with no target bitrate.
+			pkt.BitrateKbps = stream.PresetBitrate(preset)
+		}
 		newBitrate := ps.targetBitrateKbps
 		if pkt.BitrateKbps > 0 {
 			newBitrate = pkt.BitrateKbps
@@ -156,8 +161,8 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		quality := ps.targetQuality
 		if pkt.BitrateKbps > 0 {
 			quality = ""
-			if stream.PresetBitrate(pkt.Quality) == newBitrate || stream.RelayBitrateCap(pkt.Quality) == newBitrate {
-				quality = pkt.Quality
+			if stream.PresetBitrate(preset) == newBitrate || stream.RelayBitrateCap(preset) == newBitrate {
+				quality = preset
 			}
 			ps.requestedKbps = newBitrate
 			newBitrate = ps.routeBitrate(quality)
@@ -251,18 +256,15 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	case "app.start":
 		a.launchApp(ps, pkt.ID)
 	case "display.extend":
-		a.requestExtensionMode(ps, pkt.Width, pkt.Height, pkt.RefreshRate, pkt.AddDisplay)
+		a.requestExtensionMode(ps, pkt.Width, pkt.Height, pkt.RefreshRate, pkt.AddDisplay, pkt.ID)
 	case "display.mode", "display.remove":
-		if ps.extending.CompareAndSwap(false, true) {
-			go func() {
-				defer ps.extending.Store(false)
-				if pkt.Type == "display.remove" {
-					a.removeExtension(ps, pkt.DisplayID)
-				} else {
-					a.configureExtension(ps, pkt.DisplayID, pkt.Width, pkt.Height, pkt.RefreshRate)
-				}
-			}()
-		}
+		a.runDisplayOperation(ps, pkt.ID, func() {
+			if pkt.Type == "display.remove" {
+				a.removeExtension(ps, pkt.DisplayID)
+			} else {
+				a.configureExtension(ps, pkt.DisplayID, pkt.Width, pkt.Height, pkt.RefreshRate)
+			}
+		})
 	case "display.select":
 		a.selectDisplay(ps, pkt.DisplayID)
 	case "capture.restart", "stream.visibility":

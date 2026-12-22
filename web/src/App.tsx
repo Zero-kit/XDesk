@@ -1,3 +1,4 @@
+import { updateDevicePreference } from "./lib/devicePreferences";
 import { openToolWindow, toolWindowTarget as readToolTarget, type HeadlessMode } from "./lib/toolWindow";
 import { tr, locale, subscribeLanguage, languageSnapshot } from "./i18n/index.ts";
 import { lazy, Suspense, useSyncExternalStore, useEffect, useRef, useState } from "react";
@@ -84,6 +85,8 @@ export function App() {
   ]);
   const [prefs, setPrefs] = useState<ControllerPreferences>(() => loadControllerPrefs());
   const [hostConfig, setHostConfig] = useState<LocalHostConfig>(() => loadLocalHostFallback());
+  const [hostServiceDraft, setHostServiceDraft] = useState<Partial<LocalHostConfig>>({});
+  const [hostServiceBusy, setHostServiceBusy] = useState(false);
   const [hostRunning, setHostRunning] = useState<boolean | null>(null);
   useEffect(() => {
     if (mode !== "desktop" || isSubWindow || !user) return;
@@ -109,21 +112,26 @@ export function App() {
     };
   }, [mode, isSubWindow, user, hostConfig.allow_remote_control]);
 
-  const [activeStreamDevice, setActiveStreamDevice] = useState<Device | null>(null);
-  const [activeToolTarget, setActiveToolTarget] = useState<{ device: Pick<Device, "id" | "name" | "os">; tool: HeadlessMode } | null>(null);
+  const [activeStreamDevice, setActiveStreamDevice] = useState<Pick<Device, "id" | "name" | "os"> | null>(null);
+  const [activeToolTarget, setActiveToolTarget] = useState<{ device: Pick<Device, "id" | "name" | "os">; tool: HeadlessMode; returnToStream?: boolean } | null>(null);
   useEffect(() => {
     if (mode !== "desktop" || isSubWindow) return;
     let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void import("@tauri-apps/api/event").then(({ listen }) =>
-      listen<{ id: string; name: string }>("xdesk-open-workspace", ({ payload }) => {
+    const listeners: Array<() => void> = [];
+    const track = (stop: () => void) => { if (disposed) stop(); else listeners.push(stop); };
+    void import("@tauri-apps/api/event").then(({ listen }) => Promise.allSettled([
+      listen<{ id: string; name: string; returnToStream?: boolean }>("xdesk-open-workspace", ({ payload }) => {
         if (!disposed) setActiveToolTarget({
-          device: { ...payload, os: "" },
+          device: { id: payload.id, name: payload.name, os: "" },
           tool: "workspace",
+          returnToStream: payload.returnToStream,
         });
-      }),
-    ).then(stop => { if (disposed) stop(); else unlisten = stop; }).catch(() => {});
-    return () => { disposed = true; unlisten?.(); };
+      }).then(track),
+      listen("xdesk-close-workspace", () => {
+        if (!disposed) setActiveToolTarget(target => target?.tool === "workspace" ? null : target);
+      }).then(track),
+    ])).catch(() => {});
+    return () => { disposed = true; listeners.forEach(stop => stop()); };
   }, [mode, isSubWindow]);
   const localDeviceId = getOrCreateLocalDeviceId();
   const ctrlSocketRef = useRef<SignalingSocket | null>(null);
@@ -327,6 +335,7 @@ export function App() {
     setDevices([]);
     setActiveStreamDevice(null);
     setActiveToolTarget(null);
+    setHostServiceDraft({});
   };
 
   useEffect(() => {
@@ -337,7 +346,8 @@ export function App() {
     return () => window.removeEventListener("xdesk:unauthorized", onUnauthorized);
   }, []);
 
-  const handleConnectDevice = (d: Device) => {
+  const handleConnectDevice = (d: Pick<Device, "id" | "name" | "os">) => {
+    updateDevicePreference(d.id, { connectedAt: Date.now() });
     const openStream = () => openDisplayWindow(mode, d, {}).catch(() => setActiveStreamDevice(d));
     if (mode === "desktop") {
       const cmdCtrlSwap = shouldSwapCmdCtrl(prefs.cmdCtrlSwap, isApplePlatform(), d.os);
@@ -410,17 +420,23 @@ export function App() {
     : null);
 
   if (resolvedToolTarget) {
-    const target = devices.find(d => d.id === resolvedToolTarget.device.id);
+    const target = devices.find(d => d.id === resolvedToolTarget.device.id) ?? resolvedToolTarget.device;
+    const returnToStream = activeToolTarget?.returnToStream;
+    const closeInlineTool = () => {
+      if (returnToStream) void invokeTauri("return_from_workspace");
+      setActiveToolTarget(null);
+    };
     return (
       <Suspense fallback={<WindowLoading dark={resolvedToolTarget.tool === "terminal"} />}>
         <HeadlessPage
           key={resolvedToolTarget.device.id}
           mode={mode}
-          device={target ?? resolvedToolTarget.device}
+          device={target}
           inline={Boolean(activeToolTarget)}
           initialTool={resolvedToolTarget.tool}
-          openDesktop={mode === "desktop" && target ? () => handleConnectDevice(target) : undefined}
-          onClose={toolWindowTarget ? closeWindow : () => setActiveToolTarget(null)}
+          openDesktop={returnToStream ? closeInlineTool : mode === "desktop" ? () => handleConnectDevice(target) : undefined}
+          returnToStream={returnToStream}
+          onClose={toolWindowTarget ? closeWindow : closeInlineTool}
         />
       </Suspense>
     );
@@ -484,7 +500,15 @@ export function App() {
           <StreamInputPage mode={mode} prefs={prefs} onChange={handlePrefsChange} />
         )}
         {activeTab === "local-host" && mode === "desktop" && (
-          <LocalHostPage hostRunning={hostRunning} config={hostConfig} onChange={handleHostConfigChange} />
+          <LocalHostPage
+            hostRunning={hostRunning}
+            config={hostConfig}
+            onChange={handleHostConfigChange}
+            draft={hostServiceDraft}
+            setDraft={setHostServiceDraft}
+            svcBusy={hostServiceBusy}
+            setSvcBusy={setHostServiceBusy}
+          />
         )}
         {activeTab === "audit" && <AuditLogsPage />}
         {activeTab === "account" && (

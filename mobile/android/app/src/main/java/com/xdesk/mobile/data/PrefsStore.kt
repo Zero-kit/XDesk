@@ -69,7 +69,7 @@ class PrefsStore(context: Context) {
     }
 
     fun loadStreamPrefs(): StreamPrefs = StreamPrefs(
-        quality = sp.getString("quality", "balanced") ?: "balanced",
+        quality = canonicalStreamQuality(sp.getString("quality", "balanced")),
         fpsCap = sp.getInt("fps_cap", 60),
         codec = sp.getString("codec", "auto") ?: "auto",
         transportMode = sp.getString("transport_mode", "auto") ?: "auto",
@@ -77,11 +77,19 @@ class PrefsStore(context: Context) {
         audioEnabled = sp.getBoolean("audio_enabled", true),
         abrEnabled = sp.getBoolean("abr_enabled", true),
         clipboardEnabled = sp.getBoolean("clipboard_enabled", true),
+        landscape = sp.getBoolean("landscape", true),
+        fabOnRight = sp.getBoolean("fab_on_right", false),
+        fabYRatio = ratio("fab_y_ratio", 0.42f),
+        mouseXRatio = ratio("mouse_x_ratio", 0.15f),
+        mouseYRatio = ratio("mouse_y_ratio", 0.3f),
     )
+
+    private fun ratio(key: String, fallback: Float): Float =
+        sp.getFloat(key, fallback).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: fallback
 
     fun saveStreamPrefs(prefs: StreamPrefs) {
         sp.edit()
-            .putString("quality", prefs.quality)
+            .putString("quality", canonicalStreamQuality(prefs.quality))
             .putInt("fps_cap", prefs.fpsCap)
             .putString("codec", prefs.codec)
             .putString("transport_mode", prefs.transportMode)
@@ -89,6 +97,11 @@ class PrefsStore(context: Context) {
             .putBoolean("audio_enabled", prefs.audioEnabled)
             .putBoolean("abr_enabled", prefs.abrEnabled)
             .putBoolean("clipboard_enabled", prefs.clipboardEnabled)
+            .putBoolean("landscape", prefs.landscape)
+            .putBoolean("fab_on_right", prefs.fabOnRight)
+            .putFloat("fab_y_ratio", prefs.fabYRatio)
+            .putFloat("mouse_x_ratio", prefs.mouseXRatio)
+            .putFloat("mouse_y_ratio", prefs.mouseYRatio)
             .apply()
     }
 }

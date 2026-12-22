@@ -544,6 +544,7 @@ private fun LauncherDialog(
     var apps by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
     var message by remember { mutableStateOf(msgText(R.string.loading_apps)) }
     var busy by remember { mutableStateOf(true) }
+    var launchAccepted by remember(device.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(device.id) {
         runCatching {
@@ -567,10 +568,13 @@ private fun LauncherDialog(
                         val (id, name) = apps[index]
                         OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
                             busy = true
+                            launchAccepted = false
                             message = msgText(R.string.requesting_launch)
                             scope.launch {
-                                message = runCatching { api.workspace(session, device.id, id).getString("message") }
-                                    .getOrDefault(msgText(R.string.app_launch_timeout))
+                                val result = runCatching { api.workspace(session, device.id, id) }.getOrNull()
+                                launchAccepted = result?.optBoolean("ok") == true
+                                message = result?.optString("message")?.takeIf { it.isNotBlank() }
+                                    ?: msgText(R.string.app_launch_timeout)
                                 busy = false
                             }
                         }) { Text(name) }
@@ -579,6 +583,10 @@ private fun LauncherDialog(
             }
         },
         dismissButton = { TextButton(onClick = dismiss) { Text(msgText(R.string.close)) } },
-        confirmButton = { TextButton(onClick = { dismiss(); connect() }) { Text(msgText(R.string.open_desktop_label)) } },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = { dismiss(); connect() }) {
+                Text(msgText(if (launchAccepted) R.string.connect_now else R.string.open_desktop_label))
+            }
+        },
     )
 }

@@ -53,6 +53,8 @@ class SharedConfigTest(unittest.TestCase):
         stream = json.loads(config.read_text())
         stream["fallbackStunUrl"] = "stun:relay.example.org:3478"
         stream["maxTransferFileMB"] = 77
+        stream["localFileBlockBytes"] = 123456
+        stream["displayPresets"][0]["refresh_rate"] = 75
         host = stream["desktopHost"]
         host["virtual_display_hz"] = 180 - host["virtual_display_hz"]
         config.write_text(json.dumps(stream))
@@ -68,6 +70,14 @@ class SharedConfigTest(unittest.TestCase):
             generated = (self.root / rel).read_text()
             self.assertIn(stream["fallbackStunUrl"], generated)
             self.assertIn(" = 77", generated)
+        for rel in ("client/src-tauri/src/product.rs", "web/src/lib/product.ts"):
+            self.assertIn("123456", (self.root / rel).read_text())
+        for rel, marker in (
+                ("server/internal/displayprotocol/presets_generated.go", "RefreshRate: 75"),
+                ("web/src/lib/product.ts", '"refresh_rate": 75'),
+                ("mobile/android/app/src/main/java/com/xdesk/mobile/stream/DisplayPresetsGenerated.kt",
+                 "WirelessDisplayMode(1920, 1080, 75)")):
+            self.assertIn(marker, (self.root / rel).read_text())
         for key, value in (("maxTransferFileMB", 1025), ("fallbackStunUrl", "stun:server:99999")):
             config.write_text(json.dumps({**stream, key: value}))
             self.sync(success=False)

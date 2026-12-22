@@ -6,6 +6,7 @@ export interface HeadlessPageProps {
   mode: ClientMode;
   device: Pick<Device, "id" | "name" | "os">;
   inline?: boolean;
+  returnToStream?: boolean;
   initialTool: HeadlessMode;
   openDesktop?: () => void;
   onClose: () => void;

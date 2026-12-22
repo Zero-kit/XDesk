@@ -2,7 +2,7 @@ import type { TransferPacket } from "./fileProtocol";
 import { localizeControl, type ControlMessages } from "../i18n/errors.ts";
 import { tr, powerLabel } from "../i18n/index.ts";
 import { Dispatch, MutableRefObject, SetStateAction } from "react";
-import type { RemoteDisplay } from "./displayWindows";
+import { readDisplayEvent, type DisplayEvent, type RemoteDisplay } from "./displayProtocol";
 import { ClientMode, invokeTauri } from "./platform";
 import { ControllerPreferences, SmartMouseMode } from "./prefs";
 import { VideoWatch } from "./videoWatch";
@@ -41,7 +41,7 @@ interface StreamControlPacket extends ControlMessages {
   hot_y?: number;
   x?: number;
   y?: number;
-  displays?: RemoteDisplay[];
+  displays?: RemoteDisplay[] | null;
   active_id?: number;
   degrees?: number;
   ok?: boolean;
@@ -79,8 +79,7 @@ interface StreamControlContext {
   setHostPipeline: Dispatch<SetStateAction<string>>;
   setConnError: Dispatch<SetStateAction<string>>;
   setConnState: Dispatch<SetStateAction<"connecting" | "connected" | "error">>;
-  setDisplays: Dispatch<SetStateAction<RemoteDisplay[]>>;
-  setActiveDisplayId: Dispatch<SetStateAction<number | null>>;
+  onDisplayEvent: (event: DisplayEvent) => void;
   setRemoteCursorShape: Dispatch<SetStateAction<string>>;
   setRemoteCursorCSS: Dispatch<SetStateAction<string>>;
   setVideoRotation: Dispatch<SetStateAction<number>>;
@@ -99,6 +98,11 @@ export async function dispatchControlMessage(
 ): Promise<void> {
   try {
     const pkt = JSON.parse(rawText) as StreamControlPacket;
+    const displayEvent = readDisplayEvent(pkt);
+    if (displayEvent) {
+      ctx.onDisplayEvent(displayEvent);
+      return;
+    }
     if (pkt.error_code || pkt.message_code) localizeControl(pkt);
     if (pkt.type === "stream.metrics") {
       ctx.setRates({ capture: pkt.capture_fps, send: pkt.send_fps, audioFailed: pkt.audio_failed });
@@ -125,11 +129,6 @@ export async function dispatchControlMessage(
     } else if (pkt.type === "host.status" && pkt.status === "ok" && pkt.error) {
       const short = pkt.error.split(" | ")[0].replace(/(?:@|\s+(?:上限 )?)\d+\s*fps$/i, "").trim();
       ctx.setHostPipeline(short);
-    } else if (pkt.type === "displays.list" && Array.isArray(pkt.displays)) {
-      ctx.setDisplays(pkt.displays);
-      if (typeof pkt.active_id === "number") {
-        ctx.setActiveDisplayId(pkt.active_id);
-      }
     } else if (pkt.type === "cursor.shape" && typeof pkt.shape === "string") {
       ctx.setRemoteCursorShape(pkt.shape);
       if (pkt.shape !== "default") {

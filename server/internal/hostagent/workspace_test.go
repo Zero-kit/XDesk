@@ -134,3 +134,42 @@ func TestWorkspaceRelay(t *testing.T) {
 		t.Fatal("relay did not disconnect")
 	}
 }
+
+func TestDisplayOperationAcknowledgesOnlyAfterWork(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ps := &peerSession{rootCtx: ctx, cancel: cancel, relayCtrlCh: make(chan []byte, 4)}
+	a := &Agent{}
+	release := make(chan struct{})
+	defer func() {
+		if release != nil {
+			close(release)
+		}
+	}()
+	wait := release
+	a.runDisplayOperation(ps, "create", func() { <-wait })
+	a.runDisplayOperation(ps, "overlap", func() { t.Error("overlapping operation executed") })
+	read := func(kind, id string) {
+		t.Helper()
+		select {
+		case data := <-ps.relayCtrlCh:
+			var packet struct{ Type, ID string }
+			if err := json.Unmarshal(data[1:], &packet); err != nil || packet.Type != kind || packet.ID != id {
+				t.Fatalf("unexpected control packet: %s", data)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing display operation reply")
+		}
+	}
+	read("gp.notice", "")
+	read("display.operation_done", "overlap")
+	if !ps.extending.Load() {
+		t.Fatal("original operation is no longer marked busy")
+	}
+	close(release)
+	release = nil
+	read("display.operation_done", "create")
+	if ps.extending.Load() {
+		t.Fatal("finished operation still marked busy")
+	}
+}

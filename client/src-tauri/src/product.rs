@@ -12,3 +12,4 @@ pub const VIRTUAL_DISPLAY_RES: &str = "2560x1440";
 pub const PRIVACY_SCREEN: bool = false;
 pub const ENCODER: &str = "auto";
 pub const INPUT_INJECTION: &str = "sendinput";
+pub const LOCAL_FILE_BLOCK_BYTES: usize = 393216;

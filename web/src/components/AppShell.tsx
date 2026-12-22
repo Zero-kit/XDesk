@@ -17,13 +17,15 @@ import {
   Contrast,
 } from "lucide-react";
 import { CommandPalette } from "./CommandPalette";
-import { WindowControls } from "./ui";
+import { Select, WindowControls } from "./ui";
 import { XDeskLogo } from "./XDeskLogo";
 import { Device, HealthInfo } from "../lib/api";
 import { primaryShortcut, ClientMode, getServerBaseUrl, isMacDesktop } from "../lib/platform";
 import { ThemeMode } from "../lib/theme";
 import {
   checkForUpdates,
+  getUpdateChannel,
+  setUpdateChannel,
   installSilentUpdate,
   openExternalUrl,
   subscribeUpdateProgress,
@@ -67,6 +69,7 @@ export function AppShell({
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [channel, setChannel] = useState(getUpdateChannel);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [updateStatus, setUpdateHint] = useState<"" | "upToDate" | "checkFailed" | "installerNotReady" | "updateFailed">("");
   const updateHint = updateStatus && tr(updateStatus);
@@ -349,6 +352,24 @@ export function AppShell({
                   {tr("hostPrefix")} {hostRunning == null ? "—" : hostRunning ? tr("running") : tr("stopped")}
                   <ChevronRight className="ml-auto w-3.5 h-3.5" aria-hidden="true" />
                 </button>
+                <Select
+                  aria-label={tr("updateChannel")}
+                  data-tip={tr("updateChannel")}
+                  className="h-7 w-full px-2 py-0 text-xs"
+                  value={channel}
+                  disabled={checkingUpdate || updating}
+                  options={[
+                    { value: "stable", label: tr("stableChannel") },
+                    { value: "preview", label: tr("previewChannel") },
+                  ]}
+                  onValueChange={value => {
+                    const next = value === "preview" ? "preview" : "stable";
+                    setUpdateChannel(next);
+                    setChannel(next);
+                    setUpdateInfo(null);
+                    void runUpdateCheck(false);
+                  }}
+                />
                 <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">
                   <span className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums">
                     v{APP_VERSION}

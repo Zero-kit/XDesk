@@ -475,8 +475,8 @@ async fn window_close(window: tauri::WebviewWindow) {
 }
 
 #[tauri::command]
-async fn check_update() -> Result<updater::LatestReleaseInfo, String> {
-    tauri::async_runtime::spawn_blocking(updater::check_latest_release)
+async fn check_update(preview: Option<bool>) -> Result<updater::LatestReleaseInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || updater::check_latest_release(preview.unwrap_or(false)))
         .await
         .map_err(|e| e.to_string())?
 }

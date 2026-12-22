@@ -13,6 +13,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -124,6 +125,24 @@ internal fun compareSemver(a: String, b: String): Int {
     return 0
 }
 
+enum class UpdateChannel { Stable, Preview }
+
+fun getUpdateChannel(context: Context): UpdateChannel =
+    if (context.getSharedPreferences("app_updates", Context.MODE_PRIVATE).getBoolean("preview", false))
+        UpdateChannel.Preview else UpdateChannel.Stable
+
+fun setUpdateChannel(context: Context, channel: UpdateChannel) {
+    context.getSharedPreferences("app_updates", Context.MODE_PRIVATE).edit()
+        .putBoolean("preview", channel == UpdateChannel.Preview).apply()
+}
+
+private val releaseTag = Regex("""v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?""")
+
+internal fun newestPublishedTag(tags: List<Pair<String, Boolean>>): String? = tags.asSequence()
+    .filter { (tag, draft) -> !draft && releaseTag.matches(tag) }
+    .map { it.first }
+    .maxWithOrNull(::compareSemver)
+
 class AppUpdater {
     companion object {
         private const val GITHUB_REPO = BuildConfig.GITHUB_REPO
@@ -136,10 +155,10 @@ class AppUpdater {
         .followRedirects(true)
         .build()
 
-    suspend fun checkForUpdates(): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
+    suspend fun checkForUpdates(channel: UpdateChannel = UpdateChannel.Stable): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder()
-                .url(LATEST_API)
+                .url(if (channel == UpdateChannel.Preview) "https://api.github.com/repos/$GITHUB_REPO/releases?per_page=30" else LATEST_API)
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "XDesk-Android/${BuildConfig.VERSION_NAME}")
                 .get()
@@ -150,7 +169,13 @@ class AppUpdater {
                     throw IllegalStateException(msgText(R.string.update_check_http, resp.code))
                 }
                 val body = resp.body?.string().orEmpty()
-                val rel = JSONObject(body)
+                val rel = if (channel == UpdateChannel.Preview) {
+                    val releases = JSONArray(body)
+                    val entries = (0 until releases.length()).mapNotNull { releases.optJSONObject(it) }
+                    val newest = newestPublishedTag(entries.map { it.optString("tag_name") to it.optBoolean("draft") })
+                    entries.firstOrNull { !it.optBoolean("draft") && it.optString("tag_name") == newest }
+                        ?: error(msgText(R.string.check_failed))
+                } else JSONObject(body)
                 val current = normalizeVersion(BuildConfig.VERSION_NAME)
                 val latest = normalizeVersion(rel.optString("tag_name", current))
                 val canonicalApk = "XDesk-android-v$latest.apk"
@@ -187,11 +212,13 @@ class AppUpdater {
                     if (markerDigest != null) apkDigest = markerDigest
                 }
                 val cmp = compareSemver(latest, current)
+                val publishedBuildCode = sameVersionAndroidBuild(latest, latest, 0, apkDigest, uploadedAssetNames)
+                val compatibleBuild = publishedBuildCode == null || publishedBuildCode > BuildConfig.VERSION_CODE
                 val newerBuild = sameVersionAndroidBuild(
                     current, latest, BuildConfig.VERSION_CODE, apkDigest, uploadedAssetNames,
                 )
                 AppUpdateInfo(
-                    hasUpdate = (cmp > 0 || newerBuild != null) && downloadUrl.isNotBlank(),
+                    hasUpdate = (cmp > 0 || newerBuild != null) && compatibleBuild && downloadUrl.isNotBlank(),
                     isBuilding = cmp > 0 && downloadUrl.isBlank(),
                     currentVersion = current,
                     latestVersion = latest,

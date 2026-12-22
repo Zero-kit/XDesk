@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.BuildConfig
 import com.xdesk.mobile.data.AppUpdateInfo
 import com.xdesk.mobile.data.AppUpdater
+import com.xdesk.mobile.data.getUpdateChannel
 import com.xdesk.mobile.data.AuthSession
 import com.xdesk.mobile.data.HealthInfo
 import com.xdesk.mobile.data.XDeskApi
@@ -516,7 +517,7 @@ fun LoginScreen(
                                             checkingUpdate = true
                                             updateHint = ""
                                             scope.launch {
-                                                updater.checkForUpdates()
+                                                updater.checkForUpdates(getUpdateChannel(context))
                                                     .onSuccess { info ->
                                                         updateInfo = info
                                                         if (!info.hasUpdate) updateHint = msgText(R.string.up_to_date)

@@ -2,6 +2,7 @@ package com.xdesk.mobile.ui
 
 import com.xdesk.mobile.ui.components.ZincButton
 import com.xdesk.mobile.ui.components.ZincButtonVariant
+import com.xdesk.mobile.ui.components.ZincDropdownMenu
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.widget.Toast
@@ -23,6 +24,9 @@ import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.BuildConfig
 import com.xdesk.mobile.data.AppUpdateInfo
 import com.xdesk.mobile.data.AppUpdater
+import com.xdesk.mobile.data.UpdateChannel
+import com.xdesk.mobile.data.getUpdateChannel
+import com.xdesk.mobile.data.setUpdateChannel
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
 
@@ -32,6 +36,8 @@ internal fun AppUpdateSection() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val updater = remember { AppUpdater() }
+    var channel by remember { mutableStateOf(getUpdateChannel(context)) }
+    var choosingChannel by remember { mutableStateOf(false) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var updateHint by remember { mutableStateOf("") }
@@ -92,7 +98,7 @@ internal fun AppUpdateSection() {
                     checkingUpdate = true
                     updateHint = ""
                     scope.launch {
-                        updater.checkForUpdates()
+                        updater.checkForUpdates(channel)
                             .onSuccess { info ->
                                 updateInfo = info
                                 if (info.isBuilding) {
@@ -111,6 +117,31 @@ internal fun AppUpdateSection() {
             ) {
                 Text(if (checkingUpdate) msgText(R.string.checking) else msgText(R.string.check_for_updates), color = colors.text, fontSize = 12.sp)
             }
+        }
+    }
+    Box {
+        ZincButton(
+            variant = ZincButtonVariant.Outline,
+            enabled = !checkingUpdate && !downloading,
+            onClick = { choosingChannel = true },
+        ) {
+            val label = if (channel == UpdateChannel.Preview) R.string.preview_channel else R.string.stable_channel
+            Text("${msgText(R.string.update_channel)} · ${msgText(label)}", fontSize = 12.sp)
+        }
+        ZincDropdownMenu(expanded = choosingChannel, onDismissRequest = { choosingChannel = false }) {
+            listOf(UpdateChannel.Stable to R.string.stable_channel, UpdateChannel.Preview to R.string.preview_channel)
+                .forEach { (choice, label) ->
+                    DropdownMenuItem(
+                        text = { Text(msgText(label)) },
+                        onClick = {
+                            setUpdateChannel(context, choice)
+                            channel = choice
+                            choosingChannel = false
+                            updateInfo = null
+                            updateHint = ""
+                        },
+                    )
+                }
         }
     }
     if (downloading) {

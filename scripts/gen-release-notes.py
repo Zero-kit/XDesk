@@ -100,7 +100,7 @@ def build_notes(tag: str, repo: str) -> str:
             "  -p 8080:8080 -p 8080:8080/udp \\",
             "  -p 49152-49252:49152-49252/udp \\",
             "  -v xdesk-data:/app/data \\",
-            f"  ghcr.io/{owner}/xdesk-server:latest",
+            f"  ghcr.io/{owner}/xdesk-server:{tag.removeprefix('v')}",
             "```",
             "",
             "### 客户端下载",

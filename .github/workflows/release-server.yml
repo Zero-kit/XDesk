@@ -1,6 +1,12 @@
 name: Build & Publish XDesk Server
 
 on:
+  workflow_call:
+    inputs:
+      push_docker:
+        type: boolean
+        required: false
+        default: true
   workflow_dispatch:
     inputs:
       push_docker:
@@ -13,9 +19,6 @@ on:
         type: string
         required: false
         default: ""
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: write
@@ -87,24 +90,12 @@ jobs:
           name: xdesk-server-binaries
           path: dist-server/*
 
-      - name: Generate Release notes from git history
+      - name: Attach server binaries to the release draft
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
-        run: |
-          python3 scripts/gen-release-notes.py \
-            --tag "${GITHUB_REF_NAME}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --output release-notes.md
-
-      - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          draft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          files: dist-server/*
-          append_body: false
-          body_path: release-notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/upload-release-assets.sh dist-server/*
 
   docker:
     runs-on: ubuntu-latest
@@ -141,6 +132,8 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/xdesk-server
+          flavor: |
+            latest=false
           tags: |
             type=semver,pattern={{version}}
             type=sha

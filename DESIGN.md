@@ -105,7 +105,7 @@ flowchart LR
 3. **控制端响应**：
    - 桌面原生端：启用 Raw Input（`WM_INPUT` / macOS `CGEvent` delta）、2~4ms 高回报率微聚合、退出锁定时自动对齐远端光标。
    - Web 端：通过 `requestPointerLock({ unadjustedMovement: true })` + `Keyboard Lock API` 适配浏览器沙盒。
-4. **仅观看模式（View-Only）**：支持从设备卡下拉菜单或会话内快捷键切换，进入时自动释放已按住的键鼠/手柄状态并请求显示远端光标，屏蔽所有输入与剪贴板发送，保留多屏切换与观察能力。
+4. **仅观看模式（View-Only）**：支持从设备卡下拉菜单或会话内快捷键切换，进入时自动释放已按住的键鼠/手柄状态，屏蔽所有输入与剪贴板发送，保留多屏切换与观察能力。Web 串流默认保留本机指针，用户可在观看设置里选择远端光标。
 
 ---
 
@@ -256,12 +256,17 @@ XDesk/
   - SQLite 表结构变更必须使用事务包裹并维护 `PRAGMA user_version`。
   - 部署与 Release Notes 文档必须包含完整端口（含 TURN UDP 端口段 `49152-49252`）及 SQLite WAL 安全备份命令。
 - **发布流水线契约（与更新器强耦合，改动前必须核对）**：
-  - **Tag 强一致门禁**：推送 `v*` 标签并行触发 `release-server`、`build-client`、`build-android` 三条工作流，均以 `sync-config.py --check --tag` 校验标签与 `config/release.json` 一致。
+  - **双分支流转**：仓库仅保留 `dev` 和 `main` 两条常驻分支。日常改动进 `dev`，按主题拆分提交，由 GitHub CI 验证。`main` 每个正式版本只保留一笔以当前 `main` 为基线的压缩发布提交（如 `发布 v0.6.2`）。推进 `main` 后，正常将 `main` 合并回 `dev` 并显式处理版本配置冲突。正式发布后保留原标签和附件，修复发新版本。
+  - **标签触发统一发布**：发预览版时为选定的 `dev` 提交推送与 `config/release.json` 一致的标签，例如 `v0.6.2-dev.1`。正式标签打在压缩发布提交上，例如 `v0.6.2`。`release.yml` 先校验配置并创建唯一 GitHub Release 草稿，再并行构建服务端二进制、桌面安装包、Android 签名 APK 和多架构 Docker 镜像。各端安装包、二进制和校验文件上传到同一草稿。Docker 构建阶段推送固定版本与提交标签。
+  - **公开后推进 Docker 浮动标签**：全端构建通过且资产齐全后，`finalize` 自动公开 GitHub 预发布版，再调用共用工作流推进 `:dev`。正式版的草稿由维护者验收并公开，公开事件触发同一工作流推进 `:latest`。推进前验证 Release 已公开、资产齐全，并核对同渠道中已公开版本的 SemVer 顺序。自动推进与手动重试按渠道串行，较旧候选跳过。
+  - **双渠道更新策略（`stable` / `preview`）**：桌面端与 Android 均支持切换稳定版 / 预览版更新渠道。稳定版仅跟踪 GitHub 正式发布（`/releases/latest`），预览版查询 `/releases` 并按 SemVer 顺序接收更新的预发布版本；Android 构建号在预览版和正式版之间统一递增以保证覆盖安装（并校验已发布构建号）。
+  - **Tag 强一致门禁与 Windows 安装验收**：推送 `v*` 标签由 `release.yml` 统一触发服务端、桌面三端与 Android 工作流，均以 `sync-config.py --check --tag` 校验标签与 `config/release.json` 一致。`sync-config.py` 为 Tauri MSI 生成 WiX 要求的数字版本。Windows runner 校验 NSIS `.exe` 与 MSI `.msi` 均成功产出，真机分别验证首轮 `dev.1 → dev.2 → 正式版` 的覆盖安装。Windows Installer 比较产品版本时只使用前三段。
   - **桌面端先传安装包、后传 `SHA256SUMS-{target}.txt`**：`web/src/lib/desktopBuild.ts` 与 Rust `updater.rs` 依赖校验文件内的 `# XDesk build: <run_id>-<run_attempt>` 及 `updated_at >= 安装包上传时间` 判定同版本重建就绪，上传顺序不可颠倒。
   - **Android 正式发版强制 Release 签名 + 摘要标记**：`v*` 标签缺少 `ANDROID_KEYSTORE_BASE64` 必须直接失败（仅 `workflow_dispatch` 允许回退 Debug 签名）；附带的 `XDesk-android-build-{code}-{sha256}.txt` 同时承担同版本覆盖更新与 SHA-256 兜底校验。
   - **前端单次构建跨平台复用**：`build-client.yml` 由 `build-web` 统一产出前端静态产物并注入同一 `XDESK_BUILD_ID`，再分发给 Windows / macOS / Linux 矩阵，确保三端产物与构建号一致。
 
 ### 8.5 提交规范与发布前统一门禁命令
+- 提交说明与 Release 内容使用中文（Release 内容参考历史版本），生成的构建目录排除在提交之外。
 - 提交前按主题拆分为原子 commit（避免把无关功能、CI 改动、文档与修复混在同一提交）。
 - 涉及多端或核心链路改动后，按以下顺序执行统一门禁校验（所有命令应 0 报错；新增/修改测试不得误删已有断言）：
 

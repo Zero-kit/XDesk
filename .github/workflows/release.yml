@@ -1,0 +1,107 @@
+name: Release XDesk
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - name: Checkout repository with tags (SHA-256 compatible)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git clone "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --tags --force
+          git checkout "${GITHUB_REF_NAME}"
+
+      - name: Verify shared settings and release tag
+        shell: bash
+        run: python3 scripts/sync-config.py --check --tag "$GITHUB_REF_NAME"
+
+      - name: Compute release metadata
+        id: meta
+        shell: bash
+        run: |
+          is_prerelease="false"
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then is_prerelease="true"; fi
+          echo "is_prerelease=$is_prerelease" >> "$GITHUB_OUTPUT"
+
+      - name: Create or reuse the GitHub Release draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | [.tag_name, .draft] | @tsv')
+          existing=$(awk -F '\t' -v tag="$GITHUB_REF_NAME" '$1 == tag { print $2 }' <<< "$releases")
+          case "$existing" in
+            true) exit 0 ;;
+            "") ;;
+            *) echo "::error::Expected a single unpublished release for $GITHUB_REF_NAME."; exit 1 ;;
+          esac
+          python3 scripts/gen-release-notes.py \
+            --tag "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --output release-notes.md
+          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$GITHUB_REF_NAME" --notes-file release-notes.md)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${args[@]}"
+
+  server:
+    needs: [prepare]
+    uses: ./.github/workflows/release-server.yml
+    secrets: inherit
+
+  client:
+    needs: [prepare]
+    uses: ./.github/workflows/build-client.yml
+    secrets: inherit
+
+  android:
+    needs: [prepare]
+    uses: ./.github/workflows/build-android.yml
+    secrets: inherit
+
+  finalize:
+    needs: [prepare, server, client, android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release tooling (SHA-256 compatible)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 --branch "$GITHUB_REF_NAME" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+
+      - name: Verify the release draft has all assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/promote-release-image.py "$GITHUB_REF_NAME" --check-draft
+
+      - name: Publish prerelease automatically after all artifacts pass
+        if: needs.prepare.outputs.is_prerelease == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+
+  promote-preview-image:
+    needs: [prepare, finalize]
+    if: needs.prepare.outputs.is_prerelease == 'true'
+    uses: ./.github/workflows/promote-release-image.yml
+    with:
+      tag: ${{ github.ref_name }}

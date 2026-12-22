@@ -348,7 +348,6 @@
     <string name="connect_control_description">可触控与输入操作</string>
     <string name="connect_view_description">跟随远端光标，禁用本地输入</string>
     <string name="stream_connection_mode">连接模式</string>
-    <string name="stream_resume_control">仅观看 · 恢复控制</string>
     <string name="update_building">v%1$s 正在构建中，请稍后重试</string>
     <string name="update_checksum_mismatch">安装包校验失败，请重试</string>
     <string name="show_password">显示密码</string>

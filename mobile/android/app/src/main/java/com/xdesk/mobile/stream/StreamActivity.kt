@@ -210,7 +210,6 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         toolbarVisible = toolbarVisible,
                         touchMode = if (viewOnly) "view" else touchMode,
                         onSelectTouchMode = ::selectTouchMode,
-                        onResumeControl = { selectTouchMode(touchMode) },
                         zoomScale = viewport.scale,
                         audioOn = audioOn,
                         isPortrait = isPortrait,

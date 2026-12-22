@@ -37,8 +37,8 @@ def validate(release, stream):
     if not re.fullmatch(rf"{number}\.{number}\.{number}(?:-{suffix}(?:\.{suffix})*)?", release["version"]):
         raise ValueError("Expected MAJOR.MINOR.PATCH with an optional prerelease suffix")
     code = release["androidVersionCode"]
-    if type(code) is not int or not 1 <= code <= 2100000000:
-        raise ValueError("Invalid androidVersionCode")
+    if type(code) is not int or not 1 <= code <= 65535:
+        raise ValueError("Invalid androidVersionCode (must be 1..65535 for MSI version field)")
     if not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+", release["githubRepo"]):
         raise ValueError("Expected githubRepo owner/repository")
     host = stream["desktopHost"]
@@ -105,7 +105,20 @@ def outputs(release, stream):
 
     patch("web/package.json", r'^  "version":\s*"')
     patch("web/package-lock.json", r'"name":\s*"xdesk-web",\s*"version":\s*"', 2)
-    patch("client/src-tauri/tauri.conf.json", r'^  "version":\s*"')
+    tauri_text, tauri_matches = re.subn(
+        r'(^  "version":\s*")[^"]+(")', lambda m: m[1] + version + m[2],
+        read("client/src-tauri/tauri.conf.json"), flags=re.M,
+    )
+    if tauri_matches != 1:
+        raise ValueError(f"client/src-tauri/tauri.conf.json: expected 1 package version fields, found {tauri_matches}")
+    wix_version = f'{version.split("-")[0]}.{release["androidVersionCode"]}'
+    tauri_text, wix_matches = re.subn(
+        r'("wix":\s*\{\s*"version":\s*")[^"]+(")', lambda m: m[1] + wix_version + m[2],
+        tauri_text, flags=re.S,
+    )
+    if wix_matches != 1:
+        raise ValueError(f"client/src-tauri/tauri.conf.json: expected 1 wix.version field, found {wix_matches}")
+    files["client/src-tauri/tauri.conf.json"] = tauri_text
     patch("client/src-tauri/Cargo.toml", r'^version\s*=\s*"')
     patch("client/src-tauri/Cargo.lock", r'^name = "xdesk-client"\nversion = "')
     win_version = version.split("-")[0] + ".0"

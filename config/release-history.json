@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.6.2-dev.2",
+    "changes": [
+      "桌面、Web 和 Android 的账号页新增「关于 XDesk」，提供项目源码链接及按构建类型区分的内置更新记录。",
+      "「我的设备」现在分区展示电脑与移动端，继续支持搜索和自定义分组。",
+      "Windows 与 macOS 原生查看器固定显示「操作」菜单，使用高亮、提示与菜单勾选反馈键鼠状态。"
+    ],
+    "summaryEn": "Added an About page and built-in release history, grouped computers and mobile devices, and made native viewer Tools menus keep a stable label when input is captured."
+  },
+  {
     "version": "0.6.2-dev.1",
     "changes": [
       "安卓串流仅观看时移除顶部常驻提示，可从工具栏恢复控制。",

@@ -117,7 +117,7 @@ jobs:
 
       - name: Rename APK artifact
         run: |
-          VERSION="${GITHUB_REF_NAME:-dev}"
+          VERSION="v$(python3 -c 'import json; print(json.load(open("config/release.json"))["version"])')"
           if [ "${{ steps.keystore.outputs.signed }}" = "true" ]; then
             cp mobile/android/app/build/outputs/apk/release/app-release.apk "XDesk-android-${VERSION}.apk"
           else

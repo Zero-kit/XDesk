@@ -62,7 +62,7 @@ internal fun AppUpdateSection() {
                     downloadedBytes = 0L
                     totalBytes = -1L
                     scope.launch {
-                        updater.downloadApk(context, upd.downloadUrl, upd.latestVersion) { pct, dl, tot ->
+                        updater.downloadApk(context, upd.downloadUrl, upd.latestVersion, upd.apkDigest) { pct, dl, tot ->
                             downloadPct = pct
                             downloadedBytes = dl
                             totalBytes = tot
@@ -92,7 +92,11 @@ internal fun AppUpdateSection() {
                         updater.checkForUpdates()
                             .onSuccess { info ->
                                 updateInfo = info
-                                if (!info.hasUpdate) updateHint = msgText(R.string.up_to_date)
+                                if (info.isBuilding) {
+                                    updateHint = msgText(R.string.update_building, info.latestVersion)
+                                } else if (!info.hasUpdate) {
+                                    updateHint = msgText(R.string.up_to_date)
+                                }
                             }
                             .onFailure { updateHint = msgText(R.string.check_failed) }
                         checkingUpdate = false

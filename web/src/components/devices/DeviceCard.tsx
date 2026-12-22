@@ -1,9 +1,9 @@
-import { Star } from "lucide-react";
+import { ChevronDown, Eye, Star } from "lucide-react";
 import type { HeadlessMode } from "../../lib/toolWindow";
 import { DeviceOsIcon } from "./DeviceOsIcon";
 import { formatOsName, isMobileOs } from "../../lib/deviceOs";
 import { tr } from "../../i18n/index.ts";
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMenuPlacement } from "../../hooks/useMenuPlacement";
 import {
@@ -34,7 +34,7 @@ interface DeviceCardProps {
   previewUrl?: string;
   refreshingPreview: boolean;
   menuOpen: boolean;
-  commandStatus?: string;
+  commandStatus?: { text: string; error?: boolean };
   renaming: boolean;
   renameText: string;
   editingMeta: boolean;
@@ -45,7 +45,7 @@ interface DeviceCardProps {
   onRegisterEl: (id: string, el: HTMLElement | null) => void;
   favorite?: boolean;
   onToggleFavorite?: () => void;
-  onConnect: (device: Device) => void;
+  onConnect: (device: Device, viewOnly?: boolean) => void;
   onOpenTool: (device: Device, tool: HeadlessMode) => void;
   onRefreshPreview: (id: string) => void;
   onToggleMenu: () => void;
@@ -118,9 +118,33 @@ export function DeviceCard({
   onSendCommand,
   onWake,
 }: DeviceCardProps) {
+  const [connectMenuOpen, setConnectMenuOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
+  const connectAnchor = useRef<HTMLButtonElement>(null);
+  const connectPanel = useRef<HTMLDivElement>(null);
   useMenuPlacement(menuOpen, anchor, panel);
+  useMenuPlacement(connectMenuOpen, connectAnchor, connectPanel);
+  useEffect(() => {
+    if (!connectMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && (connectAnchor.current?.contains(target) || connectPanel.current?.contains(target))) return;
+      setConnectMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setConnectMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [connectMenuOpen]);
   const isSelf = d.id === localDeviceId;
   const isMobileDevice = isMobileOs(d.os);
   const systemLabel = [formatOsName(d.os), d.gpu].filter(Boolean).join(" · ");
@@ -454,8 +478,15 @@ export function DeviceCard({
           </div>
         ) : null}
         {commandStatus && (
-          <div role="status" className="break-words text-[11px] text-center text-emerald-text dark:text-online font-medium">
-            {commandStatus}
+          <div
+            role={commandStatus.error ? "alert" : "status"}
+            className={`break-words text-[11px] text-center font-medium ${
+              commandStatus.error
+                ? "text-error-text dark:text-hud-danger"
+                : "text-emerald-text dark:text-online"
+            }`}
+          >
+            {commandStatus.text}
           </div>
         )}
       </div>
@@ -463,9 +494,42 @@ export function DeviceCard({
       <footer className="device-actions pt-4 border-t border-light-border dark:border-dark-border">
         {canConnect ? (
           <div className="flex items-center gap-1.5">
-            <Button variant="primary" size="md" className="flex-1" onClick={() => onConnect(d)}>
-              {isMobileSharing ? tr("watchScreen") : mode === "web" ? tr("connectViaWeb") : tr("connectLabel")}
-            </Button>
+            <div className="relative flex min-w-0 flex-1 items-stretch">
+              <Button variant="primary" size="md" className={isMobileDevice ? "flex-1" : "flex-1 rounded-r-none"} onClick={() => { setConnectMenuOpen(false); onConnect(d); }}>
+                {isMobileSharing ? tr("watchScreen") : mode === "web" ? tr("connectViaWeb") : tr("connectLabel")}
+              </Button>
+              {!isMobileDevice && (
+                <Button
+                  ref={connectAnchor}
+                  variant="primary"
+                  size="md"
+                  className="device-connect-menu rounded-l-none border-l border-l-light-on-primary/20 dark:border-l-dark-on-primary/20 px-2"
+                  aria-label={tr("connectionMode")}
+                  data-tip={tr("connectionMode")}
+                  aria-haspopup="menu"
+                  aria-expanded={connectMenuOpen}
+                  onClick={() => setConnectMenuOpen(previous => !previous)}
+                >
+                  <ChevronDown className="size-4" />
+                </Button>
+              )}
+              {connectMenuOpen &&
+                createPortal(
+                  <DropdownMenuContent
+                    menuRef={connectPanel}
+                    className="fixed z-50 [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5"
+                  >
+                    <DropdownMenuItem onClick={() => { setConnectMenuOpen(false); onConnect(d); }}>
+                      <span>{tr("controlMode")}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => { setConnectMenuOpen(false); onConnect(d, true); }}>
+                      <Eye className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                      <span>{tr("viewOnly")}</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>,
+                  document.body,
+                )}
+            </div>
             {!isMobileDevice && (
               <>
                 <Button

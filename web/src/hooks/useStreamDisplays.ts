@@ -12,11 +12,12 @@ interface StreamDisplaysOptions {
   device: Pick<Device, "id" | "name" | "os">;
   options: StreamOptions;
   sendCtrl: (message: string) => boolean;
+  sendInitialExtension?: (message: string) => boolean;
   showToast: (message: string) => void;
   onDisconnect: () => void;
 }
 
-export function useStreamDisplays({ connState, mode, device, options, sendCtrl, showToast, onDisconnect }: StreamDisplaysOptions) {
+export function useStreamDisplays({ connState, mode, device, options, sendCtrl, sendInitialExtension, showToast, onDisconnect }: StreamDisplaysOptions) {
   const [{ displays, activeId: activeDisplayId }, setSnapshot] = useState<{
     displays: RemoteDisplay[];
     activeId: number | null;
@@ -114,22 +115,22 @@ export function useStreamDisplays({ connState, mode, device, options, sendCtrl, 
     displayOperation.current = null;
     setDisplayBusy("");
   };
-  const sendDisplayOperation = (type: "display.extend" | "display.mode" | "display.remove", fields: object) => {
+  const sendDisplayOperation = (type: "display.extend" | "display.mode" | "display.remove", fields: object, send = sendCtrl) => {
     if (displayOperation.current) return false;
     const id = String(++nextDisplayOperation.current);
-    if (!sendCtrl(JSON.stringify({ type, id, ...fields }))) return false;
+    if (!send(JSON.stringify({ type, id, ...fields }))) return false;
     displayOperation.current = { id, timer: window.setTimeout(() => finishDisplayOperation(id), 45000) };
     setDisplayBusy(tr(type === "display.extend" ? "displayCreateBusy" : type === "display.mode" ? "displayModeBusy" : "displayRemoveBusy"));
     return true;
   };
   useEffect(() => () => window.clearTimeout(displayOperation.current?.timer), []);
 
-  const requestExtension = (requested?: DisplayMode) => {
+  const requestExtension = (requested?: DisplayMode, send?: (message: string) => boolean) => {
     const windows = /^(win32|windows)/i.test(device.os ?? "");
     return sendDisplayOperation("display.extend", windows ? { add_display: true, ...requested } : {
       width: Math.round(innerWidth * devicePixelRatio),
       height: Math.round(innerHeight * devicePixelRatio),
-    });
+    }, send);
   };
 
   useEffect(() => {
@@ -139,7 +140,8 @@ export function useStreamDisplays({ connState, mode, device, options, sendCtrl, 
     }
     if (initialDisplayAppliedRef.current || displays.length === 0) return;
     if (options.extend && !extensionRequested.current) {
-      extensionRequested.current = initialDisplayAppliedRef.current = requestExtension();
+      if (!sendInitialExtension) return;
+      extensionRequested.current = initialDisplayAppliedRef.current = requestExtension(undefined, sendInitialExtension);
       return;
     }
     const target = options.display ?? rememberedDisplay.current;
@@ -159,7 +161,7 @@ export function useStreamDisplays({ connState, mode, device, options, sendCtrl, 
         if (restoringDisplay.current === pending) restoringDisplay.current = null;
       }, 2500);
     }
-  }, [connState, displays, activeDisplayId]);
+  }, [connState, displays, activeDisplayId, sendInitialExtension]);
 
   const handleOpenDisplayWindow = (displayId: number) => {
     const dockToken = crypto.randomUUID?.() ?? Math.random().toString(36).slice(2);

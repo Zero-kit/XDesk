@@ -2,14 +2,14 @@ mod http;
 mod install;
 mod verify;
 
-use self::http::{curl_binary, new_curl_command, run_curl, truncate_stderr, update_log};
+use self::http::{get_response, get_text, update_log};
 pub use self::install::launch_silent_installer;
 use self::verify::verify_release_sha256;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::product::GITHUB_REPO;
 
@@ -21,6 +21,8 @@ pub struct ReleaseAssetInfo {
     pub name: String,
     pub download_url: String,
     pub updated_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -38,161 +40,102 @@ pub struct UpdateProgress {
     pub pct: i32,
 }
 
-// curl 8.8.0 with Schannel can fail with exit 43 when using --write-out.
-fn release_tag(headers: &str) -> Option<&str> {
-    headers.lines().rev().find_map(|line| {
-        let (key, value) = line.split_once(':')?;
-        if !key.eq_ignore_ascii_case("location") {
-            return None;
-        }
-        let value = value.trim();
-        let path = value.strip_prefix("https://github.com").unwrap_or(value);
-        let tag_prefix = format!("/{GITHUB_REPO}/releases/tag/");
-        let tag = path
-            .strip_prefix(&tag_prefix)?
-            .split(['?', '#', '/'])
-            .next()?;
-        (!tag.is_empty()).then_some(tag)
+#[derive(Deserialize)]
+struct GitHubAsset {
+    name: String,
+    browser_download_url: String,
+    updated_at: Option<String>,
+    state: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GitHubRelease {
+    tag_name: String,
+    html_url: Option<String>,
+    #[serde(default)]
+    assets: Vec<GitHubAsset>,
+}
+
+fn parse_github_release(body: &str) -> Result<LatestReleaseInfo, String> {
+    let rel: GitHubRelease = serde_json::from_str(body).map_err(|e| {
+        localized_format!(
+            "解析更新信息失败: {e}",
+            "Could not parse release metadata: {e}"
+        )
+    })?;
+    let release_url = rel
+        .html_url
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| format!("https://github.com/{GITHUB_REPO}/releases/tag/{}", rel.tag_name));
+    let assets = rel
+        .assets
+        .into_iter()
+        .filter(|a| a.state.as_deref().is_none_or(|s| s == "uploaded"))
+        .map(|a| ReleaseAssetInfo {
+            name: a.name,
+            download_url: a.browser_download_url,
+            updated_at: a.updated_at.unwrap_or_default(),
+            build_id: None,
+        })
+        .collect();
+    Ok(LatestReleaseInfo {
+        tag_name: rel.tag_name,
+        release_url,
+        assets,
     })
 }
 
 #[test]
-fn parses_release_redirect() {
-    let headers = format!("HTTP/2 302\r\nlocation: https://github.com/{GITHUB_REPO}/releases/tag/v1.2.3?x=1\r\nHTTP/2 200");
-    assert_eq!(release_tag(&headers), Some("v1.2.3"));
-    assert_eq!(
-        release_tag(&format!("Location: /{GITHUB_REPO}/releases/tag/v2")),
-        Some("v2")
-    );
-    assert_eq!(
-        release_tag(&format!("Location: https://example.org/{GITHUB_REPO}/releases/tag/v2")),
-        None
-    );
-    assert_eq!(release_tag("HTTP/2 200"), None);
+fn parses_github_release_json() {
+    let raw = r#"{
+        "tag_name": "v1.2.3",
+        "html_url": "https://github.com/example/XDesk/releases/tag/v1.2.3",
+        "assets": [
+            {"name": "XDesk.dmg", "browser_download_url": "https://github.com/example/XDesk/releases/download/v1.2.3/XDesk.dmg", "updated_at": "2026-12-22T00:00:00Z", "state": "uploaded"},
+            {"name": "partial.dmg", "browser_download_url": "https://github.com/example/XDesk/releases/download/v1.2.3/partial.dmg", "state": "starter"}
+        ]
+    }"#;
+    let info = parse_github_release(raw).unwrap();
+    assert_eq!(info.tag_name, "v1.2.3");
+    assert_eq!(info.assets.len(), 1);
+    assert_eq!(info.assets[0].name, "XDesk.dmg");
+    assert_eq!(info.assets[0].updated_at, "2026-12-22T00:00:00Z");
 }
 
 pub fn check_latest_release() -> Result<LatestReleaseInfo, String> {
-    if let Ok(out) = curl_binary().arg("--version").output() {
-        let text = String::from_utf8_lossy(&out.stdout);
-        update_log(&format!(
-            "check client={} {}",
-            env!("CARGO_PKG_VERSION"),
-            text.lines().next().unwrap_or("curl unknown")
-        ));
-    }
-    let head_out = run_curl(
-        "releases/latest",
-        new_curl_command().args([
-            "-fsSLI",
-            "--retry",
-            "2",
-            "--retry-delay",
-            "1",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "15",
-            &format!("https://github.com/{GITHUB_REPO}/releases/latest"),
-        ]),
-    )
-    .map_err(|e| localized_format!("检查更新启动 curl 失败: {e}", "Could not start curl to check for updates: {e}"))?;
+    update_log(&format!("check client={}", env!("CARGO_PKG_VERSION")));
+    let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+    let body = get_text("releases/latest", &api_url, 10, 15)?;
+    let mut info = parse_github_release(&body)?;
 
-    if !head_out.status.success() {
-        let err_detail = truncate_stderr(&head_out.stderr);
-        if err_detail.is_empty() {
-            return Err(localized_format!("获取最新版本失败 (exit {:?})", "Could not get latest version (exit {:?})",
-                head_out.status.code()
-            ));
-        }
-        return Err(localized_format!("获取最新版本失败 (exit {:?}): {err_detail}", "Could not get latest version (exit {:?}): {err_detail}",
-            head_out.status.code()
-        ));
-    }
-
-    let headers = String::from_utf8_lossy(&head_out.stdout);
-    let tag_name = release_tag(&headers)
-        .ok_or_else(|| {
-            update_log("releases/latest missing release redirect");
-            crate::i18n::text("未找到 GitHub Release 版本重定向", "GitHub Release redirect not found").to_string()
-        })?
-        .to_owned();
-    let final_url = format!("https://github.com/{GITHUB_REPO}/releases/tag/{tag_name}");
-
-    let assets_url =
-        format!("https://github.com/{GITHUB_REPO}/releases/expanded_assets/{tag_name}");
-    let html_out = run_curl(
-        "expanded_assets",
-        new_curl_command().args([
-            "-fsSL",
-            "--retry",
-            "2",
-            "--retry-delay",
-            "1",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "15",
-            &assets_url,
-        ]),
-    )
-    .map_err(|e| localized_format!("获取安装包列表失败: {e}", "Could not get installer list: {e}"))?;
-
-    if !html_out.status.success() {
-        let err_detail = truncate_stderr(&html_out.stderr);
-        if err_detail.is_empty() {
-            return Err(localized_format!("读取安装包列表失败 (exit {:?})", "Could not read installer list (exit {:?})",
-                html_out.status.code()
-            ));
-        }
-        return Err(localized_format!("读取安装包列表失败 (exit {:?}): {err_detail}", "Could not read installer list (exit {:?}): {err_detail}",
-            html_out.status.code()
-        ));
-    }
-
-    let html = String::from_utf8_lossy(&html_out.stdout);
-    let prefix = format!("/{GITHUB_REPO}/releases/download/");
-    let mut assets = Vec::new();
-    let mut cursor = 0;
-
-    while let Some(rel_idx) = html[cursor..].find(&prefix) {
-        let abs_start = cursor + rel_idx;
-        let after_start = &html[abs_start..];
-        let end_quote = match after_start.find('"') {
-            Some(q) => q,
-            None => break,
+    if info.tag_name.trim_start_matches('v') == env!("CARGO_PKG_VERSION") {
+        let platform = if cfg!(target_os = "windows") {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux"
         };
-        let href = &after_start[..end_quote];
-        let filename = href.rsplit('/').next().unwrap_or("").trim().to_string();
-
-        let next_href_rel = after_start[end_quote..]
-            .find(&prefix)
-            .map(|n| end_quote + n)
-            .unwrap_or(after_start.len().min(end_quote + 1500));
-        let window = &after_start[end_quote..next_href_rel];
-        let updated_at = window
-            .find("datetime=\"")
-            .and_then(|dt_idx| {
-                let rest = &window[dt_idx + "datetime=\"".len()..];
-                rest.find('"').map(|q| rest[..q].to_string())
-            })
-            .unwrap_or_default();
-
-        if !filename.is_empty() {
-            assets.push(ReleaseAssetInfo {
-                name: filename,
-                download_url: format!("https://github.com{href}"),
-                updated_at,
-            });
+        let checksum_name = format!("SHA256SUMS-{platform}.txt");
+        if let Some(asset) = info.assets.iter_mut().find(|asset| asset.name == checksum_name) {
+            asset.build_id = match get_text("desktop build identity", &asset.download_url, 4, 8) {
+                Ok(text) => text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("# XDesk build: "))
+                    .map(str::trim)
+                    .map(str::to_owned),
+                // Avoid offering a rebuild while the corresponding manifest is unavailable.
+                Err(_) => Some(String::new()),
+            };
         }
-        cursor = abs_start + end_quote;
     }
 
-    update_log(&format!("check tag={tag_name} assets={}", assets.len()));
-    Ok(LatestReleaseInfo {
-        tag_name,
-        release_url: final_url,
-        assets,
-    })
+    update_log(&format!(
+        "check tag={} assets={}",
+        info.tag_name,
+        info.assets.len()
+    ));
+    Ok(info)
 }
 
 fn installer_filename(url: &str) -> String {
@@ -211,37 +154,6 @@ fn installer_filename(url: &str) -> String {
         return "xdesk-update.bin".to_string();
     }
     format!("xdesk-update-{sanitized}")
-}
-
-fn probe_content_length(url: &str) -> u64 {
-    let Ok(out) = new_curl_command()
-        .args([
-            "-fsSLI",
-            "--connect-timeout",
-            "5",
-            "--max-time",
-            "8",
-            url,
-        ])
-        .output()
-    else {
-        return 0;
-    };
-    if !out.status.success() {
-        return 0;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.lines()
-        .rev()
-        .find_map(|line| {
-            let (k, v) = line.split_once(':')?;
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                v.trim().parse::<u64>().ok()
-            } else {
-                None
-            }
-        })
-        .unwrap_or(0)
 }
 
 pub fn download_update_with_progress<F>(url: &str, mut on_progress: F) -> Result<PathBuf, String>
@@ -269,7 +181,15 @@ where
     let dest = std::env::temp_dir().join(installer_filename(clean));
     let _ = fs::remove_file(&dest);
 
-    let total = probe_content_length(clean);
+    let start = Instant::now();
+    let resp = get_response("download", clean, 15, 240)?;
+    let total = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+
     on_progress(UpdateProgress {
         stage: "downloading".to_string(),
         downloaded: 0,
@@ -277,84 +197,68 @@ where
         pct: if total > 0 { 0 } else { -1 },
     });
 
-    let start = Instant::now();
-    let mut cmd = new_curl_command();
-    let mut child = cmd
-        .args([
-            "-fsSL",
-            "--connect-timeout",
-            "15",
-            "--max-time",
-            "240",
-            "-o",
-        ])
-        .arg(&dest)
-        .arg(clean)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| localized_format!("下载启动失败: {e}", "Could not start download: {e}"))?;
+    let mut file = fs::File::create(&dest).map_err(|e| {
+        localized_format!("创建临时安装包失败: {e}", "Could not create installer file: {e}")
+    })?;
+    let mut reader = resp.into_body().into_reader();
+    let mut buf = [0u8; 32 * 1024];
+    let mut downloaded = 0u64;
+    let mut last_emit = Instant::now();
 
-    let mut last_bytes = 0u64;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => {
-                let cur = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-                if cur != last_bytes {
-                    last_bytes = cur;
-                    let pct = if total > 0 {
-                        ((cur.saturating_mul(100)) / total).min(100) as i32
-                    } else {
-                        -1
-                    };
-                    on_progress(UpdateProgress {
-                        stage: "downloading".to_string(),
-                        downloaded: cur,
-                        total,
-                        pct,
-                    });
-                }
-                std::thread::sleep(std::time::Duration::from_millis(120));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = fs::remove_file(&dest);
-                return Err(localized_format!("等待下载进程失败: {e}", "Could not wait for download process: {e}"));
-            }
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| {
+            let _ = fs::remove_file(&dest);
+            localized_format!("下载失败: {e}", "Download failed: {e}")
+        })?;
+        if n == 0 {
+            break;
         }
-    };
-
-    let mut stderr_buf = Vec::new();
-    if let Some(mut se) = child.stderr.take() {
-        let _ = se.read_to_end(&mut stderr_buf);
+        if let Err(e) = file.write_all(&buf[..n]) {
+            let _ = fs::remove_file(&dest);
+            return Err(localized_format!(
+                "写入安装包失败: {e}",
+                "Could not write installer file: {e}"
+            ));
+        }
+        downloaded += n as u64;
+        if last_emit.elapsed() >= Duration::from_millis(100) {
+            last_emit = Instant::now();
+            let pct = if total > 0 {
+                ((downloaded.saturating_mul(100)) / total).min(100) as i32
+            } else {
+                -1
+            };
+            on_progress(UpdateProgress {
+                stage: "downloading".to_string(),
+                downloaded,
+                total,
+                pct,
+            });
+        }
     }
+    if let Err(e) = file.flush() {
+        let _ = fs::remove_file(&dest);
+        return Err(localized_format!(
+            "写入安装包失败: {e}",
+            "Could not flush installer file: {e}"
+        ));
+    }
+    drop(file);
+
     update_log(&format!(
-        "download elapsed_ms={} exit={:?}",
-        start.elapsed().as_millis(),
-        status.code()
+        "download elapsed_ms={} bytes={downloaded}",
+        start.elapsed().as_millis()
     ));
 
-    if !status.success() {
-        let _ = fs::remove_file(&dest);
-        let err_detail = truncate_stderr(&stderr_buf);
-        if err_detail.is_empty() {
-            return Err(localized_format!("下载失败 (exit {:?})", "Download failed (exit {:?})", status.code()));
-        }
-        return Err(localized_format!("下载失败 (exit {:?}): {err_detail}", "Download failed (exit {:?}): {err_detail}", status.code()));
-    }
-
-    let meta = fs::metadata(&dest).map_err(|e| localized_format!("读取安装包失败: {e}", "Could not read installer: {e}"))?;
-    if meta.len() < 100 * 1024 {
+    if downloaded < 100 * 1024 {
         let _ = fs::remove_file(&dest);
         return Err(crate::i18n::text("下载的安装包大小异常，已取消安装", "Unexpected installer size. Installation cancelled").to_string());
     }
 
-    let final_size = meta.len();
     on_progress(UpdateProgress {
         stage: "verifying".to_string(),
-        downloaded: final_size,
-        total: if total > 0 { total } else { final_size },
+        downloaded,
+        total: if total > 0 { total } else { downloaded },
         pct: 100,
     });
 
@@ -388,8 +292,8 @@ where
 
     on_progress(UpdateProgress {
         stage: "installing".to_string(),
-        downloaded: final_size,
-        total: if total > 0 { total } else { final_size },
+        downloaded,
+        total: if total > 0 { total } else { downloaded },
         pct: 100,
     });
 

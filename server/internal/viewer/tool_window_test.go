@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 )
 
@@ -13,11 +14,16 @@ func TestNativeToolRequests(t *testing.T) {
 		if r.URL.Path != "/open-tool" || r.Method != "POST" || r.Header.Get("X-XDesk-IPC-Token") != "fixture" {
 			t.Error("missing IPC authentication or route")
 		}
-		var pkt map[string]string
-		if json.NewDecoder(r.Body).Decode(&pkt) != nil || len(pkt) != 3 || pkt["id"] != "device" || pkt["name"] != "Office" {
+		var pkt struct {
+			ID   string
+			Name string
+			Mode string
+			PID  int
+		}
+		if json.NewDecoder(r.Body).Decode(&pkt) != nil || pkt.ID != "device" || pkt.Name != "Office" || pkt.PID != os.Getpid() {
 			t.Error("invalid tool payload")
 		}
-		requests <- pkt["mode"]
+		requests <- pkt.Mode
 	}))
 	defer server.Close()
 	t.Setenv("XDESK_TAURI_IPC", server.URL)

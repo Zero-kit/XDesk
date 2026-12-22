@@ -12,6 +12,11 @@ const fixture = await build({
   define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
   stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
     import { createRoot } from "react-dom/client";
+    import { useState } from "react";
+    import { ConfirmDialog, Select, StreamOverlayContext } from "./src/components/ui";
+    import { TransferTray } from "./src/components/TransferTray";
+    import { DeviceCard } from "./src/components/devices/DeviceCard";
+    import { useMicPassthrough } from "./src/hooks/useMicPassthrough";
 
     import { DisplaysMenu } from "./src/components/stream/StreamHudMenus";
     import { StreamMetricsOverlay } from "./src/components/stream/StreamMetricsOverlay";
@@ -77,6 +82,45 @@ const fixture = await build({
     </>);
     window.showHost = () => root.render(<LocalHostPage config={DEFAULT_HOST_CONFIG} draft={{}} setDraft={() => {}} svcBusy={false} setSvcBusy={() => {}} />);
     window.showError = () => root.render(<StreamStageOverlay connState="error" connError={"x".repeat(500)} />);
+    function OverlayFixture() {
+      const [open, setOpen] = useState(false);
+      const [value, setValue] = useState("1");
+      return <StreamOverlayContext.Provider value>
+        <section id="fullscreen-stage">
+          <button onClick={() => document.querySelector("#fullscreen-stage").requestFullscreen()}>Full screen</button>
+          <button onClick={() => setOpen(true)}>Show confirmation</button>
+          <Select aria-label="Transfer limit" value={value} onValueChange={setValue}
+            options={[{value:"1", label:"1 MB/s"}, {value:"2", label:"2 MB/s"}]} />
+          <ConfirmDialog open={open} title="Confirm display removal" danger confirmOnEnter
+            onCancel={() => setOpen(false)} onConfirm={() => { sent.push("confirmed"); setOpen(false); }} />
+        </section>
+      </StreamOverlayContext.Provider>;
+    }
+    window.showOverlayFixture = () => root.render(<OverlayFixture />);
+    function MicrophoneFixture() {
+      const mic = useMicPassthrough({ connState:"connected", sendCtrl:() => true, showToast:() => {} });
+      return <button onClick={mic.toggleMic}>Request microphone</button>;
+    }
+    window.showMicrophoneFixture = () => {
+      Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+        configurable: true, value: () => new Promise(resolve => { window.allowMicrophone = resolve; }),
+      });
+      root.render(<MicrophoneFixture />);
+    };
+    window.hideFixture = () => root.render(null);
+    window.showTransferAndConnectControls = () => {
+      const queue = {
+        tasks: [{ id: "sample", name: "sample.txt", state: "completed", bytes: 1, total: 1, source: { file: {} } }],
+        limit: 1, finished: () => true, setRate: () => {},
+      };
+      root.render(<>
+        <DeviceCard device={{ id: "pc", name: "Sample PC", os: "windows", codecs: "H264", online: true, allow_remote_control: true }}
+          index={0} mode="web" localDeviceId="" onlineCount={1} onRegisterEl={() => {}} />
+        <div id="floating-tray"><StreamOverlayContext.Provider value><TransferTray queue={queue} /></StreamOverlayContext.Provider></div>
+        <div id="docked-tray"><TransferTray queue={queue} docked /></div>
+      </>);
+    };
+
   ` },
 });
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
@@ -248,7 +292,13 @@ try {
     const observer = new MutationObserver(() => { if (!el.disabled) { observer.disconnect(); resolve(); } });
     observer.observe(el, {attributes:true, attributeFilter:["disabled"]});
   }));
-  await page.keyboard.press("Enter");
+  await dialog.getByRole("button", {name:"Cancel", exact:true}).press("Enter");
+  await dialog.waitFor({state:"hidden"});
+  assert.deepEqual(await page.evaluate(() => sent.at(-1)), ["stop", 2]);
+  await tab(1).click({button:"right"});
+  await page.getByRole("menuitem", {name:"Remove display", exact:true}).click();
+  const confirmRemoval = dialog.getByRole("button", {name:"Remove display", exact:true});
+  await confirmRemoval.click();
   await dialog.waitFor({state:"hidden"});
   assert.deepEqual(await page.evaluate(() => sent.at(-1)), ["remove", 2]);
 
@@ -337,6 +387,60 @@ try {
   console.log("Display session restores its confirmed screen and clears an empty legacy snapshot");
   console.log("Windows driver status across navigation and retry passed");
   console.log("Stream HUD, IME, file window reuse and narrow error layout passed");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.evaluate(() => window.showOverlayFixture());
+  await button("Full screen").click();
+  await page.waitForFunction(() => document.fullscreenElement?.id === "fullscreen-stage");
+  await button("Show confirmation").click();
+  await page.locator("#fullscreen-stage").getByRole("dialog").waitFor();
+  await dialog.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+  const alignment = await dialog.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const stage = document.fullscreenElement.getBoundingClientRect();
+    return {
+      dx: box.x + box.width / 2 - stage.x - stage.width / 2,
+      dy: box.y + box.height / 2 - stage.y - stage.height / 2,
+    };
+  });
+  assert.ok(Math.abs(alignment.dx) < 2 && Math.abs(alignment.dy) < 2, JSON.stringify(alignment));
+  await dialog.getByRole("button", {name:"Cancel", exact:true}).press("Enter");
+  await dialog.waitFor({state:"hidden"});
+  assert.notEqual(await page.evaluate(() => sent.at(-1)), "confirmed");
+  await page.getByRole("combobox", {name:"Transfer limit"}).click();
+  await page.locator("#fullscreen-stage").getByRole("option", {name:"2 MB/s"}).click();
+  await page.evaluate(() => document.exitFullscreen());
+
+  await page.evaluate(() => window.showMicrophoneFixture());
+  await button("Request microphone").click();
+  await page.waitForFunction(() => typeof window.allowMicrophone === "function");
+  await page.evaluate(() => window.hideFixture());
+  await button("Request microphone").waitFor({state:"detached"});
+  await page.evaluate(() => {
+    window.stoppedMicrophone = false;
+    window.allowMicrophone({getTracks: () => [{stop: () => { window.stoppedMicrophone = true; }}]});
+  });
+  await page.waitForFunction(() => window.stoppedMicrophone);
+  console.log("Fullscreen overlays, Cancel keyboard activation and late microphone permission passed");
+
+  await page.evaluate(() => window.showTransferAndConnectControls());
+  const splitButton = page.locator(".device-connect-menu");
+  await splitButton.waitFor();
+  const borders = await splitButton.evaluate(el => {
+    const style = getComputedStyle(el);
+    return [style.borderLeftColor, style.borderTopColor, style.borderRightColor, style.borderBottomColor];
+  });
+  const floating = page.locator("#floating-tray").getByRole("combobox");
+  const docked = page.locator("#docked-tray").getByRole("combobox");
+  const floatingColor = await floating.evaluate(el => getComputedStyle(el).color);
+  const dockedColor = await docked.evaluate(el => getComputedStyle(el).color);
+  await floating.click();
+  const popupColor = await page.getByRole("listbox").evaluate(el => getComputedStyle(el).color);
+  assert.deepEqual(
+    { dividerOnly: borders[0] !== borders[1] && borders.slice(1).every(color => color === "rgba(0, 0, 0, 0)"),
+      floatingMatchesPopup: floatingColor === popupColor, dockedStaysLight: dockedColor !== popupColor },
+    { dividerOnly: true, floatingMatchesPopup: true, dockedStaysLight: true },
+    JSON.stringify({ borders, floatingColor, dockedColor, popupColor }),
+  );
 } finally {
   await browser.close();
 }

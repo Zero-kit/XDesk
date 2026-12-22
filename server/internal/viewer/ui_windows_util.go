@@ -282,7 +282,7 @@ func winLowLevelKeyHook(nCode, wParam, lParam uintptr) uintptr {
 		hwnd := winUI.hwnd
 		capture := winUI.captureSysKeys
 		winUI.mu.Unlock()
-		if capture && s != nil && hwnd != 0 {
+		if capture && s != nil && !s.ViewOnly() && hwnd != 0 {
 			fg, _, _ := procGetForegroundWindow.Call()
 			if fg == hwnd {
 				kb := (*kbdLLHookStruct)(unsafe.Pointer(lParam))

@@ -1,9 +1,24 @@
 interface BuildAsset {
   name: string;
   updated_at?: string;
+  build_id?: string;
+  state?: string;
 }
 
 const SAME_VERSION_DELAY_MS = 10 * 60 * 1000;
+
+export function desktopChecksumManifest(
+  installerPublishedAt: string,
+  platform: "windows" | "macos" | "linux",
+  assets: BuildAsset[],
+): BuildAsset | undefined {
+  const uploaded = Date.parse(installerPublishedAt);
+  return assets.find((asset) =>
+    asset.name === `SHA256SUMS-${platform}.txt` &&
+    (asset.state === undefined || asset.state === "uploaded") &&
+    Date.parse(asset.updated_at ?? "") >= uploaded
+  );
+}
 
 export function newerDesktopBuild(
   currentId: string,
@@ -15,13 +30,10 @@ export function newerDesktopBuild(
   const built = Date.parse(buildTime);
   const uploaded = Date.parse(installerPublishedAt);
   if (!Number.isFinite(built) || !(uploaded > built + SAME_VERSION_DELAY_MS)) return false;
-  const prefix = `XDesk-build-${platform}-`;
-  const currentMarker = `${prefix}${currentId}.txt`;
-  // The marker is uploaded after the corresponding installer and checksums.
-  // An older marker may still be visible while the next rebuild is uploading.
-  const marker = assets.find(asset =>
-    asset.name.startsWith(prefix) && /^\d+-\d+\.txt$/.test(asset.name.slice(prefix.length)) &&
-    Date.parse(asset.updated_at ?? "") >= uploaded
+  const manifest = desktopChecksumManifest(installerPublishedAt, platform, assets);
+  if (!manifest?.build_id) return false;
+  return (
+    /^\d+-\d+$/.test(manifest.build_id) &&
+    manifest.build_id !== currentId
   );
-  return !currentId || !marker || marker.name !== currentMarker;
 }

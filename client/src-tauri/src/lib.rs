@@ -194,22 +194,26 @@ async fn open_native_viewer(
     smart_mouse_mode: Option<String>,
     transport_mode: Option<String>,
     theme: Option<String>,
+    view_only: Option<bool>,
 ) -> Result<bool, String> {
-    let main_stream = primary_stream_label(&device_id);
+    let view_only = view_only.unwrap_or(false);
+    let suffix = if view_only { "-view" } else { "" };
+    let main_stream = format!("{}{suffix}", primary_stream_label(&device_id));
+    let viewer_key = if view_only { format!("view:{device_id}") } else { device_id.clone() };
     if let Some(window) = app.get_webview_window(&main_stream) {
         viewer_window::activate(&window);
         return Ok(true);
     }
     // Deduplicate: if a native viewer for this device is already running, do not spawn a second one.
     let mut map = viewers.0.lock().map_err(|e| e.to_string())?;
-    if let Some(child) = map.get_mut(&device_id) {
+    if let Some(child) = map.get_mut(&viewer_key) {
         if child.try_wait().ok().is_some_and(|status| status.is_none()) {
             let pid = child.id();
             drop(map);
             let _ = app.run_on_main_thread(move || viewer_window::focus_native_viewer(pid));
             return Ok(true);
         }
-        map.remove(&device_id);
+        map.remove(&viewer_key);
     }
     let Some(bin) = resolve_sidecar_binary(&app, "xdesk-viewer") else {
         return Ok(false);
@@ -251,6 +255,7 @@ async fn open_native_viewer(
         &fps_cap.to_string(),
     ])
     .env("XDESK_TOKEN", &token)
+    .env("XDESK_VIEW_ONLY", if view_only { "1" } else { "0" })
     .env("XDESK_AUDIO", if audio_enabled { "1" } else { "0" })
     .env("XDESK_CLIPBOARD", if clipboard_enabled { "1" } else { "0" })
     .env("XDESK_ABR", if abr_enabled.unwrap_or(true) { "1" } else { "0" })
@@ -283,7 +288,7 @@ async fn open_native_viewer(
         cmd.creation_flags(0x08000000);
     }
     let child = cmd.spawn().map_err(|e| e.to_string())?;
-    map.insert(device_id, child);
+    map.insert(viewer_key, child);
     Ok(true)
 }
 
@@ -309,6 +314,7 @@ async fn open_stream_window(
     parent_hwnd: Option<usize>,
     dock_token: Option<String>,
     native_dock: Option<bool>,
+    view_only: Option<bool>,
 ) -> Result<bool, String> {
     let suffix = if extend.unwrap_or(false) {
         "-extend".to_string()
@@ -326,9 +332,12 @@ async fn open_stream_window(
     } else {
         String::new()
     };
-    let label = format!("{}{suffix}{docking_suffix}", primary_stream_label(&device_id));
+    let view_only = view_only.unwrap_or(extend.unwrap_or(false));
+    let view_suffix = if view_only && suffix.is_empty() { "-view" } else { "" };
+    let label = format!("{}{suffix}{docking_suffix}{view_suffix}", primary_stream_label(&device_id));
     if suffix.is_empty() && docking_suffix.is_empty() && !secondary.unwrap_or(false) {
-        if let Some(pid) = viewer_window::running_viewer_pid(&app, &device_id) {
+        let viewer_key = if view_only { format!("view:{device_id}") } else { device_id.clone() };
+        if let Some(pid) = viewer_window::running_viewer_pid(&app, &viewer_key) {
             let _ = app.run_on_main_thread(move || viewer_window::focus_native_viewer(pid));
             return Ok(true);
         }
@@ -348,7 +357,7 @@ async fn open_stream_window(
     }
     let init_js = format!(
         "window.__XDESK_STREAM_OPTIONS__ = {}; window.__XDESK_STREAM_DEVICE_ID__ = {};",
-        serde_json::json!({"display":display_id,"extend":extend,"secondary":secondary,"parentHwnd":parent_hwnd,"dockToken":dock_token,"nativeDock":native_dock}),
+        serde_json::json!({"display":display_id,"extend":extend,"secondary":secondary,"parentHwnd":parent_hwnd,"dockToken":dock_token,"nativeDock":native_dock,"viewOnly":view_only}),
         serde_json::to_string(&device_id).unwrap_or_else(|_| "\"\"".to_string())
     );
     let builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
@@ -416,11 +425,12 @@ fn post_native_display(
         GetAncestor, GetCursorPos, GetWindowThreadProcessId, PostMessageW, WindowFromPoint, GA_ROOT,
     };
         let viewers = viewers.0.lock().map_err(|e| e.to_string())?;
-        let Some(viewer) = viewers.get(device_id) else { return Ok(false); };
         let hwnd = HWND(parent_hwnd as *mut _);
         unsafe {
             let mut pid = 0;
-            if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 || pid != viewer.id() {
+            if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 ||
+                ![device_id.to_owned(), format!("view:{device_id}")].iter()
+                    .any(|key| viewers.get(key).is_some_and(|viewer| viewer.id() == pid)) {
                 return Ok(false);
             }
             if require_drop {

@@ -49,6 +49,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         const val EXTRA_DEVICE_ID = "device_id"
         const val EXTRA_DEVICE_NAME = "device_name"
         const val EXTRA_DEVICE_OS = "device_os"
+        const val EXTRA_VIEW_ONLY = "view_only"
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -85,6 +86,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var streamQuality by mutableStateOf("balanced")
     @Volatile private var sessionGeneration = 0
     private var toolbarVisible by mutableStateOf(false)
+    private var viewOnly by mutableStateOf(false)
+    private var pendingWirelessDisplay: Set<Long>? = null
     private var touchMode by mutableStateOf("trackpad")
     private var audioOn by mutableStateOf(true)
     private var isPortrait by mutableStateOf(false)
@@ -104,6 +107,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val prefs = prefsStore.loadStreamPrefs()
         hudPrefs = prefs
         touchMode = prefs.touchMode
+        viewOnly = intent.getBooleanExtra(EXTRA_VIEW_ONLY, false)
         audioOn = prefs.audioEnabled
         streamQuality = prefs.quality
         applyOrientation(prefs.landscape)
@@ -130,13 +134,15 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         touchController = TouchGestureController(
             mainHandler = mainHandler,
             density = resources.displayMetrics.density,
-            getTouchMode = { touchMode },
+            getTouchMode = { if (viewOnly) "view" else touchMode },
             isRemoteLocked = { remoteCursorLocked },
             getStageSize = { stageContainer.width.toFloat() to stageContainer.height.toFloat() },
             getVideoBounds = { videoBounds },
             getViewport = { viewport },
             onViewportChange = { applyViewportTransform(it) },
-            onCursorUpdate = { nx, ny, dragging, show -> cursorOverlay.update(nx, ny, dragging, show) },
+            onCursorUpdate = { nx, ny, dragging, show ->
+                cursorOverlay.update(nx, ny, dragging, show && !viewOnly && touchMode == "trackpad" && !remoteCursorLocked)
+            },
             onMouseAbs = { nx, ny -> session?.sendMouseAbs(nx.toDouble(), ny.toDouble()) },
             onMouseRel = { dx, dy -> session?.sendMouseRel(dx.toLong(), dy.toLong()) },
             onMouseButton = { btn, down, nx, ny -> session?.sendMouseButton(btn.toLong(), down, nx.toDouble(), ny.toDouble()) },
@@ -159,7 +165,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         surfaceView = SurfaceView(this).apply {
             holder.addCallback(this@StreamActivity)
         }
-        cursorOverlay = CursorOverlayView(this)
+        cursorOverlay = CursorOverlayView(this).apply {
+            visibility = if (!viewOnly && touchMode == "trackpad") View.VISIBLE else View.GONE
+        }
         stageContainer.addView(surfaceView, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         stageContainer.addView(cursorOverlay, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         root.addView(stageContainer, FrameLayout.LayoutParams(-1, -1))
@@ -173,11 +181,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             if (code < 0) session?.sendMouseButtonRel((-code - 1).toLong(), down)
             else session?.sendKey(code.toLong(), down)
         }
+        gameKeys.visibility = if (viewOnly) View.GONE else View.VISIBLE
         root.addView(gameKeys, FrameLayout.LayoutParams(-1, -1))
 
         val composeHud = ComposeView(this).apply {
             setContent {
-                XDeskTheme(themeMode = prefsStore.getThemeMode()) {
+                XDeskTheme(themeMode = "dark") {
                     StreamHudOverlay(
                         deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME).orEmpty(),
                         deviceOs = deviceOs,
@@ -199,7 +208,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         onDisplayCommand = ::requestDisplayCommand,
                         showMetrics = showMetrics,
                         toolbarVisible = toolbarVisible,
-                        touchMode = touchMode,
+                        touchMode = if (viewOnly) "view" else touchMode,
+                        onSelectTouchMode = ::selectTouchMode,
+                        onResumeControl = { selectTouchMode(touchMode) },
                         zoomScale = viewport.scale,
                         audioOn = audioOn,
                         isPortrait = isPortrait,
@@ -208,18 +219,6 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         virtualMouseOpen = virtualMouseOpen,
                         keyboardDialogOpen = keyboardDialogOpen,
                         latchedMods = latchedMods,
-                        onToggleTouchMode = {
-                            val next = if (touchMode == "trackpad") "direct" else "trackpad"
-                            touchMode = next
-                            savePrefs { copy(touchMode = next) }
-                            cursorOverlay.visibility = if (next == "trackpad" && !remoteCursorLocked) View.VISIBLE else View.GONE
-                            val tip = when {
-                                next == "direct" && remoteCursorLocked -> msgText(R.string.direct_touch_locked)
-                                next == "direct" -> msgText(R.string.direct_touch_enabled)
-                                else -> msgText(R.string.trackpad_enabled)
-                            }
-                            Toast.makeText(this@StreamActivity, tip, Toast.LENGTH_SHORT).show()
-                        },
                         onResetZoom = { applyViewportTransform(ViewportState()) },
                         onToggleMod = { toggleMod(it) },
                         onTapKey = { tapKey(it) },
@@ -300,6 +299,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         session?.close()
         session = null
         displayBusy = false
+        pendingWirelessDisplay = null
         canReconnect = false
         statusText = msgText(R.string.connecting_label)
         statsText = ""
@@ -313,18 +313,20 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private fun requestDisplayCommand(command: String, id: Long, mode: WirelessDisplayMode?) {
         val current = session ?: return
-        if (displayBusy) return
+        if (displayBusy || viewOnly) return
         if (!current.changeWirelessDisplay(command, id, (mode?.width ?: 0).toLong(),
                 (mode?.height ?: 0).toLong(), (mode?.hz ?: 0).toLong())) {
             Toast.makeText(this, msgText(R.string.display_command_failed), Toast.LENGTH_SHORT).show()
             return
         }
+        if (command == "display.extend") pendingWirelessDisplay = displayTabs.map { it.id }.toSet()
         displayBusy = true
         val check = object : Runnable {
             override fun run() {
                 if (session !== current) return
                 displayBusy = current.displayOperationPending()
                 if (displayBusy) mainHandler.postDelayed(this, 150)
+                else pendingWirelessDisplay = null
             }
         }
         mainHandler.postDelayed(check, 150)
@@ -411,6 +413,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             setCodec(HardwareVideoDecoder.resolveBestCodec(prefs.codec))
             setTransportMode(prefs.transportMode)
             setAudioEnabled(prefs.audioEnabled)
+            setViewOnly(viewOnly)
             setClipboardEnabled(prefs.clipboardEnabled)
             setABREnabled(prefs.abrEnabled)
         }
@@ -451,7 +454,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             override fun onCursorState(locked: Boolean, x: Long, y: Long) {
                 remoteCursorLocked = locked
                 postForSession {
-                    cursorOverlay.visibility = if (locked || touchMode != "trackpad") View.GONE else View.VISIBLE
+                    cursorOverlay.visibility = if (viewOnly || locked || touchMode != "trackpad") View.GONE else View.VISIBLE
                 }
             }
 
@@ -460,6 +463,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             override fun onClipboard(text: String?) {
                 if (text.isNullOrEmpty()) return
                 postForSession {
+                    if (viewOnly) return@postForSession
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     cm?.setPrimaryClip(ClipData.newPlainText("XDesk", text))
                 }
@@ -473,9 +477,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             }
 
             override fun onGamepadRumble(index: Long, large: Long, small: Long) {
-                val amp = (large.coerceIn(0, 255) * 0.7f + small.coerceIn(0, 255) * 0.3f).toInt().coerceIn(0, 255)
-                if (amp > 8) {
-                    vibrator?.vibrate(VibrationEffect.createOneShot(60L, amp))
+                postForSession {
+                    if (viewOnly) return@postForSession
+                    val amp = (large.coerceIn(0, 255) * 0.7f + small.coerceIn(0, 255) * 0.3f).toInt().coerceIn(0, 255)
+                    if (amp > 8) {
+                        vibrator?.vibrate(VibrationEffect.createOneShot(60L, amp))
+                    }
                 }
             }
 
@@ -513,6 +520,11 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                     }
                     displayViewports.keys.retainAll(tabs.map { it.id }.toSet())
                     displayTabs = tabs
+                    val beforeExtension = pendingWirelessDisplay
+                    if (beforeExtension != null && tabs.any { it.active && it.virtual && it.id !in beforeExtension }) {
+                        pendingWirelessDisplay = null
+                        selectTouchMode("view")
+                    }
                 }
             }
         })
@@ -551,13 +563,35 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     // compatibility class. Preserve the superclass dispatch for non-gamepad keys.
     @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (gamepadController.handleKeyEvent(event)) return true
+        if (!viewOnly && gamepadController.handleKeyEvent(event)) return true
         return super.dispatchKeyEvent(event)
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (gamepadController.handleMotionEvent(event)) return true
+        if (!viewOnly && gamepadController.handleMotionEvent(event)) return true
         return super.onGenericMotionEvent(event)
+    }
+
+    private fun selectTouchMode(next: String) {
+        pendingWirelessDisplay = null
+        val watching = next == "view"
+        if (watching) {
+            releaseLatchedModifiers()
+            gameKeys.release()
+            keyboardDialogOpen = false
+            virtualMouseOpen = false
+        } else if (next != touchMode) {
+            touchMode = next
+            savePrefs { copy(touchMode = next) }
+        }
+        if (viewOnly != watching) {
+            touchController.cancelGesture()
+            gamepadController.reset()
+            viewOnly = watching
+            gameKeys.visibility = if (viewOnly) View.GONE else View.VISIBLE
+            session?.setViewOnly(watching)
+        }
+        cursorOverlay.visibility = if (!viewOnly && touchMode == "trackpad" && !remoteCursorLocked) View.VISIBLE else View.GONE
     }
 
     private fun releaseLatchedModifiers() {

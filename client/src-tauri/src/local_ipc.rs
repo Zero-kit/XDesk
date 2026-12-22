@@ -1,9 +1,6 @@
 use serde::Deserialize;
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
 
 pub struct LocalIpcState {
@@ -13,28 +10,8 @@ pub struct LocalIpcState {
 
 fn generate_token() -> String {
     let mut bytes = [0u8; 32];
-    #[cfg(unix)]
-    {
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            if f.read_exact(&mut bytes).is_ok() {
-                return bytes.iter().map(|b| format!("{:02x}", b)).collect();
-            }
-        }
-    }
-    // Each RandomState::new() seeds from the OS CSPRNG (BCryptGenRandom on Windows, getrandom on Unix).
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id();
-    for (i, chunk) in bytes.chunks_exact_mut(8).enumerate() {
-        let mut h = RandomState::new().build_hasher();
-        h.write_u128(nanos);
-        h.write_u32(pid);
-        h.write_usize(i);
-        chunk.copy_from_slice(&h.finish().to_ne_bytes());
-    }
-    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+    getrandom::getrandom(&mut bytes).expect("OS CSPRNG unavailable");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn start_local_ipc(app: AppHandle) -> LocalIpcState {
@@ -174,7 +151,7 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
                 return;
             }
             match tauri::async_runtime::block_on(crate::open_stream_window(
-                app.clone(), req.id, req.name, Some(req.display_id), None, None, Some(true), req.parent_hwnd, req.dock_token, Some(true),
+                app.clone(), req.id, req.name, Some(req.display_id), None, None, Some(true), req.parent_hwnd, req.dock_token, Some(true), None,
             )) {
                 Ok(_) => write_response(&mut stream, "200 OK", "{}"),
                 Err(_) => write_response(&mut stream, "500 Internal Server Error", "{}"),
@@ -198,6 +175,7 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
                 id: String,
                 name: String,
                 mode: crate::tool_window::ToolMode,
+                pid: Option<u32>,
             }
             let Ok(req) = serde_json::from_slice::<Tool>(&body) else {
                 write_response(&mut stream, "400 Bad Request", "{}");
@@ -207,7 +185,7 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
                 write_response(&mut stream, "400 Bad Request", "{}");
                 return;
             }
-            match crate::tool_window::open_native_tool(app, req.id, req.name, req.mode) {
+            match crate::tool_window::open_native_tool(app, req.id, req.name, req.mode, req.pid) {
                 Ok(_) => write_response(&mut stream, "200 OK", "{}"),
                 Err(_) => write_response(&mut stream, "500 Internal Server Error", "{}"),
             }
@@ -220,5 +198,19 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
                 r#"{"ok":false,"error":"not_found"}"#,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::generate_token;
+
+    #[test]
+    fn generate_token_returns_unique_hex_tokens() {
+        let a = generate_token();
+        let b = generate_token();
+        assert_eq!(a.len(), 64);
+        assert!(a.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_ne!(a, b);
     }
 }

@@ -138,9 +138,15 @@ func (h *ScreenHost) handleOffer(rootCtx context.Context, env hostEnvelope) {
 		},
 		PayloadType: 116,
 	}, webrtc.RTPCodecTypeVideo)
-	api := webrtc.NewAPI(webrtc.WithMediaEngine(me))
+	var settings webrtc.SettingEngine
+	settings.SetIPFilter(stream.AllowICEIP)
+	api := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithSettingEngine(settings))
 
-	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: h.getICEServers()})
+	pc, err := api.NewPeerConnection(webrtc.Configuration{
+		ICEServers:    h.getICEServers(),
+		BundlePolicy:  webrtc.BundlePolicyMaxBundle,
+		RTCPMuxPolicy: webrtc.RTCPMuxPolicyRequire,
+	})
 	if err != nil {
 		return
 	}

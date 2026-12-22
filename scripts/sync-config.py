@@ -108,6 +108,16 @@ def outputs(release, stream):
     patch("client/src-tauri/tauri.conf.json", r'^  "version":\s*"')
     patch("client/src-tauri/Cargo.toml", r'^version\s*=\s*"')
     patch("client/src-tauri/Cargo.lock", r'^name = "xdesk-client"\nversion = "')
+    win_version = version.split("-")[0] + ".0"
+    manifest_text, manifest_matches = re.subn(
+        r'(<assemblyIdentity[^>]*name="io\.xdesk\.viewer"[^>]*version=")[^"]+(")',
+        lambda m: m[1] + win_version + m[2],
+        read("server/cmd/xdesk-viewer/windows.manifest"),
+        count=1,
+    )
+    if manifest_matches != 1:
+        raise ValueError(f"server/cmd/xdesk-viewer/windows.manifest: expected 1 viewer assemblyIdentity version, found {manifest_matches}")
+    files["server/cmd/xdesk-viewer/windows.manifest"] = manifest_text
 
     host = stream["desktopHost"]
     rates = stream["qualityKbps"]

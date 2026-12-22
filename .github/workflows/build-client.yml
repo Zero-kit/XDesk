@@ -61,8 +61,52 @@ jobs:
               f.write(f"matrix={payload}\n")
           PY
 
-  build:
+  build-web:
     needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256 compatible)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git clone --depth=1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+
+      - name: Verify shared settings and release tag
+        shell: bash
+        run: |
+          args=(--check)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then args+=(--tag "$GITHUB_REF_NAME"); fi
+          python3 scripts/sync-config.py "${args[@]}"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Read desktop server fallback
+        shell: bash
+        run: node -p '"DEFAULT_DESKTOP_URL=" + require("./config/release.json").defaultServerUrl' >> "$GITHUB_ENV"
+
+      - name: Build Web frontend
+        working-directory: web
+        env:
+          XDESK_BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          VITE_SERVER_URL: ${{ inputs.server_url || env.DEFAULT_DESKTOP_URL }}
+        run: |
+          npm ci
+          npm run build
+
+      - name: Upload built Web frontend
+        uses: actions/upload-artifact@v4
+        with:
+          name: xdesk-web-dist
+          path: server/internal/webui/dist
+          retention-days: 1
+
+  build:
+    needs: [prepare, build-web]
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
@@ -85,6 +129,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
 
       - uses: actions/setup-go@v5
         with:
@@ -92,6 +138,10 @@ jobs:
           cache-dependency-path: server/go.sum
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "client/src-tauri -> target"
 
       - name: Install Linux dependencies
         if: matrix.os == 'ubuntu-22.04'
@@ -103,14 +153,11 @@ jobs:
         shell: bash
         run: node -p '"DEFAULT_DESKTOP_URL=" + require("./config/release.json").defaultServerUrl' >> "$GITHUB_ENV"
 
-      - name: Build Web frontend
-        working-directory: web
-        env:
-          XDESK_BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
-          VITE_SERVER_URL: ${{ inputs.server_url || env.DEFAULT_DESKTOP_URL }}
-        run: |
-          npm ci
-          npm run build
+      - name: Download built Web frontend
+        uses: actions/download-artifact@v4
+        with:
+          name: xdesk-web-dist
+          path: server/internal/webui/dist
 
       - name: Generate Windows manifest, icon, and version resources (.syso)
         if: matrix.target == 'windows'
@@ -217,6 +264,11 @@ jobs:
           Expand-Archive -Path $zip -DestinationPath $ext -Force
           $ffmpegExe = Get-ChildItem -Path $ext -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
           if (-not $ffmpegExe) { throw "ffmpeg.exe not found in archive" }
+          $gfxCaptureHelp = & $ffmpegExe.FullName -hide_banner -h filter=gfxcapture | Out-String
+          if ($LASTEXITCODE -ne 0 -or $gfxCaptureHelp -notmatch '\bhmonitor\b' -or
+              $gfxCaptureHelp -notmatch '\bcapture_cursor\b' -or $gfxCaptureHelp -notmatch '\bmax_framerate\b') {
+            throw "Bundled FFmpeg must support capturing a monitor with the cursor disabled via gfxcapture."
+          }
           Copy-Item -Path $ffmpegExe.FullName -Destination "client/src-tauri/ffmpeg.exe" -Force
 
       - name: Write CI bundle config for sidecar resource
@@ -264,8 +316,11 @@ jobs:
                           h.update(chunk)
                   lines.append(f"{h.hexdigest()}  {os.path.basename(path)}")
           out = f"client/src-tauri/target/release/bundle/SHA256SUMS-{os.environ['TARGET_OS']}.txt"
+          if not lines:
+              raise SystemExit("No installers found for checksum generation")
           with open(out, "w", encoding="utf-8") as f:
-              f.write("\n".join(lines) + ("\n" if lines else ""))
+              f.write(f"# XDesk build: {os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}\n")
+              f.write("\n".join(lines) + "\n")
           print(f"Wrote {len(lines)} checksums to {out}")
           PY
 
@@ -286,18 +341,10 @@ jobs:
             client/src-tauri/target/release/bundle/dmg/*.dmg
             client/src-tauri/target/release/bundle/deb/*.deb
             client/src-tauri/target/release/bundle/appimage/*.AppImage
-            client/src-tauri/target/release/bundle/SHA256SUMS-*.txt
 
-      - name: Mark the published desktop build
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        env:
-          TARGET_OS: ${{ matrix.target }}
-        run: printf '%s\n' "$GITHUB_SHA" > "XDesk-build-$TARGET_OS-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.txt"
-
-      - name: Attach desktop build identifier
+      - name: Attach checksums and build identity after installers
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           fail_on_unmatched_files: true
-          files: XDesk-build-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}.txt
+          files: client/src-tauri/target/release/bundle/SHA256SUMS-${{ matrix.target }}.txt

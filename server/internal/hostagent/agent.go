@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -122,13 +123,16 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.registerDevice(ctx); err != nil {
 		return fmt.Errorf("register device: %w", err)
 	}
+	a.ice.startBackgroundRefresh(ctx, a.cfg.ServerURL, a.token)
 	log.Printf("[host] registered device id=%s name=%s (%s)", a.cfg.DeviceID, a.cfg.DeviceName, runtime.GOOS)
 
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := a.runWebSocketLoop(ctx); err != nil && ctx.Err() == nil {
+		if err := a.runWebSocketLoop(ctx); errors.Is(err, stream.ErrProtocolMismatch) {
+			return err
+		} else if err != nil && ctx.Err() == nil {
 			log.Printf("[host] ws disconnected: %v (reconnecting in 3s)", err)
 		}
 		select {

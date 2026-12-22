@@ -151,6 +151,10 @@ internal object StreamHudIcons {
         )
     }
 
+    val Eye by lazy {
+        outline("M2 12S5.6 5 12 5s10 7 10 7-3.6 7-10 7S2 12 2 12z", "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0")
+    }
+
     val X by lazy { outline("M18 6 6 18", "M6 6 18 18") }
 
     val ChevronDown by lazy { outline("m6 9 6 6 6-6") }

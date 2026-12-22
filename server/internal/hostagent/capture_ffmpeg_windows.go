@@ -62,7 +62,7 @@ func rotationDegreesForDisplayOrientation(orientation uint32) int {
 var (
 	errOutputChanged       = errors.New("display topology changed before encoder launch")
 	workingEncoders        sync.Map // capture source and codec preferences -> candidate that produced a frame
-	graphicsCaptureFilters sync.Map // FFmpeg path -> support for gfxcapture
+	graphicsCaptureFilters sync.Map // FFmpeg path -> graphicsCaptureOptions
 )
 
 func stableCaptureOutput(ctx context.Context) (winOutput, error) {
@@ -85,7 +85,7 @@ func runWindowsFFmpegHardware(ctx context.Context, track SampleWriter, fps, bitr
 	if err != nil {
 		return err
 	}
-	return runWindowsFFmpegOutput(ctx, track, fps, bitrateKbps, ffmpegPath, d, false)
+	return runWindowsFFmpegOutput(ctx, track, fps, bitrateKbps, ffmpegPath, d, "")
 }
 
 func windowsGraphicsCaptureDesktop() bool {
@@ -94,28 +94,45 @@ func windowsGraphicsCaptureDesktop() bool {
 }
 
 func tryWindowsVirtualCapture(ctx context.Context, track SampleWriter, fps, bitrateKbps int) {
-	if !windowsGraphicsCaptureDesktop() || windows.RtlGetVersion().BuildNumber < 19041 {
+	d, err := stableCaptureOutput(ctx)
+	if err != nil || !d.IsVirtual {
 		return
 	}
-	d, err := stableCaptureOutput(ctx)
-	if err != nil || !d.IsVirtual || d.monitor == 0 {
+	switch {
+	case !windowsGraphicsCaptureDesktop():
+		log.Printf("[capture] display=%d: gfxcapture skipped on secure desktop", d.ID)
+		return
+	case windows.RtlGetVersion().BuildNumber < 19041:
+		log.Printf("[capture] display=%d: gfxcapture requires Windows build 19041 or newer", d.ID)
+		return
+	case d.monitor == 0:
+		log.Printf("[capture] display=%d: gfxcapture skipped because DXGI did not report a monitor handle", d.ID)
 		return
 	}
 	path := findWindowsFFmpeg()
-	if path == "" || !supportsWindowsGraphicsCapture(ctx, path) {
-		log.Printf("[capture] display=%d: gfxcapture unavailable; DXGI may include a composited cursor", d.ID)
+	if path == "" {
+		log.Printf("[capture] display=%d: gfxcapture unavailable because ffmpeg.exe was not found", d.ID)
+		return
+	}
+	options, err := probeWindowsGraphicsCapture(ctx, path)
+	if err != nil || !options.supported {
+		if ctx.Err() == nil {
+			log.Printf("[capture] display=%d: gfxcapture unavailable in %q (required options present=%v, probe error=%v); DXGI may include a composited cursor",
+				d.ID, path, options.supported, err)
+		}
 		return
 	}
 	// DXGI can return a cursor already composited into the virtual output.
 	// Windows Graphics Capture applies the per-session cursor setting at source.
-	if err := runWindowsFFmpegOutput(ctx, track, fps, bitrateKbps, path, d, true); err != nil && ctx.Err() == nil {
+	grab := windowsGraphicsCaptureSource(d.monitor, fps, controls(ctx).remoteCursor, options.dupFrames)
+	if err := runWindowsFFmpegOutput(ctx, track, fps, bitrateKbps, path, d, grab); err != nil && ctx.Err() == nil {
 		log.Printf("[capture] display=%d: gfxcapture stopped, falling back to DXGI: %v", d.ID, err)
 	}
 }
 
-func supportsWindowsGraphicsCapture(ctx context.Context, path string) bool {
-	if supported, ok := graphicsCaptureFilters.Load(path); ok {
-		return supported.(bool)
+func probeWindowsGraphicsCapture(ctx context.Context, path string) (graphicsCaptureOptions, error) {
+	if cached, ok := graphicsCaptureFilters.Load(path); ok {
+		return cached.(graphicsCaptureOptions), nil
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -123,15 +140,14 @@ func supportsWindowsGraphicsCapture(ctx context.Context, path string) bool {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return false
+		return graphicsCaptureOptions{}, err
 	}
-	help := string(out)
-	supported := strings.Contains(help, "capture_cursor") && strings.Contains(help, "hmonitor") && strings.Contains(help, "dup_frames")
-	graphicsCaptureFilters.Store(path, supported)
-	return supported
+	options := parseGraphicsCaptureOptions(string(out))
+	graphicsCaptureFilters.Store(path, options)
+	return options, nil
 }
 
-func runWindowsFFmpegOutput(ctx context.Context, track SampleWriter, fps, bitrateKbps int, ffmpegPath string, d winOutput, graphicsCapture bool) error {
+func runWindowsFFmpegOutput(ctx context.Context, track SampleWriter, fps, bitrateKbps int, ffmpegPath string, d winOutput, graphicsSource string) error {
 	preferHEVC := false
 	if cw, ok := track.(CodecAwareSampleWriter); ok && cw.PreferHEVC() {
 		preferHEVC = true
@@ -139,8 +155,8 @@ func runWindowsFFmpegOutput(ctx context.Context, track SampleWriter, fps, bitrat
 	preferAV1, _ := ctx.Value(preferAV1Key{}).(bool)
 
 	var lastErr error
-	log.Printf("[capture] display=%d adapter=%d output=%d desktop=(%d,%d) size=%dx%d rotation=%d", d.ID, d.adapter, d.index, d.left, d.top, d.Width, d.Height, d.rotation)
 	ctrl := controls(ctx)
+	graphicsCapture := graphicsSource != ""
 	source := "ddagrab"
 	rotation := d.rotation
 	var candidates []ffmpegHWCandidate
@@ -148,11 +164,12 @@ func runWindowsFFmpegOutput(ctx context.Context, track SampleWriter, fps, bitrat
 		source = "gfxcapture"
 		// Windows Graphics Capture already returns the monitor's oriented image.
 		rotation = 0
-		grab := windowsGraphicsCaptureSource(d.monitor, fps, ctrl.remoteCursor)
-		candidates = windowsCaptureCandidates(fps, bitrateKbps, preferHEVC, preferAV1, ctrl.chroma444, d.adapter, grab)
+		candidates = windowsCaptureCandidates(fps, bitrateKbps, preferHEVC, preferAV1, ctrl.chroma444, d.adapter, graphicsSource)
 	} else {
 		candidates = windowsDXGICandidates(fps, bitrateKbps, preferHEVC, preferAV1, ctrl.remoteCursor, ctrl.chroma444, d.adapter, d.index)
 	}
+	log.Printf("[capture] display=%d adapter=%d output=%d desktop=(%d,%d) size=%dx%d rotation=%d source=%s remote_cursor=%v",
+		d.ID, d.adapter, d.index, d.left, d.top, d.Width, d.Height, d.rotation, source, ctrl.remoteCursor)
 	cacheKey := fmt.Sprintf("%s,hevc=%v,av1=%v,c444=%v", source, preferHEVC, preferAV1, ctrl.chroma444)
 	cached, _ := workingEncoders.Load(cacheKey)
 	last, _ := cached.(string)
@@ -244,6 +261,9 @@ func runWindowsFFmpegCandidate(
 	timeout := time.AfterFunc(3*time.Second, cancel)
 	data, err := readVideoPacket(stats, stdout)
 	if !timeout.Stop() {
+		if err != nil {
+			return fmt.Errorf("GPU encoder startup timed out: %w", err)
+		}
 		return errors.New("GPU encoder startup timed out")
 	}
 	if err != nil {

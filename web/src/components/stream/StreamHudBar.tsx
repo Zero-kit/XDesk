@@ -3,36 +3,26 @@ import { tr } from "../../i18n/index.ts";
 import { useMenuPlacement } from "../../hooks/useMenuPlacement";
 import { useEffect, useRef, useState } from "react";
 import {
-  Activity,
-  Camera,
   ChevronDown,
   ChevronUp,
-  ClipboardCheck,
-  ClipboardType,
   EyeOff,
-  FolderOpen,
-  Terminal,
   Keyboard,
   Maximize2,
   Mic,
   MicOff,
   Monitor,
-  Smartphone,
   PhoneOff,
   Plus,
   PanelTopOpen,
-  Power,
   RefreshCw,
-  ShieldOff,
-  Upload,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
 import { isApplePlatform, primaryShortcut, ClientMode } from "../../lib/platform";
-import { ControllerPreferences, QUALITY_OPTIONS, SmartMouseMode } from "../../lib/prefs";
-import { MAX_TRANSFER_FILE_MB } from "../../lib/product";
+import { ControllerPreferences, SmartMouseMode } from "../../lib/prefs";
 import { ConfirmDialog, SegmentedControl, WindowControls } from "../ui";
+import { StreamHudExpandedPanel } from "./StreamHudExpandedPanel";
 import { DisplaysMenu, PowerMenu, ShortcutsMenu } from "./StreamHudMenus";
 import { displayDockMime, displayLabel, displayTip, type DisplayMode, type RemoteDisplay } from "../../lib/displayWindows";
 
@@ -41,6 +31,8 @@ interface StreamHudBarProps {
   deviceName: string;
   deviceOs?: string;
   viewOnly?: boolean;
+  fixedViewOnly?: boolean;
+  onToggleViewOnly?: () => void;
   connState: "connecting" | "connected" | "error";
   hudCollapsed: boolean;
   onHudCollapsedChange: (v: boolean) => void;
@@ -114,6 +106,8 @@ export function StreamHudBar({
   deviceName,
   deviceOs,
   viewOnly = false,
+  fixedViewOnly = false,
+  onToggleViewOnly,
   connState,
   hudCollapsed,
   onHudCollapsedChange,
@@ -185,11 +179,12 @@ export function StreamHudBar({
   const [idle, setIdle] = useState(false);
   useEffect(() => {
     setOpenMenu(null);
+    if (viewOnly) setRemoveDisplay(null);
     setHelp(false);
     setIdle(false);
     const timer = setTimeout(() => setIdle(true), 4500);
     return () => clearTimeout(timer);
-  }, [hudCollapsed, hudExpanded]);
+  }, [hudCollapsed, hudExpanded, viewOnly]);
   const shortcutsOpen = openMenu === "shortcuts";
   const shortcutsBtnRef = useRef<HTMLButtonElement | null>(null);
   const shortcutsMenuRef = useRef<HTMLDivElement | null>(null);
@@ -269,7 +264,7 @@ export function StreamHudBar({
       if (event.type === "keydown" && !event.repeat) {
         const el = event.target;
         const editable = el instanceof HTMLElement && (el.isContentEditable || el.matches("input, textarea, select"));
-        switchingKey.current = !editable && !viewOnly && connState === "connected" && visibleDisplays.length > 1 &&
+        switchingKey.current = !editable && !fixedViewOnly && connState === "connected" && visibleDisplays.length > 1 &&
           event.ctrlKey && event.altKey && !event.getModifierState("AltGraph");
         if (switchingKey.current) {
           const i = visibleDisplays.findIndex(d => d.id === selectedDisplay);
@@ -287,7 +282,7 @@ export function StreamHudBar({
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("keyup", onKey, true);
     };
-  }, [displays, hiddenDisplayIds, selectedDisplay, connState, viewOnly, onSelectDisplay]);
+  }, [displays, hiddenDisplayIds, selectedDisplay, connState, fixedViewOnly, onSelectDisplay]);
   const canExtend = onExtendDisplay && /^(win32|windows)/i.test(deviceOs ?? "") && displays.length > 0 && displays.filter(d => d.managed).length < 4;
   const hiddenCount = displays.length - visibleDisplays.length;
   const displayMenuHint = hiddenCount ? `${tr("displayMenuHint")} · ${tr("displayHiddenCount", hiddenCount)}` : tr("displayMenuHint");
@@ -307,7 +302,7 @@ export function StreamHudBar({
       onTouchEnd={(e) => e.stopPropagation()}
       onMouseMove={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className={`stream-controls relative z-20 px-4 flex flex-col items-center gap-2 pointer-events-none ${hudCollapsed ? "pt-1.5" : "pt-3"}`}
+      className={`dark stream-controls relative z-20 px-4 flex flex-col items-center gap-2 pointer-events-none ${hudCollapsed ? "pt-1.5" : "pt-3"}`}
     >
       {hudCollapsed ? (
         <div
@@ -337,7 +332,7 @@ export function StreamHudBar({
             }}
             onMouseDown={(e) => e.stopPropagation()}
             onMouseUp={(e) => e.stopPropagation()}
-            className={`${idle ? "-translate-y-3/4" : "translate-y-0"} h-5 px-4 rounded-full bg-light-surface/75 dark:bg-dark-surface/75 group-hover:bg-light-surface/95 dark:group-hover:bg-dark-surface/95 backdrop-blur-md border border-light-border/70 dark:border-dark-border/70 text-light-muted-text dark:text-dark-muted-text group-hover:text-light-on-surface dark:group-hover:text-dark-on-surface flex items-center gap-1 transition-all duration-150 opacity-90 group-hover:translate-y-0 focus-visible:translate-y-0 shadow-sm`}
+            className={`${idle ? "-translate-y-3/4" : "translate-y-0"} h-5 px-4 rounded-full bg-hud-surface/80 group-hover:bg-hud-surface/95 backdrop-blur-md border border-hud-border/80 text-hud-muted group-hover:text-hud-text flex items-center gap-1 transition-all duration-150 opacity-90 group-hover:translate-y-0 focus-visible:translate-y-0 shadow-sm`}
           >
             <ChevronDown className="w-3.5 h-3.5" />
             <span className="text-[11px] font-medium">XDesk</span>
@@ -348,7 +343,7 @@ export function StreamHudBar({
         <div data-stream-toolbar
           onMouseMove={(e) => e.stopPropagation()}
           onWheel={(e) => e.stopPropagation()}
-          className={`${hudExpanded ? "hud-panel w-[1120px]" : ""} pointer-events-auto cursor-default bg-light-surface dark:bg-dark-surface max-w-full max-h-[75vh] overflow-auto border border-light-border dark:border-dark-border rounded-lg px-4 py-2 shadow-md flex flex-col gap-2 animate-panel-enter`}
+          className={`${hudExpanded ? "hud-panel w-[1120px]" : ""} pointer-events-auto cursor-default bg-hud-surface/90 backdrop-blur-md max-w-full max-h-[75vh] overflow-auto border border-hud-border text-hud-text rounded-lg px-4 py-2 shadow-md flex flex-col gap-2 animate-panel-enter`}
           onClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
           onMouseUp={(e) => e.stopPropagation()}
@@ -366,10 +361,14 @@ export function StreamHudBar({
               </span>
             </div>
 
-            {viewOnly ? (
-              <span className="px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] font-medium text-light-muted-text dark:text-dark-muted-text">
-                {tr("viewOnly")}
-              </span>
+            {onToggleViewOnly && (
+              <button type="button" aria-pressed={viewOnly} onClick={onToggleViewOnly}
+                className="rounded-sm border border-light-border px-2 py-1 text-xs hover:bg-light-surface-subtle dark:border-dark-border dark:hover:bg-dark-surface-subtle">
+                {viewOnly ? `${tr("viewOnly")} · ${tr("resumeControl")}` : tr("viewOnly")}
+              </button>
+            )}
+            {fixedViewOnly ? (
+              <span className="px-2 py-0.5 rounded-full text-[11px]">{tr("viewOnly")}</span>
             ) : (
               <>
                 {onReturnDisplay && (
@@ -476,6 +475,7 @@ export function StreamHudBar({
                   </div>
                 )}
 
+                {!viewOnly && (
                 <button
                   ref={shortcutsBtnRef}
                   type="button"
@@ -494,6 +494,7 @@ export function StreamHudBar({
                     className={`w-3 h-3 opacity-70 transition-transform ${shortcutsOpen ? "rotate-180" : ""}`}
                   />
                 </button>
+                )}
               </>
             )}
 
@@ -616,274 +617,48 @@ export function StreamHudBar({
           {help && (
             <div className="rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle px-3 py-1.5 text-[11px] text-light-muted-text dark:text-dark-muted-text">
               {tr("streamShortcuts", hudShortcut("H"), hudShortcut("I"), hudShortcut("O"))}
-              {!viewOnly && displays.length > 1 && <> · {isApplePlatform() ? "⌃⌥D" : "Ctrl+Alt+D"} {tr("nextDisplay")}</>}
-              {navigator.maxTouchPoints > 0 && <> · {tr("touchKeysShortcut")}</>}
+              {!fixedViewOnly && displays.length > 1 && <> · {isApplePlatform() ? "⌃⌥D" : "Ctrl+Alt+D"} {tr("nextDisplay")}</>}
+              {onToggleViewOnly && <> · {isApplePlatform() ? "⌃⌥V" : "Ctrl+Alt+V"} {tr("viewOnly")}</>}
+              {!viewOnly && navigator.maxTouchPoints > 0 && <> · {tr("touchKeysShortcut")}</>}
             </div>
           )}
           {hudExpanded && (
-            <div className="flex flex-col gap-2 pt-2 border-t border-light-border dark:border-dark-border text-[12px] text-light-muted-text dark:text-dark-muted-text animate-panel-enter">
-              <div className="hud-tools">
-                <div role="group" aria-label={tr("quickTools")}>
-                  <small>{tr("quickTools")}</small>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSyncClipboard();
-                      setHudExpanded(false);
-                    }}
-                    disabled={clipMode === "off"}
-                    data-tip={clipMode === "off" ? tr("clipboardSyncIsOff") : tr("sendLocalTextToRemoteDevice")}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
-                      clipMode === "off"
-                        ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                        : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
-                    }`}
-                  >
-                    <ClipboardCheck className="w-3.5 h-3.5" />
-                    <span>{tr("clipboard")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onTypeClipboard();
-                      setHudExpanded(false);
-                    }}
-                    data-tip={tr("typeClipboardHelp")}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
-                  >
-                    <ClipboardType className="w-3.5 h-3.5" />
-                    <span>{tr("typeText")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onCaptureScreenshot();
-                      setHudExpanded(false);
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>{tr("screenshot")}</span>
-                  </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    className="hidden"
-                    onChange={(e) => {
-                      if (e.target.files && e.target.files.length > 0) {
-                        onSendFiles(e.target.files);
-                        setHudExpanded(false);
-                        e.target.value = "";
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    disabled={connState !== "connected"}
-                    data-tip={tr("sendFilesHint", MAX_TRANSFER_FILE_MB)}
-                    onClick={() => fileInputRef.current?.click()}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
-                      connState !== "connected"
-                        ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                        : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
-                    }`}
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>{tr("sendFiles")}</span>
-                  </button>
-                  {(["files", "terminal"] as const).map((tool) => (
-                    <button
-                      key={tool}
-                      type="button"
-                      disabled={connState !== "connected"}
-                      data-tip={tool === "files" ? tr("fileBrowserHint", MAX_TRANSFER_FILE_MB) : undefined}
-                      onClick={() => {
-                        onOpenTool(tool);
-                        setHudExpanded(false);
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed enabled:hover:bg-light-surface-subtle dark:enabled:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
-                    >
-                      {tool === "files" ? <FolderOpen className="size-3.5" /> : <Terminal className="size-3.5" />}
-                      <span>{tr(tool === "files" ? "fileManager" : "remoteTerminal")}</span>
-                    </button>
-                  ))}
-                </div>
-                <div role="group" aria-label={tr("displayLabel")}>
-                  <small>{tr("displayLabel")}</small>
-                  <button
-                    type="button"
-                    disabled={connState !== "connected"}
-                    data-tip={tr("refreshVideoHint")}
-                    onClick={() => {
-                      onRefreshStream();
-                      setHudExpanded(false);
-                    }}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
-                      connState !== "connected"
-                        ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                        : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
-                    }`}
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>{tr("refreshVideo")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-tip={showMetrics ? tr("hideMetricsHint") : tr("showMetricsHint")} data-tip-kbd={hudShortcut("I")}
-                    onClick={onToggleMetrics}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
-                      showMetrics
-                        ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                        : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
-                    }`}
-                  >
-                    <Activity className="w-3.5 h-3.5" />
-                    <span>{tr("performance")}</span>
-                  </button>
-                  {(navigator.maxTouchPoints > 0 || touchBarOpen) && (
-                    <button
-                      type="button"
-                      data-tip={touchBarOpen ? tr("hideTouchShortcuts") : tr("showVirtualKeysHint")}
-                      onClick={onToggleTouchBar}
-                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
-                        touchBarOpen
-                          ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                          : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
-                      }`}
-                    >
-                      <Smartphone className="w-3.5 h-3.5" />
-                      <span>{tr("virtualKeys")}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    data-tip={tr("chromaHelp")}
-                    onClick={onToggleChroma444}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
-                      chroma444
-                        ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                        : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
-                    }`}
-                  >
-                    <span>{tr("label444Text")}</span>
-                  </button>
-                </div>
-                <div role="group" aria-label={tr("powerControls")}>
-                  <small>{tr("powerControls")}</small>
-                  <button
-                    type="button"
-                    disabled={connState !== "connected"}
-                    data-tip={tr("privacyModeHelp")}
-                    onClick={onTogglePrivacyBlackout}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
-                      privacyBlackout
-                        ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                        : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
-                    }`}
-                  >
-                    <ShieldOff className="w-3.5 h-3.5" />
-                    <span>{tr("blankScreen")}</span>
-                  </button>
-                  <button
-                    ref={powerBtnRef}
-                    type="button"
-                    disabled={connState !== "connected"}
-                    aria-expanded={powerOpen}
-                    aria-haspopup="menu"
-                    data-tip={tr("powerHelp")}
-                    onClick={() => {
-                      setOpenMenu(powerOpen ? null : "power");
-                    }}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
-                      connState !== "connected"
-                        ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
-                        : powerOpen
-                          ? "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
-                          : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
-                    }`}
-                  >
-                    <Power className="w-3.5 h-3.5" />
-                    <span>{tr("power")}</span>
-                    <ChevronDown
-                      className={`w-3 h-3 opacity-70 transition-transform ${powerOpen ? "rotate-180" : ""}`}
-                    />
-                  </button>
-                </div>
-              </div>
-              <div className="hud-options pt-2 border-t border-light-border/60 dark:border-dark-border/60">
-                <div className="flex items-center gap-2">
-                  {tr("connectLabel")}
-                  <SegmentedControl
-                    ariaLabel={tr("connectionMode")}
-                    value={transportModePref}
-                    onChange={onTransportPrefChange}
-                    options={[
-                      { value: "auto", label: tr("autoLabel") },
-                      { value: "turn", label: "TURN" },
-                      { value: "ws-relay", label: tr("wsRelay") },
-                    ]}
-                  />
-                </div>
-                <div className="flex items-center gap-2">
-                  {tr("mouse")}
-                  <SegmentedControl
-                    ariaLabel={tr("smartMouse")}
-                    value={smartMouse}
-                    onChange={onSmartMouseChange}
-                    options={[
-                      { value: "auto", label: tr("autoLabel") },
-                      { value: "relative", label: tr("relative") },
-                      { value: "absolute", label: tr("absolute") },
-                    ]}
-                  />
-                </div>
-                {onCursorModeChange && (
-                  <div className="flex items-center gap-2">
-                    {tr("cursorMode")}
-                    <SegmentedControl
-                      ariaLabel={tr("cursorMode")}
-                      value={hiddenCursor ? "hidden" : remoteCursorMode ? "remote" : "local"}
-                      onChange={onCursorModeChange}
-                      options={[
-                        { value: "local", label: tr("cursorLocal") },
-                        { value: "remote", label: tr("cursorRemote"), tip: tr("remoteCursorHelp") },
-                        { value: "hidden", label: tr("cursorHidden"), tip: tr("hideStreamCursorHelp") },
-                      ]}
-                    />
-                  </div>
-                )}
-                <div className="flex items-center gap-2">
-                  <span>{tr("quality")}{applied && <small>{applied.bitrate / 1000} Mbps</small>}</span>
-                  <SegmentedControl
-                    ariaLabel={tr("qualityPreset")}
-                    value={applied?.quality ?? null}
-                    onChange={onQualityChange}
-                    options={QUALITY_OPTIONS}
-                  />
-                </div>
-                <div className="flex items-center gap-2">
-                  <span>
-                    {tr("frameRate")}<small>{applied ? tr("limit", applied.fps) : tr("pending")}</small>
-                  </span>
-                  <SegmentedControl
-                    ariaLabel={tr("frameRateLimit")}
-                    value={applied?.fps === 60 || applied?.fps === 120 || applied?.fps === 144 ? applied.fps : null}
-                    onChange={onFpsCapChange}
-                    options={(mode === "desktop" ? ([60, 120, 144] as const) : ([60, 120] as const))
-                      .filter(
-                        (value) =>
-                          value === 60 || !activeDisplay?.refresh_rate || value <= activeDisplay.refresh_rate + 5,
-                      )
-                      .map((value) => ({
-                        value,
-                        label: String(value),
-                        mono: true,
-                      }))}
-                  />
-                </div>
-              </div>
-            </div>
+            <StreamHudExpandedPanel
+              mode={mode}
+              viewOnly={viewOnly}
+              connState={connState}
+              clipMode={clipMode}
+              showMetrics={showMetrics}
+              touchBarOpen={touchBarOpen}
+              chroma444={chroma444}
+              privacyBlackout={privacyBlackout}
+              powerOpen={powerOpen}
+              powerBtnRef={powerBtnRef}
+              fileInputRef={fileInputRef}
+              transportModePref={transportModePref}
+              smartMouse={smartMouse}
+              remoteCursorMode={remoteCursorMode}
+              hiddenCursor={Boolean(hiddenCursor)}
+              activeDisplay={activeDisplay}
+              applied={applied}
+              onCloseExpanded={() => setHudExpanded(false)}
+              onSyncClipboard={onSyncClipboard}
+              onTypeClipboard={onTypeClipboard}
+              onCaptureScreenshot={onCaptureScreenshot}
+              onSendFiles={onSendFiles}
+              onOpenTool={onOpenTool}
+              onRefreshStream={onRefreshStream}
+              onToggleMetrics={onToggleMetrics}
+              onToggleTouchBar={onToggleTouchBar}
+              onToggleChroma444={onToggleChroma444}
+              onTogglePrivacyBlackout={onTogglePrivacyBlackout}
+              onTogglePowerMenu={() => setOpenMenu(powerOpen ? null : "power")}
+              onTransportPrefChange={onTransportPrefChange}
+              onSmartMouseChange={onSmartMouseChange}
+              onCursorModeChange={onCursorModeChange}
+              onQualityChange={onQualityChange}
+              onFpsCapChange={onFpsCapChange}
+            />
           )}
         </div>
       )}

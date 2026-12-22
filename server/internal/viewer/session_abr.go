@@ -56,6 +56,7 @@ func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling boo
 		"bitrate_kbps":  bitrate,
 		"audio_enabled": s.audio.on(),
 		"abr_enabled":   s.cfg.ABREnabled,
+		"remote_cursor": s.remoteCursor.Load() || s.ViewOnly(),
 		"chroma_444":    s.chroma444.Load(),
 		"codec":         codec,
 	})

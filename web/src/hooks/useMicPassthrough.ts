@@ -2,6 +2,7 @@ import { tr } from "../i18n/index.ts";
 import { useEffect, useRef, useState } from "react";
 
 interface UseMicPassthroughOptions {
+  enabled?: boolean;
   connState: "connecting" | "connected" | "error";
   sendCtrl: (jsonText: string) => boolean;
   showToast: (msg: string, durationMs?: number) => void;
@@ -18,13 +19,16 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
-export function useMicPassthrough({ connState, sendCtrl, showToast }: UseMicPassthroughOptions) {
+export function useMicPassthrough({ connState, sendCtrl, showToast, enabled = true }: UseMicPassthroughOptions) {
   const [micOn, setMicOn] = useState(false);
   const streamRef = useRef<MediaStream | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
   const procRef = useRef<ScriptProcessorNode | null>(null);
   const srcRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const activeRef = useRef(false);
+  const allowedRef = useRef(false);
+  const pendingRequest = useRef<symbol | null>(null);
+  allowedRef.current = enabled && connState === "connected";
 
   const stopMic = (notifyHost = true) => {
     activeRef.current = false;
@@ -53,13 +57,17 @@ export function useMicPassthrough({ connState, sendCtrl, showToast }: UseMicPass
   };
 
   useEffect(() => {
-    if (connState !== "connected" && activeRef.current) {
-      stopMic(false);
+    if (!allowedRef.current) {
+      pendingRequest.current = null;
+      if (activeRef.current) stopMic(connState === "connected");
     }
-  }, [connState]);
+  }, [connState, enabled]);
 
   useEffect(() => {
+    allowedRef.current = enabled && connState === "connected";
     return () => {
+      allowedRef.current = false;
+      pendingRequest.current = null;
       if (activeRef.current) {
         stopMic(true);
       }
@@ -72,11 +80,13 @@ export function useMicPassthrough({ connState, sendCtrl, showToast }: UseMicPass
       showToast(tr("microphoneForwardingOff"));
       return;
     }
-    if (connState !== "connected") return;
+    if (!allowedRef.current || pendingRequest.current) return;
     if (!navigator.mediaDevices?.getUserMedia) {
       showToast(tr("microphoneUnavailable"), 3500);
       return;
     }
+    const request = Symbol();
+    pendingRequest.current = request;
     try {
       const media = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -87,8 +97,14 @@ export function useMicPassthrough({ connState, sendCtrl, showToast }: UseMicPass
         },
         video: false,
       });
+      if (!allowedRef.current || pendingRequest.current !== request) {
+        for (const track of media.getTracks()) track.stop();
+        return;
+      }
+      streamRef.current = media;
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const audioCtx = new AudioCtx();
+      ctxRef.current = audioCtx;
       const source = audioCtx.createMediaStreamSource(media);
       const processor = audioCtx.createScriptProcessor(2048, 1, 1);
 
@@ -132,16 +148,18 @@ export function useMicPassthrough({ connState, sendCtrl, showToast }: UseMicPass
       processor.connect(silentGain);
       silentGain.connect(audioCtx.destination);
 
-      streamRef.current = media;
-      ctxRef.current = audioCtx;
       srcRef.current = source;
       procRef.current = processor;
       activeRef.current = true;
       setMicOn(true);
       showToast(tr("microphoneForwardingOn"), 3500);
     } catch {
-      stopMic(false);
-      showToast(tr("microphoneDenied"), 3500);
+      if (pendingRequest.current === request) {
+        stopMic(false);
+        showToast(tr("microphoneDenied"), 3500);
+      }
+    } finally {
+      if (pendingRequest.current === request) pendingRequest.current = null;
     }
   };
 

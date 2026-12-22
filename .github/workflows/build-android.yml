@@ -8,6 +8,8 @@ on:
         required: false
         default: ""
   push:
+    branches:
+      - "codex/v*-test"
     tags:
       - "v*"
 
@@ -68,7 +70,7 @@ jobs:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
         run: |
           mkdir -p ../mobile/android/app/libs
-          go get golang.org/x/mobile/bind
+          go get -tool golang.org/x/mobile/cmd/gobind
           gomobile bind \
             -target=android/arm64,android/amd64 \
             -androidapi=26 \
@@ -92,8 +94,8 @@ jobs:
             echo "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/xdesk-release.jks"
             echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "path=${RUNNER_TEMP}/xdesk-release.jks" >> "$GITHUB_OUTPUT"
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "::error::ANDROID_KEYSTORE_BASE64 is required to publish an Android release APK."
+          elif [[ "$GITHUB_REF" == refs/tags/v* || "$GITHUB_REF" == refs/heads/codex/v*-test ]]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is required for release verification and publication."
             exit 1
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
@@ -117,7 +119,7 @@ jobs:
 
       - name: Rename APK artifact
         run: |
-          VERSION="${GITHUB_REF_NAME:-dev}"
+          VERSION="v$(python3 -c 'import json; print(json.load(open("config/release.json"))["version"])')"
           if [ "${{ steps.keystore.outputs.signed }}" = "true" ]; then
             cp mobile/android/app/build/outputs/apk/release/app-release.apk "XDesk-android-${VERSION}.apk"
           else

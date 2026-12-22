@@ -341,5 +341,12 @@
     <string name="stream_shortcut_keys">Shortcut keys</string>
     <string name="stream_display_tools">Display and tools</string>
     <string name="stream_display_count">Displays · %1$d</string>
-    <string name="stream_available_modes">Available modes</string>
+    <string name="stream_try_unlisted_modes">Try other common modes</string>
+    <string name="stream_unlisted_modes_hint">The driver did not list these modes for this display. Windows may reject the change.</string>
+    <string name="stream_view_only">View only</string>
+    <string name="stream_control_mode">Control mode</string>
+    <string name="stream_connection_mode">Connection mode</string>
+    <string name="stream_resume_control">View only · Resume control</string>
+    <string name="update_building">v%1$s is still building, try again shortly</string>
+    <string name="update_checksum_mismatch">Downloaded APK checksum mismatch</string>
 </resources>

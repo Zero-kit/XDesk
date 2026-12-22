@@ -10,12 +10,19 @@ server/xdesk-host
 server/xdesk-host.exe
 server/xdesk-viewer
 server/xdesk-viewer.exe
+server/xdesk-gpu-check
+server/xdesk-gpu-check.exe
+dist-server/
+release-notes.md
+XDesk-android-*.apk
+XDesk-android-build-*.txt
 .env
 *.log
 .DS_Store
 
 # Frontend dependencies & embedded build output (rebuilt in CI / Dockerfile)
 web/node_modules/
+web/dist/
 *.tsbuildinfo
 server/internal/webui/dist/*
 !server/internal/webui/dist/.gitkeep
@@ -33,5 +40,8 @@ client/src-tauri/tauri.ci.conf.json
 
 # Android local build outputs & gomobile generated libs
 mobile/android/.gradle/
+mobile/android/.kotlin/
+mobile/android/local.properties
+mobile/android/build/
 mobile/android/app/build/
 mobile/android/app/libs/

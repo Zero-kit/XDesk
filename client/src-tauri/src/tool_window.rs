@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use tauri::Manager;
 
-use crate::viewer_window::{activate, focus_native_viewer, running_viewer_pid};
+use crate::viewer_window::{activate, focus_native_viewer, matches_viewer_pid, running_viewer_pid};
 
 #[derive(Default)]
 pub(crate) struct ToolOpeners(Mutex<HashMap<String, ToolOpener>>);
@@ -66,7 +66,7 @@ fn focus_opener(app: &tauri::AppHandle, opener: ToolOpener) {
         }
         ToolOpener::NativeViewer { device_id, pid } => {
             // A viewer reopened for this device is a different window.
-            if running_viewer_pid(app, &device_id) == Some(pid) {
+            if matches_viewer_pid(app, &device_id, pid) {
                 focus_native_viewer(pid);
             }
         }
@@ -141,9 +141,10 @@ pub(crate) fn open_native_tool(
     device_id: String,
     device_name: String,
     tool_mode: ToolMode,
+    origin_pid: Option<u32>,
 ) -> Result<bool, String> {
     let opener = if cfg!(any(target_os = "macos", windows)) {
-        running_viewer_pid(app, &device_id).map(|pid| ToolOpener::NativeViewer {
+        origin_pid.filter(|&pid| matches_viewer_pid(app, &device_id, pid)).or_else(|| running_viewer_pid(app, &device_id)).map(|pid| ToolOpener::NativeViewer {
             device_id: device_id.clone(),
             pid,
         })

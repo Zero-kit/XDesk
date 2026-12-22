@@ -326,8 +326,11 @@ export function adminDeleteUser(id: string): Promise<{ ok: boolean }> {
   return request(`/api/admin/users/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
+export const PROTOCOL_VERSION = 1;
+
 export interface SignalingEnvelope {
   type: string;
+  protocol_version?: number;
   from?: string;
   to?: string;
   session_id?: string;

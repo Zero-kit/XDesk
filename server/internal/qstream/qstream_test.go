@@ -7,8 +7,51 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/stun/v3"
 	"github.com/quic-go/quic-go"
 )
+
+func TestDiscoverSTUNEndpointUsesAndClearsDeadline(t *testing.T) {
+	listen := func() *net.UDPConn {
+		t.Helper()
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn
+	}
+	client, silent := listen(), listen()
+	if got := discoverSTUNEndpoint(client, []string{silent.LocalAddr().String()}, time.Now().Add(30*time.Millisecond)); got != "" {
+		t.Fatalf("unexpected mapping from silent server: %s", got)
+	}
+
+	// A subsequent write on the same socket must work after the probe times out.
+	if _, err := client.WriteToUDP([]byte("ready"), silent.LocalAddr().(*net.UDPAddr)); err != nil {
+		t.Fatalf("probe left an expired write deadline: %v", err)
+	}
+
+	responder := listen()
+	_ = responder.SetReadDeadline(time.Now().Add(2 * time.Second))
+	go func() {
+		buf := make([]byte, 1500)
+		n, from, err := responder.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		request := &stun.Message{Raw: buf[:n]}
+		if request.Decode() != nil {
+			return
+		}
+		reply := stun.MustBuild(stun.NewTransactionIDSetter(request.TransactionID), stun.BindingSuccess,
+			&stun.XORMappedAddress{IP: from.IP, Port: from.Port})
+		_, _ = responder.WriteToUDP(reply.Raw, from)
+	}()
+	addresses := []string{silent.LocalAddr().String(), responder.LocalAddr().String()}
+	if got, want := discoverSTUNEndpoint(client, addresses, time.Now().Add(time.Second)), client.LocalAddr().String(); got != want {
+		t.Fatalf("STUN mapping = %q, want %q", got, want)
+	}
+}
 
 func TestQUICHostViewerRoundTrip(t *testing.T) {
 	cert, certHash, err := GeneratePinnedCert()

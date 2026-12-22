@@ -32,6 +32,16 @@ var (
 	linuxUISess *Session
 )
 
+//export xdeskLinuxSetViewOnly
+func xdeskLinuxSetViewOnly(on C.int) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		s.SetViewOnly(on != 0)
+	}
+}
+
 //export xdeskLinuxOnMouseMove
 func xdeskLinuxOnMouseMove(nx, ny C.double) {
 	linuxUIMu.RLock()
@@ -432,9 +442,15 @@ func RunNativeUI(title string, s *Session) {
 		tools = C.CString(Localized("Ctrl+Alt+4 文件 · Ctrl+Alt+5 终端 · Ctrl+Alt+6 多屏与应用", "Ctrl+Alt+4 Files · Ctrl+Alt+5 Terminal · Ctrl+Alt+6 Displays & apps"))
 		defer C.free(unsafe.Pointer(tools))
 	}
-	controls := C.CString(Localized("Ctrl+Alt+1/2/3 画质 · Ctrl+Alt+D 切屏 · Ctrl+Alt+M 管理显示器 · Ctrl+Shift+I 性能", "Ctrl+Alt+1/2/3 Quality · Ctrl+Alt+D Display · Ctrl+Alt+M Manage displays · Ctrl+Shift+I Stats"))
+	controls := C.CString(Localized("Ctrl+Alt+1/2/3 画质 · Ctrl+Alt+D 切屏 · Ctrl+Alt+M 管理显示器 · Ctrl+Alt+V 仅观看 · Ctrl+Shift+I 性能", "Ctrl+Alt+1/2/3 Quality · Ctrl+Alt+D Display · Ctrl+Alt+M Manage displays · Ctrl+Alt+V View only · Ctrl+Shift+I Stats"))
 	defer C.free(unsafe.Pointer(controls))
-	C.xdesk_linux_run(cTitle, clip, audio, cMode, tools, controls)
+	viewOnly := C.int(0)
+	if s.ViewOnly() {
+		viewOnly = 1
+	}
+	viewLabel := C.CString(Localized("仅观看", "View only"))
+	defer C.free(unsafe.Pointer(viewLabel))
+	C.xdesk_linux_run(cTitle, clip, audio, cMode, tools, controls, viewOnly, viewLabel)
 }
 
 //export xdeskLinuxSaveWindowState

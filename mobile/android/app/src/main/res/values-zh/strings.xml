@@ -335,4 +335,11 @@
     <string name="stream_host_defaults">使用被控端默认设置</string>
     <string name="stream_more_modes">更多驱动模式</string>
     <string name="display_command_failed">无法发送显示器操作请求</string>
+    <string name="stream_tile_paste">粘贴</string>
+    <string name="stream_tile_virtual_mouse">虚拟鼠</string>
+    <string name="stream_display_gesture_hint">轻点切屏 · 长按或点 ⋯ 管理虚拟屏</string>
+    <string name="stream_shortcut_keys">快捷组合键</string>
+    <string name="stream_display_tools">显示与工具</string>
+    <string name="stream_display_count">%1$d 块屏幕</string>
+    <string name="stream_available_modes">可用分辨率与刷新率</string>
 </resources>

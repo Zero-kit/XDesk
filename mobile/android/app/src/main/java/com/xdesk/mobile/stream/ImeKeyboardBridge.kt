@@ -2,23 +2,19 @@ package com.xdesk.mobile.stream
 
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Keyboard
-import androidx.compose.material.icons.filled.KeyboardHide
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -114,27 +110,28 @@ fun BoxScope.ImeKeyboardBridge(
         ),
     )
 
-    Surface(
+    val badgeShape = RoundedCornerShape(999.dp)
+    Box(
         modifier = Modifier
             .align(Alignment.TopCenter)
-            .windowInsetsPadding(WindowInsets.displayCutout)
-            .padding(top = 12.dp),
-        shape = RoundedCornerShape(999.dp),
-        color = colors.surface.copy(alpha = 0.88f),
-        border = BorderStroke(1.dp, colors.border),
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(top = 12.dp)
+            .clip(badgeShape)
+            .background(colors.surface.copy(alpha = 0.88f))
+            .border(1.dp, colors.border, badgeShape),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                Icons.Default.Keyboard,
+            HudIcon(
+                StreamHudIcons.Keyboard,
                 contentDescription = null,
                 tint = colors.text,
                 modifier = Modifier.size(14.dp),
             )
-            Text(
+            HudText(
                 if (composingText.isNotEmpty()) composingText else msgText(R.string.direct_typing),
                 color = colors.text,
                 fontSize = 12.sp,
@@ -153,13 +150,13 @@ fun BoxScope.ImeKeyboardBridge(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Icon(
-                    Icons.Default.KeyboardHide,
+                HudIcon(
+                    StreamHudIcons.ChevronDown,
                     contentDescription = msgText(R.string.hide_keyboard),
                     tint = colors.muted,
                     modifier = Modifier.size(14.dp),
                 )
-                Text(msgText(R.string.collapse), color = colors.muted, fontSize = 12.sp)
+                HudText(msgText(R.string.collapse), color = colors.muted, fontSize = 12.sp)
             }
         }
     }

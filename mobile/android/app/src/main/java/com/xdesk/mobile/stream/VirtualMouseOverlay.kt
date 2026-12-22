@@ -8,7 +8,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,7 +69,7 @@ fun BoxScope.FloatingVirtualMouse(
                     .background(colors.surfaceSubtle, RoundedCornerShape(topStart = 11.dp, bottomStart = 6.dp))
                     .clickable { onClickBtn(0) },
                 contentAlignment = Alignment.Center,
-            ) { Text(msgText(R.string.left), color = colors.text, fontSize = 11.sp) }
+            ) { HudText(msgText(R.string.left), color = colors.text, fontSize = 11.sp) }
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -78,7 +77,7 @@ fun BoxScope.FloatingVirtualMouse(
                     .background(colors.surfaceSubtle, RoundedCornerShape(topEnd = 11.dp, bottomEnd = 6.dp))
                     .clickable { onClickBtn(2) },
                 contentAlignment = Alignment.Center,
-            ) { Text(msgText(R.string.right), color = colors.text, fontSize = 11.sp) }
+            ) { HudText(msgText(R.string.right), color = colors.text, fontSize = 11.sp) }
         }
         Box(
             modifier = Modifier
@@ -98,6 +97,6 @@ fun BoxScope.FloatingVirtualMouse(
                     }
                 },
             contentAlignment = Alignment.Center,
-        ) { Text(msgText(R.string.wheel), color = colors.muted, fontSize = 10.sp) }
+        ) { HudText(msgText(R.string.wheel), color = colors.muted, fontSize = 10.sp) }
     }
 }

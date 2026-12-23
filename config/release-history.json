@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.6.2",
+    "changes": [
+      "设备更新支持账号默认渠道、单设备覆盖、渠道锁定及同步状态。各端通过 GitHub Pages 更新清单检查版本。",
+      "「我的设备」区分电脑和移动端，显示 Android 在线及共享状态。共享中的手机提供仅观看入口。",
+      "账号页新增「关于 XDesk」，提供项目源码和更新记录。正式版内置更新记录仅显示正式版本。",
+      "优化串流仅观看时的指针、操作菜单和分窗体验，改进紧凑窗口内的更新渠道设置。"
+    ],
+    "summaryEn": "Added account and device update channels, Android presence and view-only sharing, an About section, and improvements to streaming controls and compact windows."
+  },
+  {
     "version": "0.6.2-dev.5",
     "changes": [
       "Android 控制端在线状态同步到 Web、桌面和 Android 的「我的设备」。移动端卡片显示在线、离线或共享中，只有共享时提供观看入口。",

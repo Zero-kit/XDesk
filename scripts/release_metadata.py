@@ -47,5 +47,3 @@ def check_release(release, tag, draft):
         missing.append("Android build and checksum marker")
     if missing:
         raise ValueError(f"Release {tag} is missing uploaded assets: {', '.join(missing)}")
-
-

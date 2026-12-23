@@ -75,6 +75,7 @@
   - **审批拒绝**：覆盖安装失败时拒绝公开，在原草稿记录失败原因，弃用该版本号并保留标签、镜像和附件供追溯。修复进入 `dev`，用下一版本号重新走预览验收与正式发布。稳定渠道继续提供上一个公开版本。
   - **构建号门禁**：预览、正式及紧急正式版的 Android 构建号都必须高于两条渠道中所有已公开且带有效 APK 摘要标记的构建号。准备阶段先查一次，实际公开前在共用公开队列中重查。正式标签准备阶段会立即拒绝已失败的同提交 `main` CI，公开前依然要求它成功完成。
   - **双渠道更新策略（`stable` / `preview`）**：桌面端与 Android 均支持切换稳定版 / 预览版更新渠道。GitHub Pages 同时发布两份更新清单。稳定清单仅含正式版，预览清单包含正式版与预览版，客户端按 SemVer 选取适用版本。部署必须核验两份公网文件。
+  - **项目官网**：GitHub Pages 将 `site/index.html`、官网资源和两份更新清单一起部署，保持清单 URL 不变。官网从当次公开清单读取版本、安装包及校验值。纯官网改动可由 Pages 工作流单独发布。若需重跑旧版本的 Pages 部署，从含有当前官网的分支手动触发工作流，以保留首页和资源。
   - 渠道策略、静态更新清单及安装任务的目标设计见[设备更新管理](update-channel-policy.md)，实施状态以该专题为准。
   - **Tag 强一致门禁与 Windows 安装验收**：推送 `v*` 标签由 `release.yml` 统一触发服务端、桌面三端与 Android 工作流，均以 `sync-config.py --check --tag` 校验标签与 `config/release.json` 一致。预览标签位于 `dev` 的第一父提交链。`sync-config.py` 为 Tauri MSI 生成 WiX 要求的数字版本。Windows runner 校验 NSIS `.exe` 与 MSI `.msi` 均成功产出，涉及 Windows 安装或更新的正式版在审批前验证两种安装包的覆盖安装。Windows Installer 比较产品版本时只使用前三段。
   - **桌面端先传安装包、后传 `SHA256SUMS-{target}.txt`**：`web/src/lib/desktopBuild.ts` 与 Rust `updater.rs` 依赖校验文件内的 `# XDesk build: <run_id>-<run_attempt>` 及 `updated_at >= 安装包上传时间` 判定同版本重建就绪，上传顺序不可颠倒。

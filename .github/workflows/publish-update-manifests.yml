@@ -13,6 +13,9 @@ on:
       - '.github/workflows/publish-update-manifests.yml'
       - 'scripts/build-update-manifests.py'
       - 'scripts/release_metadata.py'
+      - 'site/**'
+      - 'web/public/favicon.png'
+      - 'docs/media/devices-v0.6.1.png'
   release:
     types: [published]
 
@@ -54,6 +57,15 @@ jobs:
           jq -s '.[0] + .[1:]' "$RUNNER_TEMP/releases.json" | python3 scripts/build-update-manifests.py \
             --repo "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/update-site" --require-tag "$RELEASE_TAG"
 
+      - name: Stage the project site alongside both catalogs
+        shell: bash
+        run: |
+          site_dir="$RUNNER_TEMP/update-site"
+          install -d "$site_dir/assets"
+          install -m 644 site/index.html "$site_dir/index.html"
+          install -m 644 web/public/favicon.png "$site_dir/assets/favicon.png"
+          install -m 644 docs/media/devices-v0.6.1.png "$site_dir/assets/devices.png"
+
       - uses: actions/upload-pages-artifact@v3
         id: upload
         with:
@@ -75,26 +87,27 @@ jobs:
           echo "::error::Uploaded Pages artifact $ARTIFACT_ID is not visible in the Actions API."
           exit 1
 
-      - name: Deploy both catalogs
+      - name: Deploy the site and both catalogs
         id: deployment
         uses: actions/deploy-pages@v4
 
-      - name: Verify both public catalogs
+      - name: Verify the public site and both catalogs
         shell: bash
         env:
           PAGES_URL: ${{ steps.deployment.outputs.page_url }}
         run: |
-          for channel in stable preview; do
-            name="manifest-$channel.json"
+          for name in index.html assets/favicon.png assets/devices.png manifest-stable.json manifest-preview.json; do
+            path="$name"
+            if [[ "$name" == index.html ]]; then path=""; fi
             for attempt in {1..12}; do
               if curl --fail --silent --show-error --max-time 15 --header 'Cache-Control: no-cache' \
-                  "${PAGES_URL%/}/$name" \
-                  --output "$RUNNER_TEMP/$name" &&
-                  cmp --silent "$RUNNER_TEMP/$name" "$RUNNER_TEMP/update-site/$name"; then
+                  "${PAGES_URL%/}/$path" \
+                  --output "$RUNNER_TEMP/pages-check" &&
+                  cmp --silent "$RUNNER_TEMP/pages-check" "$RUNNER_TEMP/update-site/$name"; then
                 break
               fi
               if [[ "$attempt" == 12 ]]; then
-                echo "::error::Public catalog $name does not match this deployment"
+                echo "::error::Public Pages file $name does not match this deployment"
                 exit 1
               fi
               sleep 5

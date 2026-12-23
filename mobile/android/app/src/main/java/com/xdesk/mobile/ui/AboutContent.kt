@@ -156,7 +156,7 @@ private fun AboutChevron(expanded: Boolean) {
 private fun AboutBadge(label: String, secondary: String? = null) {
     val colors = XDeskColors
     Surface(
-        shape = RoundedCornerShape(50),
+        shape = RoundedCornerShape(6.dp),
         color = colors.surfaceSubtle,
         border = BorderStroke(1.dp, colors.border),
     ) {

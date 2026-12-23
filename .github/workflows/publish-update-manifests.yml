@@ -17,6 +17,7 @@ on:
     types: [published]
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -54,8 +55,25 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/update-site" --require-tag "$RELEASE_TAG"
 
       - uses: actions/upload-pages-artifact@v3
+        id: upload
         with:
           path: ${{ runner.temp }}/update-site
+
+      - name: Wait for the uploaded Pages artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          for attempt in {1..10}; do
+            if artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" --jq '.name' 2>/dev/null) &&
+              [[ "$artifact" == "github-pages" ]]; then
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::Uploaded Pages artifact $ARTIFACT_ID is not visible in the Actions API."
+          exit 1
 
       - name: Deploy both catalogs
         id: deployment

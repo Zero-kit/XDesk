@@ -78,6 +78,8 @@ export function AppShell({
   const [updating, setUpdating] = useState(false);
   const policies = useContext(UpdatePolicyContext);
   const channel = policies?.channel ?? getUpdateChannel();
+  const channelRef = useRef(channel);
+  channelRef.current = channel;
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [updateStatus, setUpdateHint] = useState<"" | "upToDate" | "checkFailed" | "installerNotReady" | "updateFailed">("");
   const updateHint = updateStatus && tr(updateStatus);
@@ -105,24 +107,30 @@ export function AppShell({
   }, [mode, health?.version]);
 
   const pendingChannelCheck = useRef(false);
+  const lastChannel = useRef(channel);
+  const installing = useRef(false);
   const serverVersion = useRef(health?.version);
   serverVersion.current = health?.version;
 
   const runUpdateCheck = async (manual: boolean) => {
     if (checkingUpdate || updating || (mode === "web" && !health?.version)) return;
+    const requestedChannel = channelRef.current;
+    const requestIsCurrent = () => mode === "web"
+      ? serverVersion.current === health?.version
+      : channelRef.current === requestedChannel;
     setCheckingUpdate(true);
     setUpdateErrorDetail("");
     if (manual) setUpdateHint("");
     try {
-      const res = await checkForUpdates(mode === "web" ? health?.version : undefined);
-      if (mode === "web" && serverVersion.current !== health?.version) return;
-      if (mode === "desktop" && getUpdateChannel() !== channel) return;
+      const res = await checkForUpdates(mode === "web" ? health?.version : undefined, requestedChannel);
+      if (!requestIsCurrent()) return;
       setUpdateInfo(res);
       if (manual && !res.hasUpdate && !res.isBuilding) {
         setUpdateHint("upToDate");
         window.setTimeout(() => setUpdateHint(""), 3000);
       }
     } catch (err) {
+      if (!requestIsCurrent()) return;
       const detail = err instanceof Error ? err.message : String(err || "");
       setUpdateErrorDetail(detail && detail !== tr("checkFailed") ? detail : () => tr("checkFailed"));
       if (manual) {
@@ -141,7 +149,8 @@ export function AppShell({
 
   useEffect(() => {
     if (mode !== "desktop") return;
-    const changed = channel !== getUpdateChannel();
+    const changed = channel !== lastChannel.current;
+    lastChannel.current = channel;
     setUpdateChannel(channel);
     if (changed) {
       setUpdateInfo(null);
@@ -156,18 +165,20 @@ export function AppShell({
   }, [channel, checkingUpdate, updating]);
 
   const handleSilentUpdate = async () => {
-    if (updating) return;
+    if (installing.current) return;
+    const requestedChannel = channelRef.current;
+    installing.current = true;
+    let installerStarted = false;
     setUpdating(true);
     setUpdateProgress({ stage: "downloading", downloaded: 0, total: 0, pct: 0 });
     setUpdateHint("");
     setUpdateErrorDetail("");
     const unlisten = await subscribeUpdateProgress((p) => setUpdateProgress(p));
     try {
-      const fresh = await checkForUpdates();
+      const fresh = await checkForUpdates(undefined, requestedChannel);
+      if (channelRef.current !== requestedChannel) return;
       setUpdateInfo(fresh);
       if (!fresh.hasUpdate || !fresh.downloadUrl) {
-        setUpdating(false);
-        setUpdateProgress(null);
         setUpdateHint("installerNotReady");
         setUpdateErrorDetail(() =>
           fresh.isBuilding
@@ -177,23 +188,25 @@ export function AppShell({
         window.setTimeout(() => setUpdateHint(""), 3000);
         return;
       }
-      const ok = await installSilentUpdate(fresh.downloadUrl);
-      if (!ok) {
-        setUpdating(false);
-        setUpdateProgress(null);
+      installerStarted = await installSilentUpdate(fresh.downloadUrl, requestedChannel);
+      if (!installerStarted) {
         setUpdateHint("updateFailed");
         setUpdateErrorDetail(() => tr("installationDidNotSucceed"));
         window.setTimeout(() => setUpdateHint(""), 3000);
       }
     } catch (err) {
+      if (channelRef.current !== requestedChannel) return;
       const detail = err instanceof Error ? err.message : String(err || "");
-      setUpdating(false);
-      setUpdateProgress(null);
       setUpdateHint("updateFailed");
       setUpdateErrorDetail(detail === tr("checkFailed") ? () => tr("checkFailed") : detail || (() => tr("updateFailed")));
       window.setTimeout(() => setUpdateHint(""), 3000);
     } finally {
       unlisten();
+      if (!installerStarted) {
+        installing.current = false;
+        setUpdating(false);
+        setUpdateProgress(null);
+      }
     }
   };
 
@@ -564,14 +577,14 @@ export function AppShell({
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
-                aria-label={tr("searchDevices")}
-                data-tip={tr("searchDevices")} data-tip-kbd={searchShortcut}
+                aria-label={tr("commandOrJump")}
+                data-tip={tr("commandOrJump")} data-tip-kbd={searchShortcut}
                 onClick={() => setCmdOpen(true)}
                 className="flex items-center justify-center lg:justify-between gap-3 w-8 lg:w-56 lg:px-3 h-8 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text hover:border-light-border-strong dark:hover:border-dark-border-strong transition-colors"
               >
                 <span className="flex items-center gap-1.5 text-[13px]">
                   <Search className="w-4 h-4 shrink-0" />
-                  <span className="hidden lg:inline">{tr("searchPlaceholder")}</span>
+                  <span className="hidden lg:inline">{tr("commandOrJump")}</span>
                 </span>
                 <kbd className="hidden lg:inline-block px-1.5 py-0.5 rounded-sm bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle">
                   {searchShortcut}

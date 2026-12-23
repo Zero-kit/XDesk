@@ -1,6 +1,7 @@
 package com.xdesk.mobile.ui
 
 import android.content.Context
+import android.util.Log
 import androidx.compose.runtime.*
 import com.xdesk.mobile.BuildConfig
 import com.xdesk.mobile.data.*
@@ -8,6 +9,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import java.util.UUID
+
+private const val UPDATE_POLICY_LOG = "XDeskUpdatePolicy"
 
 internal val LocalUpdatePolicySession = staticCompositionLocalOf<UpdatePolicySession?> { null }
 
@@ -40,14 +43,18 @@ internal class UpdatePolicySession(
         get() = snapshot?.devices?.firstOrNull { it.id == deviceId && snapshot?.localDeviceId == deviceId }
 
     suspend fun refresh() = mutex.withLock {
-        var policies = api.fetchUpdatePolicies(session).getOrNull() ?: return@withLock
+        var policies = api.fetchUpdatePolicies(session)
+            .onFailure { Log.w(UPDATE_POLICY_LOG, "Fetch policy failed (${it.javaClass.simpleName})") }
+            .getOrNull() ?: return@withLock
         val key = scopeKey(policies.accountId)
         if (policies.localDeviceId.isEmpty() && policies.devices.any { it.id == deviceId }) {
             val credentialKey = "device_credential:$key"
             val credential = prefs.getString(credentialKey, null) ?: UUID.randomUUID().toString().also {
                 prefs.edit().putString(credentialKey, it).apply()
             }
-            policies = api.bindUpdateDevice(session, deviceId, credential).getOrNull() ?: return@withLock
+            policies = api.bindUpdateDevice(session, deviceId, credential)
+                .onFailure { Log.w(UPDATE_POLICY_LOG, "Bind device failed (${it.javaClass.simpleName})") }
+                .getOrNull() ?: return@withLock
         }
         snapshot = policies
         val policy = local ?: return@withLock
@@ -58,7 +65,7 @@ internal class UpdatePolicySession(
         rememberChannel(key, actual, policy)
         if (policy.reportedRevision != policy.revision || policy.reportedChannel != actual.wireName() ||
             policy.reportedVersion != BuildConfig.VERSION_NAME || policy.reportedBuildCode != BuildConfig.VERSION_CODE) {
-            api.reportUpdatePolicy(session, actual, policy.revision)
+            reportChannel(actual, policy.revision)
         }
     }
 
@@ -67,7 +74,12 @@ internal class UpdatePolicySession(
         val key = scopeKey(snapshot?.accountId ?: return@withLock)
         if (policy.locked || prefs.getString("epoch:$key", null) != policy.epoch || prefs.getLong("revision:$key", -1) != policy.revision) return@withLock
         rememberChannel(key, next, policy)
-        api.reportUpdatePolicy(session, next, policy.revision)
+        reportChannel(next, policy.revision)
+    }
+
+    private suspend fun reportChannel(channel: UpdateChannel, revision: Long) {
+        api.reportUpdatePolicy(session, channel, revision)
+            .onFailure { Log.w(UPDATE_POLICY_LOG, "Report channel failed (${it.javaClass.simpleName})") }
     }
 
     private fun rememberChannel(key: String, next: UpdateChannel, policy: DeviceUpdatePolicy) {

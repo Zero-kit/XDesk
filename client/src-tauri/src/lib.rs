@@ -6,6 +6,7 @@ mod tool_window;
 mod viewer_window;
 mod product;
 pub mod config;
+mod device_identity;
 pub mod host_manager;
 mod virtual_display;
 pub mod local_ipc;
@@ -603,6 +604,7 @@ pub fn run() {
             local_ipc::set_viewer_theme,
             virtual_display::virtual_driver_status, virtual_display::install_virtual_driver, virtual_display::linux_outputs,
             get_host_config,
+            device_identity::local_device_identity,
             local_files::local_browse,
             local_files::choose_local_folder, local_files::local_entries, local_files::local_read,
             local_files::local_pin, local_files::local_unpin,

@@ -1,6 +1,6 @@
 import { locale } from "../i18n/index.ts";
 import { serverMessage } from "../i18n/errors.ts";
-import { getServerBaseUrl, getWsBaseUrl } from "./platform";
+import { getServerBaseUrl, getWsBaseUrl, invokeTauriStrict } from "./platform";
 
 export interface User {
   id: string;
@@ -481,16 +481,28 @@ export function saveDeviceUpdatePolicy(id: string, channel: DeviceUpdatePolicy["
   });
 }
 
-export function bindUpdateDevice(deviceId: string): Promise<UpdatePolicies> {
-  const key = `xdesk_update_device_credential:${deviceId}`;
-  let credential = localStorage.getItem(key);
-  if (!credential) {
-    credential = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
-    localStorage.setItem(key, credential);
-  }
+export interface LocalDeviceIdentity {
+  id: string;
+  credential: string;
+}
+
+export async function loadDesktopDeviceIdentity(): Promise<LocalDeviceIdentity> {
+  const legacyId = localStorage.getItem(LOCAL_DEV_ID_KEY) ?? "";
+  const legacyCredentialKey = `xdesk_update_device_credential:${legacyId}`;
+  const identity = await invokeTauriStrict<LocalDeviceIdentity>("local_device_identity", {
+    legacyId,
+    legacyCredential: legacyId ? localStorage.getItem(legacyCredentialKey) ?? "" : "",
+  });
+  // All desktop windows read the native identity, including after a profile reset.
+  localStorage.removeItem(LOCAL_DEV_ID_KEY);
+  localStorage.removeItem(legacyCredentialKey);
+  return identity;
+}
+
+export function bindUpdateDevice(identity: LocalDeviceIdentity): Promise<UpdatePolicies> {
   return request("/api/update-device/bind", {
     method: "POST",
-    body: JSON.stringify({ device_id: deviceId, device_credential: credential }),
+    body: JSON.stringify({ device_id: identity.id, device_credential: identity.credential }),
   });
 }
 

@@ -16,6 +16,7 @@ import {
   Power,
   RefreshCw,
   RotateCw,
+  SlidersHorizontal,
   Tag,
   Terminal,
   Trash2,
@@ -390,12 +391,12 @@ export function DeviceCard({
                     <DropdownMenuContent menuRef={panel} className="fixed w-44 min-w-0 shadow-lg [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5">
                       <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("device")}</small>
                       {policy && <DropdownMenuItem onClick={() => { onToggleMenu(); setUpdatePolicyOpen(true); }}>
-                        <Download className="w-4 h-4" />
+                        <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
                         <span>{tr("updateManagement")}</span>
                       </DropdownMenuItem>}
                       {onToggleFavorite && <DropdownMenuItem onClick={onToggleFavorite}>
-                        <span className="flex items-center gap-2"><Star className={favorite ? "size-3.5 fill-current" : "size-3.5"} />
-                          {tr(favorite ? "unstarDevice" : "starDevice")}</span>
+                        <Star className={`w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text ${favorite ? "fill-current" : ""}`} />
+                        <span>{tr(favorite ? "unstarDevice" : "starDevice")}</span>
                       </DropdownMenuItem>}
                       <DropdownMenuItem onClick={onStartRename}>
                         <Pencil className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
@@ -431,17 +432,17 @@ export function DeviceCard({
                       {canRemoteManage && (
                         <>
                           <DropdownMenuItem danger onClick={() => onRequestCommand("reboot")}>
-                            <RotateCw size={14} />
+                            <RotateCw className="w-3.5 h-3.5 shrink-0" />
                             {tr("restart")}
                           </DropdownMenuItem>
                           <DropdownMenuItem danger onClick={() => onRequestCommand("shutdown")}>
-                            <Power size={14} />
+                            <Power className="w-3.5 h-3.5 shrink-0" />
                             {tr("shutDown")}
                           </DropdownMenuItem>
                         </>
                       )}
                       <DropdownMenuItem danger onClick={onRequestDelete}>
-                        <Trash2 size={14} />
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
                         {tr("removeDevice")}
                       </DropdownMenuItem>
                     </DropdownMenuContent>

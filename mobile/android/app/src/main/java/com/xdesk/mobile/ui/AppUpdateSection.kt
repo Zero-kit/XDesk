@@ -41,6 +41,7 @@ internal fun AppUpdateSection() {
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var updateHint by remember { mutableStateOf("") }
+    var updateHintError by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
     var downloadPct by remember { mutableStateOf(0) }
     var downloadedBytes by remember { mutableStateOf(0L) }
@@ -50,19 +51,26 @@ internal fun AppUpdateSection() {
         if (checkingUpdate || downloading) return
         checkingUpdate = true
         updateHint = ""
+        updateHintError = false
         scope.launch {
             try {
                 updater.checkForUpdates(selected)
                     .onSuccess { info ->
                         if (policySession != null && policySession.channel != selected) return@onSuccess
                         updateInfo = info
+                        updateHintError = false
                         updateHint = when {
                             info.isBuilding -> msgText(R.string.update_building, info.latestVersion)
                             !info.hasUpdate -> msgText(R.string.up_to_date)
                             else -> ""
                         }
                     }
-                    .onFailure { updateHint = it.message ?: msgText(R.string.check_failed) }
+                    .onFailure { error ->
+                        if (policySession != null && policySession.channel != selected) return@onFailure
+                        updateInfo = null
+                        updateHint = error.message ?: msgText(R.string.check_failed)
+                        updateHintError = true
+                    }
             } finally {
                 checkingUpdate = false
             }
@@ -77,11 +85,14 @@ internal fun AppUpdateSection() {
         Column(Modifier.weight(1f)) {
             Text(msgText(R.string.android_client), color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Text(
-                msgText(R.string.current_version, BuildConfig.VERSION_NAME) + if (updateHint.isNotEmpty()) " · $updateHint" else "",
+                msgText(R.string.current_version, BuildConfig.VERSION_NAME),
                 color = colors.muted,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
             )
+            if (updateHint.isNotEmpty()) {
+                Text(updateHint, color = if (updateHintError) colors.danger else colors.muted, fontSize = 11.sp)
+            }
         }
         val upd = updateInfo
         if (upd != null && upd.hasUpdate) {
@@ -93,7 +104,7 @@ internal fun AppUpdateSection() {
                     downloadedBytes = 0L
                     totalBytes = -1L
                     scope.launch {
-                        updater.prepareApk(context, upd, getUpdateChannel(context)) { pct, dl, tot ->
+                        updater.prepareApk(context, upd, channel) { pct, dl, tot ->
                             downloadPct = pct
                             downloadedBytes = dl
                             totalBytes = tot
@@ -129,12 +140,18 @@ internal fun AppUpdateSection() {
     LaunchedEffect(channel) {
         updateInfo = null
         updateHint = ""
+        updateHintError = false
     }
     LaunchedEffect(channel, policySession?.automaticCheck) {
         policySession?.automaticCheck?.onSuccess { info ->
             updateInfo = info
+            updateHintError = false
             updateHint = if (info.isBuilding) msgText(R.string.update_building, info.latestVersion) else ""
-        }?.onFailure { updateHint = it.message ?: msgText(R.string.check_failed) }
+        }?.onFailure {
+            updateInfo = null
+            updateHint = it.message ?: msgText(R.string.check_failed)
+            updateHintError = true
+        }
     }
 
     policySession?.snapshot?.let { snapshot ->
@@ -168,7 +185,8 @@ internal fun AppUpdateSection() {
                 scope.launch { policySession.selectLocal(next) }
             }
             if (temporary) {
-                ZincButton(variant = ZincButtonVariant.Text, enabled = !downloading,
+                ZincButton(variant = ZincButtonVariant.Outline, enabled = !downloading,
+                    border = BorderStroke(1.dp, colors.border),
                     onClick = { scope.launch { policySession.selectLocal(policy.effective) } },
                 ) {
                     Text(msgText(if (policy.overrideChannel.isEmpty()) R.string.follow_account_channel else R.string.restore_update_channel))

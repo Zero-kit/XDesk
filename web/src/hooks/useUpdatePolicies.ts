@@ -1,5 +1,5 @@
 import { createContext, useCallback, useEffect, useRef, useState } from "react";
-import { bindUpdateDevice, fetchUpdatePolicies, getStoredToken, reportUpdatePolicy, type PolicyChannel, type UpdatePolicies } from "../lib/api";
+import { bindUpdateDevice, fetchUpdatePolicies, getStoredToken, reportUpdatePolicy, type LocalDeviceIdentity, type PolicyChannel, type UpdatePolicies } from "../lib/api";
 import { getServerBaseUrl } from "../lib/platform";
 import { APP_VERSION } from "../lib/product";
 import { getUpdateChannel } from "../lib/updater";
@@ -18,7 +18,9 @@ function readAppliedPolicy(key: string): AppliedPolicy | null {
   }
 }
 
-export function useUpdatePolicies(userId: string | undefined, desktopDeviceId: string | undefined) {
+export function useUpdatePolicies(userId: string | undefined, desktopIdentity: LocalDeviceIdentity | undefined, identityError: string) {
+  const desktopDeviceId = desktopIdentity?.id;
+  const [bindingError, setBindingError] = useState("");
   const [snapshot, setSnapshot] = useState<UpdatePolicies>();
   const [channel, setChannel] = useState(getUpdateChannel);
   const requestId = useRef(0);
@@ -33,8 +35,16 @@ export function useUpdatePolicies(userId: string | undefined, desktopDeviceId: s
     try {
       let policies = await fetchUpdatePolicies();
       if (!Array.isArray(policies.devices) || token !== getStoredToken() || id !== requestId.current) return;
-      if (desktopDeviceId && !policies.local_device_id && policies.devices.some(device => device.device_id === desktopDeviceId)) {
-        policies = await bindUpdateDevice(desktopDeviceId);
+      if (desktopIdentity && !policies.local_device_id && policies.devices.some(device => device.device_id === desktopDeviceId)) {
+        try {
+          policies = await bindUpdateDevice(desktopIdentity);
+        } catch (error) {
+          if (token === getStoredToken() && id === requestId.current) {
+            setBindingError(error instanceof Error ? error.message : String(error));
+            setSnapshot(policies);
+          }
+          return;
+        }
       }
       if (token !== getStoredToken() || id !== requestId.current) return;
       const target = policies.devices.find(device => desktopDeviceId && device.device_id === policies.local_device_id && device.device_id === desktopDeviceId);
@@ -48,14 +58,16 @@ export function useUpdatePolicies(userId: string | undefined, desktopDeviceId: s
           setChannel(applied.channel);
         }
       }
+      setBindingError("");
       setSnapshot(policies);
     } catch {
       // Reconnect, foreground and polling all retry policy synchronization.
     }
-  }, [userId, desktopDeviceId, key]);
+  }, [userId, desktopIdentity, desktopDeviceId, key]);
 
   useEffect(() => {
     setSnapshot(undefined);
+    setBindingError("");
     setChannel(getUpdateChannel());
     void refresh();
     return () => { requestId.current++; };
@@ -84,7 +96,7 @@ export function useUpdatePolicies(userId: string | undefined, desktopDeviceId: s
     setChannel(next);
   }
 
-  return { snapshot, refresh, channel, local, select };
+  return { snapshot, refresh, channel, local, select, bindingError: identityError || bindingError };
 }
 
 export const UpdatePolicyContext = createContext<ReturnType<typeof useUpdatePolicies> | null>(null);

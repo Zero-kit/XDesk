@@ -104,9 +104,9 @@ function cacheUpdateManifest(channel: UpdateChannel, manifest: UpdateManifest) {
   }
 }
 
-export async function checkForUpdates(currentVersionOverride?: string): Promise<UpdateCheckResult> {
+export async function checkForUpdates(currentVersionOverride?: string, channelOverride?: UpdateChannel): Promise<UpdateCheckResult> {
   let rel: GitHubReleaseResponse;
-  const channel = currentVersionOverride ? "stable" : getUpdateChannel();
+  const channel = currentVersionOverride ? "stable" : channelOverride ?? getUpdateChannel();
   try {
     if (isTauriRuntime()) {
       rel = await invokeTauriStrict<GitHubReleaseResponse>("check_update", { preview: channel === "preview" });
@@ -198,9 +198,9 @@ export async function subscribeUpdateProgress(
   }
 }
 
-export async function installSilentUpdate(downloadUrl: string): Promise<boolean> {
+export async function installSilentUpdate(downloadUrl: string, channel: UpdateChannel = getUpdateChannel()): Promise<boolean> {
   if (isTauriRuntime()) {
-    const ok = await invokeTauriStrict<boolean>("install_update", { url: downloadUrl, preview: getUpdateChannel() === "preview" });
+    const ok = await invokeTauriStrict<boolean>("install_update", { url: downloadUrl, preview: channel === "preview" });
     return ok === true;
   }
   return false;

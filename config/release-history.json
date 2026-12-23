@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.6.2-dev.4",
+    "changes": [
+      "设备菜单明确区分「更新渠道」与「远程更新」。远程更新先确认，渠道尚未同步时会提示，策略加载失败时仍可查看原因。",
+      "更新渠道弹窗分开展示设备版本、当前渠道和同步状态。跟随账号时显示账号默认渠道，已在本机调整时可重新下发。",
+      "Web 串流连接与拖放提示统一为深色，紧凑窗口中的更新渠道弹窗可以滚动，设备菜单支持按 Tab 退出。",
+      "优化各端「关于 XDesk」的版本标识与更新记录，标明会打开浏览器的链接。"
+    ],
+    "summaryEn": "Clarified device update channels and remote update confirmation, improved keyboard and compact-window behavior, and refreshed About across clients."
+  },
+  {
     "version": "0.6.2-dev.3",
     "changes": [
       "账号可设稳定或预览默认渠道，设备可跟随账号、单独指定或锁定渠道，并在同步后回报本机实际渠道。",

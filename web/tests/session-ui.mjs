@@ -1,5 +1,5 @@
 // Optional browser regression against the production build with local fixtures only.
-import { APP_VERSION } from "../src/lib/product.ts";
+import { APP_VERSION, GITHUB_REPO } from "../src/lib/product.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -16,6 +16,9 @@ try {
     "/api/devices": { devices: [
       { id: "work", name: "Office", os: "darwin", group_name: "ALL", online: true, allow_remote_control: true, codecs: "h264", resolution: "1920x1080", version: APP_VERSION },
     ] },
+    "/api/account/update-channel": { account_update_channel: "stable", devices: [
+      { device_id: "work", update_channel: "", update_channel_locked: false, update_channel_rev: 0, effective_update_channel: "stable", reported_update_channel_rev: null },
+    ] },
     "/api/audit-logs": { more: true, logs: [
       { id: "test", created_at: now, action: "sample", detail: "Audit test detail", device_name: "Office", device_id: "work" },
     ] },
@@ -30,7 +33,9 @@ try {
   };
   await page.route("**/*", route => {
     const { origin, pathname } = new URL(route.request().url());
-    if (origin === "https://api.github.com") return route.fulfill({ json: {} });
+    if (origin === `https://${GITHUB_REPO.split("/")[0].toLowerCase()}.github.io`) {
+      return route.fulfill({ json: { schema: 1, releases: [] } });
+    }
     if (origin !== "http://localhost") return route.abort();
     if (pathname === "/api/devices/work" && route.request().method() === "PATCH") {
       const device = Object.assign(data["/api/devices"].devices[0], route.request().postDataJSON());
@@ -76,7 +81,7 @@ try {
   assert.doesNotMatch(await page.locator("[data-tip]").evaluateAll(els => els.map(el => el.dataset.tip).join(" ")), /\p{Script=Han}/u);
   assert.match(await page.locator("body").innerText(), /Desktop · Windows \(x86_64\) · Active just now/);
   assert.match(await page.locator("body").innerText(), /Mobile · Android · Active 2 h ago/);
-  const search = page.getByRole("button", { name: "Search devices", exact: true });
+  const search = page.getByRole("button", { name: "Commands or jump…", exact: true });
   const tip = page.getByRole("tooltip");
   await search.hover();
   await page.waitForTimeout(320);
@@ -125,8 +130,31 @@ try {
   await online.click();
   assert.equal(await online.getAttribute("aria-pressed"),"true");
   await online.click();
+  const actions = page.getByRole("button", { name: "Device actions", exact: true });
+  for (const name of ["Device actions", "Connection mode"]) {
+    const button = page.getByRole("button", { name, exact: true });
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await button.click();
+      await menu.getByRole("menuitem").first().waitFor();
+      assert.ok(await menu.evaluate(el => el.contains(document.activeElement)));
+      await page.keyboard.press(key);
+      await menu.waitFor({ state: "detached" });
+      assert.ok(await button.evaluate(el => document.activeElement !== el && document.activeElement instanceof HTMLButtonElement));
+    }
+  }
+  await page.setViewportSize({ width: 640, height: 220 });
+  await actions.click();
+  await menu.getByRole("menuitem", { name: "Update channel" }).click();
+  const dialog = page.getByRole("dialog", { name: "Update channel" });
+  await dialog.waitFor();
+  const dialogBox = await dialog.boundingBox();
+  assert.ok(dialogBox.y >= 0 && dialogBox.y + dialogBox.height <= 220);
+  assert.ok(await dialog.evaluate(el => el.scrollHeight > el.clientHeight));
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await dialog.waitFor({ state: "detached" });
+  await page.setViewportSize({ width: 1240, height: 720 });
   const editMeta = async () => {
-    await page.locator("article [data-device-menu] button").first().click();
+    await actions.click();
     await page.getByText("Group & notes", { exact: true }).click();
     const group = page.locator("article input").first();
     assert.ok(await group.evaluate(el => el === document.activeElement));
@@ -143,7 +171,7 @@ try {
   await page.locator("nav").getByText("Audit log", { exact: true }).click();
   await page.locator(".audit-row summary").click();
   assert.equal((await page.locator(".audit-row details").innerText()).split("Audit test detail").length, 2);
-  assert.equal((await page.getByLabel("Filter by device").boundingBox()).height, 28);
+  assert.equal((await page.getByLabel("Filter by device").boundingBox()).height, 32);
   assert.ok((await page.getByRole("button", { name: "Load more" }).boundingBox()).width < 200);
   await page.getByPlaceholder("Search devices, IPs or details…").fill("no-such-event");
   await page.getByText(/No matches in the 1 loaded records/).waitFor();

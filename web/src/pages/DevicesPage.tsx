@@ -1,8 +1,9 @@
+import { UpdatePolicyContext } from "../hooks/useUpdatePolicies";
 import { devicePreferences, devicePreferencesEvent, updateDevicePreference } from "../lib/devicePreferences";
 import type { HeadlessMode } from "../lib/toolWindow";
 import { isMobileOs } from "../lib/deviceOs";
 import { tr } from "../i18n/index.ts";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Download, Monitor, Search, X } from "lucide-react";
 import { ApiError, deleteDevice, Device, sendDeviceCommand, updateDevice, wakeDevice } from "../lib/api";
 import { ClientMode } from "../lib/platform";
@@ -36,7 +37,7 @@ export function DevicesPage({
 }: DevicesPageProps) {
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [confirmCmd, setConfirmCmd] = useState<{ id: string; action: "reboot" | "shutdown" } | null>(null);
+  const [confirmCmd, setConfirmCmd] = useState<{ id: string; action: "update" | "reboot" | "shutdown" } | null>(null);
   const [commandStatus, setCommandStatus] = useState<Record<string, { text: string; error?: boolean }>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
@@ -88,6 +89,11 @@ export function DevicesPage({
       a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
     );
   }, [devices, localDeviceId, activeGroup, onlineOnly, query, preferences]);
+
+  const deviceSections = [
+    { label: "computerDevices" as const, devices: sortedDevices.filter(d => !isMobileOs(d.os)) },
+    { label: "mobileDevices" as const, devices: sortedDevices.filter(d => isMobileOs(d.os)) },
+  ].filter(section => section.devices.length > 0);
 
   const { previews, refreshingPreviewId, loadPreview, registerCardEl } = useDevicePreviews(
     sortedDevices,
@@ -236,7 +242,20 @@ export function DevicesPage({
   };
 
   const target = devices.find(d=>d.id===(confirmDeleteId ?? confirmCmd?.id));
-  const action = confirmDeleteId ? tr("remove") : confirmCmd?.action==="shutdown" ? tr("shutDown") : tr("restart");
+  const confirmingUpdate = confirmCmd?.action === "update";
+  const policies = useContext(UpdatePolicyContext);
+  const policy = policies?.loadError ? undefined : policies?.snapshot?.devices.find(device => device.device_id === target?.id);
+  const reportedChannel = policy?.reported_update_channel;
+  const channelPending = policy && policy.reported_update_channel_rev !== null &&
+    policy.reported_update_channel_rev < policy.update_channel_rev;
+  const remoteUpdateDescription = [
+    tr("remoteUpdateWarning"),
+    reportedChannel ? tr("deviceReportedChannel", tr(reportedChannel === "preview" ? "previewChannel" : "stableChannel"))
+      : tr("remoteUpdateChannelUnknown"),
+    channelPending && tr("remoteUpdateChannelPending"),
+  ].filter(Boolean).join(" ");
+  const action = confirmDeleteId ? tr("remove")
+    : confirmingUpdate ? tr("remoteUpdate") : confirmCmd?.action === "shutdown" ? tr("shutDown") : tr("restart");
   return (
     <div className="flex flex-col gap-5">
       {devices.length > 0 && (
@@ -344,12 +363,9 @@ export function DevicesPage({
           }}>{tr("clearDeviceFilters")}</Button>
         </div>
       ) : (
-        [
-          { label: "computerDevices" as const, devices: sortedDevices.filter(d => !isMobileOs(d.os)) },
-          { label: "mobileDevices" as const, devices: sortedDevices.filter(d => isMobileOs(d.os)) },
-        ].filter(section => section.devices.length > 0).map(section => (
+        deviceSections.map(section => (
           <section key={section.label} aria-label={tr(section.label)} className="space-y-3">
-            <h2 className="section-title">{tr(section.label)}</h2>
+            {deviceSections.length > 1 && <h2 className="secondary-text font-medium">{tr(section.label)}</h2>}
             <div className="device-grid grid gap-4 items-stretch">
               {section.devices.map((d, idx) => (
                 <DeviceCard
@@ -415,7 +431,6 @@ export function DevicesPage({
                     setConfirmDeleteId(null);
                     setMenuOpenId(null); setConfirmCmd({ id: d.id, action });
                   }}
-                  onSendCommand={(action) => void handleSendCommand(d.id, action)}
                   onWake={() => void handleWake(d.id)}
                 />
               ))}
@@ -423,8 +438,8 @@ export function DevicesPage({
           </section>
         ))
       )}
-      <ConfirmDialog open={!!target} danger title={tr("confirmAction", action, target?.name)}
-        description={confirmDeleteId?tr("removeDeviceWarning"):tr("disconnectWarning")}
+      <ConfirmDialog open={!!target} danger={!confirmingUpdate} title={tr("confirmAction", action, target?.name)}
+        description={confirmDeleteId ? tr("removeDeviceWarning") : confirmingUpdate ? remoteUpdateDescription : tr("disconnectWarning")}
         confirmLabel={action} onCancel={()=>{setConfirmDeleteId(null);setConfirmCmd(null)}}
         onConfirm={()=>{if(confirmDeleteId) void handleDelete(confirmDeleteId); else if(confirmCmd) void handleSendCommand(confirmCmd.id,confirmCmd.action)}}/>
     </div>

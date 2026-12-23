@@ -4,7 +4,7 @@ import type { HeadlessMode } from "../../lib/toolWindow";
 import { DeviceOsIcon } from "./DeviceOsIcon";
 import { formatOsName, isMobileOs } from "../../lib/deviceOs";
 import { tr } from "../../i18n/index.ts";
-import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useMenuPlacement } from "../../hooks/useMenuPlacement";
 import {
@@ -28,6 +28,44 @@ import { Button, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, I
 
 const DeviceUpdatePolicyDialog = lazy(() => import("./DeviceUpdatePolicyDialog")
   .then(module => ({ default: module.DeviceUpdatePolicyDialog })));
+
+function useDeviceMenuKeyboard(
+  open: boolean,
+  panel: RefObject<HTMLDivElement>,
+  trigger: RefObject<HTMLButtonElement>,
+  onClose: () => void,
+) {
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    const menu = panel.current;
+    if (!open || !menu) return;
+
+    const items = () => Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])'));
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" || event.key === "Tab") {
+        trigger.current?.focus({ preventScroll: true });
+        if (event.key === "Tab") closeRef.current();
+        return;
+      }
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+      const options = items();
+      if (!options.length) return;
+      const current = options.findIndex(item => item === document.activeElement);
+      const last = options.length - 1;
+      const next = event.key === "Home" ? 0
+        : event.key === "End" ? last
+        : event.key === "ArrowDown" ? (current + 1) % options.length
+        : current <= 0 ? last : current - 1;
+      event.preventDefault();
+      event.stopPropagation();
+      options[next].focus();
+    };
+    items()[0]?.focus({ preventScroll: true });
+    menu.addEventListener("keydown", onKeyDown);
+    return () => menu.removeEventListener("keydown", onKeyDown);
+  }, [open, panel, trigger]);
+}
 
 interface DeviceCardProps {
   device: Device;
@@ -64,8 +102,7 @@ interface DeviceCardProps {
   onMetaCancel: () => void;
   onMetaSubmit: () => void;
   onRequestDelete: () => void;
-  onRequestCommand: (action: "reboot" | "shutdown") => void;
-  onSendCommand: (action: "update" | "reboot" | "shutdown") => void;
+  onRequestCommand: (action: "update" | "reboot" | "shutdown") => void;
   onWake: () => void;
 }
 
@@ -120,11 +157,12 @@ export function DeviceCard({
   onMetaSubmit,
   onRequestDelete,
   onRequestCommand,
-  onSendCommand,
   onWake,
 }: DeviceCardProps) {
   const [updatePolicyOpen, setUpdatePolicyOpen] = useState(false);
-  const policy = useContext(UpdatePolicyContext)?.snapshot?.devices.find(device => device.device_id === d.id);
+  const policies = useContext(UpdatePolicyContext);
+  const policy = policies?.loadError ? undefined : policies?.snapshot?.devices.find(device => device.device_id === d.id);
+  const policyMessage = policies?.loadError ?? (policies?.snapshot ? "updatePolicyMissing" : "updatePolicyLoading");
   const [connectMenuOpen, setConnectMenuOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -154,26 +192,8 @@ export function DeviceCard({
       window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [connectMenuOpen]);
-  useEffect(() => {
-    const menu = connectPanel.current;
-    if (!connectMenuOpen || !menu) return;
-    const onMenuKey = (e: KeyboardEvent) => {
-      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
-      const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-      const current = items.findIndex((item) => item === document.activeElement);
-      const last = items.length - 1;
-      const next = e.key === "Home" ? 0
-        : e.key === "End" ? last
-        : e.key === "ArrowDown" ? (current + 1) % items.length
-        : current <= 0 ? last : current - 1;
-      e.preventDefault();
-      e.stopPropagation();
-      items[next]?.focus();
-    };
-    menu.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
-    menu.addEventListener("keydown", onMenuKey);
-    return () => menu.removeEventListener("keydown", onMenuKey);
-  }, [connectMenuOpen]);
+  useDeviceMenuKeyboard(menuOpen, panel, anchor, onToggleMenu);
+  useDeviceMenuKeyboard(connectMenuOpen, connectPanel, connectTrigger, () => setConnectMenuOpen(false));
   const isSelf = d.id === localDeviceId;
   const isMobileDevice = isMobileOs(d.os);
   const systemLabel = [formatOsName(d.os), d.gpu].filter(Boolean).join(" · ");
@@ -380,8 +400,10 @@ export function DeviceCard({
                 type="button"
                 ref={anchor}
                 aria-label={tr("deviceActions")} data-tip={tr("deviceActions")}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
                 onClick={onToggleMenu}
-                className="p-1 rounded hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text"
+                className="p-1 rounded-md hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text"
               >
                 <MoreHorizontal className="w-4 h-4" />
               </button>
@@ -390,10 +412,6 @@ export function DeviceCard({
                   <div data-device-menu={d.id}>
                     <DropdownMenuContent menuRef={panel} className="fixed w-44 min-w-0 shadow-lg [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5">
                       <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("device")}</small>
-                      {policy && <DropdownMenuItem onClick={() => { onToggleMenu(); setUpdatePolicyOpen(true); }}>
-                        <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
-                        <span>{tr("updateManagement")}</span>
-                      </DropdownMenuItem>}
                       {onToggleFavorite && <DropdownMenuItem onClick={onToggleFavorite}>
                         <Star className={`w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text ${favorite ? "fill-current" : ""}`} />
                         <span>{tr(favorite ? "unstarDevice" : "starDevice")}</span>
@@ -417,15 +435,17 @@ export function DeviceCard({
                           <span data-tip={tr("workspaceHint")}>{tr("displaysApps")}</span>
                         </DropdownMenuItem>
                       )}
+                      <DropdownMenuSeparator />
+                      <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("maintenance")}</small>
+                      <DropdownMenuItem onClick={() => { onToggleMenu(); setUpdatePolicyOpen(true); }}>
+                        <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                        <span>{tr("updateChannel")}</span>
+                      </DropdownMenuItem>
                       {canRemoteManage && (
-                        <>
-                          <DropdownMenuSeparator />
-                          <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("maintenance")}</small>
-                          <DropdownMenuItem onClick={() => onSendCommand("update")}>
-                            <Download className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
-                            <span>{isOutdated ? tr("updateClientNewVersion") : tr("remoteUpdate")}</span>
-                          </DropdownMenuItem>
-                        </>
+                        <DropdownMenuItem onClick={() => onRequestCommand("update")}>
+                          <Download className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                          <span>{tr("remoteUpdate")}</span>
+                        </DropdownMenuItem>
                       )}
                       <DropdownMenuSeparator />
                       <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("dangerZone")}</small>
@@ -637,10 +657,10 @@ export function DeviceCard({
           </Button>
         )}
       </footer>
-      {updatePolicyOpen && policy && (
+      {updatePolicyOpen && (
         <Suspense fallback={null}>
-          <DeviceUpdatePolicyDialog name={d.name} version={d.version} policy={policy}
-            onClose={() => setUpdatePolicyOpen(false)} />
+          <DeviceUpdatePolicyDialog key={policy?.device_id ?? "unavailable"} name={d.name} version={d.version}
+            policy={policy} unavailableReason={tr(policyMessage)} onClose={() => setUpdatePolicyOpen(false)} />
         </Suspense>
       )}
     </article>

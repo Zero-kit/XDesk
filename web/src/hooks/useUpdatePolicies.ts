@@ -1,5 +1,5 @@
 import { createContext, useCallback, useEffect, useRef, useState } from "react";
-import { bindUpdateDevice, fetchUpdatePolicies, getStoredToken, reportUpdatePolicy, type LocalDeviceIdentity, type PolicyChannel, type UpdatePolicies } from "../lib/api";
+import { ApiError, bindUpdateDevice, fetchUpdatePolicies, getStoredToken, reportUpdatePolicy, type LocalDeviceIdentity, type PolicyChannel, type UpdatePolicies } from "../lib/api";
 import { getServerBaseUrl } from "../lib/platform";
 import { APP_VERSION } from "../lib/product";
 import { getUpdateChannel } from "../lib/updater";
@@ -21,6 +21,7 @@ function readAppliedPolicy(key: string): AppliedPolicy | null {
 export function useUpdatePolicies(userId: string | undefined, desktopIdentity: LocalDeviceIdentity | undefined, identityError: string) {
   const desktopDeviceId = desktopIdentity?.id;
   const [bindingError, setBindingError] = useState("");
+  const [loadError, setLoadError] = useState<"updatePolicyUnsupported" | "updatePolicyAccessDenied" | "updatePolicyLoadFailed">();
   const [snapshot, setSnapshot] = useState<UpdatePolicies>();
   const [channel, setChannel] = useState(getUpdateChannel);
   const requestId = useRef(0);
@@ -34,7 +35,12 @@ export function useUpdatePolicies(userId: string | undefined, desktopIdentity: L
     const token = getStoredToken();
     try {
       let policies = await fetchUpdatePolicies();
-      if (!Array.isArray(policies.devices) || token !== getStoredToken() || id !== requestId.current) return;
+      if (token !== getStoredToken() || id !== requestId.current) return;
+      if (!Array.isArray(policies.devices)) {
+        setLoadError("updatePolicyLoadFailed");
+        return;
+      }
+      setLoadError(undefined);
       if (desktopIdentity && !policies.local_device_id && policies.devices.some(device => device.device_id === desktopDeviceId)) {
         try {
           policies = await bindUpdateDevice(desktopIdentity);
@@ -60,13 +66,17 @@ export function useUpdatePolicies(userId: string | undefined, desktopIdentity: L
       }
       setBindingError("");
       setSnapshot(policies);
-    } catch {
-      // Reconnect, foreground and polling all retry policy synchronization.
+    } catch (error) {
+      if (token !== getStoredToken() || id !== requestId.current) return;
+      const status = error instanceof ApiError ? error.status : undefined;
+      setLoadError(status === 404 || status === 405 || status === 501 ? "updatePolicyUnsupported"
+        : status === 401 || status === 403 ? "updatePolicyAccessDenied" : "updatePolicyLoadFailed");
     }
   }, [userId, desktopIdentity, desktopDeviceId, key]);
 
   useEffect(() => {
     setSnapshot(undefined);
+    setLoadError(undefined);
     setBindingError("");
     setChannel(getUpdateChannel());
     void refresh();
@@ -96,7 +106,7 @@ export function useUpdatePolicies(userId: string | undefined, desktopIdentity: L
     setChannel(next);
   }
 
-  return { snapshot, refresh, channel, local, select, bindingError: identityError || bindingError };
+  return { snapshot, loadError, refresh, channel, local, select, bindingError: identityError || bindingError };
 }
 
 export const UpdatePolicyContext = createContext<ReturnType<typeof useUpdatePolicies> | null>(null);

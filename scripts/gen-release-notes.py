@@ -47,7 +47,7 @@ def build_notes(tag: str, repo: str) -> str:
 
     tag_subject = git("log", "-1", "--format=%s", tag)
     tag_body = git("log", "-1", "--format=%b", tag).strip()
-    tag_sha = git("rev-parse", "--short", tag)
+    tag_sha = git("rev-parse", "--short", f"{tag}^{{commit}}")
 
     rev_range = f"{prev_tag}..{tag}" if prev_tag else tag
     raw_commits = git("log", "--format=%h%x1f%s", rev_range)

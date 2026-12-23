@@ -73,11 +73,11 @@ export function StreamStageOverlay({
     <>
       {dragOverFile && connState === "connected" && (
         <div className="absolute inset-0 z-40 bg-black/50 backdrop-blur-sm flex items-center justify-center pointer-events-none animate-backdrop-enter">
-          <div className="px-6 py-4 rounded-xl bg-light-surface/95 dark:bg-dark-surface/95 border border-light-border dark:border-dark-border shadow-lg text-center animate-modal-enter">
-            <div className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+          <div className="px-6 py-4 rounded-xl bg-dark-surface/95 border border-dark-border shadow-lg text-center animate-modal-enter">
+            <div className="text-[15px] font-semibold text-dark-on-surface">
               {tr("dropFilesHint")}
             </div>
-            <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text mt-1">
+            <p className="text-[12px] text-dark-muted-text mt-1">
               {tr("dropLocation", MAX_TRANSFER_FILE_MB)}
             </p>
           </div>
@@ -130,18 +130,18 @@ export function StreamStageOverlay({
 
       {connState !== "connected" && (
         <div
-          className="absolute inset-0 z-10 flex items-center justify-center bg-light-background dark:bg-dark-background p-6"
+          className="dark absolute inset-0 z-10 flex items-center justify-center bg-dark-background p-6"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="max-w-sm w-full max-h-full overflow-y-auto bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-6 text-center text-light-on-surface dark:text-dark-on-surface flex flex-col items-center gap-4 shadow-sm">
-            <div className="w-10 h-10 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex items-center justify-center">
-              <Monitor className={`w-5 h-5 ${connState === "error" ? "text-error-text dark:text-error" : "text-online animate-pulse"}`} />
+          <div className="max-w-sm w-full max-h-full overflow-y-auto bg-dark-surface border border-dark-border rounded-xl p-6 text-center text-dark-on-surface flex flex-col items-center gap-4 shadow-sm">
+            <div className="w-10 h-10 rounded-full bg-dark-surface-subtle border border-dark-border flex items-center justify-center">
+              <Monitor className={`w-5 h-5 ${connState === "error" ? "text-hud-danger" : "text-online animate-pulse"}`} />
             </div>
             <div className="max-w-full [overflow-wrap:anywhere] flex flex-col gap-1">
               <div className="text-[15px] font-semibold">
                 {connState === "connecting" ? tr("connectingTo", deviceName) : tr("notConnected")}
               </div>
-              <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+              <p className="text-[13px] text-dark-muted-text">
                 {connState === "connecting" ? connStage : connError}
               </p>
             </div>

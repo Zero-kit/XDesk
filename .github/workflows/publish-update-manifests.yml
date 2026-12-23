@@ -99,17 +99,18 @@ jobs:
           for name in index.html assets/favicon.png assets/devices.png manifest-stable.json manifest-preview.json; do
             path="$name"
             if [[ "$name" == index.html ]]; then path=""; fi
-            for attempt in {1..12}; do
+            # Pages may serve the previous file until its 10-minute CDN TTL expires.
+            for attempt in {1..45}; do
               if curl --fail --silent --show-error --max-time 15 --header 'Cache-Control: no-cache' \
                   "${PAGES_URL%/}/$path" \
                   --output "$RUNNER_TEMP/pages-check" &&
                   cmp --silent "$RUNNER_TEMP/pages-check" "$RUNNER_TEMP/update-site/$name"; then
                 break
               fi
-              if [[ "$attempt" == 12 ]]; then
+              if [[ "$attempt" == 45 ]]; then
                 echo "::error::Public Pages file $name does not match this deployment"
                 exit 1
               fi
-              sleep 5
+              sleep 15
             done
           done

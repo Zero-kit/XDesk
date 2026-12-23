@@ -132,12 +132,13 @@ fun DevicesScreen(
             .sortedWith(
                 compareByDescending<DeviceItem> { it.online && it.allowRemoteControl }
                     .thenByDescending { it.id == localDeviceId }
-                    .thenByDescending { it.online }
+                    .thenByDescending { it.isOnline }
                     .thenBy { it.name.lowercase() }
             )
     }
 
-    val onlineCount = remember(devices) { devices.count { it.online } }
+    val onlineCount = remember(devices) { devices.count { it.isOnline } }
+    val onlineHostCount = remember(devices) { devices.count { it.online } }
     val serverVersion = health?.version.orEmpty()
     val outdatedOnlineDesktops = remember(devices, serverVersion, localDeviceId) {
         if (serverVersion.isBlank()) emptyList()
@@ -424,7 +425,7 @@ fun DevicesScreen(
                                     device = dev,
                                     isSelf = dev.id == localDeviceId,
                                     serverVersion = health?.version.orEmpty(),
-                                    onlineCount = onlineCount,
+                                    onlineCount = onlineHostCount,
                                     shareState = shareState,
                                     onConnect = { onConnect(dev, false) },
                                     onViewOnly = { onConnect(dev, true) },

@@ -197,8 +197,14 @@ export function DeviceCard({
   const isSelf = d.id === localDeviceId;
   const isMobileDevice = isMobileOs(d.os);
   const systemLabel = [formatOsName(d.os), d.gpu].filter(Boolean).join(" · ");
-  const isMobileController = !d.allow_remote_control && isMobileDevice;
   const isMobileSharing = d.online && d.allow_remote_control && isMobileDevice;
+  const isMobileController = isMobileDevice && !isMobileSharing;
+  const controllerOnline = isMobileController && d.controller_online === true;
+  const statusActive = controllerOnline || (d.online && d.allow_remote_control);
+  const statusLabel = isMobileSharing ? tr("sharing")
+    : isMobileController ? tr(controllerOnline ? "online" : "offline")
+    : d.online ? tr(d.allow_remote_control ? "online" : "hostingDisabled")
+    : tr("offline");
   const blockSelfConnect = mode === "desktop" && isSelf;
   const connectionLabel = isMobileSharing ? tr("watchScreen") : mode === "web" ? tr("connectViaWeb") : tr("connectLabel");
   const canConnect = d.online && d.allow_remote_control && !blockSelfConnect;
@@ -243,7 +249,7 @@ export function DeviceCard({
       <div className="flex flex-col gap-2.5">
         {canConnect ? (
           <div
-            onClick={() => onConnect(d)}
+            onClick={() => onConnect(d, isMobileSharing)}
             className="group relative w-full h-32 rounded-md overflow-hidden border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle flex items-center justify-center cursor-pointer"
           >
             {previewUrl ? (
@@ -276,15 +282,11 @@ export function DeviceCard({
         ) : (
           <div className="relative w-full h-32 rounded-md overflow-hidden border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle flex flex-col items-center justify-center gap-1.5 text-light-muted-text dark:text-dark-muted-text">
             <DeviceOsIcon os={d.os} />
-            <span className="text-[11px]">
-              {isMobileController
-                ? tr("mobileClientOnly")
-                : !d.online
-                  ? tr("deviceOffline")
-                  : !d.allow_remote_control
-                    ? tr("privacyModeEnabled")
-                    : tr("thisDeviceLabel")}
-            </span>
+            {!isMobileController && (
+              <span className="text-[11px]">
+                {!d.online ? tr("deviceOffline") : !d.allow_remote_control ? tr("privacyModeEnabled") : tr("thisDeviceLabel")}
+              </span>
+            )}
             {metricsPill}
           </div>
         )}
@@ -357,43 +359,26 @@ export function DeviceCard({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {isMobileController ? (
-              <span
-                role="status"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text text-[12px] font-medium"
-              >
-                {tr("clientOnly")}
+            <span
+              role="status"
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[12px] font-medium ${
+                statusActive
+                  ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
+                  : "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text"
+              }`}
+            >
+              <span className="relative flex w-2 h-2">
+                {statusActive && (
+                  <span className="absolute inline-flex h-full w-full rounded-full bg-online opacity-60 animate-pulse-ring" />
+                )}
+                <span
+                  className={`relative inline-flex w-2 h-2 rounded-full ${
+                    statusActive ? "bg-online" : "bg-light-muted-text"
+                  }`}
+                />
               </span>
-            ) : d.online ? (
-              <span
-                role="status"
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[12px] font-medium ${
-                  d.allow_remote_control
-                    ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                    : "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text"
-                }`}
-              >
-                <span className="relative flex w-2 h-2">
-                  {d.allow_remote_control && (
-                    <span className="absolute inline-flex h-full w-full rounded-full bg-online opacity-60 animate-pulse-ring" />
-                  )}
-                  <span
-                    className={`relative inline-flex w-2 h-2 rounded-full ${
-                      d.allow_remote_control ? "bg-online" : "bg-light-muted-text"
-                    }`}
-                  />
-                </span>
-                {isMobileSharing ? tr("sharing") : d.allow_remote_control ? tr("online") : tr("hostingDisabled")}
-              </span>
-            ) : (
-              <span
-                role="status"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text text-[12px] font-medium"
-              >
-                <span className="w-2 h-2 rounded-full bg-light-muted-text" />
-                {tr("offline")}
-              </span>
-            )}
+              {statusLabel}
+            </span>
 
             <div className="relative" data-device-menu={d.id}>
               <button
@@ -553,7 +538,7 @@ export function DeviceCard({
         {canConnect ? (
           <div className="flex items-center gap-1.5">
             <div ref={connectAnchor} className="relative flex min-w-0 flex-1 items-stretch">
-              <Button variant="primary" size="md" className={isMobileDevice ? "min-w-0 flex-1" : "min-w-0 flex-1 rounded-r-none"} onClick={() => { setConnectMenuOpen(false); onConnect(d); }}>
+              <Button variant="primary" size="md" className={isMobileDevice ? "min-w-0 flex-1" : "min-w-0 flex-1 rounded-r-none"} onClick={() => { setConnectMenuOpen(false); onConnect(d, isMobileSharing); }}>
                 <span className="truncate" data-tip={connectionLabel} data-tip-truncate>{connectionLabel}</span>
               </Button>
               {!isMobileDevice && (
@@ -624,7 +609,7 @@ export function DeviceCard({
               </>
             )}
           </div>
-        ) : !d.online && !blockSelfConnect && d.mac_address && onlineCount > 0 ? (
+        ) : !isMobileDevice && !d.online && !blockSelfConnect && d.mac_address && onlineCount > 0 ? (
           <div className="flex items-center gap-2">
             <span className="flex-1 truncate text-[12px] text-light-muted-text dark:text-dark-muted-text">
               {wakeStatus || (formatLastSeen(d.last_seen_at) ? tr("offlineLabel", formatLastSeen(d.last_seen_at)) : tr("deviceOffline"))}
@@ -644,7 +629,7 @@ export function DeviceCard({
         ) : (
           <Button variant="secondary" size="md" className="min-h-9 h-auto w-full whitespace-normal py-1" disabled>
             {isMobileController
-              ? formatLastSeen(d.last_seen_at)
+              ? !controllerOnline && formatLastSeen(d.last_seen_at)
                 ? tr("clientOnlyLabel", formatLastSeen(d.last_seen_at))
                 : tr("mobileClientOnly")
               : blockSelfConnect

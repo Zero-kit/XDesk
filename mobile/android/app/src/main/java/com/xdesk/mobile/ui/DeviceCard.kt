@@ -118,9 +118,11 @@ internal fun ZincDeviceCard(
     val colors = XDeskColors
     val scope = rememberCoroutineScope()
     val isMobileDevice = isMobileOs(device.os)
-    val isMobileController = isMobileDevice && !device.allowRemoteControl
     val isMobileSharing = isMobileDevice && device.online && device.allowRemoteControl
+    val isMobileController = isMobileDevice && !isMobileSharing
+    val controllerOnline = isMobileController && device.controllerOnline
     val canConnect = device.online && device.allowRemoteControl && !isSelf
+    val connect = if (isMobileSharing) onViewOnly else onConnect
     val canRemoteManage = canConnect && !isMobileDevice
     val isOutdated = serverVersion.isNotBlank() && device.version.isNotBlank() && compareSemver(serverVersion, device.version) > 0
 
@@ -185,7 +187,7 @@ internal fun ZincDeviceCard(
                     .clip(RoundedCornerShape(8.dp))
                     .border(1.dp, colors.border.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
                     .background(colors.surfaceSubtle)
-                    .clickable(enabled = canConnect, onClick = onConnect),
+                    .clickable(enabled = canConnect, onClick = connect),
                 contentAlignment = Alignment.Center,
             ) {
                 if (canConnect && bmp != null) {
@@ -201,18 +203,20 @@ internal fun ZincDeviceCard(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(osIconFor(device.os), contentDescription = null, tint = colors.muted, modifier = Modifier.size(24.dp))
-                        Text(
-                            when {
-                                isMobileSharing -> msgText(R.string.sharing_mobile_screen_view_only)
-                                isMobileController -> msgText(R.string.mobile_client_only)
-                                isSelf -> msgText(R.string.this_device_label)
-                                !device.online -> msgText(R.string.device_offline)
-                                !device.allowRemoteControl -> msgText(R.string.privacy_mode_enabled)
-                                else -> msgText(R.string.waiting_for_preview)
-                            },
-                            color = colors.muted,
-                            fontSize = 11.sp,
-                        )
+                        if (!isMobileController || isSelf) {
+                            Text(
+                                when {
+                                    isMobileSharing -> msgText(R.string.sharing_mobile_screen_view_only)
+                                    isMobileController -> msgText(R.string.mobile_client_only)
+                                    isSelf -> msgText(R.string.this_device_label)
+                                    !device.online -> msgText(R.string.device_offline)
+                                    !device.allowRemoteControl -> msgText(R.string.privacy_mode_enabled)
+                                    else -> msgText(R.string.waiting_for_preview)
+                                },
+                                color = colors.muted,
+                                fontSize = 11.sp,
+                            )
+                        }
                     }
                 }
 
@@ -331,7 +335,7 @@ internal fun ZincDeviceCard(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     val (pillText, pillOnline) = when {
                         isMobileSharing -> msgText(R.string.sharing) to true
-                        isMobileController -> msgText(R.string.client_only) to false
+                        isMobileController -> msgText(if (controllerOnline) R.string.online else R.string.offline) to controllerOnline
                         device.online && device.allowRemoteControl -> msgText(R.string.online) to true
                         device.online -> msgText(R.string.hosting_disabled) to false
                         else -> msgText(R.string.offline) to false
@@ -346,13 +350,11 @@ internal fun ZincDeviceCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            if (!isMobileController) {
-                                PulseOnlineDot(
-                                    color = if (pillOnline) colors.online else colors.muted,
-                                    active = pillOnline,
-                                    dotSize = 6.dp,
-                                )
-                            }
+                            PulseOnlineDot(
+                                color = if (pillOnline) colors.online else colors.muted,
+                                active = pillOnline,
+                                dotSize = 6.dp,
+                            )
                             Text(
                                 pillText,
                                 color = if (pillOnline) colors.online else colors.muted,
@@ -480,7 +482,7 @@ internal fun ZincDeviceCard(
                     Box(Modifier.fillMaxWidth()) {
                         Row(Modifier.fillMaxWidth()) {
                             ZincButton(
-                                onClick = onConnect,
+                                onClick = connect,
                                 modifier = Modifier.weight(1f).height(38.dp),
                                 shape = if (isMobileDevice) RoundedCornerShape(8.dp) else RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp),
                             ) {
@@ -587,7 +589,9 @@ internal fun ZincDeviceCard(
                 else -> {
                     val seen = formatLastSeen(device.lastSeenAt)
                     val label = when {
-                        isMobileController -> if (seen.isNotEmpty()) msgText(R.string.client_only_label, seen) else msgText(R.string.mobile_client_only)
+                        isMobileController -> if (!controllerOnline && seen.isNotEmpty()) {
+                            msgText(R.string.client_only_label, seen)
+                        } else msgText(R.string.mobile_client_only)
                         !device.online -> if (seen.isNotEmpty()) msgText(R.string.offline_label, seen) else msgText(R.string.device_offline)
                         else -> msgText(R.string.device_access_denied)
                     }

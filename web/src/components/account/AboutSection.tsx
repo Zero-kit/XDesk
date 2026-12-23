@@ -11,7 +11,7 @@ export const ABOUT_HEADING_ID = "about-xdesk";
 const rowClass = "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle";
 const disclosureClass = `${rowClass} cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden`;
 const mutedClass = "text-light-muted-text dark:text-dark-muted-text";
-const badgeClass = `rounded-full border border-light-border bg-light-surface-subtle px-2 py-0.5 text-xs dark:border-dark-border dark:bg-dark-surface-subtle ${mutedClass}`;
+const badgeClass = `rounded-md border border-light-border bg-light-surface-subtle px-2 py-0.5 text-xs dark:border-dark-border dark:bg-dark-surface-subtle ${mutedClass}`;
 
 export function AboutSection() {
   const sourceUrl = `https://github.com/${GITHUB_REPO}`;

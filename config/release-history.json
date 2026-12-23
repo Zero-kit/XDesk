@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.6.2-dev.5",
+    "changes": [
+      "Android 控制端在线状态同步到 Web、桌面和 Android 的「我的设备」。移动端卡片显示在线、离线或共享中，只有共享时提供观看入口。",
+      "侧边栏和设备页使用相同的在线统计，Android 首次登录先注册设备再连接状态信令。",
+      "收小三端「关于 XDesk」的版本标识圆角。"
+    ],
+    "summaryEn": "Added Android controller presence across device lists, aligned online counts and first-login status, and refined About version badges."
+  },
+  {
     "version": "0.6.2-dev.4",
     "changes": [
       "设备菜单明确区分「更新渠道」与「远程更新」。远程更新先确认，渠道尚未同步时会提示，策略加载失败时仍可查看原因。",

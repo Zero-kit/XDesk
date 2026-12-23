@@ -1,18 +1,11 @@
 [
   {
-    "version": "0.6.2-dev.7",
-    "changes": [
-      "补齐发布门禁：Android 构建号必须高于已公开版本，预览版版本号必须高于当前正式版。",
-      "补全高风险发布的审批范围、审批拒绝后的处置文档，以及正式分支 CI 的提前校验。"
-    ],
-    "summaryEn": "Tightened Android build code and preview version checks, expanded release approval coverage, and added early CI validation."
-  },
-  {
     "version": "0.6.2-dev.6",
     "changes": [
-      "验证正式发布门禁：绑定已验收的预览标签、高风险审批、APK 摘要和双架构 Docker 启动检查。"
+      "验证正式发布门禁：绑定已验收的预览标签、高风险审批、APK 摘要和双架构 Docker 启动检查。",
+      "补齐 Android 构建号及预览版本顺序校验，完善审批路径、拒绝流程和正式分支 CI 预检。"
     ],
-    "summaryEn": "Validated the release pipeline gates for preview provenance, approval, APK digests, and multi-architecture Docker startup."
+    "summaryEn": "Validated preview provenance, release approval, APK digests, and multi-architecture Docker startup. Added version ordering checks and early CI validation."
   },
   {
     "version": "0.6.2",

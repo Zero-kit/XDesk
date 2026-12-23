@@ -196,6 +196,11 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', 'true')
 			return err
 		}
 	}
+	if version < 2 {
+		if _, err := tx.Exec(updatePolicyMigration); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -600,10 +605,16 @@ func (s *Store) SetSetting(key, value string) error {
 }
 
 func (s *Store) AddAuditLog(entry AuditLog) error {
+	return insertAuditLog(s.db, entry)
+}
+
+func insertAuditLog(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, entry AuditLog) error {
 	if entry.CreatedAt == 0 {
 		entry.CreatedAt = time.Now().Unix()
 	}
-	_, err := s.db.Exec(
+	_, err := db.Exec(
 		`INSERT INTO audit_logs (user_id, device_id, device_name, source_device, action, remote_ip, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		entry.UserID, entry.DeviceID, entry.DeviceName, entry.SourceDevice, entry.Action, entry.RemoteIP, entry.Detail, entry.CreatedAt,
 	)

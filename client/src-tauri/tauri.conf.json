@@ -46,7 +46,7 @@
     },
     "windows": {
       "wix": {
-        "version": "0.6.2.26"
+        "version": "0.6.2.27"
       },
       "nsis": {
         "installerHooks": "nsis-hooks.nsh",

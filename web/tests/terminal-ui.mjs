@@ -100,6 +100,7 @@ async function openTool(platform, tool = "terminal", desktop = false, workspaceF
           }
           if (cmd === "local_browse") return { id: 1, path: "/local", parent: "/", entries: [] };
           if (cmd === "local_pin") return 2;
+          if (cmd === "open_stream_window") return !window.rejectStreamWindow;
         }
       };
       if (tool === "files") window.__XDESK_TOOL_DEVICE_ID__ = "demo";
@@ -244,11 +245,18 @@ async function checkDesktop(platform, tool) {
     const windowRequests = await page.evaluate(() => callArgs.filter(({ cmd }) => cmd === "open_stream_window").map(({ args }) => args));
     assert.equal(windowRequests.length, 2);
     assert.equal(windowRequests[0].displayId, 2);
+    assert.equal(windowRequests[0].secondary, true);
     assert.equal(windowRequests[1].extend && windowRequests[1].secondary, true);
     await page.getByRole("button", { name: "Multi-view" }).click();
     await page.waitForFunction(() => window.desktopOpens === 3);
     const multiView = await page.evaluate(() => callArgs.filter(({ cmd }) => cmd === "open_stream_window").slice(2));
     assert.deepEqual(multiView.map(({ args }) => [args.displayId, args.screenIndex, args.secondary]), [[2, 1, true]]);
+    await page.evaluate(() => window.rejectStreamWindow = true);
+    await page.getByRole("button", { name: /Second monitor.*Open in new window/ }).click();
+    await page.getByRole("status").filter({ hasText: "Could not open the stream window" }).waitFor();
+    await page.evaluate(() => window.rejectStreamWindow = false);
+    await page.getByRole("button", { name: /Second monitor.*Open in new window/ }).click();
+    await page.getByRole("status").waitFor({ state: "hidden" });
     await page.getByRole("button", { name: /Notes/ }).click();
     await page.evaluate(() => relays[0].receive({ type: "app.result", id: "notes", ok: false, message: "App failed" }));
     await page.getByRole("status").filter({ hasText: "App failed" }).waitFor();

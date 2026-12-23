@@ -11,13 +11,14 @@ interface StreamDisplaysOptions {
   mode: ClientMode;
   device: Pick<Device, "id" | "name" | "os">;
   options: StreamOptions;
+  viewOnly: boolean;
   sendCtrl: (message: string) => boolean;
   sendInitialExtension?: (message: string) => boolean;
   showToast: (message: string) => void;
   onDisconnect: () => void;
 }
 
-export function useStreamDisplays({ connState, mode, device, options, sendCtrl, sendInitialExtension, showToast, onDisconnect }: StreamDisplaysOptions) {
+export function useStreamDisplays({ connState, mode, device, options, viewOnly, sendCtrl, sendInitialExtension, showToast, onDisconnect }: StreamDisplaysOptions) {
   const [{ displays, activeId: activeDisplayId }, setSnapshot] = useState<{
     displays: RemoteDisplay[];
     activeId: number | null;
@@ -166,7 +167,7 @@ export function useStreamDisplays({ connState, mode, device, options, sendCtrl, 
   const handleOpenDisplayWindow = (displayId: number) => {
     const dockToken = crypto.randomUUID?.() ?? Math.random().toString(36).slice(2);
     pendingDock.current.set(dockToken, displayId);
-    void openDisplayWindow(mode, device, { display: displayId, secondary: true, dockToken })
+    void openDisplayWindow(mode, device, { display: displayId, secondary: true, viewOnly, dockToken })
       .then(() => { if (pendingDock.current.has(dockToken)) stopViewing(displayId, true); })
       .catch(e => { pendingDock.current.delete(dockToken); showToast(String(e)); });
   };

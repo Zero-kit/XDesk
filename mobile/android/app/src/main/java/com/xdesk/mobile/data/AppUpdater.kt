@@ -13,7 +13,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -143,10 +142,21 @@ internal fun newestPublishedTag(tags: List<Pair<String, Boolean>>): String? = ta
     .map { it.first }
     .maxWithOrNull(::compareSemver)
 
-class AppUpdater {
+private fun manifestCacheKey(channel: UpdateChannel) = "manifest:${channel.wireName()}"
+
+internal fun cachedUpdateVersions(context: Context, channel: UpdateChannel): List<String> {
+    val prefs = context.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
+    return runCatching {
+        val releases = JSONObject(prefs.getString(manifestCacheKey(channel), null).orEmpty()).getJSONArray("releases")
+        (0 until releases.length()).map { releases.getJSONObject(it).getString("tag_name") }
+            .filter { releaseTag.matches(it) && (channel == UpdateChannel.Preview || '-' !in it) }
+    }.getOrDefault(emptyList())
+}
+
+class AppUpdater(context: Context) {
+    private val manifestCache = context.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
     companion object {
         private const val GITHUB_REPO = BuildConfig.GITHUB_REPO
-        private const val LATEST_API = "https://api.github.com/repos/$GITHUB_REPO/releases/latest"
     }
 
     private val client = OkHttpClient.Builder()
@@ -157,9 +167,12 @@ class AppUpdater {
 
     suspend fun checkForUpdates(channel: UpdateChannel = UpdateChannel.Stable): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
         runCatching {
+            val owner = GITHUB_REPO.substringBefore('/').lowercase()
+            val repo = GITHUB_REPO.substringAfter('/')
+            val channelName = if (channel == UpdateChannel.Preview) "preview" else "stable"
             val req = Request.Builder()
-                .url(if (channel == UpdateChannel.Preview) "https://api.github.com/repos/$GITHUB_REPO/releases?per_page=30" else LATEST_API)
-                .header("Accept", "application/vnd.github+json")
+                .url("https://$owner.github.io/$repo/manifest-$channelName.json")
+                .header("Accept", "application/json")
                 .header("User-Agent", "XDesk-Android/${BuildConfig.VERSION_NAME}")
                 .get()
                 .build()
@@ -169,13 +182,14 @@ class AppUpdater {
                     throw IllegalStateException(msgText(R.string.update_check_http, resp.code))
                 }
                 val body = resp.body?.string().orEmpty()
-                val rel = if (channel == UpdateChannel.Preview) {
-                    val releases = JSONArray(body)
-                    val entries = (0 until releases.length()).mapNotNull { releases.optJSONObject(it) }
-                    val newest = newestPublishedTag(entries.map { it.optString("tag_name") to it.optBoolean("draft") })
-                    entries.firstOrNull { !it.optBoolean("draft") && it.optString("tag_name") == newest }
-                        ?: error(msgText(R.string.check_failed))
-                } else JSONObject(body)
+                val manifest = JSONObject(body)
+                check(manifest.optInt("schema") == 1) { msgText(R.string.check_failed) }
+                val releases = manifest.getJSONArray("releases")
+                val entries = (0 until releases.length()).mapNotNull { releases.optJSONObject(it) }
+                    .filter { channel == UpdateChannel.Preview || '-' !in it.optString("tag_name") }
+                val newest = newestPublishedTag(entries.map { it.optString("tag_name") to it.optBoolean("draft") })
+                val rel = entries.firstOrNull { !it.optBoolean("draft") && it.optString("tag_name") == newest }
+                    ?: error(msgText(R.string.check_failed))
                 val current = normalizeVersion(BuildConfig.VERSION_NAME)
                 val latest = normalizeVersion(rel.optString("tag_name", current))
                 val canonicalApk = "XDesk-android-v$latest.apk"
@@ -217,6 +231,8 @@ class AppUpdater {
                 val newerBuild = sameVersionAndroidBuild(
                     current, latest, BuildConfig.VERSION_CODE, apkDigest, uploadedAssetNames,
                 )
+                manifestCache.edit().putString(manifestCacheKey(channel), body)
+                    .putLong("${manifestCacheKey(channel)}:time", System.currentTimeMillis()).apply()
                 AppUpdateInfo(
                     hasUpdate = (cmp > 0 || newerBuild != null) && compatibleBuild && downloadUrl.isNotBlank(),
                     isBuilding = cmp > 0 && downloadUrl.isBlank(),
@@ -229,7 +245,31 @@ class AppUpdater {
                     apkDigest = apkDigest,
                 )
             }
+        }.recoverCatching { error ->
+            val timestamp = manifestCache.getLong("${manifestCacheKey(channel)}:time", 0)
+            if (timestamp == 0L) throw error
+            val date = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(timestamp))
+            throw IllegalStateException("${msgText(R.string.check_failed)} · ${msgText(R.string.last_manifest_cache, date)}", error)
         }
+    }
+
+    suspend fun prepareApk(
+        context: Context,
+        candidate: AppUpdateInfo,
+        channel: UpdateChannel,
+        onProgress: (Int, Long, Long) -> Unit,
+    ): Result<File> = runCatching {
+        suspend fun confirmCandidate() {
+            check(getUpdateChannel(context) == channel) { msgText(R.string.check_failed) }
+            val fresh = checkForUpdates(channel).getOrThrow()
+            check(fresh.hasUpdate && fresh.latestVersion == candidate.latestVersion &&
+                fresh.downloadUrl == candidate.downloadUrl && fresh.apkDigest == candidate.apkDigest &&
+                sha256DigestPattern.matches(fresh.apkDigest)) { msgText(R.string.check_failed) }
+        }
+        confirmCandidate()
+        val file = downloadApk(context, candidate.downloadUrl, candidate.latestVersion, candidate.apkDigest, onProgress).getOrThrow()
+        confirmCandidate()
+        file
     }
 
     private val downloadClient = client.newBuilder().followRedirects(false).build()

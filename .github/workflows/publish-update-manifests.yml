@@ -1,0 +1,102 @@
+name: Publish XDesk Update Manifests
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/publish-update-manifests.yml'
+      - 'scripts/build-update-manifests.py'
+      - 'scripts/release_metadata.py'
+  release:
+    types: [published]
+
+permissions:
+  actions: read
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: update-manifests-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout release tooling (SHA-256 compatible)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 --branch "$GITHUB_REF_NAME" "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+
+      - name: Generate both channel catalogs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          if [[ -n "$RELEASE_TAG" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq '[.]' >> "$RUNNER_TEMP/releases.json"
+          fi
+          jq -s '.[0] + .[1:]' "$RUNNER_TEMP/releases.json" | python3 scripts/build-update-manifests.py \
+            --repo "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/update-site" --require-tag "$RELEASE_TAG"
+
+      - uses: actions/upload-pages-artifact@v3
+        id: upload
+        with:
+          path: ${{ runner.temp }}/update-site
+
+      - name: Wait for the uploaded Pages artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          for attempt in {1..10}; do
+            if artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" --jq '.name' 2>/dev/null) &&
+              [[ "$artifact" == "github-pages" ]]; then
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::Uploaded Pages artifact $ARTIFACT_ID is not visible in the Actions API."
+          exit 1
+
+      - name: Deploy both catalogs
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Verify both public catalogs
+        shell: bash
+        env:
+          PAGES_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          for channel in stable preview; do
+            name="manifest-$channel.json"
+            for attempt in {1..12}; do
+              if curl --fail --silent --show-error --max-time 15 --header 'Cache-Control: no-cache' \
+                  "${PAGES_URL%/}/$name" \
+                  --output "$RUNNER_TEMP/$name" &&
+                  cmp --silent "$RUNNER_TEMP/$name" "$RUNNER_TEMP/update-site/$name"; then
+                break
+              fi
+              if [[ "$attempt" == 12 ]]; then
+                echo "::error::Public catalog $name does not match this deployment"
+                exit 1
+              fi
+              sleep 5
+            done
+          done

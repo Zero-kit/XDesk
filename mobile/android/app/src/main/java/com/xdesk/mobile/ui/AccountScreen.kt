@@ -519,6 +519,8 @@ fun AccountScreen(
             Text(msgText(R.string.sign_out), fontSize = 13.sp, fontWeight = FontWeight.Medium)
         }
 
+        SectionCard { AboutContent() }
+
         Spacer(Modifier.height(8.dp))
     }
 

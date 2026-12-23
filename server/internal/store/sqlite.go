@@ -70,6 +70,7 @@ type Device struct {
 	Notes              string `json:"notes"`
 	LastSeenAt         int64  `json:"last_seen_at"`
 	Online             bool   `json:"online"`
+	ControllerOnline   bool   `json:"controller_online"`
 	ActiveClients      int    `json:"active_clients"`
 	CPUPercent         *int   `json:"cpu_percent,omitempty"`
 	MemPercent         *int   `json:"mem_percent,omitempty"`
@@ -193,6 +194,11 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', 'true')
 	}
 	if version < 1 {
 		if _, err := tx.Exec(`PRAGMA user_version = 1`); err != nil {
+			return err
+		}
+	}
+	if version < 2 {
+		if _, err := tx.Exec(updatePolicyMigration); err != nil {
 			return err
 		}
 	}
@@ -567,6 +573,11 @@ func (s *Store) TouchDevice(userID, deviceID string, resolution string, refreshR
 	return err
 }
 
+func (s *Store) TouchDeviceLastSeen(userID, deviceID string) error {
+	_, err := s.db.Exec(`UPDATE devices SET last_seen_at = ? WHERE id = ? AND user_id = ?`, time.Now().Unix(), deviceID, userID)
+	return err
+}
+
 func (s *Store) DeleteDevice(userID, deviceID string) error {
 	res, err := s.db.Exec(`DELETE FROM devices WHERE id = ? AND user_id = ?`, deviceID, userID)
 	if err != nil {
@@ -600,10 +611,16 @@ func (s *Store) SetSetting(key, value string) error {
 }
 
 func (s *Store) AddAuditLog(entry AuditLog) error {
+	return insertAuditLog(s.db, entry)
+}
+
+func insertAuditLog(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, entry AuditLog) error {
 	if entry.CreatedAt == 0 {
 		entry.CreatedAt = time.Now().Unix()
 	}
-	_, err := s.db.Exec(
+	_, err := db.Exec(
 		`INSERT INTO audit_logs (user_id, device_id, device_name, source_device, action, remote_ip, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		entry.UserID, entry.DeviceID, entry.DeviceName, entry.SourceDevice, entry.Action, entry.RemoteIP, entry.Detail, entry.CreatedAt,
 	)

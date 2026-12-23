@@ -156,6 +156,11 @@ func (s *Server) routes() http.Handler {
 	authed.HandleFunc("GET /api/auth/sessions", s.handleListSessions)
 	authed.HandleFunc("DELETE /api/auth/sessions/{id}", s.handleDeleteSession)
 
+	authed.HandleFunc("GET /api/account/update-channel", s.handleGetUpdatePolicies)
+	authed.HandleFunc("PATCH /api/account/update-channel", s.handleSetDefaultUpdateChannel)
+	authed.HandleFunc("PATCH /api/devices/{id}/update-channel", s.handleSetDeviceUpdatePolicy)
+	authed.HandleFunc("POST /api/update-device/bind", s.handleBindUpdateDevice)
+	authed.HandleFunc("POST /api/update-device/receipt", s.handleReportUpdatePolicy)
 	authed.HandleFunc("GET /api/devices", s.handleListDevices)
 	authed.HandleFunc("POST /api/devices/register", s.handleRegisterDevice)
 	authed.HandleFunc("PATCH /api/devices/{id}", s.handleUpdateDevice)

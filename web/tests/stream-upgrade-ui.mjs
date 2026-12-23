@@ -7,7 +7,7 @@ const fixture = await build({
   bundle: true,
   write: false,
   jsx: "automatic",
-  define: { "process.env.NODE_ENV": '"production"' },
+  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
   plugins: [{
     name: "transport-fixture",
     setup(plugin) {
@@ -16,6 +16,7 @@ const fixture = await build({
       }));
       plugin.onLoad({ filter: /.*/, namespace: "transport-fixture" }, () => ({
         contents: `
+          export const PROTOCOL_VERSION = 1;
           export class SignalingSocket {
             onMessage(handle) { this.handle = handle; }
             connect() { queueMicrotask(() => this.handle({type:"ws.ready"})); }
@@ -24,8 +25,11 @@ const fixture = await build({
           }
           export class WSRelayPlayer {
             constructor(options) {
+              window.receiveControl = packet => options.onControlMessage(JSON.stringify(packet));
               queueMicrotask(() => { options.onOpen(); options.onFrame(); });
             }
+            sendCtrl(raw) { window.controlPackets.push(JSON.parse(raw)); return true; }
+            sendInputBinary() { window.controlPackets.push({type:"input-rt"}); }
             setCanvas() {}
             setAudioEnabled() {}
             close() { window.events.push("relay-closed"); }
@@ -39,8 +43,13 @@ const fixture = await build({
       import { createRoot } from "react-dom/client";
       import { useRef, useState } from "react";
       import { useStreamConnection } from "./src/hooks/useStreamConnection";
+      import { StreamPage } from "./src/pages/StreamPage";
+      import { DEFAULT_PREFS } from "./src/lib/prefs";
+      import { setLanguage } from "./src/i18n";
       import { VideoWatch } from "./src/lib/videoWatch";
+      setLanguage("en-US");
       window.events = [];
+      window.controlPackets = [];
       window.canUpgrade = true;
       window.VideoDecoder ??= class {};
       HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
@@ -102,7 +111,10 @@ const fixture = await build({
           <video ref={videoRef} /><canvas ref={canvasRef} />
         </div>;
       }
-      createRoot(document.querySelector("#root")).render(<Demo />);
+      createRoot(document.querySelector("#root")).render(location.search === "?view" ? (
+        <StreamPage mode="web" device={{id:"fixture", name:"Windows PC", os:"windows"}} initialViewOnly
+          prefs={{...DEFAULT_PREFS, transportMode:"ws-relay", codec:"h264"}} iceServers={[]} onDisconnect={() => {}} />
+      ) : <Demo />);
     `,
   },
 });
@@ -111,7 +123,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PAT
 try {
   const page = await browser.newPage();
   page.setDefaultTimeout(9000);
-  await page.route("**/*", route => route.fulfill({
+  await page.context().route("**/*", route => route.fulfill({
     contentType: "text/html", body: '<div id="root"></div>',
   }));
   for (const kind of ["turn", "direct"]) {
@@ -129,6 +141,51 @@ try {
       assert.ok(await page.evaluate(() => !events.includes("relay-closed")));
     }
   }
+  await page.goto("http://localhost/?view");
+  await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  await page.waitForFunction(() => controlPackets.some(packet => packet.type === "stream.prefs"));
+  assert.deepEqual(await page.evaluate(() => controlPackets.filter(packet => packet.type === "stream.prefs").map(p => p.remote_cursor)), [false]);
+  const stage = page.locator("#root > div").first();
+  assert.equal(await stage.evaluate(el => getComputedStyle(el).cursor), "default");
+  await stage.dispatchEvent("mousedown", { button: 0 });
+  await stage.dispatchEvent("mouseup", { button: 0 });
+  await stage.dispatchEvent("wheel", { deltaY: 30 });
+  await page.keyboard.press("KeyA");
+  assert.ok(await page.evaluate(() => controlPackets.every(packet => ["stream.prefs", "stream.visibility"].includes(packet.type))));
+  const button = name => page.getByRole("button", { name, exact: true });
+  assert.equal(await button("Send key combos").count(), 0);
+  await button("Expand viewing settings").click();
+  assert.ok(await button("Screenshot").isEnabled());
+  assert.ok(await button("Refresh video").isEnabled());
+  assert.equal(await button("Clipboard").count(), 0);
+  const cursor = page.getByRole("tablist", { name: "Cursor", exact: true });
+  await cursor.getByRole("tab", { name: "Remote", exact: true }).click();
+  assert.equal(await page.evaluate(() => controlPackets.at(-1).remote_cursor), true);
+  assert.equal(await stage.evaluate(el => getComputedStyle(el).cursor), "none");
+  await cursor.getByRole("tab", { name: "Local", exact: true }).click();
+  assert.equal(await page.evaluate(() => controlPackets.at(-1).remote_cursor), false);
+  assert.equal(await stage.evaluate(el => getComputedStyle(el).cursor), "default");
+  await page.getByRole("button", { name: /View only · Resume control/ }).click();
+  await button("Send key combos").waitFor();
+  await button("View only").click();
+  await button("Send key combos").waitFor({ state: "hidden" });
+  assert.equal(await stage.evaluate(el => getComputedStyle(el).cursor), "default");
+  assert.equal(await page.evaluate(() => controlPackets.filter(p => p.remote_cursor !== undefined).length), 3);
+  await page.evaluate(() => receiveControl({
+    type: "displays.list", active_id: 1,
+    displays: [{ id: 1, name: "Primary", is_main: true }, { id: 2, name: "Second display" }],
+  }));
+  await button("Select a display or open in a new window").click();
+  const popup = page.waitForEvent("popup");
+  await button(/Open this display in a new window/).nth(1).click();
+  const detached = await popup;
+  await detached.waitForURL(url => url.searchParams.get("stream") === "fixture");
+  const detachedParams = new URL(detached.url()).searchParams;
+  assert.equal(detachedParams.get("display"), "2");
+  assert.equal(detachedParams.get("secondary"), "1");
+  assert.equal(detachedParams.get("view"), "1");
+  await detached.close();
+  console.log("Verified view-only input blocking, visible local pointer, optional remote pointer and viewing tools");
   console.log("Verified relay first, direct upgrade on decoded video and preserving relay when the candidate requires TURN");
 } finally {
   await browser.close();

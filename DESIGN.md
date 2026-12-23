@@ -105,7 +105,7 @@ flowchart LR
 3. **控制端响应**：
    - 桌面原生端：启用 Raw Input（`WM_INPUT` / macOS `CGEvent` delta）、2~4ms 高回报率微聚合、退出锁定时自动对齐远端光标。
    - Web 端：通过 `requestPointerLock({ unadjustedMovement: true })` + `Keyboard Lock API` 适配浏览器沙盒。
-4. **仅观看模式（View-Only）**：支持从设备卡下拉菜单或会话内快捷键切换，进入时自动释放已按住的键鼠/手柄状态并请求显示远端光标，屏蔽所有输入与剪贴板发送，保留多屏切换与观察能力。
+4. **仅观看模式（View-Only）**：支持从设备卡下拉菜单或会话内快捷键切换，进入时自动释放已按住的键鼠/手柄状态，屏蔽所有输入与剪贴板发送，保留多屏切换与观察能力。Web 串流默认保留本机指针，用户可在观看设置里选择远端光标。
 
 ---
 
@@ -188,102 +188,17 @@ XDesk/
 3. **底层脆弱轮子替换**：Rust 引入 `sha2` / `getrandom` / 标准 HTTP 客户端替换子进程拼接；Android 引入 `kotlinx.serialization` 替换手写 JSON 解析。
 4. **传输层与架构解耦**：按 [docs/p2p-transport-architecture.md](docs/p2p-transport-architecture.md) 拆分 `DesktopSession` 与 `TransportManager`，实现多通道并存与无感直连升级；合并 `mobilecore` 与 `hostagent` 公共传输层；拆分 `StreamHudBar`、`StreamHudOverlay`、`signaling/hub.go` 等大模块。
 
----
+## 8. 专题文档索引
 
-## 8. 工程评审与质量红线
+| 文档 | 内容 |
+| --- | --- |
+| [工程规范与发布契约](docs/engineering-standards.md) | 工程评审、预览验收、正式版公开及审批门禁 |
+| [设备更新管理](docs/update-channel-policy.md) | 渠道策略、静态清单和远程安装任务（待实现） |
+| [P2P 与传输层演进](docs/p2p-transport-architecture.md) | 传输架构、通道选择和演进方案 |
+| [虚拟显示器](docs/virtual-display.md) | 虚拟屏的配置、使用和排查 |
+| [串流恢复](docs/stream-recovery.md) | 弱网、断流和恢复场景对照测试 |
+| [跨端功能矩阵](docs/feature-matrix.md) | 各端能力、交互入口和快捷键 |
+| [中英文界面](docs/i18n.md) | 各端语言资源与维护规则 |
+| [串流控件动效](docs/motion.md) | 跨端动效令牌与同步方式 |
 
-本节用于 PR 审查、发版前复盘与 AI 全量巡检。所有检查项均应给出明确结论，不得以「能跑就行」跳过。
-
-### 8.1 用户体验与 shadcn/ui 视觉红线
-- **组件与令牌一致性**：
-  - Web 端基础交互原语统一使用 `web/src/components/ui.tsx`（基于 Radix Primitives + `cva` + 标准 CSS 语义变量 `--background` / `--foreground` / `--card` / `--muted` / `--border` / `--ring` / `--destructive`）。
-  - **禁止**在业务页面直接裸写原生 `<select>`、`<input type="checkbox">` 或绕开语义变量随意堆砌 `zinc-*` / `amber-*` / `red-*` 硬编码色值。
-  - **禁止**重复手写分段切换栏（统一复用 `SegmentedControl`）。
-- **浮层与主题连贯性（感知不割裂）**：
-  - 所有下拉菜单、弹窗、确认框必须使用 Portal 渲染与视口避让定位（如 `useMenuPlacement`），**禁止**在卡片内部使用未避让的 `absolute top-full` 导致底部裁切或遮挡。
-  - 菜单项图标与文本对齐风格、图标尺寸（`w-3.5 h-3.5` / `size-3.5`）保持全站一致。
-  - 全屏串流 HUD 展开态与折叠态**统一保持深色半透明毛玻璃浮层**（使用 `hud-surface` / `hud-border` / `hud-text` / `hud-muted`），避免浅色模式下在深色远程画面上方出现刺眼实色白条。
-  - 工具窗口（如终端顶部标签栏）必须跟随主窗口明暗主题，**禁止**浅色标题栏紧贴硬编码深色标签栏造成上下断层。
-- **跨端视觉、语言与快捷键对齐**：
-  - Android Compose（`Theme.kt` / `ZincComponents.kt`）与 Windows/macOS 原生查看器对齐同一套 Zinc 色板、单色 Switch（禁绿色选中态）、柔红底红字危险按钮（禁实心大红按钮）与圆角层级。
-  - 中英文切换逻辑全端统一（如 macOS 原生端必须匹配 `en*` 前缀而非严格等于 `"en-US"`），严禁出现半中半英混显；状态文案语义必须准确（如连通性检测中显示「检测中」而非「测速」）。
-  - 核心快捷键（全屏、性能浮层、仅观看、工具窗口）在各端保持一致并在 `docs/feature-matrix.md` 中有据可查。
-- **易用性与错误反馈**：
-  - **禁止**在重命名、备注、删除、踢出会话、修改服务端设置等用户操作中写空 `catch` 静默吞错；失败必须通过 Toast 或内联状态提示给出可理解的报错。
-  - 成功态与失败态颜色严格区分（错误用 `error-text` / `hud-danger` + `role="alert"`，**禁止**把失败文案渲染为绿色）。
-  - 列表与表单兼顾加载态、空态、错误态、窄屏/触控热区、双向横竖屏安全区与无权限引导（macOS 录屏/辅助功能、Android 未知来源安装）。
-
-### 8.2 开发架构、解耦与轮子复用红线
-- **禁止因过度极简依赖而手造脆弱轮子**：
-  - 仅在核心业务与低延迟媒体链路按需自研。
-  - 对于 **HTTP/TLS/代理探测、加密哈希（SHA-256）、OS CSPRNG 随机数、JSON 序列化、UI 无障碍交互原语（Select / Checkbox / Switch / Dialog）** 等基础设施，**必须**选用成熟轻量的标准库或官方原语（例如 Web 的 Radix Primitives / `clsx` / `cva`，Rust 的 `ureq` / `sha2` / `getrandom`，Android 的 `kotlinx.serialization`）。
-  - **严禁**通过调用外部命令行（`curl` / `shasum` / `sha256sum` / `certutil`）、正则/子串抓取 GitHub HTML 页面、手写 HTTP/1.1 报文解析或弱随机回退（时间戳 + PID + `RandomState`）来替代标准库。
-- **模块化与反耦合**：
-  - 避免单文件混杂多职责（如信令路由、预览图缓存、审计生命周期应拆文件分治）；超大组件与高频 Props/参数膨胀（如 HUD 工具栏）应按职责拆分或分组传参。
-  - 跨端共用规则（代理 Fake-IP 过滤、协议常量、画质/显示预设、版本号、图标）必须收敛到单一数据源，**禁止**在多个包/平台之间复制粘贴同一套实现。
-- **版本、图标与协议统一**：
-  - 版本号与图标严格以 `config/release.json`、`client/src-tauri/icons/icon.png` 为单一数据源，通过 `scripts/sync-config.py` 与 `scripts/sync-icons.sh` 同步（包括 `windows.manifest` 等容易遗漏的清单）并由 CI 强校验。
-  - 核心信令与数据协议必须携带显式 `protocol_version`，避免多端灰度联调时出现静默协议错配。
-- **无历史兼容包袱（对照第 1 节核心原则）**：
-  - 每次评审顺手检查并清理废弃兼容分支、旧版迁移循环（如重复忽略 `duplicate column` 的 `ALTER TABLE`）、失效标识文件回退（如旧 `XDesk-build-*`）以及过时的架构文档描述。
-
-### 8.3 安全、性能与长连接稳定性红线
-- **安全与隐私边界**：
-  - 本地 IPC 必须使用 OS CSPRNG 生成鉴权 Token 并绑定回环地址；本地文件授权严格限定窗口与目录作用域，防止路径穿越与符号链接逃逸。
-  - 客户端自更新强制校验下载源为官方 GitHub Release HTTPS 白名单，校验证书、最小体积、非 HTML 文件头、可执行文件魔数与 SHA-256 摘要，校验失败必须删除临时文件并终止安装。
-  - **严禁**将 Token、代理凭据、终端输入输出、剪贴板正文或用户敏感错误栈写入审计日志或普通日志文件。
-  - 公网部署场景关注 `XDESK_TURN_DENY_PRIVATE` 防 SSRF 过滤。
-- **低延迟与弱网恢复**：
-  - 建连关键路径禁止同步阻塞慢接口或串行网络探测：ICE 配置使用长 TTL + 后台异步续期；STUN 探测必须并发执行并共享总超时预算（且确保 `defer` 复位读截止时间）。
-  - 全传输路径（QUIC 与所有 Pion/Web 端 WebRTC）必须过滤代理 Fake-IP（`198.18.0.0/15`）并保留 VPN/CGNAT（`100.64.0.0/10`）与 IPv6；WebRTC 显式开启 `max-bundle` 与 `rtcpMuxPolicy: require`。
-- **资源释放与有界日志**：
-  - 关窗、断线、切屏、取消传输、进入仅观看模式时，必须释放按住的键鼠/手柄状态、定时器、事件监听、Goroutine、文件句柄与过期连接，杜绝泄漏与卡键。
-  - 客户端/更新器本地日志必须有体积上限与截断/轮转策略（如 `xdesk-update.log` 上限 512 KiB），防止长期运行无限膨胀。
-
-### 8.4 运维、升级与构建产物红线
-- **容器隔离与洁净构建**：
-  - 维护根目录 `.dockerignore`，排除 `.git`、`client/`、`mobile/`、`bin/`、`data/`、`web/node_modules/` 与本地编译二进制，避免 Docker 上下文膨胀至 GB 级。
-  - 多阶段 Dockerfile 必须显式拷贝前端源码与配置，**严禁** `COPY web ./web` 让宿主机 `node_modules` 覆盖容器依赖，并启用 BuildKit 缓存挂载。
-  - `.gitignore` 完整覆盖全端临时/构建产物；前端构建（`emptyOutDir: true`）不得删除已追踪的 `server/internal/webui/dist/.gitkeep`，确保构建后 `git status` 干净。
-  - 定期清理本地过期测试包与临时归档，严禁将二进制、`.db`、`.log`、`.DS_Store`、`.apk` 提交进 Git。
-- **CI/CD 效率**：
-  - Go / npm / Rust（`Swatinem/rust-cache@v2`）/ Gradle（`org.gradle.caching=true` & `parallel=true`）缓存必须配齐。
-  - 共享 Web 前端产物在多平台矩阵中只构建一次并上传复用，避免多 OS 重复安装与编译。
-- **升级可靠性**：
-  - SemVer 版本比较必须正确处理预发布后缀（如 `1.2.3-rc.1 < 1.2.3-rc.2 < 1.2.3`）。
-  - Android 更新器必须流式校验 APK SHA-256、检查 `canRequestPackageInstalls()` 未知来源权限，并在构建中（`isBuilding`）给出准确提示而非误报「已是最新」。
-  - Windows 静默升级与 NSIS 钩子必须按安装目录路径精准结束自身 `ffmpeg.exe`，**严禁**全局 `taskkill /F /IM ffmpeg.exe` 误杀用户其他进程。
-  - SQLite 表结构变更必须使用事务包裹并维护 `PRAGMA user_version`。
-  - 部署与 Release Notes 文档必须包含完整端口（含 TURN UDP 端口段 `49152-49252`）及 SQLite WAL 安全备份命令。
-- **发布流水线契约（与更新器强耦合，改动前必须核对）**：
-  - **Tag 强一致门禁**：推送 `v*` 标签并行触发 `release-server`、`build-client`、`build-android` 三条工作流，均以 `sync-config.py --check --tag` 校验标签与 `config/release.json` 一致。
-  - **桌面端先传安装包、后传 `SHA256SUMS-{target}.txt`**：`web/src/lib/desktopBuild.ts` 与 Rust `updater.rs` 依赖校验文件内的 `# XDesk build: <run_id>-<run_attempt>` 及 `updated_at >= 安装包上传时间` 判定同版本重建就绪，上传顺序不可颠倒。
-  - **Android 正式发版强制 Release 签名 + 摘要标记**：`v*` 标签缺少 `ANDROID_KEYSTORE_BASE64` 必须直接失败（仅 `workflow_dispatch` 允许回退 Debug 签名）；附带的 `XDesk-android-build-{code}-{sha256}.txt` 同时承担同版本覆盖更新与 SHA-256 兜底校验。
-  - **前端单次构建跨平台复用**：`build-client.yml` 由 `build-web` 统一产出前端静态产物并注入同一 `XDESK_BUILD_ID`，再分发给 Windows / macOS / Linux 矩阵，确保三端产物与构建号一致。
-
-### 8.5 提交规范与发布前统一门禁命令
-- 提交前按主题拆分为原子 commit（避免把无关功能、CI 改动、文档与修复混在同一提交）。
-- 涉及多端或核心链路改动后，按以下顺序执行统一门禁校验（所有命令应 0 报错；新增/修改测试不得误删已有断言）：
-
-```bash
-# 1. 单一数据源、图标、多端翻译与动效令牌校验
-python3 scripts/sync-config.py --check && \
-python3 scripts/test-sync-config.py && \
-bash scripts/sync-icons.sh --check && \
-python3 scripts/check-i18n.py && \
-python3 scripts/sync-motion.py --check
-
-# 2. Go 服务端 / Agent / Viewer / MobileCore 静态检查、竞态测试与交叉编译
-(cd server && go vet ./... && go test -race -timeout=90s ./... && \
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-server && \
-  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-host && \
-  CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-viewer && \
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-host)
-
-# 3. Web 前端类型检查、单测与生产构建（完成后确认 .gitkeep 未被污染）
-(cd web && npm run typecheck && npm test && npm run build) && \
-git status --short server/internal/webui/dist/.gitkeep
-
-# 4. Tauri Rust 静态检查与单元测试
-(cd client/src-tauri && cargo check --tests && cargo test --lib)
-```
+文件传输、远程终端、WOL 唤醒、审计日志和会话管理继续由本总纲和跨端功能矩阵说明。较大重构、跨端协议变更或新增复杂状态流转时，再为对应业务建立专题并补入索引。

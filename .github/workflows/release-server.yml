@@ -1,6 +1,12 @@
 name: Build & Publish XDesk Server
 
 on:
+  workflow_call:
+    inputs:
+      push_docker:
+        type: boolean
+        required: false
+        default: true
   workflow_dispatch:
     inputs:
       push_docker:
@@ -13,9 +19,6 @@ on:
         type: string
         required: false
         default: ""
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: write
@@ -37,6 +40,7 @@ jobs:
           git clone "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
           git fetch --tags --force
           git checkout "${GITHUB_REF_NAME}"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
 
       - name: Verify shared settings and release tag
         shell: bash
@@ -87,24 +91,12 @@ jobs:
           name: xdesk-server-binaries
           path: dist-server/*
 
-      - name: Generate Release notes from git history
+      - name: Attach server binaries to the release draft
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
-        run: |
-          python3 scripts/gen-release-notes.py \
-            --tag "${GITHUB_REF_NAME}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --output release-notes.md
-
-      - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          draft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          files: dist-server/*
-          append_body: false
-          body_path: release-notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/upload-release-assets.sh dist-server/*
 
   docker:
     runs-on: ubuntu-latest
@@ -117,6 +109,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git clone --depth=1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
 
       - name: Verify shared settings and release tag
         shell: bash
@@ -141,11 +134,14 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/xdesk-server
+          flavor: |
+            latest=false
           tags: |
             type=semver,pattern={{version}}
             type=sha
 
       - name: Build and push multi-arch Docker image
+        id: image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -156,3 +152,12 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Smoke-test the built image and SQLite initialization
+        shell: bash
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/xdesk-server@${IMAGE_DIGEST}"
+          version=$(jq -er '.version' config/release.json)
+          bash scripts/smoke-release-image.sh "$image" "$version"

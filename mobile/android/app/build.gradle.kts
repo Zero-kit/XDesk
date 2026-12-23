@@ -5,6 +5,11 @@ plugins {
 }
 
 val releaseConfig = groovy.json.JsonSlurper().parse(rootProject.file("../../config/release.json")) as Map<*, *>
+val releaseHistoryAssets = layout.buildDirectory.dir("generated/releaseHistory/assets")
+val copyReleaseHistory by tasks.registering(Sync::class) {
+    from(rootProject.file("../../config/release-history.json"))
+    into(releaseHistoryAssets)
+}
 val defaultServerUrl: String = (System.getenv("XDESK_DEFAULT_SERVER_URL") ?: "").trim()
 val releaseKeystorePath: String = (System.getenv("ANDROID_KEYSTORE_PATH") ?: "").trim()
 val releaseKeystorePassword: String = (System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "").trim()
@@ -18,6 +23,7 @@ val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
 android {
     namespace = "com.xdesk.mobile"
     compileSdk = 35
+    sourceSets.getByName("main").assets.srcDir(releaseHistoryAssets)
 
     defaultConfig {
         applicationId = "com.xdesk.mobile"
@@ -76,6 +82,8 @@ android {
     }
 }
 
+tasks.named("preBuild") { dependsOn(copyReleaseHistory) }
+
 dependencies {
     testImplementation("junit:junit:4.13.2")
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
@@ -90,6 +98,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-process:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

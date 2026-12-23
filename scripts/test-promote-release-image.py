@@ -2,7 +2,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -21,8 +21,8 @@ def release(tag, draft=False):
         f"XDesk-android-build-17-{'a' * 64}.txt",
     ]
     return {
-        "tagName": tag, "isDraft": draft, "isPrerelease": "-" in tag,
-        "assets": [{"name": name, "state": "uploaded", "size": 100} for name in names],
+        "tagName": tag, "isDraft": draft, "isPrerelease": "-" in tag, "databaseId": 1,
+        "assets": [{"name": name, "state": "uploaded", "size": 100, "digest": "sha256:" + "a" * 64} for name in names],
     }
 
 
@@ -64,7 +64,8 @@ class PromoteReleaseImageTest(unittest.TestCase):
             with (self.subTest(tag=tag),
                   patch.dict("os.environ", {"GITHUB_REPOSITORY": repo}),
                   patch("sys.argv", ["promote-release-image.py", tag, "--publish-draft"]),
-                  patch.object(promotion, "gh_json", return_value=release(tag, draft=True)),
+                  patch.object(promotion, "gh_json", side_effect=[release(tag, draft=True), release(tag)["assets"]]),
+                  patch("builtins.open", mock_open(read_data='{"androidVersionCode": 17}')),
                   patch.object(promotion.subprocess, "check_output", return_value="release-commit\n"),
                   patch.object(promotion, "wait_for_stable_ci") as wait_for_ci,
                   patch.object(promotion.subprocess, "run") as publish):
@@ -82,11 +83,14 @@ class PromoteReleaseImageTest(unittest.TestCase):
         tag = "v0.6.2"
         incomplete = release(tag, draft=True)
         incomplete["assets"].pop()
-        for candidate in (incomplete, release(tag)):
+        mismatched = release(tag, draft=True)
+        next(asset for asset in mismatched["assets"] if asset["name"].endswith(".apk"))["digest"] = "sha256:" + "b" * 64
+        for candidate in (incomplete, mismatched, release(tag)):
             with (self.subTest(draft=candidate["isDraft"]),
                   patch.dict("os.environ", {"GITHUB_REPOSITORY": "Zero-kit/XDesk"}),
                   patch("sys.argv", ["promote-release-image.py", tag, "--publish-draft"]),
-                  patch.object(promotion, "gh_json", return_value=candidate),
+                  patch.object(promotion, "gh_json", side_effect=[candidate, candidate["assets"]]),
+                  patch("builtins.open", mock_open(read_data='{"androidVersionCode": 17}')),
                   patch.object(promotion.subprocess, "run") as publish):
                 if candidate["isDraft"]:
                     with self.assertRaises(SystemExit):

@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Select the stable release approval path and verify its accepted preview."""
+
+import fnmatch
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+
+from release_metadata import semver
+
+
+SENSITIVE = (
+    ".github/workflows/*release*.yml", ".github/workflows/build-*.yml",
+    "scripts/*release*.py", "scripts/upload-release-assets.sh", "scripts/build-update-manifests.py",
+    "scripts/sync-config.py", "scripts/build-macos-app.sh", "server/Dockerfile",
+    "client/src-tauri/tauri.conf.json", "client/src-tauri/*nsis*", "client/src-tauri/*wix*",
+    "client/src-tauri/src/updater*", "web/src/lib/updater.ts", "web/src/lib/semver.ts",
+    "web/src/lib/desktopBuild.ts", "mobile/android/*.gradle.kts", "mobile/android/app/*.gradle.kts",
+    "*/data/AppUpdater.kt", "*/AndroidManifest.xml", "server/internal/store/*",
+    "server/internal/stream/*", "server/internal/displayprotocol/*", "server/internal/signaling/*",
+    "server/internal/relay/*", "server/internal/qstream/*", "server/internal/auth/*",
+)
+RELEASE_CONFIG = "config/release.json"
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True)
+
+
+def gh(*args):
+    return json.loads(subprocess.check_output(["gh", *args], text=True))
+
+
+def changed_files(start, end):
+    return git("diff", "--no-renames", "--name-only", "-z", start, end).rstrip("\0").split("\0")
+
+
+def generated_from(ref, release):
+    generator = runpy.run_path(str(Path(__file__).with_name("sync-config.py")))["outputs"]
+    generator.__globals__["read"] = lambda path: git("show", f"{ref}:{path}")
+    return generator(release, json.loads(git("show", f"{ref}:config/stream.json")))
+
+
+def verify_preview(preview, tag, repo):
+    if not re.fullmatch(re.escape(tag) + r"-dev\.[1-9][0-9]*", preview):
+        raise ValueError(f"Verified-From must name a {tag}-dev.N tag")
+    commit = git("rev-parse", "--verify", f"refs/tags/{preview}^{{commit}}").strip()
+    if commit not in git("rev-list", "--first-parent", "origin/dev").splitlines():
+        raise ValueError(f"{preview} is not on the first-parent history of dev")
+    published = gh("release", "view", preview, "--repo", repo, "--json", "tagName,isDraft,isPrerelease")
+    if published != {"tagName": preview, "isDraft": False, "isPrerelease": True}:
+        raise ValueError(f"{preview} must be a public prerelease")
+
+    def read_preview(path):
+        return git("show", f"{commit}:{path}")
+
+    previous = json.loads(read_preview(RELEASE_CONFIG))
+    current = json.loads(Path(RELEASE_CONFIG).read_text(encoding="utf-8"))
+    version_fields = {"version", "androidVersionCode"}
+    if (previous["version"] != preview[1:] or current["androidVersionCode"] <= previous["androidVersionCode"]
+            or {k: v for k, v in current.items() if k not in version_fields}
+            != {k: v for k, v in previous.items() if k not in version_fields}):
+        raise ValueError("Only version and increasing Android build code may change on promotion")
+
+    expected = generated_from(commit, current)
+    for path in filter(None, changed_files(commit, "HEAD")):
+        if path not in (RELEASE_CONFIG, "config/release-history.json") and (
+                path not in expected or Path(path).read_text(encoding="utf-8") != expected[path]):
+            raise ValueError(f"{path} differs from the verified preview; publish a new preview first")
+        if git("ls-tree", commit, "--", path).split()[0] != git("ls-tree", "HEAD", "--", path).split()[0]:
+            raise ValueError(f"{path} changed its file mode")
+
+
+def requires_approval(tag, repo):
+    version = semver(tag)
+    if version is None:
+        raise ValueError(f"Invalid release tag: {tag}")
+    if not version[3]:
+        return False
+
+    trailers = git("log", "-1", "--format=%(trailers:only,unfold=true)").splitlines()
+    preview = [line.split(":", 1)[1].strip() for line in trailers if line.lower().startswith("verified-from:")]
+    hotfix = [line.split(":", 1)[1].strip() for line in trailers if line.lower().startswith("release-hotfix:")]
+    if not preview and hotfix == ["true"]:
+        return True
+    if len(preview) != 1 or not preview[0] or hotfix:
+        raise ValueError("Declare exactly one Verified-From trailer, or Release-Hotfix: true for a manual hotfix")
+    verify_preview(preview[0], tag, repo)
+
+    pages = gh("api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100")
+    previous = [(candidate, r["tag_name"]) for page in pages for r in page
+                if not r["draft"] and not r["prerelease"] and (candidate := semver(r["tag_name"]))
+                and candidate[3] and candidate < version]
+    if not previous:
+        return True
+    _, base = max(previous)
+    baseline = f"refs/tags/{base}"
+    changes = changed_files(baseline, "HEAD")
+    tauri = "client/src-tauri/tauri.conf.json"
+    if tauri in changes and Path(tauri).exists():
+        configs = [json.loads(git("show", f"{ref}:{tauri}")) for ref in (baseline, "HEAD")]
+        for config in configs:
+            config.pop("version", None)
+            config.get("bundle", {}).get("windows", {}).get("wix", {}).pop("version", None)
+        if configs[0] == configs[1]:
+            changes.remove(tauri)
+    return any(fnmatch.fnmatchcase(path, pattern)
+               for path in changes for pattern in SENSITIVE)
+
+
+if __name__ == "__main__":
+    try:
+        approval = requires_approval(os.environ["GITHUB_REF_NAME"], os.environ["GITHUB_REPOSITORY"])
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print(f"requires_approval={str(approval).lower()}", file=output)
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"::error::{error}")

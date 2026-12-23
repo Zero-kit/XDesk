@@ -6,6 +6,7 @@ import re
 NUMBER = r"(?:0|[1-9][0-9]*)"
 PRERELEASE_ID = rf"(?:{NUMBER}|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
 TAG = re.compile(rf"v({NUMBER})\.({NUMBER})\.({NUMBER})(?:-({PRERELEASE_ID}(?:\.{PRERELEASE_ID})*))?")
+ANDROID_MARKER = re.compile(r"XDesk-android-build-([1-9][0-9]*)-([a-f0-9]{64})\.txt")
 
 
 def semver(tag):
@@ -43,7 +44,17 @@ def check_release(release, tag, draft):
     missing = sorted(required - names)
     missing.extend(f"*{suffix}" for suffix in ("-setup.exe", ".msi", ".dmg", ".deb", ".AppImage")
                    if not any(name.endswith(suffix) for name in names))
-    if not any(re.fullmatch(r"XDesk-android-build-[1-9][0-9]*-[a-f0-9]{64}\.txt", name) for name in names):
+    if not any(ANDROID_MARKER.fullmatch(name) for name in names):
         missing.append("Android build and checksum marker")
     if missing:
         raise ValueError(f"Release {tag} is missing uploaded assets: {', '.join(missing)}")
+
+
+def android_build_code(assets, tag):
+    uploaded = [asset for asset in assets if asset["state"] == "uploaded" and asset["size"] > 0]
+    apk = next((asset for asset in uploaded if asset["name"] == f"XDesk-android-{tag}.apk"), {})
+    codes = [int(match[1]) for asset in uploaded if (match := ANDROID_MARKER.fullmatch(asset["name"]))
+             and apk.get("digest") == f"sha256:{match[2]}"]
+    if not codes:
+        raise ValueError(f"Release {tag} has no Android build marker matching the uploaded APK SHA-256")
+    return max(codes)

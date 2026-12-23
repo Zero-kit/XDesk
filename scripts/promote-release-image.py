@@ -8,7 +8,7 @@ import subprocess
 import time
 
 
-from release_metadata import check_release, semver
+from release_metadata import android_build_code, check_release, semver
 
 
 def latest_published_tag(pages, tag, prerelease):
@@ -59,7 +59,14 @@ def main():
     repo = os.environ["GITHUB_REPOSITORY"]
     try:
         release = gh_json("release", "view", args.tag, "--repo", repo,
-                          "--json", "tagName,isDraft,isPrerelease,assets")
+                          "--json", "tagName,isDraft,isPrerelease,assets,databaseId")
+        if args.publish_draft or args.check_draft:
+            assets = gh_json("api", f"repos/{repo}/releases/{release['databaseId']}/assets?per_page=100")
+            build_code = android_build_code(assets, args.tag)
+            with open("config/release.json", encoding="utf-8") as config:
+                expected_code = json.load(config)["androidVersionCode"]
+            if build_code != expected_code:
+                raise ValueError(f"Android build marker is {build_code}, expected {expected_code}")
         if args.publish_draft:
             check_release(release, args.tag, draft=release["isDraft"])
             if not release["isDraft"]:

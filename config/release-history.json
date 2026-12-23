@@ -4,7 +4,7 @@
     "changes": [
       "验证正式发布门禁：绑定已验收的预览标签、高风险审批、APK 摘要和双架构 Docker 启动检查。",
       "补齐 Android 构建号及预览版本顺序校验，完善审批路径、拒绝流程和正式分支 CI 预检。",
-      "GitHub Pages 官网按渠道展示已公开版本、安装包和校验值。"
+      "GitHub Pages 官网按渠道展示已公开版本、安装包和校验值。README 提供官网和下载中心入口，Pages 部署等待公网缓存刷新后再核验清单。"
     ],
     "summaryEn": "Validated release gates, added version ordering checks, and introduced the project site with live downloads."
   },
@@ -15,7 +15,7 @@
       "「我的设备」区分电脑和移动端，显示 Android 在线及共享状态。共享中的手机提供仅观看入口。",
       "账号页新增「关于 XDesk」，提供项目源码和更新记录。正式版内置更新记录仅显示正式版本。",
       "优化串流仅观看时的指针、操作菜单和分窗体验，改进紧凑窗口内的更新渠道设置。",
-      "GitHub Pages 新增项目官网，下载中心实时读取稳定与预览渠道的公开版本。"
+      "GitHub Pages 新增项目官网，下载中心实时读取稳定与预览渠道的公开版本，仓库 README 提供官网和下载中心入口。"
     ],
     "summaryEn": "Added update policies, Android presence, an About section, streaming improvements, and a project site with live downloads."
   },

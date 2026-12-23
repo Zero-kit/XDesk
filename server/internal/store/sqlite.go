@@ -70,6 +70,7 @@ type Device struct {
 	Notes              string `json:"notes"`
 	LastSeenAt         int64  `json:"last_seen_at"`
 	Online             bool   `json:"online"`
+	ControllerOnline   bool   `json:"controller_online"`
 	ActiveClients      int    `json:"active_clients"`
 	CPUPercent         *int   `json:"cpu_percent,omitempty"`
 	MemPercent         *int   `json:"mem_percent,omitempty"`
@@ -569,6 +570,11 @@ func (s *Store) TouchDevice(userID, deviceID string, resolution string, refreshR
 		`UPDATE devices SET resolution = ?, refresh_rate = ?, codecs = ?, lan_ip = ?, version = ?, allow_remote_control = ?, last_seen_at = ? WHERE id = ? AND user_id = ?`,
 		cur.Resolution, cur.RefreshRate, cur.Codecs, cur.LANIP, cur.Version, allowInt, time.Now().Unix(), deviceID, userID,
 	)
+	return err
+}
+
+func (s *Store) TouchDeviceLastSeen(userID, deviceID string) error {
+	_, err := s.db.Exec(`UPDATE devices SET last_seen_at = ? WHERE id = ? AND user_id = ?`, time.Now().Unix(), deviceID, userID)
 	return err
 }
 

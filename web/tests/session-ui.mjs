@@ -175,6 +175,37 @@ try {
   assert.ok((await page.getByRole("button", { name: "Load more" }).boundingBox()).width < 200);
   await page.getByPlaceholder("Search devices, IPs or details…").fill("no-such-event");
   await page.getByText(/No matches in the 1 loaded records/).waitFor();
+
+  const phone = {
+    id: "phone", name: "Android phone", os: "Android 15", version: APP_VERSION,
+    codecs: "", controller_online: true, online: false, allow_remote_control: true,
+  };
+  const desktop = data["/api/devices"].devices[0];
+  desktop.online = false;
+  data["/api/devices"].devices.push(phone);
+  await page.reload();
+  const mobileSection = page.getByRole("region", { name: "Mobile devices" });
+  const phoneStatus = mobileSection.getByRole("status");
+  const watch = mobileSection.getByRole("button", { name: "Watch screen", exact: true });
+  await mobileSection.getByText("Online", { exact: true }).waitFor();
+  assert.equal(await phoneStatus.innerText(), "Online");
+  assert.equal(await mobileSection.getByText("Mobile · Client only", { exact: true }).count(), 1);
+  assert.equal(await page.locator('[data-tip="1 online of 2"]').innerText(), "1/2");
+  await page.getByText("Devices: 2 · Online: 1", { exact: true }).waitFor();
+  assert.equal(await watch.count(), 0);
+  await page.getByRole("button", { name: "Online only" }).click();
+  await mobileSection.getByText("Android phone", { exact: true }).waitFor();
+  phone.online = true;
+  await page.reload();
+  await watch.waitFor();
+  assert.equal(await phoneStatus.innerText(), "Sharing");
+  phone.online = false;
+  phone.controller_online = false;
+  await page.reload();
+  await mobileSection.getByText("Offline", { exact: true }).waitFor();
+  assert.equal(await watch.count(), 0);
+  desktop.online = true;
+
   // Check the production import graph, including routes opened directly in new windows.
   for (const tool of ["files", "workspace", "terminal", "stream"]) {
     await page.goto(`http://localhost/?${tool}=work`);

@@ -21,7 +21,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.xdesk.mobile.ui.LocalUpdatePolicySession
 import com.xdesk.mobile.ui.UpdatePolicySession
@@ -40,8 +40,6 @@ import com.xdesk.mobile.ui.LoginScreen
 import com.xdesk.mobile.ui.components.ZincBottomNavBar
 import com.xdesk.mobile.ui.theme.XDeskColors
 import com.xdesk.mobile.ui.theme.XDeskTheme
-import kotlinx.coroutines.launch
-import okhttp3.WebSocket
 
 class MainActivity : ComponentActivity() {
     private var pendingShareSession: AuthSession? = null
@@ -107,24 +105,21 @@ class MainActivity : ComponentActivity() {
                     health = if (current != null) api.fetchHealth(current.serverUrl).getOrNull() else null
                 }
 
-                DisposableEffect(current?.serverUrl, current?.token) {
-                    var ws: WebSocket? = null
-                    val job = if (current != null) {
-                        lifecycleScope.launch {
-                            api.fetchWSTicket(current).onSuccess { ticket ->
-                                if (ticket.isNotBlank()) {
-                                    ws = api.openDeviceStatusSocket(current, ticket) {
-                                        runOnUiThread { deviceUpdateTick++ }
-                                    }
+                LaunchedEffect(current?.serverUrl, current?.token) {
+                    if (current == null) return@LaunchedEffect
+                    ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        var registered = false
+                        while (isActive) {
+                            if (!registered) {
+                                registered = api.registerMobileDevice(current, localDeviceId, allowRemote = shareState.sharing).isSuccess
+                            }
+                            if (registered) {
+                                api.watchDeviceStatus(current, localDeviceId) {
+                                    runOnUiThread { deviceUpdateTick++ }
                                 }
                             }
+                            delay(3_000)
                         }
-                    } else {
-                        null
-                    }
-                    onDispose {
-                        job?.cancel()
-                        ws?.cancel()
                     }
                 }
 
@@ -132,11 +127,9 @@ class MainActivity : ComponentActivity() {
                     current?.let { UpdatePolicySession(this@MainActivity, it, api, localDeviceId) }
                 }
                 LaunchedEffect(updatePolicy, shareState.sharing) {
-                    if (current == null || updatePolicy == null) return@LaunchedEffect
+                    if (updatePolicy == null) return@LaunchedEffect
                     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        var registered = false
                         while (isActive) {
-                            if (!registered) registered = api.registerMobileDevice(current, localDeviceId, allowRemote = shareState.sharing).isSuccess
                             updatePolicy.refresh()
                             delay(15_000)
                         }

@@ -22,7 +22,7 @@ import { ABOUT_HEADING_ID } from "./account/AboutSection";
 import { UpdatePolicyContext } from "../hooks/useUpdatePolicies";
 import { UpdateChannelContext } from "./account/UpdateChannelSettings";
 import { XDeskLogo } from "./XDeskLogo";
-import { Device, HealthInfo } from "../lib/api";
+import { Device, HealthInfo, isDeviceOnline } from "../lib/api";
 import { primaryShortcut, ClientMode, getServerBaseUrl, isMacDesktop } from "../lib/platform";
 import { ThemeMode } from "../lib/theme";
 import {
@@ -247,7 +247,7 @@ export function AppShell({
   const versionMismatch = Boolean(health?.version && health.version !== APP_VERSION);
   const searchShortcut = primaryShortcut("K");
   const mac = isMacDesktop(mode);
-  const onlineCount = devices.filter((d) => d.online).length;
+  const onlineCount = devices.filter(isDeviceOnline).length;
   const serverUrl = getServerBaseUrl();
   const serverInfo = [
     health?.version && `v${health.version}`,

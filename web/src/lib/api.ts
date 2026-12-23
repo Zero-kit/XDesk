@@ -35,8 +35,13 @@ export interface Device {
   notes?: string;
   last_seen_at: number;
   online: boolean;
+  controller_online?: boolean;
   cpu_percent?: number;
   mem_percent?: number;
+}
+
+export function isDeviceOnline(device: Pick<Device, "online" | "controller_online">): boolean {
+  return device.online || device.controller_online === true;
 }
 
 export interface AuditLog {

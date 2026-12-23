@@ -4,6 +4,7 @@ import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.os.Build
 import com.xdesk.mobile.BuildConfig
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -267,6 +268,7 @@ class XDeskApi {
                                     macAddress = d.optString("mac_address"),
                                     lastSeenAt = d.optLong("last_seen_at", 0L),
                                     online = d.optBoolean("online", false),
+                                    controllerOnline = d.optBoolean("controller_online", false),
                                     allowRemoteControl = d.optBoolean("allow_remote_control", true),
                                     cpuPercent = cpuVal,
                                     memPercent = memVal,
@@ -494,7 +496,7 @@ class XDeskApi {
             }
         }
 
-    suspend fun fetchWSTicket(session: AuthSession): Result<String> =
+    private suspend fun fetchWSTicket(session: AuthSession): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val req = Request.Builder()
@@ -514,17 +516,19 @@ class XDeskApi {
     internal suspend fun workspace(session: AuthSession, device: String, appId: String? = null) =
         client.workspaceRequest(session, device, appId)
 
-    fun openDeviceStatusSocket(
+    suspend fun watchDeviceStatus(
         session: AuthSession,
-        ticket: String,
+        deviceId: String,
         onDeviceStatusChanged: () -> Unit,
-    ): WebSocket {
+    ) {
+        val ticket = fetchWSTicket(session).getOrNull()?.takeIf { it.isNotBlank() } ?: return
         val wsBase = session.serverUrl
             .replaceFirst("https://", "wss://")
             .replaceFirst("http://", "ws://")
-        val url = "$wsBase/ws?role=controller&ticket=$ticket"
+        val url = "$wsBase/ws?role=controller&ticket=$ticket&mobile_device_id=${android.net.Uri.encode(deviceId)}"
         val req = Request.Builder().url(url).build()
-        return client.newWebSocket(
+        val closed = CompletableDeferred<Unit>()
+        val socket = client.newWebSocket(
             req,
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -534,10 +538,20 @@ class XDeskApi {
                     }
                 }
 
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(code, null)
+                    closed.complete(Unit)
+                }
+
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    // Caller handles reconnect on lifecycle restart.
+                    closed.complete(Unit)
                 }
             },
         )
+        try {
+            closed.await()
+        } finally {
+            socket.cancel()
+        }
     }
 }

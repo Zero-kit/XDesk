@@ -54,6 +54,7 @@ type peer struct {
 	sessionID        string
 	role             string // "host" | "controller"
 	deviceID         string
+	mobileDeviceID   string
 	sourceDevice     string
 	remoteIP         string
 	lastAuditSessID  string
@@ -112,6 +113,20 @@ func (h *Hub) IsHostOnline(userID, deviceID string) bool {
 	}
 	_, ok := room.hosts[deviceID]
 	return ok
+}
+
+func (h *Hub) OnlineMobileControllers(userID string) map[string]bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	online := make(map[string]bool)
+	if room := h.rooms[userID]; room != nil {
+		for _, p := range room.controllers {
+			if p.mobileDeviceID != "" {
+				online[p.mobileDeviceID] = true
+			}
+		}
+	}
+	return online
 }
 
 func validPercent(n *int) *int {
@@ -303,6 +318,18 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"device_id required for host"}`, http.StatusBadRequest)
 		return
 	}
+	mobileDeviceID := ""
+	if role == "controller" {
+		mobileDeviceID = r.URL.Query().Get("mobile_device_id")
+		if mobileDeviceID != "" {
+			device, err := h.store.GetDevice(claims.UserID, mobileDeviceID)
+			os, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(device.OS)), " ")
+			if err != nil || os != "android" {
+				http.Error(w, `{"error":"mobile_device_not_found"}`, http.StatusNotFound)
+				return
+			}
+		}
+	}
 
 	conn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -325,16 +352,17 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := &peer{
-		id:           peerID,
-		userID:       claims.UserID,
-		sessionID:    claims.SessionID,
-		role:         role,
-		deviceID:     deviceID,
-		sourceDevice: sourceDevice,
-		remoteIP:     wsClientIP(r),
-		conn:         conn,
-		sendCh:       make(chan []byte, 64),
-		done:         make(chan struct{}),
+		id:             peerID,
+		userID:         claims.UserID,
+		sessionID:      claims.SessionID,
+		role:           role,
+		deviceID:       deviceID,
+		mobileDeviceID: mobileDeviceID,
+		sourceDevice:   sourceDevice,
+		remoteIP:       wsClientIP(r),
+		conn:           conn,
+		sendCh:         make(chan []byte, 64),
+		done:           make(chan struct{}),
 	}
 
 	h.registerPeer(p)
@@ -343,6 +371,9 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	if role == "host" {
 		_ = h.store.TouchDevice(claims.UserID, deviceID, "", 0, "", "", "", nil)
 		h.BroadcastDeviceUpdate(claims.UserID, deviceID)
+	} else if mobileDeviceID != "" {
+		_ = h.store.TouchDeviceLastSeen(p.userID, mobileDeviceID)
+		h.BroadcastDeviceUpdate(p.userID, mobileDeviceID)
 	}
 
 	welcome, _ := json.Marshal(Message{
@@ -405,6 +436,10 @@ func (h *Hub) unregisterPeer(p *peer) {
 	if p.role == "host" {
 		h.BroadcastDeviceUpdate(p.userID, p.deviceID)
 	} else {
+		if p.mobileDeviceID != "" {
+			_ = h.store.TouchDeviceLastSeen(p.userID, p.mobileDeviceID)
+			h.BroadcastDeviceUpdate(p.userID, p.mobileDeviceID)
+		}
 		h.logControllerDisconnect(p, "远程连接已断开")
 	}
 }

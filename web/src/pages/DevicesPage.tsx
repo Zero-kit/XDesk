@@ -5,7 +5,7 @@ import { isMobileOs } from "../lib/deviceOs";
 import { tr } from "../i18n/index.ts";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Download, Monitor, Search, X } from "lucide-react";
-import { ApiError, deleteDevice, Device, sendDeviceCommand, updateDevice, wakeDevice } from "../lib/api";
+import { ApiError, deleteDevice, Device, isDeviceOnline, sendDeviceCommand, updateDevice, wakeDevice } from "../lib/api";
 import { ClientMode } from "../lib/platform";
 import { compareSemver } from "../lib/updater";
 import { Button, ConfirmDialog, Input } from "../components/ui";
@@ -77,7 +77,7 @@ export function DevicesPage({
   const sortedDevices = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
     const filtered = devices.filter(d =>
-      (!onlineOnly || d.online) &&
+      (!onlineOnly || isDeviceOnline(d)) &&
       (activeGroup === null || d.group_name?.trim() === activeGroup) &&
       (!term || [d.name, d.group_name, d.notes, d.id].some(value => value?.toLocaleLowerCase().includes(term))),
     );
@@ -85,7 +85,7 @@ export function DevicesPage({
       Number(Boolean(preferences[b.id]?.favorite)) - Number(Boolean(preferences[a.id]?.favorite)) ||
       Number(b.id === localDeviceId) - Number(a.id === localDeviceId) ||
       (preferences[b.id]?.connectedAt ?? 0) - (preferences[a.id]?.connectedAt ?? 0) ||
-      Number(b.online) - Number(a.online) ||
+      Number(isDeviceOnline(b)) - Number(isDeviceOnline(a)) ||
       a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
     );
   }, [devices, localDeviceId, activeGroup, onlineOnly, query, preferences]);
@@ -214,7 +214,8 @@ export function DevicesPage({
     }
   };
 
-  const onlineCount = useMemo(() => devices.filter((d) => d.online).length, [devices]);
+  const onlineCount = useMemo(() => devices.filter(isDeviceOnline).length, [devices]);
+  const onlineHostCount = useMemo(() => devices.filter(d => d.online).length, [devices]);
   const outdatedOnlineDesktops = useMemo(() => {
     if (!serverVersion) return [];
     return devices.filter(
@@ -365,7 +366,7 @@ export function DevicesPage({
       ) : (
         deviceSections.map(section => (
           <section key={section.label} aria-label={tr(section.label)} className="space-y-3">
-            {deviceSections.length > 1 && <h2 className="secondary-text font-medium">{tr(section.label)}</h2>}
+            {(deviceSections.length > 1 || section.label === "mobileDevices") && <h2 className="secondary-text font-medium">{tr(section.label)}</h2>}
             <div className="device-grid grid gap-4 items-stretch">
               {section.devices.map((d, idx) => (
                 <DeviceCard
@@ -375,7 +376,7 @@ export function DevicesPage({
                   mode={mode}
                   localDeviceId={localDeviceId}
                   serverVersion={serverVersion}
-                  onlineCount={onlineCount}
+                  onlineCount={onlineHostCount}
                   previewUrl={d.online && d.allow_remote_control ? previews[d.id] : undefined}
                   refreshingPreview={refreshingPreviewId === d.id}
                   menuOpen={menuOpenId === d.id}

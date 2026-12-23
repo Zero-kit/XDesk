@@ -8,11 +8,19 @@
 
 `macOS` · `Windows` · `Linux` · `Web` · `Android` · [`AGPL-3.0`](LICENSE) · `Docker: ghcr.io/zero-kit/xdesk-server`
 
-[核心特性](#核心特性) · [设计文档](DESIGN.md) · [跨端功能矩阵](docs/feature-matrix.md) · [虚拟显示器](docs/virtual-display.md) · [平台支持](#平台与硬件支持) · [快速部署](#快速部署) · [架构概览](#架构概览) · [本地构建](#本地构建) · [排查指南](#排查指南)
+[下载安装](https://github.com/Zero-kit/XDesk/releases/latest) · [快速部署](#快速部署) · [界面预览](#界面预览) · [架构概览](#架构概览) · [版本与开发记录](#版本与开发记录)
 
 </div>
 
 ---
+
+## 界面预览
+
+![XDesk Web 设备墙，显示设备分组、在线状态和连接入口](docs/media/devices-v0.6.1.png)
+
+Web 控制端 v0.6.1 实际运行画面，设备列表使用演示数据。[观看设备搜索动图](docs/media/device-search-v0.6.1.gif)
+
+连接后可在性能监控中查看当前传输路径、RTT、视频码率和帧率。端到端延迟与接收码率的采样口径见[串流性能测试](docs/stream-performance.md)。
 
 ## 核心特性
 
@@ -237,6 +245,20 @@ flowchart LR
 ```
 
 桌面客户端和 Android 的手动构建工作流可通过 `server_url` 设置默认服务地址。桌面端登录页点击地址旁的铅笔图标可修改地址，按 `Enter` 保存并测试，按 `Esc` 取消。浏览器默认连接当前站点。
+
+| 阅读主题 | 入口 |
+| --- | --- |
+| 组件职责、协议与仓库结构 | [架构与设计文档](DESIGN.md) |
+| 控制端建连、传输选择与回退 | [P2P 与传输层演进](docs/p2p-transport-architecture.md)、[串流恢复](docs/stream-recovery.md) |
+| Web 与原生控制端 | [Web 串流页面](web/src/pages/StreamPage.tsx)、[原生会话](server/internal/viewer/session.go) |
+| 被控端与服务端 | [主机传输](server/internal/hostagent/agent_transport.go)、[信令网关](server/internal/signaling/hub.go) |
+| 各端功能与显示支持 | [跨端功能矩阵](docs/feature-matrix.md)、[虚拟显示器指南](docs/virtual-display.md) |
+
+## 版本与开发记录
+
+- [GitHub Releases](https://github.com/Zero-kit/XDesk/releases) 提供安装包、用户可见变更与版本差异链接。
+- [`main` 正式版历史](https://github.com/Zero-kit/XDesk/commits/main/) 按正式发布组织。审阅两个正式版本之间的代码差异时，可选择对应标签比较，例如 [`v0.6.0...v0.6.1`](https://github.com/Zero-kit/XDesk/compare/v0.6.0...v0.6.1)。
+- [`dev` 开发提交](https://github.com/Zero-kit/XDesk/commits/dev/) 保留按主题拆分的开发记录。审阅开发预览版时，可从对应标签进入提交历史。提交与发版约定见[工程规范](docs/engineering-standards.md#5-提交规范与发布前统一门禁命令)。
 
 ---
 

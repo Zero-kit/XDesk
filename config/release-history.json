@@ -1,5 +1,12 @@
 [
   {
+    "version": "0.6.2-dev.6",
+    "changes": [
+      "验证正式发布门禁：绑定已验收的预览标签、高风险审批、APK 摘要和双架构 Docker 启动检查。"
+    ],
+    "summaryEn": "Validated the release pipeline gates for preview provenance, approval, APK digests, and multi-architecture Docker startup."
+  },
+  {
     "version": "0.6.2",
     "changes": [
       "设备更新支持账号默认渠道、单设备覆盖、渠道锁定及同步状态。各端通过 GitHub Pages 更新清单检查版本。",

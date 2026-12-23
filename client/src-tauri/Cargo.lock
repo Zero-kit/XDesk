@@ -4661,7 +4661,7 @@ dependencies = [
 
 [[package]]
 name = "xdesk-client"
-version = "0.6.2"
+version = "0.6.2-dev.6"
 dependencies = [
  "base64 0.21.7",
  "getrandom 0.2.17",

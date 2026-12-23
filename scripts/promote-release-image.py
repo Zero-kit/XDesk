@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import subprocess
+import time
 
 
 from release_metadata import check_release, semver
@@ -28,10 +29,29 @@ def gh_json(*args):
     return json.loads(subprocess.check_output(["gh", *args], text=True))
 
 
+def wait_for_stable_ci(repo, commit):
+    for attempt in range(20):
+        result = gh_json(
+            "api", "--method", "GET", f"repos/{repo}/actions/workflows/ci.yml/runs",
+            "-f", "branch=main", "-f", "event=push", "-f", f"head_sha={commit}", "-F", "per_page=1",
+        )
+        runs = result["workflow_runs"]
+        if runs and runs[0]["status"] == "completed":
+            if runs[0]["conclusion"] != "success":
+                raise ValueError(f"CI for {commit} finished with {runs[0]['conclusion']}: {runs[0]['html_url']}")
+            print(f"Verified main CI for {commit}: {runs[0]['html_url']}")
+            return
+        if attempt < 19:
+            time.sleep(15)
+    raise ValueError(f"Timed out waiting for main CI for {commit}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag")
-    parser.add_argument("--check-draft", action="store_true", help="Validate assets without promoting an image")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--check-draft", action="store_true", help="Validate assets without promoting an image")
+    modes.add_argument("--publish-draft", action="store_true", help="Validate and publish the release")
     args = parser.parse_args()
     if semver(args.tag) is None:
         parser.error(f"Invalid release tag: {args.tag}")
@@ -40,6 +60,20 @@ def main():
     try:
         release = gh_json("release", "view", args.tag, "--repo", repo,
                           "--json", "tagName,isDraft,isPrerelease,assets")
+        if args.publish_draft:
+            check_release(release, args.tag, draft=release["isDraft"])
+            if not release["isDraft"]:
+                print(f"Release {args.tag} is already public")
+                return
+            if not release["isPrerelease"]:
+                commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+                wait_for_stable_ci(repo, commit)
+            prerelease = str(release["isPrerelease"]).lower()
+            subprocess.run(
+                ["gh", "release", "edit", args.tag, "--repo", repo, "--draft=false", f"--prerelease={prerelease}"],
+                check=True,
+            )
+            return
         check_release(release, args.tag, draft=args.check_draft)
         if args.check_draft:
             print(f"Validated complete draft {args.tag}")

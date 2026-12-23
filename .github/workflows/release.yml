@@ -16,8 +16,6 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-latest
-    outputs:
-      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
     steps:
       - name: Checkout repository with tags (SHA-256 compatible)
         shell: bash
@@ -30,15 +28,19 @@ jobs:
 
       - name: Verify shared settings and release tag
         shell: bash
-        run: python3 scripts/sync-config.py --check --tag "$GITHUB_REF_NAME"
-
-      - name: Compute release metadata
-        id: meta
-        shell: bash
         run: |
-          is_prerelease="false"
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then is_prerelease="true"; fi
-          echo "is_prerelease=$is_prerelease" >> "$GITHUB_OUTPUT"
+          python3 scripts/sync-config.py --check --tag "$GITHUB_REF_NAME"
+          tagged_commit=$(git rev-parse "$GITHUB_SHA^{commit}")
+          test "$(git rev-parse HEAD)" = "$tagged_commit"
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            release_branch=dev
+          else
+            release_branch=main
+          fi
+          if ! git rev-list --first-parent "origin/$release_branch" | grep -Fx "$tagged_commit" >/dev/null; then
+            echo "::error::$GITHUB_REF_NAME must point to a commit on the first-parent history of $release_branch."
+            exit 1
+          fi
 
       - name: Create or reuse the GitHub Release draft
         shell: bash
@@ -76,6 +78,9 @@ jobs:
   finalize:
     needs: [prepare, server, client, android]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
     steps:
       - name: Checkout release tooling (SHA-256 compatible)
         shell: bash
@@ -85,30 +90,20 @@ jobs:
           git clone --depth=1 --branch "$GITHUB_REF_NAME" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
           test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
 
-      - name: Verify the release draft has all assets
+      - name: Verify and publish the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/promote-release-image.py "$GITHUB_REF_NAME" --check-draft
+        run: python3 scripts/promote-release-image.py "$GITHUB_REF_NAME" --publish-draft
 
-      - name: Publish prerelease automatically after all artifacts pass
-        if: needs.prepare.outputs.is_prerelease == 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
-
-  promote-preview-image:
-    needs: [prepare, finalize]
-    if: needs.prepare.outputs.is_prerelease == 'true'
+  promote-release-image:
+    needs: [finalize]
     uses: ./.github/workflows/promote-release-image.yml
     with:
       tag: ${{ github.ref_name }}
 
-  publish-preview-manifests:
-    needs: [prepare, finalize]
-    if: needs.prepare.outputs.is_prerelease == 'true'
+  publish-update-manifests:
+    needs: [finalize]
     permissions:
       actions: read
       contents: read

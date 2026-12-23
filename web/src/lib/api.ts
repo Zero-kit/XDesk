@@ -442,3 +442,61 @@ export class SignalingSocket {
     }
   }
 }
+
+export type PolicyChannel = "stable" | "preview";
+
+export interface DeviceUpdatePolicy {
+  update_policy_epoch: string;
+  device_id: string;
+  update_channel: "" | PolicyChannel;
+  update_channel_locked: boolean;
+  update_channel_rev: number;
+  effective_update_channel: PolicyChannel;
+  reported_update_channel: "" | PolicyChannel;
+  reported_update_channel_rev: number | null;
+  reported_update_version: string;
+}
+
+export interface UpdatePolicies {
+  account_update_channel: PolicyChannel;
+  local_device_id: string;
+  devices: DeviceUpdatePolicy[];
+}
+
+export function fetchUpdatePolicies(): Promise<UpdatePolicies> {
+  return request("/api/account/update-channel");
+}
+
+export function saveDefaultUpdateChannel(channel: PolicyChannel): Promise<UpdatePolicies> {
+  return request("/api/account/update-channel", {
+    method: "PATCH",
+    body: JSON.stringify({ update_channel: channel }),
+  });
+}
+
+export function saveDeviceUpdatePolicy(id: string, channel: DeviceUpdatePolicy["update_channel"], locked: boolean): Promise<UpdatePolicies> {
+  return request(`/api/devices/${encodeURIComponent(id)}/update-channel`, {
+    method: "PATCH",
+    body: JSON.stringify({ update_channel: channel, update_channel_locked: locked }),
+  });
+}
+
+export function bindUpdateDevice(deviceId: string): Promise<UpdatePolicies> {
+  const key = `xdesk_update_device_credential:${deviceId}`;
+  let credential = localStorage.getItem(key);
+  if (!credential) {
+    credential = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
+    localStorage.setItem(key, credential);
+  }
+  return request("/api/update-device/bind", {
+    method: "POST",
+    body: JSON.stringify({ device_id: deviceId, device_credential: credential }),
+  });
+}
+
+export function reportUpdatePolicy(channel: PolicyChannel, revision: number, version: string): Promise<void> {
+  return request("/api/update-device/receipt", {
+    method: "POST",
+    body: JSON.stringify({ channel, revision, version }),
+  });
+}

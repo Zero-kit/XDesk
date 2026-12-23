@@ -32,6 +32,7 @@ interface GitHubReleaseAsset {
 }
 
 interface GitHubReleaseResponse {
+  manifest?: string;
   tag_name?: string;
   html_url?: string;
   release_url?: string;
@@ -80,26 +81,66 @@ export function setUpdateChannel(channel: UpdateChannel) {
   localStorage.setItem(updateChannelKey, channel);
 }
 
+type UpdateManifest = { schema: number; releases: GitHubReleaseResponse[] };
+
+function manifestKey(channel: UpdateChannel) {
+  return `xdesk_update_manifest:${channel}`;
+}
+
+export function cachedUpdateManifest(channel: UpdateChannel): { fetchedAt: number; manifest: UpdateManifest } | null {
+  try {
+    const cached = JSON.parse(localStorage.getItem(manifestKey(channel)) ?? "null");
+    return Number.isFinite(cached?.fetchedAt) && Array.isArray(cached?.manifest?.releases) ? cached : null;
+  } catch {
+    return null;
+  }
+}
+
+function cacheUpdateManifest(channel: UpdateChannel, manifest: UpdateManifest) {
+  try {
+    localStorage.setItem(manifestKey(channel), JSON.stringify({ fetchedAt: Date.now(), manifest }));
+  } catch {
+    // A storage quota failure must not invalidate the fresh manifest.
+  }
+}
+
 export async function checkForUpdates(currentVersionOverride?: string): Promise<UpdateCheckResult> {
   let rel: GitHubReleaseResponse;
-  if (isTauriRuntime()) {
-    rel = await invokeTauriStrict<GitHubReleaseResponse>("check_update", { preview: !currentVersionOverride && getUpdateChannel() === "preview" });
-  } else {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 8000);
-    try {
-      const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
-        headers: { Accept: "application/vnd.github+json" },
-        cache: "no-store",
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+  const channel = currentVersionOverride ? "stable" : getUpdateChannel();
+  try {
+    if (isTauriRuntime()) {
+      rel = await invokeTauriStrict<GitHubReleaseResponse>("check_update", { preview: channel === "preview" });
+      if (rel.manifest) cacheUpdateManifest(channel, JSON.parse(rel.manifest));
+    } else {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 8000);
+      try {
+        const [owner, repo] = GITHUB_REPO.split("/");
+        const res = await fetch(`https://${owner.toLowerCase()}.github.io/${repo}/manifest-${channel}.json`, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const manifest = await res.json() as UpdateManifest;
+        const latest = manifest.schema === 1 && Array.isArray(manifest.releases)
+          ? manifest.releases.filter(release => release.tag_name && (channel === "preview" || !release.tag_name.includes("-")))
+            .sort((a, b) => compareSemver(b.tag_name!, a.tag_name!))[0]
+          : undefined;
+        if (!latest) throw new Error(tr("checkFailed"));
+        cacheUpdateManifest(channel, manifest);
+        rel = latest;
+      } finally {
+        window.clearTimeout(timer);
       }
-      rel = (await res.json()) as GitHubReleaseResponse;
-    } finally {
-      window.clearTimeout(timer);
     }
+  } catch (err) {
+    const cached = cachedUpdateManifest(channel);
+    if (!cached?.fetchedAt) throw err;
+    const date = new Date(cached.fetchedAt).toLocaleString();
+    throw new Error(`${tr("checkFailed")} · ${tr("lastManifestCache", date)}`);
   }
 
   const isServerCheck = Boolean(currentVersionOverride);
@@ -159,7 +200,7 @@ export async function subscribeUpdateProgress(
 
 export async function installSilentUpdate(downloadUrl: string): Promise<boolean> {
   if (isTauriRuntime()) {
-    const ok = await invokeTauriStrict<boolean>("install_update", { url: downloadUrl });
+    const ok = await invokeTauriStrict<boolean>("install_update", { url: downloadUrl, preview: getUpdateChannel() === "preview" });
     return ok === true;
   }
   return false;

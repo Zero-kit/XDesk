@@ -168,6 +168,48 @@ class XDeskApi {
             }
         }
 
+    private suspend fun updatePolicyRequest(
+        session: AuthSession,
+        path: String,
+        method: String = "GET",
+        payload: JSONObject? = null,
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder()
+                .url("${session.serverUrl}$path")
+                .header("Authorization", "Bearer ${session.token}")
+                .method(method, payload?.toString()?.toRequestBody(jsonMedia))
+                .build()
+            client.newCall(request).execute().use { response ->
+                check(response.isSuccessful) { msgText(R.string.operation_failed) }
+                if (response.code == 204) JSONObject() else JSONObject(response.body?.string().orEmpty())
+            }
+        }
+    }
+
+    internal suspend fun fetchUpdatePolicies(session: AuthSession) =
+        updatePolicyRequest(session, "/api/account/update-channel").mapCatching(UpdatePolicies::parse)
+
+    internal suspend fun bindUpdateDevice(session: AuthSession, id: String, credential: String) =
+        updatePolicyRequest(session, "/api/update-device/bind", "POST",
+            JSONObject().put("device_id", id).put("device_credential", credential),
+        ).mapCatching(UpdatePolicies::parse)
+
+    internal suspend fun saveDefaultUpdateChannel(session: AuthSession, channel: UpdateChannel) =
+        updatePolicyRequest(session, "/api/account/update-channel", "PATCH",
+            JSONObject().put("update_channel", channel.wireName()),
+        ).mapCatching(UpdatePolicies::parse)
+
+    internal suspend fun saveDeviceUpdatePolicy(session: AuthSession, id: String, channel: String, locked: Boolean) =
+        updatePolicyRequest(session, "/api/devices/${android.net.Uri.encode(id)}/update-channel", "PATCH",
+            JSONObject().put("update_channel", channel).put("update_channel_locked", locked),
+        ).mapCatching(UpdatePolicies::parse)
+
+    internal suspend fun reportUpdatePolicy(session: AuthSession, channel: UpdateChannel, revision: Long) =
+        updatePolicyRequest(session, "/api/update-device/receipt", "POST", JSONObject()
+            .put("channel", channel.wireName()).put("revision", revision)
+            .put("version", BuildConfig.VERSION_NAME).put("build_code", BuildConfig.VERSION_CODE))
+
     suspend fun registerMobileDevice(session: AuthSession, deviceId: String, allowRemote: Boolean = false): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -485,7 +527,7 @@ class XDeskApi {
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val t = runCatching { JSONObject(text).optString("type") }.getOrDefault("")
-                    if (t == "device.status" || t == "ws.ready") {
+                    if (t == "device.status" || t == "device.update_policy" || t == "ws.ready") {
                         onDeviceStatusChanged()
                     }
                 }

@@ -104,8 +104,7 @@ fun DevicesScreen(
         }
     }
 
-    LaunchedEffect(session.token, shareState.sharing) {
-        api.registerMobileDevice(session, localDeviceId, allowRemote = shareState.sharing)
+    LaunchedEffect(session.token) {
         refresh()
     }
 

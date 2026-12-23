@@ -364,4 +364,19 @@
     <string name="update_channel">Update channel</string>
     <string name="stable_channel">Stable</string>
     <string name="preview_channel">Preview</string>
+    <string name="account_update_channel">"Account default channel"</string>
+    <string name="account_update_channel_help">"Applies to devices set to follow the account."</string>
+    <string name="local_update_channel">"This device’s channel"</string>
+    <string name="update_channel_locked">"Locked by device policy"</string>
+    <string name="temporary_update_channel">"This device temporarily uses this channel"</string>
+    <string name="restore_update_channel">"Restore device policy"</string>
+    <string name="follow_account_channel">"Follow account"</string>
+    <string name="update_management">"Update management"</string>
+    <string name="lock_update_channel">"Lock channel"</string>
+    <string name="update_policy_pending">"Pending sync"</string>
+    <string name="update_policy_applied">"Applied"</string>
+    <string name="update_policy_modified">"Changed on device"</string>
+    <string name="update_policy_unreported">"No report yet"</string>
+    <string name="last_manifest_cache">"Last cached %1$s"</string>
+    <string name="device_update_channel_override">"This device has its own channel policy"</string>
 </resources>

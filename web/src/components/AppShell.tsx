@@ -1,7 +1,7 @@
 import { useLocalizedText } from "../i18n/useLocalizedText";
 import { LanguageSelect } from "../i18n/LanguageSelect";
 import { tr } from "../i18n/index.ts";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import {
   ChevronRight,
   ClipboardList,
@@ -18,6 +18,8 @@ import {
 } from "lucide-react";
 import { CommandPalette } from "./CommandPalette";
 import { WindowControls } from "./ui";
+import { ABOUT_HEADING_ID } from "./account/AboutSection";
+import { UpdatePolicyContext } from "../hooks/useUpdatePolicies";
 import { UpdateChannelContext } from "./account/UpdateChannelSettings";
 import { XDeskLogo } from "./XDeskLogo";
 import { Device, HealthInfo } from "../lib/api";
@@ -37,6 +39,8 @@ import {
 import { APP_VERSION } from "../lib/product";
 
 export type NavTab = "devices" | "stream-input" | "local-host" | "audit" | "account";
+
+const versionLinkClass = "rounded-sm font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums hover:text-light-on-surface hover:underline dark:hover:text-dark-on-surface";
 
 interface AppShellProps {
   mode: ClientMode;
@@ -68,14 +72,29 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [showAbout, setShowAbout] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
-  const [channel, setChannel] = useState(getUpdateChannel);
+  const policies = useContext(UpdatePolicyContext);
+  const channel = policies?.channel ?? getUpdateChannel();
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [updateStatus, setUpdateHint] = useState<"" | "upToDate" | "checkFailed" | "installerNotReady" | "updateFailed">("");
   const updateHint = updateStatus && tr(updateStatus);
   const [updateErrorDetail, setUpdateErrorDetail] = useLocalizedText();
+
+  useEffect(() => {
+    if (!showAbout || activeTab !== "account") return;
+    const heading = document.getElementById(ABOUT_HEADING_ID);
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: "start" });
+    setShowAbout(false);
+  }, [activeTab, showAbout]);
+
+  function openAbout() {
+    setShowAbout(true);
+    onTabChange("account");
+  }
 
   useEffect(() => {
     if (mode === "web") {
@@ -85,6 +104,7 @@ export function AppShell({
     }
   }, [mode, health?.version]);
 
+  const pendingChannelCheck = useRef(false);
   const serverVersion = useRef(health?.version);
   serverVersion.current = health?.version;
 
@@ -96,6 +116,7 @@ export function AppShell({
     try {
       const res = await checkForUpdates(mode === "web" ? health?.version : undefined);
       if (mode === "web" && serverVersion.current !== health?.version) return;
+      if (mode === "desktop" && getUpdateChannel() !== channel) return;
       setUpdateInfo(res);
       if (manual && !res.hasUpdate && !res.isBuilding) {
         setUpdateHint("upToDate");
@@ -115,11 +136,24 @@ export function AppShell({
 
   const selectUpdateChannel = (next: UpdateChannel) => {
     if (next === channel || checkingUpdate || updating) return;
-    setUpdateChannel(next);
-    setChannel(next);
-    setUpdateInfo(null);
-    void runUpdateCheck(true);
+    policies?.select(next);
   };
+
+  useEffect(() => {
+    if (mode !== "desktop") return;
+    const changed = channel !== getUpdateChannel();
+    setUpdateChannel(channel);
+    if (changed) {
+      setUpdateInfo(null);
+      pendingChannelCheck.current = true;
+    }
+  }, [mode, channel]);
+
+  useEffect(() => {
+    if (!pendingChannelCheck.current || checkingUpdate || updating) return;
+    pendingChannelCheck.current = false;
+    void runUpdateCheck(true);
+  }, [channel, checkingUpdate, updating]);
 
   const handleSilentUpdate = async () => {
     if (updating) return;
@@ -364,9 +398,15 @@ export function AppShell({
                 </button>
                 <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums">
+                    <button
+                      type="button"
+                      onClick={openAbout}
+                      aria-label={`${tr("aboutXDesk")} · v${APP_VERSION}`}
+                      data-tip={tr("aboutXDesk")}
+                      className={versionLinkClass}
+                    >
                       v{APP_VERSION}
-                    </span>
+                    </button>
                     {channel === "preview" && (
                       <button
                         type="button"
@@ -464,17 +504,19 @@ export function AppShell({
               </>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">
-                <span
-                  className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums truncate"
-                  data-tip-truncate={versionMismatch ? undefined : true}
+                <button
+                  type="button"
+                  onClick={openAbout}
+                  aria-label={`Web v${APP_VERSION} · ${tr("aboutXDesk")}`}
+                  className={`${versionLinkClass} truncate`}
                   data-tip={
                     versionMismatch && health?.version
                       ? tr("cachedVersionMismatch", health.version, APP_VERSION)
-                      : tr("webVersion", APP_VERSION)
+                      : tr("aboutXDesk")
                   }
                 >
                   Web v{APP_VERSION}
-                </span>
+                </button>
                 {checkingUpdate ? (
                   <span className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text shrink-0">
                     <RefreshCw className="w-3 h-3 animate-spin" />
@@ -575,7 +617,7 @@ export function AppShell({
           <div className="flex-1 md:overflow-y-auto">
             <main className="p-3 sm:p-5 lg:p-6 max-w-[1200px] w-full mx-auto">
               <UpdateChannelContext.Provider value={mode === "desktop"
-                ? { channel, disabled: checkingUpdate || updating, select: selectUpdateChannel }
+                ? { channel, disabled: checkingUpdate || updating || !policies?.local || policies.local.update_channel_locked, select: selectUpdateChannel }
                 : null}>
                 {children}
               </UpdateChannelContext.Provider>

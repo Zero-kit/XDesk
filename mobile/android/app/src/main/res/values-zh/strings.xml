@@ -364,4 +364,19 @@
     <string name="update_channel">更新渠道</string>
     <string name="stable_channel">稳定版</string>
     <string name="preview_channel">预览版</string>
+    <string name="account_update_channel">"账号默认渠道"</string>
+    <string name="account_update_channel_help">"应用于所有设为「跟随账号」的设备。"</string>
+    <string name="local_update_channel">"本机当前渠道"</string>
+    <string name="update_channel_locked">"由设备策略锁定"</string>
+    <string name="temporary_update_channel">"本机临时使用此渠道"</string>
+    <string name="restore_update_channel">"恢复设备策略"</string>
+    <string name="follow_account_channel">"跟随账号"</string>
+    <string name="update_management">"更新管理"</string>
+    <string name="lock_update_channel">"锁定渠道"</string>
+    <string name="update_policy_pending">"待同步"</string>
+    <string name="update_policy_applied">"已应用"</string>
+    <string name="update_policy_modified">"已在本机调整"</string>
+    <string name="update_policy_unreported">"尚未上报"</string>
+    <string name="last_manifest_cache">"上次缓存 %1$s"</string>
+    <string name="device_update_channel_override">"此设备使用单独的渠道策略"</string>
 </resources>

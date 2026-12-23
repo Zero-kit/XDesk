@@ -217,8 +217,6 @@ fun AccountScreen(
             AppUpdateSection()
         }
 
-        SectionCard { AboutContent() }
-
         // Screen Sharing (View-Only) Card
         SectionCard {
             Row(
@@ -520,6 +518,8 @@ fun AccountScreen(
             Spacer(Modifier.width(6.dp))
             Text(msgText(R.string.sign_out), fontSize = 13.sp, fontWeight = FontWeight.Medium)
         }
+
+        SectionCard { AboutContent() }
 
         Spacer(Modifier.height(8.dp))
     }

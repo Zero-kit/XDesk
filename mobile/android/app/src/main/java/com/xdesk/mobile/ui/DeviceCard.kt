@@ -119,6 +119,11 @@ internal fun ZincDeviceCard(
     if (showLauncher && canRemoteManage) LauncherDialog(session, api, device, { showLauncher = false }, onConnect)
     var connectMenuExpanded by remember(device.id) { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
+    var updatePolicyOpen by remember(device.id) { mutableStateOf(false) }
+    val updatePolicy = LocalUpdatePolicySession.current?.snapshot?.devices?.firstOrNull { it.id == device.id }
+    if (updatePolicyOpen && updatePolicy != null) {
+        DeviceUpdatePolicyDialog(device, updatePolicy, onClose = { updatePolicyOpen = false })
+    }
 
     LaunchedEffect(device.id, canRemoteManage) {
         if (canRemoteManage) {
@@ -342,6 +347,13 @@ internal fun ZincDeviceCard(
                             onDismissRequest = { menuExpanded = false },
 
                         ) {
+                            if (updatePolicy != null) {
+                                DropdownMenuItem(
+                                    text = { Text(msgText(R.string.update_management), color = colors.text, fontSize = 13.sp) },
+                                    leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
+                                    onClick = { menuExpanded = false; updatePolicyOpen = true },
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(msgText(R.string.rename), color = colors.text, fontSize = 13.sp) },
                                 leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },

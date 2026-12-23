@@ -37,6 +37,8 @@ import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.data.AuthSession
 import com.xdesk.mobile.data.DeviceItem
 import com.xdesk.mobile.data.HealthInfo
+import com.xdesk.mobile.data.UpdateChannel
+import com.xdesk.mobile.data.channelFromWire
 import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.share.ScreenShareState
 import com.xdesk.mobile.ui.components.ZincDialog
@@ -81,7 +83,7 @@ fun DevicesScreen(
     var metaTarget by remember { mutableStateOf<DeviceItem?>(null) }
     var metaGroup by remember { mutableStateOf("") }
     var metaNotes by remember { mutableStateOf("") }
-    var confirmAction by remember { mutableStateOf<Pair<DeviceItem, String>?>(null) } // "reboot" | "shutdown" | "delete"
+    var confirmAction by remember { mutableStateOf<Pair<DeviceItem, String>?>(null) } // "update" | "reboot" | "shutdown" | "delete"
 
     fun refresh() {
         loadJob?.cancel()
@@ -104,8 +106,7 @@ fun DevicesScreen(
         }
     }
 
-    LaunchedEffect(session.token, shareState.sharing) {
-        api.registerMobileDevice(session, localDeviceId, allowRemote = shareState.sharing)
+    LaunchedEffect(session.token) {
         refresh()
     }
 
@@ -131,12 +132,13 @@ fun DevicesScreen(
             .sortedWith(
                 compareByDescending<DeviceItem> { it.online && it.allowRemoteControl }
                     .thenByDescending { it.id == localDeviceId }
-                    .thenByDescending { it.online }
+                    .thenByDescending { it.isOnline }
                     .thenBy { it.name.lowercase() }
             )
     }
 
-    val onlineCount = remember(devices) { devices.count { it.online } }
+    val onlineCount = remember(devices) { devices.count { it.isOnline } }
+    val onlineHostCount = remember(devices) { devices.count { it.online } }
     val serverVersion = health?.version.orEmpty()
     val outdatedOnlineDesktops = remember(devices, serverVersion, localDeviceId) {
         if (serverVersion.isBlank()) emptyList()
@@ -342,10 +344,9 @@ fun DevicesScreen(
             } else null,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = if (groups.isNotEmpty()) 8.dp else 10.dp),
+                .padding(bottom = 8.dp),
         )
 
-        // Group filter chips
         if (groups.isNotEmpty()) {
             Row(
                 modifier = Modifier
@@ -353,6 +354,7 @@ fun DevicesScreen(
                     .horizontalScroll(rememberScrollState())
                     .padding(bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 (listOf("ALL" to msgText(R.string.all)) + groups.map { it to it }).forEach { (id, label) ->
                     val active = activeGroup == id
@@ -408,46 +410,48 @@ fun DevicesScreen(
                         }
                     }
                 } else {
-                    itemsIndexed(filteredDevices, key = { _, it -> it.id }) { idx, dev ->
-                        Box(modifier = Modifier.staggeredCardEnter(idx)) {
-                            ZincDeviceCard(
-                                session = session,
-                                api = api,
-                                device = dev,
-                                isSelf = dev.id == localDeviceId,
-                                serverVersion = health?.version.orEmpty(),
-                                onlineCount = onlineCount,
-                                shareState = shareState,
-                                onConnect = { onConnect(dev, false) },
-                                onViewOnly = { onConnect(dev, true) },
-                                onStartScreenShare = onStartScreenShare,
-                                onStopScreenShare = onStopScreenShare,
-                                onRename = {
-                                    renameTarget = dev
-                                    renameText = dev.name
-                                },
-                                onEditMeta = {
-                                    metaTarget = dev
-                                    metaGroup = dev.groupName
-                                    metaNotes = dev.notes
-                                },
-                                onRemoteUpdate = {
-                                    scope.launch {
-                                        api.sendDeviceCommand(session, dev.id, "update")
-                                            .onSuccess { Toast.makeText(context, msgText(R.string.remote_update_requested), Toast.LENGTH_SHORT).show() }
-                                            .onFailure { Toast.makeText(context, it.message ?: msgText(R.string.command_failed), Toast.LENGTH_SHORT).show() }
-                                    }
-                                },
-                                onRequestPower = { action -> confirmAction = dev to action },
-                                onRequestDelete = { confirmAction = dev to "delete" },
-                                onWake = {
-                                    scope.launch {
-                                        api.wakeDevice(session, dev.id)
-                                            .onSuccess { Toast.makeText(context, msgText(R.string.wake_on_lan_packet_sent), Toast.LENGTH_SHORT).show() }
-                                            .onFailure { Toast.makeText(context, it.message ?: msgText(R.string.wake_failed), Toast.LENGTH_SHORT).show() }
-                                    }
-                                },
-                            )
+                    val (mobile, computers) = filteredDevices.partition { isMobileOs(it.os) }
+                    for ((title, sectionDevices) in listOf(R.string.computer_devices to computers, R.string.mobile_devices to mobile)) {
+                        if (sectionDevices.isEmpty()) continue
+                        item(key = title) {
+                            Text(msgText(title), color = colors.text, fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+                        }
+                        itemsIndexed(sectionDevices, key = { _, it -> it.id }) { idx, dev ->
+                            Box(modifier = Modifier.staggeredCardEnter(idx)) {
+                                ZincDeviceCard(
+                                    session = session,
+                                    api = api,
+                                    device = dev,
+                                    isSelf = dev.id == localDeviceId,
+                                    serverVersion = health?.version.orEmpty(),
+                                    onlineCount = onlineHostCount,
+                                    shareState = shareState,
+                                    onConnect = { onConnect(dev, false) },
+                                    onViewOnly = { onConnect(dev, true) },
+                                    onStartScreenShare = onStartScreenShare,
+                                    onStopScreenShare = onStopScreenShare,
+                                    onRename = {
+                                        renameTarget = dev
+                                        renameText = dev.name
+                                    },
+                                    onEditMeta = {
+                                        metaTarget = dev
+                                        metaGroup = dev.groupName
+                                        metaNotes = dev.notes
+                                    },
+                                    onRemoteUpdate = { confirmAction = dev to "update" },
+                                    onRequestPower = { action -> confirmAction = dev to action },
+                                    onRequestDelete = { confirmAction = dev to "delete" },
+                                    onWake = {
+                                        scope.launch {
+                                            api.wakeDevice(session, dev.id)
+                                                .onSuccess { Toast.makeText(context, msgText(R.string.wake_on_lan_packet_sent), Toast.LENGTH_SHORT).show() }
+                                                .onFailure { Toast.makeText(context, it.message ?: msgText(R.string.wake_failed), Toast.LENGTH_SHORT).show() }
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -516,7 +520,22 @@ fun DevicesScreen(
 
     // Confirmation dialog for reboot / shutdown / delete
     confirmAction?.let { (target, act) ->
+        val policies = LocalUpdatePolicySession.current
         val (title, body, btnText) = when (act) {
+            "update" -> {
+                val policy = if (policies?.loadError == null) policies?.snapshot?.devices?.firstOrNull { it.id == target.id } else null
+                val reported = policy?.reportedChannel?.takeIf { it.isNotEmpty() }?.let {
+                    msgText(if (channelFromWire(it) == UpdateChannel.Preview) R.string.preview_channel else R.string.stable_channel)
+                }
+                val reportedRevision = policy?.reportedRevision
+                val pending = policy != null && reportedRevision != null && reportedRevision < policy.revision
+                val description = listOfNotNull(
+                    msgText(R.string.remote_update_warning),
+                    if (reported == null) msgText(R.string.remote_update_channel_unknown) else msgText(R.string.device_reported_channel, reported),
+                    msgText(R.string.remote_update_channel_pending).takeIf { pending },
+                ).joinToString(" ")
+                Triple(msgText(R.string.confirm_remote_update, target.name), description, msgText(R.string.remote_update))
+            }
             "reboot" -> Triple(msgText(R.string.restart_device_detail), msgText(R.string.restart_prompt, target.name), msgText(R.string.restart))
             "shutdown" -> Triple(msgText(R.string.shut_down_device), msgText(R.string.shutdown_prompt, target.name), msgText(R.string.shut_down_detail))
             else -> Triple(msgText(R.string.remove_device_detail), msgText(R.string.remove_device_prompt, target.name), msgText(R.string.remove))
@@ -525,7 +544,7 @@ fun DevicesScreen(
             title = title,
             onDismiss = { confirmAction = null },
             confirmText = btnText,
-            danger = true,
+            danger = act != "update",
             onConfirm = {
                 confirmAction = null
                 scope.launch {
@@ -536,8 +555,12 @@ fun DevicesScreen(
                     } else {
                         api.sendDeviceCommand(session, target.id, act)
                             .onSuccess {
-                                val msg = if (act == "reboot") msgText(R.string.restart_requested) else msgText(R.string.shutdown_requested)
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                val message = when (act) {
+                                    "update" -> R.string.remote_update_requested
+                                    "reboot" -> R.string.restart_requested
+                                    else -> R.string.shutdown_requested
+                                }
+                                Toast.makeText(context, msgText(message), Toast.LENGTH_SHORT).show()
                             }
                             .onFailure { Toast.makeText(context, it.message ?: msgText(R.string.command_failed_mobile), Toast.LENGTH_SHORT).show() }
                     }

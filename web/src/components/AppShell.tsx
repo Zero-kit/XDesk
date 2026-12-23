@@ -1,7 +1,7 @@
 import { useLocalizedText } from "../i18n/useLocalizedText";
 import { LanguageSelect } from "../i18n/LanguageSelect";
 import { tr } from "../i18n/index.ts";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import {
   ChevronRight,
   ClipboardList,
@@ -18,9 +18,11 @@ import {
 } from "lucide-react";
 import { CommandPalette } from "./CommandPalette";
 import { WindowControls } from "./ui";
+import { ABOUT_HEADING_ID } from "./account/AboutSection";
+import { UpdatePolicyContext } from "../hooks/useUpdatePolicies";
 import { UpdateChannelContext } from "./account/UpdateChannelSettings";
 import { XDeskLogo } from "./XDeskLogo";
-import { Device, HealthInfo } from "../lib/api";
+import { Device, HealthInfo, isDeviceOnline } from "../lib/api";
 import { primaryShortcut, ClientMode, getServerBaseUrl, isMacDesktop } from "../lib/platform";
 import { ThemeMode } from "../lib/theme";
 import {
@@ -37,6 +39,8 @@ import {
 import { APP_VERSION } from "../lib/product";
 
 export type NavTab = "devices" | "stream-input" | "local-host" | "audit" | "account";
+
+const versionLinkClass = "rounded-sm font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums hover:text-light-on-surface hover:underline dark:hover:text-dark-on-surface";
 
 interface AppShellProps {
   mode: ClientMode;
@@ -68,14 +72,31 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [showAbout, setShowAbout] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
-  const [channel, setChannel] = useState(getUpdateChannel);
+  const policies = useContext(UpdatePolicyContext);
+  const channel = policies?.channel ?? getUpdateChannel();
+  const channelRef = useRef(channel);
+  channelRef.current = channel;
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [updateStatus, setUpdateHint] = useState<"" | "upToDate" | "checkFailed" | "installerNotReady" | "updateFailed">("");
   const updateHint = updateStatus && tr(updateStatus);
   const [updateErrorDetail, setUpdateErrorDetail] = useLocalizedText();
+
+  useEffect(() => {
+    if (!showAbout || activeTab !== "account") return;
+    const heading = document.getElementById(ABOUT_HEADING_ID);
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: "start" });
+    setShowAbout(false);
+  }, [activeTab, showAbout]);
+
+  function openAbout() {
+    setShowAbout(true);
+    onTabChange("account");
+  }
 
   useEffect(() => {
     if (mode === "web") {
@@ -85,23 +106,31 @@ export function AppShell({
     }
   }, [mode, health?.version]);
 
+  const pendingChannelCheck = useRef(false);
+  const lastChannel = useRef(channel);
+  const installing = useRef(false);
   const serverVersion = useRef(health?.version);
   serverVersion.current = health?.version;
 
   const runUpdateCheck = async (manual: boolean) => {
     if (checkingUpdate || updating || (mode === "web" && !health?.version)) return;
+    const requestedChannel = channelRef.current;
+    const requestIsCurrent = () => mode === "web"
+      ? serverVersion.current === health?.version
+      : channelRef.current === requestedChannel;
     setCheckingUpdate(true);
     setUpdateErrorDetail("");
     if (manual) setUpdateHint("");
     try {
-      const res = await checkForUpdates(mode === "web" ? health?.version : undefined);
-      if (mode === "web" && serverVersion.current !== health?.version) return;
+      const res = await checkForUpdates(mode === "web" ? health?.version : undefined, requestedChannel);
+      if (!requestIsCurrent()) return;
       setUpdateInfo(res);
       if (manual && !res.hasUpdate && !res.isBuilding) {
         setUpdateHint("upToDate");
         window.setTimeout(() => setUpdateHint(""), 3000);
       }
     } catch (err) {
+      if (!requestIsCurrent()) return;
       const detail = err instanceof Error ? err.message : String(err || "");
       setUpdateErrorDetail(detail && detail !== tr("checkFailed") ? detail : () => tr("checkFailed"));
       if (manual) {
@@ -115,25 +144,41 @@ export function AppShell({
 
   const selectUpdateChannel = (next: UpdateChannel) => {
     if (next === channel || checkingUpdate || updating) return;
-    setUpdateChannel(next);
-    setChannel(next);
-    setUpdateInfo(null);
-    void runUpdateCheck(true);
+    policies?.select(next);
   };
 
+  useEffect(() => {
+    if (mode !== "desktop") return;
+    const changed = channel !== lastChannel.current;
+    lastChannel.current = channel;
+    setUpdateChannel(channel);
+    if (changed) {
+      setUpdateInfo(null);
+      pendingChannelCheck.current = true;
+    }
+  }, [mode, channel]);
+
+  useEffect(() => {
+    if (!pendingChannelCheck.current || checkingUpdate || updating) return;
+    pendingChannelCheck.current = false;
+    void runUpdateCheck(true);
+  }, [channel, checkingUpdate, updating]);
+
   const handleSilentUpdate = async () => {
-    if (updating) return;
+    if (installing.current) return;
+    const requestedChannel = channelRef.current;
+    installing.current = true;
+    let installerStarted = false;
     setUpdating(true);
     setUpdateProgress({ stage: "downloading", downloaded: 0, total: 0, pct: 0 });
     setUpdateHint("");
     setUpdateErrorDetail("");
     const unlisten = await subscribeUpdateProgress((p) => setUpdateProgress(p));
     try {
-      const fresh = await checkForUpdates();
+      const fresh = await checkForUpdates(undefined, requestedChannel);
+      if (channelRef.current !== requestedChannel) return;
       setUpdateInfo(fresh);
       if (!fresh.hasUpdate || !fresh.downloadUrl) {
-        setUpdating(false);
-        setUpdateProgress(null);
         setUpdateHint("installerNotReady");
         setUpdateErrorDetail(() =>
           fresh.isBuilding
@@ -143,23 +188,25 @@ export function AppShell({
         window.setTimeout(() => setUpdateHint(""), 3000);
         return;
       }
-      const ok = await installSilentUpdate(fresh.downloadUrl);
-      if (!ok) {
-        setUpdating(false);
-        setUpdateProgress(null);
+      installerStarted = await installSilentUpdate(fresh.downloadUrl, requestedChannel);
+      if (!installerStarted) {
         setUpdateHint("updateFailed");
         setUpdateErrorDetail(() => tr("installationDidNotSucceed"));
         window.setTimeout(() => setUpdateHint(""), 3000);
       }
     } catch (err) {
+      if (channelRef.current !== requestedChannel) return;
       const detail = err instanceof Error ? err.message : String(err || "");
-      setUpdating(false);
-      setUpdateProgress(null);
       setUpdateHint("updateFailed");
       setUpdateErrorDetail(detail === tr("checkFailed") ? () => tr("checkFailed") : detail || (() => tr("updateFailed")));
       window.setTimeout(() => setUpdateHint(""), 3000);
     } finally {
       unlisten();
+      if (!installerStarted) {
+        installing.current = false;
+        setUpdating(false);
+        setUpdateProgress(null);
+      }
     }
   };
 
@@ -200,7 +247,7 @@ export function AppShell({
   const versionMismatch = Boolean(health?.version && health.version !== APP_VERSION);
   const searchShortcut = primaryShortcut("K");
   const mac = isMacDesktop(mode);
-  const onlineCount = devices.filter((d) => d.online).length;
+  const onlineCount = devices.filter(isDeviceOnline).length;
   const serverUrl = getServerBaseUrl();
   const serverInfo = [
     health?.version && `v${health.version}`,
@@ -364,9 +411,15 @@ export function AppShell({
                 </button>
                 <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums">
+                    <button
+                      type="button"
+                      onClick={openAbout}
+                      aria-label={`${tr("aboutXDesk")} · v${APP_VERSION}`}
+                      data-tip={tr("aboutXDesk")}
+                      className={versionLinkClass}
+                    >
                       v{APP_VERSION}
-                    </span>
+                    </button>
                     {channel === "preview" && (
                       <button
                         type="button"
@@ -464,17 +517,19 @@ export function AppShell({
               </>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">
-                <span
-                  className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums truncate"
-                  data-tip-truncate={versionMismatch ? undefined : true}
+                <button
+                  type="button"
+                  onClick={openAbout}
+                  aria-label={`Web v${APP_VERSION} · ${tr("aboutXDesk")}`}
+                  className={`${versionLinkClass} truncate`}
                   data-tip={
                     versionMismatch && health?.version
                       ? tr("cachedVersionMismatch", health.version, APP_VERSION)
-                      : tr("webVersion", APP_VERSION)
+                      : tr("aboutXDesk")
                   }
                 >
                   Web v{APP_VERSION}
-                </span>
+                </button>
                 {checkingUpdate ? (
                   <span className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text shrink-0">
                     <RefreshCw className="w-3 h-3 animate-spin" />
@@ -522,14 +577,14 @@ export function AppShell({
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
-                aria-label={tr("searchDevices")}
-                data-tip={tr("searchDevices")} data-tip-kbd={searchShortcut}
+                aria-label={tr("commandOrJump")}
+                data-tip={tr("commandOrJump")} data-tip-kbd={searchShortcut}
                 onClick={() => setCmdOpen(true)}
-                className="flex items-center justify-center lg:justify-between gap-3 w-8 lg:w-56 lg:px-3 h-8 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text hover:border-light-border-strong dark:hover:border-dark-border-strong transition-colors"
+                className="flex items-center justify-center lg:justify-between gap-3 w-8 lg:w-56 lg:px-3 h-8 rounded-md bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text hover:border-light-border-strong dark:hover:border-dark-border-strong transition-colors"
               >
                 <span className="flex items-center gap-1.5 text-[13px]">
                   <Search className="w-4 h-4 shrink-0" />
-                  <span className="hidden lg:inline">{tr("searchPlaceholder")}</span>
+                  <span className="hidden lg:inline">{tr("commandOrJump")}</span>
                 </span>
                 <kbd className="hidden lg:inline-block px-1.5 py-0.5 rounded-sm bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle">
                   {searchShortcut}
@@ -540,7 +595,7 @@ export function AppShell({
               <div
                 role="group"
                 aria-label={tr("theme")}
-                className="inline-flex items-center p-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border"
+                className="inline-flex items-center p-0.5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border"
               >
                 {(
                   [
@@ -575,7 +630,7 @@ export function AppShell({
           <div className="flex-1 md:overflow-y-auto">
             <main className="p-3 sm:p-5 lg:p-6 max-w-[1200px] w-full mx-auto">
               <UpdateChannelContext.Provider value={mode === "desktop"
-                ? { channel, disabled: checkingUpdate || updating, select: selectUpdateChannel }
+                ? { channel, disabled: checkingUpdate || updating || !policies?.local || policies.local.update_channel_locked, select: selectUpdateChannel }
                 : null}>
                 {children}
               </UpdateChannelContext.Provider>

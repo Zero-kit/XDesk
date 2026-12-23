@@ -32,7 +32,9 @@ const fixture = await build({
       window.finishDeviceLoad = () => setLoading(false);
       return <>
         <main className="w-full max-w-sm">
-          <DevicesPage loading={loading} devices={loading ? [] : [device]} mode="desktop" onConnect={(_, viewOnly) => {
+          <DevicesPage loading={loading} devices={loading ? [] : [
+            device, { ...device, id: "phone", name: "Test Phone", os: "android", allow_remote_control: false },
+          ]} mode="desktop" onConnect={(_, viewOnly) => {
             document.body.dataset.connection = viewOnly ? "view" : "control";
           }} />
         </main>
@@ -49,8 +51,8 @@ try {
   const page = await browser.newPage({ viewport: { width: 360, height: 760 }, reducedMotion: "reduce" });
   page.setDefaultTimeout(4000);
   for (const [lang, descriptions] of [
-    ["en-US", [/Use the keyboard/, /Follow the remote cursor/]],
-    ["zh-CN", [/可操作键鼠与剪贴板/, /跟随远端光标/]],
+    ["en-US", [/Stream with remote keyboard/, /Watch the remote screen without sending input/]],
+    ["zh-CN", [/打开串流，可操作远端键鼠/, /观看远端画面，不向远端发送操作/]],
   ]) {
     await page.setContent(`<!doctype html><html lang="${lang}"><style>${css}</style><body class="p-3" data-language="${lang}"><div id="root"></div></body></html>`);
     await page.addScriptTag({ content: fixture.outputFiles[0].text });
@@ -58,16 +60,21 @@ try {
     await page.getByRole("status").getByText(english ? "Loading devices" : "正在加载设备").waitFor({ state: "attached" });
     assert.equal(await page.locator("article").count(), 0);
     await page.evaluate(() => window.finishDeviceLoad());
-    const article = page.locator("article");
+    const computers = page.getByRole("region", { name: english ? "Computers" : "电脑" });
+    const mobile = page.getByRole("region", { name: english ? "Mobile devices" : "移动端" });
+    const article = computers.locator("article");
     await article.waitFor();
+    await mobile.locator("article").getByText("Test Phone", { exact: true }).waitFor();
     const search = page.getByRole("searchbox");
     await search.fill("unmatched device");
     await page.getByRole("status").getByText(english ? "No matching devices" : "未找到匹配设备").waitFor();
     await page.getByRole("button", { name: english ? "Clear filters" : "清空筛选" }).click();
     assert.equal(await search.inputValue(), "");
     await search.fill("ONEX");
+    await mobile.waitFor({ state: "hidden" });
     await page.getByRole("button", { name: english ? "Clear search" : "清空搜索" }).click();
     assert.equal(await search.inputValue(), "");
+    await mobile.waitFor();
 
     const trigger = article.locator(".device-connect-menu");
     const primary = trigger.locator("xpath=preceding-sibling::button");
@@ -85,10 +92,15 @@ try {
     for (const [index, description] of descriptions.entries()) {
       assert.match(await items.nth(index).textContent(), description);
       assert.equal(await items.nth(index).locator("svg").count(), 1);
+      assert.ok(await items.nth(index).locator("svg").isVisible());
     }
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
     assert.ok(await trigger.evaluate(el => el === document.activeElement));
+    await trigger.click();
+    await items.first().click();
+    assert.equal(await page.locator("body").getAttribute("data-connection"), "control");
+    await trigger.focus();
     await page.keyboard.press("Enter");
     await items.first().waitFor();
     await page.keyboard.press("ArrowDown");

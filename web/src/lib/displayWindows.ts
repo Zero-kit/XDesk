@@ -63,10 +63,11 @@ export function streamUrl(device: DeviceTarget, options: StreamOptions) {
 
 export async function openDisplayWindow(mode: ClientMode, device: DeviceTarget, options: StreamOptions) {
   if (mode === "desktop") {
-    await invokeTauriStrict("open_stream_window", {
+    const opened = await invokeTauriStrict<boolean>("open_stream_window", {
       deviceId: device.id, deviceName: device.name, displayId: options.display,
       screenIndex: options.screenIndex, extend: options.extend, secondary: options.secondary, viewOnly: options.viewOnly, dockToken: options.dockToken,
     });
+    if (!opened) throw new Error(tr("displayWindowFailed"));
   } else if (!window.open(streamUrl(device, options), "_blank")) {
     throw new Error(tr("allowPopups"));
   }

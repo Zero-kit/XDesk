@@ -62,7 +62,7 @@ const fixture = await build({
       activeDisplayId={active} onSelectDisplay={id => sent.push(id)} connState="connected" />);
     function DisplaySessionFixture() {
       const session = useStreamDisplays({
-        mode: "web", device: {id:"display-session", name:"Fixture", os:"windows"}, options: {},
+        mode: "web", device: {id:"display-session", name:"Fixture", os:"windows"}, options: {}, viewOnly: false,
         connState: "connected", sendCtrl: raw => (sent.push(JSON.parse(raw)), true),
         showToast: () => {}, onDisconnect: () => {},
       });
@@ -174,7 +174,7 @@ try {
       Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, value: touch });
       window.showShortcutLabels();
     }, [platform, touch]);
-    await page.getByText(alt + " + Enter Terminal").waitFor();
+    await page.locator("kbd").filter({ hasText: alt + " ↵" }).waitFor();
     await page.getByText("Press " + paste + " or click").waitFor();
     await page.evaluate(() => window.showTools());
     await button("Shortcut reference").click();

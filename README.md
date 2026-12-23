@@ -8,11 +8,19 @@
 
 `macOS` · `Windows` · `Linux` · `Web` · `Android` · [`AGPL-3.0`](LICENSE) · `Docker: ghcr.io/zero-kit/xdesk-server`
 
-[核心特性](#核心特性) · [设计文档](DESIGN.md) · [跨端功能矩阵](docs/feature-matrix.md) · [虚拟显示器](docs/virtual-display.md) · [平台支持](#平台与硬件支持) · [快速部署](#快速部署) · [架构概览](#架构概览) · [本地构建](#本地构建) · [排查指南](#排查指南)
+[下载安装](https://github.com/Zero-kit/XDesk/releases/latest) · [快速部署](#快速部署) · [界面预览](#界面预览) · [架构概览](#架构概览) · [版本与开发记录](#版本与开发记录)
 
 </div>
 
 ---
+
+## 界面预览
+
+![XDesk Web 设备墙，显示设备分组、在线状态和连接入口](docs/media/devices-v0.6.1.png)
+
+Web 控制端 v0.6.1 实际运行画面，设备列表使用演示数据。[观看设备搜索动图](docs/media/device-search-v0.6.1.gif)
+
+连接后可在性能监控中查看当前传输路径、RTT、视频码率和帧率。端到端延迟与接收码率的采样口径见[串流性能测试](docs/stream-performance.md)。
 
 ## 核心特性
 
@@ -119,6 +127,8 @@ docker compose up -d --build
 打开 `http://localhost:8080`，按向导创建首个管理员账号。其他设备填写可访问的服务器地址。首次启动时，服务端会生成 JWT 签名密钥并保存在 SQLite 中。若使用外部密钥，请通过 `XDESK_JWT_SECRET` 持续传入同一值。
 
 使用预构建镜像时，在 [docker-compose.yml](docker-compose.yml) 中启用 `image: ghcr.io/zero-kit/xdesk-server:latest` 并移除 `build` 段，执行 `docker compose pull && docker compose up -d`。镜像支持 `linux/amd64` 和 `linux/arm64`。
+
+测试环境可用 `ghcr.io/zero-kit/xdesk-server:dev` 跟踪最新预览版，或使用 `:0.6.2-dev.1` 这样的固定标签部署指定预览版。
 
 #### 升级与数据备份
 
@@ -236,6 +246,20 @@ flowchart LR
 
 桌面客户端和 Android 的手动构建工作流可通过 `server_url` 设置默认服务地址。桌面端登录页点击地址旁的铅笔图标可修改地址，按 `Enter` 保存并测试，按 `Esc` 取消。浏览器默认连接当前站点。
 
+| 阅读主题 | 入口 |
+| --- | --- |
+| 组件职责、协议与仓库结构 | [架构与设计文档](DESIGN.md) |
+| 控制端建连、传输选择与回退 | [P2P 与传输层演进](docs/p2p-transport-architecture.md)、[串流恢复](docs/stream-recovery.md) |
+| Web 与原生控制端 | [Web 串流页面](web/src/pages/StreamPage.tsx)、[原生会话](server/internal/viewer/session.go) |
+| 被控端与服务端 | [主机传输](server/internal/hostagent/agent_transport.go)、[信令网关](server/internal/signaling/hub.go) |
+| 各端功能与显示支持 | [跨端功能矩阵](docs/feature-matrix.md)、[虚拟显示器指南](docs/virtual-display.md) |
+
+## 版本与开发记录
+
+- [GitHub Releases](https://github.com/Zero-kit/XDesk/releases) 提供安装包、用户可见变更与版本差异链接。
+- [`main` 正式版历史](https://github.com/Zero-kit/XDesk/commits/main/) 按正式发布组织。审阅两个正式版本之间的代码差异时，可选择对应标签比较，例如 [`v0.6.0...v0.6.1`](https://github.com/Zero-kit/XDesk/compare/v0.6.0...v0.6.1)。
+- [`dev` 开发提交](https://github.com/Zero-kit/XDesk/commits/dev/) 保留按主题拆分的开发记录。审阅开发预览版时，可从对应标签进入提交历史。提交与发版约定见[工程规范](docs/engineering-standards.md#5-提交规范与发布前统一门禁命令)。
+
 ---
 
 ## 本地构建
@@ -294,9 +318,11 @@ python3 scripts/check-i18n.py
 
 ### GitHub Actions 自动打包
 
-日常改动推到 `dev`，由 GitHub CI 和 Android 正式签名构建验证。通过后为准备发版的提交推送与共享配置一致的 `v*` 标签。正式发布后将 `main` 快进到该发行提交。标签流水线将安装包、服务端二进制及校验文件上传到 GitHub Release 草稿，验齐后发布。带预发布后缀的标签发布为预览版。
+推送到 `dev` 会运行 GitHub CI 和 Android 签名构建。推送预览版或正式版的版本标签后，[发布流水线](.github/workflows/release.yml)构建各端产物和 Docker 镜像。分支流转、产物验收、发布顺序与镜像重试流程见[工程规范与发布契约](docs/engineering-standards.md#4-运维升级与构建产物红线)。
 
 桌面和 Android 均可在账号页的「更新渠道」设置中切换稳定版和预览版。稳定版只跟踪 GitHub 的正式发布，预览版也可接收更新的预发布版本。更新器按版本顺序升级，Android 还会检查已发布的构建号。
+
+「账号 → 关于 XDesk」提供当前版本、项目源码和内置更新记录。正式构建仅展示正式版记录，预览构建同时展示预览版记录。准备新版本时，在 [config/release-history.json](config/release-history.json) 补上对应的中文更新内容与英文摘要。
 
 - **服务端**（[.github/workflows/release-server.yml](.github/workflows/release-server.yml)）构建多架构 Docker 镜像，以及 Linux（amd64、arm64）、macOS（arm64）和 Windows（amd64）服务端程序。
 - **Android**（[.github/workflows/build-android.yml](.github/workflows/build-android.yml)）通过 gomobile 生成双架构 `xdeskcore.aar`，再用 Gradle 打包。`dev` 和版本标签需要正式签名，手动构建可在签名密钥缺失时生成调试 APK。需要覆盖安装时请保持签名一致。

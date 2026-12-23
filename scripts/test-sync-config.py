@@ -41,6 +41,9 @@ class SharedConfigTest(unittest.TestCase):
         self.sync("--check", "--tag", "v" + version)
         self.sync("--check", "--tag", "v" + old["version"], success=False)
         self.assertEqual(json.loads(self.release.read_text())["androidVersionCode"], old["androidVersionCode"] + 1)
+        expected_code = old["androidVersionCode"] + 1
+        tauri_cfg = json.loads((self.root / "client/src-tauri/tauri.conf.json").read_text())
+        self.assertEqual(tauri_cfg["bundle"]["windows"]["wix"]["version"], f'{version.split("-")[0]}.{expected_code}')
         lock = json.loads((self.root / "web/package-lock.json").read_text())
         self.assertEqual(lock["version"], version)
         self.assertEqual(lock["packages"][""]["version"], version)

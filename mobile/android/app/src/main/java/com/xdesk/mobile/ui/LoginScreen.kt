@@ -58,7 +58,7 @@ fun LoginScreen(
     val colors = XDeskColors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val updater = remember { AppUpdater() }
+    val updater = remember(context) { AppUpdater(context) }
 
     var serverUrl by remember { mutableStateOf(initialServerUrl.trim().trimEnd('/')) }
     var serverDraft by remember { mutableStateOf(serverUrl) }
@@ -474,7 +474,7 @@ fun LoginScreen(
                                         downloadedBytes = 0L
                                         totalBytes = -1L
                                         scope.launch {
-                                            updater.downloadApk(context, upd.downloadUrl, upd.latestVersion, upd.apkDigest) { pct, dl, tot ->
+                                            updater.prepareApk(context, upd, getUpdateChannel(context)) { pct, dl, tot ->
                                                 downloadPct = pct
                                                 downloadedBytes = dl
                                                 totalBytes = tot
@@ -522,7 +522,7 @@ fun LoginScreen(
                                                         updateInfo = info
                                                         if (!info.hasUpdate) updateHint = msgText(R.string.up_to_date)
                                                     }
-                                                    .onFailure { updateHint = msgText(R.string.check_failed) }
+                                                    .onFailure { updateHint = it.message ?: msgText(R.string.check_failed) }
                                                 checkingUpdate = false
                                             }
                                         }

@@ -5,6 +5,7 @@ mod verify;
 use self::http::{get_response, get_text, update_log};
 pub use self::install::launch_silent_installer;
 use self::verify::verify_release_sha256;
+pub(crate) use self::verify::compute_file_sha256;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read, Write};
@@ -23,6 +24,7 @@ pub struct ReleaseAssetInfo {
     pub updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_id: Option<String>,
+    pub digest: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -30,6 +32,8 @@ pub struct LatestReleaseInfo {
     pub tag_name: String,
     pub release_url: String,
     pub assets: Vec<ReleaseAssetInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -46,6 +50,7 @@ struct GitHubAsset {
     browser_download_url: String,
     updated_at: Option<String>,
     state: Option<String>,
+    digest: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -56,16 +61,6 @@ struct GitHubRelease {
     html_url: Option<String>,
     #[serde(default)]
     assets: Vec<GitHubAsset>,
-}
-
-fn parse_github_release(body: &str) -> Result<LatestReleaseInfo, String> {
-    let rel: GitHubRelease = serde_json::from_str(body).map_err(|e| {
-        localized_format!(
-            "解析更新信息失败: {e}",
-            "Could not parse release metadata: {e}"
-        )
-    })?;
-    Ok(release_info(rel))
 }
 
 fn release_info(rel: GitHubRelease) -> LatestReleaseInfo {
@@ -82,39 +77,56 @@ fn release_info(rel: GitHubRelease) -> LatestReleaseInfo {
             download_url: a.browser_download_url,
             updated_at: a.updated_at.unwrap_or_default(),
             build_id: None,
+            digest: a.digest,
         })
         .collect();
     LatestReleaseInfo {
         tag_name: rel.tag_name,
         release_url,
         assets,
+        manifest: None,
     }
 }
 
 #[test]
-fn parses_github_release_json() {
+fn parses_update_manifest_json() {
     let raw = r#"{
+      "schema": 1,
+      "releases": [{
         "tag_name": "v1.2.3",
         "html_url": "https://github.com/example/XDesk/releases/tag/v1.2.3",
         "assets": [
             {"name": "XDesk.dmg", "browser_download_url": "https://github.com/example/XDesk/releases/download/v1.2.3/XDesk.dmg", "updated_at": "2026-12-22T00:00:00Z", "state": "uploaded"},
             {"name": "partial.dmg", "browser_download_url": "https://github.com/example/XDesk/releases/download/v1.2.3/partial.dmg", "state": "starter"}
         ]
+      }]
     }"#;
-    let info = parse_github_release(raw).unwrap();
+    let info = select_manifest_release(raw, false).unwrap();
     assert_eq!(info.tag_name, "v1.2.3");
     assert_eq!(info.assets.len(), 1);
     assert_eq!(info.assets[0].name, "XDesk.dmg");
     assert_eq!(info.assets[0].updated_at, "2026-12-22T00:00:00Z");
 }
 
-fn select_preview_release(body: &str) -> Result<LatestReleaseInfo, String> {
-    let releases: Vec<GitHubRelease> = serde_json::from_str(body).map_err(|err| err.to_string())?;
+fn select_manifest_release(body: &str, preview: bool) -> Result<LatestReleaseInfo, String> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        schema: u32,
+        releases: Vec<GitHubRelease>,
+    }
+    let manifest: Manifest = serde_json::from_str(body).map_err(|err| err.to_string())?;
+    if manifest.schema != 1 {
+        return Err(localized_format!("更新清单版本不受支持", "Unsupported update manifest version"));
+    }
+    let releases = manifest.releases;
     releases
         .into_iter()
         .filter(|release| !release.draft)
         .filter_map(|release| {
             let version = semver::Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
+            if !preview && !version.pre.is_empty() {
+                return None;
+            }
             Some((version, release))
         })
         .max_by(|(left, _), (right, _)| left.cmp_precedence(right))
@@ -124,26 +136,29 @@ fn select_preview_release(body: &str) -> Result<LatestReleaseInfo, String> {
 
 #[test]
 fn preview_channel_selects_by_version_and_excludes_drafts() {
-    let body = r#"[
+    let body = r#"{"schema":1,"releases":[
         {"tag_name":"v0.7.0-rc.2"},
         {"tag_name":"nightly"},
         {"tag_name":"v0.7.0-rc.10"},
         {"tag_name":"v1.0.0","draft":true},
         {"tag_name":"v0.6.9"}
-    ]"#;
-    assert_eq!(select_preview_release(body).unwrap().tag_name, "v0.7.0-rc.10");
+    ]}"#;
+    assert_eq!(select_manifest_release(body, true).unwrap().tag_name, "v0.7.0-rc.10");
+    assert_eq!(select_manifest_release(body, false).unwrap().tag_name, "v0.6.9");
     assert_eq!(
-        select_preview_release(r#"[{"tag_name":"v0.7.0-rc.10"},{"tag_name":"v0.7.0"}]"#).unwrap().tag_name,
+        select_manifest_release(r#"{"schema":1,"releases":[{"tag_name":"v0.7.0-rc.10"},{"tag_name":"v0.7.0"}]}"#, true).unwrap().tag_name,
         "v0.7.0"
     );
 }
 
 pub fn check_latest_release(preview: bool) -> Result<LatestReleaseInfo, String> {
     update_log(&format!("check client={}", env!("CARGO_PKG_VERSION")));
-    let path = if preview { "releases?per_page=30" } else { "releases/latest" };
-    let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/{path}");
-    let body = get_text(path, &api_url, 10, 15)?;
-    let mut info = if preview { select_preview_release(&body)? } else { parse_github_release(&body)? };
+    let (owner, repo) = GITHUB_REPO.split_once('/').expect("validated repository");
+    let channel = if preview { "preview" } else { "stable" };
+    let url = format!("https://{}.github.io/{repo}/manifest-{channel}.json", owner.to_ascii_lowercase());
+    let body = get_text("update manifest", &url, 10, 15)?;
+    let mut info = select_manifest_release(&body, preview)?;
+    info.manifest = Some(body);
 
     if info.tag_name.trim_start_matches('v') == env!("CARGO_PKG_VERSION") {
         let platform = if cfg!(target_os = "windows") {
@@ -173,6 +188,23 @@ pub fn check_latest_release(preview: bool) -> Result<LatestReleaseInfo, String> 
         info.assets.len()
     ));
     Ok(info)
+}
+
+pub fn current_update_digest(url: &str, preview: bool) -> Result<String, String> {
+    let release = check_latest_release(preview)?;
+    let version = semver::Version::parse(release.tag_name.trim_start_matches('v')).map_err(|err| err.to_string())?;
+    let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|err| err.to_string())?;
+    if !version.cmp_precedence(&current).is_lt() {
+        if let Some(digest) = release.assets.iter()
+            .find(|asset| asset.download_url == url)
+            .and_then(|asset| asset.digest.as_deref())
+            .and_then(|digest| digest.strip_prefix("sha256:"))
+            .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            return Ok(digest.to_ascii_lowercase());
+        }
+    }
+    Err(localized_format!("当前清单未提供该安装包", "The current manifest does not contain this installer"))
 }
 
 fn installer_filename(url: &str) -> String {

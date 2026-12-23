@@ -20,8 +20,10 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "db_error")
 		return
 	}
+	controllers := s.hub.OnlineMobileControllers(claims.UserID)
 	for i := range devices {
 		devices[i].Online = s.hub.IsHostOnline(claims.UserID, devices[i].ID)
+		devices[i].ControllerOnline = controllers[devices[i].ID]
 		if devices[i].Online {
 			devices[i].CPUPercent, devices[i].MemPercent = s.hub.GetHostMetrics(claims.UserID, devices[i].ID)
 		}
@@ -134,6 +136,7 @@ func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dev.Online = s.hub.IsHostOnline(claims.UserID, dev.ID)
+	dev.ControllerOnline = s.hub.OnlineMobileControllers(claims.UserID)[dev.ID]
 	s.hub.BroadcastDeviceUpdate(claims.UserID, dev.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"device": dev})
 }
@@ -183,6 +186,7 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		Detail:       "更新设备名称/分组/备注或被控配置",
 	})
 	dev.Online = s.hub.IsHostOnline(claims.UserID, dev.ID)
+	dev.ControllerOnline = s.hub.OnlineMobileControllers(claims.UserID)[dev.ID]
 	s.hub.BroadcastDeviceUpdate(claims.UserID, dev.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"device": dev})
 }

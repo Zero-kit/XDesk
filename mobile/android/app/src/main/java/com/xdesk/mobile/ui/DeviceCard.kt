@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -62,6 +63,16 @@ import com.xdesk.mobile.share.ScreenShareState
 import com.xdesk.mobile.ui.theme.PulseOnlineDot
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
+
+@Composable
+private fun DeviceMenuHeading(label: String) {
+    Text(
+        text = label,
+        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp),
+        color = XDeskColors.muted,
+        fontSize = 11.sp,
+    )
+}
 
 internal fun osIconFor(os: String): ImageVector {
     val low = os.lowercase()
@@ -107,9 +118,11 @@ internal fun ZincDeviceCard(
     val colors = XDeskColors
     val scope = rememberCoroutineScope()
     val isMobileDevice = isMobileOs(device.os)
-    val isMobileController = isMobileDevice && !device.allowRemoteControl
     val isMobileSharing = isMobileDevice && device.online && device.allowRemoteControl
+    val isMobileController = isMobileDevice && !isMobileSharing
+    val controllerOnline = isMobileController && device.controllerOnline
     val canConnect = device.online && device.allowRemoteControl && !isSelf
+    val connect = if (isMobileSharing) onViewOnly else onConnect
     val canRemoteManage = canConnect && !isMobileDevice
     val isOutdated = serverVersion.isNotBlank() && device.version.isNotBlank() && compareSemver(serverVersion, device.version) > 0
 
@@ -119,6 +132,24 @@ internal fun ZincDeviceCard(
     if (showLauncher && canRemoteManage) LauncherDialog(session, api, device, { showLauncher = false }, onConnect)
     var connectMenuExpanded by remember(device.id) { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
+    var updatePolicyOpen by remember(device.id) { mutableStateOf(false) }
+    val policies = LocalUpdatePolicySession.current
+    val updatePolicy = policies?.snapshot?.devices?.firstOrNull { it.id == device.id && policies.loadError == null }
+    if (updatePolicyOpen) {
+        if (updatePolicy != null) {
+            DeviceUpdatePolicyDialog(device, updatePolicy, onClose = { updatePolicyOpen = false })
+        } else {
+            val reason = policies?.loadError ?: if (policies?.snapshot == null) R.string.update_policy_loading
+                else R.string.update_policy_missing
+            ZincDialog(
+                title = msgText(R.string.update_channel),
+                dismissText = msgText(R.string.close),
+                onDismiss = { updatePolicyOpen = false },
+            ) {
+                Text(msgText(reason), color = colors.muted, fontSize = 13.sp)
+            }
+        }
+    }
 
     LaunchedEffect(device.id, canRemoteManage) {
         if (canRemoteManage) {
@@ -156,7 +187,7 @@ internal fun ZincDeviceCard(
                     .clip(RoundedCornerShape(8.dp))
                     .border(1.dp, colors.border.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
                     .background(colors.surfaceSubtle)
-                    .clickable(enabled = canConnect, onClick = onConnect),
+                    .clickable(enabled = canConnect, onClick = connect),
                 contentAlignment = Alignment.Center,
             ) {
                 if (canConnect && bmp != null) {
@@ -172,18 +203,20 @@ internal fun ZincDeviceCard(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(osIconFor(device.os), contentDescription = null, tint = colors.muted, modifier = Modifier.size(24.dp))
-                        Text(
-                            when {
-                                isMobileSharing -> msgText(R.string.sharing_mobile_screen_view_only)
-                                isMobileController -> msgText(R.string.mobile_client_only)
-                                isSelf -> msgText(R.string.this_device_label)
-                                !device.online -> msgText(R.string.device_offline)
-                                !device.allowRemoteControl -> msgText(R.string.privacy_mode_enabled)
-                                else -> msgText(R.string.waiting_for_preview)
-                            },
-                            color = colors.muted,
-                            fontSize = 11.sp,
-                        )
+                        if (!isMobileController || isSelf) {
+                            Text(
+                                when {
+                                    isMobileSharing -> msgText(R.string.sharing_mobile_screen_view_only)
+                                    isMobileController -> msgText(R.string.mobile_client_only)
+                                    isSelf -> msgText(R.string.this_device_label)
+                                    !device.online -> msgText(R.string.device_offline)
+                                    !device.allowRemoteControl -> msgText(R.string.privacy_mode_enabled)
+                                    else -> msgText(R.string.waiting_for_preview)
+                                },
+                                color = colors.muted,
+                                fontSize = 11.sp,
+                            )
+                        }
                     }
                 }
 
@@ -302,7 +335,7 @@ internal fun ZincDeviceCard(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     val (pillText, pillOnline) = when {
                         isMobileSharing -> msgText(R.string.sharing) to true
-                        isMobileController -> msgText(R.string.client_only) to false
+                        isMobileController -> msgText(if (controllerOnline) R.string.online else R.string.offline) to controllerOnline
                         device.online && device.allowRemoteControl -> msgText(R.string.online) to true
                         device.online -> msgText(R.string.hosting_disabled) to false
                         else -> msgText(R.string.offline) to false
@@ -317,13 +350,11 @@ internal fun ZincDeviceCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            if (!isMobileController) {
-                                PulseOnlineDot(
-                                    color = if (pillOnline) colors.online else colors.muted,
-                                    active = pillOnline,
-                                    dotSize = 6.dp,
-                                )
-                            }
+                            PulseOnlineDot(
+                                color = if (pillOnline) colors.online else colors.muted,
+                                active = pillOnline,
+                                dotSize = 6.dp,
+                            )
                             Text(
                                 pillText,
                                 color = if (pillOnline) colors.online else colors.muted,
@@ -340,8 +371,8 @@ internal fun ZincDeviceCard(
                         ZincDropdownMenu(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false },
-
                         ) {
+                            DeviceMenuHeading(msgText(R.string.device))
                             DropdownMenuItem(
                                 text = { Text(msgText(R.string.rename), color = colors.text, fontSize = 13.sp) },
                                 leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
@@ -358,12 +389,24 @@ internal fun ZincDeviceCard(
                                     leadingIcon = { Icon(Icons.Default.Apps, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
                                     onClick = { menuExpanded = false; showLauncher = true },
                                 )
-                                HorizontalDivider(color = colors.border)
+                            }
+                            HorizontalDivider(color = colors.border)
+                            DeviceMenuHeading(msgText(R.string.maintenance))
+                            DropdownMenuItem(
+                                text = { Text(msgText(R.string.update_channel), color = colors.text, fontSize = 13.sp) },
+                                leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
+                                onClick = { menuExpanded = false; updatePolicyOpen = true },
+                            )
+                            if (canRemoteManage) {
                                 DropdownMenuItem(
-                                    text = { Text(if (isOutdated) msgText(R.string.update_client_new_version) else msgText(R.string.update_remote_client), color = colors.text, fontSize = 13.sp) },
+                                    text = { Text(msgText(R.string.remote_update), color = colors.text, fontSize = 13.sp) },
                                     leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, tint = colors.online, modifier = Modifier.size(16.dp)) },
                                     onClick = { menuExpanded = false; onRemoteUpdate() },
                                 )
+                            }
+                            HorizontalDivider(color = colors.border)
+                            DeviceMenuHeading(msgText(R.string.danger_zone))
+                            if (canRemoteManage) {
                                 DropdownMenuItem(
                                     text = { Text(msgText(R.string.restart_device), color = colors.text, fontSize = 13.sp) },
                                     leadingIcon = { Icon(Icons.Default.RestartAlt, contentDescription = null, tint = colors.warning, modifier = Modifier.size(16.dp)) },
@@ -375,7 +418,6 @@ internal fun ZincDeviceCard(
                                     onClick = { menuExpanded = false; onRequestPower("shutdown") },
                                 )
                             }
-                            HorizontalDivider(color = colors.border)
                             DropdownMenuItem(
                                 text = { Text(msgText(R.string.remove_device), color = colors.danger, fontSize = 13.sp) },
                                 leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = colors.danger, modifier = Modifier.size(16.dp)) },
@@ -440,7 +482,7 @@ internal fun ZincDeviceCard(
                     Box(Modifier.fillMaxWidth()) {
                         Row(Modifier.fillMaxWidth()) {
                             ZincButton(
-                                onClick = onConnect,
+                                onClick = connect,
                                 modifier = Modifier.weight(1f).height(38.dp),
                                 shape = if (isMobileDevice) RoundedCornerShape(8.dp) else RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp),
                             ) {
@@ -547,7 +589,9 @@ internal fun ZincDeviceCard(
                 else -> {
                     val seen = formatLastSeen(device.lastSeenAt)
                     val label = when {
-                        isMobileController -> if (seen.isNotEmpty()) msgText(R.string.client_only_label, seen) else msgText(R.string.mobile_client_only)
+                        isMobileController -> if (!controllerOnline && seen.isNotEmpty()) {
+                            msgText(R.string.client_only_label, seen)
+                        } else msgText(R.string.mobile_client_only)
                         !device.online -> if (seen.isNotEmpty()) msgText(R.string.offline_label, seen) else msgText(R.string.device_offline)
                         else -> msgText(R.string.device_access_denied)
                     }

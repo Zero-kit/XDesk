@@ -4,6 +4,7 @@ import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.os.Build
 import com.xdesk.mobile.BuildConfig
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -15,6 +16,8 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+
+internal class UpdatePolicyHttpException(val status: Int) : IllegalStateException(msgText(R.string.operation_failed))
 
 class XDeskApi {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -168,6 +171,48 @@ class XDeskApi {
             }
         }
 
+    private suspend fun updatePolicyRequest(
+        session: AuthSession,
+        path: String,
+        method: String = "GET",
+        payload: JSONObject? = null,
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder()
+                .url("${session.serverUrl}$path")
+                .header("Authorization", "Bearer ${session.token}")
+                .method(method, payload?.toString()?.toRequestBody(jsonMedia))
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw UpdatePolicyHttpException(response.code)
+                if (response.code == 204) JSONObject() else JSONObject(response.body?.string().orEmpty())
+            }
+        }
+    }
+
+    internal suspend fun fetchUpdatePolicies(session: AuthSession) =
+        updatePolicyRequest(session, "/api/account/update-channel").mapCatching(UpdatePolicies::parse)
+
+    internal suspend fun bindUpdateDevice(session: AuthSession, id: String, credential: String) =
+        updatePolicyRequest(session, "/api/update-device/bind", "POST",
+            JSONObject().put("device_id", id).put("device_credential", credential),
+        ).mapCatching(UpdatePolicies::parse)
+
+    internal suspend fun saveDefaultUpdateChannel(session: AuthSession, channel: UpdateChannel) =
+        updatePolicyRequest(session, "/api/account/update-channel", "PATCH",
+            JSONObject().put("update_channel", channel.wireName()),
+        ).mapCatching(UpdatePolicies::parse)
+
+    internal suspend fun saveDeviceUpdatePolicy(session: AuthSession, id: String, channel: String, locked: Boolean) =
+        updatePolicyRequest(session, "/api/devices/${android.net.Uri.encode(id)}/update-channel", "PATCH",
+            JSONObject().put("update_channel", channel).put("update_channel_locked", locked),
+        ).mapCatching(UpdatePolicies::parse)
+
+    internal suspend fun reportUpdatePolicy(session: AuthSession, channel: UpdateChannel, revision: Long) =
+        updatePolicyRequest(session, "/api/update-device/receipt", "POST", JSONObject()
+            .put("channel", channel.wireName()).put("revision", revision)
+            .put("version", BuildConfig.VERSION_NAME).put("build_code", BuildConfig.VERSION_CODE))
+
     suspend fun registerMobileDevice(session: AuthSession, deviceId: String, allowRemote: Boolean = false): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -223,6 +268,7 @@ class XDeskApi {
                                     macAddress = d.optString("mac_address"),
                                     lastSeenAt = d.optLong("last_seen_at", 0L),
                                     online = d.optBoolean("online", false),
+                                    controllerOnline = d.optBoolean("controller_online", false),
                                     allowRemoteControl = d.optBoolean("allow_remote_control", true),
                                     cpuPercent = cpuVal,
                                     memPercent = memVal,
@@ -450,7 +496,7 @@ class XDeskApi {
             }
         }
 
-    suspend fun fetchWSTicket(session: AuthSession): Result<String> =
+    private suspend fun fetchWSTicket(session: AuthSession): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val req = Request.Builder()
@@ -470,30 +516,42 @@ class XDeskApi {
     internal suspend fun workspace(session: AuthSession, device: String, appId: String? = null) =
         client.workspaceRequest(session, device, appId)
 
-    fun openDeviceStatusSocket(
+    suspend fun watchDeviceStatus(
         session: AuthSession,
-        ticket: String,
+        deviceId: String,
         onDeviceStatusChanged: () -> Unit,
-    ): WebSocket {
+    ) {
+        val ticket = fetchWSTicket(session).getOrNull()?.takeIf { it.isNotBlank() } ?: return
         val wsBase = session.serverUrl
             .replaceFirst("https://", "wss://")
             .replaceFirst("http://", "ws://")
-        val url = "$wsBase/ws?role=controller&ticket=$ticket"
+        val url = "$wsBase/ws?role=controller&ticket=$ticket&mobile_device_id=${android.net.Uri.encode(deviceId)}"
         val req = Request.Builder().url(url).build()
-        return client.newWebSocket(
+        val closed = CompletableDeferred<Unit>()
+        val socket = client.newWebSocket(
             req,
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val t = runCatching { JSONObject(text).optString("type") }.getOrDefault("")
-                    if (t == "device.status" || t == "ws.ready") {
+                    if (t == "device.status" || t == "device.update_policy" || t == "ws.ready") {
                         onDeviceStatusChanged()
                     }
                 }
 
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(code, null)
+                    closed.complete(Unit)
+                }
+
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    // Caller handles reconnect on lifecycle restart.
+                    closed.complete(Unit)
                 }
             },
         )
+        try {
+            closed.await()
+        } finally {
+            socket.cancel()
+        }
     }
 }

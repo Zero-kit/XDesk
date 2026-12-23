@@ -1,6 +1,6 @@
 import { locale } from "../i18n/index.ts";
 import { serverMessage } from "../i18n/errors.ts";
-import { getServerBaseUrl, getWsBaseUrl } from "./platform";
+import { getServerBaseUrl, getWsBaseUrl, invokeTauriStrict } from "./platform";
 
 export interface User {
   id: string;
@@ -35,8 +35,13 @@ export interface Device {
   notes?: string;
   last_seen_at: number;
   online: boolean;
+  controller_online?: boolean;
   cpu_percent?: number;
   mem_percent?: number;
+}
+
+export function isDeviceOnline(device: Pick<Device, "online" | "controller_online">): boolean {
+  return device.online || device.controller_online === true;
 }
 
 export interface AuditLog {
@@ -441,4 +446,74 @@ export class SignalingSocket {
       this.ws = null;
     }
   }
+}
+
+export type PolicyChannel = "stable" | "preview";
+
+export interface DeviceUpdatePolicy {
+  update_policy_epoch: string;
+  device_id: string;
+  update_channel: "" | PolicyChannel;
+  update_channel_locked: boolean;
+  update_channel_rev: number;
+  effective_update_channel: PolicyChannel;
+  reported_update_channel: "" | PolicyChannel;
+  reported_update_channel_rev: number | null;
+  reported_update_version: string;
+}
+
+export interface UpdatePolicies {
+  account_update_channel: PolicyChannel;
+  local_device_id: string;
+  devices: DeviceUpdatePolicy[];
+}
+
+export function fetchUpdatePolicies(): Promise<UpdatePolicies> {
+  return request("/api/account/update-channel");
+}
+
+export function saveDefaultUpdateChannel(channel: PolicyChannel): Promise<UpdatePolicies> {
+  return request("/api/account/update-channel", {
+    method: "PATCH",
+    body: JSON.stringify({ update_channel: channel }),
+  });
+}
+
+export function saveDeviceUpdatePolicy(id: string, channel: DeviceUpdatePolicy["update_channel"], locked: boolean): Promise<UpdatePolicies> {
+  return request(`/api/devices/${encodeURIComponent(id)}/update-channel`, {
+    method: "PATCH",
+    body: JSON.stringify({ update_channel: channel, update_channel_locked: locked }),
+  });
+}
+
+export interface LocalDeviceIdentity {
+  id: string;
+  credential: string;
+}
+
+export async function loadDesktopDeviceIdentity(): Promise<LocalDeviceIdentity> {
+  const legacyId = localStorage.getItem(LOCAL_DEV_ID_KEY) ?? "";
+  const legacyCredentialKey = `xdesk_update_device_credential:${legacyId}`;
+  const identity = await invokeTauriStrict<LocalDeviceIdentity>("local_device_identity", {
+    legacyId,
+    legacyCredential: legacyId ? localStorage.getItem(legacyCredentialKey) ?? "" : "",
+  });
+  // All desktop windows read the native identity, including after a profile reset.
+  localStorage.removeItem(LOCAL_DEV_ID_KEY);
+  localStorage.removeItem(legacyCredentialKey);
+  return identity;
+}
+
+export function bindUpdateDevice(identity: LocalDeviceIdentity): Promise<UpdatePolicies> {
+  return request("/api/update-device/bind", {
+    method: "POST",
+    body: JSON.stringify({ device_id: identity.id, device_credential: identity.credential }),
+  });
+}
+
+export function reportUpdatePolicy(channel: PolicyChannel, revision: number, version: string): Promise<void> {
+  return request("/api/update-device/receipt", {
+    method: "POST",
+    body: JSON.stringify({ channel, revision, version }),
+  });
 }

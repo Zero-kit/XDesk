@@ -1,3 +1,4 @@
+import { UpdatePolicyContext, useUpdatePolicies } from "./hooks/useUpdatePolicies";
 import { updateDevicePreference } from "./lib/devicePreferences";
 import { openToolWindow, toolWindowTarget as readToolTarget, type HeadlessMode } from "./lib/toolWindow";
 import { tr, locale, subscribeLanguage, languageSnapshot } from "./i18n/index.ts";
@@ -13,6 +14,8 @@ import {
   getOrCreateLocalDeviceId,
   getStoredToken,
   HealthInfo,
+  loadDesktopDeviceIdentity,
+  type LocalDeviceIdentity,
   registerDevice,
   setStoredToken,
   SignalingSocket,
@@ -135,7 +138,20 @@ export function App() {
     ])).catch(() => {});
     return () => { disposed = true; listeners.forEach(stop => stop()); };
   }, [mode, isSubWindow]);
-  const localDeviceId = getOrCreateLocalDeviceId();
+  const [desktopIdentity, setDesktopIdentity] = useState<LocalDeviceIdentity>();
+  const [desktopIdentityError, setDesktopIdentityError] = useState("");
+  useEffect(() => {
+    if (mode !== "desktop" || isSubWindow) return;
+    let active = true;
+    void loadDesktopDeviceIdentity().then(identity => {
+      if (active) setDesktopIdentity(identity);
+    }).catch(error => {
+      if (active) setDesktopIdentityError(error instanceof Error ? error.message : String(error));
+    });
+    return () => { active = false; };
+  }, [mode, isSubWindow]);
+  const localDeviceId = mode === "desktop" ? desktopIdentity?.id ?? "" : getOrCreateLocalDeviceId();
+  const updatePolicies = useUpdatePolicies(user?.id, desktopIdentity, desktopIdentityError);
   const ctrlSocketRef = useRef<SignalingSocket | null>(null);
 
   useEffect(() => {
@@ -234,7 +250,7 @@ export function App() {
 
     // Desktop main window auto-registers this machine and starts the managed background xdesk-host sidecar.
     // Secondary ?stream=... windows skip host registration so they don't spawn a competing host agent.
-    if (mode === "desktop" && !isSubWindow) {
+    if (mode === "desktop" && !isSubWindow && localDeviceId) {
       void (async () => {
         const { name: localName, os } = await localIdentity();
         await registerDevice({
@@ -245,6 +261,7 @@ export function App() {
           allow_remote_control: hostConfig.allow_remote_control,
         });
         await refreshDevices();
+        void updatePolicies.refresh();
 
         if (hostConfig.allow_remote_control) {
           startHost(localDeviceId, localName);
@@ -256,9 +273,12 @@ export function App() {
     ctrlSocketRef.current = sock;
     sock.onMessage((msg) => {
       if (msg.type === "ws.ready") {
+        void updatePolicies.refresh();
         void refreshDevices();
         void refreshHealth();
         refreshIce();
+      } else if (msg.type === "device.update_policy") {
+        void updatePolicies.refresh();
       } else if (msg.type === "device.status") {
         void refreshDevices();
       } else if (
@@ -277,6 +297,7 @@ export function App() {
 
     let pollTimer: number | null = null;
     const refreshAll = () => {
+      void updatePolicies.refresh();
       void refreshDevices();
       void refreshHealth();
     };
@@ -306,7 +327,7 @@ export function App() {
       sock.close();
       ctrlSocketRef.current = null;
     };
-  }, [user?.id, mode]);
+  }, [user?.id, mode, localDeviceId, updatePolicies.refresh]);
 
   useEffect(() => {
     if (isSubWindow) return;
@@ -326,7 +347,7 @@ export function App() {
     setHostConfig(next);
     saveLocalHostFallback(next);
     await invokeTauri("update_host_config", { config: next });
-    if (user && mode === "desktop") {
+    if (user && mode === "desktop" && localDeviceId) {
       if (next.allow_remote_control) {
         const { name } = await localIdentity();
         startHost(localDeviceId, name);
@@ -488,56 +509,58 @@ export function App() {
   }
 
   return (
-    <AppShell
-      mode={mode}
-      activeTab={activeTab}
-      onTabChange={setActiveTab}
-      theme={theme}
-      onThemeChange={setTheme}
-      devices={devices}
-      localDeviceId={localDeviceId}
-      onOpenTool={handleOpenTool} onConnectDevice={handleConnectDevice}
-      health={health}
-      hostRunning={hostRunning}
-    >
-      <div key={activeTab} className="animate-page-enter">
-        {activeTab === "devices" && (
-          <DevicesPage
-            mode={mode}
-            devices={devices}
-            loading={deviceListStatus === "loading"}
-            loadFailed={deviceListStatus === "error"}
-            localDeviceId={localDeviceId}
-            serverVersion={health?.version}
-            onRefresh={refreshDevices}
-            onConnect={handleConnectDevice}
-            onOpenTool={handleOpenTool}
-          />
-        )}
-        {activeTab === "stream-input" && (
-          <StreamInputPage mode={mode} prefs={prefs} onChange={handlePrefsChange} />
-        )}
-        {activeTab === "local-host" && mode === "desktop" && (
-          <LocalHostPage
-            hostRunning={hostRunning}
-            config={hostConfig}
-            onChange={handleHostConfigChange}
-            draft={hostServiceDraft}
-            setDraft={setHostServiceDraft}
-            svcBusy={hostServiceBusy}
-            setSvcBusy={setHostServiceBusy}
-          />
-        )}
-        {activeTab === "audit" && <AuditLogsPage />}
-        {activeTab === "account" && (
-          <AccountPage
-            user={user}
-            serverVersion={health?.version}
-            onIceConfigUpdated={refreshIce}
-            onLogout={handleLogout}
-          />
-        )}
-      </div>
-    </AppShell>
+    <UpdatePolicyContext.Provider value={updatePolicies}>
+      <AppShell
+        mode={mode}
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        theme={theme}
+        onThemeChange={setTheme}
+        devices={devices}
+        localDeviceId={localDeviceId}
+        onOpenTool={handleOpenTool} onConnectDevice={handleConnectDevice}
+        health={health}
+        hostRunning={hostRunning}
+      >
+        <div key={activeTab} className="animate-page-enter">
+          {activeTab === "devices" && (
+            <DevicesPage
+              mode={mode}
+              devices={devices}
+              loading={deviceListStatus === "loading"}
+              loadFailed={deviceListStatus === "error"}
+              localDeviceId={localDeviceId}
+              serverVersion={health?.version}
+              onRefresh={refreshDevices}
+              onConnect={handleConnectDevice}
+              onOpenTool={handleOpenTool}
+            />
+          )}
+          {activeTab === "stream-input" && (
+            <StreamInputPage mode={mode} prefs={prefs} onChange={handlePrefsChange} />
+          )}
+          {activeTab === "local-host" && mode === "desktop" && (
+            <LocalHostPage
+              hostRunning={hostRunning}
+              config={hostConfig}
+              onChange={handleHostConfigChange}
+              draft={hostServiceDraft}
+              setDraft={setHostServiceDraft}
+              svcBusy={hostServiceBusy}
+              setSvcBusy={setHostServiceBusy}
+            />
+          )}
+          {activeTab === "audit" && <AuditLogsPage />}
+          {activeTab === "account" && (
+            <AccountPage
+              user={user}
+              serverVersion={health?.version}
+              onIceConfigUpdated={refreshIce}
+              onLogout={handleLogout}
+            />
+          )}
+        </div>
+      </AppShell>
+    </UpdatePolicyContext.Provider>
   );
 }

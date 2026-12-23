@@ -26,11 +26,14 @@ data class DeviceItem(
     val macAddress: String = "",
     val lastSeenAt: Long = 0L,
     val online: Boolean,
+    val controllerOnline: Boolean = false,
     val allowRemoteControl: Boolean,
     val cpuPercent: Double?,
     val memPercent: Double?,
     val groupName: String,
-)
+) {
+    val isOnline: Boolean get() = online || controllerOnline
+}
 
 data class AuditLogItem(
     val id: Long,

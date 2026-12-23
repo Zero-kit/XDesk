@@ -1,42 +1,111 @@
 # 设备更新管理
 
-**状态：待实现。本文定义完整交付目标。**
+**状态：第一批已实现账号默认、单设备渠道策略、设备回执和静态清单。安装任务列入第二批。**
 
 [总体架构](../DESIGN.md) · [工程规范与发布契约](engineering-standards.md)
 
-## 更新清单与发布
+## 1. 核心分层：把三件事彻底解耦
 
-采用方案 B，由 GitHub Actions 将 `manifest-stable.json` 和 `manifest-preview.json` 一起部署到 GitHub Pages。Pages 通过 Actions 部署，仓库仍使用 `main` 和 `dev` 两条常驻分支。客户端在登录前后都读同一静态地址，内置最近一次成功读取的清单缓存，不再直接查询 GitHub REST API。清单不可用时展示缓存时间和检查失败状态，仍可用于查看已有记录。新建安装任务和安装前校验需要有效的目标版本清单。
+整套系统围绕三个独立维度设计，互不混用：
+1. **渠道策略（想要跟什么）**：账号默认渠道 + 单设备覆盖/锁定。
+2. **设备实际状态（现在是什么）**：设备自行上报的实际渠道、已处理修订号、当前运行版本（Android 含 `versionCode`）。
+3. **安装任务（这次更新到哪一步）**：带唯一任务 ID 的持久化状态机，以**设备重启后上报目标版本**作为最终成功依据。
 
-发布流程只收录已经公开且通过全端资产检查的版本。稳定清单只收录正式版，预览清单可包含正式版和预览版。每条记录提供版本、发布日期、发布说明链接和适配的平台与架构，以及对应的安装包 URL、SHA-256 和 Android `versionCode`。客户端仍从官方 GitHub Release 下载并核验安装包。任务只引用清单中公布的产物。
+---
 
-预览版公开后由发布流程显式触发清单部署，正式版使用公开事件触发。部署时在同一串行流程里重新生成两份清单，保证旧发布重跑时不会覆盖新的渠道记录。清单发布失败可单独重试，与 Docker 浮动标签各自报告结果。
+## 2. 静态更新清单（方案 B：GitHub Pages）
 
-## 渠道策略与设备状态
+- **生成与部署**：由 `.github/workflows/publish-update-manifests.yml` 通过 GitHub Actions 部署 `manifest-stable.json` 和 `manifest-preview.json` 到 GitHub Pages（不新增 `gh-pages` 分支，仓库保持 `main` + `dev`）。
+  - 预览版公开后由 `release.yml` 显式调用；正式版由 `release: published` 事件触发；失败可 `workflow_dispatch` 单独重试。
+  - 全局串行锁 `update-manifests-pages`（`cancel-in-progress: false`），每次全量重生成两份清单，防旧发布覆盖新清单。
+- **清单内容（`schema: 1`）**：仅收录已公开且通过全端资产完整性检查的版本。稳定清单仅含正式版；预览清单含正式版与预览版。每条记录包含 `tag_name`、`prerelease`、`published_at`、`html_url`、`android_version_code` 与已上传资产（名称、官方下载 URL、大小、`updated_at`、SHA-256 摘要）。
+- **客户端读取与缓存**：
+  - 桌面、Web、Android 在**登录前后**统一读取静态清单地址，不再直接调用 GitHub REST API。
+  - 客户端本地缓存最近一次成功读取的清单及时间戳；网络异常时展示「检查失败 + 上次缓存时间」，仍可查看历史版本信息；新建任务和安装前校验都必须使用当次联网取得并通过校验的清单，安装包仍从官方 GitHub Release 下载并走现有校验。
 
-设备存储 `update_channel`（`""`、`stable`、`preview`）、`update_channel_locked` 和单调递增的 `update_channel_rev`。设备所有者通过 `PATCH /api/devices/:id` 下发策略，在同一事务中校验字段、递增修订号并记录审计。显式重新下发相同目标也递增修订号，普通设备资料修改不影响修订号。策略修改、安装任务、取消与重试均审计操作者、目标设备和结果。跨账号管理需要显式授权。
+- **上线门禁**：先启用 Pages 的 GitHub Actions 发布源，部署现有稳定与预览版本的两份清单，从公网验证 HTTP 状态、JSON 校验和预期版本，再发布使用静态清单的客户端。
 
-设备卡片入口为「⋯ → 更新管理」。渠道控件提供「跟随本机／稳定版／预览版」，仅选择稳定版或预览版时显示「锁定渠道」开关。服务端拒绝空渠道与锁定同时生效。指定但未锁定的策略仅应用一次，本机仍可切换。锁定时本机显示当前渠道及锁定状态，设置入口不可修改。解除锁定并选择「跟随本机」时保留当前渠道。
+## 3. 两层渠道模型（账号默认 + 单设备覆盖）
 
-桌面和 Android 复用 `device.status` 作为刷新通知，在登录、回到前台或 WebSocket 重连后拉取策略，Android 作为控制端时也适用。客户端按服务端、账号和设备隔离状态，原子保存实际渠道与已处理修订号，仅应用比本地修订号新的策略。跟随本机也要记录已处理修订号。改变有效渠道后触发一次更新检查。
+### 3.1 数据模型（SQLite 事务迁移）
 
-客户端通过已登录会话回报本机实际渠道、已处理修订号、当前版本和 Android 构建号。「待同步」根据回执修订号判断；已处理后比较实际渠道与目标渠道，显示「已应用」或「已在本机调整」；缺少首次回执时显示「尚未上报」。管理员写入策略和设备回报分别走各自的权限边界，设备不能代其他设备上报。
+1. **账号表 `users` 新增**：
+   - `update_channel TEXT NOT NULL DEFAULT 'stable'`（仅允许 `stable` / `preview`）
+2. **设备表 `devices` 新增**：
+   - **目标策略（所有者写）**：
+     - `update_channel TEXT NOT NULL DEFAULT ''`：`""`（跟随账号）/ `"stable"` / `"preview"`
+     - `update_channel_locked INTEGER NOT NULL DEFAULT 0`（仅 `update_channel != ""` 时允许为 `1`）
+     - `update_channel_rev INTEGER NOT NULL DEFAULT 0`（设备级单调递增修订号）
+   - **设备回执（仅对应设备写）**：
+     - `reported_update_channel TEXT NOT NULL DEFAULT ''`
+     - `reported_update_channel_rev INTEGER NULL`（`NULL` 为从未上报，`0` 为已应用初始策略）
+     - `reported_build_code INTEGER NOT NULL DEFAULT 0`（Android `versionCode`，桌面为 `0`）
 
-## 安装任务与离线边界
+### 3.2 修订号联动规则
 
-「更新管理」支持改渠道、检查更新、安装指定版本。安装任务持久化任务 ID、设备 ID、目标策略修订号、版本、平台产物及校验值。组合操作先等设备确认目标修订且实际渠道一致，再发起安装。设备离线时保留待执行任务，联网后通过会话同步读取。客户端以任务 ID 保存执行状态，重连或重复收到任务时续报状态，避免重复启动安装程序。
+- **修改账号默认渠道**（`PATCH /api/account/update-channel`）：仅当默认值实际变化时，在同一事务中更新 `users.update_channel`，同时把该账号下所有 **`update_channel = ''`（跟随账号）的设备**执行 `update_channel_rev = update_channel_rev + 1`，并广播 `device.update_policy`。
+- **修改单设备策略**（`PATCH /api/devices/:id/update-channel`）：在同一事务中校验合法性（禁止空渠道与锁定同时生效），更新 `update_channel` 与 `update_channel_locked`，将该设备 `update_channel_rev = update_channel_rev + 1`，并广播 `device.update_policy`（普通重命名/分组/备注修改不递增修订号；显式重新下发相同目标也递增修订号）。
+- **有效目标渠道**：`GET /api/account/update-channel` 返回账号默认值、当前会话关联的设备和各设备的 `effective_update_channel`（设备非空取设备值，为空取账号 `users.update_channel`）与 `update_channel_rev`。同一登记标识内，客户端只比较**单个单调递增整数 `update_channel_rev`**。
 
-每台设备只允许一个活跃安装任务。新任务可以在事务中替换尚未开始的旧任务，旧任务记为已取消。已开始的任务先走允许的取消流程或等待结束；安装器已经接管时禁止并行发起安装。服务端仅接受任务所属设备的合法状态推进，忽略重复或迟到的进度回执。
+### 3.3 生效规则与本机体验
 
-任务状态包括：待同步、已满足、下载中、校验中、等待设备确认、安装中、成功、失败、超时和已取消。Android 需要系统安装确认时停在「等待设备确认」，设备拒绝可报告取消，确认前不启动安装超时。
+- **未登录状态**：使用本机上次记住的渠道（默认 `stable`）。
+- **已登录会话层同步**（桌面 `App.tsx` / `AppShell.tsx`，Android `MainActivity.kt` 会话层）：
+  - 监听 `device.update_policy`，并在登录、回到前台、WebSocket 重连时主动拉取渠道策略（Android 即使未开启屏幕共享也生效）。
+  - 按 `(serverUrl, userId, deviceId)` 持久化本机已处理的 `applied_rev` 与实际渠道。
+  - 本机尚未应用任何修订（`applied_rev = null`），或服务端 `update_channel_rev > applied_rev` 时，原子更新本机渠道为 `effective_update_channel`（若锁定则记录锁定态）、写入 `applied_rev = update_channel_rev`、立即上报回执。有效渠道变化时触发一次更新检查。
+  - **本机临时覆盖（未锁定）**：手动修改只影响本机实际渠道，立即上报且保留修订号。新修订到达后重新应用有效策略；也可在本机主动恢复当前策略，无需递增服务端修订号。
+  - **锁定**：本机渠道控件禁用，并明确标注「由设备策略锁定」。解除锁定或切回「跟随账号」后，按新 `rev` 同步对应有效渠道。
+- **切回稳定版不降级**：已安装更高预览版（如 `v0.6.2-dev.2`）时切回稳定版，后续仅在出现更高正式版（如 `v0.6.2`）时提示升级。
 
-- **已满足与防降级**：设备领取任务和启动安装前都检查当前版本。桌面按 SemVer；Android 同时比较 SemVer 和 `versionCode`。当前版本达到或超过目标时回报「已满足」，跳过安装。两个比较结果方向冲突时终止任务并报告版本不匹配。切到稳定渠道也不会触发降级。
-- **安装验收与超时**：设备启动安装后，服务端进入「安装中」并开始 10 分钟确认窗口。应用重新启动并上报指定任务与目标版本后才记为成功，Android 还需确认目标构建号。超时后显示可重试，重试使用新的任务 ID，并先刷新设备实际版本，防止重复安装。
-- **取消与回报**：下载或校验阶段允许取消。安装开始后以设备回执和重启后的版本为准；服务端收到过期任务的迟到回执时保留审计记录，禁止它覆盖较新任务的状态。
+---
 
-## 交付与验收
+## 4. 持久化安装任务与离线边界
 
-按[核心原则](../DESIGN.md#1-核心原则与项目目标)统一新协议和数据模型。SQLite 使用带版本号的事务迁移保存现有设备数据。两批代码可以独立合入，完整功能按以下两组门禁交付：
+### 4.1 任务表 `device_update_tasks`
 
-1. 渠道策略、应用回执和静态清单。覆盖未登录检查、离线同步、指定一次、锁定、解锁和清单发布失败重试。
-2. 持久化安装任务和设备更新管理。覆盖任务替换、重复投递、Android 系统确认、安装超时、重启版本验收及不降级。Windows 验证 NSIS 和 MSI 产物及实际覆盖安装。
+字段：`id`（唯一任务 ID）、`user_id`、`device_id`、`policy_rev`、`channel`、`target_version`、`target_build_code`、`asset_name`、`asset_url`、`asset_sha256`、`status`、`error_message`、`created_at`、`updated_at`、`installing_started_at`。
+
+### 4.2 状态流转（10 态）
+
+`pending`（待同步）→ `downloading`（下载中）→ `verifying`（校验中）→ [`awaiting_confirmation`（仅 Android 等待设备确认）] → `installing`（安装中）→ `succeeded`（成功）
+
+终态 / 异常态：`satisfied`（已满足）、`failed`（失败）、`timed_out`（超时）、`canceled`（已取消）。
+
+### 4.3 关键边界规则
+
+1. **单设备单活跃任务**：创建新任务时在事务中自动将尚未开始的旧 `pending` 任务置为 `canceled`；若旧任务已进入 `downloading / verifying / awaiting_confirmation / installing`，须先取消（仅下载/校验阶段允许取消）或等待结束，禁止并行安装。
+2. **先确认策略再安装**：组合操作（「切渠道并安装」）先等设备回执 `reported_update_channel_rev == update_channel_rev` 且 `reported_update_channel == effective_update_channel`，再下发/执行目标版本任务，杜绝旧渠道抢跑。
+3. **幂等与防降级**：客户端按 `task.id` 持久化执行进度，断线重连后继续上报不重复拉起安装器。领取任务和启动安装前都重新核对任务绑定的策略修订号、实际渠道及实时清单中的目标产物；任一不匹配则结束旧任务，提示重新确认。同时校验当前版本：桌面按 SemVer，Android 同时比对 SemVer 与 `versionCode`；已达到或超过目标直接回报 `satisfied`，两者方向冲突则终止并报 `failed`。
+4. **重启验收与 10 分钟超时**：
+   - 客户端拉起安装程序前上报 `installing`，服务端记录 `installing_started_at` 并启动 10 分钟确认窗口；
+   - **Android 停留在 `awaiting_confirmation` 等待系统安装确认期间不计入超时**，第二批使用 `PackageInstaller` 会话与结果回调：收到 `STATUS_PENDING_USER_ACTION` 时提示用户确认，系统明确报告取消时回报 `canceled`，其他失败按系统结果记录。系统安装成功仍须等待应用重启验收；
+   - 设备重启重新上线后，上报 `task_id` 与新运行版本（Android 含 `versionCode`）匹配目标值，服务端才将任务置为 `succeeded`；
+   - 超时标为 `timed_out` 并允许发起新任务重试（重试分配新 `task.id` 并先确认旧安装器或安装会话已退出，再刷新设备当前版本）；过期任务的迟到回执仅写入审计日志，不覆盖较新任务状态。
+
+---
+
+## 5. UI 入口与状态文案（shadcn 风格，不增一级导航）
+
+1. **「账号 → 更新渠道」**（账号默认渠道）：
+   - 保留 2 项 `SegmentedControl`（`稳定版 | 预览版`），副标题说明「决定账号下所有设为「跟随账号」的设备默认渠道」。
+   - 同时显示「本机当前渠道」，注明单设备覆盖或锁定状态。在未锁定且本机临时修改时显示「本机临时使用预览版」和恢复按钮。对跟随账号的设备，按钮为「恢复跟随账号」；对单设备覆盖为「恢复设备策略」。
+   - 「关于 XDesk」移至账号页最底部，折叠项统一使用旋转 `ChevronRight`。
+2. **「我的设备 → 卡片 `⋯` → 更新管理」**（替代原「远程更新」，打开统一 `Dialog`）：
+   - **顶部状态条**：当前运行版本、本机实际渠道、策略同步状态 4 态徽标：
+     - `待同步`（`reported_rev < rev`）
+     - `已应用`（`reported_rev == rev` 且渠道一致）
+     - `已在本机调整`（`reported_rev == rev` 且未锁定、本机渠道与策略不同）
+     - `尚未上报`（缺少首次回执，提示「等待首次同步或先升级客户端」）
+   - **渠道策略区**：3 选 1 `SegmentedControl`（`跟随账号 | 稳定版 | 预览版`）；仅选稳定/预览时显示「锁定渠道」开关。
+   - **更新执行区**：展示当前渠道可用最新版本，提供「检查更新」「安装目标版本」「取消 / 重试」，实时显示任务进度与明确状态文案。
+
+---
+
+## 6. 权限、审计与分批交付
+
+- **权限与双写隔离**：第一版沿用设备所有者权限（后续若需管理员跨账号代管，再加显式授权）；策略与任务由所有者接口写入，设备回执以服务端绑定的会话 `device_id` 为准，不接收调用方指定回执目标。受管设备注册时建立设备凭据，后续会话凭该凭据绑定同一设备；已绑定会话不能改绑。设备重新登记时更新登记标识，本机在登记标识变化时重新应用初始修订。设备回执必须匹配当前策略修订号，服务端拒绝过期或超前回执。
+- **审计日志**：记录渠道策略变更、账号默认渠道变更、任务创建/取消/重试与最终结果（含操作者、目标设备、旧/新值、目标版本、IP）。
+- **分两批交付**：
+  1. **第一批**：静态清单部署 + 三端清单读取与本地缓存 + 账号默认渠道 + 单设备渠道策略与 4 态回执。
+  2. **第二批**：持久化安装任务表、状态机、离线同步、Android 等待确认、10 分钟超时与重启版本验收 + Windows NSIS/MSI 真机覆盖安装验收。

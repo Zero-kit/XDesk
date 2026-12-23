@@ -318,7 +318,7 @@ python3 scripts/check-i18n.py
 
 ### GitHub Actions 自动打包
 
-推送到 `dev` 会运行 GitHub CI 和 Android 签名构建。推送预览版或正式版的版本标签后，[发布流水线](.github/workflows/release.yml)构建各端产物和 Docker 镜像。分支流转、产物验收、发布顺序与镜像重试流程见[工程规范与发布契约](docs/engineering-standards.md#4-运维升级与构建产物红线)。
+推送到 `dev` 会运行 GitHub CI 和 Android 签名构建。推送版本标签后，[发布流水线](.github/workflows/release.yml)构建各端产物和 Docker 镜像。正式版通过 `Verified-From` 关联已验收的预览标签，高风险版本验齐产物后等待审批。Release 公开后才更新对应渠道的 Docker 浮动标签与客户端清单。详细规则见[工程规范与发布契约](docs/engineering-standards.md#4-运维升级与构建产物红线)。
 
 桌面和 Android 均可在账号页的「更新渠道」设置中切换稳定版和预览版。稳定版只跟踪 GitHub 的正式发布，预览版也可接收更新的预发布版本。更新器按版本顺序升级，Android 还会检查已发布的构建号。
 

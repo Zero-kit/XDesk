@@ -16,7 +16,8 @@
 ## 2. 静态更新清单（方案 B：GitHub Pages）
 
 - **生成与部署**：由 `.github/workflows/publish-update-manifests.yml` 通过 GitHub Actions 部署 `manifest-stable.json` 和 `manifest-preview.json` 到 GitHub Pages（不新增 `gh-pages` 分支，仓库保持 `main` + `dev`）。
-  - 预览版公开后由 `release.yml` 显式调用；正式版由 `release: published` 事件触发；失败可 `workflow_dispatch` 单独重试。
+  - 预览版和正式版通过发布流水线公开后，由 `release.yml` 显式调用清单部署。旧草稿手动公开时仍由 `release: published` 事件触发。失败可用 `workflow_dispatch` 单独重试。
+  - 正式版以 `Verified-From` 绑定已验收的预览标签。发布流水线会在公开之前核对 APK 摘要、构建标记与预期构建号，高风险版本须先通过 `release-approval` 审批。详细规则见[发布流水线契约](engineering-standards.md#4-运维升级与构建产物红线)。
   - 全局串行锁 `update-manifests-pages`（`cancel-in-progress: false`），每次全量重生成两份清单，防旧发布覆盖新清单。
 - **清单内容（`schema: 1`）**：仅收录已公开且通过全端资产完整性检查的版本。稳定清单仅含正式版；预览清单含正式版与预览版。每条记录包含 `tag_name`、`prerelease`、`published_at`、`html_url`、`android_version_code` 与已上传资产（名称、官方下载 URL、大小、`updated_at`、SHA-256 摘要）。
 - **客户端读取与缓存**：

@@ -36,6 +36,7 @@ jobs:
           bash scripts/sync-icons.sh --check
           python3 scripts/test-sync-config.py
           python3 scripts/test-promote-release-image.py
+          python3 scripts/test-build-update-manifests.py
 
       - uses: actions/setup-go@v5
         with:

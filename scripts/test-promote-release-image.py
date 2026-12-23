@@ -64,7 +64,7 @@ class PromoteReleaseImageTest(unittest.TestCase):
             with (self.subTest(tag=tag),
                   patch.dict("os.environ", {"GITHUB_REPOSITORY": repo}),
                   patch("sys.argv", ["promote-release-image.py", tag, "--publish-draft"]),
-                  patch.object(promotion, "gh_json", side_effect=[release(tag, draft=True), release(tag)["assets"]]),
+                  patch.object(promotion, "gh_json", side_effect=[release(tag, draft=True), release(tag)["assets"], [[]]]),
                   patch("builtins.open", mock_open(read_data='{"androidVersionCode": 17}')),
                   patch.object(promotion.subprocess, "check_output", return_value="release-commit\n"),
                   patch.object(promotion, "wait_for_stable_ci") as wait_for_ci,
@@ -110,10 +110,31 @@ class PromoteReleaseImageTest(unittest.TestCase):
             "api", "--method", "GET", "repos/Zero-kit/XDesk/actions/workflows/ci.yml/runs",
             "-f", "branch=main", "-f", "event=push", "-f", "head_sha=release-commit", "-F", "per_page=1",
         ))
+        with (patch.object(promotion, "gh_json", return_value={"workflow_runs": []}),
+              patch.object(promotion.time, "sleep") as sleep):
+            self.assertFalse(promotion.stable_ci_succeeded("Zero-kit/XDesk", "release-commit", promotion.gh_json))
+            sleep.assert_not_called()
         failed = {**run, "conclusion": "failure"}
         with patch.object(promotion, "gh_json", return_value={"workflow_runs": [failed]}):
             with self.assertRaisesRegex(ValueError, "finished with failure"):
                 promotion.wait_for_stable_ci("Zero-kit/XDesk", "release-commit")
+
+    def test_publish_rechecks_build_code_after_approval(self):
+        tag = "v0.6.3"
+        previous_tag = "v0.6.3-dev.4"
+        previous = {**listed(previous_tag), "assets": release(previous_tag)["assets"]}
+        with (patch.dict("os.environ", {"GITHUB_REPOSITORY": "Zero-kit/XDesk"}),
+              patch("sys.argv", ["promote-release-image.py", tag, "--publish-draft"]),
+              patch("builtins.open", mock_open(read_data='{"androidVersionCode": 17}')),
+              patch.object(promotion, "gh_json", side_effect=[
+                  release(tag, draft=True), release(tag)["assets"], [[previous]],
+              ]),
+              patch.object(promotion.subprocess, "check_output", return_value="release-commit"),
+              patch.object(promotion, "wait_for_stable_ci"),
+              patch.object(promotion.subprocess, "run") as publish):
+            with self.assertRaises(SystemExit):
+                promotion.main()
+        publish.assert_not_called()
 
     def test_cli_only_writes_floating_tag_for_newest_public_release(self):
         for tag, newer, channel in [

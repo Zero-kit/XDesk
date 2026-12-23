@@ -193,7 +193,7 @@ XDesk/
 | 文档 | 内容 |
 | --- | --- |
 | [工程规范与发布契约](docs/engineering-standards.md) | 工程评审、预览验收、正式版公开及审批门禁 |
-| [设备更新管理](docs/update-channel-policy.md) | 渠道策略、静态清单和远程安装任务（待实现） |
+| [设备更新管理](docs/update-channel-policy.md) | 渠道策略和静态清单已实现，持久化远程安装任务待实现 |
 | [P2P 与传输层演进](docs/p2p-transport-architecture.md) | 传输架构、通道选择和演进方案 |
 | [虚拟显示器](docs/virtual-display.md) | 虚拟屏的配置、使用和排查 |
 | [串流恢复](docs/stream-recovery.md) | 弱网、断流和恢复场景对照测试 |

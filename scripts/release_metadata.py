@@ -21,6 +21,47 @@ def semver(tag):
     return int(major), int(minor), int(patch), pre is None, identifiers
 
 
+def check_published_baseline(pages, tag, build_code):
+    """Return the published version history after checking both upgrade channels."""
+    candidate = semver(tag)
+    history = []
+    for page in pages:
+        for release in page:
+            published_tag = release["tag_name"]
+            version = semver(published_tag)
+            if release["draft"] or version is None or published_tag == tag:
+                continue
+            history.append((version, published_tag))
+            assets = release["assets"]
+            # Older releases predate the Android build marker.
+            if any(ANDROID_MARKER.fullmatch(asset["name"]) for asset in assets):
+                previous_code = android_build_code(assets, published_tag)
+                if previous_code >= build_code:
+                    raise ValueError(
+                        f"Android build code {build_code} must exceed published build "
+                        f"{previous_code} ({published_tag})"
+                    )
+    latest_stable = max(((version, name) for version, name in history if version[3]), default=None)
+    if not candidate[3] and latest_stable and candidate <= latest_stable[0]:
+        raise ValueError(f"Preview {tag} must be newer than published stable release {latest_stable[1]}")
+    return history
+
+
+def stable_ci_succeeded(repo, commit, gh):
+    result = gh(
+        "api", "--method", "GET", f"repos/{repo}/actions/workflows/ci.yml/runs",
+        "-f", "branch=main", "-f", "event=push", "-f", f"head_sha={commit}", "-F", "per_page=1",
+    )
+    runs = result["workflow_runs"]
+    if not runs or runs[0]["status"] != "completed":
+        return False
+    run = runs[0]
+    if run["conclusion"] != "success":
+        raise ValueError(f"CI for {commit} finished with {run['conclusion']}: {run['html_url']}")
+    print(f"Verified main CI for {commit}: {run['html_url']}")
+    return True
+
+
 def check_release(release, tag, draft):
     version = semver(tag)
     if version is None or release["tagName"] != tag:

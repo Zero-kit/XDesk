@@ -9,7 +9,7 @@ import re
 import runpy
 import subprocess
 
-from release_metadata import semver
+from release_metadata import check_published_baseline, semver, stable_ci_succeeded
 
 
 SENSITIVE = (
@@ -22,6 +22,9 @@ SENSITIVE = (
     "*/data/AppUpdater.kt", "*/AndroidManifest.xml", "server/internal/store/*",
     "server/internal/stream/*", "server/internal/displayprotocol/*", "server/internal/signaling/*",
     "server/internal/relay/*", "server/internal/qstream/*", "server/internal/auth/*",
+    ".github/workflows/publish-update-manifests.yml", "scripts/smoke-release-image.sh",
+    "client/src-tauri/Info.plist", "client/src-tauri/build.rs", "client/src-tauri/capabilities/*",
+    "server/cmd/xdesk-server/*",
 )
 RELEASE_CONFIG = "config/release.json"
 
@@ -70,14 +73,19 @@ def verify_preview(preview, tag, repo):
         if path not in (RELEASE_CONFIG, "config/release-history.json") and (
                 path not in expected or Path(path).read_text(encoding="utf-8") != expected[path]):
             raise ValueError(f"{path} differs from the verified preview; publish a new preview first")
-        if git("ls-tree", commit, "--", path).split()[0] != git("ls-tree", "HEAD", "--", path).split()[0]:
-            raise ValueError(f"{path} changed its file mode")
+        before = git("ls-tree", commit, "--", path).split(maxsplit=1)
+        after = git("ls-tree", "HEAD", "--", path).split(maxsplit=1)
+        if not before or not after or before[0] != after[0]:
+            raise ValueError(f"{path} was added, removed, or changed its file mode")
 
 
 def requires_approval(tag, repo):
     version = semver(tag)
     if version is None:
         raise ValueError(f"Invalid release tag: {tag}")
+    code = json.loads(Path(RELEASE_CONFIG).read_text(encoding="utf-8"))["androidVersionCode"]
+    pages = gh("api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100")
+    history = check_published_baseline(pages, tag, code)
     if not version[3]:
         return False
 
@@ -90,10 +98,7 @@ def requires_approval(tag, repo):
         raise ValueError("Declare exactly one Verified-From trailer, or Release-Hotfix: true for a manual hotfix")
     verify_preview(preview[0], tag, repo)
 
-    pages = gh("api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100")
-    previous = [(candidate, r["tag_name"]) for page in pages for r in page
-                if not r["draft"] and not r["prerelease"] and (candidate := semver(r["tag_name"]))
-                and candidate[3] and candidate < version]
+    previous = [(candidate, name) for candidate, name in history if candidate[3] and candidate < version]
     if not previous:
         return True
     _, base = max(previous)
@@ -113,7 +118,10 @@ def requires_approval(tag, repo):
 
 if __name__ == "__main__":
     try:
-        approval = requires_approval(os.environ["GITHUB_REF_NAME"], os.environ["GITHUB_REPOSITORY"])
+        tag, repo = os.environ["GITHUB_REF_NAME"], os.environ["GITHUB_REPOSITORY"]
+        if (version := semver(tag)) and version[3]:
+            stable_ci_succeeded(repo, git("rev-parse", "HEAD").strip(), gh)
+        approval = requires_approval(tag, repo)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print(f"requires_approval={str(approval).lower()}", file=output)
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:

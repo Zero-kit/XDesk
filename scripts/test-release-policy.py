@@ -15,24 +15,53 @@ REPO = "Zero-kit/XDesk"
 
 class ReleasePolicyTests(unittest.TestCase):
     def test_preview_needs_no_approval(self):
-        self.assertFalse(policy.requires_approval(PREVIEW, REPO))
+        with patch.object(policy, "gh", return_value=[[]]):
+            self.assertFalse(policy.requires_approval(PREVIEW, REPO))
+
+    def test_published_build_code_uses_both_channels_and_all_pages(self):
+        def published(tag, code):
+            return {"tag_name": tag, "draft": False, "assets": [
+                {"name": f"XDesk-android-{tag}.apk", "digest": "sha256:" + "a" * 64, "state": "uploaded", "size": 100},
+                {"name": f"XDesk-android-build-{code}-{'a' * 64}.txt", "state": "uploaded", "size": 100},
+            ]}
+        history = [[published("v0.6.2", 20)], [published("v0.6.3-dev.1", 24),
+                                              {**published("v0.6.3", 30), "draft": True}]]
+        for tag in (TAG, PREVIEW):
+            with self.subTest(tag=tag):
+                with self.assertRaisesRegex(ValueError, r"24 must exceed published build 24"):
+                    policy.check_published_baseline(history, tag, 24)
+                self.assertEqual(len(policy.check_published_baseline(history, tag, 25)), 2)
+        with self.assertRaisesRegex(ValueError, "must be newer"):
+            policy.check_published_baseline(history, "v0.6.2-dev.6", 25)
+
+    def test_legacy_releases_without_markers_still_set_stable_version_floor(self):
+        history = [[{"tag_name": "v0.6.2", "draft": False, "assets": []}]]
+        with self.assertRaisesRegex(ValueError, "must be newer"):
+            policy.check_published_baseline(history, "v0.6.2-dev.6", 23)
 
     def test_stable_requires_one_preview_or_explicit_hotfix(self):
         for trailers in ("", "Verified-From: x\nVerified-From: y\n", "Release-Hotfix: false\n"):
-            with self.subTest(trailers=trailers), patch.object(policy, "git", return_value=trailers):
+            with self.subTest(trailers=trailers), patch.object(policy, "git", return_value=trailers), patch.object(policy, "gh", return_value=[[]]):
                 with self.assertRaisesRegex(ValueError, "Declare exactly one"):
                     policy.requires_approval(TAG, REPO)
-        with patch.object(policy, "git", return_value="Release-Hotfix: true\n"):
+        with (patch.object(policy, "git", return_value="Release-Hotfix: true\n"),
+              patch.object(policy, "gh", return_value=[[]])):
             self.assertTrue(policy.requires_approval(TAG, REPO))
 
     def test_ordinary_and_sensitive_paths_relative_to_previous_stable(self):
-        published = [[{"tag_name": "v0.6.2", "draft": False, "prerelease": False}]]
+        published = [[{"tag_name": "v0.6.2", "draft": False, "prerelease": False, "assets": []}]]
         for path, expected in [
             ("web/src/pages/DevicesPage.tsx", False),
             ("server/internal/store/future_migration.go", True),
             (".github/workflows/release-server.yml", True),
             ("scripts/build-macos-app.sh", True),
             ("scripts/sync-config.py", True),
+            (".github/workflows/publish-update-manifests.yml", True),
+            ("scripts/smoke-release-image.sh", True),
+            ("client/src-tauri/Info.plist", True),
+            ("client/src-tauri/build.rs", True),
+            ("client/src-tauri/capabilities/default.json", True),
+            ("server/cmd/xdesk-server/main.go", True),
         ]:
             with (self.subTest(path=path),
                   patch.object(policy, "git", return_value=f"Verified-From: {PREVIEW}\n"),
@@ -52,6 +81,17 @@ class ReleasePolicyTests(unittest.TestCase):
               patch.object(policy, "generated_from", return_value={}),
               patch.object(policy, "changed_files", return_value=["web/src/App.tsx"])):
             with self.assertRaisesRegex(ValueError, "differs from the verified preview"):
+                policy.verify_preview(PREVIEW, TAG, REPO)
+
+    def test_missing_history_file_reports_a_policy_error(self):
+        fixture = '{"version":"0.6.3-dev.2","androidVersionCode":23,"githubRepo":"Zero-kit/XDesk"}'
+        current = '{"version":"0.6.3","androidVersionCode":24,"githubRepo":"Zero-kit/XDesk"}'
+        with (patch.object(policy, "git", side_effect=["commit\n", "commit\n", fixture, "", "100644 blob sha"]),
+              patch.object(policy.Path, "read_text", return_value=current),
+              patch.object(policy, "gh", return_value={"tagName": PREVIEW, "isDraft": False, "isPrerelease": True}),
+              patch.object(policy, "generated_from", return_value={}),
+              patch.object(policy, "changed_files", return_value=["config/release-history.json"])):
+            with self.assertRaisesRegex(ValueError, "was added, removed"):
                 policy.verify_preview(PREVIEW, TAG, REPO)
 
 

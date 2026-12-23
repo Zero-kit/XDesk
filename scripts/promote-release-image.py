@@ -8,7 +8,7 @@ import subprocess
 import time
 
 
-from release_metadata import android_build_code, check_release, semver
+from release_metadata import android_build_code, check_published_baseline, check_release, semver, stable_ci_succeeded
 
 
 def latest_published_tag(pages, tag, prerelease):
@@ -31,15 +31,7 @@ def gh_json(*args):
 
 def wait_for_stable_ci(repo, commit):
     for attempt in range(20):
-        result = gh_json(
-            "api", "--method", "GET", f"repos/{repo}/actions/workflows/ci.yml/runs",
-            "-f", "branch=main", "-f", "event=push", "-f", f"head_sha={commit}", "-F", "per_page=1",
-        )
-        runs = result["workflow_runs"]
-        if runs and runs[0]["status"] == "completed":
-            if runs[0]["conclusion"] != "success":
-                raise ValueError(f"CI for {commit} finished with {runs[0]['conclusion']}: {runs[0]['html_url']}")
-            print(f"Verified main CI for {commit}: {runs[0]['html_url']}")
+        if stable_ci_succeeded(repo, commit, gh_json):
             return
         if attempt < 19:
             time.sleep(15)
@@ -75,6 +67,8 @@ def main():
             if not release["isPrerelease"]:
                 commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
                 wait_for_stable_ci(repo, commit)
+            pages = gh_json("api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100")
+            check_published_baseline(pages, args.tag, build_code)
             prerelease = str(release["isPrerelease"]).lower()
             subprocess.run(
                 ["gh", "release", "edit", args.tag, "--repo", repo, "--draft=false", f"--prerelease={prerelease}"],

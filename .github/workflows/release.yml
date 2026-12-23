@@ -125,6 +125,9 @@ jobs:
     needs: [prepare, finalize]
     if: needs.prepare.outputs.requires_approval == 'false'
     runs-on: ubuntu-latest
+    concurrency:
+      group: publish-xdesk-release
+      cancel-in-progress: false
     permissions:
       contents: write
       actions: read
@@ -147,6 +150,9 @@ jobs:
     needs: [prepare, finalize]
     if: needs.prepare.outputs.requires_approval == 'true'
     runs-on: ubuntu-latest
+    concurrency:
+      group: publish-xdesk-release
+      cancel-in-progress: false
     environment: release-approval
     permissions:
       contents: write

@@ -1,0 +1,192 @@
+name: Release XDesk
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      requires_approval: ${{ steps.policy.outputs.requires_approval }}
+    steps:
+      - name: Checkout repository with tags (SHA-256 compatible)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git clone "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch --tags --force
+          git checkout "${GITHUB_REF_NAME}"
+
+      - name: Verify shared settings and release tag
+        shell: bash
+        run: |
+          python3 scripts/sync-config.py --check --tag "$GITHUB_REF_NAME"
+          tagged_commit=$(git rev-parse "$GITHUB_SHA^{commit}")
+          test "$(git rev-parse HEAD)" = "$tagged_commit"
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            release_branch=dev
+          else
+            release_branch=main
+          fi
+          if ! git rev-list --first-parent "origin/$release_branch" | grep -Fx "$tagged_commit" >/dev/null; then
+            echo "::error::$GITHUB_REF_NAME must point to a commit on the first-parent history of $release_branch."
+            exit 1
+          fi
+
+      - name: Verify accepted preview and classify release
+        id: policy
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release-policy.py
+
+      - name: Verify required release reviewers are configured
+        if: steps.policy.outputs.requires_approval == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          configured=$(gh api "repos/$GITHUB_REPOSITORY/environments/release-approval" \
+            --jq 'any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)')
+          if [[ "$configured" != true ]]; then
+            echo "::error::Configure required reviewers for the release-approval environment before tagging."
+            exit 1
+          fi
+
+      - name: Create or reuse the GitHub Release draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | [.tag_name, .draft] | @tsv')
+          existing=$(awk -F '\t' -v tag="$GITHUB_REF_NAME" '$1 == tag { print $2 }' <<< "$releases")
+          case "$existing" in
+            true) exit 0 ;;
+            "") ;;
+            *) echo "::error::Expected a single unpublished release for $GITHUB_REF_NAME."; exit 1 ;;
+          esac
+          python3 scripts/gen-release-notes.py \
+            --tag "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --output release-notes.md
+          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$GITHUB_REF_NAME" --notes-file release-notes.md)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${args[@]}"
+
+  server:
+    needs: [prepare]
+    uses: ./.github/workflows/release-server.yml
+    secrets: inherit
+
+  client:
+    needs: [prepare]
+    uses: ./.github/workflows/build-client.yml
+    secrets: inherit
+
+  android:
+    needs: [prepare]
+    uses: ./.github/workflows/build-android.yml
+    secrets: inherit
+
+  finalize:
+    needs: [prepare, server, client, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout release tooling (SHA-256 compatible)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 --branch "$GITHUB_REF_NAME" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+
+      - name: Verify all draft assets including Android digest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/promote-release-image.py "$GITHUB_REF_NAME" --check-draft
+
+  publish-auto:
+    needs: [prepare, finalize]
+    if: needs.prepare.outputs.requires_approval == 'false'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publish-xdesk-release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout release tooling (SHA-256 compatible)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 --branch "$GITHUB_REF_NAME" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+
+      - name: Publish the verified release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/promote-release-image.py "$GITHUB_REF_NAME" --publish-draft
+
+  publish-approval:
+    needs: [prepare, finalize]
+    if: needs.prepare.outputs.requires_approval == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publish-xdesk-release
+      cancel-in-progress: false
+    environment: release-approval
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout release tooling (SHA-256 compatible)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth=1 --branch "$GITHUB_REF_NAME" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+
+      - name: Publish the verified release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/promote-release-image.py "$GITHUB_REF_NAME" --publish-draft
+
+  promote-release-image:
+    needs: [publish-auto, publish-approval]
+    if: ${{ !cancelled() && (needs.publish-auto.result == 'success' || needs.publish-approval.result == 'success') }}
+    uses: ./.github/workflows/promote-release-image.yml
+    with:
+      tag: ${{ github.ref_name }}
+
+  publish-update-manifests:
+    needs: [publish-auto, publish-approval]
+    if: ${{ !cancelled() && (needs.publish-auto.result == 'success' || needs.publish-approval.result == 'success') }}
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/publish-update-manifests.yml
+    with:
+      tag: ${{ github.ref_name }}

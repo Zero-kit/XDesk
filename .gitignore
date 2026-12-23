@@ -20,6 +20,10 @@ XDesk-android-build-*.txt
 *.log
 .DS_Store
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # Frontend dependencies & embedded build output (rebuilt in CI / Dockerfile)
 web/node_modules/
 web/dist/

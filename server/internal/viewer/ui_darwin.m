@@ -243,6 +243,7 @@
         if (btn.action != @selector(openFileManager:)) styleActionButton(btn, NO, dark);
     }
     [self refreshViewModeButton];
+    [self refreshActionsButton];
     if (self.soundButton) {
         styleToggleButton(self.soundButton, self.soundButton.tag != 0, dark);
     }
@@ -625,6 +626,16 @@
         [self.videoView setCursorLockState:!self.videoView.cursorLocked];
     }
     [self.window makeFirstResponder:self.videoView];
+}
+
+- (void)refreshActionsButton {
+    NSButton *button = self.actionButtons.firstObject;
+    if (!button) return;
+    BOOL locked = self.videoView.cursorLocked;
+    styleToggleButton(button, locked, isDarkAppearance());
+    button.toolTip = locked
+        ? XDText(@"鼠标已锁定 · ⌃⌥L 解锁", @"Pointer locked · ⌃⌥L to unlock")
+        : XDText(@"快捷键、显示、键鼠与电源操作", @"Shortcuts, display, input and power");
 }
 - (void)refreshViewModeButton {
     if (self.actionButtons.count < 2) return;
@@ -1344,7 +1355,12 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         [leftGroup addSubview:tabs];
         gController.displayTabs = tabs;
         CGFloat pillX = tabX;
-        CGFloat rightW = 566.0;
+        NSString *actionsTitle = XDText(@"操作 ▾", @"Tools ▾");
+        CGFloat actionsWidth = MAX(48, ceil([actionsTitle sizeWithAttributes:@{
+            NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold],
+        }].width) + 20);
+        CGFloat actionsDelta = actionsWidth - 66;
+        CGFloat rightW = 566.0 + actionsDelta;
         leftGroup.frame = NSMakeRect(78, 0, rect.size.width - rightW - 98, titleBarH);
         leftGroup.autoresizingMask = NSViewWidthSizable;
 
@@ -1417,20 +1433,22 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         [rightGroup addSubview:fpsTrack];
         gController.fpsTrack = fpsTrack;
 
-        NSButton *bAct = makeChromeBtn(XDText(@"操作 ▾", @"Tools ▾"), NSMakeRect(272, 7, 66, 26), gController, @selector(showActionsMenu:));
-        bAct.toolTip = XDText(@"快捷键、显示、键鼠与电源操作", @"Shortcuts, display, input and power");
-        NSButton *bClip = makeChromeBtn(XDText(@"文件", @"Files"), NSMakeRect(344, 7, 48, 26), gController, @selector(openFileManager:));
+        NSButton *bAct = makeChromeBtn(actionsTitle, NSMakeRect(272, 7, actionsWidth, 26), gController, @selector(showActionsMenu:));
+        bAct.accessibilityLabel = XDText(@"操作", @"Tools");
+        NSButton *bClip = makeChromeBtn(XDText(@"文件", @"Files"), NSMakeRect(344 + actionsDelta, 7, 48, 26), gController, @selector(openFileManager:));
         [rightGroup addSubview:bClip];
-        NSButton *sound = makeChromeBtn(XDText(@"声音", @"Audio"), NSMakeRect(398, 7, 48, 26), gController, @selector(toggleAudio:));
+        NSButton *sound = makeChromeBtn(XDText(@"声音", @"Audio"), NSMakeRect(398 + actionsDelta, 7, 48, 26), gController, @selector(toggleAudio:));
         sound.tag = audio_enabled;
         gController.soundButton = sound;
         sound.toolTip = audio_enabled ? XDText(@"已开启，等待远端音频", @"Enabled, waiting for remote audio") : XDText(@"点击开启远端声音", @"Enable remote audio");
         [rightGroup addSubview:sound];
-        NSButton *bFull = makeChromeBtn(XDText(@"全屏", @"Full"), NSMakeRect(452, 7, 62, 26), gController, @selector(toggleFullscreen:));
+        NSButton *bFull = makeChromeBtn(XDText(@"全屏", @"Full"), NSMakeRect(452 + actionsDelta, 7, 62, 26), gController, @selector(toggleFullscreen:));
         bFull.toolTip = XDText(@"切换全屏 (⌃⌘F / ⌃⌥F)", @"Toggle full screen (⌃⌘F / ⌃⌥F)");
         gController.fullscreenButton = bFull;
-        NSButton *bDisc = makeChromeBtn(XDText(@"断开", @"End"), NSMakeRect(520, 7, 46, 26), gController, @selector(disconnectAndClose:));
+        NSButton *bDisc = makeChromeBtn(XDText(@"断开", @"End"), NSMakeRect(520 + actionsDelta, 7, 46, 26), gController, @selector(disconnectAndClose:));
         [gController.actionButtons addObjectsFromArray:@[bAct, bClip, bFull]];
+        __weak typeof(gController) weakController = gController;
+        videoView.cursorLockChanged = ^{ [weakController refreshActionsButton]; };
         gController.disconnectButton = bDisc;
         [rightGroup addSubview:bAct];
         [rightGroup addSubview:bFull];

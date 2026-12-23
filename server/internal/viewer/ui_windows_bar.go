@@ -512,6 +512,17 @@ func paintWinToolbar(hwnd uintptr) {
 
 	// --- Right group layout (right-to-left) ---
 	addRightBtn := func(id int, label string, bw int32, bg, hover, bd, fg uintptr, bold bool) {
+		if bold {
+			procSelectObject.Call(memDC, fontSemi)
+		} else {
+			procSelectObject.Call(memDC, fontReg)
+		}
+		var textW int32
+		iconW, gap := sc(6), sc(5)
+		if id == barHitShortcut {
+			textW = measureWinText(memDC, label)
+			bw = max(sc(48), textW+2*sc(10)+gap+iconW)
+		}
 		rx -= bw
 		rc := winRect{Left: rx, Top: pillY, Right: rx + bw, Bottom: pillY + pillH}
 		fill := bg
@@ -519,15 +530,8 @@ func paintWinToolbar(hwnd uintptr) {
 			fill = hover
 		}
 		drawWinRoundBox(memDC, pressedWinRect(hwnd, id, rc), rad, winControlColor(hwnd, id, fill), bd, true)
-		if bold {
-			procSelectObject.Call(memDC, fontSemi)
-		} else {
-			procSelectObject.Call(memDC, fontReg)
-		}
 		if id == barHitShortcut {
 			const flags = dtSingleLine | dtVCenter | dtCenter | dtNoPrefix
-			textW := measureWinText(memDC, label)
-			iconW, gap := sc(6), sc(5)
 			left := rc.Left + (bw-textW-gap-iconW)/2
 			textRect := winRect{Left: left, Top: rc.Top, Right: left + textW, Bottom: rc.Bottom}
 			drawWinText(memDC, label, textRect, fg, flags)
@@ -564,24 +568,20 @@ func paintWinToolbar(hwnd uintptr) {
 	} else {
 		addRightBtn(barHitClip, Localized("文件", "Files"), sc(48), cPillBg, cPillHover, cPillBorder, cTextMain, false)
 	}
-	toolsLabel, toolsWidth := Localized("操作", "Tools"), sc(60)
+	toolsLabel := Localized("操作", "Tools")
 	var inputHints []string
 	if keysCaptured {
-		toolsLabel, toolsWidth = Localized("键盘", "Keys"), sc(62)
 		inputHints = append(inputHints, Localized("系统键已拦截 · Ctrl+Alt+K 关闭", "System keys captured · Ctrl+Alt+K to release"))
 	}
 	if pointerLocked {
-		toolsLabel, toolsWidth = Localized("鼠标", "Pointer"), sc(76)
 		inputHints = append(inputHints, Localized("鼠标已锁定 · Ctrl+Alt+L 解锁", "Pointer locked · Ctrl+Alt+L to unlock"))
 	}
-	if keysCaptured && pointerLocked {
-		toolsLabel, toolsWidth = Localized("键鼠", "Keys + pointer"), sc(112)
-	}
 	if len(inputHints) != 0 {
-		addRightBtn(barHitShortcut, toolsLabel, toolsWidth, cGreenBg, pal.GreenHover, cGreenBd, cGreen, true)
+		addRightBtn(barHitShortcut, toolsLabel, 0, cGreenBg, pal.GreenHover, cGreenBd, cGreen, true)
 		items[len(items)-1].tip = strings.Join(inputHints, "\n")
 	} else {
-		addRightBtn(barHitShortcut, toolsLabel, toolsWidth, cPillBg, cPillHover, cPillBorder, cTextMain, false)
+		addRightBtn(barHitShortcut, toolsLabel, 0, cPillBg, cPillHover, cPillBorder, cTextMain, true)
+		items[len(items)-1].tip = Localized("快捷键、显示、键鼠与电源操作", "Shortcuts, display, input and power")
 	}
 
 	// FPS segmented control (hide options above the active display's refresh rate)

@@ -47,7 +47,7 @@ def build_notes(tag: str, repo: str) -> str:
 
     tag_subject = git("log", "-1", "--format=%s", tag)
     tag_body = git("log", "-1", "--format=%b", tag).strip()
-    tag_sha = git("rev-parse", "--short", tag)
+    tag_sha = git("rev-parse", "--short", f"{tag}^{{commit}}")
 
     rev_range = f"{prev_tag}..{tag}" if prev_tag else tag
     raw_commits = git("log", "--format=%h%x1f%s", rev_range)
@@ -100,8 +100,18 @@ def build_notes(tag: str, repo: str) -> str:
             "  -p 8080:8080 -p 8080:8080/udp \\",
             "  -p 49152-49252:49152-49252/udp \\",
             "  -v xdesk-data:/app/data \\",
-            f"  ghcr.io/{owner}/xdesk-server:latest",
+            f"  ghcr.io/{owner}/xdesk-server:{tag.removeprefix('v')}",
             "```",
+            "",
+            "### 升级与备份",
+            "",
+            "升级前请为服务端 SQLite 数据库做一致性备份。将数据目录绑定挂载到宿主机的 Compose 部署可使用：",
+            "",
+            "```bash",
+            'sqlite3 data/xdesk.db ".backup data/xdesk.db.bak"',
+            "```",
+            "",
+            "也可以先停止容器，再备份完整数据目录或命名卷。更多部署说明见 [README](https://github.com/" + repo + "/blob/" + tag + "/README.md#升级与数据备份)。",
             "",
             "### 客户端下载",
             "- **Windows**: `*-setup.exe` / `*.msi`",

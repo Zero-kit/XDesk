@@ -95,11 +95,13 @@ export function WorkspacePage(props: HeadlessPageProps) {
       setMessage(tr("connectionInterrupted"));
     }
   };
-  const open = (options: Parameters<typeof openDisplayWindow>[2]) =>
-    openDisplayWindow(mode, device, options).then(() => true, (e) => {
+  const open = (options: Parameters<typeof openDisplayWindow>[2]) => {
+    setMessage("");
+    return openDisplayWindow(mode, device, options).then(() => true, (e) => {
       setMessage(String(e));
       return false;
     });
+  };
   const displays = catalog?.displays ?? [];
   const openDesktop = props.openDesktop ?? (() => void open({}));
   const showAll = async () => {
@@ -189,7 +191,7 @@ export function WorkspacePage(props: HeadlessPageProps) {
                     ? tr(props.returnToStream ? "backToStream" : "openDesktopLabel")
                     : tr("openDisplayInNewWindow");
                   return (
-                    <button key={d.id} className={tile} onClick={openPrimary ?? (() => void open({ display: d.id }))}>
+                    <button key={d.id} className={tile} onClick={openPrimary ?? (() => void open({ display: d.id, secondary: !d.is_main }))}>
                       <Monitor className={tileIcon} size={24} />
                       <span className="min-w-0 truncate" data-tip={displayLabel(d)} data-tip-truncate>
                         {displayLabel(d)} {d.is_main ? tr("primaryLabel") : d.is_virtual ? tr("virtualLabel") : ""}

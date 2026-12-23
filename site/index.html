@@ -1,0 +1,1478 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>XDesk — 开源自建跨平台远程桌面</title>
+  <link rel="icon" href="./assets/favicon.png" />
+  <style>
+    :root {
+      --bg: #fafafa;
+      --fg: #18181b;
+      --card: #ffffff;
+      --card-fg: #18181b;
+      --muted: #f4f4f5;
+      --muted-fg: #71717a;
+      --border: #e4e4e7;
+      --border-strong: #d4d4d8;
+      --primary: #18181b;
+      --primary-fg: #ffffff;
+      --online: #10b981;
+      --online-bg: rgba(16, 185, 129, 0.1);
+      --online-border: rgba(16, 185, 129, 0.25);
+      --online-text: #047857;
+      --code-bg: #18181b;
+      --code-fg: #f4f4f5;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+      --shadow-md: 0 12px 36px -14px rgba(0, 0, 0, 0.14);
+      --radius: 8px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    }
+
+    html.dark {
+      --bg: #09090b;
+      --fg: #fafafa;
+      --card: #111113;
+      --card-fg: #fafafa;
+      --muted: #1c1c20;
+      --muted-fg: #a1a1aa;
+      --border: #27272a;
+      --border-strong: #3f3f46;
+      --primary: #fafafa;
+      --primary-fg: #18181b;
+      --online: #10b981;
+      --online-bg: rgba(16, 185, 129, 0.14);
+      --online-border: rgba(16, 185, 129, 0.3);
+      --online-text: #34d399;
+      --code-bg: #0c0c0e;
+      --code-fg: #e4e4e7;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+      --shadow-md: 0 16px 40px -14px rgba(0, 0, 0, 0.6);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; font-family: var(--font-sans); background: var(--bg); color: var(--fg); -webkit-font-smoothing: antialiased; }
+    body { min-height: 100vh; display: flex; flex-direction: column; line-height: 1.6; }
+    a { color: inherit; text-decoration: none; }
+    button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; }
+    code, pre, kbd { font-family: var(--font-mono); }
+    kbd {
+      display: inline-block; padding: 1px 6px; font-size: 11px; border-radius: 4px;
+      border: 1px solid var(--border-strong); background: var(--muted); color: var(--fg); line-height: 1.5;
+    }
+
+    /* Custom Tooltip (no native HTML title) */
+    [data-tip] { position: relative; }
+    [data-tip]::after {
+      content: attr(data-tip); position: absolute; left: 50%; top: calc(100% + 7px);
+      transform: translateX(-50%) translateY(-2px); padding: 4px 8px; border-radius: 6px;
+      background: #18181b; color: #fafafa; border: 1px solid #3f3f46; font-size: 11px; font-weight: 500;
+      white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 130ms, transform 130ms; z-index: 80;
+    }
+    [data-tip]:hover::after, [data-tip]:focus-visible::after { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    .container { width: 100%; max-width: 1140px; margin: 0 auto; padding: 0 20px; }
+
+    /* Navbar */
+    .navbar {
+      position: sticky; top: 0; z-index: 40; height: 56px;
+      background: color-mix(in srgb, var(--bg) 82%, transparent);
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .navbar-inner { height: 100%; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; font-size: 16px; letter-spacing: -0.02em; }
+    .brand-icon { width: 26px; height: 26px; border-radius: 6px; object-fit: cover; display: block; border: 1px solid var(--border); background: var(--card); }
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px;
+      font-size: 11px; font-weight: 500; border: 1px solid var(--border); background: var(--muted);
+      color: var(--muted-fg); font-family: var(--font-mono); white-space: nowrap;
+    }
+    .badge-online { background: var(--online-bg); border-color: var(--online-border); color: var(--online-text); }
+    .dot { width: 6px; height: 6px; border-radius: 999px; background: var(--online); display: inline-block; }
+
+    .nav-links { display: flex; align-items: center; gap: 4px; }
+    .nav-btn { padding: 6px 12px; border-radius: 6px; font-size: 13px; font-weight: 500; color: var(--muted-fg); transition: background 150ms, color 150ms; }
+    .nav-btn:hover { background: var(--muted); color: var(--fg); }
+    .nav-btn.active { background: var(--muted); color: var(--fg); font-weight: 600; }
+
+    .nav-actions { display: flex; align-items: center; gap: 8px; }
+    .segmented { display: inline-flex; align-items: center; padding: 2px; border-radius: 7px; background: var(--muted); border: 1px solid var(--border); gap: 2px; }
+    .seg-btn {
+      padding: 4px 9px; border-radius: 5px; font-size: 12px; font-weight: 500; color: var(--muted-fg);
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      transition: background 140ms, color 140ms, box-shadow 140ms; white-space: nowrap;
+    }
+    .seg-btn:hover { color: var(--fg); }
+    .seg-btn.active { background: var(--card); color: var(--fg); box-shadow: var(--shadow-sm); }
+    .icon-btn { width: 28px; height: 28px; padding: 0; }
+    .icon-link {
+      width: 32px; height: 32px; border-radius: 7px; border: 1px solid var(--border); background: var(--card);
+      display: inline-flex; align-items: center; justify-content: center; color: var(--muted-fg);
+      transition: border-color 140ms, color 140ms;
+    }
+    .icon-link:hover { border-color: var(--border-strong); color: var(--fg); }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; padding: 0 18px;
+      border-radius: var(--radius); font-size: 14px; font-weight: 500;
+      transition: opacity 140ms, background 140ms, border-color 140ms, transform 100ms; white-space: nowrap;
+    }
+    .btn:active { transform: scale(0.985); }
+    .btn-sm { height: 32px; padding: 0 12px; font-size: 12.5px; border-radius: 6px; }
+    .btn-primary { background: var(--primary); color: var(--primary-fg); border: 1px solid var(--primary); }
+    .btn-primary:hover { opacity: 0.9; }
+    .btn-secondary { background: var(--card); color: var(--fg); border: 1px solid var(--border); }
+    .btn-secondary:hover { background: var(--muted); border-color: var(--border-strong); }
+    .btn-ghost { background: transparent; color: var(--muted-fg); border: 1px solid transparent; }
+    .btn-ghost:hover { background: var(--muted); color: var(--fg); }
+
+    .page-view { display: none; animation: fadeUp 180ms ease-out; }
+    .page-view.active { display: block; }
+    @keyframes fadeUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+    /* Hero */
+    .hero { padding: 60px 0 36px; text-align: center; }
+    .hero-pill {
+      display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--card); font-size: 12px; color: var(--muted-fg);
+      margin-bottom: 18px; box-shadow: var(--shadow-sm);
+    }
+    .hero h1 { font-size: clamp(32px, 5vw, 52px); font-weight: 700; letter-spacing: -0.035em; line-height: 1.12; max-width: 820px; margin: 0 auto 14px; }
+    .hero p { font-size: clamp(15px, 2vw, 17px); color: var(--muted-fg); max-width: 680px; margin: 0 auto 26px; }
+    .hero-cta { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; }
+
+    .stat-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 34px auto 0; max-width: 940px; }
+    .stat-box { border: 1px solid var(--border); border-radius: 10px; background: var(--card); padding: 14px 16px; text-align: left; display: flex; flex-direction: column; gap: 2px; }
+    .stat-val { font-size: 17px; font-weight: 700; font-family: var(--font-mono); letter-spacing: -0.02em; }
+    .stat-lbl { font-size: 12px; color: var(--muted-fg); }
+
+    .section { padding: 52px 0; border-top: 1px solid var(--border); }
+    .section-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+    .section-title { font-size: 24px; font-weight: 650; letter-spacing: -0.025em; }
+    .section-sub { font-size: 14px; color: var(--muted-fg); margin-top: 4px; max-width: 660px; }
+
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .card {
+      border: 1px solid var(--border); border-radius: 10px; background: var(--card);
+      padding: 20px; display: flex; flex-direction: column; gap: 10px; transition: border-color 160ms;
+    }
+    .card:hover { border-color: var(--border-strong); }
+    .card-icon {
+      width: 34px; height: 34px; border-radius: 7px; border: 1px solid var(--border);
+      background: var(--muted); display: inline-flex; align-items: center; justify-content: center; color: var(--fg);
+    }
+    .card h3 { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+    .card p { font-size: 13.5px; color: var(--muted-fg); line-height: 1.62; }
+    .tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 6px; }
+    .mini-tag { font-size: 11px; font-family: var(--font-mono); padding: 2px 7px; border-radius: 5px; background: var(--muted); border: 1px solid var(--border); color: var(--muted-fg); }
+
+    /* Showcase */
+    .preview-shell { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--card); box-shadow: var(--shadow-md); }
+    .preview-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--muted); }
+    .traffic-lights { display: flex; gap: 6px; }
+    .traffic-lights span { width: 10px; height: 10px; border-radius: 999px; background: var(--border-strong); }
+    .preview-pane { display: none; }
+    .preview-pane.active { display: block; animation: fadeUp 160ms ease-out; }
+    .preview-img-wrap { background: #09090b; }
+    .preview-img-wrap img { width: 100%; display: block; object-fit: cover; }
+
+    .hud-stage {
+      background: radial-gradient(circle at 20% 20%, #18181b, #09090b 70%);
+      color: #fafafa; padding: 24px; min-height: 360px; display: flex; flex-direction: column; justify-content: space-between; gap: 20px;
+    }
+    .hud-top-bar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 12px; border-radius: 10px; background: rgba(24, 24, 27, 0.86);
+      border: 1px solid rgba(255, 255, 255, 0.12); backdrop-filter: blur(12px);
+    }
+    .hud-chip {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px;
+      font-size: 12px; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08);
+      font-family: var(--font-mono); color: #e4e4e7;
+    }
+    .hud-metrics-card {
+      width: fit-content; max-width: 100%; padding: 14px 16px; border-radius: 10px;
+      background: rgba(9, 9, 11, 0.84); border: 1px solid rgba(255, 255, 255, 0.12);
+      display: grid; grid-template-columns: repeat(4, minmax(110px, 1fr)); gap: 14px; font-family: var(--font-mono);
+    }
+    .hud-m-lbl { font-size: 10.5px; color: #a1a1aa; display: block; }
+    .hud-m-val { font-size: 15px; font-weight: 600; color: #fafafa; }
+
+    .tools-stage { padding: 22px; background: var(--bg); display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 14px; }
+    .tool-win { border: 1px solid var(--border); border-radius: 9px; overflow: hidden; background: var(--card); display: flex; flex-direction: column; }
+    .tool-win-bar { padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--muted); display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 500; }
+    .file-row { display: flex; align-items: center; justify-content: space-between; padding: 7px 12px; border-bottom: 1px solid var(--border); font-size: 12px; font-family: var(--font-mono); }
+    .file-row:last-child { border-bottom: none; }
+
+    .flow-stage { padding: 24px; background: var(--card); display: flex; flex-direction: column; gap: 16px; }
+    .flow-row { display: grid; grid-template-columns: 1fr auto 1.4fr auto 1fr; gap: 12px; align-items: center; }
+    .flow-node { border: 1px solid var(--border); border-radius: 9px; padding: 14px; background: var(--bg); display: flex; flex-direction: column; gap: 6px; }
+    .flow-arrow { color: var(--muted-fg); font-family: var(--font-mono); font-size: 13px; text-align: center; }
+
+    /* Code & Tables */
+    .code-card { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--code-bg); color: var(--code-fg); }
+    .code-head { display: flex; align-items: center; justify-content: space-between; padding: 9px 14px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); font-size: 12px; color: #a1a1aa; font-family: var(--font-mono); }
+    .code-copy { padding: 4px 10px; border-radius: 5px; font-size: 11.5px; font-family: var(--font-sans); background: rgba(255, 255, 255, 0.08); color: #f4f4f5; transition: background 140ms; }
+    .code-copy:hover { background: rgba(255, 255, 255, 0.16); }
+    pre { padding: 15px 16px; overflow-x: auto; font-size: 12.5px; line-height: 1.65; }
+
+    .table-wrap { border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; background: var(--card); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: left; }
+    th, td { padding: 10px 13px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    tr:last-child td { border-bottom: none; }
+    th { font-weight: 600; background: var(--muted); color: var(--muted-fg); font-size: 12px; white-space: nowrap; }
+    td code { font-size: 12px; padding: 2px 5px; border-radius: 4px; background: var(--muted); }
+
+    /* Accordion */
+    .accordion { display: flex; flex-direction: column; gap: 8px; }
+    details.acc-item { border: 1px solid var(--border); border-radius: 9px; background: var(--card); overflow: hidden; }
+    details.acc-item summary {
+      padding: 13px 16px; cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      font-size: 14px; font-weight: 500; user-select: none;
+    }
+    details.acc-item summary::-webkit-details-marker { display: none; }
+    details.acc-item summary:hover { background: var(--muted); }
+    details.acc-item .acc-chev { transition: transform 160ms; color: var(--muted-fg); flex-shrink: 0; }
+    details.acc-item[open] .acc-chev { transform: rotate(90deg); }
+    .acc-body { padding: 12px 16px 14px; font-size: 13.5px; color: var(--muted-fg); border-top: 1px solid var(--border); }
+    .acc-body ul { padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+
+    /* Download */
+    .dl-header { padding: 40px 0 20px; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; }
+    .dl-asset { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); }
+    .dl-asset-name { font-family: var(--font-mono); font-size: 12.5px; font-weight: 500; word-break: break-all; }
+    .dl-asset-meta { font-size: 11.5px; color: var(--muted-fg); font-family: var(--font-mono); margin-top: 2px; }
+    .dl-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .dl-tip { font-size: 12px; color: var(--muted-fg); padding: 8px 10px; border-radius: 6px; background: var(--muted); border: 1px solid var(--border); }
+
+    /* Docs */
+    .docs-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 32px; padding: 36px 0 60px; align-items: start; }
+    .docs-sidebar { position: sticky; top: 76px; display: flex; flex-direction: column; gap: 3px; border-right: 1px solid var(--border); padding-right: 16px; }
+    .docs-nav-group { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-fg); padding: 12px 10px 4px; }
+    .docs-nav-btn { text-align: left; padding: 7px 10px; border-radius: 6px; font-size: 13px; color: var(--muted-fg); transition: background 140ms, color 140ms; }
+    .docs-nav-btn:hover { background: var(--muted); color: var(--fg); }
+    .docs-nav-btn.active { background: var(--muted); color: var(--fg); font-weight: 600; }
+    .docs-article { display: flex; flex-direction: column; gap: 18px; max-width: 820px; }
+    .docs-article h2 { font-size: 24px; font-weight: 650; letter-spacing: -0.025em; }
+    .docs-article h3 { font-size: 16px; font-weight: 600; margin-top: 8px; }
+    .docs-article p, .docs-article li { font-size: 14px; color: var(--muted-fg); }
+    .docs-article ul { padding-left: 20px; display: flex; flex-direction: column; gap: 7px; }
+    .callout { padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--muted); font-size: 13px; color: var(--fg); }
+
+    footer { margin-top: auto; border-top: 1px solid var(--border); padding: 28px 0; font-size: 12.5px; color: var(--muted-fg); }
+    .footer-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 16px; }
+    .footer-links a:hover { color: var(--fg); text-decoration: underline; }
+
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; z-index: 60; padding: 8px 14px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--primary); color: var(--primary-fg);
+      font-size: 12.5px; font-weight: 500; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+      opacity: 0; pointer-events: none; transform: translateY(8px); transition: opacity 160ms, transform 160ms;
+    }
+    .toast.show { opacity: 1; transform: none; }
+
+    @media (max-width: 960px) {
+      .grid-4, .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .stat-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .tools-stage, .flow-row { grid-template-columns: 1fr; }
+      .flow-arrow { transform: rotate(90deg); }
+      .docs-layout { grid-template-columns: 1fr; }
+      .docs-sidebar { position: static; border-right: none; border-bottom: 1px solid var(--border); padding: 0 0 12px; flex-direction: row; flex-wrap: wrap; }
+      .docs-nav-group { display: none; }
+      .hud-metrics-card { grid-template-columns: repeat(2, minmax(110px, 1fr)); }
+    }
+    @media (max-width: 640px) {
+      .grid-4, .grid-3, .grid-2 { grid-template-columns: 1fr; }
+      .nav-btn { padding: 6px 8px; font-size: 12.5px; }
+      .brand .badge { display: none; }
+      .dl-asset { flex-direction: column; align-items: flex-start; }
+    }
+  </style>
+</head>
+<body>
+  <header class="navbar">
+    <div class="container navbar-inner">
+      <div style="display:flex;align-items:center;gap:20px;">
+        <a href="#home" class="brand" onclick="navigate('home');return false;">
+          <img src="./assets/favicon.png" alt="XDesk" class="brand-icon" onerror="this.style.display='none'" />
+          <span>XDesk</span>
+          <span class="badge" id="nav-version" style="display:none"></span>
+        </a>
+        <nav class="nav-links" aria-label="Main">
+          <button class="nav-btn active" data-nav="home" onclick="navigate('home')" data-i18n="navHome">首页</button>
+          <button class="nav-btn" data-nav="download" onclick="navigate('download')" data-i18n="navDownload">下载中心</button>
+          <button class="nav-btn" data-nav="docs" onclick="navigate('docs')" data-i18n="navDocs">文档中心</button>
+        </nav>
+      </div>
+
+      <div class="nav-actions">
+        <div class="segmented" role="group" aria-label="Language">
+          <button class="seg-btn active" data-lang="zh" onclick="setLang('zh')">中文</button>
+          <button class="seg-btn" data-lang="en" onclick="setLang('en')">EN</button>
+        </div>
+        <div class="segmented" role="group" aria-label="Theme">
+          <button class="seg-btn icon-btn" data-theme="light" onclick="setTheme('light')" data-tip="浅色" aria-label="Light">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          </button>
+          <button class="seg-btn icon-btn" data-theme="dark" onclick="setTheme('dark')" data-tip="深色" aria-label="Dark">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          </button>
+          <button class="seg-btn icon-btn active" data-theme="system" onclick="setTheme('system')" data-tip="跟随系统" aria-label="System">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 18a6 6 0 0 0 0-12v12z"/></svg>
+          </button>
+        </div>
+        <a class="icon-link" href="https://github.com/Zero-kit/XDesk" target="_blank" rel="noopener noreferrer" data-tip="GitHub" aria-label="GitHub">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.05 11.05 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main style="flex:1;">
+    <!-- ==================== HOME VIEW ==================== -->
+    <div id="view-home" class="page-view active">
+      <section class="hero">
+        <div class="container">
+          <div class="hero-pill">
+            <span class="dot"></span>
+            <span data-i18n="heroBadge">AGPL-3.0 开源 · 单容器零外部依赖</span>
+          </div>
+          <h1 data-i18n="heroTitle">只登账号，直连你的每一台电脑</h1>
+          <p data-i18n="heroSubtitle">开源自托管跨平台远程桌面与低延迟串流系统。无需记忆设备码，原生硬件编解码配合 QUIC / WebRTC / WS 三级链路，兼顾高频办公、多屏扩展与远程游戏。</p>
+          <div class="hero-cta">
+            <button id="hero-dl-btn" onclick="openRecommendedDownload()" class="btn btn-primary">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+              <span id="hero-dl-label">下载最新版</span>
+            </button>
+            <button class="btn btn-secondary" onclick="navigate('docs', 'deploy')" data-i18n="heroDeploy">30 秒部署服务端</button>
+            <a class="btn btn-ghost" href="https://github.com/Zero-kit/XDesk" target="_blank" rel="noopener noreferrer">GitHub →</a>
+          </div>
+
+          <div class="stat-strip">
+            <div class="stat-box">
+              <span class="stat-val" data-i18n="stat1Val">5 端原生</span>
+              <span class="stat-lbl" data-i18n="stat1">macOS / Win / Linux / Web / Android</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-val">H.265 · 4:4:4</span>
+              <span class="stat-lbl" data-i18n="stat2">原生硬解 + 锐利文字 + HDR→SDR</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-val">QUIC → RTC → WS</span>
+              <span class="stat-lbl" data-i18n="stat3">自动选路 + 内置 TURN 中继</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-val" data-i18n="stat4Val">512 MB 续传</span>
+              <span class="stat-lbl" data-i18n="stat4">独立双栏文件管理 + 多标签终端</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Multi-View Showcase -->
+      <section class="container" style="padding-bottom:56px;">
+        <div class="preview-shell">
+          <div class="preview-bar">
+            <div style="display:flex;align-items:center;gap:12px;">
+              <div class="traffic-lights"><span></span><span></span><span></span></div>
+              <span style="font-size:12px;color:var(--muted-fg);font-family:var(--font-mono);" id="preview-caption">XDesk · 设备墙实机视图</span>
+            </div>
+            <div class="segmented" role="tablist">
+              <button class="seg-btn active" data-preview="wall" onclick="setPreview('wall')" data-i18n="tabWall">设备墙</button>
+              <button class="seg-btn" data-preview="hud" onclick="setPreview('hud')" data-i18n="tabHud">串流 HUD</button>
+              <button class="seg-btn" data-preview="tools" onclick="setPreview('tools')" data-i18n="tabTools">无头工具窗</button>
+              <button class="seg-btn" data-preview="arch" onclick="setPreview('arch')" data-i18n="tabArch">传输架构</button>
+            </div>
+          </div>
+
+          <div class="preview-pane active" id="pane-wall">
+            <div class="preview-img-wrap">
+              <img src="./assets/devices.png" alt="XDesk Device Wall" onerror="this.style.display='none';document.getElementById('wall-fallback').style.display='grid';" />
+              <div id="wall-fallback" style="display:none;padding:24px;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;background:var(--bg);">
+                <div class="card"><strong>Mac mini</strong><p>macOS · Apple M2 · 2560×1440 · H.265</p></div>
+                <div class="card"><strong>Windows Workstation</strong><p>Windows · NVIDIA RTX · 120 Hz · 4:4:4</p></div>
+                <div class="card"><strong>Linux Host</strong><p>Linux · Wayland · Wake-on-LAN</p></div>
+              </div>
+            </div>
+            <div style="padding:12px 16px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;font-size:12.5px;color:var(--muted-fg);">
+              <span data-i18n="wallNote">分区展示电脑与移动端，支持分组筛选、实时预览缩略图、三端 CPU/内存监控与 ⌘K 快速跳转。</span>
+              <span style="font-family:var(--font-mono);">shadcn/ui Zinc</span>
+            </div>
+          </div>
+
+          <div class="preview-pane" id="pane-hud"></div>
+          <div class="preview-pane" id="pane-tools"></div>
+          <div class="preview-pane" id="pane-arch"></div>
+        </div>
+      </section>
+
+      <!-- Core Capabilities -->
+      <section class="section">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title" data-i18n="featHeading">核心能力</h2>
+              <p class="section-sub" data-i18n="featSub">不是套壳浏览器，三端原生硬解、细粒度权限与单容器自建一次到位</p>
+            </div>
+          </div>
+          <div class="grid-3">
+            <div class="card">
+              <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg></div>
+              <h3 data-i18n="f1Title">全平台原生客户端</h3>
+              <p data-i18n="f1Desc">桌面设备墙由 Tauri 承载，连接时自动拉起零拷贝原生 Viewer；Android 原生 Jetpack Compose + MediaCodec 独立线程硬解，配合单手悬浮虚拟鼠标。</p>
+              <div class="tag-row"><span class="mini-tag">VideoToolbox</span><span class="mini-tag">D3D11 / MFT</span><span class="mini-tag">MediaCodec</span></div>
+            </div>
+            <div class="card">
+              <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" x2="12.01" y1="20" y2="20"/></svg></div>
+              <h3 data-i18n="f2Title">高清晰度与弱网自适应</h3>
+              <p data-i18n="f2Desc">支持 H.265/HEVC、AV1（QUIC）、4:4:4 无色度抽样锐利文字与 HDR→SDR 映射；内置单环 ABR 自适应码率与音频 2:1 XOR-FEC 抗丢包。</p>
+              <div class="tag-row"><span class="mini-tag">H.265 / AV1</span><span class="mini-tag">4:4:4</span><span class="mini-tag">ABR / FEC</span></div>
+            </div>
+            <div class="card">
+              <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v4"/></svg></div>
+              <h3 data-i18n="f3Title">FPS 智能鼠标与全平台手柄</h3>
+              <p data-i18n="f3Desc">自动区分第一人称相对视角锁定与桌面绝对光标，全链路纯二进制实时输入；支持真光标渲染、跨系统 Cmd/Ctrl 互换、中文 IME 及手柄双马达震动。</p>
+              <div class="tag-row"><span class="mini-tag">Binary Input</span><span class="mini-tag">0ms Cursor</span><span class="mini-tag">Rumble</span></div>
+            </div>
+            <div class="card">
+              <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="12" x="3" y="4" rx="2"/><path d="M7 20h10"/><path d="M12 16v4"/></svg></div>
+              <h3 data-i18n="f4Title">多屏同显与无线副屏</h3>
+              <p data-i18n="f4Desc">支持多显示器标签切换（Ctrl+Alt+D）、拆分为独立窗口，并可在无物理屏或需要扩展屏时按需创建虚拟显示器，把平板/手机变成无线副屏。</p>
+              <div class="tag-row"><span class="mini-tag">macOS Virtual</span><span class="mini-tag">Windows VDD</span><span class="mini-tag">Detached</span></div>
+            </div>
+            <div class="card">
+              <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg></div>
+              <h3 data-i18n="f5Title">独立无头工具窗口</h3>
+              <p data-i18n="f5Desc">无需建立视频串流即可直接打开双栏文件管理器（支持拖拽、目录打包、限速与 512MB 断点续传）、多标签远程终端及应用/游戏启动器。</p>
+              <div class="tag-row"><span class="mini-tag">Dual-Pane Files</span><span class="mini-tag">Multi-Tab PTY</span><span class="mini-tag">Launcher</span></div>
+            </div>
+            <div class="card">
+              <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/></svg></div>
+              <h3 data-i18n="f6Title">单容器自建与企业级安全</h3>
+              <p data-i18n="f6Desc">单 Go 二进制打包 WebUI、SQLite 与 TURN 中继；提供仅观看模式、隐私黑屏、断线锁屏、单设备权限开关、审计日志导出与 SHA-256 自更新。</p>
+              <div class="tag-row"><span class="mini-tag">View-Only</span><span class="mini-tag">Blackout</span><span class="mini-tag">Audit Logs</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Feature Matrix -->
+      <section class="section">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title" data-i18n="matrixHeading">跨端功能矩阵</h2>
+              <p class="section-sub" data-i18n="matrixSub">各端功能一览，桌面设备墙默认优先启动原生查看器</p>
+            </div>
+            <input id="matrix-filter" type="search" oninput="renderMatrix()"
+              style="height:34px;padding:0 12px;border-radius:7px;border:1px solid var(--border);background:var(--card);color:var(--fg);font-size:13px;width:270px;max-width:100%;" />
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead id="matrix-head"></thead>
+              <tbody id="matrix-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Security & Governance -->
+      <section class="section">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title" data-i18n="secHeading">安全与更新治理</h2>
+              <p class="section-sub" data-i18n="secSub">自托管数据完全掌握在自己手里，不依赖任何第三方中转服务器</p>
+            </div>
+          </div>
+          <div class="grid-4" id="security-grid"></div>
+        </div>
+      </section>
+
+      <!-- 30s Self-host -->
+      <section class="section">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title" data-i18n="deployHeading">30 秒完成自建</h2>
+              <p class="section-sub" data-i18n="deploySub">支持 Docker Compose、单条 Docker 命令与 Linux 单二进制裸机运行</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div class="segmented">
+                <button class="seg-btn active" data-deploy-tab="compose" onclick="setDeployTab('compose')">Docker Compose</button>
+                <button class="seg-btn" data-deploy-tab="run" onclick="setDeployTab('run')">docker run</button>
+                <button class="seg-btn" data-deploy-tab="bin" onclick="setDeployTab('bin')" data-i18n="tabBinary">单二进制</button>
+              </div>
+              <button class="btn btn-secondary btn-sm" onclick="navigate('docs', 'deploy')" data-i18n="readFullDocs">完整部署文档 →</button>
+            </div>
+          </div>
+          <div class="grid-2" style="align-items:start;">
+            <div class="code-card">
+              <div class="code-head">
+                <span id="deploy-code-title">docker-compose.yml</span>
+                <button class="code-copy" onclick="copyText(document.getElementById('deploy-code-body').textContent)" data-i18n="copy">复制</button>
+              </div>
+              <pre id="deploy-code-body"></pre>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead id="port-head"></thead>
+                <tbody id="port-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Changelog -->
+      <section class="section">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title" data-i18n="changelogHeading">近期版本动态</h2>
+              <p class="section-sub" data-i18n="changelogSub">查看已公开版本的更新说明</p>
+            </div>
+            <a href="https://github.com/Zero-kit/XDesk/releases" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" data-i18n="allReleases">全部 Releases →</a>
+          </div>
+          <div class="accordion" id="changelog-list"></div>
+        </div>
+      </section>
+
+      <!-- FAQ -->
+      <section class="section">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title" data-i18n="faqHeading">常见问题</h2>
+              <p class="section-sub" data-i18n="faqSub">自托管部署、权限授权与传输模式的高频疑问</p>
+            </div>
+          </div>
+          <div class="accordion" id="faq-list"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ==================== DOWNLOAD VIEW ==================== -->
+    <div id="view-download" class="page-view">
+      <div class="container" style="padding-bottom:64px;">
+        <div class="dl-header">
+          <div>
+            <h1 class="section-title" style="font-size:28px;" data-i18n="dlTitle">下载中心</h1>
+            <p class="section-sub" data-i18n="dlSub">选择稳定版或预览版，按平台获取安装包</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span class="badge" id="dl-source-badge" aria-live="polite">正在加载版本</span>
+            <div class="segmented" role="group" aria-label="Channel">
+              <button class="seg-btn active" data-channel="stable" onclick="setChannel('stable')" data-i18n="stableChannel">稳定版 (Stable)</button>
+              <button class="seg-btn" data-channel="preview" onclick="setChannel('preview')" data-i18n="previewChannel">预览版 (Preview)</button>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;">
+          <div class="segmented" id="dl-platform-filter">
+            <button class="seg-btn active" data-os-filter="all" onclick="setOsFilter('all')" data-i18n="allPlatforms">全部平台</button>
+            <button class="seg-btn" data-os-filter="Windows" onclick="setOsFilter('Windows')">Windows</button>
+            <button class="seg-btn" data-os-filter="macOS" onclick="setOsFilter('macOS')">macOS</button>
+            <button class="seg-btn" data-os-filter="Linux" onclick="setOsFilter('Linux')">Linux</button>
+            <button class="seg-btn" data-os-filter="Android" onclick="setOsFilter('Android')">Android</button>
+            <button class="seg-btn" data-os-filter="Server" onclick="setOsFilter('Server')">Server</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <strong id="dl-ver-label" style="font-family:var(--font-mono);font-size:14px;"></strong>
+            <span style="color:var(--muted-fg);font-size:12.5px;font-family:var(--font-mono);" id="dl-date-label"></span>
+            <a id="dl-release-link" href="https://github.com/Zero-kit/XDesk/releases" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Release Notes →</a>
+          </div>
+        </div>
+
+        <div class="grid-2" id="dl-grid"></div>
+
+        <div class="grid-2" style="margin-top:16px;">
+          <div class="card">
+            <h3 data-i18n="dlDockerTitle">服务端 Docker 镜像</h3>
+            <p data-i18n="dlDockerDesc">多架构镜像（linux/amd64 与 linux/arm64），稳定版使用 :latest，预览版使用 :dev。</p>
+            <div class="code-card" style="margin-top:4px;">
+              <div class="code-head">
+                <span>Docker Pull</span>
+                <button class="code-copy" onclick="copyText(document.getElementById('docker-pull-cmd').textContent)" data-i18n="copy">复制</button>
+              </div>
+              <pre id="docker-pull-cmd">docker pull ghcr.io/zero-kit/xdesk-server:latest</pre>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3 data-i18n="shaTitle">SHA-256 本地校验命令</h3>
+            <p data-i18n="shaDesc">客户端应用内更新已自动校验 SHA-256；手动下载安装包后可用以下命令核对：</p>
+            <div class="code-card" style="margin-top:4px;">
+              <div class="code-head">
+                <span>macOS / Linux / Windows PowerShell</span>
+                <button class="code-copy" onclick="copyText(document.getElementById('sha-verify-cmd').textContent)" data-i18n="copy">复制</button>
+              </div>
+              <pre id="sha-verify-cmd"># macOS
+shasum -a 256 XDesk-*.dmg
+# Linux
+sha256sum XDesk_*
+# Windows PowerShell
+Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== DOCS VIEW ==================== -->
+    <div id="view-docs" class="page-view">
+      <div class="container docs-layout">
+        <aside class="docs-sidebar" id="docs-sidebar"></aside>
+        <article class="docs-article" id="doc-content"></article>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <span>© 2026 XDesk · AGPL-3.0 Open Source · Go · Rust (Tauri) · TypeScript · Kotlin</span>
+      <div class="footer-links">
+        <a href="https://github.com/Zero-kit/XDesk" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/Zero-kit/XDesk/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="./manifest-stable.json" target="_blank" rel="noopener noreferrer">manifest-stable.json</a>
+        <a href="./manifest-preview.json" target="_blank" rel="noopener noreferrer">manifest-preview.json</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast">已复制</div>
+
+  <script>
+    const I18N = {
+      zh: {
+        pageTitle: "XDesk — 开源自建跨平台远程桌面",
+        navHome: "首页", navDownload: "下载中心", navDocs: "文档中心",
+        tipLight: "浅色", tipDark: "深色", tipSystem: "跟随系统",
+        heroBadge: "AGPL-3.0 开源 · 单容器零外部依赖",
+        heroTitle: "只登账号，直连你的每一台电脑",
+        heroSubtitle: "开源自托管跨平台远程桌面与低延迟串流系统。无需记忆设备码，原生硬件编解码配合 QUIC / WebRTC / WS 三级链路，兼顾高频办公、多屏扩展与远程游戏。",
+        heroDeploy: "30 秒部署服务端",
+        stat1Val: "5 端原生", stat1: "macOS / Win / Linux / Web / Android",
+        stat2: "原生硬解 + 锐利文字 + HDR→SDR",
+        stat3: "自动选路 + 内置 TURN 中继",
+        stat4Val: "512 MB 续传", stat4: "独立双栏文件管理 + 多标签终端",
+        tabWall: "设备墙", tabHud: "串流 HUD", tabTools: "无头工具窗", tabArch: "传输架构",
+        capWall: "XDesk · 设备墙实机视图", capHud: "XDesk · 全屏串流性能浮层 (HUD)",
+        capTools: "XDesk · 独立双栏文件与多标签终端", capArch: "XDesk · 三级自适应传输管线",
+        wallNote: "分区展示电脑与移动端，支持分组筛选、实时预览缩略图、三端 CPU/内存监控与 ⌘K 快速跳转。",
+        featHeading: "核心能力", featSub: "不是套壳浏览器，三端原生硬解、细粒度权限与单容器自建一次到位",
+        f1Title: "全平台原生客户端", f1Desc: "桌面设备墙由 Tauri 承载，连接时自动拉起零拷贝原生 Viewer；Android 原生 Jetpack Compose + MediaCodec 独立线程硬解，配合单手悬浮虚拟鼠标。",
+        f2Title: "高清晰度与弱网自适应", f2Desc: "支持 H.265/HEVC、AV1（QUIC）、4:4:4 无色度抽样锐利文字与 HDR→SDR 映射；内置单环 ABR 自适应码率与音频 2:1 XOR-FEC 抗丢包。",
+        f3Title: "FPS 智能鼠标与全平台手柄", f3Desc: "自动区分第一人称相对视角锁定与桌面绝对光标，全链路纯二进制实时输入；支持真光标渲染、跨系统 Cmd/Ctrl 互换、中文 IME 及手柄双马达震动。",
+        f4Title: "多屏同显与无线副屏", f4Desc: "支持多显示器标签切换（Ctrl+Alt+D）、拆分为独立窗口，并可在无物理屏或需要扩展屏时按需创建虚拟显示器，把平板/手机变成无线副屏。",
+        f5Title: "独立无头工具窗口", f5Desc: "无需建立视频串流即可直接打开双栏文件管理器（支持拖拽、目录打包、限速与 512MB 断点续传）、多标签远程终端及应用/游戏启动器。",
+        f6Title: "单容器自建与企业级安全", f6Desc: "单 Go 二进制打包 WebUI、SQLite 与 TURN 中继；提供仅观看模式、隐私黑屏、断线锁屏、单设备权限开关、审计日志导出与 SHA-256 自更新。",
+        matrixHeading: "跨端功能矩阵", matrixSub: "各端功能一览，桌面设备墙默认优先启动原生查看器",
+        matrixSearch: "筛选功能（如 终端 / 副屏 / 仅观看）...", noMatch: "无匹配项",
+        secHeading: "安全与更新治理", secSub: "自托管数据完全掌握在自己手里，不依赖任何第三方中转服务器",
+        deployHeading: "30 秒完成自建", deploySub: "支持 Docker Compose、单条 Docker 命令与 Linux 单二进制裸机运行",
+        tabBinary: "单二进制", readFullDocs: "完整部署文档 →", copy: "复制", copied: "已复制到剪贴板",
+        changelogHeading: "近期版本动态", changelogSub: "查看已公开版本的更新说明",
+        allReleases: "全部 Releases →",
+        faqHeading: "常见问题", faqSub: "自托管部署、权限授权与传输模式的高频疑问",
+        dlTitle: "下载中心", dlSub: "选择稳定版或预览版，按平台获取安装包",
+        stableChannel: "稳定版 (Stable)", previewChannel: "预览版 (Preview)", allPlatforms: "全部平台",
+        dlDockerTitle: "服务端 Docker 镜像", dlDockerDesc: "多架构镜像（linux/amd64 与 linux/arm64），稳定版使用 :latest，预览版使用 :dev。",
+        shaTitle: "SHA-256 本地校验命令", shaDesc: "客户端应用内更新已自动校验 SHA-256；手动下载安装包后可用以下命令核对：",
+        downloadBtn: "下载", copySha: "SHA-256",
+        sourceLive: "实时清单", sourceLoading: "正在加载版本", sourceUnavailable: "暂时无法获取版本，请查看 GitHub Releases",
+        dlFor: (os, ver) => `下载 ${os} 版${ver ? ` (${ver})` : ""}`,
+        dlLatest: (ver) => `下载最新版${ver ? ` (${ver})` : ""}`,
+      },
+      en: {
+        pageTitle: "XDesk — Self-Hosted Cross-Platform Remote Desktop",
+        navHome: "Home", navDownload: "Downloads", navDocs: "Docs",
+        tipLight: "Light", tipDark: "Dark", tipSystem: "System",
+        heroBadge: "AGPL-3.0 Open Source · Single Container",
+        heroTitle: "Sign in once. Reach every machine.",
+        heroSubtitle: "Self-hosted cross-platform remote desktop with hardware-accelerated streaming, QUIC / WebRTC / WS failover, multi-display, FPS smart mouse, and headless tools.",
+        heroDeploy: "30s Self-Host",
+        stat1Val: "5 Platforms", stat1: "macOS / Win / Linux / Web / Android",
+        stat2: "HW Decode + Sharp Text + HDR→SDR",
+        stat3: "Auto Routing + Built-in TURN",
+        stat4Val: "512 MB Resume", stat4: "Dual-pane Files + Multi-tab PTY",
+        tabWall: "Device Wall", tabHud: "Stream HUD", tabTools: "Headless Tools", tabArch: "Transport",
+        capWall: "XDesk · Live Device Wall", capHud: "XDesk · Full-Screen Metrics HUD",
+        capTools: "XDesk · Dual-Pane Files & Multi-Tab Terminal", capArch: "XDesk · 3-Tier Adaptive Pipeline",
+        wallNote: "Separates computers and mobile devices with live previews, group filters, CPU/RAM metrics, and ⌘K command palette.",
+        featHeading: "Core Capabilities", featSub: "Native zero-copy performance across platforms with granular permissions and one-command self-hosting",
+        f1Title: "Native Clients Everywhere", f1Desc: "Tauri device wall launches native zero-copy viewers on desktop; Android runs native Jetpack Compose + dedicated-thread MediaCodec decode.",
+        f2Title: "Sharp Text & Adaptive Bitrate", f2Desc: "Supports H.265/HEVC, AV1 over QUIC, 4:4:4 chroma for crisp IDE text, HDR→SDR tone mapping, host ABR, and 2:1 XOR-FEC audio.",
+        f3Title: "FPS Smart Mouse & Gamepad", f3Desc: "Automatic relative/absolute cursor switching over pure binary input, 0ms local cursor, Cmd/Ctrl swap, CJK IME, and dual-motor rumble.",
+        f4Title: "Multi-Display & Wireless Screen", f4Desc: "Switch displays with Ctrl+Alt+D, detach monitors into separate windows, or spin up virtual displays for headless hosts and tablets.",
+        f5Title: "Headless Tool Windows", f5Desc: "Open dual-pane file manager (512MB resumable transfers), multi-tab remote terminal, and app launcher without starting a video stream.",
+        f6Title: "Self-Hosted & Auditable", f6Desc: "Single Go binary with embedded WebUI, SQLite, and TURN relay; view-only mode, privacy blackout, lock-on-disconnect, and SHA-256 updates.",
+        matrixHeading: "Cross-Platform Feature Matrix", matrixSub: "Compare platform features. Desktop defaults to launching the native Viewer.",
+        matrixSearch: "Filter features (e.g. Terminal / Display / View-only)...", noMatch: "No matching features",
+        secHeading: "Security & Update Governance", secSub: "100% self-hosted control plane with zero third-party relay dependencies",
+        deployHeading: "Self-host in 30 seconds", deploySub: "Run with Docker Compose, a single docker command, or a standalone Linux binary",
+        tabBinary: "Single Binary", readFullDocs: "Full Deployment Docs →", copy: "Copy", copied: "Copied to clipboard",
+        changelogHeading: "Recent Releases", changelogSub: "Read the release notes for published versions",
+        allReleases: "All Releases →",
+        faqHeading: "Frequently Asked Questions", faqSub: "Common questions on NAT/TURN, permissions, virtual displays, and privacy",
+        dlTitle: "Downloads", dlSub: "Choose a stable or preview build for your platform",
+        stableChannel: "Stable", previewChannel: "Preview", allPlatforms: "All Platforms",
+        dlDockerTitle: "Server Docker Image", dlDockerDesc: "Multi-arch linux/amd64 & linux/arm64 images. Use :latest for stable or :dev for preview.",
+        shaTitle: "Verify SHA-256 Locally", shaDesc: "In-app updates verify SHA-256 automatically; for manual downloads, run:",
+        downloadBtn: "Download", copySha: "SHA-256",
+        sourceLive: "Live Manifest", sourceLoading: "Loading releases", sourceUnavailable: "Releases unavailable. View GitHub Releases.",
+        dlFor: (os, ver) => `Download for ${os}${ver ? ` (${ver})` : ""}`,
+        dlLatest: (ver) => `Download Latest${ver ? ` (${ver})` : ""}`,
+      }
+    };
+
+    const SHOWCASE_PANES = {
+      zh: {
+        hud: `<div class="hud-stage">
+          <div class="hud-top-bar">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="hud-chip" style="border-color:rgba(16,185,129,0.4);color:#34d399;"><span class="dot"></span>书房 Mac mini</span>
+              <span class="hud-chip">★ 主屏 2560×1440</span>
+              <span class="hud-chip">V 无线副屏</span>
+              <span class="hud-chip">+ 新建副屏</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="hud-chip">H.265 4:4:4</span><span class="hud-chip">智能鼠标</span><span class="hud-chip">仅观看 ⌃⌥V</span><span class="hud-chip">隐私黑屏</span>
+            </div>
+          </div>
+          <div style="text-align:center;color:#71717a;font-size:13px;padding:18px 0;">
+            <div style="font-size:15px;color:#e4e4e7;font-weight:600;margin-bottom:6px;">全屏串流始终保持深色半透明毛玻璃浮层</div>
+            <span>默认自动收起不遮挡画面，按 Ctrl/⌘ + Shift + I 随时呼出实时性能监控，支持单屏拆窗与多屏同显</span>
+          </div>
+          <div class="hud-metrics-card">
+            <div><span class="hud-m-lbl">TRANSPORT</span><span class="hud-m-val" style="color:#34d399;">QUIC IPv6</span></div>
+            <div><span class="hud-m-lbl">RTT / JITTER</span><span class="hud-m-val">4.2 ms</span></div>
+            <div><span class="hud-m-lbl">VIDEO</span><span class="hud-m-val">120 fps · 14.8 Mbps</span></div>
+            <div><span class="hud-m-lbl">CODEC / AUDIO</span><span class="hud-m-val">HEVC 4:4:4 · FEC</span></div>
+          </div>
+        </div>`,
+        tools: `<div class="tools-stage">
+          <div class="tool-win">
+            <div class="tool-win-bar"><span>双栏文件管理器 · 书房 Mac mini</span><span class="badge badge-online">512 MB 断点续传</span></div>
+            <div class="file-row"><span>📁 ~/Projects/XDesk</span><span style="color:var(--muted-fg);">目录</span></div>
+            <div class="file-row"><span>📦 project-backup.tar.gz</span><span style="color:var(--muted-fg);">148.4 MB</span></div>
+            <div class="file-row"><span>📄 docker-compose.yml</span><span style="color:var(--muted-fg);">1.1 KB</span></div>
+            <div class="file-row"><span>⚡ 传输队列：SHA-256 校验通过</span><span style="color:var(--online-text);">100%</span></div>
+          </div>
+          <div class="tool-win" style="background:#09090b;color:#e4e4e7;border-color:#27272a;">
+            <div class="tool-win-bar" style="background:#18181b;border-color:#27272a;color:#e4e4e7;"><span>远程终端 · zsh (Tab 1 / Tab 2)</span><span style="font-family:var(--font-mono);font-size:11px;color:#34d399;">PTY 已连接</span></div>
+            <pre style="font-size:12px;color:#d4d4d8;padding:14px;">$ docker compose ps\nNAME           STATUS      PORTS\nxdesk-server   Up 14 days  0.0.0.0:8080->8080/tcp\n\n$ curl -s localhost:8080/api/health\n{"status":"ok","version":"0.6.2"}</pre>
+          </div>
+        </div>`,
+        arch: `<div class="flow-stage">
+          <div class="flow-row">
+            <div class="flow-node"><span class="badge" style="width:fit-content;">Controller</span><strong>桌面原生 / Web / Android</strong><p style="font-size:12.5px;color:var(--muted-fg);">硬件解码（VideoToolbox / D3D11 / VAAPI / MediaCodec / WebGL2）+ 纯二进制输入</p></div>
+            <div class="flow-arrow">⇄</div>
+            <div class="flow-node" style="border-color:var(--online-border);"><span class="badge badge-online" style="width:fit-content;">3-Tier Auto Routing</span><strong>① QUIC 直连 → ② WebRTC P2P/TURN → ③ WS Relay</strong><p style="font-size:12.5px;color:var(--muted-fg);">300ms 并发 STUN · Fake-IP 过滤 · 2:1 XOR-FEC 音频 · 后台探测不打断当前中转</p></div>
+            <div class="flow-arrow">⇄</div>
+            <div class="flow-node"><span class="badge" style="width:fit-content;">Host Agent</span><strong>macOS / Windows / Linux</strong><p style="font-size:12.5px;color:var(--muted-fg);">零拷贝 GPU 采集硬编 · 单环 ABR · 虚拟副屏 · 独立 PTY 终端与文件通道</p></div>
+          </div>
+          <div class="callout" style="font-size:12.5px;"><strong>单中心自托管控制面（<code>xdesk-server</code>）</strong>：仅负责账号鉴权、30s 一次性 WS 票据、信令交换、RFC 8489 动态 TURN 凭据、设备状态与审计日志。直连或 P2P 成功后媒体流不经服务端转发。</div>
+        </div>`
+      },
+      en: {
+        hud: `<div class="hud-stage">
+          <div class="hud-top-bar">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="hud-chip" style="border-color:rgba(16,185,129,0.4);color:#34d399;"><span class="dot"></span>Studio Mac mini</span>
+              <span class="hud-chip">★ Primary 2560×1440</span>
+              <span class="hud-chip">V Virtual Display</span>
+              <span class="hud-chip">+ Add Display</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="hud-chip">H.265 4:4:4</span><span class="hud-chip">Smart Mouse</span><span class="hud-chip">View-Only ⌃⌥V</span><span class="hud-chip">Blackout</span>
+            </div>
+          </div>
+          <div style="text-align:center;color:#71717a;font-size:13px;padding:18px 0;">
+            <div style="font-size:15px;color:#e4e4e7;font-weight:600;margin-bottom:6px;">Consistent dark frosted-glass overlay during full-screen streaming</div>
+            <span>Auto-collapses out of the way; press Ctrl/⌘ + Shift + I anytime for live telemetry, detached windows, and multi-monitor tabs</span>
+          </div>
+          <div class="hud-metrics-card">
+            <div><span class="hud-m-lbl">TRANSPORT</span><span class="hud-m-val" style="color:#34d399;">QUIC IPv6</span></div>
+            <div><span class="hud-m-lbl">RTT / JITTER</span><span class="hud-m-val">4.2 ms</span></div>
+            <div><span class="hud-m-lbl">VIDEO</span><span class="hud-m-val">120 fps · 14.8 Mbps</span></div>
+            <div><span class="hud-m-lbl">CODEC / AUDIO</span><span class="hud-m-val">HEVC 4:4:4 · FEC</span></div>
+          </div>
+        </div>`,
+        tools: `<div class="tools-stage">
+          <div class="tool-win">
+            <div class="tool-win-bar"><span>Dual-Pane File Manager · Studio Mac mini</span><span class="badge badge-online">512 MB Resumable</span></div>
+            <div class="file-row"><span>📁 ~/Projects/XDesk</span><span style="color:var(--muted-fg);">Folder</span></div>
+            <div class="file-row"><span>📦 project-backup.tar.gz</span><span style="color:var(--muted-fg);">148.4 MB</span></div>
+            <div class="file-row"><span>📄 docker-compose.yml</span><span style="color:var(--muted-fg);">1.1 KB</span></div>
+            <div class="file-row"><span>⚡ Queue: SHA-256 verified</span><span style="color:var(--online-text);">100%</span></div>
+          </div>
+          <div class="tool-win" style="background:#09090b;color:#e4e4e7;border-color:#27272a;">
+            <div class="tool-win-bar" style="background:#18181b;border-color:#27272a;color:#e4e4e7;"><span>Remote Terminal · zsh (Tab 1 / Tab 2)</span><span style="font-family:var(--font-mono);font-size:11px;color:#34d399;">PTY Connected</span></div>
+            <pre style="font-size:12px;color:#d4d4d8;padding:14px;">$ docker compose ps\nNAME           STATUS      PORTS\nxdesk-server   Up 14 days  0.0.0.0:8080->8080/tcp\n\n$ curl -s localhost:8080/api/health\n{"status":"ok","version":"0.6.2"}</pre>
+          </div>
+        </div>`,
+        arch: `<div class="flow-stage">
+          <div class="flow-row">
+            <div class="flow-node"><span class="badge" style="width:fit-content;">Controller</span><strong>Desktop Native / Web / Android</strong><p style="font-size:12.5px;color:var(--muted-fg);">Hardware decode (VideoToolbox / D3D11 / VAAPI / MediaCodec / WebGL2) + pure binary input</p></div>
+            <div class="flow-arrow">⇄</div>
+            <div class="flow-node" style="border-color:var(--online-border);"><span class="badge badge-online" style="width:fit-content;">3-Tier Auto Routing</span><strong>① QUIC Direct → ② WebRTC P2P/TURN → ③ WS Relay</strong><p style="font-size:12.5px;color:var(--muted-fg);">300ms parallel STUN · Fake-IP filter · 2:1 XOR-FEC audio · seamless background probing</p></div>
+            <div class="flow-arrow">⇄</div>
+            <div class="flow-node"><span class="badge" style="width:fit-content;">Host Agent</span><strong>macOS / Windows / Linux</strong><p style="font-size:12.5px;color:var(--muted-fg);">Zero-copy GPU capture/encode · single-loop ABR · virtual displays · headless PTY & files</p></div>
+          </div>
+          <div class="callout" style="font-size:12.5px;"><strong>Self-Hosted Control Plane (<code>xdesk-server</code>)</strong>: Handles auth, 30s one-time WS tickets, signaling, RFC 8489 TURN credentials, device state, and audit logs. Direct LAN/P2P media bypasses the server.</div>
+        </div>`
+      }
+    };
+
+    const MATRIX = {
+      zh: {
+        head: ["功能", "Web / 桌面 WebView", "Windows 原生", "macOS 原生", "Linux 原生", "Android"],
+        rows: [
+          ["连接桌面", "设备卡片", "设备墙 → 连接", "设备墙 → 连接", "设备墙 → 连接", "设备卡片"],
+          ["快速查找设备", "Ctrl / ⌘ + K", "设备墙 Ctrl + K", "设备墙 ⌘ + K", "设备墙 Ctrl + K", "设备页搜索"],
+          ["独立文件管理", "设备卡片「文件」", "操作 → 独立文件管理", "操作 → 独立文件管理", "Ctrl + Alt + 4", "可用 Web"],
+          ["独立远程终端", "设备卡片「终端」", "操作 → 远程终端", "操作 → 远程终端", "Ctrl + Alt + 5", "可用 Web"],
+          ["串流文件传输", "更多 → 传文件 / 文件管理", "顶栏「文件」双栏窗口", "顶栏「文件」双栏窗口", "拖入文件 / 独立文件窗", "可用 Web"],
+          ["传输队列与限速", "串流页 / 独立文件页右下角", "独立文件管理", "独立文件管理", "独立文件管理", "可用 Web"],
+          ["多屏同显", "设备卡片 → 多屏同显", "操作 → 多屏与启动器", "操作 → 多屏与启动器", "Ctrl + Alt + 6", "单屏切换，同显可用 Web"],
+          ["无线副屏", "设备卡片 → 无线副屏", "操作 → 多屏与启动器", "操作 → 多屏与启动器", "Ctrl + Alt + 6", "串流工具栏 → 无线副屏"],
+          ["应用与游戏", "设备卡片 → 应用与游戏", "操作 → 多屏与启动器", "操作 → 多屏与启动器", "Ctrl + Alt + 6", "设备卡片 → 应用与游戏"],
+          ["触控虚拟按键", "触屏工具栏或三指轻点", "触屏可用 Web", "触屏可用 Web", "触屏可用 Web", "工具栏 → 虚拟按键（可编辑）"],
+          ["性能监控", "Ctrl / ⌘ + Shift + I 或 O", "Ctrl + Shift + I", "⌘ + Shift + I", "Ctrl + Shift + I", "串流工具栏 → 监控"],
+          ["仅观看模式", "卡片下拉 / Ctrl+Alt+V", "设备墙下拉 / Ctrl+Alt+V", "设备墙下拉 / ⌃⌥V", "工具栏按钮", "卡片下拉 / 工具栏切换"],
+          ["审计日志", "按设备筛选 / 展开详情", "桌面客户端审计页", "桌面客户端审计页", "桌面客户端审计页", "审计页 / 导出 CSV"],
+        ]
+      },
+      en: {
+        head: ["Feature", "Web / Desktop WebView", "Windows Native", "macOS Native", "Linux Native", "Android"],
+        rows: [
+          ["Connect Desktop", "Device card", "Device wall → Connect", "Device wall → Connect", "Device wall → Connect", "Device card"],
+          ["Quick Search", "Ctrl / ⌘ + K", "Ctrl + K", "⌘ + K", "Ctrl + K", "Devices search bar"],
+          ["Headless File Manager", "Card → Files", "Tools → File Manager", "Tools → File Manager", "Ctrl + Alt + 4", "Via Web"],
+          ["Headless Terminal", "Card → Terminal", "Tools → Terminal", "Tools → Terminal", "Ctrl + Alt + 5", "Via Web"],
+          ["In-Stream Transfers", "More → Files", "Top bar → Files", "Top bar → Files", "Drag-drop / File window", "Via Web"],
+          ["Queue & Rate Limit", "Bottom-right tray", "File Manager", "File Manager", "File Manager", "Via Web"],
+          ["Multi-Monitor View", "Card → Displays", "Tools → Displays & Apps", "Tools → Displays & Apps", "Ctrl + Alt + 6", "Single switch / Web side-by-side"],
+          ["Wireless Display", "Card → Wireless Display", "Tools → Displays & Apps", "Tools → Displays & Apps", "Ctrl + Alt + 6", "Stream toolbar → Wireless Display"],
+          ["Apps & Games", "Card → Apps & Games", "Tools → Displays & Apps", "Tools → Displays & Apps", "Ctrl + Alt + 6", "Card → Apps & Games"],
+          ["Virtual Touch Keys", "Touch bar / 3-finger tap", "Via Web on touch", "Via Web on touch", "Via Web on touch", "Toolbar → Editable keys"],
+          ["Metrics HUD", "Ctrl / ⌘ + Shift + I / O", "Ctrl + Shift + I", "⌘ + Shift + I", "Ctrl + Shift + I", "Stream toolbar → Metrics"],
+          ["View-Only Mode", "Card menu / Ctrl+Alt+V", "Card menu / Ctrl+Alt+V", "Card menu / ⌃⌥V", "Toolbar toggle", "Card menu / Toolbar"],
+          ["Audit Logs", "Filter by device / details", "Desktop Audit tab", "Desktop Audit tab", "Desktop Audit tab", "Audit tab / CSV export"],
+        ]
+      }
+    };
+
+    const SECURITY_CARDS = {
+      zh: [
+        ["一次性票据与动态凭据", "WebSocket 建连使用 30 秒一次性 <code>ws-ticket</code>，内置 TURN 签发 12 小时 RFC 8489 HMAC-SHA1 临时凭据，不暴露长效明文密钥。"],
+        ["细粒度被控授权", "每台主机可独立开关远控、终端、文件传输与隐私黑屏；连接前可选「仅观看模式」，切入仅观看时自动释放已按下的键鼠与手柄。"],
+        ["双渠道可验证自更新", "支持账号默认渠道与单设备锁定，全端统一从 GitHub Pages 读取静态清单，安装前后二次联网核对官方 GitHub Release 与 SHA-256 摘要。"],
+        ["全链路审计与 SSRF 防护", "登录、连接、文件、电源与渠道变更全量落盘审计日志（Android 支持 CSV 导出）；公网可开启 <code>XDESK_TURN_DENY_PRIVATE</code> 隔离内网探测。"]
+      ],
+      en: [
+        ["One-Time Tickets & Dynamic TURN", "WebSockets authenticate with 30s single-use <code>ws-ticket</code> tokens; built-in TURN issues 12h RFC 8489 HMAC-SHA1 credentials."],
+        ["Granular Host Permissions", "Toggle remote control, terminal, file transfers, and privacy blackout per device; view-only mode releases held keys and gamepads automatically."],
+        ["Verified Dual-Channel Updates", "Account defaults with per-device overrides and locks. All clients read static GitHub Pages catalogs and double-check SHA-256 before install."],
+        ["Full Audit & SSRF Protection", "Logins, sessions, transfers, power actions, and channel updates are audited (with CSV export on Android). Set <code>XDESK_TURN_DENY_PRIVATE</code> on public hosts."]
+      ]
+    };
+
+    const PORTS_TABLE = {
+      zh: {
+        head: ["端口", "协议", "用途"],
+        rows: [
+          ["<code>8080</code>", "TCP", "Web 控制端、REST API 与 WebSocket 信令/中转"],
+          ["<code>8080</code>", "UDP", "内置 TURN / STUN 监听端口"],
+          ["<code>49152-49252</code>", "UDP", "TURN 媒体中继端口段（公网 NAT 穿透必备）"]
+        ]
+      },
+      en: {
+        head: ["Port", "Protocol", "Purpose"],
+        rows: [
+          ["<code>8080</code>", "TCP", "Web UI, REST API, and WebSocket signaling/relay"],
+          ["<code>8080</code>", "UDP", "Built-in TURN / STUN listener"],
+          ["<code>49152-49252</code>", "UDP", "TURN media relay UDP range (for public NAT traversal)"]
+        ]
+      }
+    };
+
+    const DEPLOY_SNIPPETS = {
+      compose: {
+        title: "docker-compose.yml",
+        code: `services:
+  xdesk-server:
+    image: ghcr.io/zero-kit/xdesk-server:latest
+    container_name: xdesk-server
+    restart: unless-stopped
+    ports:
+      - "8080:8080/tcp"
+      - "8080:8080/udp"
+      - "49152-49252:49152-49252/udp"
+    environment:
+      - XDESK_ADDR=:8080
+      - XDESK_DB_PATH=/app/data/xdesk.db
+      - XDESK_PUBLIC_HOST=desk.example.com
+      - XDESK_TURN_DENY_PRIVATE=1
+    volumes:
+      - ./data:/app/data`
+      },
+      run: {
+        title: "shell — docker run",
+        code: `docker run -d \\
+  --name xdesk-server \\
+  --restart unless-stopped \\
+  -p 8080:8080/tcp \\
+  -p 8080:8080/udp \\
+  -p 49152-49252:49152-49252/udp \\
+  -e XDESK_PUBLIC_HOST=desk.example.com \\
+  -e XDESK_TURN_DENY_PRIVATE=1 \\
+  -v "$(pwd)/data:/app/data" \\
+  ghcr.io/zero-kit/xdesk-server:latest`
+      },
+      bin: {
+        title: "shell — Linux Binary",
+        code: `chmod +x xdesk-server-linux-amd64
+XDESK_ADDR=:8080 \\
+XDESK_DB_PATH=./data/xdesk.db \\
+XDESK_PUBLIC_HOST=desk.example.com \\
+./xdesk-server-linux-amd64`
+      }
+    };
+
+    const FAQS = {
+      zh: [
+        ["XDesk 和 RustDesk / Parsec / Moonlight 的定位有什么区别？", "XDesk 主打「个人/小团队单容器自托管 + 只登账号直连全部设备」：无需记忆设备码和密码，一个 Go 二进制打包了 WebUI、信令、SQLite 与内置 TURN；同时提供不启动视频流就能用的独立双栏文件管理器与多标签远程终端，并兼顾 4:4:4 办公文字与 FPS 智能鼠标。"],
+        ["没有公网 IP 或在公司严格防火墙下能连吗？", "可以。XDesk 按 QUIC 直连 → WebRTC P2P → 内置 TURN → WebSocket 单 TCP 端口中转自动回退。只要你能访问自建服务端的 HTTPS/HTTP 8080 端口，即使所有 UDP 被封也能通过 WebSocket 中转稳定连接。"],
+        ["macOS 更新客户端后需要重新勾「屏幕录制」权限吗？", "使用固定证书（例如本地固定签名证书 XDesk Local Sign）签名打包即可在覆盖升级后保持 macOS TCC 屏幕录制与辅助功能权限不失效。"],
+        ["Windows 锁屏界面或弹出 UAC 权限框时能远程点吗？", "可以。在被控 Windows 客户端的「本机被控设置」中启用「Windows 系统服务模式」，即可在锁屏与 UAC 安全桌面下正常采集画面并注入键鼠。"],
+        ["无显示器的主机（Mac mini / 无头 Windows）怎么用？", "macOS 原生支持按需创建虚拟显示器；Windows 安装 VirtualDrivers VDD 驱动后即可在无物理屏时自动创建虚拟屏，或随时给现有主屏添加一块无线副屏。"],
+        ["官方会收集我的任何设备或连接数据吗？", "不会。服务端完全自托管在你自己的 VPS / NAS 上，SQLite 数据库仅保存在本地挂载卷中；客户端更新仅向静态 GitHub Pages 清单拉取版本号元数据。"]
+      ],
+      en: [
+        ["How does XDesk differ from RustDesk, Parsec, or Moonlight?", "XDesk is built for single-container self-hosting with account-based discovery: sign in once to reach all your machines without memorizing device IDs. One Go binary bundles WebUI, signaling, SQLite, and TURN, while adding headless dual-pane file management, multi-tab terminal, 4:4:4 crisp text, and FPS smart mouse."],
+        ["Does it work behind strict corporate firewalls without UDP?", "Yes. XDesk automatically falls back through QUIC → WebRTC P2P → built-in TURN → single-port WebSocket relay over TCP/HTTPS."],
+        ["Do macOS Screen Recording permissions persist across updates?", "Yes—signing local/personal macOS builds with a fixed certificate preserves macOS TCC Screen Recording and Accessibility grants across upgrades."],
+        ["Can I interact with Windows UAC prompts and the lock screen?", "Yes. Enable Windows Service Mode in Host Settings to capture and control secure desktops and lock screens."],
+        ["What about headless hosts without a physical monitor?", "macOS creates native virtual displays on demand; Windows supports VirtualDrivers VDD for both headless fallback and wireless secondary displays."],
+        ["Does XDesk collect telemetry or route traffic through third-party servers?", "No. Everything runs on your own server and SQLite volume. Update checks only fetch static JSON catalogs from GitHub Pages."]
+      ]
+    };
+
+    const PLATFORM_TIPS = {
+      zh: {
+        Windows: "推荐普通用户下载 -setup.exe（NSIS 覆盖安装）；企业批量静默部署可选 .msi。",
+        macOS: "Apple Silicon（M1–M4）请下载 arm64.dmg；首次作为被控端需授权屏幕录制与辅助功能。",
+        Linux: "Ubuntu / Debian 优先使用 .deb；其他发行版可选免安装 .AppImage。",
+        Android: "原生 Compose + MediaCodec 硬解，支持应用内 SHA-256 校验与覆盖升级。",
+        Server: "单个静态编译 Go 二进制，内置 WebUI、SQLite 与 TURN 中继，可直接配合 systemd 运行。"
+      },
+      en: {
+        Windows: "Recommended: -setup.exe (NSIS) for personal use, or .msi for silent enterprise deployment.",
+        macOS: "Download arm64.dmg for Apple Silicon (M1–M4). Grant Screen Recording & Accessibility when hosting.",
+        Linux: "Use .deb on Ubuntu/Debian or the portable .AppImage on other distributions.",
+        Android: "Native Compose + MediaCodec APK with built-in SHA-256 verification for in-app updates.",
+        Server: "Single static Go binary with embedded WebUI, SQLite, and TURN relay—ready for systemd."
+      }
+    };
+
+    const DOCS_NAV = {
+      zh: [
+        { group: "入门与部署", items: [["deploy", "快速部署（Docker & 端口）"], ["binary", "单二进制与 systemd"], ["proxy", "HTTPS 反代（Nginx / Caddy）"]] },
+        { group: "客户端与硬件", items: [["install", "各端安装与系统权限"], ["vdd", "虚拟显示器与无线副屏"], ["shortcuts", "画质、输入与快捷键"]] },
+        { group: "运维与安全", items: [["ops", "更新渠道、备份与排障"]] }
+      ],
+      en: [
+        { group: "Getting Started", items: [["deploy", "Quick Deploy (Docker & Ports)"], ["binary", "Single Binary & systemd"], ["proxy", "HTTPS Reverse Proxy"]] },
+        { group: "Clients & Hardware", items: [["install", "Client Setup & Permissions"], ["vdd", "Virtual & Wireless Displays"], ["shortcuts", "Quality, Input & Shortcuts"]] },
+        { group: "Operations", items: [["ops", "Channels, Backup & Troubleshooting"]] }
+      ]
+    };
+
+    const DOCS = {
+      zh: {
+        deploy: `<h2>快速部署（Docker & 端口清单）</h2>
+          <p>XDesk 服务端采用单二进制架构，内置 Web 前端、信令中心、SQLite 数据库与 TURN/STUN 中继服务。推荐使用 Docker Compose 启动：</p>
+          <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy" onclick="copyText(DEPLOY_SNIPPETS.compose.code)">复制</button></div><pre>${DEPLOY_SNIPPETS.compose.code}</pre></div>
+          <h3>常用环境变量</h3>
+          <div class="table-wrap"><table><thead><tr><th>变量</th><th>默认值</th><th>说明</th></tr></thead><tbody>
+            <tr><td><code>XDESK_ADDR</code></td><td><code>:8080</code></td><td>HTTP / WebSocket / TURN 监听地址</td></tr>
+            <tr><td><code>XDESK_DB_PATH</code></td><td><code>/app/data/xdesk.db</code></td><td>SQLite 数据库路径（自动开启 WAL 模式）</td></tr>
+            <tr><td><code>XDESK_PUBLIC_HOST</code></td><td>空</td><td>公网域名（支持 DDNS）或公网 IP，供内置 TURN 自动解析 Relay IP</td></tr>
+            <tr><td><code>XDESK_TURN_PUBLIC_PORT</code></td><td>同 HTTP 端口</td><td>当外部 UDP 映射端口与反代 HTTPS 端口不同步时显式指定</td></tr>
+            <tr><td><code>XDESK_TURN_MIN_PORT / MAX_PORT</code></td><td><code>49152 / 49252</code></td><td>TURN 媒体中继 UDP 端口段</td></tr>
+            <tr><td><code>XDESK_TURN_DENY_PRIVATE</code></td><td><code>0</code></td><td>设为 <code>1</code> 禁止 TURN 中继指向内网私有网段（公网防 SSRF）</td></tr>
+          </tbody></table></div>
+          <div class="callout">首次打开 <code>http://&lt;你的服务器&gt;:8080</code> 时，第一个注册的账号将自动成为管理员，随后可在「账号与安全」中关闭公开注册。</div>`,
+        binary: `<h2>单二进制与 systemd 裸机部署</h2>
+          <p>如果你不希望安装 Docker，可直接从下载中心获取对应架构的 <code>xdesk-server-linux-amd64</code> 或 <code>arm64</code> 二进制文件。</p>
+          <h3>systemd 服务示例</h3>
+          <div class="code-card"><div class="code-head"><span>/etc/systemd/system/xdesk-server.service</span><button class="code-copy" onclick="copyText(document.getElementById('doc-systemd').textContent)">复制</button></div><pre id="doc-systemd">[Unit]
+Description=XDesk Self-Hosted Remote Desktop Server
+After=network-online.target
+
+[Service]
+Type=simple
+User=xdesk
+WorkingDirectory=/opt/xdesk
+Environment=XDESK_ADDR=:8080
+Environment=XDESK_DB_PATH=/opt/xdesk/data/xdesk.db
+Environment=XDESK_PUBLIC_HOST=desk.example.com
+Environment=XDESK_TURN_DENY_PRIVATE=1
+ExecStart=/opt/xdesk/xdesk-server
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target</pre></div>
+          <p>启用并查看状态：<code>sudo systemctl enable --now xdesk-server && curl localhost:8080/api/health</code>。</p>`,
+        proxy: `<h2>HTTPS 反向代理（Nginx / Caddy）</h2>
+          <p>公网访问强烈建议套一层 HTTPS 反代以开启剪贴板 API、WebCodecs 硬解和加密信令。注意必须放行 WebSocket <code>Upgrade</code> 头部。</p>
+          <h3>Caddy 示例（自动申请 TLS 证书）</h3>
+          <div class="code-card"><div class="code-head"><span>Caddyfile</span><button class="code-copy" onclick="copyText('desk.example.com {\\n  reverse_proxy 127.0.0.1:8080\\n}')">复制</button></div><pre>desk.example.com {
+  reverse_proxy 127.0.0.1:8080
+}</pre></div>
+          <h3>Nginx 示例</h3>
+          <div class="code-card"><div class="code-head"><span>nginx.conf</span><button class="code-copy" onclick="copyText(document.getElementById('doc-nginx').textContent)">复制</button></div><pre id="doc-nginx">location / {
+  proxy_pass http://127.0.0.1:8080;
+  proxy_http_version 1.1;
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection "upgrade";
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_read_timeout 3600s;
+}</pre></div>
+          <div class="callout">如果 HTTPS 反代监听 443，而容器 UDP TURN 仍映射在 8080，请务必配置 <code>XDESK_TURN_PUBLIC_PORT=8080</code>。</div>`,
+        install: `<h2>各端安装与系统权限</h2>
+          <h3>macOS</h3><ul><li>作为被控端时，前往「系统设置 → 隐私与安全性」依次开启<strong>屏幕录制</strong>与<strong>辅助功能</strong>。</li><li>macOS 14.2+ 原生支持 <strong>Process Tap</strong> 系统音频采集，无需安装第三方虚拟声卡。</li></ul>
+          <h3>Windows</h3><ul><li>需要操作 UAC 弹窗或锁屏登录界面时，请在「本机被控设置」中开启 <strong>Windows 系统服务模式</strong>。</li><li>内置 AMD AMF / NVIDIA NVENC / Intel QSV 硬编自动探测与零拷贝管线。</li></ul>
+          <h3>Linux & Android</h3><ul><li>Linux 支持 X11 与 Wayland（PipeWire + <code>restore_token</code> 持久化授权）。</li><li>Android 首次应用内安装更新需授予「安装未知应用」权限，下载前自动校验 SHA-256。</li></ul>`,
+        vdd: `<h2>虚拟显示器与无线副屏</h2>
+          <p>XDesk 支持无物理屏主机兜底，以及在主屏旁按需增加无线副屏（将平板、手机或另一台电脑作为扩展屏）。</p>
+          <h3>macOS</h3><ul><li>无需第三方驱动，内置原生虚拟显示器创建与物理屏热插拔平滑迁移。</li></ul>
+          <h3>Windows</h3><ul><li>安装 <code>VirtualDrivers VDD</code> 驱动并启用系统服务模式，即可在串流顶栏实时创建/切换多块虚拟屏（支持预设分辨率与 60/120Hz）。</li></ul>`,
+        shortcuts: `<h2>画质、输入与快捷键速查</h2>
+          <div class="table-wrap"><table><thead><tr><th>操作</th><th>Windows / Linux / Web</th><th>macOS</th></tr></thead><tbody>
+            <tr><td>快速搜索设备（命令面板）</td><td><kbd>Ctrl</kbd> + <kbd>K</kbd></td><td><kbd>⌘</kbd> + <kbd>K</kbd></td></tr>
+            <tr><td>呼出 / 关闭性能监控浮层</td><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>I</kbd></td><td><kbd>⌘</kbd> + <kbd>Shift</kbd> + <kbd>I</kbd></td></tr>
+            <tr><td>切换仅观看模式</td><td><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>V</kbd></td><td><kbd>⌃</kbd> + <kbd>⌥</kbd> + <kbd>V</kbd></td></tr>
+            <tr><td>快速切换显示器</td><td><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd></td><td><kbd>⌃</kbd> + <kbd>⌥</kbd> + <kbd>D</kbd></td></tr>
+          </tbody></table></div>
+          <ul><li><strong>办公文字</strong>：开启 <code>4:4:4</code> 色度采样 + 真光标模式 + 跨平台 Cmd/Ctrl 互换。</li><li><strong>远程游戏</strong>：开启 FPS 智能鼠标与 H.265 / AV1 硬编，原生支持蓝牙/有线手柄双马达震动。</li></ul>`,
+        ops: `<h2>更新渠道管理、WAL 备份与排障</h2>
+          <h3>双渠道更新管理（Stable / Preview）</h3>
+          <ul><li>在「账号与安全」设置账号默认渠道；在设备卡片 <code>⋯ → 更新渠道</code> 可单设备覆盖或锁定，切回稳定版不降级。</li></ul>
+          <h3>SQLite WAL 安全在线备份</h3>
+          <div class="code-card"><div class="code-head"><span>shell</span><button class="code-copy" onclick="copyText('sqlite3 data/xdesk.db \".backup data/xdesk-backup.db\"')">复制</button></div><pre>sqlite3 data/xdesk.db ".backup data/xdesk-backup.db"</pre></div>
+          <h3>常见问题排查</h3>
+          <div class="table-wrap"><table><thead><tr><th>现象</th><th>处理建议</th></tr></thead><tbody>
+            <tr><td>外网一直走 WS 中转、无法 P2P</td><td>检查防火墙是否放行 <code>8080/udp</code> 与 <code>49152-49252/udp</code>，并确认设置了 <code>XDESK_PUBLIC_HOST</code>。</td></tr>
+            <tr><td>Web 端没有远端声音</td><td>浏览器自动播放策略会先静音，点击一次串流画面即可自动解除静音。</td></tr>
+            <tr><td>macOS 连接后只能看不能点</td><td>在被控端「系统设置 → 隐私与安全性 → 辅助功能」重新勾选 XDesk。</td></tr>
+          </tbody></table></div>`
+      },
+      en: {
+        deploy: `<h2>Quick Deploy (Docker & Ports)</h2>
+          <p>XDesk Server ships as a single Go binary bundling the Web UI, signaling hub, SQLite store, and built-in TURN/STUN relay. Launch with Docker Compose:</p>
+          <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy" onclick="copyText(DEPLOY_SNIPPETS.compose.code)">Copy</button></div><pre>${DEPLOY_SNIPPETS.compose.code}</pre></div>
+          <h3>Environment Variables</h3>
+          <div class="table-wrap"><table><thead><tr><th>Variable</th><th>Default</th><th>Description</th></tr></thead><tbody>
+            <tr><td><code>XDESK_ADDR</code></td><td><code>:8080</code></td><td>HTTP / WebSocket / TURN bind address</td></tr>
+            <tr><td><code>XDESK_DB_PATH</code></td><td><code>/app/data/xdesk.db</code></td><td>SQLite path (WAL mode enabled automatically)</td></tr>
+            <tr><td><code>XDESK_PUBLIC_HOST</code></td><td>empty</td><td>Public domain (DDNS supported) or IP for TURN relay resolution</td></tr>
+            <tr><td><code>XDESK_TURN_PUBLIC_PORT</code></td><td>same as HTTP</td><td>Set when external UDP port differs from HTTPS reverse proxy port</td></tr>
+            <tr><td><code>XDESK_TURN_MIN_PORT / MAX_PORT</code></td><td><code>49152 / 49252</code></td><td>TURN UDP media relay port range</td></tr>
+            <tr><td><code>XDESK_TURN_DENY_PRIVATE</code></td><td><code>0</code></td><td>Set to <code>1</code> on public servers to block SSRF relays to private LANs</td></tr>
+          </tbody></table></div>
+          <div class="callout">The first user to register becomes the admin. You can then disable public registration in Account & Security.</div>`,
+        binary: `<h2>Single Binary & systemd</h2>
+          <p>Prefer bare-metal Linux? Download <code>xdesk-server-linux-amd64</code> or <code>arm64</code> from Downloads and run it as a systemd service.</p>
+          <div class="code-card"><div class="code-head"><span>/etc/systemd/system/xdesk-server.service</span><button class="code-copy" onclick="copyText(document.getElementById('doc-systemd-en').textContent)">Copy</button></div><pre id="doc-systemd-en">[Unit]
+Description=XDesk Self-Hosted Remote Desktop Server
+After=network-online.target
+
+[Service]
+Type=simple
+User=xdesk
+WorkingDirectory=/opt/xdesk
+Environment=XDESK_ADDR=:8080
+Environment=XDESK_DB_PATH=/opt/xdesk/data/xdesk.db
+Environment=XDESK_PUBLIC_HOST=desk.example.com
+Environment=XDESK_TURN_DENY_PRIVATE=1
+ExecStart=/opt/xdesk/xdesk-server
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target</pre></div>
+          <p>Start and verify: <code>sudo systemctl enable --now xdesk-server && curl localhost:8080/api/health</code>.</p>`,
+        proxy: `<h2>HTTPS Reverse Proxy (Nginx / Caddy)</h2>
+          <p>Use HTTPS on public deployments to enable WebCodecs, Clipboard API, and TLS signaling. Ensure WebSocket <code>Upgrade</code> headers are forwarded.</p>
+          <h3>Caddy (automatic TLS)</h3>
+          <div class="code-card"><div class="code-head"><span>Caddyfile</span><button class="code-copy" onclick="copyText('desk.example.com {\\n  reverse_proxy 127.0.0.1:8080\\n}')">Copy</button></div><pre>desk.example.com {
+  reverse_proxy 127.0.0.1:8080
+}</pre></div>
+          <h3>Nginx</h3>
+          <div class="code-card"><div class="code-head"><span>nginx.conf</span><button class="code-copy" onclick="copyText(document.getElementById('doc-nginx-en').textContent)">Copy</button></div><pre id="doc-nginx-en">location / {
+  proxy_pass http://127.0.0.1:8080;
+  proxy_http_version 1.1;
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection "upgrade";
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_read_timeout 3600s;
+}</pre></div>
+          <div class="callout">If HTTPS runs on 443 while TURN UDP stays on 8080, set <code>XDESK_TURN_PUBLIC_PORT=8080</code>.</div>`,
+        install: `<h2>Client Setup & Permissions</h2>
+          <h3>macOS</h3><ul><li>Grant <strong>Screen Recording</strong> and <strong>Accessibility</strong> in System Settings when hosting.</li><li>macOS 14.2+ captures system audio natively via <strong>Process Tap</strong> with no virtual audio driver.</li></ul>
+          <h3>Windows</h3><ul><li>Enable <strong>Windows Service Mode</strong> in Host Settings to interact with UAC dialogs and lock screens.</li><li>Auto-detects NVIDIA NVENC, AMD AMF, and Intel QSV zero-copy hardware encoders.</li></ul>
+          <h3>Linux & Android</h3><ul><li>Linux supports X11 and Wayland (PipeWire with persistent <code>restore_token</code>).</li><li>Android verifies APK SHA-256 before launching the installer; grant "Install unknown apps" on first update.</li></ul>`,
+        vdd: `<h2>Virtual & Wireless Displays</h2>
+          <p>XDesk supports automatic virtual displays on headless machines as well as on-demand wireless secondary displays for tablets and laptops.</p>
+          <h3>macOS</h3><ul><li>Built-in native virtual display support with seamless session migration when physical monitors reconnect.</li></ul>
+          <h3>Windows</h3><ul><li>Install <code>VirtualDrivers VDD</code> and enable Windows Service Mode to add/switch virtual displays directly from the stream bar.</li></ul>`,
+        shortcuts: `<h2>Quality, Input & Shortcuts</h2>
+          <div class="table-wrap"><table><thead><tr><th>Action</th><th>Windows / Linux / Web</th><th>macOS</th></tr></thead><tbody>
+            <tr><td>Quick device search</td><td><kbd>Ctrl</kbd> + <kbd>K</kbd></td><td><kbd>⌘</kbd> + <kbd>K</kbd></td></tr>
+            <tr><td>Toggle Metrics HUD</td><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>I</kbd></td><td><kbd>⌘</kbd> + <kbd>Shift</kbd> + <kbd>I</kbd></td></tr>
+            <tr><td>Toggle View-Only mode</td><td><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>V</kbd></td><td><kbd>⌃</kbd> + <kbd>⌥</kbd> + <kbd>V</kbd></td></tr>
+            <tr><td>Switch display</td><td><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd></td><td><kbd>⌃</kbd> + <kbd>⌥</kbd> + <kbd>D</kbd></td></tr>
+          </tbody></table></div>
+          <ul><li><strong>Coding & Office</strong>: Enable <code>4:4:4</code> chroma + real cursor + cross-platform Cmd/Ctrl swap.</li><li><strong>Remote Gaming</strong>: Enable FPS Smart Mouse + H.265/AV1 hardware encoding; native gamepad rumble works out of the box.</li></ul>`,
+        ops: `<h2>Update Channels, Backups & Troubleshooting</h2>
+          <h3>Stable & Preview Channels</h3>
+          <ul><li>Set your account default in Account Settings, or override/lock per device from the device menu. Switching back to Stable never downgrades.</li></ul>
+          <h3>Online SQLite WAL Backup</h3>
+          <div class="code-card"><div class="code-head"><span>shell</span><button class="code-copy" onclick="copyText('sqlite3 data/xdesk.db \".backup data/xdesk-backup.db\"')">Copy</button></div><pre>sqlite3 data/xdesk.db ".backup data/xdesk-backup.db"</pre></div>
+          <h3>Troubleshooting</h3>
+          <div class="table-wrap"><table><thead><tr><th>Symptom</th><th>Fix</th></tr></thead><tbody>
+            <tr><td>Stuck on WS relay instead of P2P</td><td>Ensure <code>8080/udp</code> and <code>49152-49252/udp</code> are open and <code>XDESK_PUBLIC_HOST</code> is set.</td></tr>
+            <tr><td>No remote audio in Web client</td><td>Browsers mute autoplay until the first user gesture—click anywhere on the stream to unmute.</td></tr>
+            <tr><td>Can view macOS host but cannot click</td><td>Re-enable XDesk under System Settings → Privacy & Security → Accessibility.</td></tr>
+          </tbody></table></div>`
+      }
+    };
+
+    let state = {
+      lang: localStorage.getItem("xdesk_site_lang") || ((navigator.language || "zh").toLowerCase().startsWith("zh") ? "zh" : "en"),
+      theme: localStorage.getItem("xdesk_site_theme") || "system",
+      page: "home",
+      previewTab: "wall",
+      channel: "stable",
+      osFilter: "all",
+      deployTab: "compose",
+      doc: "deploy",
+      manifests: { stable: null, preview: null },
+    };
+
+    function detectOS() {
+      const ua = navigator.userAgent;
+      if (/Android/i.test(ua)) return "Android";
+      if (/Win/i.test(ua)) return "Windows";
+      if (/Mac/i.test(ua)) return "macOS";
+      if (/Linux/i.test(ua)) return "Linux";
+      return "";
+    }
+
+    function applyTheme() {
+      const dark = state.theme === "dark" || (state.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.classList.toggle("dark", dark);
+      document.querySelectorAll("[data-theme]").forEach(el => el.classList.toggle("active", el.dataset.theme === state.theme));
+    }
+    function setTheme(t) { state.theme = t; localStorage.setItem("xdesk_site_theme", t); applyTheme(); }
+
+    function navigate(page, sub) {
+      state.page = page;
+      if (page === "docs" && sub && DOCS.zh[sub]) state.doc = sub;
+      const hash = page === "docs" ? `#docs/${state.doc}` : `#${page}`;
+      if (location.hash !== hash) history.pushState(null, "", hash);
+      renderRoute();
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
+
+    function syncFromHash() {
+      const raw = (location.hash || "#home").replace(/^#/, "");
+      if (raw.startsWith("docs/")) {
+        const docId = raw.slice(5);
+        state.page = "docs";
+        if (DOCS.zh[docId]) state.doc = docId;
+      } else if (raw === "download" || raw === "docs" || raw === "home") {
+        state.page = raw;
+      } else {
+        state.page = "home";
+      }
+      renderRoute();
+    }
+
+    function renderRoute() {
+      document.querySelectorAll(".page-view").forEach(v => v.classList.toggle("active", v.id === `view-${state.page}`));
+      document.querySelectorAll("[data-nav]").forEach(b => b.classList.toggle("active", b.dataset.nav === state.page));
+      renderDocs();
+    }
+
+    function openRecommendedDownload() {
+      const os = detectOS();
+      state.osFilter = os || "all";
+      document.querySelectorAll("[data-os-filter]").forEach(b => b.classList.toggle("active", b.dataset.osFilter === state.osFilter));
+      renderDownloads();
+      navigate("download");
+    }
+
+    function setLang(l) {
+      state.lang = l;
+      localStorage.setItem("xdesk_site_lang", l);
+      document.documentElement.lang = l === "zh" ? "zh-CN" : "en";
+      document.title = I18N[l].pageTitle;
+      document.querySelectorAll("[data-lang]").forEach(el => el.classList.toggle("active", el.dataset.lang === l));
+      document.querySelectorAll("[data-i18n]").forEach(el => {
+        const key = el.dataset.i18n;
+        if (typeof I18N[l][key] === "string") el.textContent = I18N[l][key];
+      });
+      document.querySelector('[data-theme="light"]').dataset.tip = I18N[l].tipLight;
+      document.querySelector('[data-theme="dark"]').dataset.tip = I18N[l].tipDark;
+      document.querySelector('[data-theme="system"]').dataset.tip = I18N[l].tipSystem;
+      document.getElementById("matrix-filter").placeholder = I18N[l].matrixSearch;
+
+      renderHeroDownloadLabel();
+      renderShowcasePanes();
+      setPreview(state.previewTab);
+      renderMatrix();
+      renderSecurityAndPorts();
+      renderReleaseLinks();
+      renderFaq();
+      renderDownloads();
+      renderDocs();
+    }
+
+    function renderHeroDownloadLabel() {
+      const version = state.manifests.stable?.[0]?.tag_name;
+      const badge = document.getElementById("nav-version");
+      badge.textContent = version || "";
+      badge.style.display = version ? "" : "none";
+      const os = detectOS();
+      const t = I18N[state.lang];
+      document.getElementById("hero-dl-label").textContent = os ? t.dlFor(os, version) : t.dlLatest(version);
+    }
+
+    function renderShowcasePanes() {
+      const p = SHOWCASE_PANES[state.lang];
+      document.getElementById("pane-hud").innerHTML = p.hud;
+      document.getElementById("pane-tools").innerHTML = p.tools;
+      document.getElementById("pane-arch").innerHTML = p.arch;
+    }
+
+    function setPreview(tab) {
+      state.previewTab = tab;
+      const t = I18N[state.lang];
+      const map = { wall: t.capWall, hud: t.capHud, tools: t.capTools, arch: t.capArch };
+      document.getElementById("preview-caption").textContent = map[tab];
+      document.querySelectorAll("[data-preview]").forEach(b => b.classList.toggle("active", b.dataset.preview === tab));
+      document.querySelectorAll(".preview-pane").forEach(p => p.classList.toggle("active", p.id === `pane-${tab}`));
+    }
+
+    function setDeployTab(tab) {
+      state.deployTab = tab;
+      document.querySelectorAll("[data-deploy-tab]").forEach(b => b.classList.toggle("active", b.dataset.deployTab === tab));
+      document.getElementById("deploy-code-title").textContent = DEPLOY_SNIPPETS[tab].title;
+      document.getElementById("deploy-code-body").textContent = DEPLOY_SNIPPETS[tab].code;
+    }
+
+    function renderMatrix() {
+      const m = MATRIX[state.lang];
+      document.getElementById("matrix-head").innerHTML = `<tr>${m.head.map(h => `<th>${h}</th>`).join("")}</tr>`;
+      const q = (document.getElementById("matrix-filter").value || "").trim().toLowerCase();
+      const rows = m.rows.filter(r => !q || r.some(c => c.toLowerCase().includes(q)));
+      document.getElementById("matrix-body").innerHTML = rows.map(r =>
+        `<tr><td><strong>${r[0]}</strong></td>${r.slice(1).map(c => `<td>${c}</td>`).join("")}</tr>`
+      ).join("") || `<tr><td colspan="6" style="text-align:center;color:var(--muted-fg);padding:20px;">${I18N[state.lang].noMatch}</td></tr>`;
+    }
+
+    function renderSecurityAndPorts() {
+      document.getElementById("security-grid").innerHTML = SECURITY_CARDS[state.lang]
+        .map(([title, body]) => `<div class="card"><h3>${title}</h3><p>${body}</p></div>`).join("");
+      const p = PORTS_TABLE[state.lang];
+      document.getElementById("port-head").innerHTML = `<tr>${p.head.map(h => `<th>${h}</th>`).join("")}</tr>`;
+      document.getElementById("port-body").innerHTML = p.rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("");
+    }
+
+    function renderFaq() {
+      const chev = `<svg class="acc-chev" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>`;
+      document.getElementById("faq-list").innerHTML = FAQS[state.lang].map(([q, a], idx) => `
+        <details class="acc-item" ${idx === 0 ? "open" : ""}>
+          <summary><span>${q}</span>${chev}</summary>
+          <div class="acc-body"><p>${a}</p></div>
+        </details>
+      `).join("");
+    }
+
+    function setChannel(ch) {
+      state.channel = ch;
+      document.querySelectorAll("[data-channel]").forEach(b => b.classList.toggle("active", b.dataset.channel === ch));
+      document.getElementById("docker-pull-cmd").textContent = `docker pull ghcr.io/zero-kit/xdesk-server:${ch === "preview" ? "dev" : "latest"}`;
+      renderDownloads();
+    }
+
+    function setOsFilter(os) {
+      state.osFilter = os;
+      document.querySelectorAll("[data-os-filter]").forEach(b => b.classList.toggle("active", b.dataset.osFilter === os));
+      renderDownloads();
+    }
+
+    function renderDocs() {
+      const nav = DOCS_NAV[state.lang];
+      document.getElementById("docs-sidebar").innerHTML = nav.map(sec =>
+        `<div class="docs-nav-group">${sec.group}</div>` +
+        sec.items.map(([id, label]) =>
+          `<button class="docs-nav-btn ${state.doc === id ? "active" : ""}" onclick="navigate('docs','${id}')">${label}</button>`
+        ).join("")
+      ).join("");
+      document.getElementById("doc-content").innerHTML = DOCS[state.lang][state.doc];
+    }
+
+    function fmtSize(bytes) { return bytes ? (bytes / 1048576).toFixed(1) + " MB" : ""; }
+
+    const releasesUrl = "https://github.com/Zero-kit/XDesk/releases";
+
+    function escapeHtml(value) {
+      const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+      return value.replace(/[&<>"']/g, char => entities[char]);
+    }
+
+    function renderReleaseLinks() {
+      const t = I18N[state.lang];
+      const items = ["stable", "preview"].flatMap(channel => {
+        const release = state.manifests[channel]?.[0];
+        return release ? [`
+          <a class="btn btn-secondary" href="${escapeHtml(release.html_url)}" target="_blank" rel="noopener noreferrer">
+            ${channel === "stable" ? t.stableChannel : t.previewChannel} · ${escapeHtml(release.tag_name)} ↗
+          </a>`] : [];
+      });
+      document.getElementById("changelog-list").innerHTML = items.join("");
+    }
+
+    function renderDownloads() {
+      const t = I18N[state.lang];
+      const tips = PLATFORM_TIPS[state.lang];
+      const releases = state.manifests[state.channel];
+      const rel = releases?.[0];
+      const badge = document.getElementById("dl-source-badge");
+      badge.textContent = rel ? t.sourceLive : releases === null ? t.sourceLoading : t.sourceUnavailable;
+      badge.className = rel ? "badge badge-online" : "badge";
+      document.getElementById("dl-ver-label").textContent = rel?.tag_name || "";
+      document.getElementById("dl-date-label").textContent = (rel?.published_at || "").slice(0, 10);
+      document.getElementById("dl-release-link").href = rel?.html_url || releasesUrl;
+
+      const assets = rel?.assets || [];
+      const groups = [
+        { key: "Windows", title: "Windows", desc: "x64 NSIS / MSI Installer", items: assets.filter(a => /\.(exe|msi)$/i.test(a.name) && !/xdesk-(server|host|viewer)/i.test(a.name)) },
+        { key: "macOS", title: "macOS", desc: "Apple Silicon DMG", items: assets.filter(a => /\.dmg$/i.test(a.name)) },
+        { key: "Linux", title: "Linux", desc: "AppImage & Debian Package", items: assets.filter(a => /\.(AppImage|deb)$/i.test(a.name)) },
+        { key: "Android", title: "Android", desc: "Native Compose + MediaCodec APK", items: assets.filter(a => /\.apk$/i.test(a.name)) },
+        { key: "Server", title: "Server Binary", desc: "Standalone xdesk-server (amd64 / arm64)", items: assets.filter(a => /xdesk-server/i.test(a.name)) },
+      ].filter(g => g.items.length > 0 && (state.osFilter === "all" || state.osFilter === g.key));
+
+      document.getElementById("dl-grid").innerHTML = groups.map(g => `
+        <div class="card">
+          <div>
+            <h3>${g.title}</h3>
+            <p style="font-size:12.5px;">${g.desc}</p>
+          </div>
+          <div class="dl-tip">${tips[g.key]}</div>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            ${g.items.map(a => {
+              const sha = /^sha256:([a-f0-9]{64})$/i.exec(a.digest)?.[1];
+              return `
+                <div class="dl-asset">
+                  <div style="min-width:0;">
+                    <div class="dl-asset-name">${escapeHtml(a.name)}</div>
+                    <div class="dl-asset-meta">${fmtSize(a.size)}${sha ? ` · sha256:${sha.slice(0, 12)}…` : ""}</div>
+                  </div>
+                  <div class="dl-actions">
+                    ${sha ? `<button class="btn btn-secondary btn-sm" onclick="copyText('${sha}')">${t.copySha}</button>` : ""}
+                    <a class="btn btn-primary btn-sm" href="${escapeHtml(a.browser_download_url)}" target="_blank" rel="noopener noreferrer">${t.downloadBtn}</a>
+                  </div>
+                </div>`;
+            }).join("")}
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function copyText(text) {
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast(I18N[state.lang].copied));
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text; document.body.appendChild(ta); ta.select();
+        document.execCommand("copy"); ta.remove();
+        showToast(I18N[state.lang].copied);
+      }
+    }
+
+    let toastTimer;
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg; el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 1800);
+    }
+
+    async function loadManifest(channel) {
+      try {
+        const response = await fetch(`./manifest-${channel}.json`, {
+          cache: "no-store",
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!response.ok) return [];
+        const catalog = await response.json();
+        if (catalog.schema !== 1 || !Array.isArray(catalog.releases)) return [];
+        return catalog.releases.filter(release => (
+          typeof release?.tag_name === "string" &&
+          /^v[\w.-]+$/.test(release.tag_name) &&
+          release.prerelease === (channel === "preview") &&
+          release.html_url === `${releasesUrl}/tag/${release.tag_name}` &&
+          typeof release.published_at === "string" &&
+          Array.isArray(release.assets)
+        )).map(release => ({
+          ...release,
+          assets: release.assets.filter(asset => (
+            typeof asset?.name === "string" &&
+            Number.isFinite(asset.size) && asset.size > 0 &&
+            asset.browser_download_url === `${releasesUrl}/download/${release.tag_name}/${encodeURIComponent(asset.name)}`
+          )),
+        })).filter(release => release.assets.length > 0);
+      } catch {
+        return [];
+      }
+    }
+
+    async function loadLiveManifests() {
+      await Promise.all(["stable", "preview"].map(async channel => {
+        state.manifests[channel] = await loadManifest(channel);
+        renderHeroDownloadLabel();
+        renderReleaseLinks();
+        renderDownloads();
+      }));
+    }
+
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (state.theme === "system") applyTheme(); });
+    window.addEventListener("hashchange", syncFromHash);
+
+    applyTheme();
+    setDeployTab("compose");
+    setLang(state.lang);
+    syncFromHash();
+    loadLiveManifests();
+  </script>
+</body>
+</html>

@@ -5,6 +5,7 @@ RUN --mount=type=cache,target=/root/.npm cd web && npm ci
 COPY web/index.html web/tsconfig*.json web/vite.config.ts web/tailwind.config.js web/postcss.config.js ./web/
 COPY web/src ./web/src
 COPY web/public ./web/public
+COPY config/release-history.json ./config/release-history.json
 COPY server/internal/messages/catalog.json ./server/internal/messages/catalog.json
 RUN mkdir -p server/internal/webui/dist && cd web && npm run build
 

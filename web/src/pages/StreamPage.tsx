@@ -149,7 +149,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     displays, activeDisplayId, hiddenDisplays, displayBusy, displayOperationPending,
     resetDisplays, onDisplayEvent, requestExtension, selectDisplay, changeDisplayMode, removeDisplay,
     resumeDisplay, stopViewing, returnDisplay, handleOpenDisplayWindow, onDisplayDrop,
-  } = useStreamDisplays({ connState, mode, device, options, sendCtrl, sendInitialExtension: requiresViewOnly ? undefined : sendControl, showToast, onDisconnect });
+  } = useStreamDisplays({ connState, mode, device, options, viewOnly, sendCtrl, sendInitialExtension: requiresViewOnly ? undefined : sendControl, showToast, onDisconnect });
   const [hostPipeline, setHostPipeline] = useState("");
   const [rates, setRates] = useState<{ capture?: number; send?: number; audioFailed?: boolean }>({});
   const [stats, setStats] = useState<StreamStats>({
@@ -227,7 +227,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         bitrate_kbps: getTargetBitrateKbps(quality, isRelay),
         audio_enabled: audioEnabled.current,
         abr_enabled: prefs.abrEnabled,
-        remote_cursor: (!isMobileViewOnly && viewOnlyRef.current) || remoteCursorModeRef.current,
+        remote_cursor: remoteCursorModeRef.current,
         chroma_444: chroma444Ref.current,
         ws_hevc: wsHevcSupportedRef.current && prefs.codec !== "h264",
         codec: prefs.codec,
@@ -240,7 +240,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     remoteCursorModeRef.current = remote;
     setRemoteCursorMode(remote);
     setHiddenCursor(mode === "hidden");
-    sendCtrl(JSON.stringify({ type: "stream.prefs", remote_cursor: (!isMobileViewOnly && viewOnlyRef.current) || remote }));
+    sendCtrl(JSON.stringify({ type: "stream.prefs", remote_cursor: remote }));
   };
 
   const handleToggleChroma444 = () => {
@@ -371,7 +371,6 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     }
     viewOnlyRef.current = next;
     setViewOnly(next);
-    sendControl(JSON.stringify({ type: "stream.prefs", remote_cursor: next || remoteCursorModeRef.current }));
   };
 
   const toggleViewOnly = () => {
@@ -600,7 +599,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         handlePickFiles(files);
       }}
       onContextMenu={(e) => e.preventDefault()}
-      style={{ cursor: pointerLocked || viewOnly || remoteCursorMode || hiddenCursor ? "none" : remoteCursorCSS || remoteCursorShape }}
+      style={{ cursor: pointerLocked || remoteCursorMode || hiddenCursor ? "none" : viewOnly ? "default" : remoteCursorCSS || remoteCursorShape }}
       className="relative h-screen w-screen bg-dark-background overflow-hidden select-none touch-none flex flex-col justify-between"
     >
       <TransferTray queue={queue}/>
@@ -676,7 +675,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         onSmartMouseChange={setSmartMouse}
         remoteCursorMode={remoteCursorMode}
         hiddenCursor={hiddenCursor}
-        onCursorModeChange={viewOnly ? undefined : changeCursorMode}
+        onCursorModeChange={requiresViewOnly ? undefined : changeCursorMode}
         chroma444={chroma444}
         onToggleChroma444={handleToggleChroma444}
         privacyBlackout={privacyBlackout}

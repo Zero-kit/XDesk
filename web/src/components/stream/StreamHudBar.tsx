@@ -168,6 +168,9 @@ export function StreamHudBar({
   pointerLocked,
 }: StreamHudBarProps) {
   const [hudExpanded, setHudExpanded] = useState(false);
+  const settingsHint = viewOnly
+    ? tr(hudExpanded ? "collapseWatchSettings" : "expandWatchSettings")
+    : tr(hudExpanded ? "collapseToolsAndQualitySettings" : "expandToolsAndQualitySettings");
   const [creatingDisplay, setCreatingDisplay] = useState(false);
   const [contextDisplay, setContextDisplay] = useState<number | null>(null);
   const contextAnchor = useRef<HTMLButtonElement | null>(null);
@@ -481,6 +484,7 @@ export function StreamHudBar({
                   type="button"
                   aria-expanded={shortcutsOpen}
                   aria-haspopup="menu"
+                  data-tip={tr("sendRemoteShortcutsHint")}
                   onClick={() => {
                     setOpenMenu(shortcutsOpen ? null : "shortcuts");
                   }}
@@ -489,7 +493,7 @@ export function StreamHudBar({
                   }`}
                 >
                   <Keyboard className="w-3.5 h-3.5" />
-                  <span>{tr("shortcuts")}</span>
+                  <span>{tr("sendRemoteShortcuts")}</span>
                   <ChevronDown
                     className={`w-3 h-3 opacity-70 transition-transform ${shortcutsOpen ? "rotate-180" : ""}`}
                   />
@@ -592,12 +596,13 @@ export function StreamHudBar({
               </button>
               <button
                 type="button"
-                data-tip={hudExpanded ? tr("collapseToolsAndQualitySettings") : tr("expandToolsAndQualitySettings")}
-                aria-label={hudExpanded ? tr("collapseToolsAndQualitySettings") : tr("expandToolsAndQualitySettings")}
+                data-tip={settingsHint}
+                aria-label={settingsHint}
                 aria-expanded={hudExpanded}
                 onClick={() => setHudExpanded((v) => !v)}
-                className="inline-flex items-center justify-center w-7 h-7 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
+                className={`inline-flex items-center justify-center gap-1 h-7 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text ${viewOnly ? "px-1.5 text-xs" : "w-7"}`}
               >
+                {viewOnly && <span className="hidden sm:inline">{tr("watchSettings")}</span>}
                 {hudExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
               </button>
 

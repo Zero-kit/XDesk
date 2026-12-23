@@ -17,6 +17,7 @@ import {
   RotateCw,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   Trash2,
 } from "lucide-react";
 import { AuditLog, listAuditLogs } from "../lib/api";
@@ -71,6 +72,13 @@ const ACTION_META: Record<
       "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface",
     icon: <KeyRound className="w-3.5 h-3.5" />,
   },
+  "account.update_channel": {
+    get label() { return tr("auditAccountUpdateChannel"); },
+    category: "auth",
+    badgeCls:
+      "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface",
+    icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
+  },
   "auth.session_revoke": {
     get label() { return tr("revokeSession"); },
     category: "auth",
@@ -90,6 +98,13 @@ const ACTION_META: Record<
     badgeCls:
       "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text",
     icon: <Pencil className="w-3.5 h-3.5" />,
+  },
+  "device.update_channel": {
+    get label() { return tr("auditDeviceUpdateChannel"); },
+    category: "device",
+    badgeCls:
+      "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text",
+    icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
   },
   "device.update_agent": {
     get label() { return tr("remoteUpdate"); },

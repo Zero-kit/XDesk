@@ -133,17 +133,6 @@ export function StreamHudExpandedPanel({
               <ClipboardType className="w-3.5 h-3.5" />
               <span>{tr("typeText")}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                onCaptureScreenshot();
-                onCloseExpanded();
-              }}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
-            >
-              <Camera className="w-3.5 h-3.5" />
-              <span>{tr("screenshot")}</span>
-            </button>
             <input
               ref={fileInputRef}
               type="file"
@@ -191,6 +180,18 @@ export function StreamHudExpandedPanel({
         )}
         <div role="group" aria-label={tr("displayLabel")}>
           <small>{tr("displayLabel")}</small>
+          <button
+            type="button"
+            disabled={connState !== "connected"}
+            onClick={() => {
+              onCaptureScreenshot();
+              onCloseExpanded();
+            }}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-sm text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium disabled:opacity-50 disabled:cursor-not-allowed enabled:hover:bg-light-surface-subtle dark:enabled:hover:bg-dark-surface-subtle"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            <span>{tr("screenshot")}</span>
+          </button>
           <button
             type="button"
             disabled={connState !== "connected"}

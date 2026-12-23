@@ -151,6 +151,7 @@ static NSCursor *xdeskInvisibleCursor(void) {
 }
 
 - (void)setCursorLockState:(BOOL)locked {
+    BOOL wasLocked = self.cursorLocked;
     BOOL canLock = locked && !self.viewOnly && self.window && self.window.isKeyWindow && NSApp.isActive;
     if (canLock) {
         BOOL changed = !self.cursorLocked;
@@ -177,6 +178,9 @@ static NSCursor *xdeskInvisibleCursor(void) {
             [[self effectiveVideoCursor] set];
         }
 
+    }
+    if (wasLocked != self.cursorLocked && self.cursorLockChanged) {
+        self.cursorLockChanged();
     }
 }
 

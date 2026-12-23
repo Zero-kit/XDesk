@@ -172,15 +172,16 @@ internal fun AppUpdateSection() {
             }
         }
         if (policy != null) {
+            HorizontalDivider(color = colors.border)
             val temporary = !policy.locked && channel != policy.effective
             Text(msgText(R.string.local_update_channel), color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             val description = when {
                 policy.locked -> R.string.update_channel_locked
                 temporary -> R.string.temporary_update_channel
                 policy.overrideChannel.isNotEmpty() -> R.string.device_update_channel_override
-                else -> null
+                else -> R.string.local_channel_follows_account
             }
-            if (description != null) Text(msgText(description), color = colors.muted, fontSize = 11.sp)
+            Text(msgText(description), color = colors.muted, fontSize = 11.sp)
             UpdateChannelOptions(channel, !policy.locked && !downloading) { next ->
                 scope.launch { policySession.selectLocal(next) }
             }

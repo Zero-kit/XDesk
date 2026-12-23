@@ -1,13 +1,20 @@
 package com.xdesk.mobile.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.R
 import com.xdesk.mobile.data.DeviceItem
@@ -35,13 +42,26 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
         channelFromWire(policy.reportedChannel) == policy.effective -> R.string.update_policy_applied
         else -> R.string.update_policy_modified
     }
+    val changed = channel != policy.overrideChannel || locked != policy.locked
+    val canSave = changed || status == R.string.update_policy_modified
+    val statusBackground = when (status) {
+        R.string.update_policy_applied -> colors.onlineSurface
+        R.string.update_policy_pending -> colors.warningSurface
+        else -> colors.surface
+    }
+    val statusText = when (status) {
+        R.string.update_policy_applied -> colors.online
+        R.string.update_policy_pending -> colors.warning
+        else -> colors.muted
+    }
     ZincDialog(
-        title = msgText(R.string.update_management),
+        title = msgText(R.string.update_channel),
         onDismiss = onClose,
-        confirmText = msgText(R.string.save),
-        confirmEnabled = !saving,
+        confirmText = msgText(if (!changed && status == R.string.update_policy_modified) R.string.resend_update_policy else R.string.save),
+        confirmEnabled = canSave && !saving,
         dismissEnabled = !saving,
-        onConfirm = {
+        onConfirm = confirm@{
+            if (!canSave || saving) return@confirm
             saving = true
             error = ""
             scope.launch {
@@ -58,8 +78,28 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
         val reported = policy.reportedChannel.takeIf { it.isNotEmpty() }?.let {
             msgText(if (channelFromWire(it) == UpdateChannel.Preview) R.string.preview_channel else R.string.stable_channel)
         }
-        Text(listOfNotNull(device.name, policy.reportedVersion.ifEmpty { device.version }.takeIf { it.isNotEmpty() },
-            reported, msgText(status)).joinToString(" · "), color = colors.muted, fontSize = 12.sp)
+        Surface(shape = RoundedCornerShape(8.dp), color = colors.surfaceSubtle) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(device.name, color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    val version = policy.reportedVersion.ifEmpty { device.version }
+                    if (version.isNotEmpty()) Text(version, color = colors.muted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                }
+                Surface(shape = RoundedCornerShape(50), color = statusBackground) {
+                    Text(msgText(status), modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        color = statusText, fontSize = 11.sp)
+                }
+            }
+        }
+        Text(
+            if (reported == null) msgText(R.string.remote_update_channel_unknown) else msgText(R.string.device_reported_channel, reported),
+            color = colors.muted,
+            fontSize = 12.sp,
+        )
         ZincOptionRow(
             options = listOf("" to msgText(R.string.follow_account_channel),
                 "stable" to msgText(R.string.stable_channel), "preview" to msgText(R.string.preview_channel)),
@@ -67,6 +107,11 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
             enabled = !saving,
             onSelect = { channel = it; if (it.isEmpty()) locked = false },
         )
+        val accountDefault = session.snapshot?.default
+        if (channel.isEmpty() && accountDefault != null) {
+            val channelName = msgText(if (accountDefault == UpdateChannel.Preview) R.string.preview_channel else R.string.stable_channel)
+            Text(msgText(R.string.account_default_channel_preview, channelName), color = colors.muted, fontSize = 12.sp)
+        }
         if (channel.isNotEmpty()) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(msgText(R.string.lock_update_channel), color = colors.text, fontSize = 13.sp)

@@ -2,6 +2,7 @@
     <string name="app_name">"XDesk"</string>
     <string name="computer_devices">Computers</string>
     <string name="mobile_devices">Mobile devices</string>
+    <string name="about_product_description">Self-hosted remote desktop and game streaming</string>
     <string name="about_xdesk">About XDesk</string>
     <string name="project_source">Project source</string>
     <string name="release_history">Release history</string>
@@ -321,6 +322,8 @@
     <string name="update_to">"Update to %1$s"</string>
     <string name="checking_label">"Checking…"</string>
     <string name="device">"Device"</string>
+    <string name="maintenance">"Maintenance"</string>
+    <string name="danger_zone">"Danger zone"</string>
     <string name="audit">"Audit"</string>
     <string name="account">"Account"</string>
     <string name="remote_tools">Remote tools</string>
@@ -381,4 +384,17 @@
     <string name="device_update_channel_override">"This device has its own channel policy"</string>
     <string name="audit_account_update_channel">"Changed account default channel"</string>
     <string name="audit_device_update_channel">"Changed device update channel"</string>
+    <string name="confirm_remote_update">"Remotely update “%1$s”?"</string>
+    <string name="remote_update_warning">"The device will check its current channel for updates. Installing may disconnect active sessions."</string>
+    <string name="update_policy_unsupported">"Update management is unavailable on this server. Upgrade the server to use it."</string>
+    <string name="update_policy_access_denied">"This account cannot read update policies."</string>
+    <string name="update_policy_load_failed">"Could not load update policies. Check the connection and try again."</string>
+    <string name="update_policy_loading">"Loading update policies…"</string>
+    <string name="update_policy_missing">"The server has not returned an update policy for this device. Refresh the device list and try again."</string>
+    <string name="device_reported_channel">"Current channel: %1$s"</string>
+    <string name="account_default_channel_preview">"Will follow the account default: %1$s"</string>
+    <string name="local_channel_follows_account">"Currently following the account default. Changes only apply temporarily to this device."</string>
+    <string name="resend_update_policy">"Resend policy"</string>
+    <string name="remote_update_channel_pending">"The new channel is pending. This update may still check the device’s current channel."</string>
+    <string name="remote_update_channel_unknown">"The device’s current channel has not been confirmed."</string>
 </resources>

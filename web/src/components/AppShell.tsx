@@ -580,7 +580,7 @@ export function AppShell({
                 aria-label={tr("commandOrJump")}
                 data-tip={tr("commandOrJump")} data-tip-kbd={searchShortcut}
                 onClick={() => setCmdOpen(true)}
-                className="flex items-center justify-center lg:justify-between gap-3 w-8 lg:w-56 lg:px-3 h-8 rounded bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text hover:border-light-border-strong dark:hover:border-dark-border-strong transition-colors"
+                className="flex items-center justify-center lg:justify-between gap-3 w-8 lg:w-56 lg:px-3 h-8 rounded-md bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text hover:border-light-border-strong dark:hover:border-dark-border-strong transition-colors"
               >
                 <span className="flex items-center gap-1.5 text-[13px]">
                   <Search className="w-4 h-4 shrink-0" />
@@ -595,7 +595,7 @@ export function AppShell({
               <div
                 role="group"
                 aria-label={tr("theme")}
-                className="inline-flex items-center p-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border"
+                className="inline-flex items-center p-0.5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border"
               >
                 {(
                   [

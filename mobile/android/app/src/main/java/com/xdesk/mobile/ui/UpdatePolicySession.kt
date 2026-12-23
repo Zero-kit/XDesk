@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.*
 import com.xdesk.mobile.BuildConfig
+import com.xdesk.mobile.R
 import com.xdesk.mobile.data.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -27,6 +28,8 @@ internal class UpdatePolicySession(
 
     var snapshot by mutableStateOf<UpdatePolicies?>(null)
         private set
+    var loadError by mutableStateOf<Int?>(null)
+        private set
     var channel by mutableStateOf(getUpdateChannel(context))
         private set
 
@@ -44,8 +47,16 @@ internal class UpdatePolicySession(
 
     suspend fun refresh() = mutex.withLock {
         var policies = api.fetchUpdatePolicies(session)
-            .onFailure { Log.w(UPDATE_POLICY_LOG, "Fetch policy failed (${it.javaClass.simpleName})") }
+            .onFailure {
+                Log.w(UPDATE_POLICY_LOG, "Fetch policy failed (${it.javaClass.simpleName})")
+                loadError = when ((it as? UpdatePolicyHttpException)?.status) {
+                    404, 405, 501 -> R.string.update_policy_unsupported
+                    401, 403 -> R.string.update_policy_access_denied
+                    else -> R.string.update_policy_load_failed
+                }
+            }
             .getOrNull() ?: return@withLock
+        loadError = null
         val key = scopeKey(policies.accountId)
         if (policies.localDeviceId.isEmpty() && policies.devices.any { it.id == deviceId }) {
             val credentialKey = "device_credential:$key"
@@ -54,7 +65,7 @@ internal class UpdatePolicySession(
             }
             policies = api.bindUpdateDevice(session, deviceId, credential)
                 .onFailure { Log.w(UPDATE_POLICY_LOG, "Bind device failed (${it.javaClass.simpleName})") }
-                .getOrNull() ?: return@withLock
+                .getOrNull() ?: policies
         }
         snapshot = policies
         val policy = local ?: return@withLock

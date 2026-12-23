@@ -16,6 +16,8 @@ import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
+internal class UpdatePolicyHttpException(val status: Int) : IllegalStateException(msgText(R.string.operation_failed))
+
 class XDeskApi {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
@@ -181,7 +183,7 @@ class XDeskApi {
                 .method(method, payload?.toString()?.toRequestBody(jsonMedia))
                 .build()
             client.newCall(request).execute().use { response ->
-                check(response.isSuccessful) { msgText(R.string.operation_failed) }
+                if (!response.isSuccessful) throw UpdatePolicyHttpException(response.code)
                 if (response.code == 204) JSONObject() else JSONObject(response.body?.string().orEmpty())
             }
         }

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -62,6 +63,16 @@ import com.xdesk.mobile.share.ScreenShareState
 import com.xdesk.mobile.ui.theme.PulseOnlineDot
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
+
+@Composable
+private fun DeviceMenuHeading(label: String) {
+    Text(
+        text = label,
+        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp),
+        color = XDeskColors.muted,
+        fontSize = 11.sp,
+    )
+}
 
 internal fun osIconFor(os: String): ImageVector {
     val low = os.lowercase()
@@ -120,9 +131,22 @@ internal fun ZincDeviceCard(
     var connectMenuExpanded by remember(device.id) { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var updatePolicyOpen by remember(device.id) { mutableStateOf(false) }
-    val updatePolicy = LocalUpdatePolicySession.current?.snapshot?.devices?.firstOrNull { it.id == device.id }
-    if (updatePolicyOpen && updatePolicy != null) {
-        DeviceUpdatePolicyDialog(device, updatePolicy, onClose = { updatePolicyOpen = false })
+    val policies = LocalUpdatePolicySession.current
+    val updatePolicy = policies?.snapshot?.devices?.firstOrNull { it.id == device.id && policies.loadError == null }
+    if (updatePolicyOpen) {
+        if (updatePolicy != null) {
+            DeviceUpdatePolicyDialog(device, updatePolicy, onClose = { updatePolicyOpen = false })
+        } else {
+            val reason = policies?.loadError ?: if (policies?.snapshot == null) R.string.update_policy_loading
+                else R.string.update_policy_missing
+            ZincDialog(
+                title = msgText(R.string.update_channel),
+                dismissText = msgText(R.string.close),
+                onDismiss = { updatePolicyOpen = false },
+            ) {
+                Text(msgText(reason), color = colors.muted, fontSize = 13.sp)
+            }
+        }
     }
 
     LaunchedEffect(device.id, canRemoteManage) {
@@ -345,15 +369,8 @@ internal fun ZincDeviceCard(
                         ZincDropdownMenu(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false },
-
                         ) {
-                            if (updatePolicy != null) {
-                                DropdownMenuItem(
-                                    text = { Text(msgText(R.string.update_management), color = colors.text, fontSize = 13.sp) },
-                                    leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
-                                    onClick = { menuExpanded = false; updatePolicyOpen = true },
-                                )
-                            }
+                            DeviceMenuHeading(msgText(R.string.device))
                             DropdownMenuItem(
                                 text = { Text(msgText(R.string.rename), color = colors.text, fontSize = 13.sp) },
                                 leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
@@ -370,12 +387,24 @@ internal fun ZincDeviceCard(
                                     leadingIcon = { Icon(Icons.Default.Apps, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
                                     onClick = { menuExpanded = false; showLauncher = true },
                                 )
-                                HorizontalDivider(color = colors.border)
+                            }
+                            HorizontalDivider(color = colors.border)
+                            DeviceMenuHeading(msgText(R.string.maintenance))
+                            DropdownMenuItem(
+                                text = { Text(msgText(R.string.update_channel), color = colors.text, fontSize = 13.sp) },
+                                leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
+                                onClick = { menuExpanded = false; updatePolicyOpen = true },
+                            )
+                            if (canRemoteManage) {
                                 DropdownMenuItem(
-                                    text = { Text(if (isOutdated) msgText(R.string.update_client_new_version) else msgText(R.string.update_remote_client), color = colors.text, fontSize = 13.sp) },
+                                    text = { Text(msgText(R.string.remote_update), color = colors.text, fontSize = 13.sp) },
                                     leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, tint = colors.online, modifier = Modifier.size(16.dp)) },
                                     onClick = { menuExpanded = false; onRemoteUpdate() },
                                 )
+                            }
+                            HorizontalDivider(color = colors.border)
+                            DeviceMenuHeading(msgText(R.string.danger_zone))
+                            if (canRemoteManage) {
                                 DropdownMenuItem(
                                     text = { Text(msgText(R.string.restart_device), color = colors.text, fontSize = 13.sp) },
                                     leadingIcon = { Icon(Icons.Default.RestartAlt, contentDescription = null, tint = colors.warning, modifier = Modifier.size(16.dp)) },
@@ -387,7 +416,6 @@ internal fun ZincDeviceCard(
                                     onClick = { menuExpanded = false; onRequestPower("shutdown") },
                                 )
                             }
-                            HorizontalDivider(color = colors.border)
                             DropdownMenuItem(
                                 text = { Text(msgText(R.string.remove_device), color = colors.danger, fontSize = 13.sp) },
                                 leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = colors.danger, modifier = Modifier.size(16.dp)) },

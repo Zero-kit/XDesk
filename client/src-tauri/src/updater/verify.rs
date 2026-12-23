@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-fn compute_file_sha256(path: &Path) -> Result<String, String> {
+pub(crate) fn compute_file_sha256(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path)
         .map_err(|e| localized_format!("打开安装包失败: {e}", "Could not open installer: {e}"))?;
     let mut hasher = Sha256::new();

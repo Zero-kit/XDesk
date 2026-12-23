@@ -105,3 +105,14 @@ jobs:
     uses: ./.github/workflows/promote-release-image.yml
     with:
       tag: ${{ github.ref_name }}
+
+  publish-preview-manifests:
+    needs: [prepare, finalize]
+    if: needs.prepare.outputs.is_prerelease == 'true'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/publish-update-manifests.yml
+    with:
+      tag: ${{ github.ref_name }}

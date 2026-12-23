@@ -18,6 +18,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xdesk.mobile.data.UpdateChannel
+import com.xdesk.mobile.data.cachedUpdateVersions
 import com.xdesk.mobile.BuildConfig
 import com.xdesk.mobile.R
 import com.xdesk.mobile.messageLocale
@@ -56,6 +58,13 @@ internal fun AboutContent() {
             val previewBuild = '-' in BuildConfig.VERSION_NAME
             (0 until entries.length()).map { entries.getJSONObject(it) }
                 .filter { previewBuild || '-' !in it.getString("version") }
+        }
+        val knownTags = history.map { "v${it.getString("version")}" }.toSet()
+        val catalogChannel = if ('-' in BuildConfig.VERSION_NAME) UpdateChannel.Preview else UpdateChannel.Stable
+        cachedUpdateVersions(context, catalogChannel).filterNot(knownTags::contains).forEach { tag ->
+            ZincButton(variant = ZincButtonVariant.Text, onClick = { uriHandler.openUri("$sourceUrl/releases/tag/$tag") }) {
+                Text(tag)
+            }
         }
         for (entry in history) {
             val version = entry.getString("version")

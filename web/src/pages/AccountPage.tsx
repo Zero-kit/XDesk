@@ -2,10 +2,10 @@ import { AccountFeedback, type AccountMessage } from "../components/account/Acco
 import { tr, locale } from "../i18n/index.ts";
 import type { DesktopInfo } from "../lib/deviceOs";
 import { sessionActivity, sessionIdentity } from "../lib/sessionDisplay";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useState } from "react";
 import { ChevronRight, LogOut, Trash2 } from "lucide-react";
 import { UpdateChannelSettings } from "../components/account/UpdateChannelSettings";
-import { AboutSection } from "../components/account/AboutSection";
+import { ABOUT_HEADING_ID, AboutSection } from "../components/account/AboutSection";
 import { AdminServerSection } from "../components/account/AdminServerSection";
 import { Button, Card, Input } from "../components/ui";
 import { changePassword, deleteSession, fetchSessions, SessionInfo, User } from "../lib/api";
@@ -67,6 +67,14 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
     };
   }, [user.id]);
 
+  useLayoutEffect(() => {
+    // Session data may arrive after the sidebar shortcut has focused About.
+    const target = document.activeElement;
+    if (target?.id === ABOUT_HEADING_ID && target.getBoundingClientRect().bottom > window.innerHeight) {
+      target.scrollIntoView({ block: "start" });
+    }
+  }, [sessions, sessionMsg, localDesktop]);
+
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setPwMsg(null);
@@ -125,7 +133,6 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
       </Card>
 
       <UpdateChannelSettings />
-      <AboutSection />
 
       {user.is_admin && <AdminServerSection currentUserId={user.id} onIceConfigUpdated={onIceConfigUpdated} />}
 
@@ -227,6 +234,7 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
           })}
         </div>
       </Card>
+      <AboutSection />
     </div>
   );
 }

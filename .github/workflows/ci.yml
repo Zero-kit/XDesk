@@ -36,6 +36,7 @@ jobs:
           bash scripts/sync-icons.sh --check
           python3 scripts/test-sync-config.py
           python3 scripts/test-promote-release-image.py
+          python3 scripts/test-build-update-manifests.py
 
       - uses: actions/setup-go@v5
         with:
@@ -56,10 +57,10 @@ jobs:
       - name: Cross-compile checks (Linux / Windows / macOS server & non-cgo host)
         working-directory: server
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/xdesk-server
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/xdesk-host
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/xdesk-viewer
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/xdesk-host
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-server
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-host
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-viewer
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/xdesk-host
 
   web:
     name: Web TypeCheck, Tests & Build

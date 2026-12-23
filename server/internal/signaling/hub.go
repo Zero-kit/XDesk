@@ -196,6 +196,10 @@ func (h *Hub) Stats() (onlineHosts int, onlineControllers int) {
 	return
 }
 
+func (h *Hub) BroadcastUpdatePolicies(userID string) {
+	h.broadcastToRoom(userID, Message{Type: "device.update_policy"})
+}
+
 func (h *Hub) BroadcastDeviceUpdate(userID, deviceID string) {
 	dev, err := h.store.GetDevice(userID, deviceID)
 	if err != nil {

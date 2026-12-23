@@ -1,9 +1,10 @@
+import { UpdatePolicyContext } from "../../hooks/useUpdatePolicies";
 import { ChevronDown, Eye, MonitorPlay, Star } from "lucide-react";
 import type { HeadlessMode } from "../../lib/toolWindow";
 import { DeviceOsIcon } from "./DeviceOsIcon";
 import { formatOsName, isMobileOs } from "../../lib/deviceOs";
 import { tr } from "../../i18n/index.ts";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMenuPlacement } from "../../hooks/useMenuPlacement";
 import {
@@ -15,6 +16,7 @@ import {
   Power,
   RefreshCw,
   RotateCw,
+  SlidersHorizontal,
   Tag,
   Terminal,
   Trash2,
@@ -23,6 +25,9 @@ import { Device } from "../../lib/api";
 import { ClientMode } from "../../lib/platform";
 import { compareSemver } from "../../lib/updater";
 import { Button, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, Input } from "../ui";
+
+const DeviceUpdatePolicyDialog = lazy(() => import("./DeviceUpdatePolicyDialog")
+  .then(module => ({ default: module.DeviceUpdatePolicyDialog })));
 
 interface DeviceCardProps {
   device: Device;
@@ -118,6 +123,8 @@ export function DeviceCard({
   onSendCommand,
   onWake,
 }: DeviceCardProps) {
+  const [updatePolicyOpen, setUpdatePolicyOpen] = useState(false);
+  const policy = useContext(UpdatePolicyContext)?.snapshot?.devices.find(device => device.device_id === d.id);
   const [connectMenuOpen, setConnectMenuOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -383,9 +390,13 @@ export function DeviceCard({
                   <div data-device-menu={d.id}>
                     <DropdownMenuContent menuRef={panel} className="fixed w-44 min-w-0 shadow-lg [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5">
                       <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("device")}</small>
+                      {policy && <DropdownMenuItem onClick={() => { onToggleMenu(); setUpdatePolicyOpen(true); }}>
+                        <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                        <span>{tr("updateManagement")}</span>
+                      </DropdownMenuItem>}
                       {onToggleFavorite && <DropdownMenuItem onClick={onToggleFavorite}>
-                        <span className="flex items-center gap-2"><Star className={favorite ? "size-3.5 fill-current" : "size-3.5"} />
-                          {tr(favorite ? "unstarDevice" : "starDevice")}</span>
+                        <Star className={`w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text ${favorite ? "fill-current" : ""}`} />
+                        <span>{tr(favorite ? "unstarDevice" : "starDevice")}</span>
                       </DropdownMenuItem>}
                       <DropdownMenuItem onClick={onStartRename}>
                         <Pencil className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
@@ -421,17 +432,17 @@ export function DeviceCard({
                       {canRemoteManage && (
                         <>
                           <DropdownMenuItem danger onClick={() => onRequestCommand("reboot")}>
-                            <RotateCw size={14} />
+                            <RotateCw className="w-3.5 h-3.5 shrink-0" />
                             {tr("restart")}
                           </DropdownMenuItem>
                           <DropdownMenuItem danger onClick={() => onRequestCommand("shutdown")}>
-                            <Power size={14} />
+                            <Power className="w-3.5 h-3.5 shrink-0" />
                             {tr("shutDown")}
                           </DropdownMenuItem>
                         </>
                       )}
                       <DropdownMenuItem danger onClick={onRequestDelete}>
-                        <Trash2 size={14} />
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
                         {tr("removeDevice")}
                       </DropdownMenuItem>
                     </DropdownMenuContent>
@@ -626,6 +637,12 @@ export function DeviceCard({
           </Button>
         )}
       </footer>
+      {updatePolicyOpen && policy && (
+        <Suspense fallback={null}>
+          <DeviceUpdatePolicyDialog name={d.name} version={d.version} policy={policy}
+            onClose={() => setUpdatePolicyOpen(false)} />
+        </Suspense>
+      )}
     </article>
   );
 }

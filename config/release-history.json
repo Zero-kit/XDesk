@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.6.2-dev.3",
+    "changes": [
+      "账号可设稳定或预览默认渠道，设备可跟随账号、单独指定或锁定渠道，并在同步后回报本机实际渠道。",
+      "桌面、Web 和 Android 从 GitHub Pages 读取更新清单，安装前重新联网核对目标产物。",
+      "将「关于 XDesk」移至账号页底部。Web 和桌面可点击侧边栏版本号跳转并查看更新记录。"
+    ],
+    "summaryEn": "Added account and device update channel policies, switched update checks to GitHub Pages catalogs, and moved About to the bottom of account settings."
+  },
+  {
     "version": "0.6.2-dev.2",
     "changes": [
       "桌面、Web 和 Android 的账号页新增「关于 XDesk」，提供项目源码链接及按构建类型区分的内置更新记录。",

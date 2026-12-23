@@ -20,7 +20,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.xdesk.mobile.ui.LocalUpdatePolicySession
+import com.xdesk.mobile.ui.UpdatePolicySession
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import com.xdesk.mobile.data.AuthSession
 import com.xdesk.mobile.data.HealthInfo
 import com.xdesk.mobile.data.PrefsStore
@@ -122,108 +128,130 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                if (current == null) {
-                    LoginScreen(
-                        initialServerUrl = prefsStore.getServerUrl(),
-                        themeMode = themeMode,
-                        onThemeModeChange = { next ->
-                            themeMode = next
-                            prefsStore.setThemeMode(next)
-                        },
-                        api = api,
-                        onServerUrlChange = { prefsStore.setServerUrl(it) },
-                        onLoginSuccess = { s ->
-                            prefsStore.saveSession(s)
-                            session = s
-                            activeTab = "devices"
-                        },
-                    )
-                } else {
-                    val colors = XDeskColors
-                    Scaffold(
-                        containerColor = colors.bg,
-                        bottomBar = {
-                            ZincBottomNavBar(
-                                activeTab = activeTab,
-                                onSelectTab = { activeTab = it },
-                            )
-                        },
-                    ) { innerPadding ->
-                        val handleLogout = {
-                            if (shareState.sharing) ScreenShareService.stop(this@MainActivity)
-                            prefsStore.clearSession()
-                            session = null
+                val updatePolicy = remember(current?.token, current?.serverUrl) {
+                    current?.let { UpdatePolicySession(this@MainActivity, it, api, localDeviceId) }
+                }
+                LaunchedEffect(updatePolicy, shareState.sharing) {
+                    if (current == null || updatePolicy == null) return@LaunchedEffect
+                    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        var registered = false
+                        while (isActive) {
+                            if (!registered) registered = api.registerMobileDevice(current, localDeviceId, allowRemote = shareState.sharing).isSuccess
+                            updatePolicy.refresh()
+                            delay(15_000)
                         }
-                        AnimatedContent(
-                            targetState = activeTab,
-                            transitionSpec = {
-                                (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 28 }) togetherWith
-                                    fadeOut(tween(120))
+                    }
+                }
+                LaunchedEffect(updatePolicy, deviceUpdateTick) {
+                    if (deviceUpdateTick > 0) updatePolicy?.refresh()
+                }
+                LaunchedEffect(updatePolicy, updatePolicy?.channel, updatePolicy?.local != null) {
+                    if (updatePolicy?.local != null) updatePolicy.checkCurrentChannel()
+                }
+                CompositionLocalProvider(LocalUpdatePolicySession provides updatePolicy) {
+                    if (current == null) {
+                        LoginScreen(
+                            initialServerUrl = prefsStore.getServerUrl(),
+                            themeMode = themeMode,
+                            onThemeModeChange = { next ->
+                                themeMode = next
+                                prefsStore.setThemeMode(next)
                             },
-                            label = "tabTransition",
-                        ) { tab ->
-                            when (tab) {
-                                "audit" -> AuditLogsScreen(
-                                    session = current,
-                                    api = api,
-                                    onLogout = handleLogout,
-                                    modifier = Modifier.padding(innerPadding),
+                            api = api,
+                            onServerUrlChange = { prefsStore.setServerUrl(it) },
+                            onLoginSuccess = { s ->
+                                prefsStore.saveSession(s)
+                                session = s
+                                activeTab = "devices"
+                            },
+                        )
+                    } else {
+                        val colors = XDeskColors
+                        Scaffold(
+                            containerColor = colors.bg,
+                            bottomBar = {
+                                ZincBottomNavBar(
+                                    activeTab = activeTab,
+                                    onSelectTab = { activeTab = it },
                                 )
-                                "account" -> AccountScreen(
-                                    session = current,
-                                    api = api,
-                                    health = health,
-                                    themeMode = themeMode,
-                                    onThemeModeChange = { next ->
-                                        themeMode = next
-                                        prefsStore.setThemeMode(next)
-                                    },
-                                    initialPrefs = prefsStore.loadStreamPrefs(),
-                                    onSavePrefs = { prefsStore.saveStreamPrefs(it) },
-                                    shareState = shareState,
-                                    shareCodec = shareCodec,
-                                    onShareCodecChange = { next ->
-                                        shareCodec = next
-                                        prefsStore.setShareCodec(next)
-                                    },
-                                    shareAudio = shareAudio,
-                                    onShareAudioChange = { next ->
-                                        shareAudio = next
-                                        prefsStore.setShareAudio(next)
-                                    },
-                                    onStartScreenShare = {
-                                        requestScreenShare(current, localDeviceId, shareCodec, shareAudio)
-                                    },
-                                    onStopScreenShare = { ScreenShareService.stop(this@MainActivity) },
-                                    onLogout = handleLogout,
-                                    modifier = Modifier.padding(innerPadding),
-                                )
-                                else -> DevicesScreen(
-                                    session = current,
-                                    localDeviceId = localDeviceId,
-                                    api = api,
-                                    health = health,
-                                    deviceUpdateTick = deviceUpdateTick,
-                                    shareState = shareState,
-                                    onStartScreenShare = {
-                                        requestScreenShare(current, localDeviceId, shareCodec, shareAudio)
-                                    },
-                                    onStopScreenShare = { ScreenShareService.stop(this@MainActivity) },
-                                    onConnect = { dev, viewOnly ->
-                                        startActivity(
-                                            Intent(this@MainActivity, StreamActivity::class.java).apply {
-                                                putExtra(StreamActivity.EXTRA_SERVER_URL, current.serverUrl)
-                                                putExtra(StreamActivity.EXTRA_TOKEN, current.token)
-                                                putExtra(StreamActivity.EXTRA_DEVICE_ID, dev.id)
-                                                putExtra(StreamActivity.EXTRA_DEVICE_NAME, dev.name)
-                                                putExtra(StreamActivity.EXTRA_DEVICE_OS, dev.os)
-                                                putExtra(StreamActivity.EXTRA_VIEW_ONLY, viewOnly)
-                                            }
-                                        )
-                                    },
-                                    onLogout = handleLogout,
-                                    modifier = Modifier.padding(innerPadding),
-                                )
+                            },
+                        ) { innerPadding ->
+                            val handleLogout = {
+                                if (shareState.sharing) ScreenShareService.stop(this@MainActivity)
+                                prefsStore.clearSession()
+                                session = null
+                            }
+                            AnimatedContent(
+                                targetState = activeTab,
+                                transitionSpec = {
+                                    (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 28 }) togetherWith
+                                        fadeOut(tween(120))
+                                },
+                                label = "tabTransition",
+                            ) { tab ->
+                                when (tab) {
+                                    "audit" -> AuditLogsScreen(
+                                        session = current,
+                                        api = api,
+                                        onLogout = handleLogout,
+                                        modifier = Modifier.padding(innerPadding),
+                                    )
+                                    "account" -> AccountScreen(
+                                        session = current,
+                                        api = api,
+                                        health = health,
+                                        themeMode = themeMode,
+                                        onThemeModeChange = { next ->
+                                            themeMode = next
+                                            prefsStore.setThemeMode(next)
+                                        },
+                                        initialPrefs = prefsStore.loadStreamPrefs(),
+                                        onSavePrefs = { prefsStore.saveStreamPrefs(it) },
+                                        shareState = shareState,
+                                        shareCodec = shareCodec,
+                                        onShareCodecChange = { next ->
+                                            shareCodec = next
+                                            prefsStore.setShareCodec(next)
+                                        },
+                                        shareAudio = shareAudio,
+                                        onShareAudioChange = { next ->
+                                            shareAudio = next
+                                            prefsStore.setShareAudio(next)
+                                        },
+                                        onStartScreenShare = {
+                                            requestScreenShare(current, localDeviceId, shareCodec, shareAudio)
+                                        },
+                                        onStopScreenShare = { ScreenShareService.stop(this@MainActivity) },
+                                        onLogout = handleLogout,
+                                        modifier = Modifier.padding(innerPadding),
+                                    )
+                                    else -> DevicesScreen(
+                                        session = current,
+                                        localDeviceId = localDeviceId,
+                                        api = api,
+                                        health = health,
+                                        deviceUpdateTick = deviceUpdateTick,
+                                        shareState = shareState,
+                                        onStartScreenShare = {
+                                            requestScreenShare(current, localDeviceId, shareCodec, shareAudio)
+                                        },
+                                        onStopScreenShare = { ScreenShareService.stop(this@MainActivity) },
+                                        onConnect = { dev, viewOnly ->
+                                            startActivity(
+                                                Intent(this@MainActivity, StreamActivity::class.java).apply {
+                                                    putExtra(StreamActivity.EXTRA_SERVER_URL, current.serverUrl)
+                                                    putExtra(StreamActivity.EXTRA_TOKEN, current.token)
+                                                    putExtra(StreamActivity.EXTRA_DEVICE_ID, dev.id)
+                                                    putExtra(StreamActivity.EXTRA_DEVICE_NAME, dev.name)
+                                                    putExtra(StreamActivity.EXTRA_DEVICE_OS, dev.os)
+                                                    putExtra(StreamActivity.EXTRA_VIEW_ONLY, viewOnly)
+                                                }
+                                            )
+                                        },
+                                        onLogout = handleLogout,
+                                        modifier = Modifier.padding(innerPadding),
+                                    )
+                                }
                             }
                         }
                     }

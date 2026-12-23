@@ -6,6 +6,7 @@ mod tool_window;
 mod viewer_window;
 mod product;
 pub mod config;
+mod device_identity;
 pub mod host_manager;
 mod virtual_display;
 pub mod local_ipc;
@@ -485,12 +486,26 @@ async fn install_update(
     app: tauri::AppHandle,
     manager: State<'_, HostProcessManager>,
     url: String,
+    preview: bool,
 ) -> Result<bool, String> {
     let app_for_progress = app.clone();
     let installer = tauri::async_runtime::spawn_blocking(move || {
-        updater::download_update_with_progress(&url, |prog| {
+        let expected = updater::current_update_digest(&url, preview)?;
+        let installer = updater::download_update_with_progress(&url, |prog| {
             let _ = app_for_progress.emit("xdesk-update-progress", prog);
-        })
+        })?;
+        let verified = (|| {
+            let fresh_digest = updater::current_update_digest(&url, preview)?;
+            Ok::<bool, String>(fresh_digest == expected && updater::compute_file_sha256(&installer)? == expected)
+        })();
+        if !matches!(verified, Ok(true)) {
+            let _ = std::fs::remove_file(&installer);
+            return Err(verified.err().unwrap_or_else(|| crate::i18n::text(
+                "清单或安装包已变更，请重新检查更新",
+                "The manifest or installer changed. Check for updates again.",
+            ).into()));
+        }
+        Ok(installer)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -589,6 +604,7 @@ pub fn run() {
             local_ipc::set_viewer_theme,
             virtual_display::virtual_driver_status, virtual_display::install_virtual_driver, virtual_display::linux_outputs,
             get_host_config,
+            device_identity::local_device_identity,
             local_files::local_browse,
             local_files::choose_local_folder, local_files::local_entries, local_files::local_read,
             local_files::local_pin, local_files::local_unpin,

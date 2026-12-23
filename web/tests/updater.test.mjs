@@ -32,7 +32,13 @@ test("desktop update waits for the matching platform checksum manifest", async (
     state: "uploaded",
   };
   let assets = [installer];
-  t.mock.method(globalThis, "fetch", async () => Response.json({ tag_name, assets }));
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.match(url, /\.github\.io\/.+\/manifest-stable\.json$/);
+    return Response.json({
+      schema: 1,
+      releases: [{ tag_name: "v999.0.0-dev.1", assets }, { tag_name, assets }],
+    });
+  });
   globalThis.window = { setTimeout, clearTimeout };
   t.after(() => { delete globalThis.window; });
 

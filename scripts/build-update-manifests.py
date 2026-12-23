@@ -4,10 +4,9 @@
 import argparse
 import json
 from pathlib import Path
-import re
 import sys
 
-from release_metadata import check_release, semver
+from release_metadata import android_build_code, check_release, semver
 
 
 def build_manifests(pages, repo):
@@ -22,6 +21,7 @@ def build_manifests(pages, repo):
             try:
                 check_release({"tagName": tag, "isDraft": False, "isPrerelease": release["prerelease"],
                                "assets": uploaded}, tag, draft=False)
+                build_code = android_build_code(uploaded, tag)
             except ValueError:
                 continue
             base = f"https://github.com/{repo}/releases/"
@@ -31,15 +31,9 @@ def build_manifests(pages, repo):
                 continue
             keys = ("name", "browser_download_url", "state", "updated_at", "size", "digest")
             assets = [{key: asset[key] for key in keys if key in asset} for asset in uploaded]
-            marker = re.compile(r"XDesk-android-build-([1-9][0-9]*)-([a-f0-9]{64})\.txt")
-            apk = next(asset for asset in assets if asset["name"] == f"XDesk-android-{tag}.apk")
-            matching_codes = [int(match[1]) for asset in assets if (match := marker.fullmatch(asset["name"]))
-                              and apk.get("digest") == f"sha256:{match[2]}"]
-            if not matching_codes:
-                continue
             published[tag] = {
                 "tag_name": tag, "prerelease": release["prerelease"], "html_url": release["html_url"],
-                "published_at": release["published_at"], "assets": assets, "android_version_code": max(matching_codes),
+                "published_at": release["published_at"], "assets": assets, "android_version_code": build_code,
             }
     preview = sorted(published.values(), key=lambda release: semver(release["tag_name"]), reverse=True)
     stable = [release for release in preview if not release["prerelease"]]

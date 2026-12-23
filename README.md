@@ -8,7 +8,7 @@
 
 `macOS` · `Windows` · `Linux` · `Web` · `Android` · [`AGPL-3.0`](LICENSE) · `Docker: ghcr.io/zero-kit/xdesk-server`
 
-[下载安装](https://github.com/Zero-kit/XDesk/releases/latest) · [快速部署](#快速部署) · [界面预览](#界面预览) · [架构概览](#架构概览) · [版本与开发记录](#版本与开发记录)
+[项目官网](https://zero-kit.github.io/XDesk/) · [下载中心](https://zero-kit.github.io/XDesk/#download) · [快速部署](#快速部署) · [界面预览](#界面预览) · [架构概览](#架构概览) · [版本与开发记录](#版本与开发记录)
 
 </div>
 
@@ -256,7 +256,8 @@ flowchart LR
 
 ## 版本与开发记录
 
-- [GitHub Releases](https://github.com/Zero-kit/XDesk/releases) 提供安装包、用户可见变更与版本差异链接。
+- [下载中心](https://zero-kit.github.io/XDesk/#download) 可按稳定版、预览版和平台选择安装包，查看文件大小和 SHA-256 校验值。
+- [GitHub Releases](https://github.com/Zero-kit/XDesk/releases) 提供历史版本、更新说明与版本差异链接。
 - [`main` 正式版历史](https://github.com/Zero-kit/XDesk/commits/main/) 按正式发布组织。审阅两个正式版本之间的代码差异时，可选择对应标签比较，例如 [`v0.6.0...v0.6.1`](https://github.com/Zero-kit/XDesk/compare/v0.6.0...v0.6.1)。
 - [`dev` 开发提交](https://github.com/Zero-kit/XDesk/commits/dev/) 保留按主题拆分的开发记录。审阅开发预览版时，可从对应标签进入提交历史。提交与发版约定见[工程规范](docs/engineering-standards.md#5-提交规范与发布前统一门禁命令)。
 
@@ -318,7 +319,7 @@ python3 scripts/check-i18n.py
 
 ### GitHub Actions 自动打包
 
-推送到 `dev` 会运行 GitHub CI 和 Android 签名构建。推送预览版或正式版的版本标签后，[发布流水线](.github/workflows/release.yml)构建各端产物和 Docker 镜像。分支流转、产物验收、发布顺序与镜像重试流程见[工程规范与发布契约](docs/engineering-standards.md#4-运维升级与构建产物红线)。
+推送到 `dev` 会运行 GitHub CI 和 Android 签名构建。推送版本标签后，[发布流水线](.github/workflows/release.yml)构建各端产物和 Docker 镜像。正式版通过 `Verified-From` 关联已验收的预览标签，高风险版本验齐产物后等待审批。Release 公开后才更新对应渠道的 Docker 浮动标签与客户端清单。详细规则见[工程规范与发布契约](docs/engineering-standards.md#4-运维升级与构建产物红线)。
 
 桌面和 Android 均可在账号页的「更新渠道」设置中切换稳定版和预览版。稳定版只跟踪 GitHub 的正式发布，预览版也可接收更新的预发布版本。更新器按版本顺序升级，Android 还会检查已发布的构建号。
 

@@ -68,10 +68,16 @@
 - **发布流水线契约（与更新器强耦合，改动前必须核对）**：
   - **双分支流转**：仓库仅保留 `dev` 和 `main` 两条常驻分支。日常改动进 `dev`，按主题拆分提交，由 GitHub CI 验证。`main` 每个正式版本只保留一笔以当前 `main` 为基线的压缩发布提交（如 `发布 v0.6.2`）。推进 `main` 后，正常将 `main` 合并回 `dev` 并显式处理版本配置冲突。正式发布后保留原标签和附件，修复发新版本。
   - **标签触发统一发布**：发预览版时为选定的 `dev` 提交推送与 `config/release.json` 一致的标签，例如 `v0.6.2-dev.1`。正式标签打在压缩发布提交上，例如 `v0.6.2`。`release.yml` 先校验配置并创建唯一 GitHub Release 草稿，再并行构建服务端二进制、桌面安装包、Android 签名 APK 和多架构 Docker 镜像。各端安装包、二进制和校验文件上传到同一草稿。Docker 构建阶段推送固定版本与提交标签。
-  - **公开后推进 Docker 浮动标签**：全端构建通过且资产齐全后，`finalize` 自动公开 GitHub 预发布版，再调用共用工作流推进 `:dev`。正式版的草稿由维护者验收并公开，公开事件触发同一工作流推进 `:latest`。推进前验证 Release 已公开、资产齐全，并核对同渠道中已公开版本的 SemVer 顺序。自动推进与手动重试按渠道串行，较旧候选跳过。
-  - **双渠道更新策略（`stable` / `preview`）**：桌面端与 Android 均支持切换稳定版 / 预览版更新渠道。GitHub Pages 同时发布两份更新清单。稳定清单仅含正式版，预览清单包含正式版与预览版，客户端按 SemVer 选取适用版本。部署必须核验两份公网文件；Android 构建号在预览版和正式版之间统一递增以保证覆盖安装（并校验已发布构建号）。
+  - **预览版本推进**：正式版公开后，下一轮预览必须采用更高的 SemVer，例如 `v0.6.2` 之后从 `v0.6.3-dev.1` 起。草稿和历史预览仍可按原标签查阅。
+  - **验收基线**：正式提交使用 Git trailer `Verified-From: vX.Y.Z-dev.N` 明确指定同版本、已公开并完成验收的预览标签。流水线对比文件树，只允许升级版本号和 Android 构建号、同步由该预览源码生成的版本字段，以及更新 `config/release-history.json`。改了功能、配置或构建脚本就重新发预览并验收。没有预览的紧急修复必须显式声明 `Release-Hotfix: true`，并通过人工审批。
+  - **公开前门禁**：正式提交必须在 `main` 的第一父链上，且同一提交的 CI 已通过。草稿验齐各平台资产，并核对 GitHub 上的 APK SHA-256、摘要标记和预期 Android 构建号。用本轮镜像摘要在 AMD64 和 ARM64 启动带空数据卷的容器，检查 SQLite 建库及 `/api/health` 版本。与上一公开正式版相比，涉及安装器、签名、更新器、SQLite、协议或发布链路的改动必须在 `release-approval` 环境批准后才公开。仓库需要配置 Required Reviewers，缺少审核规则时高风险发布会失败。
+  - **自动公开与渠道推进**：全端构建与公开前门禁通过后，普通正式版和预览版自动公开。高风险正式版先用草稿包验证上一正式版到本版的升级，批准后其余步骤自动执行。公开成功后同一流水线显式调用共用工作流，推进 `:dev` 或 `:latest` 并部署两份更新清单。Docker 推进按渠道串行并校验同渠道已公开版本的 SemVer 顺序。浮动标签与清单部署可独立重试。
+  - **审批拒绝**：覆盖安装失败时拒绝公开，在原草稿记录失败原因，弃用该版本号并保留标签、镜像和附件供追溯。修复进入 `dev`，用下一版本号重新走预览验收与正式发布。稳定渠道继续提供上一个公开版本。
+  - **构建号门禁**：预览、正式及紧急正式版的 Android 构建号都必须高于两条渠道中所有已公开且带有效 APK 摘要标记的构建号。准备阶段先查一次，实际公开前在共用公开队列中重查。正式标签准备阶段会立即拒绝已失败的同提交 `main` CI，公开前依然要求它成功完成。
+  - **双渠道更新策略（`stable` / `preview`）**：桌面端与 Android 均支持切换稳定版 / 预览版更新渠道。GitHub Pages 同时发布两份更新清单。稳定清单仅含正式版，预览清单包含正式版与预览版，客户端按 SemVer 选取适用版本。部署必须核验两份公网文件。
+  - **项目官网**：GitHub Pages 将 `site/index.html`、官网资源和两份更新清单一起部署，保持清单 URL 不变。官网从当次公开清单读取版本、安装包及校验值。纯官网改动可由 Pages 工作流单独发布。若需重跑旧版本的 Pages 部署，从含有当前官网的分支手动触发工作流，以保留首页和资源。
   - 渠道策略、静态更新清单及安装任务的目标设计见[设备更新管理](update-channel-policy.md)，实施状态以该专题为准。
-  - **Tag 强一致门禁与 Windows 安装验收**：推送 `v*` 标签由 `release.yml` 统一触发服务端、桌面三端与 Android 工作流，均以 `sync-config.py --check --tag` 校验标签与 `config/release.json` 一致。`sync-config.py` 为 Tauri MSI 生成 WiX 要求的数字版本。Windows runner 校验 NSIS `.exe` 与 MSI `.msi` 均成功产出，真机分别验证首轮 `dev.1 → dev.2 → 正式版` 的覆盖安装。Windows Installer 比较产品版本时只使用前三段。
+  - **Tag 强一致门禁与 Windows 安装验收**：推送 `v*` 标签由 `release.yml` 统一触发服务端、桌面三端与 Android 工作流，均以 `sync-config.py --check --tag` 校验标签与 `config/release.json` 一致。预览标签位于 `dev` 的第一父提交链。`sync-config.py` 为 Tauri MSI 生成 WiX 要求的数字版本。Windows runner 校验 NSIS `.exe` 与 MSI `.msi` 均成功产出，涉及 Windows 安装或更新的正式版在审批前验证两种安装包的覆盖安装。Windows Installer 比较产品版本时只使用前三段。
   - **桌面端先传安装包、后传 `SHA256SUMS-{target}.txt`**：`web/src/lib/desktopBuild.ts` 与 Rust `updater.rs` 依赖校验文件内的 `# XDesk build: <run_id>-<run_attempt>` 及 `updated_at >= 安装包上传时间` 判定同版本重建就绪，上传顺序不可颠倒。
   - **Android 正式发版强制 Release 签名 + 摘要标记**：`v*` 标签缺少 `ANDROID_KEYSTORE_BASE64` 必须直接失败（仅 `workflow_dispatch` 允许回退 Debug 签名）；附带的 `XDesk-android-build-{code}-{sha256}.txt` 同时承担同版本覆盖更新与 SHA-256 兜底校验。
   - **前端单次构建跨平台复用**：`build-client.yml` 由 `build-web` 统一产出前端静态产物并注入同一 `XDESK_BUILD_ID`，再分发给 Windows / macOS / Linux 矩阵，确保三端产物与构建号一致。

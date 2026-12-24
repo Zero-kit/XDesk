@@ -106,10 +106,7 @@ func (s *HostSignaling) Handle(ctx context.Context, msg Signal) {
 			}
 			s.reply(msg, "port_forward.audit", payload, nil)
 		})
-		err := s.serve(ctx, msg)
-		if errors.Is(err, ErrDisabled) || errors.Is(err, ErrLimit) {
-			s.reply(msg, "port_forward.error", nil, err)
-		}
+		s.serve(ctx, msg)
 	}()
 }
 
@@ -126,17 +123,33 @@ func (s *HostSignaling) reply(msg Signal, kind string, payload any, err error) {
 	}
 	if err != nil {
 		out.Error = errorCode(err)
+		if errors.Is(err, ErrProtocol) {
+			out.Error = ErrProtocol.Error()
+		}
 	}
 	s.send(out)
 }
 
-func (s *HostSignaling) serve(ctx context.Context, msg Signal) error {
+func (s *HostSignaling) serve(ctx context.Context, msg Signal) (err error) {
+	answered := false
+	defer func() {
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		if !answered || errors.Is(err, ErrDisabled) || errors.Is(err, ErrLimit) {
+			if errors.Is(err, context.DeadlineExceeded) {
+				err = ErrTimeout
+			}
+			s.reply(msg, "port_forward.error", nil, err)
+		}
+	}()
 	handshake, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	var req offer
-	if err := json.Unmarshal(msg.Payload, &req); err != nil {
+	if err := json.Unmarshal(msg.Payload, &req); err != nil || req.Rule == nil || req.Rule.ID == "" {
 		return ErrProtocol
 	}
+	ctx = context.WithValue(ctx, sessionRuleKey{}, req.Rule.ID)
 	switch msg.Type {
 	case "quic.offer":
 		if len(req.Token) != 64 {
@@ -159,6 +172,7 @@ func (s *HostSignaling) serve(ctx context.Context, msg Signal) error {
 			return err
 		}
 		defer listener.Close()
+		answered = true
 		s.reply(msg, "quic.answer", offer{Endpoints: endpoints, Fingerprint: fingerprint}, nil)
 		return ServeQUIC(ctx, handshake, listener, req.Token, s.host)
 	case "rtc.offer":
@@ -168,8 +182,13 @@ func (s *HostSignaling) serve(ctx context.Context, msg Signal) error {
 		}
 		defer pc.Close()
 		channels := make(chan *rtcChannel, 1)
+		var attached atomic.Bool
 		pc.OnDataChannel(func(dc *webrtc.DataChannel) {
 			if dc.Label() != "pf-reliable" || !dc.Ordered() || dc.MaxRetransmits() != nil || dc.MaxPacketLifeTime() != nil {
+				_ = dc.Close()
+				return
+			}
+			if !attached.CompareAndSwap(false, true) {
 				_ = dc.Close()
 				return
 			}
@@ -202,6 +221,7 @@ func (s *HostSignaling) serve(ctx context.Context, msg Signal) error {
 		if err != nil {
 			return err
 		}
+		answered = true
 		s.reply(msg, "rtc.answer", offer{Description: &answer}, nil)
 		select {
 		case channel := <-channels:
@@ -213,6 +233,7 @@ func (s *HostSignaling) serve(ctx context.Context, msg Signal) error {
 		if req.Mode != Purpose {
 			return ErrProtocol
 		}
+		answered = true
 		s.reply(msg, "port_forward.accepted", nil, nil)
 		wire, err := DialRelay(handshake, s.server, s.token, msg.SessionID, "host")
 		if err != nil {
@@ -300,6 +321,9 @@ func (s *controllerSignal) next(ctx context.Context, kind string) (Signal, error
 					if known.Error() == msg.Error {
 						return msg, known
 					}
+				}
+				if msg.Error == ErrProtocol.Error() {
+					return msg, ErrProtocol
 				}
 				if msg.Error == "host_remote_control_disabled" {
 					return msg, ErrDisabled

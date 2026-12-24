@@ -25,14 +25,15 @@ const (
 )
 
 type winShadcnMenuState struct {
-	mu       sync.Mutex
-	hwnd     uintptr
-	parent   uintptr
-	items    []winMenuItem
-	rects    []winRect
-	hoverIdx int
-	selected uintptr
-	done     bool
+	mu        sync.Mutex
+	hwnd      uintptr
+	parent    uintptr
+	items     []winMenuItem
+	rects     []winRect
+	hoverIdx  int
+	selected  uintptr
+	done      bool
+	dwmBorder bool
 }
 
 type winMonitorInfo struct {
@@ -105,7 +106,12 @@ func paintWinShadcnMenu(hwnd uintptr) {
 	if !beginWinChrome(memDC, rc, cBg) {
 		fillWinChromeRect(memDC, rc, cBg)
 	}
-	drawWinRoundBox(memDC, rc, sc(4), cBg, cBorder, true)
+	winMenuState.mu.Lock()
+	nativeBorder := winMenuState.dwmBorder
+	winMenuState.mu.Unlock()
+	if !nativeBorder {
+		drawWinRoundBox(memDC, rc, sc(4), cBg, cBorder, true)
+	}
 
 	procSetBkMode.Call(memDC, 1) // TRANSPARENT
 	fontReg := makeWinFont(sc(12), 400, "Microsoft YaHei UI")
@@ -357,16 +363,10 @@ func pickWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) uintpt
 		return 0
 	}
 
-	// Win11 rounded corners + theme-matched border
-	if procDwmSetWindowAttribute.Find() == nil {
-		corner := int32(2) // DWMWCP_ROUND
-		procDwmSetWindowAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&corner)), 4)
-		borderCol := curWinPalette().DwmBorder
-		procDwmSetWindowAttribute.Call(hwnd, 34, uintptr(unsafe.Pointer(&borderCol)), 4)
-	}
-
+	nativeBorder := applyWinPopupBorder(hwnd, curWinPalette().DwmBorder)
 	winMenuState.mu.Lock()
 	winMenuState.hwnd = hwnd
+	winMenuState.dwmBorder = nativeBorder
 	winMenuState.mu.Unlock()
 
 	fadeWinPanel(hwnd, 255)
@@ -394,6 +394,7 @@ func pickWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) uintpt
 	winMenuState.mu.Lock()
 	sel := winMenuState.selected
 	winMenuState.hwnd = 0
+	winMenuState.dwmBorder = false
 	winMenuState.mu.Unlock()
 
 	procSetFocus.Call(parentHwnd)

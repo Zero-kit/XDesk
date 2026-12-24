@@ -1,11 +1,13 @@
 package com.xdesk.mobile.ui
 
 import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincProgressBar
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -75,6 +77,7 @@ fun LoginScreen(
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var updateHint by remember { mutableStateOf("") }
+    var updateCheckFailed by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
     var downloadPct by remember { mutableStateOf(0) }
     var downloadedBytes by remember { mutableStateOf(0L) }
@@ -103,39 +106,46 @@ fun LoginScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        LanguageMenu(Modifier.align(Alignment.TopStart).padding(top = 6.dp, start = 8.dp))
-        // Top-right theme switcher matching Desktop/Web LoginPage.tsx
         Row(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 12.dp, end = 16.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(colors.surfaceSubtle)
-                .padding(2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(top = 6.dp, start = 8.dp, end = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            listOf(
-                Triple("light", msgText(R.string.light_mobile), Icons.Default.LightMode),
-                Triple("dark", msgText(R.string.dark_mobile), Icons.Default.DarkMode),
-                Triple("system", msgText(R.string.system_theme), Icons.Default.Contrast),
-            ).forEach { (id, desc, icon) ->
-                val active = themeMode == id
-                Surface(
-                    onClick = { onThemeModeChange(id) },
-                    shape = RoundedCornerShape(4.dp),
-                    color = if (active) colors.surface else Color.Transparent,
-                    shadowElevation = if (active) 1.dp else 0.dp,
-                ) {
-                    Box(
-                        modifier = Modifier.size(28.dp),
-                        contentAlignment = Alignment.Center,
+            LanguageMenu()
+            Row(
+                modifier = Modifier
+                    .border(1.dp, colors.border, RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(colors.surfaceSubtle)
+                    .padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                listOf(
+                    Triple("light", msgText(R.string.light_mobile), Icons.Default.LightMode),
+                    Triple("dark", msgText(R.string.dark_mobile), Icons.Default.DarkMode),
+                    Triple("system", msgText(R.string.system_theme), Icons.Default.Contrast),
+                ).forEach { (id, desc, icon) ->
+                    val active = themeMode == id
+                    Surface(
+                        onClick = { onThemeModeChange(id) },
+                        shape = RoundedCornerShape(4.dp),
+                        color = if (active) colors.surface else Color.Transparent,
+                        shadowElevation = if (active) 1.dp else 0.dp,
                     ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = desc,
-                            tint = if (active) colors.text else colors.muted,
-                            modifier = Modifier.size(15.dp),
-                        )
+                        Box(
+                            modifier = Modifier.size(28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = desc,
+                                tint = if (active) colors.text else colors.muted,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -259,12 +269,13 @@ fun LoginScreen(
                                     }
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(4.dp))
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(8.dp))
                                             .clickable {
                                                 serverDraft = serverUrl
                                                 editingServer = !editingServer
-                                            }
-                                            .padding(3.dp),
+                                            },
+                                        contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(
                                             Icons.Default.Edit,
@@ -516,13 +527,17 @@ fun LoginScreen(
                                         .clickable(enabled = !checkingUpdate && !downloading) {
                                             checkingUpdate = true
                                             updateHint = ""
+                                            updateCheckFailed = false
                                             scope.launch {
                                                 updater.checkForUpdates(getUpdateChannel(context))
                                                     .onSuccess { info ->
                                                         updateInfo = info
                                                         if (!info.hasUpdate) updateHint = msgText(R.string.up_to_date)
                                                     }
-                                                    .onFailure { updateHint = it.message ?: msgText(R.string.check_failed) }
+                                                    .onFailure {
+                                                        updateCheckFailed = true
+                                                        updateHint = it.message ?: msgText(R.string.check_failed)
+                                                    }
                                                 checkingUpdate = false
                                             }
                                         }
@@ -542,8 +557,10 @@ fun LoginScreen(
                                             updateHint.isNotEmpty() -> updateHint
                                             else -> msgText(R.string.check_for_updates)
                                         },
-                                        color = colors.muted,
+                                        color = if (updateCheckFailed) colors.danger else colors.muted,
                                         fontSize = 12.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -551,15 +568,7 @@ fun LoginScreen(
 
                         if (downloading) {
                             if (totalBytes > 0 && downloadPct >= 0) {
-                                LinearProgressIndicator(
-                                    progress = { downloadPct / 100f },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(999.dp)),
-                                    color = colors.online,
-                                    trackColor = colors.border,
-                                )
+                                ZincProgressBar(progress = downloadPct / 100f, trackColor = colors.border)
                                 Text(
                                     String.format("%.1f / %.1f MB", downloadedBytes / 1048576f, totalBytes / 1048576f),
                                     color = colors.muted,
@@ -569,14 +578,7 @@ fun LoginScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             } else {
-                                LinearProgressIndicator(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(999.dp)),
-                                    color = colors.online,
-                                    trackColor = colors.border,
-                                )
+                                ZincProgressBar(trackColor = colors.border)
                             }
                         }
                     }

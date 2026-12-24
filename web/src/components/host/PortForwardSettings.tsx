@@ -84,23 +84,23 @@ export function PortForwardSettings({ settings, onApplied }: {
           {policy.addresses === "custom" && (
             <label className="block space-y-1 text-xs"><span>{tr("forwardCIDRs")}</span>
               <textarea rows={3} value={policy.cidrs} onChange={event => edit({ cidrs: event.target.value })}
-                className="block w-full rounded-md border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface p-2 font-mono" />
+                className="block w-full rounded-md border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface p-2 font-mono text-[13px] text-light-on-surface dark:text-dark-on-surface hover:border-light-border-strong dark:hover:border-dark-border-strong focus-visible:border-light-primary dark:focus-visible:border-dark-primary focus-visible:outline-none" />
             </label>
           )}
           <label className="block space-y-1 text-xs"><span>{tr("forwardPorts")}</span>
             <Input value={policy.ports} onChange={event => edit({ ports: event.target.value })} placeholder="80, 443, 3000-3999" />
           </label>
           <p className="text-xs text-light-muted-text dark:text-dark-muted-text">{tr("forwardHostHint")}</p>
-          {draft && <Button disabled={pending} size="xs" onClick={() => void apply(policy)}>{tr("save")}</Button>}
+          {draft && <Button variant="primary" disabled={pending} size="xs" onClick={() => void apply(policy)}>{tr("save")}</Button>}
         </fieldset>
       )}
       {(pending || saved || state === "pending" || state === "failed" || (state === "inactive" && settings.enabled) || error) && (
         <div className="space-y-1 pb-4">
           {pending && <p role="status" className="text-xs">{tr("forwardApplying")}</p>}
-          {saved && <p role="status" className="text-xs">{tr("forwardApplied")}</p>}
-          {!pending && state === "pending" && <p role="status" className="text-xs">{tr("forwardApplyTimeout")}</p>}
+          {saved && <p role="status" className="text-xs text-emerald-text dark:text-online">{tr("forwardApplied")}</p>}
+          {!pending && state === "pending" && <p role="status" className="text-xs text-warning-text dark:text-warning">{tr("forwardApplyTimeout")}</p>}
           {!pending && state === "failed" && <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{tr("forwardPolicyRejected")}</p>}
-          {!pending && state === "inactive" && settings.enabled && <p role="status" className="text-xs">{tr("forwardPolicyInactive")}</p>}
+          {!pending && state === "inactive" && settings.enabled && <p role="status" className="text-xs text-warning-text dark:text-warning">{tr("forwardPolicyInactive")}</p>}
           {error && <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{error}</p>}
         </div>
       )}

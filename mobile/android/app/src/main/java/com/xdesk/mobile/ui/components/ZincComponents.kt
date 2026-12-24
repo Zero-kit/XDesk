@@ -12,6 +12,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -25,10 +28,12 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -176,7 +181,7 @@ fun ZincInput(
 @Composable
 fun ZincSwitch(
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+    onCheckedChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val colors = XDeskColors
@@ -208,10 +213,15 @@ fun ZincSwitch(
             .clip(CircleShape)
             .background(trackColor)
             .border(1.dp, borderColor, CircleShape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { onCheckedChange(!checked) },
+            .then(if (onCheckedChange != null) {
+                Modifier.toggleable(
+                    value = checked,
+                    role = Role.Switch,
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onValueChange = onCheckedChange,
+                )
+            } else Modifier),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(
@@ -278,25 +288,19 @@ fun ZincDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 ) {
                     if (dismissEnabled) {
-                        Surface(
+                        ZincButton(
                             onClick = onDismiss,
+                            variant = ZincButtonVariant.Outline,
                             shape = RoundedCornerShape(8.dp),
-                            color = colors.surfaceSubtle,
-                            border = BorderStroke(1.dp, colors.border),
                         ) {
-                            Text(
-                                dismissText,
-                                color = colors.text,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            )
+                            Text(dismissText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                     if (confirmText != null) {
                         ZincButton(
                             onClick = onConfirm,
                             enabled = confirmEnabled,
+                            shape = RoundedCornerShape(8.dp),
                             variant = if (danger) ZincButtonVariant.Danger else ZincButtonVariant.Primary,
                         ) {
                             Text(confirmText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -334,8 +338,9 @@ fun ZincBottomNavBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .height(58.dp)
-                .navigationBarsPadding(),
+                .selectableGroup(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             items.forEach { (id, label, icon) ->
@@ -349,10 +354,13 @@ fun ZincBottomNavBar(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clickable(
+                        .selectable(
+                            selected = selected,
+                            role = Role.Tab,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                        ) { onSelectTab(id) },
+                            onClick = { onSelectTab(id) },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(
@@ -361,7 +369,7 @@ fun ZincBottomNavBar(
                     ) {
                         Icon(
                             imageVector = icon,
-                            contentDescription = label,
+                            contentDescription = null,
                             tint = tint,
                             modifier = Modifier.size(19.dp),
                         )
@@ -375,5 +383,25 @@ fun ZincBottomNavBar(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun ZincProgressBar(
+    progress: Float? = null,
+    modifier: Modifier = Modifier,
+    trackColor: Color = XDeskColors.surfaceSubtle,
+) {
+    val colors = XDeskColors
+    val bar = modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp))
+    if (progress == null) {
+        LinearProgressIndicator(modifier = bar, color = colors.online, trackColor = trackColor)
+    } else {
+        LinearProgressIndicator(
+            progress = { progress.coerceIn(0f, 1f) },
+            modifier = bar,
+            color = colors.online,
+            trackColor = trackColor,
+        )
     }
 }

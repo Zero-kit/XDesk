@@ -133,8 +133,15 @@ func (ps *peerSession) sendControl(ctx context.Context, payload []byte, binary, 
 		return false
 	}
 	if ps.quicConn != nil {
-		ps.quicConn.SendCtrl(payload)
-		return true
+		if !reliable {
+			return ps.quicConn.SendCtrl(payload)
+		}
+		if ctx == nil {
+			ctx = ps.rootCtx
+		}
+		sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return ps.quicConn.SendCtrlReliable(sendCtx, payload)
 	}
 	if ps.relayCtrlCh != nil {
 		pkt := make([]byte, 1+len(payload))

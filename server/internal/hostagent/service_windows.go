@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -43,29 +44,14 @@ var (
 	lastLoggedDesktop           atomic.Value
 )
 
-// InitServiceLog routes service/worker logs into the active user's %APPDATA%\.xdesk\service.log
-// (the same folder opened by the app's log button), falling back to %ProgramData%\XDesk\service.log
-// when no console user is logged in yet.
+// InitServiceLog keeps privileged service logging in the protected ProgramData directory.
 func InitServiceLog() {
-	var dir string
-	if home := queryActiveConsoleUserHomeDir(); home != "" {
-		dir = filepath.Join(home, "AppData", "Roaming", ".xdesk")
+	file, err := openServiceLog()
+	if err != nil {
+		log.Printf("[service] secure log unavailable: %v", err)
+		return
 	}
-	if dir == "" {
-		dir = filepath.Join(os.Getenv("ProgramData"), "XDesk")
-		if dir == "XDesk" {
-			dir = filepath.Join(os.TempDir(), "XDesk")
-		}
-	}
-	_ = os.MkdirAll(dir, 0o755)
-	logPath := filepath.Join(dir, "service.log")
-	if info, err := os.Stat(logPath); err == nil && info.Size() > 5*1024*1024 {
-		_ = os.Rename(logPath, filepath.Join(dir, "service.log.old"))
-	}
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err == nil {
-		log.SetOutput(f)
-	}
+	log.SetOutput(file)
 }
 
 // EnableServiceInputDesktop enables automatic switching to the active input desktop
@@ -202,22 +188,26 @@ func startProcessOnDesktop(ctx context.Context, exe string, args []string, deskt
 	_ = windows.CloseHandle(pi.Thread)
 
 	done := make(chan struct{})
+	watcherDone := make(chan struct{})
+	terminate := sync.OnceFunc(func() { _ = windows.TerminateProcess(pi.Process, 1) })
 	go func() {
+		defer close(watcherDone)
 		select {
 		case <-ctx.Done():
-			_ = windows.TerminateProcess(pi.Process, 1)
+			terminate()
 		case <-done:
 		}
 	}()
 
-	wait := func() {
-		_ = windows.TerminateProcess(pi.Process, 1)
-		_, _ = windows.WaitForSingleObject(pi.Process, 2000)
+	wait := sync.OnceFunc(func() {
 		close(done)
+		<-watcherDone
+		terminate()
+		_, _ = windows.WaitForSingleObject(pi.Process, 2000)
 		_ = windows.CloseHandle(pi.Process)
 		_ = stdoutR.Close()
 		_ = stderrR.Close()
-	}
+	})
 	return stdoutR, stderrR, wait, nil
 }
 
@@ -273,7 +263,17 @@ func lockActiveUserWorkstation() bool {
 	}
 	defer primaryTok.Close()
 
-	cmdLine, err := syscall.UTF16PtrFromString("rundll32.exe user32.dll,LockWorkStation")
+	systemDir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return false
+	}
+	executable := filepath.Join(systemDir, "rundll32.exe")
+	application, err := syscall.UTF16PtrFromString(executable)
+	if err != nil {
+		return false
+	}
+	cmdLine, err := syscall.UTF16PtrFromString(quoteWinArg(executable) + " " +
+		quoteWinArg(filepath.Join(systemDir, "user32.dll")) + ",LockWorkStation")
 	if err != nil {
 		return false
 	}
@@ -285,7 +285,7 @@ func lockActiveUserWorkstation() bool {
 	const createNoWindow = 0x08000000
 	r, _, _ := procCreateProcessAsUserW.Call(
 		uintptr(primaryTok),
-		0,
+		uintptr(unsafe.Pointer(application)),
 		uintptr(unsafe.Pointer(cmdLine)),
 		0,
 		0,

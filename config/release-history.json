@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.6.3-dev.3",
+    "changes": [
+      "收紧 Windows 被控服务的日志和会话文件权限，分别限制为系统与管理员、系统与当前桌面用户。",
+      "修复文件剪贴板在重连后遗留轮询、QUIC 控制队列积压时传输中断，以及 macOS 文件剪贴板跨线程读写。",
+      "修复端口转发被拒后占用会话名额、达到连接上限时影响已有连接，以及直连切换时旧画面迟到的问题。",
+      "Android 更新能在重回前台后恢复安装状态。设备更新管理新增「结束等待」，迟到的成功回执写入审计。Android 构建号为 33。",
+      "统一 Web、桌面、Android 的菜单、弹窗、使用指引与串流控制样式，改善键盘操作和紧凑窗口布局。"
+    ],
+    "summaryEn": "Restricted Windows service and session file permissions, fixed clipboard and forwarding reliability, recovered interrupted Android update confirmation, and refined controls across clients."
+  },
+  {
     "version": "0.6.3-dev.2",
     "changes": [
       "五端新增使用指引与首次串流提示。按设备记忆画质、帧率、色度和鼠标偏好，桌面安装包采用新的浅色视觉。",

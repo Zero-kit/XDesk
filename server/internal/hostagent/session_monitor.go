@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -42,15 +43,20 @@ func (a *Agent) startSessionMonitor() func() {
 		return noop
 	}
 	path := filepath.Join(dir, "host-sessions.json")
-	descriptor, err := os.CreateTemp(dir, ".host-sessions-*")
+	err = withSessionDescriptorUser(func() error {
+		descriptor, err := createSessionDescriptor(dir)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(descriptor.Name())
+		writeErr := json.NewEncoder(descriptor).Encode(map[string]string{"addr": listener.Addr().String(), "token": token})
+		closeErr := descriptor.Close()
+		if writeErr != nil || closeErr != nil {
+			return errors.Join(writeErr, closeErr)
+		}
+		return os.Rename(descriptor.Name(), path)
+	})
 	if err != nil {
-		listener.Close()
-		return noop
-	}
-	writeErr := json.NewEncoder(descriptor).Encode(map[string]string{"addr": listener.Addr().String(), "token": token})
-	closeErr := descriptor.Close()
-	if writeErr != nil || closeErr != nil || os.Rename(descriptor.Name(), path) != nil {
-		os.Remove(descriptor.Name())
 		listener.Close()
 		return noop
 	}
@@ -70,7 +76,7 @@ func (a *Agent) startSessionMonitor() func() {
 	go server.Serve(listener)
 	return func() {
 		_ = server.Close()
-		_ = os.Remove(path)
+		_ = withSessionDescriptorUser(func() error { return os.Remove(path) })
 	}
 }
 

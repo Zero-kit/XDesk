@@ -16,7 +16,7 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
         ? "shrink-0 border-t border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface p-2.5 text-xs"
         : `fixed z-[100] bottom-4 right-4 w-80 max-w-[calc(100vw-2rem)] rounded-md border backdrop-blur-md shadow-lg p-2.5 text-xs cursor-auto ${
           floatingInStream
-            ? "border-white/10 bg-zinc-950/90 text-zinc-100"
+            ? "dark border-hud-border bg-hud-surface/90 text-hud-text"
             : "border-light-border dark:border-dark-border bg-light-surface/95 dark:bg-dark-surface/95 text-light-on-surface dark:text-dark-on-surface"
         }`}
       onClick={stop}
@@ -56,17 +56,17 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
         </Button>
       </div>
       {!mini && (
-        <div className="mt-2 border-t border-light-border dark:border-dark-border max-h-[36vh] max-sm:max-h-[18vh] overflow-auto overscroll-contain">
+        <div className="mt-2 border-t border-light-border dark:border-dark-border max-h-[36vh] max-sm:max-h-[18vh] overflow-auto overscroll-contain divide-y divide-light-border dark:divide-dark-border">
           {q.tasks.map((t) => {
             const finished = q.finished(t);
             const progress = t.total > 0 ? Math.min(100, Math.round((t.bytes * 100) / t.total)) : undefined;
             return (
-              <div key={t.id} className="pt-2">
+              <div key={t.id} className="py-2">
                 <div className="flex items-center gap-1.5">
                   <span className="truncate flex-1" data-tip={t.name} data-tip-truncate>
                     {"file" in t.source ? "↑" : "↓"} {t.name}
                   </span>
-                  <span className="shrink-0 text-light-muted-text dark:text-dark-muted-text">{tr(t.state === "confirming" && "path" in t.source ? "saving" : t.state)}</span>
+                  <span className={`shrink-0 ${t.state === "completed" ? "text-emerald-text dark:text-online" : t.error ? "text-error-text dark:text-hud-danger" : "text-light-muted-text dark:text-dark-muted-text"}`}>{tr(t.state === "confirming" && "path" in t.source ? "saving" : t.state)}</span>
                   {!finished ? (
                     <Button variant="secondary" size="xs" onClick={() => q.cancel(t)}>
                       {tr("cancel")}

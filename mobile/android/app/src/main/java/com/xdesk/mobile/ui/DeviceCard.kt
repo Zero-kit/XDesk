@@ -331,7 +331,7 @@ internal fun ZincDeviceCard(
                         if (updatePolicy != null && updatePolicy.taskStatus.isNotEmpty()) {
                             Text(
                                 "v${updatePolicy.taskVersion} · ${msgText(remoteTaskStatusLabel(updatePolicy.taskStatus))}",
-                                color = colors.muted,
+                                color = remoteTaskStatusColor(updatePolicy.taskStatus),
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -651,6 +651,7 @@ private fun LauncherDialog(
     var apps by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
     var message by remember { mutableStateOf(msgText(R.string.loading_apps)) }
     var busy by remember { mutableStateOf(true) }
+    var failed by remember(device.id) { mutableStateOf(false) }
     var launchAccepted by remember(device.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(device.id) {
@@ -661,7 +662,7 @@ private fun LauncherDialog(
                 item.getString("id") to item.getString("name")
             }
             message = if (apps.isEmpty()) msgText(R.string.empty_launcher_hint) else msgText(R.string.tap_an_item_to_launch_it)
-        }.onFailure { message = msgText(R.string.app_list_error) }
+        }.onFailure { failed = true; message = msgText(R.string.app_list_error) }
         busy = false
     }
     ZincDialog(
@@ -672,8 +673,8 @@ private fun LauncherDialog(
         onConfirm = { dismiss(); connect() },
         confirmEnabled = !busy,
     ) {
-        Text(message, color = XDeskColors.muted)
-        androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 220.dp)) {
+        Text(message, color = if (failed) XDeskColors.danger else XDeskColors.muted, fontSize = 13.sp)
+        androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(apps.size) { index ->
                 val (id, name) = apps[index]
                 ZincButton(
@@ -683,10 +684,12 @@ private fun LauncherDialog(
                     onClick = {
                         busy = true
                         launchAccepted = false
+                        failed = false
                         message = msgText(R.string.requesting_launch)
                         scope.launch {
                             val result = runCatching { api.workspace(session, device.id, id) }.getOrNull()
                             launchAccepted = result?.optBoolean("ok") == true
+                            failed = !launchAccepted
                             message = result?.optString("message")?.takeIf { it.isNotBlank() }
                                 ?: msgText(R.string.app_launch_timeout)
                             busy = false
@@ -724,7 +727,7 @@ internal fun DeviceCardSkeleton(announceLoading: Boolean) {
         animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
         label = "skeleton opacity",
     )
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(10.dp)
     Surface(
         modifier = Modifier.fillMaxWidth().clearAndSetSemantics {
             if (announceLoading) contentDescription = loadingLabel

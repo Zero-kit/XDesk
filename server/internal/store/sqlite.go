@@ -426,16 +426,7 @@ func (s *Store) UpsertDevice(d Device) (Device, error) {
 		allowInt = 1
 	}
 
-	var existingUserID string
-	err := s.db.QueryRow(`SELECT user_id FROM devices WHERE id = ?`, d.ID).Scan(&existingUserID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return d, err
-	}
-	if err == nil && existingUserID != d.UserID {
-		return d, ErrForbidden
-	}
-
-	_, err = s.db.Exec(`
+	result, err := s.db.Exec(`
 INSERT INTO devices (id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, version, last_seen_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
@@ -450,9 +441,17 @@ ON CONFLICT(id) DO UPDATE SET
 	lan_ip = CASE WHEN excluded.lan_ip != '' THEN excluded.lan_ip ELSE devices.lan_ip END,
 	version = CASE WHEN excluded.version != '' THEN excluded.version ELSE devices.version END,
 	last_seen_at = excluded.last_seen_at
+WHERE devices.user_id = excluded.user_id
 `, d.ID, d.UserID, d.Name, d.OS, d.GPU, d.Resolution, d.RefreshRate, d.Codecs, allowInt, d.MACAddress, d.LANIP, d.Version, d.LastSeenAt)
 	if err != nil {
 		return d, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return d, err
+	}
+	if changed == 0 {
+		return d, ErrForbidden
 	}
 	return s.GetDevice(d.UserID, d.ID)
 }
@@ -505,76 +504,47 @@ type DevicePatch struct {
 }
 
 func (s *Store) UpdateDevice(userID, deviceID string, patch DevicePatch) (Device, error) {
-	cur, err := s.GetDevice(userID, deviceID)
+	trim := func(value *string) *string {
+		if value == nil {
+			return nil
+		}
+		normalized := strings.TrimSpace(*value)
+		return &normalized
+	}
+	_, err := s.db.Exec(`UPDATE devices SET
+		name = COALESCE(NULLIF(?, ''), name),
+		allow_remote_control = COALESCE(?, allow_remote_control),
+		resolution = COALESCE(NULLIF(?, ''), resolution),
+		refresh_rate = CASE WHEN ? > 0 THEN ? ELSE refresh_rate END,
+		gpu = COALESCE(?, gpu), codecs = COALESCE(NULLIF(?, ''), codecs),
+		group_name = COALESCE(?, group_name), notes = COALESCE(?, notes)
+		WHERE id = ? AND user_id = ?`,
+		trim(patch.Name), patch.AllowRemoteControl, patch.Resolution, patch.RefreshRate,
+		patch.RefreshRate, patch.GPU, patch.Codecs, trim(patch.GroupName), trim(patch.Notes), deviceID, userID)
 	if err != nil {
-		return cur, err
+		return Device{}, err
 	}
-	if patch.Name != nil && strings.TrimSpace(*patch.Name) != "" {
-		cur.Name = strings.TrimSpace(*patch.Name)
-	}
-	if patch.AllowRemoteControl != nil {
-		cur.AllowRemoteControl = *patch.AllowRemoteControl
-	}
-	if patch.Resolution != nil && *patch.Resolution != "" {
-		cur.Resolution = *patch.Resolution
-	}
-	if patch.RefreshRate != nil && *patch.RefreshRate > 0 {
-		cur.RefreshRate = *patch.RefreshRate
-	}
-	if patch.GPU != nil {
-		cur.GPU = *patch.GPU
-	}
-	if patch.Codecs != nil && *patch.Codecs != "" {
-		cur.Codecs = *patch.Codecs
-	}
-	if patch.GroupName != nil {
-		cur.GroupName = strings.TrimSpace(*patch.GroupName)
-	}
-	if patch.Notes != nil {
-		cur.Notes = strings.TrimSpace(*patch.Notes)
-	}
-	allowInt := 0
-	if cur.AllowRemoteControl {
-		allowInt = 1
-	}
-	_, err = s.db.Exec(
-		`UPDATE devices SET name = ?, allow_remote_control = ?, resolution = ?, refresh_rate = ?, gpu = ?, codecs = ?, group_name = ?, notes = ? WHERE id = ? AND user_id = ?`,
-		cur.Name, allowInt, cur.Resolution, cur.RefreshRate, cur.GPU, cur.Codecs, cur.GroupName, cur.Notes, deviceID, userID,
-	)
-	return cur, err
+	return s.GetDevice(userID, deviceID)
 }
 
 func (s *Store) TouchDevice(userID, deviceID string, resolution string, refreshRate int, codecs string, lanIP string, version string, allowRemote *bool) error {
-	cur, err := s.GetDevice(userID, deviceID)
+	result, err := s.db.Exec(`UPDATE devices SET
+		resolution = COALESCE(NULLIF(?, ''), resolution),
+		refresh_rate = CASE WHEN ? > 0 THEN ? ELSE refresh_rate END,
+		codecs = COALESCE(NULLIF(?, ''), codecs),
+		lan_ip = COALESCE(NULLIF(?, ''), lan_ip),
+		version = COALESCE(NULLIF(?, ''), version),
+		allow_remote_control = COALESCE(?, allow_remote_control),
+		last_seen_at = ? WHERE id = ? AND user_id = ?`,
+		resolution, refreshRate, refreshRate, codecs, lanIP, strings.TrimSpace(version), allowRemote,
+		time.Now().Unix(), deviceID, userID)
 	if err != nil {
 		return err
 	}
-	if resolution != "" {
-		cur.Resolution = resolution
+	changed, err := result.RowsAffected()
+	if err == nil && changed == 0 {
+		return ErrNotFound
 	}
-	if refreshRate > 0 {
-		cur.RefreshRate = refreshRate
-	}
-	if codecs != "" {
-		cur.Codecs = codecs
-	}
-	if lanIP != "" {
-		cur.LANIP = lanIP
-	}
-	if version = strings.TrimSpace(version); version != "" {
-		cur.Version = version
-	}
-	if allowRemote != nil {
-		cur.AllowRemoteControl = *allowRemote
-	}
-	allowInt := 0
-	if cur.AllowRemoteControl {
-		allowInt = 1
-	}
-	_, err = s.db.Exec(
-		`UPDATE devices SET resolution = ?, refresh_rate = ?, codecs = ?, lan_ip = ?, version = ?, allow_remote_control = ?, last_seen_at = ? WHERE id = ? AND user_id = ?`,
-		cur.Resolution, cur.RefreshRate, cur.Codecs, cur.LANIP, cur.Version, allowInt, time.Now().Unix(), deviceID, userID,
-	)
 	return err
 }
 

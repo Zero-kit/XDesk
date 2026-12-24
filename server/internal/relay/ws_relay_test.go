@@ -193,3 +193,16 @@ func TestDesktopFileFIFO(t *testing.T) {
 		t.Fatal("sender cancellation leaked capacity")
 	}
 }
+
+func TestKeyframeRequestQueueAccounting(t *testing.T) {
+	p := &relayPeer{hiCh: make(chan relayMsg, 1), doneCh: make(chan struct{})}
+	p.requestKeyframe()
+	select {
+	case request := <-p.hiCh:
+		if p.queued.Load() != int64(len(request.data)) {
+			t.Fatal("keyframe request was not counted in the queue")
+		}
+	default:
+		t.Fatal("keyframe request was not queued")
+	}
+}

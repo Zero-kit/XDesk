@@ -4,6 +4,7 @@ package viewer
 
 import (
 	"sync/atomic"
+	"unsafe"
 
 	"golang.org/x/sys/windows/registry"
 )
@@ -48,7 +49,26 @@ type winThemePalette struct {
 	DwmCaption      uint32
 }
 
+const (
+	winDwmCornerAttribute = 33         // DWMWA_WINDOW_CORNER_PREFERENCE
+	winDwmBorderAttribute = 34         // DWMWA_BORDER_COLOR
+	winDwmSuppressBorder  = 0xfffffffe // DWMWA_COLOR_NONE
+)
+
 var winViewerTheme atomic.Int32
+
+func applyWinPopupBorder(hwnd uintptr, border uint32) bool {
+	if procDwmSetWindowAttribute.Find() != nil {
+		return false
+	}
+	corner := int32(2) // DWMWCP_ROUND
+	result, _, _ := procDwmSetWindowAttribute.Call(hwnd, winDwmCornerAttribute, uintptr(unsafe.Pointer(&corner)), unsafe.Sizeof(corner))
+	if int32(result) < 0 {
+		return false
+	}
+	result, _, _ = procDwmSetWindowAttribute.Call(hwnd, winDwmBorderAttribute, uintptr(unsafe.Pointer(&border)), unsafe.Sizeof(border))
+	return int32(result) >= 0
+}
 
 func isWinDarkTheme() bool {
 	switch viewerTheme(winViewerTheme.Load()) {

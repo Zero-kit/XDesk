@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestUpdateTaskSurvivesRestartAndRequiresDeviceBinding(t *testing.T) {
@@ -35,9 +36,10 @@ func TestUpdateTaskSurvivesRestartAndRequiresDeviceBinding(t *testing.T) {
 		t.Fatalf("lost pending task: %+v", pending)
 	}
 	report := func(session, status, version string) error {
-		return s.ReportUpdateTask("owner", session, task.ID, TaskReport{Status: status, Version: version})
+		_, err := s.ReportUpdateTask(session, task.ID, TaskReport{Status: status, Version: version}, AuditLog{UserID: "owner"})
+		return err
 	}
-	if err := report("other", "downloading", ""); !errors.Is(err, ErrNotFound) {
+	if err := report("other", "downloading", ""); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("unbound session reported update: %v", err)
 	}
 	if err := report("local", "downloading", ""); !errors.Is(err, ErrConflict) {
@@ -58,4 +60,110 @@ func TestUpdateTaskSurvivesRestartAndRequiresDeviceBinding(t *testing.T) {
 		t.Fatalf("wrong running version accepted: %v", err)
 	}
 	must(report("local", "succeeded", "0.6.3"))
+}
+
+func TestExpiredInstallationAllowsNewTaskWithoutStatusRead(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "updates.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.CreateUser(User{ID: "owner", Username: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertDevice(Device{ID: "device", UserID: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	target := UpdateTask{DeviceID: "device", Channel: "stable", Version: "0.6.3"}
+	audit := AuditLog{UserID: "owner"}
+	old, err := s.CreateUpdateTask(target, audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE device_update_tasks SET status='installing', installing_started_at=? WHERE id=?`,
+		time.Now().Add(-11*time.Minute).Unix(), old.ID); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := s.CreateUpdateTask(target, audit)
+	if err != nil || retry == nil || retry.ID == old.ID {
+		t.Fatalf("new task after timeout: %+v, %v", retry, err)
+	}
+	var status string
+	if err := s.db.QueryRow(`SELECT status FROM device_update_tasks WHERE id=?`, old.ID).Scan(&status); err != nil || status != "timed_out" {
+		t.Fatalf("old task status=%q, error=%v", status, err)
+	}
+}
+
+func TestEndWaitingPreservesTaskStateAndAuditsLateInstallation(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "updates.db"))
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(err)
+	defer s.Close()
+
+	const owner, device, session = "owner", "android", "handset"
+	must(s.CreateUser(User{ID: owner, Username: owner}))
+	must(s.CreateSession(Session{ID: session, UserID: owner}))
+	_, err = s.UpsertDevice(Device{ID: device, UserID: owner})
+	must(err)
+	must(s.BindUpdateDevice(owner, session, device, "credential"))
+	_, _, err = s.ReportUpdatePolicy(owner, session, UpdateReceipt{Channel: "stable", Version: "0.6.2", BuildCode: 6})
+	must(err)
+
+	audit := AuditLog{UserID: owner, DeviceID: device, SourceDevice: "handset", RemoteIP: "127.0.0.1"}
+	target := UpdateTask{DeviceID: device, Channel: "stable", Version: "0.6.3", BuildCode: 7, AssetName: "XDesk.apk"}
+	waiting := func() *UpdateTask {
+		task, err := s.CreateUpdateTask(target, audit)
+		must(err)
+		for _, status := range []string{"downloading", "verifying", "awaiting_confirmation"} {
+			changed, err := s.ReportUpdateTask(session, task.ID, TaskReport{Status: status}, audit)
+			must(err)
+			if !changed {
+				t.Fatalf("expected transition to %s", status)
+			}
+		}
+		return task
+	}
+
+	task := waiting()
+	if err := s.CancelUpdateTask(audit, task.ID, false); !errors.Is(err, ErrConflict) {
+		t.Fatalf("ordinary cancellation during confirmation: %v", err)
+	}
+	must(s.CancelUpdateTask(audit, task.ID, true))
+	next := waiting()
+	success := TaskReport{Status: "succeeded", Version: target.Version, BuildCode: target.BuildCode}
+	for range 2 {
+		changed, err := s.ReportUpdateTask(session, task.ID, success, audit)
+		if changed || !errors.Is(err, ErrConflict) {
+			t.Fatalf("late receipt changed task = %v, error = %v", changed, err)
+		}
+	}
+	entries, err := s.ListAuditLogs(owner, 50)
+	must(err)
+	count := 0
+	for _, entry := range entries {
+		if entry.Detail == taskAuditDetail(task, "late_receipt_ignored") {
+			count++
+			if entry.SourceDevice != audit.SourceDevice || entry.RemoteIP != audit.RemoteIP {
+				t.Fatalf("missing receipt audit metadata: %+v", entry)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("late receipt logged %d times", count)
+	}
+	latest, err := s.LatestUpdateTask(owner, device)
+	must(err)
+	if latest == nil || latest.ID != next.ID || latest.Status != "awaiting_confirmation" {
+		t.Fatalf("late receipt affected the replacement task: %+v", latest)
+	}
+	changed, err := s.ReportUpdateTask(session, next.ID, success, audit)
+	must(err)
+	if !changed {
+		t.Fatal("missed installer callback prevented successful recovery")
+	}
 }

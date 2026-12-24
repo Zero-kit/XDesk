@@ -90,11 +90,7 @@ func (p *relayPeer) requestKeyframe() {
 	if !p.lastKeyframe.CompareAndSwap(prev, now) {
 		return
 	}
-	select {
-	case <-p.doneCh:
-	case p.hiCh <- relayMsg{msgType: websocket.BinaryMessage, data: wsRelayKeyframeReqPkt}:
-	default:
-	}
+	p.enqueue(websocket.BinaryMessage, wsRelayKeyframeReqPkt, nil)
 }
 
 func (p *relayPeer) enqueue(msgType int, data []byte, sender *relayPeer) bool {

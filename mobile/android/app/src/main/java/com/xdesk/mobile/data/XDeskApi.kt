@@ -201,11 +201,15 @@ class XDeskApi {
         updatePolicyRequest(session, "/api/devices/${android.net.Uri.encode(id)}/update-task", "POST", JSONObject())
             .mapCatching(RemoteUpdateTask::parse)
 
-    internal suspend fun cancelDeviceUpdate(session: AuthSession, id: String, task: RemoteUpdateTask) =
-        updatePolicyRequest(session, "/api/devices/${android.net.Uri.encode(id)}/update-task/${task.id}", "DELETE")
+    internal suspend fun cancelDeviceUpdate(session: AuthSession, id: String, task: RemoteUpdateTask, endWaiting: Boolean) =
+        updatePolicyRequest(session, "/api/devices/${android.net.Uri.encode(id)}/update-task/${task.id}" +
+            if (endWaiting) "?end_waiting=1" else "", "DELETE")
 
     internal suspend fun reportRemoteUpdateTask(session: AuthSession, task: RemoteUpdateTask, status: String) =
-        updatePolicyRequest(session, "/api/update-device/task/${task.id}", "POST",
+        reportRemoteUpdateTask(session, task.id, status)
+
+    internal suspend fun reportRemoteUpdateTask(session: AuthSession, id: String, status: String) =
+        updatePolicyRequest(session, "/api/update-device/task/$id", "POST",
             JSONObject().put("status", status).put("version", com.xdesk.mobile.BuildConfig.VERSION_NAME)
                 .put("build_code", com.xdesk.mobile.BuildConfig.VERSION_CODE))
 

@@ -303,11 +303,10 @@ func (s *Session) completeNativeDirect(child *Session, stopReason error) {
 		m.render.Stop()
 		m.render = nil
 	}
+	hostDisconnected := false
 	if m.active.CompareAndSwap(child, nil) && s.ctx.Err() == nil {
 		if stopReason == errHostDisconnected {
-			if m.original.OnError != nil {
-				m.original.OnError(Localized("被控端已断开连接", "The remote device ended the session"))
-			}
+			hostDisconnected = true
 			s.cancel()
 			s.reconnectAttempt(s.attempt.Load(), "")
 		} else if m.retired || !s.sendControlUnchecked(map[string]any{"type": "stream.standby", "standby": false}) {
@@ -326,6 +325,9 @@ func (s *Session) completeNativeDirect(child *Session, stopReason error) {
 	close(m.done)
 	m.mu.Unlock()
 	child.Close()
+	if hostDisconnected && m.original.OnError != nil {
+		m.original.OnError(Localized("被控端已断开连接", "The remote device ended the session"))
+	}
 }
 
 func (s *Session) copyNativePreferences(child *Session) {

@@ -112,7 +112,7 @@ export function DisplaysMenu({
   const creation = extensionModeChoices(displays, activeDisplayId);
   return (
     <DropdownMenuContent menuRef={menuRef} className="stream-controls fixed min-w-[220px] max-w-[calc(100vw-16px)] max-h-[75vh] overflow-y-auto">
-      {busy && <div className="px-2 py-1 text-xs" role="status">{busy}</div>}
+      {busy && <div className="px-2 py-1 text-xs text-light-muted-text dark:text-dark-muted-text" role="status">{busy}</div>}
       {!busy && onCreateDisplay && (
         <>
           <div className="px-2 pt-1 text-xs font-semibold">{tr("addWirelessDisplay")}</div>
@@ -129,7 +129,7 @@ export function DisplaysMenu({
       }}>{tr(context ? "stopViewingThisDisplay" : "stopViewingDisplay")}</DropdownMenuItem>}
       {!busy && !onCreateDisplay && managed && <>
         <div className="px-2 py-1 text-xs font-semibold">{tr("wirelessDisplayMode")}</div>
-        <div className="px-2 text-xs">{managed.width}×{managed.height} @ {managed.refresh_rate} Hz</div>
+        <div className="px-2 font-mono text-[11px] tabular-nums text-light-muted-text dark:text-dark-muted-text">{managed.width}×{managed.height} @ {managed.refresh_rate} Hz</div>
         {onDisplayMode && available.length > 0 && <DisplayModePicker key={managed.id} modes={available}
           current={managed} onApply={mode => {
             if (mode) onDisplayMode(managed.id, mode.width, mode.height, mode.refresh_rate);
@@ -253,7 +253,7 @@ function DisplayModePicker({ modes, presets, current, allowDefault, onApply }: {
   const options = (choices: readonly DisplayMode[]) => choices.map(mode => (
     <DropdownMenuItem key={modeValue(mode)} tabIndex={0} checked={current ? currentValue === modeValue(mode) : undefined}
       onClick={() => onApply(mode)}>
-      <span className="font-mono">{modeValue(mode)}</span>
+      <span className="font-mono text-[11px] tabular-nums">{modeValue(mode)}</span>
     </DropdownMenuItem>
   ));
   return <div className="p-1">

@@ -331,7 +331,14 @@ func (l *ClipboardLink) sendSelection(ctx context.Context, offer ClipboardFileOf
 
 func (l *ClipboardLink) receive(piece clipboardPiece) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	var received, total int64
+	var notify bool
+	defer func() {
+		l.mu.Unlock()
+		if notify && l.onProgress != nil {
+			l.onProgress(received, total)
+		}
+	}()
 	if piece.Type == clipboardFilesCancel && l.outID != "" && piece.Offer == l.outID {
 		l.cancelOut()
 	}
@@ -363,9 +370,7 @@ func (l *ClipboardLink) receive(piece clipboardPiece) {
 		in.file, in.digest, in.received = nil, nil, 0
 		in.index++
 		if in.index == len(in.offer.Files) {
-			if l.onProgress != nil {
-				l.onProgress(in.total, in.offer.TotalSize)
-			}
+			received, total, notify = in.total, in.offer.TotalSize, true
 			l.finishPull(nil)
 		}
 		return
@@ -389,10 +394,13 @@ func (l *ClipboardLink) receive(piece clipboardPiece) {
 	_, _ = in.digest.Write(part)
 	in.received += int64(len(part))
 	in.total += int64(len(part))
-	if l.onProgress != nil && in.total < in.offer.TotalSize {
-		l.onProgress(in.total, in.offer.TotalSize)
+	if in.total < in.offer.TotalSize {
+		received, total, notify = in.total, in.offer.TotalSize, true
 	}
 }
+
+// Done is closed when the clipboard link or its parent context ends.
+func (l *ClipboardLink) Done() <-chan struct{} { return l.ctx.Done() }
 
 func (l *ClipboardLink) Close() {
 	l.cancel()

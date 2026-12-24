@@ -5,12 +5,16 @@ import com.xdesk.mobile.ui.components.ZincDropdownMenu
 import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.R
 import com.xdesk.mobile.XDeskApplication
 import com.xdesk.mobile.msgText
@@ -33,7 +37,14 @@ fun LanguageMenu(modifier: Modifier = Modifier) {
             ).forEach { (tag, label) ->
                 val active = app.language.substringBefore('-') == tag.substringBefore('-')
                 DropdownMenuItem(
-                    text = { Text((if (active) "✓ " else "") + msgText(label)) },
+                    text = {
+                        Text(msgText(label), fontSize = 13.sp, color = if (active) XDeskColors.text else XDeskColors.muted)
+                    },
+                    leadingIcon = {
+                        Box(Modifier.size(16.dp)) {
+                            if (active) Icon(Icons.Default.Check, contentDescription = null, tint = XDeskColors.text)
+                        }
+                    },
                     onClick = {
                         expanded = false
                         if (!active) {

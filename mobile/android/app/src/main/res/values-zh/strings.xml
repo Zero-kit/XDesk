@@ -431,4 +431,6 @@
     <string name="remote_update_timed_out">等待重启超时</string>
     <string name="remote_update_canceled">更新已取消</string>
     <string name="guide_install_permission">校验已通过。请在 Android 设置中允许 XDesk 安装此应用，然后返回并再次点击「安装更新」。</string>
+    <string name="remote_update_end_waiting">结束等待</string>
+    <string name="remote_update_end_waiting_warning">此操作只解除服务端等待，设备上已打开的安装确认框仍可继续安装。</string>
 </resources>

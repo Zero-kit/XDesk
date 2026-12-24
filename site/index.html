@@ -72,6 +72,9 @@
     }
     [data-tip]:hover::after, [data-tip]:focus-visible::after { opacity: 1; transform: translateX(-50%) translateY(0); }
 
+    .icon-link[data-tip]::after { left: auto; right: 0; transform: translateY(-2px); }
+    .icon-link[data-tip]:hover::after, .icon-link[data-tip]:focus-visible::after { transform: none; }
+
     .container { width: 100%; max-width: 1140px; margin: 0 auto; padding: 0 20px; }
 
     /* Navbar */

@@ -25,6 +25,7 @@ import {
 import { Device } from "../../lib/api";
 import { ClientMode } from "../../lib/platform";
 import { compareSemver } from "../../lib/updater";
+import { UpdateTaskBadge } from "./UpdateTaskBadge";
 import { Button, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, Input } from "../ui";
 
 const DeviceUpdatePolicyDialog = lazy(() => import("./DeviceUpdatePolicyDialog")
@@ -281,7 +282,7 @@ export function DeviceCard({
                       }
                     }}
                     aria-label={tr("rename")}
-                    className="h-7 px-2 py-0 text-[14px] font-semibold focus-visible:!shadow-none focus-visible:border-zinc-900 dark:focus-visible:border-zinc-100"
+                    className="h-7 px-2 py-0 text-[14px] font-semibold focus-visible:!shadow-none focus-visible:border-light-primary dark:focus-visible:border-dark-primary"
                   />
                 ) : (
                   <h2
@@ -356,7 +357,7 @@ export function DeviceCard({
                 onClick={onToggleMenu}
                 className="p-1 rounded-md hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text"
               >
-                <MoreHorizontal className="w-4 h-4" />
+                <MoreHorizontal className="w-4 h-4 dark:text-dark-muted-text" />
               </button>
               {menuOpen &&
                 createPortal(
@@ -454,8 +455,9 @@ export function DeviceCard({
 
         {policy?.latest_update_task_status && (
           <button type="button" onClick={() => setUpdatePolicyOpen(true)}
-            className="w-fit max-w-full truncate text-left text-xs text-light-muted-text hover:underline dark:text-dark-muted-text">
-            v{policy.latest_update_task_version} · {tr(`updateTask_${policy.latest_update_task_status}`)}
+            data-tip={tr("updateChannel")} aria-label={tr(`updateTask_${policy.latest_update_task_status}`)}
+            className="w-fit max-w-full text-left hover:underline">
+            <UpdateTaskBadge status={policy.latest_update_task_status} version={policy.latest_update_task_version} />
           </button>
         )}
 

@@ -25,7 +25,8 @@ import (
 var macClipboard struct {
 	sync.Mutex
 	once       sync.Once
-	request    chan macOffer
+	request    latestOffer[macOffer]
+	query      chan func()
 	generation uint64
 	load       func() ([]string, error)
 }
@@ -38,36 +39,60 @@ type macOffer struct {
 
 func Available() bool { return true }
 
-func Sequence() uint64 { return uint64(C.xdesk_file_clip_sequence()) }
+func startMacClipboard() {
+	macClipboard.once.Do(func() {
+		macClipboard.request.ready = make(chan macOffer, 1)
+		macClipboard.query = make(chan func())
+		go runMacClipboard()
+	})
+}
+
+func Sequence() uint64 {
+	startMacClipboard()
+	result := make(chan uint64, 1)
+	if !scheduleMacQuery(func() { result <- uint64(C.xdesk_file_clip_sequence()) }) {
+		return 0
+	}
+	return <-result
+}
 
 func ReadFiles() ([]string, bool) {
-	raw := C.xdesk_file_clip_read()
-	if raw == nil {
+	startMacClipboard()
+	result := make(chan []string, 1)
+	if !scheduleMacQuery(func() {
+		raw := C.xdesk_file_clip_read()
+		if raw == nil {
+			result <- nil
+			return
+		}
+		defer C.free(unsafe.Pointer(raw))
+		var files []string
+		if err := json.Unmarshal([]byte(C.GoString(raw)), &files); err != nil {
+			result <- nil
+			return
+		}
+		result <- files
+	}) {
 		return nil, false
 	}
-	defer C.free(unsafe.Pointer(raw))
-	var files []string
-	err := json.Unmarshal([]byte(C.GoString(raw)), &files)
-	return files, err == nil
+	files := <-result
+	return files, files != nil
+}
+
+func scheduleMacQuery(query func()) bool {
+	timer := time.NewTimer(250 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case macClipboard.query <- query:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 func Offer(names []string, active func() bool, load func() ([]string, error)) {
-	macClipboard.once.Do(func() {
-		macClipboard.request = make(chan macOffer, 1)
-		go runMacClipboard()
-	})
-	select {
-	case macClipboard.request <- macOffer{count: len(names), active: active, load: load}:
-	default:
-		select {
-		case <-macClipboard.request:
-		default:
-		}
-		select {
-		case macClipboard.request <- macOffer{count: len(names), active: active, load: load}:
-		default:
-		}
-	}
+	startMacClipboard()
+	macClipboard.request.post(active, macOffer{count: len(names), active: active, load: load})
 }
 
 func runMacClipboard() {
@@ -77,7 +102,9 @@ func runMacClipboard() {
 	defer timer.Stop()
 	for {
 		select {
-		case offer := <-macClipboard.request:
+		case query := <-macClipboard.query:
+			query()
+		case offer := <-macClipboard.request.ready:
 			if !offer.active() {
 				continue
 			}

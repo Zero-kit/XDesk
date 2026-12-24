@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.compose.runtime.*
@@ -30,6 +31,7 @@ internal class UpdatePolicySession(
     private fun scopeKey(accountId: String) = JSONArray(listOf(session.serverUrl, accountId, deviceId)).toString()
     private val mutex = Mutex()
     private val updater = AppUpdater(context.applicationContext)
+    private var missingInstallerSession: Pair<String, Long>? = null
 
     var snapshot by mutableStateOf<UpdatePolicies?>(null)
         private set
@@ -88,22 +90,46 @@ internal class UpdatePolicySession(
         val task = api.fetchRemoteUpdateTask(session).getOrNull()
         remoteTask = task
         if (task != null && task.deviceId == deviceId) finishRemoteTask(task)
+        for (id in RemoteApkInstall.runningTargets(context, key, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) {
+            if (id != task?.id || task.status in setOf("canceled", "timed_out", "succeeded")) reportInstalledTask(id)
+        }
     }
 
     private suspend fun finishRemoteTask(task: RemoteUpdateTask) {
         val result = RemoteApkInstall.result(context, task.id)
         val runningTarget = BuildConfig.VERSION_NAME == task.version && BuildConfig.VERSION_CODE == task.buildCode
+        val missing = task.status == "awaiting_confirmation" && result == Int.MIN_VALUE &&
+            !runningTarget && RemoteApkInstall.hasNoActiveSession(context, task.id)
+        val now = SystemClock.elapsedRealtime()
+        missingInstallerSession = if (missing) {
+            missingInstallerSession?.takeIf { it.first == task.id } ?: (task.id to now)
+        } else null
         if (task.status == "awaiting_confirmation") {
             when {
-                result == PackageInstaller.STATUS_SUCCESS || RemoteApkInstall.submitted(context, task.id) && runningTarget ->
-                    api.reportRemoteUpdateTask(session, task, "installing").onSuccess {
-                        if (runningTarget) api.reportRemoteUpdateTask(session, task, "succeeded")
-                    }
+                runningTarget ->
+                    reportInstalledTask(task.id)
+                result == PackageInstaller.STATUS_SUCCESS ->
+                    api.reportRemoteUpdateTask(session, task, "installing")
                 result == PackageInstaller.STATUS_FAILURE_ABORTED -> api.reportRemoteUpdateTask(session, task, "canceled")
                 result > PackageInstaller.STATUS_SUCCESS -> api.reportRemoteUpdateTask(session, task, "failed")
+                // Allow time for a result after the session disappears or setup is interrupted.
+                missingInstallerSession?.let { now - it.second >= 5_000 } == true ->
+                    api.reportRemoteUpdateTask(session, task, "canceled").onSuccess {
+                        RemoteApkInstall.clearTarget(context, task.id)
+                    }
             }
-        } else if (task.status == "installing" && runningTarget && RemoteApkInstall.submitted(context, task.id)) {
-            api.reportRemoteUpdateTask(session, task, "succeeded")
+        } else if (task.status == "installing" && runningTarget) {
+            reportInstalledTask(task.id)
+        } else if (task.status in setOf("canceled", "timed_out") && runningTarget &&
+            RemoteApkInstall.submitted(context, task.id)) {
+            reportInstalledTask(task.id)
+        }
+    }
+
+    private suspend fun reportInstalledTask(id: String) {
+        val result = api.reportRemoteUpdateTask(session, id, "succeeded")
+        if (result.isSuccess || (result.exceptionOrNull() as? UpdatePolicyHttpException)?.status == 409) {
+            RemoteApkInstall.clearTarget(context, id)
         }
     }
 
@@ -136,7 +162,7 @@ internal class UpdatePolicySession(
                 if (task.status != "awaiting_confirmation") {
                     api.reportRemoteUpdateTask(session, task, "awaiting_confirmation").getOrThrow()
                 }
-                RemoteApkInstall.submit(context, task, file)
+                RemoteApkInstall.submit(context, task, file, scopeKey(checkNotNull(snapshot).accountId))
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 api.reportRemoteUpdateTask(session, task, "failed")
@@ -176,5 +202,6 @@ internal class UpdatePolicySession(
 
     suspend fun scheduleDeviceUpdate(id: String) = api.scheduleDeviceUpdate(session, id)
 
-    suspend fun cancelDeviceUpdate(id: String, task: RemoteUpdateTask) = api.cancelDeviceUpdate(session, id, task)
+    suspend fun cancelDeviceUpdate(id: String, task: RemoteUpdateTask, endWaiting: Boolean = false) =
+        api.cancelDeviceUpdate(session, id, task, endWaiting)
 }

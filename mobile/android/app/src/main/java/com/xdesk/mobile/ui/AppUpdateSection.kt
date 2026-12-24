@@ -1,6 +1,7 @@
 package com.xdesk.mobile.ui
 
 import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincProgressBar
 import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincOptionRow
 import com.xdesk.mobile.ui.components.ZincDialog
@@ -16,7 +17,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
@@ -159,7 +159,7 @@ internal fun AppUpdateSection() {
             if (task.status != "installing" &&
                 (remoteConfirmation?.first == task.id || RemoteApkInstall.awaitingUserAction(context, task.id) ||
                     !RemoteApkInstall.submitted(context, task.id))) {
-                TextButton(enabled = !preparingRemote, onClick = {
+                ZincButton(variant = ZincButtonVariant.Outline, enabled = !preparingRemote, onClick = {
                     preparingRemote = true
                     scope.launch {
                         policySession.prepareRemoteTask(task).onFailure {
@@ -185,18 +185,18 @@ internal fun AppUpdateSection() {
                 prepareUpdate(candidate, install = preparedApk != null)
             },
         ) {
-            Text("v${candidate.currentVersion} → v${candidate.latestVersion}")
+            Text("v${candidate.currentVersion} → v${candidate.latestVersion}", fontSize = 13.sp)
             if (candidate.notes.isNotBlank()) {
                 Text(candidate.notes, maxLines = 5, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
-            TextButton(onClick = {
+            ZincButton(variant = ZincButtonVariant.Outline, onClick = {
                 runCatching { uriHandler.openUri("https://github.com/${BuildConfig.GITHUB_REPO}/releases/tag/v${candidate.latestVersion}") }
             }) { Text(msgText(R.string.guide_release_notes)) }
             when {
                 verifying -> Text(msgText(R.string.guide_verify_update))
                 downloading -> {
                     Text(msgText(R.string.downloading))
-                    if (downloadPct >= 0) LinearProgressIndicator(progress = { downloadPct / 100f })
+                    ZincProgressBar(progress = downloadPct.takeIf { it >= 0 }?.div(100f))
                     if (downloadedBytes > 0) {
                         val downloaded = downloadedBytes / 1048576
                         Text(if (totalBytes > 0) "$downloaded / ${totalBytes / 1048576} MB" else "$downloaded MB")
@@ -269,12 +269,7 @@ internal fun AppUpdateSection() {
     }
     if (downloading) {
         if (totalBytes > 0 && downloadPct >= 0) {
-            LinearProgressIndicator(
-                progress = { downloadPct / 100f },
-                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
-                color = colors.online,
-                trackColor = colors.surfaceSubtle,
-            )
+            ZincProgressBar(progress = downloadPct / 100f)
             Text(
                 msgText(R.string.download_progress, downloadedBytes / 1048576f, totalBytes / 1048576f, downloadPct),
                 color = colors.muted,
@@ -282,11 +277,7 @@ internal fun AppUpdateSection() {
                 fontFamily = FontFamily.Monospace,
             )
         } else {
-            LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
-                color = colors.online,
-                trackColor = colors.surfaceSubtle,
-            )
+            ZincProgressBar()
         }
     }
 }

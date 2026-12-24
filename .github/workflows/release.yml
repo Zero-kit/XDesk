@@ -182,14 +182,23 @@ jobs:
     with:
       tag: ${{ github.ref_name }}
 
-  publish-update-manifests:
+  dispatch-update-manifests:
     needs: [publish-auto, publish-approval]
     if: ${{ !cancelled() && (needs.publish-auto.result == 'success' || needs.publish-approval.result == 'success') }}
+    runs-on: ubuntu-latest
     permissions:
-      actions: read
-      contents: read
-      pages: write
-      id-token: write
-    uses: ./.github/workflows/publish-update-manifests.yml
-    with:
-      tag: ${{ github.ref_name }}
+      actions: write
+    steps:
+      - name: Queue the independent Pages workflow
+        shell: bash
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branch=main
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then branch=dev; fi
+          if ! gh workflow run publish-update-manifests.yml --repo "$GITHUB_REPOSITORY" \
+              --ref "$branch" -f "tag=$GITHUB_REF_NAME"; then
+            echo "::warning::Release $GITHUB_REF_NAME is public. Queue Publish XDesk Update Manifests on $branch manually with that tag."
+            exit 1
+          fi

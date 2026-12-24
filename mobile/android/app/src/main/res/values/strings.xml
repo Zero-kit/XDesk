@@ -431,4 +431,6 @@
     <string name="remote_update_timed_out">Restart confirmation timed out</string>
     <string name="remote_update_canceled">Update canceled</string>
     <string name="guide_install_permission">Verification passed. Allow installation from XDesk in Android settings, then return and tap Install update again.</string>
+    <string name="remote_update_end_waiting">End waiting</string>
+    <string name="remote_update_end_waiting_warning">This ends the wait on the server. An installation prompt already open on the device can still install the update.</string>
 </resources>

@@ -124,10 +124,10 @@ export function TouchControlBar({
   return (
     <div
       {...stopEvents}
-      className="stream-controls fixed bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[96vw] flex flex-col items-center gap-1.5 pointer-events-auto cursor-default"
+      className="dark stream-controls fixed bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[96vw] flex flex-col items-center gap-1.5 pointer-events-auto cursor-default"
     >
       {textOpen && (
-        <div className="w-[min(460px,94vw)] px-2.5 py-1.5 rounded-lg bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md border border-light-border dark:border-dark-border shadow-lg flex items-center gap-1.5 animate-panel-enter">
+        <div className="w-[min(460px,94vw)] px-2.5 py-1.5 rounded-lg bg-hud-surface/95 backdrop-blur-md border border-hud-border shadow-lg flex items-center gap-1.5 animate-panel-enter">
           <button
             type="button"
             data-tip={
@@ -179,7 +179,7 @@ export function TouchControlBar({
         </div>
       )}
 
-      <div className="px-2.5 py-1.5 rounded-xl bg-light-surface/90 dark:bg-dark-surface/90 backdrop-blur-md border border-light-border dark:border-dark-border shadow-lg flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-w-full">
+      <div className="px-2.5 py-1.5 rounded-xl bg-hud-surface/95 backdrop-blur-md border border-hud-border shadow-lg flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-w-full">
         <button
           type="button"
           data-tip={

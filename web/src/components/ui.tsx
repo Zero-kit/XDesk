@@ -7,11 +7,51 @@ import * as SelectPrimitive from "@radix-ui/react-select";
 import * as SwitchPrimitive from "@radix-ui/react-switch";
 import * as CheckboxPrimitive from "@radix-ui/react-checkbox";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { Check, ChevronDown, Minus, Square, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Minus, Square, X } from "lucide-react";
 import { invokeTauri, localPlatform, isTauriRuntime } from "../lib/platform";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
+}
+
+const badgeTones = {
+  neutral: "border-light-border bg-light-surface-subtle text-light-muted-text dark:border-dark-border dark:bg-dark-surface-subtle dark:text-dark-muted-text",
+  success: "border-emerald-border bg-emerald-surface text-emerald-text dark:border-online/30 dark:bg-online/15 dark:text-online",
+  warning: "border-warning-border bg-warning-surface text-warning-text dark:border-warning/30 dark:bg-warning/15 dark:text-warning",
+  danger: "border-error-border bg-error-surface text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger",
+};
+
+export function Badge({ tone = "neutral", className, ...props }: React.ComponentProps<"span"> & {
+  tone?: keyof typeof badgeTones;
+}) {
+  return <span {...props} className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium", badgeTones[tone], className)} />;
+}
+
+export function ProgressBar({ value, label, className }: {
+  value: number;
+  label: string;
+  className?: string;
+}) {
+  const percent = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+  return (
+    <div role="progressbar" aria-label={label} aria-valuenow={percent}
+      className={cn("h-1.5 w-full overflow-hidden rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle", className)}>
+      <div className="h-full rounded-full bg-light-primary transition-[width] motion-reduce:transition-none dark:bg-dark-primary"
+        style={{ width: percent + "%" }} />
+    </div>
+  );
+}
+
+export function DisclosureRow({ children, className }: React.ComponentProps<"summary">) {
+  return (
+    <summary className={cn(
+      "-mx-2 flex cursor-pointer select-none list-none items-center justify-between gap-2 rounded-md px-2 py-1.5 hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle [&::-webkit-details-marker]:hidden [details[open]>&>svg]:rotate-90",
+      className,
+    )}>
+      <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">{children}</span>
+      <ChevronRight aria-hidden className="size-4 shrink-0 text-light-muted-text motion-safe:transition-transform dark:text-dark-muted-text" />
+    </summary>
+  );
 }
 
 export function Card({
@@ -24,7 +64,7 @@ export function Card({
   return (
     <section
       className={cn(
-        "bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-4 sm:p-5 shadow-sm",
+        "bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-4 sm:p-5 shadow-sm",
         className,
       )}
     >
@@ -238,13 +278,14 @@ export function DropdownMenuItem({
         "w-full px-2 py-1.5 rounded-sm flex items-center justify-between gap-3 text-left text-[12px] transition-colors",
         danger
           ? "text-error-text dark:text-hud-danger hover:bg-error-surface dark:hover:bg-hud-danger-bg font-medium"
-          : active
+          : active || checked === true
             ? "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface font-medium"
             : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle",
         className,
       )}
     >
       {children}
+      {checked === true && <Check aria-hidden className="h-3.5 w-3.5 shrink-0 opacity-75" />}
     </button>
   );
 }
@@ -554,7 +595,7 @@ export function ConfirmDialog({
               onConfirm();
             }
           }}
-          className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-sm [translate:-50%_-50%] pointer-events-auto bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg shadow-xl p-6 flex flex-col gap-4 cursor-default animate-modal-enter focus:outline-none"
+          className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-sm [translate:-50%_-50%] pointer-events-auto bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl max-h-[calc(100dvh-2rem)] overflow-y-auto text-light-on-surface dark:text-dark-on-surface shadow-xl p-6 flex flex-col gap-4 cursor-default animate-modal-enter focus:outline-none"
         >
           <div className="flex flex-col gap-1.5">
             <DialogPrimitive.Title className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface">

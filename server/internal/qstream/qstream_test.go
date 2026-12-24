@@ -333,3 +333,23 @@ func TestCancelBlockedAuth(t *testing.T) {
 		t.Fatal("auth read blocked after cancel")
 	}
 }
+
+func TestReliableControlWaitsForQueueSpace(t *testing.T) {
+	host := &HostConn{ctx: context.Background(), ctrlCh: make(chan []byte, 1)}
+	if !host.SendCtrl([]byte("first")) || host.SendCtrl([]byte("best effort")) {
+		t.Fatal("best-effort control did not report queue overflow")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	sent := make(chan bool, 1)
+	go func() { sent <- host.SendCtrlReliable(ctx, []byte("second")) }()
+	if first := <-host.ctrlCh; string(first) != "first" {
+		t.Fatalf("first packet = %q", first)
+	}
+	if !<-sent {
+		t.Fatal("reliable control was dropped")
+	}
+	if second := <-host.ctrlCh; string(second) != "second" {
+		t.Fatalf("second packet = %q", second)
+	}
+}

@@ -3,6 +3,7 @@ package fileclipboard
 import (
 	"context"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,7 +22,14 @@ func Start(ctx context.Context, send func(context.Context, []byte) bool, progres
 	var generation atomic.Uint64
 	link = stream.NewClipboardLink(ctx, send, func(offer stream.ClipboardFileOffer) {
 		current := generation.Add(1)
-		active := func() bool { return ctx.Err() == nil && generation.Load() == current }
+		active := func() bool {
+			select {
+			case <-link.Done():
+				return false
+			default:
+				return generation.Load() == current
+			}
+		}
 		if !active() || len(offer.Files) == 0 {
 			return
 		}
@@ -43,7 +51,7 @@ func Start(ctx context.Context, send func(context.Context, []byte) bool, progres
 		defer ticker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-link.Done():
 				return
 			case <-ticker.C:
 				current := Sequence()
@@ -63,4 +71,24 @@ func Start(ctx context.Context, send func(context.Context, []byte) bool, progres
 		}
 	}()
 	return link
+}
+
+// latestOffer retains one pending publication while the native clipboard
+// thread is busy fulfilling a paste. Publishers keep only the newest offer.
+type latestOffer[T any] struct {
+	mu    sync.Mutex
+	ready chan T
+}
+
+func (slot *latestOffer[T]) post(active func() bool, value T) {
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	if !active() {
+		return
+	}
+	select {
+	case <-slot.ready:
+	default:
+	}
+	slot.ready <- value
 }

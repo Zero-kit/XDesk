@@ -111,7 +111,7 @@ export function FileBrowserPanel({
       }}
       className="relative flex-1 flex flex-col min-h-0 bg-light-surface dark:bg-dark-surface"
     >
-      <div className="px-4 py-2.5 bg-light-surface-subtle dark:bg-dark-surface-subtle border-b border-light-border dark:border-dark-border flex flex-wrap items-center justify-between gap-2 text-[12px]">
+      <div className="px-3 py-2.5 bg-light-surface-subtle dark:bg-dark-surface-subtle border-b border-light-border dark:border-dark-border flex flex-wrap items-center justify-between gap-2 text-[12px]">
         <div className="flex items-center gap-2 min-w-0 flex-1 basis-40">
           <Button
             variant="secondary"
@@ -149,7 +149,7 @@ export function FileBrowserPanel({
               aria-label={tr("editFolderPath")}
               data-tip={currentPath}
               data-tip-truncate
-              className="min-w-0 flex-1 h-7 text-left font-mono truncate rounded px-1 hover:bg-light-surface dark:hover:bg-dark-surface text-light-muted-text dark:text-dark-muted-text"
+              className="min-w-0 flex-1 h-7 text-left font-mono truncate rounded-md px-2 hover:bg-light-surface dark:hover:bg-dark-surface text-light-muted-text dark:text-dark-muted-text"
             >
               {currentPath || tr("home")}
             </button>
@@ -164,7 +164,7 @@ export function FileBrowserPanel({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+        <div className="ml-auto flex flex-wrap items-center gap-1.5 border-l border-light-border pl-2 dark:border-dark-border">
           {!local && (
             <input
               ref={uploadRef}
@@ -214,7 +214,7 @@ export function FileBrowserPanel({
       </div>
 
       {creatingFolder && (
-        <div className="px-4 py-2 bg-light-surface-subtle/70 dark:bg-dark-surface-subtle/70 border-b border-light-border dark:border-dark-border flex items-center gap-2">
+        <div className="px-3 py-2 bg-light-surface-subtle/70 dark:bg-dark-surface-subtle/70 border-b border-light-border dark:border-dark-border flex items-center gap-2">
           <Input
             type="text"
             autoFocus
@@ -317,7 +317,7 @@ export function FileBrowserPanel({
                         else if (event.detail === 0) onTransfer(entry); // keyboard or assistive activation
                       }}
                       onDoubleClick={entry.is_dir ? undefined : () => onTransfer(entry)}
-                      className="flex items-center gap-2.5 min-w-0 flex-1 basis-24 text-left"
+                      className="flex items-center gap-2.5 min-w-0 flex-1 basis-24 text-left disabled:cursor-default disabled:opacity-60"
                     >
                       {entry.is_dir ? (
                         <Folder className="w-4 h-4 text-amber-500 dark:text-amber-400 shrink-0" />
@@ -334,7 +334,7 @@ export function FileBrowserPanel({
                     </button>
                     <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
                       {!entry.is_dir && !isDeleting && (
-                        <span className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text mr-1">
+                        <span className="font-mono tabular-nums text-[11px] text-light-muted-text dark:text-dark-muted-text mr-1">
                           {formatBytes(entry.size)}
                         </span>
                       )}

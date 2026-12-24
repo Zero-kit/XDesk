@@ -16,7 +16,8 @@
 ## 2. 静态更新清单（方案 B：GitHub Pages）
 
 - **生成与部署**：由 `.github/workflows/publish-update-manifests.yml` 通过 GitHub Actions 部署 `manifest-stable.json` 和 `manifest-preview.json` 到 GitHub Pages（不新增 `gh-pages` 分支，仓库保持 `main` + `dev`）。
-  - 预览版和正式版通过发布流水线公开后，由 `release.yml` 显式调用清单部署。旧草稿手动公开时仍由 `release: published` 事件触发。失败可用 `workflow_dispatch` 单独重试。
+  - 预览版和正式版公开后，`release.yml` 分别从 `dev` 和 `main` 异步触发清单部署。旧草稿手动公开时仍由 `release: published` 事件触发。可手动重跑 Pages 工作流并填写要确认的已公开标签。
+  - Pages 工作流逐字节核验公网清单和官网资源。清单校验失败时记录预期首版本、公网实际首版本和最后一次响应头。校验结果属于 Pages 工作流。
   - 正式版以 `Verified-From` 绑定已验收的预览标签。发布流水线会在公开之前核对 APK 摘要、构建标记与预期构建号，高风险版本须先通过 `release-approval` 审批。详细规则见[发布流水线契约](engineering-standards.md#4-运维升级与构建产物红线)。
   - 全局串行锁 `update-manifests-pages`（`cancel-in-progress: false`），每次全量重生成两份清单，防旧发布覆盖新清单。
 - **清单内容（`schema: 1`）**：仅收录已公开且通过全端资产完整性检查的版本。稳定清单仅含正式版，预览清单含正式版与预览版。每条记录包含 `tag_name`、`prerelease`、`published_at`、`html_url`、`android_version_code` 与已上传资产（名称、官方下载 URL、大小、`updated_at`、SHA-256 摘要）。重要更新额外附带 `important: true` 和可选的 `important_reason`，普通更新默认省略这两个字段。
@@ -63,7 +64,7 @@
 
 ## 4. 持久化安装任务与离线边界
 
-设备上线时会读取绑定设备的最新任务，在线设备也会响应策略广播。设备更新管理显示任务状态，并允许取消待同步、下载和校验中的任务。桌面按设备报告的安装包类型选择产物。Linux 系统包仍由系统安装器确认，Android 待确认时保留 PackageInstaller 会话，更新结果以目标版本和构建号启动后回报为准。
+设备上线时会读取绑定设备的最新任务，在线设备也会响应策略广播。设备更新管理显示任务状态，允许取消待同步、下载和校验中的任务，也允许在 Android 等待系统确认期间选择「结束等待」。桌面按设备报告的安装包类型选择产物。Linux 系统包仍由系统安装器确认，Android 待确认时保留 PackageInstaller 会话，更新结果以目标版本和构建号启动后回报为准。
 
 ### 4.1 任务表 `device_update_tasks`
 
@@ -77,14 +78,15 @@
 
 ### 4.3 关键边界规则
 
-1. **单设备单活跃任务**：创建新任务时在事务中自动将尚未开始的旧 `pending` 任务置为 `canceled`；若旧任务已进入 `downloading / verifying / awaiting_confirmation / installing`，须先取消（仅下载/校验阶段允许取消）或等待结束，禁止并行安装。
+1. **单设备单活跃任务**：创建新任务时在事务中自动将尚未开始的旧 `pending` 任务置为 `canceled`；若旧任务已进入 `downloading / verifying / awaiting_confirmation / installing`，需先结束旧任务。下载和校验阶段支持普通取消，Android 等待系统确认期间可单独结束服务端等待，安装中的任务在终态或超时后释放名额。
 2. **先确认策略再安装**：组合操作（「切渠道并安装」）先等设备回执 `reported_update_channel_rev == update_channel_rev` 且 `reported_update_channel == effective_update_channel`，再下发/执行目标版本任务，杜绝旧渠道抢跑。
 3. **幂等与防降级**：客户端按 `task.id` 持久化执行进度，断线重连后继续上报不重复拉起安装器。领取任务和启动安装前都重新核对任务绑定的策略修订号、实际渠道及实时清单中的目标产物；任一不匹配则结束旧任务，提示重新确认。同时校验当前版本：桌面按 SemVer，Android 同时比对 SemVer 与 `versionCode`；已达到或超过目标直接回报 `satisfied`，两者方向冲突则终止并报 `failed`。
 4. **重启验收与 10 分钟超时**：
    - 客户端拉起安装程序前上报 `installing`，服务端记录 `installing_started_at` 并启动 10 分钟确认窗口；
-   - **Android 停留在 `awaiting_confirmation` 等待系统安装确认期间不计入超时**，第二批使用 `PackageInstaller` 会话与结果回调：收到 `STATUS_PENDING_USER_ACTION` 时提示用户确认，系统明确报告取消时回报 `canceled`，其他失败按系统结果记录。系统安装成功仍须等待应用重启验收；
+   - **Android 等待系统安装确认期间不计入安装超时**。客户端在前台或重连时核对目标版本、构建号和已提交的 `PackageInstaller` 会话。已运行目标版本时补报成功。系统报告取消，或经过短暂等待再次确认无活跃会话时，补报取消。系统返回其他失败时按结果记录；
+   - 设备所有者可通过「结束等待」把任务置为 `canceled` 并释放服务端名额。设备上已打开的系统确认框仍可安装。设备若事后装上目标版本，实际版本照常上报，匹配目标版本与构建号的迟到成功回执单独记入审计；
    - 设备重启重新上线后，上报 `task_id` 与新运行版本（Android 含 `versionCode`）匹配目标值，服务端才将任务置为 `succeeded`；
-   - 超时标为 `timed_out` 并允许发起新任务重试（重试分配新 `task.id` 并先确认旧安装器或安装会话已退出，再刷新设备当前版本）；过期任务的迟到回执仅写入审计日志，不覆盖较新任务状态。
+   - 超时标为 `timed_out` 并允许发起新任务重试（重试分配新 `task.id` 并先确认旧安装器或安装会话已退出，再刷新设备当前版本）；过期任务收到与目标版本和构建号匹配的迟到成功回执时写入审计，较新任务状态保持由该任务自身的回执更新。
 
 ---
 

@@ -104,6 +104,11 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 			if forward != nil {
 				forward.Handle(hbCtx, portforward.Signal{Type: env.Type, Purpose: env.Purpose, From: env.From, To: env.To,
 					SessionID: env.SessionID, ProtocolVersion: env.ProtocolVersion, Payload: env.Payload})
+			} else if env.Purpose == portforward.Purpose && env.From != "" && env.SessionID != "" &&
+				env.ProtocolVersion == portforward.ProtocolVersion &&
+				(env.Type == "quic.offer" || env.Type == "rtc.offer" || env.Type == "relay.request") {
+				a.sendWS(signalingEnvelope{Type: "port_forward.error", Purpose: portforward.Purpose, To: env.From,
+					SessionID: env.SessionID, ProtocolVersion: env.ProtocolVersion, Error: portforward.ErrDisabled.Error()})
 			}
 			continue
 		}

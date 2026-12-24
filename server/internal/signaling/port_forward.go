@@ -118,8 +118,18 @@ func (h *Hub) relayForward(sender *peer, msg Message) {
 		msg.Type == "port_forward.accepted" && route.offer == "relay.request" ||
 		msg.Type == "port_forward.error"
 	if sender == route.host && msg.To == route.controller.id && validAnswer {
-		if msg.Type == "port_forward.error" && msg.Error == portforward.ErrDisabled.Error() {
-			h.writeForwardAudit(route, "port_forward.denied", route.pending, msg.Error, "", nil)
+		if msg.Type == "port_forward.error" {
+			h.mu.Lock()
+			if h.forward[key] != route {
+				h.mu.Unlock()
+				return
+			}
+			delete(h.forward, key)
+			route.timer.Stop()
+			h.mu.Unlock()
+			if msg.Error == portforward.ErrDisabled.Error() {
+				h.writeForwardAudit(route, "port_forward.denied", route.pending, msg.Error, "", nil)
+			}
 		}
 		h.sendForward(route.controller, sender.id, msg)
 	}

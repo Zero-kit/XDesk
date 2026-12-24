@@ -12,13 +12,14 @@ import (
 )
 
 type ClientConn struct {
-	conn           quic.Connection
-	ctrlStream     quic.Stream
-	ctrlWriteMu    sync.Mutex
-	onVideo        func(frame []byte, codec string)
-	onCtrl         func([]byte)
-	onDisconnect   func(error)
-	latestStreamID atomic.Uint64
+	conn            quic.Connection
+	ctrlStream      quic.Stream
+	ctrlWriteMu     sync.Mutex
+	onVideo         func(frame []byte, codec string)
+	onCtrl          func([]byte)
+	onDisconnect    func(error)
+	latestStreamID  atomic.Uint64
+	videoCallbackMu sync.Mutex
 
 	activeMu   sync.Mutex
 	activeRecv quic.ReceiveStream
@@ -226,7 +227,11 @@ func (cc *ClientConn) readVideoStream(id uint64, stream quic.ReceiveStream) {
 			case CodecAV1:
 				codec = "AV1"
 			}
-			cc.onVideo(frame, codec)
+			cc.videoCallbackMu.Lock()
+			if cc.latestStreamID.Load() == id {
+				cc.onVideo(frame, codec)
+			}
+			cc.videoCallbackMu.Unlock()
 		}
 	}
 }

@@ -4,6 +4,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +31,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -36,6 +40,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import com.xdesk.mobile.ui.theme.XDeskColors
@@ -140,6 +145,8 @@ internal fun <T> ZincOptionRow(
     Row(
         modifier = modifier
             .selectableGroup()
+            .alpha(if (enabled) 1f else 0.55f)
+            .height(IntrinsicSize.Min)
             .background(colors.surfaceSubtle, RoundedCornerShape(8.dp))
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -150,7 +157,7 @@ internal fun <T> ZincOptionRow(
             Surface(
                 onClick = { onSelect(value) },
                 enabled = enabled,
-                modifier = Modifier.weight(1f).semantics {
+                modifier = Modifier.weight(1f).fillMaxHeight().semantics {
                     this.selected = active
                     role = Role.RadioButton
                 },
@@ -161,6 +168,8 @@ internal fun <T> ZincOptionRow(
                 Box(Modifier.padding(horizontal = 4.dp, vertical = 7.dp), contentAlignment = Alignment.Center) {
                     Text(
                         label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         color = if (active) colors.text else colors.muted,
                         fontSize = 12.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,

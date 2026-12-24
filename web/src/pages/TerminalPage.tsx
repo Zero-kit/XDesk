@@ -44,7 +44,7 @@ function TerminalSession({
       hidden={!active}
       className={active ? "flex flex-1 flex-col min-h-0" : "hidden"}
     >
-      <Suspense fallback={<div className="flex-1 bg-zinc-950 text-zinc-400 text-xs p-4">{tr("loadingTerminal")}</div>}>
+      <Suspense fallback={<div className="dark flex-1 bg-dark-background text-dark-muted-text text-xs p-4">{tr("loadingTerminal")}</div>}>
         <TerminalPanel
           active={active}
           connected={status === "connected"}
@@ -149,7 +149,7 @@ export function TerminalPage(props: HeadlessPageProps) {
       reconnect={session?.reconnect}
       remoteOS={session?.remoteOS}
     >
-      <div className="flex items-center gap-1 px-2 py-1 bg-light-surface-subtle dark:bg-dark-surface-subtle border-b border-light-border dark:border-dark-border shrink-0">
+      <div className="dark flex items-center gap-1 px-2 py-1 bg-dark-surface-subtle border-b border-dark-border shrink-0">
         <div
           role="tablist"
           aria-label={tr("terminalTabs")}
@@ -179,7 +179,7 @@ export function TerminalPage(props: HeadlessPageProps) {
                   if (dragging.current) move(dragging.current, id);
                   dragging.current = undefined;
                 }}
-                className={`shrink-0 flex items-center rounded-md pl-2 pr-1 gap-1 text-xs h-8 ${active === id ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm" : "text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"}`}
+                className={`shrink-0 flex items-center rounded-md pl-2 pr-1 gap-1 text-xs h-8 ${active === id ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm" : "text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface dark:hover:bg-dark-surface hover:text-light-on-surface dark:hover:text-dark-on-surface"}`}
               >
                 {state?.exited ? (
                   <span className="size-2 rounded-full bg-light-muted-text dark:bg-dark-muted-text" />
@@ -232,7 +232,7 @@ export function TerminalPage(props: HeadlessPageProps) {
                 <Button
                   size="xs"
                   variant="ghost"
-                  className="h-6 rounded-md p-1"
+                  className="h-6 rounded-sm p-1"
                   data-tip={tr("closeTerminalTab")}
                   data-tip-kbd={active === id ? mod + "W" : undefined}
                   aria-label={tr("closeTerminalTab") + " " + label}

@@ -339,13 +339,13 @@ export function AdminServerSection({
                   <div className="rounded-lg border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle px-3.5 py-2.5 flex flex-col gap-1 text-[12px] font-mono animate-panel-enter">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-light-muted-text dark:text-dark-muted-text">{tr("stunTest")}</span>
-                      <span className={relayProbe.stun_ok ? "text-emerald-text dark:text-online" : "text-error"}>
+                      <span className={relayProbe.stun_ok ? "text-emerald-text dark:text-online" : "text-error-text dark:text-hud-danger"}>
                         {relayProbe.stun_ok ? tr("reachableMs", relayProbe.stun_rtt_ms) : relayProbe.stun_error || tr("unreachable")}
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-light-muted-text dark:text-dark-muted-text">{tr("turnTest")}</span>
-                      <span className={relayProbe.turn_ok ? "text-emerald-text dark:text-online" : "text-error"}>
+                      <span className={relayProbe.turn_ok ? "text-emerald-text dark:text-online" : "text-error-text dark:text-hud-danger"}>
                         {relayProbe.turn_ok ? tr("reachableMs", relayProbe.turn_rtt_ms) : relayProbe.turn_error || tr("unreachable")}
                       </span>
                     </div>

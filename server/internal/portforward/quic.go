@@ -156,6 +156,8 @@ func serveQUICStream(session *Session, stream quicDuplex) {
 	if target != nil {
 		defer target.Close()
 	}
+	// Connecting to the target has a separate deadline from reporting the result.
+	_ = stream.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if err := qstream.WriteFramed(stream, quicOpenResult, encodeResult(0, openErr)); err != nil {
 		return
 	}

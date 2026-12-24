@@ -105,7 +105,7 @@ export function SetupNetworkStep({
       </div>
 
       {error && (
-        <div className="px-3 py-2 rounded-md bg-error/10 border border-error/30 text-error text-[12px] animate-panel-enter">
+        <div className="px-3 py-2 rounded-md border border-error-border bg-error-surface text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger text-[12px] animate-panel-enter">
           {error}
         </div>
       )}

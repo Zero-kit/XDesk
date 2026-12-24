@@ -1,12 +1,12 @@
 name: Publish XDesk Update Manifests
 
 on:
-  workflow_call:
+  workflow_dispatch:
     inputs:
       tag:
-        required: true
+        description: Published release tag to verify in the catalogs
+        required: false
         type: string
-  workflow_dispatch:
   push:
     branches: [dev]
     paths:
@@ -42,9 +42,18 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          git clone --depth=1 --branch "$GITHUB_REF_NAME" "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+          ref="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            ref=main
+            if [[ "$RELEASE_TAG" == *-* ]]; then ref=dev; fi
+          fi
+          git clone --depth=1 --branch "$ref" "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          if [[ "$GITHUB_EVENT_NAME" != release && "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            git fetch --depth=1 origin "$GITHUB_SHA"
+            git checkout --detach "$GITHUB_SHA"
+          fi
 
       - name: Generate both channel catalogs
         shell: bash
@@ -101,19 +110,35 @@ jobs:
         env:
           PAGES_URL: ${{ steps.deployment.outputs.page_url }}
         run: |
+          response="$RUNNER_TEMP/pages-check"
+          headers="$RUNNER_TEMP/pages-check-headers"
           for name in index.html assets/favicon.png assets/devices.png manifest-stable.json manifest-preview.json; do
             path="$name"
             if [[ "$name" == index.html ]]; then path=""; fi
+            url="${PAGES_URL%/}/$path"
+            expected="$RUNNER_TEMP/update-site/$name"
             # Pages may serve the previous file until its 10-minute CDN TTL expires.
             for attempt in {1..45}; do
-              if curl --fail --silent --show-error --max-time 15 --header 'Cache-Control: no-cache' \
-                  "${PAGES_URL%/}/$path" \
-                  --output "$RUNNER_TEMP/pages-check" &&
-                  cmp --silent "$RUNNER_TEMP/pages-check" "$RUNNER_TEMP/update-site/$name"; then
+              : > "$response"
+              : > "$headers"
+              if curl --fail-with-body --silent --show-error --max-time 15 --header 'Cache-Control: no-cache' \
+                  --dump-header "$headers" --output "$response" "$url" &&
+                  cmp --silent "$response" "$expected"; then
                 break
               fi
               if [[ "$attempt" == 45 ]]; then
-                echo "::error::Public Pages file $name does not match this deployment"
+                echo "::error::Public Pages file $name failed verification at $url"
+                if [[ "$name" == manifest-*.json ]]; then
+                  expected_tag=$(jq -er '.releases[0].tag_name | strings | @json' "$expected" 2>/dev/null) || expected_tag=unavailable
+                  actual_tag=$(jq -er '.releases[0].tag_name | strings | @json' "$response" 2>/dev/null) || actual_tag=unavailable
+                  printf 'Expected latest version: %s\nActual latest version: %s\n' "$expected_tag" "$actual_tag"
+                fi
+                printf 'Response headers for %s:\n' "$url"
+                if [[ -s "$headers" ]]; then
+                  awk '{sub(/\r$/, ""); if (tolower($0) ~ /^set-cookie:/) $0 = "Set-Cookie: [redacted]"; print "HTTP | " $0}' "$headers"
+                else
+                  echo '(no response headers received)'
+                fi
                 exit 1
               fi
               sleep 15

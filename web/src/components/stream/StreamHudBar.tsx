@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
+  CircleHelp,
   EyeOff,
   Keyboard,
   Maximize2,
@@ -366,16 +367,16 @@ export function StreamHudBar({
 
             {onToggleViewOnly && (
               <button type="button" aria-pressed={viewOnly} onClick={onToggleViewOnly}
-                className="rounded-sm border border-light-border px-2 py-1 text-xs hover:bg-light-surface-subtle dark:border-dark-border dark:hover:bg-dark-surface-subtle">
+                className="rounded-sm border border-light-border px-2 py-1 text-xs hover:bg-light-surface-subtle dark:border-dark-border dark:hover:bg-dark-surface-subtle aria-pressed:border-online/40 aria-pressed:bg-online/15 aria-pressed:text-online">
                 {viewOnly ? `${tr("viewOnly")} · ${tr("resumeControl")}` : tr("viewOnly")}
               </button>
             )}
             {fixedViewOnly ? (
-              <span className="px-2 py-0.5 rounded-full text-[11px]">{tr("viewOnly")}</span>
+              <span className="px-2 py-0.5 rounded-full border border-hud-border bg-hud-surface text-hud-text text-[11px]">{tr("viewOnly")}</span>
             ) : (
               <>
                 {onReturnDisplay && (
-                  <button type="button" className="mr-1 inline-flex items-center gap-1 rounded-sm border-r border-light-border px-2 py-1 text-xs hover:bg-light-surface-subtle dark:border-dark-border dark:hover:bg-dark-surface-subtle" onClick={() => onReturnDisplay(false)}>
+                  <button type="button" className="mr-1 inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle" onClick={() => onReturnDisplay(false)}>
                     <PanelTopOpen className="size-3.5" />{tr("returnDisplayTab")}
                   </button>
                 )}
@@ -592,7 +593,7 @@ export function StreamHudBar({
                 data-tip={tr("shortcutReference")}
                 onClick={() => setHelp(!help)}
               >
-                ?
+                <CircleHelp aria-hidden className="size-4" />
               </button>
               <button
                 type="button"
@@ -606,7 +607,7 @@ export function StreamHudBar({
                 {hudExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
               </button>
 
-              <span className="mx-2 h-5 border-l border-current opacity-30" />
+              <span className="mx-2 h-5 border-l border-dark-border" />
               <button
                 type="button"
                 onClick={onDisconnect}
@@ -712,7 +713,7 @@ export function StreamHudBar({
         <PowerMenu menuRef={powerMenuRef} onPowerAction={onPowerAction} onClose={() => setOpenMenu(null)} />
       )}
 
-      {tearOffReady && <div role="status" className="pointer-events-none rounded bg-black/80 px-2 py-1 text-xs text-white">{tr("releaseToOpenDisplay")}</div>}
+      {tearOffReady && <div role="status" className="pointer-events-none rounded-full border border-hud-border bg-hud-surface/90 px-2 py-1 text-xs text-hud-text">{tr("releaseToOpenDisplay")}</div>}
       {toast && (
         <div className="bg-light-surface/90 dark:bg-dark-surface/90 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface text-[12px] px-3 py-1 rounded-full pointer-events-none animate-toast-enter">
           {toast}

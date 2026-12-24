@@ -4,7 +4,7 @@ import { tr } from "../i18n/index.ts";
 import React, { useContext, useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
-  BookOpen,
+  CircleHelp,
   ChevronRight,
   ClipboardList,
   Download,
@@ -40,6 +40,7 @@ import {
   UpdateCheckResult,
   UpdateProgress,
 } from "../lib/updater";
+import { ActiveForwards } from "./ActiveForwards";
 import { APP_VERSION } from "../lib/product";
 
 export type NavTab = "devices" | "stream-input" | "local-host" | "audit" | "guide" | "account";
@@ -110,9 +111,12 @@ export function AppShell({
 
   useEffect(() => {
     if (!showAbout || activeTab !== "account") return;
-    const heading = document.getElementById(ABOUT_HEADING_ID);
-    heading?.focus({ preventScroll: true });
-    heading?.scrollIntoView({ block: "start" });
+    window.dispatchEvent(new Event("xdesk-show-account-about"));
+    requestAnimationFrame(() => {
+      const heading = document.getElementById(ABOUT_HEADING_ID);
+      heading?.focus({ preventScroll: true });
+      heading?.scrollIntoView({ block: "start" });
+    });
     setShowAbout(false);
   }, [activeTab, showAbout]);
 
@@ -330,15 +334,14 @@ export function AppShell({
 
   const navItems: { id: NavTab; label: string; icon: React.ReactNode; desktopOnly?: boolean }[] = [
     { id: "devices", label: tr("myDevices"), icon: <Monitor className="w-[18px] h-[18px]" /> },
+    { id: "audit", label: tr("auditLog"), icon: <ClipboardList className="w-[18px] h-[18px]" /> },
     { id: "stream-input", label: tr("streamingInput"), icon: <SlidersHorizontal className="w-[18px] h-[18px]" /> },
     { id: "local-host", label: tr("hostSettings"), icon: <Server className="w-[18px] h-[18px]" />, desktopOnly: true },
-    { id: "audit", label: tr("auditLog"), icon: <ClipboardList className="w-[18px] h-[18px]" /> },
-    { id: "guide", label: tr("usageGuide"), icon: <BookOpen className="w-[18px] h-[18px]" /> },
     { id: "account", label: tr("accountSecurity"), icon: <ShieldCheck className="w-[18px] h-[18px]" /> },
   ];
 
   const visibleNav = navItems.filter((n) => (mode === "desktop" ? true : !n.desktopOnly));
-  const currentTitle = visibleNav.find((n) => n.id === activeTab)?.label || tr("myDevices");
+  const currentTitle = activeTab === "guide" ? tr("usageGuide") : visibleNav.find((n) => n.id === activeTab)?.label || tr("myDevices");
   const versionMismatch = Boolean(health?.version && health.version !== APP_VERSION);
   const searchShortcut = primaryShortcut("K");
   const mac = isMacDesktop(mode);
@@ -436,8 +439,9 @@ export function AppShell({
               {visibleNav.map((item) => {
                 const active = item.id === activeTab;
                 return (
+                  <React.Fragment key={item.id}>
+                  {item.id === "stream-input" && <span aria-hidden className="my-1 w-px self-stretch bg-light-border md:mx-1 md:h-px md:w-auto dark:bg-dark-border" />}
                   <button
-                    key={item.id}
                     type="button"
                     onClick={() => onTabChange(item.id)}
                     aria-current={active ? "page" : undefined}
@@ -449,9 +453,6 @@ export function AppShell({
                   >
                     {item.icon}
                     <span>{item.label}</span>
-                    {item.id === "guide" && guideNeedsAttention && (
-                      <span className="ml-auto h-1.5 w-1.5 rounded-full bg-warning" aria-label={tr("guideNeedsAttention")} />
-                    )}
                     {item.id === "devices" && (
                       <span
                         className="ml-auto text-[11px] font-normal tabular-nums text-light-muted-text dark:text-dark-muted-text"
@@ -461,6 +462,7 @@ export function AppShell({
                       </span>
                     )}
                   </button>
+                  </React.Fragment>
                 );
               })}
             </nav>
@@ -673,6 +675,12 @@ export function AppShell({
             </h1>
 
             <div className="flex shrink-0 items-center gap-1.5">
+              {mode === "desktop" && <ActiveForwards devices={devices} />}
+              <Button variant="ghost" size="sm" className="relative" aria-label={tr("usageGuide")} data-tip={tr("usageGuide")}
+                aria-current={activeTab === "guide" ? "page" : undefined} onClick={() => onTabChange("guide")}>
+                <CircleHelp className="size-4" aria-hidden />
+                {guideNeedsAttention && <span className="absolute right-1 top-1 size-1.5 rounded-full bg-warning" aria-label={tr("guideNeedsAttention")} />}
+              </Button>
               <button
                 type="button"
                 aria-label={tr("commandOrJump")}

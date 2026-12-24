@@ -306,20 +306,9 @@ export function DeviceCard({
                 >
                   {systemLabel}
                 </span>
-                {d.version && systemLabel && !renaming && (
-                  <span aria-hidden="true" className="shrink-0 text-xs text-light-muted-text dark:text-dark-muted-text">·</span>
-                )}
-                {d.version && !renaming && (
-                  <span
-                    data-tip={isOutdated ? tr("clientOutdated", d.version, serverVersion) : undefined}
-                    className={`device-version shrink-0 font-mono text-[11px] ${
-                      isOutdated
-                        ? "text-warning-text dark:text-warning"
-                        : "text-light-muted-text dark:text-dark-muted-text"
-                    }`}
-                  >
-                    v{d.version}
-                  </span>
+                {isOutdated && !renaming && (
+                  <span data-tip={tr("clientOutdated", d.version, serverVersion)}
+                    className="shrink-0 font-mono text-[11px] text-warning-text dark:text-warning">v{d.version}</span>
                 )}
               </div>
             </div>
@@ -438,12 +427,12 @@ export function DeviceCard({
         </header>
 
         <div className="flex min-h-[18px] items-center gap-2">
-          <p
-            className="min-w-0 flex-1 truncate font-mono text-[12px] tabular-nums text-light-muted-text dark:text-dark-muted-text"
-            data-tip={details.join(" · ")} data-tip-truncate
-          >
-            {details.join(" · ")}
-          </p>
+          <div className="min-w-0 flex-1">
+            {(d.version || details.length > 0) && <details className="text-[11px] text-light-muted-text dark:text-dark-muted-text">
+              <summary className="cursor-pointer">{tr("deviceTechnicalDetails")}</summary>
+              <p className="mt-1 break-words font-mono">{[d.version ? `v${d.version}` : "", ...details].filter(Boolean).join(" · ")}</p>
+            </details>}
+          </div>
           {canManageForwarding && forwardingCount > 0 && (
             <button type="button" onClick={() => onOpenTool(d, "port_forward")}
               className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-light-border px-2 py-0.5 text-[11px] text-light-muted-text hover:bg-light-surface-subtle dark:border-dark-border dark:text-dark-muted-text dark:hover:bg-dark-surface-subtle">

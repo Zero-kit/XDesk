@@ -1,6 +1,6 @@
 import { tr } from "../i18n/index.ts";
-import { useContext, useState } from "react";
-import { ChevronDown, X } from "lucide-react";
+import { useContext, useEffect, useState } from "react";
+import { ArrowDownUp, ChevronDown, X } from "lucide-react";
 import { Button, Select, StreamOverlayContext } from "./ui";
 import type { Transfers } from "../lib/transfers";
 
@@ -8,13 +8,36 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
   const [mini, setMini] = useState(false);
   const streamOverlay = useContext(StreamOverlayContext);
   const floatingInStream = streamOverlay && !docked;
-  if (!q.tasks.length) return null;
+  const [dismissed, setDismissed] = useState("");
+  const failed = q.tasks.some(t => t.state === "failed");
+  const completed = q.tasks.filter(t => t.state === "completed");
+  const completedKey = floatingInStream && q.tasks.length > 0 && completed.length === q.tasks.length
+    ? completed.map(t => t.id).join(" ") : "";
+  useEffect(() => {
+    if (!completedKey) return;
+    const timer = window.setTimeout(() => setDismissed(completedKey), 4000);
+    return () => window.clearTimeout(timer);
+  }, [completedKey]);
+  if (!q.tasks.length || (completedKey && dismissed === completedKey)) return null;
+  const compact = mini && !(floatingInStream && failed);
+  const summary = (() => {
+    const active = q.tasks.filter(t => !q.finished(t));
+    if (!active.length) return completed.length ? tr("transferCompletedCount", completed.length) : tr("cancelled");
+    if (active.some(t => t.total <= 0)) return tr("transferring");
+    const bytes = active.reduce((sum, t) => sum + t.bytes, 0);
+    const total = active.reduce((sum, t) => sum + t.total, 0);
+    return `${tr("transferring")} ${Math.min(100, Math.round(bytes * 100 / total))}%`;
+  })();
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   const tray = (
     <aside
       className={docked
         ? "shrink-0 border-t border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface p-2.5 text-xs"
-        : `fixed z-[100] bottom-4 right-4 w-80 max-w-[calc(100vw-2rem)] rounded-md border backdrop-blur-md shadow-lg p-2.5 text-xs cursor-auto ${
+        : `fixed z-[100] bottom-4 right-4 max-w-[calc(100vw-2rem)] border backdrop-blur-md shadow-lg text-xs cursor-auto ${
+          completedKey ? "motion-safe:animate-[transfer-dismiss_200ms_ease_3800ms_forwards]" : ""
+        } ${
+          floatingInStream && compact ? "w-max rounded-full p-0.5" : "w-80 rounded-md p-2.5"
+        } ${
           floatingInStream
             ? "dark border-hud-border bg-hud-surface/90 text-hud-text"
             : "border-light-border dark:border-dark-border bg-light-surface/95 dark:bg-dark-surface/95 text-light-on-surface dark:text-dark-on-surface"
@@ -29,10 +52,13 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
       onWheel={stop}
     >
       <div className="flex flex-wrap gap-1 items-center">
-        <Button variant="ghost" size="xs" className="mr-auto" aria-expanded={!mini} onClick={() => setMini(!mini)}>
-          {tr("fileTransfers")} {q.tasks.length}
-          <ChevronDown className={`h-3.5 w-3.5 transition-transform ${mini ? "-rotate-90" : ""}`} />
+        <Button variant="ghost" size="xs" className="mr-auto" aria-expanded={!compact} disabled={floatingInStream && failed} onClick={() => setMini(!compact)}>
+          {floatingInStream && compact ? <><ArrowDownUp className="size-3.5" aria-hidden />{summary}</> : <>
+            {tr("fileTransfers")} {q.tasks.length}
+            <ChevronDown className={`h-3.5 w-3.5 transition-transform ${compact ? "-rotate-90" : ""}`} />
+          </>}
         </Button>
+        {!(floatingInStream && compact) && <>
         <Select
           aria-label={tr("transferSpeedLimit")}
           data-tip={tr("transferLimitHelp")}
@@ -54,8 +80,9 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
         >
           {tr("clear")}
         </Button>
+        </>}
       </div>
-      {!mini && (
+      {!compact && (
         <div className="mt-2 border-t border-light-border dark:border-dark-border max-h-[36vh] max-sm:max-h-[18vh] overflow-auto overscroll-contain divide-y divide-light-border dark:divide-dark-border">
           {q.tasks.map((t) => {
             const finished = q.finished(t);

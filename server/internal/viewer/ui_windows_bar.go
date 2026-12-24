@@ -576,11 +576,14 @@ func paintWinToolbar(hwnd uintptr) {
 	if pointerLocked {
 		inputHints = append(inputHints, Localized("鼠标已锁定 · Ctrl+Alt+L 解锁", "Pointer locked · Ctrl+Alt+L to unlock"))
 	}
-	if len(inputHints) != 0 {
+	if pointerLocked {
 		addRightBtn(barHitShortcut, toolsLabel, 0, cGreenBg, pal.GreenHover, cGreenBd, cGreen, true)
-		items[len(items)-1].tip = strings.Join(inputHints, "\n")
 	} else {
 		addRightBtn(barHitShortcut, toolsLabel, 0, cPillBg, cPillHover, cPillBorder, cTextMain, true)
+	}
+	if len(inputHints) != 0 {
+		items[len(items)-1].tip = strings.Join(inputHints, "\n")
+	} else {
 		items[len(items)-1].tip = Localized("快捷键、显示、键鼠与电源操作", "Shortcuts, display, input and power")
 	}
 

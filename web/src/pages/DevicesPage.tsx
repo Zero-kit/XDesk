@@ -21,6 +21,7 @@ interface DevicesPageProps {
   localDeviceId: string;
   serverVersion?: string;
   onRefresh: () => Promise<void>;
+  onOpenHostSettings: () => void;
   onConnect: (device: Device, viewOnly?: boolean) => void;
   onOpenTool: (device: Device, tool: HeadlessMode) => void;
 }
@@ -33,6 +34,7 @@ export function DevicesPage({
   localDeviceId,
   serverVersion,
   onRefresh,
+  onOpenHostSettings,
   onConnect,
   onOpenTool,
 }: DevicesPageProps) {
@@ -83,21 +85,22 @@ export function DevicesPage({
       window.removeEventListener("storage", update);
     };
   }, []);
+  const local = mode === "desktop" ? devices.find(device => device.id === localDeviceId) : undefined;
+  const hasRemoteDevices = devices.some(device => device !== local);
   const sortedDevices = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
-    const filtered = devices.filter(d =>
+    const filtered = devices.filter(d => d !== local &&
       (!onlineOnly || isDeviceOnline(d)) &&
       (activeGroup === null || d.group_name?.trim() === activeGroup) &&
       (!term || [d.name, d.group_name, d.notes, d.id].some(value => value?.toLocaleLowerCase().includes(term))),
     );
     return filtered.sort((a, b) =>
       Number(Boolean(preferences[b.id]?.favorite)) - Number(Boolean(preferences[a.id]?.favorite)) ||
-      Number(b.id === localDeviceId) - Number(a.id === localDeviceId) ||
       (preferences[b.id]?.connectedAt ?? 0) - (preferences[a.id]?.connectedAt ?? 0) ||
       Number(isDeviceOnline(b)) - Number(isDeviceOnline(a)) ||
       a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
     );
-  }, [devices, localDeviceId, activeGroup, onlineOnly, query, preferences]);
+  }, [devices, local, activeGroup, onlineOnly, query, preferences]);
 
   const deviceSections = [
     { label: "computerDevices" as const, devices: sortedDevices.filter(d => !isMobileOs(d.os)) },
@@ -268,7 +271,18 @@ export function DevicesPage({
     : confirmingUpdate ? tr("remoteUpdate") : confirmCmd?.action === "shutdown" ? tr("shutDown") : tr("restart");
   return (
     <div className="flex flex-col gap-5">
-      {devices.length > 0 && (
+      {local && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-light-border px-3 py-2 text-xs dark:border-dark-border">
+          <span className={`size-2 rounded-full ${local.online ? "bg-online" : "bg-light-muted-text"}`} aria-hidden />
+          <strong className="font-medium">{tr("thisDevice")} · {local.name}</strong>
+          <span className="secondary-text">{tr(local.online ? local.allow_remote_control ? "sharing" : "hostingDisabled" : "offline")}</span>
+          {local.online && local.cpu_percent != null && <span className="secondary-text tabular-nums">CPU {local.cpu_percent}%</span>}
+          {local.online && local.mem_percent != null && <span className="secondary-text tabular-nums">RAM {local.mem_percent}%</span>}
+          {local.version && <span className="secondary-text font-mono">v{local.version}</span>}
+          <Button size="xs" variant="ghost" className="ml-auto" onClick={onOpenHostSettings}>{tr("hostSettings")}</Button>
+        </div>
+      )}
+      {hasRemoteDevices && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-light-muted-text dark:text-dark-muted-text">
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative w-44 max-w-full">
@@ -349,16 +363,17 @@ export function DevicesPage({
             </div>
           ))}
         </div>
-      ) : devices.length === 0 ? (
+      ) : !hasRemoteDevices ? (
         <div className="rounded-lg bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border p-12 text-center flex flex-col items-center gap-3">
           <Monitor className="w-8 h-8 text-light-muted-text dark:text-dark-muted-text" />
           <div className="section-title" role="status">{tr(loadFailed ? "couldNotLoadDevices" : "noRegisteredDevices")}</div>
           {loadFailed ? (
             <Button variant="secondary" size="sm" onClick={() => void onRefresh()}>{tr("retry")}</Button>
           ) : (
-            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text max-w-md">
-              {tr("noDevicesHelp")}
-            </p>
+            <ol className="list-inside list-decimal space-y-1 text-left text-[13px] text-light-muted-text dark:text-dark-muted-text">
+              <li>{tr("addRemoteDeviceStep")}</li>
+              <li>{tr("enableRemoteDeviceStep")}</li>
+            </ol>
           )}
         </div>
       ) : sortedDevices.length === 0 ? (

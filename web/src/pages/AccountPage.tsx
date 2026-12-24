@@ -1,3 +1,4 @@
+import { SettingsPanel, SettingsRoot, SettingsTabs } from "../components/SettingsTabs";
 import { AccountFeedback, type AccountMessage } from "../components/account/AccountFeedback";
 import { tr, locale } from "../i18n/index.ts";
 import type { DesktopInfo } from "../lib/deviceOs";
@@ -19,6 +20,12 @@ interface AccountPageProps {
 }
 
 export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout }: AccountPageProps) {
+  const [tab, setTab] = useState("account");
+  useLayoutEffect(() => {
+    const showAbout = () => setTab("account");
+    window.addEventListener("xdesk-show-account-about", showAbout);
+    return () => window.removeEventListener("xdesk-show-account-about", showAbout);
+  }, []);
   const [now, setNow] = useState(Date.now);
 
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -103,7 +110,12 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
   };
 
   return (
-    <div className="settings-page">
+    <SettingsRoot value={tab} onValueChange={setTab} className="settings-page">
+      <SettingsTabs label={tr("accountSecurity")} sections={[
+        ["account", tr("accountAndUpdates")], ["sessions", tr("sessionsAndSecurity")],
+        ...(user.is_admin ? [["server", tr("serverConfiguration")]] as const : []),
+      ]} />
+      <SettingsPanel value="account">
       {/* Account Summary */}
       <Card className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex min-w-0 max-w-full items-center gap-3">
@@ -134,14 +146,10 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
 
       <UpdateChannelSettings />
 
-      {user.is_admin && <AdminServerSection currentUserId={user.id} serverVersion={serverVersion} onIceConfigUpdated={onIceConfigUpdated} />}
+      <AboutSection />
+      </SettingsPanel>
 
-      {/* Password Change */}
-      {user.is_admin && (
-        <div className="px-1 pt-2 text-[12px] font-medium text-light-muted-text dark:text-dark-muted-text">
-          {tr("accountSessions")}
-        </div>
-      )}
+      <SettingsPanel value="sessions">
       <Card className="flex flex-col gap-4">
         <header>
           <h2 className="section-title">{tr("changePassword")}</h2>
@@ -233,7 +241,10 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
           })}
         </div>
       </Card>
-      <AboutSection />
-    </div>
+      </SettingsPanel>
+      {user.is_admin && <SettingsPanel value="server">
+        <AdminServerSection currentUserId={user.id} serverVersion={serverVersion} onIceConfigUpdated={onIceConfigUpdated} />
+      </SettingsPanel>}
+    </SettingsRoot>
   );
 }

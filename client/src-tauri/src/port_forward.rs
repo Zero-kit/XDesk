@@ -243,15 +243,22 @@ pub(crate) async fn port_forward_request(
     command: Value,
 ) -> Result<Value, String> {
     let action = command.get("action").and_then(Value::as_str).unwrap_or("");
-    let can_read = window.label() == "main" && action == "status";
+    let can_read_or_stop = window.label() == "main" && matches!(action, "status" | "disable");
     let can_manage = window.label().starts_with("tool-port_forward-")
         && matches!(
             action,
             "status" | "random" | "save" | "enable" | "disable" | "delete"
         );
-    if !can_read && !can_manage {
+    if !can_read_or_stop && !can_manage {
         return Err("port_forward_invalid_window".to_owned());
     }
+    let command = if can_read_or_stop && action == "disable" {
+        let id = command.get("id").and_then(Value::as_str).filter(|id| !id.is_empty())
+            .ok_or_else(|| "port_forward_invalid_rule".to_owned())?;
+        serde_json::json!({ "action": "disable", "id": id })
+    } else {
+        command
+    };
     tauri::async_runtime::spawn_blocking(move || {
         controller_pipe(&app)?.request(command, Duration::from_secs(32))
     })

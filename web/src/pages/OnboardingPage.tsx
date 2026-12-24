@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { tr } from "../i18n/index.ts";
 import type { NavTab } from "../components/AppShell";
 import { Button, Card, SettingRow, Switch, DisclosureRow } from "../components/ui";
@@ -36,12 +36,10 @@ interface Props {
   onNavigate: (tab: NavTab) => void;
   hostAllowed: boolean;
   onHostAllowed: (allowed: boolean) => void;
-  hostSettings: ReactNode;
 }
 
-export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavigate, hostAllowed, onHostAllowed, hostSettings }: Props) {
+export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavigate, hostAllowed, onHostAllowed }: Props) {
   const [checking, setChecking] = useState(false);
-  const [showSettings, setShowSettings] = useState(firstRun);
   const [clipboardReadable, setClipboardReadable] = useState<boolean | null>(null);
   const [checkingClipboard, setCheckingClipboard] = useState(false);
   const [browserVideoSupported, setBrowserVideoSupported] = useState<boolean | null>(null);
@@ -109,11 +107,11 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
             control={<Switch checked={!hostAllowed} onChange={enabled => onHostAllowed(!enabled)} label={tr("guideControllerOnly")} />} />
         </div>
         {hostAllowed && <div className="border-t border-light-border pt-3 dark:border-dark-border">
-          <Button variant="secondary" size="sm" onClick={() => setShowSettings(v => !v)} aria-expanded={showSettings}>
-            {tr(showSettings ? "guideHideEnvironment" : "guideOpenEnvironment")}
+          <Button variant="secondary" size="sm" onClick={() => onNavigate("local-host")}>
+            {tr("hostSettings")}
           </Button>
         </div>}
-        {hostAllowed && showSettings && <>
+        {hostAllowed && <>
           {platform === "windows" && <div className="mt-3 border-t border-light-border dark:border-dark-border"><SettingRow title={tr("guideWindowsEncoderProbe")}
             description={encoderProbeComplete
               ? encoders?.length ? encoders.join(" · ") : tr(encoders ? "guideNoWindowsEncoder" : "guideWindowsProbeUnavailable")
@@ -127,7 +125,6 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
           <p className={`mt-3 ${guideDescription}`}>{tr(platform === "macos" ? "guideMacLid" : platform === "linux" ? "guideLinuxPicker" : "guideWindowsFirewall")}</p>
         </>}
       </Card>
-      {hostAllowed && showSettings && hostSettings}
     </> : <Card>
       <h2 className="section-title">{tr("guideBrowser")}</h2>
       <div className={`${guideRows} divide-y divide-light-border dark:divide-dark-border`}>

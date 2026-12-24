@@ -727,6 +727,7 @@ pub fn run() {
             virtual_display::can_remove_virtual_driver, virtual_display::remove_virtual_driver, virtual_display::linux_outputs,
             get_host_config,
             host_sessions::list_host_sessions, host_sessions::disconnect_host_session, host_sessions::resize_host_session_badge,
+            host_sessions::dismiss_host_session_badge, host_sessions::disable_host_session_badge,
             device_identity::local_device_identity,
             local_files::local_browse,
             local_files::choose_local_folder, local_files::local_entries, local_files::local_read,

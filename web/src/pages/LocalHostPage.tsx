@@ -1,3 +1,4 @@
+import { SettingsPanel, SettingsRoot, SettingsTabs } from "../components/SettingsTabs";
 import { PortForwardSettings } from "../components/host/PortForwardSettings";
 import { tr } from "../i18n/index.ts";
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
@@ -236,7 +237,10 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
   };
 
   return (
-    <div className="settings-page w-full">
+    <SettingsRoot defaultValue="sharing" className="settings-page w-full">
+      <SettingsTabs label={tr("hostSettings")} sections={[
+        ["sharing", tr("sharingPermissions")], ["forwarding", tr("portForward")], ["launcher", tr("applicationLauncher")],
+      ]} />
       <ConfirmDialog
         open={confirmRestart}
         title={tr("applySettingsAndRestartService")}
@@ -245,6 +249,7 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
         onCancel={() => setConfirmRestart(false)}
         onConfirm={applyService}
       />
+      <SettingsPanel value="sharing">
       {perms?.supported && (
         <MacPermissionsCard
           perms={perms}
@@ -323,7 +328,6 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
               }
             />
           </fieldset>
-          <PortForwardSettings settings={saved.port_forward} onApplied={onForwardApplied} />
           <SettingRow
             title={tr("startInBackgroundAtLogin")}
             description={tr("loginStartupHelp")}
@@ -373,17 +377,6 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
         {svcMsg && (
           <p role={svcMsg.tone === "error" ? "alert" : "status"} className={`text-[12px] animate-panel-enter ${feedbackClass[svcMsg.tone]}`}>{svcMsg.text}</p>
         )}
-      </Card>
-
-      <Card>
-        <fieldset disabled={svcBusy || (windowsHost && !winSvc)} className="min-w-0 disabled:opacity-60">
-          <LauncherSettings
-            pending={pending}
-            windows={windowsHost}
-            items={config.launchers ?? []}
-            onChange={(items) => update("launchers", items)}
-          />
-        </fieldset>
       </Card>
 
       {/* Card 2: 显示与隐私 */}
@@ -567,6 +560,22 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
           </p>
         )}
       </Card>
+      </SettingsPanel>
+      <SettingsPanel value="forwarding">
+        <Card><PortForwardSettings settings={saved.port_forward} onApplied={onForwardApplied} /></Card>
+      </SettingsPanel>
+      <SettingsPanel value="launcher">
+      <Card>
+        <fieldset disabled={svcBusy || (windowsHost && !winSvc)} className="min-w-0 disabled:opacity-60">
+          <LauncherSettings
+            pending={pending}
+            windows={windowsHost}
+            items={config.launchers ?? []}
+            onChange={(items) => update("launchers", items)}
+          />
+        </fieldset>
+      </Card>
+      </SettingsPanel>
       {pending && (
         <div className="sticky bottom-4 z-20 shadow-md flex flex-wrap items-center gap-2 rounded-md border border-warning-border bg-warning-surface dark:border-warning/30 dark:bg-dark-surface px-3 py-2">
           <span role="status" className="mr-auto text-xs text-warning-text dark:text-warning">{tr("servicePendingWarning")}</span>
@@ -580,7 +589,7 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
           </Button>
         </div>
       )}
-    </div>
+    </SettingsRoot>
   );
 }
 

@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.6.3-dev.4",
+    "changes": [
+      "被控会话默认显示右下角胶囊，可临时隐藏当前会话或关闭浮窗。托盘仍可查看会话数量、恢复浮窗和断开所有会话。",
+      "串流文件传输可收为小胶囊，全部成功后自动淡出，失败项保留在面板中。",
+      "本机设置与账号安全按主题分区，侧栏分组并将使用指南移至帮助入口。",
+      "设备页将当前本机收为状态条，简化远端设备卡片，并提供零远端设备时的连接引导。",
+      "桌面顶栏可查看和停止正在监听的端口转发。Windows 原生串流的操作按钮只在鼠标锁定时高亮。"
+    ],
+    "summaryEn": "Made session and transfer overlays more compact, reorganized settings and navigation, and added a shared view for active local port forwards."
+  },
+  {
     "version": "0.6.3-dev.3",
     "changes": [
       "收紧 Windows 被控服务的日志和会话文件权限，分别限制为系统与管理员、系统与当前桌面用户。",

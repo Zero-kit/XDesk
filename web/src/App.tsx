@@ -158,6 +158,12 @@ export function App() {
     let disposed = false;
     const listeners: Array<() => void> = [];
     const track = (stop: () => void) => { if (disposed) stop(); else listeners.push(stop); };
+    const syncNotice = async () => {
+      const config = await invokeTauri<LocalHostConfig>("get_host_config");
+      if (!disposed && config) setHostConfig(current => current.show_host_sessions === config.show_host_sessions
+        ? current : { ...current, show_host_sessions: config.show_host_sessions });
+    };
+    window.addEventListener("focus", syncNotice);
     void import("@tauri-apps/api/event").then(({ listen }) => Promise.allSettled([
       listen<{ id: string; stream: Partial<DeviceStreamPreferences> }>("xdesk-viewer-preferences", ({ payload }) => {
         updateDevicePreference(payload.id, { stream: payload.stream });
@@ -172,8 +178,11 @@ export function App() {
       listen("xdesk-close-workspace", () => {
         if (!disposed) setActiveToolTarget(target => target?.tool === "workspace" ? null : target);
       }).then(track),
+      listen<boolean>("xdesk-host-session-notice", ({ payload }) => {
+        if (!disposed) setHostConfig(current => ({ ...current, show_host_sessions: payload }));
+      }).then(track),
     ])).catch(() => {});
-    return () => { disposed = true; listeners.forEach(stop => stop()); };
+    return () => { disposed = true; window.removeEventListener("focus", syncNotice); listeners.forEach(stop => stop()); };
   }, [mode, isSubWindow]);
   const [desktopIdentity, setDesktopIdentity] = useState<LocalDeviceIdentity>();
   const [desktopIdentityError, setDesktopIdentityError] = useState("");
@@ -603,6 +612,7 @@ export function App() {
               onRefresh={refreshDevices}
               onConnect={handleConnectDevice}
               onOpenTool={handleOpenTool}
+              onOpenHostSettings={() => closeInitialGuide("local-host")}
             />
           )}
           {activeTab === "stream-input" && (
@@ -613,8 +623,7 @@ export function App() {
             <OnboardingPage mode={mode} health={health} onRefreshHealth={refreshHealth}
               firstRun={initialGuide} onNavigate={closeInitialGuide}
               hostAllowed={hostConfig.allow_remote_control}
-              onHostAllowed={allowed => handleHostConfigChange({ ...hostConfig, allow_remote_control: allowed })}
-              hostSettings={hostSettings} />
+              onHostAllowed={allowed => handleHostConfigChange({ ...hostConfig, allow_remote_control: allowed })} />
           )}
           {activeTab === "audit" && <AuditLogsPage />}
           {activeTab === "account" && (

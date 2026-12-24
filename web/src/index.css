@@ -3,6 +3,17 @@
 @tailwind components;
 @tailwind utilities;
 
+html[data-host-sessions],
+html[data-host-sessions] body,
+html[data-host-sessions] #root {
+  background: transparent;
+  overflow: hidden;
+}
+
+@keyframes transfer-dismiss {
+  to { opacity: 0; }
+}
+
 @layer base {
   :root {
     --background: 0 0% 98%;

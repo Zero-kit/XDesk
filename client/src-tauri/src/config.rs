@@ -16,6 +16,8 @@ fn default_allow_terminal() -> bool {
     product::ALLOW_TERMINAL
 }
 
+fn default_show_host_sessions() -> bool { true }
+
 fn default_virtual_hz() -> u32 { product::VIRTUAL_DISPLAY_HZ }
 
 fn default_virtual_res() -> String {
@@ -25,6 +27,8 @@ fn default_virtual_res() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HostConfig {
     pub allow_remote_control: bool,
+    #[serde(default = "default_show_host_sessions")]
+    pub show_host_sessions: bool,
     pub auto_start: bool,
     #[serde(default = "default_allow_terminal")]
     pub allow_terminal: bool,
@@ -53,6 +57,7 @@ impl Default for HostConfig {
     fn default() -> Self {
         Self {
             allow_remote_control: product::ALLOW_REMOTE_CONTROL,
+            show_host_sessions: true,
             auto_start: product::AUTO_START,
             allow_terminal: default_allow_terminal(),
             port_forward: Default::default(),

@@ -59,6 +59,15 @@ def build_notes(tag: str, repo: str) -> str:
         commits.append((sha.strip(), subj.strip()))
 
     lines = [f"## XDesk `{tag}`", ""]
+    release = json.loads(git("show", f"{tag}:config/release.json") or "{}")
+    if release.get("important") is True:
+        reason = release.get("importantReason")
+        metadata = {"important": True}
+        if isinstance(reason, str) and reason.strip():
+            metadata["important_reason"] = reason.strip()[:240]
+        # Keep the machine-readable marker outside the visible release notes.
+        marker = json.dumps(metadata, ensure_ascii=True).replace("-", r"\u002d")
+        lines.extend([f"<!-- xdesk-update: {marker} -->", ""])
 
     summary = clean_release_subject(tag_subject)
     if summary and summary != tag_subject:
@@ -116,7 +125,7 @@ def build_notes(tag: str, repo: str) -> str:
             "### 客户端下载",
             "- **Windows**: `*-setup.exe` / `*.msi`",
             "- **macOS (Apple Silicon)**: `*.dmg`",
-            "- **Linux**: `*.deb` / `*.AppImage`",
+            "- **Linux**: `*.deb` / `*.rpm` / `*.AppImage`",
             "- **Android**: `XDesk-android-*.apk`",
             "- **服务端二进制**: `xdesk-server-*`（校验文件见 `SHA256SUMS.txt`）",
             "",

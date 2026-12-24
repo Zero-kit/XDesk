@@ -39,6 +39,8 @@ export interface ControllerPreferences {
   webClipboardMode: WebClipboardMode;
 }
 
+export type DeviceStreamPreferences = Pick<ControllerPreferences, "quality" | "fpsCap" | "chroma" | "smartMouseMode">;
+
 type VirtualDisplayRes = "1920x1080" | "2560x1440" | "3840x2160" | "3440x1440";
 
 export interface ForwardSettings {
@@ -50,6 +52,7 @@ export interface ForwardSettings {
 
 export interface LocalHostConfig {
   allow_remote_control: boolean;
+  show_host_sessions: boolean;
   auto_start: boolean;
   allow_terminal: boolean;
   port_forward: ForwardSettings;
@@ -87,6 +90,7 @@ export const DEFAULT_PREFS: ControllerPreferences = {
 
 export const DEFAULT_HOST_CONFIG: LocalHostConfig = {
   ...DESKTOP_HOST,
+  show_host_sessions: true,
   launchers: [],
   port_forward: { enabled: false, addresses: "loopback", cidrs: "", ports: "" },
 };

@@ -167,7 +167,7 @@ func (a *Agent) runClipboardSyncLoop(ctx context.Context, ps *peerSession) {
 }
 
 func (ps *peerSession) handleInputPacket(raw []byte) {
-	if ps.rootCtx.Err() != nil {
+	if ps.rootCtx.Err() != nil || ps.standby.Load() || ps.probing.Load() {
 		return
 	}
 	if idx, btn, lt, rt, lx, ly, rx, ry, ok := stream.DecodeBinaryGamepad(raw); ok {

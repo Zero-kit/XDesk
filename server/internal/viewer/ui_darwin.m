@@ -170,6 +170,7 @@
 @property (nonatomic, strong) NSButton *disconnectButton;
 @property (nonatomic, strong) XDeskPassthroughBox *statusBanner;
 @property (nonatomic, strong) NSTextField *statusLabel;
+@property (nonatomic, strong) NSVisualEffectView *streamHint;
 @property (nonatomic, copy) NSString *currentQuality;
 @property (nonatomic, assign) int currentFPS;
 @property (nonatomic, copy) NSString *currentTransportMode;
@@ -343,6 +344,17 @@
     if (self.statusLabel) {
         self.statusLabel.frame = NSMakeRect(12.0, 9.0, MAX(40.0, bw - 24.0), 20.0);
     }
+}
+
+- (void)dismissStreamHint:(id)sender {
+    NSVisualEffectView *hint = self.streamHint;
+    self.streamHint = nil;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = 0.18;
+        hint.animator.alphaValue = 0.0;
+    } completionHandler:^{
+        [hint removeFromSuperview];
+    }];
 }
 
 - (void)windowDidResize:(NSNotification *)notification {
@@ -918,6 +930,7 @@
     NSInteger mode = sender.tag;
     if (self.videoView) {
         [self.videoView applyMouseMode:mode];
+        xdeskViewerOnMouseMode((int)mode);
     }
     NSMenu *menu = sender.menu;
     if (menu) {
@@ -1208,16 +1221,19 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         remoteCurItem.target = gController;
         gController.remoteCursorMenuItem = remoteCurItem;
         NSMenuItem *chromaItem = [actMenu addItemWithTitle:XDText(@"4:4:4 清晰文字模式", @"4:4:4 sharp text") action:@selector(toggleChroma444Mode:) keyEquivalent:@""];
-        chromaItem.state = NSControlStateValueOff;
+        gController.chroma444Mode = [NSProcessInfo.processInfo.environment[@"XDESK_CHROMA_444"] isEqualToString:@"1"];
+        chromaItem.state = gController.chroma444Mode ? NSControlStateValueOn : NSControlStateValueOff;
         chromaItem.target = gController;
         gController.chroma444MenuItem = chromaItem;
         NSMenuItem *mouseModeItem = [[NSMenuItem alloc] initWithTitle:XDText(@"鼠标模式", @"Mouse mode") action:nil keyEquivalent:@""];
         NSMenu *mouseModeMenu = [[NSMenu alloc] initWithTitle:XDText(@"鼠标模式", @"Mouse mode")];
+        NSString *savedMouseMode = NSProcessInfo.processInfo.environment[@"XDESK_SMART_MOUSE"];
+        NSInteger initialMouseMode = [savedMouseMode isEqualToString:@"relative"] ? 1 : [savedMouseMode isEqualToString:@"absolute"] ? 2 : 0;
         NSArray<NSString *> *modeTitles = @[XDText(@"自动 (跟随远端)", @"Auto (follow host)"), XDText(@"相对 (3D 游戏锁定)", @"Relative (3D games)"), XDText(@"绝对 (桌面指针)", @"Absolute (desktop)")];
         for (NSInteger i = 0; i < (NSInteger)modeTitles.count; i++) {
             NSMenuItem *mi = [mouseModeMenu addItemWithTitle:modeTitles[i] action:@selector(selectMouseMode:) keyEquivalent:@""];
             mi.tag = i;
-            mi.state = (i == 0) ? NSControlStateValueOn : NSControlStateValueOff;
+            mi.state = (i == initialMouseMode) ? NSControlStateValueOn : NSControlStateValueOff;
             mi.target = gController;
         }
         [mouseModeItem setSubmenu:mouseModeMenu];
@@ -1490,6 +1506,7 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
 
         [win makeFirstResponder:videoView];
         [win makeKeyAndOrderFront:nil];
+        [videoView applyMouseMode:xdeskViewerIsViewOnly() ? 0 : initialMouseMode];
         [NSApp activateIgnoringOtherApps:YES];
         [NSApp run];
     }
@@ -1501,6 +1518,40 @@ void xdesk_viewer_enqueue_frame(const uint8_t *data, int len, int is_hevc) {
         NSData *copied = [NSData dataWithBytes:data length:(NSUInteger)len];
         [gController.videoView enqueueAnnexB:copied isHEVC:(is_hevc != 0)];
     }
+}
+
+void xdesk_viewer_show_stream_hint(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        XDeskVideoView *video = gController.videoView;
+        if (!video || gController.streamHint) return;
+        CGFloat width = MIN(450.0, video.bounds.size.width - 32.0);
+        if (width < 180.0) return;
+        NSVisualEffectView *hint = [[NSVisualEffectView alloc] initWithFrame:
+            NSMakeRect((video.bounds.size.width - width) / 2.0, 18.0, width, 42.0)];
+        hint.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        hint.material = NSVisualEffectMaterialHUDWindow;
+        hint.blendingMode = NSVisualEffectBlendingModeWithinWindow;
+        hint.state = NSVisualEffectStateActive;
+        hint.wantsLayer = YES;
+        hint.layer.cornerRadius = 10.0;
+        hint.layer.masksToBounds = YES;
+        hint.autoresizingMask = NSViewWidthSizable | NSViewMinXMargin | NSViewMaxXMargin | NSViewMaxYMargin;
+        NSTextField *label = makeHudTextField(XDText(@"移至顶部显示工具栏 · ⌃⌘F 全屏", @"Move to the top for the toolbar · ⌃⌘F full screen"),
+            12.0, NSColor.whiteColor);
+        label.frame = NSMakeRect(12.0, 11.0, width - 95.0, 20.0);
+        label.autoresizingMask = NSViewWidthSizable;
+        [hint addSubview:label];
+        NSButton *dismiss = makeChromeBtn(XDText(@"知道了", @"Got it"), NSMakeRect(width - 75.0, 8.0, 64.0, 26.0),
+            gController, @selector(dismissStreamHint:));
+        dismiss.refusesFirstResponder = YES;
+        dismiss.autoresizingMask = NSViewMinXMargin;
+        [hint addSubview:dismiss];
+        [video addSubview:hint];
+        gController.streamHint = hint;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (gController.streamHint == hint) [gController dismissStreamHint:nil];
+        });
+    });
 }
 
 void xdesk_viewer_set_status(const char *status_text, const char *stats_text) {

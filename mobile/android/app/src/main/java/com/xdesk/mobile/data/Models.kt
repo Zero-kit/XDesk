@@ -67,6 +67,7 @@ data class StreamPrefs(
     val codec: String = "auto",           // "auto" | "h265" | "h264"
     val transportMode: String = "auto",   // "auto" | "turn" | "ws-relay"
     val touchMode: String = "trackpad",   // "trackpad" | "direct"
+    val chroma444: Boolean = false,
     val audioEnabled: Boolean = true,
     val abrEnabled: Boolean = true,
     val clipboardEnabled: Boolean = true,

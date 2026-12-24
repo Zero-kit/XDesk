@@ -126,6 +126,11 @@ func (s *Session) SendFileToDir(id, filePath, targetDir string, onProgress func(
 
 // SendFileToDirCtx streams a local file with resumable offset probing, SHA-256 verification, cancellation, and binary chunk support.
 func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir string, onProgress func(sent, total int64)) (string, error) {
+	if active := s.routed(); active != s {
+		return active.SendFileToDirCtx(ctx, id, filePath, targetDir, onProgress)
+	}
+	s.fileSending.Add(1)
+	defer s.fileSending.Add(-1)
 	clean := strings.TrimSpace(filePath)
 	if clean == "" {
 		return "", errors.New(Localized("文件路径为空", "Empty file path"))

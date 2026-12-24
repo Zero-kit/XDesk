@@ -16,12 +16,18 @@ import (
 func (s *Session) sendQUICOffer() {
 	a := s.attempt.Load()
 	token := a.token
-	raw, _ := json.Marshal(map[string]any{"auth_token": token, "opus_datagrams": s.cb.OnPCM != nil, "audio_enabled": s.audio.on()})
+	payload := map[string]any{"auth_token": token, "opus_datagrams": s.cb.OnPCM != nil, "audio_enabled": s.audio.on()}
+	if s.candidateFor != "" {
+		payload["codec"] = s.cfg.Codec
+	}
+	raw, _ := json.Marshal(payload)
 	s.sendSignaling(signalingMsg{
-		Type:      "quic.offer",
-		To:        s.cfg.DeviceID,
-		SessionID: a.id,
-		Payload:   raw,
+		Type:         "quic.offer",
+		To:           s.cfg.DeviceID,
+		SessionID:    a.id,
+		Payload:      raw,
+		Candidate:    s.candidateFor != "",
+		CandidateFor: s.candidateFor,
 	})
 
 	s.quicTimerMu.Lock()
@@ -203,6 +209,9 @@ func (s *Session) SetTransportMode(mode string) {
 	}
 	s.cfg.TransportMode = norm
 	s.prefsMu.Unlock()
+	if active := s.routed(); active != s {
+		active.cancel()
+	}
 
 	label := Localized("自动", "Auto")
 	if norm == "turn" {
@@ -217,6 +226,10 @@ func (s *Session) SetTransportMode(mode string) {
 }
 
 func (s *Session) startWSRelay(a *attempt) {
+	if s.candidateFor != "" {
+		s.reconnectAttempt(a, "")
+		return
+	}
 	s.modeMu.Lock()
 	if !s.live(a) || s.transportMode != "p2p" {
 		s.modeMu.Unlock()

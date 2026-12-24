@@ -88,7 +88,7 @@ for folder, sz in mipmaps.items():
 fg_dir = os.path.join(res_dir, "drawable-nodpi")
 os.makedirs(fg_dir, exist_ok=True)
 canvas_sz = 432
-icon_sz = 288  # ~66% safe zone for Android adaptive icons
+icon_sz = 216  # Keeps this mark inside Android's central 66 dp safe circle.
 fg = Image.new("RGBA", (canvas_sz, canvas_sz), (0, 0, 0, 0))
 offset = (canvas_sz - icon_sz) // 2
 fg.paste(src.resize((icon_sz, icon_sz), Image.LANCZOS), (offset, offset))

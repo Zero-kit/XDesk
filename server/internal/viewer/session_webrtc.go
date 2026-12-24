@@ -297,10 +297,12 @@ func (s *Session) sendOffer(a *attempt) error {
 	}
 	raw, _ := json.Marshal(offer)
 	a.sendRTC(signalingMsg{
-		Type:      "rtc.offer",
-		To:        s.cfg.DeviceID,
-		SessionID: a.id,
-		Payload:   raw,
+		Type:         "rtc.offer",
+		To:           s.cfg.DeviceID,
+		SessionID:    a.id,
+		Payload:      raw,
+		Candidate:    s.candidateFor != "",
+		CandidateFor: s.candidateFor,
 	}, s.sendSignaling)
 
 	s.p2pTimerMu.Lock()

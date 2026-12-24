@@ -336,6 +336,8 @@ export const PROTOCOL_VERSION = 1;
 export interface SignalingEnvelope {
   type: string;
   protocol_version?: number;
+  candidate?: boolean;
+  candidate_for?: string;
   from?: string;
   to?: string;
   session_id?: string;
@@ -460,6 +462,9 @@ export interface DeviceUpdatePolicy {
   reported_update_channel: "" | PolicyChannel;
   reported_update_channel_rev: number | null;
   reported_update_version: string;
+  reported_update_installer?: string;
+  latest_update_task_status?: DeviceUpdateTask["status"] | "";
+  latest_update_task_version?: string;
 }
 
 export interface UpdatePolicies {
@@ -511,9 +516,48 @@ export function bindUpdateDevice(identity: LocalDeviceIdentity): Promise<UpdateP
   });
 }
 
-export function reportUpdatePolicy(channel: PolicyChannel, revision: number, version: string): Promise<void> {
+export function reportUpdatePolicy(channel: PolicyChannel, revision: number, version: string, installer = ""): Promise<void> {
   return request("/api/update-device/receipt", {
     method: "POST",
-    body: JSON.stringify({ channel, revision, version }),
+    body: JSON.stringify({ channel, revision, version, installer }),
+  });
+}
+
+const deviceUpdateTaskStatuses = [
+  "pending", "downloading", "verifying", "awaiting_confirmation", "installing",
+  "succeeded", "satisfied", "failed", "timed_out", "canceled",
+] as const;
+
+export interface DeviceUpdateTask {
+  id: string;
+  device_id: string;
+  policy_rev: number;
+  channel: PolicyChannel;
+  target_version: string;
+  target_build_code: number;
+  asset_url: string;
+  asset_sha256: string;
+  status: (typeof deviceUpdateTaskStatuses)[number];
+  error_message: string;
+}
+
+export async function fetchDeviceUpdateTask(deviceId?: string): Promise<DeviceUpdateTask | null> {
+  const task = await request<DeviceUpdateTask | null>(
+    deviceId ? `/api/devices/${encodeURIComponent(deviceId)}/update-task` : "/api/update-device/task",
+  );
+  return task && typeof task.id === "string" && deviceUpdateTaskStatuses.includes(task.status) ? task : null;
+}
+
+export function createDeviceUpdateTask(deviceId: string): Promise<DeviceUpdateTask> {
+  return request(`/api/devices/${encodeURIComponent(deviceId)}/update-task`, { method: "POST" });
+}
+
+export function cancelDeviceUpdateTask(deviceId: string, id: string): Promise<void> {
+  return request(`/api/devices/${encodeURIComponent(deviceId)}/update-task/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export function reportDeviceUpdateTask(id: string, status: DeviceUpdateTask["status"], version = "", error = ""): Promise<void> {
+  return request(`/api/update-device/task/${encodeURIComponent(id)}`, {
+    method: "POST", body: JSON.stringify({ status, version, error }),
   });
 }

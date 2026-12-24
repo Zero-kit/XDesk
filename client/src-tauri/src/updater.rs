@@ -22,6 +22,7 @@ pub struct ReleaseAssetInfo {
     pub name: String,
     pub download_url: String,
     pub updated_at: String,
+    pub size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_id: Option<String>,
     pub digest: Option<String>,
@@ -31,6 +32,10 @@ pub struct ReleaseAssetInfo {
 pub struct LatestReleaseInfo {
     pub tag_name: String,
     pub release_url: String,
+    pub notes: Option<String>,
+    pub important: bool,
+    pub important_reason: Option<String>,
+    pub installer_suffix: Option<&'static str>,
     pub assets: Vec<ReleaseAssetInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest: Option<String>,
@@ -49,6 +54,7 @@ struct GitHubAsset {
     name: String,
     browser_download_url: String,
     updated_at: Option<String>,
+    size: Option<u64>,
     state: Option<String>,
     digest: Option<String>,
 }
@@ -59,6 +65,10 @@ struct GitHubRelease {
     #[serde(default)]
     draft: bool,
     html_url: Option<String>,
+    notes: Option<String>,
+    #[serde(default)]
+    important: bool,
+    important_reason: Option<String>,
     #[serde(default)]
     assets: Vec<GitHubAsset>,
 }
@@ -76,6 +86,7 @@ fn release_info(rel: GitHubRelease) -> LatestReleaseInfo {
             name: a.name,
             download_url: a.browser_download_url,
             updated_at: a.updated_at.unwrap_or_default(),
+            size: a.size,
             build_id: None,
             digest: a.digest,
         })
@@ -83,9 +94,38 @@ fn release_info(rel: GitHubRelease) -> LatestReleaseInfo {
     LatestReleaseInfo {
         tag_name: rel.tag_name,
         release_url,
+        notes: rel.notes,
+        important: rel.important,
+        important_reason: rel.important_reason,
+        installer_suffix: preferred_installer_suffix(),
         assets,
         manifest: None,
     }
+}
+
+#[cfg(target_os = "linux")]
+pub fn preferred_installer_suffix() -> Option<&'static str> {
+    if std::env::var_os("APPIMAGE").is_some() {
+        return Some(".AppImage");
+    }
+    let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let distro = release
+        .lines()
+        .filter_map(|line| line.strip_prefix("ID=").or_else(|| line.strip_prefix("ID_LIKE=")))
+        .flat_map(|value| value.trim_matches(['"', '\'']).split_whitespace());
+    for id in distro {
+        match id {
+            "debian" | "ubuntu" => return Some(".deb"),
+            "fedora" | "rhel" | "suse" | "opensuse" | "centos" => return Some(".rpm"),
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn preferred_installer_suffix() -> Option<&'static str> {
+    None
 }
 
 #[test]
@@ -139,12 +179,17 @@ fn preview_channel_selects_by_version_and_excludes_drafts() {
     let body = r#"{"schema":1,"releases":[
         {"tag_name":"v0.7.0-rc.2"},
         {"tag_name":"nightly"},
-        {"tag_name":"v0.7.0-rc.10"},
+        {"tag_name":"v0.7.0-rc.10","important":true,"important_reason":"Example"},
         {"tag_name":"v1.0.0","draft":true},
         {"tag_name":"v0.6.9"}
     ]}"#;
-    assert_eq!(select_manifest_release(body, true).unwrap().tag_name, "v0.7.0-rc.10");
-    assert_eq!(select_manifest_release(body, false).unwrap().tag_name, "v0.6.9");
+    let preview = select_manifest_release(body, true).unwrap();
+    assert_eq!(preview.tag_name, "v0.7.0-rc.10");
+    assert!(preview.important);
+    assert_eq!(preview.important_reason.as_deref(), Some("Example"));
+    let stable = select_manifest_release(body, false).unwrap();
+    assert_eq!(stable.tag_name, "v0.6.9");
+    assert!(!stable.important);
     assert_eq!(
         select_manifest_release(r#"{"schema":1,"releases":[{"tag_name":"v0.7.0-rc.10"},{"tag_name":"v0.7.0"}]}"#, true).unwrap().tag_name,
         "v0.7.0"
@@ -358,13 +403,6 @@ where
     }
 
     verify_release_sha256(clean_base, &dest)?;
-
-    on_progress(UpdateProgress {
-        stage: "installing".to_string(),
-        downloaded,
-        total: if total > 0 { total } else { downloaded },
-        pct: 100,
-    });
 
     Ok(dest)
 }

@@ -2,13 +2,14 @@ import { createPortal } from "react-dom";
 import { useMenuKeyboard } from "../hooks/useMenuKeyboard";
 import { useMenuPlacement } from "../hooks/useMenuPlacement";
 import * as Dialog from "@radix-ui/react-dialog";
-import { ArrowRight, ArrowLeftRight, Copy, MoreVertical, Plus } from "lucide-react";
+import { ArrowRight, ArrowLeftRight, Copy, ExternalLink, MoreVertical, Plus } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ToolFrame, useToolToast } from "../components/headless/ToolFrame";
 import { Button, ConfirmDialog, DropdownMenuContent, DropdownMenuItem, Input, Switch } from "../components/ui";
 import { usePortForwardStatus } from "../hooks/usePortForwardStatus";
 import { tr } from "../i18n";
-import { forwardBindHost, forwardError, forwardRequest, forwardTarget, localForwardAddress, type ForwardRule, type ForwardStatus } from "../lib/portForward";
+import { forwardBindHost, forwardError, forwardRequest, forwardTarget, forwardTargetHost, localForwardAddress, type ForwardRule, type ForwardStatus } from "../lib/portForward";
+import { openExternalUrl } from "../lib/updater";
 import type { HeadlessPageProps } from "./headlessTypes";
 
 type Draft = Omit<ForwardRule, "local_port" | "target_port"> & { local_port: string; target_port: string };
@@ -34,8 +35,8 @@ function forwardStatus(rule: ForwardStatus) {
   return { label: "forwardStopped", tone: "neutral" } as const;
 }
 
-function draftFor(deviceId: string, template = "127.0.0.1"): Draft {
-  return { id: crypto.randomUUID(), device_id: deviceId, name: "", local_port: "", listen_all_ipv4: false, target_host: template, target_port: "" };
+function draftFor(deviceId: string): Draft {
+  return { id: crypto.randomUUID(), device_id: deviceId, name: "", local_port: "", listen_all_ipv4: false, target_host: "", target_port: "" };
 }
 
 function validPort(value: string) {
@@ -93,12 +94,12 @@ export function PortForwardPage(props: HeadlessPageProps) {
   const activeEdit = editingRule?.listening === true;
   const scopeLocked = activeEdit || editingRule?.enabling === true;
 
-  const openEditor = (rule?: ForwardStatus, template?: string) => {
+  const openEditor = (rule?: ForwardStatus) => {
     setError("");
     setDraft(rule ? {
       id: rule.id, device_id: rule.device_id, name: rule.name, target_host: rule.target_host,
       local_port: String(rule.local_port), listen_all_ipv4: rule.listen_all_ipv4, target_port: String(rule.target_port),
-    } : draftFor(device.id, template));
+    } : draftFor(device.id));
   };
 
   const run = async (id: string, action: "enable" | "disable" | "delete") => {
@@ -120,12 +121,12 @@ export function PortForwardPage(props: HeadlessPageProps) {
 
   const save = (event: FormEvent, enable: boolean) => {
     event.preventDefault();
-    if (!draft || !validPort(draft.local_port) || !validPort(draft.target_port) || !draft.target_host.trim()) {
+    if (!draft || !validPort(draft.local_port) || !validPort(draft.target_port)) {
       setError(tr("forwardInvalidRule"));
       return;
     }
     const rule: ForwardRule = {
-      ...draft, name: draft.name.trim(), target_host: draft.target_host.trim(),
+      ...draft, name: draft.name.trim(), target_host: forwardTargetHost(draft.target_host),
       local_port: Number(draft.local_port), target_port: Number(draft.target_port),
     };
     setBusy(true);
@@ -174,10 +175,6 @@ export function PortForwardPage(props: HeadlessPageProps) {
             <div className={`grid justify-items-center gap-3 py-16 text-center ${muted}`}>
               <ArrowLeftRight className="size-6" />
               <p>{tr("forwardEmpty", device.name)}</p>
-              <div className="flex flex-wrap justify-center gap-2">
-                <Button size="xs" variant="secondary" onClick={() => openEditor(undefined, "127.0.0.1")}>{tr("forwardExampleLoopback")}</Button>
-                <Button size="xs" variant="secondary" onClick={() => openEditor(undefined, "192.168.1.50")}>{tr("forwardExampleLAN")}</Button>
-              </div>
             </div>
           )}
           {deviceRules.map(rule => {
@@ -206,6 +203,12 @@ export function PortForwardPage(props: HeadlessPageProps) {
                   <Button variant="ghost" size="xs" aria-label={tr("forwardCopy")} data-tip={tr("forwardCopy")} onClick={() => {
                     void navigator.clipboard.writeText(localForwardAddress(rule.local_port)).then(() => notify(tr("copied")), () => notify(tr("copyPermissionError")));
                   }}><Copy className="size-3.5" /></Button>
+                  {rule.listening && (
+                    <Button variant="ghost" size="xs" aria-label={tr("forwardOpenBrowser")} data-tip={tr("forwardOpenBrowser")}
+                      onClick={() => void openExternalUrl(`http://${localForwardAddress(rule.local_port)}`)}>
+                      <ExternalLink className="size-3.5" />
+                    </Button>
+                  )}
                   <ArrowRight className={`size-3.5 ${muted}`} />
                   <span className={muted}>{device.name}</span>
                   <ArrowRight className={`size-3.5 ${muted}`} />
@@ -259,14 +262,14 @@ export function PortForwardPage(props: HeadlessPageProps) {
                   )}
                 </div>
                 <label className="block space-y-1"><span className={`block ${fieldLabel}`}>{tr("forwardTargetHost")}</span>
-                  <Input maxLength={254} required value={draft.target_host} disabled={busy} onChange={event => setDraft({ ...draft, target_host: event.target.value })} />
+                  <Input maxLength={254} placeholder={forwardTargetHost("")} value={draft.target_host} disabled={busy} onChange={event => setDraft({ ...draft, target_host: event.target.value })} />
                   <span className={`block text-xs ${muted}`}>{tr("forwardHostHint")}</span>
                 </label>
                 <label className="block space-y-1"><span className={`block ${fieldLabel}`}>{tr("forwardTargetPort")}</span>
                   <Input inputMode="numeric" required maxLength={5} value={draft.target_port} disabled={busy} onChange={event => setDraft({ ...draft, target_port: event.target.value })} />
                 </label>
                 <div className={`rounded-md border border-light-border dark:border-dark-border p-2 font-mono text-xs break-all ${muted}`}>
-                  {localForwardAddress(draft.local_port || "…", draft.listen_all_ipv4)} → {device.name} → {forwardTarget(draft.target_host || "…", draft.target_port || "…")}
+                  {localForwardAddress(draft.local_port || "…", draft.listen_all_ipv4)} → {device.name} → {forwardTarget(forwardTargetHost(draft.target_host), draft.target_port || "…")}
                 </div>
                 {activeEdit && <p className={`text-xs ${muted}`}>{tr("forwardEditHint")}</p>}
                 {error && <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{error}</p>}

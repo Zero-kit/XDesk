@@ -1,0 +1,143 @@
+//go:build linux && !android && cgo
+
+package fileclipboard
+
+/*
+#cgo pkg-config: xcb
+#include <stdlib.h>
+int xdesk_file_clip_init(void);
+void xdesk_file_clip_claim(void);
+char *xdesk_file_clip_read(void);
+void xdesk_file_clip_service(void);
+*/
+import "C"
+
+import (
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+	"unsafe"
+)
+
+var xClipboard struct {
+	once  sync.Once
+	ready chan struct{}
+	jobs  chan func()
+	ok    bool
+	load  func() ([]string, error) // X11 thread only
+}
+
+func Available() bool {
+	if os.Getenv("DISPLAY") == "" {
+		return false
+	}
+	xClipboard.once.Do(func() {
+		xClipboard.ready, xClipboard.jobs = make(chan struct{}), make(chan func())
+		go runXClipboard()
+	})
+	select {
+	case <-xClipboard.ready:
+		return xClipboard.ok
+	case <-time.After(time.Second):
+		return false
+	}
+}
+
+// X11 owners can update their selection without changing the owner window.
+func Sequence() uint64 { return 0 }
+
+func ReadFiles() ([]string, bool) {
+	if !Available() {
+		return nil, false
+	}
+	result := make(chan *C.char, 1)
+	select {
+	case xClipboard.jobs <- func() { result <- C.xdesk_file_clip_read() }:
+	case <-time.After(250 * time.Millisecond):
+		return nil, false
+	}
+	raw := <-result
+	if raw == nil {
+		return nil, false
+	}
+	defer C.free(unsafe.Pointer(raw))
+	var paths []string
+	for _, line := range strings.Split(C.GoString(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line == "copy" || line == "cut" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		u, err := url.Parse(line)
+		if err != nil || u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") ||
+			u.User != nil || u.RawQuery != "" || u.Fragment != "" || !filepath.IsAbs(u.Path) {
+			return nil, true
+		}
+		paths = append(paths, u.Path)
+		if len(paths) > 32 {
+			return nil, true
+		}
+	}
+	return paths, true
+}
+
+func Offer(_ []string, active func() bool, load func() ([]string, error)) {
+	go func() {
+		if !Available() {
+			return
+		}
+		select {
+		case xClipboard.jobs <- func() {
+			if !active() {
+				return
+			}
+			xClipboard.load = load
+			C.xdesk_file_clip_claim()
+		}:
+		case <-time.After(2 * time.Second):
+		}
+	}()
+}
+
+func runXClipboard() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	xClipboard.ok = C.xdesk_file_clip_init() != 0
+	close(xClipboard.ready)
+	if !xClipboard.ok {
+		return
+	}
+	ticker := time.NewTicker(15 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case job := <-xClipboard.jobs:
+			job()
+		case <-ticker.C:
+			C.xdesk_file_clip_service()
+		}
+	}
+}
+
+//export xdeskXClipResolve
+func xdeskXClipResolve(gnome C.int) *C.char {
+	if xClipboard.load == nil {
+		return nil
+	}
+	paths, err := xClipboard.load()
+	if err != nil || len(paths) == 0 {
+		return nil
+	}
+	var body strings.Builder
+	if gnome != 0 {
+		body.WriteString("copy\n")
+	}
+	for _, path := range paths {
+		body.WriteString((&url.URL{Scheme: "file", Path: path}).String())
+		body.WriteByte('\n')
+	}
+	return C.CString(body.String())
+}

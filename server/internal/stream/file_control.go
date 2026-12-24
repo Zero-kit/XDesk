@@ -16,12 +16,14 @@ func IsFileControl(payload []byte) bool {
 		return true
 	}
 	// Skip parsing unrelated controls (including large clipboard images).
-	if !bytes.Contains(payload, []byte(`"fs.`)) && !bytes.Contains(payload, []byte(`"file.`)) {
+	if !bytes.Contains(payload, []byte(`"fs.`)) && !bytes.Contains(payload, []byte(`"file.`)) &&
+		!bytes.Contains(payload, []byte(`"clipboard.files.`)) {
 		return false
 	}
 	var header struct {
 		Type string `json:"type"`
 	}
 	return json.Unmarshal(payload, &header) == nil &&
-		(strings.HasPrefix(header.Type, "fs.") || strings.HasPrefix(header.Type, "file."))
+		(strings.HasPrefix(header.Type, "fs.") || strings.HasPrefix(header.Type, "file.") ||
+			strings.HasPrefix(header.Type, "clipboard.files."))
 }

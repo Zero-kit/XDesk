@@ -7,8 +7,10 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 
 	"xdesk/server/internal/product"
@@ -33,9 +35,12 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	var streamHint sync.Once
 
 	sess := viewer.NewSession(viewer.Config{
 		WaitForPresentation: true,
+		NativeFileClipboard: true,
+		ParallelDirect:      true,
 		ServerURL:           *serverURL,
 		ViewOnly:            os.Getenv("XDESK_VIEW_ONLY") == "1",
 		AudioEnabled:        os.Getenv("XDESK_AUDIO") == "1",
@@ -60,6 +65,13 @@ func main() {
 		OnDisplays:       viewer.SetNativeDisplays,
 		OnVideoFrame: func(annexB []byte, codec string) {
 			viewer.EnqueueNativeFrame(annexB, codec == "H.265")
+		},
+		OnVideoPresented: func() {
+			streamHint.Do(func() {
+				if os.Getenv("XDESK_VIEW_ONLY") != "1" && claimStreamHint() {
+					viewer.ShowNativeStreamHint()
+				}
+			})
 		},
 		OnStatus: func(status string) {
 			viewer.SetNativeStatus(status, "\x00")
@@ -98,4 +110,24 @@ func main() {
 	title := fmt.Sprintf("XDesk — %s", *deviceName)
 	viewer.RunNativeUI(title, sess)
 	sess.Close()
+}
+
+func claimStreamHint() bool {
+	base := os.Getenv("APPDATA")
+	if base == "" {
+		base, _ = os.UserHomeDir()
+	}
+	if base == "" {
+		return false
+	}
+	dir := filepath.Join(base, ".xdesk")
+	if os.MkdirAll(dir, 0700) != nil {
+		return false
+	}
+	marker, err := os.OpenFile(filepath.Join(dir, "native-stream-hint-seen"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return false
+	}
+	_ = marker.Close()
+	return true
 }

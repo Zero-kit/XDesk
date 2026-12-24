@@ -24,6 +24,10 @@ type signalingEnvelope struct {
 	To              string          `json:"to,omitempty"`
 	SessionID       string          `json:"session_id,omitempty"`
 	DeviceID        string          `json:"device_id,omitempty"`
+	SourceDevice    string          `json:"source_device,omitempty"`
+	Candidate       bool            `json:"candidate,omitempty"`
+	CandidateFor    string          `json:"candidate_for,omitempty"`
+	CandidatePeer   string          `json:"candidate_peer,omitempty"`
 	Resolution      string          `json:"resolution,omitempty"`
 	RefreshRate     int             `json:"refresh_rate,omitempty"`
 	Codecs          string          `json:"codecs,omitempty"`

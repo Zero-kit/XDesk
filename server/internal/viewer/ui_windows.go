@@ -266,6 +266,7 @@ type winUIState struct {
 	audioOn          bool
 	clipEnabled      bool
 	cursorLocked     bool
+	mouseMode        string
 	cursorHidden     bool
 	remoteCursor     bool
 	hiddenCursor     bool
@@ -411,10 +412,11 @@ func SetNativeCursorImage(pngBase64 string, hotX, hotY int) {
 func SetNativeCursorLock(locked bool) {
 	winUI.mu.Lock()
 	hwnd := winUI.hwnd
+	mode := winUI.mouseMode
 	winUI.mu.Unlock()
 	if hwnd != 0 {
 		flag := uintptr(0)
-		if locked {
+		if mode == "relative" || locked && mode != "absolute" {
 			flag = 1
 		}
 		procPostMessageW.Call(hwnd, wmAppCursorLock, flag, 0)
@@ -465,6 +467,9 @@ func RunNativeUI(title string, s *Session) {
 	if s == nil {
 		return
 	}
+	winUI.mu.Lock()
+	winUI.mouseMode = s.cfg.SmartMouseMode
+	winUI.mu.Unlock()
 	initialTheme, _ := parseViewerTheme(os.Getenv("XDESK_THEME"))
 	winViewerTheme.Store(int32(initialTheme))
 	runtime.LockOSThread()
@@ -645,6 +650,9 @@ func RunNativeUI(title string, s *Session) {
 	}
 	procUpdateWindow.Call(hwnd)
 	procSetFocus.Call(hwnd)
+	if s.cfg.SmartMouseMode == "relative" && !s.ViewOnly() {
+		applyWinCursorLock(hwnd, true)
+	}
 
 	themeContext, stopTheme := context.WithCancel(context.Background())
 	defer stopTheme()
@@ -674,6 +682,20 @@ func RunNativeUI(title string, s *Session) {
 	renderer.stop()
 	stopWinAudioLoop()
 	s.Close()
+}
+
+func changeWinMouseMode(hwnd uintptr, s *Session, relative bool) {
+	mode := "absolute"
+	if relative {
+		mode = "relative"
+	}
+	winUI.mu.Lock()
+	winUI.mouseMode = mode
+	winUI.mu.Unlock()
+	applyWinCursorLock(hwnd, relative)
+	if s != nil {
+		s.saveNativePreferences(map[string]any{"smartMouseMode": mode})
+	}
 }
 
 func refreshWinTitleAndBar() {

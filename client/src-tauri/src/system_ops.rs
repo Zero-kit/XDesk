@@ -104,6 +104,43 @@ pub fn resolve_sidecar_binary(app: &tauri::AppHandle, base_name: &str) -> Option
     None
 }
 
+#[cfg(target_os = "windows")]
+pub fn probe_windows_encoders(app: &tauri::AppHandle) -> Option<Vec<&'static str>> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let ffmpeg = resolve_sidecar_binary(app, "ffmpeg")?;
+    let mut available = Vec::new();
+    for (encoder, name) in [("h264_nvenc", "NVENC"), ("h264_amf", "AMF"), ("h264_qsv", "QSV")] {
+        let mut child = Command::new(&ffmpeg)
+            .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=size=320x240", "-frames:v", "1",
+                "-pix_fmt", "nv12", "-c:v", encoder, "-f", "null", "-"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .spawn().ok()?;
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if status.success() {
+                        available.push(name);
+                    }
+                    break;
+                }
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+            }
+        }
+    }
+    Some(available)
+}
+
 pub fn open_external_url_os(url: &str) -> Result<bool, String> {
     let clean = url.trim();
     if !clean.starts_with("https://") && !clean.starts_with("http://") {

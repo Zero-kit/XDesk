@@ -1,6 +1,6 @@
 import { createContext, useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, bindUpdateDevice, fetchUpdatePolicies, getStoredToken, reportUpdatePolicy, type LocalDeviceIdentity, type PolicyChannel, type UpdatePolicies } from "../lib/api";
-import { getServerBaseUrl } from "../lib/platform";
+import { getServerBaseUrl, invokeTauri, localPlatform } from "../lib/platform";
 import { APP_VERSION } from "../lib/product";
 import { getUpdateChannel } from "../lib/updater";
 
@@ -87,14 +87,15 @@ export function useUpdatePolicies(userId: string | undefined, desktopIdentity: L
     if (!local) return;
     const applied = readAppliedPolicy(key);
     if (!applied || applied.epoch !== local.update_policy_epoch || applied.revision !== local.update_channel_rev) return;
-    if (local.reported_update_channel_rev === applied.revision && local.reported_update_channel === applied.channel &&
-        local.reported_update_version === APP_VERSION) return;
     const token = getStoredToken();
     receipts.current = receipts.current.then(async () => {
+      const installer = localPlatform() === "linux" ? await invokeTauri<string>("update_installer_suffix") ?? "" : "";
+      if (local.reported_update_channel_rev === applied.revision && local.reported_update_channel === applied.channel &&
+          local.reported_update_version === APP_VERSION && (local.reported_update_installer ?? "") === installer) return;
       const latest = readAppliedPolicy(key);
       if (token !== getStoredToken() || latest?.epoch !== applied.epoch ||
           latest.revision !== applied.revision || latest.channel !== applied.channel) return;
-      await reportUpdatePolicy(applied.channel, applied.revision, APP_VERSION);
+      await reportUpdatePolicy(applied.channel, applied.revision, APP_VERSION, installer);
     }).catch(() => {});
   }, [key, local, channel]);
 

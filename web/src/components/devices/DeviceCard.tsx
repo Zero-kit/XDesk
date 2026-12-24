@@ -452,6 +452,13 @@ export function DeviceCard({
           )}
         </div>
 
+        {policy?.latest_update_task_status && (
+          <button type="button" onClick={() => setUpdatePolicyOpen(true)}
+            className="w-fit max-w-full truncate text-left text-xs text-light-muted-text hover:underline dark:text-dark-muted-text">
+            v{policy.latest_update_task_version} · {tr(`updateTask_${policy.latest_update_task_status}`)}
+          </button>
+        )}
+
         {editingMeta ? (
           <div
             className="flex flex-col gap-1.5 p-2.5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[12px]"

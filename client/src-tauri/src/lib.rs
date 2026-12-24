@@ -9,6 +9,7 @@ mod product;
 pub mod config;
 mod device_identity;
 pub mod host_manager;
+mod host_sessions;
 mod virtual_display;
 pub mod local_ipc;
 pub mod macos_permissions;
@@ -488,39 +489,132 @@ async fn check_update(preview: Option<bool>) -> Result<updater::LatestReleaseInf
 }
 
 #[tauri::command]
+fn update_installer_suffix() -> Option<&'static str> {
+    updater::preferred_installer_suffix()
+}
+
+#[derive(serde::Deserialize)]
+struct RemoteUpdateTask {
+    id: String,
+    sha256: String,
+    server: String,
+    token: String,
+}
+
+struct InstallerGuard;
+static INSTALLING_UPDATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl Drop for InstallerGuard {
+    fn drop(&mut self) {
+        INSTALLING_UPDATE.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl RemoteUpdateTask {
+    fn report(&self, status: &str) -> Result<(), String> {
+        if self.id.len() != 32 || !self.id.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err("Invalid update task ID".into());
+        }
+        let agent: ureq::Agent = ureq::Agent::config_builder().max_redirects(0)
+            .timeout_global(Some(std::time::Duration::from_secs(8))).build().into();
+        let response = agent.post(format!("{}/api/update-device/task/{}", self.server.trim_end_matches('/'), self.id))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .header("Content-Type", "application/json")
+            .send(serde_json::json!({ "status": status }).to_string())
+            .map_err(|e| e.to_string())?;
+        if response.status() != 204 {
+            return Err("Unexpected update-task receipt response".into());
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
 async fn install_update(
     app: tauri::AppHandle,
     manager: State<'_, HostProcessManager>,
     url: String,
     preview: bool,
+    remote_task: Option<RemoteUpdateTask>,
 ) -> Result<bool, String> {
+    if INSTALLING_UPDATE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Err("An installer is already running".into());
+    }
+    let installing = InstallerGuard;
     let app_for_progress = app.clone();
-    let installer = tauri::async_runtime::spawn_blocking(move || {
+    let (installer, remote_task) = tauri::async_runtime::spawn_blocking(move || {
         let expected = updater::current_update_digest(&url, preview)?;
-        let installer = updater::download_update_with_progress(&url, |prog| {
+        if let Some(task) = &remote_task {
+            if task.sha256 != expected {
+                return Err("The installer digest changed after scheduling".into());
+            }
+            task.report("downloading")?;
+        }
+        let mut stage_error = None;
+        let mut reported_verifying = false;
+        let download = updater::download_update_with_progress(&url, |prog| {
+            if prog.stage == "verifying" && !reported_verifying {
+                reported_verifying = true;
+                if let Some(task) = &remote_task {
+                    stage_error = task.report("verifying").err();
+                }
+            }
             let _ = app_for_progress.emit("xdesk-update-progress", prog);
-        })?;
+        });
+        let installer = match download {
+            Ok(path) => path,
+            Err(error) => {
+                if let Some(task) = &remote_task { let _ = task.report("failed"); }
+                return Err(error);
+            }
+        };
         let verified = (|| {
+            if let Some(error) = stage_error { return Err(error); }
             let fresh_digest = updater::current_update_digest(&url, preview)?;
             Ok::<bool, String>(fresh_digest == expected && updater::compute_file_sha256(&installer)? == expected)
         })();
         if !matches!(verified, Ok(true)) {
             let _ = std::fs::remove_file(&installer);
+            if let Some(task) = &remote_task { let _ = task.report("failed"); }
             return Err(verified.err().unwrap_or_else(|| crate::i18n::text(
                 "清单或安装包已变更，请重新检查更新",
                 "The manifest or installer changed. Check for updates again.",
             ).into()));
         }
-        Ok(installer)
+        if let Some(task) = &remote_task {
+            task.report("installing")?;
+        }
+        Ok((installer, remote_task))
     })
     .await
     .map_err(|e| e.to_string())??;
 
+    let size = std::fs::metadata(&installer).map(|info| info.len()).unwrap_or(0);
+    let _ = app.emit("xdesk-update-progress", updater::UpdateProgress {
+        stage: "installing".into(),
+        downloaded: size,
+        total: size,
+        pct: 100,
+    });
     let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
+    if installer.extension().is_some_and(|ext| ext == "deb" || ext == "rpm")
+        || std::env::var_os("APPIMAGE").is_none()
+    {
+        if let Err(error) = updater::launch_silent_installer(&installer, &current_exe) {
+            if let Some(task) = &remote_task { let _ = task.report("failed"); }
+            return Err(error);
+        }
+        return Ok(true);
+    }
     manager.stop();
-    updater::launch_silent_installer(&installer, &current_exe)?;
+    if let Err(error) = updater::launch_silent_installer(&installer, &current_exe) {
+        if let Some(task) = &remote_task { let _ = task.report("failed"); }
+        return Err(error);
+    }
 
     std::thread::spawn(move || {
+        let _installing = installing;
         std::thread::sleep(std::time::Duration::from_millis(120));
         app.exit(0);
     });
@@ -535,6 +629,25 @@ async fn open_external_url(url: String) -> Result<bool, String> {
 #[tauri::command]
 async fn open_log_dir() -> Result<String, String> {
     open_log_dir_os()
+}
+
+#[tauri::command]
+async fn probe_hardware_encoders(_app: tauri::AppHandle) -> Option<Vec<&'static str>> {
+    #[cfg(target_os = "windows")]
+    return tauri::async_runtime::spawn_blocking(move || system_ops::probe_windows_encoders(&_app))
+        .await.ok().flatten();
+    #[cfg(not(target_os = "windows"))]
+    None
+}
+
+#[tauri::command]
+fn reset_native_stream_hint() -> Result<(), String> {
+    let marker = HostProcessManager::state_dir().join("native-stream-hint-seen");
+    match std::fs::remove_file(marker) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -580,6 +693,7 @@ pub fn run() {
                 let _ = win.set_decorations(false);
             }
             setup_tray(app)?;
+            host_sessions::start(app.handle().clone());
             if config::is_silent_launch() {
                 #[cfg(target_os = "macos")]
                 let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -609,8 +723,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             tray::set_language,
             local_ipc::set_viewer_theme,
-            virtual_display::virtual_driver_status, virtual_display::install_virtual_driver, virtual_display::linux_outputs,
+            virtual_display::virtual_driver_status, virtual_display::install_virtual_driver,
+            virtual_display::can_remove_virtual_driver, virtual_display::remove_virtual_driver, virtual_display::linux_outputs,
             get_host_config,
+            host_sessions::list_host_sessions, host_sessions::disconnect_host_session, host_sessions::resize_host_session_badge,
             device_identity::local_device_identity,
             local_files::local_browse,
             local_files::choose_local_folder, local_files::local_entries, local_files::local_read,
@@ -633,6 +749,8 @@ pub fn run() {
             restart_app,
             get_device_info,
             open_native_viewer,
+            reset_native_stream_hint,
+            probe_hardware_encoders,
             open_stream_window,
             return_native_display,
             tool_window::open_tool_window,
@@ -647,6 +765,8 @@ pub fn run() {
             window_toggle_maximize,
             window_close,
             check_update,
+            viewer_window::can_prompt_important_update,
+            update_installer_suffix,
             install_update,
             open_external_url,
             open_log_dir,

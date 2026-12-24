@@ -1,5 +1,5 @@
 import { tr, type MessageKey } from "../i18n/index.ts";
-import { invokeTauriStrict } from "./platform";
+import { invokeTauriStrict } from "./platform.ts";
 
 export interface ForwardRule {
   id: string;
@@ -54,6 +54,10 @@ export function forwardBindHost(listenAllIPv4?: boolean) {
 
 export function localForwardAddress(port: number | string, listenAllIPv4?: boolean) {
   return `${forwardBindHost(listenAllIPv4)}:${port}`;
+}
+
+export function forwardTargetHost(host: string) {
+  return host.trim() || "127.0.0.1";
 }
 
 export function forwardTarget(host: string, port: number | string) {

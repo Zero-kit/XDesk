@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
@@ -28,6 +29,8 @@ type peerSession struct {
 	videoTrack          SampleWriter
 	audioTrack          SampleWriter
 	audioMuted          atomic.Bool
+	standby             atomic.Bool
+	probing             atomic.Bool
 	audioFailed         atomic.Bool
 	audioOnce           sync.Once
 	audioChange         chan struct{}
@@ -63,6 +66,8 @@ type peerSession struct {
 	lastClipHash        string
 	lastClipImgHash     string
 	clipImgAsm          clipboardImageAssembler
+	fileClipboard       *stream.ClipboardLink
+	fileClipboardMu     sync.Mutex
 	headless            bool
 	toolMode            string
 	fileRecv            fileReceiver
@@ -87,6 +92,7 @@ func (ps *peerSession) resetGamepads() {
 
 func (ps *peerSession) shutdown() {
 	ps.cancel()
+	ps.stopFileClipboard()
 	ps.resetGamepads()
 	ps.closeAllPTYs()
 	ps.fileRecv.close()

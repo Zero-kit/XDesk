@@ -144,9 +144,13 @@ try {
   }
   await page.setViewportSize({ width: 640, height: 220 });
   await actions.click();
+  const emptyTask = page.waitForResponse(response => new URL(response.url()).pathname === "/api/devices/work/update-task");
   await menu.getByRole("menuitem", { name: "Update channel" }).click();
+  assert.deepEqual(await (await emptyTask).json(), {});
   const dialog = page.getByRole("dialog", { name: "Update channel" });
   await dialog.waitFor();
+  // An empty response from the task endpoint must leave the channel dialog usable.
+  assert.equal(await dialog.getByText("vundefined", { exact: false }).count(), 0);
   const dialogBox = await dialog.boundingBox();
   assert.ok(dialogBox.y >= 0 && dialogBox.y + dialogBox.height <= 220);
   assert.ok(await dialog.evaluate(el => el.scrollHeight > el.clientHeight));

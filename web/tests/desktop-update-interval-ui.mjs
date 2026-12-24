@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { build } from "esbuild";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const fixture = await build({
+  bundle: true, write: false, jsx: "automatic",
+  define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
+  stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
+    import { createRoot } from "react-dom/client";
+    import { AppShell } from "./src/components/AppShell";
+    import { setLanguage } from "./src/i18n";
+    setLanguage("en-US");
+    const important = location.search === "?important";
+    window.releaseChecks = 0;
+    window.allowImportantPrompt = false;
+    window.importantChecks = 0;
+    window.__TAURI_INTERNALS__ = { invoke: async command => {
+      if (command === "can_prompt_important_update") {
+        window.importantChecks++;
+        return window.allowImportantPrompt;
+      }
+      if (command !== "check_update") return null;
+      window.releaseChecks++;
+      const updated_at = "2026-12-24T00:00:00Z";
+      return {
+        tag_name: !important && window.releaseChecks === 1 ? "v0.1.0" : "v99.0.0",
+        important,
+        important_reason: important ? "Test crash fix" : undefined,
+        assets: [
+          { name: "XDesk-setup.exe", download_url: "https://example.test/installer.exe", updated_at },
+          { name: "SHA256SUMS-windows.txt", updated_at },
+        ],
+      };
+    } };
+    createRoot(document.querySelector("#root")).render(
+      <AppShell mode="desktop" activeTab="devices" theme="system" devices={[]} />
+    );
+  ` },
+});
+
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+try {
+  const page = await browser.newPage({ userAgent: "Windows NT 10.0" });
+  await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));
+  await page.clock.install({ time: new Date("2026-12-24T00:00:00Z") });
+  await page.goto("http://localhost/");
+  await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  const waitForChecks = count => page.waitForFunction(expected => window.releaseChecks === expected, count);
+  await waitForChecks(1);
+  await page.clock.fastForward(59 * 60 * 1000);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  assert.equal(await page.evaluate(() => window.releaseChecks), 1);
+  await page.clock.fastForward(60 * 1000);
+  await waitForChecks(2);
+  const notice = page.locator("aside").getByRole("button", { name: "v99.0.0 · Update", exact: true });
+  await notice.waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 0, "hourly checks must not open the update dialog");
+
+  await page.clock.setSystemTime(new Date("2026-12-24T02:01:00Z"));
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await waitForChecks(3);
+  await notice.click();
+  await page.getByRole("dialog").waitFor();
+
+  await page.goto("http://localhost/?important");
+  await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  await page.waitForFunction(() => window.importantChecks > 0);
+  assert.equal(await page.getByRole("dialog").count(), 0, "a live stream suppresses important prompts");
+  await page.evaluate(() => {
+    window.allowImportantPrompt = true;
+    window.dispatchEvent(new Event("focus"));
+  });
+  const importantDialog = page.getByRole("dialog");
+  await importantDialog.getByText("Important update", { exact: true }).waitFor();
+  await importantDialog.getByText("Test crash fix", { exact: true }).waitFor();
+  await importantDialog.getByRole("button", { name: "Later", exact: true }).click();
+  await importantDialog.waitFor({ state: "hidden" });
+  await page.reload();
+  await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  await notice.waitFor();
+  await page.evaluate(() => {
+    window.allowImportantPrompt = true;
+    window.dispatchEvent(new Event("focus"));
+  });
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.equal(await page.evaluate(() => window.importantChecks), 0, "the version was already shown");
+  await notice.click();
+  await importantDialog.waitFor();
+  console.log("Verified hourly checks, postponing important prompts during streams, and one automatic prompt per version.");
+} finally {
+  await browser.close();
+}

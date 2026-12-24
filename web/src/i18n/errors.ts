@@ -9,6 +9,8 @@ const messages: Record<string, MessageKey> = {
   invalid_update_policy: "invalidUpdatePolicy",
   update_device_not_bound: "updateDeviceNotBound",
   update_policy_changed: "updatePolicyChanged",
+  update_catalog_unavailable: "updateCatalogUnavailable",
+  update_asset_unavailable: "noUpdatePackageAvailable",
   device_not_found: "deviceNotFound",
   device_offline: "deviceIsOffline",
   device_owned_by_another_account: "deviceAlreadyOwned",

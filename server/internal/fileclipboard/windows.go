@@ -1,0 +1,258 @@
+//go:build windows
+
+package fileclipboard
+
+import (
+	"errors"
+	"runtime"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+const (
+	cfDrop             = 15
+	wmRenderFormat     = 0x0305
+	wmDestroyClipboard = 0x0307
+)
+
+var (
+	userDLL    = windows.NewLazySystemDLL("user32.dll")
+	kernelDLL  = windows.NewLazySystemDLL("kernel32.dll")
+	shellDLL   = windows.NewLazySystemDLL("shell32.dll")
+	open       = userDLL.NewProc("OpenClipboard")
+	closeBoard = userDLL.NewProc("CloseClipboard")
+	empty      = userDLL.NewProc("EmptyClipboard")
+	hasFormat  = userDLL.NewProc("IsClipboardFormatAvailable")
+	getData    = userDLL.NewProc("GetClipboardData")
+	setData    = userDLL.NewProc("SetClipboardData")
+	register   = userDLL.NewProc("RegisterClipboardFormatW")
+	sequence   = userDLL.NewProc("GetClipboardSequenceNumber")
+	dragQuery  = shellDLL.NewProc("DragQueryFileW")
+	alloc      = kernelDLL.NewProc("GlobalAlloc")
+	free       = kernelDLL.NewProc("GlobalFree")
+	lock       = kernelDLL.NewProc("GlobalLock")
+	unlock     = kernelDLL.NewProc("GlobalUnlock")
+	markerOnce sync.Once
+	marker     uintptr
+	ownerOnce  sync.Once
+	ownerJobs  chan func(uintptr)
+	ownerReady chan struct{}
+	ownerOK    bool
+	resolve    func() ([]string, error) // accessed only on the clipboard window thread
+)
+
+type point struct{ x, y int32 }
+type windowMessage struct {
+	hwnd      uintptr
+	message   uint32
+	wp, lp    uintptr
+	timestamp uint32
+	pt        point
+	private   uint32
+}
+type wndClass struct {
+	style                            uint32
+	proc                             uintptr
+	classExtra, windowExtra          int32
+	module, icon, cursor, background uintptr
+	menuName, name                   *uint16
+}
+
+func Available() bool { return true }
+
+func Sequence() uint64 {
+	value, _, _ := sequence.Call()
+	return uint64(value)
+}
+
+func mirroredFormat() uintptr {
+	markerOnce.Do(func() {
+		name := windows.StringToUTF16Ptr("XDesk.FileClipboard.v1")
+		marker, _, _ = register.Call(uintptr(unsafe.Pointer(name)))
+	})
+	return marker
+}
+
+func ReadFiles() ([]string, bool) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if ok, _, _ := open.Call(0); ok == 0 {
+		return nil, false
+	}
+	defer closeBoard.Call()
+	if tag := mirroredFormat(); tag != 0 {
+		if marked, _, _ := hasFormat.Call(tag); marked != 0 {
+			return nil, true
+		}
+	}
+	available, _, _ := hasFormat.Call(cfDrop)
+	if available == 0 {
+		return nil, true
+	}
+	handle, _, _ := getData.Call(cfDrop)
+	if handle == 0 {
+		return nil, false
+	}
+	count, _, _ := dragQuery.Call(handle, 0xffffffff, 0, 0)
+	if count == 0 || count > 32 {
+		return nil, true
+	}
+	files := make([]string, 0, count)
+	for i := uintptr(0); i < count; i++ {
+		n, _, _ := dragQuery.Call(handle, i, 0, 0)
+		if n == 0 || n > 32767 {
+			return nil, true
+		}
+		path := make([]uint16, n+1)
+		got, _, _ := dragQuery.Call(handle, i, uintptr(unsafe.Pointer(&path[0])), n+1)
+		if got != n {
+			return nil, false
+		}
+		files = append(files, windows.UTF16ToString(path))
+	}
+	return files, true
+}
+
+// Offer places a delayed CF_HDROP on the clipboard. Windows requests the file
+// list on the owning window when another application actually reads it.
+func Offer(_ []string, active func() bool, load func() ([]string, error)) {
+	go func() {
+		ownerOnce.Do(func() {
+			ownerJobs = make(chan func(uintptr))
+			ownerReady = make(chan struct{})
+			go runOwner()
+		})
+		<-ownerReady
+		if !ownerOK {
+			return
+		}
+		select {
+		case ownerJobs <- func(hwnd uintptr) {
+			if !active() {
+				return
+			}
+			tag := mirroredFormat()
+			if tag == 0 {
+				return
+			}
+			if ok, _, _ := open.Call(hwnd); ok == 0 {
+				return
+			}
+			defer closeBoard.Call()
+			if ok, _, _ := empty.Call(); ok == 0 {
+				return
+			}
+			if h := clipboardMemory([]byte{1}); h != 0 {
+				if wrote, _, _ := setData.Call(tag, h); wrote == 0 {
+					free.Call(h)
+					return
+				}
+				resolve = load
+				setData.Call(cfDrop, 0)
+			}
+		}:
+		case <-time.After(2 * time.Second):
+		}
+	}()
+}
+
+func runOwner() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	module, _, _ := kernelDLL.NewProc("GetModuleHandleW").Call(0)
+	name := windows.StringToUTF16Ptr("XDeskFileClipboardOwner")
+	windowClass := wndClass{module: module, name: name, proc: syscall.NewCallback(ownerProc)}
+	if ok, _, _ := userDLL.NewProc("RegisterClassW").Call(uintptr(unsafe.Pointer(&windowClass))); ok == 0 {
+		close(ownerReady)
+		return
+	}
+	hwnd, _, _ := userDLL.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(name)), 0, 0, 0, 0, 0, 0, ^uintptr(2), 0, module, 0)
+	ownerOK = hwnd != 0
+	close(ownerReady)
+	if hwnd == 0 {
+		return
+	}
+	peek := userDLL.NewProc("PeekMessageW")
+	dispatch := userDLL.NewProc("DispatchMessageW")
+	ticker := time.NewTicker(15 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case job := <-ownerJobs:
+			job(hwnd)
+		case <-ticker.C:
+			var message windowMessage
+			for {
+				pending, _, _ := peek.Call(uintptr(unsafe.Pointer(&message)), 0, 0, 0, 1)
+				if pending == 0 {
+					break
+				}
+				dispatch.Call(uintptr(unsafe.Pointer(&message)))
+			}
+		}
+	}
+}
+
+func ownerProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	switch msg {
+	case wmRenderFormat:
+		if wParam == cfDrop && resolve != nil {
+			files, err := resolve()
+			if err == nil {
+				if h, err := dropFiles(files); err == nil {
+					if wrote, _, _ := setData.Call(cfDrop, h); wrote == 0 {
+						free.Call(h)
+					}
+				}
+			}
+		}
+		return 0
+	case wmDestroyClipboard:
+		resolve = nil
+		return 0
+	}
+	result, _, _ := userDLL.NewProc("DefWindowProcW").Call(hwnd, msg, wParam, lParam)
+	return result
+}
+
+func clipboardMemory(data []byte) uintptr {
+	h, _, _ := alloc.Call(2, uintptr(len(data)))
+	if h == 0 {
+		return 0
+	}
+	p, _, _ := lock.Call(h)
+	if p == 0 {
+		free.Call(h)
+		return 0
+	}
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(p)), len(data)), data)
+	unlock.Call(h)
+	return h
+}
+
+func dropFiles(files []string) (uintptr, error) {
+	if len(files) == 0 {
+		return 0, errors.New("empty file clipboard")
+	}
+	// DROPFILES.pFiles is the byte offset. fWide selects the UTF-16 path list.
+	data := make([]byte, 20)
+	data[0], data[16] = 20, 1
+	for _, path := range files {
+		wide, err := windows.UTF16FromString(path)
+		if err != nil {
+			return 0, err
+		}
+		for _, c := range wide {
+			data = append(data, byte(c), byte(c>>8))
+		}
+	}
+	data = append(data, 0, 0)
+	if h := clipboardMemory(data); h != 0 {
+		return h, nil
+	}
+	return 0, errors.New("could not allocate file clipboard")
+}

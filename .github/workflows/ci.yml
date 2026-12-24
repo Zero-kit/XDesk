@@ -39,6 +39,12 @@ jobs:
           python3 scripts/test-release-policy.py
           python3 scripts/test-build-update-manifests.py
 
+      - name: Verify generated installer artwork
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/xdesk-installer-assets"
+          "${RUNNER_TEMP}/xdesk-installer-assets/bin/pip" install 'Pillow>=10,<14'
+          "${RUNNER_TEMP}/xdesk-installer-assets/bin/python" scripts/generate-installer-assets.py --check
+
       - uses: actions/setup-go@v5
         with:
           go-version: "1.24"
@@ -47,7 +53,7 @@ jobs:
       - name: Install Linux viewer CGO dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsdl2-dev libavcodec-dev libavutil-dev pkg-config
+          sudo apt-get install -y libsdl2-dev libavcodec-dev libavutil-dev libxcb1-dev pkg-config
 
       - name: Go vet & unit tests (with race detector)
         working-directory: server

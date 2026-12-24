@@ -1,0 +1,112 @@
+//go:build darwin && cgo
+
+package fileclipboard
+
+/*
+#cgo CFLAGS: -fobjc-arc
+#cgo LDFLAGS: -framework AppKit -framework CoreFoundation
+#include <stdint.h>
+#include <stdlib.h>
+long xdesk_file_clip_sequence(void);
+char *xdesk_file_clip_read(void);
+int xdesk_file_clip_offer(uint64_t generation, int count);
+void xdesk_file_clip_service(void);
+*/
+import "C"
+
+import (
+	"encoding/json"
+	"runtime"
+	"sync"
+	"time"
+	"unsafe"
+)
+
+var macClipboard struct {
+	sync.Mutex
+	once       sync.Once
+	request    chan macOffer
+	generation uint64
+	load       func() ([]string, error)
+}
+
+type macOffer struct {
+	count  int
+	active func() bool
+	load   func() ([]string, error)
+}
+
+func Available() bool { return true }
+
+func Sequence() uint64 { return uint64(C.xdesk_file_clip_sequence()) }
+
+func ReadFiles() ([]string, bool) {
+	raw := C.xdesk_file_clip_read()
+	if raw == nil {
+		return nil, false
+	}
+	defer C.free(unsafe.Pointer(raw))
+	var files []string
+	err := json.Unmarshal([]byte(C.GoString(raw)), &files)
+	return files, err == nil
+}
+
+func Offer(names []string, active func() bool, load func() ([]string, error)) {
+	macClipboard.once.Do(func() {
+		macClipboard.request = make(chan macOffer, 1)
+		go runMacClipboard()
+	})
+	select {
+	case macClipboard.request <- macOffer{count: len(names), active: active, load: load}:
+	default:
+		select {
+		case <-macClipboard.request:
+		default:
+		}
+		select {
+		case macClipboard.request <- macOffer{count: len(names), active: active, load: load}:
+		default:
+		}
+	}
+}
+
+func runMacClipboard() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	timer := time.NewTicker(15 * time.Millisecond)
+	defer timer.Stop()
+	for {
+		select {
+		case offer := <-macClipboard.request:
+			if !offer.active() {
+				continue
+			}
+			macClipboard.Lock()
+			macClipboard.generation++
+			generation := macClipboard.generation
+			macClipboard.load = offer.load
+			macClipboard.Unlock()
+			C.xdesk_file_clip_offer(C.uint64_t(generation), C.int(offer.count))
+		case <-timer.C:
+			C.xdesk_file_clip_service()
+		}
+	}
+}
+
+//export xdeskFileClipResolve
+func xdeskFileClipResolve(generation C.uint64_t, index C.int) *C.char {
+	macClipboard.Lock()
+	load := macClipboard.load
+	if macClipboard.generation != uint64(generation) {
+		load = nil
+	}
+	macClipboard.Unlock()
+	if load == nil {
+		return nil
+	}
+	files, err := load()
+	if err != nil || index < 0 || int(index) >= len(files) {
+		return nil
+	}
+	return C.CString(files[index])
+}

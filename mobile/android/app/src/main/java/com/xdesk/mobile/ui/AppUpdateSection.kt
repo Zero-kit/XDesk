@@ -3,6 +3,7 @@ package com.xdesk.mobile.ui
 import com.xdesk.mobile.ui.components.ZincButton
 import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincOptionRow
+import com.xdesk.mobile.ui.components.ZincDialog
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.widget.Toast
@@ -17,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -24,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.BuildConfig
 import com.xdesk.mobile.data.AppUpdateInfo
 import com.xdesk.mobile.data.AppUpdater
+import com.xdesk.mobile.data.RemoteApkInstall
 import com.xdesk.mobile.data.UpdateChannel
 import com.xdesk.mobile.data.getUpdateChannel
 import com.xdesk.mobile.ui.theme.XDeskColors
@@ -33,6 +36,7 @@ import kotlinx.coroutines.launch
 internal fun AppUpdateSection() {
     val colors = XDeskColors
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val updater = remember(context) { AppUpdater(context) }
     val policySession = LocalUpdatePolicySession.current
@@ -46,6 +50,37 @@ internal fun AppUpdateSection() {
     var downloadPct by remember { mutableStateOf(0) }
     var downloadedBytes by remember { mutableStateOf(0L) }
     var totalBytes by remember { mutableStateOf(-1L) }
+    var updateDialog by remember { mutableStateOf(false) }
+    var verifying by remember { mutableStateOf(false) }
+    var preparedApk by remember(channel, updateInfo?.downloadUrl, updateInfo?.apkDigest) { mutableStateOf<java.io.File?>(null) }
+    val remoteConfirmation by RemoteApkInstall.confirmation.collectAsState()
+    var preparingRemote by remember { mutableStateOf(false) }
+
+    fun prepareUpdate(info: AppUpdateInfo, install: Boolean = false) {
+        downloading = true
+        verifying = false
+        downloadPct = 0
+        downloadedBytes = 0L
+        totalBytes = -1L
+        scope.launch {
+            updater.prepareApk(context, info, channel, onVerifying = { verifying = true }) { pct, dl, total ->
+                downloadPct = pct
+                downloadedBytes = dl
+                totalBytes = total
+            }.onSuccess { file ->
+                if (getUpdateChannel(context) == channel) {
+                    preparedApk = file
+                    if (install) runCatching { updater.launchInstaller(context, file) }.onFailure {
+                        Toast.makeText(context, msgText(R.string.install_update_failed), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: msgText(R.string.download_failed), Toast.LENGTH_SHORT).show()
+            }
+            downloading = false
+            verifying = false
+        }
+    }
 
     fun checkForUpdates(selected: UpdateChannel) {
         if (checkingUpdate || downloading) return
@@ -97,26 +132,7 @@ internal fun AppUpdateSection() {
         val upd = updateInfo
         if (upd != null && upd.hasUpdate) {
             ZincButton(
-                enabled = !downloading,
-                onClick = {
-                    downloading = true
-                    downloadPct = 0
-                    downloadedBytes = 0L
-                    totalBytes = -1L
-                    scope.launch {
-                        updater.prepareApk(context, upd, channel) { pct, dl, tot ->
-                            downloadPct = pct
-                            downloadedBytes = dl
-                            totalBytes = tot
-                        }.onSuccess { file ->
-                            downloading = false
-                            updater.launchInstaller(context, file)
-                        }.onFailure { err ->
-                            downloading = false
-                            Toast.makeText(context, err.message ?: msgText(R.string.download_failed), Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                },
+                onClick = { updateDialog = true },
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             ) {
@@ -137,8 +153,64 @@ internal fun AppUpdateSection() {
             }
         }
     }
+    policySession?.remoteTask?.let { task ->
+        if (task.status in setOf("pending", "downloading", "verifying", "awaiting_confirmation", "installing")) {
+            Text(msgText(R.string.remote_update_scheduled, task.version), fontSize = 12.sp)
+            if (task.status != "installing" &&
+                (remoteConfirmation?.first == task.id || RemoteApkInstall.awaitingUserAction(context, task.id) ||
+                    !RemoteApkInstall.submitted(context, task.id))) {
+                TextButton(enabled = !preparingRemote, onClick = {
+                    preparingRemote = true
+                    scope.launch {
+                        policySession.prepareRemoteTask(task).onFailure {
+                            Toast.makeText(context, msgText(R.string.install_update_failed), Toast.LENGTH_SHORT).show()
+                        }
+                        policySession.refresh()
+                        preparingRemote = false
+                    }
+                }) { Text(msgText(if (preparingRemote) R.string.checking else R.string.guide_install_update)) }
+            }
+        }
+    }
+    if (updateDialog) updateInfo?.let { candidate ->
+        val needsPermission = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ZincDialog(
+            title = msgText(R.string.guide_update_title),
+            onDismiss = { updateDialog = false },
+            dismissText = msgText(R.string.close),
+            confirmText = if (preparedApk != null) msgText(R.string.guide_install_update) else msgText(R.string.guide_download_update),
+            confirmEnabled = !downloading,
+            onConfirm = {
+                prepareUpdate(candidate, install = preparedApk != null)
+            },
+        ) {
+            Text("v${candidate.currentVersion} → v${candidate.latestVersion}")
+            if (candidate.notes.isNotBlank()) {
+                Text(candidate.notes, maxLines = 5, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+            TextButton(onClick = {
+                runCatching { uriHandler.openUri("https://github.com/${BuildConfig.GITHUB_REPO}/releases/tag/v${candidate.latestVersion}") }
+            }) { Text(msgText(R.string.guide_release_notes)) }
+            when {
+                verifying -> Text(msgText(R.string.guide_verify_update))
+                downloading -> {
+                    Text(msgText(R.string.downloading))
+                    if (downloadPct >= 0) LinearProgressIndicator(progress = { downloadPct / 100f })
+                    if (downloadedBytes > 0) {
+                        val downloaded = downloadedBytes / 1048576
+                        Text(if (totalBytes > 0) "$downloaded / ${totalBytes / 1048576} MB" else "$downloaded MB")
+                    }
+                }
+                preparedApk != null && needsPermission -> Text(msgText(R.string.guide_install_permission))
+                preparedApk != null -> Text(msgText(R.string.guide_install_update))
+                else -> Unit
+            }
+        }
+    }
     LaunchedEffect(channel) {
         updateInfo = null
+        updateDialog = false
         updateHint = ""
         updateHintError = false
     }

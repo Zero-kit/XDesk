@@ -9,10 +9,18 @@ import (
 )
 
 func (s *Session) SendClipboard(text string) bool {
+	if active := s.routed(); active != s {
+		return active.SendClipboard(text)
+	}
 	return s.cfg.ClipboardEnabled && text != "" && s.sendControlPacket(map[string]string{"type": "clipboard.text", "text": text})
 }
 
 func (s *Session) sendVisibility() {
+	if active := s.routed(); active != s {
+		active.hidden.Store(s.hidden.Load())
+		active.sendVisibility()
+		return
+	}
 	s.sendControlPacket(map[string]any{"type": "stream.visibility", "hidden": s.hidden.Load()})
 }
 func (s *Session) sendCurrentPrefs() {
@@ -24,6 +32,7 @@ func (s *Session) sendCurrentPrefs() {
 	fps := s.fpsCap
 	s.prefsMu.Unlock()
 	s.SendStreamPrefs(q, fps)
+	s.updateFileClipboard()
 	if s.preferH264.Load() {
 		s.RequestCodec("h264")
 	}
@@ -84,6 +93,10 @@ func (s *Session) mouseMoveLoop() {
 }
 
 func (s *Session) SendMouseAbs(nx, ny float64) {
+	if active := s.routed(); active != s {
+		active.SendMouseAbs(nx, ny)
+		return
+	}
 	if s.ViewOnly() {
 		return
 	}
@@ -107,6 +120,10 @@ func (s *Session) SendMouseAbs(nx, ny float64) {
 }
 
 func (s *Session) SendMouseRel(dx, dy int) {
+	if active := s.routed(); active != s {
+		active.SendMouseRel(dx, dy)
+		return
+	}
 	if s.ViewOnly() {
 		return
 	}
@@ -124,6 +141,10 @@ func (s *Session) SendMouseRel(dx, dy int) {
 }
 
 func (s *Session) SendMouseButton(btn int, down bool, nx, ny float64) {
+	if active := s.routed(); active != s {
+		active.SendMouseButton(btn, down, nx, ny)
+		return
+	}
 	s.sendControlPacket(map[string]any{
 		"type":   "mb",
 		"btn":    btn,
@@ -135,6 +156,10 @@ func (s *Session) SendMouseButton(btn int, down bool, nx, ny float64) {
 }
 
 func (s *Session) SendMouseButtonRel(btn int, down bool) {
+	if active := s.routed(); active != s {
+		active.SendMouseButtonRel(btn, down)
+		return
+	}
 	s.sendControlPacket(map[string]any{
 		"type": "mb",
 		"btn":  btn,
@@ -147,6 +172,10 @@ func (s *Session) SendMouseWheel(delta int) {
 }
 
 func (s *Session) SendMouseWheelXY(dx, dy int) {
+	if active := s.routed(); active != s {
+		active.SendMouseWheelXY(dx, dy)
+		return
+	}
 	if dx == 0 && dy == 0 {
 		return
 	}
@@ -155,6 +184,10 @@ func (s *Session) SendMouseWheelXY(dx, dy int) {
 }
 
 func (s *Session) SetCmdCtrlSwap(on bool) {
+	if active := s.routed(); active != s {
+		active.SetCmdCtrlSwap(on)
+		return
+	}
 	s.cmdCtrlSwap.Store(on)
 	if on {
 		s.notifyTransientStatus(Localized("已开启 Cmd / Ctrl 键互换", "Cmd / Ctrl swap enabled"), 2*time.Second)
@@ -164,6 +197,10 @@ func (s *Session) SetCmdCtrlSwap(on bool) {
 }
 
 func (s *Session) SendKey(vk uint16, down bool) {
+	if active := s.routed(); active != s {
+		active.SendKey(vk, down)
+		return
+	}
 	if vk == 0 {
 		return
 	}
@@ -181,6 +218,10 @@ func (s *Session) SendKey(vk uint16, down bool) {
 
 // SendGamepadState forwards an XUSB-compatible controller report as a compact 14-byte binary frame.
 func (s *Session) SendGamepadState(index int, buttons uint16, lt, rt uint8, lx, ly, rx, ry int16) {
+	if active := s.routed(); active != s {
+		active.SendGamepadState(index, buttons, lt, rt, lx, ly, rx, ry)
+		return
+	}
 	s.inputPolicyMu.Lock()
 	defer s.inputPolicyMu.Unlock()
 	if index < 0 || index > 3 || !s.connected.Load() || s.ViewOnly() {
@@ -192,27 +233,48 @@ func (s *Session) SendGamepadState(index int, buttons uint16, lt, rt uint8, lx, 
 }
 
 func (s *Session) CycleDisplay() bool {
+	if active := s.routed(); active != s {
+		return active.CycleDisplay()
+	}
 	id := s.nextDisplay.Load()
 	return id != 0 && s.SelectDisplay(id)
 }
 
 func (s *Session) SelectDisplay(id uint32) bool {
+	if active := s.routed(); active != s {
+		return active.SelectDisplay(id)
+	}
 	return s.sendControlPacket(map[string]any{"type": "display.select", "display_id": id})
 }
 
 func (s *Session) SendShortcut(combo string) {
+	if active := s.routed(); active != s {
+		active.SendShortcut(combo)
+		return
+	}
 	s.sendControlPacket(map[string]any{"type": "shortcut", "combo": combo})
 }
 
 func (s *Session) SendTypeText(text string) bool {
+	if active := s.routed(); active != s {
+		return active.SendTypeText(text)
+	}
 	return text != "" && s.sendControlPacket(map[string]any{"type": "input.type", "text": text})
 }
 
 func (s *Session) ResetInput() {
+	if active := s.routed(); active != s {
+		active.ResetInput()
+		return
+	}
 	s.sendControlPacket(map[string]any{"type": "input.reset"})
 }
 
 func (s *Session) RequestCodec(codec string) {
+	if active := s.routed(); active != s {
+		active.RequestCodec(codec)
+		return
+	}
 	if codec == "" {
 		return
 	}
@@ -220,6 +282,10 @@ func (s *Session) RequestCodec(codec string) {
 }
 
 func (s *Session) PreferH264() {
+	if active := s.routed(); active != s {
+		active.PreferH264()
+		return
+	}
 	was := s.preferH264.Swap(true)
 	s.RequestCodec("h264")
 	// On WebRTC, the video track is locked to H.265 from the initial SDP offer;
@@ -232,6 +298,10 @@ func (s *Session) PreferH264() {
 }
 
 func (s *Session) SetRemoteCursor(on bool) {
+	if active := s.routed(); active != s {
+		active.SetRemoteCursor(on)
+		return
+	}
 	s.remoteCursor.Store(on)
 	s.sendCursorPreference()
 }
@@ -240,15 +310,20 @@ func (s *Session) sendCursorPreference() {
 	s.sendControlPacket(map[string]any{"type": "stream.prefs", "remote_cursor": s.remoteCursor.Load() || s.ViewOnly()})
 }
 
-func (s *Session) ViewOnly() bool { return s.viewOnly.Load() }
+func (s *Session) ViewOnly() bool { return s.routed().viewOnly.Load() }
 
 func (s *Session) SetViewOnly(on bool) {
+	if active := s.routed(); active != s {
+		active.SetViewOnly(on)
+		return
+	}
 	s.inputPolicyMu.Lock()
 	defer s.inputPolicyMu.Unlock()
 	if s.viewOnly.Swap(on) == on {
 		return
 	}
 	if on {
+		s.stopFileClipboard()
 		for key := range s.heldKeys {
 			s.sendControlUnchecked(map[string]any{"type": "key", "vk": key, "down": false})
 		}
@@ -279,14 +354,23 @@ func (s *Session) SetViewOnly(on bool) {
 		}
 	}
 	s.sendCursorPreference()
+	s.updateFileClipboard()
 }
 
 func (s *Session) SetChroma444(on bool) {
+	if active := s.routed(); active != s {
+		active.SetChroma444(on)
+		return
+	}
 	s.chroma444.Store(on)
 	s.sendControlPacket(map[string]any{"type": "stream.prefs", "chroma_444": on})
 }
 
 func (s *Session) RequestKeyframe() {
+	if active := s.routed(); active != s {
+		active.RequestKeyframe()
+		return
+	}
 	if s.getMode() != "p2p" || s.videoSSRC.Load() == 0 {
 		s.sendControlPacket(map[string]any{"type": "keyframe.req"})
 		return
@@ -305,12 +389,20 @@ func (s *Session) RequestKeyframe() {
 
 // RefreshStream requests an immediate keyframe and asks the host to restart capture if needed.
 func (s *Session) RefreshStream() {
+	if active := s.routed(); active != s {
+		active.RefreshStream()
+		return
+	}
 	s.RequestKeyframe()
 	s.sendControlPacket(map[string]any{"type": "capture.restart"})
 	s.notifyTransientStatus(Localized("已请求刷新画面", "Video refresh requested"), 2*time.Second)
 }
 
 func (s *Session) SendPowerAction(action string) {
+	if active := s.routed(); active != s {
+		active.SendPowerAction(action)
+		return
+	}
 	if !s.sendControlPacket(map[string]any{"type": "system.power", "action": action}) {
 		return
 	}
@@ -325,9 +417,13 @@ func (s *Session) SendPowerAction(action string) {
 }
 
 func (s *Session) SetPrivacyBlackout(on bool) bool {
+	if active := s.routed(); active != s {
+		return active.SetPrivacyBlackout(on)
+	}
 	if !s.sendControlPacket(map[string]any{"type": "privacy.toggle", "enabled": on}) {
 		return false
 	}
+	s.privacyMode.Store(on)
 	if on {
 		s.notifyTransientStatus(Localized("已开启远端隐私黑屏", "Remote screen blanked"), 2*time.Second)
 	} else {
@@ -337,6 +433,9 @@ func (s *Session) SetPrivacyBlackout(on bool) bool {
 }
 
 func (s *Session) MetricsData(videoW, videoH int) ViewerMetrics {
+	if active := s.routed(); active != s {
+		return active.MetricsData(videoW, videoH)
+	}
 	s.modeMu.RLock()
 	modeID, modeLabel := s.lastModeID, s.lastModeLabel
 	if modeLabel == "" {

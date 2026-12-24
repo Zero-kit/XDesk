@@ -31,6 +31,7 @@ const Version = product.Version
 
 type Config struct {
 	PortForward          *portforward.Host
+	SessionSettings      string
 	Launchers            string
 	ServerURL            string
 	Token                string
@@ -106,6 +107,8 @@ func sanitizeID(s string) string {
 }
 
 func (a *Agent) Run(ctx context.Context) error {
+	stopLocal := a.startSessionMonitor()
+	defer stopLocal()
 	SetGamepadRumbleHandler(a.broadcastGamepadRumble)
 	SetGamepadNoticeHandler(a.broadcastGamepadNotice)
 	defer func() {

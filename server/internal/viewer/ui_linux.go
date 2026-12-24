@@ -23,6 +23,9 @@ import (
 	"sync"
 	"unsafe"
 
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/basicfont"
+	"golang.org/x/image/math/fixed"
 	"golang.org/x/image/vector"
 )
 
@@ -121,7 +124,31 @@ func xdeskLinuxOnPrefs(quality *C.char, fps C.int) {
 	s := linuxUISess
 	linuxUIMu.RUnlock()
 	if s != nil {
-		s.SendStreamPrefs(C.GoString(quality), int(fps))
+		s.changeNativeStreamPrefs(C.GoString(quality), int(fps))
+	}
+}
+
+//export xdeskLinuxOnMouseMode
+func xdeskLinuxOnMouseMode(relative C.int) {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		mode := "absolute"
+		if relative != 0 {
+			mode = "relative"
+		}
+		s.saveNativePreferences(map[string]any{"smartMouseMode": mode})
+	}
+}
+
+//export xdeskLinuxToggleChroma
+func xdeskLinuxToggleChroma() {
+	linuxUIMu.RLock()
+	s := linuxUISess
+	linuxUIMu.RUnlock()
+	if s != nil {
+		s.changeNativeChroma444(!s.chroma444.Load())
 	}
 }
 
@@ -225,6 +252,18 @@ func EnqueueNativeFrame(annexB []byte, isHEVC bool) {
 		flag = 1
 	}
 	C.xdesk_linux_enqueue_frame((*C.uint8_t)(unsafe.Pointer(&annexB[0])), C.int(len(annexB)), flag)
+}
+
+func ShowNativeStreamHint() {
+	w, h := int(C.XD_HINT_W), int(C.XD_HINT_H)
+	bitmap := image.NewNRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(bitmap, bitmap.Bounds(), image.NewUniform(color.NRGBA{24, 24, 27, 236}), image.Point{}, draw.Src)
+	draw.Draw(bitmap, image.Rect(w-38, 4, w-5, h-4), image.NewUniform(color.NRGBA{63, 63, 70, 245}), image.Point{}, draw.Src)
+	text := font.Drawer{Dst: bitmap, Src: image.White, Face: basicfont.Face7x13, Dot: fixed.P(10, 22)}
+	text.DrawString("Top edge: tabs   F11   Ctrl+Alt+4/5/6")
+	text.Dot = fixed.P(w-29, 22)
+	text.DrawString("OK")
+	C.xdesk_linux_set_stream_hint((*C.uint8_t)(unsafe.Pointer(&bitmap.Pix[0])))
 }
 
 func SetNativeStatus(statusText, statsText string) {

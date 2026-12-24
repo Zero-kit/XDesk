@@ -32,50 +32,88 @@ interface WinServiceStatus {
 }
 
 type DriverStatus = "ready" | "other" | "missing";
-type DriverState = DriverStatus | "checking" | "busy" | "unknown" | "error";
+type DriverState = DriverStatus | "checking" | "unknown";
+type DriverError = "driverFailed" | "driverRemoveFailed" | "driverInUse" | "driverUnmanaged";
+type DriverResult = { driver: DriverState; removable: boolean; error?: DriverError };
+type DriverAction = "install" | "remove";
 
 // Keep only the in-flight operation across page changes. Windows owns the installed state.
-let driverInstall: Promise<DriverState> | undefined;
+let driverOperation: { action: DriverAction; result: Promise<DriverResult> } | undefined;
 
-async function queryDriver(): Promise<DriverState> {
-  return (await invokeTauri<DriverStatus>("virtual_driver_status")) ?? "unknown";
+async function queryDriver(): Promise<DriverResult> {
+  const [driver, removable] = await Promise.all([
+    invokeTauri<DriverStatus>("virtual_driver_status"),
+    invokeTauri<boolean>("can_remove_virtual_driver"),
+  ]);
+  return { driver: driver ?? "unknown", removable: Boolean(removable) };
+}
+
+async function changeDriver(action: DriverAction): Promise<DriverResult> {
+  let error: DriverError | undefined;
+  try {
+    await invokeTauriStrict(action === "install" ? "install_virtual_driver" : "remove_virtual_driver");
+  } catch (err) {
+    error = action === "install" ? "driverFailed"
+      : err === "driver_in_use" ? "driverInUse"
+      : err === "driver_unmanaged" ? "driverUnmanaged" : "driverRemoveFailed";
+  }
+  const status = await queryDriver();
+  if (action === "install" && status.driver !== "ready") error = "driverFailed";
+  return { ...status, error };
 }
 
 function WindowsDriverRow({ running }: { running: boolean }) {
-  const [driver, setDriver] = useState<DriverState>(driverInstall ? "busy" : "checking");
+  const [{ driver, removable, error }, setStatus] = useState<DriverResult>({ driver: "checking", removable: false });
+  const [busy, setBusy] = useState<DriverAction | undefined>(driverOperation?.action);
+  const [confirmRemove, setConfirmRemove] = useState(false);
   useEffect(() => {
     let active = true;
-    void (driverInstall ?? queryDriver()).then(next => {
-      if (active) setDriver(next);
+    void (driverOperation?.result ?? queryDriver()).then(next => {
+      if (active) {
+        setStatus(next);
+        setBusy(undefined);
+      }
     });
     return () => { active = false; };
   }, []);
 
-  const install = async () => {
-    setDriver("busy");
-    driverInstall ??= invokeTauriStrict("install_virtual_driver")
-      .then(queryDriver, () => "error" as const)
-      .then(next => next === "missing" || next === "other" ? "error" as const : next)
-      .finally(() => { driverInstall = undefined; });
-    setDriver(await driverInstall);
+  const run = async (action: DriverAction) => {
+    driverOperation ??= {
+      action,
+      result: changeDriver(action).finally(() => { driverOperation = undefined; }),
+    };
+    setBusy(driverOperation.action);
+    setStatus(await driverOperation.result);
+    setBusy(undefined);
   };
   const descriptions = {
-    checking: "checking", busy: "installing", error: "driverFailed",
+    checking: "checking",
     ready: running ? "driverStagedRunning" : "driverStaged",
     other: "driverOther", missing: "driverPrompt", unknown: "driverUnknown",
   } as const;
-  return <SettingRow title="VirtualDrivers VDD 26.12.3"
-    description={tr(descriptions[driver])}
-    control={<div className="flex gap-2">
-      {driver === "unknown" && <Button onClick={async () => {
-        setDriver("checking");
-        setDriver(await queryDriver());
-      }}>{tr("retry")}</Button>}
-      <Button disabled={driver === "checking" || driver === "busy" || driver === "ready"} onClick={install}>
-        {tr(driver === "checking" ? "checking" : driver === "busy" ? "installing" : driver === "ready" ? "driverInstalled" : "installDriver")}
-      </Button>
-    </div>}
-  />;
+  return <>
+    <SettingRow title="VirtualDrivers VDD 26.12.3"
+      description={tr(error ?? descriptions[driver])}
+      control={<div className="flex flex-wrap justify-end gap-2">
+        {driver === "unknown" && <Button disabled={!!busy} onClick={async () => {
+          setStatus({ driver: "checking", removable: false });
+          setStatus(await queryDriver());
+        }}>{tr("retry")}</Button>}
+        <Button disabled={!!busy || driver === "checking" || driver === "ready"} onClick={() => void run("install")}>
+          {tr(driver === "checking" ? "checking" : busy === "install" ? "installing" : driver === "ready" ? "driverInstalled" : "installDriver")}
+        </Button>
+        {removable && driver !== "missing" && <Button variant="secondary" disabled={!!busy}
+          onClick={() => setConfirmRemove(true)}>
+          {tr(busy === "remove" ? "working" : "removeVirtualDriver")}
+        </Button>}
+      </div>}
+    />
+    <ConfirmDialog open={confirmRemove} title={tr("removeVirtualDriver")}
+      description={tr("confirmRemoveVirtualDriver")} confirmLabel={tr("removeVirtualDriver")} danger
+      onCancel={() => setConfirmRemove(false)}
+      onConfirm={() => { setConfirmRemove(false); void run("remove"); }}
+    />
+  </>;
 }
 
 export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning, draft, setDraft, svcBusy, setSvcBusy }: LocalHostPageProps) {
@@ -253,6 +291,9 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
               />
             }
           />
+          <SettingRow title={tr("hostSessionNotice")} description={tr("hostSessionNoticeHelp")}
+            control={<Switch label={tr("hostSessionNotice")} checked={config.show_host_sessions}
+              onChange={enabled => update("show_host_sessions", enabled)} />} />
           <fieldset
             disabled={svcBusy || (windowsHost && !winSvc)}
             className="disabled:opacity-60 divide-y divide-light-border dark:divide-dark-border"

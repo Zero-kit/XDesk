@@ -8,9 +8,9 @@ import { VideoWatch } from "../lib/videoWatch";
 import { StreamRetry } from "../lib/streamRetry";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Device, SignalingSocket } from "../lib/api";
-import { ClientMode } from "../lib/platform";
+import { ClientMode, primaryShortcut } from "../lib/platform";
 import { dispatchControlMessage } from "../lib/streamControl";
-import { ControllerPreferences, SmartMouseMode } from "../lib/prefs";
+import { ControllerPreferences, SmartMouseMode, type DeviceStreamPreferences } from "../lib/prefs";
 import { getTargetBitrateKbps } from "../lib/streamPresets";
 import { StreamHudBar } from "../components/stream/StreamHudBar";
 import { openToolWindow, type QuickTool } from "../lib/toolWindow";
@@ -27,18 +27,45 @@ import { useTransfers } from "../hooks/useTransfers";
 import { captureStageScreenshot } from "../lib/streamImages";
 import { useStreamChannels } from "../hooks/useStreamChannels";
 import { useStreamClipboard } from "../hooks/useStreamClipboard";
+import { streamHintKey } from "./OnboardingPage";
+
+function FirstStreamHint() {
+  const [visible, setVisible] = useState(() => {
+    try { return !localStorage.getItem(streamHintKey); }
+    catch { return false; }
+  });
+  const dismiss = useCallback(() => {
+    setVisible(false);
+    try { localStorage.setItem(streamHintKey, "1"); }
+    catch { /* Ignore storage policies in private windows. */ }
+  }, []);
+  useEffect(() => {
+    if (!visible) return;
+    const timer = window.setTimeout(dismiss, 8000);
+    return () => window.clearTimeout(timer);
+  }, [visible, dismiss]);
+  if (!visible) return null;
+  return <aside className="absolute bottom-12 left-1/2 z-30 flex max-w-[calc(100%-2rem)] -translate-x-1/2 cursor-default items-center gap-3 rounded-full border border-white/15 bg-zinc-900/90 px-4 py-2 text-xs text-white shadow-lg backdrop-blur-sm"
+    onClick={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()}
+    onMouseUp={e => e.stopPropagation()} onMouseMove={e => e.stopPropagation()}
+    onTouchStart={e => e.stopPropagation()} onTouchMove={e => e.stopPropagation()} onTouchEnd={e => e.stopPropagation()}>
+    <span>{tr("guideStreamShortcuts", primaryShortcut("H", true), primaryShortcut("I", true))}</span>
+    <button type="button" className="shrink-0 cursor-pointer rounded-full px-2.5 py-1 hover:bg-white/15" onClick={dismiss}>{tr("guideDismissHint")}</button>
+  </aside>;
+}
 
 interface StreamPageProps {
   mode: ClientMode;
   device: Pick<Device, "id" | "name" | "os">;
   iceServers: RTCIceServer[];
   prefs: ControllerPreferences;
-  onPrefsChange?: (next: ControllerPreferences) => void;
+  onDevicePrefsChange?: (next: Partial<DeviceStreamPreferences>) => void;
+  onTransportPrefChange?: (next: ControllerPreferences["transportMode"]) => void;
   onDisconnect: () => void;
   initialViewOnly?: boolean;
 }
 
-export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onDisconnect, initialViewOnly }: StreamPageProps) {
+export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChange, onTransportPrefChange, onDisconnect, initialViewOnly }: StreamPageProps) {
   const isMobileViewOnly = isMobileOs(device.os);
   const requiresViewOnly = isMobileViewOnly || !device.os;
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -248,7 +275,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     chroma444Ref.current = next;
     setChroma444(next);
     sendCtrl(JSON.stringify({ type: "stream.prefs", chroma_444: next }));
-    onPrefsChange?.({ ...prefs, chroma: next ? "444" : "420" });
+    onDevicePrefsChange?.({ chroma: next ? "444" : "420" });
     showToast(next ? tr("requested444TextMode") : tr("switchedToStandard420"));
   };
 
@@ -262,19 +289,19 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       activeQuality: q,
     };
     sendStreamPrefs(q, requestedFps.current);
-    onPrefsChange?.({ ...prefs, quality: q, fpsCap: requestedFps.current });
+    onDevicePrefsChange?.({ quality: q });
   };
 
   const handleFpsCapChange = (f: ControllerPreferences["fpsCap"]) => {
     requestedFps.current = f;
     sendStreamPrefs(requestedQuality.current, f);
-    onPrefsChange?.({ ...prefs, quality: userCeilingQualityRef.current, fpsCap: f });
+    onDevicePrefsChange?.({ fpsCap: f });
   };
 
   const handleTransportPrefChange = (next: ControllerPreferences["transportMode"]) => {
     if (next === transportPrefRef.current) return;
     transportPrefRef.current = next;
-    onPrefsChange?.({ ...prefs, transportMode: next });
+    onTransportPrefChange?.(next);
     startConnection();
   };
 
@@ -603,6 +630,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       className="relative h-screen w-screen bg-dark-background overflow-hidden select-none touch-none flex flex-col justify-between"
     >
       <TransferTray queue={queue}/>
+      {connState === "connected" && <FirstStreamHint />}
       <StreamStageOverlay
         deviceName={device.name}
         connState={connState}
@@ -672,7 +700,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         transportModePref={prefs.transportMode}
         onTransportPrefChange={handleTransportPrefChange}
         smartMouse={smartMouse}
-        onSmartMouseChange={setSmartMouse}
+        onSmartMouseChange={next => {
+          setSmartMouse(next);
+          onDevicePrefsChange?.({ smartMouseMode: next });
+        }}
         remoteCursorMode={remoteCursorMode}
         hiddenCursor={hiddenCursor}
         onCursorModeChange={requiresViewOnly ? undefined : changeCursorMode}

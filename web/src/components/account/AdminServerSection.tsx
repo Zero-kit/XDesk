@@ -1,4 +1,5 @@
 import { AccountFeedback, type AccountMessage } from "./AccountFeedback";
+import { ServerUpgradeSection } from "./ServerUpgradeSection";
 import { tr } from "../../i18n/index.ts";
 import React, { useEffect, useState } from "react";
 import { Activity, ChevronDown, ChevronUp, KeyRound, Trash2, UserPlus } from "lucide-react";
@@ -18,11 +19,13 @@ import {
 
 interface AdminServerSectionProps {
   currentUserId: string;
+  serverVersion?: string;
   onIceConfigUpdated?: () => void;
 }
 
 export function AdminServerSection({
   currentUserId,
+  serverVersion,
   onIceConfigUpdated,
 }: AdminServerSectionProps) {
   const [adminCfg, setAdminCfg] = useState<AdminSettings | null>(null);
@@ -164,16 +167,16 @@ export function AdminServerSection({
       </div>
       <AccountFeedback message={adminMsg} />
 
-      {adminCfg && (
+      {(adminCfg || serverVersion) && (
         <Card className="flex flex-col gap-4">
           <header>
             <h2 className="text-[15px] font-semibold">{tr("serverSettings")}</h2>
-            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+            {adminCfg && <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
               {tr("serverCounts", adminCfg.total_users, adminCfg.online_hosts, adminCfg.online_controllers)}
-            </p>
+            </p>}
           </header>
 
-          <div className="border-t border-light-border dark:border-dark-border">
+          {adminCfg && <div className="border-t border-light-border dark:border-dark-border">
             <SettingRow
               title={tr("allowPublicRegistration")}
               description={tr("registrationHelp")}
@@ -185,9 +188,9 @@ export function AdminServerSection({
                 />
               }
             />
-          </div>
+          </div>}
 
-          <div className="pt-3 border-t border-light-border dark:border-dark-border flex flex-col gap-3">
+          {adminCfg && <div className="pt-3 border-t border-light-border dark:border-dark-border flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-[14px] font-medium">{tr("builtInStunTurnRelay")}</div>
@@ -376,7 +379,8 @@ export function AdminServerSection({
                 </div>
               </form>
             )}
-          </div>
+          </div>}
+          {serverVersion && <ServerUpgradeSection key={serverVersion} serverVersion={serverVersion} />}
         </Card>
       )}
 

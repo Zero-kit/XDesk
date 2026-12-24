@@ -30,6 +30,7 @@ data class AppUpdateInfo(
     val assetName: String,
     val latestBuildCode: Int? = null,
     val apkDigest: String = "",
+    val notes: String = "",
 ) {
     val updateVersionLabel: String
         get() = if (currentVersion == latestVersion && latestBuildCode != null) {
@@ -243,6 +244,7 @@ class AppUpdater(context: Context) {
                     assetName = assetName,
                     latestBuildCode = newerBuild,
                     apkDigest = apkDigest,
+                    notes = rel.optString("notes").take(800),
                 )
             }
         }.recoverCatching { error ->
@@ -257,6 +259,7 @@ class AppUpdater(context: Context) {
         context: Context,
         candidate: AppUpdateInfo,
         channel: UpdateChannel,
+        onVerifying: () -> Unit = {},
         onProgress: (Int, Long, Long) -> Unit,
     ): Result<File> = runCatching {
         suspend fun confirmCandidate() {
@@ -267,7 +270,7 @@ class AppUpdater(context: Context) {
                 sha256DigestPattern.matches(fresh.apkDigest)) { msgText(R.string.check_failed) }
         }
         confirmCandidate()
-        val file = downloadApk(context, candidate.downloadUrl, candidate.latestVersion, candidate.apkDigest, onProgress).getOrThrow()
+        val file = downloadApk(context, candidate.downloadUrl, candidate.latestVersion, candidate.apkDigest, onVerifying, onProgress).getOrThrow()
         confirmCandidate()
         file
     }
@@ -295,6 +298,7 @@ class AppUpdater(context: Context) {
         downloadUrl: String,
         version: String,
         expectedDigest: String,
+        onVerifying: () -> Unit,
         onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
@@ -306,7 +310,7 @@ class AppUpdater(context: Context) {
             val target = File(dir, "XDesk-android-${normalizeVersion(version)}-$expectedHex.apk")
             if (target.matchesApkSha256(expectedHex)) {
                 val size = target.length()
-                withContext(Dispatchers.Main) { onProgress(100, size, size) }
+                withContext(Dispatchers.Main) { onProgress(100, size, size); onVerifying() }
                 return@runCatching target
             }
             openApkDownload(downloadUrl).use { resp ->
@@ -343,6 +347,7 @@ class AppUpdater(context: Context) {
                             output.flush()
                         }
                     }
+                    withContext(Dispatchers.Main) { onVerifying() }
                     if (sha256.hexDigest() != expectedHex) {
                         throw IllegalStateException(msgText(R.string.update_checksum_mismatch))
                     }

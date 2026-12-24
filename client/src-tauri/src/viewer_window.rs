@@ -1,5 +1,18 @@
 use tauri::Manager;
 
+#[tauri::command]
+pub(crate) fn can_prompt_important_update(window: tauri::WebviewWindow) -> bool {
+    let app = window.app_handle();
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) ||
+        !window.is_focused().unwrap_or(false) ||
+        app.webview_windows().keys().any(|label| label.starts_with("stream-")) {
+        return false;
+    }
+    let viewers = app.state::<crate::ViewerProcessMap>();
+    let Ok(mut viewers) = viewers.0.lock() else { return false; };
+    viewers.values_mut().all(|viewer| matches!(viewer.try_wait(), Ok(Some(_))))
+}
+
 pub(crate) fn running_viewer_pid(app: &tauri::AppHandle, device: &str) -> Option<u32> {
     let viewers = app.state::<crate::ViewerProcessMap>();
     let mut viewers = viewers.0.lock().ok()?;

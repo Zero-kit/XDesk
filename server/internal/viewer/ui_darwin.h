@@ -46,6 +46,7 @@ extern void xdeskViewerOnWheelXY(int dx, int dy);
 extern void xdeskViewerOnKey(int vk, int down);
 extern void xdeskViewerResetInput(void);
 extern void xdeskViewerOnPrefs(char *quality, int fps);
+extern void xdeskViewerOnMouseMode(int mode);
 extern void xdeskViewerOnTransportMode(char *mode);
 void xdesk_viewer_set_transport_mode(const char *mode);
 extern void xdeskViewerOnShortcut(char *combo);
@@ -59,6 +60,7 @@ extern void xdeskViewerRefreshStream(void);
 extern int xdeskViewerSetPrivacyBlackout(int on);
 extern void xdeskViewerSetCmdCtrlSwap(int on);
 extern void xdeskViewerNotifyStatus(char *msg);
+void xdesk_viewer_show_stream_hint(void);
 extern void xdeskViewerPowerAction(char *action);
 
 #ifdef __cplusplus

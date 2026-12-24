@@ -176,6 +176,10 @@ func (s *Session) sendAudioPrefs() {
 }
 
 func (s *Session) SetAudio(on bool) {
+	if active := s.routed(); active != s {
+		active.SetAudio(on)
+		return
+	}
 	s.audio.set(on)
 	s.sendAudioPrefs()
 }

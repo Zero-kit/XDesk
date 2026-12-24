@@ -328,6 +328,15 @@ internal fun ZincDeviceCard(
                                 )
                             }
                         }
+                        if (updatePolicy != null && updatePolicy.taskStatus.isNotEmpty()) {
+                            Text(
+                                "v${updatePolicy.taskVersion} · ${msgText(remoteTaskStatusLabel(updatePolicy.taskStatus))}",
+                                color = colors.muted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
 

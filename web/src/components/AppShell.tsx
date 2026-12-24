@@ -2,7 +2,9 @@ import { useLocalizedText } from "../i18n/useLocalizedText";
 import { LanguageSelect } from "../i18n/LanguageSelect";
 import { tr } from "../i18n/index.ts";
 import React, { useContext, useEffect, useRef, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import {
+  BookOpen,
   ChevronRight,
   ClipboardList,
   Download,
@@ -17,16 +19,17 @@ import {
   Contrast,
 } from "lucide-react";
 import { CommandPalette } from "./CommandPalette";
-import { WindowControls } from "./ui";
+import { Button, WindowControls } from "./ui";
 import { ABOUT_HEADING_ID } from "./account/AboutSection";
 import { UpdatePolicyContext } from "../hooks/useUpdatePolicies";
 import { UpdateChannelContext } from "./account/UpdateChannelSettings";
 import { XDeskLogo } from "./XDeskLogo";
 import { Device, HealthInfo, isDeviceOnline } from "../lib/api";
-import { primaryShortcut, ClientMode, getServerBaseUrl, isMacDesktop } from "../lib/platform";
+import { primaryShortcut, ClientMode, getServerBaseUrl, invokeTauri, isMacDesktop } from "../lib/platform";
 import { ThemeMode } from "../lib/theme";
 import {
   checkForUpdates,
+  compareSemver,
   getUpdateChannel,
   setUpdateChannel,
   installSilentUpdate,
@@ -38,9 +41,22 @@ import {
 } from "../lib/updater";
 import { APP_VERSION } from "../lib/product";
 
-export type NavTab = "devices" | "stream-input" | "local-host" | "audit" | "account";
+export type NavTab = "devices" | "stream-input" | "local-host" | "audit" | "guide" | "account";
 
 const versionLinkClass = "rounded-sm font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums hover:text-light-on-surface hover:underline dark:hover:text-dark-on-surface";
+const desktopUpdateInterval = 60 * 60 * 1000;
+const shownImportantUpdates = new Set<string>();
+
+function rememberImportantUpdate(version: string) {
+  shownImportantUpdates.add(version);
+  try { localStorage.setItem(`xdesk_dismissedImportantVersion:${version}`, "1"); } catch { /* Use the in-memory record. */ }
+}
+
+function hasSeenImportantUpdate(version: string) {
+  if (shownImportantUpdates.has(version)) return true;
+  try { return localStorage.getItem(`xdesk_dismissedImportantVersion:${version}`) === "1"; }
+  catch { return false; }
+}
 
 interface AppShellProps {
   mode: ClientMode;
@@ -54,6 +70,7 @@ interface AppShellProps {
   onConnectDevice: (device: Device) => void;
   health: HealthInfo | null;
   hostRunning: boolean | null;
+  guideNeedsAttention?: boolean;
   children: React.ReactNode;
 }
 
@@ -69,6 +86,7 @@ export function AppShell({
   onConnectDevice,
   health,
   hostRunning,
+  guideNeedsAttention,
   children,
 }: AppShellProps) {
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -76,12 +94,13 @@ export function AppShell({
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [showUpdate, setShowUpdate] = useState(false);
   const policies = useContext(UpdatePolicyContext);
   const channel = policies?.channel ?? getUpdateChannel();
   const channelRef = useRef(channel);
   channelRef.current = channel;
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
-  const [updateStatus, setUpdateHint] = useState<"" | "upToDate" | "checkFailed" | "installerNotReady" | "updateFailed">("");
+  const [updateStatus, setUpdateHint] = useState<"" | "upToDate" | "checkFailed" | "installerNotReady" | "updateFailed" | "guidePackageManagerOpened">("");
   const updateHint = updateStatus && tr(updateStatus);
   const [updateErrorDetail, setUpdateErrorDetail] = useLocalizedText();
 
@@ -109,28 +128,35 @@ export function AppShell({
   const pendingChannelCheck = useRef(false);
   const lastChannel = useRef(channel);
   const installing = useRef(false);
+  const checking = useRef(false);
+  const lastUpdateCheck = useRef(0);
+  const backgroundUpdateCheck = useRef(false);
   const serverVersion = useRef(health?.version);
   serverVersion.current = health?.version;
 
-  const runUpdateCheck = async (manual: boolean) => {
-    if (checkingUpdate || updating || (mode === "web" && !health?.version)) return;
+  const runUpdateCheck = async (manual: boolean, background = false) => {
+    if (checking.current || installing.current || updating || (mode === "web" && !health?.version)) return;
+    checking.current = true;
+    backgroundUpdateCheck.current = background;
+    lastUpdateCheck.current = Date.now();
     const requestedChannel = channelRef.current;
     const requestIsCurrent = () => mode === "web"
       ? serverVersion.current === health?.version
       : channelRef.current === requestedChannel;
     setCheckingUpdate(true);
-    setUpdateErrorDetail("");
+    if (!background) setUpdateErrorDetail("");
     if (manual) setUpdateHint("");
     try {
       const res = await checkForUpdates(mode === "web" ? health?.version : undefined, requestedChannel);
       if (!requestIsCurrent()) return;
       setUpdateInfo(res);
+      if (manual && mode === "desktop" && res.hasUpdate) setShowUpdate(true);
       if (manual && !res.hasUpdate && !res.isBuilding) {
         setUpdateHint("upToDate");
         window.setTimeout(() => setUpdateHint(""), 3000);
       }
     } catch (err) {
-      if (!requestIsCurrent()) return;
+      if (!requestIsCurrent() || background) return;
       const detail = err instanceof Error ? err.message : String(err || "");
       setUpdateErrorDetail(detail && detail !== tr("checkFailed") ? detail : () => tr("checkFailed"));
       if (manual) {
@@ -138,6 +164,8 @@ export function AppShell({
         window.setTimeout(() => setUpdateHint(""), 3000);
       }
     } finally {
+      checking.current = false;
+      backgroundUpdateCheck.current = false;
       setCheckingUpdate(false);
     }
   };
@@ -189,7 +217,10 @@ export function AppShell({
         return;
       }
       installerStarted = await installSilentUpdate(fresh.downloadUrl, requestedChannel);
-      if (!installerStarted) {
+      if (installerStarted && fresh.manualInstall) {
+        installerStarted = false;
+        setUpdateHint("guidePackageManagerOpened");
+      } else if (!installerStarted) {
         setUpdateHint("updateFailed");
         setUpdateErrorDetail(() => tr("installationDidNotSucceed"));
         window.setTimeout(() => setUpdateHint(""), 3000);
@@ -222,6 +253,65 @@ export function AppShell({
   }, [mode]);
 
   useEffect(() => {
+    if (mode !== "desktop" || checkingUpdate || updating) return;
+    const due = () => Date.now() - lastUpdateCheck.current >= desktopUpdateInterval;
+    const checkWhenDue = () => {
+      if (due()) void runUpdateCheck(false, true);
+    };
+    let timer: number;
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        if (due()) checkWhenDue();
+        else schedule();
+      }, Math.max(0, lastUpdateCheck.current + desktopUpdateInterval - Date.now()));
+    };
+    schedule();
+    const onVisible = () => {
+      if (!document.hidden) checkWhenDue();
+    };
+    window.addEventListener("focus", checkWhenDue);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", checkWhenDue);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [mode, channel, checkingUpdate, updating]);
+
+  useEffect(() => {
+    if (mode !== "desktop" || !updateInfo?.hasUpdate || !updateInfo.important) return;
+    const version = updateInfo.latestVersion;
+    if (showUpdate) {
+      rememberImportantUpdate(version);
+      return;
+    }
+    if (checkingUpdate || updating || cmdOpen || hasSeenImportantUpdate(version)) return;
+    let disposed = false;
+    let querying = false;
+    const windowIsIdle = () => !document.hidden && document.hasFocus() &&
+      !document.querySelector('[role="dialog"][data-state="open"]');
+    const promptWhenIdle = async () => {
+      if (disposed || querying || hasSeenImportantUpdate(version) || !windowIsIdle()) return;
+      querying = true;
+      const canPrompt = await invokeTauri<boolean>("can_prompt_important_update");
+      querying = false;
+      if (!canPrompt || disposed || !windowIsIdle() || hasSeenImportantUpdate(version)) return;
+      rememberImportantUpdate(version);
+      setShowUpdate(true);
+    };
+    void promptWhenIdle();
+    const timer = window.setInterval(promptWhenIdle, 30_000);
+    window.addEventListener("focus", promptWhenIdle);
+    document.addEventListener("visibilitychange", promptWhenIdle);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", promptWhenIdle);
+      document.removeEventListener("visibilitychange", promptWhenIdle);
+    };
+  }, [mode, updateInfo, showUpdate, checkingUpdate, updating, cmdOpen]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -239,6 +329,7 @@ export function AppShell({
     { id: "stream-input", label: tr("streamingInput"), icon: <SlidersHorizontal className="w-[18px] h-[18px]" /> },
     { id: "local-host", label: tr("hostSettings"), icon: <Server className="w-[18px] h-[18px]" />, desktopOnly: true },
     { id: "audit", label: tr("auditLog"), icon: <ClipboardList className="w-[18px] h-[18px]" /> },
+    { id: "guide", label: tr("usageGuide"), icon: <BookOpen className="w-[18px] h-[18px]" /> },
     { id: "account", label: tr("accountSecurity"), icon: <ShieldCheck className="w-[18px] h-[18px]" /> },
   ];
 
@@ -354,6 +445,9 @@ export function AppShell({
                   >
                     {item.icon}
                     <span>{item.label}</span>
+                    {item.id === "guide" && guideNeedsAttention && (
+                      <span className="ml-auto h-1.5 w-1.5 rounded-full bg-warning" aria-label={tr("guideNeedsAttention")} />
+                    )}
                     {item.id === "devices" && (
                       <span
                         className="ml-auto text-[11px] font-normal tabular-nums text-light-muted-text dark:text-dark-muted-text"
@@ -432,7 +526,7 @@ export function AppShell({
                     )}
                   </div>
                   {updating ? (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-emerald-text dark:text-online font-medium font-mono tabular-nums">
+                    <button type="button" onClick={() => setShowUpdate(true)} className="inline-flex items-center gap-1 text-[11px] text-emerald-text dark:text-online font-medium font-mono tabular-nums">
                       <RefreshCw className="w-3 h-3 animate-spin" />
                       {updateProgress?.stage === "verifying"
                         ? tr("verifying")
@@ -443,8 +537,8 @@ export function AppShell({
                             : updateProgress && updateProgress.downloaded > 0
                               ? `${(updateProgress.downloaded / 1048576).toFixed(1)}MB`
                               : tr("downloadBusy")}
-                    </span>
-                  ) : checkingUpdate ? (
+                    </button>
+                  ) : checkingUpdate && !backgroundUpdateCheck.current ? (
                     <span className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text">
                       <RefreshCw className="w-3 h-3 animate-spin" />
                       {tr("checking")}
@@ -452,7 +546,7 @@ export function AppShell({
                   ) : updateStatus === "updateFailed" ? (
                     <button
                       type="button"
-                      onClick={() => void handleSilentUpdate()}
+                      onClick={() => setShowUpdate(true)}
                       data-tip={updateErrorDetail || undefined}
                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-error-surface border border-error-border text-error-text dark:bg-hud-danger-bg dark:border-hud-danger/30 dark:text-hud-danger text-[11px] font-medium"
                     >
@@ -462,7 +556,7 @@ export function AppShell({
                   ) : updateInfo?.hasUpdate ? (
                     <button
                       type="button"
-                      onClick={() => void handleSilentUpdate()}
+                      onClick={() => setShowUpdate(true)}
                       data-tip={updateErrorDetail || tr("silentUpdateHint", updateInfo.latestVersion)}
                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online text-[11px] font-medium hover:opacity-90"
                     >
@@ -629,6 +723,12 @@ export function AppShell({
 
           <div className="flex-1 md:overflow-y-auto">
             <main className="p-3 sm:p-5 lg:p-6 max-w-[1200px] w-full mx-auto">
+              {mode === "web" && health?.version && compareSemver(health.version.replace(/^v/, ""), APP_VERSION) > 0 && (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-light-border px-3 py-2 text-sm dark:border-dark-border">
+                  <span>{tr("guideServerUpdated", health.version.replace(/^v/, ""))}</span>
+                  <Button variant="secondary" onClick={() => window.location.reload()}>{tr("refresh")}</Button>
+                </div>
+              )}
               <UpdateChannelContext.Provider value={mode === "desktop"
                 ? { channel, disabled: checkingUpdate || updating || !policies?.local || policies.local.update_channel_locked, select: selectUpdateChannel }
                 : null}>
@@ -639,6 +739,46 @@ export function AppShell({
         </div>
       </div>
 
+      {updateInfo && <Dialog.Root open={showUpdate} onOpenChange={setShowUpdate}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-black/45" />
+          <Dialog.Content className="fixed inset-x-4 top-1/2 z-50 mx-auto max-w-md -translate-y-1/2 rounded-lg border border-light-border bg-light-surface p-5 text-light-on-surface shadow-lg dark:border-dark-border dark:bg-dark-surface dark:text-dark-on-surface">
+            <Dialog.Title className="section-title">{tr("guideDesktopUpdate")}</Dialog.Title>
+            {updateInfo.important && <div className="mt-2 space-y-1">
+              <span className="inline-flex rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning-text dark:text-warning">
+                {tr("importantUpdate")}
+              </span>
+              <p className="text-xs text-light-muted-text dark:text-dark-muted-text">{updateInfo.importantReason || tr("importantUpdateHelp")}</p>
+            </div>}
+            <Dialog.Description className="mt-2 text-sm">
+              <span className="font-mono">v{updateInfo.currentVersion} → v{updateInfo.latestVersion}</span>
+              {" · "}{tr(channel === "preview" ? "previewChannel" : "stableChannel")}
+              {updateInfo.size ? ` · ${(updateInfo.size / 1048576).toFixed(1)} MB` : ""}
+            </Dialog.Description>
+            {updateInfo.notes && <p className="mt-3 max-h-32 overflow-y-auto whitespace-pre-wrap break-words text-sm">{updateInfo.notes}</p>}
+            <Button variant="ghost" className="mt-2" onClick={() => void openExternalUrl(updateInfo.releaseUrl)}>{tr("guideReleaseNotes")}</Button>
+            {updating && <div className="mt-3 space-y-2" role="status">
+              {(["downloading", "verifying", "installing"] as const).map(stage => (
+                <div key={stage} className={updateProgress?.stage === stage ? "font-semibold" : "text-light-muted-text dark:text-dark-muted-text"}>
+                  {tr(stage === "downloading" ? "downloadBusy" : stage === "verifying" ? "verifying"
+                    : updateInfo.manualInstall ? "guidePackageManager" : "installing")}
+                  {stage === "downloading" && updateProgress?.stage === stage && updateProgress.total > 0
+                    ? ` · ${(updateProgress.downloaded / 1048576).toFixed(1)} / ${(updateProgress.total / 1048576).toFixed(1)} MB` : ""}
+                </div>
+              ))}
+              {updateProgress?.stage === "downloading" && updateProgress.total > 0 &&
+                <progress className="w-full" value={updateProgress.downloaded} max={updateProgress.total} />}
+            </div>}
+            {!updating && updateHint && <p role="status" className="mt-2 text-sm">{updateErrorDetail || updateHint}</p>}
+            <div className="mt-4 flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setShowUpdate(false)}>{tr(updating ? "guideUpdateBackground" : updateInfo.important ? "guideLater" : "cancel")}</Button>
+              {!updating && <Button disabled={!updateInfo.hasUpdate} onClick={() => void handleSilentUpdate()}>
+                {tr(updateInfo.manualInstall ? "guideDownloadOpenPackage" : "guideUpdateNow")}
+              </Button>}
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>}
       <CommandPalette
         open={cmdOpen}
         onClose={() => setCmdOpen(false)}

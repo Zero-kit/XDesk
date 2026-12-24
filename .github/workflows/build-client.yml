@@ -54,7 +54,7 @@ jobs:
           all_targets = [
               {"target": "windows", "os": "windows-latest", "goos": "windows", "goarch": "amd64", "host_bin": "xdesk-host.exe", "cgo": "0"},
               {"target": "macos", "os": "macos-26", "goos": "darwin", "goarch": "arm64", "host_bin": "xdesk-host", "cgo": "1"},
-              {"target": "linux", "os": "ubuntu-22.04", "goos": "linux", "goarch": "amd64", "host_bin": "xdesk-host", "cgo": "0"},
+              {"target": "linux", "os": "ubuntu-22.04", "goos": "linux", "goarch": "amd64", "host_bin": "xdesk-host", "cgo": "1"},
           ]
 
           req = os.environ.get("REQ_PLATFORM", "all")
@@ -154,7 +154,7 @@ jobs:
         if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsdl2-dev libavcodec-dev libavutil-dev pkg-config
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsdl2-dev libavcodec-dev libavutil-dev libxcb1-dev pkg-config
 
       - name: Read desktop server fallback
         shell: bash
@@ -371,6 +371,7 @@ jobs:
               "client/src-tauri/target/release/bundle/msi/*.msi",
               "client/src-tauri/target/release/bundle/dmg/*.dmg",
               "client/src-tauri/target/release/bundle/deb/*.deb",
+              "client/src-tauri/target/release/bundle/rpm/*.rpm",
               "client/src-tauri/target/release/bundle/appimage/*.AppImage",
           ]
           lines = []
@@ -406,6 +407,6 @@ jobs:
           shopt -s nullglob
           bundle=client/src-tauri/target/release/bundle
           installers=("$bundle"/nsis/*.exe "$bundle"/msi/*.msi "$bundle"/dmg/*.dmg
-                      "$bundle"/deb/*.deb "$bundle"/appimage/*.AppImage)
+                      "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage)
           bash scripts/upload-release-assets.sh "${installers[@]}"
           bash scripts/upload-release-assets.sh "$bundle/SHA256SUMS-$TARGET_OS.txt"

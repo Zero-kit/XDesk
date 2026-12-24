@@ -18,6 +18,8 @@ internal data class DeviceUpdatePolicy(
     val reportedRevision: Long?,
     val reportedVersion: String,
     val reportedBuildCode: Int,
+    val taskStatus: String = "",
+    val taskVersion: String = "",
 )
 
 internal data class UpdatePolicies(
@@ -46,6 +48,8 @@ internal data class UpdatePolicies(
                         if (item.isNull("reported_update_channel_rev")) null else item.getLong("reported_update_channel_rev"),
                         item.getString("reported_update_version"),
                         item.getInt("reported_build_code"),
+                        item.optString("latest_update_task_status"),
+                        item.optString("latest_update_task_version"),
                     )
                 },
             )

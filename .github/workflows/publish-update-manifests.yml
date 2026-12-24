@@ -32,6 +32,8 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    env:
+      PAGES_ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -69,6 +71,7 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         id: upload
         with:
+          name: ${{ env.PAGES_ARTIFACT_NAME }}
           path: ${{ runner.temp }}/update-site
 
       - name: Wait for the uploaded Pages artifact
@@ -79,7 +82,7 @@ jobs:
         run: |
           for attempt in {1..10}; do
             if artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" --jq '.name' 2>/dev/null) &&
-              [[ "$artifact" == "github-pages" ]]; then
+              [[ "$artifact" == "$PAGES_ARTIFACT_NAME" ]]; then
               exit 0
             fi
             sleep 3
@@ -90,6 +93,8 @@ jobs:
       - name: Deploy the site and both catalogs
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT_NAME }}
 
       - name: Verify the public site and both catalogs
         shell: bash

@@ -103,13 +103,14 @@ func (s *Server) handleReportUpdatePolicy(w http.ResponseWriter, r *http.Request
 		Revision  *int64 `json:"revision"`
 		Version   string `json:"version"`
 		BuildCode int    `json:"build_code"`
+		Installer string `json:"installer"`
 	}
 	if err := decodeJSON(w, r, &request); err != nil || request.Revision == nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
 	_, changed, err := s.store.ReportUpdatePolicy(claims.UserID, claims.SessionID, store.UpdateReceipt{
-		Channel: request.Channel, Revision: *request.Revision, Version: request.Version, BuildCode: request.BuildCode,
+		Channel: request.Channel, Revision: *request.Revision, Version: request.Version, BuildCode: request.BuildCode, Installer: request.Installer,
 	})
 	if err != nil {
 		writeUpdatePolicyError(w, err)

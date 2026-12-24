@@ -82,6 +82,8 @@ fun AccountScreen(
     var loadingSessions by remember { mutableStateOf(false) }
 
     var pwdDialogOpen by remember { mutableStateOf(false) }
+    var guideOpen by remember { mutableStateOf(false) }
+    if (guideOpen) UsageGuideDialog(session.serverUrl, health) { guideOpen = false }
     var curPwd by remember { mutableStateOf("") }
     var newPwd by remember { mutableStateOf("") }
     var pwdErr by remember { mutableStateOf("") }
@@ -214,6 +216,7 @@ fun AccountScreen(
 
             HorizontalDivider(color = colors.border)
 
+            TextButton(onClick = { guideOpen = true }) { Text(msgText(R.string.usage_guide)) }
             AppUpdateSection()
         }
 

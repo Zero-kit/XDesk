@@ -134,7 +134,7 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
 
       <UpdateChannelSettings />
 
-      {user.is_admin && <AdminServerSection currentUserId={user.id} onIceConfigUpdated={onIceConfigUpdated} />}
+      {user.is_admin && <AdminServerSection currentUserId={user.id} serverVersion={serverVersion} onIceConfigUpdated={onIceConfigUpdated} />}
 
       {/* Password Change */}
       {user.is_admin && (

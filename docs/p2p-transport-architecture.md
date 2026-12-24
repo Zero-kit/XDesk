@@ -4,6 +4,8 @@
 > 更新日期：2026-12-21
 > 适用范围：`server/internal/viewer`、`server/internal/hostagent`、`server/internal/qstream`、`server/internal/relay`、`web/src/hooks/useStreamConnection.ts`
 
+Web 使用中转建立首帧，并在后台探测 WebRTC。原生 Viewer 和 Android 在服务端及被控端均支持升级时，自动模式先连中转，再后台依次尝试 QUIC 和 WebRTC 直连。原生端收到包含参数集的 H.264 / H.265 关键帧后切源，并等待渲染回执，再启动约 6 秒的中转热备计时。热备期间被控端暂停中转媒体、拒绝中转输入。直连在此期间失效时恢复中转并请求关键帧，热备关闭后则重新连接中转。副屏、隐私屏、文件传输、近期输入等情况下延后切换。统一的 `DesktopSession`、编码器复用约束和逐帧渲染代际校验仍是下文的架构目标。
+
 ## 1. 背景与现状分析
 
 XDesk 当前采用「QUIC 直连 → WebRTC（P2P/TURN）→ WS 单端口中转」的三级串行瀑布建连与硬超时回退机制。对照源码复核，项目已有较好的基础底座，但也存在明确的首帧耗时瓶颈与架构耦合问题。

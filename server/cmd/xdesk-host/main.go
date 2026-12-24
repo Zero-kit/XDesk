@@ -47,6 +47,7 @@ func main() {
 	privacyScreen := flag.Bool("privacy-screen", false, "Mute local speakers while remote viewer is connected")
 	ppid := flag.Int("ppid", 0, "Parent PID to monitor; exit automatically if parent dies")
 	serviceInstall := flag.Bool("service-install", false, "Install and start Windows SYSTEM host service")
+	serviceRefreshForward := flag.Bool("service-refresh-port-forward", false, "Update the existing Windows host service with its port forwarding settings path")
 	serviceUninstall := flag.Bool("service-uninstall", false, "Stop and uninstall Windows SYSTEM host service")
 	serviceRun := flag.Bool("service-run", false, "Run as Windows Service Control Manager entrypoint")
 	serviceWorker := flag.Bool("service-worker", false, "Internal flag: run as SYSTEM session worker with UAC/Lock Screen desktop access")
@@ -82,6 +83,19 @@ func main() {
 	if *serviceUninstall {
 		if err := hostagent.UninstallWindowsService(); err != nil {
 			log.Fatalf("[service] uninstall failed: %v", err)
+		}
+		return
+	}
+	if *serviceRefreshForward {
+		exePath, err := os.Executable()
+		if err != nil {
+			log.Fatalf("[service] resolve executable failed: %v", err)
+		}
+		if *forwardSettings == "" {
+			log.Fatal("[service] missing port forwarding settings path")
+		}
+		if err := hostagent.RefreshWindowsServicePortForward(exePath, *deviceID, *forwardSettings); err != nil {
+			log.Fatalf("[service] refresh port forwarding settings failed: %v", err)
 		}
 		return
 	}
@@ -213,6 +227,7 @@ func main() {
 	}
 	agent := hostagent.NewAgent(hostagent.Config{
 		PortForward:          forwardHost,
+		SessionSettings:      *forwardSettings,
 		ServerURL:            *serverURL,
 		Token:                *token,
 		Username:             *username,

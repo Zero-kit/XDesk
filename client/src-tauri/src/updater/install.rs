@@ -18,13 +18,11 @@ pub fn launch_silent_installer(installer: &Path, current_exe: &Path) -> Result<(
     let install_line = if is_msi {
         r#"start /wait "" msiexec /i "%XDESK_UPDATE_INSTALLER%" /qn /norestart"#
     } else {
-        r#"start /wait "" "%XDESK_UPDATE_INSTALLER%" /S"#
+        r#"start /wait "" "%XDESK_UPDATE_INSTALLER%" /S /UPDATE"#
     };
 
     let bat_path = std::env::temp_dir().join("xdesk-apply-update.cmd");
     let log_path = std::env::temp_dir().join("xdesk-update.log");
-    // Do NOT pass /T when killing xdesk-client.exe, otherwise cmd.exe kills itself
-    // if the parent process is still exiting when the timer expires.
     let script = format!(
         "@echo off\r\n\
 setlocal DisableDelayedExpansion\r\n\
@@ -32,15 +30,8 @@ chcp 65001 >nul\r\n\
 echo [%date% %time%] update started >> \"%XDESK_UPDATE_LOG%\"\r\n\
 ping -n 3 127.0.0.1 >nul\r\n\
 set \"SVC_WAS_RUNNING=0\"\r\n\
-sc query XDeskHostService 2>nul | find /I \"RUNNING\" >nul && set \"SVC_WAS_RUNNING=1\"\r\n\
-if \"%SVC_WAS_RUNNING%\"==\"1\" (\r\n\
-  sc stop XDeskHostService >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
-  ping -n 2 127.0.0.1 >nul\r\n\
-)\r\n\
-taskkill /F /T /IM xdesk-host.exe >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
-taskkill /F /IM xdesk-viewer.exe >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
-powershell -NoProfile -NonInteractive -Command \"$d = $env:XDESK_INSTDIR.TrimEnd('\\') + '\\'; Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith($d, [System.StringComparison]::OrdinalIgnoreCase) }} | Stop-Process -Force -ErrorAction SilentlyContinue\" >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
-taskkill /F /IM xdesk-client.exe >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
+powershell -NoProfile -NonInteractive -Command \"& ([scriptblock]::Create($env:XDESK_UPDATE_PREPARE))\" >> \"%XDESK_UPDATE_LOG%\" 2>&1\r\n\
+if \"%ERRORLEVEL%\"==\"10\" set \"SVC_WAS_RUNNING=1\"\r\n\
 ping -n 2 127.0.0.1 >nul\r\n\
 {install_line}\r\n\
 set \"INSTALL_RC=%ERRORLEVEL%\"\r\n\
@@ -64,6 +55,7 @@ del /f /q \"%~f0\" >nul 2>&1\r\n"
         .env("XDESK_UPDATE_INSTALLER", installer)
         .env("XDESK_UPDATE_EXE", current_exe)
         .env("XDESK_INSTDIR", install_dir)
+        .env("XDESK_UPDATE_PREPARE", include_str!("../prepare_windows_update.ps1"))
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

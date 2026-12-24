@@ -75,12 +75,15 @@ jobs:
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | [.tag_name, .draft] | @tsv')
           existing=$(awk -F '\t' -v tag="$GITHUB_REF_NAME" '$1 == tag { print $2 }' <<< "$releases")
           case "$existing" in
-            true) exit 0 ;;
-            "") ;;
+            true|"") ;;
             *) echo "::error::Expected a single unpublished release for $GITHUB_REF_NAME."; exit 1 ;;
           esac
           python3 scripts/gen-release-notes.py \
             --tag "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --output release-notes.md
+          if [[ "$existing" == true ]]; then
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+            exit 0
+          fi
           args=(--repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$GITHUB_REF_NAME" --notes-file release-notes.md)
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" "${args[@]}"

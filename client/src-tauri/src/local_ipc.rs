@@ -2,7 +2,7 @@ use serde::Deserialize;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub struct LocalIpcState {
     pub addr: String,
@@ -157,6 +157,21 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
     }
 
     match path.as_str() {
+        "/viewer-preferences" => {
+            #[derive(Clone, Deserialize, serde::Serialize)]
+            struct ViewerPreferences {
+                id: String,
+                stream: serde_json::Map<String, serde_json::Value>,
+            }
+            let status = match serde_json::from_slice::<ViewerPreferences>(&body) {
+                Ok(prefs) if !prefs.id.is_empty() => match app.emit("xdesk-viewer-preferences", prefs) {
+                    Ok(()) => "200 OK",
+                    Err(_) => "500 Internal Server Error",
+                },
+                _ => "400 Bad Request",
+            };
+            write_response(&mut stream, status, "{}");
+        }
         "/viewer-theme" => {
             let theme = app
                 .state::<LocalIpcState>()

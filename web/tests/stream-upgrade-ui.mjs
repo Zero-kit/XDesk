@@ -68,6 +68,10 @@ const fixture = await build({
         createDataChannel() { return { readyState: "open", send() {} }; }
         async createOffer() { return {type:"offer", sdp:""}; }
         async setLocalDescription() {
+          window.failDirect = () => {
+            this.connectionState = "failed";
+            this.onconnectionstatechange?.();
+          };
           setTimeout(() => this.ontrack?.({track:{kind:"video",id:"test"}}), 20);
         }
         async getStats() {
@@ -126,15 +130,24 @@ try {
   await page.context().route("**/*", route => route.fulfill({
     contentType: "text/html", body: '<div id="root"></div>',
   }));
-  for (const kind of ["turn", "direct"]) {
+  for (const kind of ["turn", "direct", "fallback"]) {
     await page.goto("http://localhost/?" + kind);
     await page.addScriptTag({ content: fixture.outputFiles[0].text });
     await page.locator('[data-mode="ws-relay"][data-state="connected"]').waitFor();
     assert.deepEqual(await page.evaluate(() => events), ["relay.request"]);
     await page.waitForFunction(() => events.includes("probe-checked"));
-    if (kind === "direct") {
+    if (kind !== "turn") {
       await page.locator('[data-mode="p2p"][data-state="connected"]').waitFor();
-      assert.ok(await page.evaluate(() => events.includes("relay-closed")));
+      assert.ok(await page.evaluate(() => controlPackets.some(packet => packet.type === "stream.standby" && packet.standby)));
+      assert.ok(await page.evaluate(() => !events.includes("relay-closed")));
+      if (kind === "fallback") {
+        await page.evaluate(() => failDirect());
+        await page.locator('[data-mode="ws-relay"][data-state="connected"]').waitFor();
+        assert.ok(await page.evaluate(() => controlPackets.some(packet => packet.type === "stream.standby" && packet.standby === false)));
+        assert.ok(await page.evaluate(() => !events.includes("relay-closed")));
+      } else {
+        await page.waitForFunction(() => events.includes("relay-closed"));
+      }
     } else {
       await page.waitForFunction(() => events.includes("rtc.hangup"));
       assert.ok(await page.locator('[data-mode="ws-relay"][data-state="connected"]').isVisible());

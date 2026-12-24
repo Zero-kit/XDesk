@@ -29,6 +29,11 @@ type Message struct {
 	To              string          `json:"to,omitempty"`
 	SessionID       string          `json:"session_id,omitempty"`
 	DeviceID        string          `json:"device_id,omitempty"`
+	SourceDevice    string          `json:"source_device,omitempty"`
+	Candidate       bool            `json:"candidate,omitempty"`
+	CandidateFor    string          `json:"candidate_for,omitempty"`
+	CandidatePeer   string          `json:"candidate_peer,omitempty"`
+	DirectUpgrade   bool            `json:"direct_upgrade,omitempty"`
 	Online          *bool           `json:"online,omitempty"`
 	AllowRemote     *bool           `json:"allow_remote_control,omitempty"`
 	Resolution      string          `json:"resolution,omitempty"`
@@ -387,6 +392,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	welcome, _ := json.Marshal(Message{
 		Type:            "ws.ready",
 		ProtocolVersion: stream.ProtocolVersion,
+		DirectUpgrade:   true,
 		To:              p.id,
 		DeviceID:        deviceID,
 	})
@@ -542,7 +548,7 @@ func (h *Hub) readLoop(p *peer) {
 					h.BroadcastDeviceUpdate(p.userID, p.deviceID)
 				}
 			}
-		case "rtc.offer", "rtc.answer", "rtc.ice", "rtc.hangup", "relay.request", "quic.offer", "quic.answer", "port_forward.error", "port_forward.accepted", "port_forward.revoked", "port_forward.audit":
+		case "rtc.offer", "rtc.answer", "rtc.ice", "rtc.hangup", "host.disconnect", "relay.request", "quic.offer", "quic.answer", "port_forward.error", "port_forward.accepted", "port_forward.revoked", "port_forward.audit":
 			h.relaySignaling(p, msg)
 		case "ping":
 			pong, _ := json.Marshal(Message{Type: "pong"})
@@ -564,6 +570,25 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 	isConnectReq := sender.role == "controller" && (msg.Type == "rtc.offer" || msg.Type == "relay.request" || msg.Type == "quic.offer")
 	var targetDev store.Device
 	if isConnectReq {
+		msg.SourceDevice = sender.sourceDevice
+		msg.CandidatePeer = ""
+		if msg.Candidate {
+			h.mu.RLock()
+			if room := h.rooms[sender.userID]; room != nil && msg.CandidateFor != "" {
+				for _, controller := range room.controllers {
+					if controller != sender && controller.sessionID == sender.sessionID &&
+						controller.auditSessionID == msg.CandidateFor && controller.auditTargetID == msg.To {
+						msg.CandidatePeer = controller.id
+						break
+					}
+				}
+			}
+			h.mu.RUnlock()
+			if msg.CandidatePeer == "" {
+				h.sendError(sender, msg.SessionID, "target_offline")
+				return
+			}
+		}
 		dev, err := h.store.GetDevice(sender.userID, msg.To)
 		if err != nil {
 			h.sendError(sender, msg.SessionID, "device_not_found")
@@ -593,6 +618,22 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 			h.sendError(sender, msg.SessionID, "target_offline")
 		}
 		return
+	}
+
+	if msg.Type == "host.disconnect" {
+		h.mu.RLock()
+		valid := sender.role == "host" && target.role == "controller" && msg.SessionID != "" &&
+			target.auditSessionID == msg.SessionID && target.auditTargetID == sender.deviceID
+		h.mu.RUnlock()
+		if !valid {
+			return
+		}
+		if msg.Purpose != "transport_cleanup" {
+			if dev, err := h.store.GetDevice(sender.userID, sender.deviceID); err == nil {
+				_ = h.store.AddAuditLog(store.AuditLog{UserID: sender.userID, DeviceID: dev.ID, DeviceName: dev.Name,
+					SourceDevice: target.sourceDevice, RemoteIP: target.remoteIP, Action: "session.host_disconnect", Detail: "被控端主动断开远程连接"})
+			}
+		}
 	}
 
 	if isConnectReq {
@@ -631,15 +672,17 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 			sender.activeTargetID = targetDev.ID
 			sender.activeTargetName = targetDev.Name
 			sender.activeSince = time.Now()
-			_ = h.store.AddAuditLog(store.AuditLog{
-				UserID:       sender.userID,
-				DeviceID:     targetDev.ID,
-				DeviceName:   targetDev.Name,
-				SourceDevice: sender.sourceDevice,
-				Action:       "session.connect",
-				RemoteIP:     sender.remoteIP,
-				Detail:       detailPrefix + " (" + modeDesc + ")",
-			})
+			if !msg.Candidate {
+				_ = h.store.AddAuditLog(store.AuditLog{
+					UserID:       sender.userID,
+					DeviceID:     targetDev.ID,
+					DeviceName:   targetDev.Name,
+					SourceDevice: sender.sourceDevice,
+					Action:       "session.connect",
+					RemoteIP:     sender.remoteIP,
+					Detail:       detailPrefix + " (" + modeDesc + ")",
+				})
+			}
 		}
 		sender.activeMode = modeDesc
 	} else if sender.role == "controller" && msg.Type == "rtc.hangup" &&

@@ -90,6 +90,10 @@ fun StreamHudOverlay(
     displayBusy: Boolean,
     streamQuality: String,
     onQuality: (String) -> Unit,
+    fpsCap: Int,
+    chroma444: Boolean,
+    onFpsCap: (Int) -> Unit,
+    onToggleChroma: () -> Unit,
     onFabPosition: (Boolean, Float) -> Unit,
     onMousePosition: (Float, Float) -> Unit,
     onDisplayCommand: (String, Long, WirelessDisplayMode?) -> Unit,
@@ -138,6 +142,7 @@ fun StreamHudOverlay(
     var confirmRemove by remember { mutableStateOf<Long?>(null) }
     var confirmDisconnect by remember { mutableStateOf(false) }
     var qualityMenuOpen by remember(toolbarVisible) { mutableStateOf(false) }
+    var fpsMenuOpen by remember(toolbarVisible) { mutableStateOf(false) }
     val managed = displayTabs.firstOrNull { it.id == manageId && it.managed }
     val dismiss = {
         when {
@@ -146,6 +151,7 @@ fun StreamHudOverlay(
                 manageId = null
             }
             qualityMenuOpen -> qualityMenuOpen = false
+            fpsMenuOpen -> fpsMenuOpen = false
             else -> onHideToolbar()
         }
     }
@@ -385,6 +391,23 @@ fun StreamHudOverlay(
                             }
                         }
                     }
+                    SettingDivider()
+                    SettingRow(StreamHudIcons.Activity, msgText(R.string.fps_cap), { fpsMenuOpen = !fpsMenuOpen }, value = "$fpsCap FPS")
+                    AnimatedVisibility(fpsMenuOpen) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(30, 60, 120, 144).forEach { fps ->
+                                ShadcnActionButton(
+                                    modifier = Modifier.weight(1f),
+                                    fill = if (fps == fpsCap) colors.surfaceSubtle else Color.Transparent,
+                                    foreground = if (fps == fpsCap) colors.text else colors.muted,
+                                    onClick = { onFpsCap(fps); fpsMenuOpen = false },
+                                ) { HudText("$fps", fontSize = 11.sp, maxLines = 1) }
+                            }
+                        }
+                    }
+                    SettingDivider()
+                    SettingRow(StreamHudIcons.Sparkles, msgText(R.string.stream_chroma_444), onToggleChroma, checked = chroma444)
                     SettingDivider()
                     SettingRow(StreamHudIcons.Activity, msgText(R.string.stats), onToggleMetrics, checked = showMetrics)
                     if (!viewOnly) {

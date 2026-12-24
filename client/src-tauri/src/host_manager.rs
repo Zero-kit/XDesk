@@ -352,9 +352,28 @@ impl HostProcessManager {
             same
         };
         #[cfg(target_os = "windows")]
-        if Self::query_windows_service_status().running {
-            Self::stop_locked(&mut child)?;
-            return Ok(true);
+        {
+            let service = Self::query_windows_service_status();
+            if service.installed {
+                if let Some(bin) = Self::resolve_binary(resource_dir.clone()) {
+                    let out = Command::new(bin)
+                        .arg("-service-refresh-port-forward")
+                        .arg("-id")
+                        .arg(device_id)
+                        .arg("-port-forward-settings")
+                        .arg(crate::config::config_path())
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output()
+                        .map_err(|err| err.to_string())?;
+                    if !out.status.success() {
+                        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+                    }
+                }
+                if Self::query_windows_service_status().running {
+                    Self::stop_locked(&mut child)?;
+                    return Ok(true);
+                }
+            }
         }
         if unchanged {
             if let Some(current) = child.as_mut() {

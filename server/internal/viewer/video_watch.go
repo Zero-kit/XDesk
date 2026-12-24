@@ -81,9 +81,18 @@ func (w *videoWatch) next(now time.Time) int {
 func (s *Session) VideoPresented() { s.presented() }
 
 func (s *Session) presented() {
+	if active := s.routed(); active != s {
+		active.presented()
+		return
+	}
 	a := s.attempt.Load()
-	if s.live(a) && s.gotFirstFrame.Load() && a.watch.show(time.Now()) && s.cb.OnStatus != nil {
-		s.cb.OnStatus("")
+	if s.live(a) && s.gotFirstFrame.Load() && a.watch.show(time.Now()) {
+		if s.cb.OnStatus != nil {
+			s.cb.OnStatus("")
+		}
+		if s.cb.OnVideoPresented != nil {
+			s.cb.OnVideoPresented()
+		}
 	}
 }
 func (s *Session) watchVideo(now time.Time) {

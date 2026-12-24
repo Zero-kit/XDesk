@@ -62,11 +62,11 @@ def verify_preview(preview, tag, repo):
 
     previous = json.loads(read_preview(RELEASE_CONFIG))
     current = json.loads(Path(RELEASE_CONFIG).read_text(encoding="utf-8"))
-    version_fields = {"version", "androidVersionCode"}
+    version_fields = {"version", "androidVersionCode", "important", "importantReason"}
     if (previous["version"] != preview[1:] or current["androidVersionCode"] <= previous["androidVersionCode"]
             or {k: v for k, v in current.items() if k not in version_fields}
             != {k: v for k, v in previous.items() if k not in version_fields}):
-        raise ValueError("Only version and increasing Android build code may change on promotion")
+        raise ValueError("Only version, increasing Android build code and update importance may change on promotion")
 
     expected = generated_from(commit, current)
     for path in filter(None, changed_files(commit, "HEAD")):

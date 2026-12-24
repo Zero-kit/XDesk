@@ -19,7 +19,7 @@
   - 预览版和正式版通过发布流水线公开后，由 `release.yml` 显式调用清单部署。旧草稿手动公开时仍由 `release: published` 事件触发。失败可用 `workflow_dispatch` 单独重试。
   - 正式版以 `Verified-From` 绑定已验收的预览标签。发布流水线会在公开之前核对 APK 摘要、构建标记与预期构建号，高风险版本须先通过 `release-approval` 审批。详细规则见[发布流水线契约](engineering-standards.md#4-运维升级与构建产物红线)。
   - 全局串行锁 `update-manifests-pages`（`cancel-in-progress: false`），每次全量重生成两份清单，防旧发布覆盖新清单。
-- **清单内容（`schema: 1`）**：仅收录已公开且通过全端资产完整性检查的版本。稳定清单仅含正式版；预览清单含正式版与预览版。每条记录包含 `tag_name`、`prerelease`、`published_at`、`html_url`、`android_version_code` 与已上传资产（名称、官方下载 URL、大小、`updated_at`、SHA-256 摘要）。
+- **清单内容（`schema: 1`）**：仅收录已公开且通过全端资产完整性检查的版本。稳定清单仅含正式版，预览清单含正式版与预览版。每条记录包含 `tag_name`、`prerelease`、`published_at`、`html_url`、`android_version_code` 与已上传资产（名称、官方下载 URL、大小、`updated_at`、SHA-256 摘要）。重要更新额外附带 `important: true` 和可选的 `important_reason`，普通更新默认省略这两个字段。
 - **客户端读取与缓存**：
   - 桌面、Web、Android 在**登录前后**统一读取静态清单地址，不再直接调用 GitHub REST API。
   - 客户端本地缓存最近一次成功读取的清单及时间戳；网络异常时展示「检查失败 + 上次缓存时间」，仍可查看历史版本信息；新建任务和安装前校验都必须使用当次联网取得并通过校验的清单，安装包仍从官方 GitHub Release 下载并走现有校验。
@@ -63,6 +63,8 @@
 
 ## 4. 持久化安装任务与离线边界
 
+设备上线时会读取绑定设备的最新任务，在线设备也会响应策略广播。设备更新管理显示任务状态，并允许取消待同步、下载和校验中的任务。桌面按设备报告的安装包类型选择产物。Linux 系统包仍由系统安装器确认，Android 待确认时保留 PackageInstaller 会话，更新结果以目标版本和构建号启动后回报为准。
+
 ### 4.1 任务表 `device_update_tasks`
 
 字段：`id`（唯一任务 ID）、`user_id`、`device_id`、`policy_rev`、`channel`、`target_version`、`target_build_code`、`asset_name`、`asset_url`、`asset_sha256`、`status`、`error_message`、`created_at`、`updated_at`、`installing_started_at`。
@@ -87,6 +89,10 @@
 ---
 
 ## 5. UI 入口与状态文案（shadcn 风格，不增一级导航）
+
+桌面客户端每小时静默检查所在渠道。窗口回到前台时，距上次检查满一小时会补查。同一时间只发起一次检查；发现新版后通过侧栏提示，用户点击后进入更新弹窗。
+
+发布配置可设置 `important: true` 并填写可选的 `importantReason`。发布脚本从对应标签生成标记，Pages 将其写入该版本的更新清单。桌面客户端仅在主窗口位于前台、没有其他弹窗和远程串流时主动提示重要更新，每个版本只提示一次。选择「稍后再说」后仍可从侧栏打开更新弹窗。未设置标记的版本沿用静默提示。
 
 1. **「账号 → 更新渠道」**（账号默认渠道）：
    - 保留 2 项 `SegmentedControl`（`稳定版 | 预览版`），副标题说明「决定账号下所有设为「跟随账号」的设备默认渠道」。

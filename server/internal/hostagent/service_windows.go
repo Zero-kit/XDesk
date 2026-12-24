@@ -339,6 +339,13 @@ func setServiceCommand(s *mgr.Service, cmd string) error {
 	return windows.ChangeServiceConfig(s.Handle, windows.SERVICE_NO_CHANGE, windows.SERVICE_NO_CHANGE, windows.SERVICE_NO_CHANGE, ptr, nil, nil, nil, nil, nil, nil)
 }
 
+func startWindowsService(s *mgr.Service) error {
+	if err := s.Start(); err != nil {
+		return err
+	}
+	return waitServiceState(s, svc.Running)
+}
+
 func InstallWindowsService(exePath string, workerArgs []string) error {
 	m, err := mgr.Connect()
 	if err != nil {
@@ -346,12 +353,6 @@ func InstallWindowsService(exePath string, workerArgs []string) error {
 	}
 	defer m.Disconnect()
 	args := append([]string{"-service-run"}, workerArgs...)
-	start := func(s *mgr.Service) error {
-		if err := s.Start(); err != nil {
-			return err
-		}
-		return waitServiceState(s, svc.Running)
-	}
 	existing, err := m.OpenService(WindowsServiceName)
 	if err == windows.ERROR_SERVICE_DOES_NOT_EXIST {
 		s, err := m.CreateService(WindowsServiceName, exePath, mgr.Config{DisplayName: "XDesk Remote Desktop Host", Description: hostText("XDesk 远程桌面后台服务（支持 UAC 安全桌面与锁屏交互）", "XDesk remote desktop service (UAC and lock screen support)"), StartType: mgr.StartAutomatic}, args...)
@@ -359,7 +360,7 @@ func InstallWindowsService(exePath string, workerArgs []string) error {
 			return err
 		}
 		defer s.Close()
-		return start(s)
+		return startWindowsService(s)
 	}
 	if err != nil {
 		return err
@@ -369,6 +370,46 @@ func InstallWindowsService(exePath string, workerArgs []string) error {
 	if err != nil {
 		return err
 	}
+	cmd := windows.ComposeCommandLine(append([]string{exePath}, args...))
+	return applyWindowsServiceCommand(existing, old.BinaryPathName, cmd)
+}
+
+// Migrate the service registration left by an older desktop installer without
+// rebuilding its authentication or settings arguments from the current session.
+func RefreshWindowsServicePortForward(exePath, deviceID, settingsPath string) error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(WindowsServiceName)
+	if err == windows.ERROR_SERVICE_DOES_NOT_EXIST {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	cfg, err := s.Config()
+	if err != nil {
+		return err
+	}
+	args, err := windows.DecomposeCommandLine(cfg.BinaryPathName)
+	if err != nil {
+		return err
+	}
+	if len(args) < 2 || args[1] != "-service-run" || !strings.EqualFold(filepath.Clean(args[0]), filepath.Clean(exePath)) {
+		return nil
+	}
+	workerArgs := portForwardServiceArgs(args[2:], deviceID, settingsPath)
+	if workerArgs == nil {
+		return nil
+	}
+	command := windows.ComposeCommandLine(append(args[:2], workerArgs...))
+	return applyWindowsServiceCommand(s, cfg.BinaryPathName, command)
+}
+
+func applyWindowsServiceCommand(existing *mgr.Service, oldCommand, cmd string) error {
 	st, err := existing.Query()
 	if err != nil {
 		return err
@@ -384,15 +425,14 @@ func InstallWindowsService(exePath string, workerArgs []string) error {
 	} else if st.State != svc.Stopped {
 		return fmt.Errorf("%s", hostText("服务正在切换状态，请稍后重试", "Service state changing. Try again shortly"))
 	}
-	cmd := windows.ComposeCommandLine(append([]string{exePath}, args...))
 	if err = setServiceCommand(existing, cmd); err == nil {
-		err = start(existing)
+		err = startWindowsService(existing)
 	}
 	if err == nil {
 		return nil
 	}
 	// Restore the exact SCM command line, including previously active permissions.
-	if restore := setServiceCommand(existing, old.BinaryPathName); restore != nil {
+	if restore := setServiceCommand(existing, oldCommand); restore != nil {
 		return fmt.Errorf(hostText("应用失败，恢复原配置失败: %w", "Apply and rollback failed: %w"), restore)
 	}
 	if running {
@@ -402,7 +442,7 @@ func InstallWindowsService(exePath string, workerArgs []string) error {
 				return fmt.Errorf(hostText("已恢复配置，请手动重启服务: %w", "Configuration restored. Restart the service manually: %w"), e)
 			}
 		}
-		if e := start(existing); e != nil {
+		if e := startWindowsService(existing); e != nil {
 			return fmt.Errorf(hostText("已恢复配置，启动原服务失败: %w", "Configuration restored but service failed to start: %w"), e)
 		}
 	}

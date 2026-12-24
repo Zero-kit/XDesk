@@ -88,6 +88,9 @@ func (c *viewerClipImageAssembler) addChunk(id string, index int, b64 string) ([
 
 // SendClipboardImage sends a PNG image (<= 4 MiB) to the remote host clipboard.
 func (s *Session) SendClipboardImage(pngBytes []byte) bool {
+	if active := s.routed(); active != s {
+		return active.SendClipboardImage(pngBytes)
+	}
 	if !s.cfg.ClipboardEnabled || len(pngBytes) == 0 || len(pngBytes) > viewerClipImgMaxBytes {
 		return false
 	}

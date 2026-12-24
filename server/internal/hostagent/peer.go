@@ -10,6 +10,9 @@ import (
 // with the same SessionID gets a distinct slot for its transport callbacks.
 type peerSlot struct {
 	id, session, kind string
+	source            string
+	previousID        string
+	previousSession   string
 	ctx               context.Context
 	cancel            context.CancelFunc
 	// All fields below are protected by Agent.peersMu.
@@ -20,7 +23,10 @@ type peerSlot struct {
 
 func (a *Agent) reservePeer(parent context.Context, env signalingEnvelope) *peerSlot {
 	ctx, cancel := context.WithCancel(parent)
-	slot := &peerSlot{id: env.From, session: env.SessionID, kind: env.Type, ctx: ctx, cancel: cancel}
+	slot := &peerSlot{id: env.From, session: env.SessionID, kind: env.Type, source: env.SourceDevice, ctx: ctx, cancel: cancel}
+	if env.Candidate {
+		slot.previousID, slot.previousSession = env.CandidatePeer, env.CandidateFor
+	}
 	a.peersMu.Lock()
 	old := a.peers[slot.id]
 	a.peers[slot.id] = slot
@@ -54,6 +60,24 @@ func (a *Agent) connectPeer(slot *peerSlot, env signalingEnvelope) {
 }
 
 func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
+	a.peersMu.Lock()
+	var original *peerSession
+	if previous := a.peers[slot.previousID]; previous != nil && previous.session == slot.previousSession {
+		original = previous.peer
+	}
+	a.peersMu.Unlock()
+	if original != nil {
+		// Start the candidate with the same capture profile so it can join the
+		// existing native encoder pool on supported Windows configurations.
+		original.capLock.Lock()
+		ps.targetQuality = original.targetQuality
+		ps.targetFPS = original.targetFPS
+		ps.targetBitrateKbps = original.targetBitrateKbps
+		ps.remoteCursor = original.remoteCursor
+		ps.chroma444 = original.chroma444
+		ps.activeDisplayID = original.activeDisplayID
+		original.capLock.Unlock()
+	}
 	a.peersMu.Lock()
 	ok := a.peers[slot.id] == slot && slot.ctx.Err() == nil && slot.peer == nil
 	if ok {

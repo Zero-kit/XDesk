@@ -20,7 +20,7 @@ func markAudioError(track SampleWriter, failed bool) {
 type sessionAudioWriter struct{ ps *peerSession }
 
 func (w sessionAudioWriter) WriteSample(s media.Sample) error {
-	if w.ps.audioMuted.Load() || w.ps.audioTrack == nil {
+	if w.ps.standby.Load() || w.ps.audioMuted.Load() || w.ps.audioTrack == nil {
 		return nil
 	}
 	w.ps.audioFailed.Store(false)
@@ -97,6 +97,7 @@ func (f relayFrame) sent(ps *peerSession) {
 
 type wsSampleWriter struct {
 	keys         *atomic.Uint64
+	standby      *atomic.Bool
 	refresh      func()
 	ctx          context.Context
 	ch           chan relayFrame
@@ -133,7 +134,7 @@ func (w *wsSampleWriter) SetActiveCodecName(codec string) {
 
 func (w *wsSampleWriter) WriteSample(s media.Sample) error { return w.writeTracked(s, nil) }
 func (w *wsSampleWriter) writeTracked(s media.Sample, first *atomic.Bool) error {
-	if len(s.Data) == 0 || w.ctx.Err() != nil {
+	if len(s.Data) == 0 || w.ctx.Err() != nil || w.standby != nil && w.standby.Load() {
 		return nil
 	}
 	var pkt []byte

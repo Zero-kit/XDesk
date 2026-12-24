@@ -1,8 +1,9 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { useContext, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { UpdatePolicyContext } from "../../hooks/useUpdatePolicies";
 import { tr } from "../../i18n/index.ts";
-import { saveDeviceUpdatePolicy, type DeviceUpdatePolicy } from "../../lib/api";
+import { serverMessage } from "../../i18n/errors.ts";
+import { cancelDeviceUpdateTask, createDeviceUpdateTask, fetchDeviceUpdateTask, saveDeviceUpdatePolicy, type DeviceUpdatePolicy, type DeviceUpdateTask } from "../../lib/api";
 import { Button, SegmentedControl, Switch } from "../ui";
 
 export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableReason, onClose }: {
@@ -17,6 +18,23 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
   const [locked, setLocked] = useState(policy?.update_channel_locked ?? false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [task, setTask] = useState<DeviceUpdateTask | null>(null);
+  const [taskBusy, setTaskBusy] = useState(false);
+  const deviceId = policy?.device_id;
+  useEffect(() => {
+    if (!deviceId) return;
+    let disposed = false;
+    let timeout = 0;
+    const poll = async () => {
+      try {
+        const current = await fetchDeviceUpdateTask(deviceId);
+        if (!disposed) setTask(current);
+      } catch { /* Older self-hosted servers do not expose tasks. */ }
+      if (!disposed) timeout = window.setTimeout(poll, 3000);
+    };
+    void poll();
+    return () => { disposed = true; window.clearTimeout(timeout); };
+  }, [deviceId]);
   const status = !policy || policy.reported_update_channel_rev === null ? "updatePolicyUnreported"
     : policy.reported_update_channel_rev < policy.update_channel_rev ? "updatePolicyPending"
     : policy.reported_update_channel === policy.effective_update_channel ? "updatePolicyApplied" : "updatePolicyModified";
@@ -91,6 +109,32 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
                 {tr("lockUpdateChannel")}
                 <Switch checked={locked} onChange={next => { if (!saving) setLocked(next); }} label={tr("lockUpdateChannel")} />
               </label>}
+              <div className="space-y-2 border-t border-light-border pt-3 text-xs dark:border-dark-border">
+                {task && <p aria-live="polite" className="font-mono text-light-muted-text dark:text-dark-muted-text">v{task.target_version} · {tr(`updateTask_${task.status}`)}</p>}
+                {task?.error_message && <p className="text-error-text dark:text-hud-danger">{task.error_message}</p>}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button variant="secondary" size="sm" disabled={taskBusy || saving || changed
+                    || Boolean(task && ["downloading", "verifying", "awaiting_confirmation", "installing", "timed_out"].includes(task.status))}
+                    onClick={async () => {
+                      setTaskBusy(true);
+                      setError("");
+                      try { setTask(await createDeviceUpdateTask(policy.device_id)); }
+                      catch (err) { setError(err instanceof Error ? serverMessage(err.message) : tr("requestFailed")); }
+                      finally { setTaskBusy(false); }
+                    }}>{tr("updateTaskInstall")}</Button>
+                  {task && ["pending", "downloading", "verifying"].includes(task.status) && (
+                    <Button variant="ghost" size="sm" disabled={taskBusy} onClick={async () => {
+                      setTaskBusy(true);
+                      setError("");
+                      try {
+                        await cancelDeviceUpdateTask(policy.device_id, task.id);
+                        setTask(await fetchDeviceUpdateTask(policy.device_id));
+                      } catch (err) { setError(err instanceof Error ? serverMessage(err.message) : tr("requestFailed")); }
+                      finally { setTaskBusy(false); }
+                    }}>{tr("updateTaskCancel")}</Button>
+                  )}
+                </div>
+              </div>
               {error && <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{error}</p>}
               <div className="flex justify-end gap-2">
                 <Button variant="secondary" onClick={onClose} disabled={saving}>{tr("cancel")}</Button>

@@ -39,6 +39,8 @@ import com.xdesk.core.mobilecore.Session
 import com.xdesk.mobile.data.PrefsStore
 import com.xdesk.mobile.data.StreamPrefs
 import com.xdesk.mobile.messageLocale
+import com.xdesk.mobile.ui.TouchGuideDialog
+import com.xdesk.mobile.ui.guidePreferences
 import com.xdesk.mobile.ui.theme.XDeskTheme
 import kotlin.math.roundToInt
 
@@ -104,7 +106,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         hideSystemBars()
 
         prefsStore = PrefsStore(this)
-        val prefs = prefsStore.loadStreamPrefs()
+        val prefs = prefsStore.loadStreamPrefs(intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty())
         hudPrefs = prefs
         touchMode = prefs.touchMode
         viewOnly = intent.getBooleanExtra(EXTRA_VIEW_ONLY, false)
@@ -187,6 +189,14 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val composeHud = ComposeView(this).apply {
             setContent {
                 XDeskTheme(themeMode = "dark") {
+                    val guidePrefs = remember { guidePreferences(this@StreamActivity) }
+                    var showTouchGuide by remember { mutableStateOf(!guidePrefs.getBoolean("stream_hint_seen", false)) }
+                    if (showTouchGuide && statusText.isEmpty() && !viewOnly) {
+                        TouchGuideDialog {
+                            guidePrefs.edit().putBoolean("stream_hint_seen", true).apply()
+                            showTouchGuide = false
+                        }
+                    }
                     StreamHudOverlay(
                         deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME).orEmpty(),
                         deviceOs = deviceOs,
@@ -202,6 +212,16 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                             streamQuality = quality
                             savePrefs { copy(quality = quality) }
                             session?.sendStreamPrefs(quality, hudPrefs.fpsCap.toLong())
+                        },
+                        fpsCap = hudPrefs.fpsCap,
+                        chroma444 = hudPrefs.chroma444,
+                        onFpsCap = { fps ->
+                            savePrefs { copy(fpsCap = fps) }
+                            session?.sendStreamPrefs(hudPrefs.quality, fps.toLong())
+                        },
+                        onToggleChroma = {
+                            savePrefs { copy(chroma444 = !chroma444) }
+                            session?.setChroma444(hudPrefs.chroma444)
                         },
                         onFabPosition = { right, ratio -> savePrefs { copy(fabOnRight = right, fabYRatio = ratio) } },
                         onMousePosition = { x, y -> savePrefs { copy(mouseXRatio = x, mouseYRatio = y) } },
@@ -281,8 +301,16 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private fun savePrefs(update: StreamPrefs.() -> StreamPrefs) {
-        hudPrefs = prefsStore.loadStreamPrefs().update()
-        prefsStore.saveStreamPrefs(hudPrefs)
+        val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty()
+        if (deviceId.isEmpty()) return
+        val previous = prefsStore.loadStreamPrefs(deviceId)
+        hudPrefs = previous.update()
+        prefsStore.saveDeviceStreamPrefs(deviceId, previous, hudPrefs)
+        val defaults = prefsStore.loadStreamPrefs()
+        prefsStore.saveStreamPrefs(hudPrefs.copy(
+            quality = defaults.quality, fpsCap = defaults.fpsCap,
+            chroma444 = defaults.chroma444, touchMode = defaults.touchMode,
+        ))
     }
 
     private fun applyOrientation(landscape: Boolean) {
@@ -405,7 +433,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty()
         val deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME).orEmpty()
         StreamKeepAliveService.start(this, deviceName)
-        val prefs = prefsStore.loadStreamPrefs()
+        val prefs = prefsStore.loadStreamPrefs(deviceId)
 
         val cfg = Config().apply {
             setServerURL(serverUrl)
@@ -414,6 +442,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             setDeviceName(deviceName)
             setQuality(prefs.quality)
             setFPSCap(prefs.fpsCap.toLong())
+            setChroma444(prefs.chroma444)
             setCodec(HardwareVideoDecoder.resolveBestCodec(prefs.codec))
             setTransportMode(prefs.transportMode)
             setAudioEnabled(prefs.audioEnabled)

@@ -99,7 +99,7 @@ func xdeskViewerOnPrefs(quality *C.char, fps C.int) {
 	s := uiSession
 	uiMu.RUnlock()
 	if s != nil {
-		s.SendStreamPrefs(C.GoString(quality), int(fps))
+		s.changeNativeStreamPrefs(C.GoString(quality), int(fps))
 	}
 }
 
@@ -300,6 +300,8 @@ func EnqueueNativeFrame(annexB []byte, isHEVC bool) {
 	C.xdesk_viewer_enqueue_frame((*C.uint8_t)(unsafe.Pointer(&annexB[0])), C.int(len(annexB)), flag)
 }
 
+func ShowNativeStreamHint() { C.xdesk_viewer_show_stream_hint() }
+
 func SetNativeStatus(statusText, statsText string) {
 	var cStatus, cStats *C.char
 	if statusText != "\x00" {
@@ -455,7 +457,18 @@ func xdeskViewerOnChroma444(on C.int) {
 	s := uiSession
 	uiMu.RUnlock()
 	if s != nil {
-		s.SetChroma444(on != 0)
+		s.changeNativeChroma444(on != 0)
+	}
+}
+
+//export xdeskViewerOnMouseMode
+func xdeskViewerOnMouseMode(mode C.int) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	modes := [...]string{"auto", "relative", "absolute"}
+	if s != nil && mode >= 0 && int(mode) < len(modes) {
+		s.saveNativePreferences(map[string]any{"smartMouseMode": modes[mode]})
 	}
 }
 

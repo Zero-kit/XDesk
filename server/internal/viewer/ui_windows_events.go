@@ -13,17 +13,17 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 	}
 	switch id {
 	case cmdQualEco:
-		s.SendStreamPrefs("eco", 0)
+		s.changeNativeStreamPrefs("eco", 0)
 	case cmdQualBalanced:
-		s.SendStreamPrefs("balanced", 0)
+		s.changeNativeStreamPrefs("balanced", 0)
 	case cmdQualOriginal:
-		s.SendStreamPrefs("original", 0)
+		s.changeNativeStreamPrefs("original", 0)
 	case cmdFPS60:
-		s.SendStreamPrefs("", 60)
+		s.changeNativeStreamPrefs("", 60)
 	case cmdFPS120:
-		s.SendStreamPrefs("", 120)
+		s.changeNativeStreamPrefs("", 120)
 	case cmdFPS144:
-		s.SendStreamPrefs("", 144)
+		s.changeNativeStreamPrefs("", 144)
 	case cmdTransAuto:
 		winUI.mu.Lock()
 		winUI.transport = "auto"
@@ -61,7 +61,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		winUI.mu.Lock()
 		locked := winUI.cursorLocked
 		winUI.mu.Unlock()
-		applyWinCursorLock(hwnd, !locked)
+		changeWinMouseMode(hwnd, s, !locked)
 	case cmdFullscreen:
 		toggleWinFullscreen(hwnd)
 	case cmdCAD:
@@ -113,7 +113,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		next := !winUI.chroma444
 		winUI.chroma444 = next
 		winUI.mu.Unlock()
-		s.SetChroma444(next)
+		s.changeNativeChroma444(next)
 	case cmdCaptureSysKeys:
 		winUI.mu.Lock()
 		winUI.captureSysKeys = !winUI.captureSysKeys
@@ -386,6 +386,9 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	case wmAppRefreshCursor:
 		refreshWinVideoCursor()
 		return 0
+	case wmAppStreamHint:
+		showWinStreamHint(hwnd)
+		return 0
 
 	case wmCommand:
 		handleWinCommand(hwnd, wParam&0xffff)
@@ -466,11 +469,14 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		return 1
 	case wmSize:
 		layoutWinChildren(hwnd)
+		positionWinStreamHint()
 		if s != nil {
 			s.hidden.Store(wParam == 1) // SIZE_MINIMIZED = 1
 			go s.sendVisibility()
 		}
 		return 0
+	case 0x0003: // WM_MOVE
+		positionWinStreamHint()
 	case wmSetCursor:
 		if (lParam & 0xffff) == 1 { // HTCLIENT (toolbar area)
 			curID := uintptr(32512) // IDC_ARROW
@@ -654,7 +660,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 				return 0
 			}
 			if vk == 0x4C && keyDown(0x11) && keyDown(0x12) { // Ctrl+Alt+L
-				applyWinCursorLock(hwnd, !locked)
+				changeWinMouseMode(hwnd, s, !locked)
 				return 0
 			}
 			if vk == 0x49 && keyDown(0x11) && keyDown(0x10) { // Ctrl+Shift+I

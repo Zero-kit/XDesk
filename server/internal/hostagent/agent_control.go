@@ -16,7 +16,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	}
 	// Binary upload chunk frame: [0x01][idLen:1][id:idLen][index:4 BE][rawBytes...]
 	if len(raw) > 6 && raw[0] == 0x01 {
-		if !a.permits(ps, "file.chunk") {
+		if ps.standby.Load() || ps.probing.Load() || !a.permits(ps, "file.chunk") {
 			return
 		}
 		idLen := int(raw[1])
@@ -40,6 +40,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		Width        int     `json:"width"`
 		Height       int     `json:"height"`
 		Hidden       *bool   `json:"hidden"`
+		Standby      *bool   `json:"standby"`
 		Type         string  `json:"type"`
 		VK           uint16  `json:"vk"`
 		Down         bool    `json:"down"`
@@ -84,6 +85,32 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		Y            float64 `json:"y"`
 	}
 	if err := json.Unmarshal(raw, &pkt); err != nil {
+		return
+	}
+	if pkt.Type == "stream.standby" && ps.relayWS != nil && !ps.headless && pkt.Standby != nil {
+		old := ps.standby.Swap(*pkt.Standby)
+		if !old && *pkt.Standby {
+			ps.stopFileClipboard()
+		}
+		if old && !*pkt.Standby {
+			ps.requestKeyframe()
+		}
+		return
+	}
+	if ps.standby.Load() && pkt.Type != "relay.ping" {
+		return
+	}
+	if ps.probing.Load() {
+		switch pkt.Type {
+		case "stream.promote":
+			ps.probing.Store(false)
+			return
+		case "audio.prefs", "relay.ping", "keyframe.req":
+		default:
+			return
+		}
+	}
+	if a.handleFileClipboard(ps, pkt.Type, raw) {
 		return
 	}
 	if !a.permits(ps, pkt.Type) {
@@ -269,6 +296,8 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		})
 	case "display.select":
 		a.selectDisplay(ps, pkt.DisplayID)
+	case "display.list":
+		a.sendDisplayList(ps)
 	case "capture.restart", "stream.visibility":
 		ps.capLock.Lock()
 		if pkt.Type == "capture.restart" {

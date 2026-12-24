@@ -29,6 +29,8 @@ func (a *Agent) permits(ps *peerSession, kind string) bool {
 		return ps.headless && ps.toolMode == "terminal" && a.toolDenied("terminal") == ""
 	case "file.probe", "file.start", "file.cancel", "file.chunk", "fs.list", "fs.get", "fs.get.cancel", "fs.get.rate", "fs.mkdir", "fs.delete", "fs.rename":
 		return !a.cfg.DisableFiles && (!ps.headless || ps.toolMode == "files")
+	case "clipboard.files.offer", "clipboard.files.request":
+		return !a.cfg.DisableFiles && !ps.headless
 	case "workspace.list", "app.start":
 		return ps.headless && ps.toolMode == "workspace"
 	case "tool.active":

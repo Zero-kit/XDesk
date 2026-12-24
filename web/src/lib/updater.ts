@@ -20,6 +20,11 @@ export interface UpdateCheckResult {
   downloadUrl: string;
   releaseUrl: string;
   publishedAt: string;
+  size?: number;
+  notes?: string;
+  important?: boolean;
+  importantReason?: string;
+  manualInstall?: boolean;
 }
 
 interface GitHubReleaseAsset {
@@ -27,6 +32,7 @@ interface GitHubReleaseAsset {
   browser_download_url?: string;
   download_url?: string;
   updated_at?: string;
+  size?: number;
   build_id?: string;
   state?: string;
 }
@@ -37,6 +43,10 @@ interface GitHubReleaseResponse {
   html_url?: string;
   release_url?: string;
   published_at?: string;
+  notes?: string;
+  important?: boolean;
+  important_reason?: string;
+  installer_suffix?: string;
   assets?: GitHubReleaseAsset[];
 }
 
@@ -46,6 +56,7 @@ function normalizeVersion(v: string): string {
 
 function pickPlatformAsset(
   assets: GitHubReleaseAsset[],
+  suffix?: string,
 ): GitHubReleaseAsset | undefined {
   const os = localPlatform();
   if (os === "windows") {
@@ -62,6 +73,7 @@ function pickPlatformAsset(
   if (os === "macos") {
     return assets.find((a) => /\.dmg$/i.test(a.name));
   }
+  if (suffix) return assets.find(asset => asset.name.toLowerCase().endsWith(suffix.toLowerCase()));
   return (
     assets.find((a) => /\.AppImage$/i.test(a.name)) ||
     assets.find((a) => /\.deb$/i.test(a.name))
@@ -152,7 +164,7 @@ export async function checkForUpdates(currentVersionOverride?: string, channelOv
   const assets = Array.isArray(rel.assets)
     ? rel.assets.filter((asset) => asset.state === undefined || asset.state === "uploaded")
     : [];
-  const matched = pickPlatformAsset(assets);
+  const matched = pickPlatformAsset(assets, rel.installer_suffix);
   const downloadUrl =
     matched?.download_url || matched?.browser_download_url || "";
   const publishedAt = matched?.updated_at || rel.published_at || "";
@@ -173,6 +185,11 @@ export async function checkForUpdates(currentVersionOverride?: string, channelOv
     downloadUrl,
     releaseUrl,
     publishedAt,
+    size: matched?.size,
+    notes: rel.notes,
+    important: rel.important === true,
+    importantReason: typeof rel.important_reason === "string" ? rel.important_reason : undefined,
+    manualInstall: platform === "linux" && rel.installer_suffix !== ".AppImage",
   };
 }
 

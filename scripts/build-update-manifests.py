@@ -31,10 +31,31 @@ def build_manifests(pages, repo):
                 continue
             keys = ("name", "browser_download_url", "state", "updated_at", "size", "digest")
             assets = [{key: asset[key] for key in keys if key in asset} for asset in uploaded]
+            body = release.get("body") or ""
+            metadata = {}
+            for line in body.partition("\n### 更新内容\n")[0].splitlines():
+                if line.startswith("<!-- xdesk-update: ") and line.endswith(" -->"):
+                    try:
+                        metadata = json.loads(line.removeprefix("<!-- xdesk-update: ").removesuffix(" -->"))
+                    except ValueError:
+                        pass
+                    break
+            if "\n### 更新内容\n" in body:
+                body = body.split("\n### 更新内容\n", 1)[1]
+            notes = body.partition("\n### 快速部署服务端")[0].partition("\n<details>")[0]
+            notes = notes.partition("\n**完整变更对比**")[0].strip()
+            notes = "\n".join(line for line in notes.splitlines()
+                              if not (line.startswith("<!-- xdesk-update: ") and line.endswith(" -->"))).strip()
             published[tag] = {
                 "tag_name": tag, "prerelease": release["prerelease"], "html_url": release["html_url"],
                 "published_at": release["published_at"], "assets": assets, "android_version_code": build_code,
+                "notes": notes[:800],
             }
+            if isinstance(metadata, dict) and metadata.get("important") is True:
+                published[tag]["important"] = True
+                reason = metadata.get("important_reason")
+                if isinstance(reason, str) and reason.strip():
+                    published[tag]["important_reason"] = reason.strip()[:240]
     preview = sorted(published.values(), key=lambda release: semver(release["tag_name"]), reverse=True)
     stable = [release for release in preview if not release["prerelease"]]
     if not stable:

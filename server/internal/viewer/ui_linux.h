@@ -10,6 +10,9 @@ extern "C" {
 void xdesk_linux_set_icon(const uint8_t *rgba, int w, int h);
 void xdesk_linux_set_initial_window(int x, int y, int w, int h, int has_pos, int maximized);
 void xdesk_linux_set_metrics_rgba(const uint8_t *rgba, int w, int h);
+#define XD_HINT_W 392
+#define XD_HINT_H 36
+void xdesk_linux_set_stream_hint(const uint8_t *rgba);
 #define XD_VIEW_W 34
 #define XD_VIEW_H 26
 
@@ -42,6 +45,8 @@ extern void xdeskLinuxOnKey(int vk, int down);
 extern void xdeskLinuxOnGamepad(int index, uint16_t buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_t ly, int16_t rx, int16_t ry);
 extern int  xdeskLinuxOnClipboard(char *text);
 extern void xdeskLinuxOnPrefs(char *quality, int fps);
+extern void xdeskLinuxOnMouseMode(int relative);
+extern void xdeskLinuxToggleChroma(void);
 extern void xdeskLinuxOnTransportMode(char *mode);
 extern void xdeskLinuxOpenTool(int index);
 extern void xdeskLinuxNextDisplay(void);

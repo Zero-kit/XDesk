@@ -1,5 +1,6 @@
 import { UpdatePolicyContext, useUpdatePolicies } from "./hooks/useUpdatePolicies";
-import { updateDevicePreference } from "./lib/devicePreferences";
+import { useRemoteDesktopUpdate } from "./hooks/useRemoteDesktopUpdate";
+import { preferencesForDevice, updateDevicePreference } from "./lib/devicePreferences";
 import { openToolWindow, toolWindowTarget as readToolTarget, type HeadlessMode } from "./lib/toolWindow";
 import { tr, locale, subscribeLanguage, languageSnapshot } from "./i18n/index.ts";
 import { lazy, Suspense, useSyncExternalStore, useEffect, useRef, useState } from "react";
@@ -23,9 +24,11 @@ import {
   User,
 } from "./lib/api";
 import { shouldSwapCmdCtrl } from "./lib/deviceOs";
-import { getDesktopInfo, isApplePlatform, getClientMode, getServerBaseUrl, invokeTauri } from "./lib/platform";
+import { getDesktopInfo, isApplePlatform, getClientMode, getServerBaseUrl, invokeTauri, localPlatform } from "./lib/platform";
+import type { MacPermissions } from "./components/host/MacPermissionsCard";
 import {
   ControllerPreferences,
+  type DeviceStreamPreferences,
   loadControllerPrefs,
   loadLocalHostFallback,
   LocalHostConfig,
@@ -40,6 +43,7 @@ import { AuditLogsPage } from "./pages/AuditLogsPage";
 import { DevicesPage } from "./pages/DevicesPage";
 import { openDisplayWindow, streamDeviceId as readStreamDeviceId } from "./lib/displayWindows";
 import { LocalHostPage } from "./pages/LocalHostPage";
+import { OnboardingPage, completeOnboarding, needsOnboarding } from "./pages/OnboardingPage";
 import { LoginPage } from "./pages/LoginPage";
 import { StreamInputPage } from "./pages/StreamInputPage";
 
@@ -90,6 +94,12 @@ export function App() {
       : invokeTauri("stop_port_forward"));
   }, [mode, isSubWindow, authReady, user?.id]);
   const [activeTab, setActiveTab] = useState<NavTab>("devices");
+  const [initialGuide, setInitialGuide] = useState(false);
+  useEffect(() => {
+    if (mode !== "desktop" || isSubWindow || !authReady || !user || !needsOnboarding()) return;
+    setInitialGuide(true);
+    setActiveTab("guide");
+  }, [mode, isSubWindow, authReady, user?.id]);
   const [devices, setDevices] = useState<Device[]>([]);
   const [deviceListStatus, setDeviceListStatus] = useState<"loading" | "ready" | "error">("loading");
   const deviceRequest = useRef(0);
@@ -102,6 +112,7 @@ export function App() {
   const [hostServiceDraft, setHostServiceDraft] = useState<Partial<LocalHostConfig>>({});
   const [hostServiceBusy, setHostServiceBusy] = useState(false);
   const [hostRunning, setHostRunning] = useState<boolean | null>(null);
+  const [hostNeedsSetup, setHostNeedsSetup] = useState(false);
   useEffect(() => {
     if (mode !== "desktop" || isSubWindow || !user) return;
     let cancelled = false;
@@ -109,8 +120,22 @@ export function App() {
     const check = async () => {
       if (busy || document.hidden) return;
       busy = true;
-      const running = await invokeTauri<boolean>("host_agent_running");
-      if (!cancelled) setHostRunning(running);
+      const platform = localPlatform();
+      const [running, missingSetup] = await Promise.all([
+        invokeTauri<boolean>("host_agent_running"),
+        !hostConfig.allow_remote_control ? false
+          : platform === "windows"
+            ? invokeTauri<{ installed: boolean; running: boolean }>("get_windows_service_status")
+              .then(service => Boolean(service && (!service.installed || !service.running)))
+            : platform === "macos"
+              ? invokeTauri<MacPermissions>("get_macos_permissions")
+                .then(permissions => Boolean(permissions?.supported && (!permissions.screen_recording || !permissions.accessibility)))
+              : false,
+      ]);
+      if (!cancelled) {
+        setHostRunning(running);
+        setHostNeedsSetup(missingSetup);
+      }
       busy = false;
     };
     setHostRunning(null);
@@ -134,6 +159,9 @@ export function App() {
     const listeners: Array<() => void> = [];
     const track = (stop: () => void) => { if (disposed) stop(); else listeners.push(stop); };
     void import("@tauri-apps/api/event").then(({ listen }) => Promise.allSettled([
+      listen<{ id: string; stream: Partial<DeviceStreamPreferences> }>("xdesk-viewer-preferences", ({ payload }) => {
+        updateDevicePreference(payload.id, { stream: payload.stream });
+      }).then(track),
       listen<{ id: string; name: string; returnToStream?: boolean }>("xdesk-open-workspace", ({ payload }) => {
         if (!disposed) setActiveToolTarget({
           device: { id: payload.id, name: payload.name, os: "" },
@@ -161,6 +189,7 @@ export function App() {
   }, [mode, isSubWindow]);
   const localDeviceId = mode === "desktop" ? desktopIdentity?.id ?? "" : getOrCreateLocalDeviceId();
   const updatePolicies = useUpdatePolicies(user?.id, desktopIdentity, desktopIdentityError);
+  useRemoteDesktopUpdate(updatePolicies.local, updatePolicies.channel, mode === "desktop" && !isSubWindow && Boolean(user));
   const ctrlSocketRef = useRef<SignalingSocket | null>(null);
 
   useEffect(() => {
@@ -288,6 +317,7 @@ export function App() {
         refreshIce();
       } else if (msg.type === "device.update_policy") {
         void updatePolicies.refresh();
+        window.dispatchEvent(new Event("xdesk:update-task"));
       } else if (msg.type === "device.status") {
         void refreshDevices();
       } else if (
@@ -397,6 +427,7 @@ export function App() {
     updateDevicePreference(d.id, { connectedAt: Date.now() });
     const openStream = () => openDisplayWindow(mode, d, { viewOnly }).catch(() => setActiveStreamDevice({ ...d, viewOnly }));
     if (mode === "desktop") {
+      const streamPrefs = preferencesForDevice(d.id, prefs);
       const cmdCtrlSwap = shouldSwapCmdCtrl(prefs.cmdCtrlSwap, isApplePlatform(), d.os);
       void invokeTauri<boolean>("open_native_viewer", {
         deviceId: d.id,
@@ -404,15 +435,15 @@ export function App() {
         viewOnly,
         token: getStoredToken(),
         serverUrl: getServerBaseUrl(),
-        quality: prefs.quality,
-        fpsCap: prefs.fpsCap,
+        quality: streamPrefs.quality,
+        fpsCap: streamPrefs.fpsCap,
         audioEnabled: prefs.defaultAudioOn,
         clipboardEnabled: prefs.desktopClipboardMode !== "off",
         abrEnabled: prefs.abrEnabled,
         cmdCtrlSwap,
-        chroma444: prefs.chroma === "444",
+        chroma444: streamPrefs.chroma === "444",
         codec: prefs.codec,
-        smartMouseMode: prefs.smartMouseMode,
+        smartMouseMode: streamPrefs.smartMouseMode,
         transportMode: prefs.transportMode,
         theme,
       }).then((nativeOk) => {
@@ -498,12 +529,14 @@ export function App() {
     return (
       <Suspense fallback={<WindowLoading dark />}>
         <StreamPage
+          key={streamTarget.id}
           mode={mode}
           device={streamTarget}
           initialViewOnly={activeStreamDevice?.viewOnly}
           iceServers={iceServers}
-          prefs={prefs}
-          onPrefsChange={handlePrefsChange}
+          prefs={preferencesForDevice(streamTarget.id, prefs)}
+          onDevicePrefsChange={stream => { updateDevicePreference(streamTarget.id, { stream }); }}
+          onTransportPrefChange={transportMode => handlePrefsChange({ ...prefs, transportMode })}
           onDisconnect={() => {
             if (streamDeviceId) {
               if (window.parent !== window) {
@@ -520,12 +553,35 @@ export function App() {
     );
   }
 
+  const closeInitialGuide = (tab: NavTab) => {
+    if (initialGuide && tab !== "guide") {
+      completeOnboarding();
+      setInitialGuide(false);
+    }
+    setActiveTab(tab);
+  };
+  const hostSettings = mode === "desktop" && (
+    <LocalHostPage
+      hostRunning={hostRunning}
+      config={hostConfig}
+      onChange={handleHostConfigChange}
+      onForwardApplied={next => setHostConfig(current => ({
+        ...current,
+        port_forward: next.port_forward,
+        port_forward_revision: next.port_forward_revision,
+      }))}
+      draft={hostServiceDraft}
+      setDraft={setHostServiceDraft}
+      svcBusy={hostServiceBusy}
+      setSvcBusy={setHostServiceBusy}
+    />
+  );
   return (
     <UpdatePolicyContext.Provider value={updatePolicies}>
       <AppShell
         mode={mode}
         activeTab={activeTab}
-        onTabChange={setActiveTab}
+        onTabChange={closeInitialGuide}
         theme={theme}
         onThemeChange={setTheme}
         devices={devices}
@@ -533,6 +589,7 @@ export function App() {
         onOpenTool={handleOpenTool} onConnectDevice={handleConnectDevice}
         health={health}
         hostRunning={hostRunning}
+        guideNeedsAttention={mode === "desktop" && hostConfig.allow_remote_control && (hostRunning === false || hostNeedsSetup)}
       >
         <div key={activeTab} className="animate-page-enter">
           {activeTab === "devices" && (
@@ -551,21 +608,13 @@ export function App() {
           {activeTab === "stream-input" && (
             <StreamInputPage mode={mode} prefs={prefs} onChange={handlePrefsChange} />
           )}
-          {activeTab === "local-host" && mode === "desktop" && (
-            <LocalHostPage
-              hostRunning={hostRunning}
-              config={hostConfig}
-              onChange={handleHostConfigChange}
-              onForwardApplied={next => setHostConfig(current => ({
-                ...current,
-                port_forward: next.port_forward,
-                port_forward_revision: next.port_forward_revision,
-              }))}
-              draft={hostServiceDraft}
-              setDraft={setHostServiceDraft}
-              svcBusy={hostServiceBusy}
-              setSvcBusy={setHostServiceBusy}
-            />
+          {activeTab === "local-host" && hostSettings}
+          {activeTab === "guide" && (
+            <OnboardingPage mode={mode} health={health} onRefreshHealth={refreshHealth}
+              firstRun={initialGuide} onNavigate={closeInitialGuide}
+              hostAllowed={hostConfig.allow_remote_control}
+              onHostAllowed={allowed => handleHostConfigChange({ ...hostConfig, allow_remote_control: allowed })}
+              hostSettings={hostSettings} />
           )}
           {activeTab === "audit" && <AuditLogsPage />}
           {activeTab === "account" && (

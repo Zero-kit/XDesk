@@ -38,6 +38,9 @@ type DeviceUpdatePolicy struct {
 	ReportedRev *int64 `json:"reported_update_channel_rev"`
 	Version     string `json:"reported_update_version"`
 	BuildCode   int    `json:"reported_build_code"`
+	Installer   string `json:"reported_update_installer"`
+	TaskStatus  string `json:"latest_update_task_status"`
+	TaskVersion string `json:"latest_update_task_version"`
 }
 
 type UpdatePolicies struct {
@@ -52,6 +55,7 @@ type UpdateReceipt struct {
 	Revision  int64  `json:"revision"`
 	Version   string `json:"version"`
 	BuildCode int    `json:"build_code"`
+	Installer string `json:"installer"`
 }
 
 func (s *Store) GetUpdatePolicies(userID, sessionID string) (UpdatePolicies, error) {
@@ -69,7 +73,10 @@ func (s *Store) GetUpdatePolicies(userID, sessionID string) (UpdatePolicies, err
 	}
 	rows, err := tx.Query(`SELECT id, update_policy_epoch, update_channel, update_channel_locked, update_channel_rev,
 		COALESCE(NULLIF(update_channel, ''), ?), reported_update_channel, reported_update_channel_rev,
-		reported_update_version, reported_build_code FROM devices WHERE user_id = ? ORDER BY id`, result.DefaultChannel, userID)
+		reported_update_version, reported_build_code, reported_update_installer,
+		COALESCE((SELECT status FROM device_update_tasks t WHERE t.device_id=devices.id ORDER BY created_at DESC, rowid DESC LIMIT 1), ''),
+		COALESCE((SELECT target_version FROM device_update_tasks t WHERE t.device_id=devices.id ORDER BY created_at DESC, rowid DESC LIMIT 1), '')
+		FROM devices WHERE user_id = ? ORDER BY id`, result.DefaultChannel, userID)
 	if err != nil {
 		return result, err
 	}
@@ -77,7 +84,8 @@ func (s *Store) GetUpdatePolicies(userID, sessionID string) (UpdatePolicies, err
 	for rows.Next() {
 		var device DeviceUpdatePolicy
 		if err := rows.Scan(&device.DeviceID, &device.Epoch, &device.Channel, &device.Locked, &device.Revision, &device.Effective,
-			&device.Reported, &device.ReportedRev, &device.Version, &device.BuildCode); err != nil {
+			&device.Reported, &device.ReportedRev, &device.Version, &device.BuildCode, &device.Installer,
+			&device.TaskStatus, &device.TaskVersion); err != nil {
 			return result, err
 		}
 		result.Devices = append(result.Devices, device)
@@ -187,6 +195,11 @@ func (s *Store) ReportUpdatePolicy(userID, sessionID string, receipt UpdateRecei
 		receipt.Version == "" || len(receipt.Version) > 128 {
 		return "", false, ErrInvalidUpdatePolicy
 	}
+	switch receipt.Installer {
+	case "", ".AppImage", ".deb", ".rpm":
+	default:
+		return "", false, ErrInvalidUpdatePolicy
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return "", false, err
@@ -209,10 +222,11 @@ func (s *Store) ReportUpdatePolicy(userID, sessionID string, receipt UpdateRecei
 		return "", false, ErrConflict
 	}
 	result, err := tx.Exec(`UPDATE devices SET reported_update_channel = ?, reported_update_channel_rev = ?,
-		reported_update_version = ?, reported_build_code = ? WHERE id = ?
-		AND (reported_update_channel_rev IS NOT ? OR reported_update_channel != ? OR reported_update_version != ? OR reported_build_code != ?)`,
-		receipt.Channel, revision, receipt.Version, receipt.BuildCode, deviceID,
-		revision, receipt.Channel, receipt.Version, receipt.BuildCode)
+		reported_update_version = ?, reported_build_code = ?, reported_update_installer = ? WHERE id = ?
+		AND (reported_update_channel_rev IS NOT ? OR reported_update_channel != ? OR reported_update_version != ?
+		OR reported_build_code != ? OR reported_update_installer != ?)`,
+		receipt.Channel, revision, receipt.Version, receipt.BuildCode, receipt.Installer, deviceID,
+		revision, receipt.Channel, receipt.Version, receipt.BuildCode, receipt.Installer)
 	if err != nil {
 		return "", false, err
 	}

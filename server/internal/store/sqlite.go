@@ -202,6 +202,11 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', 'true')
 			return err
 		}
 	}
+	if version < 3 {
+		if _, err := tx.Exec(updateTaskMigration); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 

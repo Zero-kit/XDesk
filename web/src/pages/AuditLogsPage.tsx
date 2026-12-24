@@ -117,6 +117,12 @@ const ACTION_META: Record<
       "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text",
     icon: <PhoneOff className="w-3.5 h-3.5" />,
   },
+  "session.host_disconnect": {
+    get label() { return tr("hostSessionEnded"); },
+    category: "session",
+    badgeCls: "bg-light-surface-subtle border-light-border dark:bg-dark-surface-subtle dark:border-dark-border",
+    icon: <PhoneOff className="w-3.5 h-3.5" />,
+  },
   "auth.login": {
     get label() { return tr("signIn"); },
     category: "auth",

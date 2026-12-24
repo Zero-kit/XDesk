@@ -78,7 +78,7 @@ flowchart LR
 
 ## 3. 传输与协议设计
 
-采用 **「QUIC 直连 → WebRTC（P2P/TURN）→ `/ws/relay` 单端口中转」** 三级传输链路（后续多通道无感升级架构见 [docs/p2p-transport-architecture.md](docs/p2p-transport-architecture.md)）：
+采用 **「QUIC 直连 → WebRTC（P2P/TURN）→ `/ws/relay` 单端口中转」** 三级传输链路，并支持中转快速建连与后台无感直连升级（详见 [docs/p2p-transport-architecture.md](docs/p2p-transport-architecture.md)）：
 
 ### 3.1 控制面信令（WebSocket over TLS）
 - `device.register` / `device.heartbeat`：设备注册、在线状态、显示器列表与编码能力上报。
@@ -95,6 +95,8 @@ flowchart LR
 | :--- | :--- | :--- |
 | `input-rt` | 非有序、不可靠 | 鼠标相对位移 $(\Delta x, \Delta y)$、滚轮、手柄高频状态（紧凑二进制帧） |
 | `ctrl-reliable` | 有序、可靠 | 键盘 Down/Up、绝对坐标点击、剪贴板、智能鼠标状态、显示器切换、`Ctrl+Alt+Del`、文件/终端协议 |
+
+**桌面文件剪贴板**。两端支持时，复制普通文件只发送名称、大小和临时 ID。目标系统读取文件剪贴板时再请求内容，通过可靠控制通道分片发送，接收端校验 SHA-256 后提供临时文件路径。被控端须开启「允许文件管理与传输」，仅观看模式停用文件剪贴板。当前适配 Windows、macOS 和 Linux X11。Wayland 下依赖桌面和文件管理器的 XWayland 剪贴板桥接。每次最多 32 个普通文件，受现有文件传输大小上限约束。
 
 ---
 
@@ -123,10 +125,11 @@ flowchart LR
 | **独立工具窗口 (`workspace` / `files` / `terminal`)** | Web + 桌面 | 多屏与远程应用启动台、双栏文件管理（断点续传/校验）、多标签远程终端（xterm） |
 | **端口转发 (`port_forward`)** | 仅桌面端 | 管理后台 TCP 转发规则，默认监听 `127.0.0.1`，可按规则显式监听 `0.0.0.0`。被控端单独开放转发权限并校验目标 |
 | **串流悬浮 HUD (`StreamHudBar` / 原生栏 / `StreamHudOverlay`)** | Web + 桌面 + Android | 实时性能胶囊、仅观看切换、画质/帧率/4:4:4、智能鼠标/光标模式、多屏与虚拟屏管理、声音/剪贴板、快捷组合键、隐私黑屏、断线重连 |
-| **串流与输入 (`StreamInputPage`)** | Web + 桌面 | 默认画质/帧率/编码、鼠标模式、声音与剪贴板同步偏好 |
-| **本机被控 (`LocalHostPage`)** | 仅桌面端 | 允许反控总开关、开机自启服务、macOS 权限与签名、Windows 虚拟屏（VDD）驱动、硬件编码器与共享配置 |
-| **操作日志 (`AuditLogsPage` / `AuditScreen`)** | Web + 桌面 + Android | 登录会话、远程连接/断开、工具调用（文件/终端）、远控指令审计追踪 |
-| **账号与安全 (`AccountPage` / `AccountScreen`)** | Web + 桌面 + Android | 修改密码、会话踢下线、客户端更新检测、管理员服务端全局配置（开放注册 / STUN/TURN） |
+| **串流与输入 (`StreamInputPage`)** | Web + 桌面 | 默认画质/帧率/编码、鼠标模式、声音与剪贴板同步偏好（并支持按设备记住上次串流偏好） |
+| **本机被控 (`LocalHostPage`)** | 仅桌面端 | 允许反控总开关、开机自启服务、macOS 权限与签名、Windows 虚拟屏（VDD）驱动、硬件编码器、端口转发白名单、连接中浮标开关与共享配置 |
+| **操作日志 (`AuditLogsPage` / `AuditScreen`)** | Web + 桌面 + Android | 登录会话、远程连接/断开、工具调用（文件/终端/端口转发）、远程更新任务与远控指令审计追踪 |
+| **使用指引 (`OnboardingPage` / `UsageGuide`)** | Web + 桌面 + Android | 首次初始化、分端环境体检/浏览器自检、场景推荐、免串流工具与权限边界、快捷键/手势速查、FAQ 与诊断 |
+| **账号与安全 (`AccountPage` / `AccountScreen`)** | Web + 桌面 + Android | 修改密码、会话踢下线、客户端更新检测、管理员服务端全局配置（开放注册 / STUN/TURN / 服务端版本检测与升级指引） |
 
 ---
 
@@ -163,19 +166,21 @@ XDesk/
 │   │   ├── xdesk-host/           # 被控端 sidecar
 │   │   ├── xdesk-viewer/         # 原生硬解控制端 sidecar
 │   │   └── xdesk-gpu-check/      # 硬件编码能力探测工具
-│   ├── internal/                 # auth / displayprotocol / hostagent / iceconfig / messages /
-│   │                             # product / qstream / relay / signaling / store / stream / viewer / webui
+│   ├── internal/                 # auth / displayprotocol / fileclipboard / hostagent / iceconfig / messages /
+│   │                             # portforward / product / qstream / relay / signaling / store / stream / viewer / webui
 │   └── pkg/mobilecore/           # gomobile 封装（供 Android 复用）
 ├── web/                          # 共享前端（同时供 Server 内嵌与 Tauri 打包）
 │   └── src/
 │       ├── components/           # AppShell / CommandPalette / devices / stream / host / account / ui.tsx
-│       ├── hooks/                # 串流、输入、音频、菜单定位、无头会话 Hooks
+│       ├── hooks/                # 串流、输入、音频、菜单定位、无头会话、远程更新、端口转发 Hooks
 │       ├── i18n/                 # 中英双语目录
-│       ├── lib/                  # API、传输、更新器、文件传输、产品常量
-│       └── pages/                # 登录、设备、串流、工具窗口、本机被控、审计日志、账号
+│       ├── lib/                  # API、传输、更新器、文件传输、端口转发、产品常量
+│       └── pages/                # 登录、设备、串流、工具窗口、端口转发、本机被控、审计日志、使用指引、账号
 ├── client/src-tauri/             # Tauri v2 统一桌面端外壳
-│   └── src/                      # config / host_manager / local_files / local_ipc / macos_permissions /
-│                                 # system_ops / tool_window / tray / updater / viewer_window / virtual_display
+│   ├── installer-assets/         # 浅色极简 DMG / NSIS / WiX / Linux .desktop 与 AppStream 素材
+│   └── src/                      # config / host_manager / host_sessions / local_files / local_ipc /
+│                                 # macos_permissions / port_forward / system_ops / tool_window / tray /
+│                                 # updater / viewer_window / virtual_display
 ├── mobile/android/               # Android 原生客户端（Jetpack Compose）
 └── .github/workflows/            # CI、三端桌面安装包、服务端二进制/Docker、Android APK 工作流
 ```
@@ -184,20 +189,20 @@ XDesk/
 
 ## 7. 演进路线图
 
-1. **工程与发布基线加固**：完善 `.dockerignore` / Dockerfile 缓存、CI 全端缓存与前端产物复用、更新器校验与预发布版本号比较、SQLite 迁移版本化。
-2. **shadcn/ui 与跨端视觉统一**：Web 引入 Radix Primitives 与标准 CSS 变量 Token，统一串流 HUD 深色毛玻璃、终端标签栏与 Android/原生查看器样式及主题同步。
-3. **底层脆弱轮子替换**：Rust 引入 `sha2` / `getrandom` / 标准 HTTP 客户端替换子进程拼接；Android 引入 `kotlinx.serialization` 替换手写 JSON 解析。
-4. **传输层与架构解耦**：按 [docs/p2p-transport-architecture.md](docs/p2p-transport-architecture.md) 拆分 `DesktopSession` 与 `TransportManager`，实现多通道并存与无感直连升级；合并 `mobilecore` 与 `hostagent` 公共传输层；拆分 `StreamHudBar`、`StreamHudOverlay`、`signaling/hub.go` 等大模块。
+1. **传输与模块持续收口**：进一步合并 `mobilecore` 与 `hostagent` 公共传输层，拆分剩余大模块（如 `StreamHudOverlay`、`signaling/hub.go`）；Android 端引入 `kotlinx.serialization` 替换手写 JSON 解析。
+2. **协作与安全扩展**：评估临时分享链接（免登录 Web 协作/仅观看）、账号 TOTP 2FA、以及端口转发的 UDP 扩展。
+3. **生态覆盖**：探索 iPad / iOS 控制端适配（Safari WebCodecs 专项优化或基于 `gomobile` 复用核心层）。
 
 ## 8. 专题文档索引
 
 | 文档 | 内容 |
 | --- | --- |
 | [工程规范与发布契约](docs/engineering-standards.md) | 工程评审、预览验收、正式版公开及审批门禁 |
-| [设备更新管理](docs/update-channel-policy.md) | 渠道策略和静态清单已实现，持久化远程安装任务待实现 |
+| [设备更新管理](docs/update-channel-policy.md) | 渠道策略、静态清单与持久化远程安装任务 |
 | [P2P 与传输层演进](docs/p2p-transport-architecture.md) | 传输架构、通道选择和演进方案 |
 | [虚拟显示器](docs/virtual-display.md) | 虚拟屏的配置、使用和排查 |
 | [本地端口转发](docs/port-forward.md) | 桌面端本地 TCP 端口转发页面、权限模型、三链路承载与生命周期契约 |
+| [新手指引与安装包体验](docs/onboarding.md) | 全 5 端首次初始化、使用指引与环境体检、浅色极简安装包及统一更新体验 |
 | [串流恢复](docs/stream-recovery.md) | 弱网、断流和恢复场景对照测试 |
 | [跨端功能矩阵](docs/feature-matrix.md) | 各端能力、交互入口和快捷键 |
 | [中英文界面](docs/i18n.md) | 各端语言资源与维护规则 |

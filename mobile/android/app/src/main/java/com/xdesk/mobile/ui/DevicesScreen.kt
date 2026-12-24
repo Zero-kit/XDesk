@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.StopCircle
@@ -76,6 +77,8 @@ fun DevicesScreen(
     var errorMsg by remember { mutableStateOf("") }
     var activeGroup by remember { mutableStateOf("ALL") }
     var searchQuery by remember { mutableStateOf("") }
+    var guideOpen by remember { mutableStateOf(false) }
+    if (guideOpen) UsageGuideDialog(session.serverUrl, health) { guideOpen = false }
 
     // Dialog states
     var renameTarget by remember { mutableStateOf<DeviceItem?>(null) }
@@ -191,6 +194,9 @@ fun DevicesScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ZincIconButton(onClick = { guideOpen = true }) {
+                    Icon(Icons.Default.HelpOutline, contentDescription = msgText(R.string.usage_guide))
+                }
                 Surface(
                     onClick = { if (shareState.sharing) onStopScreenShare() else onStartScreenShare() },
                     shape = RoundedCornerShape(8.dp),

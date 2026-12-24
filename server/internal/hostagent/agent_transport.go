@@ -207,6 +207,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		rootCtx:            sessCtx,
 		abr:                newHostABR(a.cfg.BitrateKbps),
 	}
+	ps.probing.Store(env.Candidate)
 
 	if dtls := rtpSender.Transport(); dtls != nil && dtls.ICETransport() != nil {
 		dtls.ICETransport().OnSelectedCandidatePairChange(func(pair *webrtc.ICECandidatePair) {
@@ -415,6 +416,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	if wsWriter, ok := ps.videoTrack.(*wsSampleWriter); ok {
 		wsWriter.refresh = ps.requestKeyframe
 		wsWriter.keys = &ps.keysGenerated
+		wsWriter.standby = &ps.standby
 	}
 	if !a.attachPeer(slot, ps) {
 		return
@@ -461,6 +463,9 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 					return
 				}
 			case frame := <-mediaCh:
+				if ps.standby.Load() {
+					continue
+				}
 				if !writeBin(frame.data) {
 					a.retirePeer(slot)
 					return
@@ -478,6 +483,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		})
 		a.sendCtrlJSON(ps, readyMsg)
 	} else {
+		a.sendCtrlJSON(ps, []byte(`{"type":"transport.capabilities"}`))
 		a.muteFor(slot)
 		a.startCapture(ps, true)
 		if ps.audioTrack != nil {
@@ -514,6 +520,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		AuthToken string `json:"auth_token"`
 		Opus      bool   `json:"opus_datagrams"`
 		Audio     bool   `json:"audio_enabled"`
+		Codec     string `json:"codec"`
 	}
 	_ = json.Unmarshal(env.Payload, &req)
 	if req.AuthToken == "" {
@@ -583,8 +590,12 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		quicClose:          cleanup,
 		abr:                newHostABR(a.cfg.BitrateKbps),
 	}
+	ps.probing.Store(env.Candidate)
 
 	ps.audioMuted.Store(!req.Audio)
+	if env.Candidate && req.Codec == codecH264 {
+		ps.targetCodec = codecH264
+	}
 	acceptCtx, acceptCancel := context.WithTimeout(sessCtx, 8*time.Second)
 	ready := make(chan struct{})
 	active := func() bool {

@@ -33,6 +33,7 @@ type Config struct {
 	DeviceName       string
 	Quality          string // "low" | "balanced" | "high"
 	FPSCap           int    // 30 | 60 | 120 | 144
+	Chroma444        bool
 	Codec            string // "auto" | "h265" | "h264" | "av1"
 	TransportMode    string // "auto" | "turn" | "ws-relay"
 	AudioEnabled     bool
@@ -91,6 +92,7 @@ func NewSession(cfg *Config, listener Listener) *Session {
 
 	vcfg := viewer.Config{
 		WaitForPresentation: true,
+		ParallelDirect:      true,
 		ViewOnly:            cfg.ViewOnly,
 		AudioEnabled:        cfg.AudioEnabled,
 		ClipboardEnabled:    cfg.ClipboardEnabled,
@@ -104,6 +106,7 @@ func NewSession(cfg *Config, listener Listener) *Session {
 		DeviceName:          cfg.DeviceName,
 		Quality:             quality,
 		FPSCap:              fpsCap,
+		Chroma444:           cfg.Chroma444,
 	}
 
 	var pcmBuf []byte
@@ -319,6 +322,12 @@ func (s *Session) SetTransportMode(mode string) {
 func (s *Session) SendStreamPrefs(quality string, fpsCap int) {
 	if vs := s.active(); vs != nil {
 		vs.SendStreamPrefs(quality, fpsCap)
+	}
+}
+
+func (s *Session) SetChroma444(on bool) {
+	if vs := s.active(); vs != nil {
+		vs.SetChroma444(on)
 	}
 }
 

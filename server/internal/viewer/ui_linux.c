@@ -62,6 +62,8 @@ typedef struct {
     uint8_t *metrics_rgba;
     int metrics_w;
     int metrics_h;
+    int stream_hint_dirty;
+    uint8_t stream_hint_rgba[XD_HINT_W * XD_HINT_H * 4];
 
     // Decoded YUV/NV12 frame handoff to SDL main thread
     int frame_ready;
@@ -122,6 +124,13 @@ void xdesk_linux_set_initial_window(int x, int y, int w, int h, int has_pos, int
         g_init_win_has_pos = has_pos != 0;
         g_init_win_max = maximized != 0;
     }
+}
+
+void xdesk_linux_set_stream_hint(const uint8_t *rgba) {
+    pthread_mutex_lock(&g_state.mu);
+    memcpy(g_state.stream_hint_rgba, rgba, sizeof(g_state.stream_hint_rgba));
+    g_state.stream_hint_dirty = 1;
+    pthread_mutex_unlock(&g_state.mu);
 }
 
 void xdesk_linux_set_metrics_rgba(const uint8_t *rgba, int w, int h) {
@@ -781,7 +790,11 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     SDL_Texture *metrics_tex = NULL;
     int metrics_tw = 0, metrics_th = 0;
     SDL_Cursor *active_cursor = NULL;
-    int cur_lock = 0;
+    const char *saved_mouse_mode = getenv("XDESK_SMART_MOUSE");
+    int mouse_mode = saved_mouse_mode && strcmp(saved_mouse_mode, "relative") == 0 ? 1 :
+        saved_mouse_mode && strcmp(saved_mouse_mode, "absolute") == 0 ? 2 : 0;
+    int cur_lock = mouse_mode == 1 && !g_state.view_only && SDL_GetKeyboardFocus() == win;
+    if (cur_lock) SDL_SetRelativeMouseMode(SDL_TRUE);
     int view_key = 0;
     int cursor_visible = 1;
     int view_button_visible = has_view_button && g_state.view_only;
@@ -789,6 +802,9 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     int needs_redraw = 0;
     XDeskPanelMotion metrics_motion = {0};
     int metrics_visible = 0;
+    SDL_Texture *stream_hint = NULL;
+    uint32_t stream_hint_started = 0;
+    int stream_hint_visible = 0;
     // One pass after the first presentation. Connection messages always take priority.
     const char *hints[] = {tools_hint, controls_hint, NULL};
     int hint_index = tools_hint ? 0 : 1;
@@ -799,6 +815,19 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     xdeskLinuxDisplaysReady();
     while (1) {
         pthread_mutex_lock(&g_state.mu);
+        if (g_state.stream_hint_dirty) {
+            g_state.stream_hint_dirty = 0;
+            if (!stream_hint) {
+                stream_hint = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, XD_HINT_W, XD_HINT_H);
+            }
+            if (stream_hint) {
+                SDL_UpdateTexture(stream_hint, NULL, g_state.stream_hint_rgba, XD_HINT_W * 4);
+                SDL_SetTextureBlendMode(stream_hint, SDL_BLENDMODE_BLEND);
+                stream_hint_started = SDL_GetTicks();
+                stream_hint_visible = 1;
+                needs_redraw = 1;
+            }
+        }
         if (g_state.tabs_dirty) {
             g_state.tabs_dirty = 0;
             tab_count = g_state.tab_count;
@@ -870,13 +899,22 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         if (dirty_clip && g_state.clipboard_enabled) {
             SDL_SetClipboardText(clip_buf);
         }
-        if (!g_state.view_only && dirty_lock && cur_lock != want_lock) {
-            cur_lock = want_lock;
+        if (!g_state.view_only && dirty_lock && mouse_mode == 0 && cur_lock != want_lock) {
+            cur_lock = want_lock && SDL_GetKeyboardFocus() == win;
             SDL_SetRelativeMouseMode(cur_lock ? SDL_TRUE : SDL_FALSE);
         }
 
         int ww, wh, mouse_x, mouse_y;
         SDL_GetWindowSize(win, &ww, &wh);
+        uint32_t stream_hint_elapsed = SDL_GetTicks() - stream_hint_started;
+        if (stream_hint_visible && stream_hint_elapsed >= 8000) {
+            stream_hint_visible = 0;
+            needs_redraw = 1;
+        } else if (stream_hint_visible && !reduce_motion && stream_hint_elapsed > 7800) {
+            needs_redraw = 1;
+        }
+        int hint_w = SDL_min(XD_HINT_W, ww - 24);
+        SDL_Rect hint_rect = {(ww - hint_w) / 2, wh - XD_HINT_H - 14, hint_w, XD_HINT_H};
         uint32_t mouse_buttons = SDL_GetMouseState(&mouse_x, &mouse_y);
         int mouse_focused = SDL_GetMouseFocus() == win;
         SDL_Rect view_button = {ww - XD_VIEW_W - 6, 4, XD_VIEW_W, XD_VIEW_H};
@@ -929,7 +967,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         free(c_rgba);
 
         SDL_Rect tabs = {tab_left, 0, tab_width * tab_count, XD_TAB_H};
-        int local_controls = view_hover || (tabs_visible && SDL_PointInRect(&pointer, &tabs));
+        int hint_hover = !cur_lock && stream_hint_visible && SDL_PointInRect(&pointer, &hint_rect);
+        int local_controls = view_hover || hint_hover || (tabs_visible && SDL_PointInRect(&pointer, &tabs));
         SDL_Cursor *remote_cursor = next_cursor ? next_cursor : active_cursor;
         SDL_Cursor *display_cursor = mouse_focused && !local_controls && remote_cursor
             ? remote_cursor : SDL_GetDefaultCursor();
@@ -980,6 +1019,9 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                     }
                     xdeskLinuxResetInput();
                 } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+                    if (mouse_mode == 1 && !g_state.view_only) {
+                        cur_lock = SDL_SetRelativeMouseMode(SDL_TRUE) == 0;
+                    }
                     if (g_state.clipboard_enabled && SDL_HasClipboardText()) {
                         char *txt = SDL_GetClipboardText();
                         if (txt && txt[0]) {
@@ -989,6 +1031,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                     }
                 }
             } else if (ev.type == SDL_MOUSEMOTION) {
+                SDL_Point moved = {ev.motion.x, ev.motion.y};
+                if (!cur_lock && !ev.motion.state && stream_hint_visible && SDL_PointInRect(&moved, &hint_rect)) continue;
                 if (tab_pressed || (tabs_visible && !ev.motion.state && ev.motion.y < XD_TAB_H &&
                     ev.motion.x >= tab_left && ev.motion.x < tab_left + tab_width * tab_count)) continue;
                 if (cur_lock) {
@@ -1009,6 +1053,13 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                     continue;
                 }
                 SDL_Point clicked = {ev.button.x, ev.button.y};
+                if (!cur_lock && stream_hint_visible && down && ev.button.button == SDL_BUTTON_LEFT &&
+                    SDL_PointInRect(&clicked, &hint_rect)) {
+                    tab_pressed |= mask;
+                    if (clicked.x >= hint_rect.x + hint_rect.w - 42) stream_hint_visible = 0;
+                    needs_redraw = 1;
+                    continue;
+                }
                 if (down && ev.button.button == SDL_BUTTON_LEFT && view_button_visible &&
                     SDL_PointInRect(&clicked, &view_button)) {
                     tab_pressed |= mask;
@@ -1108,6 +1159,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                         if (ev.key.keysym.scancode == SDL_SCANCODE_L && !g_state.view_only) {
                             cur_lock = !cur_lock;
                             SDL_SetRelativeMouseMode(cur_lock ? SDL_TRUE : SDL_FALSE);
+                            mouse_mode = cur_lock ? 1 : 2;
+                            xdeskLinuxOnMouseMode(cur_lock);
                             continue;
                         } else if (ev.key.keysym.scancode == SDL_SCANCODE_1) {
                             xdeskLinuxOnPrefs((char *)"eco", 0);
@@ -1117,6 +1170,18 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                             continue;
                         } else if (ev.key.keysym.scancode == SDL_SCANCODE_3) {
                             xdeskLinuxOnPrefs((char *)"original", 0);
+                            continue;
+                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_7) {
+                            xdeskLinuxOnPrefs((char *)"", 60);
+                            continue;
+                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_8) {
+                            xdeskLinuxOnPrefs((char *)"", 120);
+                            continue;
+                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_9) {
+                            xdeskLinuxOnPrefs((char *)"", 144);
+                            continue;
+                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_C) {
+                            xdeskLinuxToggleChroma();
                             continue;
                         } else if (ev.key.keysym.scancode == SDL_SCANCODE_M) {
                             const char *modes[3] = {"auto", "turn", "ws-relay"};
@@ -1275,6 +1340,14 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 SDL_Texture *button = view_textures[g_state.view_only * 2 + view_hover];
                 if (button) SDL_RenderCopy(ren, button, NULL, &vr);
             }
+            if (stream_hint_visible && hint_w > 0 && ww > 0 && wh > 0) {
+                SDL_Rect dst_hint = {hint_rect.x * out_w / ww, hint_rect.y * out_h / wh,
+                    hint_rect.w * out_w / ww, hint_rect.h * out_h / wh};
+                if (!reduce_motion && stream_hint_elapsed > 7800) {
+                    SDL_SetTextureAlphaMod(stream_hint, (Uint8)(255 * (8000 - stream_hint_elapsed) / 200));
+                }
+                SDL_RenderCopy(ren, stream_hint, NULL, &dst_hint);
+            }
             SDL_RenderPresent(ren);
             if (has_frame) {
                 xdeskLinuxPresented();
@@ -1328,6 +1401,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     if (active_cursor) SDL_FreeCursor(active_cursor);
     if (tabs_tex) SDL_DestroyTexture(tabs_tex);
     if (metrics_tex) SDL_DestroyTexture(metrics_tex);
+    if (stream_hint) SDL_DestroyTexture(stream_hint);
     for (int i = 0; i < 4; i++) if (view_textures[i]) SDL_DestroyTexture(view_textures[i]);
     if (tex) SDL_DestroyTexture(tex);
     for (int i = 0; i < 4; i++) {

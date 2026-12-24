@@ -25,6 +25,8 @@ import (
 
 type Config struct {
 	WaitForPresentation bool
+	NativeFileClipboard bool
+	ParallelDirect      bool
 	AudioEnabled        bool
 	ViewOnly            bool
 	ClipboardEnabled    bool
@@ -68,6 +70,7 @@ type Callbacks struct {
 	OnClipboard      func(string)
 	OnClipboardImage func([]byte)
 	OnVideoFrame     func(annexB []byte, codec string)
+	OnVideoPresented func()
 	OnStatus         func(status string)
 	OnStats          func(statsLine string)
 	OnCursorShape    func(shape string)
@@ -84,6 +87,9 @@ type signalingMsg struct {
 	From            string          `json:"from,omitempty"`
 	To              string          `json:"to,omitempty"`
 	SessionID       string          `json:"session_id,omitempty"`
+	Candidate       bool            `json:"candidate,omitempty"`
+	CandidateFor    string          `json:"candidate_for,omitempty"`
+	DirectUpgrade   bool            `json:"direct_upgrade,omitempty"`
 	Payload         json.RawMessage `json:"payload,omitempty"`
 	Error           string          `json:"error,omitempty"`
 }
@@ -94,6 +100,14 @@ type Session struct {
 	attempt              atomic.Pointer[attempt]
 	displayOperation     atomic.Pointer[displayOperation]
 	nextDisplayOperation atomic.Uint64
+	handover             *nativeHandover
+	candidateFor         string
+	fileSending          atomic.Int32
+	mainDisplay          atomic.Bool
+	privacyMode          atomic.Bool
+	peerHandover         atomic.Bool
+	initialRelayTried    atomic.Bool
+	promotedDirect       atomic.Bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -150,6 +164,8 @@ type Session struct {
 	chroma444        atomic.Bool
 	cmdCtrlSwap      atomic.Bool
 	clipImgAsm       viewerClipImageAssembler
+	fileClipboard    *stream.ClipboardLink
+	fileClipboardMu  sync.Mutex
 
 	nextDisplay atomic.Uint32
 	videoSSRC   atomic.Uint32
@@ -225,6 +241,20 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 	s.chroma444.Store(cfg.Chroma444)
 	s.preferH264.Store(strings.EqualFold(strings.TrimSpace(cfg.Codec), "h264"))
 	s.attempt.Store(newAttempt())
+	if cfg.ParallelDirect {
+		s.handover = &nativeHandover{original: cb}
+		s.cb = gatedCallbacks(func() bool { return s.handover.active.Load() == nil }, cb)
+		if cb.OnVideoFrame != nil {
+			s.cb.OnVideoFrame = func(data []byte, codec string) {
+				s.handover.frameMu.Lock()
+				defer s.handover.frameMu.Unlock()
+				if s.handover.active.Load() == nil {
+					cb.OnVideoFrame(data, codec)
+				}
+			}
+		}
+		s.audio.play = s.cb.OnPCM
+	}
 	return s
 }
 
@@ -250,11 +280,18 @@ func (s *Session) run() error {
 			return nil
 		}
 		err := s.runAttempt()
-		if errors.Is(err, stream.ErrProtocolMismatch) {
+		if s.candidateFor != "" {
+			return err
+		}
+		if errors.Is(err, stream.ErrProtocolMismatch) || errors.Is(err, errHostDisconnected) {
 			s.resetAttempt()
 			s.cancel()
 			return err
 		}
+		if s.ctx.Err() != nil {
+			return nil
+		}
+		s.waitNativeDirect()
 		if s.ctx.Err() != nil {
 			return nil
 		}
@@ -276,6 +313,9 @@ func (s *Session) run() error {
 
 func (s *Session) resetAttempt() {
 	s.attempt.Store(newAttempt())
+	s.stopFileClipboard()
+	s.mainDisplay.Store(false)
+	s.peerHandover.Store(false)
 	s.nextDisplay.Store(0)
 	s.videoSSRC.Store(0)
 	s.audio.reset()
@@ -449,6 +489,9 @@ func (s *Session) runAttempt() error {
 			ready = true
 			timeout.Stop()
 			mode := s.preferredTransport()
+			if s.handover != nil && msg.DirectUpgrade && (mode == "" || mode == "auto") && !s.initialRelayTried.Swap(true) {
+				mode = "ws-relay"
+			}
 			if s.retryViaRelay.Swap(false) && (mode == "" || mode == "auto") {
 				mode = "ws-relay"
 			}
@@ -467,6 +510,13 @@ func (s *Session) runAttempt() error {
 			s.handleAnswer(msg.Payload)
 		case "rtc.ice":
 			s.handleICE(msg.Payload)
+		case "host.disconnect":
+			if msg.From == s.cfg.DeviceID {
+				if s.cb.OnError != nil {
+					s.cb.OnError(errHostDisconnected.Error())
+				}
+				return errHostDisconnected
+			}
 		case "rtc.error":
 			s.clearQUICTimer()
 			s.clearP2PTimer()
@@ -484,6 +534,8 @@ func (s *Session) runAttempt() error {
 		}
 	}
 }
+
+var errHostDisconnected = errors.New("remote device ended the session")
 
 func (s *Session) Close() {
 	s.closedOnce.Do(func() {
@@ -604,6 +656,9 @@ func (s *Session) handleControlText(raw []byte) {
 	if json.Unmarshal(raw, &pkt) != nil {
 		return
 	}
+	if s.handleFileClipboard(pkt.Type, raw) {
+		return
+	}
 	if pkt.ErrorCode != "" {
 		pkt.Error = messages.Text(pkt.ErrorCode, pkt.ErrorArgs, pkt.Error, english.Load())
 	}
@@ -700,6 +755,7 @@ func (s *Session) handleControlText(raw []byte) {
 	if pkt.Type == "displays.list" {
 		name := ""
 		maxHz := 0
+		main := false
 		s.nextDisplay.Store(0)
 		tabs := make([]DisplayTab, 0, len(pkt.Displays))
 		for i, d := range pkt.Displays {
@@ -713,6 +769,7 @@ func (s *Session) handleControlText(raw []byte) {
 				Removable: d.Removable, Modes: d.Modes, Active: d.ID == pkt.ActiveID,
 			})
 			if d.ID == pkt.ActiveID {
+				main = d.IsMain && !d.Managed
 				name = label
 				maxHz = d.RefreshRate
 				if len(pkt.Displays) > 1 {
@@ -720,6 +777,7 @@ func (s *Session) handleControlText(raw []byte) {
 				}
 			}
 		}
+		s.mainDisplay.Store(main)
 		SetNativeMaxFPS(maxHz)
 		if s.cb.OnDisplays != nil {
 			s.cb.OnDisplays(tabs)
@@ -727,6 +785,10 @@ func (s *Session) handleControlText(raw []byte) {
 		if s.cb.OnDisplay != nil {
 			s.cb.OnDisplay(name)
 		}
+		return
+	}
+	if pkt.Type == "transport.capabilities" {
+		s.peerHandover.Store(true)
 		return
 	}
 	if pkt.Type == "clipboard.text" {
@@ -799,6 +861,9 @@ func (s *Session) handleControlText(raw []byte) {
 }
 
 func (s *Session) RemoteOS() string {
+	if active := s.routed(); active != s {
+		return active.RemoteOS()
+	}
 	s.modeMu.RLock()
 	defer s.modeMu.RUnlock()
 	return s.remoteOS

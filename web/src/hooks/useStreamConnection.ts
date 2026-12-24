@@ -52,6 +52,13 @@ interface UseStreamConnectionParams {
 
 export function useStreamConnection(p: UseStreamConnectionParams) {
   const probeCleanup = useRef<(() => void) | null>(null);
+  const standby = useRef<{
+    relay: WSRelayPlayer;
+    socket: SignalingSocket;
+    session: string;
+    watch: VideoWatch;
+    timer: number;
+  } | null>(null);
   const relayFirst = useRef(true);
   const nextProbeAt = useRef(0);
   const p2pFallbackTimerRef = useRef<number | null>(null);
@@ -61,6 +68,16 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       window.clearTimeout(p2pFallbackTimerRef.current);
       p2pFallbackTimerRef.current = null;
     }
+  };
+
+  const releaseStandby = () => {
+    const previous = standby.current;
+    if (!previous) return;
+    standby.current = null;
+    window.clearTimeout(previous.timer);
+    previous.socket.send({ type: "rtc.hangup", to: p.deviceId, session_id: previous.session });
+    previous.socket.close();
+    previous.relay.close();
   };
 
   const retryConnection = (sock: SignalingSocket, message: string) => {
@@ -75,6 +92,32 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
   const startWSRelayFallback = (sock: SignalingSocket, reason = tr("connectingViaWsRelay")) => {
     if (p.socketRef.current !== sock || p.transportModeRef.current === "ws-relay") return;
     clearP2PFallbackTimer();
+    const previous = standby.current;
+    if (previous && !previous.watch.failed && previous.relay.sendCtrl(JSON.stringify({
+      type: "stream.standby", standby: false,
+    }))) {
+      standby.current = null;
+      window.clearTimeout(previous.timer);
+      sock.send({ type: "rtc.hangup", to: p.deviceId, session_id: p.sessionIdRef.current });
+      p.socketRef.current = previous.socket;
+      p.sessionIdRef.current = previous.session;
+      sock.close();
+      p.pcRef.current?.close();
+      p.pcRef.current = null;
+      p.inputRtRef.current = null;
+      p.ctrlChRef.current = null;
+      p.wsRelayRef.current = previous.relay;
+      p.transportModeRef.current = "ws-relay";
+      previous.watch.start(performance.now());
+      p.watchRef.current = previous.watch;
+      nextProbeAt.current = performance.now() + 30000;
+      p.setTransportMode("ws-relay");
+      p.setConnStage(reason);
+      p.sendStreamPrefs();
+      p.sendCtrl(JSON.stringify({ type: "keyframe.req" }));
+      return;
+    }
+    releaseStandby();
     p.pcRef.current?.close();
     p.pcRef.current = null;
     p.inputRtRef.current = null;
@@ -94,6 +137,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       canvas: p.canvasRef.current,
       audioEnabled: p.audioEnabledRef.current,
       onAudioBlocked: (message, autoplayBlocked) => {
+        if (p.watchRef.current !== relayWatch) return;
         p.setAudioHint(message);
         p.setAudioOn(false);
         if (autoplayBlocked) p.onAutoplayAudioBlocked?.();
@@ -112,10 +156,10 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
         p.sendStreamPrefs();
       },
       onFirstFrame: () => {
-        p.sendStreamPrefs();
+        if (p.watchRef.current === relayWatch) p.sendStreamPrefs();
       },
       onControlMessage: (text) => {
-        void p.handleControlMessage(text);
+        if (p.watchRef.current === relayWatch) void p.handleControlMessage(text);
       },
       onStats: (nextStats) => {
         if (p.watchRef.current === relayWatch) p.setStats(nextStats);
@@ -132,6 +176,10 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
         p.setConnError(msg);
       },
       onClose: () => {
+        if (standby.current?.watch === relayWatch) {
+          releaseStandby();
+          return;
+        }
         if (p.watchRef.current === relayWatch && p.transportModeRef.current === "ws-relay") {
           if (relayFirst.current && p.transportPrefRef.current === "auto") relayFirst.current = false;
           retryConnection(sock, tr("singlePortRelayDisconnected"));
@@ -148,7 +196,8 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
 
   const openConnection = (probe = false) => {
     if (!probe) {
-    probeCleanup.current?.();
+      releaseStandby();
+      probeCleanup.current?.();
       p.watchRef.current = new VideoWatch();
       p.retryRef.current.cancel();
       clearP2PFallbackTimer();
@@ -305,6 +354,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
         return;
       }
       const oldSession = p.sessionIdRef.current;
+      const relayWatch = p.watchRef.current;
       clearTimeout(probeTimeout);
       probeCleanup.current = null;
       promoted = true;
@@ -319,13 +369,19 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       p.watchRef.current.start(performance.now());
       p.presented();
       p.setTransportMode("p2p");
+      p.sendCtrl(JSON.stringify({ type: "stream.promote" }));
       p.sendStreamPrefs();
       p.sendCtrl(JSON.stringify({ type: "audio.prefs", audio_enabled: p.audioEnabledRef.current }));
       const relay = p.wsRelayRef.current;
       p.wsRelayRef.current = null;
-      relay?.close();
-      previous?.send({ type: "rtc.hangup", to: p.deviceId, session_id: oldSession });
-      previous?.close();
+      if (relay && previous && relay.sendCtrl(JSON.stringify({ type: "stream.standby", standby: true }))) {
+        standby.current = { relay, socket: previous, session: oldSession, watch: relayWatch,
+          timer: window.setTimeout(releaseStandby, 6000) };
+      } else {
+        relay?.close();
+        previous?.send({ type: "rtc.hangup", to: p.deviceId, session_id: oldSession });
+        previous?.close();
+      }
     };
 
     pc.ontrack = (ev) => {
@@ -414,6 +470,21 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
 
     sock.onMessage(async (msg: SignalingEnvelope) => {
       if ((promoted ? p.socketRef.current !== sock : !active()) || (msg.session_id && msg.session_id !== sessionID)) return;
+      if (promoted && msg.type === "host.disconnect" && msg.from === p.deviceId) {
+        abandoned = true;
+        releaseStandby();
+        clearP2PFallbackTimer();
+        probeCleanup.current?.();
+        p.watchRef.current.failed = true;
+        p.retryRef.current.cancel();
+        p.socketRef.current = null;
+        sock.close();
+        p.wsRelayRef.current?.close();
+        pc.close();
+        p.setConnState("error");
+        p.setConnError(tr("hostSessionEnded"));
+        return;
+      }
       if (msg.type === "ws.ready" && signalingReady) {
         if (!promoted) { abandonProbe(); return; }
         if (pc.connectionState !== "connected" && p.transportModeRef.current !== "ws-relay") startConnection();
@@ -448,6 +519,8 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
           if (!active()) return;
           sock.send({
             type: "rtc.offer",
+            candidate: probe || undefined,
+            candidate_for: probe ? p.sessionIdRef.current : undefined,
             to: p.deviceId,
             session_id: sessionID,
             payload: offer,
@@ -509,6 +582,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     p.mediaBytesRef.current = 0;
     startConnection();
     return () => {
+      releaseStandby();
       p.retryRef.current.reset();
       probeCleanup.current?.();
       clearP2PFallbackTimer();

@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
@@ -20,12 +21,27 @@ import com.xdesk.mobile.R
 import com.xdesk.mobile.data.DeviceItem
 import com.xdesk.mobile.data.DeviceUpdatePolicy
 import com.xdesk.mobile.data.UpdateChannel
+import com.xdesk.mobile.data.RemoteUpdateTask
 import com.xdesk.mobile.data.channelFromWire
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.ui.components.ZincDialog
 import com.xdesk.mobile.ui.components.ZincOptionRow
 import com.xdesk.mobile.ui.components.ZincSwitch
 import com.xdesk.mobile.ui.theme.XDeskColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+
+internal fun remoteTaskStatusLabel(status: String): Int = when (status) {
+    "pending" -> R.string.update_policy_pending
+    "downloading" -> R.string.downloading
+    "verifying" -> R.string.guide_verify_update
+    "awaiting_confirmation" -> R.string.remote_update_waiting
+    "installing" -> R.string.guide_install_update
+    "succeeded", "satisfied" -> R.string.up_to_date
+    "timed_out" -> R.string.remote_update_timed_out
+    "canceled" -> R.string.remote_update_canceled
+    else -> R.string.operation_failed
+}
 
 @Composable
 internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePolicy, onClose: () -> Unit) {
@@ -36,6 +52,14 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
     var locked by remember { mutableStateOf(policy.locked) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var task by remember { mutableStateOf<RemoteUpdateTask?>(null) }
+    var taskBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(device.id) {
+        while (isActive) {
+            if (!taskBusy) session.deviceUpdateTask(device.id).onSuccess { task = it }
+            delay(3000)
+        }
+    }
     val status = when {
         policy.reportedRevision == null -> R.string.update_policy_unreported
         policy.reportedRevision < policy.revision -> R.string.update_policy_pending
@@ -116,6 +140,34 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(msgText(R.string.lock_update_channel), color = colors.text, fontSize = 13.sp)
                 ZincSwitch(checked = locked, onCheckedChange = { if (!saving) locked = it })
+            }
+        }
+        task?.let { current ->
+            Text("v${current.version} · ${msgText(remoteTaskStatusLabel(current.status))}", color = colors.muted, fontSize = 12.sp)
+        }
+        Row {
+            TextButton(enabled = !taskBusy && !saving && !changed &&
+                task?.status !in listOf("downloading", "verifying", "awaiting_confirmation", "installing", "timed_out"),
+                onClick = {
+                    taskBusy = true
+                    error = ""
+                    scope.launch {
+                        session.scheduleDeviceUpdate(device.id).onSuccess { task = it }
+                            .onFailure { error = msgText(R.string.operation_failed) }
+                        taskBusy = false
+                    }
+                }) { Text(msgText(R.string.remote_update_schedule)) }
+            task?.takeIf { it.status in listOf("pending", "downloading", "verifying") }?.let { current ->
+                TextButton(enabled = !taskBusy, onClick = {
+                    taskBusy = true
+                    error = ""
+                    scope.launch {
+                        session.cancelDeviceUpdate(device.id, current)
+                            .onSuccess { session.deviceUpdateTask(device.id).onSuccess { task = it } }
+                            .onFailure { error = msgText(R.string.operation_failed) }
+                        taskBusy = false
+                    }
+                }) { Text(msgText(R.string.cancel)) }
             }
         }
         if (error.isNotEmpty()) Text(error, color = colors.danger, fontSize = 12.sp)

@@ -18,6 +18,13 @@
 3. 启用系统服务，或以管理员身份启动桌面客户端。已安装的服务需要应用配置并重启，工作进程才会收到新参数。
 4. 工作进程使用 [SwDeviceCreate](https://learn.microsoft.com/en-us/windows/win32/api/swdevice/nf-swdevice-swdevicecreate) 枚举 MttVDD，按 XDesk 设备实例或驱动注册表键识别输出。使用 ChangeDisplaySettingsExW 先测试、再临时应用模式。保留默认的句柄生命周期，正常停止时调用 [SwDeviceClose](https://learn.microsoft.com/en-us/windows/win32/api/swdevice/nf-swdevice-swdeviceclose)，进程退出时由系统回收句柄。服务工作进程监视父服务的进程句柄，父服务意外退出后启动清理，最多等待 8 秒。驱动包留在驱动库供复用。
 5. [上游驱动](https://github.com/VirtualDrivers/Virtual-Display-Driver/blob/26.12.3/Virtual%20Display%20Driver%20%28HDR%29/MttVDD/Driver.cpp) 的 SETDISPLAYCOUNT 会改写全局设置。XDesk 保留已有 XML 和第三方设备。若现有驱动配置定义多个输出，设备枚举行为取决于该配置。
+6. 「卸载驱动」是独立操作。XDesk 只记录本次新加入驱动库、且签名目录摘要与已验证安装包一致的驱动。卸载前重新核对该记录和驱动文件，并确认没有设备使用它。需要先关闭虚拟屏，且远控应已切到其他显示输出。XDesk 不强制删除正在使用的驱动，也不移除未能确认来源的旧驱动。
+
+### 升级与卸载
+
+- 覆盖安装保留 XDesk 系统服务、自启动和本机数据。应用内更新使用 NSIS 更新模式，MSI 大版本升级跳过卸载清理。手动使用 NSIS 时选择保留现有安装。
+- 正式卸载会停止并移除指向本安装目录的 XDesk 服务和自启动任务，并结束本安装目录下的相关进程。驱动包默认保留；需要移除时，请在卸载应用前使用「卸载驱动」。
+- 两种安装器都默认保留本机数据。NSIS 可勾选删除应用数据；MSI 可在当前用户会话中执行 `msiexec /x "XDesk.msi" XDESK_DELETE_USER_DATA=1` 并换成实际安装包路径。
 
 ## Linux
 
@@ -30,6 +37,8 @@
 | Mac 连续拔插、唤醒、合盖接电 | 仅无输出时创建一块屏幕，接回后停止使用虚拟屏 |
 | 两个视频会话，另有文件会话 | 视频首帧全部确认后释放，文件会话不阻塞，单路失败保留自动屏 |
 | Windows x64 和 ARM64 | 核验 UAC 取消、下载或签名失败、驱动入库、服务重启、两种刷新率和模式回退 |
+| Windows NSIS / MSI 覆盖升级与正式卸载 | 升级保留服务、自启动和用户数据；卸载移除本安装所属的服务和任务，用户数据按选择清理 |
+| Windows 驱动卸载 | 第三方或未记录的包无法卸载，设备使用中的包保持原样，闲置并可确认归属的包可移除 |
 | 强制结束 Windows 工作进程 | 自动设备随句柄释放，原有输出保留，服务重启后按需恢复 |
 | Linux X11 和 Wayland | 核对已启用、已停用和不可探测输出，验证对应桌面指引 |
 

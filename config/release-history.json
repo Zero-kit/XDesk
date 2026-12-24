@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.6.3-dev.2",
+    "changes": [
+      "五端新增使用指引与首次串流提示。按设备记忆画质、帧率、色度和鼠标偏好，桌面安装包采用新的浅色视觉。",
+      "桌面与 Android 显示下载、校验和安装进度，并支持持久化远程更新任务。桌面客户端每小时静默检查新版，服务端升级入口移至管理员的服务端配置。",
+      "桌面被控端新增连接浮标与一键断开。Windows 可单独卸载虚拟显示驱动，覆盖升级保留服务和配置，正式卸载可清理相关组件。",
+      "桌面支持跨机文件剪贴板，粘贴时按需传输并校验文件。自动连接支持中转先出画面、后台探测直连及失败回退。"
+    ],
+    "summaryEn": "Added cross-platform onboarding, per-device stream preferences, staged and remote updates, desktop session controls, and on-demand file clipboard transfers. Automatic streaming can start on relay, probe direct routes in the background, and fall back when needed."
+  },
+  {
     "version": "0.6.3-dev.1",
     "changes": [
       "桌面端新增后台 TCP 端口转发。默认仅监听本机，也可按规则开启 0.0.0.0 监听，供能连接到该端口的设备访问。",

@@ -68,12 +68,35 @@ class PrefsStore(context: Context) {
         sp.edit().putBoolean("share_audio", enabled).apply()
     }
 
-    fun loadStreamPrefs(): StreamPrefs = StreamPrefs(
+    fun loadStreamPrefs(deviceId: String = ""): StreamPrefs {
+        val defaults = loadGlobalStreamPrefs()
+        if (deviceId.isEmpty()) return defaults
+        val key = "stream_device.$deviceId."
+        return defaults.copy(
+            quality = canonicalStreamQuality(sp.getString(key + "quality", defaults.quality)),
+            fpsCap = sp.getInt(key + "fps", defaults.fpsCap),
+            chroma444 = sp.getBoolean(key + "chroma", defaults.chroma444),
+            touchMode = sp.getString(key + "touch", defaults.touchMode) ?: defaults.touchMode,
+        )
+    }
+
+    fun saveDeviceStreamPrefs(deviceId: String, previous: StreamPrefs, next: StreamPrefs) {
+        val key = "stream_device.$deviceId."
+        sp.edit().apply {
+            if (previous.quality != next.quality) putString(key + "quality", canonicalStreamQuality(next.quality))
+            if (previous.fpsCap != next.fpsCap) putInt(key + "fps", next.fpsCap)
+            if (previous.chroma444 != next.chroma444) putBoolean(key + "chroma", next.chroma444)
+            if (previous.touchMode != next.touchMode) putString(key + "touch", next.touchMode)
+        }.apply()
+    }
+
+    private fun loadGlobalStreamPrefs(): StreamPrefs = StreamPrefs(
         quality = canonicalStreamQuality(sp.getString("quality", "balanced")),
         fpsCap = sp.getInt("fps_cap", 60),
         codec = sp.getString("codec", "auto") ?: "auto",
         transportMode = sp.getString("transport_mode", "auto") ?: "auto",
         touchMode = sp.getString("touch_mode", "trackpad") ?: "trackpad",
+        chroma444 = sp.getBoolean("chroma_444", false),
         audioEnabled = sp.getBoolean("audio_enabled", true),
         abrEnabled = sp.getBoolean("abr_enabled", true),
         clipboardEnabled = sp.getBoolean("clipboard_enabled", true),
@@ -94,6 +117,7 @@ class PrefsStore(context: Context) {
             .putString("codec", prefs.codec)
             .putString("transport_mode", prefs.transportMode)
             .putString("touch_mode", prefs.touchMode)
+            .putBoolean("chroma_444", prefs.chroma444)
             .putBoolean("audio_enabled", prefs.audioEnabled)
             .putBoolean("abr_enabled", prefs.abrEnabled)
             .putBoolean("clipboard_enabled", prefs.clipboardEnabled)

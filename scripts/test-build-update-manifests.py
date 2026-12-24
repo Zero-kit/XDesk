@@ -44,6 +44,18 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No complete stable release"):
             build_manifests([[release("v0.6.2-dev.1")]], REPO)
 
+    def test_important_marker_is_release_metadata_only(self):
+        stable = release("v0.6.1")
+        stable["body"] = '<!-- xdesk-update: {"important":true,"important_reason":"Crash fix"} -->\n\n### 更新内容\nRelease notes'
+        preview = release("v0.6.2-dev.1")
+        preview["body"] = '\n### 更新内容\n<!-- xdesk-update: {"important":true} -->\nPreview notes'
+        manifests = build_manifests([[stable, preview]], REPO)
+        self.assertTrue(manifests["stable"][0]["important"])
+        self.assertEqual(manifests["preview"][1]["important_reason"], "Crash fix")
+        self.assertEqual(manifests["stable"][0]["notes"], "Release notes")
+        self.assertNotIn("important", manifests["preview"][0])
+        self.assertEqual(manifests["preview"][0]["notes"], "Preview notes")
+
 
 if __name__ == "__main__":
     unittest.main()

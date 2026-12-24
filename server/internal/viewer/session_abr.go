@@ -1,8 +1,10 @@
 package viewer
 
 import (
+	"context"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"time"
 
@@ -13,7 +15,43 @@ import (
 )
 
 func (s *Session) SendStreamPrefs(quality string, fpsCap int) {
+	if active := s.routed(); active != s {
+		active.SendStreamPrefs(quality, fpsCap)
+		return
+	}
 	s.applyStreamPrefs(quality, fpsCap, true)
+}
+
+func (s *Session) changeNativeStreamPrefs(quality string, fpsCap int) {
+	s.SendStreamPrefs(quality, fpsCap)
+	patch := make(map[string]any, 2)
+	if quality != "" {
+		patch["quality"] = stream.CanonicalQuality(quality)
+	}
+	if fpsCap > 0 {
+		patch["fpsCap"] = fpsCap
+	}
+	s.saveNativePreferences(patch)
+}
+
+func (s *Session) saveNativePreferences(patch map[string]any) {
+	if len(patch) == 0 || os.Getenv("XDESK_TAURI_IPC") == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if response, err := desktopRequest(ctx, "/viewer-preferences", map[string]any{"id": s.cfg.DeviceID, "stream": patch}); err == nil {
+		_ = response.Body.Close()
+	}
+}
+
+func (s *Session) changeNativeChroma444(on bool) {
+	s.SetChroma444(on)
+	chroma := "420"
+	if on {
+		chroma = "444"
+	}
+	s.saveNativePreferences(map[string]any{"chroma": chroma})
 }
 
 func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling bool) {
@@ -215,6 +253,10 @@ func (s *Session) statsLoop() {
 func (s *Session) maybeProbeDirectUpgrade(now time.Time) {
 	pref := s.preferredTransport()
 	if pref != "" && pref != "auto" {
+		return
+	}
+	if s.handover != nil {
+		s.probeNativeDirect(now)
 		return
 	}
 	if lastIn := s.lastInputUnixMs.Load(); lastIn > 0 && now.UnixMilli()-lastIn < 4000 {

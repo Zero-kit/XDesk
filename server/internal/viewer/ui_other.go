@@ -5,6 +5,7 @@ package viewer
 func EnqueueNativeFrame(_ []byte, _ bool) {}
 
 func SetNativeStatus(_, _ string) {}
+func ShowNativeStreamHint()       {}
 
 func SetNativeClipboard(_ string) {}
 

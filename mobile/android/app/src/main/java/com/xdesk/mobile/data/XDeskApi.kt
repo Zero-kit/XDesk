@@ -185,10 +185,29 @@ class XDeskApi {
                 .build()
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw UpdatePolicyHttpException(response.code)
-                if (response.code == 204) JSONObject() else JSONObject(response.body?.string().orEmpty())
+                val body = response.body?.string().orEmpty()
+                if (response.code == 204 || body == "null") JSONObject() else JSONObject(body)
             }
         }
     }
+
+    internal suspend fun fetchRemoteUpdateTask(session: AuthSession): Result<RemoteUpdateTask?> =
+        updatePolicyRequest(session, "/api/update-device/task").mapCatching(RemoteUpdateTask::parse)
+
+    internal suspend fun deviceUpdateTask(session: AuthSession, id: String): Result<RemoteUpdateTask?> =
+        updatePolicyRequest(session, "/api/devices/${android.net.Uri.encode(id)}/update-task").mapCatching(RemoteUpdateTask::parse)
+
+    internal suspend fun scheduleDeviceUpdate(session: AuthSession, id: String): Result<RemoteUpdateTask?> =
+        updatePolicyRequest(session, "/api/devices/${android.net.Uri.encode(id)}/update-task", "POST", JSONObject())
+            .mapCatching(RemoteUpdateTask::parse)
+
+    internal suspend fun cancelDeviceUpdate(session: AuthSession, id: String, task: RemoteUpdateTask) =
+        updatePolicyRequest(session, "/api/devices/${android.net.Uri.encode(id)}/update-task/${task.id}", "DELETE")
+
+    internal suspend fun reportRemoteUpdateTask(session: AuthSession, task: RemoteUpdateTask, status: String) =
+        updatePolicyRequest(session, "/api/update-device/task/${task.id}", "POST",
+            JSONObject().put("status", status).put("version", com.xdesk.mobile.BuildConfig.VERSION_NAME)
+                .put("build_code", com.xdesk.mobile.BuildConfig.VERSION_CODE))
 
     internal suspend fun fetchUpdatePolicies(session: AuthSession) =
         updatePolicyRequest(session, "/api/account/update-channel").mapCatching(UpdatePolicies::parse)

@@ -130,7 +130,7 @@ export function StreamStageOverlay({
 
       {connState !== "connected" && (
         <div
-          className="dark absolute inset-0 z-10 flex items-center justify-center bg-dark-background p-6"
+          className="dark absolute inset-0 z-10 flex items-center justify-center bg-dark-background p-6 cursor-default"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="max-w-sm w-full max-h-full overflow-y-auto bg-dark-surface border border-dark-border rounded-xl p-6 text-center text-dark-on-surface flex flex-col items-center gap-4 shadow-sm">

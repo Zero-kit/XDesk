@@ -119,6 +119,11 @@ static NSCursor *xdeskInvisibleCursor(void) {
     return (self.viewOnly || self.remoteCursorMode || self.suppressVideoCursor) ? xdeskInvisibleCursor() : (self.remoteCursor ?: [NSCursor arrowCursor]);
 }
 
+- (void)refreshVideoCursor {
+    NSCursor *cursor = xdeskShadcnMenuContainsPointer() ? [NSCursor arrowCursor] : [self effectiveVideoCursor];
+    [cursor set];
+}
+
 - (void)resetCursorRects {
     [super resetCursorRects];
     [self addCursorRect:self.bounds cursor:[self effectiveVideoCursor]];
@@ -126,7 +131,7 @@ static NSCursor *xdeskInvisibleCursor(void) {
 
 - (void)mouseEntered:(NSEvent *)event {
     self.pointerInside = YES;
-    [[self effectiveVideoCursor] set];
+    [self refreshVideoCursor];
 }
 
 - (void)mouseExited:(NSEvent *)event {
@@ -136,7 +141,7 @@ static NSCursor *xdeskInvisibleCursor(void) {
 
 - (void)cursorUpdate:(NSEvent *)event {
     self.pointerInside = YES;
-    [[self effectiveVideoCursor] set];
+    [self refreshVideoCursor];
 }
 
 - (void)applyRemoteCursorShape:(NSString *)shape {
@@ -145,7 +150,7 @@ static NSCursor *xdeskInvisibleCursor(void) {
         NSPoint loc = [self.window mouseLocationOutsideOfEventStream];
         NSView *hit = [self.window.contentView hitTest:loc];
         if (hit == self) {
-            [[self effectiveVideoCursor] set];
+            [self refreshVideoCursor];
         }
     }
 }
@@ -175,7 +180,7 @@ static NSCursor *xdeskInvisibleCursor(void) {
             self.cursorHidden = NO;
         }
         if (self.pointerInside && self.window) {
-            [[self effectiveVideoCursor] set];
+            [self refreshVideoCursor];
         }
 
     }
@@ -286,27 +291,28 @@ static NSCursor *xdeskInvisibleCursor(void) {
 }
 
 - (void)mouseMoved:(NSEvent *)event {
+    if (xdeskShadcnMenuContainsPointer()) return;
     self.pointerInside = YES;
     [self dispatchMoveEvent:event];
 }
 
 - (void)mouseDragged:(NSEvent *)event {
     if (!self.cursorLocked) {
-        [[self effectiveVideoCursor] set];
+        [self refreshVideoCursor];
     }
     [self dispatchMoveEvent:event];
 }
 
 - (void)rightMouseDragged:(NSEvent *)event {
     if (!self.cursorLocked) {
-        [[self effectiveVideoCursor] set];
+        [self refreshVideoCursor];
     }
     [self dispatchMoveEvent:event];
 }
 
 - (void)otherMouseDragged:(NSEvent *)event {
     if (!self.cursorLocked) {
-        [[self effectiveVideoCursor] set];
+        [self refreshVideoCursor];
     }
     [self dispatchMoveEvent:event];
 }
@@ -318,7 +324,7 @@ static NSCursor *xdeskInvisibleCursor(void) {
     [self.window makeKeyAndOrderFront:nil];
     [self.window makeFirstResponder:self];
     if (!self.cursorLocked) {
-        [[self effectiveVideoCursor] set];
+        [self refreshVideoCursor];
     }
     [self dispatchButton:0 down:1 event:event];
 }
@@ -334,7 +340,7 @@ static NSCursor *xdeskInvisibleCursor(void) {
     [self.window makeKeyAndOrderFront:nil];
     [self.window makeFirstResponder:self];
     if (!self.cursorLocked) {
-        [[self effectiveVideoCursor] set];
+        [self refreshVideoCursor];
     }
     [self dispatchButton:2 down:1 event:event];
 }
@@ -346,7 +352,7 @@ static NSCursor *xdeskInvisibleCursor(void) {
 - (void)otherMouseDown:(NSEvent *)event {
     [self.window makeFirstResponder:self];
     if (!self.cursorLocked) {
-        [[self effectiveVideoCursor] set];
+        [self refreshVideoCursor];
     }
     int btn = (event.buttonNumber == 3) ? 3 : (event.buttonNumber == 4 ? 4 : 1);
     [self dispatchButton:btn down:1 event:event];

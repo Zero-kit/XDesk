@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
@@ -16,6 +17,8 @@ import (
 
 type signalingEnvelope struct {
 	Type            string          `json:"type"`
+	Purpose         string          `json:"purpose,omitempty"`
+	Error           string          `json:"error,omitempty"`
 	ProtocolVersion int             `json:"protocol_version,omitempty"`
 	From            string          `json:"from,omitempty"`
 	To              string          `json:"to,omitempty"`
@@ -55,6 +58,13 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 
 	hbCtx, hbCancel := context.WithCancel(ctx)
 	defer hbCancel()
+	var forward *portforward.HostSignaling
+	if a.cfg.PortForward != nil {
+		forward = portforward.NewHostSignaling(a.cfg.PortForward, a.cfg.ServerURL, a.token, func(msg portforward.Signal) {
+			a.sendWS(signalingEnvelope{Type: msg.Type, Purpose: msg.Purpose, To: msg.To, SessionID: msg.SessionID,
+				ProtocolVersion: msg.ProtocolVersion, Payload: msg.Payload, Error: msg.Error})
+		}, a.ice.snapshot)
+	}
 	go func() {
 		t := time.NewTicker(20 * time.Second)
 		defer t.Stop()
@@ -84,6 +94,13 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 		}
 		var env signalingEnvelope
 		if err := json.Unmarshal(raw, &env); err != nil {
+			continue
+		}
+		if env.Purpose == portforward.Purpose || strings.HasPrefix(env.SessionID, "hl_pf_") {
+			if forward != nil {
+				forward.Handle(hbCtx, portforward.Signal{Type: env.Type, Purpose: env.Purpose, From: env.From, To: env.To,
+					SessionID: env.SessionID, ProtocolVersion: env.ProtocolVersion, Payload: env.Payload})
+			}
 			continue
 		}
 		switch env.Type {

@@ -1,3 +1,4 @@
+import { usePortForwardStatus } from "../hooks/usePortForwardStatus";
 import { UpdatePolicyContext } from "../hooks/useUpdatePolicies";
 import { devicePreferences, devicePreferencesEvent, updateDevicePreference } from "../lib/devicePreferences";
 import type { HeadlessMode } from "../lib/toolWindow";
@@ -35,6 +36,14 @@ export function DevicesPage({
   onConnect,
   onOpenTool,
 }: DevicesPageProps) {
+  const { rules: forwarding } = usePortForwardStatus(mode === "desktop");
+  const forwardingCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const rule of forwarding) {
+      if (rule.listening) counts.set(rule.device_id, (counts.get(rule.device_id) ?? 0) + 1);
+    }
+    return counts;
+  }, [forwarding]);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmCmd, setConfirmCmd] = useState<{ id: string; action: "update" | "reboot" | "shutdown" } | null>(null);
@@ -377,6 +386,7 @@ export function DevicesPage({
                   localDeviceId={localDeviceId}
                   serverVersion={serverVersion}
                   onlineCount={onlineHostCount}
+                  forwardingCount={forwardingCounts.get(d.id)}
                   previewUrl={d.online && d.allow_remote_control ? previews[d.id] : undefined}
                   refreshingPreview={refreshingPreviewId === d.id}
                   menuOpen={menuOpenId === d.id}

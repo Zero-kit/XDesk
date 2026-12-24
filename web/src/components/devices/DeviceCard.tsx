@@ -1,10 +1,11 @@
+import { useMenuKeyboard } from "../../hooks/useMenuKeyboard";
 import { UpdatePolicyContext } from "../../hooks/useUpdatePolicies";
-import { ChevronDown, Eye, MonitorPlay, Star } from "lucide-react";
+import { ArrowLeftRight, ChevronDown, Eye, MonitorPlay, Star } from "lucide-react";
 import type { HeadlessMode } from "../../lib/toolWindow";
 import { DeviceOsIcon } from "./DeviceOsIcon";
 import { formatOsName, isMobileOs } from "../../lib/deviceOs";
 import { tr } from "../../i18n/index.ts";
-import { lazy, Suspense, useContext, useEffect, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMenuPlacement } from "../../hooks/useMenuPlacement";
 import {
@@ -29,44 +30,6 @@ import { Button, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, I
 const DeviceUpdatePolicyDialog = lazy(() => import("./DeviceUpdatePolicyDialog")
   .then(module => ({ default: module.DeviceUpdatePolicyDialog })));
 
-function useDeviceMenuKeyboard(
-  open: boolean,
-  panel: RefObject<HTMLDivElement>,
-  trigger: RefObject<HTMLButtonElement>,
-  onClose: () => void,
-) {
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
-  useEffect(() => {
-    const menu = panel.current;
-    if (!open || !menu) return;
-
-    const items = () => Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])'));
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" || event.key === "Tab") {
-        trigger.current?.focus({ preventScroll: true });
-        if (event.key === "Tab") closeRef.current();
-        return;
-      }
-      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-      const options = items();
-      if (!options.length) return;
-      const current = options.findIndex(item => item === document.activeElement);
-      const last = options.length - 1;
-      const next = event.key === "Home" ? 0
-        : event.key === "End" ? last
-        : event.key === "ArrowDown" ? (current + 1) % options.length
-        : current <= 0 ? last : current - 1;
-      event.preventDefault();
-      event.stopPropagation();
-      options[next].focus();
-    };
-    items()[0]?.focus({ preventScroll: true });
-    menu.addEventListener("keydown", onKeyDown);
-    return () => menu.removeEventListener("keydown", onKeyDown);
-  }, [open, panel, trigger]);
-}
-
 interface DeviceCardProps {
   device: Device;
   index: number;
@@ -74,6 +37,7 @@ interface DeviceCardProps {
   localDeviceId: string;
   serverVersion?: string;
   onlineCount: number;
+  forwardingCount?: number;
   previewUrl?: string;
   refreshingPreview: boolean;
   menuOpen: boolean;
@@ -128,6 +92,7 @@ export function DeviceCard({
   localDeviceId,
   serverVersion,
   onlineCount,
+  forwardingCount = 0,
   previewUrl,
   refreshingPreview,
   menuOpen,
@@ -192,8 +157,8 @@ export function DeviceCard({
       window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [connectMenuOpen]);
-  useDeviceMenuKeyboard(menuOpen, panel, anchor, onToggleMenu);
-  useDeviceMenuKeyboard(connectMenuOpen, connectPanel, connectTrigger, () => setConnectMenuOpen(false));
+  useMenuKeyboard(menuOpen, panel, anchor, onToggleMenu);
+  useMenuKeyboard(connectMenuOpen, connectPanel, connectTrigger, () => setConnectMenuOpen(false));
   const isSelf = d.id === localDeviceId;
   const isMobileDevice = isMobileOs(d.os);
   const systemLabel = [formatOsName(d.os), d.gpu].filter(Boolean).join(" · ");
@@ -208,6 +173,7 @@ export function DeviceCard({
   const blockSelfConnect = mode === "desktop" && isSelf;
   const connectionLabel = isMobileSharing ? tr("watchScreen") : mode === "web" ? tr("connectViaWeb") : tr("connectLabel");
   const canConnect = d.online && d.allow_remote_control && !blockSelfConnect;
+  const canManageForwarding = mode === "desktop" && !isSelf && !isMobileDevice;
   const canRemoteManage = d.online && d.allow_remote_control && !isSelf && !isMobileDevice;
   const isOutdated = Boolean(serverVersion && d.version && compareSemver(serverVersion, d.version) > 0);
   const details = [
@@ -409,6 +375,12 @@ export function DeviceCard({
                         <Tag className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
                         <span>{tr("groupNotes")}</span>
                       </DropdownMenuItem>
+                      {((canConnect && !isMobileDevice) || canManageForwarding) && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("deviceTools")}</small>
+                        </>
+                      )}
                       {canConnect && !isMobileDevice && (
                         <DropdownMenuItem
                           onClick={() => {
@@ -418,6 +390,12 @@ export function DeviceCard({
                         >
                           <PanelsTopLeft className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
                           <span data-tip={tr("workspaceHint")}>{tr("displaysApps")}</span>
+                        </DropdownMenuItem>
+                      )}
+                      {canManageForwarding && (
+                        <DropdownMenuItem onClick={() => { onToggleMenu(); onOpenTool(d, "port_forward"); }}>
+                          <ArrowLeftRight className="size-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                          <span>{tr("portForward")}</span>
                         </DropdownMenuItem>
                       )}
                       <DropdownMenuSeparator />
@@ -458,12 +436,21 @@ export function DeviceCard({
           </div>
         </header>
 
-        <p
-          className="min-h-[18px] truncate font-mono text-[12px] tabular-nums text-light-muted-text dark:text-dark-muted-text"
-          data-tip={details.join(" · ")} data-tip-truncate
-        >
-          {details.join(" · ")}
-        </p>
+        <div className="flex min-h-[18px] items-center gap-2">
+          <p
+            className="min-w-0 flex-1 truncate font-mono text-[12px] tabular-nums text-light-muted-text dark:text-dark-muted-text"
+            data-tip={details.join(" · ")} data-tip-truncate
+          >
+            {details.join(" · ")}
+          </p>
+          {canManageForwarding && forwardingCount > 0 && (
+            <button type="button" onClick={() => onOpenTool(d, "port_forward")}
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-light-border px-2 py-0.5 text-[11px] text-light-muted-text hover:bg-light-surface-subtle dark:border-dark-border dark:text-dark-muted-text dark:hover:bg-dark-surface-subtle">
+              <ArrowLeftRight aria-hidden="true" className="size-3" />
+              {tr("forwardListeningCount", forwardingCount)}
+            </button>
+          )}
+        </div>
 
         {editingMeta ? (
           <div

@@ -6,6 +6,12 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 python3 "$ROOT_DIR/scripts/sync-config.py" --check
 bash "$ROOT_DIR/scripts/sync-icons.sh" --check
 
+export MACOSX_DEPLOYMENT_TARGET="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["bundle"]["macOS"]["minimumSystemVersion"])' "$ROOT_DIR/client/src-tauri/tauri.conf.json")"
+# Match the Go release line used by the packaging workflow for macOS 12 support.
+export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.24.13}"
+export CGO_CFLAGS="${CGO_CFLAGS:--O2 -g} -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
+export CGO_LDFLAGS="${CGO_LDFLAGS:--O2 -g} -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
+
 if [[ -n "${XDESK_SERVER_URL:-}" ]]; then
   export VITE_SERVER_URL="${VITE_SERVER_URL:-$XDESK_SERVER_URL}"
 fi
@@ -65,7 +71,7 @@ data.update({
     "CFBundlePackageType": "APPL",
     "CFBundleIconFile": "icon",
     "NSHighResolutionCapable": True,
-    "LSMinimumSystemVersion": "12.3",
+    "LSMinimumSystemVersion": conf["bundle"]["macOS"]["minimumSystemVersion"],
 })
 with open(out_plist, "wb") as f:
     plistlib.dump(data, f)

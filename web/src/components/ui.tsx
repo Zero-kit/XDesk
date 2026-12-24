@@ -291,13 +291,16 @@ export function Switch({
   checked,
   onChange,
   label,
+  disabled,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label?: string;
+  disabled?: boolean;
 }) {
   return (
     <SwitchPrimitive.Root
+      disabled={disabled}
       checked={checked}
       aria-label={label}
       onCheckedChange={onChange}
@@ -523,7 +526,7 @@ export function ConfirmDialog({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
       <DialogPrimitive.Portal container={container}>
-        <div className={streamOverlay ? "dark" : undefined} data-stream-local-input>
+        <div className={streamOverlay ? "dark cursor-default" : undefined} data-stream-local-input>
         <DialogPrimitive.Overlay
           onClick={stopBubble}
           onMouseDown={stopBubble}

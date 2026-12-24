@@ -37,6 +37,7 @@
 @property (nonatomic, assign) NSInteger mouseMode;
 @property (nonatomic, assign) BOOL remoteWantsLock;
 - (NSCursor *)effectiveVideoCursor;
+- (void)refreshVideoCursor;
 - (void)applyRemoteCursorShape:(NSString *)shape;
 - (void)setCursorLockState:(BOOL)locked;
 - (void)applyMouseMode:(NSInteger)mode;
@@ -80,6 +81,7 @@ void applyXDeskAppIcon(void);
 void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDeskMenuItemSpec *> *items);
 void xdeskShowShadcnSubmenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDeskMenuItemSpec *> *items);
 void xdeskDismissShadcnMenu(void);
+BOOL xdeskShadcnMenuContainsPointer(void);
 void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *message, NSString *confirmTitle, BOOL danger, void (^onConfirm)(void));
 
 @interface XDeskMetricsCardView : NSView

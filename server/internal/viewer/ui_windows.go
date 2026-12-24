@@ -41,6 +41,8 @@ var (
 	procDrawIconEx              = user32DLL.NewProc("DrawIconEx")
 	procSendMessageW            = user32DLL.NewProc("SendMessageW")
 	procSetCursor               = user32DLL.NewProc("SetCursor")
+	procGetCursorPos            = user32DLL.NewProc("GetCursorPos")
+	procWindowFromPoint         = user32DLL.NewProc("WindowFromPoint")
 	procShowCursor              = user32DLL.NewProc("ShowCursor")
 	procClipCursor              = user32DLL.NewProc("ClipCursor")
 	procSetCapture              = user32DLL.NewProc("SetCapture")

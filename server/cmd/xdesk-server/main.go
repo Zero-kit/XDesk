@@ -113,6 +113,7 @@ func NewServer(cfg Config, st *store.Store) *Server {
 	authMgr := auth.NewManager(cfg.JWTSecret, st)
 	hub := signaling.NewHub(st, authMgr)
 	wsRelay := relay.NewWSRelay(authMgr)
+	wsRelay.ValidateForward = hub.ValidateForwardRelay
 	s := &Server{
 		cfg:            cfg,
 		store:          st,

@@ -23,23 +23,24 @@ func allowWSOrigin(r *http.Request) bool {
 
 type Message struct {
 	Type            string          `json:"type"`
+	Purpose         string          `json:"purpose,omitempty"`
 	ProtocolVersion int             `json:"protocol_version,omitempty"`
 	From            string          `json:"from,omitempty"`
-	To          string          `json:"to,omitempty"`
-	SessionID   string          `json:"session_id,omitempty"`
-	DeviceID    string          `json:"device_id,omitempty"`
-	Online      *bool           `json:"online,omitempty"`
-	AllowRemote *bool           `json:"allow_remote_control,omitempty"`
-	Resolution  string          `json:"resolution,omitempty"`
-	RefreshRate int             `json:"refresh_rate,omitempty"`
-	Codecs      string          `json:"codecs,omitempty"`
-	LANIP       string          `json:"lan_ip,omitempty"`
-	MACAddress  string          `json:"mac_address,omitempty"`
-	Version     string          `json:"version,omitempty"`
-	CPUPercent  *int            `json:"cpu_percent,omitempty"`
-	MemPercent  *int            `json:"mem_percent,omitempty"`
-	Payload     json.RawMessage `json:"payload,omitempty"`
-	Error       string          `json:"error,omitempty"`
+	To              string          `json:"to,omitempty"`
+	SessionID       string          `json:"session_id,omitempty"`
+	DeviceID        string          `json:"device_id,omitempty"`
+	Online          *bool           `json:"online,omitempty"`
+	AllowRemote     *bool           `json:"allow_remote_control,omitempty"`
+	Resolution      string          `json:"resolution,omitempty"`
+	RefreshRate     int             `json:"refresh_rate,omitempty"`
+	Codecs          string          `json:"codecs,omitempty"`
+	LANIP           string          `json:"lan_ip,omitempty"`
+	MACAddress      string          `json:"mac_address,omitempty"`
+	Version         string          `json:"version,omitempty"`
+	CPUPercent      *int            `json:"cpu_percent,omitempty"`
+	MemPercent      *int            `json:"mem_percent,omitempty"`
+	Payload         json.RawMessage `json:"payload,omitempty"`
+	Error           string          `json:"error,omitempty"`
 }
 
 type HostMetrics struct {
@@ -52,6 +53,7 @@ type peer struct {
 	id               string
 	userID           string
 	sessionID        string
+	expires          time.Time
 	role             string // "host" | "controller"
 	deviceID         string
 	mobileDeviceID   string
@@ -82,6 +84,7 @@ type userRoom struct {
 type Hub struct {
 	mu       sync.RWMutex
 	rooms    map[string]*userRoom
+	forward  map[forwardKey]*forwardRoute
 	metrics  map[string]HostMetrics
 	previews map[string]*devicePreview
 	store    *store.Store
@@ -92,6 +95,7 @@ type Hub struct {
 func NewHub(st *store.Store, authMgr *auth.Manager) *Hub {
 	return &Hub{
 		rooms:    make(map[string]*userRoom),
+		forward:  make(map[forwardKey]*forwardRoute),
 		metrics:  make(map[string]HostMetrics),
 		previews: make(map[string]*devicePreview),
 		store:    st,
@@ -223,6 +227,9 @@ func (h *Hub) BroadcastDeviceUpdate(userID, deviceID string) {
 	online := h.IsHostOnline(userID, deviceID)
 	cpu, mem := h.GetHostMetrics(userID, deviceID)
 	allow := dev.AllowRemoteControl
+	if !allow {
+		h.revokeDeviceForwards(userID, deviceID)
+	}
 	h.broadcastToRoom(userID, Message{
 		Type:        "device.status",
 		DeviceID:    deviceID,
@@ -355,6 +362,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		id:             peerID,
 		userID:         claims.UserID,
 		sessionID:      claims.SessionID,
+		expires:        time.Unix(claims.ExpiresAt, 0),
 		role:           role,
 		deviceID:       deviceID,
 		mobileDeviceID: mobileDeviceID,
@@ -430,6 +438,7 @@ func (h *Hub) unregisterPeer(p *peer) {
 	}
 	h.mu.Unlock()
 
+	h.removeForwardRoutes(p)
 	close(p.done)
 	_ = p.conn.Close()
 
@@ -533,7 +542,7 @@ func (h *Hub) readLoop(p *peer) {
 					h.BroadcastDeviceUpdate(p.userID, p.deviceID)
 				}
 			}
-		case "rtc.offer", "rtc.answer", "rtc.ice", "rtc.hangup", "relay.request", "quic.offer", "quic.answer":
+		case "rtc.offer", "rtc.answer", "rtc.ice", "rtc.hangup", "relay.request", "quic.offer", "quic.answer", "port_forward.error", "port_forward.accepted", "port_forward.revoked", "port_forward.audit":
 			h.relaySignaling(p, msg)
 		case "ping":
 			pong, _ := json.Marshal(Message{Type: "pong"})
@@ -543,6 +552,10 @@ func (h *Hub) readLoop(p *peer) {
 }
 
 func (h *Hub) relaySignaling(sender *peer, msg Message) {
+	if isForwardSignal(msg) {
+		h.relayForward(sender, msg)
+		return
+	}
 	if msg.To == "" {
 		return
 	}

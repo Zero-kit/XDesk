@@ -29,6 +29,10 @@ pub struct HostConfig {
     #[serde(default = "default_allow_terminal")]
     pub allow_terminal: bool,
     #[serde(default)]
+    pub port_forward: crate::port_forward::ForwardSettings,
+    #[serde(default)]
+    pub port_forward_revision: u64,
+    #[serde(default)]
     pub launchers: Vec<serde_json::Value>,
     #[serde(default)]
     pub disable_files: bool,
@@ -51,6 +55,8 @@ impl Default for HostConfig {
             allow_remote_control: product::ALLOW_REMOTE_CONTROL,
             auto_start: product::AUTO_START,
             allow_terminal: default_allow_terminal(),
+            port_forward: Default::default(),
+            port_forward_revision: 0,
             launchers: Vec::new(),
             disable_files: product::DISABLE_FILES,
             lock_on_disconnect: product::LOCK_ON_DISCONNECT,
@@ -98,13 +104,27 @@ pub fn load_host_config() -> HostConfig {
     HostConfig { allow_terminal: false, ..HostConfig::default() }
 }
 
-pub fn save_host_config(cfg: &HostConfig) -> Result<(), String> {
+pub fn edit_host_config(edit: impl FnOnce(&mut HostConfig)) -> Result<HostConfig, String> {
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE.lock().map_err(|e| e.to_string())?;
+    let mut config = load_host_config();
+    edit(&mut config);
+    save_host_config(&config)?;
+    Ok(config)
+}
+
+fn save_host_config(cfg: &HostConfig) -> Result<(), String> {
     let path = config_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    fs::write(path, json).map_err(|e| e.to_string())
+    use std::io::Write;
+    let parent = path.parent().ok_or("Missing configuration directory")?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    file.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+    file.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn is_silent_launch() -> bool {

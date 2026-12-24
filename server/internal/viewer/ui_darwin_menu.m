@@ -133,10 +133,46 @@
 }
 @end
 
+@interface XDeskShadcnMenuSurface : NSView
+@property (nonatomic, strong) NSTrackingArea *cursorTrackingArea;
+@end
+
+@implementation XDeskShadcnMenuSurface
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (self.cursorTrackingArea) [self removeTrackingArea:self.cursorTrackingArea];
+    // The menu is a nonactivating panel, so its cursor must work while
+    // the underlying video window stays key.
+    NSTrackingAreaOptions opts = NSTrackingCursorUpdate | NSTrackingMouseEnteredAndExited |
+        NSTrackingActiveAlways | NSTrackingInVisibleRect;
+    self.cursorTrackingArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect options:opts owner:self userInfo:nil];
+    [self addTrackingArea:self.cursorTrackingArea];
+}
+
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    [self addCursorRect:self.bounds cursor:[NSCursor arrowCursor]];
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    [[NSCursor arrowCursor] set];
+}
+
+- (void)cursorUpdate:(NSEvent *)event {
+    [[NSCursor arrowCursor] set];
+}
+@end
+
 static NSPanel *gShadcnMenuPanel = nil;
 static id gShadcnMenuLocalMon = nil;
 static id gShadcnMenuGlobalMon = nil;
 static CFAbsoluteTime gLastMenuDismissAt = 0;
+
+BOOL xdeskShadcnMenuContainsPointer(void) {
+    // A content-view hit test in the video window cannot detect this panel
+    // because it is a separate window.
+    return gShadcnMenuPanel.isVisible && NSPointInRect(NSEvent.mouseLocation, gShadcnMenuPanel.frame);
+}
 
 void xdeskDismissShadcnMenu(void) {
     if (gShadcnMenuLocalMon) {
@@ -207,7 +243,7 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
     panel.level = NSPopUpMenuWindowLevel;
     panel.hidesOnDeactivate = YES;
 
-    NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, menuW, totalH)];
+    NSView *box = [[XDeskShadcnMenuSurface alloc] initWithFrame:NSMakeRect(0, 0, menuW, totalH)];
     box.wantsLayer = YES;
     CGColorRef bg = dark
         ? CGColorCreateGenericRGB(0.094, 0.094, 0.106, 0.98) // #18181B
@@ -262,6 +298,7 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
     xdeskAnimatePanelEntry(box);
     gShadcnMenuPanel = panel;
     [panel orderFront:nil];
+    if (xdeskShadcnMenuContainsPointer()) [[NSCursor arrowCursor] set];
 
     gShadcnMenuLocalMon = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskKeyDown)
                                                                 handler:^NSEvent *(NSEvent *ev) {

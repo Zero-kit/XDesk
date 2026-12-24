@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.6.3-dev.1",
+    "changes": [
+      "桌面端新增后台 TCP 端口转发。默认仅监听本机，也可按规则开启 0.0.0.0 监听，供能连接到该端口的设备访问。",
+      "被控端可分别设置允许的目标地址和端口。停用转发或撤销权限后关闭连接并释放监听端口，相关操作可在审计日志中查看。",
+      "修复 macOS 原生 Viewer 操作菜单被远端光标覆盖的问题。macOS 安装包改用 macOS 26 的 ARM64 runner 构建。"
+    ],
+    "summaryEn": "Added desktop TCP forwarding with opt-in IPv4 network access, host allowlists and audit logs. Fixed macOS Viewer menu cursors and moved Mac packaging to an ARM64 macOS 26 runner."
+  },
+  {
     "version": "0.6.2-dev.6",
     "changes": [
       "验证正式发布门禁：绑定已验收的预览标签、高风险审批、APK 摘要和双架构 Docker 启动检查。",

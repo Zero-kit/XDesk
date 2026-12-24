@@ -96,7 +96,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 			winUI.mu.Unlock()
 			applyWinCursorLock(video, false)
 		}
-		applyWinVideoCursor()
+		refreshWinVideoCursor()
 		refreshWinTitleAndBar()
 	case cmdLocalCursor, cmdRemoteCursor, cmdHiddenCursor:
 		if s.ViewOnly() {
@@ -107,7 +107,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		winUI.hiddenCursor = id == cmdHiddenCursor
 		winUI.mu.Unlock()
 		s.SetRemoteCursor(id == cmdRemoteCursor)
-		applyWinVideoCursor()
+		refreshWinVideoCursor()
 	case cmdChroma444:
 		winUI.mu.Lock()
 		next := !winUI.chroma444
@@ -175,6 +175,31 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 	case cmdDisconnect:
 		saveWinViewerGeometry(hwnd)
 		procDestroyWindow.Call(hwnd)
+	}
+}
+
+// A refresh can arrive while the pointer is stationary over a local popup.
+func refreshWinVideoCursor() {
+	winUI.mu.Lock()
+	video := winUI.videoHwnd
+	winUI.mu.Unlock()
+	var pt winPoint
+	if video == 0 {
+		return
+	}
+	if ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); ok == 0 {
+		return
+	}
+	x, y := uint32(pt.X), uint32(pt.Y)
+	var hovered uintptr
+	if unsafe.Sizeof(uintptr(0)) == 8 {
+		// The 64-bit Win32 ABI passes the two fields of POINT in one register.
+		hovered, _, _ = procWindowFromPoint.Call(uintptr(uint64(y)<<32 | uint64(x)))
+	} else {
+		hovered, _, _ = procWindowFromPoint.Call(uintptr(x), uintptr(y))
+	}
+	if hovered == video {
+		applyWinVideoCursor()
 	}
 }
 
@@ -359,7 +384,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		applyWinCursorLock(hwnd, wParam != 0)
 		return 0
 	case wmAppRefreshCursor:
-		applyWinVideoCursor()
+		refreshWinVideoCursor()
 		return 0
 
 	case wmCommand:

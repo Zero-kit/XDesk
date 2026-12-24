@@ -84,7 +84,7 @@ flowchart LR
 - `device.register` / `device.heartbeat`：设备注册、在线状态、显示器列表与编码能力上报。
 - `quic.offer` / `quic.answer`：原生客户端/Android 局域网与公网双栈 QUIC 直连（ALPN `xdesk-quic-v1`）。
 - `rtc.offer` / `rtc.answer` / `rtc.ice`：WebRTC P2P / TURN 会话协商。
-- `relay.request`：单端口 TCP `/ws/relay` 兜底中转（支持桌面串流、`workspace`、`files`、`terminal` 模式）。
+- `relay.request`：单端口 TCP `/ws/relay` 兜底中转（支持桌面串流、`workspace`、`files`、`terminal`、`port_forward` 模式）。
 
 ### 3.2 媒体通道
 - **视频**：优先 H.265 / AV1，H.264 兜底；禁用 B 帧、按需支持 4:4:4 清晰文字模式与自适应码率（ABR）。
@@ -121,6 +121,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | **我的设备 (`DevicesPage` / `DevicesScreen`)** | Web + 桌面 + Android | 设备卡片、在线筛选、星标收藏、分组/备注、预览图刷新、**控制模式 / 仅观看**连接、WOL 唤醒、远程重启/关机/更新、快捷打开工具窗口 |
 | **独立工具窗口 (`workspace` / `files` / `terminal`)** | Web + 桌面 | 多屏与远程应用启动台、双栏文件管理（断点续传/校验）、多标签远程终端（xterm） |
+| **端口转发 (`port_forward`)** | 仅桌面端 | 管理后台 TCP 转发规则，默认监听 `127.0.0.1`，可按规则显式监听 `0.0.0.0`。被控端单独开放转发权限并校验目标 |
 | **串流悬浮 HUD (`StreamHudBar` / 原生栏 / `StreamHudOverlay`)** | Web + 桌面 + Android | 实时性能胶囊、仅观看切换、画质/帧率/4:4:4、智能鼠标/光标模式、多屏与虚拟屏管理、声音/剪贴板、快捷组合键、隐私黑屏、断线重连 |
 | **串流与输入 (`StreamInputPage`)** | Web + 桌面 | 默认画质/帧率/编码、鼠标模式、声音与剪贴板同步偏好 |
 | **本机被控 (`LocalHostPage`)** | 仅桌面端 | 允许反控总开关、开机自启服务、macOS 权限与签名、Windows 虚拟屏（VDD）驱动、硬件编码器与共享配置 |
@@ -196,6 +197,7 @@ XDesk/
 | [设备更新管理](docs/update-channel-policy.md) | 渠道策略和静态清单已实现，持久化远程安装任务待实现 |
 | [P2P 与传输层演进](docs/p2p-transport-architecture.md) | 传输架构、通道选择和演进方案 |
 | [虚拟显示器](docs/virtual-display.md) | 虚拟屏的配置、使用和排查 |
+| [本地端口转发](docs/port-forward.md) | 桌面端本地 TCP 端口转发页面、权限模型、三链路承载与生命周期契约 |
 | [串流恢复](docs/stream-recovery.md) | 弱网、断流和恢复场景对照测试 |
 | [跨端功能矩阵](docs/feature-matrix.md) | 各端能力、交互入口和快捷键 |
 | [中英文界面](docs/i18n.md) | 各端语言资源与维护规则 |

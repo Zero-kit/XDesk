@@ -53,7 +53,7 @@ jobs:
 
           all_targets = [
               {"target": "windows", "os": "windows-latest", "goos": "windows", "goarch": "amd64", "host_bin": "xdesk-host.exe", "cgo": "0"},
-              {"target": "macos", "os": "macos-15", "goos": "darwin", "goarch": "arm64", "host_bin": "xdesk-host", "cgo": "1"},
+              {"target": "macos", "os": "macos-26", "goos": "darwin", "goarch": "arm64", "host_bin": "xdesk-host", "cgo": "1"},
               {"target": "linux", "os": "ubuntu-22.04", "goos": "linux", "goarch": "amd64", "host_bin": "xdesk-host", "cgo": "0"},
           ]
 
@@ -225,6 +225,17 @@ jobs:
             Remove-Item $rcPath -Force
           }
 
+      - name: Set macOS deployment target
+        if: matrix.target == 'macos'
+        shell: bash
+        run: |
+          target=$(node -p 'require("./client/src-tauri/tauri.conf.json").bundle.macOS.minimumSystemVersion')
+          {
+            echo "MACOSX_DEPLOYMENT_TARGET=$target"
+            echo "CGO_CFLAGS=-O2 -g -mmacosx-version-min=$target"
+            echo "CGO_LDFLAGS=-O2 -g -mmacosx-version-min=$target"
+          } >> "$GITHUB_ENV"
+
       - name: Build native xdesk-host sidecar
         working-directory: server
         env:
@@ -317,10 +328,36 @@ jobs:
           fi
           echo "Found Windows installers: ${nsis[*]} ${msi[*]}"
 
-      - name: Verify macOS application signature
+      - name: Verify macOS signature and deployment target
         if: matrix.target == 'macos'
         shell: bash
-        run: codesign --verify --deep --strict client/src-tauri/target/release/bundle/macos/XDesk.app
+        run: |
+          app=client/src-tauri/target/release/bundle/macos/XDesk.app
+          codesign --verify --deep --strict "$app"
+          python3 - "$app" <<'PY'
+          import os
+          from pathlib import Path
+          import plistlib
+          import re
+          import subprocess
+          import sys
+
+          def version_tuple(value):
+              return tuple(int(part) for part in (value.split(".") + ["0", "0"])[:3])
+
+          minimum = os.environ["MACOSX_DEPLOYMENT_TARGET"]
+          contents = Path(sys.argv[1]) / "Contents"
+          with (contents / "Info.plist").open("rb") as info_file:
+              executable = plistlib.load(info_file)["CFBundleExecutable"]
+          for relative_path in (f"MacOS/{executable}", "Resources/xdesk-host", "Resources/xdesk-viewer"):
+              binary = contents / relative_path
+              subprocess.run(["xcrun", "lipo", str(binary), "-verify_arch", "arm64"], check=True)
+              build = subprocess.check_output(["xcrun", "vtool", "-show-build", str(binary)], text=True)
+              targets = re.findall(r"^\s*minos\s+([\d.]+)\s*$", build, re.MULTILINE)
+              if not targets or any(version_tuple(target) > version_tuple(minimum) for target in targets):
+                  sys.exit(f"{binary.name}: Mach-O deployment targets {targets} exceed or omit macOS {minimum}")
+              print(f"{binary.name}: arm64, minimum macOS {', '.join(targets)}")
+          PY
 
       - name: Generate SHA-256 checksums for installers
         shell: bash

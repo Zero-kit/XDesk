@@ -1,3 +1,4 @@
+import { forwardError, forwardTarget } from "../lib/portForward";
 import { tr, locale } from "../i18n/index.ts";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -26,10 +27,75 @@ import { Button, Input, SegmentedControl, Select } from "../components/ui";
 type AuditFilter = "all" | "session" | "device" | "auth";
 type TimeRange = "all" | "24h" | "7d" | "30d";
 
+function auditDetail(log: AuditLog) {
+  if (!log.action.startsWith("port_forward.") || !log.detail) return log.detail;
+  try {
+    const detail = JSON.parse(log.detail) as {
+      target_host?: string; target_port?: number; resolved_ip?: string; reason?: string;
+      old_target_host?: string; old_target_port?: number; existing_connections_continue?: boolean;
+    };
+    if (!detail.target_host || !detail.target_port) return log.detail;
+    const target = forwardTarget(detail.target_host, detail.target_port);
+    const parts = [
+      detail.old_target_host && detail.old_target_port
+        ? `${forwardTarget(detail.old_target_host, detail.old_target_port)} → ${target}`
+        : target,
+    ];
+    if (detail.resolved_ip) parts.push(tr("forwardResolvedIP", detail.resolved_ip));
+    if (detail.existing_connections_continue) parts.push(tr("forwardEditHint"));
+    if (detail.reason) {
+      const reasons = {
+        manual: "forwardAuditManual",
+        deleted: "forwardAuditDeleted",
+        logged_out: "forwardAuditLogout",
+        logout: "forwardAuditLogout",
+        session_expired: "forwardAuditLogout",
+        account_changed: "forwardAuditLogout",
+        client_exit: "forwardAuditExit",
+        permission_revoked: "forwardRevoked",
+        remote_control_disabled: "forwardDisabled",
+        policy_changed: "forwardAuditPolicyChanged",
+        target_port_denied: "forwardDenied",
+        target_address_denied: "forwardDenied",
+        disconnected: "forwardOffline",
+      } as const;
+      const key = reasons[detail.reason as keyof typeof reasons];
+      parts.push(key ? tr(key) : forwardError(detail.reason));
+    }
+    return parts.join(" · ");
+  } catch {
+    return log.detail;
+  }
+}
+
 const ACTION_META: Record<
   string,
   { label: string; category: Exclude<AuditFilter, "all">; badgeCls: string; icon: JSX.Element }
 > = {
+  "port_forward.enable": {
+    get label() { return tr("forwardAuditEnable"); },
+    category: "session",
+    badgeCls: "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online",
+    icon: <ArrowRight className="size-3.5" />,
+  },
+  "port_forward.update": {
+    get label() { return tr("forwardAuditUpdate"); },
+    category: "session",
+    badgeCls: "bg-light-surface-subtle border-light-border text-light-muted-text dark:bg-dark-surface-subtle dark:border-dark-border dark:text-dark-muted-text",
+    icon: <Pencil className="size-3.5" />,
+  },
+  "port_forward.disable": {
+    get label() { return tr("forwardAuditDisable"); },
+    category: "session",
+    badgeCls: "bg-light-surface-subtle border-light-border text-light-muted-text dark:bg-dark-surface-subtle dark:border-dark-border dark:text-dark-muted-text",
+    icon: <PhoneOff className="size-3.5" />,
+  },
+  "port_forward.denied": {
+    get label() { return tr("forwardAuditDenied"); },
+    category: "session",
+    badgeCls: "bg-error-surface border-error-border text-error-text dark:bg-hud-danger-bg dark:border-hud-danger/30 dark:text-hud-danger",
+    icon: <ShieldAlert className="size-3.5" />,
+  },
   "session.tool": {
     get label() { return tr("remoteTools"); },
     category: "session",
@@ -322,6 +388,7 @@ export function AuditLogsPage() {
               <span>IP</span>
             </div>
             {filtered.map((item) => {
+              const detail = auditDetail(item);
               const meta = ACTION_META[item.action] ?? {
                 label: item.action,
                 category: "device" as const,
@@ -361,16 +428,16 @@ export function AuditLogsPage() {
                     )}
                   </div>
                   <div className="text-xs text-light-muted-text dark:text-dark-muted-text">
-                    {item.detail && (
+                    {detail && (
                       <details className="group">
                         <summary
                           className="flex cursor-pointer list-none items-center gap-1 [&::-webkit-details-marker]:hidden"
                         >
                           <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90" />
-                          <span className="min-w-0 truncate group-open:hidden" data-tip={item.detail} data-tip-truncate>{item.detail}</span>
+                          <span className="min-w-0 truncate group-open:hidden" data-tip={detail} data-tip-truncate>{detail}</span>
                           <span className="hidden group-open:inline">{tr("details")}</span>
                         </summary>
-                        <p className="mt-1 pl-[18px] whitespace-pre-wrap break-all select-text">{item.detail}</p>
+                        <p className="mt-1 pl-[18px] whitespace-pre-wrap break-all select-text">{detail}</p>
                       </details>
                     )}
                   </div>

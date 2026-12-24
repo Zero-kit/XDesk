@@ -677,7 +677,7 @@
     if (next) [self.videoView setCursorLockState:NO];
     [self refreshViewModeButton];
     [self.window invalidateCursorRectsForView:self.videoView];
-    if (self.videoView.pointerInside) [[self.videoView effectiveVideoCursor] set];
+    if (self.videoView.pointerInside) [self.videoView refreshVideoCursor];
 }
 
 - (void)toggleRemoteCursorMode:(NSMenuItem *)sender {
@@ -693,7 +693,7 @@
         [self.window invalidateCursorRectsForView:self.videoView];
     }
     if (!self.videoView.cursorLocked && self.videoView.pointerInside && self.window) {
-        [[self.videoView effectiveVideoCursor] set];
+        [self.videoView refreshVideoCursor];
     }
     [self.window makeFirstResponder:self.videoView];
 }
@@ -704,7 +704,7 @@
     self.remoteCursorMenuItem.state = NSControlStateValueOff;
     xdeskViewerOnRemoteCursor(0);
     [self.window invalidateCursorRectsForView:self.videoView];
-    if (!self.videoView.cursorLocked && self.videoView.pointerInside) [[self.videoView effectiveVideoCursor] set];
+    if (!self.videoView.cursorLocked && self.videoView.pointerInside) [self.videoView refreshVideoCursor];
     [self.window makeFirstResponder:self.videoView];
 }
 - (void)toggleChroma444Mode:(id)sender {
@@ -1572,7 +1572,7 @@ void xdesk_viewer_set_cursor_image(const char *png_base64, int hot_x, int hot_y)
                 NSPoint loc = [gController.window mouseLocationOutsideOfEventStream];
                 NSView *hit = [gController.window.contentView hitTest:loc];
                 if (hit == gController.videoView) {
-                    [[gController.videoView effectiveVideoCursor] set];
+                    [gController.videoView refreshVideoCursor];
                 }
             }
         });

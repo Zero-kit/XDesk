@@ -26,21 +26,26 @@ import (
 
 func setupTestServer(t *testing.T) (*Server, *httptest.Server) {
 	t.Helper()
+	srv := newTestServer(t)
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	return srv, ts
+}
+
+func newTestServer(t *testing.T) *Server {
+	t.Helper()
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatalf("open sqlite memory db: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	srv := NewServer(Config{
+	return NewServer(Config{
 		JWTSecret: "test-secret-123",
 		TURNPort:  "3478",
 		TURNUser:  "xdesk",
 		TURNPass:  "xdesk_turn_pass",
 	}, st)
-	ts := httptest.NewServer(srv)
-	t.Cleanup(ts.Close)
-	return srv, ts
 }
 
 func doJSON(t *testing.T, method, url, token string, body any) (int, map[string]any) {

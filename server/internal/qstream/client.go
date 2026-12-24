@@ -37,8 +37,34 @@ func DialHappyEyeballs(
 	onCtrl func([]byte),
 	onDisconnect func(error),
 ) (*ClientConn, error) {
+	conn, stream, err := DialAuthenticated(ctx, endpoints, certSHA256, authToken)
+	if err != nil {
+		return nil, err
+	}
+
+	cCtx, cCancel := context.WithCancel(context.Background())
+	cc := &ClientConn{
+		conn:         conn,
+		ctrlStream:   stream,
+		onVideo:      onVideo,
+		onCtrl:       onCtrl,
+		onDisconnect: onDisconnect,
+		ctx:          cCtx,
+		cancel:       cCancel,
+	}
+	go cc.ctrlReadLoop()
+	go cc.acceptVideoLoop()
+	if onAudio != nil {
+		go cc.receiveAudio(onAudio)
+	}
+	return cc, nil
+}
+
+// DialAuthenticated opens the session's first bidirectional stream for
+// authentication. Callers own that stream and the connection on success.
+func DialAuthenticated(ctx context.Context, endpoints []string, certSHA256, authToken string) (quic.Connection, quic.Stream, error) {
 	if len(endpoints) == 0 {
-		return nil, errors.New("no QUIC endpoints")
+		return nil, nil, errors.New("no QUIC endpoints")
 	}
 
 	tlsCfg := ClientTLSConfig(certSHA256)
@@ -71,7 +97,7 @@ func DialHappyEyeballs(
 		}(ep)
 	}
 	if valid == 0 {
-		return nil, errors.New("no valid QUIC endpoints")
+		return nil, nil, errors.New("no valid QUIC endpoints")
 	}
 
 	var winner quic.Connection
@@ -79,7 +105,7 @@ func DialHappyEyeballs(
 	for i := 0; i < valid; i++ {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		case res := <-ch:
 			if res.conn != nil {
 				if winner == nil {
@@ -100,7 +126,7 @@ func DialHappyEyeballs(
 		if lastErr == nil {
 			lastErr = errors.New("all QUIC endpoints failed")
 		}
-		return nil, lastErr
+		return nil, nil, lastErr
 	}
 
 	authCtx, cancelAuth := context.WithTimeout(ctx, 4*time.Second)
@@ -123,25 +149,10 @@ func DialHappyEyeballs(
 	}
 	if err != nil {
 		_ = winner.CloseWithError(1, "auth failed")
-		return nil, err
+		return nil, nil, err
 	}
 
-	cCtx, cCancel := context.WithCancel(context.Background())
-	cc := &ClientConn{
-		conn:         winner,
-		ctrlStream:   stream,
-		onVideo:      onVideo,
-		onCtrl:       onCtrl,
-		onDisconnect: onDisconnect,
-		ctx:          cCtx,
-		cancel:       cCancel,
-	}
-	go cc.ctrlReadLoop()
-	go cc.acceptVideoLoop()
-	if onAudio != nil {
-		go cc.receiveAudio(onAudio)
-	}
-	return cc, nil
+	return winner, stream, nil
 }
 
 func (cc *ClientConn) SendCtrl(payload []byte) error {

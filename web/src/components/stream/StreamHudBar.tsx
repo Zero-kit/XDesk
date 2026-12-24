@@ -305,7 +305,7 @@ export function StreamHudBar({
       onTouchEnd={(e) => e.stopPropagation()}
       onMouseMove={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className={`dark stream-controls relative z-20 px-4 flex flex-col items-center gap-2 pointer-events-none ${hudCollapsed ? "pt-1.5" : "pt-3"}`}
+      className={`dark stream-controls relative z-20 px-4 flex flex-col items-center gap-2 pointer-events-none cursor-default ${hudCollapsed ? "pt-1.5" : "pt-3"}`}
     >
       {hudCollapsed ? (
         <div

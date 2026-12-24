@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/product"
 
 	"xdesk/server/internal/messages"
@@ -29,6 +30,7 @@ import (
 const Version = product.Version
 
 type Config struct {
+	PortForward          *portforward.Host
 	Launchers            string
 	ServerURL            string
 	Token                string

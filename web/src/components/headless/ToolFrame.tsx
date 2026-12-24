@@ -53,7 +53,8 @@ export function ToolFrame({
   const os = formatOsName(remoteOS || device.os);
   const workspace = initialTool === "workspace";
   const files = initialTool === "files";
-  const title = tr(workspace ? "displaysAppsLabel" : files ? "fileManager" : "remoteTerminal");
+  const forward = initialTool === "port_forward";
+  const title = tr(forward ? "portForward" : workspace ? "displaysAppsLabel" : files ? "fileManager" : "remoteTerminal");
   const other = tr(files ? "openTerminal" : "fileManager");
   const Icon = files ? Terminal : Folder;
   useEffect(() => {
@@ -95,7 +96,7 @@ export function ToolFrame({
               {tr("reconnect")}
             </Button>
           )}
-          {!workspace && (
+          {!workspace && !forward && (
             <>
               <Button
                 size="xs"

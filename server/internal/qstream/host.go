@@ -48,50 +48,117 @@ func AcceptHost(
 	onInput func([]byte),
 	onClose func(),
 ) (*HostConn, error) {
-	for {
-		conn, err := ln.Accept(ctx)
-		if err != nil {
-			return nil, err
-		}
-		authCtx, authCancel := context.WithTimeout(ctx, 4*time.Second)
-		stream, err := conn.AcceptStream(authCtx)
-		if err != nil {
-			authCancel()
-			_ = conn.CloseWithError(1, "auth timeout")
-			continue
-		}
-		err = exchangeAuth(authCtx, stream, func() error {
-			msgType, tok, err := ReadFramed(stream, 4096)
-			if err != nil {
-				return err
-			}
-			if msgType != MsgAuth || subtle.ConstantTimeCompare(tok, []byte(expectedToken)) != 1 {
-				return errors.New("unauthorized")
-			}
-			return WriteFramed(stream, MsgAuthOK, nil)
-		})
-		authCancel()
-		if err != nil {
-			_ = conn.CloseWithError(1, "unauthorized")
-			continue
-		}
-
-		hCtx, hCancel := context.WithCancel(context.Background())
-		hc := &HostConn{
-			conn:       conn,
-			ctrlStream: stream,
-			ctrlCh:     make(chan []byte, 64),
-			onCtrl:     onCtrl,
-			onInput:    onInput,
-			onClose:    onClose,
-			ctx:        hCtx,
-			cancel:     hCancel,
-		}
-		go hc.ctrlWriteLoop()
-		go hc.ctrlReadLoop()
-		go hc.datagramReadLoop()
-		return hc, nil
+	conn, stream, err := AcceptAuthenticated(ctx, ln, expectedToken)
+	if err != nil {
+		return nil, err
 	}
+
+	hCtx, hCancel := context.WithCancel(context.Background())
+	hc := &HostConn{
+		conn:       conn,
+		ctrlStream: stream,
+		ctrlCh:     make(chan []byte, 64),
+		onCtrl:     onCtrl,
+		onInput:    onInput,
+		onClose:    onClose,
+		ctx:        hCtx,
+		cancel:     hCancel,
+	}
+	go hc.ctrlWriteLoop()
+	go hc.ctrlReadLoop()
+	go hc.datagramReadLoop()
+	return hc, nil
+}
+
+// AcceptAuthenticated verifies the peer on its first stream. Callers own that
+// stream and the connection on success.
+func AcceptAuthenticated(ctx context.Context, ln *quic.Listener, expectedToken string) (quic.Connection, quic.Stream, error) {
+	type candidate struct {
+		conn   quic.Connection
+		stream quic.Stream
+	}
+	// A speculative dial may reach the listener before the client picks its
+	// connection. Bound concurrent authentication so that dial cannot block
+	// the chosen connection while waiting for a stream it will never open.
+	ctx, cancel := context.WithCancel(ctx)
+	slots := make(chan struct{}, 8)
+	ready := make(chan candidate)
+	acceptErr := make(chan error, 1)
+	var pending sync.WaitGroup
+	acceptDone := make(chan struct{})
+	go func() {
+		defer close(acceptDone)
+		for {
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			conn, err := ln.Accept(ctx)
+			if err != nil {
+				acceptErr <- err
+				return
+			}
+			pending.Add(1)
+			go func() {
+				defer pending.Done()
+				defer func() { <-slots }()
+				stream, err := authenticateCandidate(ctx, conn, expectedToken)
+				if err != nil {
+					_ = conn.CloseWithError(1, "authentication failed")
+					return
+				}
+				select {
+				case ready <- candidate{conn, stream}:
+				case <-ctx.Done():
+					_ = conn.CloseWithError(0, "superseded")
+				}
+			}()
+		}
+	}()
+	defer func() {
+		cancel()
+		<-acceptDone
+		pending.Wait()
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case err := <-acceptErr:
+			return nil, nil, err
+		case winner := <-ready:
+			ackCtx, cancelAck := context.WithTimeout(ctx, 4*time.Second)
+			err := exchangeAuth(ackCtx, winner.stream, func() error {
+				return WriteFramed(winner.stream, MsgAuthOK, nil)
+			})
+			cancelAck()
+			if err == nil {
+				return winner.conn, winner.stream, nil
+			}
+			_ = winner.conn.CloseWithError(1, "authentication failed")
+		}
+	}
+}
+
+func authenticateCandidate(ctx context.Context, conn quic.Connection, expectedToken string) (quic.Stream, error) {
+	authCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	stream, err := conn.AcceptStream(authCtx)
+	if err != nil {
+		return nil, err
+	}
+	err = exchangeAuth(authCtx, stream, func() error {
+		msgType, tok, err := ReadFramed(stream, 4096)
+		if err != nil {
+			return err
+		}
+		if msgType != MsgAuth || subtle.ConstantTimeCompare(tok, []byte(expectedToken)) != 1 {
+			return errors.New("unauthorized")
+		}
+		return nil
+	})
+	return stream, err
 }
 
 func (hc *HostConn) SetOnCongestion(fn func(needIDR bool)) {

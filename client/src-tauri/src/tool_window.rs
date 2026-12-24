@@ -97,6 +97,8 @@ pub(crate) fn return_from_workspace(window: tauri::WebviewWindow) {
 pub(crate) enum ToolMode {
     Files,
     Terminal,
+    #[serde(rename = "port_forward")]
+    PortForward,
     Workspace,
 }
 
@@ -105,6 +107,7 @@ impl ToolMode {
         match self {
             Self::Files => ("files", crate::i18n::text("文件管理", "File manager")),
             Self::Terminal => ("terminal", crate::i18n::text("远程终端", "Remote terminal")),
+            Self::PortForward => ("port_forward", crate::i18n::text("端口转发", "Port forwarding")),
             Self::Workspace => (
                 "workspace",
                 crate::i18n::text("多屏与启动器", "Displays & launcher"),
@@ -242,7 +245,7 @@ mod tests {
 
     #[test]
     fn accept_only_known_tools() {
-        for mode in [ToolMode::Files, ToolMode::Terminal, ToolMode::Workspace] {
+        for mode in [ToolMode::Files, ToolMode::Terminal, ToolMode::PortForward, ToolMode::Workspace] {
             let (name, _) = mode.details();
             assert_eq!(
                 serde_json::from_value::<ToolMode>(serde_json::json!(name)).unwrap(),

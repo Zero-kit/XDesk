@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -12,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/product"
 
 	"xdesk/server/internal/hostagent"
@@ -47,7 +50,28 @@ func main() {
 	serviceUninstall := flag.Bool("service-uninstall", false, "Stop and uninstall Windows SYSTEM host service")
 	serviceRun := flag.Bool("service-run", false, "Run as Windows Service Control Manager entrypoint")
 	serviceWorker := flag.Bool("service-worker", false, "Internal flag: run as SYSTEM session worker with UAC/Lock Screen desktop access")
+	forwardController := flag.String("port-forward-controller", "", "Run the local port forwarding controller using the specified rules file")
+	forwardSettings := flag.String("port-forward-settings", "", "Desktop host settings file for port forwarding")
+	validateForward := flag.Bool("port-forward-validate", false, "Validate port forwarding policy from standard input")
 	flag.Parse()
+	if *validateForward {
+		var settings portforward.Settings
+		if err := json.NewDecoder(io.LimitReader(os.Stdin, 64<<10)).Decode(&settings); err != nil {
+			log.Fatal(err)
+		}
+		if _, err := portforward.Compile(settings); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *forwardController != "" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := portforward.RunController(ctx, *serverURL, *token, *forwardController, os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *testLauncher {
 		if err := hostagent.TestLocalLauncher(*launchers); err != nil {
 			log.Fatal(err)
@@ -81,6 +105,9 @@ func main() {
 		}
 		if *launchers != "[]" {
 			args = append(args, "-launchers", *launchers)
+		}
+		if *forwardSettings != "" {
+			args = append(args, "-port-forward-settings", *forwardSettings)
 		}
 		if *allowTerminal {
 			args = append(args, "-allow-terminal")
@@ -180,7 +207,12 @@ func main() {
 		}
 	}
 
+	var forwardHost *portforward.Host
+	if *forwardSettings != "" {
+		forwardHost = portforward.WatchSettings(ctx, *forwardSettings)
+	}
 	agent := hostagent.NewAgent(hostagent.Config{
+		PortForward:          forwardHost,
 		ServerURL:            *serverURL,
 		Token:                *token,
 		Username:             *username,

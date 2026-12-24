@@ -870,28 +870,6 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         if (dirty_clip && g_state.clipboard_enabled) {
             SDL_SetClipboardText(clip_buf);
         }
-        if (c_rgba && !cur_lock) {
-            SDL_Surface *csurf = SDL_CreateRGBSurfaceWithFormatFrom(
-                c_rgba, c_w, c_h, 32, c_w * 4, SDL_PIXELFORMAT_RGBA32
-            );
-            if (csurf) {
-                SDL_Cursor *nc = SDL_CreateColorCursor(csurf, c_hx, c_hy);
-                if (nc) {
-                    SDL_SetCursor(nc);
-                    if (active_cursor) SDL_FreeCursor(active_cursor);
-                    active_cursor = nc;
-                }
-                SDL_FreeSurface(csurf);
-            }
-        } else if (dirty_cursor && !cur_lock) {
-            SDL_Cursor *nc = SDL_CreateSystemCursor(sdl_cursor_for_shape(shape_buf));
-            if (nc) {
-                SDL_SetCursor(nc);
-                if (active_cursor) SDL_FreeCursor(active_cursor);
-                active_cursor = nc;
-            }
-        }
-        free(c_rgba);
         if (!g_state.view_only && dirty_lock && cur_lock != want_lock) {
             cur_lock = want_lock;
             SDL_SetRelativeMouseMode(cur_lock ? SDL_TRUE : SDL_FALSE);
@@ -900,9 +878,10 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         int ww, wh, mouse_x, mouse_y;
         SDL_GetWindowSize(win, &ww, &wh);
         uint32_t mouse_buttons = SDL_GetMouseState(&mouse_x, &mouse_y);
+        int mouse_focused = SDL_GetMouseFocus() == win;
         SDL_Rect view_button = {ww - XD_VIEW_W - 6, 4, XD_VIEW_W, XD_VIEW_H};
         int show_view_button = has_view_button && (g_state.view_only ||
-            (!cur_lock && SDL_GetMouseFocus() == win && mouse_x >= ww - 48 && mouse_y >= 0 && mouse_y < 36));
+            (!cur_lock && mouse_focused && mouse_x >= ww - 48 && mouse_y >= 0 && mouse_y < 36));
         if (show_view_button != view_button_visible) {
             view_button_visible = show_view_button;
             needs_redraw = 1;
@@ -912,7 +891,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         // Reveal only after dwelling at the edge. Ordinary title-bar clicks and drags
         // must still reach the host, even directly underneath the hidden strip.
         int can_show = tabs_tex && !cur_lock && tab_width > 0 && wh > 0 &&
-            SDL_GetMouseFocus() == win && mouse_y >= 0;
+            mouse_focused && mouse_y >= 0;
         int show_tabs = can_show && tabs_visible && mouse_y < 45;
         if (can_show && !tabs_visible && mouse_y < 4 && !mouse_buttons) {
             uint32_t tick = SDL_GetTicks();
@@ -923,7 +902,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         }
         if (show_tabs != tabs_visible) { tabs_visible = show_tabs; needs_redraw = 1; }
         SDL_Point pointer = {mouse_x, mouse_y};
-        int hover = view_button_visible && SDL_GetMouseFocus() == win && SDL_PointInRect(&pointer, &view_button);
+        int hover = view_button_visible && mouse_focused && SDL_PointInRect(&pointer, &view_button);
         if (hover != view_hover) {
             view_hover = hover;
             dirty_title = 1;
@@ -934,8 +913,32 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 : (presented ? hints[hint_index] : NULL);
             refresh_window_title(win, hint);
         }
-        int show_cursor = !g_state.view_only || tabs_visible || view_hover
-            || SDL_GetMouseFocus() != win;
+        // Keep remote updates cached while the pointer is over a local control.
+        SDL_Cursor *next_cursor = NULL;
+        if (c_rgba) {
+            SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormatFrom(
+                c_rgba, c_w, c_h, 32, c_w * 4, SDL_PIXELFORMAT_RGBA32
+            );
+            if (surface) {
+                next_cursor = SDL_CreateColorCursor(surface, c_hx, c_hy);
+                SDL_FreeSurface(surface);
+            }
+        } else if (dirty_cursor) {
+            next_cursor = SDL_CreateSystemCursor(sdl_cursor_for_shape(shape_buf));
+        }
+        free(c_rgba);
+
+        SDL_Rect tabs = {tab_left, 0, tab_width * tab_count, XD_TAB_H};
+        int local_controls = view_hover || (tabs_visible && SDL_PointInRect(&pointer, &tabs));
+        SDL_Cursor *remote_cursor = next_cursor ? next_cursor : active_cursor;
+        SDL_Cursor *display_cursor = mouse_focused && !local_controls && remote_cursor
+            ? remote_cursor : SDL_GetDefaultCursor();
+        if (!cur_lock && display_cursor != SDL_GetCursor()) SDL_SetCursor(display_cursor);
+        if (next_cursor) {
+            if (active_cursor) SDL_FreeCursor(active_cursor);
+            active_cursor = next_cursor;
+        }
+        int show_cursor = !g_state.view_only || local_controls || !mouse_focused;
         if (show_cursor != cursor_visible) {
             SDL_ShowCursor(show_cursor ? SDL_ENABLE : SDL_DISABLE);
             cursor_visible = show_cursor;
@@ -962,10 +965,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                     g_state.win_w = ev.window.data1;
                     g_state.win_h = ev.window.data2;
                     pthread_mutex_unlock(&g_state.mu);
-                    if (!cur_lock && active_cursor) SDL_SetCursor(active_cursor);
                     needs_redraw = 1;
-                } else if (ev.window.event == SDL_WINDOWEVENT_MOVED || ev.window.event == SDL_WINDOWEVENT_ENTER) {
-                    if (!cur_lock && active_cursor) SDL_SetCursor(active_cursor);
                 } else if (ev.window.event == SDL_WINDOWEVENT_EXPOSED) {
                     needs_redraw = 1;
                 } else if (ev.window.event == SDL_WINDOWEVENT_MINIMIZED) {

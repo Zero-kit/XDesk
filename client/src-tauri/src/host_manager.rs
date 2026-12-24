@@ -226,6 +226,7 @@ impl HostProcessManager {
                 .arg("-name")
                 .arg(&params.device_name)
                 .creation_flags(CREATE_NO_WINDOW);
+            cmd.arg("-port-forward-settings").arg(crate::config::config_path());
             cmd.arg("-launchers").arg(&params.launchers);
             if params.allow_terminal {
                 cmd.arg("-allow-terminal");
@@ -422,6 +423,7 @@ impl HostProcessManager {
             }
         }
 
+        cmd.arg("-port-forward-settings").arg(crate::config::config_path());
         cmd.env("XDESK_LAUNCHERS", launchers);
         if allow_terminal {
             cmd.arg("-allow-terminal");

@@ -53,6 +53,44 @@ func TestDiscoverSTUNEndpointUsesAndClearsDeadline(t *testing.T) {
 	}
 }
 
+func TestAcceptAuthenticatedWithStalledCandidate(t *testing.T) {
+	cert, fingerprint, err := GeneratePinnedCert()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := quic.ListenAddr("127.0.0.1:0", ServerTLSConfig(cert), QUICConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	addr := listener.Addr().String()
+	stalled, err := quic.DialAddr(ctx, addr, ClientTLSConfig(fingerprint), QUICConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stalled.CloseWithError(0, "")
+
+	const token = "test-token"
+	accepted := make(chan quic.Connection, 1)
+	go func() {
+		conn, _, _ := AcceptAuthenticated(ctx, listener, token)
+		accepted <- conn
+	}()
+	conn, _, err := DialAuthenticated(ctx, []string{addr}, fingerprint, token)
+	if err != nil {
+		t.Fatalf("a stalled candidate blocked authentication: %v", err)
+	}
+	defer conn.CloseWithError(0, "")
+	host := <-accepted
+	if host == nil {
+		t.Fatal("host did not accept the authenticated connection")
+	}
+	defer host.CloseWithError(0, "")
+}
+
 func TestQUICHostViewerRoundTrip(t *testing.T) {
 	cert, certHash, err := GeneratePinnedCert()
 	if err != nil {

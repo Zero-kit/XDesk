@@ -3,6 +3,7 @@ mod i18n;
 mod launcher;
 mod local_files;
 mod tool_window;
+mod port_forward;
 mod viewer_window;
 mod product;
 pub mod config;
@@ -15,7 +16,7 @@ pub mod system_ops;
 pub mod tray;
 pub mod updater;
 
-use config::{effective_server_url, load_host_config, save_host_config, HostConfig};
+use config::{effective_server_url, load_host_config, edit_host_config, HostConfig};
 use host_manager::{HostProcessManager, WinServiceStatus};
 use macos_permissions::{
     check_local_sign_status, check_permissions, open_privacy_settings, request_permission,
@@ -42,7 +43,13 @@ fn get_host_config() -> HostConfig {
 #[tauri::command]
 fn update_host_config(config: HostConfig) -> Result<(), String> {
     config::apply_auto_start(config.auto_start);
-    save_host_config(&config)
+    edit_host_config(|current| {
+        let settings = current.port_forward.clone();
+        let revision = current.port_forward_revision;
+        *current = config;
+        current.port_forward = settings;
+        current.port_forward_revision = revision;
+    }).map(|_| ())
 }
 
 #[tauri::command]
@@ -71,8 +78,7 @@ fn start_host_agent(
     if cfg.custom_server_url.as_deref() != Some(server.as_str())
         && server != config::baked_server_url()
     {
-        cfg.custom_server_url = Some(server.clone());
-        let _ = save_host_config(&cfg);
+        cfg = edit_host_config(|current| current.custom_server_url = Some(server.clone()))?;
     }
     let resource_dir = app.path().resource_dir().ok();
     manager.start(
@@ -562,6 +568,7 @@ pub fn run() {
         .manage(HostProcessManager::default())
         .manage(ViewerProcessMap::default())
         .manage(tool_window::ToolOpeners::default())
+        .manage(port_forward::ForwardProcess::default())
         .setup(|app| {
             #[cfg(windows)]
             app.handle().plugin(tauri_plugin_dialog::init())?;
@@ -629,6 +636,11 @@ pub fn run() {
             open_stream_window,
             return_native_display,
             tool_window::open_tool_window,
+            port_forward::start_port_forward,
+            port_forward::stop_port_forward,
+            port_forward::port_forward_request,
+            port_forward::apply_port_forward_settings,
+            port_forward::get_port_forward_policy_status,
             tool_window::return_from_workspace,
             close_current_window,
             window_minimize,
@@ -645,6 +657,7 @@ pub fn run() {
         .expect("error while building XDesk client")
         .run(|app, event| match event {
             tauri::RunEvent::Exit => {
+                app.state::<port_forward::ForwardProcess>().stop("client_exit");
                 app.state::<HostProcessManager>().stop();
                 if let Ok(mut map) = app.state::<ViewerProcessMap>().0.lock() {
                     for (_, mut child) in map.drain() {

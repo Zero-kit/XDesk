@@ -1,3 +1,4 @@
+import { PortForwardSettings } from "../components/host/PortForwardSettings";
 import { tr } from "../i18n/index.ts";
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { ClipboardCopy, FolderOpen } from "lucide-react";
@@ -11,6 +12,7 @@ interface LocalHostPageProps {
   hostRunning: boolean | null;
   config: LocalHostConfig;
   onChange: (next: LocalHostConfig) => void;
+  onForwardApplied: (next: LocalHostConfig) => void;
   draft: Partial<LocalHostConfig>;
   setDraft: Dispatch<SetStateAction<Partial<LocalHostConfig>>>;
   svcBusy: boolean;
@@ -76,7 +78,7 @@ function WindowsDriverRow({ running }: { running: boolean }) {
   />;
 }
 
-export function LocalHostPage({ config, onChange, hostRunning, draft, setDraft, svcBusy, setSvcBusy }: LocalHostPageProps) {
+export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning, draft, setDraft, svcBusy, setSvcBusy }: LocalHostPageProps) {
   const windowsHost = localPlatform() === "windows";
   const [linux, setLinux] = useState<LinuxOutputs | null>(null);
   const [perms, setPerms] = useState<MacPermissions | null>(null);
@@ -278,6 +280,7 @@ export function LocalHostPage({ config, onChange, hostRunning, draft, setDraft, 
               }
             />
           </fieldset>
+          <PortForwardSettings settings={saved.port_forward} onApplied={onForwardApplied} />
           <SettingRow
             title={tr("startInBackgroundAtLogin")}
             description={tr("loginStartupHelp")}

@@ -41,10 +41,19 @@ export interface ControllerPreferences {
 
 type VirtualDisplayRes = "1920x1080" | "2560x1440" | "3840x2160" | "3440x1440";
 
+export interface ForwardSettings {
+  enabled: boolean;
+  addresses: string;
+  cidrs: string;
+  ports: string;
+}
+
 export interface LocalHostConfig {
   allow_remote_control: boolean;
   auto_start: boolean;
   allow_terminal: boolean;
+  port_forward: ForwardSettings;
+  port_forward_revision?: number;
   launchers: { name: string; kind: "app" | "steam"; target: string; icon?: string }[];
   disable_files: boolean;
   lock_on_disconnect: boolean;
@@ -79,6 +88,7 @@ export const DEFAULT_PREFS: ControllerPreferences = {
 export const DEFAULT_HOST_CONFIG: LocalHostConfig = {
   ...DESKTOP_HOST,
   launchers: [],
+  port_forward: { enabled: false, addresses: "loopback", cidrs: "", ports: "" },
 };
 
 export function loadControllerPrefs(): ControllerPreferences {

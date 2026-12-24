@@ -81,6 +81,14 @@ export function App() {
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const forwardLifecycle = useRef<Promise<unknown>>(Promise.resolve());
+  useEffect(() => {
+    if (mode !== "desktop" || isSubWindow || !authReady) return;
+    const credentials = user && { server: getServerBaseUrl(), userId: user.id, token: getStoredToken() };
+    forwardLifecycle.current = forwardLifecycle.current.then(() => credentials
+      ? invokeTauri("start_port_forward", credentials)
+      : invokeTauri("stop_port_forward"));
+  }, [mode, isSubWindow, authReady, user?.id]);
   const [activeTab, setActiveTab] = useState<NavTab>("devices");
   const [devices, setDevices] = useState<Device[]>([]);
   const [deviceListStatus, setDeviceListStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -90,6 +98,7 @@ export function App() {
   ]);
   const [prefs, setPrefs] = useState<ControllerPreferences>(() => loadControllerPrefs());
   const [hostConfig, setHostConfig] = useState<LocalHostConfig>(() => loadLocalHostFallback());
+  useEffect(() => { saveLocalHostFallback(hostConfig); }, [hostConfig]);
   const [hostServiceDraft, setHostServiceDraft] = useState<Partial<LocalHostConfig>>({});
   const [hostServiceBusy, setHostServiceBusy] = useState(false);
   const [hostRunning, setHostRunning] = useState<boolean | null>(null);
@@ -344,8 +353,11 @@ export function App() {
   };
 
   const handleHostConfigChange = async (next: LocalHostConfig) => {
-    setHostConfig(next);
-    saveLocalHostFallback(next);
+    setHostConfig(current => ({
+      ...next,
+      port_forward: current.port_forward,
+      port_forward_revision: current.port_forward_revision,
+    }));
     await invokeTauri("update_host_config", { config: next });
     if (user && mode === "desktop" && localDeviceId) {
       if (next.allow_remote_control) {
@@ -418,7 +430,7 @@ export function App() {
 
   const handleOpenTool = (device: Device, tool: HeadlessMode) => {
     void openToolWindow(mode, device, tool).then((opened) => {
-      if (!opened) setActiveToolTarget({ device, tool });
+      if (!opened && tool !== "port_forward") setActiveToolTarget({ device, tool });
     });
   };
 
@@ -544,6 +556,11 @@ export function App() {
               hostRunning={hostRunning}
               config={hostConfig}
               onChange={handleHostConfigChange}
+              onForwardApplied={next => setHostConfig(current => ({
+                ...current,
+                port_forward: next.port_forward,
+                port_forward_revision: next.port_forward_revision,
+              }))}
               draft={hostServiceDraft}
               setDraft={setHostServiceDraft}
               svcBusy={hostServiceBusy}

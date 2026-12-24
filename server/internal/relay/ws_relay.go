@@ -273,10 +273,11 @@ func (s *wsRelaySession) closeBoth() {
 // WSRelay pairs same-account host and controller WebSocket connections on /ws/relay
 // and forwards binary/text frames over a single TCP port.
 type WSRelay struct {
-	authMgr  *auth.Manager
-	upgrader websocket.Upgrader
-	mu       sync.Mutex
-	sessions map[string]*wsRelaySession
+	ValidateForward func(userID, authSessionID, sessionID, role string) bool
+	authMgr         *auth.Manager
+	upgrader        websocket.Upgrader
+	mu              sync.Mutex
+	sessions        map[string]*wsRelaySession
 }
 
 // NewWSRelay creates a single-port WebSocket media/control relay handler.
@@ -347,6 +348,12 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	role := strings.TrimSpace(req.URL.Query().Get("role"))
 	if sessionID == "" || (role != "host" && role != "controller") {
 		http.Error(w, `{"error":"invalid_session_or_role"}`, http.StatusBadRequest)
+		return
+	}
+
+	if strings.HasPrefix(sessionID, "hl_pf_") &&
+		(r.ValidateForward == nil || !r.ValidateForward(claims.UserID, claims.SessionID, sessionID, role)) {
+		http.Error(w, `{"error":"invalid_forward_session"}`, http.StatusForbidden)
 		return
 	}
 

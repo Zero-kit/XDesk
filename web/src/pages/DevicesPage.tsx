@@ -7,7 +7,7 @@ import { tr } from "../i18n/index.ts";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Download, Monitor, Search, X } from "lucide-react";
 import { ApiError, deleteDevice, Device, isDeviceOnline, sendDeviceCommand, updateDevice, wakeDevice } from "../lib/api";
-import { ClientMode } from "../lib/platform";
+import { ClientMode, invokeTauri } from "../lib/platform";
 import { compareSemver } from "../lib/updater";
 import { Button, ConfirmDialog, Input } from "../components/ui";
 import { useDevicePreviews } from "../hooks/useDevicePreviews";
@@ -39,6 +39,20 @@ export function DevicesPage({
   onOpenTool,
 }: DevicesPageProps) {
   const { rules: forwarding } = usePortForwardStatus(mode === "desktop");
+  const [hostSessions, setHostSessions] = useState(0);
+  useEffect(() => {
+    if (mode !== "desktop") return;
+    let live = true;
+    let timer = 0;
+    const read = async () => {
+      const count = await invokeTauri<number>("host_session_count");
+      if (!live) return;
+      if (count != null) setHostSessions(count);
+      timer = window.setTimeout(read, 750);
+    };
+    void read();
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [mode]);
   const forwardingCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const rule of forwarding) {
@@ -226,7 +240,8 @@ export function DevicesPage({
     }
   };
 
-  const onlineCount = useMemo(() => devices.filter(isDeviceOnline).length, [devices]);
+  const remoteCount = devices.length - Number(Boolean(local));
+  const onlineCount = devices.filter(device => device !== local && isDeviceOnline(device)).length;
   const onlineHostCount = useMemo(() => devices.filter(d => d.online).length, [devices]);
   const outdatedOnlineDesktops = useMemo(() => {
     if (!serverVersion) return [];
@@ -275,7 +290,7 @@ export function DevicesPage({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-light-border px-3 py-2 text-xs dark:border-dark-border">
           <span className={`size-2 rounded-full ${local.online ? "bg-online" : "bg-light-muted-text"}`} aria-hidden />
           <strong className="font-medium">{tr("thisDevice")} · {local.name}</strong>
-          <span className="secondary-text">{tr(local.online ? local.allow_remote_control ? "sharing" : "hostingDisabled" : "offline")}</span>
+          <span className="secondary-text">{tr(hostSessions > 0 ? "hostSessionControlling" : local.online ? local.allow_remote_control ? "hostReadyForConnections" : "hostingDisabled" : "offline")}</span>
           {local.online && local.cpu_percent != null && <span className="secondary-text tabular-nums">CPU {local.cpu_percent}%</span>}
           {local.online && local.mem_percent != null && <span className="secondary-text tabular-nums">RAM {local.mem_percent}%</span>}
           {local.version && <span className="secondary-text font-mono">v{local.version}</span>}
@@ -297,7 +312,7 @@ export function DevicesPage({
                 </Button>
               )}
             </div>
-            <span className="tabular-nums">{tr("deviceCounts", devices.length, onlineCount)}</span>
+            <span className="tabular-nums">{tr("deviceCounts", remoteCount, onlineCount)}</span>
             <button
               type="button"
               aria-pressed={onlineOnly}

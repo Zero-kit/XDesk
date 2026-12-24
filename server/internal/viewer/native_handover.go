@@ -109,15 +109,23 @@ func (s *Session) routed() *Session {
 	return s
 }
 
-func (s *Session) nativeHandoverIdle(now time.Time) bool {
+func (s *Session) nativeCanProbe() bool {
 	if !s.connected.Load() || !s.gotFirstFrame.Load() || !s.mainDisplay.Load() ||
-		s.displayOperation.Load() != nil || s.fileSending.Load() > 0 || s.privacyMode.Load() {
+		s.displayOperation.Load() != nil || s.privacyMode.Load() {
+		return false
+	}
+	pref := s.preferredTransport()
+	return pref == "" || pref == "auto"
+}
+
+func (s *Session) nativeHandoverIdle() bool {
+	if !s.nativeCanProbe() || s.fileSending.Load() > 0 {
 		return false
 	}
 	s.fileClipboardMu.Lock()
 	filesBusy := s.fileClipboard != nil && s.fileClipboard.Busy()
 	s.fileClipboardMu.Unlock()
-	if filesBusy || now.UnixMilli()-s.lastInputUnixMs.Load() < 4000 {
+	if filesBusy {
 		return false
 	}
 	s.inputPolicyMu.Lock()
@@ -127,7 +135,7 @@ func (s *Session) nativeHandoverIdle(now time.Time) bool {
 
 func (s *Session) probeNativeDirect(now time.Time) {
 	m := s.handover
-	if m == nil || !s.peerHandover.Load() || s.getMode() != "ws-relay" || !s.nativeHandoverIdle(now) {
+	if m == nil || !s.peerHandover.Load() || s.getMode() != "ws-relay" || !s.nativeCanProbe() {
 		return
 	}
 	m.mu.Lock()
@@ -135,12 +143,12 @@ func (s *Session) probeNativeDirect(now time.Time) {
 	if m.trial != nil || s.ctx.Err() != nil {
 		return
 	}
-	retry := 12 * time.Second
+	retry := 5 * time.Second
 	if m.failures > 0 {
-		retry = 60 * time.Second
+		retry = 8 * time.Second
 	}
 	if m.failures > 2 {
-		retry = 3 * time.Minute
+		retry = 15 * time.Second
 	}
 	if !m.lastTry.IsZero() && now.Sub(m.lastTry) < retry {
 		return
@@ -149,7 +157,7 @@ func (s *Session) probeNativeDirect(now time.Time) {
 	since := s.wsRelaySince
 	transportCodec := s.activeCodec
 	s.modeMu.RUnlock()
-	if since.IsZero() || now.Sub(since) < 3*time.Second || (!strings.EqualFold(transportCodec, "H.264") && !strings.EqualFold(transportCodec, "H.265")) {
+	if since.IsZero() || now.Sub(since) < time.Second || (!strings.EqualFold(transportCodec, "H.264") && !strings.EqualFold(transportCodec, "H.265")) {
 		return
 	}
 	m.lastTry = now
@@ -209,7 +217,7 @@ func (s *Session) promoteNativeDirect(original *attempt, child *Session) {
 	if pref := s.preferredTransport(); pref != "" && pref != "auto" {
 		return
 	}
-	if !s.nativeHandoverIdle(time.Now()) || !child.directReady() {
+	if !s.nativeHandoverIdle() || !child.directReady() {
 		return
 	}
 	m.mu.Lock()

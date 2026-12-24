@@ -384,6 +384,7 @@
     <string name="device_update_channel_override">"此设备使用单独的渠道策略"</string>
     <string name="audit_account_update_channel">"修改账号默认渠道"</string>
     <string name="audit_device_update_channel">"修改设备更新渠道"</string>
+    <string name="audit_device_update_task">远端更新任务</string>
     <string name="confirm_remote_update">"确认远程更新「%1$s」？"</string>
     <string name="remote_update_warning">"设备将按当前渠道检查更新，安装时可能断开连接。"</string>
     <string name="update_policy_unsupported">"当前服务端不支持更新管理，请升级服务端。"</string>

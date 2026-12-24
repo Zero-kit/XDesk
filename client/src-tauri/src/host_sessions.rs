@@ -116,6 +116,14 @@ pub fn list_host_sessions(window: WebviewWindow) -> Result<Vec<Session>, String>
         .clone())
 }
 
+#[tauri::command]
+pub fn host_session_count(window: WebviewWindow) -> Result<usize, String> {
+    if window.label() != "main" {
+        return Err("main_window_required".into());
+    }
+    Ok(window.state::<BadgeState>().sessions.lock().unwrap().len())
+}
+
 fn disconnect(peer: &str, session: &str) -> Result<(), String> {
     request(
         "/disconnect",
@@ -161,7 +169,8 @@ pub fn dismiss_host_session_badge(window: WebviewWindow) -> Result<(), String> {
         .map(|item| item.session.clone())
         .collect();
     state.dismissed.lock().unwrap().extend(ids);
-    window.destroy().map_err(|error| error.to_string())
+    refresh(window.app_handle());
+    Ok(())
 }
 
 fn set_notice(app: &AppHandle, enabled: bool) -> Result<(), String> {
@@ -174,8 +183,7 @@ fn set_notice(app: &AppHandle, enabled: bool) -> Result<(), String> {
 #[tauri::command]
 pub fn disable_host_session_badge(window: WebviewWindow) -> Result<(), String> {
     require_badge(&window)?;
-    set_notice(window.app_handle(), false)?;
-    window.destroy().map_err(|error| error.to_string())
+    set_notice(window.app_handle(), false)
 }
 
 pub(crate) fn restore_badge(app: &AppHandle) -> Result<(), String> {
@@ -207,7 +215,11 @@ pub(crate) async fn disconnect_all(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn resize_host_session_badge(window: WebviewWindow, collapsed: bool) -> Result<(), String> {
+pub fn resize_host_session_badge(
+    window: WebviewWindow,
+    collapsed: bool,
+    has_error: Option<bool>,
+) -> Result<(), String> {
     require_badge(&window)?;
     let state = window.state::<BadgeState>();
     let count = state.sessions.lock().unwrap().len();
@@ -223,7 +235,10 @@ pub fn resize_host_session_badge(window: WebviewWindow, collapsed: bool) -> Resu
     let (width, height) = if collapsed {
         (132, 32)
     } else {
-        (272, (116 + 28 * count.clamp(1, 3)).max(148))
+        (
+            272,
+            88 + 28 * count.clamp(1, 3) + if has_error == Some(true) { 28 } else { 0 },
+        )
     };
     let width = ((width as f64 * scale).round() as u32).min(area.size.width);
     let height = ((height as f64 * scale).round() as u32).min(area.size.height);

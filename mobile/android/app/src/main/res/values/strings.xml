@@ -384,6 +384,7 @@
     <string name="device_update_channel_override">"This device has its own channel policy"</string>
     <string name="audit_account_update_channel">"Changed account default channel"</string>
     <string name="audit_device_update_channel">"Changed device update channel"</string>
+    <string name="audit_device_update_task">Remote update task</string>
     <string name="confirm_remote_update">"Remotely update “%1$s”?"</string>
     <string name="remote_update_warning">"The device will check its current channel for updates. Installing may disconnect active sessions."</string>
     <string name="update_policy_unsupported">"Update management is unavailable on this server. Upgrade the server to use it."</string>

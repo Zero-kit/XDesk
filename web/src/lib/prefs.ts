@@ -92,7 +92,7 @@ export const DEFAULT_HOST_CONFIG: LocalHostConfig = {
   ...DESKTOP_HOST,
   show_host_sessions: true,
   launchers: [],
-  port_forward: { enabled: false, addresses: "loopback", cidrs: "", ports: "" },
+  port_forward: { enabled: true, addresses: "lan", cidrs: "", ports: "" },
 };
 
 export function loadControllerPrefs(): ControllerPreferences {

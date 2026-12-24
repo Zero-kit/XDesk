@@ -65,6 +65,7 @@ private fun auditMetaFor(action: String): AuditMeta = when (action) {
     "auth.session_revoke" -> AuditMeta(msgText(R.string.revoke_session), "auth", "warning")
     "device.wake" -> AuditMeta(msgText(R.string.remote_wake), "device", "online")
     "device.update_channel" -> AuditMeta(msgText(R.string.audit_device_update_channel), "device", "neutral")
+    "device.update_task" -> AuditMeta(msgText(R.string.audit_device_update_task), "device", "neutral")
     "device.update_agent" -> AuditMeta(msgText(R.string.remote_update), "device", "online")
     "device.reboot" -> AuditMeta(msgText(R.string.remote_restart), "device", "warning")
     "device.shutdown" -> AuditMeta(msgText(R.string.remote_shutdown), "device", "danger")

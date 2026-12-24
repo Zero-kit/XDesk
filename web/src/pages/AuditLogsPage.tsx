@@ -178,6 +178,13 @@ const ACTION_META: Record<
       "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text",
     icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
   },
+  "device.update_task": {
+    get label() { return tr("auditDeviceUpdateTask"); },
+    category: "device",
+    badgeCls:
+      "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text",
+    icon: <Download className="w-3.5 h-3.5" />,
+  },
   "device.update_agent": {
     get label() { return tr("remoteUpdate"); },
     category: "device",

@@ -29,7 +29,7 @@ export function ActiveForwards({ devices }: { devices: Device[] }) {
         </Button>
       </Dialog.Trigger>}
       <Dialog.Portal>
-        <Dialog.Content className="fixed right-3 top-16 z-50 w-[min(24rem,calc(100vw-1.5rem))] rounded-lg border border-light-border bg-light-surface p-3 shadow-lg dark:border-dark-border dark:bg-dark-surface">
+        <Dialog.Content className="fixed right-3 top-16 z-50 w-[min(24rem,calc(100vw-1.5rem))] rounded-xl border border-light-border bg-light-surface p-3 text-light-on-surface shadow-lg animate-modal-enter dark:border-dark-border dark:bg-dark-surface dark:text-dark-on-surface">
           <header className="flex items-center justify-between gap-2">
             <Dialog.Title className="section-title">{tr("portForward")}</Dialog.Title>
             <Dialog.Close asChild><Button variant="ghost" size="xs" aria-label={tr("cancel")} data-tip={tr("cancel")}><X className="size-3.5" /></Button></Dialog.Close>

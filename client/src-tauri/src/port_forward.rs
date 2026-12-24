@@ -11,13 +11,19 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ForwardSettings {
     pub enabled: bool,
     pub addresses: String,
     pub cidrs: String,
     pub ports: String,
+}
+
+impl Default for ForwardSettings {
+    fn default() -> Self {
+        Self { enabled: true, addresses: "lan".into(), cidrs: String::new(), ports: String::new() }
+    }
 }
 
 #[derive(Deserialize)]
@@ -422,10 +428,21 @@ mod tests {
     #[test]
     fn disabling_policy_does_not_require_a_helper_or_valid_allowlist() {
         let settings = ForwardSettings {
+            enabled: false,
             ports: "invalid".to_owned(),
             ..ForwardSettings::default()
         };
         assert!(validate_policy(&settings, || panic!("disable looked up the helper")).is_ok());
+    }
+
+    #[test]
+    fn new_policy_defaults_to_lan_and_respects_saved_choices() {
+        let new: ForwardSettings = serde_json::from_str("{}").unwrap();
+        assert!(new.enabled);
+        assert_eq!(new.addresses, "lan");
+        let saved: ForwardSettings = serde_json::from_str(r#"{"enabled":false,"addresses":"loopback"}"#).unwrap();
+        assert!(!saved.enabled);
+        assert_eq!(saved.addresses, "loopback");
     }
 
     #[test]

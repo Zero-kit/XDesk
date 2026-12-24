@@ -43,10 +43,10 @@ export function HostSessionsBadge() {
 
   const rows = Math.min(3, sessions.length);
   useEffect(() => {
-    if (!collapsed) void invokeTauriStrict("resize_host_session_badge", { collapsed: false }).catch(() => {
+    if (!collapsed) void invokeTauriStrict("resize_host_session_badge", { collapsed: false, hasError: Boolean(error) }).catch(() => {
       setError(tr("hostSessionActionFailed"));
     });
-  }, [collapsed, rows]);
+  }, [collapsed, rows, error]);
 
   const act = async (command: string, args?: Record<string, unknown>) => {
     setBusy(true);
@@ -55,7 +55,7 @@ export function HostSessionsBadge() {
       await invokeTauriStrict(command, args);
     } catch {
       setError(tr(command === "disconnect_host_session" ? "hostSessionDisconnectFailed" : "hostSessionActionFailed"));
-      setCollapsed(false);
+      if (command === "disconnect_host_session") setCollapsed(false);
     } finally {
       setBusy(false);
     }
@@ -81,12 +81,13 @@ export function HostSessionsBadge() {
         }}
       >
         <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-online" />
-        <span className="truncate">{tr("hostSessionControlling")}</span>
+        <span className="truncate" role={error ? "alert" : undefined}>{error || tr("hostSessionControlling")}</span>
         {sessions.length > 1 && <span className="shrink-0 tabular-nums">· {sessions.length}</span>}
       </button>
-      <button type="button" aria-label={tr("hostSessionDismiss")} data-tip={tr("hostSessionDismiss")} disabled={busy}
+      <button type="button" aria-label={tr("hostSessionDismiss")} disabled={busy}
         onClick={() => void act("dismiss_host_session_badge")} className="grid size-6 shrink-0 place-items-center rounded-full hover:bg-light-surface-subtle dark:hover:bg-hud-control">
         <X className="size-3.5" aria-hidden />
+        <span className="sr-only">{tr("hostSessionDismiss")}</span>
       </button>
     </main>
   );
@@ -111,7 +112,7 @@ export function HostSessionsBadge() {
             onClick={() => void act("disconnect_host_session", { peer: item.peer, session: item.session })}>{tr("disconnectLabel")}</Button>
         </li>)}
       </ul>
-      <p role="alert" className="flex h-7 shrink-0 items-center text-xs text-error-text dark:text-hud-danger">{error}</p>
+      {error && <p role="alert" className="flex h-7 shrink-0 items-center text-xs text-error-text dark:text-hud-danger">{error}</p>}
       <footer className="flex h-10 shrink-0 items-center justify-between gap-2">
         <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act("dismiss_host_session_badge")}>{tr("hostSessionDismiss")}</Button>
         <Button size="xs" variant="ghost" disabled={busy} onClick={() => void act("disable_host_session_badge")}>{tr("hostSessionDisable")}</Button>

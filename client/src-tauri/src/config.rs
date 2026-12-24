@@ -106,7 +106,9 @@ pub fn load_host_config() -> HostConfig {
         Err(_) => {}
     }
     // A damaged or unreadable file may contain an explicit opt-out.
-    HostConfig { allow_terminal: false, ..HostConfig::default() }
+    let mut config = HostConfig { allow_terminal: false, ..HostConfig::default() };
+    config.port_forward.enabled = false;
+    config
 }
 
 pub fn edit_host_config(edit: impl FnOnce(&mut HostConfig)) -> Result<HostConfig, String> {

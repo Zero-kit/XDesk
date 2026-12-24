@@ -27,7 +27,7 @@ func WatchSettings(ctx context.Context, path string) *Host {
 	var previousError string
 	applied := false
 	update := func() {
-		var conf configFile
+		conf := configFile{Settings: Settings{Enabled: true, Addresses: "lan"}}
 		data, err := os.ReadFile(path)
 		if err == nil {
 			err = json.Unmarshal(data, &conf)

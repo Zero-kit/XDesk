@@ -106,7 +106,9 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
           <SettingRow title={tr("guideControllerOnly")} description={tr("guideControllerOnlyHelp")}
             control={<Switch checked={!hostAllowed} onChange={enabled => onHostAllowed(!enabled)} label={tr("guideControllerOnly")} />} />
         </div>
-        {hostAllowed && <div className="border-t border-light-border pt-3 dark:border-dark-border">
+        {hostAllowed && <div className="space-y-2 border-t border-light-border pt-3 dark:border-dark-border">
+          {platform === "windows" && <p className={guideDescription}>{tr("guideWindowsVirtualDisplay")}</p>}
+          {platform === "macos" && <p className={guideDescription}>{tr("guideMacHostPermissions")}</p>}
           <Button variant="secondary" size="sm" onClick={() => onNavigate("local-host")}>
             {tr("hostSettings")}
           </Button>

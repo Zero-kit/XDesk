@@ -10,6 +10,27 @@ import (
 	"time"
 )
 
+func TestMissingForwardSettingsDefaultToLAN(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "host_config.json")
+	if err := os.WriteFile(path, []byte(`{"allow_remote_control":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	WatchSettings(ctx, path)
+	data, err := os.ReadFile(path + ".port-forward-applied")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status appliedSettings
+	if err := json.Unmarshal(data, &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.Error != "" || !status.Settings.Enabled || status.Settings.Addresses != "lan" {
+		t.Fatalf("unexpected default forwarding policy: %+v", status)
+	}
+}
+
 func TestDisableAcknowledgedWithInvalidSavedAllowlist(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

@@ -477,14 +477,17 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     onThreeFingerTap: () => setTouchBarOpen((v) => !v),
   });
 
-  const relayCanUpgrade = useRef<() => boolean>(() => false);
-  relayCanUpgrade.current = () => connState === "connected" && !privacyBlackout && !micOn &&
+  const relayCanProbe = useRef<() => boolean>(() => false);
+  relayCanProbe.current = () => connState === "connected" && !privacyBlackout && !micOn &&
     !options.extend && !options.secondary && !displayOperationPending() &&
-    !displays.some(d => d.managed) && displays.some(d => d.id === activeDisplayId && d.is_main) &&
-    inputIsIdle() && touchInputIsIdle() && !queue.tasks.some(t => !queue.finished(t));
+    displays.some(d => d.id === activeDisplayId && d.is_main);
+  const relayCanUpgrade = useRef<() => boolean>(() => false);
+  relayCanUpgrade.current = () => relayCanProbe.current() && inputIsIdle() && touchInputIsIdle() &&
+    !queue.tasks.some(t => !queue.finished(t));
 
   const { startConnection } = useStreamConnection({
     deviceId: device.id,
+    relayCanProbe,
     relayCanUpgrade,
     iceServers,
     transportPrefRef,

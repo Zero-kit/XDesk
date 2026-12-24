@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.6.3-dev.5",
+    "changes": [
+      "修复控制中浮窗隐藏时重新展开的问题，并收紧展开面板布局。",
+      "串流在中转期间更早并行探测 P2P，保留切换前的键鼠、文件和显示操作保护。修复 Windows 原生串流操作按钮的下拉箭头。",
+      "修正本机状态和远端设备计数，精简设备卡片，恢复虚拟屏驱动和 macOS 权限指引，并补齐远端更新任务的审计文案。",
+      "被控端的新配置默认开启本机与 IPv4 私网目标转发，控制端新规则仍只监听本机。对齐活跃端口转发面板样式。Android 构建号为 35。"
+    ],
+    "summaryEn": "Fixed session badge dismissal and Windows controls, started direct transport probing earlier, clarified device status and audit labels, and enabled LAN targets for new forwarding configurations."
+  },
+  {
     "version": "0.6.3-dev.4",
     "changes": [
       "被控会话默认显示右下角胶囊，可临时隐藏当前会话或关闭浮窗。托盘仍可查看会话数量、恢复浮窗和断开所有会话。",

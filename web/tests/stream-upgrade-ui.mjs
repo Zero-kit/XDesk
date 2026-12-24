@@ -50,7 +50,7 @@ const fixture = await build({
       setLanguage("en-US");
       window.events = [];
       window.controlPackets = [];
-      window.canUpgrade = true;
+      window.canUpgrade = location.search !== "?busy";
       window.VideoDecoder ??= class {};
       HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
         return setTimeout(() => callback(performance.now()), 16);
@@ -93,7 +93,7 @@ const fixture = await build({
         transportModeRef: ref("p2p"), pcRef: ref(null), inputRtRef: ref(null),
         ctrlChRef: ref(null), socketRef: ref(null), wsRelayRef: ref(null),
         sessionIdRef: ref(""), watchRef: ref(new VideoWatch()), mediaBytesRef: ref(0),
-        clipToastTimerRef: ref(null), relayCanUpgrade: ref(() => window.canUpgrade),
+        clipToastTimerRef: ref(null), relayCanProbe: ref(() => true), relayCanUpgrade: ref(() => window.canUpgrade),
         retryRef: ref({cancel(){}, reset(){}}),
         setConnStage(){}, setConnError(){}, setAudioHint(){}, setAudioOn(){},
         setStats(){}, resetReportedState(){}, sendCtrl(){ return true; },
@@ -130,11 +130,16 @@ try {
   await page.context().route("**/*", route => route.fulfill({
     contentType: "text/html", body: '<div id="root"></div>',
   }));
-  for (const kind of ["turn", "direct", "fallback"]) {
+  for (const kind of ["turn", "direct", "fallback", "busy"]) {
     await page.goto("http://localhost/?" + kind);
     await page.addScriptTag({ content: fixture.outputFiles[0].text });
     await page.locator('[data-mode="ws-relay"][data-state="connected"]').waitFor();
     assert.deepEqual(await page.evaluate(() => events), ["relay.request"]);
+    if (kind === "busy") {
+      await page.waitForFunction(() => events.includes("rtc.offer"));
+      assert.ok(await page.locator('[data-mode="ws-relay"][data-state="connected"]').isVisible());
+      await page.evaluate(() => { window.canUpgrade = true; });
+    }
     await page.waitForFunction(() => events.includes("probe-checked"));
     if (kind !== "turn") {
       await page.locator('[data-mode="p2p"][data-state="connected"]').waitFor();

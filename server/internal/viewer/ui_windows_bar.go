@@ -537,13 +537,9 @@ func paintWinToolbar(hwnd uintptr) {
 			drawWinText(memDC, label, textRect, fg, flags)
 			x := textRect.Right + gap
 			y := rc.Top + (pillH-sc(4))/2
-			pen, _, _ := procCreatePen.Call(0, uintptr(sc(1)), fg)
-			old, _, _ := procSelectObject.Call(memDC, pen)
-			procMoveToEx.Call(memDC, uintptr(x), uintptr(y), 0)
-			procLineTo.Call(memDC, uintptr(x+iconW/2), uintptr(y+sc(4)))
-			procLineTo.Call(memDC, uintptr(x+iconW+1), uintptr(y-1))
-			procSelectObject.Call(memDC, old)
-			procDeleteObject.Call(pen)
+			center := winPoint{X: x + iconW/2, Y: y + sc(4)}
+			strokeWinChromeLine(memDC, winPoint{X: x, Y: y}, center, sc(1), fg)
+			strokeWinChromeLine(memDC, center, winPoint{X: x + iconW, Y: y}, sc(1), fg)
 		} else {
 			drawWinText(memDC, label, rc, fg, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
 		}

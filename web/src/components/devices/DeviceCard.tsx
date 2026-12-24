@@ -177,9 +177,9 @@ export function DeviceCard({
   const canManageForwarding = mode === "desktop" && !isSelf && !isMobileDevice;
   const canRemoteManage = d.online && d.allow_remote_control && !isSelf && !isMobileDevice;
   const isOutdated = Boolean(serverVersion && d.version && compareSemver(serverVersion, d.version) > 0);
+  const displayDetails = [d.resolution, d.refresh_rate > 0 ? `${d.refresh_rate} Hz` : ""].filter(Boolean);
   const details = [
-    d.resolution,
-    d.refresh_rate > 0 ? `${d.refresh_rate} Hz` : "",
+    ...displayDetails,
     d.codecs
       .split(",")
       .map((c) => c.trim())
@@ -428,10 +428,12 @@ export function DeviceCard({
 
         <div className="flex min-h-[18px] items-center gap-2">
           <div className="min-w-0 flex-1">
-            {(d.version || details.length > 0) && <details className="text-[11px] text-light-muted-text dark:text-dark-muted-text">
-              <summary className="cursor-pointer">{tr("deviceTechnicalDetails")}</summary>
-              <p className="mt-1 break-words font-mono">{[d.version ? `v${d.version}` : "", ...details].filter(Boolean).join(" · ")}</p>
-            </details>}
+            {(details.length > 0 || systemLabel || d.version) && (
+              <p className="truncate font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text"
+                data-tip={[systemLabel, d.version && `v${d.version}`, ...details].filter(Boolean).join(" · ")}>
+                {displayDetails.join(" · ") || systemLabel || (d.version ? `v${d.version}` : details.join(" · "))}
+              </p>
+            )}
           </div>
           {canManageForwarding && forwardingCount > 0 && (
             <button type="button" onClick={() => onOpenTool(d, "port_forward")}

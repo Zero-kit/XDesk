@@ -12,6 +12,7 @@ export type ConnState = "connecting" | "connected" | "error";
 
 interface UseStreamConnectionParams {
   deviceId: string;
+  relayCanProbe: MutableRefObject<() => boolean>;
   relayCanUpgrade: MutableRefObject<() => boolean>;
   iceServers: RTCIceServer[];
   transportPrefRef: MutableRefObject<ControllerPreferences["transportMode"]>;
@@ -110,7 +111,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       p.transportModeRef.current = "ws-relay";
       previous.watch.start(performance.now());
       p.watchRef.current = previous.watch;
-      nextProbeAt.current = performance.now() + 30000;
+      nextProbeAt.current = performance.now() + 8000;
       p.setTransportMode("ws-relay");
       p.setConnStage(reason);
       p.sendStreamPrefs();
@@ -131,7 +132,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     p.wsRelayRef.current?.close();
     p.watchRef.current = new VideoWatch();
     const relayWatch = p.watchRef.current;
-    nextProbeAt.current = performance.now() + 3000;
+    nextProbeAt.current = performance.now() + 1000;
     p.wsRelayRef.current = new WSRelayPlayer({
       sessionId: p.sessionIdRef.current,
       canvas: p.canvasRef.current,
@@ -249,6 +250,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     const abandonProbe = () => {
       abandoned = true;
       probeCleanup.current = null;
+      if (probe && p.socketRef.current === previous) nextProbeAt.current = performance.now() + 8000;
       clearTimeout(probeTimeout);
       sock.send({ type: "rtc.hangup", to: p.deviceId, session_id: sessionID });
       sock.close();
@@ -609,9 +611,8 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     const timer = window.setInterval(() => {
       if (document.hidden || !p.socketRef.current) return;
       if (p.transportPrefRef.current === "auto" && p.transportModeRef.current === "ws-relay" &&
-          !probeCleanup.current && performance.now() >= nextProbeAt.current && p.relayCanUpgrade.current() &&
+          !probeCleanup.current && performance.now() >= nextProbeAt.current && p.relayCanProbe.current() &&
           typeof p.videoRef.current?.requestVideoFrameCallback === "function") {
-        nextProbeAt.current = performance.now() + 30000;
         openConnection(true);
       }
       const action = p.watchRef.current.next(performance.now());

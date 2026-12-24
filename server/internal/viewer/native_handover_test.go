@@ -227,15 +227,20 @@ func TestNativeHandoverDefersDuringInputAndFileTransfer(t *testing.T) {
 	s.gotFirstFrame.Store(true)
 	s.mainDisplay.Store(true)
 	now := time.Now()
-	if !s.nativeHandoverIdle(now) {
+	if !s.nativeHandoverIdle() {
 		t.Fatal("idle primary display should be eligible for handover")
 	}
 	s.lastInputUnixMs.Store(now.UnixMilli())
-	if s.nativeHandoverIdle(now) {
-		t.Fatal("handover would interrupt recent input")
+	if !s.nativeHandoverIdle() {
+		t.Fatal("recent pointer movement alone must not prevent handover")
 	}
+	s.inputGamepads = 1
+	if !s.nativeCanProbe() || s.nativeHandoverIdle() {
+		t.Fatal("held input permits probing but must defer handover")
+	}
+	s.inputGamepads = 0
 	s.fileSending.Store(1)
-	if s.nativeHandoverIdle(now.Add(5 * time.Second)) {
+	if s.nativeHandoverIdle() {
 		t.Fatal("handover would interrupt an active file transfer")
 	}
 }

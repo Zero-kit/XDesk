@@ -275,7 +275,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
             <Button
               variant="ghost"
               size="xs"
-              className={isTauriRuntime() ? "px-1" : "ml-auto"}
+              className={isTauriRuntime() ? "px-2" : "ml-auto px-2"}
               disabled={locked}
               onClick={choose}
             >
@@ -322,7 +322,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
           <div className={`flex flex-1 min-h-0 flex-col justify-center items-center px-5 gap-3 text-center ${muted}`}>
             <FolderOpen className="size-8 max-sm:hidden" strokeWidth={1.4} />
             <p className="max-w-64 text-xs leading-relaxed">{tr(folderMode ? "dualPaneHelp" : "browserFilesHelp")}</p>
-            <Button variant="secondary" size="sm" disabled={locked} onClick={choose}>
+            <Button variant="primary" size="sm" disabled={locked} onClick={choose}>
               {chooseLabel}
             </Button>
           </div>

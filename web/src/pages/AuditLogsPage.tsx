@@ -120,7 +120,7 @@ const ACTION_META: Record<
   "session.host_disconnect": {
     get label() { return tr("hostSessionEnded"); },
     category: "session",
-    badgeCls: "bg-light-surface-subtle border-light-border dark:bg-dark-surface-subtle dark:border-dark-border",
+    badgeCls: "bg-light-surface-subtle border-light-border text-light-muted-text dark:bg-dark-surface-subtle dark:border-dark-border dark:text-dark-muted-text",
     icon: <PhoneOff className="w-3.5 h-3.5" />,
   },
   "auth.login": {
@@ -386,7 +386,7 @@ export function AuditLogsPage() {
           </div>
         ) : (
           <div className="divide-y divide-light-border/70 dark:divide-dark-border/70">
-            <div className="audit-row audit-head sticky top-0 z-10 bg-light-surface dark:bg-dark-surface text-xs font-medium text-light-muted-text dark:text-dark-muted-text">
+            <div className="audit-row audit-head sticky top-0 z-10 border-b border-light-border bg-light-surface dark:border-dark-border dark:bg-dark-surface text-xs font-medium text-light-muted-text dark:text-dark-muted-text">
               <span>{tr("time")}</span>
               <span>{tr("event")}</span>
               <span>{tr("sourceTarget")}</span>

@@ -116,17 +116,17 @@ export default function TerminalPanel({
   const showStatus = error || !connected || exited || (touch && shell);
   const statusText = error || (!connected ? tr("connectingLabel") : exited || shell);
   return (
-    <section className="flex flex-1 flex-col min-h-0 bg-zinc-950 text-zinc-200">
+    <section className="dark flex flex-1 flex-col min-h-0 bg-dark-background text-dark-on-surface">
       {showStatus && (
-        <div className="flex items-center justify-between gap-3 border-b border-zinc-800 px-4 py-2 text-xs text-zinc-300">
-          <span className="truncate" data-tip={statusText} data-tip-truncate>
+        <div className="flex items-center justify-between gap-3 border-b border-dark-border px-3 py-2 text-xs text-dark-muted-text">
+          <span className={error ? "truncate text-hud-danger" : "truncate"} role={error ? "alert" : undefined} data-tip={statusText} data-tip-truncate>
             {statusText}
           </span>
           {touch && connected && shell && !exited && (
             <Button
               size="xs"
               variant="ghost"
-              className="shrink-0 !text-zinc-200 hover:!bg-zinc-800"
+              className="shrink-0 text-dark-on-surface hover:bg-dark-surface-subtle"
               data-tip={tr("interruptCommand")}
               data-tip-kbd="Ctrl+C"
               onMouseDown={(e) => e.preventDefault()}

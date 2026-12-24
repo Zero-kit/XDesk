@@ -221,7 +221,7 @@ export function LoginPage({
   const showWizard = isFirstSetup || setupStep === 2;
 
   return (
-    <div className="min-h-screen w-full flex flex-col items-center justify-center p-6 relative bg-light-background dark:bg-dark-background">
+    <div className="min-h-screen w-full flex flex-col items-center justify-center px-6 pb-6 pt-16 relative bg-light-background dark:bg-dark-background">
       {mode === "desktop" && (
         <div
           data-tauri-drag-region
@@ -333,7 +333,7 @@ export function LoginPage({
                   </span>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className={`inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums ${health ? "text-emerald-text dark:text-online" : "text-error"}`}>
+                  <span className={`inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums ${health ? "text-emerald-text dark:text-online" : "text-error-text dark:text-hud-danger"}`}>
                     <span className={`w-2 h-2 rounded-full ${health ? "bg-online" : "bg-error"}`} />
                     {!health ? tr("offline") : health.rttMs == null ? tr("online") : tr("onlineMs", health.rttMs)}
                   </span>
@@ -348,7 +348,7 @@ export function LoginPage({
                       }}
                       className="p-1 rounded-md hover:bg-light-surface dark:hover:bg-dark-surface text-light-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
                     >
-                      <Pencil className="w-3 h-3" />
+                      <Pencil className="w-3 h-3 dark:text-dark-muted-text" />
                     </button>
                   )}
                 </div>
@@ -438,7 +438,7 @@ export function LoginPage({
             </div>
 
             {error && (
-              <div className="px-3 py-2 rounded-md bg-error/10 border border-error/30 text-error text-[12px] animate-panel-enter">
+              <div className="px-3 py-2 rounded-md border border-error-border bg-error-surface text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger text-[12px] animate-panel-enter">
                 {error}
               </div>
             )}

@@ -130,12 +130,12 @@ export function StreamMetricsOverlay({
         ? "text-emerald-text dark:text-online"
         : stats.rttMs <= 80
           ? "text-amber-600 dark:text-amber-400"
-          : "text-error-text dark:text-error";
+          : "text-hud-danger";
 
   const lossColor =
     stats.packetLoss != null && stats.packetLoss > 0
       ? stats.packetLoss >= 2
-        ? "text-error-text dark:text-error"
+        ? "text-hud-danger"
         : "text-amber-600 dark:text-amber-400"
       : "text-light-on-surface dark:text-dark-on-surface";
 
@@ -175,7 +175,7 @@ export function StreamMetricsOverlay({
   return (
     <footer
       ref={panel}
-      className={`absolute z-[19] cursor-default text-light-on-surface dark:text-dark-on-surface
+      className={`dark absolute z-[19] cursor-default text-hud-text
         ${corner.startsWith("top") ? "top-10" : "bottom-3.5"}
         ${corner.endsWith("right") ? "right-3.5" : "left-3.5"}`}
       onClick={(e) => e.stopPropagation()}
@@ -197,14 +197,14 @@ export function StreamMetricsOverlay({
         >
           <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
           <span>{stats.fps ?? "—"} FPS</span>
-          <span className={rtt >= 180 ? "text-red-300" : rtt >= 80 ? "text-amber-300" : ""}>
+          <span className={rtt >= 180 ? "text-hud-danger" : rtt >= 80 ? "text-warning" : ""}>
             {stats.rttMs ?? "—"} ms
           </span>
           <span>{formatBitrate(stats.videoKbps)}</span>
           <span className="truncate text-zinc-300">{modeLabel.split(" ")[0]}</span>
         </button>
       ) : (
-        <div className="w-[326px] max-w-[calc(100vw-28px)] max-h-[calc(100dvh-56px)] bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md shadow-lg border border-light-border dark:border-dark-border rounded-md overflow-y-auto animate-panel-enter">
+        <div className="w-[326px] max-w-[calc(100vw-28px)] max-h-[calc(100dvh-56px)] bg-hud-surface/95 backdrop-blur-md shadow-lg border border-hud-border rounded-md overflow-y-auto animate-panel-enter">
           <button
             type="button"
             {...handle}

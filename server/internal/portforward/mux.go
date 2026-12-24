@@ -122,8 +122,15 @@ func (m *Mux) read() error {
 		}
 		m.mu.Lock()
 		sub := m.streams[id]
-		if kind == muxOpen && m.host != nil && sub == nil && id > m.next && len(m.streams) < maxDeviceConnections {
+		if kind == muxOpen && m.host != nil && sub == nil && id > m.next {
 			m.next = id
+			if len(m.streams) >= maxDeviceConnections {
+				m.mu.Unlock()
+				if err := m.send(muxResult, id, encodeResult(0, ErrLimit)); err != nil {
+					return err
+				}
+				continue
+			}
 			sub = m.add(id)
 			m.mu.Unlock()
 			go m.handleOpen(sub, payload)

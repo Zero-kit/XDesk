@@ -39,7 +39,7 @@ var (
 	markerOnce sync.Once
 	marker     uintptr
 	ownerOnce  sync.Once
-	ownerJobs  chan func(uintptr)
+	ownerJobs  latestOffer[func(uintptr)]
 	ownerReady chan struct{}
 	ownerOK    bool
 	resolve    func() ([]string, error) // accessed only on the clipboard window thread
@@ -120,44 +120,40 @@ func ReadFiles() ([]string, bool) {
 // Offer places a delayed CF_HDROP on the clipboard. Windows requests the file
 // list on the owning window when another application actually reads it.
 func Offer(_ []string, active func() bool, load func() ([]string, error)) {
-	go func() {
-		ownerOnce.Do(func() {
-			ownerJobs = make(chan func(uintptr))
-			ownerReady = make(chan struct{})
-			go runOwner()
-		})
-		<-ownerReady
-		if !ownerOK {
+
+	ownerOnce.Do(func() {
+		ownerJobs.ready = make(chan func(uintptr), 1)
+		ownerReady = make(chan struct{})
+		go runOwner()
+	})
+	<-ownerReady
+	if !ownerOK {
+		return
+	}
+	ownerJobs.post(active, func(hwnd uintptr) {
+		if !active() {
 			return
 		}
-		select {
-		case ownerJobs <- func(hwnd uintptr) {
-			if !active() {
-				return
-			}
-			tag := mirroredFormat()
-			if tag == 0 {
-				return
-			}
-			if ok, _, _ := open.Call(hwnd); ok == 0 {
-				return
-			}
-			defer closeBoard.Call()
-			if ok, _, _ := empty.Call(); ok == 0 {
-				return
-			}
-			if h := clipboardMemory([]byte{1}); h != 0 {
-				if wrote, _, _ := setData.Call(tag, h); wrote == 0 {
-					free.Call(h)
-					return
-				}
-				resolve = load
-				setData.Call(cfDrop, 0)
-			}
-		}:
-		case <-time.After(2 * time.Second):
+		tag := mirroredFormat()
+		if tag == 0 {
+			return
 		}
-	}()
+		if ok, _, _ := open.Call(hwnd); ok == 0 {
+			return
+		}
+		defer closeBoard.Call()
+		if ok, _, _ := empty.Call(); ok == 0 {
+			return
+		}
+		if h := clipboardMemory([]byte{1}); h != 0 {
+			if wrote, _, _ := setData.Call(tag, h); wrote == 0 {
+				free.Call(h)
+				return
+			}
+			resolve = load
+			setData.Call(cfDrop, 0)
+		}
+	})
 }
 
 func runOwner() {
@@ -182,7 +178,7 @@ func runOwner() {
 	defer ticker.Stop()
 	for {
 		select {
-		case job := <-ownerJobs:
+		case job := <-ownerJobs.ready:
 			job(hwnd)
 		case <-ticker.C:
 			var message windowMessage

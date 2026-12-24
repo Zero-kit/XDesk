@@ -32,10 +32,10 @@ static xcb_window_t get_owner(void) {
 int xdesk_file_clip_init(void) {
     int screen = 0;
     board = xcb_connect(NULL, &screen);
-    if (!board || xcb_connection_has_error(board)) return 0;
+    if (!board || xcb_connection_has_error(board)) goto fail;
     xcb_screen_iterator_t screens = xcb_setup_roots_iterator(xcb_get_setup(board));
     for (; screen > 0 && screens.rem; screen--) xcb_screen_next(&screens);
-    if (!screens.rem) return 0;
+    if (!screens.rem) goto fail;
     owner_window = xcb_generate_id(board);
     xcb_create_window(board, XCB_COPY_FROM_PARENT, owner_window, screens.data->root,
         0, 0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, screens.data->root_visual, 0, NULL);
@@ -45,7 +45,12 @@ int xdesk_file_clip_init(void) {
     gnome_copy = atom("x-special/gnome-copied-files");
     result = atom("_XDESK_FILE_CLIPBOARD_RESULT");
     own_marker = atom("application/x-xdesk-file-offer");
-    return clipboard && targets && file_urls && gnome_copy && result && own_marker;
+    if (clipboard && targets && file_urls && gnome_copy && result && own_marker) return 1;
+
+fail:
+    if (board) xcb_disconnect(board);
+    board = NULL;
+    return 0;
 }
 
 void xdesk_file_clip_claim(void) {

@@ -404,7 +404,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 func (h *Hub) registerPeer(p *peer) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	var old *peer
 	room := h.rooms[p.userID]
 	if room == nil {
 		room = &userRoom{
@@ -414,13 +414,15 @@ func (h *Hub) registerPeer(p *peer) {
 		h.rooms[p.userID] = room
 	}
 	if p.role == "host" {
-		if old := room.hosts[p.deviceID]; old != nil && old != p {
-			_ = old.conn.Close()
-		}
+		old = room.hosts[p.deviceID]
 		delete(h.metrics, p.userID+":"+p.deviceID)
 		room.hosts[p.deviceID] = p
 	} else {
 		room.controllers[p.id] = p
+	}
+	h.mu.Unlock()
+	if old != nil && old != p {
+		_ = old.conn.Close()
 	}
 }
 

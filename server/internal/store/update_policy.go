@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 )
 
 const updatePolicyMigration = `
@@ -71,11 +72,14 @@ func (s *Store) GetUpdatePolicies(userID, sessionID string) (UpdatePolicies, err
 	if err != nil {
 		return result, err
 	}
+	if err := expireInstallingTasks(tx, userID, "", time.Now()); err != nil {
+		return result, err
+	}
 	rows, err := tx.Query(`SELECT id, update_policy_epoch, update_channel, update_channel_locked, update_channel_rev,
 		COALESCE(NULLIF(update_channel, ''), ?), reported_update_channel, reported_update_channel_rev,
 		reported_update_version, reported_build_code, reported_update_installer,
-		COALESCE((SELECT status FROM device_update_tasks t WHERE t.device_id=devices.id ORDER BY created_at DESC, rowid DESC LIMIT 1), ''),
-		COALESCE((SELECT target_version FROM device_update_tasks t WHERE t.device_id=devices.id ORDER BY created_at DESC, rowid DESC LIMIT 1), '')
+		COALESCE((SELECT status FROM device_update_tasks t WHERE t.user_id=devices.user_id AND t.device_id=devices.id ORDER BY created_at DESC, rowid DESC LIMIT 1), ''),
+		COALESCE((SELECT target_version FROM device_update_tasks t WHERE t.user_id=devices.user_id AND t.device_id=devices.id ORDER BY created_at DESC, rowid DESC LIMIT 1), '')
 		FROM devices WHERE user_id = ? ORDER BY id`, result.DefaultChannel, userID)
 	if err != nil {
 		return result, err
@@ -90,7 +94,13 @@ func (s *Store) GetUpdatePolicies(userID, sessionID string) (UpdatePolicies, err
 		}
 		result.Devices = append(result.Devices, device)
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		return result, err
+	}
+	if err := rows.Close(); err != nil {
+		return result, err
+	}
+	return result, tx.Commit()
 }
 
 func (s *Store) SetDefaultUpdateChannel(channel string, audit AuditLog) (bool, error) {

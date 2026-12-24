@@ -178,7 +178,7 @@ export function MacPermissionsCard({
       </div>
       {signMsg && (
         <div className="flex flex-wrap items-center justify-between gap-2 animate-panel-enter">
-          <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
+          <p role={!signing && !signDone ? "alert" : "status"} className={`text-[12px] ${signDone ? "text-emerald-text dark:text-online" : signing ? "text-light-muted-text dark:text-dark-muted-text" : "text-error-text dark:text-hud-danger"}`}>
             {signMsg}
           </p>
           {signDone && (

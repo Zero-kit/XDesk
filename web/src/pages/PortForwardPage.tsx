@@ -160,7 +160,7 @@ export function PortForwardPage(props: HeadlessPageProps) {
     <ToolFrame {...props} status={online ? "connected" : "error"} toast={toast} actions={
       <>
         <span className={`text-xs ${muted}`}>{tr(online ? "online" : "offline")} · {tr("forwardListeningCount", count)}</span>
-        <Button size="xs" disabled={busy} onClick={() => openEditor()}><Plus className="size-4" />{tr("forwardNew")}</Button>
+        <Button variant="primary" size="xs" disabled={busy} onClick={() => openEditor()}><Plus className="size-4" />{tr("forwardNew")}</Button>
       </>
     }>
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -232,8 +232,8 @@ export function PortForwardPage(props: HeadlessPageProps) {
       </div>
       <Dialog.Root open={Boolean(draft)} onOpenChange={open => { if (!open && !busy) setDraft(undefined); }}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50" />
-          <Dialog.Content className="fixed z-50 left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[min(30rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-auto rounded-lg border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface p-5 shadow-xl">
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm animate-backdrop-enter" />
+          <Dialog.Content className="fixed z-50 left-1/2 top-1/2 [translate:-50%_-50%] w-[min(30rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl animate-modal-enter text-light-on-surface dark:text-dark-on-surface border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface p-5 shadow-xl">
             <Dialog.Title className="font-semibold">{tr(editingRule ? "forwardEdit" : "forwardNew")}</Dialog.Title>
             <Dialog.Description className={`mt-1 text-xs ${muted}`}>{device.name}</Dialog.Description>
             {draft && (
@@ -274,11 +274,11 @@ export function PortForwardPage(props: HeadlessPageProps) {
                 {activeEdit && <p className={`text-xs ${muted}`}>{tr("forwardEditHint")}</p>}
                 {error && <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{error}</p>}
                 <footer className="flex flex-wrap justify-end gap-2">
-                  <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setDraft(undefined)}>{tr("cancel")}</Button>
+                  <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => setDraft(undefined)}>{tr("cancel")}</Button>
                   {canEnable && !activeEdit && (
                     <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={event => save(event, false)}>{tr("forwardSaveOnly")}</Button>
                   )}
-                  <Button type="submit" size="sm" disabled={busy}>{tr(canEnable && !activeEdit ? "forwardSaveEnable" : "save")}</Button>
+                  <Button type="submit" variant="primary" size="sm" disabled={busy}>{tr(canEnable && !activeEdit ? "forwardSaveEnable" : "save")}</Button>
                 </footer>
               </form>
             )}

@@ -18,6 +18,7 @@ type winShadcnConfirmState struct {
 	hoverBtn     int // 0=none, 1=cancel, 2=confirm
 	confirmed    bool
 	done         bool
+	dwmBorder    bool
 }
 
 var (
@@ -85,14 +86,19 @@ func paintWinShadcnConfirm(hwnd uintptr) {
 	procFillRect.Call(memDC, uintptr(unsafe.Pointer(&rc)), bgBrush)
 	procDeleteObject.Call(bgBrush)
 
-	pen, _, _ := procCreatePen.Call(0, 1, cBorder)
-	nullBrush, _, _ := procGetStockObject.Call(5)
-	oldP, _, _ := procSelectObject.Call(memDC, pen)
-	oldB, _, _ := procSelectObject.Call(memDC, nullBrush)
-	procRectangle.Call(memDC, 0, 0, uintptr(w), uintptr(h))
-	procSelectObject.Call(memDC, oldP)
-	procSelectObject.Call(memDC, oldB)
-	procDeleteObject.Call(pen)
+	winConfirmState.mu.Lock()
+	nativeBorder := winConfirmState.dwmBorder
+	winConfirmState.mu.Unlock()
+	if !nativeBorder {
+		pen, _, _ := procCreatePen.Call(0, 1, cBorder)
+		nullBrush, _, _ := procGetStockObject.Call(5)
+		oldP, _, _ := procSelectObject.Call(memDC, pen)
+		oldB, _, _ := procSelectObject.Call(memDC, nullBrush)
+		procRectangle.Call(memDC, 0, 0, uintptr(w), uintptr(h))
+		procSelectObject.Call(memDC, oldP)
+		procSelectObject.Call(memDC, oldB)
+		procDeleteObject.Call(pen)
+	}
 
 	procSetBkMode.Call(memDC, 1)
 	fontTitle := makeWinFont(sc(15), 600, "Microsoft YaHei UI")
@@ -271,12 +277,10 @@ func showShadcnWinConfirm(parentHwnd uintptr, title, desc, confirmLabel string) 
 	if hwnd == 0 {
 		return false
 	}
-	if procDwmSetWindowAttribute.Find() == nil {
-		corner := int32(2)
-		procDwmSetWindowAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&corner)), 4)
-		borderCol := curWinPalette().DwmBorder
-		procDwmSetWindowAttribute.Call(hwnd, 34, uintptr(unsafe.Pointer(&borderCol)), 4)
-	}
+	nativeBorder := applyWinPopupBorder(hwnd, curWinPalette().DwmBorder)
+	winConfirmState.mu.Lock()
+	winConfirmState.dwmBorder = nativeBorder
+	winConfirmState.mu.Unlock()
 
 	fadeWinPanel(hwnd, 255)
 	procShowWindow.Call(hwnd, 5)
@@ -304,6 +308,7 @@ func showShadcnWinConfirm(parentHwnd uintptr, title, desc, confirmLabel string) 
 
 	winConfirmState.mu.Lock()
 	ok := winConfirmState.confirmed
+	winConfirmState.dwmBorder = false
 	winConfirmState.mu.Unlock()
 	return ok
 }

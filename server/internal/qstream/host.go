@@ -285,15 +285,33 @@ func (hc *HostConn) WriteTrackedVideo(annexB []byte, codec byte, isIDR bool, fir
 	return nil
 }
 
-func (hc *HostConn) SendCtrl(payload []byte) {
-	if len(payload) == 0 {
-		return
+func (hc *HostConn) SendCtrl(payload []byte) bool {
+	if len(payload) == 0 || hc.ctx.Err() != nil {
+		return false
 	}
 	cp := append([]byte(nil), payload...)
 	select {
 	case <-hc.ctx.Done():
+		return false
 	case hc.ctrlCh <- cp:
+		return true
 	default:
+		return false
+	}
+}
+
+func (hc *HostConn) SendCtrlReliable(ctx context.Context, payload []byte) bool {
+	if len(payload) == 0 || hc.ctx.Err() != nil || ctx.Err() != nil {
+		return false
+	}
+	cp := append([]byte(nil), payload...)
+	select {
+	case <-hc.ctx.Done():
+		return false
+	case <-ctx.Done():
+		return false
+	case hc.ctrlCh <- cp:
+		return true
 	}
 }
 

@@ -69,6 +69,7 @@ flowchart LR
 - **`XDesk` 统一桌面端（Tauri v2 Rust + Go sidecar）**
   - **Rust 外壳 (`client/src-tauri`)**：单实例管理、系统托盘、自更新、macOS 权限与签名、Windows 服务与虚拟显示器驱动（VDD）安装、窗口作用域的本地文件授权、本地回环 IPC。
   - **被控端 sidecar (`xdesk-host`)**：采屏、硬编（macOS ScreenCaptureKit + VideoToolbox；Windows DXGI / `gfxcapture` + AMF/NVENC/QSV/MFT；Linux X11/Wayland PipeWire + FFmpeg）、4 信号光标状态检测、输入注入、双向剪贴板、文件管理与远程终端。
+  - **Windows 被控服务文件权限**。服务日志位于 `%ProgramData%\XDesk-Service-Logs`，访问权限限定为系统和管理员。桌面会话描述文件 `host-sessions.json` 在交互用户的配置目录发布，访问权限限定为该用户和系统。
   - **原生控制端 sidecar (`xdesk-viewer`)**：macOS Cocoa + VideoToolbox、Windows Win32 + D3D11 + MediaFoundation、Linux SDL2 + FFmpeg（VA-API/NVDEC/软解），支持独立多屏窗口与工具窗口。
 - **`XDesk` Android 端（Kotlin + Jetpack Compose + `gomobile`）**
   - 通过 `server/pkg/mobilecore` 打包为 `xdeskcore.aar`（`arm64` + `amd64`）。
@@ -96,7 +97,7 @@ flowchart LR
 | `input-rt` | 非有序、不可靠 | 鼠标相对位移 $(\Delta x, \Delta y)$、滚轮、手柄高频状态（紧凑二进制帧） |
 | `ctrl-reliable` | 有序、可靠 | 键盘 Down/Up、绝对坐标点击、剪贴板、智能鼠标状态、显示器切换、`Ctrl+Alt+Del`、文件/终端协议 |
 
-**桌面文件剪贴板**。两端支持时，复制普通文件只发送名称、大小和临时 ID。目标系统读取文件剪贴板时再请求内容，通过可靠控制通道分片发送，接收端校验 SHA-256 后提供临时文件路径。被控端须开启「允许文件管理与传输」，仅观看模式停用文件剪贴板。当前适配 Windows、macOS 和 Linux X11。Wayland 下依赖桌面和文件管理器的 XWayland 剪贴板桥接。每次最多 32 个普通文件，受现有文件传输大小上限约束。
+**桌面文件剪贴板**。macOS 在同一个原生线程执行文件剪贴板的发布和读取。两端支持时，复制普通文件只发送名称、大小和临时 ID。目标系统读取文件剪贴板时再请求内容，通过可靠控制通道分片发送，接收端校验 SHA-256 后提供临时文件路径。被控端须开启「允许文件管理与传输」，仅观看模式停用文件剪贴板。当前适配 Windows、macOS 和 Linux X11。Wayland 下依赖桌面和文件管理器的 XWayland 剪贴板桥接。每次最多 32 个普通文件，受现有文件传输大小上限约束。
 
 ---
 

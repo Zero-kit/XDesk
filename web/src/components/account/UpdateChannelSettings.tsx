@@ -34,7 +34,7 @@ export function UpdateChannelSettings() {
   if (!policies.snapshot) {
     return policies.bindingError ? (
       <Card>
-        <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{policies.bindingError}</p>
+        <p role="alert" className="mt-2 pt-2 text-xs text-error-text dark:text-hud-danger">{policies.bindingError}</p>
       </Card>
     ) : null;
   }
@@ -56,13 +56,13 @@ export function UpdateChannelSettings() {
   }
 
   return (
-    <Card className="flex flex-col gap-3">
-      <SettingRow title={tr("accountUpdateChannel")} description={tr("accountUpdateChannelHelp")} control={
+    <Card className="divide-y divide-light-border dark:divide-dark-border">
+      <div className={settings && local ? "pb-2" : undefined}><SettingRow title={tr("accountUpdateChannel")} description={tr("accountUpdateChannelHelp")} control={
         <ChannelControl value={policies.snapshot.account_update_channel} onChange={saveDefault}
           label={tr("accountUpdateChannel")} disabled={saving} />
-      } />
+      } /></div>
       {settings && local && (
-        <div className="space-y-3 border-t border-light-border pt-3 dark:border-dark-border">
+        <div className="space-y-2 pt-2">
           <SettingRow title={tr("localUpdateChannel")}
             description={local.update_channel_locked ? tr("updateChannelLocked") : temporary ? tr("temporaryUpdateChannel")
               : local.update_channel ? tr("deviceUpdateChannelOverride") : tr("localChannelFollowsAccount")}
@@ -76,7 +76,7 @@ export function UpdateChannelSettings() {
           )}
         </div>
       )}
-      {(error || policies.bindingError) && <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{error || policies.bindingError}</p>}
+      {(error || policies.bindingError) && <p role="alert" className="mt-2 pt-2 text-xs text-error-text dark:text-hud-danger">{error || policies.bindingError}</p>}
     </Card>
   );
 }

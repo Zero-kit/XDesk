@@ -1528,21 +1528,27 @@ void xdesk_viewer_show_stream_hint(void) {
         if (width < 180.0) return;
         NSVisualEffectView *hint = [[NSVisualEffectView alloc] initWithFrame:
             NSMakeRect((video.bounds.size.width - width) / 2.0, 18.0, width, 42.0)];
-        hint.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-        hint.material = NSVisualEffectMaterialHUDWindow;
+        BOOL dark = isDarkAppearance();
+        hint.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+        hint.material = NSVisualEffectMaterialPopover;
         hint.blendingMode = NSVisualEffectBlendingModeWithinWindow;
         hint.state = NSVisualEffectStateActive;
         hint.wantsLayer = YES;
         hint.layer.cornerRadius = 10.0;
+        hint.layer.borderWidth = 1.0;
+        hint.layer.borderColor = [NSColor colorWithWhite:dark ? 0.30 : 0.82 alpha:1.0].CGColor;
         hint.layer.masksToBounds = YES;
         hint.autoresizingMask = NSViewWidthSizable | NSViewMinXMargin | NSViewMaxXMargin | NSViewMaxYMargin;
         NSTextField *label = makeHudTextField(XDText(@"移至顶部显示工具栏 · ⌃⌘F 全屏", @"Move to the top for the toolbar · ⌃⌘F full screen"),
-            12.0, NSColor.whiteColor);
+            12.0, dark ? NSColor.whiteColor : [NSColor colorWithWhite:0.10 alpha:1.0]);
+        label.font = [NSFont systemFontOfSize:12.0];
+        label.lineBreakMode = NSLineBreakByTruncatingTail;
         label.frame = NSMakeRect(12.0, 11.0, width - 95.0, 20.0);
         label.autoresizingMask = NSViewWidthSizable;
         [hint addSubview:label];
         NSButton *dismiss = makeChromeBtn(XDText(@"知道了", @"Got it"), NSMakeRect(width - 75.0, 8.0, 64.0, 26.0),
             gController, @selector(dismissStreamHint:));
+        styleActionButton(dismiss, NO, dark);
         dismiss.refusesFirstResponder = YES;
         dismiss.autoresizingMask = NSViewMinXMargin;
         [hint addSubview:dismiss];

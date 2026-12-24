@@ -3,7 +3,7 @@ import { ToolFrame } from "../components/headless/ToolFrame";
 import { useEffect, useRef, useState } from "react";
 import { AppWindow, Gamepad2, Monitor, RefreshCw } from "lucide-react";
 import type { HeadlessPageProps } from "./headlessTypes";
-import { Button } from "../components/ui";
+import { Badge, Button } from "../components/ui";
 import { useHeadlessSession } from "../hooks/useHeadlessSession";
 import { displayLabel, openDisplayWindow, streamUrl, type RemoteDisplay } from "../lib/displayWindows";
 
@@ -26,7 +26,7 @@ export function WorkspacePage(props: HeadlessPageProps) {
   const [launching, setLaunching] = useState(false);
   const [launchAccepted, setLaunchAccepted] = useState(false);
   const pendingLaunch = useRef<string | null>(null);
-  const [message, setMessage] = useState("");
+  const [notice, setNotice] = useState<{ text: string; tone: "progress" | "success" | "error" }>();
   const [grid, setGrid] = useState<RemoteDisplay[]>([]);
   useEffect(() => {
     const closeFrame = (e: MessageEvent) => {
@@ -48,13 +48,13 @@ export function WorkspacePage(props: HeadlessPageProps) {
           apps: Array.isArray(pkt.apps) ? pkt.apps : [],
           extend: pkt.extend === true,
         });
-        setMessage("");
+        setNotice(undefined);
       }
       if (pkt.type === "app.result") {
         if (pkt.id !== pendingLaunch.current) return;
         pendingLaunch.current = null;
         setLaunching(false);
-        setMessage(String(pkt.message));
+        setNotice({ text: String(pkt.message ?? ""), tone: pkt.ok === true ? "success" : "error" });
         setLaunchAccepted(pkt.ok === true);
         if (pkt.ok === true && props.returnToStream) props.onClose();
       }
@@ -62,8 +62,8 @@ export function WorkspacePage(props: HeadlessPageProps) {
   });
   const refresh = () => {
     setLaunchAccepted(false);
-    setMessage(tr("loadingDeviceInformation"));
-    if (!sendCtrl(JSON.stringify({ type: "workspace.list" }))) setMessage(tr("connectionInterrupted"));
+    setNotice({ text: tr("loadingDeviceInformation"), tone: "progress" });
+    if (!sendCtrl(JSON.stringify({ type: "workspace.list" }))) setNotice({ text: tr("connectionInterrupted"), tone: "error" });
   };
   useEffect(() => {
     if (status === "connected") refresh();
@@ -80,7 +80,7 @@ export function WorkspacePage(props: HeadlessPageProps) {
     const timer = window.setTimeout(() => {
       pendingLaunch.current = null;
       setLaunching(false);
-      setMessage(tr("launchTimeout"));
+      setNotice({ text: tr("launchTimeout"), tone: "error" });
     }, 15000);
     return () => clearTimeout(timer);
   }, [launching]);
@@ -88,17 +88,17 @@ export function WorkspacePage(props: HeadlessPageProps) {
     pendingLaunch.current = id;
     setLaunching(true);
     setLaunchAccepted(false);
-    setMessage(tr("requestingLaunch"));
+    setNotice({ text: tr("requestingLaunch"), tone: "progress" });
     if (!sendCtrl(JSON.stringify({ type: "app.start", id }))) {
       pendingLaunch.current = null;
       setLaunching(false);
-      setMessage(tr("connectionInterrupted"));
+      setNotice({ text: tr("connectionInterrupted"), tone: "error" });
     }
   };
   const open = (options: Parameters<typeof openDisplayWindow>[2]) => {
-    setMessage("");
+    setNotice(undefined);
     return openDisplayWindow(mode, device, options).then(() => true, (e) => {
-      setMessage(String(e));
+      setNotice({ text: String(e), tone: "error" });
       return false;
     });
   };
@@ -114,7 +114,7 @@ export function WorkspacePage(props: HeadlessPageProps) {
   };
 
   const tile =
-    "flex items-center gap-3 min-w-0 rounded-lg border bg-light-surface dark:bg-dark-surface border-light-border dark:border-dark-border p-4 text-left hover:border-light-border-strong dark:hover:border-dark-border-strong";
+    "flex items-center gap-3 min-w-0 rounded-xl border bg-light-surface dark:bg-dark-surface border-light-border dark:border-dark-border p-4 text-left transition-colors hover:border-light-border-strong dark:hover:border-dark-border-strong disabled:cursor-default disabled:opacity-60";
   return (
     <ToolFrame
       {...props}
@@ -154,19 +154,19 @@ export function WorkspacePage(props: HeadlessPageProps) {
         </div>
       ) : (
         <div className="overflow-auto px-3 pb-3 sm:px-5 sm:pb-5 settings-page w-full">
-          {(status !== "connected" || !!message || launchAccepted) && (
+          {(status !== "connected" || !!notice?.text || launchAccepted) && (
             <div
               className="sticky top-0 z-10 flex items-center gap-2 py-3 border-b border-light-border dark:border-dark-border bg-light-background dark:bg-dark-background text-xs break-words"
             >
-              <span role="status" className="flex-1">
+              <span role={status === "error" || notice?.tone === "error" ? "alert" : "status"} className={`flex-1 ${status === "error" || notice?.tone === "error" ? "text-error-text dark:text-hud-danger" : notice?.tone === "success" ? "text-emerald-text dark:text-online" : "text-light-muted-text dark:text-dark-muted-text"}`}>
                 {status === "error"
                   ? error || tr("connectionLost")
                   : status === "connecting"
                     ? tr("connectingLabel")
-                    : message}
+                    : notice?.text}
               </span>
               {status === "connected" && launchAccepted && !props.returnToStream && (
-                <Button size="xs" onClick={openDesktop}>{tr("openDesktopLabel")}</Button>
+                <Button size="xs" variant="primary" onClick={openDesktop}>{tr("openDesktopLabel")}</Button>
               )}
             </div>
           )}
@@ -180,9 +180,9 @@ export function WorkspacePage(props: HeadlessPageProps) {
                   </Button>
                 )}
                 {catalog.extend && (
-                  <Button onClick={() => open({ extend: true, secondary: true })}>{tr("wirelessDisplayNewWindow")}</Button>
+                  <Button variant="secondary" onClick={() => open({ extend: true, secondary: true })}>{tr("wirelessDisplayNewWindow")}</Button>
                 )}
-                <Button onClick={openDesktop}>{tr("openDesktopLabel")}</Button>
+                <Button variant={displays.length > 1 ? "secondary" : "primary"} onClick={openDesktop}>{tr("openDesktopLabel")}</Button>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 {displays.map((d) => {
@@ -191,11 +191,11 @@ export function WorkspacePage(props: HeadlessPageProps) {
                     ? tr(props.returnToStream ? "backToStream" : "openDesktopLabel")
                     : tr("openDisplayInNewWindow");
                   return (
-                    <button key={d.id} className={tile} onClick={openPrimary ?? (() => void open({ display: d.id, secondary: !d.is_main }))}>
+                    <button type="button" key={d.id} className={tile} disabled={status !== "connected"} onClick={openPrimary ?? (() => void open({ display: d.id, secondary: !d.is_main }))}>
                       <Monitor className={tileIcon} size={24} />
                       <span className="min-w-0 truncate" data-tip={displayLabel(d)} data-tip-truncate>
-                        {displayLabel(d)} {d.is_main ? tr("primaryLabel") : d.is_virtual ? tr("virtualLabel") : ""}
-                        <small className="block text-light-muted-text dark:text-dark-muted-text">
+                        {displayLabel(d)} {(d.is_main || d.is_virtual) && <Badge className="ml-1">{tr(d.is_main ? "primaryLabel" : "virtualLabel")}</Badge>}
+                        <small className="block font-mono tabular-nums text-light-muted-text dark:text-dark-muted-text">
                           {d.width} × {d.height}
                         </small>
                       </span>
@@ -211,7 +211,7 @@ export function WorkspacePage(props: HeadlessPageProps) {
               <h2 className="section-title">{tr("appsGames")}</h2>
               <div className="grid gap-3 sm:grid-cols-2">
                 {catalog.apps.map((app) => (
-                  <button className={tile} key={app.id} disabled={launching} onClick={() => launch(app.id)}>
+                  <button type="button" className={tile} key={app.id} disabled={launching || status !== "connected"} onClick={() => launch(app.id)}>
                     {app.kind === "steam" ? <Gamepad2 className={tileIcon} /> : <AppWindow className={tileIcon} />}
                     <span className="truncate" data-tip={app.name} data-tip-truncate>
                       {app.name}

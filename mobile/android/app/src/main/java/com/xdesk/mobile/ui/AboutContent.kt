@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,7 +61,7 @@ internal fun AboutContent() {
     ) {
         XDeskBrandMark()
         Column(Modifier.weight(1f)) {
-            Text(msgText(R.string.about_xdesk), color = colors.text, fontWeight = FontWeight.SemiBold)
+            Text(msgText(R.string.about_xdesk), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(msgText(R.string.about_product_description), color = colors.muted, fontSize = 11.sp)
         }
         AboutBadge(
@@ -68,6 +69,7 @@ internal fun AboutContent() {
             secondary = if (previewBuild) msgText(R.string.preview_channel) else null,
         )
     }
+    HorizontalDivider(color = colors.border)
     AboutRow(onClick = { uriHandler.openUri(sourceUrl) }) {
         Text(msgText(R.string.project_source), Modifier.weight(1f), color = colors.text, fontSize = 13.sp)
         Icon(Icons.Default.OpenInNew, contentDescription = null, tint = colors.muted, modifier = Modifier.size(12.dp))
@@ -130,7 +132,7 @@ private fun AboutVersion(entry: JSONObject, expandedVersions: Set<String>, onTog
             else JSONArray().put(entry.getString("summaryEn"))
         for (index in 0 until changes.length()) {
             Text("• ${changes.getString(index)}", Modifier.padding(start = 26.dp, end = 8.dp, bottom = 4.dp),
-                color = colors.text, fontSize = 12.sp)
+                color = colors.muted, fontSize = 12.sp)
         }
     }
 }
@@ -156,7 +158,7 @@ private fun AboutChevron(expanded: Boolean) {
 private fun AboutBadge(label: String, secondary: String? = null) {
     val colors = XDeskColors
     Surface(
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(999.dp),
         color = colors.surfaceSubtle,
         border = BorderStroke(1.dp, colors.border),
     ) {

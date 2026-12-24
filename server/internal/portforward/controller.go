@@ -62,6 +62,7 @@ type runningRule struct {
 	pending   int
 	active    int
 	revision  uint64
+	auditDone chan struct{}
 }
 
 var (
@@ -171,8 +172,14 @@ func (c *Controller) Save(rule Rule) error {
 	if !rule.valid() {
 		return ErrInvalidRule
 	}
+	var audit func()
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer func() {
+		c.mu.Unlock()
+		if audit != nil {
+			audit()
+		}
+	}()
 	state := c.rules[rule.ID]
 	if state != nil && state.rule.Device != rule.Device {
 		return ErrInvalidRule
@@ -211,7 +218,8 @@ func (c *Controller) Save(rule Rule) error {
 	targetChanged := state.rule.TargetHost != rule.TargetHost || state.rule.TargetPort != rule.TargetPort
 	state.rule = rule
 	if targetChanged && state.run != nil {
-		auditTransport(state.run.transport, "port_forward.update", rule, "")
+		run := state.run
+		audit = run.afterAudit(func() { auditTransport(run.transport, "port_forward.update", rule, "") })
 	}
 	if replace != nil {
 		run := state.run
@@ -258,11 +266,16 @@ func (c *Controller) prepareEnable(ctx context.Context, id string) (func() error
 			transport, err = c.dial(ctx, rule)
 		}
 		c.mu.Lock()
-		defer c.mu.Unlock()
-		if state.enabling != attempt {
-			if transport != nil {
+		var audit func()
+		defer func() {
+			c.mu.Unlock()
+			if audit != nil {
+				audit()
+			} else if transport != nil {
 				_ = transport.Close()
 			}
+		}()
+		if state.enabling != attempt {
 			return context.Canceled
 		}
 		state.enabling = nil
@@ -282,14 +295,11 @@ func (c *Controller) prepareEnable(ctx context.Context, id string) (func() error
 				run := &runningRule{listener: listener, transport: transport, cancel: cancelRun, ctx: runCtx}
 				state.run = run
 				state.lastError = ""
-				auditTransport(transport, "port_forward.enable", rule, "")
+				audit = run.afterAudit(func() { auditTransport(transport, "port_forward.enable", rule, "") })
 				go c.watch(runCtx, state, run)
 				go c.accept(state, run, listener)
 				return nil
 			}
-		}
-		if transport != nil {
-			_ = transport.Close()
 		}
 		state.lastError = statusError(err)
 		return err
@@ -388,6 +398,20 @@ func (c *Controller) bridge(state *ruleState, run *runningRule, socket *net.TCPC
 	}
 }
 
+// Reserve audit order under the controller lock and perform the write after releasing it.
+func (r *runningRule) afterAudit(write func()) func() {
+	previous := r.auditDone
+	done := make(chan struct{})
+	r.auditDone = done
+	return func() {
+		defer close(done)
+		if previous != nil {
+			<-previous
+		}
+		write()
+	}
+}
+
 func (c *Controller) detachLocked(state *ruleState, reason string) func() {
 	cancelEnable(state)
 	state.lastError = reason
@@ -396,7 +420,7 @@ func (c *Controller) detachLocked(state *ruleState, reason string) func() {
 		run.cancel()
 		_ = run.listener.Close()
 		rule := state.rule
-		return func() { stopTransport(run.transport, rule, reason) }
+		return run.afterAudit(func() { stopTransport(run.transport, rule, reason) })
 	}
 	return func() {}
 }

@@ -257,9 +257,22 @@ func EnqueueNativeFrame(annexB []byte, isHEVC bool) {
 func ShowNativeStreamHint() {
 	w, h := int(C.XD_HINT_W), int(C.XD_HINT_H)
 	bitmap := image.NewNRGBA(image.Rect(0, 0, w, h))
-	draw.Draw(bitmap, bitmap.Bounds(), image.NewUniform(color.NRGBA{24, 24, 27, 236}), image.Point{}, draw.Src)
-	draw.Draw(bitmap, image.Rect(w-38, 4, w-5, h-4), image.NewUniform(color.NRGBA{63, 63, 70, 245}), image.Point{}, draw.Src)
-	text := font.Drawer{Dst: bitmap, Src: image.White, Face: basicfont.Face7x13, Dot: fixed.P(10, 22)}
+	background := color.NRGBA{250, 250, 250, 244}
+	border := color.NRGBA{212, 212, 216, 255}
+	buttonBackground := color.NRGBA{244, 244, 245, 255}
+	foreground := color.NRGBA{24, 24, 27, 255}
+	if isLinuxDarkTheme() {
+		background = color.NRGBA{24, 24, 27, 244}
+		border = color.NRGBA{63, 63, 70, 255}
+		buttonBackground = color.NRGBA{39, 39, 42, 255}
+		foreground = color.NRGBA{244, 244, 245, 255}
+	}
+	button := image.Rect(w-38, 4, w-5, h-4)
+	draw.Draw(bitmap, bitmap.Bounds(), image.NewUniform(border), image.Point{}, draw.Src)
+	draw.Draw(bitmap, bitmap.Bounds().Inset(1), image.NewUniform(background), image.Point{}, draw.Src)
+	draw.Draw(bitmap, button, image.NewUniform(border), image.Point{}, draw.Src)
+	draw.Draw(bitmap, button.Inset(1), image.NewUniform(buttonBackground), image.Point{}, draw.Src)
+	text := font.Drawer{Dst: bitmap, Src: image.NewUniform(foreground), Face: basicfont.Face7x13, Dot: fixed.P(10, 22)}
 	text.DrawString("Top edge: tabs   F11   Ctrl+Alt+4/5/6")
 	text.Dot = fixed.P(w-29, 22)
 	text.DrawString("OK")

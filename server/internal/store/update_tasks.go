@@ -66,6 +66,40 @@ func readUpdateTask(row *sql.Row) (*UpdateTask, error) {
 	return &t, nil
 }
 
+// expireInstallingTasks records the terminal state and its audit entry in one transaction.
+func expireInstallingTasks(tx *sql.Tx, userID, deviceID string, now time.Time) error {
+	rows, err := tx.Query(`UPDATE device_update_tasks SET status='timed_out', updated_at=?
+		WHERE user_id=? AND (?='' OR device_id=?) AND status='installing' AND installing_started_at <= ?
+		RETURNING id, device_id, target_version`, now.Unix(), userID, deviceID, deviceID, now.Add(-10*time.Minute).Unix())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var expired []UpdateTask
+	for rows.Next() {
+		var task UpdateTask
+		if err := rows.Scan(&task.ID, &task.DeviceID, &task.Version); err != nil {
+			return err
+		}
+		expired = append(expired, task)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, task := range expired {
+		if err := insertAuditLog(tx, AuditLog{
+			UserID: userID, DeviceID: task.DeviceID, Action: "device.update_task",
+			Detail: taskAuditDetail(&task, "timed_out"),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) CreateUpdateTask(target UpdateTask, audit AuditLog) (*UpdateTask, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -86,6 +120,10 @@ func (s *Store) CreateUpdateTask(target UpdateTask, audit AuditLog) (*UpdateTask
 	if target.Channel != channel || target.PolicyRevision != revision {
 		return nil, ErrConflict
 	}
+	checkedAt := time.Now()
+	if err := expireInstallingTasks(tx, audit.UserID, target.DeviceID, checkedAt); err != nil {
+		return nil, err
+	}
 	var status string
 	err = tx.QueryRow(`SELECT status FROM device_update_tasks WHERE device_id=?
 		AND status IN ('pending','downloading','verifying','awaiting_confirmation','installing')`, target.DeviceID).Scan(&status)
@@ -95,7 +133,7 @@ func (s *Store) CreateUpdateTask(target UpdateTask, audit AuditLog) (*UpdateTask
 	if status != "" && status != "pending" {
 		return nil, ErrConflict
 	}
-	now := time.Now().Unix()
+	now := checkedAt.Unix()
 	if _, err := tx.Exec(`UPDATE device_update_tasks SET status='canceled', updated_at=?
 		WHERE device_id=? AND status='pending'`, now, target.DeviceID); err != nil {
 		return nil, err
@@ -116,31 +154,44 @@ func (s *Store) CreateUpdateTask(target UpdateTask, audit AuditLog) (*UpdateTask
 }
 
 func (s *Store) LatestUpdateTask(userID, deviceID string) (*UpdateTask, error) {
-	now := time.Now()
-	if _, err := s.db.Exec(`UPDATE device_update_tasks SET status='timed_out', updated_at=? WHERE user_id=? AND device_id=?
-		AND status='installing' AND installing_started_at <= ?`, now.Unix(), userID, deviceID, now.Add(-10*time.Minute).Unix()); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
 		return nil, err
 	}
-	return readUpdateTask(s.db.QueryRow(`SELECT `+taskFields+` FROM device_update_tasks
+	defer tx.Rollback()
+	if err := expireInstallingTasks(tx, userID, deviceID, time.Now()); err != nil {
+		return nil, err
+	}
+	task, err := readUpdateTask(tx.QueryRow(`SELECT `+taskFields+` FROM device_update_tasks
 		WHERE user_id=? AND device_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1`, userID, deviceID))
+	if err != nil {
+		return nil, err
+	}
+	return task, tx.Commit()
 }
 
-func (s *Store) CancelUpdateTask(audit AuditLog, id string) error {
+func (s *Store) CancelUpdateTask(audit AuditLog, id string, endWaiting bool) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	task, err := readUpdateTask(tx.QueryRow(`UPDATE device_update_tasks SET status='canceled',updated_at=?
-		WHERE id=? AND user_id=? AND device_id=? AND status IN ('pending','downloading','verifying')
-		RETURNING `+taskFields, time.Now().Unix(), id, audit.UserID, audit.DeviceID))
+		WHERE id=? AND user_id=? AND device_id=? AND (
+			(? AND status='awaiting_confirmation') OR
+			(NOT ? AND status IN ('pending','downloading','verifying'))
+		) RETURNING `+taskFields, time.Now().Unix(), id, audit.UserID, audit.DeviceID, endWaiting, endWaiting))
 	if err != nil {
 		return err
 	}
 	if task == nil {
 		return ErrConflict
 	}
-	audit.Action, audit.Detail = "device.update_task", taskAuditDetail(task, "canceled")
+	action := "canceled"
+	if endWaiting {
+		action = "ended_waiting"
+	}
+	audit.Action, audit.Detail = "device.update_task", taskAuditDetail(task, action)
 	if err := insertAuditLog(tx, audit); err != nil {
 		return err
 	}
@@ -163,20 +214,28 @@ type TaskReport struct {
 	Error     string `json:"error"`
 }
 
-func (s *Store) ReportUpdateTask(userID, sessionID, id string, report TaskReport) error {
+func (s *Store) ReportUpdateTask(sessionID, id string, report TaskReport, audit AuditLog) (bool, error) {
+	userID := audit.UserID
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
-	task, err := readUpdateTask(tx.QueryRow(`SELECT `+taskFields+` FROM device_update_tasks WHERE
-		user_id=? AND id=? AND device_id=(SELECT update_device_id FROM sessions WHERE id=? AND user_id=?)`,
-		userID, id, sessionID, userID))
+	var device string
+	if err := tx.QueryRow(`SELECT COALESCE(update_device_id,'') FROM sessions WHERE id=? AND user_id=?`,
+		sessionID, userID).Scan(&device); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if device == "" {
+		return false, ErrForbidden
+	}
+	task, err := readUpdateTask(tx.QueryRow(`SELECT `+taskFields+` FROM device_update_tasks
+		WHERE user_id=? AND id=? AND device_id=?`, userID, id, device))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if task == nil {
-		return ErrNotFound
+		return false, ErrNotFound
 	}
 	var name, channel, reported string
 	var revision int64
@@ -185,42 +244,79 @@ func (s *Store) ReportUpdateTask(userID, sessionID, id string, report TaskReport
 		d.reported_update_channel,d.reported_update_channel_rev FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=?`,
 		task.DeviceID).Scan(&name, &revision, &channel, &reported, &reportedRevision)
 	if err != nil {
-		return err
+		return false, err
 	}
-	now := time.Now().Unix()
+	checkedAt := time.Now()
+	expired := false
+	now := checkedAt.Unix()
 	if task.InstallingStarted != nil && task.Status == "installing" && now-*task.InstallingStarted >= 600 {
-		report = TaskReport{Status: "timed_out"}
-	}
-	if task.Status == report.Status {
-		if report.Status == "downloading" {
-			return ErrConflict
+		if err := expireInstallingTasks(tx, userID, task.DeviceID, checkedAt); err != nil {
+			return false, err
 		}
-		return nil
+		task.Status = "timed_out"
+		expired = true
 	}
-	if !validTaskReport(task, report) {
-		return ErrConflict
+	if task.Status == "timed_out" || task.Status == "canceled" && report.Status == "succeeded" {
+		const action = "device.update_task"
+		detail := taskAuditDetail(task, "late_receipt_ignored")
+		if report.Status == "succeeded" && task.Version == report.Version && task.BuildCode == report.BuildCode {
+			if _, err := tx.Exec(`INSERT INTO audit_logs (user_id,device_id,device_name,source_device,action,remote_ip,detail,created_at)
+				SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (
+					SELECT 1 FROM audit_logs WHERE user_id=? AND device_id=? AND action=? AND detail=?
+				)`, userID, task.DeviceID, name, audit.SourceDevice, action, audit.RemoteIP, detail, now,
+				userID, task.DeviceID, action, detail); err != nil {
+				return false, err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		return expired, ErrConflict
+	}
+	if report.Status == "pending" {
+		return false, ErrConflict
 	}
 	switch report.Status {
-	case "downloading", "verifying", "awaiting_confirmation", "installing":
+	case "downloading", "verifying", "awaiting_confirmation", "installing", "satisfied":
 		if task.PolicyRevision != revision || task.Channel != channel || reported != channel ||
 			reportedRevision == nil || *reportedRevision != revision {
-			return ErrConflict
+			return false, ErrConflict
 		}
+	}
+	if task.Status == report.Status {
+		if report.Status == "downloading" ||
+			report.Status == "succeeded" && (task.Version != report.Version || task.BuildCode != report.BuildCode) ||
+			report.Status == "satisfied" && !satisfiesUpdateTarget(task, report) {
+			return false, ErrConflict
+		}
+		return false, nil
+	}
+	if !validTaskReport(task, report) {
+		return false, ErrConflict
 	}
 	if _, err := tx.Exec(`UPDATE device_update_tasks SET status=?, error_message=?, updated_at=?,
 		installing_started_at=CASE WHEN ?='installing' THEN ? ELSE installing_started_at END WHERE id=?`,
 		report.Status, report.Error, now, report.Status, now, task.ID); err != nil {
-		return err
+		return false, err
 	}
-	if err := insertAuditLog(tx, AuditLog{UserID: userID, DeviceID: task.DeviceID, DeviceName: name,
-		Action: "device.update_task", Detail: taskAuditDetail(task, report.Status)}); err != nil {
-		return err
+	audit.DeviceID, audit.DeviceName = task.DeviceID, name
+	audit.Action, audit.Detail = "device.update_task", taskAuditDetail(task, report.Status)
+	if err := insertAuditLog(tx, audit); err != nil {
+		return false, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func taskAuditDetail(task *UpdateTask, status string) string {
 	return fmt.Sprintf("%s · %s · %s", task.ID, task.Version, status)
+}
+
+func satisfiesUpdateTarget(task *UpdateTask, report TaskReport) bool {
+	local, desired := "v"+report.Version, "v"+task.Version
+	return semver.IsValid(local) && semver.Compare(local, desired) >= 0 && report.BuildCode >= task.BuildCode
 }
 
 func validTaskReport(task *UpdateTask, report TaskReport) bool {
@@ -234,10 +330,10 @@ func validTaskReport(task *UpdateTask, report TaskReport) bool {
 	case "installing":
 		return task.Status == "verifying" && task.BuildCode == 0 || task.Status == "awaiting_confirmation" && task.BuildCode > 0
 	case "succeeded":
-		return task.Status == "installing" && task.Version == report.Version && task.BuildCode == report.BuildCode
+		return (task.Status == "installing" || task.Status == "awaiting_confirmation" && task.BuildCode > 0) &&
+			task.Version == report.Version && task.BuildCode == report.BuildCode
 	case "satisfied":
-		local, desired := "v"+report.Version, "v"+task.Version
-		return task.Status == "pending" && semver.IsValid(local) && semver.Compare(local, desired) >= 0 && report.BuildCode >= task.BuildCode
+		return task.Status == "pending" && satisfiesUpdateTarget(task, report)
 	case "timed_out":
 		return task.Status == "installing" && task.InstallingStarted != nil && time.Now().Unix()-*task.InstallingStarted >= 600
 	case "failed":

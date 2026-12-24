@@ -4,7 +4,8 @@ import { UpdatePolicyContext } from "../../hooks/useUpdatePolicies";
 import { tr } from "../../i18n/index.ts";
 import { serverMessage } from "../../i18n/errors.ts";
 import { cancelDeviceUpdateTask, createDeviceUpdateTask, fetchDeviceUpdateTask, saveDeviceUpdatePolicy, type DeviceUpdatePolicy, type DeviceUpdateTask } from "../../lib/api";
-import { Button, SegmentedControl, Switch } from "../ui";
+import { UpdateTaskBadge } from "./UpdateTaskBadge";
+import { Button, ConfirmDialog, SegmentedControl, Switch } from "../ui";
 
 export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableReason, onClose }: {
   name: string;
@@ -20,6 +21,7 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
   const [error, setError] = useState("");
   const [task, setTask] = useState<DeviceUpdateTask | null>(null);
   const [taskBusy, setTaskBusy] = useState(false);
+  const [endWaitingFor, setEndWaitingFor] = useState<DeviceUpdateTask | null>(null);
   const deviceId = policy?.device_id;
   useEffect(() => {
     if (!deviceId) return;
@@ -63,11 +65,25 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
     }
   }
 
+  async function cancelTask(current: DeviceUpdateTask, endWaiting = false) {
+    if (!deviceId || current.device_id !== deviceId || taskBusy) return;
+    setTaskBusy(true);
+    setError("");
+    try {
+      await cancelDeviceUpdateTask(deviceId, current.id, endWaiting);
+      setTask(await fetchDeviceUpdateTask(deviceId));
+    } catch (err) {
+      setError(err instanceof Error ? serverMessage(err.message) : tr("requestFailed"));
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
   return (
     <Dialog.Root open onOpenChange={open => { if (!open && !saving) onClose(); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm animate-backdrop-enter" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-sm flex-col gap-4 overflow-y-auto rounded-xl border border-light-border bg-light-surface p-5 shadow-xl animate-modal-enter [translate:-50%_-50%] dark:border-dark-border dark:bg-dark-surface [&>*]:shrink-0">
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-sm flex-col gap-4 overflow-y-auto rounded-xl border border-light-border bg-light-surface p-5 shadow-xl animate-modal-enter [translate:-50%_-50%] dark:border-dark-border dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface [&>*]:shrink-0">
           <Dialog.Title className="section-title">{tr("updateChannel")}</Dialog.Title>
           <Dialog.Description asChild>
             {policy ? (
@@ -110,7 +126,7 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
                 <Switch checked={locked} onChange={next => { if (!saving) setLocked(next); }} label={tr("lockUpdateChannel")} />
               </label>}
               <div className="space-y-2 border-t border-light-border pt-3 text-xs dark:border-dark-border">
-                {task && <p aria-live="polite" className="font-mono text-light-muted-text dark:text-dark-muted-text">v{task.target_version} · {tr(`updateTask_${task.status}`)}</p>}
+                {task && <p aria-live="polite"><UpdateTaskBadge status={task.status} version={task.target_version} /></p>}
                 {task?.error_message && <p className="text-error-text dark:text-hud-danger">{task.error_message}</p>}
                 <div className="flex flex-wrap items-center gap-2">
                   <Button variant="secondary" size="sm" disabled={taskBusy || saving || changed
@@ -122,16 +138,11 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
                       catch (err) { setError(err instanceof Error ? serverMessage(err.message) : tr("requestFailed")); }
                       finally { setTaskBusy(false); }
                     }}>{tr("updateTaskInstall")}</Button>
-                  {task && ["pending", "downloading", "verifying"].includes(task.status) && (
-                    <Button variant="ghost" size="sm" disabled={taskBusy} onClick={async () => {
-                      setTaskBusy(true);
-                      setError("");
-                      try {
-                        await cancelDeviceUpdateTask(policy.device_id, task.id);
-                        setTask(await fetchDeviceUpdateTask(policy.device_id));
-                      } catch (err) { setError(err instanceof Error ? serverMessage(err.message) : tr("requestFailed")); }
-                      finally { setTaskBusy(false); }
-                    }}>{tr("updateTaskCancel")}</Button>
+                  {task && ["pending", "downloading", "verifying", "awaiting_confirmation"].includes(task.status) && (
+                    <Button variant="ghost" size="sm" disabled={taskBusy} onClick={() => {
+                      if (task.status === "awaiting_confirmation") setEndWaitingFor(task);
+                      else void cancelTask(task);
+                    }}>{tr(task.status === "awaiting_confirmation" ? "updateTaskEndWaiting" : "updateTaskCancel")}</Button>
                   )}
                 </div>
               </div>
@@ -148,6 +159,13 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
           )}
         </Dialog.Content>
       </Dialog.Portal>
+      <ConfirmDialog open={endWaitingFor !== null} danger
+        title={tr("updateTaskEndWaiting")} description={tr("updateTaskEndWaitingWarning")}
+        confirmLabel={tr("updateTaskEndWaiting")} onCancel={() => setEndWaitingFor(null)}
+        onConfirm={() => {
+          if (endWaitingFor) void cancelTask(endWaitingFor, true);
+          setEndWaitingFor(null);
+        }} />
     </Dialog.Root>
   );
 }

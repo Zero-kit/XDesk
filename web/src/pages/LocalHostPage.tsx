@@ -8,6 +8,12 @@ import { getDesktopInfo, getServerBaseUrl, localPlatform, invokeTauri, invokeTau
 import { DEFAULT_HOST_CONFIG, LocalHostConfig } from "../lib/prefs";
 import { APP_VERSION } from "../lib/product";
 
+const feedbackClass = {
+  info: "text-light-muted-text dark:text-dark-muted-text",
+  success: "text-emerald-text dark:text-online",
+  error: "text-error-text dark:text-hud-danger",
+};
+
 interface LocalHostPageProps {
   hostRunning: boolean | null;
   config: LocalHostConfig;
@@ -99,10 +105,10 @@ function WindowsDriverRow({ running }: { running: boolean }) {
           setStatus({ driver: "checking", removable: false });
           setStatus(await queryDriver());
         }}>{tr("retry")}</Button>}
-        <Button disabled={!!busy || driver === "checking" || driver === "ready"} onClick={() => void run("install")}>
+        <Button variant="primary" disabled={!!busy || driver === "checking" || driver === "ready"} onClick={() => void run("install")}>
           {tr(driver === "checking" ? "checking" : busy === "install" ? "installing" : driver === "ready" ? "driverInstalled" : "installDriver")}
         </Button>
-        {removable && driver !== "missing" && <Button variant="secondary" disabled={!!busy}
+        {removable && driver !== "missing" && <Button variant="danger" disabled={!!busy}
           onClick={() => setConfirmRemove(true)}>
           {tr(busy === "remove" ? "working" : "removeVirtualDriver")}
         </Button>}
@@ -126,7 +132,7 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
   const saved = config;
   if (pending) config = { ...config, ...draft };
   const [confirmRestart, setConfirmRestart] = useState(false);
-  const [svcMsg, setSvcMsg] = useState("");
+  const [svcMsg, setSvcMsg] = useState<{ text: string; tone: "info" | "success" | "error" }>();
   const [diagMsg, setDiagMsg] = useState("");
 
   const refreshPerms = useCallback(async () => {
@@ -166,20 +172,16 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
   const handleToggleWinService = async (install: boolean) => {
     if (svcBusy) return;
     setSvcBusy(true);
-    setSvcMsg(install ? tr("installingService") : tr("removingService"));
+    setSvcMsg({ text: install ? tr("installingService") : tr("removingService"), tone: "info" });
     try {
       const next = await invokeTauriStrict<WinServiceStatus>(
         install ? "install_windows_service" : "uninstall_windows_service",
       );
       setWinSvc(next);
       if (!next.installed) setDraft({});
-      setSvcMsg(
-        install
-          ? tr("serviceEnabled")
-          : tr("serviceRemoved"),
-      );
+      setSvcMsg({ text: install ? tr("serviceEnabled") : tr("serviceRemoved"), tone: "success" });
     } catch (err) {
-      setSvcMsg(err instanceof Error ? err.message : String(err));
+      setSvcMsg({ text: err instanceof Error ? err.message : String(err), tone: "error" });
     } finally {
       setSvcBusy(false);
     }
@@ -212,7 +214,7 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
     setConfirmRestart(false);
     if (svcBusy || !pending) return;
     setSvcBusy(true);
-    setSvcMsg(tr("applyingServiceSettings"));
+    setSvcMsg({ text: tr("applyingServiceSettings"), tone: "info" });
     try {
       const next = await invokeTauriStrict<WinServiceStatus>("install_windows_service", { config });
       if (!next.running) throw new Error(tr("serviceNotReady"));
@@ -225,9 +227,9 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
         }
         return remaining;
       });
-      setSvcMsg(tr("serviceRestarted"));
+      setSvcMsg({ text: tr("serviceRestarted"), tone: "success" });
     } catch (e) {
-      setSvcMsg(String(e));
+      setSvcMsg({ text: String(e), tone: "error" });
     } finally {
       setSvcBusy(false);
     }
@@ -369,7 +371,7 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
           )}
         </div>
         {svcMsg && (
-          <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text animate-panel-enter">{svcMsg}</p>
+          <p role={svcMsg.tone === "error" ? "alert" : "status"} className={`text-[12px] animate-panel-enter ${feedbackClass[svcMsg.tone]}`}>{svcMsg.text}</p>
         )}
       </Card>
 
@@ -397,8 +399,8 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
           {linux && (
             <div className="py-4 space-y-2 text-[13px] break-words">
               <h3 className="font-medium">{tr("linuxVirtualOutputs")}</h3>
-              <p>{linux.outputs.length ? linux.outputs.join(" · ") : tr(linux.probed ? "linuxNoOutput" : "linuxUnknownOutput")}</p>
-              <p>{tr(({ gnome: "linuxGnome", kde: "linuxKde", wlroots: "linuxWlroots", x11: "linuxX11", wayland: "linuxWayland" } as const)[linux.kind])}</p>
+              <p className="secondary-text">{linux.outputs.length ? <span className="font-mono">{linux.outputs.join(" · ")}</span> : tr(linux.probed ? "linuxNoOutput" : "linuxUnknownOutput")}</p>
+              <p className="secondary-text">{tr(({ gnome: "linuxGnome", kde: "linuxKde", wlroots: "linuxWlroots", x11: "linuxX11", wayland: "linuxWayland" } as const)[linux.kind])}</p>
               <Button size="xs" onClick={async () => setLinux(await invokeTauri<LinuxOutputs>("linux_outputs"))}>{tr("probeOutputs")}</Button>
             </div>
           )}
@@ -566,8 +568,8 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
         )}
       </Card>
       {pending && (
-        <div className="sticky bottom-4 z-20 shadow-md flex flex-wrap items-center gap-2 rounded-md border border-warning/30 bg-amber-50 dark:bg-zinc-900 px-3 py-2">
-          <span role="status" className="mr-auto text-xs text-warning-text dark:text-amber-300">{tr("servicePendingWarning")}</span>
+        <div className="sticky bottom-4 z-20 shadow-md flex flex-wrap items-center gap-2 rounded-md border border-warning-border bg-warning-surface dark:border-warning/30 dark:bg-dark-surface px-3 py-2">
+          <span role="status" className="mr-auto text-xs text-warning-text dark:text-warning">{tr("servicePendingWarning")}</span>
           <Button disabled={svcBusy} onClick={() => setDraft({})}>{tr("discardChanges")}</Button>
           <Button
             variant="primary"
@@ -598,7 +600,7 @@ function LauncherSettings({
   const [target, setTarget] = useState("");
   const [editing, setEditing] = useState<number | null>(null);
   const [icon, setIcon] = useState("");
-  const [feedback, setFeedback] = useState("");
+  const [feedback, setFeedback] = useState<{ text: string; tone: "info" | "success" | "error" }>();
   const [games, setGames] = useState<typeof items>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const clear = () => {
@@ -606,7 +608,7 @@ function LauncherSettings({
     setName("");
     setTarget("");
     setIcon("");
-    setFeedback("");
+    setFeedback(undefined);
   };
   const pick = async () => {
     try {
@@ -615,10 +617,10 @@ function LauncherSettings({
         setName(app.name.slice(0, 40));
         setTarget(app.target);
         setIcon(app.icon);
-        setFeedback("");
+        setFeedback(undefined);
       }
     } catch (e) {
-      setFeedback(String(e));
+      setFeedback({ text: String(e), tone: "error" });
     }
   };
   const scan = async () => {
@@ -626,9 +628,9 @@ function LauncherSettings({
       const found = await invokeTauriStrict<typeof items>("steam_games");
       setSelected([]);
       setGames(found);
-      setFeedback(found.length ? "" : tr("noInstalledGamesFound"));
+      setFeedback(found.length ? undefined : { text: tr("noInstalledGamesFound"), tone: "info" });
     } catch (e) {
-      setFeedback(String(e));
+      setFeedback({ text: String(e), tone: "error" });
     }
   };
   const move = (i: number, by: number) => {
@@ -681,8 +683,8 @@ function LauncherSettings({
               disabled={pending}
               onClick={() =>
                 void invokeTauriStrict("test_launcher", { index: i })
-                  .then(() => setFeedback(tr("launchPrefix") + item.name))
-                  .catch((e) => setFeedback(String(e)))
+                  .then(() => setFeedback({ text: tr("launchPrefix") + item.name, tone: "success" }))
+                  .catch((e) => setFeedback({ text: String(e), tone: "error" }))
               }
             >
               {tr("test")}
@@ -699,7 +701,7 @@ function LauncherSettings({
             >
               {tr("edit")}
             </Button>
-            <Button size="xs" className="text-error-text dark:text-hud-danger" disabled={editing !== null} onClick={() => onChange(items.filter((_, j) => i !== j))}>
+            <Button size="xs" variant="danger" disabled={editing !== null} onClick={() => onChange(items.filter((_, j) => i !== j))}>
               {tr("remove")}
             </Button>
           </div>
@@ -756,7 +758,7 @@ function LauncherSettings({
           {tr("scanSteam")}
         </Button>
       </div>
-      {feedback && <p role="status" className="secondary-text break-words">{feedback}</p>}
+      {feedback && <p role={feedback.tone === "error" ? "alert" : "status"} className={`break-words text-[13px] ${feedbackClass[feedback.tone]}`}>{feedback.text}</p>}
       {!!games.length && (
         <div className="space-y-2">
           <div className="max-h-48 space-y-0.5 overflow-y-auto rounded-md border border-light-border dark:border-dark-border p-1">
@@ -775,6 +777,7 @@ function LauncherSettings({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
+              variant="primary"
               disabled={!selected.length || editing !== null || selected.length + items.length > 32}
               onClick={() => {
                 onChange([
@@ -791,7 +794,7 @@ function LauncherSettings({
             >
               {tr("addSelectedGames", selected.length)}
             </Button>
-            <Button onClick={() => setGames([])}>{tr("close")}</Button>
+            <Button variant="secondary" onClick={() => setGames([])}>{tr("close")}</Button>
           </div>
         </div>
       )}

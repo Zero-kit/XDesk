@@ -27,6 +27,7 @@ var xClipboard struct {
 	once  sync.Once
 	ready chan struct{}
 	jobs  chan func()
+	offer latestOffer[func()]
 	ok    bool
 	load  func() ([]string, error) // X11 thread only
 }
@@ -37,6 +38,7 @@ func Available() bool {
 	}
 	xClipboard.once.Do(func() {
 		xClipboard.ready, xClipboard.jobs = make(chan struct{}), make(chan func())
+		xClipboard.offer.ready = make(chan func(), 1)
 		go runXClipboard()
 	})
 	select {
@@ -85,21 +87,15 @@ func ReadFiles() ([]string, bool) {
 }
 
 func Offer(_ []string, active func() bool, load func() ([]string, error)) {
-	go func() {
-		if !Available() {
-			return
-		}
-		select {
-		case xClipboard.jobs <- func() {
-			if !active() {
-				return
-			}
+	if !Available() {
+		return
+	}
+	xClipboard.offer.post(active, func() {
+		if active() {
 			xClipboard.load = load
 			C.xdesk_file_clip_claim()
-		}:
-		case <-time.After(2 * time.Second):
 		}
-	}()
+	})
 }
 
 func runXClipboard() {
@@ -116,6 +112,8 @@ func runXClipboard() {
 		select {
 		case job := <-xClipboard.jobs:
 			job()
+		case offer := <-xClipboard.offer.ready:
+			offer()
 		case <-ticker.C:
 			C.xdesk_file_clip_service()
 		}

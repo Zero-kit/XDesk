@@ -9,6 +9,7 @@ const wmAppStreamHint = 0x8009
 
 var (
 	winStreamHintWindow uintptr
+	winStreamHintHover  bool
 	winStreamHintClass  = "XDeskStreamHint"
 	winStreamHintTimer  = user32DLL.NewProc("SetTimer")
 )
@@ -41,10 +42,8 @@ func showWinStreamHint(owner uintptr) {
 	}
 	winStreamHintWindow = hwnd
 	procSetLayeredWindowAttributes.Call(hwnd, 0, 236, lwaAlpha)
-	if procDwmSetWindowAttribute.Find() == nil {
-		corner := int32(2)
-		procDwmSetWindowAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&corner)), 4)
-	}
+	// This hint paints its own one-pixel border in the client area.
+	applyWinPopupBorder(hwnd, winDwmSuppressBorder)
 	positionWinStreamHint()
 	winStreamHintTimer.Call(hwnd, 1, 8000, 0)
 }
@@ -72,6 +71,21 @@ func positionWinStreamHint() {
 	procSetWindowPos.Call(winStreamHintWindow, 0, uintptr(x), uintptr(y), uintptr(width), uintptr(height), 0x0010|0x0040)
 }
 
+func winStreamHintButtonBounds(rc winRect, dpi int32) winRect {
+	return winRect{
+		Left: rc.Right - scaleDPI(76, dpi), Top: scaleDPI(6, dpi),
+		Right: rc.Right - scaleDPI(8, dpi), Bottom: rc.Bottom - scaleDPI(6, dpi),
+	}
+}
+
+func winStreamHintButtonContains(hwnd, lParam uintptr) bool {
+	var rc winRect
+	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	x := int32(int16(lParam & 0xffff))
+	y := int32(int16(lParam >> 16))
+	return ptInRect(winStreamHintButtonBounds(rc, winDPI(hwnd)), x, y)
+}
+
 func winStreamHintProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	switch msg {
 	case 0x0021: // WM_MOUSEACTIVATE
@@ -80,14 +94,29 @@ func winStreamHintProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		procDestroyWindow.Call(hwnd)
 		return 0
 	case wmLButtonUp:
-		var rc winRect
-		procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-		x := int32(int16(lParam & 0xffff))
-		if x >= rc.Right-scaleDPI(77, winDPI(hwnd)) {
+		if winStreamHintButtonContains(hwnd, lParam) {
 			procDestroyWindow.Call(hwnd)
 		}
 		return 0
+	case wmMouseMove:
+		hover := winStreamHintButtonContains(hwnd, lParam)
+		if hover != winStreamHintHover {
+			winStreamHintHover = hover
+			procInvalidateRect.Call(hwnd, 0, 0)
+		}
+		tracking := trackMouseEventStruct{
+			CbSize:    uint32(unsafe.Sizeof(trackMouseEventStruct{})),
+			DwFlags:   0x00000002,
+			HwndTrack: hwnd,
+		}
+		procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tracking)))
+		return 0
+	case wmMouseLeave:
+		winStreamHintHover = false
+		procInvalidateRect.Call(hwnd, 0, 0)
+		return 0
 	case wmDestroy:
+		winStreamHintHover = false
 		winStreamHintWindow = 0
 	case wmEraseBkgnd:
 		return 1
@@ -97,7 +126,14 @@ func winStreamHintProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		defer procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		var rc winRect
 		procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-		fillWinChromeRect(dc, rc, rgbColor(24, 24, 27))
+		palette := curWinPalette()
+		fillWinChromeRect(dc, rc, palette.HudBorder)
+		if rc.Right-rc.Left > 2 && rc.Bottom-rc.Top > 2 {
+			fillWinChromeRect(dc, winRect{
+				Left: rc.Left + 1, Top: rc.Top + 1,
+				Right: rc.Right - 1, Bottom: rc.Bottom - 1,
+			}, palette.HudBg)
+		}
 		dpi := winDPI(hwnd)
 		sc := func(n int32) int32 { return scaleDPI(n, dpi) }
 		font := makeWinFont(sc(13), 400, "Microsoft YaHei UI")
@@ -107,9 +143,13 @@ func winStreamHintProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			procDeleteObject.Call(font)
 		}()
 		procSetBkMode.Call(dc, 1)
-		button := winRect{Left: rc.Right - sc(76), Top: sc(6), Right: rc.Right - sc(8), Bottom: rc.Bottom - sc(6)}
-		drawWinRoundBox(dc, button, sc(6), rgbColor(39, 39, 42), rgbColor(63, 63, 70), true)
-		fg := rgbColor(244, 244, 245)
+		button := winStreamHintButtonBounds(rc, dpi)
+		buttonBackground := palette.ConfirmBtnBg
+		if winStreamHintHover {
+			buttonBackground = palette.ConfirmBtnHover
+		}
+		drawWinRoundBox(dc, button, sc(6), buttonBackground, palette.HudBorder, true)
+		fg := palette.HudText
 		drawWinText(dc, Localized("移至顶部显示工具栏 · F11 全屏", "Move to the top for the toolbar · F11 full screen"),
 			winRect{Left: sc(12), Right: button.Left - sc(6), Bottom: rc.Bottom}, fg, dtSingleLine|dtVCenter|dtEndEllipsis|dtNoPrefix)
 		drawWinText(dc, Localized("知道了", "Got it"), button, fg, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)

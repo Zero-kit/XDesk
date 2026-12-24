@@ -144,7 +144,7 @@ export function ToolFrame({
         {toast && (
           <div
             role="status"
-            className="pointer-events-none fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-3.5 py-1.5 rounded-full bg-black/80 text-white text-[12px] shadow-md"
+            className="pointer-events-none fixed bottom-4 left-1/2 [translate:-50%_0] z-50 px-3.5 py-1.5 rounded-full border border-hud-border bg-hud-surface/90 text-hud-text text-[12px] shadow-md animate-toast-enter"
           >
             {toast}
           </div>

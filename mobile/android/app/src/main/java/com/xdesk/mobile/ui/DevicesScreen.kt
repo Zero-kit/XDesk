@@ -194,17 +194,26 @@ fun DevicesScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                ZincIconButton(onClick = { guideOpen = true }) {
-                    Icon(Icons.Default.HelpOutline, contentDescription = msgText(R.string.usage_guide))
+                Surface(
+                    onClick = { guideOpen = true },
+                    modifier = Modifier.size(32.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, colors.border),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.HelpOutline, contentDescription = msgText(R.string.usage_guide), tint = colors.text, modifier = Modifier.size(16.dp))
+                    }
                 }
                 Surface(
                     onClick = { if (shareState.sharing) onStopScreenShare() else onStartScreenShare() },
+                    modifier = Modifier.height(32.dp),
                     shape = RoundedCornerShape(8.dp),
                     color = if (shareState.sharing) colors.onlineSurface else colors.surface,
                     border = BorderStroke(1.dp, if (shareState.sharing) colors.onlineBorder else colors.border),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -224,11 +233,12 @@ fun DevicesScreen(
                 }
                 Surface(
                     onClick = { refresh() },
+                    modifier = Modifier.size(32.dp),
                     shape = RoundedCornerShape(8.dp),
                     color = colors.surface,
                     border = BorderStroke(1.dp, colors.border),
                 ) {
-                    Box(modifier = Modifier.padding(7.dp)) {
+                    Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.Default.Refresh, contentDescription = msgText(R.string.refresh), tint = colors.text, modifier = Modifier.size(16.dp))
                     }
                 }
@@ -383,7 +393,14 @@ fun DevicesScreen(
         }
 
         if (errorMsg.isNotEmpty()) {
-            Text(errorMsg, color = colors.danger, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                shape = RoundedCornerShape(8.dp),
+                color = colors.dangerSurface,
+                border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.35f)),
+            ) {
+                Text(errorMsg, color = colors.danger, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
+            }
         }
 
         ZincPullToRefresh(

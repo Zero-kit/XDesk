@@ -14,10 +14,17 @@ func portForwardServiceArgs(args []string, deviceID, settingsPath string) []stri
 	var registeredID string
 	for i := 0; i < len(args); i++ {
 		key, value, inline := strings.Cut(args[i], "=")
+		if key == "--" {
+			return nil
+		}
+		if strings.HasPrefix(key, "--") {
+			key = key[1:]
+		}
 		switch key {
 		case "-port-forward-settings":
 			return nil
-		case "-server", "-token", "-id", "-name", "-fps", "-bitrate", "-launchers", "-virtual-res", "-virtual-hz":
+		case "-server", "-token", "-username", "-password", "-id", "-name", "-fps", "-bitrate", "-launchers",
+			"-virtual-res", "-virtual-hz", "-ppid", "-port-forward-controller":
 			if !inline {
 				if i+1 == len(args) {
 					return nil

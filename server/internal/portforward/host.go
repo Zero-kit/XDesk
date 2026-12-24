@@ -66,7 +66,10 @@ type policyEvent struct {
 	ip                 netip.Addr
 }
 
+type sessionRuleKey struct{}
+
 type Session struct {
+	ruleID      string
 	notify      func(policyEvent)
 	host        *Host
 	ctx         context.Context
@@ -91,7 +94,8 @@ func (h *Host) Begin(ctx context.Context) (*Session, error) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	notify, _ := ctx.Value(policyEventsKey{}).(func(policyEvent))
-	session := &Session{notify: notify, host: h, ctx: ctx, cancel: cancel, connections: make(map[*Target]struct{}), byRule: make(map[string]int)}
+	ruleID, _ := ctx.Value(sessionRuleKey{}).(string)
+	session := &Session{ruleID: ruleID, notify: notify, host: h, ctx: ctx, cancel: cancel, connections: make(map[*Target]struct{}), byRule: make(map[string]int)}
 	h.sessions[session] = struct{}{}
 	context.AfterFunc(ctx, session.Close)
 	return session, nil
@@ -159,6 +163,9 @@ func (t *Target) Conn() net.Conn          { return t.conn }
 func (t *Target) Address() netip.AddrPort { return t.target }
 
 func (s *Session) Open(ctx context.Context, rule, host string, port uint16) (*Target, error) {
+	if s.ruleID != "" && rule != s.ruleID {
+		return nil, ErrProtocol
+	}
 	h := s.host
 	h.mu.Lock()
 	if s.ctx.Err() != nil {
@@ -198,10 +205,19 @@ func (s *Session) Open(ctx context.Context, rule, host string, port uint16) (*Ta
 func (t *Target) open(ctx context.Context, host string, port uint16) (*Target, error) {
 	s := t.session
 	h := s.host
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	openError := func() error {
+		if s.ctx.Err() != nil {
+			return ErrRevoked
+		}
+		return connectError(ctx.Err())
+	}
+	if ctx.Err() != nil {
+		return nil, openError()
 	}
 	addrs, err := resolve(ctx, h.resolver, host)
+	if ctx.Err() != nil {
+		return nil, openError()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +228,7 @@ func (t *Target) open(ctx context.Context, host string, port uint16) (*Target, e
 		h.mu.Lock()
 		if ctx.Err() != nil {
 			h.mu.Unlock()
-			return nil, ctx.Err()
+			return nil, openError()
 		}
 		if !h.policy.allows(destination) {
 			h.mu.Unlock()

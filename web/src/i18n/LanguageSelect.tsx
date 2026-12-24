@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Languages } from "lucide-react";
+import { Languages } from "lucide-react";
 import { DropdownMenuContent, DropdownMenuItem } from "../components/ui";
 import { languagePreference, setLanguage, tr } from "./index.ts";
 
@@ -73,7 +73,6 @@ export function LanguageSelect() {
             <DropdownMenuItem key={id} checked={choice === id} active={choice === id}
               onClick={() => { setLanguage(id); close(); }}>
               <span lang={id === "system" ? undefined : id}>{label}</span>
-              {choice === id && <Check className="h-3.5 w-3.5" aria-hidden />}
             </DropdownMenuItem>
           ))}
         </DropdownMenuContent>

@@ -552,8 +552,9 @@ export function createDeviceUpdateTask(deviceId: string): Promise<DeviceUpdateTa
   return request(`/api/devices/${encodeURIComponent(deviceId)}/update-task`, { method: "POST" });
 }
 
-export function cancelDeviceUpdateTask(deviceId: string, id: string): Promise<void> {
-  return request(`/api/devices/${encodeURIComponent(deviceId)}/update-task/${encodeURIComponent(id)}`, { method: "DELETE" });
+export function cancelDeviceUpdateTask(deviceId: string, id: string, endWaiting = false): Promise<void> {
+  const query = endWaiting ? "?end_waiting=1" : "";
+  return request(`/api/devices/${encodeURIComponent(deviceId)}/update-task/${encodeURIComponent(id)}${query}`, { method: "DELETE" });
 }
 
 export function reportDeviceUpdateTask(id: string, status: DeviceUpdateTask["status"], version = "", error = ""): Promise<void> {

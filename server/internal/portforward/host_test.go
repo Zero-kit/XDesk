@@ -140,3 +140,25 @@ func TestPolicyChangeDuringDial(t *testing.T) {
 		t.Fatalf("dial survived target policy change: %v", err)
 	}
 }
+
+func TestSessionEnforcesItsBoundRule(t *testing.T) {
+	policy, err := Compile(Settings{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := NewHost(policy)
+	host.dial = func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("incorrect rule reached the dialer")
+		return nil, ErrProtocol
+	}
+	ctx := context.WithValue(context.Background(), sessionRuleKey{}, "bound-rule")
+	session, err := host.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	target, err := session.Open(context.Background(), "other-rule", "127.0.0.1", 80)
+	if target != nil || !errors.Is(err, ErrProtocol) {
+		t.Fatalf("rule mismatch: target=%v, error=%v", target, err)
+	}
+}

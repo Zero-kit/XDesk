@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Button } from "./ui";
 import { tr } from "../i18n";
 import { invokeTauri, invokeTauriStrict } from "../lib/platform";
 
@@ -21,22 +22,26 @@ export function HostSessionsBadge() {
     void refresh();
     return () => { live = false; window.clearTimeout(timer); };
   }, []);
-  return <main className="flex h-screen flex-col gap-2 bg-zinc-900/95 px-3 py-2 text-zinc-50">
-    <header className="flex items-center justify-between gap-3 text-sm">
-      <span className="flex items-center gap-2"><span aria-hidden className="size-2 rounded-full bg-emerald-400" />{tr("hostSessionActive")}</span>
-      <button type="button" className="rounded px-2 py-1 hover:bg-white/10"
-        aria-expanded={!collapsed} onClick={() => {
-          const next = !collapsed;
-          setCollapsed(next);
-          void invokeTauri("resize_host_session_badge", { collapsed: next });
-        }}>
+  const resize = (next: boolean) => {
+    setCollapsed(next);
+    void invokeTauri("resize_host_session_badge", { collapsed: next });
+  };
+
+  return <main className="dark flex h-screen flex-col border border-hud-border bg-hud-surface/95 px-3 text-hud-text">
+    <header data-tauri-drag-region className="flex h-[42px] shrink-0 items-center justify-between gap-3 text-sm">
+      <span data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-2">
+        <span aria-hidden className="pointer-events-none size-2 shrink-0 rounded-full bg-online" />
+        <span className="pointer-events-none truncate">{tr("hostSessionActive")}</span>
+      </span>
+      <Button size="xs" variant="secondary"
+        aria-expanded={!collapsed} aria-controls="host-session-list" onClick={() => resize(!collapsed)}>
         {tr(collapsed ? "hostSessionExpand" : "hostSessionCollapse")}
-      </button>
+      </Button>
     </header>
-    {!collapsed && <ul className="min-h-0 flex-1 space-y-1 overflow-y-auto text-sm">
+    {!collapsed && <ul id="host-session-list" className="min-h-0 flex-1 space-y-1 overflow-y-auto border-t border-hud-border py-2 text-sm">
       {sessions.map(item => <li key={item.session} className="flex items-center justify-between gap-3">
         <span className="truncate">{item.source || tr("hostSessionController")}</span>
-        <button type="button" disabled={Boolean(busy)} className="shrink-0 rounded border border-white/20 px-2 py-1 hover:bg-white/10 disabled:opacity-50"
+        <Button size="xs" variant="danger" disabled={Boolean(busy)} className="shrink-0"
           onClick={async () => {
             setBusy(item.session);
             setFailed(false);
@@ -45,12 +50,13 @@ export function HostSessionsBadge() {
               setSessions(previous => previous.filter(session => session.session !== item.session));
             } catch {
               setFailed(true);
+              resize(false);
             } finally {
               setBusy("");
             }
-          }}>{tr("disconnectLabel")}</button>
+          }}>{tr("disconnectLabel")}</Button>
       </li>)}
     </ul>}
-    {failed && <span role="status" className="text-xs">{tr("hostSessionDisconnectFailed")}</span>}
+    {failed && !collapsed && <span role="alert" className="shrink-0 pb-2 text-xs text-hud-danger">{tr("hostSessionDisconnectFailed")}</span>}
   </main>;
 }

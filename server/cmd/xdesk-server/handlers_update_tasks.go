@@ -71,6 +71,7 @@ func resolveUpdateTarget(catalog releaseCatalog, channel, platform, installer st
 	}
 	target.Version = strings.TrimPrefix(release.Tag, "v")
 	var suffixes []string
+	platform, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(platform)), " ")
 	switch platform {
 	case "windows":
 		suffixes = []string{"-setup.exe", ".msi"}
@@ -154,7 +155,7 @@ func (s *Server) handleCancelUpdateTask(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := s.store.CancelUpdateTask(store.AuditLog{UserID: claims.UserID, DeviceID: device.ID, DeviceName: device.Name,
-		SourceDevice: s.sessionDeviceName(claims.SessionID), RemoteIP: clientIP(r)}, r.PathValue("task")); err != nil {
+		SourceDevice: s.sessionDeviceName(claims.SessionID), RemoteIP: clientIP(r)}, r.PathValue("task"), r.URL.Query().Get("end_waiting") == "1"); err != nil {
 		writeUpdatePolicyError(w, err)
 		return
 	}
@@ -185,10 +186,14 @@ func (s *Server) handleReportUpdateTask(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
-	if err := s.store.ReportUpdateTask(claims.UserID, claims.SessionID, r.PathValue("id"), report); err != nil {
+	changed, err := s.store.ReportUpdateTask(claims.SessionID, r.PathValue("id"), report,
+		store.AuditLog{UserID: claims.UserID, SourceDevice: s.sessionDeviceName(claims.SessionID), RemoteIP: clientIP(r)})
+	if changed {
+		s.hub.BroadcastUpdatePolicies(claims.UserID)
+	}
+	if err != nil {
 		writeUpdatePolicyError(w, err)
 		return
 	}
-	s.hub.BroadcastUpdatePolicies(claims.UserID)
 	w.WriteHeader(http.StatusNoContent)
 }

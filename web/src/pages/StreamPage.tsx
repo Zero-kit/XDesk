@@ -45,7 +45,7 @@ function FirstStreamHint() {
     return () => window.clearTimeout(timer);
   }, [visible, dismiss]);
   if (!visible) return null;
-  return <aside className="absolute bottom-12 left-1/2 z-30 flex max-w-[calc(100%-2rem)] -translate-x-1/2 cursor-default items-center gap-3 rounded-full border border-white/15 bg-zinc-900/90 px-4 py-2 text-xs text-white shadow-lg backdrop-blur-sm"
+  return <aside className="absolute bottom-12 left-1/2 z-30 flex max-w-[calc(100%-2rem)] [translate:-50%_0] cursor-default items-center gap-3 rounded-full border border-hud-border bg-hud-surface/90 px-4 py-2 text-xs text-hud-text animate-toast-enter shadow-lg backdrop-blur-sm"
     onClick={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()}
     onMouseUp={e => e.stopPropagation()} onMouseMove={e => e.stopPropagation()}
     onTouchStart={e => e.stopPropagation()} onTouchMove={e => e.stopPropagation()} onTouchEnd={e => e.stopPropagation()}>

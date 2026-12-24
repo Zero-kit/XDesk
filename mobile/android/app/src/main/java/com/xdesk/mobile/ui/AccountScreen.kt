@@ -166,7 +166,7 @@ fun AccountScreen(
                         Text(session.username, color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                         if (session.isAdmin) {
                             Surface(
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(999.dp),
                                 color = colors.onlineSurface,
                                 border = BorderStroke(1.dp, colors.onlineBorder),
                             ) {
@@ -216,7 +216,7 @@ fun AccountScreen(
 
             HorizontalDivider(color = colors.border)
 
-            TextButton(onClick = { guideOpen = true }) { Text(msgText(R.string.usage_guide)) }
+            ZincButton(variant = ZincButtonVariant.Outline, onClick = { guideOpen = true }) { Text(msgText(R.string.usage_guide)) }
             AppUpdateSection()
         }
 
@@ -450,7 +450,7 @@ fun AccountScreen(
                                         )
                                         if (isCur) {
                                             Surface(
-                                                shape = RoundedCornerShape(4.dp),
+                                                shape = RoundedCornerShape(999.dp),
                                                 color = colors.onlineSurface,
                                                 border = BorderStroke(1.dp, colors.onlineBorder),
                                             ) {

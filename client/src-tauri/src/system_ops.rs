@@ -211,19 +211,37 @@ pub fn read_recent_log_file(filename: &str, max_lines: Option<usize>) -> String 
     let mut log_path = state_dir.join(filename);
     #[cfg(target_os = "windows")]
     if filename == "host.log" && HostProcessManager::query_windows_service_status().running {
-        let unified = state_dir.join("service.log");
-        if unified.exists() {
-            log_path = unified;
-        } else if let Ok(pd) = std::env::var("ProgramData") {
-            let fallback = std::path::PathBuf::from(pd).join("XDesk").join("service.log");
-            if fallback.exists() {
-                log_path = fallback;
+        if let Ok(program_data) = std::env::var("ProgramData") {
+            let service_log = std::path::PathBuf::from(&program_data)
+                .join("XDesk-Service-Logs")
+                .join("service.log");
+            match std::fs::read_to_string(&service_log) {
+                Ok(content) => return tail_log_lines(&content, limit),
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return format!(
+                        "Windows service log requires administrator access. {}",
+                        service_log.display()
+                    );
+                }
+                Err(_) => {}
             }
+            let legacy = std::path::PathBuf::from(&program_data).join("XDesk").join("service.log");
+            if legacy.exists() {
+                log_path = legacy;
+            }
+        }
+        let legacy_user = state_dir.join("service.log");
+        if legacy_user.exists() {
+            log_path = legacy_user;
         }
     }
     let Ok(content) = std::fs::read_to_string(&log_path) else {
         return String::new();
     };
+    tail_log_lines(&content, limit)
+}
+
+fn tail_log_lines(content: &str, limit: usize) -> String {
     let lines: Vec<&str> = content.lines().collect();
     let start = lines.len().saturating_sub(limit);
     lines[start..].join("\n")

@@ -2,17 +2,21 @@ package com.xdesk.mobile.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -24,6 +28,8 @@ import com.xdesk.mobile.data.UpdateChannel
 import com.xdesk.mobile.data.RemoteUpdateTask
 import com.xdesk.mobile.data.channelFromWire
 import com.xdesk.mobile.msgText
+import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincDialog
 import com.xdesk.mobile.ui.components.ZincOptionRow
 import com.xdesk.mobile.ui.components.ZincSwitch
@@ -44,6 +50,18 @@ internal fun remoteTaskStatusLabel(status: String): Int = when (status) {
 }
 
 @Composable
+internal fun remoteTaskStatusColor(status: String): Color {
+    val colors = XDeskColors
+    return when (status) {
+        "succeeded", "satisfied" -> colors.online
+        "failed", "timed_out" -> colors.danger
+        "canceled" -> colors.muted
+        else -> colors.warning
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePolicy, onClose: () -> Unit) {
     val session = LocalUpdatePolicySession.current ?: return
     val colors = XDeskColors
@@ -54,12 +72,24 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
     var error by remember { mutableStateOf("") }
     var task by remember { mutableStateOf<RemoteUpdateTask?>(null) }
     var taskBusy by remember { mutableStateOf(false) }
+    var endWaitingFor by remember { mutableStateOf<RemoteUpdateTask?>(null) }
     LaunchedEffect(device.id) {
         while (isActive) {
             if (!taskBusy) session.deviceUpdateTask(device.id).onSuccess { task = it }
             delay(3000)
         }
     }
+    fun cancelTask(current: RemoteUpdateTask, endWaiting: Boolean) {
+        taskBusy = true
+        error = ""
+        scope.launch {
+            session.cancelDeviceUpdate(device.id, current, endWaiting)
+                .onSuccess { session.deviceUpdateTask(device.id).onSuccess { task = it } }
+                .onFailure { error = msgText(R.string.operation_failed) }
+            taskBusy = false
+        }
+    }
+
     val status = when {
         policy.reportedRevision == null -> R.string.update_policy_unreported
         policy.reportedRevision < policy.revision -> R.string.update_policy_pending
@@ -102,7 +132,7 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
         val reported = policy.reportedChannel.takeIf { it.isNotEmpty() }?.let {
             msgText(if (channelFromWire(it) == UpdateChannel.Preview) R.string.preview_channel else R.string.stable_channel)
         }
-        Surface(shape = RoundedCornerShape(8.dp), color = colors.surfaceSubtle) {
+        Surface(shape = RoundedCornerShape(8.dp), color = colors.surfaceSubtle, border = BorderStroke(1.dp, colors.border)) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -111,9 +141,9 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
                 Column(Modifier.weight(1f)) {
                     Text(device.name, color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     val version = policy.reportedVersion.ifEmpty { device.version }
-                    if (version.isNotEmpty()) Text(version, color = colors.muted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    if (version.isNotEmpty()) Text("v${version.removePrefix("v")}", color = colors.muted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 }
-                Surface(shape = RoundedCornerShape(50), color = statusBackground) {
+                Surface(shape = RoundedCornerShape(999.dp), color = statusBackground, border = BorderStroke(1.dp, statusText.copy(alpha = 0.25f))) {
                     Text(msgText(status), modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         color = statusText, fontSize = 11.sp)
                 }
@@ -142,11 +172,15 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
                 ZincSwitch(checked = locked, onCheckedChange = { if (!saving) locked = it })
             }
         }
+        HorizontalDivider(color = colors.border)
         task?.let { current ->
-            Text("v${current.version} · ${msgText(remoteTaskStatusLabel(current.status))}", color = colors.muted, fontSize = 12.sp)
+            Text("v${current.version} · ${msgText(remoteTaskStatusLabel(current.status))}", color = remoteTaskStatusColor(current.status), fontSize = 12.sp)
+            if (current.errorMessage.isNotBlank()) {
+                Text(current.errorMessage, color = colors.danger, fontSize = 12.sp)
+            }
         }
-        Row {
-            TextButton(enabled = !taskBusy && !saving && !changed &&
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ZincButton(variant = ZincButtonVariant.Outline, enabled = !taskBusy && !saving && !changed &&
                 task?.status !in listOf("downloading", "verifying", "awaiting_confirmation", "installing", "timed_out"),
                 onClick = {
                     taskBusy = true
@@ -156,20 +190,27 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
                             .onFailure { error = msgText(R.string.operation_failed) }
                         taskBusy = false
                     }
-                }) { Text(msgText(R.string.remote_update_schedule)) }
-            task?.takeIf { it.status in listOf("pending", "downloading", "verifying") }?.let { current ->
-                TextButton(enabled = !taskBusy, onClick = {
-                    taskBusy = true
-                    error = ""
-                    scope.launch {
-                        session.cancelDeviceUpdate(device.id, current)
-                            .onSuccess { session.deviceUpdateTask(device.id).onSuccess { task = it } }
-                            .onFailure { error = msgText(R.string.operation_failed) }
-                        taskBusy = false
-                    }
-                }) { Text(msgText(R.string.cancel)) }
+                }) { Text(msgText(R.string.remote_update_schedule), fontSize = 12.sp) }
+            task?.takeIf { it.status in listOf("pending", "downloading", "verifying", "awaiting_confirmation") }?.let { current ->
+                val waiting = current.status == "awaiting_confirmation"
+                ZincButton(variant = ZincButtonVariant.Danger, enabled = !taskBusy, onClick = {
+                    if (waiting) endWaitingFor = current else cancelTask(current, false)
+                }) { Text(msgText(if (waiting) R.string.remote_update_end_waiting else R.string.cancel), fontSize = 12.sp) }
             }
         }
         if (error.isNotEmpty()) Text(error, color = colors.danger, fontSize = 12.sp)
+    }
+    endWaitingFor?.let { current ->
+        ZincDialog(
+            title = msgText(R.string.remote_update_end_waiting),
+            onDismiss = { endWaitingFor = null },
+            confirmText = msgText(R.string.remote_update_end_waiting),
+            onConfirm = {
+                endWaitingFor = null
+                cancelTask(current, true)
+            },
+        ) {
+            Text(msgText(R.string.remote_update_end_waiting_warning), color = colors.text, fontSize = 13.sp)
+        }
     }
 }

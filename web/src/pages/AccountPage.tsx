@@ -3,11 +3,11 @@ import { tr, locale } from "../i18n/index.ts";
 import type { DesktopInfo } from "../lib/deviceOs";
 import { sessionActivity, sessionIdentity } from "../lib/sessionDisplay";
 import React, { useEffect, useLayoutEffect, useState } from "react";
-import { ChevronRight, LogOut, Trash2 } from "lucide-react";
+import { LogOut, Trash2 } from "lucide-react";
 import { UpdateChannelSettings } from "../components/account/UpdateChannelSettings";
 import { ABOUT_HEADING_ID, AboutSection } from "../components/account/AboutSection";
 import { AdminServerSection } from "../components/account/AdminServerSection";
-import { Button, Card, Input } from "../components/ui";
+import { Button, Card, Input, DisclosureRow } from "../components/ui";
 import { changePassword, deleteSession, fetchSessions, SessionInfo, User } from "../lib/api";
 import { getClientMode, getServerBaseUrl, getDesktopInfo } from "../lib/platform";
 
@@ -188,10 +188,9 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
                     )}
                   </div>
                   <details className="group mt-1 text-xs text-light-muted-text dark:text-dark-muted-text">
-                    <summary className="flex cursor-pointer select-none list-none items-center gap-1 [&::-webkit-details-marker]:hidden">
-                      <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90" />
+                    <DisclosureRow>
                       <span className="[overflow-wrap:anywhere]">{client && `${client} · `}{sessionActivity(s.last_seen_at, now)}</span>
-                    </summary>
+                    </DisclosureRow>
                     <p className="mt-1 break-all select-text">{s.user_agent}</p>
                     {!!s.last_seen_at && <p>{tr("lastSeen")} {new Date(s.last_seen_at * 1000).toLocaleString(locale())}</p>}
                   </details>

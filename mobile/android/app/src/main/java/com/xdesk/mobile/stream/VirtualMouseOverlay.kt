@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -66,7 +67,8 @@ fun BoxScope.FloatingVirtualMouse(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(colors.surfaceSubtle, RoundedCornerShape(topStart = 11.dp, bottomStart = 6.dp))
+                    .clip(RoundedCornerShape(topStart = 11.dp, bottomStart = 6.dp))
+                    .background(colors.surfaceSubtle)
                     .clickable { onClickBtn(0) },
                 contentAlignment = Alignment.Center,
             ) { HudText(msgText(R.string.left), color = colors.text, fontSize = 11.sp) }
@@ -74,7 +76,8 @@ fun BoxScope.FloatingVirtualMouse(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(colors.surfaceSubtle, RoundedCornerShape(topEnd = 11.dp, bottomEnd = 6.dp))
+                    .clip(RoundedCornerShape(topEnd = 11.dp, bottomEnd = 6.dp))
+                    .background(colors.surfaceSubtle)
                     .clickable { onClickBtn(2) },
                 contentAlignment = Alignment.Center,
             ) { HudText(msgText(R.string.right), color = colors.text, fontSize = 11.sp) }

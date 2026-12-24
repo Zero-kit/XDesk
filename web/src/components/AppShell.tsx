@@ -8,6 +8,7 @@ import {
   ChevronRight,
   ClipboardList,
   Download,
+  ExternalLink,
   Monitor,
   Moon,
   RefreshCw,
@@ -19,7 +20,7 @@ import {
   Contrast,
 } from "lucide-react";
 import { CommandPalette } from "./CommandPalette";
-import { Button, WindowControls } from "./ui";
+import { Button, ProgressBar, WindowControls } from "./ui";
 import { ABOUT_HEADING_ID } from "./account/AboutSection";
 import { UpdatePolicyContext } from "../hooks/useUpdatePolicies";
 import { UpdateChannelContext } from "./account/UpdateChannelSettings";
@@ -100,8 +101,11 @@ export function AppShell({
   const channelRef = useRef(channel);
   channelRef.current = channel;
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+  const downloadProgress = updateProgress?.stage === "downloading" && updateProgress.total > 0 ? updateProgress : null;
+  const downloadPercent = downloadProgress ? Math.round(Math.min(100, Math.max(0, downloadProgress.downloaded / downloadProgress.total * 100))) : 0;
   const [updateStatus, setUpdateHint] = useState<"" | "upToDate" | "checkFailed" | "installerNotReady" | "updateFailed" | "guidePackageManagerOpened">("");
   const updateHint = updateStatus && tr(updateStatus);
+  const updateFailed = updateStatus === "updateFailed" || updateStatus === "checkFailed" || updateStatus === "installerNotReady";
   const [updateErrorDetail, setUpdateErrorDetail] = useLocalizedText();
 
   useEffect(() => {
@@ -519,7 +523,7 @@ export function AppShell({
                         type="button"
                         data-tip={tr("updateChannel")}
                         onClick={() => onTabChange("account")}
-                        className="rounded-md border border-light-border px-1.5 text-[10px] text-light-muted-text hover:text-light-on-surface dark:border-dark-border dark:text-dark-muted-text dark:hover:text-dark-on-surface"
+                        className="rounded-full border border-light-border px-1.5 text-[10px] text-light-muted-text hover:text-light-on-surface dark:border-dark-border dark:text-dark-muted-text dark:hover:text-dark-on-surface"
                       >
                         {tr("previewChannel")}
                       </button>
@@ -724,9 +728,9 @@ export function AppShell({
           <div className="flex-1 md:overflow-y-auto">
             <main className="p-3 sm:p-5 lg:p-6 max-w-[1200px] w-full mx-auto">
               {mode === "web" && health?.version && compareSemver(health.version.replace(/^v/, ""), APP_VERSION) > 0 && (
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-light-border px-3 py-2 text-sm dark:border-dark-border">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-light-border bg-light-surface px-3 py-2 text-sm shadow-sm dark:border-dark-border dark:bg-dark-surface">
                   <span>{tr("guideServerUpdated", health.version.replace(/^v/, ""))}</span>
-                  <Button variant="secondary" onClick={() => window.location.reload()}>{tr("refresh")}</Button>
+                  <Button variant="primary" onClick={() => window.location.reload()}>{tr("refresh")}</Button>
                 </div>
               )}
               <UpdateChannelContext.Provider value={mode === "desktop"
@@ -741,8 +745,8 @@ export function AppShell({
 
       {updateInfo && <Dialog.Root open={showUpdate} onOpenChange={setShowUpdate}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-50 bg-black/45" />
-          <Dialog.Content className="fixed inset-x-4 top-1/2 z-50 mx-auto max-w-md -translate-y-1/2 rounded-lg border border-light-border bg-light-surface p-5 text-light-on-surface shadow-lg dark:border-dark-border dark:bg-dark-surface dark:text-dark-on-surface">
+          <Dialog.Overlay className="fixed inset-0 z-50 animate-backdrop-enter bg-black/45 backdrop-blur-sm" />
+          <Dialog.Content className="fixed inset-x-4 top-1/2 z-50 mx-auto max-h-[calc(100dvh-2rem)] max-w-md animate-modal-enter overflow-y-auto rounded-xl border border-light-border bg-light-surface p-5 text-light-on-surface shadow-lg [translate:0_-50%] dark:border-dark-border dark:bg-dark-surface dark:text-dark-on-surface">
             <Dialog.Title className="section-title">{tr("guideDesktopUpdate")}</Dialog.Title>
             {updateInfo.important && <div className="mt-2 space-y-1">
               <span className="inline-flex rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning-text dark:text-warning">
@@ -750,29 +754,40 @@ export function AppShell({
               </span>
               <p className="text-xs text-light-muted-text dark:text-dark-muted-text">{updateInfo.importantReason || tr("importantUpdateHelp")}</p>
             </div>}
-            <Dialog.Description className="mt-2 text-sm">
-              <span className="font-mono">v{updateInfo.currentVersion} → v{updateInfo.latestVersion}</span>
-              {" · "}{tr(channel === "preview" ? "previewChannel" : "stableChannel")}
-              {updateInfo.size ? ` · ${(updateInfo.size / 1048576).toFixed(1)} MB` : ""}
+            <Dialog.Description className="mt-3 flex flex-wrap items-center gap-2 rounded-md bg-light-surface-subtle px-3 py-2 text-xs dark:bg-dark-surface-subtle">
+              <span className="break-all font-mono tabular-nums">v{updateInfo.currentVersion} → v{updateInfo.latestVersion}</span>
+              <span className="rounded-full border border-light-border bg-light-surface px-2 py-0.5 dark:border-dark-border dark:bg-dark-surface">
+                {tr(channel === "preview" ? "previewChannel" : "stableChannel")}
+              </span>
+              {!!updateInfo.size && <span className="ml-auto whitespace-nowrap font-mono text-light-muted-text dark:text-dark-muted-text">
+                {(updateInfo.size / 1048576).toFixed(1)} MB
+              </span>}
             </Dialog.Description>
-            {updateInfo.notes && <p className="mt-3 max-h-32 overflow-y-auto whitespace-pre-wrap break-words text-sm">{updateInfo.notes}</p>}
-            <Button variant="ghost" className="mt-2" onClick={() => void openExternalUrl(updateInfo.releaseUrl)}>{tr("guideReleaseNotes")}</Button>
-            {updating && <div className="mt-3 space-y-2" role="status">
-              {(["downloading", "verifying", "installing"] as const).map(stage => (
-                <div key={stage} className={updateProgress?.stage === stage ? "font-semibold" : "text-light-muted-text dark:text-dark-muted-text"}>
-                  {tr(stage === "downloading" ? "downloadBusy" : stage === "verifying" ? "verifying"
-                    : updateInfo.manualInstall ? "guidePackageManager" : "installing")}
-                  {stage === "downloading" && updateProgress?.stage === stage && updateProgress.total > 0
-                    ? ` · ${(updateProgress.downloaded / 1048576).toFixed(1)} / ${(updateProgress.total / 1048576).toFixed(1)} MB` : ""}
-                </div>
-              ))}
-              {updateProgress?.stage === "downloading" && updateProgress.total > 0 &&
-                <progress className="w-full" value={updateProgress.downloaded} max={updateProgress.total} />}
+            {updateInfo.notes && <p className="mt-3 max-h-32 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-light-border bg-light-surface-subtle/60 p-3 text-xs leading-relaxed dark:border-dark-border dark:bg-dark-surface-subtle/60">{updateInfo.notes}</p>}
+            <a href={updateInfo.releaseUrl} target="_blank" rel="noopener noreferrer" onClick={event => {
+              event.preventDefault();
+              void openExternalUrl(updateInfo.releaseUrl);
+            }} className="mt-2 inline-flex items-center gap-1 text-xs text-light-muted-text underline-offset-4 hover:text-light-on-surface hover:underline dark:text-dark-muted-text dark:hover:text-dark-on-surface">
+              {tr("guideReleaseNotes")} <ExternalLink size={12} aria-hidden="true" />
+            </a>
+            {updating && <div className="mt-3 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 text-xs">
+                <span role="status" className="font-medium">
+                  {tr(updateProgress?.stage === "verifying" ? "verifying" : updateProgress?.stage === "installing"
+                    ? updateInfo.manualInstall ? "guidePackageManager" : "installing" : "downloadBusy")}
+                </span>
+                {downloadProgress && <span className="ml-auto font-mono tabular-nums text-light-muted-text dark:text-dark-muted-text">
+                  {(downloadProgress.downloaded / 1048576).toFixed(1)} / {(downloadProgress.total / 1048576).toFixed(1)} MB · {downloadPercent}%
+                </span>}
+              </div>
+              {downloadProgress && <ProgressBar label={tr("downloadBusy")} value={downloadPercent} />}
             </div>}
-            {!updating && updateHint && <p role="status" className="mt-2 text-sm">{updateErrorDetail || updateHint}</p>}
-            <div className="mt-4 flex justify-end gap-2">
+            {!updating && updateHint && <p role="status" className={`mt-2 break-words text-xs ${
+              updateFailed ? "text-error-text dark:text-hud-danger" : "text-light-muted-text dark:text-dark-muted-text"
+            }`}>{updateErrorDetail || updateHint}</p>}
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
               <Button variant="secondary" onClick={() => setShowUpdate(false)}>{tr(updating ? "guideUpdateBackground" : updateInfo.important ? "guideLater" : "cancel")}</Button>
-              {!updating && <Button disabled={!updateInfo.hasUpdate} onClick={() => void handleSilentUpdate()}>
+              {!updating && <Button variant="primary" disabled={!updateInfo.hasUpdate} onClick={() => void handleSilentUpdate()}>
                 {tr(updateInfo.manualInstall ? "guideDownloadOpenPackage" : "guideUpdateNow")}
               </Button>}
             </div>

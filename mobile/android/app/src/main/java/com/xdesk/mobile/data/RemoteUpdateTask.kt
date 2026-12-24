@@ -9,12 +9,14 @@ import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
 internal data class RemoteUpdateTask(
     val id: String, val deviceId: String, val revision: Long, val channel: UpdateChannel,
     val version: String, val buildCode: Int, val url: String, val digest: String, val status: String,
+    val errorMessage: String,
 ) {
     companion object {
         fun parse(json: JSONObject): RemoteUpdateTask? {
@@ -23,7 +25,7 @@ internal data class RemoteUpdateTask(
             return RemoteUpdateTask(
                 id, json.getString("device_id"), json.getLong("policy_rev"), channelFromWire(json.getString("channel")),
                 json.getString("target_version"), json.getInt("target_build_code"), json.getString("asset_url"),
-                json.getString("asset_sha256"), json.getString("status"),
+                json.getString("asset_sha256"), json.getString("status"), json.optString("error_message"),
             )
         }
     }
@@ -35,6 +37,27 @@ internal object RemoteApkInstall {
     private fun state(context: Context) = context.getSharedPreferences("remote_apk_install", Context.MODE_PRIVATE)
 
     fun submitted(context: Context, id: String): Boolean = state(context).contains("session:$id")
+    fun hasNoActiveSession(context: Context, id: String): Boolean {
+        val sessionId = state(context).getInt("session:$id", -1)
+        if (sessionId < 0) return true
+        return runCatching {
+            context.packageManager.packageInstaller.getSessionInfo(sessionId) == null
+        }.getOrDefault(false)
+    }
+
+    fun runningTargets(context: Context, scope: String, version: String, buildCode: Int): List<String> {
+        val target = JSONArray(listOf(scope, version, buildCode)).toString()
+        return state(context).all.mapNotNull { (key, value) ->
+            key.removePrefix("target:").takeIf { key.startsWith("target:") && value == target }
+        }
+    }
+
+    fun clearTarget(context: Context, id: String) {
+        state(context).edit().remove("target:$id").remove("session:$id").remove("result:$id")
+            .remove("confirmation:$id").apply()
+        if (confirmation.value?.first == id) confirmation.value = null
+    }
+
     fun result(context: Context, id: String): Int = state(context).getInt("result:$id", Int.MIN_VALUE)
     fun awaitingUserAction(context: Context, id: String): Boolean = state(context).contains("confirmation:$id")
 
@@ -80,7 +103,7 @@ internal object RemoteApkInstall {
         }
     }.getOrNull()
 
-    suspend fun submit(context: Context, task: RemoteUpdateTask, file: File) = withContext(Dispatchers.IO) {
+    suspend fun submit(context: Context, task: RemoteUpdateTask, file: File, scope: String) = withContext(Dispatchers.IO) {
         check(!submitted(context, task.id))
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
@@ -98,11 +121,12 @@ internal object RemoteApkInstall {
                 val intent = Intent(context, RemoteUpdateReceiver::class.java).putExtra("task_id", task.id)
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
                 val result = PendingIntent.getBroadcast(context, id, intent, flags)
-                check(state(context).edit().putInt("session:${task.id}", id).commit())
+                val target = JSONArray(listOf(scope, task.version, task.buildCode)).toString()
+                check(state(context).edit().putInt("session:${task.id}", id).putString("target:${task.id}", target).commit())
                 session.commit(result.intentSender)
             }
         } catch (failure: Exception) {
-            state(context).edit().remove("session:${task.id}").apply()
+            state(context).edit().remove("session:${task.id}").remove("target:${task.id}").apply()
             installer.abandonSession(id)
             throw failure
         }
@@ -122,7 +146,9 @@ internal object RemoteApkInstall {
             confirmation.value = id to confirmationIntent
             return
         }
-        prefs.edit().putInt("result:$id", status).remove("confirmation:$id").commit()
+        val edit = prefs.edit().putInt("result:$id", status).remove("confirmation:$id")
+        if (status != PackageInstaller.STATUS_SUCCESS) edit.remove("target:$id")
+        edit.commit()
         if (confirmation.value?.first == id) confirmation.value = null
     }
 }

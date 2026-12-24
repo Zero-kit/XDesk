@@ -108,6 +108,7 @@ fun AuditLogsScreen(
     var logs by remember(session.token) { mutableStateOf<List<AuditLogItem>>(emptyList()) }
     var loading by remember(session.token) { mutableStateOf(true) }
     var loaded by remember(session.token) { mutableStateOf(false) }
+    var loadError by remember(session.token) { mutableStateOf<String?>(null) }
     var loadJob by remember(session.token) { mutableStateOf<Job?>(null) }
     var filter by remember { mutableStateOf("all") }
     var dateRange by remember { mutableStateOf("all") } // "all" | "today" | "7d" | "30d"
@@ -120,9 +121,13 @@ fun AuditLogsScreen(
             val result = api.listAuditLogs(session)
             ensureActive()
             result
-                .onSuccess { logs = it }
+                .onSuccess {
+                    logs = it
+                    loadError = null
+                }
                 .onFailure {
                     if (it is SecurityException) onLogout()
+                    else loadError = it.message ?: msgText(R.string.could_not_load)
                 }
             loading = false
             loaded = true
@@ -294,16 +299,16 @@ fun AuditLogsScreen(
                 val active = dateRange == id
                 Surface(
                     onClick = { dateRange = id },
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (active) colors.surfaceSubtle else Color.Transparent,
-                    border = BorderStroke(1.dp, if (active) colors.text.copy(alpha = 0.25f) else colors.border),
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (active) colors.primary else colors.surface,
+                    border = BorderStroke(1.dp, if (active) Color.Transparent else colors.border),
                 ) {
                     Text(
                         label,
-                        color = if (active) colors.text else colors.muted,
-                        fontSize = 11.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        color = if (active) colors.onPrimary else colors.muted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                     )
                 }
             }
@@ -328,6 +333,17 @@ fun AuditLogsScreen(
                 .padding(bottom = 10.dp),
         )
 
+        loadError?.let { message ->
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                shape = RoundedCornerShape(8.dp),
+                color = colors.dangerSurface,
+                border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.35f)),
+            ) {
+                Text(message, modifier = Modifier.padding(10.dp), color = colors.danger, fontSize = 12.sp)
+            }
+        }
+
         ZincPullToRefresh(
             isRefreshing = loading && loaded,
             onRefresh = { if (!loading) load() },
@@ -344,7 +360,7 @@ fun AuditLogsScreen(
                             CircularProgressIndicator(color = colors.muted, strokeWidth = 2.5.dp)
                         }
                     }
-                } else if (filtered.isEmpty()) {
+                } else if (filtered.isEmpty() && loadError == null) {
                     item {
                         Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {

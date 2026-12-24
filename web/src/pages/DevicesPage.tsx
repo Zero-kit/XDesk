@@ -288,7 +288,7 @@ export function DevicesPage({
               type="button"
               aria-pressed={onlineOnly}
               onClick={() => setOnlineOnly((v) => !v)}
-              className="h-7 rounded-md border border-light-border dark:border-dark-border px-2.5 text-xs hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle aria-pressed:bg-online/10 aria-pressed:text-emerald-text dark:aria-pressed:text-online"
+              className="h-7 rounded-md border border-light-border dark:border-dark-border px-2.5 text-xs hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle aria-pressed:border-emerald-border dark:aria-pressed:border-online/30 aria-pressed:bg-online/10 aria-pressed:text-emerald-text dark:aria-pressed:text-online"
             >
               {tr("onlineOnly")}
             </button>

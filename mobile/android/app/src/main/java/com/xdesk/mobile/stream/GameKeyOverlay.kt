@@ -11,6 +11,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,7 +30,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.ui.components.ZincButton
 import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincDialog
@@ -223,7 +228,9 @@ class GameKeyOverlay(context: Context, device: String, private val send: (Int, B
                 Text(
                     msgText(if (invalid) R.string.enter_a_valid_key_or_shortcut else R.string.key_mapping_help),
                     color = if (invalid) XDeskColors.danger else XDeskColors.muted,
+                    fontSize = 13.sp,
                 )
+                Text("$size dp", color = XDeskColors.text, fontSize = 13.sp)
                 Slider(
                     value = size.toFloat(), onValueChange = { size = it.roundToInt() }, valueRange = 32f..150f,
                     colors = SliderDefaults.colors(
@@ -234,6 +241,7 @@ class GameKeyOverlay(context: Context, device: String, private val send: (Int, B
                 )
                 if (!request.adding) {
                     ZincButton(
+                        modifier = Modifier.fillMaxWidth(),
                         variant = ZincButtonVariant.Danger,
                         onClick = { keys.removeAll { it === request.key }; keyEdit = null; rebuild() },
                     ) { Text(msgText(R.string.label_delete)) }
@@ -262,7 +270,10 @@ class GameKeyOverlay(context: Context, device: String, private val send: (Int, B
         if (!edit) return
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Row(
-                Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+                    .background(ComposeColor(0xDC18181B), RoundedCornerShape(8.dp))
+                    .border(1.dp, ComposeColor(0xFF3F3F46), RoundedCornerShape(8.dp))
+                    .padding(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 ZincButton(

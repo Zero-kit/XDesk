@@ -19,7 +19,7 @@ import (
 	"xdesk/server/internal/stream"
 )
 
-func (h *ScreenHost) handleQUICOffer(rootCtx context.Context, env hostEnvelope) {
+func (h *ScreenHost) handleQUICOffer(sessCtx context.Context, env hostEnvelope, offer *shareOffer) {
 	var req struct {
 		AuthToken string `json:"auth_token"`
 		Opus      bool   `json:"opus_datagrams"`
@@ -72,7 +72,15 @@ func (h *ScreenHost) handleQUICOffer(rootCtx context.Context, env hostEnvelope) 
 		Payload:   ansPayload,
 	})
 
-	sessCtx, cancel := context.WithCancel(rootCtx)
+	cancel := offer.cancel
+	v := &shareViewer{
+		id:        env.From,
+		sessionID: env.SessionID,
+		quicClose: cleanup,
+		opusAudio: req.Opus,
+		startTime: time.Now(),
+		cancel:    cancel,
+	}
 	acceptCtx, acceptCancel := context.WithTimeout(sessCtx, 8*time.Second)
 	hc, err := qstream.AcceptHost(
 		acceptCtx,
@@ -87,7 +95,10 @@ func (h *ScreenHost) handleQUICOffer(rootCtx context.Context, env hostEnvelope) 
 			}
 		},
 		func([]byte) {}, // View-only: ignore all remote input packets.
-		func() { h.removeViewer(env.From) },
+		func() {
+			cancel()
+			h.removeViewer(v)
+		},
 	)
 	acceptCancel()
 	if err != nil {
@@ -110,22 +121,48 @@ func (h *ScreenHost) handleQUICOffer(rootCtx context.Context, env hostEnvelope) 
 		})
 	}
 
-	v := &shareViewer{
-		id:        env.From,
-		quicConn:  hc,
-		quicClose: cleanup,
-		opusAudio: req.Opus,
-		startTime: time.Now(),
-		cancel:    cancel,
+	v.quicConn = hc
+	if !h.addViewer(sessCtx, v, offer) {
+		return
 	}
-	h.addViewer(v)
 	hc.SendCtrl(h.streamStateJSON())
 	h.requestKeyframe()
 }
 
-func (h *ScreenHost) handleOffer(rootCtx context.Context, env hostEnvelope) {
+func offeredShareVideoCodec(offer *webrtc.SessionDescription, codec string) string {
+	mime := webrtc.MimeTypeH264
+	switch codec {
+	case "h265":
+		mime = webrtc.MimeTypeH265
+	case "av1":
+		mime = webrtc.MimeTypeAV1
+	}
+	sdp, err := offer.Unmarshal()
+	if err != nil {
+		return ""
+	}
+	rtpmap := strings.TrimPrefix(mime, "video/") + "/90000"
+	for _, media := range sdp.MediaDescriptions {
+		if media.MediaName.Media != "video" || media.MediaName.Port.Value == 0 {
+			continue
+		}
+		for _, attr := range media.Attributes {
+			fields := strings.Fields(attr.Value)
+			if attr.Key == "rtpmap" && len(fields) == 2 && strings.EqualFold(fields[1], rtpmap) {
+				return mime
+			}
+		}
+	}
+	return ""
+}
+
+func (h *ScreenHost) handleOffer(sessCtx context.Context, env hostEnvelope, pending *shareOffer) {
 	var offer webrtc.SessionDescription
 	if err := json.Unmarshal(env.Payload, &offer); err != nil {
+		return
+	}
+	mime := offeredShareVideoCodec(&offer, h.shareCodec())
+	if mime == "" {
 		return
 	}
 
@@ -151,22 +188,22 @@ func (h *ScreenHost) handleOffer(rootCtx context.Context, env hostEnvelope) {
 		return
 	}
 
-	mime := webrtc.MimeTypeH264
-	if normalizeShareCodec(h.activeCode) == "h265" && strings.Contains(strings.ToUpper(offer.SDP), "H265/90000") {
-		mime = webrtc.MimeTypeH265
-	}
+	attached := false
+	defer func() {
+		if !attached {
+			_ = pc.Close()
+		}
+	}()
 	track, err := webrtc.NewTrackLocalStaticSample(
 		webrtc.RTPCodecCapability{MimeType: mime, ClockRate: 90000},
 		"video",
 		"xdesk-android-screen",
 	)
 	if err != nil {
-		_ = pc.Close()
 		return
 	}
 	sender, err := pc.AddTrack(track)
 	if err != nil {
-		_ = pc.Close()
 		return
 	}
 
@@ -183,17 +220,15 @@ func (h *ScreenHost) handleOffer(rootCtx context.Context, env hostEnvelope) {
 		}
 	}
 
-	sessCtx, cancel := context.WithCancel(rootCtx)
 	v := &shareViewer{
 		id:         env.From,
+		sessionID:  env.SessionID,
 		pc:         pc,
 		track:      track,
 		audioTrack: audioTrack,
 		startTime:  time.Now(),
-		cancel:     cancel,
+		cancel:     pending.cancel,
 	}
-	h.addViewer(v)
-
 	go func() {
 		for {
 			pkts, _, rerr := sender.ReadRTCP()
@@ -226,13 +261,13 @@ func (h *ScreenHost) handleOffer(rootCtx context.Context, env hostEnvelope) {
 		if state == webrtc.PeerConnectionStateConnected {
 			h.requestKeyframe()
 		} else if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
-			h.removeViewer(env.From)
+			pending.cancel()
+			h.removeViewer(v)
 		}
 	})
 
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
 		if dc.Label() == "ctrl-reliable" {
-			v.ctrlCh = dc
 			dc.OnOpen(func() {
 				_ = dc.SendText(string(h.streamStateJSON()))
 			})
@@ -248,16 +283,17 @@ func (h *ScreenHost) handleOffer(rootCtx context.Context, env hostEnvelope) {
 	})
 
 	if err := pc.SetRemoteDescription(offer); err != nil {
-		h.removeViewer(env.From)
 		return
 	}
 	ans, err := pc.CreateAnswer(nil)
 	if err != nil {
-		h.removeViewer(env.From)
 		return
 	}
 	if err := pc.SetLocalDescription(ans); err != nil {
-		h.removeViewer(env.From)
+		return
+	}
+	attached = h.addViewer(sessCtx, v, pending)
+	if !attached {
 		return
 	}
 	ansRaw, _ := json.Marshal(ans)
@@ -274,50 +310,56 @@ func (h *ScreenHost) handleRemoteICE(env hostEnvelope) {
 	if err := json.Unmarshal(env.Payload, &cand); err != nil {
 		return
 	}
-	h.viewersMu.RLock()
+	h.viewersMu.Lock()
+	if offer := h.offers[env.From]; offer != nil && offer.sessionID == env.SessionID {
+		if offer.kind == "rtc.offer" && len(offer.candidates) < 64 {
+			offer.candidates = append(offer.candidates, cand)
+		}
+		h.viewersMu.Unlock()
+		return
+	}
 	v := h.viewers[env.From]
-	h.viewersMu.RUnlock()
-	if v != nil && v.pc != nil {
+	h.viewersMu.Unlock()
+	if v != nil && v.sessionID == env.SessionID && v.pc != nil {
 		_ = v.pc.AddICECandidate(cand)
 	}
 }
 
-func (h *ScreenHost) handleRelayRequest(rootCtx context.Context, env hostEnvelope) {
+func (h *ScreenHost) handleRelayRequest(sessCtx context.Context, env hostEnvelope, offer *shareOffer) {
 	relayURL := stream.RelayURL(h.cfg.ServerURL, env.SessionID, "host")
 	hdr := http.Header{"Authorization": {"Bearer " + h.cfg.Token}}
 
-	conn, _, err := websocket.DefaultDialer.DialContext(rootCtx, relayURL, hdr)
+	conn, _, err := websocket.DefaultDialer.DialContext(sessCtx, relayURL, hdr)
 	if err != nil {
 		return
 	}
-	sessCtx, cancel := context.WithCancel(rootCtx)
-	ch := make(chan []byte, 16)
 	v := &shareViewer{
-		id:        env.From,
-		relayWS:   conn,
-		relayCh:   ch,
-		startTime: time.Now(),
-		cancel:    cancel,
+		id:         env.From,
+		sessionID:  env.SessionID,
+		relayWS:    conn,
+		relayVideo: make(chan []byte, 16),
+		relayAudio: make(chan []byte, shareAudioQueueFrames),
+		startTime:  time.Now(),
+		cancel:     offer.cancel,
 	}
-	h.addViewer(v)
-
-	stateRaw := h.streamStateJSON()
-	ctrlPkt := make([]byte, 1+len(stateRaw))
-	ctrlPkt[0] = 0x03
-	copy(ctrlPkt[1:], stateRaw)
-	ch <- ctrlPkt
+	write := func(pkt []byte) error {
+		_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
+		return conn.WriteMessage(websocket.BinaryMessage, pkt)
+	}
+	if err := write(append([]byte{0x03}, h.streamStateJSON()...)); err != nil {
+		v.close()
+		return
+	}
+	if !h.addViewer(sessCtx, v, offer) {
+		return
+	}
 
 	go func() {
-		defer h.removeViewer(env.From)
+		defer h.removeViewer(v)
 		for {
-			select {
-			case <-sessCtx.Done():
+			pkt := v.nextRelayPacket(sessCtx)
+			if pkt == nil || write(pkt) != nil {
 				return
-			case pkt := <-ch:
-				_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
-				if err := conn.WriteMessage(websocket.BinaryMessage, pkt); err != nil {
-					return
-				}
 			}
 		}
 	}()
@@ -325,7 +367,7 @@ func (h *ScreenHost) handleRelayRequest(rootCtx context.Context, env hostEnvelop
 	for {
 		_, data, err := stream.ReadWS(conn)
 		if err != nil {
-			h.removeViewer(env.From)
+			h.removeViewer(v)
 			return
 		}
 		if len(data) > 1 && data[0] == 0x03 {
@@ -336,5 +378,24 @@ func (h *ScreenHost) handleRelayRequest(rootCtx context.Context, env hostEnvelop
 				h.requestKeyframe()
 			}
 		}
+	}
+}
+
+func (v *shareViewer) nextRelayPacket(ctx context.Context) []byte {
+	if ctx.Err() != nil {
+		return nil
+	}
+	select {
+	case pkt := <-v.relayAudio:
+		return pkt
+	default:
+	}
+	select {
+	case <-ctx.Done():
+		return nil
+	case pkt := <-v.relayAudio:
+		return pkt
+	case pkt := <-v.relayVideo:
+		return pkt
 	}
 }

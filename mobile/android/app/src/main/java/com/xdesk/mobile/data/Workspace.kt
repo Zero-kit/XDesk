@@ -35,7 +35,7 @@ internal suspend fun OkHttpClient.workspaceRequest(
             val packet = runCatching { JSONObject(bytes.substring(1).utf8()) }.getOrNull() ?: return
             if (packet.has("message_code")) {
                 packet.put("message", com.xdesk.core.mobilecore.Mobilecore.controlMessage(
-                    packet.optString("message_code"), packet.optString("message_args"), packet.optString("message")
+                    packet.optString("message_code"), packet.optString("message_args"), packet.optString("message_code")
                 ))
             }
             emit(packet)

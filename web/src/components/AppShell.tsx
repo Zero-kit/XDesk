@@ -414,7 +414,7 @@ export function AppShell({
             >
               <div className="flex items-center gap-2 min-w-0">
                 <XDeskLogo className="w-7 h-7 shrink-0" />
-                <span className="text-[18px] font-semibold tracking-tight text-light-on-surface dark:text-dark-on-surface">
+                <span className="truncate text-[18px] font-semibold tracking-tight text-light-on-surface dark:text-dark-on-surface">
                   XDesk
                 </span>
               </div>
@@ -686,13 +686,13 @@ export function AppShell({
                 aria-label={tr("commandOrJump")}
                 data-tip={tr("commandOrJump")} data-tip-kbd={searchShortcut}
                 onClick={() => setCmdOpen(true)}
-                className="flex items-center justify-center lg:justify-between gap-3 w-8 lg:w-56 lg:px-3 h-8 rounded-md bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text hover:border-light-border-strong dark:hover:border-dark-border-strong transition-colors"
+                className="flex min-w-0 items-center justify-center lg:justify-between gap-2 w-8 lg:w-56 lg:px-3 h-8 rounded-md bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text hover:border-light-border-strong dark:hover:border-dark-border-strong transition-colors"
               >
-                <span className="flex items-center gap-1.5 text-[13px]">
+                <span className="flex min-w-0 items-center gap-1.5 text-[13px]">
                   <Search className="w-4 h-4 shrink-0" />
-                  <span className="hidden lg:inline">{tr("commandOrJump")}</span>
+                  <span className="hidden truncate lg:block">{tr("commandOrJump")}</span>
                 </span>
-                <kbd className="hidden lg:inline-block px-1.5 py-0.5 rounded-sm bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle">
+                <kbd className="hidden shrink-0 lg:inline-block px-1.5 py-0.5 rounded-sm bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle">
                   {searchShortcut}
                 </kbd>
               </button>

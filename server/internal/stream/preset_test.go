@@ -2,13 +2,10 @@ package stream
 
 import "testing"
 
-func TestLegacyQualityPresets(t *testing.T) {
-	for alias, canonical := range map[string]string{"low": "eco", "high": "original"} {
-		if CanonicalQuality(alias) != canonical ||
-			PresetBitrate(alias) != PresetBitrate(canonical) ||
-			RelayBitrateCap(alias) != RelayBitrateCap(canonical) ||
-			PresetBitrate(alias) == 0 || RelayBitrateCap(alias) == 0 {
-			t.Fatalf("legacy quality %q does not match %q", alias, canonical)
+func TestQualityPresetBitrates(t *testing.T) {
+	for _, quality := range []string{"eco", "balanced", "original"} {
+		if PresetBitrate(quality) == 0 || RelayBitrateCap(quality) == 0 {
+			t.Fatalf("missing bitrate for %q", quality)
 		}
 	}
 	if PresetBitrate("unknown") != 0 || RelayBitrateCap("unknown") != 0 {

@@ -3,6 +3,7 @@
 package hostagent
 
 import (
+	"errors"
 	"os/exec"
 	"runtime"
 	"sync"
@@ -35,9 +36,25 @@ func SetPrivacyBlackout(on bool) {
 	privacyActive = on
 	if runtime.GOOS == "darwin" {
 		if on {
-			_ = exec.Command("pmset", "displaysleepnow").Start()
+			undo := privacyUndo{Kind: "mac-display"}
+			if err := recordPrivacyUndo(undo); err != nil {
+				privacyActive = false
+				return
+			}
+			_ = exec.Command("pmset", "displaysleepnow").Run()
 		} else {
-			_ = exec.Command("caffeinate", "-u", "-t", "1").Start()
+			undo := privacyUndo{Kind: "mac-display"}
+			if restorePrivacyDisplay(undo) == nil {
+				clearPrivacyUndo(undo)
+			}
 		}
 	}
+}
+
+func restorePrivacyDisplay(privacyUndo) error {
+	if runtime.GOOS != "darwin" {
+		return errors.New("display recovery unavailable on this platform")
+	}
+	_, err := audioCommand("caffeinate", "-u", "-t", "1")
+	return err
 }

@@ -13,7 +13,9 @@ const names = new Map([
 ]);
 
 export function formatOsName(os = "") {
-  return names.get(os.trim().toLowerCase()) ?? os.trim();
+  const value = os.trim();
+  const platform = value.replace(/\s+(amd64|arm64|386|arm|riscv64)$/i, "");
+  return names.get(platform.toLowerCase()) ?? value;
 }
 
 export function isMobileOs(os = "") {

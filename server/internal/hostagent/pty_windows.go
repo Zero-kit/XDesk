@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -15,29 +16,24 @@ import (
 )
 
 var (
-	procCreatePseudoConsole           = kernel32Svc.NewProc("CreatePseudoConsole")
-	procResizePseudoConsole           = kernel32Svc.NewProc("ResizePseudoConsole")
-	procClosePseudoConsole            = kernel32Svc.NewProc("ClosePseudoConsole")
-	procInitializeProcThreadAttrList  = kernel32Svc.NewProc("InitializeProcThreadAttributeList")
-	procUpdateProcThreadAttribute     = kernel32Svc.NewProc("UpdateProcThreadAttribute")
-	procDeleteProcThreadAttributeList = kernel32Svc.NewProc("DeleteProcThreadAttributeList")
+	procCreatePseudoConsole       = kernel32Svc.NewProc("CreatePseudoConsole")
+	procResizePseudoConsole       = kernel32Svc.NewProc("ResizePseudoConsole")
+	procClosePseudoConsole        = kernel32Svc.NewProc("ClosePseudoConsole")
+	procUpdateProcThreadAttribute = kernel32Svc.NewProc("UpdateProcThreadAttribute")
 )
 
 const (
+	procThreadAttributeJobList       = 0x0002000d
 	procThreadAttributePseudoConsole = 0x00020016
 	extendedStartupInfoPresent       = 0x00080000
 )
-
-type startupInfoEx struct {
-	StartupInfo   windows.StartupInfo
-	AttributeList unsafe.Pointer
-}
 
 type winConPTY struct {
 	hpc     windows.Handle
 	inWrite *os.File
 	outRead *os.File
 	process windows.Handle
+	job     windows.Handle
 	done    chan struct{}
 	shell   string
 	mu      sync.Mutex
@@ -131,6 +127,23 @@ func startLocalPTY(cols, rows int) (ptyHandle, error) {
 		return nil, err
 	}
 
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create terminal job: %w", err)
+	}
+	jobAttached := false
+	defer func() {
+		if !jobAttached {
+			_ = windows.CloseHandle(job)
+		}
+	}()
+	limits := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
+	limits.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&limits)), uint32(unsafe.Sizeof(limits))); err != nil {
+		return nil, fmt.Errorf("configure terminal job: %w", err)
+	}
+
 	var inRead, inWrite windows.Handle
 	if err := windows.CreatePipe(&inRead, &inWrite, nil, 0); err != nil {
 		return nil, fmt.Errorf("CreatePipe in: %w", err)
@@ -159,24 +172,25 @@ func startLocalPTY(cols, rows int) (ptyHandle, error) {
 		return nil, fmt.Errorf("CreatePseudoConsole failed: 0x%x", hr)
 	}
 
-	var attrListSize uintptr
-	_, _, _ = procInitializeProcThreadAttrList.Call(0, 1, 0, uintptr(unsafe.Pointer(&attrListSize)))
-	if attrListSize == 0 {
-		attrListSize = 64
+	defer func() {
+		if !jobAttached {
+			_ = windows.CloseHandle(inWrite)
+			_ = windows.CloseHandle(outRead)
+			procClosePseudoConsole.Call(uintptr(hpc))
+		}
+	}()
+	// Windows retains the job-list pointer until process creation is complete.
+	var pinned runtime.Pinner
+	pinned.Pin(&job)
+	defer pinned.Unpin()
+	attributes, err := windows.NewProcThreadAttributeList(2)
+	if err != nil {
+		return nil, fmt.Errorf("allocate terminal startup attributes: %w", err)
 	}
-	attrBuf := make([]byte, attrListSize)
-	attrPtr := unsafe.Pointer(&attrBuf[0])
-	r, _, callErr := procInitializeProcThreadAttrList.Call(uintptr(attrPtr), 1, 0, uintptr(unsafe.Pointer(&attrListSize)))
-	if r == 0 {
-		procClosePseudoConsole.Call(uintptr(hpc))
-		_ = windows.CloseHandle(inWrite)
-		_ = windows.CloseHandle(outRead)
-		return nil, fmt.Errorf("InitializeProcThreadAttributeList: %w", callErr)
-	}
-	defer procDeleteProcThreadAttributeList.Call(uintptr(attrPtr))
+	defer attributes.Delete()
 
-	r, _, callErr = procUpdateProcThreadAttribute.Call(
-		uintptr(attrPtr),
+	r, _, callErr := procUpdateProcThreadAttribute.Call(
+		uintptr(unsafe.Pointer(attributes.List())),
 		0,
 		procThreadAttributePseudoConsole,
 		uintptr(hpc),
@@ -185,15 +199,15 @@ func startLocalPTY(cols, rows int) (ptyHandle, error) {
 		0,
 	)
 	if r == 0 {
-		procClosePseudoConsole.Call(uintptr(hpc))
-		_ = windows.CloseHandle(inWrite)
-		_ = windows.CloseHandle(outRead)
 		return nil, fmt.Errorf("UpdateProcThreadAttribute: %w", callErr)
 	}
+	if err := attributes.Update(procThreadAttributeJobList, unsafe.Pointer(&job), unsafe.Sizeof(job)); err != nil {
+		return nil, fmt.Errorf("attach terminal job: %w", err)
+	}
 
-	var siEx startupInfoEx
-	siEx.StartupInfo.Cb = uint32(unsafe.Sizeof(siEx))
-	siEx.AttributeList = attrPtr
+	var siEx windows.StartupInfoEx
+	siEx.Cb = uint32(unsafe.Sizeof(siEx))
+	siEx.ProcThreadAttributeList = attributes.List()
 
 	var pi windows.ProcessInformation
 	err = windows.CreateProcessAsUser(
@@ -209,18 +223,17 @@ func startLocalPTY(cols, rows int) (ptyHandle, error) {
 		&pi,
 	)
 	if err != nil {
-		procClosePseudoConsole.Call(uintptr(hpc))
-		_ = windows.CloseHandle(inWrite)
-		_ = windows.CloseHandle(outRead)
 		return nil, fmt.Errorf("CreateProcess(%s): %w", shellPath, err)
 	}
 
+	jobAttached = true
 	_ = windows.CloseHandle(pi.Thread)
 	p := &winConPTY{
 		hpc:     hpc,
 		inWrite: os.NewFile(uintptr(inWrite), "conpty-in"),
 		outRead: os.NewFile(uintptr(outRead), "conpty-out"),
 		process: pi.Process,
+		job:     job,
 		done:    make(chan struct{}),
 		shell:   shellPath,
 	}
@@ -265,6 +278,7 @@ func (p *winConPTY) reap() {
 	}
 	p.mu.Lock()
 	p.closed = true
+	p.closeJobLocked()
 	_ = windows.CloseHandle(p.process)
 	p.mu.Unlock()
 	procClosePseudoConsole.Call(uintptr(p.hpc))
@@ -273,12 +287,17 @@ func (p *winConPTY) reap() {
 
 func (p *winConPTY) Wait() int { <-p.done; return p.exitCode }
 
+func (p *winConPTY) closeJobLocked() {
+	if p.job != 0 {
+		_ = windows.CloseHandle(p.job)
+		p.job = 0
+	}
+}
+
 func (p *winConPTY) Close() error {
 	p.mu.Lock()
-	if !p.closed {
-		p.closed = true
-		_ = windows.TerminateProcess(p.process, 0)
-	}
+	p.closed = true
+	p.closeJobLocked()
 	p.mu.Unlock()
 	_ = p.outRead.Close()
 	_ = p.inWrite.Close()

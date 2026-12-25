@@ -38,7 +38,7 @@ func TestControllerPipeRemainsResponsiveDuringEnable(t *testing.T) {
 	defer readReplies.Close()
 	defer writeCommands.Close()
 	go func() {
-		err := serveController(ctx, controller, readCommands, writeReplies)
+		err := serveController(ctx, controller, nil, readCommands, writeReplies)
 		_ = writeReplies.CloseWithError(err)
 	}()
 	replies := make(chan response)

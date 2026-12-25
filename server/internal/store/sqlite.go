@@ -207,6 +207,16 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', 'true')
 			return err
 		}
 	}
+	if version < 4 {
+		if _, err := tx.Exec(accountSyncMigration); err != nil {
+			return err
+		}
+	}
+	if version < 5 {
+		if _, err := tx.Exec(accountTemplateMigration); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -553,16 +563,25 @@ func (s *Store) TouchDeviceLastSeen(userID, deviceID string) error {
 	return err
 }
 
-func (s *Store) DeleteDevice(userID, deviceID string) error {
-	res, err := s.db.Exec(`DELETE FROM devices WHERE id = ? AND user_id = ?`, deviceID, userID)
+func (s *Store) DeleteDevice(userID, deviceID string) (int64, error) {
+	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM devices WHERE id = ? AND user_id = ?`, deviceID, userID)
+	if err != nil {
+		return 0, err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return ErrNotFound
+		return 0, ErrNotFound
 	}
-	return nil
+	rev, err := accountRevision(tx, userID, true)
+	if err != nil {
+		return 0, err
+	}
+	return rev, tx.Commit()
 }
 
 func (s *Store) GetSetting(key, fallback string) (string, error) {
@@ -629,18 +648,28 @@ func (s *Store) AuditPage(userID string, limit int, beforeTime, beforeID int64) 
 	return out, rows.Err()
 }
 
-// PruneExpiredSessions removes sessions inactive for more than maxAgeSec.
-func (s *Store) PruneExpiredSessions(maxAgeSec int64) (int64, error) {
+type PrunedSession struct{ UserID, ID string }
+
+// PruneExpiredSessions returns the removed sessions so their live connections can be closed.
+func (s *Store) PruneExpiredSessions(maxAgeSec int64) ([]PrunedSession, error) {
 	if maxAgeSec <= 0 {
-		return 0, nil
+		return nil, nil
 	}
 	cutoff := time.Now().Unix() - maxAgeSec
-	res, err := s.db.Exec(`DELETE FROM sessions WHERE last_seen_at < ?`, cutoff)
+	rows, err := s.db.Query(`DELETE FROM sessions WHERE last_seen_at < ? RETURNING user_id, id`, cutoff)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	n, _ := res.RowsAffected()
-	return n, nil
+	defer rows.Close()
+	var sessions []PrunedSession
+	for rows.Next() {
+		var session PrunedSession
+		if err := rows.Scan(&session.UserID, &session.ID); err != nil {
+			return sessions, err
+		}
+		sessions = append(sessions, session)
+	}
+	return sessions, rows.Err()
 }
 
 // PruneAuditLogs removes audit entries older than maxAgeSec and caps total rows to maxRows.

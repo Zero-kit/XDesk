@@ -23,6 +23,7 @@ import (
 )
 
 const shareOpusPCMBytes = 960 * 2 * 2 // 20ms @ 48kHz stereo PCM16
+const shareAudioQueueFrames = 4
 
 // ScreenHostConfig configures a view-only mobile screen sharing host session.
 type ScreenHostConfig struct {
@@ -63,19 +64,29 @@ type hostEnvelope struct {
 }
 
 type shareViewer struct {
-	id         string
-	pc         *webrtc.PeerConnection
-	track      *webrtc.TrackLocalStaticSample
-	audioTrack *webrtc.TrackLocalStaticSample
-	ctrlCh     *webrtc.DataChannel
-	relayWS    *websocket.Conn
-	relayCh    chan []byte
-	quicConn   *qstream.HostConn
-	quicClose  func()
-	opusAudio  bool
-	startTime  time.Time
-	cancel     context.CancelFunc
-	needKey    atomic.Bool
+	id          string
+	sessionID   string
+	pc          *webrtc.PeerConnection
+	track       *webrtc.TrackLocalStaticSample
+	audioTrack  *webrtc.TrackLocalStaticSample
+	relayWS     *websocket.Conn
+	relayVideo  chan []byte
+	relayAudio  chan []byte
+	directAudio chan []byte
+	quicConn    *qstream.HostConn
+	quicClose   func()
+	opusAudio   bool
+	startTime   time.Time
+	cancel      context.CancelFunc
+	needKey     atomic.Bool
+}
+
+type shareOffer struct {
+	sessionID string
+	kind      string
+	cancel    context.CancelFunc
+	// Protected by viewersMu until the offer is attached.
+	candidates []webrtc.ICECandidateInit
 }
 
 // ScreenHost publishes Android MediaProjection H.264/H.265/AV1 frames and optional
@@ -98,10 +109,11 @@ type ScreenHost struct {
 
 	viewersMu  sync.RWMutex
 	viewers    map[string]*shareViewer
+	offers     map[string]*shareOffer
 	codecCfg   []byte
 	activeCode string
 
-	opusMu   sync.Mutex
+	audioPCM chan []byte
 	opusEnc  *opus.Encoder
 	opusPCM  [shareOpusPCMBytes]byte
 	opusUsed int
@@ -142,12 +154,17 @@ func NewScreenHost(cfg *ScreenHostConfig, listener ScreenHostListener) *ScreenHo
 		c.OS = "Android"
 	}
 	c.Codec = normalizeShareCodec(c.Codec)
-	return &ScreenHost{
+	h := &ScreenHost{
 		cfg:        c,
 		listener:   listener,
 		viewers:    make(map[string]*shareViewer),
+		offers:     make(map[string]*shareOffer),
 		activeCode: c.Codec,
 	}
+	if c.AudioEnabled {
+		h.audioPCM = make(chan []byte, shareAudioQueueFrames)
+	}
+	return h
 }
 
 func (h *ScreenHost) UpdateResolution(width, height int) {
@@ -163,7 +180,7 @@ func (h *ScreenHost) UpdateResolution(width, height int) {
 		Type:        "device.heartbeat",
 		Resolution:  fmt.Sprintf("%dx%d", width, height),
 		RefreshRate: h.cfg.FPS,
-		Codecs:      codecDisplayName(h.activeCode),
+		Codecs:      codecDisplayName(h.shareCodec()),
 		Version:     h.cfg.Version,
 		AllowRemote: &allow,
 	})
@@ -180,6 +197,9 @@ func (h *ScreenHost) Start() {
 	ctx := h.ctx
 	h.mu.Unlock()
 
+	if h.audioPCM != nil {
+		go h.runAudio(ctx)
+	}
 	go h.run(ctx)
 }
 
@@ -198,11 +218,13 @@ func (h *ScreenHost) Stop() {
 	}
 
 	h.viewersMu.Lock()
-	for id, v := range h.viewers {
-		v.close()
-		delete(h.viewers, id)
-	}
+	viewers := h.viewers
+	h.viewers = nil
+	h.offers = nil
 	h.viewersMu.Unlock()
+	for _, v := range viewers {
+		v.close()
+	}
 
 	h.wsMu.Lock()
 	if h.ws != nil {
@@ -269,6 +291,12 @@ func (h *ScreenHost) resolutionStr() string {
 	return ""
 }
 
+func (h *ScreenHost) shareCodec() string {
+	h.viewersMu.RLock()
+	defer h.viewersMu.RUnlock()
+	return h.activeCode
+}
+
 func (h *ScreenHost) registerDevice(ctx context.Context, allowRemote bool) error {
 	body, _ := json.Marshal(map[string]any{
 		"id":                   h.cfg.DeviceID,
@@ -276,7 +304,7 @@ func (h *ScreenHost) registerDevice(ctx context.Context, allowRemote bool) error
 		"os":                   h.cfg.OS,
 		"resolution":           h.resolutionStr(),
 		"refresh_rate":         h.cfg.FPS,
-		"codecs":               codecDisplayName(h.activeCode),
+		"codecs":               codecDisplayName(h.shareCodec()),
 		"allow_remote_control": allowRemote,
 		"version":              h.cfg.Version,
 	})
@@ -319,7 +347,11 @@ func (h *ScreenHost) getICEServers() []webrtc.ICEServer {
 
 func (h *ScreenHost) run(ctx context.Context) {
 	if err := h.registerDevice(ctx, true); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		h.notifyError(viewer.Localized("注册共享设备失败: ", "Could not register shared device: ") + err.Error())
+		h.notifyStatus("stopped")
 		return
 	}
 	h.notifyStatus("sharing")
@@ -371,7 +403,7 @@ func (h *ScreenHost) runWSLoop(ctx context.Context) error {
 		Type:        "device.heartbeat",
 		Resolution:  h.resolutionStr(),
 		RefreshRate: h.cfg.FPS,
-		Codecs:      codecDisplayName(h.activeCode),
+		Codecs:      codecDisplayName(h.shareCodec()),
 		Version:     h.cfg.Version,
 		AllowRemote: &allow,
 	})
@@ -392,7 +424,7 @@ func (h *ScreenHost) runWSLoop(ctx context.Context) error {
 					Type:        "device.heartbeat",
 					Resolution:  h.resolutionStr(),
 					RefreshRate: h.cfg.FPS,
-					Codecs:      codecDisplayName(h.activeCode),
+					Codecs:      codecDisplayName(h.shareCodec()),
 					Version:     h.cfg.Version,
 					AllowRemote: &allowHB,
 				})
@@ -414,22 +446,14 @@ func (h *ScreenHost) runWSLoop(ctx context.Context) error {
 			if env.ProtocolVersion != 0 && env.ProtocolVersion != stream.ProtocolVersion {
 				return fmt.Errorf("%w: server v%d, host v%d", stream.ErrProtocolMismatch, env.ProtocolVersion, stream.ProtocolVersion)
 			}
-		case "rtc.offer":
+		case "rtc.offer", "quic.offer", "relay.request":
 			if env.From != "" && env.SessionID != "" {
-				go h.handleOffer(ctx, env)
-			}
-		case "quic.offer":
-			if env.From != "" && env.SessionID != "" {
-				go h.handleQUICOffer(ctx, env)
+				h.startViewerOffer(ctx, env)
 			}
 		case "rtc.ice":
 			h.handleRemoteICE(env)
-		case "relay.request":
-			if env.From != "" && env.SessionID != "" {
-				go h.handleRelayRequest(ctx, env)
-			}
 		case "rtc.hangup":
-			h.removeViewer(env.From)
+			h.hangupViewer(env.From, env.SessionID)
 		}
 	}
 }
@@ -445,35 +469,119 @@ func (h *ScreenHost) sendWS(env hostEnvelope) {
 	}
 }
 
-func (h *ScreenHost) addViewer(v *shareViewer) {
-	v.needKey.Store(true)
+func (h *ScreenHost) reserveViewerOffer(parent context.Context, env hostEnvelope) (context.Context, *shareOffer) {
+	ctx, cancel := context.WithCancel(parent)
+	offer := &shareOffer{sessionID: env.SessionID, kind: env.Type, cancel: cancel}
 	h.viewersMu.Lock()
-	if old, ok := h.viewers[v.id]; ok {
-		old.close()
+	var old *shareOffer
+	if h.offers != nil && ctx.Err() == nil {
+		old = h.offers[env.From]
+		h.offers[env.From] = offer
+	} else {
+		cancel()
 	}
+	h.viewersMu.Unlock()
+	if old != nil {
+		old.cancel()
+	}
+	return ctx, offer
+}
+
+func (h *ScreenHost) startViewerOffer(parent context.Context, env hostEnvelope) {
+	ctx, offer := h.reserveViewerOffer(parent, env)
+	go func() {
+		defer func() {
+			h.viewersMu.Lock()
+			if h.offers[env.From] == offer {
+				delete(h.offers, env.From)
+				offer.cancel()
+			}
+			h.viewersMu.Unlock()
+		}()
+		if ctx.Err() != nil {
+			return
+		}
+		switch env.Type {
+		case "rtc.offer":
+			h.handleOffer(ctx, env, offer)
+		case "quic.offer":
+			h.handleQUICOffer(ctx, env, offer)
+		case "relay.request":
+			h.handleRelayRequest(ctx, env, offer)
+		}
+	}()
+}
+
+func (h *ScreenHost) hangupViewer(id, session string) {
+	h.viewersMu.Lock()
+	offer, v := h.offers[id], h.viewers[id]
+	if offer != nil && offer.sessionID == session {
+		delete(h.offers, id)
+		offer.cancel()
+	}
+	h.viewersMu.Unlock()
+	if v != nil && v.sessionID == session {
+		h.removeViewer(v)
+	}
+}
+
+func (h *ScreenHost) addViewer(ctx context.Context, v *shareViewer, offer *shareOffer) bool {
+	v.needKey.Store(true)
+	var sendAudio func([]byte) error
+	if h.cfg.AudioEnabled {
+		if v.quicConn != nil && v.opusAudio {
+			sendAudio = v.quicConn.WriteAudio
+		} else if v.audioTrack != nil {
+			sendAudio = v.writeWebRTCAudio
+		}
+	}
+	if sendAudio != nil {
+		v.directAudio = make(chan []byte, shareAudioQueueFrames)
+	}
+	h.viewersMu.Lock()
+	if h.viewers == nil || h.offers[v.id] != offer || ctx.Err() != nil {
+		h.viewersMu.Unlock()
+		v.close()
+		return false
+	}
+	delete(h.offers, v.id)
+	candidates := offer.candidates
+	offer.candidates = nil
+	old := h.viewers[v.id]
 	h.viewers[v.id] = v
 	n := len(h.viewers)
 	h.viewersMu.Unlock()
+	if v.pc != nil {
+		for _, c := range candidates {
+			_ = v.pc.AddICECandidate(c)
+		}
+	}
+	if old != nil {
+		old.close()
+	}
+	if sendAudio != nil {
+		go v.sendDirectAudio(ctx, sendAudio)
+	}
 	h.notifyViewerCount(n)
 	h.requestKeyframe()
+	return true
 }
 
-func (h *ScreenHost) removeViewer(id string) {
+func (h *ScreenHost) removeViewer(v *shareViewer) {
 	h.viewersMu.Lock()
-	v, ok := h.viewers[id]
-	if ok {
-		delete(h.viewers, id)
+	if h.viewers[v.id] != v {
+		h.viewersMu.Unlock()
+		return
 	}
+	delete(h.viewers, v.id)
 	n := len(h.viewers)
 	h.viewersMu.Unlock()
-	if ok && v != nil {
-		v.close()
-		h.notifyViewerCount(n)
-	}
+	v.close()
+	h.notifyViewerCount(n)
 }
 
 func (h *ScreenHost) streamStateJSON() []byte {
-	c := normalizeShareCodec(h.activeCode)
+	c := h.shareCodec()
 	raw, _ := json.Marshal(map[string]any{
 		"type":         "stream.state",
 		"os":           "android",

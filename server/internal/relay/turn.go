@@ -98,8 +98,11 @@ type RelayServer struct {
 }
 
 // Start launches a lightweight embedded STUN + TURN server on UDP addr (e.g. ":3478").
-// credsFn is invoked on incoming allocations so live admin UI credential updates take effect immediately.
-func Start(addr, publicIP, realm string, minPort, maxPort uint16, credsFn func() (username, password string), listeners ...net.Listener) (*RelayServer, error) {
+// Credentials and login sessions are checked for each authenticated TURN request.
+func Start(addr, publicIP, realm string, minPort, maxPort uint16, credsFn func() (username, password string), sessionValid func(string) bool, listeners ...net.Listener) (*RelayServer, error) {
+	if credsFn == nil || sessionValid == nil {
+		return nil, fmt.Errorf("embedded TURN requires a login session validator")
+	}
 	if addr == "" {
 		addr = ":3478"
 	}
@@ -147,17 +150,13 @@ func Start(addr, publicIP, realm string, minPort, maxPort uint16, credsFn func()
 			if u == "" || p == "" {
 				return nil, false
 			}
-			// Enforce RFC 8489 time-limited HMAC-SHA1 credentials (<unix_expiry>:<baseUser>).
-			idx := strings.IndexByte(username, ':')
-			if idx <= 0 {
-				return nil, false
-			}
-			expStr, base := username[:idx], username[idx+1:]
-			if base != u {
+			expStr, rest, _ := strings.Cut(username, ":")
+			session, base, ok := strings.Cut(rest, ":")
+			if !ok || session == "" || base != u {
 				return nil, false
 			}
 			exp, err := strconv.ParseInt(expStr, 10, 64)
-			if err != nil || time.Now().Unix() > exp {
+			if err != nil || time.Now().Unix() >= exp || !sessionValid(session) {
 				return nil, false
 			}
 			pass := computeTURNHMAC(p, username)
@@ -253,6 +252,19 @@ func (s *RelayServer) UpdateHost(host string) {
 	log.Printf("[turn] relay_ip updated to %s (from client host %q)", ip.String(), clean)
 }
 
+// ResetDynamicIP forgets the prior configured host when auto-detection is restored.
+func (s *RelayServer) ResetDynamicIP() {
+	if s == nil || s.fixedIP {
+		return
+	}
+	ip := detectOutboundIPv4()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hasClientHost = false
+	clear(s.dnsCache)
+	s.gen.SetIP(ip)
+}
+
 func (s *RelayServer) resolveHostIPv4(host string) net.IP {
 	if strings.EqualFold(host, "localhost") {
 		return net.IPv4(127, 0, 0, 1)
@@ -339,11 +351,15 @@ func allowTURNPeerIP(_ net.Addr, peerIP net.IP) bool {
 	if peerIP.IsUnspecified() || peerIP.IsLoopback() || peerIP.IsLinkLocalUnicast() || peerIP.IsLinkLocalMulticast() || peerIP.IsMulticast() {
 		return false
 	}
+	v4 := peerIP.To4()
+	if v4 != nil && (v4[0] == 0 || v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)) {
+		return false
+	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("XDESK_TURN_DENY_PRIVATE")), "true") {
 		if peerIP.IsPrivate() {
 			return false
 		}
-		if v4 := peerIP.To4(); v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+		if v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
 			return false // CGNAT 100.64.0.0/10
 		}
 	}
@@ -357,11 +373,11 @@ func computeTURNHMAC(secret, username string) string {
 }
 
 // IssueTempCredentials creates a time-limited RFC 8489 TURN REST credential pair.
-func IssueTempCredentials(baseUser, secret string, ttl time.Duration) (username, password string) {
-	if ttl <= 0 {
-		ttl = 12 * time.Hour
+func IssueTempCredentials(baseUser, secret, session string, expires time.Time) (username, password string) {
+	if baseUser == "" || secret == "" || session == "" || strings.Contains(session, ":") {
+		return "", ""
 	}
-	username = fmt.Sprintf("%d:%s", time.Now().Add(ttl).Unix(), baseUser)
+	username = fmt.Sprintf("%d:%s:%s", expires.Unix(), session, baseUser)
 	password = computeTURNHMAC(secret, username)
 	return username, password
 }

@@ -119,18 +119,20 @@ flowchart LR
 - **同账号免确认直连**：同一账号名下设备默认互信，通过「本机被控」单向总开关控制是否允许被反控。
 - **零配置登录页**：默认连接当前站点（Web）或内置服务地址（桌面/Android），支持随时修改并测活。
 
+隐私模式同时管理本机显示和输出音量。启用前把原状态交给独立恢复进程，Host 异常退出后由恢复进程按目标重试恢复。隐私启用期间暂停设备预览采集，恢复动作使用独立互斥锁，信令会话可继续处理。
+
 ### 5.2 页面与模块职责
 | 模块 | 适用端 | 核心职责 |
 | :--- | :--- | :--- |
 | **我的设备 (`DevicesPage` / `DevicesScreen`)** | Web + 桌面 + Android | 设备卡片、在线筛选、星标收藏、分组/备注、预览图刷新、**控制模式 / 仅观看**连接、WOL 唤醒、远程重启/关机/更新、快捷打开工具窗口 |
 | **独立工具窗口 (`workspace` / `files` / `terminal`)** | Web + 桌面 | 多屏与远程应用启动台、双栏文件管理（断点续传/校验）、多标签远程终端（xterm） |
 | **端口转发 (`port_forward`)** | 仅桌面端 | 管理后台 TCP 转发规则，默认监听 `127.0.0.1`，可按规则显式监听 `0.0.0.0`。被控端单独开放转发权限并校验目标 |
-| **串流悬浮 HUD (`StreamHudBar` / 原生栏 / `StreamHudOverlay`)** | Web + 桌面 + Android | 实时性能胶囊、仅观看切换、画质/帧率/4:4:4、智能鼠标/光标模式、多屏与虚拟屏管理、声音/剪贴板、快捷组合键、隐私黑屏、断线重连 |
+| **串流悬浮 HUD (`StreamHudBar` / 原生栏 / `StreamHudOverlay`)** | Web + 桌面 + Android | 实时性能胶囊、仅观看切换、画质/帧率/4:4:4、智能鼠标/光标模式、多屏与虚拟屏管理、声音/剪贴板、快捷组合键、断线重连。Web 与原生桌面查看器提供隐私黑屏及串流电源操作。Android 串流 HUD 提供常用按键与组合键，重启和关机从设备页发起 |
 | **串流与输入 (`StreamInputPage`)** | Web + 桌面 | 默认画质/帧率/编码、鼠标模式、声音与剪贴板同步偏好（并支持按设备记住上次串流偏好） |
 | **本机被控 (`LocalHostPage`)** | 仅桌面端 | 允许反控总开关、开机自启服务、macOS 权限与签名、Windows 虚拟屏（VDD）驱动、硬件编码器、端口转发白名单、连接中浮标开关与共享配置 |
 | **操作日志 (`AuditLogsPage` / `AuditScreen`)** | Web + 桌面 + Android | 登录会话、远程连接/断开、工具调用（文件/终端/端口转发）、远程更新任务与远控指令审计追踪 |
 | **使用指引 (`OnboardingPage` / `UsageGuide`)** | Web + 桌面 + Android | 首次初始化、分端环境体检/浏览器自检、场景推荐、免串流工具与权限边界、快捷键/手势速查、FAQ 与诊断 |
-| **账号与安全 (`AccountPage` / `AccountScreen`)** | Web + 桌面 + Android | 修改密码、会话踢下线、客户端更新检测、管理员服务端全局配置（开放注册 / STUN/TURN / 服务端版本检测与升级指引） |
+| **账号与安全 (`AccountPage` / `AccountScreen`)** | Web + 桌面 + Android | 修改密码、会话踢下线、客户端更新检测、管理员设置。Android 提供开放注册、公网地址和 TURN 端口；用户管理、外置 STUN/TURN、中继测活和服务端升级由 Web / 桌面管理页提供 |
 
 ---
 
@@ -156,9 +158,10 @@ XDesk/
 ├── README.md                     # 快速部署、本地构建与运维指南
 ├── docker-compose.yml            # xdesk-server 单容器编排（含 STUN/TURN 端口）
 ├── .dockerignore                 # Docker 构建上下文过滤
-├── config/                       # 单一数据源（release.json / stream.json / icons.sha256）
+├── config/                       # 版本、发布记录（release-history.json）、串流默认值和图标校验
+├── site/                         # 产品站点和发布页面素材
 ├── design/                       # 共享动效令牌（motion.json）
-├── docs/                         # 专题文档（P2P 架构、功能矩阵、i18n、虚拟屏、断流恢复）
+├── docs/                         # 专题文档（P2P 架构、功能矩阵、虚拟屏、断流恢复、stream-performance.md）
 ├── scripts/                      # 版本同步、图标校验、本地构建与 Release Notes 生成
 ├── server/                       # Go 后端、Agent、原生 Viewer 与 gomobile 核心
 │   ├── Dockerfile                # 多阶段无宿主机污染构建
@@ -190,7 +193,7 @@ XDesk/
 
 ## 7. 演进路线图
 
-1. **传输与模块持续收口**：进一步合并 `mobilecore` 与 `hostagent` 公共传输层，拆分剩余大模块（如 `StreamHudOverlay`、`signaling/hub.go`）；Android 端引入 `kotlinx.serialization` 替换手写 JSON 解析。
+1. **传输与模块持续收口**：进一步合并 `mobilecore` 与 `hostagent` 公共传输层，拆分剩余大模块（如 `StreamHudOverlay`）；Android 端引入 `kotlinx.serialization` 替换手写 JSON 解析。
 2. **协作与安全扩展**：评估临时分享链接（免登录 Web 协作/仅观看）、账号 TOTP 2FA、以及端口转发的 UDP 扩展。
 3. **生态覆盖**：探索 iPad / iOS 控制端适配（Safari WebCodecs 专项优化或基于 `gomobile` 复用核心层）。
 
@@ -200,6 +203,7 @@ XDesk/
 | --- | --- |
 | [工程规范与发布契约](docs/engineering-standards.md) | 工程评审、预览验收、正式版公开及审批门禁 |
 | [设备更新管理](docs/update-channel-policy.md) | 渠道策略、静态清单与持久化远程安装任务 |
+| [用户偏好与规则同步](docs/user-preferences-sync.md) | 账号级偏好、设备星标、端口转发规则模板与移动端按键方案云同步 |
 | [P2P 与传输层演进](docs/p2p-transport-architecture.md) | 传输架构、通道选择和演进方案 |
 | [虚拟显示器](docs/virtual-display.md) | 虚拟屏的配置、使用和排查 |
 | [本地端口转发](docs/port-forward.md) | 桌面端本地 TCP 端口转发页面、权限模型、三链路承载与生命周期契约 |

@@ -179,8 +179,8 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
         path: entry.path,
         name,
         release: lease?.release,
-        save: async (blob, signal) => {
-          await (lease?.folder ?? target).save(name, blob, signal);
+        save: async (chunks, signal) => {
+          await (lease?.folder ?? target).save(name, chunks, signal);
           if (!signal.aborted && activeFolder.current === target) setRevision((v) => v + 1);
         },
       },

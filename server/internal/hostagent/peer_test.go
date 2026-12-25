@@ -2,11 +2,48 @@ package hostagent
 
 import (
 	"context"
-	"github.com/pion/webrtc/v4/pkg/media"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pion/webrtc/v4/pkg/media"
 )
+
+func TestPrivacyCleanupOnLastDesktopDisconnect(t *testing.T) {
+	a := NewAgent(Config{DeviceID: "host"})
+	attach := func(id string, headless bool) (*peerSlot, *peerSession) {
+		slot := a.reservePeer(context.Background(), signalingEnvelope{From: id, SessionID: id})
+		ctx, cancel := context.WithCancel(slot.ctx)
+		ps := &peerSession{rootCtx: ctx, cancel: cancel, headless: headless}
+		if !a.attachPeer(slot, ps) {
+			t.Fatal("could not attach test peer")
+		}
+		return slot, ps
+	}
+	first, firstPeer := attach("first", false)
+	second, _ := attach("second", false)
+	terminal, _ := attach("terminal", true)
+	t.Cleanup(func() { a.retirePeer(terminal) })
+
+	// Simulate manual privacy mode without writing the test machine's gamma.
+	a.privacyActive.Store(true)
+	restores := 0
+	a.mute = localMute{active: true, restore: func() error { restores++; return nil }}
+
+	a.hangup(signalingEnvelope{From: first.id, SessionID: first.session})
+	a.setPeerPrivacy(firstPeer, false)
+	if !a.privacyActive.Load() || restores != 0 {
+		t.Fatal("retired peer changed privacy while another desktop remained connected")
+	}
+
+	a.retirePeer(second)
+	if a.privacyActive.Load() || restores != 1 {
+		t.Fatal("last desktop disconnect did not restore local output")
+	}
+	if terminal.ctx.Err() != nil {
+		t.Fatal("desktop cleanup disconnected the terminal")
+	}
+}
 
 func TestReplacementRejectsStalePeerCallbacks(t *testing.T) {
 	a := NewAgent(Config{DeviceID: "host"})
@@ -57,6 +94,46 @@ func TestICEBoundToSignalingSession(t *testing.T) {
 		t.Fatal("wrong early ICE count", len(rtc.candidates))
 	}
 	a.retirePeer(rtc)
+}
+
+func TestHandoverPreservesManualDisplayOwnership(t *testing.T) {
+	a := NewAgent(Config{DeviceID: "host"})
+	attach := func(env signalingEnvelope, codec string) *peerSession {
+		slot := a.reservePeer(context.Background(), env)
+		ctx, cancel := context.WithCancel(slot.ctx)
+		ps := &peerSession{rootCtx: ctx, cancel: cancel, targetCodec: codec}
+		if !a.attachPeer(slot, ps) {
+			t.Fatal("could not attach synthetic viewer")
+		}
+		t.Cleanup(func() { a.retirePeer(slot) })
+		return ps
+	}
+	relay := attach(signalingEnvelope{From: "relay", SessionID: "original"}, codecAV1)
+	other := attach(signalingEnvelope{From: "other", SessionID: "unrelated"}, "")
+	candidate := attach(signalingEnvelope{
+		From: "candidate", SessionID: "probe", Candidate: true,
+		CandidatePeer: "relay", CandidateFor: "original",
+	}, codecH264)
+	a.extension.manual = map[uint32]*peerSession{4: relay, 5: other}
+	relay.manualDisplays.Store(uint32(4), true)
+	other.manualDisplays.Store(uint32(5), true)
+
+	if a.extension.manual[4] != relay || candidate.targetCodec != codecH264 {
+		t.Fatal("probe changed display ownership or lost its negotiated codec")
+	}
+	if !a.moveHandoverDisplays(candidate, true) || a.extension.manual[4] != candidate || a.extension.manual[5] != other {
+		t.Fatal("promotion did not transfer only the originating viewer's display")
+	}
+	if _, ok := relay.manualDisplays.Load(uint32(4)); ok {
+		t.Fatal("standby transport still advertises the transferred display as removable")
+	}
+	if _, ok := candidate.manualDisplays.Load(uint32(4)); !ok {
+		t.Fatal("promoted transport does not advertise its display as removable")
+	}
+	candidate.cancel()
+	if !a.moveHandoverDisplays(relay, false) || a.extension.manual[4] != relay || a.extension.manual[5] != other {
+		t.Fatal("fallback did not restore display ownership")
+	}
 }
 
 func TestPeerKeyframesAreIsolated(t *testing.T) {

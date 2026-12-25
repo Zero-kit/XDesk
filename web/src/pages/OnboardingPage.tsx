@@ -3,6 +3,7 @@ import { tr } from "../i18n/index.ts";
 import type { NavTab } from "../components/AppShell";
 import { Button, Card, SettingRow, Switch, DisclosureRow } from "../components/ui";
 import type { HealthInfo } from "../lib/api";
+import { accountPreferenceFields, accountSyncActive, updateAccountSync } from "../lib/accountSync.ts";
 import { getServerBaseUrl, invokeTauri, invokeTauriStrict, localPlatform, primaryShortcut, type ClientMode } from "../lib/platform";
 
 const onboardingKey = "xdesk-onboarding-complete";
@@ -19,11 +20,16 @@ function BrowserCheckStatus({ status }: { status: "checking" | "guideSupported" 
 }
 
 export function needsOnboarding() {
+  if (accountSyncActive()) return accountPreferenceFields().onboarding_completed !== true;
   try { return localStorage.getItem(onboardingKey) !== "1"; }
   catch { return false; }
 }
 
 export function completeOnboarding() {
+  if (accountSyncActive()) {
+    updateAccountSync({ onboarding_completed: true });
+    return;
+  }
   try { localStorage.setItem(onboardingKey, "1"); }
   catch { /* A browser storage policy must never block navigation. */ }
 }
@@ -64,6 +70,7 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
     try {
       localStorage.removeItem(streamHintKey);
       if (mode === "desktop") await invokeTauriStrict("reset_native_stream_hint");
+      if (accountSyncActive()) updateAccountSync({ stream_hint_seen: false });
       setResetStatus(true);
     } catch {
       setResetStatus(false);

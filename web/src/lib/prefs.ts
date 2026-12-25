@@ -1,5 +1,6 @@
 import { tr } from "../i18n/index.ts";
 import { DESKTOP_HOST } from "./product.ts";
+import { accountPreferenceFields, updateAccountSync, type PreferenceFields } from "./accountSync.ts";
 
 export type QualityPreset = "eco" | "balanced" | "original";
 const QUALITY_ORDER: readonly QualityPreset[] = ["eco", "balanced", "original"];
@@ -68,7 +69,7 @@ export interface LocalHostConfig {
   input_injection: "sendinput" | "virtual_hid" | "hardware_hid";
 }
 
-export const PREFS_KEY = "xdesk_controller_prefs";
+export const LOCAL_CONTROLLER_KEY = "xdesk_controller_local";
 const HOST_KEY = "xdesk_local_host_config";
 
 export const DEFAULT_PREFS: ControllerPreferences = {
@@ -95,19 +96,40 @@ export const DEFAULT_HOST_CONFIG: LocalHostConfig = {
   port_forward: { enabled: true, addresses: "lan", cidrs: "", ports: "" },
 };
 
+export const cloudControllerFields = {
+  quality: "quality",
+  abrEnabled: "abr_enabled",
+  fpsCap: "fps_cap",
+  chroma: "chroma",
+  defaultAudioOn: "default_audio_on",
+  desktopClipboardMode: "desktop_clipboard_mode",
+  smartMouseMode: "smart_mouse_mode",
+  cmdCtrlSwap: "cmd_ctrl_swap",
+} as const;
+
 export function loadControllerPrefs(): ControllerPreferences {
   try {
-    const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return DEFAULT_PREFS;
-    const prefs = { ...DEFAULT_PREFS, ...JSON.parse(raw) };
+    const machine = JSON.parse(localStorage.getItem(LOCAL_CONTROLLER_KEY) ?? "{}");
+    const prefs = { ...DEFAULT_PREFS, ...machine };
+    const cloud = accountPreferenceFields();
+    for (const [key, field] of Object.entries(cloudControllerFields)) {
+      prefs[key] = cloud[field] ?? DEFAULT_PREFS[key as keyof typeof cloudControllerFields];
+    }
     return prefs;
   } catch {
     return DEFAULT_PREFS;
   }
 }
 
-export function saveControllerPrefs(prefs: ControllerPreferences): void {
-  localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+export function saveControllerPrefs(previous: ControllerPreferences, prefs: ControllerPreferences): void {
+  const local: Partial<ControllerPreferences> = { ...prefs };
+  const patch: PreferenceFields = {};
+  for (const key of Object.keys(cloudControllerFields) as (keyof typeof cloudControllerFields)[]) {
+    if (previous[key] !== prefs[key]) patch[cloudControllerFields[key]] = prefs[key];
+    delete local[key];
+  }
+  try { localStorage.setItem(LOCAL_CONTROLLER_KEY, JSON.stringify(local)); } catch { /* Store may be blocked. */ }
+  updateAccountSync(patch);
 }
 
 export function loadLocalHostFallback(): LocalHostConfig {

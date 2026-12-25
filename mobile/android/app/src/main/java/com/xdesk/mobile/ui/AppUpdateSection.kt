@@ -186,6 +186,10 @@ internal fun AppUpdateSection() {
             },
         ) {
             Text("v${candidate.currentVersion} → v${candidate.latestVersion}", fontSize = 13.sp)
+            if (candidate.important) {
+                Text(candidate.importantReason.ifBlank { msgText(R.string.important_update) },
+                    color = XDeskColors.danger, fontSize = 13.sp)
+            }
             if (candidate.notes.isNotBlank()) {
                 Text(candidate.notes, maxLines = 5, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }

@@ -7,19 +7,22 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var (
 	privacyMu       sync.Mutex
 	privacyActive   bool
-	privacyOverlays []uintptr
-	privacyDoneCh   chan struct{}
+	privacyWorker   *windowsPrivacyWorker
 	privacyClassReg sync.Once
 	privacyWndCB    uintptr
 	privacyMonCB    uintptr
 	privacyKBHookCB uintptr
 	privacyMSHookCB uintptr
+	privacyKeys     privacyShortcutKeys // Only used on the overlay's hook thread.
 
 	privacyUser32             = syscall.NewLazyDLL("user32.dll")
 	privacyKernel32           = syscall.NewLazyDLL("kernel32.dll")
@@ -29,10 +32,10 @@ var (
 	procPrivacyCreateWindow   = privacyUser32.NewProc("CreateWindowExW")
 	procPrivacyDestroyWindow  = privacyUser32.NewProc("DestroyWindow")
 	procPrivacyDefWindowProc  = privacyUser32.NewProc("DefWindowProcW")
-	procPrivacyGetMessage     = privacyUser32.NewProc("GetMessageW")
+	procPrivacyPeekMessage    = privacyUser32.NewProc("PeekMessageW")
+	procPrivacyWaitForMessage = privacyUser32.NewProc("MsgWaitForMultipleObjectsEx")
 	procPrivacyTranslateMsg   = privacyUser32.NewProc("TranslateMessage")
 	procPrivacyDispatchMsg    = privacyUser32.NewProc("DispatchMessageW")
-	procPrivacyPostMessage    = privacyUser32.NewProc("PostMessageW")
 	procPrivacySetWindowPos   = privacyUser32.NewProc("SetWindowPos")
 	procPrivacyUpdateWindow   = privacyUser32.NewProc("UpdateWindow")
 	procPrivacyInvalidateRect = privacyUser32.NewProc("InvalidateRect")
@@ -49,7 +52,6 @@ var (
 	procPrivacySetHookEx      = privacyUser32.NewProc("SetWindowsHookExW")
 	procPrivacyUnhookEx       = privacyUser32.NewProc("UnhookWindowsHookEx")
 	procPrivacyCallNextHook   = privacyUser32.NewProc("CallNextHookEx")
-	procPrivacyGetKeyState    = privacyUser32.NewProc("GetAsyncKeyState")
 	procPrivacyGetStockObject = privacyGdi32.NewProc("GetStockObject")
 	powrprofDLL               = syscall.NewLazyDLL("powrprof.dll")
 	procSetSuspend            = powrprofDLL.NewProc("SetSuspendState")
@@ -64,9 +66,9 @@ const (
 	privacyWSExNoActivate  = 0x08000000
 	privacyLWAAlpha        = 0x00000002
 	privacyWDAExcludeCap   = 0x00000011 // WDA_EXCLUDEFROMCAPTURE (Win10 2004+ / Win11)
-	privacyWMClose         = 0x0010
-	privacyWMDestroy       = 0x0002
 	privacyWMPaint         = 0x000F
+	privacyWMClose         = 0x0010
+	privacyWMQuit          = 0x0012
 	privacyWMEraseBkgnd    = 0x0014
 	privacyWMNCHitTest     = 0x0084
 	privacyWMTimer         = 0x0113
@@ -79,7 +81,11 @@ const (
 	privacyWHKeyboardLL    = 13
 	privacyWHMouseLL       = 14
 	privacyLLKHFInjected   = 0x10
+	privacyLLKHFUp         = 0x80
 	privacyLLMHFInjected   = 0x01
+	privacyPMRemove        = 0x0001
+	privacyQSAllInput      = 0x04ff
+	privacyMWMOInputAvail  = 0x0004
 )
 
 type privacyRect struct {
@@ -121,6 +127,12 @@ type privacyMsg struct {
 	Time    uint32
 	PtX     int32
 	PtY     int32
+	Private uint32
+}
+
+type windowsPrivacyWorker struct {
+	stop windows.Handle
+	done chan struct{}
 }
 
 type privacyKbdLLHookStruct struct {
@@ -202,9 +214,19 @@ func enumeratePrivacyMonitorRects() []privacyRect {
 	return out
 }
 
-func privacyKeyDown(vk uintptr) bool {
-	st, _, _ := procPrivacyGetKeyState.Call(vk)
-	return (uint16(st) & 0x8000) != 0
+type privacyShortcutKeys uint8
+
+func (keys *privacyShortcutKeys) press(vk uint32, up bool) bool {
+	// VK_LSHIFT through VK_RMENU are consecutive pairs for Shift, Ctrl and Alt.
+	if vk >= 0xa0 && vk <= 0xa5 {
+		bit := privacyShortcutKeys(1) << (vk - 0xa0)
+		if up {
+			*keys &^= bit
+		} else {
+			*keys |= bit
+		}
+	}
+	return vk == 0x50 && !up && *keys&0b000011 != 0 && *keys&0b001100 != 0 && *keys&0b110000 != 0
 }
 
 // privacyLowLevelKBHook allows remote SendInput (LLKHF_INJECTED) through while
@@ -218,8 +240,8 @@ func privacyLowLevelKBHook(nCode int32, wParam, lParam uintptr) uintptr {
 			return r
 		}
 		// Emergency local unlock: Ctrl+Alt+Shift+P (VK_P = 0x50)
-		if info.VkCode == 0x50 && privacyKeyDown(0x11) && privacyKeyDown(0x12) && privacyKeyDown(0x10) {
-			go SetPrivacyBlackout(false)
+		if privacyKeys.press(info.VkCode, info.Flags&privacyLLKHFUp != 0) {
+			go emergencyPrivacyOff()
 			return 1
 		}
 		return 1
@@ -274,8 +296,6 @@ func privacyOverlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		procPrivacyKillTimer.Call(hwnd, privacyTopmostTimerID)
 		procPrivacyDestroyWindow.Call(hwnd)
 		return 0
-	case privacyWMDestroy:
-		return 0
 	}
 	r, _, _ := procPrivacyDefWindowProc.Call(hwnd, msg, wParam, lParam)
 	return r
@@ -286,41 +306,52 @@ func privacyOverlayWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 // physical keyboard/mouse input while allowing remote SendInput control uninterrupted.
 func SetPrivacyBlackout(on bool) {
 	privacyMu.Lock()
-	if privacyActive == on {
-		privacyMu.Unlock()
-		return
-	}
-	privacyActive = on
 	if !on {
-		hwnds := privacyOverlays
-		done := privacyDoneCh
-		privacyOverlays = nil
-		privacyDoneCh = nil
+		worker := privacyWorker
+		privacyActive = false
+		if worker == nil {
+			privacyMu.Unlock()
+			return
+		}
+		if err := windows.SetEvent(worker.stop); err != nil {
+			log.Printf("[privacy] signal Windows blackout shutdown: %v", err)
+		}
 		privacyMu.Unlock()
-		for _, hwnd := range hwnds {
-			if hwnd != 0 {
-				procPrivacyPostMessage.Call(hwnd, privacyWMClose, 0, 0)
-			}
+		select {
+		case <-worker.done:
+			log.Printf("[privacy] Windows privacy blackout overlay closed")
+		case <-time.After(2 * time.Second):
+			log.Printf("[privacy] Windows blackout thread is still shutting down")
 		}
-		if len(hwnds) > 0 && hwnds[0] != 0 {
-			procPrivacyPostMessage.Call(hwnds[0], 0x0012, 0, 0) // WM_QUIT fallback
-		}
-		if done != nil {
-			<-done
-		}
-		log.Printf("[privacy] Windows privacy blackout overlay closed")
 		return
 	}
-
-	done := make(chan struct{})
-	privacyDoneCh = done
+	if privacyWorker != nil {
+		privacyMu.Unlock()
+		return
+	}
+	stop, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		privacyMu.Unlock()
+		log.Printf("[privacy] create Windows blackout stop event: %v", err)
+		return
+	}
+	worker := &windowsPrivacyWorker{stop: stop, done: make(chan struct{})}
+	privacyActive = true
+	privacyWorker = worker
 	privacyMu.Unlock()
 
-	go runWindowsPrivacyOverlay(done)
+	go runWindowsPrivacyOverlay(worker)
 }
 
-func runWindowsPrivacyOverlay(done chan struct{}) {
-	defer close(done)
+func runWindowsPrivacyOverlay(worker *windowsPrivacyWorker) {
+	defer func() {
+		privacyMu.Lock()
+		_ = windows.CloseHandle(worker.stop)
+		privacyActive = false
+		privacyWorker = nil
+		close(worker.done)
+		privacyMu.Unlock()
+	}()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -329,6 +360,9 @@ func runWindowsPrivacyOverlay(done chan struct{}) {
 	}
 
 	withInputDesktop(func() {
+		if !IsPrivacyBlackoutActive() {
+			return
+		}
 		hInst, _, _ := procPrivacyGetModule.Call(0)
 		clsName, _ := syscall.UTF16PtrFromString("XDeskPrivacyBlackout")
 		blackBrush, _, _ := procPrivacyGetStockObject.Call(privacyBlackBrush)
@@ -351,6 +385,12 @@ func runWindowsPrivacyOverlay(done chan struct{}) {
 		rects := enumeratePrivacyMonitorRects()
 		exStyle := uintptr(privacyWSExTopmost | privacyWSExTransparent | privacyWSExToolWindow | privacyWSExLayered | privacyWSExNoActivate)
 		var created []uintptr
+		defer func() {
+			for _, hwnd := range created {
+				procPrivacyKillTimer.Call(hwnd, privacyTopmostTimerID)
+				procPrivacyDestroyWindow.Call(hwnd)
+			}
+		}()
 
 		for _, rc := range rects {
 			w := rc.Right - rc.Left
@@ -373,40 +413,17 @@ func runWindowsPrivacyOverlay(done chan struct{}) {
 				if r == 0 {
 					log.Printf("[privacy] SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed (%v); aborting overlay to avoid black stream", affErr)
 					procPrivacyDestroyWindow.Call(hwnd)
-					for _, prev := range created {
-						procPrivacyDestroyWindow.Call(prev)
-					}
-					privacyMu.Lock()
-					privacyActive = false
-					privacyDoneCh = nil
-					privacyMu.Unlock()
 					return
 				}
 			}
 			created = append(created, hwnd)
 		}
 
-		if len(created) == 0 {
-			privacyMu.Lock()
-			privacyActive = false
-			privacyDoneCh = nil
-			privacyMu.Unlock()
+		if len(created) == 0 || !IsPrivacyBlackoutActive() {
 			return
 		}
 
-		privacyMu.Lock()
-		stillOn := privacyActive
-		if stillOn {
-			privacyOverlays = created
-		}
-		privacyMu.Unlock()
-		if !stillOn {
-			for _, hwnd := range created {
-				procPrivacyDestroyWindow.Call(hwnd)
-			}
-			return
-		}
-
+		privacyKeys = 0
 		kbHook, _, _ := procPrivacySetHookEx.Call(privacyWHKeyboardLL, privacyKBHookCB, hInst, 0)
 		msHook, _, _ := procPrivacySetHookEx.Call(privacyWHMouseLL, privacyMSHookCB, hInst, 0)
 		defer func() {
@@ -427,21 +444,31 @@ func runWindowsPrivacyOverlay(done chan struct{}) {
 		}
 		log.Printf("[privacy] Windows per-monitor blackout enabled (%d monitor(s), local input blocked; Ctrl+Alt+Shift+P to exit)", len(created))
 
-		var m privacyMsg
-		for {
-			ret, _, _ := procPrivacyGetMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
-			if int32(ret) <= 0 {
-				break
+		pumpWindowsPrivacyMessages(worker.stop)
+	})
+}
+
+func pumpWindowsPrivacyMessages(stop windows.Handle) {
+	var m privacyMsg
+	for {
+		result, _, err := procPrivacyWaitForMessage.Call(1, uintptr(unsafe.Pointer(&stop)),
+			windows.INFINITE, privacyQSAllInput, privacyMWMOInputAvail)
+		switch uint32(result) {
+		case windows.WAIT_OBJECT_0:
+			return
+		case windows.WAIT_OBJECT_0 + 1:
+			available, _, _ := procPrivacyPeekMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0, privacyPMRemove)
+			if available == 0 {
+				continue
+			}
+			if m.Message == privacyWMQuit {
+				return
 			}
 			procPrivacyTranslateMsg.Call(uintptr(unsafe.Pointer(&m)))
 			procPrivacyDispatchMsg.Call(uintptr(unsafe.Pointer(&m)))
-			if !IsPrivacyBlackoutActive() {
-				break
-			}
+		default:
+			log.Printf("[privacy] Windows blackout message wait failed: %v", err)
+			return
 		}
-		for _, hwnd := range created {
-			procPrivacyKillTimer.Call(hwnd, privacyTopmostTimerID)
-			procPrivacyDestroyWindow.Call(hwnd)
-		}
-	})
+	}
 }

@@ -15,6 +15,11 @@ func (s *Session) SendClipboard(text string) bool {
 	return s.cfg.ClipboardEnabled && text != "" && s.sendControlPacket(map[string]string{"type": "clipboard.text", "text": text})
 }
 
+func (s *Session) SetHidden(hidden bool) {
+	s.hidden.Store(hidden)
+	go s.sendVisibility()
+}
+
 func (s *Session) sendVisibility() {
 	if active := s.routed(); active != s {
 		active.hidden.Store(s.hidden.Load())

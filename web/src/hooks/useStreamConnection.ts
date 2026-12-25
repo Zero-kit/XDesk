@@ -278,11 +278,14 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
           const pref = p.codecPrefRef.current;
           const hevc = caps.filter((c) => c.mimeType.toLowerCase() === "video/h265");
           const h264 = caps.filter((c) => c.mimeType.toLowerCase() === "video/h264");
+          const av1 = caps.filter((c) => c.mimeType.toLowerCase() === "video/av1");
           const rest = caps.filter((c) => {
             const m = c.mimeType.toLowerCase();
             return m !== "video/h265" && m !== "video/h264";
           });
-          if (pref === "h264" && h264.length > 0) {
+          if (pref === "av1" && av1.length > 0) {
+            videoTransceiver.setCodecPreferences([...av1, ...caps.filter(c => !av1.includes(c))]);
+          } else if (pref === "h264" && h264.length > 0) {
             videoTransceiver.setCodecPreferences([...h264, ...rest]);
           } else if (pref !== "h264" && hevc.length > 0) {
             videoTransceiver.setCodecPreferences([...hevc, ...h264, ...rest]);

@@ -27,8 +27,11 @@ import com.xdesk.mobile.ui.LocalUpdatePolicySession
 import com.xdesk.mobile.ui.UpdatePolicySession
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
+import org.json.JSONObject
 import com.xdesk.mobile.data.AuthSession
 import com.xdesk.mobile.data.HealthInfo
+import com.xdesk.mobile.data.MobileDeviceOwnershipConflict
 import com.xdesk.mobile.data.PrefsStore
 import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.share.ScreenShareService
@@ -74,6 +77,7 @@ class MainActivity : ComponentActivity() {
         codec: String,
         shareAudio: Boolean,
     ) {
+        if (deviceId.isBlank()) return
         pendingShareSession = session
         pendingShareDeviceId = deviceId
         pendingShareCodec = codec
@@ -86,9 +90,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val prefsStore = PrefsStore(this)
         val api = XDeskApi()
-        val localDeviceId = prefsStore.getOrCreateDeviceId()
+        val app = application as XDeskApplication
+        val accountSync = app.accountPreferences
 
         setContent {
+            val preferenceView by accountSync.view.collectAsState()
+            val expiredSession by accountSync.expiredSession.collectAsState()
             var themeMode by remember { mutableStateOf(prefsStore.getThemeMode()) }
             var shareCodec by remember { mutableStateOf(prefsStore.getShareCodec()) }
             var shareAudio by remember { mutableStateOf(prefsStore.getShareAudio()) }
@@ -101,20 +108,76 @@ class MainActivity : ComponentActivity() {
                 val shareState by ScreenShareService.state.collectAsState()
 
                 val current = session
+                var localDeviceId by remember(current?.serverUrl, current?.userId) {
+                    mutableStateOf(current?.takeIf { it.userId.isNotBlank() }?.let { prefsStore.getOrCreateDeviceId(it) }.orEmpty())
+                }
+                LaunchedEffect(current) {
+                    if (current != null && current.userId.isBlank()) {
+                        try {
+                            val result = api.accountPreferenceRequest(current, "/api/auth/me")
+                            val identified = current.copy(userId = result.getJSONObject("user").getString("id"))
+                            ensureActive()
+                            prefsStore.saveSession(identified)
+                            session = identified
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // Existing sessions can still reconnect while the server is offline.
+                        }
+                    } else {
+                        accountSync.bind(current)
+                    }
+                }
+                LaunchedEffect(current?.userId, preferenceView) {
+                    if (current == null) {
+                        themeMode = prefsStore.getThemeMode()
+                        app.applyLanguage(app.localLanguage())
+                    } else if (accountSync.matches(current.token)) {
+                        themeMode = preferenceView.fields.optString("theme").takeIf { it == "dark" || it == "light" } ?: "system"
+                        if (preferenceView.revision >= 0) {
+                            val tag = when (preferenceView.fields.optString("language")) {
+                                "zh" -> "zh-CN"
+                                "en" -> "en-US"
+                                else -> ""
+                            }
+                            if (app.language != tag) {
+                                app.applyLanguage(tag)
+                                if (Build.VERSION.SDK_INT < 33) recreate()
+                            }
+                        }
+                    }
+                }
                 LaunchedEffect(current?.serverUrl, current?.token) {
                     health = if (current != null) api.fetchHealth(current.serverUrl).getOrNull() else null
                 }
 
-                LaunchedEffect(current?.serverUrl, current?.token) {
-                    if (current == null) return@LaunchedEffect
+                LaunchedEffect(current?.serverUrl, current?.token, localDeviceId) {
+                    if (current == null || localDeviceId.isBlank()) return@LaunchedEffect
+                    val deviceId = localDeviceId
                     ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                         var registered = false
                         while (isActive) {
                             if (!registered) {
-                                registered = api.registerMobileDevice(current, localDeviceId, allowRemote = shareState.sharing).isSuccess
+                                val registration = api.registerMobileDevice(current, deviceId, allowRemote = shareState.sharing)
+                                ensureActive()
+                                if (registration.exceptionOrNull() is MobileDeviceOwnershipConflict) {
+                                    val replacement = prefsStore.getOrCreateDeviceId(current, replaceConflicting = true)
+                                    if (replacement != deviceId) {
+                                        localDeviceId = replacement
+                                        return@repeatOnLifecycle
+                                    }
+                                }
+                                registered = registration.isSuccess
                             }
                             if (registered) {
-                                api.watchDeviceStatus(current, localDeviceId) {
+                                api.watchDeviceStatus(current, deviceId, onAccountSync = { revision, devicesChanged ->
+                                    runOnUiThread {
+                                        if (accountSync.matches(current.token)) {
+                                            accountSync.refresh(revision)
+                                            if (devicesChanged) deviceUpdateTick++
+                                        }
+                                    }
+                                }) {
                                     runOnUiThread { deviceUpdateTick++ }
                                 }
                             }
@@ -123,13 +186,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                val updatePolicy = remember(current?.token, current?.serverUrl) {
-                    current?.let { UpdatePolicySession(this@MainActivity, it, api, localDeviceId) }
+                val updatePolicy = remember(current?.token, current?.serverUrl, localDeviceId) {
+                    current?.takeIf { localDeviceId.isNotBlank() }?.let { UpdatePolicySession(this@MainActivity, it, api, localDeviceId) }
                 }
                 LaunchedEffect(updatePolicy, shareState.sharing) {
                     if (updatePolicy == null) return@LaunchedEffect
                     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                         while (isActive) {
+                            accountSync.refresh()
                             updatePolicy.refresh()
                             delay(15_000)
                         }
@@ -154,6 +218,7 @@ class MainActivity : ComponentActivity() {
                             onServerUrlChange = { prefsStore.setServerUrl(it) },
                             onLoginSuccess = { s ->
                                 prefsStore.saveSession(s)
+                                accountSync.bind(s)
                                 session = s
                                 activeTab = "devices"
                             },
@@ -171,8 +236,20 @@ class MainActivity : ComponentActivity() {
                         ) { innerPadding ->
                             val handleLogout = {
                                 if (shareState.sharing) ScreenShareService.stop(this@MainActivity)
+                                accountSync.bind(null)
                                 prefsStore.clearSession()
                                 session = null
+                            }
+                            LaunchedEffect(expiredSession, current.token) {
+                                if (expiredSession == current.token) {
+                                    handleLogout()
+                                    Toast.makeText(this@MainActivity, msgText(R.string.account_sync_session_expired), Toast.LENGTH_LONG).show()
+                                }
+                            }
+                            if (preferenceView.error.isNotEmpty()) {
+                                LaunchedEffect(preferenceView.error) {
+                                    Toast.makeText(this@MainActivity, preferenceView.error, Toast.LENGTH_LONG).show()
+                                }
                             }
                             AnimatedContent(
                                 targetState = activeTab,
@@ -195,11 +272,11 @@ class MainActivity : ComponentActivity() {
                                         health = health,
                                         themeMode = themeMode,
                                         onThemeModeChange = { next ->
-                                            themeMode = next
-                                            prefsStore.setThemeMode(next)
+                                            accountSync.patch(JSONObject().put("theme", next))
                                         },
                                         initialPrefs = prefsStore.loadStreamPrefs(),
-                                        onSavePrefs = { prefsStore.saveStreamPrefs(it) },
+                                        clipboardAvailable = preferenceView.fields.optString("desktop_clipboard_mode") != "off",
+                                        onSavePrefs = prefsStore::saveStreamPrefs,
                                         shareState = shareState,
                                         shareCodec = shareCodec,
                                         onShareCodecChange = { next ->
@@ -224,12 +301,15 @@ class MainActivity : ComponentActivity() {
                                         api = api,
                                         health = health,
                                         deviceUpdateTick = deviceUpdateTick,
+                                        devicePreferences = preferenceView.devices,
+                                        onToggleFavorite = { id, next -> accountSync.patch(JSONObject().put("favorite", next), id) },
                                         shareState = shareState,
                                         onStartScreenShare = {
                                             requestScreenShare(current, localDeviceId, shareCodec, shareAudio)
                                         },
                                         onStopScreenShare = { ScreenShareService.stop(this@MainActivity) },
                                         onConnect = { dev, viewOnly ->
+                                            accountSync.patch(JSONObject().put("last_connected_at", System.currentTimeMillis()), dev.id)
                                             startActivity(
                                                 Intent(this@MainActivity, StreamActivity::class.java).apply {
                                                     putExtra(StreamActivity.EXTRA_SERVER_URL, current.serverUrl)

@@ -57,7 +57,7 @@ export function AboutSection() {
         <ExternalLink aria-hidden="true" className={`ml-auto size-3 shrink-0 ${mutedClass}`} />
       </button>
       <details className="group/history">
-        <DisclosureRow className="text-sm font-medium">
+        <DisclosureRow className="mx-0 text-sm font-medium">
           {tr("releaseHistory")}
         </DisclosureRow>
         <div className="mt-2 max-h-80 space-y-1 overflow-y-auto rounded-md border border-light-border p-2 dark:border-dark-border">

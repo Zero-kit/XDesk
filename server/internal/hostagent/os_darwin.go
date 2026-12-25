@@ -271,14 +271,14 @@ func muteOutput() (restoreMute, error) {
 	if err != nil {
 		return nil, err
 	}
-	return muteCommand(state, "true", "false", func(on bool) error {
+	return muteCommand(state, "true", "false", recordedMute(privacyUndo{Kind: "mac-audio"}, func(on bool) error {
 		flag := "false"
 		if on {
 			flag = "true"
 		}
 		_, err := audioCommand("osascript", "-e", "set volume output muted "+flag)
 		return err
-	})
+	}))
 }
 
 func InjectMouseRelative(dx, dy int) {

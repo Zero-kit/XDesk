@@ -68,7 +68,7 @@ fun LoginScreen(
     var health by remember { mutableStateOf<HealthInfo?>(null) }
     var checkingHealth by remember { mutableStateOf(false) }
 
-    var isRegister by remember { mutableStateOf(false) }
+    var isRegister by remember(serverUrl) { mutableStateOf(false) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }

@@ -161,6 +161,7 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
             #[derive(Clone, Deserialize, serde::Serialize)]
             struct ViewerPreferences {
                 id: String,
+                scope: Option<String>,
                 stream: serde_json::Map<String, serde_json::Value>,
             }
             let status = match serde_json::from_slice::<ViewerPreferences>(&body) {

@@ -6,7 +6,8 @@ import { displayLabel, streamOptions } from "../lib/displayWindows";
 import { useStreamDisplays } from "../hooks/useStreamDisplays";
 import { VideoWatch } from "../lib/videoWatch";
 import { StreamRetry } from "../lib/streamRetry";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { accountPreferenceFields, accountSyncActive, accountSyncLoaded, subscribeAccountSync, updateAccountSync } from "../lib/accountSync.ts";
 import { Device, SignalingSocket } from "../lib/api";
 import { ClientMode, primaryShortcut } from "../lib/platform";
 import { dispatchControlMessage } from "../lib/streamControl";
@@ -30,21 +31,29 @@ import { useStreamClipboard } from "../hooks/useStreamClipboard";
 import { streamHintKey } from "./OnboardingPage";
 
 function FirstStreamHint() {
+  const cloudSeen = useSyncExternalStore(subscribeAccountSync, () => accountSyncActive()
+    ? !accountSyncLoaded() || accountPreferenceFields().stream_hint_seen === true
+    : false, () => false);
   const [visible, setVisible] = useState(() => {
+    if (accountSyncActive()) return true;
     try { return !localStorage.getItem(streamHintKey); }
     catch { return false; }
   });
   const dismiss = useCallback(() => {
     setVisible(false);
+    if (accountSyncActive()) {
+      updateAccountSync({ stream_hint_seen: true });
+      return;
+    }
     try { localStorage.setItem(streamHintKey, "1"); }
     catch { /* Ignore storage policies in private windows. */ }
   }, []);
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || cloudSeen) return;
     const timer = window.setTimeout(dismiss, 8000);
     return () => window.clearTimeout(timer);
-  }, [visible, dismiss]);
-  if (!visible) return null;
+  }, [visible, cloudSeen, dismiss]);
+  if (!visible || cloudSeen) return null;
   return <aside className="absolute bottom-12 left-1/2 z-30 flex max-w-[calc(100%-2rem)] [translate:-50%_0] cursor-default items-center gap-3 rounded-full border border-hud-border bg-hud-surface/90 px-4 py-2 text-xs text-hud-text animate-toast-enter shadow-lg backdrop-blur-sm"
     onClick={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()}
     onMouseUp={e => e.stopPropagation()} onMouseMove={e => e.stopPropagation()}
@@ -85,7 +94,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     if (viewOnlyRef.current) {
       const { type } = JSON.parse(json);
       if (!["stream.prefs", "stream.visibility", "keyframe.req", "capture.restart", "relay.ping", "audio.prefs", "file.cancel", "mic.stop",
-        "abr.telemetry", "display.select", "display.list"].includes(type)) return false;
+        "abr.telemetry", "display.select", "display.list", "stream.promote"].includes(type)) return false;
     }
     return sendControl(json);
   }, [sendControl]);
@@ -469,6 +478,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   } = useTouchInput({
     activeDisplayId,
     connState,
+    viewOnly,
     stageRef,
     remoteCursorLocked,
     getNormalizedVideoPoint,
@@ -602,12 +612,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
       onWheel={handleWheel}
       onTouchStart={(e) => {
         unlockAutoplayAudio();
-        if (viewOnly) return;
         handleTouchStart(e);
       }}
-      onTouchMove={viewOnly ? undefined : handleTouchMove}
-      onTouchEnd={viewOnly ? undefined : handleTouchEnd}
-      onTouchCancel={viewOnly ? undefined : handleTouchCancel}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchCancel}
       onDragOver={(e) => {
         if (viewOnly || connState !== "connected") return;
         if (e.dataTransfer?.types?.includes("Files")) {

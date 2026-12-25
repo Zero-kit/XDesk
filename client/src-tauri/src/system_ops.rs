@@ -143,7 +143,9 @@ pub fn probe_windows_encoders(app: &tauri::AppHandle) -> Option<Vec<&'static str
 
 pub fn open_external_url_os(url: &str) -> Result<bool, String> {
     let clean = url.trim();
-    if !clean.starts_with("https://") && !clean.starts_with("http://") {
+    if clean.chars().any(char::is_control)
+        || (!clean.starts_with("https://") && !clean.starts_with("http://"))
+    {
         return Err("unsupported URL scheme".to_string());
     }
     #[cfg(target_os = "macos")]
@@ -156,13 +158,41 @@ pub fn open_external_url_os(url: &str) -> Result<bool, String> {
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", clean])
-            .creation_flags(0x08000000)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        return Ok(true);
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+        use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+        let url: Vec<u16> = clean.encode_utf16().chain(std::iter::once(0)).collect();
+        // Shell extensions may require an STA. A fresh thread has no previous COM mode.
+        return std::thread::Builder::new()
+            .name("xdesk-open-url".into())
+            .spawn(move || {
+                let result = unsafe {
+                    CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
+                        .ok()
+                        .map_err(|e| e.to_string())?;
+                    let result = ShellExecuteW(
+                        HWND::default(),
+                        w!("open"),
+                        PCWSTR(url.as_ptr()),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    );
+                    CoUninitialize();
+                    result
+                };
+                let status = result.0 as isize;
+                if status > 32 {
+                    Ok(true)
+                } else {
+                    Err(format!("Could not open URL (ShellExecuteW: {status})"))
+                }
+            })
+            .map_err(|error| error.to_string())?
+            .join()
+            .map_err(|_| "URL opener thread stopped unexpectedly".to_owned())?;
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
@@ -207,8 +237,7 @@ pub fn open_log_dir_os() -> Result<String, String> {
 pub fn read_recent_log_file(filename: &str, max_lines: Option<usize>) -> String {
     let limit = max_lines.unwrap_or(60).clamp(1, 200);
     let state_dir = HostProcessManager::state_dir();
-    #[allow(unused_mut)]
-    let mut log_path = state_dir.join(filename);
+    let log_path = state_dir.join(filename);
     #[cfg(target_os = "windows")]
     if filename == "host.log" && HostProcessManager::query_windows_service_status().running {
         if let Ok(program_data) = std::env::var("ProgramData") {
@@ -223,17 +252,10 @@ pub fn read_recent_log_file(filename: &str, max_lines: Option<usize>) -> String 
                         service_log.display()
                     );
                 }
-                Err(_) => {}
-            }
-            let legacy = std::path::PathBuf::from(&program_data).join("XDesk").join("service.log");
-            if legacy.exists() {
-                log_path = legacy;
+                Err(_) => return String::new(),
             }
         }
-        let legacy_user = state_dir.join("service.log");
-        if legacy_user.exists() {
-            log_path = legacy_user;
-        }
+        return String::new();
     }
     let Ok(content) = std::fs::read_to_string(&log_path) else {
         return String::new();

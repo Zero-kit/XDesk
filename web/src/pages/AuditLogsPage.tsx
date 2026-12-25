@@ -55,6 +55,8 @@ function auditDetail(log: AuditLog) {
         permission_revoked: "forwardRevoked",
         remote_control_disabled: "forwardDisabled",
         policy_changed: "forwardAuditPolicyChanged",
+        port_forward_local_options_changed: "forwardLocalOptionsChanged",
+        port_forward_template_changed: "forwardTemplateChanged",
         target_port_denied: "forwardDenied",
         target_address_denied: "forwardDenied",
         disconnected: "forwardOffline",
@@ -72,6 +74,42 @@ const ACTION_META: Record<
   string,
   { label: string; category: Exclude<AuditFilter, "all">; badgeCls: string; icon: JSX.Element }
 > = {
+  "port_forward.template_create": {
+    get label() { return tr("forwardTemplateCreate"); },
+    category: "device",
+    badgeCls: "bg-light-surface-subtle border-light-border text-light-muted-text dark:bg-dark-surface-subtle dark:border-dark-border dark:text-dark-muted-text",
+    icon: <Pencil className="size-3.5" />,
+  },
+  "port_forward.template_update": {
+    get label() { return tr("forwardTemplateUpdate"); },
+    category: "device",
+    badgeCls: "bg-light-surface-subtle border-light-border text-light-muted-text dark:bg-dark-surface-subtle dark:border-dark-border dark:text-dark-muted-text",
+    icon: <Pencil className="size-3.5" />,
+  },
+  "port_forward.template_delete": {
+    get label() { return tr("forwardTemplateDelete"); },
+    category: "device",
+    badgeCls: "bg-light-surface-subtle border-light-border text-light-muted-text dark:bg-dark-surface-subtle dark:border-dark-border dark:text-dark-muted-text",
+    icon: <Pencil className="size-3.5" />,
+  },
+  "touch_layout.create": {
+    get label() { return tr("touchLayoutCreate"); },
+    category: "device",
+    badgeCls: "bg-light-surface-subtle border-light-border text-light-muted-text dark:bg-dark-surface-subtle dark:border-dark-border dark:text-dark-muted-text",
+    icon: <Pencil className="size-3.5" />,
+  },
+  "touch_layout.update": {
+    get label() { return tr("touchLayoutUpdate"); },
+    category: "device",
+    badgeCls: "bg-light-surface-subtle border-light-border text-light-muted-text dark:bg-dark-surface-subtle dark:border-dark-border dark:text-dark-muted-text",
+    icon: <Pencil className="size-3.5" />,
+  },
+  "touch_layout.delete": {
+    get label() { return tr("touchLayoutDelete"); },
+    category: "device",
+    badgeCls: "bg-light-surface-subtle border-light-border text-light-muted-text dark:bg-dark-surface-subtle dark:border-dark-border dark:text-dark-muted-text",
+    icon: <Pencil className="size-3.5" />,
+  },
   "port_forward.enable": {
     get label() { return tr("forwardAuditEnable"); },
     category: "session",

@@ -31,6 +31,8 @@ data class AppUpdateInfo(
     val latestBuildCode: Int? = null,
     val apkDigest: String = "",
     val notes: String = "",
+    val important: Boolean = false,
+    val importantReason: String = "",
 ) {
     val updateVersionLabel: String
         get() = if (currentVersion == latestVersion && latestBuildCode != null) {
@@ -245,6 +247,8 @@ class AppUpdater(context: Context) {
                     latestBuildCode = newerBuild,
                     apkDigest = apkDigest,
                     notes = rel.optString("notes").take(800),
+                    important = rel.optBoolean("important"),
+                    importantReason = rel.optString("important_reason").take(300),
                 )
             }
         }.recoverCatching { error ->
@@ -293,6 +297,14 @@ class AppUpdater(context: Context) {
         throw IOException(msgText(R.string.download_failed))
     }
 
+    private fun pruneUpdateCache(dir: File) {
+        val cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(7)
+        dir.listFiles()?.filter { it.isFile && it.lastModified() in 1 until cutoff &&
+            ((it.name.startsWith("XDesk-android-") && it.extension == "apk") ||
+                (it.name.startsWith("xdesk-update-") && it.extension == "part"))
+        }?.forEach { it.delete() }
+    }
+
     suspend fun downloadApk(
         context: Context,
         downloadUrl: String,
@@ -307,6 +319,7 @@ class AppUpdater(context: Context) {
                 ?: throw IllegalStateException(msgText(R.string.update_checksum_mismatch))
 
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+            pruneUpdateCache(dir)
             val target = File(dir, "XDesk-android-${normalizeVersion(version)}-$expectedHex.apk")
             if (target.matchesApkSha256(expectedHex)) {
                 val size = target.length()

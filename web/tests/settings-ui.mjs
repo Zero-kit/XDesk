@@ -20,6 +20,7 @@ const fixture = await build({
     import { CommandPalette } from "./src/components/CommandPalette";
     import { LoginPage } from "./src/pages/LoginPage";
     import { DeviceCard } from "./src/components/devices/DeviceCard";
+    import { UpdatePolicyContext } from "./src/hooks/useUpdatePolicies";
     import { DEFAULT_HOST_CONFIG } from "./src/lib/prefs";
     import { setLanguage } from "./src/i18n";
     setLanguage("en-US");
@@ -53,10 +54,13 @@ const fixture = await build({
     }
     function Channels() {
       const [tab, setTab] = useState("account");
+      const [channel, select] = useState("stable");
       window.setChannelTab = setTab;
-      return <AppShell mode="desktop" activeTab={tab} onTabChange={setTab} theme="system" devices={[]}>
+      const local = { device_id: "local", effective_update_channel: "stable", update_channel_locked: false };
+      return <UpdatePolicyContext.Provider value={{ local, channel, select, snapshot: { account_update_channel: "stable", local_device_id: "local", devices: [local] } }}>
+        <AppShell mode="desktop" activeTab={tab} onTabChange={setTab} theme="system" devices={[]}>
         {tab === "account" && <AccountPage user={{ id: "1", username: "Tester" }} onLogout={() => {}} />}
-      </AppShell>;
+      </AppShell></UpdatePolicyContext.Provider>;
     }
     createRoot(document.querySelector("#root")).render(location.search ? <Channels /> : <Fixture />);
   ` },
@@ -123,6 +127,7 @@ try {
     await address.waitFor({ state: "detached" });
     assert.equal(await page.evaluate(() => localStorage.getItem("xdesk_custom_server_url")), "https://save.invalid");
     assert.equal((await page.locator("button[type=submit]").boundingBox()).height, 40);
+    await page.getByRole("tab", { name: "Application launcher" }).click();
     const controls = page.getByLabel("Item type").locator("..").locator("input,select,button");
     const heights = await controls.evaluateAll(els => els.map(e => e.offsetHeight));
     assert.deepEqual(heights, Array(6).fill(hasTouch ? 40 : 36));
@@ -151,7 +156,7 @@ try {
     await warning.waitFor({state:"detached"});
     await page.goto("http://localhost/?channels");
     await page.addScriptTag({ content: fixture.outputFiles[0].text });
-    const channels = page.getByRole("tablist", { name: "Update channel" });
+    const channels = page.getByRole("tablist", { name: "This device’s channel" });
     const stable = channels.getByRole("tab", { name: "Stable" });
     const preview = channels.getByRole("tab", { name: "Preview" });
     await stable.waitFor();
@@ -161,7 +166,7 @@ try {
     await page.waitForFunction(() => window.releaseChecks.at(-1) === true);
     assert.equal(await preview.getAttribute("aria-selected"), "true");
     assert.equal(await page.evaluate(() => localStorage.getItem("xdesk_update_channel")), "preview");
-    assert.equal(await page.locator("aside").getByRole("combobox", { name: "Update channel" }).count(), 0);
+    assert.equal(await page.locator("aside").getByRole("combobox", { name: "This device’s channel" }).count(), 0);
 
     await page.setViewportSize({ width: 1024, height: 760 });
     await page.evaluate(() => window.setChannelTab("devices"));

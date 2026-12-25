@@ -140,25 +140,55 @@ type resolver interface {
 	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
 }
 
-func resolve(ctx context.Context, r resolver, host string) ([]netip.Addr, error) {
-	if addr, err := netip.ParseAddr(host); err == nil {
-		return []netip.Addr{addr}, nil
+// CanonicalTargetHost validates an endpoint without contacting DNS. Empty input
+// denotes the host's loopback, and the canonical template keeps that shorthand.
+func CanonicalTargetHost(host string) (string, error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return "", nil
 	}
-	name := strings.TrimSuffix(host, ".")
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if addr.Zone() != "" {
+			return "", ErrResolve
+		}
+		addr = addr.Unmap()
+		if addr == netip.AddrFrom4([4]byte{127, 0, 0, 1}) {
+			return "", nil
+		}
+		return addr.String(), nil
+	}
+	name := strings.ToLower(strings.TrimSuffix(host, "."))
 	if len(name) == 0 || len(name) > 253 {
-		return nil, ErrResolve
+		return "", ErrResolve
 	}
 	for _, label := range strings.Split(name, ".") {
 		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return nil, ErrResolve
+			return "", ErrResolve
 		}
 		for _, c := range label {
 			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
-				return nil, ErrResolve
+				return "", ErrResolve
 			}
 		}
 	}
-	addrs, err := r.LookupNetIP(ctx, "ip", host)
+	if strings.HasSuffix(host, ".") {
+		name += "."
+	}
+	return name, nil
+}
+
+func resolve(ctx context.Context, r resolver, host string) ([]netip.Addr, error) {
+	name, err := CanonicalTargetHost(host)
+	if err != nil {
+		return nil, err
+	}
+	if name == "" {
+		name = "127.0.0.1"
+	}
+	if addr, err := netip.ParseAddr(name); err == nil {
+		return []netip.Addr{addr}, nil
+	}
+	addrs, err := r.LookupNetIP(ctx, "ip", name)
 	if err != nil || len(addrs) == 0 {
 		return nil, ErrResolve
 	}

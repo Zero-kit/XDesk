@@ -32,7 +32,7 @@ func TestControlMessage(t *testing.T) {
 		if err := json.Unmarshal(b, &result); err != nil {
 			t.Fatal(err)
 		}
-		if result[field] != "已发送启动请求 · 测试 {0} $1" || result[field+"_code"] != "app_requested" {
+		if result[field] != nil || result[field+"_code"] != "app_requested" {
 			t.Fatal(result)
 		}
 		if Text("app_requested", []string{"测试 {0} $1"}, "", true) != "Launch requested · 测试 {0} $1" {
@@ -52,7 +52,7 @@ func TestFileLimitMessages(t *testing.T) {
 			t.Fatal(err)
 		}
 		args, _ := packet["error_args"].([]string)
-		if !strings.Contains(packet["error"].(string), limit+" MB") || !strings.Contains(Text(code, args, "", true), limit+" MB") {
+		if packet["error"] != nil || packet["error_code"] != code || !strings.Contains(Text(code, args, "", true), limit+" MB") {
 			t.Fatalf("missing transfer limit: %v", packet)
 		}
 	}

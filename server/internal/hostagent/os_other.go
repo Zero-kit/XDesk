@@ -252,14 +252,14 @@ func muteOutput() (restoreMute, error) {
 	if err != nil {
 		return nil, err
 	}
-	return muteCommand(state, "Mute: yes", "Mute: no", func(on bool) error {
+	return muteCommand(state, "Mute: yes", "Mute: no", recordedMute(privacyUndo{Kind: "pulse-audio", Target: sink}, func(on bool) error {
 		flag := "0"
 		if on {
 			flag = "1"
 		}
 		_, err := audioCommand("pactl", "set-sink-mute", sink, flag)
 		return err
-	})
+	}))
 }
 
 func CurrentCursorShape() string { return "default" }

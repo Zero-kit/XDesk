@@ -245,6 +245,12 @@ func (s *Session) SetViewOnly(on bool) {
 	}
 }
 
+func (s *Session) SetHidden(hidden bool) {
+	if vs := s.active(); vs != nil {
+		vs.SetHidden(hidden)
+	}
+}
+
 func (s *Session) SendMouseAbs(nx, ny float64) {
 	if vs := s.active(); vs != nil {
 		vs.SendMouseAbs(nx, ny)

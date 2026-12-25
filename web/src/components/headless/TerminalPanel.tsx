@@ -72,6 +72,30 @@ export default function TerminalPanel({
     });
     const size = term.onResize(({ cols, rows }) => send("pty.resize", { cols, rows }));
     let live = true;
+    term.attachCustomKeyEventHandler((event) => {
+      if (/Mac|iPhone|iPad/.test(navigator.platform) || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) {
+        return true;
+      }
+      const key = event.key.toLowerCase();
+      const clipboard = navigator.clipboard;
+      if (key === "c" && clipboard?.writeText) {
+        event.preventDefault();
+        if (event.type === "keydown" && term.hasSelection()) {
+          void clipboard.writeText(term.getSelection()).catch(() => {});
+        }
+        return false;
+      }
+      if (key === "v" && clipboard?.readText) {
+        event.preventDefault();
+        if (event.type === "keydown" && !event.repeat) {
+          void clipboard.readText().then((text) => {
+            if (live && !term.options.disableStdin) term.paste(text);
+          }).catch(() => {});
+        }
+        return false;
+      }
+      return true;
+    });
     const unsubscribe = onPacketSubscribe((pkt) => {
       if (!live || pkt.id !== id) return;
       if (pkt.type === "pty.opened") {
@@ -81,6 +105,8 @@ export default function TerminalPanel({
           term.focus();
         };
         setShell(String(pkt.shell || ""));
+        resize();
+        send("pty.resize", { cols: term.cols, rows: term.rows });
         if (element.clientWidth) term.focus();
       } else if (pkt.type === "pty.output" && typeof pkt.data === "string") {
         term.write(Uint8Array.from(atob(pkt.data), (c) => c.charCodeAt(0)));
@@ -94,6 +120,7 @@ export default function TerminalPanel({
     if (!send("pty.open", { cols: term.cols, rows: term.rows })) setExited(() => tr("terminalConnectionFailed"));
     return () => {
       if (live) send("pty.close");
+      live = false;
       unsubscribe();
       input.dispose();
       size.dispose();

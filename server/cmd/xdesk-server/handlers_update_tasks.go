@@ -57,6 +57,29 @@ func loadReleaseCatalog(ctx context.Context, channel string) (releaseCatalog, er
 	return catalog, err
 }
 
+func matchesDesktopAssetArch(name, arch, defaultArch string) bool {
+	if arch == "" {
+		return true
+	}
+	for _, token := range strings.FieldsFunc(strings.ReplaceAll(strings.ToLower(name), "x86_64", "amd64"), func(r rune) bool {
+		return r == '-' || r == '_' || r == '.'
+	}) {
+		switch token {
+		case "x64", "amd64":
+			return arch == "amd64"
+		case "aarch64", "arm64":
+			return arch == "arm64"
+		case "x86", "i386", "i686":
+			return arch == "386"
+		case "arm", "armhf", "riscv64":
+			return arch == token || (token == "armhf" && arch == "arm")
+		case "universal":
+			return arch == "amd64" || arch == "arm64"
+		}
+	}
+	return arch == defaultArch
+}
+
 func resolveUpdateTarget(catalog releaseCatalog, channel, platform, installer string) (store.UpdateTask, bool) {
 	target := store.UpdateTask{Channel: channel}
 	if catalog.Schema != 1 {
@@ -71,11 +94,13 @@ func resolveUpdateTarget(catalog releaseCatalog, channel, platform, installer st
 	}
 	target.Version = strings.TrimPrefix(release.Tag, "v")
 	var suffixes []string
-	platform, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(platform)), " ")
+	platform, arch, _ := strings.Cut(strings.ToLower(strings.TrimSpace(platform)), " ")
+	defaultArch := "amd64"
 	switch platform {
 	case "windows":
 		suffixes = []string{"-setup.exe", ".msi"}
 	case "darwin", "macos":
+		defaultArch = "arm64"
 		suffixes = []string{".dmg"}
 	case "linux":
 		switch installer {
@@ -83,11 +108,15 @@ func resolveUpdateTarget(catalog releaseCatalog, channel, platform, installer st
 			suffixes = []string{strings.ToLower(installer)}
 		}
 	case "android":
+		defaultArch, arch = "", "" // The released Android APK includes both supported ABIs.
 		suffixes = []string{".apk"}
 		target.BuildCode = release.BuildCode
 		if target.BuildCode <= 0 {
 			return target, false
 		}
+	}
+	if arch == "" {
+		arch = defaultArch
 	}
 	for _, suffix := range suffixes {
 		for _, asset := range release.Assets {
@@ -95,6 +124,7 @@ func resolveUpdateTarget(catalog releaseCatalog, channel, platform, installer st
 			decoded, err := hex.DecodeString(digest)
 			fullURL := "https://github.com/Zero-kit/XDesk/releases/download/" + release.Tag + "/" + url.PathEscape(asset.Name)
 			if asset.State != "uploaded" || !strings.HasSuffix(strings.ToLower(asset.Name), suffix) ||
+				!matchesDesktopAssetArch(asset.Name, arch, defaultArch) ||
 				strings.ContainsAny(asset.Name, "/\\") || asset.URL != fullURL || !hasSHA || err != nil || len(decoded) != 32 {
 				continue
 			}

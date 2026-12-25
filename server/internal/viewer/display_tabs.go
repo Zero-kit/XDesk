@@ -69,6 +69,7 @@ type displayOperation struct {
 }
 
 func (s *Session) requestDisplayOperation(kind string, id uint32, mode DisplayMode, refresh func()) bool {
+	s = s.routed()
 	op := &displayOperation{id: strconv.FormatUint(s.nextDisplayOperation.Add(1), 10), kind: kind, refresh: refresh}
 	if !s.displayOperation.CompareAndSwap(nil, op) {
 		return false
@@ -112,7 +113,7 @@ func (s *Session) displayBusy() string {
 	if s == nil {
 		return ""
 	}
-	op := s.displayOperation.Load()
+	op := s.routed().displayOperation.Load()
 	if op == nil {
 		return ""
 	}

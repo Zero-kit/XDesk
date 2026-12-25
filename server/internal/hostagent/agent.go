@@ -65,9 +65,12 @@ type Agent struct {
 	peersMu       sync.Mutex
 	peers         map[string]*peerSlot
 	hadPeer       bool
+	outputMu      sync.Mutex
 	mute          localMute
 	privacyActive atomic.Bool
 	previewBusy   atomic.Bool
+	previewMu     sync.Mutex
+	previewCancel context.CancelFunc
 }
 
 func NewAgent(cfg Config) *Agent {
@@ -115,9 +118,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		SetGamepadRumbleHandler(nil)
 		SetGamepadNoticeHandler(nil)
 	}()
-	if a.cfg.PrivacyScreen {
-		defer a.restoreOutput()
-	}
+	privacyOwner.Store(a)
+	defer func() {
+		privacyOwner.CompareAndSwap(a, nil)
+		a.restoreOutput()
+	}()
 	stopDisplays := a.watchDisplays(ctx)
 	defer stopDisplays()
 	if strings.TrimSpace(a.cfg.Token) != "" {
@@ -227,7 +232,7 @@ func (a *Agent) registerDevice(ctx context.Context) error {
 	body, _ := json.Marshal(map[string]any{
 		"id":           a.cfg.DeviceID,
 		"name":         a.cfg.DeviceName,
-		"os":           runtime.GOOS,
+		"os":           runtime.GOOS + " " + runtime.GOARCH,
 		"gpu":          displayGPU(),
 		"resolution":   screenResolution(),
 		"refresh_rate": hz,

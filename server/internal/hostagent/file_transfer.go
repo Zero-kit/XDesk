@@ -182,7 +182,7 @@ func (fr *fileReceiver) start(id, name, targetDir string, size int64, chunks int
 		return fmt.Errorf("file_invalid_size")
 	}
 	if offset < 0 || offset >= size {
-		offset = 0
+		return fmt.Errorf("file_resume_unavailable")
 	}
 	dir, err := resolveTargetDir(targetDir)
 	if err != nil {
@@ -199,26 +199,27 @@ func (fr *fileReceiver) start(id, name, targetDir string, size int64, chunks int
 	}
 
 	var f *os.File
-	if offset > 0 && len(sha) >= 12 {
-		if st, serr := os.Stat(tmp); serr == nil && !st.IsDir() && st.Size() >= offset {
-			f, err = os.OpenFile(tmp, os.O_CREATE|os.O_RDWR, 0o644)
-			if err == nil {
-				if terr := f.Truncate(offset); terr != nil {
-					_ = f.Close()
-					f = nil
-					offset = 0
-				} else if _, skerr := f.Seek(offset, io.SeekStart); skerr != nil {
-					_ = f.Close()
-					f = nil
-					offset = 0
-				}
-			}
-		} else {
-			offset = 0
+	if offset > 0 {
+		if len(sha) < 12 {
+			return fmt.Errorf("file_resume_unavailable")
 		}
-	}
-	if f == nil {
-		offset = 0
+		f, err = os.OpenFile(tmp, os.O_RDWR, 0)
+		if err != nil {
+			return fmt.Errorf("file_resume_unavailable")
+		}
+		partial, statErr := f.Stat()
+		if statErr != nil || !partial.Mode().IsRegular() || partial.Size() < offset {
+			_ = f.Close()
+			return fmt.Errorf("file_resume_unavailable")
+		}
+		if _, err = f.Seek(offset, io.SeekStart); err == nil {
+			err = f.Truncate(offset)
+		}
+		if err != nil {
+			_ = f.Close()
+			return fmt.Errorf("file_resume_unavailable")
+		}
+	} else {
 		f, err = os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 		if err != nil {
 			return err

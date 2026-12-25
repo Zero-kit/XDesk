@@ -88,11 +88,7 @@ func (s *Server) handlePatchAdminSettings(w http.ResponseWriter, r *http.Request
 			writeErr(w, http.StatusInternalServerError, "db_error")
 			return
 		}
-		if s.relay != nil {
-			if effHost := s.effectivePublicHost(); effHost != "" {
-				s.relay.UpdateHost(effHost)
-			}
-		}
+		s.refreshRelayHost()
 	}
 	if req.TURNPublicPort != nil {
 		portStr := strings.TrimSpace(*req.TURNPublicPort)

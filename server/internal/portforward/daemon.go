@@ -6,19 +6,20 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 )
 
 type command struct {
-	RequestID uint64 `json:"request_id"`
-	Action    string `json:"action"`
-	ID        string `json:"id"`
-	Rule      Rule   `json:"rule"`
-	Enable    bool   `json:"enable"`
-	Reason    string `json:"reason"`
+	RequestID uint64               `json:"request_id"`
+	Action    string               `json:"action"`
+	ID        string               `json:"id"`
+	Rule      Rule                 `json:"rule"`
+	Enable    bool                 `json:"enable"`
+	Reason    string               `json:"reason"`
+	Revision  *int64               `json:"revision"`
+	Rules     []Rule               `json:"rules"`
+	Options   *localForwardOptions `json:"options"`
 }
 
 type response struct {
@@ -33,29 +34,15 @@ func RunController(ctx context.Context, server, token, path string, in io.Reader
 	if path == "" || token == "" {
 		return errors.New("missing controller session")
 	}
-	var rules []Rule
-	data, err := os.ReadFile(path)
-	if err == nil {
-		if err := json.Unmarshal(data, &rules); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	controller := NewController(nil, NewDialer(server, token), func([]Rule) error { return ErrInvalidRule })
+	local, err := openLocalTemplates(path+".runtime", controller)
+	if err != nil {
 		return err
 	}
-	controller := NewController(rules, NewDialer(server, token), func(rules []Rule) error {
-		data, err := json.Marshal(rules)
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			return err
-		}
-		return writeFile(path, data)
-	})
-	return serveController(ctx, controller, in, out)
+	return serveController(ctx, controller, local, in, out)
 }
 
-func serveController(ctx context.Context, controller *Controller, in io.Reader, out io.Writer) error {
+func serveController(ctx context.Context, controller *Controller, local *localTemplates, in io.Reader, out io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	defer func() {
@@ -64,6 +51,7 @@ func serveController(ctx context.Context, controller *Controller, in io.Reader, 
 		workers.Wait()
 	}()
 	input := bufio.NewScanner(in)
+	input.Buffer(make([]byte, 4096), 512<<10)
 	writer := json.NewEncoder(out)
 	var output sync.Mutex
 	write := func(id uint64, reply response) error {
@@ -79,6 +67,15 @@ func serveController(ctx context.Context, controller *Controller, in io.Reader, 
 				return err
 			}
 			continue
+		}
+		if local != nil {
+			reply, handled := localCommand(local, cmd)
+			if handled {
+				if err := write(cmd.RequestID, reply); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		if cmd.Action == "save" {
 			if err := controller.Save(cmd.Rule); err != nil {
@@ -122,6 +119,42 @@ func serveController(ctx context.Context, controller *Controller, in io.Reader, 
 	return input.Err()
 }
 
+func localCommand(local *localTemplates, cmd command) (response, bool) {
+	var reply response
+	var err error
+	switch cmd.Action {
+	case "status":
+		reply.Value = local.status()
+	case "reconcile":
+		if cmd.Revision == nil || cmd.Rules == nil {
+			err = ErrInvalidRule
+		} else {
+			err = local.apply(*cmd.Revision, cmd.Rules)
+		}
+	case "configure_runtime":
+		if cmd.Options == nil {
+			err = ErrInvalidRule
+		} else if cmd.Revision == nil || *cmd.Revision != local.revision {
+			err = ErrTemplateChanged
+		} else {
+			err = local.configure(cmd.ID, *cmd.Options)
+		}
+	case "enable":
+		if cmd.Revision != nil && *cmd.Revision == local.revision && local.revision >= 0 {
+			return response{}, false
+		}
+		err = ErrTemplateChanged
+	case "save", "delete":
+		err = ErrInvalidRule
+	default:
+		return response{}, false
+	}
+	if err != nil {
+		reply.Error = err.Error()
+	}
+	return reply, true
+}
+
 func runCommand(controller *Controller, cmd command) response {
 	var reply response
 	var err error
@@ -131,6 +164,12 @@ func runCommand(controller *Controller, cmd command) response {
 	case "random":
 		reply.Value, err = cmd.Rule.randomPort()
 	case "save": // Already persisted in request order.
+	case "reconcile":
+		if cmd.Revision == nil || cmd.Rules == nil {
+			err = ErrInvalidRule
+		} else {
+			err = controller.ReconcileTemplates(*cmd.Revision, cmd.Rules)
+		}
 	case "disable":
 		err = controller.Disable(cmd.ID)
 	case "delete":

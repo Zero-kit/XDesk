@@ -129,7 +129,7 @@ func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, us
 		ua = r.UserAgent()
 	}
 	now := time.Now().Unix()
-	_ = s.store.CreateSession(store.Session{
+	if err := s.store.CreateSession(store.Session{
 		ID:         sessID,
 		UserID:     user.ID,
 		TokenHash:  auth.HashToken(token),
@@ -137,7 +137,10 @@ func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, us
 		UserAgent:  ua,
 		CreatedAt:  now,
 		LastSeenAt: now,
-	})
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "db_error")
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":      token,
@@ -168,6 +171,10 @@ func (s *Server) handleWSTicket(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.FromContext(r.Context())
+	if !s.authLimiter.allow("password:"+claims.UserID, 10, time.Minute) {
+		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
+		return
+	}
 	var req struct {
 		CurrentPassword string `json:"current_password"`
 		NewPassword     string `json:"new_password"`

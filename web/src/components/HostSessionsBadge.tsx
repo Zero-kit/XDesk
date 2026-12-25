@@ -80,8 +80,8 @@ export function HostSessionsBadge() {
           gesture.current = undefined;
         }}
       >
-        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-online" />
-        <span className="truncate" role={error ? "alert" : undefined}>{error || tr("hostSessionControlling")}</span>
+        <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${error ? "bg-hud-danger" : "bg-online"}`} />
+        <span className={`truncate ${error ? "text-error-text dark:text-hud-danger" : ""}`} role={error ? "alert" : undefined}>{error || tr("hostSessionControlling")}</span>
         {sessions.length > 1 && <span className="shrink-0 tabular-nums">· {sessions.length}</span>}
       </button>
       <button type="button" aria-label={tr("hostSessionDismiss")} disabled={busy}

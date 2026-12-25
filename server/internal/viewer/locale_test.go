@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -12,12 +13,22 @@ func TestHostStatusLanguage(t *testing.T) {
 	for _, tc := range []struct{ lang, code, want string }{
 		{"en-US", "capture_stopped", "Video capture stopped."},
 		{"zh-CN", "capture_stopped", "视频采集已停止"},
-		{"en-US", "unknown", "legacy"},
-		{"zh-CN", "", "legacy"},
+		{"en-US", "unknown", "unknown"},
+		{"zh-CN", "", "raw diagnostic"},
 	} {
 		SetLanguage(tc.lang)
 		status = ""
-		s.handleControlText([]byte(`{"type":"host.status","status":"error","error":"legacy","error_code":"` + tc.code + `"}`))
+		packet := map[string]string{"type": "host.status", "status": "error"}
+		if tc.code != "" {
+			packet["error_code"] = tc.code
+		} else {
+			packet["error"] = tc.want
+		}
+		raw, err := json.Marshal(packet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.handleControlText(raw)
 		if !strings.Contains(status, tc.want) {
 			t.Errorf("%s %s: %q", tc.lang, tc.code, status)
 		}

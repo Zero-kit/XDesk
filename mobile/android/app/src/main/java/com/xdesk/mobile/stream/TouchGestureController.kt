@@ -93,11 +93,19 @@ class TouchGestureController(
 
     fun cancelGesture() {
         cleanup()
-        cursorDragging = false
+        releaseDrag()
         tapDragArmed = false
         lastTapAt = 0L
         pinchStartDist = 0f
         mode = Mode.NONE
+    }
+
+    private fun releaseDrag() {
+        if (mode != Mode.DRAG) return
+        val (nx, ny) = if (cursorDragging) cursorNx to cursorNy else screenToVideoNorm(lastX, lastY)
+        onMouseButton(0, false, nx, ny)
+        if (cursorDragging) onCursorUpdate(cursorNx, cursorNy, false, true)
+        cursorDragging = false
     }
 
     fun onTouch(ev: MotionEvent): Boolean {
@@ -128,13 +136,9 @@ class TouchGestureController(
 
             MotionEvent.ACTION_POINTER_DOWN -> {
                 mainHandler.removeCallbacks(longPressRunnable)
+                releaseDrag()
                 maxFingers = maxOf(maxFingers, ev.pointerCount)
                 if (ev.pointerCount >= 3) {
-                    if (mode == Mode.DRAG) {
-                        onMouseButton(0, false, cursorNx, cursorNy)
-                        cursorDragging = false
-                        onCursorUpdate(cursorNx, cursorNy, false, false)
-                    }
                     mode = Mode.THREE_FINGER
                 } else if (ev.pointerCount == 2) {
                     val mx = (ev.getX(0) + ev.getX(1)) / 2f
@@ -265,10 +269,7 @@ class TouchGestureController(
                     onThreeFingerTap()
                     onHaptic(10L)
                 } else if (mode == Mode.DRAG) {
-                    val (nx, ny) = if (getTouchMode() == "trackpad") cursorNx to cursorNy else screenToVideoNorm(lastX, lastY)
-                    onMouseButton(0, false, nx, ny)
-                    cursorDragging = false
-                    if (getTouchMode() == "trackpad") onCursorUpdate(cursorNx, cursorNy, false, true)
+                    releaseDrag()
                 } else if (!viewOnly && mode == Mode.PENDING && ev.actionMasked == MotionEvent.ACTION_UP) {
                     val btn = if (maxFingers >= 2) 2 else 0
                     if (isRemoteLocked()) {

@@ -269,11 +269,12 @@ func (s *wsRelaySession) closeBoth() {
 // WSRelay pairs same-account host and controller WebSocket connections on /ws/relay
 // and forwards binary/text frames over a single TCP port.
 type WSRelay struct {
-	ValidateForward func(userID, authSessionID, sessionID, role string) bool
-	authMgr         *auth.Manager
-	upgrader        websocket.Upgrader
-	mu              sync.Mutex
-	sessions        map[string]*wsRelaySession
+	ValidateForward  func(userID, authSessionID, sessionID, role string) bool
+	AuthorizeDesktop func(userID, authSessionID, sessionID, role string) <-chan struct{}
+	authMgr          *auth.Manager
+	upgrader         websocket.Upgrader
+	mu               sync.Mutex
+	sessions         map[string]*wsRelaySession
 }
 
 // NewWSRelay creates a single-port WebSocket media/control relay handler.
@@ -347,15 +348,57 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	if strings.HasPrefix(sessionID, "hl_pf_") &&
+	forward := strings.HasPrefix(sessionID, "hl_pf_")
+	if forward &&
 		(r.ValidateForward == nil || !r.ValidateForward(claims.UserID, claims.SessionID, sessionID, role)) {
 		http.Error(w, `{"error":"invalid_forward_session"}`, http.StatusForbidden)
 		return
+	}
+	var desktopDone <-chan struct{}
+	if !forward {
+		if r.AuthorizeDesktop != nil {
+			desktopDone = r.AuthorizeDesktop(claims.UserID, claims.SessionID, sessionID, role)
+		}
+		if r.AuthorizeDesktop == nil || (role == "host" && desktopDone == nil) {
+			http.Error(w, `{"error":"invalid_relay_session"}`, http.StatusForbidden)
+			return
+		}
 	}
 
 	conn, err := r.upgrader.Upgrade(w, req, nil)
 	if err != nil {
 		return
+	}
+	defer conn.Close()
+	expiry := time.AfterFunc(time.Until(time.Unix(claims.ExpiresAt, 0)), func() { _ = conn.Close() })
+	defer expiry.Stop()
+	if !forward {
+		// Existing controllers open this WebSocket before requesting relay over signaling.
+		// Leave that connection isolated until signaling authorizes it for this login.
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		ticker := time.NewTicker(40 * time.Millisecond)
+		defer ticker.Stop()
+		for desktopDone == nil {
+			select {
+			case <-req.Context().Done():
+				return
+			case <-timer.C:
+				_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "relay authorization required"), time.Now().Add(time.Second))
+				return
+			case <-ticker.C:
+				desktopDone = r.AuthorizeDesktop(claims.UserID, claims.SessionID, sessionID, role)
+			}
+		}
+		finished := make(chan struct{})
+		defer close(finished)
+		go func() {
+			select {
+			case <-desktopDone:
+				_ = conn.Close()
+			case <-finished:
+			}
+		}()
 	}
 	if role == "host" {
 		conn.SetReadLimit(wsRelayMaxMessage)

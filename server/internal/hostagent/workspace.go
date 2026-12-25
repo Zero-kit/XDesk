@@ -115,6 +115,54 @@ type extensionManager struct {
 	manual map[uint32]*peerSession
 }
 
+func (m *extensionManager) transferDisplays(from, to *peerSession) bool {
+	changed := false
+	for id, owner := range m.manual {
+		if owner == from {
+			m.manual[id] = to
+			from.manualDisplays.Delete(id)
+			to.manualDisplays.Store(id, true)
+			changed = true
+		}
+	}
+	if m.users[from] {
+		delete(m.users, from)
+		m.users[to] = true
+	}
+	if m.owners[from] {
+		delete(m.owners, from)
+		m.owners[to] = true
+	}
+	return changed
+}
+
+func (a *Agent) moveHandoverDisplays(ps *peerSession, promote bool) bool {
+	m := &a.extension
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || ps.rootCtx.Err() != nil {
+		return false
+	}
+	if promote {
+		from := ps.handoverFrom
+		if from == nil {
+			return false
+		}
+		movedFromCandidate := false
+		if previous := from.handoverTo; previous != nil && previous != ps {
+			movedFromCandidate = m.transferDisplays(previous, ps)
+		}
+		from.handoverTo = ps
+		return m.transferDisplays(from, ps) || movedFromCandidate
+	}
+	from := ps.handoverTo
+	if from == nil {
+		return false
+	}
+	ps.handoverTo = nil
+	return m.transferDisplays(from, ps)
+}
+
 // Only explicit selections retain a wireless extension. Sessions temporarily
 // routed there during an unplug must move back when the physical display returns.
 func (m *extensionManager) retain(ps *peerSession, id uint32) {

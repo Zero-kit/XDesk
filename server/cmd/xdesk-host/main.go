@@ -27,6 +27,12 @@ func init() {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "-privacy-recovery-worker" {
+		if err := hostagent.RunPrivacyRecoveryWorker(os.Stdin, os.Stdout); err != nil {
+			log.Fatalf("[privacy] recovery worker: %v", err)
+		}
+		return
+	}
 	serverURL := flag.String("server", envOr("XDESK_SERVER_URL", product.DefaultServerURL), "XDesk server base URL")
 	token := flag.String("token", envOr("XDESK_TOKEN", ""), "Pre-authenticated JWT token (used by desktop sidecar)")
 	username := flag.String("username", envOr("XDESK_USERNAME", ""), "Account username")
@@ -47,7 +53,6 @@ func main() {
 	privacyScreen := flag.Bool("privacy-screen", false, "Mute local speakers while remote viewer is connected")
 	ppid := flag.Int("ppid", 0, "Parent PID to monitor; exit automatically if parent dies")
 	serviceInstall := flag.Bool("service-install", false, "Install and start Windows SYSTEM host service")
-	serviceRefreshForward := flag.Bool("service-refresh-port-forward", false, "Update the existing Windows host service with its port forwarding settings path")
 	serviceUninstall := flag.Bool("service-uninstall", false, "Stop and uninstall Windows SYSTEM host service")
 	serviceRun := flag.Bool("service-run", false, "Run as Windows Service Control Manager entrypoint")
 	serviceWorker := flag.Bool("service-worker", false, "Internal flag: run as SYSTEM session worker with UAC/Lock Screen desktop access")
@@ -86,20 +91,6 @@ func main() {
 		}
 		return
 	}
-	if *serviceRefreshForward {
-		exePath, err := os.Executable()
-		if err != nil {
-			log.Fatalf("[service] resolve executable failed: %v", err)
-		}
-		if *forwardSettings == "" {
-			log.Fatal("[service] missing port forwarding settings path")
-		}
-		if err := hostagent.RefreshWindowsServicePortForward(exePath, *deviceID, *forwardSettings); err != nil {
-			log.Fatalf("[service] refresh port forwarding settings failed: %v", err)
-		}
-		return
-	}
-
 	buildWorkerArgs := func() []string {
 		args := []string{"-server", *serverURL}
 		if *token != "" {
@@ -256,6 +247,7 @@ func main() {
 		return
 	}
 	defer release()
+	hostagent.EnablePrivacyRecovery()
 	hostagent.RunWithDisplayEvents(func() {
 		if err := agent.Run(ctx); err != nil && ctx.Err() == nil {
 			log.Fatalf("host agent exited with error: %v", err)

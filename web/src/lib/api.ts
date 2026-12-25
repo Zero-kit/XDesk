@@ -1,6 +1,7 @@
 import { locale } from "../i18n/index.ts";
 import { serverMessage } from "../i18n/errors.ts";
 import { getServerBaseUrl, getWsBaseUrl, invokeTauriStrict } from "./platform";
+import type { AccountSnapshot, PreferenceFields } from "./accountSync.ts";
 
 export interface User {
   id: string;
@@ -104,7 +105,6 @@ interface AuthResponse {
 }
 
 const TOKEN_KEY = "xdesk_auth_token";
-const LOCAL_DEV_ID_KEY = "xdesk_local_device_id";
 
 export function getStoredToken(): string {
   return localStorage.getItem(TOKEN_KEY) || "";
@@ -118,11 +118,13 @@ export function setStoredToken(token: string): void {
   }
 }
 
-export function getOrCreateLocalDeviceId(): string {
-  let id = localStorage.getItem(LOCAL_DEV_ID_KEY);
+export function getOrCreateLocalDeviceId(accountScope: string): string {
+  if (!accountScope) return "";
+  const key = "xdesk.web-device." + accountScope;
+  let id = localStorage.getItem(key);
   if (!id) {
     id = "dev_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-    localStorage.setItem(LOCAL_DEV_ID_KEY, id);
+    localStorage.setItem(key, id);
   }
   return id;
 }
@@ -137,8 +139,8 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = getStoredToken();
+async function request<T>(path: string, init: RequestInit = {}, session?: { server: string; token: string }): Promise<T> {
+  const token = session ? session.token : getStoredToken();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "Accept-Language": locale(),
@@ -147,7 +149,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
-  const resp = await fetch(getServerBaseUrl() + path, {
+  const resp = await fetch((session?.server ?? getServerBaseUrl()) + path, {
     ...init,
     headers,
   });
@@ -156,6 +158,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (
       resp.status === 401 &&
       token &&
+      token === getStoredToken() &&
+      (!session || session.server === getServerBaseUrl()) &&
       path !== "/api/auth/login" &&
       path !== "/api/auth/register"
     ) {
@@ -165,6 +169,22 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new ApiError(data.error || `HTTP ${resp.status}`, resp.status);
   }
   return data as T;
+}
+
+export function accountSyncAPI(server: string, token: string) {
+  const session = { server, token };
+  return {
+    fetch: () => request<AccountSnapshot>("/api/account/sync", {}, session),
+    patch: (fields: PreferenceFields, device?: string) => request<{ sync_rev: number }>(
+      device ? "/api/account/device-preferences/" + encodeURIComponent(device) : "/api/account/preferences",
+      { method: "PATCH", body: JSON.stringify(fields) }, session,
+    ),
+    forward: (method: "POST" | "PATCH" | "DELETE", fields: PreferenceFields, id?: string) =>
+      request<{ id: string; sync_rev: number }>(
+        "/api/account/port-forward-rules" + (id ? "/" + encodeURIComponent(id) : ""),
+        { method, body: method === "DELETE" ? undefined : JSON.stringify(fields) }, session,
+      ),
+  };
 }
 
 export async function fetchHealth(): Promise<HealthInfo> {
@@ -335,6 +355,8 @@ export const PROTOCOL_VERSION = 1;
 
 export interface SignalingEnvelope {
   type: string;
+  sync_rev?: number;
+  scope?: string;
   protocol_version?: number;
   candidate?: boolean;
   candidate_for?: string;
@@ -496,17 +518,8 @@ export interface LocalDeviceIdentity {
   credential: string;
 }
 
-export async function loadDesktopDeviceIdentity(): Promise<LocalDeviceIdentity> {
-  const legacyId = localStorage.getItem(LOCAL_DEV_ID_KEY) ?? "";
-  const legacyCredentialKey = `xdesk_update_device_credential:${legacyId}`;
-  const identity = await invokeTauriStrict<LocalDeviceIdentity>("local_device_identity", {
-    legacyId,
-    legacyCredential: legacyId ? localStorage.getItem(legacyCredentialKey) ?? "" : "",
-  });
-  // All desktop windows read the native identity, including after a profile reset.
-  localStorage.removeItem(LOCAL_DEV_ID_KEY);
-  localStorage.removeItem(legacyCredentialKey);
-  return identity;
+export async function loadDesktopDeviceIdentity(accountScope: string, replaceConflicting = false): Promise<LocalDeviceIdentity> {
+  return invokeTauriStrict<LocalDeviceIdentity>("local_device_identity", { accountScope, replaceConflicting });
 }
 
 export function bindUpdateDevice(identity: LocalDeviceIdentity): Promise<UpdatePolicies> {

@@ -353,26 +353,9 @@ impl HostProcessManager {
         };
         #[cfg(target_os = "windows")]
         {
-            let service = Self::query_windows_service_status();
-            if service.installed {
-                if let Some(bin) = Self::resolve_binary(resource_dir.clone()) {
-                    let out = Command::new(bin)
-                        .arg("-service-refresh-port-forward")
-                        .arg("-id")
-                        .arg(device_id)
-                        .arg("-port-forward-settings")
-                        .arg(crate::config::config_path())
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .output()
-                        .map_err(|err| err.to_string())?;
-                    if !out.status.success() {
-                        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
-                    }
-                }
-                if Self::query_windows_service_status().running {
-                    Self::stop_locked(&mut child)?;
-                    return Ok(true);
-                }
+            if Self::query_windows_service_status().running {
+                Self::stop_locked(&mut child)?;
+                return Ok(true);
             }
         }
         if unchanged {
@@ -497,13 +480,13 @@ impl HostProcessManager {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         if child.try_wait().map_err(|e| e.to_string())?.is_none() {
-            #[cfg(target_os = "windows")]
-            {
-                let mut tk = Command::new("taskkill");
-                tk.creation_flags(CREATE_NO_WINDOW);
-                let _ = tk.args(["/F", "/T", "/PID", &pid.to_string()]).status();
+            // The privacy recovery worker must survive an escalation so it
+            // can restore local output after the host's pipe closes.
+            if let Err(error) = child.kill() {
+                if child.try_wait().map_err(|e| e.to_string())?.is_none() {
+                    return Err(error.to_string());
+                }
             }
-            child.kill().map_err(|e| e.to_string())?;
             child.wait().map_err(|e| e.to_string())?;
         }
         *slot = None;

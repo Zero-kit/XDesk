@@ -67,12 +67,16 @@ func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
 	}
 	a.peersMu.Unlock()
 	if original != nil {
+		ps.handoverFrom = original
 		// Start the candidate with the same capture profile so it can join the
 		// existing native encoder pool on supported Windows configurations.
 		original.capLock.Lock()
 		ps.targetQuality = original.targetQuality
 		ps.targetFPS = original.targetFPS
 		ps.targetBitrateKbps = original.targetBitrateKbps
+		if ps.targetCodec == "" {
+			ps.targetCodec = original.targetCodec
+		}
 		ps.remoteCursor = original.remoteCursor
 		ps.chroma444 = original.chroma444
 		ps.activeDisplayID = original.activeDisplayID
@@ -117,6 +121,8 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 	}
 	// A replacement can arrive while capture is draining. Check again before
 	// changing machine-wide input, mute or lock state.
+	a.outputMu.Lock()
+	defer a.outputMu.Unlock()
 	a.peersMu.Lock()
 	desktopPeers := 0
 	for _, s := range a.peers {
@@ -130,11 +136,9 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 	}
 	a.peersMu.Unlock()
 	if shouldCleanup {
+		a.restoreOutputLocked()
 		ResetInputState()
 		ReleaseGamepads()
-		a.privacyActive.Store(false)
-		SetPrivacyBlackout(false)
-		a.restoreOutput()
 		if a.cfg.LockOnDisconnect {
 			LockWorkstation()
 		}

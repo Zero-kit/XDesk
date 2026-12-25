@@ -36,11 +36,12 @@ type Transport interface {
 type DialTransport func(ctx context.Context, rule Rule) (Transport, error)
 
 type Controller struct {
-	mu      sync.Mutex
-	rules   map[string]*ruleState
-	order   []string
-	dial    DialTransport
-	persist func([]Rule) error
+	mu          sync.Mutex
+	rules       map[string]*ruleState
+	order       []string
+	dial        DialTransport
+	persist     func([]Rule) error
+	templateRev int64
 }
 
 type ruleState struct {
@@ -73,10 +74,12 @@ var (
 	ErrBind                    = errors.New("port_forward_bind_failed")
 	ErrEnabling                = errors.New("port_forward_enabling")
 	ErrOffline                 = errors.New("port_forward_device_offline")
+	ErrLocalOptionsChanged     = errors.New("port_forward_local_options_changed")
+	ErrTemplateChanged         = errors.New("port_forward_template_changed")
 )
 
 func NewController(rules []Rule, dial DialTransport, persist func([]Rule) error) *Controller {
-	c := &Controller{rules: make(map[string]*ruleState, len(rules)), dial: dial, persist: persist}
+	c := &Controller{rules: make(map[string]*ruleState, len(rules)), dial: dial, persist: persist, templateRev: -1}
 	for _, rule := range rules {
 		if rule.valid() {
 			if c.rules[rule.ID] == nil {
@@ -180,6 +183,9 @@ func (c *Controller) Save(rule Rule) error {
 			audit()
 		}
 	}()
+	if c.templateRev >= 0 {
+		return ErrInvalidRule
+	}
 	state := c.rules[rule.ID]
 	if state != nil && state.rule.Device != rule.Device {
 		return ErrInvalidRule
@@ -227,6 +233,66 @@ func (c *Controller) Save(rule Rule) error {
 		run.listener = replace
 		go c.accept(state, run, replace)
 	}
+	return nil
+}
+
+// ReconcileTemplates applies a complete cloud snapshot after local listener
+// options have been overlaid. Adding rows never opens a socket, and a material
+// edit retires the old listener and its transport before accepting new input.
+func (c *Controller) ReconcileTemplates(revision int64, rules []Rule) error {
+	if revision < 0 || len(rules) > 200 {
+		return ErrInvalidRule
+	}
+	next := make(map[string]Rule, len(rules))
+	for _, rule := range rules {
+		if _, duplicate := next[rule.ID]; duplicate || !rule.valid() {
+			return ErrInvalidRule
+		}
+		next[rule.ID] = rule
+	}
+	c.mu.Lock()
+	if revision < c.templateRev {
+		c.mu.Unlock()
+		return nil
+	}
+	previousRevision := c.templateRev
+	c.templateRev = revision
+	var finishes []func()
+	for id, state := range c.rules {
+		if _, exists := next[id]; !exists {
+			finishes = append(finishes, c.detachLocked(state, "deleted"))
+			delete(c.rules, id)
+		}
+	}
+	c.order = c.order[:0]
+	for _, rule := range rules {
+		c.order = append(c.order, rule.ID)
+		state := c.rules[rule.ID]
+		if state == nil {
+			c.rules[rule.ID] = &ruleState{rule: rule}
+			continue
+		}
+		old := state.rule
+		old.Name = rule.Name
+		if old != rule && (state.run != nil || state.enabling != nil) {
+			reason := ErrTemplateChanged
+			if revision == previousRevision {
+				reason = ErrLocalOptionsChanged
+			}
+			finishes = append(finishes, c.detachLocked(state, reason.Error()))
+		}
+		state.rule = rule
+	}
+	c.mu.Unlock()
+	var pending sync.WaitGroup
+	for _, finish := range finishes {
+		pending.Add(1)
+		go func() {
+			defer pending.Done()
+			finish()
+		}()
+	}
+	pending.Wait()
 	return nil
 }
 
@@ -441,6 +507,10 @@ func (c *Controller) Disable(id string) error {
 
 func (c *Controller) Delete(id string) error {
 	c.mu.Lock()
+	if c.templateRev >= 0 {
+		c.mu.Unlock()
+		return ErrInvalidRule
+	}
 	state := c.rules[id]
 	if state == nil {
 		c.mu.Unlock()

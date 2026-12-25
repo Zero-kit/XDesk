@@ -1,35 +1,40 @@
 import type { ControllerPreferences, DeviceStreamPreferences } from "./prefs.ts";
+import { accountDeviceFields, accountSyncActive, updateAccountSync, type PreferenceFields } from "./accountSync.ts";
 
-const key = "xdesk.device-preferences";
 export const devicePreferencesEvent = "xdesk:device-preferences";
 
 type DevicePreference = { favorite?: boolean; connectedAt?: number; stream?: Partial<DeviceStreamPreferences> };
 type Preferences = Record<string, DevicePreference>;
 
-export function devicePreferences(): Preferences {
-  try {
-    const stored = JSON.parse(localStorage.getItem(key) ?? "{}");
-    return stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
-  } catch {
-    return {};
+export const deviceStreamFields = {
+  quality: "stream_quality", fpsCap: "stream_fps_cap", chroma: "stream_chroma", smartMouseMode: "stream_smart_mouse",
+} as const;
+
+export function devicePatch(update: DevicePreference): PreferenceFields {
+  const patch: PreferenceFields = {};
+  if (update.favorite !== undefined) patch.favorite = update.favorite;
+  if (update.connectedAt !== undefined) patch.last_connected_at = update.connectedAt;
+  for (const key of Object.keys(deviceStreamFields) as (keyof DeviceStreamPreferences)[]) {
+    const value = update.stream?.[key];
+    if (value !== undefined) patch[deviceStreamFields[key]] = value;
   }
+  return patch;
+}
+
+export function devicePreferences(): Preferences {
+  return Object.fromEntries(Object.entries(accountDeviceFields()).map(([id, row]) => {
+    const stream = Object.fromEntries(Object.entries(deviceStreamFields)
+      .map(([key, field]) => [key, row[field]])
+      .filter(([, value]) => value != null)) as Partial<DeviceStreamPreferences>;
+    return [id, { favorite: row.favorite === true, connectedAt: Number(row.last_connected_at ?? 0), stream }];
+  }));
 }
 
 export function updateDevicePreference(id: string, update: DevicePreference) {
-  if (!id) return devicePreferences();
-  const preferences = devicePreferences();
-  const previous = Object.hasOwn(preferences, id) ? preferences[id] : undefined;
-  const next = { ...preferences, [id]: { ...previous, ...update,
-    ...(update.stream ? { stream: { ...previous?.stream, ...update.stream } } : {}),
-  } };
-  try {
-    localStorage.setItem(key, JSON.stringify(next));
-    window.dispatchEvent(new Event(devicePreferencesEvent));
-  } catch {
-    // Keep the controls usable when storage is unavailable.
-  }
-  return next;
+  if (id && accountSyncActive()) updateAccountSync(devicePatch(update), id);
+  return devicePreferences();
 }
+
 export function preferencesForDevice(id: string, defaults: ControllerPreferences): ControllerPreferences {
   const saved = devicePreferences();
   const stream = Object.hasOwn(saved, id) ? saved[id]?.stream : undefined;

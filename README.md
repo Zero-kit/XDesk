@@ -321,7 +321,7 @@ python3 scripts/check-i18n.py
 ```bash
 (
   cd web || exit 1
-  for suite in file-manager-ui i18n-layout inline-edit-layout session-ui settings-ui stream-ui terminal-ui tooltip-ui; do
+  for suite in desktop-update-interval-ui device-card-ui file-manager-ui i18n-layout inline-edit-layout server-upgrade-ui session-ui settings-ui stream-ui stream-upgrade-ui terminal-ui tooltip-ui; do
     node --experimental-strip-types "tests/$suite.mjs" || exit 1
   done
 )

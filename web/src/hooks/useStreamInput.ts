@@ -374,7 +374,7 @@ export function useStreamInput({
       const navKb = (navigator as Navigator & { keyboard?: { unlock?: () => void } }).keyboard;
       navKb?.unlock?.();
     };
-  }, [connState, pointerLocked, autoClip, prefs.cmdCtrlSwap, prefs.keyboardLock, viewOnly, deviceOs, clipMode]);
+  }, [connState, autoClip, prefs.cmdCtrlSwap, prefs.keyboardLock, viewOnly, deviceOs, clipMode]);
 
   // Poll connected Gamepads at ~125Hz and forward compact 14-byte binary XUSB reports over input-rt
   useEffect(() => {

@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
+import {
+  accountPreferenceFields, accountSyncError, accountSyncRevision, openAccountSync,
+  refreshAccountSync, updateAccountSync,
+} from "../src/lib/accountSync.ts";
+import { loadControllerPrefs, saveControllerPrefs } from "../src/lib/prefs.ts";
+
+const values = new Map();
+globalThis.localStorage = {
+  getItem: key => values.get(key) ?? null,
+  setItem: (key, value) => values.set(key, value),
+};
+globalThis.window = Object.assign(new EventTarget(), { setTimeout, clearTimeout });
+const snapshot = (sync_rev, preferences = {}) => ({ sync_rev, preferences, device_preferences: [] });
+
+async function until(predicate) {
+  const end = Date.now() + 2500;
+  while (!predicate()) {
+    assert.ok(Date.now() < end, "account synchronization did not settle");
+    await wait(10);
+  }
+}
+
+test("a PATCH receipt does not skip a newer account snapshot", async () => {
+  let data = snapshot(10, { theme: "dark", quality: "balanced" });
+  const close = openAccountSync("https://desk.example/", "alice", {
+    fetch: async () => data,
+    patch: async () => {
+      data = snapshot(12, { theme: "light", quality: "original" });
+      return { sync_rev: 12 };
+    },
+  });
+  try {
+    await until(() => accountSyncRevision() === 10);
+    updateAccountSync({ theme: "light" });
+    assert.equal(accountPreferenceFields().theme, "light");
+    assert.equal(accountSyncRevision(), 10);
+    await until(() => accountSyncRevision() === 12);
+    assert.deepEqual(accountPreferenceFields(), { theme: "light", quality: "original" });
+  } finally { close(); }
+});
+
+test("failed edits roll back without erasing a remote field", async () => {
+  let data = snapshot(0, { theme: "dark", quality: "balanced" });
+  let fail;
+  const close = openAccountSync("https://desk.example", "bob", {
+    fetch: async () => data,
+    patch: () => new Promise((_, reject) => { fail = reject; }),
+  });
+  try {
+    await until(() => accountSyncRevision() === 0);
+    updateAccountSync({ theme: "light" });
+    data = snapshot(1, { theme: "dark", quality: "original" });
+    refreshAccountSync(1);
+    await until(() => accountSyncRevision() === 1 && fail);
+    assert.deepEqual(accountPreferenceFields(), { theme: "light", quality: "original" });
+    fail(new Error("offline"));
+    await until(() => accountSyncError() === "offline");
+    assert.deepEqual(accountPreferenceFields(), { theme: "dark", quality: "original" });
+  } finally { close(); }
+});
+
+test("saving an older settings view only writes the field the user changed", async () => {
+  let data = snapshot(1, { quality: "balanced", default_audio_on: true });
+  let sent;
+  const close = openAccountSync("https://desk.example", "stale-settings", {
+    fetch: async () => data,
+    patch: async fields => {
+      sent = fields;
+      data = snapshot(3, { ...data.preferences, ...fields });
+      return { sync_rev: 3 };
+    },
+  });
+  try {
+    await until(() => accountSyncRevision() === 1);
+    const shown = loadControllerPrefs();
+    data = snapshot(2, { quality: "original", default_audio_on: true });
+    refreshAccountSync(2);
+    await until(() => accountSyncRevision() === 2);
+    saveControllerPrefs(shown, { ...shown, defaultAudioOn: false });
+    await until(() => accountSyncRevision() === 3);
+    assert.deepEqual(sent, { default_audio_on: false });
+    assert.deepEqual(accountPreferenceFields(), { quality: "original", default_audio_on: false });
+  } finally { close(); }
+});
+
+test("a response from a former server or account cannot populate the current cache", async () => {
+  let resolveOld;
+  const closeOld = openAccountSync("https://one.example", "alice", {
+    fetch: () => new Promise(resolve => { resolveOld = resolve; }),
+    patch: async () => ({ sync_rev: 1 }),
+  });
+  await until(() => resolveOld);
+  closeOld();
+  const closeNew = openAccountSync("https://two.example", "alice", {
+    fetch: async () => snapshot(1, { theme: "light" }),
+    patch: async () => ({ sync_rev: 2 }),
+  });
+  try {
+    resolveOld(snapshot(30, { theme: "dark" }));
+    await until(() => accountSyncRevision() === 1);
+    assert.equal(accountPreferenceFields().theme, "light");
+  } finally { closeNew(); }
+});

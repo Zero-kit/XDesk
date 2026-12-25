@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.6.3-dev.6",
+    "changes": [
+      "登录同一账号后可同步串流偏好、设备星标、端口转发规则模板和移动端按键方案。端口转发的运行状态留在本机，云端模板变化时会保护正在运行的转发。",
+      "修复 Windows、macOS 和 Linux 被控端在连接断开或进程退出后可能残留的隐私黑屏与静音。隐私模式启用期间暂停设备预览采集。",
+      "改善 Android 屏幕共享的音频连续性、旋转和投屏启停，统一串流手势、游戏按键与审计文案。",
+      "修复桌面原生查看器请求 AV1 后黑屏、Windows 打开外链失败、本地文件操作阻塞及 Web 更新检查选中草稿版本的问题。",
+      "收紧仅观看会话、TURN 凭据、文件上传续传与远程终端的会话校验。Android 构建号为 36。"
+    ],
+    "summaryEn": "Synced account preferences across clients, improved desktop privacy recovery and Android screen sharing, and fixed native video fallback, file handling, and update checks."
+  },
+  {
     "version": "0.6.3-dev.5",
     "changes": [
       "修复控制中浮窗隐藏时重新展开的问题，并收紧展开面板布局。",

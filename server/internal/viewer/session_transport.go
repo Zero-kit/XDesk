@@ -326,7 +326,9 @@ func (s *Session) startWSRelay(a *attempt) {
 				s.sendCurrentPrefs()
 			}
 			codec := "H.264"
-			if data[1]&2 != 0 {
+			if data[1]&4 != 0 {
+				codec = "AV1"
+			} else if data[1]&2 != 0 {
 				codec = "H.265"
 			}
 			s.modeMu.Lock()

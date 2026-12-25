@@ -218,7 +218,6 @@ func randomSessionID() string {
 }
 
 func NewSession(cfg Config, cb Callbacks) *Session {
-	cfg.Quality = stream.CanonicalQuality(cfg.Quality)
 	cfg.ServerURL = strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
 	s := &Session{
 		cfg:   cfg,
@@ -660,10 +659,16 @@ func (s *Session) handleControlText(raw []byte) {
 		return
 	}
 	if pkt.ErrorCode != "" {
-		pkt.Error = messages.Text(pkt.ErrorCode, pkt.ErrorArgs, pkt.Error, english.Load())
+		pkt.Error = messages.Text(pkt.ErrorCode, pkt.ErrorArgs, pkt.ErrorCode, english.Load())
 	}
 	if pkt.MessageCode != "" {
-		pkt.Message = messages.Text(pkt.MessageCode, pkt.MessageArgs, pkt.Message, english.Load())
+		pkt.Message = messages.Text(pkt.MessageCode, pkt.MessageArgs, pkt.MessageCode, english.Load())
+	}
+	if pkt.Type == "system.power.ack" {
+		if pkt.Error != "" {
+			s.notifyTransientStatus(Localized("电源操作失败: ", "Power action failed: ")+pkt.Error, 4*time.Second)
+		}
+		return
 	}
 	if pkt.Type == "display.operation_done" {
 		if op := s.displayOperation.Load(); op != nil && op.id == pkt.ID {

@@ -22,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Computer
@@ -101,6 +102,8 @@ internal fun ZincDeviceCard(
     api: XDeskApi,
     device: DeviceItem,
     isSelf: Boolean,
+    favorite: Boolean = false,
+    onToggleFavorite: () -> Unit = {},
     serverVersion: String,
     onlineCount: Int,
     shareState: ScreenShareState,
@@ -304,6 +307,8 @@ internal fun ZincDeviceCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
+                            if (favorite) Icon(Icons.Default.Star, contentDescription = msgText(R.string.starred_device),
+                                tint = colors.text, modifier = Modifier.size(13.dp))
                             if (isSelf) {
                                 MiniTag(msgText(R.string.this_device), colors.surfaceSubtle, colors.border, colors.muted)
                             }
@@ -382,6 +387,11 @@ internal fun ZincDeviceCard(
                             onDismissRequest = { menuExpanded = false },
                         ) {
                             DeviceMenuHeading(msgText(R.string.device))
+                            if (!isSelf) DropdownMenuItem(
+                                text = { Text(msgText(if (favorite) R.string.unstar_device else R.string.star_device), color = colors.text, fontSize = 13.sp) },
+                                leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, tint = if (favorite) colors.text else colors.muted, modifier = Modifier.size(16.dp)) },
+                                onClick = { menuExpanded = false; onToggleFavorite() },
+                            )
                             DropdownMenuItem(
                                 text = { Text(msgText(R.string.rename), color = colors.text, fontSize = 13.sp) },
                                 leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },

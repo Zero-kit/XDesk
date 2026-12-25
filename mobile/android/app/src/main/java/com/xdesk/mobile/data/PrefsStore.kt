@@ -2,16 +2,22 @@ package com.xdesk.mobile.data
 
 import android.content.Context
 import com.xdesk.mobile.BuildConfig
+import com.xdesk.mobile.XDeskApplication
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.UUID
 
 class PrefsStore(context: Context) {
+    private val app = context.applicationContext as XDeskApplication
+    private val sync = app.accountPreferences
     private val sp = context.getSharedPreferences("xdesk_prefs", Context.MODE_PRIVATE)
 
-    fun getOrCreateDeviceId(): String {
-        val existing = sp.getString("mobile_device_id", "") ?: ""
-        if (existing.isNotBlank()) return existing
+    fun getOrCreateDeviceId(session: AuthSession, replaceConflicting: Boolean = false): String {
+        val key = JSONArray().put("mobile_device_id").put(session.serverUrl.trimEnd('/')).put(session.userId).toString()
+        val existing = sp.getString(key, "").orEmpty()
+        if (!replaceConflicting && existing.isNotBlank()) return existing
         val created = "and_" + UUID.randomUUID().toString().replace("-", "").take(12)
-        sp.edit().putString("mobile_device_id", created).apply()
+        sp.edit().putString(key, created).apply()
         return created
     }
 
@@ -21,7 +27,7 @@ class PrefsStore(context: Context) {
         val user = sp.getString("username", "") ?: ""
         val isAdmin = sp.getBoolean("is_admin", false)
         if (url.isBlank() || token.isBlank()) return null
-        return AuthSession(serverUrl = url, token = token, username = user, isAdmin = isAdmin)
+        return AuthSession(serverUrl = url, token = token, username = user, isAdmin = isAdmin, userId = sp.getString("user_id", "").orEmpty())
     }
 
     fun saveSession(session: AuthSession) {
@@ -29,6 +35,7 @@ class PrefsStore(context: Context) {
             .putString("server_url", session.serverUrl.trimEnd('/'))
             .putString("token", session.token)
             .putString("username", session.username)
+            .putString("user_id", session.userId)
             .putBoolean("is_admin", session.isAdmin)
             .apply()
     }
@@ -37,6 +44,7 @@ class PrefsStore(context: Context) {
         sp.edit()
             .remove("token")
             .remove("username")
+            .remove("user_id")
             .remove("is_admin")
             .apply()
     }
@@ -71,34 +79,36 @@ class PrefsStore(context: Context) {
     fun loadStreamPrefs(deviceId: String = ""): StreamPrefs {
         val defaults = loadGlobalStreamPrefs()
         if (deviceId.isEmpty()) return defaults
-        val key = "stream_device.$deviceId."
-        return defaults.copy(
-            quality = canonicalStreamQuality(sp.getString(key + "quality", defaults.quality)),
-            fpsCap = sp.getInt(key + "fps", defaults.fpsCap),
-            chroma444 = sp.getBoolean(key + "chroma", defaults.chroma444),
-            touchMode = sp.getString(key + "touch", defaults.touchMode) ?: defaults.touchMode,
-        )
+        if (sync.isBound()) {
+            val lowFps = sync.localPreferenceKey("low_fps", deviceId)?.let { sp.getBoolean(it, false) } == true
+            val row = sync.view.value.devices[deviceId] ?: return if (lowFps) defaults.copy(fpsCap = 30) else defaults
+            return defaults.copy(
+                quality = if (row.isNull("stream_quality")) defaults.quality else canonicalStreamQuality(row.optString("stream_quality")),
+                fpsCap = if (lowFps) 30 else row.optInt("stream_fps_cap", defaults.fpsCap),
+                chroma444 = if (row.isNull("stream_chroma")) defaults.chroma444 else row.optString("stream_chroma") == "444",
+                touchMode = row.optString("stream_touch_mode").takeIf { it == "direct" || it == "trackpad" } ?: defaults.touchMode,
+            )
+        }
+        return defaults
     }
 
     fun saveDeviceStreamPrefs(deviceId: String, previous: StreamPrefs, next: StreamPrefs) {
-        val key = "stream_device.$deviceId."
-        sp.edit().apply {
-            if (previous.quality != next.quality) putString(key + "quality", canonicalStreamQuality(next.quality))
-            if (previous.fpsCap != next.fpsCap) putInt(key + "fps", next.fpsCap)
-            if (previous.chroma444 != next.chroma444) putBoolean(key + "chroma", next.chroma444)
-            if (previous.touchMode != next.touchMode) putString(key + "touch", next.touchMode)
-        }.apply()
+        if (sync.isBound()) {
+            if (previous.fpsCap != next.fpsCap) {
+                sync.localPreferenceKey("low_fps", deviceId)?.let { sp.edit().putBoolean(it, next.fpsCap == 30).apply() }
+            }
+            sync.patch(JSONObject().apply {
+                if (previous.quality != next.quality) put("stream_quality", next.quality)
+                if (previous.fpsCap != next.fpsCap && next.fpsCap != 30) put("stream_fps_cap", next.fpsCap)
+                if (previous.chroma444 != next.chroma444) put("stream_chroma", if (next.chroma444) "444" else "420")
+                if (previous.touchMode != next.touchMode) put("stream_touch_mode", next.touchMode)
+            }, deviceId)
+        }
     }
 
-    private fun loadGlobalStreamPrefs(): StreamPrefs = StreamPrefs(
-        quality = canonicalStreamQuality(sp.getString("quality", "balanced")),
-        fpsCap = sp.getInt("fps_cap", 60),
+    private fun loadLocalStreamPrefs(): StreamPrefs = StreamPrefs(
         codec = sp.getString("codec", "auto") ?: "auto",
         transportMode = sp.getString("transport_mode", "auto") ?: "auto",
-        touchMode = sp.getString("touch_mode", "trackpad") ?: "trackpad",
-        chroma444 = sp.getBoolean("chroma_444", false),
-        audioEnabled = sp.getBoolean("audio_enabled", true),
-        abrEnabled = sp.getBoolean("abr_enabled", true),
         clipboardEnabled = sp.getBoolean("clipboard_enabled", true),
         landscape = sp.getBoolean("landscape", true),
         fabOnRight = sp.getBoolean("fab_on_right", false),
@@ -107,20 +117,47 @@ class PrefsStore(context: Context) {
         mouseYRatio = ratio("mouse_y_ratio", 0.3f),
     )
 
+    private fun loadGlobalStreamPrefs(): StreamPrefs {
+        val local = loadLocalStreamPrefs()
+        if (!sync.isBound()) return local
+        val fields = sync.view.value.fields
+        val lowFps = sync.localPreferenceKey("low_fps")?.let { sp.getBoolean(it, false) } == true
+        return local.copy(
+            quality = canonicalStreamQuality(fields.optString("quality", "balanced")),
+            fpsCap = if (lowFps) 30 else fields.optInt("fps_cap", 60),
+            touchMode = fields.optString("touch_mode").takeIf { it == "direct" || it == "trackpad" } ?: "trackpad",
+            chroma444 = fields.optString("chroma", "420") == "444",
+            audioEnabled = fields.optBoolean("default_audio_on", true),
+            abrEnabled = fields.optBoolean("abr_enabled", true),
+            clipboardEnabled = local.clipboardEnabled && fields.optString("desktop_clipboard_mode", "") != "off",
+        )
+    }
+
     private fun ratio(key: String, fallback: Float): Float =
         sp.getFloat(key, fallback).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: fallback
 
-    fun saveStreamPrefs(prefs: StreamPrefs) {
-        sp.edit()
-            .putString("quality", canonicalStreamQuality(prefs.quality))
-            .putInt("fps_cap", prefs.fpsCap)
-            .putString("codec", prefs.codec)
+    fun saveStreamPrefs(before: StreamPrefs, prefs: StreamPrefs) {
+        val edit = sp.edit()
+        if (sync.isBound()) {
+            if (before.fpsCap != prefs.fpsCap) {
+                sync.localPreferenceKey("low_fps")?.let { edit.putBoolean(it, prefs.fpsCap == 30) }
+            }
+            sync.patch(JSONObject().apply {
+                if (before.quality != prefs.quality) put("quality", prefs.quality)
+                if (before.fpsCap != prefs.fpsCap && prefs.fpsCap != 30) put("fps_cap", prefs.fpsCap)
+                if (before.touchMode != prefs.touchMode) put("touch_mode", prefs.touchMode)
+                if (before.chroma444 != prefs.chroma444) put("chroma", if (prefs.chroma444) "444" else "420")
+                if (before.audioEnabled != prefs.audioEnabled) put("default_audio_on", prefs.audioEnabled)
+                if (before.abrEnabled != prefs.abrEnabled) put("abr_enabled", prefs.abrEnabled)
+            })
+            if (sync.view.value.fields.optString("desktop_clipboard_mode", "") != "off") {
+                edit.putBoolean("clipboard_enabled", prefs.clipboardEnabled)
+            }
+        } else {
+            edit.putBoolean("clipboard_enabled", prefs.clipboardEnabled)
+        }
+        edit.putString("codec", prefs.codec)
             .putString("transport_mode", prefs.transportMode)
-            .putString("touch_mode", prefs.touchMode)
-            .putBoolean("chroma_444", prefs.chroma444)
-            .putBoolean("audio_enabled", prefs.audioEnabled)
-            .putBoolean("abr_enabled", prefs.abrEnabled)
-            .putBoolean("clipboard_enabled", prefs.clipboardEnabled)
             .putBoolean("landscape", prefs.landscape)
             .putBoolean("fab_on_right", prefs.fabOnRight)
             .putFloat("fab_y_ratio", prefs.fabYRatio)

@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.R
+import com.xdesk.mobile.XDeskApplication
 import com.xdesk.mobile.data.HealthInfo
 import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.msgText
@@ -27,6 +28,7 @@ import com.xdesk.mobile.ui.components.ZincButton
 import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincDialog
 import com.xdesk.mobile.ui.theme.XDeskColors
+import org.json.JSONObject
 
 internal fun guidePreferences(context: Context) =
     context.getSharedPreferences("usage_guide", Context.MODE_PRIVATE)
@@ -132,6 +134,9 @@ internal fun UsageGuideDialog(serverUrl: String, health: HealthInfo?, onClose: (
         }
         ZincButton(variant = ZincButtonVariant.Outline, onClick = {
             guidePreferences(context).edit().remove("stream_hint_seen").apply()
+            (context.applicationContext as XDeskApplication).accountPreferences.patch(
+                JSONObject().put("stream_hint_seen", false),
+            )
             gestures = true
         }) { Text(msgText(R.string.guide_reset_hint)) }
     }

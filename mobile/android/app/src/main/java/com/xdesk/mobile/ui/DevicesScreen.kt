@@ -59,6 +59,8 @@ fun DevicesScreen(
     api: XDeskApi,
     health: HealthInfo?,
     deviceUpdateTick: Int = 0,
+    devicePreferences: Map<String, org.json.JSONObject> = emptyMap(),
+    onToggleFavorite: (String, Boolean) -> Unit = { _, _ -> },
     shareState: ScreenShareState,
     onStartScreenShare: () -> Unit,
     onStopScreenShare: () -> Unit,
@@ -121,7 +123,7 @@ fun DevicesScreen(
         devices.mapNotNull { it.groupName.trim().ifEmpty { null } }.distinct().sorted()
     }
 
-    val filteredDevices = remember(devices, activeGroup, searchQuery, localDeviceId) {
+    val filteredDevices = remember(devices, activeGroup, searchQuery, localDeviceId, devicePreferences) {
         val q = searchQuery.trim().lowercase()
         devices
             .filter { d ->
@@ -135,6 +137,8 @@ fun DevicesScreen(
             .sortedWith(
                 compareByDescending<DeviceItem> { it.online && it.allowRemoteControl }
                     .thenByDescending { it.id == localDeviceId }
+                    .thenByDescending { devicePreferences[it.id]?.optBoolean("favorite") == true }
+                    .thenByDescending { devicePreferences[it.id]?.optLong("last_connected_at") ?: 0L }
                     .thenByDescending { it.isOnline }
                     .thenBy { it.name.lowercase() }
             )
@@ -447,6 +451,8 @@ fun DevicesScreen(
                                     api = api,
                                     device = dev,
                                     isSelf = dev.id == localDeviceId,
+                                    favorite = devicePreferences[dev.id]?.optBoolean("favorite") == true,
+                                    onToggleFavorite = { onToggleFavorite(dev.id, devicePreferences[dev.id]?.optBoolean("favorite") != true) },
                                     serverVersion = health?.version.orEmpty(),
                                     onlineCount = onlineHostCount,
                                     shareState = shareState,

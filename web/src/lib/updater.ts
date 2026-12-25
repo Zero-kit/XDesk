@@ -40,6 +40,7 @@ interface GitHubReleaseAsset {
 interface GitHubReleaseResponse {
   manifest?: string;
   tag_name?: string;
+  draft?: boolean;
   html_url?: string;
   release_url?: string;
   published_at?: string;
@@ -47,6 +48,7 @@ interface GitHubReleaseResponse {
   important?: boolean;
   important_reason?: string;
   installer_suffix?: string;
+  arch?: string;
   assets?: GitHubReleaseAsset[];
 }
 
@@ -57,8 +59,22 @@ function normalizeVersion(v: string): string {
 function pickPlatformAsset(
   assets: GitHubReleaseAsset[],
   suffix?: string,
+  architecture?: string,
 ): GitHubReleaseAsset | undefined {
   const os = localPlatform();
+  const defaultArch = os === "macos" ? "arm64" : "amd64";
+  const arch = architecture === "x86_64" ? "amd64" : architecture === "aarch64" ? "arm64" : architecture || defaultArch;
+  assets = assets.filter(asset => {
+    const tokens = asset.name.toLowerCase().replaceAll("x86_64", "amd64").split(/[-_.]/);
+    if (tokens.includes("universal")) return arch === "amd64" || arch === "arm64";
+    if (tokens.some(token => ["amd64", "x64"].includes(token))) return arch === "amd64";
+    if (tokens.some(token => ["arm64", "aarch64"].includes(token))) return arch === "arm64";
+    if (tokens.some(token => ["x86", "i386", "i686"].includes(token))) return arch === "386" || arch === "x86";
+    if (tokens.some(token => ["arm", "armhf", "riscv64"].includes(token))) {
+      return tokens.includes(arch) || (arch === "arm" && tokens.includes("armhf"));
+    }
+    return arch === defaultArch;
+  });
   if (os === "windows") {
     return (
       assets.find((a) => /-setup\.exe$/i.test(a.name)) ||
@@ -138,7 +154,7 @@ export async function checkForUpdates(currentVersionOverride?: string, channelOv
         }
         const manifest = await res.json() as UpdateManifest;
         const latest = manifest.schema === 1 && Array.isArray(manifest.releases)
-          ? manifest.releases.filter(release => release.tag_name && (channel === "preview" || !release.tag_name.includes("-")))
+          ? manifest.releases.filter(release => !release.draft && release.tag_name && (channel === "preview" || !release.tag_name.includes("-")))
             .sort((a, b) => compareSemver(b.tag_name!, a.tag_name!))[0]
           : undefined;
         if (!latest) throw new Error(tr("checkFailed"));
@@ -164,7 +180,7 @@ export async function checkForUpdates(currentVersionOverride?: string, channelOv
   const assets = Array.isArray(rel.assets)
     ? rel.assets.filter((asset) => asset.state === undefined || asset.state === "uploaded")
     : [];
-  const matched = pickPlatformAsset(assets, rel.installer_suffix);
+  const matched = pickPlatformAsset(assets, rel.installer_suffix, rel.arch);
   const downloadUrl =
     matched?.download_url || matched?.browser_download_url || "";
   const publishedAt = matched?.updated_at || rel.published_at || "";

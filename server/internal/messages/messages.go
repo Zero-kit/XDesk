@@ -42,7 +42,7 @@ func Text(code string, args []string, fallback string, english bool) string {
 	return strings.NewReplacer("{0}", args[0], "{1}", args[1]).Replace(text)
 }
 
-// Marshal keeps the legacy readable field alongside its machine-readable code.
+// Marshal sends a code and arguments for catalog messages. Uncatalogued diagnostics keep their text.
 // Call only for status and error packets, never for file or terminal data.
 func Marshal(packet map[string]any) ([]byte, error) {
 	for _, field := range []string{"error", "message"} {
@@ -57,7 +57,7 @@ func Marshal(packet map[string]any) ([]byte, error) {
 			packet[field+"_args"] = args
 		}
 		packet[field+"_code"] = code
-		packet[field] = Text(code, args, code, false)
+		delete(packet, field)
 	}
 	return json.Marshal(packet)
 }

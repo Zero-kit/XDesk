@@ -1,6 +1,6 @@
 # XDesk P2P 与传输层演进设计文档
 
-> 状态：定稿（待实施）
+> 状态：已实现 WS 优先与后台直连升级、链路回退和会话授权。物理网络、硬件编码与各平台表现以真机回归为准。
 > 更新日期：2026-12-21
 > 适用范围：`server/internal/viewer`、`server/internal/hostagent`、`server/internal/qstream`、`server/internal/relay`、`web/src/hooks/useStreamConnection.ts`
 
@@ -21,7 +21,8 @@ XDesk 当前采用「QUIC 直连 → WebRTC（P2P/TURN）→ WS 单端口中转�
 | WS 退避探测 | `server/internal/viewer/session_abr.go` | `maybeProbeDirectUpgrade()` 已有 60/180/600s 退避逻辑，可升级为无中断后台探测 |
 | 硬件编码共享池 | `server/internal/hostagent/capture_pool.go` | 已有 `gpuPool` / `gpuGroup` / `gpuSubscriber` 跨会话共享输出基础 |
 | WS 心跳保活 | `server/internal/relay/ws_relay.go` | 已有心跳机制，可直接支撑空连接热备 |
-| TURN 临时凭证 | `server/internal/relay/turn.go` | RFC 8489 HMAC 凭证默认有效期 12 小时 |
+| TURN 临时凭证 | `server/internal/relay/turn.go` | 内置凭证绑定登录会话，有效期取 12 小时和登录凭据剩余寿命中的较短值。会话吊销后，已签发凭证的分配和续期请求会被拒绝 |
+| 桌面 WS Relay 授权 | `server/internal/signaling/desktop_relay.go`、`server/internal/relay/ws_relay.go` | 通过实时信令确认会话、目标设备和对应登录。关闭被控权限或结束信令会话时关闭中继 |
 
 ### 1.2 核心痛点
 

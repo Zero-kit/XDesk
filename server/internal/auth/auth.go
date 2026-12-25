@@ -118,6 +118,9 @@ func (m *Manager) ConsumeWSTicket(ticket string) (Claims, error) {
 	if !ok || time.Now().After(entry.expiresAt) {
 		return Claims{}, errors.New("invalid or expired ticket")
 	}
+	if time.Now().Unix() >= entry.claims.ExpiresAt {
+		return Claims{}, errors.New("token expired")
+	}
 	if _, err := m.store.GetSession(entry.claims.SessionID); err != nil {
 		return Claims{}, errors.New("session revoked")
 	}
@@ -176,7 +179,7 @@ func (m *Manager) verifyTokenWithSession(token string) (Claims, store.Session, e
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return c, sess, err
 	}
-	if time.Now().Unix() > c.ExpiresAt {
+	if time.Now().Unix() >= c.ExpiresAt {
 		return c, sess, errors.New("token expired")
 	}
 	sess, err = m.store.GetSession(c.SessionID)

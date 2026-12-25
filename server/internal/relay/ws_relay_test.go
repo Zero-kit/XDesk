@@ -37,6 +37,19 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 	_ = st.CreateSession(store.Session{ID: "ses_b", UserID: "usr_b", TokenHash: auth.HashToken(tokB), CreatedAt: now, LastSeenAt: now})
 
 	wsRelay := NewWSRelay(mgr)
+	roomA, roomB := make(chan struct{}), make(chan struct{})
+	wsRelay.AuthorizeDesktop = func(user, authSession, relaySession, role string) <-chan struct{} {
+		if relaySession != "rel_1" {
+			return nil
+		}
+		if user == "usr_a" && authSession == "ses_a" {
+			return roomA
+		}
+		if user == "usr_b" && authSession == "ses_b" && role == "controller" {
+			return roomB
+		}
+		return nil
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ws/relay", wsRelay.ServeWS)
 	ts := httptest.NewServer(mux)

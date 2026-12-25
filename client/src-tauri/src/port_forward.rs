@@ -186,6 +186,14 @@ impl ForwardProcess {
     }
 }
 
+fn forward_account(server: &str, user_id: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(server.trim().trim_end_matches('/').as_bytes());
+    digest.update([0]);
+    digest.update(user_id.as_bytes());
+    format!("{:x}", digest.finalize())
+}
+
 fn require_main(window: &WebviewWindow) -> Result<(), String> {
     if window.label() == "main" {
         Ok(())
@@ -205,11 +213,7 @@ pub(crate) async fn start_port_forward(
     require_main(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let server = server.trim().trim_end_matches('/');
-        let mut digest = Sha256::new();
-        digest.update(server.as_bytes());
-        digest.update([0]);
-        digest.update(user_id.as_bytes());
-        let account = format!("{:x}", digest.finalize());
+        let account = forward_account(server, &user_id);
         let state = app.state::<ForwardProcess>();
         let mut current = state.0.lock().map_err(|e| e.to_string())?;
         if let Some(process) = current.as_mut() {
@@ -247,13 +251,14 @@ pub(crate) async fn port_forward_request(
     app: AppHandle,
     window: WebviewWindow,
     command: Value,
+    account_scope: String,
 ) -> Result<Value, String> {
     let action = command.get("action").and_then(Value::as_str).unwrap_or("");
-    let can_read_or_stop = window.label() == "main" && matches!(action, "status" | "disable");
+    let can_read_or_stop = window.label() == "main" && matches!(action, "status" | "disable" | "reconcile");
     let can_manage = window.label().starts_with("tool-port_forward-")
         && matches!(
             action,
-            "status" | "random" | "save" | "enable" | "disable" | "delete"
+            "status" | "random" | "reconcile" | "configure_runtime" | "enable" | "disable"
         );
     if !can_read_or_stop && !can_manage {
         return Err("port_forward_invalid_window".to_owned());
@@ -265,18 +270,22 @@ pub(crate) async fn port_forward_request(
     } else {
         command
     };
+    let [server, user]: [String; 2] = serde_json::from_str(&account_scope)
+        .map_err(|_| "port_forward_helper_missing".to_owned())?;
+    let account = forward_account(&server, &user);
     tauri::async_runtime::spawn_blocking(move || {
-        controller_pipe(&app)?.request(command, Duration::from_secs(32))
+        controller_pipe(&app, &account)?.request(command, Duration::from_secs(32))
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-fn controller_pipe(app: &AppHandle) -> Result<Arc<Pipe>, String> {
+fn controller_pipe(app: &AppHandle, account: &str) -> Result<Arc<Pipe>, String> {
     let state = app.state::<ForwardProcess>();
     let current = state.0.lock().map_err(|e| e.to_string())?;
     current
         .as_ref()
+        .filter(|process| process.account == account)
         .map(|process| process.pipe.clone())
         .ok_or_else(|| "port_forward_helper_missing".to_owned())
 }

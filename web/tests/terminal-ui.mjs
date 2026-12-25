@@ -128,7 +128,7 @@ async function checkPlatform(platform) {
     await page.evaluate((value) => document.documentElement.classList.toggle("dark", value), dark);
     assert.equal(
       await tab("zsh 1").evaluate((el) => getComputedStyle(el.parentElement).backgroundColor),
-      dark ? "rgb(24, 24, 27)" : "rgb(255, 255, 255)",
+      "rgb(24, 24, 27)",
     );
     const newTab = button("New terminal tab");
     await newTab.hover();
@@ -138,7 +138,7 @@ async function checkPlatform(platform) {
         await Promise.allSettled(el.getAnimations().map(animation => animation.finished));
         return getComputedStyle(el).backgroundColor.replace(/^rgba/, "rgb").replace(/, 1\)$/, ")");
       }),
-      dark ? "rgb(39, 39, 42)" : "rgb(244, 244, 245)",
+      "rgb(39, 39, 42)",
     );
     assert.ok(
       await page
@@ -253,13 +253,13 @@ async function checkDesktop(platform, tool) {
     assert.deepEqual(multiView.map(({ args }) => [args.displayId, args.screenIndex, args.secondary]), [[2, 1, true]]);
     await page.evaluate(() => window.rejectStreamWindow = true);
     await page.getByRole("button", { name: /Second monitor.*Open in new window/ }).click();
-    await page.getByRole("status").filter({ hasText: "Could not open the stream window" }).waitFor();
+    await page.getByRole("alert").filter({ hasText: "Could not open the stream window" }).waitFor();
     await page.evaluate(() => window.rejectStreamWindow = false);
     await page.getByRole("button", { name: /Second monitor.*Open in new window/ }).click();
     await page.getByRole("status").waitFor({ state: "hidden" });
     await page.getByRole("button", { name: /Notes/ }).click();
     await page.evaluate(() => relays[0].receive({ type: "app.result", id: "notes", ok: false, message: "App failed" }));
-    await page.getByRole("status").filter({ hasText: "App failed" }).waitFor();
+    await page.getByRole("alert").filter({ hasText: "App failed" }).waitFor();
     assert.equal(await page.evaluate(() => !!window.didClose), false);
     await page.getByRole("button", { name: /Notes/ }).click();
     await page.evaluate(() => relays[0].receive({ type: "app.result", id: "notes", ok: true, message: "App launched" }));

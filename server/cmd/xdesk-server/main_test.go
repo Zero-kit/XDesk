@@ -578,7 +578,7 @@ func TestCrossAccountDeviceHijackBlockedAndRemotePrefPreserved(t *testing.T) {
 	// Untrusted X-Forwarded-Host must not mutate the global TURN relay IP when PublicHost is empty
 	turnSrv, err := relay.Start("127.0.0.1:0", "", "xdesk.local", 49210, 49220, func() (string, string) {
 		return srv.embeddedTURNCredentials()
-	})
+	}, srv.validTURNSession)
 	if err != nil {
 		t.Fatalf("start embedded turn failed: %v", err)
 	}
@@ -597,6 +597,13 @@ func TestCrossAccountDeviceHijackBlockedAndRemotePrefPreserved(t *testing.T) {
 
 	if afterIP := turnSrv.CurrentRelayIP(); afterIP != beforeIP {
 		t.Fatalf("expected global relay IP unchanged (%s), got %s", beforeIP, afterIP)
+	}
+	const configuredIP = "198.51.100.42"
+	if code, _ := doJSON(t, "PATCH", ts.URL+"/api/admin/settings", tokenA, map[string]string{"public_host": configuredIP}); code != http.StatusOK || turnSrv.CurrentRelayIP() != configuredIP {
+		t.Fatalf("setting public host did not update relay IP: %d %q", code, turnSrv.CurrentRelayIP())
+	}
+	if code, _ := doJSON(t, "PATCH", ts.URL+"/api/admin/settings", tokenA, map[string]string{"public_host": ""}); code != http.StatusOK || turnSrv.CurrentRelayIP() == configuredIP {
+		t.Fatalf("clearing public host did not restore automatic relay IP: %d %q", code, turnSrv.CurrentRelayIP())
 	}
 }
 
@@ -709,38 +716,59 @@ func TestTURNOverTLSAllocation(t *testing.T) {
 	if address != "turns:"+listener.Addr().String()+"?transport=tcp" {
 		t.Fatal(address)
 	}
+	app, api := setupTestServer(t)
+	code, login := doJSON(t, "POST", api.URL+"/api/auth/register", "", map[string]string{"username": "turn-fixture", "password": "test-password"})
+	if code != http.StatusOK {
+		t.Fatalf("register TURN fixture: %d", code)
+	}
+	token := login["token"].(string)
+	code, ice := doJSON(t, "GET", api.URL+"/api/ice", token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("issue TURN credentials: %d", code)
+	}
+	creds := ice["ice_servers"].([]any)[1].(map[string]any)
+	username, password := creds["username"].(string), creds["credential"].(string)
+	_, sessions := doJSON(t, "GET", api.URL+"/api/auth/sessions", token, nil)
 	server, err := relay.Start("127.0.0.1:0", "127.0.0.1", "xdesk.local", 0, 0,
-		func() (string, string) { return "xdesk", "test-secret" }, listener)
+		app.embeddedTURNCredentials, app.validTURNSession, listener)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer server.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(https.Certificate())
-	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", listener.Addr().String(),
-		&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})
-	if err != nil {
+	allocate := func() error {
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", listener.Addr().String(),
+			&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		client, err := turn.NewClient(&turn.ClientConfig{
+			Conn: turn.NewSTUNConn(conn), TURNServerAddr: listener.Addr().String(), Username: username, Password: password,
+		})
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		if err := client.Listen(); err != nil {
+			return err
+		}
+		allocation, err := client.Allocate()
+		if err == nil {
+			_ = allocation.Close()
+		}
+		return err
+	}
+	if err := allocate(); err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-	username, password := relay.IssueTempCredentials("xdesk", "test-secret", time.Minute)
-	client, err := turn.NewClient(&turn.ClientConfig{
-		Conn: turn.NewSTUNConn(conn), TURNServerAddr: listener.Addr().String(), Username: username, Password: password,
-	})
-	if err != nil {
-		t.Fatal(err)
+	code, _ = doJSON(t, "DELETE", api.URL+"/api/auth/sessions/"+sessions["current_session_id"].(string), token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("revoke TURN fixture: %d", code)
 	}
-	defer client.Close()
-	if err := client.Listen(); err != nil {
-		t.Fatal(err)
-	}
-	allocation, err := client.Allocate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer allocation.Close()
-	if allocation.LocalAddr() == nil {
-		t.Fatal("allocation address is missing")
+	if err := allocate(); err == nil || !strings.Contains(err.Error(), "Allocate error response") {
+		t.Fatalf("expected a TURN allocation rejection after revocation, got %v", err)
 	}
 }

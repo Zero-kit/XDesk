@@ -210,11 +210,16 @@ pub async fn test_launcher(window: tauri::WebviewWindow, index: usize) -> Result
     let item = cfg.launchers.get(index).ok_or(crate::i18n::text("请先保存配置", "Save settings first"))?;
     let bin =
         crate::resolve_sidecar_binary(window.app_handle(), "xdesk-host").ok_or(crate::i18n::text("未找到 Host", "Host not found"))?;
-    let status = Command::new(bin)
-        .arg("-test-launcher")
-        .env("XDESK_LAUNCHERS", json!([item]).to_string())
-        .status()
-        .map_err(|e| e.to_string())?;
+    let launchers = json!([item]).to_string();
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        let mut command = Command::new(bin);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        command.arg("-test-launcher").env("XDESK_LAUNCHERS", launchers).status()
+    }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
     if status.success() {
         Ok(())
     } else {

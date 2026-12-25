@@ -8,8 +8,8 @@ export function getSavedTheme(): ThemeMode {
   return "system";
 }
 
-export function applyTheme(mode: ThemeMode): void {
-  localStorage.setItem(THEME_KEY, mode);
+export function applyTheme(mode: ThemeMode, persist = true): void {
+  if (persist) localStorage.setItem(THEME_KEY, mode);
   const root = document.documentElement;
   if (mode === "dark") {
     root.classList.add("dark");

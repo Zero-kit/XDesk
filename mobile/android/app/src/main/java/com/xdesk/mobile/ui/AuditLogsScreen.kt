@@ -42,6 +42,7 @@ import com.xdesk.mobile.ui.theme.staggeredCardEnter
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -55,6 +56,17 @@ private data class AuditMeta(
 )
 
 private fun auditMetaFor(action: String): AuditMeta = when (action) {
+    "port_forward.enable" -> AuditMeta(msgText(R.string.audit_forward_enable), "device", "online")
+    "port_forward.update" -> AuditMeta(msgText(R.string.audit_forward_update), "device", "neutral")
+    "port_forward.disable" -> AuditMeta(msgText(R.string.audit_forward_disable), "device", "neutral")
+    "port_forward.denied" -> AuditMeta(msgText(R.string.audit_forward_denied), "device", "danger")
+    "session.host_disconnect" -> AuditMeta(msgText(R.string.audit_host_disconnect), "session", "warning")
+    "port_forward.template_create" -> AuditMeta(msgText(R.string.audit_port_forward_template_create), "device", "neutral")
+    "port_forward.template_update" -> AuditMeta(msgText(R.string.audit_port_forward_template_update), "device", "neutral")
+    "port_forward.template_delete" -> AuditMeta(msgText(R.string.audit_port_forward_template_delete), "device", "neutral")
+    "touch_layout.create" -> AuditMeta(msgText(R.string.audit_touch_layout_create), "device", "neutral")
+    "touch_layout.update" -> AuditMeta(msgText(R.string.audit_touch_layout_update), "device", "neutral")
+    "touch_layout.delete" -> AuditMeta(msgText(R.string.audit_touch_layout_delete), "device", "neutral")
     "session.tool" -> AuditMeta(msgText(R.string.remote_tools), "session", "neutral")
     "session.connect" -> AuditMeta(msgText(R.string.remote_connection), "session", "online")
     "session.disconnect" -> AuditMeta(msgText(R.string.disconnect_label), "session", "neutral")
@@ -80,6 +92,30 @@ private fun auditMetaFor(action: String): AuditMeta = when (action) {
         },
         tone = "neutral",
     )
+}
+
+private fun auditDetail(item: AuditLogItem): String {
+    if (!item.action.startsWith("port_forward.")) return item.detail
+    val details = runCatching { JSONObject(item.detail) }.getOrNull() ?: return item.detail
+    fun endpoint(host: String, port: Int): String? {
+        if (host.isBlank() || port !in 1..65535) return null
+        return if (host.contains(':') && !host.startsWith('[')) "[$host]:$port" else "$host:$port"
+    }
+    val target = endpoint(details.optString("target_host"), details.optInt("target_port")) ?: return item.detail
+    val previous = endpoint(details.optString("old_target_host"), details.optInt("old_target_port"))
+    val resolvedIp = details.optString("resolved_ip")
+    val reason = when (details.optString("reason")) {
+        "manual", "deleted" -> msgText(R.string.audit_forward_stopped)
+        "permission_revoked", "policy_changed", "remote_control_disabled", "target_port_denied",
+        "target_address_denied" -> msgText(R.string.audit_forward_denied)
+        "logged_out", "logout", "session_expired", "account_changed", "client_exit",
+        "disconnected" -> msgText(R.string.audit_forward_disconnected)
+        "port_forward_local_options_changed" -> msgText(R.string.audit_forward_local_changed)
+        "port_forward_template_changed" -> msgText(R.string.audit_port_forward_template_update)
+        else -> details.optString("reason")
+    }
+    return listOfNotNull(previous?.let { "$it → $target" } ?: target,
+        resolvedIp.takeIf(String::isNotBlank), reason.takeIf(String::isNotBlank)).joinToString(" · ")
 }
 
 private fun formatAuditTime(unixSec: Long): String {
@@ -161,7 +197,7 @@ fun AuditLogsScreen(
             meta.label.lowercase().contains(q) ||
                 item.sourceDevice.lowercase().contains(q) ||
                 item.deviceName.lowercase().contains(q) ||
-                item.detail.lowercase().contains(q) ||
+                auditDetail(item).lowercase().contains(q) ||
                 item.remoteIp.lowercase().contains(q)
         }
     }
@@ -176,7 +212,7 @@ fun AuditLogsScreen(
                     csvEscape(auditMetaFor(item.action).label),
                     csvEscape(item.sourceDevice),
                     csvEscape(item.deviceName),
-                    csvEscape(item.detail),
+                    csvEscape(auditDetail(item)),
                     csvEscape(item.remoteIp),
                 ).joinToString(",")
             }
@@ -499,7 +535,7 @@ private fun AuditRowCard(item: AuditLogItem) {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    item.detail,
+                    auditDetail(item),
                     color = colors.muted,
                     fontSize = 12.sp,
                     maxLines = 2,

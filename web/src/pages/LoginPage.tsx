@@ -145,6 +145,13 @@ export function LoginPage({
   const saveServerUrl = (url: string) => {
     const clean = url.trim().replace(/\/+$/, "");
     setCustomServerUrl(clean);
+    if (serverUrl !== getServerBaseUrl()) {
+      setIsRegister(false);
+      setSetupStep(1);
+      setPendingAuth(null);
+      setSetupAdminCfg(null);
+      setError("");
+    }
     setServerDraft(clean || getDefaultDesktopServerUrl());
     setEditingServer(false);
     if (mode === "desktop") {

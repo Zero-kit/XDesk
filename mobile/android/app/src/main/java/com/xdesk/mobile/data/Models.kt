@@ -5,6 +5,7 @@ data class AuthSession(
     val token: String,
     val username: String,
     val isAdmin: Boolean = false,
+    val userId: String = "",
 )
 
 data class AdminSettings(
@@ -80,7 +81,7 @@ data class StreamPrefs(
 
 
 internal fun canonicalStreamQuality(value: String?): String = when (value) {
-    "eco", "low" -> "eco"
-    "original", "high" -> "original"
+    "eco" -> "eco"
+    "original" -> "original"
     else -> "balanced"
 }

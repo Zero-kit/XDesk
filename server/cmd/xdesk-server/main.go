@@ -91,6 +91,7 @@ type Server struct {
 	auth           *auth.Manager
 	hub            *signaling.Hub
 	relay          *relay.RelayServer
+	relayHostMu    sync.Mutex
 	wsRelay        *relay.WSRelay
 	authLimiter    *authRateLimiter
 	sharedTURNPort bool
@@ -114,6 +115,7 @@ func NewServer(cfg Config, st *store.Store) *Server {
 	hub := signaling.NewHub(st, authMgr)
 	wsRelay := relay.NewWSRelay(authMgr)
 	wsRelay.ValidateForward = hub.ValidateForwardRelay
+	wsRelay.AuthorizeDesktop = hub.AuthorizeDesktopRelay
 	s := &Server{
 		cfg:            cfg,
 		store:          st,
@@ -130,6 +132,19 @@ func NewServer(cfg Config, st *store.Store) *Server {
 // SetRelay attaches the embedded TURN relay server so client-connected server hosts can update RelayAddress dynamically.
 func (s *Server) SetRelay(r *relay.RelayServer) {
 	s.relay = r
+}
+
+func (s *Server) refreshRelayHost() {
+	if s.relay == nil {
+		return
+	}
+	s.relayHostMu.Lock()
+	defer s.relayHostMu.Unlock()
+	if host := s.effectivePublicHost(); host != "" {
+		s.relay.UpdateHost(host)
+	} else {
+		s.relay.ResetDynamicIP()
+	}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -157,6 +172,15 @@ func (s *Server) routes() http.Handler {
 	authed.HandleFunc("GET /api/auth/sessions", s.handleListSessions)
 	authed.HandleFunc("DELETE /api/auth/sessions/{id}", s.handleDeleteSession)
 
+	authed.HandleFunc("GET /api/account/sync", s.handleAccountSnapshot)
+	authed.HandleFunc("PATCH /api/account/preferences", s.handleAccountPreferencePatch)
+	authed.HandleFunc("PATCH /api/account/device-preferences/{deviceId}", s.handleAccountPreferencePatch)
+	authed.HandleFunc("POST /api/account/port-forward-rules", s.handleForwardTemplate)
+	authed.HandleFunc("PATCH /api/account/port-forward-rules/{id}", s.handleForwardTemplate)
+	authed.HandleFunc("DELETE /api/account/port-forward-rules/{id}", s.handleForwardTemplate)
+	authed.HandleFunc("POST /api/account/touch-layouts", s.handleTouchLayout)
+	authed.HandleFunc("PATCH /api/account/touch-layouts/{id}", s.handleTouchLayout)
+	authed.HandleFunc("DELETE /api/account/touch-layouts/{id}", s.handleTouchLayout)
 	authed.HandleFunc("GET /api/account/update-channel", s.handleGetUpdatePolicies)
 	authed.HandleFunc("PATCH /api/account/update-channel", s.handleSetDefaultUpdateChannel)
 	authed.HandleFunc("PATCH /api/devices/{id}/update-channel", s.handleSetDeviceUpdatePolicy)
@@ -322,13 +346,11 @@ func (s *Server) resolveEffectiveICE(r *http.Request) (stunURL, turnURL, turnUse
 	}
 	if turnURL == "" {
 		turnURL = "turn:" + net.JoinHostPort(host, effectivePort)
-		// Issue 12-hour time-limited RFC 8489 HMAC-SHA1 credentials for embedded TURN.
-		baseUser, secret := s.embeddedTURNCredentials()
-		turnUser, turnPass = relay.IssueTempCredentials(baseUser, secret, 12*time.Hour)
+		turnUser, turnPass = s.issueEmbeddedTURNCredentials(r)
 		// Only update the global TURN relay IP from trusted server-side configuration
 		// (env var or admin-saved DB setting), never from unvalidated request headers.
-		if s.relay != nil && pubHost != "" {
-			s.relay.UpdateHost(host)
+		if pubHost != "" {
+			s.refreshRelayHost()
 		}
 	}
 	return stunURL, turnURL, turnUser, turnPass, host, effectivePort
@@ -342,9 +364,7 @@ func (s *Server) autoDetectNetworkOnFirstAdmin(r *http.Request) {
 	if s.effectivePublicHost() == "" {
 		if err := s.store.SetSetting("public_host", reqHost); err == nil {
 			log.Printf("[setup] auto-detected public_host=%s on first admin registration", reqHost)
-			if s.relay != nil {
-				s.relay.UpdateHost(reqHost)
-			}
+			s.refreshRelayHost()
 		}
 	}
 	if s.effectiveTURNPublicPort() == "" && reqPort != "" && reqPort != "80" && reqPort != "443" && reqPort != s.cfg.TURNPort {
@@ -405,9 +425,9 @@ func (s *Server) handleICE(w http.ResponseWriter, r *http.Request) {
 	}
 	iceServers = append(iceServers, turn)
 	if s.turnTLSURL != "" {
-		user, secret := s.embeddedTURNCredentials()
-		username, password := relay.IssueTempCredentials(user, secret, 12*time.Hour)
-		iceServers = append(iceServers, map[string]any{"urls": s.turnTLSURL, "username": username, "credential": password})
+		if username, password := s.issueEmbeddedTURNCredentials(r); username != "" {
+			iceServers = append(iceServers, map[string]any{"urls": s.turnTLSURL, "username": username, "credential": password})
+		}
 	}
 
 	// Append public STUN fallbacks so P2P hole-punching still works when deployed behind TCP-only frp.
@@ -424,6 +444,24 @@ func (s *Server) handleICE(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ice_servers": iceServers,
 	})
+}
+
+func (s *Server) issueEmbeddedTURNCredentials(r *http.Request) (string, string) {
+	claims, ok := auth.FromContext(r.Context())
+	if !ok {
+		return "", ""
+	}
+	expires := time.Unix(claims.ExpiresAt, 0)
+	if limit := time.Now().Add(12 * time.Hour); expires.After(limit) {
+		expires = limit
+	}
+	baseUser, secret := s.embeddedTURNCredentials()
+	return relay.IssueTempCredentials(baseUser, secret, claims.SessionID, expires)
+}
+
+func (s *Server) validTURNSession(sessionID string) bool {
+	_, err := s.store.GetSession(sessionID)
+	return err == nil
 }
 
 func allowCORSOrigin(r *http.Request, origin string) bool {
@@ -544,9 +582,8 @@ func main() {
 		} else if tlsListener != nil {
 			listeners = append(listeners, tlsListener)
 		}
-		turnSrv, err := relay.Start(":"+srv.cfg.TURNPort, "", "xdesk.local", cfg.TURNMinPort, cfg.TURNMaxPort, func() (string, string) {
-			return srv.embeddedTURNCredentials()
-		}, listeners...)
+		turnSrv, err := relay.Start(":"+srv.cfg.TURNPort, "", "xdesk.local", cfg.TURNMinPort, cfg.TURNMaxPort,
+			srv.embeddedTURNCredentials, srv.validTURNSession, listeners...)
 		if err != nil {
 			if tlsListener != nil {
 				_ = tlsListener.Close()
@@ -558,9 +595,7 @@ func main() {
 			if tlsListener != nil {
 				log.Printf("[turn] TLS listener active on %s", tlsListener.Addr())
 			}
-			if effHost := srv.effectivePublicHost(); effHost != "" {
-				turnSrv.UpdateHost(effHost)
-			}
+			srv.refreshRelayHost()
 			defer turnSrv.Close()
 		}
 	}
@@ -576,8 +611,15 @@ func main() {
 			auditMaxRows     = 50000
 		)
 		runPrune := func() {
-			if n, err := st.PruneExpiredSessions(sessionMaxAgeSec); err == nil && n > 0 {
-				log.Printf("[maintenance] pruned %d expired sessions", n)
+			sessions, err := st.PruneExpiredSessions(sessionMaxAgeSec)
+			for _, session := range sessions {
+				srv.hub.DisconnectSession(session.UserID, session.ID)
+				srv.wsRelay.DisconnectSession(session.UserID, session.ID)
+			}
+			if err != nil {
+				log.Printf("[maintenance] prune expired sessions: %v", err)
+			} else if len(sessions) > 0 {
+				log.Printf("[maintenance] pruned %d expired sessions", len(sessions))
 			}
 			if n, err := st.PruneAuditLogs(auditMaxAgeSec, auditMaxRows); err == nil && n > 0 {
 				log.Printf("[maintenance] pruned %d old audit log entries", n)

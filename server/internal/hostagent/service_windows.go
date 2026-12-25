@@ -374,41 +374,6 @@ func InstallWindowsService(exePath string, workerArgs []string) error {
 	return applyWindowsServiceCommand(existing, old.BinaryPathName, cmd)
 }
 
-// Migrate the service registration left by an older desktop installer without
-// rebuilding its authentication or settings arguments from the current session.
-func RefreshWindowsServicePortForward(exePath, deviceID, settingsPath string) error {
-	m, err := mgr.Connect()
-	if err != nil {
-		return err
-	}
-	defer m.Disconnect()
-	s, err := m.OpenService(WindowsServiceName)
-	if err == windows.ERROR_SERVICE_DOES_NOT_EXIST {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer s.Close()
-	cfg, err := s.Config()
-	if err != nil {
-		return err
-	}
-	args, err := windows.DecomposeCommandLine(cfg.BinaryPathName)
-	if err != nil {
-		return err
-	}
-	if len(args) < 2 || args[1] != "-service-run" || !strings.EqualFold(filepath.Clean(args[0]), filepath.Clean(exePath)) {
-		return nil
-	}
-	workerArgs := portForwardServiceArgs(args[2:], deviceID, settingsPath)
-	if workerArgs == nil {
-		return nil
-	}
-	command := windows.ComposeCommandLine(append(args[:2], workerArgs...))
-	return applyWindowsServiceCommand(s, cfg.BinaryPathName, command)
-}
-
 func applyWindowsServiceCommand(existing *mgr.Service, oldCommand, cmd string) error {
 	st, err := existing.Query()
 	if err != nil {

@@ -5,9 +5,9 @@ import org.junit.Test
 
 class StreamPrefsTest {
     @Test
-    fun migratesOldQualityValuesWithoutChangingCurrentPresets() {
-        assertEquals("eco", canonicalStreamQuality("low"))
-        assertEquals("original", canonicalStreamQuality("high"))
+    fun supportsCurrentPresetsAndDefaultsForUnknownValues() {
+        assertEquals("balanced", canonicalStreamQuality("low"))
+        assertEquals("balanced", canonicalStreamQuality("high"))
         for (value in listOf("eco", "balanced", "original")) {
             assertEquals(value, canonicalStreamQuality(value))
         }

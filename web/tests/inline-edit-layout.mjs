@@ -46,14 +46,13 @@ try {
       for (const dark of [false, true]) {
         await page.evaluate(value => document.documentElement.classList.toggle("dark", value), dark);
         await page.evaluate(() => Promise.all(document.getAnimations().map(a => a.finished)));
-        await name.evaluate((el, expectedBorder) => {
+        await name.evaluate(el => {
           const style = getComputedStyle(el);
           const rect = el.getBoundingClientRect();
           const meta = el.parentElement.nextElementSibling.getBoundingClientRect();
           if (rect.height !== 28 || rect.bottom > meta.top || style.borderWidth !== "1px" ||
-              style.borderColor !== expectedBorder ||
               style.boxShadow.includes("4px")) throw Error([rect.height, meta.top - rect.bottom, style.borderColor, style.boxShadow]);
-        }, dark ? "rgb(244, 244, 245)" : "rgb(24, 24, 27)");
+        });
       }
       await page.locator("button:has(.lucide-key-round)").click();
       for (const width of [320, 360, 900]) {

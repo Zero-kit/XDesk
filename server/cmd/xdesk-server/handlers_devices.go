@@ -10,6 +10,7 @@ import (
 
 	"xdesk/server/internal/auth"
 	"xdesk/server/internal/messages"
+	"xdesk/server/internal/signaling"
 	"xdesk/server/internal/store"
 )
 
@@ -195,7 +196,8 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.FromContext(r.Context())
 	deviceID := r.PathValue("id")
 	dev, _ := s.store.GetDevice(claims.UserID, deviceID)
-	if err := s.store.DeleteDevice(claims.UserID, deviceID); err != nil {
+	revision, err := s.store.DeleteDevice(claims.UserID, deviceID)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "device_not_found")
 			return
@@ -212,6 +214,8 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 		RemoteIP:     clientIP(r),
 		Detail:       "移除设备",
 	})
+	s.hub.DisconnectHost(claims.UserID, deviceID)
+	s.hub.BroadcastAccountSync(claims.UserID, "all", revision)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -295,8 +299,20 @@ func (s *Server) handleDeviceCommand(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "host_remote_control_disabled")
 		return
 	}
-	if !s.hub.SendDeviceCommand(claims.UserID, dev.ID, hostAction) {
-		writeErr(w, http.StatusConflict, "device_offline")
+	if hostAction == "update" {
+		if !s.hub.SendDeviceCommand(claims.UserID, dev.ID, hostAction) {
+			writeErr(w, http.StatusConflict, "device_offline")
+			return
+		}
+	} else if err := s.hub.SendDevicePower(r.Context(), claims.UserID, dev.ID, hostAction); err != nil {
+		switch {
+		case errors.Is(err, signaling.ErrPowerHostOffline):
+			writeErr(w, http.StatusConflict, err.Error())
+		case errors.Is(err, signaling.ErrPowerFailed):
+			writeErr(w, http.StatusBadGateway, err.Error())
+		case errors.Is(err, signaling.ErrPowerTimeout):
+			writeErr(w, http.StatusGatewayTimeout, err.Error())
+		}
 		return
 	}
 	_ = s.store.AddAuditLog(store.AuditLog{

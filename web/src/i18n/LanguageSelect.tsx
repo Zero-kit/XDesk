@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Languages } from "lucide-react";
 import { DropdownMenuContent, DropdownMenuItem } from "../components/ui";
 import { languagePreference, setLanguage, tr } from "./index.ts";
+import { accountSyncActive, updateAccountSync } from "../lib/accountSync.ts";
 
 export function LanguageSelect() {
   const [open, setOpen] = useState(false);
@@ -71,7 +72,11 @@ export function LanguageSelect() {
         <DropdownMenuContent menuRef={menu} className="absolute right-0 top-full mt-1.5">
           {options.map(({ id, label }) => (
             <DropdownMenuItem key={id} checked={choice === id} active={choice === id}
-              onClick={() => { setLanguage(id); close(); }}>
+              onClick={() => {
+                if (accountSyncActive()) updateAccountSync({ language: id === "zh-CN" ? "zh" : id === "en-US" ? "en" : "auto" });
+                else setLanguage(id);
+                close();
+              }}>
               <span lang={id === "system" ? undefined : id}>{label}</span>
             </DropdownMenuItem>
           ))}

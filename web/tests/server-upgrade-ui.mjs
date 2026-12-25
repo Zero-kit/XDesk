@@ -39,6 +39,7 @@ try {
 
   user.is_admin = true;
   await openAccount();
+  await page.getByRole("tab", { name: "Server configuration" }).click();
   const serverCard = page.locator("section").filter({ has: page.getByRole("heading", { name: "Server settings", exact: true }) });
   const upgrade = serverCard.locator("details").filter({ hasText: "Server upgrade" });
   await upgrade.waitFor();

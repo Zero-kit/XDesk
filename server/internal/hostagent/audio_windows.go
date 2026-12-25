@@ -218,9 +218,18 @@ func endpointMute(id string, mute bool) (string, bool, error) {
 	}
 	flag := 0
 	if mute {
+		if err := recordPrivacyUndo(privacyUndo{Kind: "windows-audio", Target: id}); err != nil {
+			return id, false, err
+		}
 		flag = 1
 	}
 	err = vol.invoke("SetMute", 14, flag, 0)
+	if mute && err != nil {
+		var actualState int32
+		if readErr := vol.invoke("GetMute", 15, unsafe.Pointer(&actualState)); readErr == nil && actualState == 0 {
+			clearPrivacyUndo(privacyUndo{Kind: "windows-audio", Target: id})
+		}
+	}
 	return id, err == nil, err
 }
 func muteOutput() (restoreMute, error) {
@@ -228,5 +237,11 @@ func muteOutput() (restoreMute, error) {
 	if !changed {
 		return nil, err
 	}
-	return func() error { _, _, err := endpointMute(id, false); return err }, nil
+	return func() error {
+		if err := restoreWindowsPrivacyAudio(id); err != nil {
+			return err
+		}
+		clearPrivacyUndo(privacyUndo{Kind: "windows-audio", Target: id})
+		return nil
+	}, nil
 }

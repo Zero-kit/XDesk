@@ -12,6 +12,7 @@ import com.xdesk.core.mobilecore.Mobilecore
 
 // Services, View overlays and network callbacks also need the application's locale.
 class XDeskApplication : Application() {
+    internal val accountPreferences by lazy { com.xdesk.mobile.data.AccountPreferenceSync(this) }
     private val settings by lazy { getSharedPreferences("language", MODE_PRIVATE) }
 
     val language: String
@@ -20,6 +21,15 @@ class XDeskApplication : Application() {
         } else settings.getString("choice", "").orEmpty()
 
     fun changeLanguage(tag: String) {
+        settings.edit().putString("local_choice", tag).apply()
+        applyLanguage(tag)
+    }
+
+    fun localLanguage(): String = settings.getString("local_choice", null) ?: language
+
+    fun applyLanguage(tag: String) {
+        if (tag == language) return
+
         if (Build.VERSION.SDK_INT >= 33) {
             getSystemService(LocaleManager::class.java).applicationLocales = LocaleList.forLanguageTags(tag)
         } else {
@@ -30,6 +40,7 @@ class XDeskApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (!settings.contains("local_choice")) settings.edit().putString("local_choice", language).apply()
         refreshStrings()
     }
 

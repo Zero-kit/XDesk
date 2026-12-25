@@ -36,6 +36,7 @@
   "capture_mac": ["请检查屏幕录制权限和 VideoToolbox 硬件编码是否可用。", "Check Screen Recording permission and VideoToolbox hardware encoding."],
   "capture_stopped": ["视频采集已停止，请检查 host.log。", "Video capture stopped. Check host.log."],
   "file_invalid_size": ["文件大小超出限制（最大 {0} MB）或参数无效", "Invalid parameters or file exceeds {0} MB"],
+  "file_resume_unavailable": ["无法从指定位置续传，请重新开始上传", "Cannot resume from the requested offset. Start the upload again."],
   "file_too_large": ["文件超过 {0} MB 上限", "File exceeds {0} MB"],
   "file_checksum": ["SHA-256 校验失败，文件可能已损坏", "SHA-256 mismatch. File may be corrupted"],
   "folder_too_large": ["文件夹体积过大（超过上限）", "Folder size limit exceeded"],

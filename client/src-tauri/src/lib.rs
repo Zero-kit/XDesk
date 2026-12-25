@@ -54,75 +54,80 @@ fn update_host_config(config: HostConfig) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn host_agent_running(manager: State<'_, HostProcessManager>) -> Result<bool, String> {
-    manager.is_running()
+async fn host_agent_running(app: tauri::AppHandle) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<HostProcessManager>().is_running())
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn start_host_agent(
+async fn start_host_agent(
     app: tauri::AppHandle,
-    manager: State<'_, HostProcessManager>,
     token: String,
     device_id: String,
     device_name: String,
     server_url: Option<String>,
 ) -> Result<bool, String> {
-    let mut cfg = load_host_config();
-    if !cfg.allow_remote_control {
-        manager.stop();
-        return Ok(false);
-    }
-    let server = server_url
-        .map(|s| s.trim().trim_end_matches('/').to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| effective_server_url(&cfg));
-    if cfg.custom_server_url.as_deref() != Some(server.as_str())
-        && server != config::baked_server_url()
-    {
-        cfg = edit_host_config(|current| current.custom_server_url = Some(server.clone()))?;
-    }
-    let resource_dir = app.path().resource_dir().ok();
-    manager.start(
-        &server,
-        &token,
-        &device_id,
-        &device_name,
-        &cfg.launcher_args(),
-        cfg.allow_terminal,
-        cfg.disable_files,
-        cfg.lock_on_disconnect,
-        cfg.virtual_display,
-        &cfg.virtual_display_res,
-        cfg.virtual_display_hz,
-        cfg.privacy_screen,
-        &cfg.encoder,
-        resource_dir,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<HostProcessManager>();
+        let mut cfg = load_host_config();
+        if !cfg.allow_remote_control {
+            manager.stop();
+            return Ok(false);
+        }
+        let server = server_url
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| effective_server_url(&cfg));
+        if cfg.custom_server_url.as_deref() != Some(server.as_str())
+            && server != config::baked_server_url()
+        {
+            cfg = edit_host_config(|current| current.custom_server_url = Some(server.clone()))?;
+        }
+        let resource_dir = app.path().resource_dir().ok();
+        manager.start(
+            &server,
+            &token,
+            &device_id,
+            &device_name,
+            &cfg.launcher_args(),
+            cfg.allow_terminal,
+            cfg.disable_files,
+            cfg.lock_on_disconnect,
+            cfg.virtual_display,
+            &cfg.virtual_display_res,
+            cfg.virtual_display_hz,
+            cfg.privacy_screen,
+            &cfg.encoder,
+            resource_dir,
+        )
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn stop_host_agent(manager: State<'_, HostProcessManager>) {
-    manager.stop();
+async fn stop_host_agent(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<HostProcessManager>().stop())
+        .await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn get_windows_service_status() -> WinServiceStatus {
-    HostProcessManager::query_windows_service_status()
+async fn get_windows_service_status() -> Result<WinServiceStatus, String> {
+    tauri::async_runtime::spawn_blocking(HostProcessManager::query_windows_service_status)
+        .await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn install_windows_service(
+    app: tauri::AppHandle,
     config: Option<HostConfig>,
-    manager: State<'_, HostProcessManager>,
 ) -> Result<WinServiceStatus, String> {
-    manager.install_windows_service(config)
+    tauri::async_runtime::spawn_blocking(move || app.state::<HostProcessManager>().install_windows_service(config))
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn uninstall_windows_service(
-    manager: State<'_, HostProcessManager>,
-) -> Result<WinServiceStatus, String> {
-    manager.uninstall_windows_service()
+async fn uninstall_windows_service(app: tauri::AppHandle) -> Result<WinServiceStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<HostProcessManager>().uninstall_windows_service())
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -153,11 +158,9 @@ async fn setup_macos_local_sign() -> Result<MacLocalSignStatus, String> {
 }
 
 #[tauri::command]
-fn restart_app(
-    app: tauri::AppHandle,
-    manager: State<'_, HostProcessManager>,
-) -> Result<(), String> {
-    restart_app_os(&app, &manager)
+async fn restart_app(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || restart_app_os(&app, &app.state::<HostProcessManager>()))
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -188,6 +191,7 @@ async fn open_native_viewer(
     ipc: State<'_, local_ipc::LocalIpcState>,
     viewers: State<'_, ViewerProcessMap>,
     device_id: String,
+    account_scope: Option<String>,
     device_name: String,
     token: String,
     server_url: String,
@@ -263,6 +267,7 @@ async fn open_native_viewer(
         &fps_cap.to_string(),
     ])
     .env("XDESK_TOKEN", &token)
+    .env("XDESK_VIEWER_ACCOUNT_SCOPE", account_scope.as_deref().unwrap_or(""))
     .env("XDESK_VIEW_ONLY", if view_only { "1" } else { "0" })
     .env("XDESK_AUDIO", if audio_enabled { "1" } else { "0" })
     .env("XDESK_CLIPBOARD", if clipboard_enabled { "1" } else { "0" })
@@ -515,8 +520,7 @@ impl RemoteUpdateTask {
         if self.id.len() != 32 || !self.id.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err("Invalid update task ID".into());
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder().max_redirects(0)
-            .timeout_global(Some(std::time::Duration::from_secs(8))).build().into();
+        let agent = updater::receipt_agent()?;
         let response = agent.post(format!("{}/api/update-device/task/{}", self.server.trim_end_matches('/'), self.id))
             .header("Authorization", format!("Bearer {}", self.token))
             .header("Content-Type", "application/json")
@@ -532,7 +536,6 @@ impl RemoteUpdateTask {
 #[tauri::command]
 async fn install_update(
     app: tauri::AppHandle,
-    manager: State<'_, HostProcessManager>,
     url: String,
     preview: bool,
     remote_task: Option<RemoteUpdateTask>,
@@ -571,10 +574,9 @@ async fn install_update(
         let verified = (|| {
             if let Some(error) = stage_error { return Err(error); }
             let fresh_digest = updater::current_update_digest(&url, preview)?;
-            Ok::<bool, String>(fresh_digest == expected && updater::compute_file_sha256(&installer)? == expected)
+            Ok::<bool, String>(fresh_digest == expected && updater::compute_file_sha256(installer.path())? == expected)
         })();
         if !matches!(verified, Ok(true)) {
-            let _ = std::fs::remove_file(&installer);
             if let Some(task) = &remote_task { let _ = task.report("failed"); }
             return Err(verified.err().unwrap_or_else(|| crate::i18n::text(
                 "清单或安装包已变更，请重新检查更新",
@@ -589,28 +591,34 @@ async fn install_update(
     .await
     .map_err(|e| e.to_string())??;
 
-    let size = std::fs::metadata(&installer).map(|info| info.len()).unwrap_or(0);
+    let size = std::fs::metadata(installer.path()).map(|info| info.len()).unwrap_or(0);
     let _ = app.emit("xdesk-update-progress", updater::UpdateProgress {
         stage: "installing".into(),
         downloaded: size,
         total: size,
         pct: 100,
     });
-    let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    #[cfg(target_os = "linux")]
-    if installer.extension().is_some_and(|ext| ext == "deb" || ext == "rpm")
-        || std::env::var_os("APPIMAGE").is_none()
-    {
-        if let Err(error) = updater::launch_silent_installer(&installer, &current_exe) {
+    let installer_app = app.clone();
+    let restart = tauri::async_runtime::spawn_blocking(move || {
+        let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        #[cfg(target_os = "linux")]
+        let manual = installer.path().extension().is_some_and(|ext| ext == "deb" || ext == "rpm")
+            || std::env::var_os("APPIMAGE").is_none();
+        #[cfg(not(target_os = "linux"))]
+        let manual = false;
+
+        if !manual {
+            installer_app.state::<HostProcessManager>().stop();
+        }
+        if let Err(error) = updater::launch_silent_installer(installer.path(), &current_exe) {
             if let Some(task) = &remote_task { let _ = task.report("failed"); }
             return Err(error);
         }
+        installer.keep();
+        Ok(!manual)
+    }).await.map_err(|e| e.to_string())??;
+    if !restart {
         return Ok(true);
-    }
-    manager.stop();
-    if let Err(error) = updater::launch_silent_installer(&installer, &current_exe) {
-        if let Some(task) = &remote_task { let _ = task.report("failed"); }
-        return Err(error);
     }
 
     std::thread::spawn(move || {
@@ -623,7 +631,9 @@ async fn install_update(
 
 #[tauri::command]
 async fn open_external_url(url: String) -> Result<bool, String> {
-    open_external_url_os(&url)
+    tauri::async_runtime::spawn_blocking(move || open_external_url_os(&url))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -651,13 +661,15 @@ fn reset_native_stream_hint() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn read_recent_host_log(max_lines: Option<usize>) -> String {
-    read_recent_log_file("host.log", max_lines)
+async fn read_recent_host_log(max_lines: Option<usize>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || read_recent_log_file("host.log", max_lines))
+        .await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn read_recent_viewer_log(max_lines: Option<usize>) -> String {
-    read_recent_log_file("viewer.log", max_lines)
+async fn read_recent_viewer_log(max_lines: Option<usize>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || read_recent_log_file("viewer.log", max_lines))
+        .await.map_err(|e| e.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

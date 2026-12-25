@@ -1,4 +1,5 @@
 mod http;
+pub(crate) fn receipt_agent() -> Result<ureq::Agent, String> { http::receipt_agent() }
 mod install;
 mod verify;
 
@@ -9,7 +10,7 @@ pub(crate) use self::verify::compute_file_sha256;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::product::GITHUB_REPO;
@@ -36,6 +37,7 @@ pub struct LatestReleaseInfo {
     pub important: bool,
     pub important_reason: Option<String>,
     pub installer_suffix: Option<&'static str>,
+    pub arch: &'static str,
     pub assets: Vec<ReleaseAssetInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest: Option<String>,
@@ -98,6 +100,7 @@ fn release_info(rel: GitHubRelease) -> LatestReleaseInfo {
         important: rel.important,
         important_reason: rel.important_reason,
         installer_suffix: preferred_installer_suffix(),
+        arch: std::env::consts::ARCH,
         assets,
         manifest: None,
     }
@@ -235,13 +238,32 @@ pub fn check_latest_release(preview: bool) -> Result<LatestReleaseInfo, String> 
     Ok(info)
 }
 
+fn installer_matches_arch(name: &str, arch: &str, default_arch: &str) -> bool {
+    let normalized = name.to_ascii_lowercase().replace("x86_64", "amd64");
+    for token in normalized.split(['-', '_', '.']) {
+        match token {
+            "amd64" | "x64" => return arch == "x86_64",
+            "arm64" | "aarch64" => return arch == "aarch64",
+            "x86" | "i386" | "i686" => return arch == "x86",
+            "arm" | "armhf" => return arch == "arm",
+            "riscv64" => return arch == "riscv64",
+            "universal" => return matches!(arch, "x86_64" | "aarch64"),
+            _ => {}
+        }
+    }
+    arch == default_arch
+}
+
 pub fn current_update_digest(url: &str, preview: bool) -> Result<String, String> {
     let release = check_latest_release(preview)?;
     let version = semver::Version::parse(release.tag_name.trim_start_matches('v')).map_err(|err| err.to_string())?;
     let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|err| err.to_string())?;
     if !version.cmp_precedence(&current).is_lt() {
         if let Some(digest) = release.assets.iter()
-            .find(|asset| asset.download_url == url)
+            .find(|asset| {
+                let default_arch = if cfg!(target_os = "macos") { "aarch64" } else { "x86_64" };
+                asset.download_url == url && installer_matches_arch(&asset.name, release.arch, default_arch)
+            })
             .and_then(|asset| asset.digest.as_deref())
             .and_then(|digest| digest.strip_prefix("sha256:"))
             .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -270,7 +292,22 @@ fn installer_filename(url: &str) -> String {
     format!("xdesk-update-{sanitized}")
 }
 
-pub fn download_update_with_progress<F>(url: &str, mut on_progress: F) -> Result<PathBuf, String>
+pub struct DownloadedInstaller {
+    directory: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl DownloadedInstaller {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn keep(self) {
+        let _ = self.directory.keep();
+    }
+}
+
+pub fn download_update_with_progress<F>(url: &str, mut on_progress: F) -> Result<DownloadedInstaller, String>
 where
     F: FnMut(UpdateProgress),
 {
@@ -292,8 +329,10 @@ where
         return Err(crate::i18n::text("更新地址指向非桌面端安装包组件", "Update URL points to a component instead of the desktop installer").to_string());
     }
 
-    let dest = std::env::temp_dir().join(installer_filename(clean));
-    let _ = fs::remove_file(&dest);
+    let directory = tempfile::Builder::new().prefix("xdesk-update-").tempdir().map_err(|e| {
+        localized_format!("创建私有更新目录失败: {e}", "Could not create a private update directory: {e}")
+    })?;
+    let dest = directory.path().join(installer_filename(clean));
 
     let start = Instant::now();
     let resp = get_response("download", clean, 15, 240)?;
@@ -311,7 +350,7 @@ where
         pct: if total > 0 { 0 } else { -1 },
     });
 
-    let mut file = fs::File::create(&dest).map_err(|e| {
+    let mut file = fs::File::create_new(&dest).map_err(|e| {
         localized_format!("创建临时安装包失败: {e}", "Could not create installer file: {e}")
     })?;
     let mut reader = resp.into_body().into_reader();
@@ -404,5 +443,5 @@ where
 
     verify_release_sha256(clean_base, &dest)?;
 
-    Ok(dest)
+    Ok(DownloadedInstaller { directory, path: dest })
 }

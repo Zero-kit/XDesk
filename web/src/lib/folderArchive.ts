@@ -14,7 +14,10 @@ export async function folderArchive(folder: LocalFolder, name: string) {
     if (bytes > MAX_TRANSFER_FILE_BYTES) throw Error();
     parts.push(chunk as BlobPart);
   });
+  const ancestors = new Set<LocalFolder>();
   async function visit(dir: LocalFolder, prefix: string) {
+    if (ancestors.size >= 64 || ancestors.has(dir)) throw Error("Folder archive exceeds the supported directory depth");
+    ancestors.add(dir);
     const entries = await dir.list();
     if (!entries.length) {
       const empty = new ZipPassThrough(prefix);
@@ -40,6 +43,7 @@ export async function folderArchive(folder: LocalFolder, name: string) {
       }
       entry.push(new Uint8Array(), true);
     }
+    ancestors.delete(dir);
   }
   await visit(folder, name + "/");
   zip.end();

@@ -8,7 +8,7 @@ import { MAX_TRANSFER_FILE_BYTES } from "./fileProtocol.ts";
 export type UploadFile = Pick<File, "name" | "size"> & {
   slice(start: number, end: number): { arrayBuffer(): Promise<ArrayBuffer> };
 };
-type SaveDownload = (data: Blob, signal: AbortSignal) => Promise<void>;
+type SaveDownload = (chunks: readonly Uint8Array[], signal: AbortSignal) => Promise<void>;
 type Source = { release?: () => void } & ({ file: UploadFile; dir?: string } | { path: string; name: string; save?: SaveDownload });
 export type Task = {
   id: string;
@@ -20,6 +20,14 @@ export type Task = {
   state: "queued" | "transferring" | "confirming" | "completed" | "failed" | "cancelled";
   error?: string;
 };
+export function encodeTransferBytes(data: Uint8Array): string {
+  let binary = "";
+  for (let offset = 0; offset < data.length; offset += 8192) {
+    binary += String.fromCharCode(...data.subarray(offset, offset + 8192));
+  }
+  return btoa(binary);
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const MiB = 1024 ** 2;
 export const FILE_READ_BYTES = 384 * 1024;
@@ -256,7 +264,7 @@ export class Transfers {
         type: "file.chunk",
         id: t.id,
         index,
-        data: btoa(String.fromCharCode(...data)),
+        data: encodeTransferBytes(data),
       };
       if (!this.sendUploadPacket(t, packet)) return;
       if (index + 1 === chunks) t.state = "confirming";
@@ -312,19 +320,20 @@ export class Transfers {
         for (let i = 0; i < this.count; i++) hash.update(this.parts.get(i)!);
         if (bytesToHex(hash.digest()) !== this.digest.toLowerCase()) throw Error();
       }
-      const blob = new Blob(Array.from({ length: this.count }, (_, i) => this.parts.get(i)!) as BlobPart[]);
+      const chunks = Array.from({ length: this.count }, (_, i) => this.parts.get(i)!);
       if (t.source.save) {
         this.parts.clear();
         const controller = new AbortController();
         this.saving = controller;
         t.state = "confirming";
         this.progress(t, 0);
-        void t.source.save(blob, controller.signal).then(
+        void t.source.save(chunks, controller.signal).then(
           () => this.finish(t, "completed"),
           () => this.finish(t, "failed", tr("saveFailed")),
         );
         return;
       }
+      const blob = new Blob(chunks as BlobPart[]);
       const link = document.createElement("a");
       link.href = URL.createObjectURL(blob);
       link.download = t.name;

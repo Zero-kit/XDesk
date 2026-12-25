@@ -53,7 +53,8 @@ fun AccountScreen(
     themeMode: String,
     onThemeModeChange: (String) -> Unit,
     initialPrefs: StreamPrefs,
-    onSavePrefs: (StreamPrefs) -> Unit,
+    clipboardAvailable: Boolean,
+    onSavePrefs: (StreamPrefs, StreamPrefs) -> Unit,
     shareState: ScreenShareState,
     shareCodec: String,
     onShareCodecChange: (String) -> Unit,
@@ -76,7 +77,7 @@ fun AccountScreen(
         )
     }
 
-    var prefs by remember { mutableStateOf(initialPrefs) }
+    var prefs by remember(initialPrefs) { mutableStateOf(initialPrefs) }
     var sessions by remember { mutableStateOf<List<SessionItem>>(emptyList()) }
     var currentSessionId by remember { mutableStateOf("") }
     var loadingSessions by remember { mutableStateOf(false) }
@@ -97,8 +98,9 @@ fun AccountScreen(
     var adminErr by remember { mutableStateOf("") }
 
     fun updatePrefs(next: StreamPrefs) {
+        val previous = prefs
         prefs = next
-        onSavePrefs(next)
+        onSavePrefs(previous, next)
     }
 
     fun loadSessions() {
@@ -273,7 +275,7 @@ fun AccountScreen(
                 selected = shareCodec,
                 onSelect = onShareCodecChange,
             )
-            ZincSwitchRow(msgText(R.string.share_device_audio), shareAudio, onShareAudioChange)
+            ZincSwitchRow(msgText(R.string.share_device_audio), shareAudio, onCheckedChange = onShareAudioChange)
         }
 
         // Theme Appearance Card
@@ -327,8 +329,9 @@ fun AccountScreen(
 
             HorizontalDivider(color = colors.border)
             ZincSwitchRow(msgText(R.string.enable_remote_audio_by_default), prefs.audioEnabled) { updatePrefs(prefs.copy(audioEnabled = it)) }
+            ZincSwitchRow(msgText(R.string.stream_chroma_444), prefs.chroma444) { updatePrefs(prefs.copy(chroma444 = it)) }
             ZincSwitchRow(msgText(R.string.adaptive_bitrate_abr), prefs.abrEnabled) { updatePrefs(prefs.copy(abrEnabled = it)) }
-            ZincSwitchRow(msgText(R.string.clipboard_sync), prefs.clipboardEnabled) { updatePrefs(prefs.copy(clipboardEnabled = it)) }
+            ZincSwitchRow(msgText(R.string.clipboard_sync), prefs.clipboardEnabled, enabled = clipboardAvailable) { updatePrefs(prefs.copy(clipboardEnabled = it)) }
         }
 
         // Admin Server Settings Card (mirrors Web AdminServerSection)
@@ -603,7 +606,7 @@ private fun PrefLabel(text: String) {
 }
 
 @Composable
-private fun ZincSwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun ZincSwitchRow(label: String, checked: Boolean, enabled: Boolean = true, onCheckedChange: (Boolean) -> Unit) {
     val colors = XDeskColors
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -613,7 +616,7 @@ private fun ZincSwitchRow(label: String, checked: Boolean, onCheckedChange: (Boo
         Text(label, modifier = Modifier.weight(1f).padding(end = 8.dp), color = colors.text, fontSize = 13.sp)
         ZincSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = if (enabled) onCheckedChange else null,
         )
     }
 }

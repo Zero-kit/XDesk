@@ -60,15 +60,19 @@ func IsPrivacyBlackoutActive() bool {
 // do not re-illuminate the screen, and restoring ColorSync settings on exit.
 func SetPrivacyBlackout(on bool) {
 	privacyMu.Lock()
+	defer privacyMu.Unlock()
 	if privacyActive == on {
-		privacyMu.Unlock()
 		return
 	}
-	privacyActive = on
+	undo := privacyUndo{Kind: "mac-display"}
 	if on {
+		if err := recordPrivacyUndo(undo); err != nil {
+			log.Printf("[privacy] prepare macOS display recovery: %v", err)
+			return
+		}
+		privacyActive = true
 		stop := make(chan struct{})
 		privacyStopCh = stop
-		privacyMu.Unlock()
 
 		C.xdeskMacPrivacyBlackout(1)
 		log.Printf("[privacy] macOS hardware gamma LUT blackout enabled")
@@ -80,20 +84,27 @@ func SetPrivacyBlackout(on bool) {
 				case <-stop:
 					return
 				case <-ticker.C:
-					if IsPrivacyBlackoutActive() {
+					// Serialize hardware writes with restore and ignore ticks from
+					// a previous blackout, including after a rapid reconnect.
+					privacyMu.Lock()
+					if privacyStopCh == stop {
 						C.xdeskMacPrivacyBlackout(1)
 					}
+					privacyMu.Unlock()
 				}
 			}
 		}()
 		return
 	}
-	stop := privacyStopCh
+	privacyActive = false
+	close(privacyStopCh)
 	privacyStopCh = nil
-	privacyMu.Unlock()
-	if stop != nil {
-		close(stop)
-	}
-	C.xdeskMacPrivacyBlackout(0)
+	_ = restorePrivacyDisplay(undo)
+	clearPrivacyUndo(undo)
 	log.Printf("[privacy] macOS display ColorSync settings restored")
+}
+
+func restorePrivacyDisplay(privacyUndo) error {
+	C.xdeskMacPrivacyBlackout(0)
+	return nil
 }

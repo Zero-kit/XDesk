@@ -101,6 +101,7 @@ fun StreamHudOverlay(
     showMetrics: Boolean,
     toolbarVisible: Boolean,
     touchMode: String,
+    fixedViewOnly: Boolean,
     zoomScale: Float,
     audioOn: Boolean,
     isPortrait: Boolean,
@@ -313,6 +314,7 @@ fun StreamHudOverlay(
                         val selected = touchMode == value
                         ShadcnActionButton(selected, Modifier.weight(1f), fill = if (selected) null else Color.Transparent,
                             height = 32.dp, foreground = if (selected) colors.onPrimary else colors.muted,
+                            enabled = !fixedViewOnly || value == "view",
                             padding = PaddingValues(horizontal = 3.dp), onClick = { if (!selected) onSelectTouchMode(value) }) {
                             HudIcon(icon, null, Modifier.size(13.dp), tint = LocalHudForeground.current)
                             Spacer(Modifier.width(4.dp))

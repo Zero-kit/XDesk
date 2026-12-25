@@ -148,13 +148,13 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 			if err := json.Unmarshal(env.Payload, &cmd); err == nil {
 				act := strings.ToLower(strings.TrimSpace(cmd.Action))
 				if act == "restart" || act == "shutdown" {
-					go func(a string) {
-						if err := executePowerAction(a); err != nil {
-							log.Printf("[command] power action=%s failed: %v", a, err)
-						} else {
-							log.Printf("[command] power action=%s executed", a)
+					go func(action, id string) {
+						err := executePowerAction(action)
+						if err != nil {
+							log.Printf("[command] power action=%s failed: %v", action, err)
 						}
-					}(act)
+						a.sendWS(signalingEnvelope{Type: "device.command.ack", SessionID: id, Error: errString(err)})
+					}(act, env.SessionID)
 				}
 			}
 		}

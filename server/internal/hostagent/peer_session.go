@@ -31,6 +31,8 @@ type peerSession struct {
 	audioMuted          atomic.Bool
 	standby             atomic.Bool
 	probing             atomic.Bool
+	handoverFrom        *peerSession // set before the candidate is attached
+	handoverTo          *peerSession // guarded by Agent.extension.mu
 	audioFailed         atomic.Bool
 	audioOnce           sync.Once
 	audioChange         chan struct{}

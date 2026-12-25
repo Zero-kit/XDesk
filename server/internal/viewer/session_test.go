@@ -26,7 +26,7 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 		ClipboardEnabled: true,
 		DeviceID:         "host_test",
 		DeviceName:       "TestHost",
-		Quality:          "low",
+		Quality:          "eco",
 		FPSCap:           120,
 	}, Callbacks{OnPCM: func(data []int16) { pcm <- len(data) }})
 	sess.ctx, sess.cancel = context.WithCancel(ctx)
@@ -171,7 +171,7 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 	if !sess.SendClipboard("测试文本") {
 		t.Fatal("clipboard send failed")
 	}
-	sess.SendStreamPrefs("low", 144)
+	sess.SendStreamPrefs("eco", 144)
 	var initial, changed, seenMA, seenMB, seenClipboard bool
 	waitDeadline := time.After(3 * time.Second)
 	for !(initial && changed && seenMA && seenMB && seenClipboard) {

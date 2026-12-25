@@ -1,12 +1,15 @@
 import { UpdatePolicyContext, useUpdatePolicies } from "./hooks/useUpdatePolicies";
 import { useRemoteDesktopUpdate } from "./hooks/useRemoteDesktopUpdate";
-import { preferencesForDevice, updateDevicePreference } from "./lib/devicePreferences";
+import { devicePreferencesEvent, preferencesForDevice, updateDevicePreference } from "./lib/devicePreferences";
+import { accountPreferenceFields, accountScope, accountSyncActive, accountSyncError, accountSyncLoaded,
+  openAccountSync, refreshAccountSync, subscribeAccountSync, updateAccountSync } from "./lib/accountSync";
 import { openToolWindow, toolWindowTarget as readToolTarget, type HeadlessMode } from "./lib/toolWindow";
-import { tr, locale, subscribeLanguage, languageSnapshot } from "./i18n/index.ts";
-import { lazy, Suspense, useSyncExternalStore, useEffect, useRef, useState } from "react";
+import { tr, locale, subscribeLanguage, languageSnapshot, setLanguage, restoreLocalLanguage } from "./i18n/index.ts";
+import { lazy, Suspense, useSyncExternalStore, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AppShell, NavTab } from "./components/AppShell";
 import {
   ApiError,
+  accountSyncAPI,
   Device,
   fetchDevices,
   fetchHealth,
@@ -33,7 +36,7 @@ import {
   loadLocalHostFallback,
   LocalHostConfig,
   saveControllerPrefs,
-  PREFS_KEY,
+  LOCAL_CONTROLLER_KEY,
   saveLocalHostFallback,
 } from "./lib/prefs";
 import { applyTheme, getSavedTheme, ThemeMode } from "./lib/theme";
@@ -46,6 +49,7 @@ import { LocalHostPage } from "./pages/LocalHostPage";
 import { OnboardingPage, completeOnboarding, needsOnboarding } from "./pages/OnboardingPage";
 import { LoginPage } from "./pages/LoginPage";
 import { StreamInputPage } from "./pages/StreamInputPage";
+import { watchForwardTemplates } from "./lib/portForward";
 
 const StreamPage = lazy(() => import("./pages/StreamPage").then(m => ({ default: m.StreamPage })));
 const HeadlessPage = lazy(() => import("./pages/HeadlessPage").then(m => ({ default: m.HeadlessPage })));
@@ -85,21 +89,27 @@ export function App() {
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const syncServer = user ? getServerBaseUrl() : "";
+  const userID = user?.id;
+  const preferenceScope = userID ? accountScope(syncServer, userID) : "";
   const forwardLifecycle = useRef<Promise<unknown>>(Promise.resolve());
   useEffect(() => {
     if (mode !== "desktop" || isSubWindow || !authReady) return;
-    const credentials = user && { server: getServerBaseUrl(), userId: user.id, token: getStoredToken() };
+    const credentials = userID && { server: syncServer, userId: userID, token: getStoredToken() };
     forwardLifecycle.current = forwardLifecycle.current.then(() => credentials
       ? invokeTauri("start_port_forward", credentials)
       : invokeTauri("stop_port_forward"));
-  }, [mode, isSubWindow, authReady, user?.id]);
+    if (credentials) return watchForwardTemplates(preferenceScope, forwardLifecycle.current);
+  }, [mode, isSubWindow, authReady, userID, syncServer, preferenceScope]);
   const [activeTab, setActiveTab] = useState<NavTab>("devices");
   const [initialGuide, setInitialGuide] = useState(false);
+  const [syncReady, setSyncReady] = useState(false);
+  const [syncError, setSyncError] = useState("");
   useEffect(() => {
-    if (mode !== "desktop" || isSubWindow || !authReady || !user || !needsOnboarding()) return;
+    if (mode !== "desktop" || isSubWindow || !authReady || !user || !syncReady || !needsOnboarding()) return;
     setInitialGuide(true);
     setActiveTab("guide");
-  }, [mode, isSubWindow, authReady, user?.id]);
+  }, [mode, isSubWindow, authReady, syncReady, user?.id]);
   const [devices, setDevices] = useState<Device[]>([]);
   const [deviceListStatus, setDeviceListStatus] = useState<"loading" | "ready" | "error">("loading");
   const deviceRequest = useRef(0);
@@ -107,6 +117,26 @@ export function App() {
     { urls: FALLBACK_STUN_URL },
   ]);
   const [prefs, setPrefs] = useState<ControllerPreferences>(() => loadControllerPrefs());
+  useLayoutEffect(() => {
+    if (!userID) return;
+    const update = () => {
+      setPrefs(loadControllerPrefs());
+      setSyncReady(accountSyncLoaded());
+      setSyncError(accountSyncError());
+      const cloud = accountPreferenceFields();
+      setTheme(cloud.theme === "light" || cloud.theme === "dark" ? cloud.theme : "system");
+      const nextLanguage = cloud.language === "zh" ? "zh-CN" : cloud.language === "en" ? "en-US" : "system";
+      setLanguage(nextLanguage, false);
+      window.dispatchEvent(new Event(devicePreferencesEvent));
+    };
+    const unsubscribe = subscribeAccountSync(update);
+    const close = openAccountSync(syncServer, userID, accountSyncAPI(syncServer, getStoredToken()));
+    return () => {
+      unsubscribe();
+      close();
+      restoreLocalLanguage();
+    };
+  }, [userID, syncServer]);
   const [hostConfig, setHostConfig] = useState<LocalHostConfig>(() => loadLocalHostFallback());
   useEffect(() => { saveLocalHostFallback(hostConfig); }, [hostConfig]);
   const [hostServiceDraft, setHostServiceDraft] = useState<Partial<LocalHostConfig>>({});
@@ -165,8 +195,8 @@ export function App() {
     };
     window.addEventListener("focus", syncNotice);
     void import("@tauri-apps/api/event").then(({ listen }) => Promise.allSettled([
-      listen<{ id: string; stream: Partial<DeviceStreamPreferences> }>("xdesk-viewer-preferences", ({ payload }) => {
-        updateDevicePreference(payload.id, { stream: payload.stream });
+      listen<{ id: string; scope?: string; stream: Partial<DeviceStreamPreferences> }>("xdesk-viewer-preferences", ({ payload }) => {
+        if (!disposed && preferenceScope && payload.scope === preferenceScope) updateDevicePreference(payload.id, { stream: payload.stream });
       }).then(track),
       listen<{ id: string; name: string; returnToStream?: boolean }>("xdesk-open-workspace", ({ payload }) => {
         if (!disposed) setActiveToolTarget({
@@ -183,30 +213,32 @@ export function App() {
       }).then(track),
     ])).catch(() => {});
     return () => { disposed = true; window.removeEventListener("focus", syncNotice); listeners.forEach(stop => stop()); };
-  }, [mode, isSubWindow]);
-  const [desktopIdentity, setDesktopIdentity] = useState<LocalDeviceIdentity>();
+  }, [mode, isSubWindow, preferenceScope]);
+  const [registeredIdentity, setDesktopIdentity] = useState<{ scope: string; identity: LocalDeviceIdentity }>();
+  const desktopIdentity = registeredIdentity?.scope === preferenceScope ? registeredIdentity.identity : undefined;
   const [desktopIdentityError, setDesktopIdentityError] = useState("");
   useEffect(() => {
-    if (mode !== "desktop" || isSubWindow) return;
+    if (mode !== "desktop" || isSubWindow || !preferenceScope) return;
     let active = true;
-    void loadDesktopDeviceIdentity().then(identity => {
-      if (active) setDesktopIdentity(identity);
+    setDesktopIdentityError("");
+    void loadDesktopDeviceIdentity(preferenceScope).then(identity => {
+      if (active) setDesktopIdentity({ scope: preferenceScope, identity });
     }).catch(error => {
       if (active) setDesktopIdentityError(error instanceof Error ? error.message : String(error));
     });
     return () => { active = false; };
-  }, [mode, isSubWindow]);
-  const localDeviceId = mode === "desktop" ? desktopIdentity?.id ?? "" : getOrCreateLocalDeviceId();
+  }, [mode, isSubWindow, preferenceScope]);
+  const localDeviceId = mode === "desktop" ? desktopIdentity?.id ?? "" : getOrCreateLocalDeviceId(preferenceScope);
   const updatePolicies = useUpdatePolicies(user?.id, desktopIdentity, desktopIdentityError);
   useRemoteDesktopUpdate(updatePolicies.local, updatePolicies.channel, mode === "desktop" && !isSubWindow && Boolean(user));
   const ctrlSocketRef = useRef<SignalingSocket | null>(null);
 
   useEffect(() => {
-    applyTheme(theme);
+    applyTheme(theme, !accountSyncActive());
     if (mode === "desktop" && !isSubWindow) void invokeTauri("set_viewer_theme", { theme });
     if (theme !== "system") return;
     const preference = window.matchMedia?.("(prefers-color-scheme: dark)");
-    const onChange = () => applyTheme(theme);
+    const onChange = () => applyTheme(theme, !accountSyncActive());
     preference?.addEventListener?.("change", onChange);
     return () => preference?.removeEventListener?.("change", onChange);
   }, [theme, mode, isSubWindow]);
@@ -292,6 +324,9 @@ export function App() {
 
   useEffect(() => {
     if (!user) return;
+    let active = true;
+    const token = getStoredToken();
+    const currentAccount = () => active && getStoredToken() === token && getServerBaseUrl() === syncServer;
     void refreshDevices();
     refreshIce();
 
@@ -300,30 +335,47 @@ export function App() {
     if (mode === "desktop" && !isSubWindow && localDeviceId) {
       void (async () => {
         const { name: localName, os } = await localIdentity();
-        await registerDevice({
-          id: localDeviceId,
-          name: localName,
-          os,
-          version: APP_VERSION,
-          allow_remote_control: hostConfig.allow_remote_control,
-        });
+        if (!currentAccount()) return;
+        try {
+          await registerDevice({
+            id: localDeviceId,
+            name: localName,
+            os,
+            version: APP_VERSION,
+            allow_remote_control: hostConfig.allow_remote_control,
+          });
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.status !== 403 || error.code !== "device_owned_by_another_account" || !currentAccount()) throw error;
+          const identity = await loadDesktopDeviceIdentity(preferenceScope, true);
+          if (identity.id === localDeviceId) throw error;
+          if (currentAccount()) setDesktopIdentity({ scope: preferenceScope, identity });
+          return;
+        }
+        if (!currentAccount()) return;
         await refreshDevices();
+        if (!currentAccount()) return;
         void updatePolicies.refresh();
 
         if (hostConfig.allow_remote_control) {
           startHost(localDeviceId, localName);
         }
-      })();
+      })().catch(error => {
+        if (currentAccount()) setDesktopIdentityError(error instanceof Error ? error.message : String(error));
+      });
     }
 
     const sock = new SignalingSocket("controller");
     ctrlSocketRef.current = sock;
     sock.onMessage((msg) => {
       if (msg.type === "ws.ready") {
+        refreshAccountSync();
         void updatePolicies.refresh();
         void refreshDevices();
         void refreshHealth();
         refreshIce();
+      } else if (msg.type === "account.sync") {
+        refreshAccountSync(msg.sync_rev);
+        if (msg.scope === "all") void refreshDevices();
       } else if (msg.type === "device.update_policy") {
         void updatePolicies.refresh();
         window.dispatchEvent(new Event("xdesk:update-task"));
@@ -345,6 +397,7 @@ export function App() {
 
     let pollTimer: number | null = null;
     const refreshAll = () => {
+      refreshAccountSync();
       void updatePolicies.refresh();
       void refreshDevices();
       void refreshHealth();
@@ -365,6 +418,7 @@ export function App() {
     }
 
     return () => {
+      active = false;
       if (!isSubWindow) {
         window.removeEventListener("focus", refreshAll);
         document.removeEventListener("visibilitychange", onVisibility);
@@ -375,20 +429,20 @@ export function App() {
       sock.close();
       ctrlSocketRef.current = null;
     };
-  }, [user?.id, mode, localDeviceId, updatePolicies.refresh]);
+  }, [user?.id, mode, localDeviceId, preferenceScope, syncServer, updatePolicies.refresh]);
 
   useEffect(() => {
     if (isSubWindow) return;
     const refreshPrefs = (e: StorageEvent) => {
-      if (e.key === PREFS_KEY) setPrefs(loadControllerPrefs());
+      if (e.key === LOCAL_CONTROLLER_KEY) setPrefs(loadControllerPrefs());
     };
     window.addEventListener("storage", refreshPrefs);
     return () => window.removeEventListener("storage", refreshPrefs);
   }, [streamDeviceId]);
 
   const handlePrefsChange = (next: ControllerPreferences) => {
-    setPrefs(next);
-    saveControllerPrefs(next);
+    saveControllerPrefs(prefs, next);
+    setPrefs(loadControllerPrefs());
   };
 
   const handleHostConfigChange = async (next: LocalHostConfig) => {
@@ -416,6 +470,11 @@ export function App() {
     void invokeTauri("stop_host_agent");
     setStoredToken("");
     setUser(null);
+    setInitialGuide(false);
+    setActiveTab("devices");
+    setSyncReady(false);
+    setSyncError("");
+    setTheme(getSavedTheme());
     ++deviceRequest.current;
     setDevices([]);
     setDeviceListStatus("loading");
@@ -440,6 +499,7 @@ export function App() {
       const cmdCtrlSwap = shouldSwapCmdCtrl(prefs.cmdCtrlSwap, isApplePlatform(), d.os);
       void invokeTauri<boolean>("open_native_viewer", {
         deviceId: d.id,
+        accountScope: preferenceScope,
         deviceName: d.name,
         viewOnly,
         token: getStoredToken(),
@@ -451,7 +511,7 @@ export function App() {
         abrEnabled: prefs.abrEnabled,
         cmdCtrlSwap,
         chroma444: streamPrefs.chroma === "444",
-        codec: prefs.codec,
+        codec: prefs.codec === "av1" ? "auto" : prefs.codec,
         smartMouseMode: streamPrefs.smartMouseMode,
         transportMode: prefs.transportMode,
         theme,
@@ -592,7 +652,7 @@ export function App() {
         activeTab={activeTab}
         onTabChange={closeInitialGuide}
         theme={theme}
-        onThemeChange={setTheme}
+        onThemeChange={next => updateAccountSync({ theme: next })}
         devices={devices}
         localDeviceId={localDeviceId}
         onOpenTool={handleOpenTool} onConnectDevice={handleConnectDevice}
@@ -600,6 +660,7 @@ export function App() {
         hostRunning={hostRunning}
         guideNeedsAttention={mode === "desktop" && hostConfig.allow_remote_control && (hostRunning === false || hostNeedsSetup)}
       >
+        {syncError && <p role="alert" className="mb-3 rounded-md border border-error-border bg-error-surface px-3 py-2 text-xs text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger">{tr("operationFailed", syncError)}</p>}
         <div key={activeTab} className="animate-page-enter">
           {activeTab === "devices" && (
             <DevicesPage

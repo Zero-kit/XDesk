@@ -1,6 +1,7 @@
 package mobilecore
 
 import (
+	"context"
 	"encoding/binary"
 	"time"
 
@@ -71,7 +72,7 @@ func (h *ScreenHost) PushEncodedFrame(codec string, annexB []byte, isKey bool) {
 			_ = v.quicConn.WriteVideoFrameCodec(payload, byte(qCodec), isKey)
 		} else if v.track != nil {
 			_ = v.track.WriteSample(media.Sample{Data: payload, Duration: dur})
-		} else if v.relayCh != nil {
+		} else if v.relayVideo != nil {
 			pkt := make([]byte, 6+len(payload))
 			pkt[0] = 0x01
 			pkt[1] = flag
@@ -79,15 +80,15 @@ func (h *ScreenHost) PushEncodedFrame(codec string, annexB []byte, isKey bool) {
 			binary.BigEndian.PutUint32(pkt[2:6], elapsedMs)
 			copy(pkt[6:], payload)
 			select {
-			case v.relayCh <- pkt:
+			case v.relayVideo <- pkt:
 			default:
 				if isKey {
 					select {
-					case <-v.relayCh:
+					case <-v.relayVideo:
 					default:
 					}
 					select {
-					case v.relayCh <- pkt:
+					case v.relayVideo <- pkt:
 					default:
 					}
 				}
@@ -96,12 +97,44 @@ func (h *ScreenHost) PushEncodedFrame(codec string, annexB []byte, isKey bool) {
 	}
 }
 
-// PushAudioPCM encodes 48kHz stereo PCM16 LE samples into 20ms Opus packets
-// and forwards them to all active viewers with audio enabled.
+// PushAudioPCM queues 48kHz stereo PCM16 LE from AudioRecord. Encoding and
+// network sends happen on a separate goroutine so capture can keep reading.
 func (h *ScreenHost) PushAudioPCM(pcm16LE []byte) {
-	if !h.cfg.AudioEnabled || len(pcm16LE) == 0 {
+	if h.audioPCM == nil || len(pcm16LE) == 0 {
 		return
 	}
+	queueShareAudio(h.audioPCM, append([]byte(nil), pcm16LE...))
+}
+
+func queueShareAudio(queue chan []byte, frame []byte) {
+	select {
+	case queue <- frame:
+		return
+	default:
+	}
+	// Live audio is more useful than building latency during congestion.
+	select {
+	case <-queue:
+	default:
+	}
+	select {
+	case queue <- frame:
+	default:
+	}
+}
+
+func (h *ScreenHost) runAudio(ctx context.Context) {
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case pcm := <-h.audioPCM:
+			h.broadcastAudio(pcm)
+		}
+	}
+}
+
+func (h *ScreenHost) broadcastAudio(pcm16LE []byte) {
 	h.viewersMu.RLock()
 	hasViewers := len(h.viewers) > 0
 	var list []*shareViewer
@@ -113,11 +146,10 @@ func (h *ScreenHost) PushAudioPCM(pcm16LE []byte) {
 	}
 	h.viewersMu.RUnlock()
 	if !hasViewers {
+		h.opusUsed = 0
 		return
 	}
 
-	h.opusMu.Lock()
-	defer h.opusMu.Unlock()
 	if h.opusEnc == nil {
 		enc, err := opus.NewEncoder(
 			opus.WithSampleRate(48000),
@@ -147,19 +179,29 @@ func (h *ScreenHost) PushAudioPCM(pcm16LE []byte) {
 		}
 		opusData := pkt[:size]
 		for _, v := range list {
-			if v.quicConn != nil && v.opusAudio {
-				_ = v.quicConn.WriteAudio(opusData)
-			} else if v.audioTrack != nil {
-				_ = v.audioTrack.WriteSample(media.Sample{Data: opusData, Duration: 20 * time.Millisecond})
-			} else if v.relayCh != nil {
+			if v.directAudio != nil {
+				queueShareAudio(v.directAudio, opusData)
+			} else if v.relayAudio != nil {
 				buf := make([]byte, 1+len(opusData))
 				buf[0] = 0x02
 				copy(buf[1:], opusData)
-				select {
-				case v.relayCh <- buf:
-				default:
-				}
+				queueShareAudio(v.relayAudio, buf)
 			}
+		}
+	}
+}
+
+func (v *shareViewer) writeWebRTCAudio(packet []byte) error {
+	return v.audioTrack.WriteSample(media.Sample{Data: packet, Duration: 20 * time.Millisecond})
+}
+
+func (v *shareViewer) sendDirectAudio(ctx context.Context, write func([]byte) error) {
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case packet := <-v.directAudio:
+			_ = write(packet)
 		}
 	}
 }

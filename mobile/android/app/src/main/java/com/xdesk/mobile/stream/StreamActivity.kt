@@ -37,10 +37,13 @@ import com.xdesk.core.mobilecore.Listener
 import com.xdesk.core.mobilecore.Mobilecore
 import com.xdesk.core.mobilecore.Session
 import com.xdesk.mobile.data.PrefsStore
+import com.xdesk.mobile.XDeskApplication
+import org.json.JSONObject
 import com.xdesk.mobile.data.StreamPrefs
 import com.xdesk.mobile.messageLocale
 import com.xdesk.mobile.ui.TouchGuideDialog
 import com.xdesk.mobile.ui.guidePreferences
+import com.xdesk.mobile.ui.isMobileOs
 import com.xdesk.mobile.ui.theme.XDeskTheme
 import kotlin.math.roundToInt
 
@@ -89,6 +92,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     @Volatile private var sessionGeneration = 0
     private var toolbarVisible by mutableStateOf(false)
     private var viewOnly by mutableStateOf(false)
+    private var fixedViewOnly = false
     private var pendingWirelessDisplay: Set<Long>? = null
     private var touchMode by mutableStateOf("trackpad")
     private var audioOn by mutableStateOf(true)
@@ -106,10 +110,18 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         hideSystemBars()
 
         prefsStore = PrefsStore(this)
+        val authSession = prefsStore.loadSession()
+        if (authSession == null || authSession.token != intent.getStringExtra(EXTRA_TOKEN)) {
+            finish()
+            return
+        }
+        (application as XDeskApplication).accountPreferences.bind(authSession)
         val prefs = prefsStore.loadStreamPrefs(intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty())
         hudPrefs = prefs
         touchMode = prefs.touchMode
-        viewOnly = intent.getBooleanExtra(EXTRA_VIEW_ONLY, false)
+        deviceOs = intent.getStringExtra(EXTRA_DEVICE_OS).orEmpty()
+        fixedViewOnly = isMobileOs(deviceOs)
+        viewOnly = fixedViewOnly || intent.getBooleanExtra(EXTRA_VIEW_ONLY, false)
         audioOn = prefs.audioEnabled
         streamQuality = prefs.quality
         applyOrientation(prefs.landscape)
@@ -120,8 +132,6 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                 else showToolbar()
             }
         })
-        deviceOs = intent.getStringExtra(EXTRA_DEVICE_OS).orEmpty()
-
         vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
         } else {
@@ -179,7 +189,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
         root.addView(touchLayer, FrameLayout.LayoutParams(-1, -1))
 
-        gameKeys = GameKeyOverlay(this, intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty()) { code, down ->
+        gameKeys = GameKeyOverlay(this, intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty(), authSession.token) { code, down ->
             if (code < 0) session?.sendMouseButtonRel((-code - 1).toLong(), down)
             else session?.sendKey(code.toLong(), down)
         }
@@ -190,11 +200,27 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             setContent {
                 XDeskTheme(themeMode = "dark") {
                     val guidePrefs = remember { guidePreferences(this@StreamActivity) }
-                    var showTouchGuide by remember { mutableStateOf(!guidePrefs.getBoolean("stream_hint_seen", false)) }
-                    if (showTouchGuide && statusText.isEmpty() && !viewOnly) {
+                    val accountSync = (application as XDeskApplication).accountPreferences
+                    val preferenceView by accountSync.view.collectAsState()
+                    val expiredSession by accountSync.expiredSession.collectAsState()
+                    LaunchedEffect(expiredSession) {
+                        if (expiredSession == authSession.token) finish()
+                    }
+                    LaunchedEffect(preferenceView.layouts, preferenceView.revision) { gameKeys.accountChanged(preferenceView) }
+                    LaunchedEffect(preferenceView.error) {
+                        if (preferenceView.error.isNotEmpty() && accountSync.matches(authSession.token)) {
+                            android.widget.Toast.makeText(this@StreamActivity, preferenceView.error, android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    val synced = accountSync.matches(intent.getStringExtra(EXTRA_TOKEN))
+                    var dismissed by remember { mutableStateOf(false) }
+                    val seen = if (synced) !preferenceView.loaded || preferenceView.fields.optBoolean("stream_hint_seen")
+                        else guidePrefs.getBoolean("stream_hint_seen", false)
+                    if (!dismissed && !seen && statusText.isEmpty() && !viewOnly) {
                         TouchGuideDialog {
-                            guidePrefs.edit().putBoolean("stream_hint_seen", true).apply()
-                            showTouchGuide = false
+                            if (synced) accountSync.patch(JSONObject().put("stream_hint_seen", true))
+                            else guidePrefs.edit().putBoolean("stream_hint_seen", true).apply()
+                            dismissed = true
                         }
                     }
                     StreamHudOverlay(
@@ -229,6 +255,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         showMetrics = showMetrics,
                         toolbarVisible = toolbarVisible,
                         touchMode = if (viewOnly) "view" else touchMode,
+                        fixedViewOnly = fixedViewOnly,
                         onSelectTouchMode = ::selectTouchMode,
                         zoomScale = viewport.scale,
                         audioOn = audioOn,
@@ -302,12 +329,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private fun savePrefs(update: StreamPrefs.() -> StreamPrefs) {
         val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty()
-        if (deviceId.isEmpty()) return
+        if (deviceId.isEmpty() || prefsStore.loadSession()?.token != intent.getStringExtra(EXTRA_TOKEN)) return
         val previous = prefsStore.loadStreamPrefs(deviceId)
         hudPrefs = previous.update()
         prefsStore.saveDeviceStreamPrefs(deviceId, previous, hudPrefs)
         val defaults = prefsStore.loadStreamPrefs()
-        prefsStore.saveStreamPrefs(hudPrefs.copy(
+        prefsStore.saveStreamPrefs(defaults, hudPrefs.copy(
             quality = defaults.quality, fpsCap = defaults.fpsCap,
             chroma444 = defaults.chroma444, touchMode = defaults.touchMode,
         ))
@@ -567,12 +594,16 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
+        session?.setHidden(false)
         session?.requestKeyframe()
     }
 
     override fun onPause() {
-        gameKeys.release()
+        if (::gameKeys.isInitialized) gameKeys.release()
+        if (::touchController.isInitialized) touchController.cancelGesture()
+        if (::gamepadController.isInitialized) gamepadController.reset()
         releaseLatchedModifiers()
+        session?.setHidden(true)
         super.onPause()
     }
 
@@ -582,13 +613,13 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         networkCallback?.let { cb -> runCatching { connectivityManager?.unregisterNetworkCallback(cb) } }
         networkCallback = null
         StreamKeepAliveService.stop(this)
-        touchController.cleanup()
+        if (::touchController.isInitialized) touchController.cleanup()
         releaseLatchedModifiers()
         session?.close()
         session = null
         videoDecoder?.release()
         videoDecoder = null
-        audioPlayer.release()
+        if (::audioPlayer.isInitialized) audioPlayer.release()
         super.onDestroy()
     }
 
@@ -596,16 +627,17 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     // compatibility class. Preserve the superclass dispatch for non-gamepad keys.
     @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (!viewOnly && gamepadController.handleKeyEvent(event)) return true
+        if (::gamepadController.isInitialized && !viewOnly && gamepadController.handleKeyEvent(event)) return true
         return super.dispatchKeyEvent(event)
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (!viewOnly && gamepadController.handleMotionEvent(event)) return true
+        if (::gamepadController.isInitialized && !viewOnly && gamepadController.handleMotionEvent(event)) return true
         return super.onGenericMotionEvent(event)
     }
 
     private fun selectTouchMode(next: String) {
+        if (fixedViewOnly && next != "view") return
         pendingWirelessDisplay = null
         val watching = next == "view"
         if (watching) {

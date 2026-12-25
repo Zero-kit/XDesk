@@ -16,6 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
 	"xdesk/server/internal/portforward"
+	"xdesk/server/internal/signaling"
 	"xdesk/server/internal/stream"
 )
 
@@ -199,6 +200,7 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 						t.Fatalf("re-enable after %s: %v", reason, err)
 					}
 				}
+				verifyRunningForwardTemplateChanges(t, ctx, ts.URL, token, device, target)
 			}
 
 			host.Apply(policy, false)
@@ -224,5 +226,137 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 				t.Fatalf("missing forwarding audit: %v", logs)
 			}
 		})
+	}
+}
+
+func verifyRunningForwardTemplateChanges(t *testing.T, ctx context.Context, baseURL, editor, device string, target *net.TCPListener) {
+	t.Helper()
+	request := func(method, path, token string, fields any) map[string]any {
+		t.Helper()
+		status, data := doJSON(t, method, baseURL+path, token, fields)
+		if status != http.StatusOK {
+			t.Fatalf("%s %s: %d %v", method, path, status, data)
+		}
+		return data
+	}
+	viewer := request("POST", "/api/auth/login", "", map[string]string{"username": "forwarder", "password": "password123"})["token"].(string)
+	socket, _, err := websocket.DefaultDialer.DialContext(ctx, "ws"+strings.TrimPrefix(baseURL, "http")+"/ws?role=controller",
+		http.Header{"Authorization": {"Bearer " + viewer}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	_ = socket.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var ready signaling.Message
+	if err := socket.ReadJSON(&ready); err != nil || ready.Type != "ws.ready" {
+		t.Fatalf("viewer did not connect to signaling: %v %v", ready, err)
+	}
+	localPort, err := portforward.RandomPort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const route = "/api/account/port-forward-rules"
+	created := request("POST", route, editor, map[string]any{
+		"name": "Cloud rule", "device_id": device, "local_port": localPort,
+		"target_port": target.Addr().(*net.TCPAddr).Port,
+	})
+	id := created["id"].(string)
+	controller := portforward.NewController(nil, portforward.NewDialer(baseURL, viewer), nil)
+	defer controller.Close("test_end")
+	apply := func(mutation map[string]any) {
+		t.Helper()
+		wantRev := int64(mutation["sync_rev"].(float64))
+		_ = socket.SetReadDeadline(time.Now().Add(2 * time.Second))
+		for {
+			var event signaling.Message
+			if err := socket.ReadJSON(&event); err != nil {
+				t.Fatalf("missing template notification for revision %d: %v", wantRev, err)
+			}
+			if event.Type == "account.sync" && event.SyncRev == wantRev {
+				break
+			}
+		}
+		snapshot := request("GET", "/api/account/sync", viewer, nil)
+		encoded, err := json.Marshal(snapshot["port_forward_rules"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rules []portforward.Rule
+		if err := json.Unmarshal(encoded, &rules); err != nil {
+			t.Fatal(err)
+		}
+		for i := range rules {
+			if rules[i].TargetHost == "" {
+				rules[i].TargetHost = "127.0.0.1"
+			}
+		}
+		if err := controller.ReconcileTemplates(int64(snapshot["sync_rev"].(float64)), rules); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect := func(destination *net.TCPListener) (net.Conn, net.Conn) {
+		t.Helper()
+		if err := controller.Enable(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		local, err := net.DialTimeout("tcp4", controller.Status()[0].LocalAddress(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = local.Close() })
+		deadline := time.Now().Add(3 * time.Second)
+		_ = destination.SetDeadline(deadline)
+		remote, err := destination.AcceptTCP()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = remote.Close() })
+		_ = local.SetDeadline(deadline)
+		_ = remote.SetDeadline(deadline)
+		return local, remote
+	}
+	verifyData := func(from, to net.Conn, payload string) {
+		t.Helper()
+		if _, err := io.WriteString(from, payload); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, len(payload))
+		if _, err := io.ReadFull(to, got); err != nil || string(got) != payload {
+			t.Fatalf("forwarded %q, want %q: %v", got, payload, err)
+		}
+	}
+	verifyClosed := func(connections ...net.Conn) {
+		t.Helper()
+		for _, connection := range connections {
+			_ = connection.SetReadDeadline(time.Now().Add(time.Second))
+			if _, err := connection.Read(make([]byte, 1)); err != io.EOF {
+				t.Fatalf("old connection did not close: %v", err)
+			}
+		}
+	}
+	apply(created)
+	if status := controller.Status()[0]; status.Listening || status.ListenAllIPv4 {
+		t.Fatalf("unexpected first sync state: %+v", status)
+	}
+	local, remote := connect(target)
+	verifyData(local, remote, "before rename")
+	apply(request("PATCH", route+"/"+id, editor, map[string]string{"name": "Renamed"}))
+	verifyData(remote, local, "after rename")
+	next, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	apply(request("PATCH", route+"/"+id, editor, map[string]int{"target_port": next.Addr().(*net.TCPAddr).Port}))
+	verifyClosed(local, remote)
+	if status := controller.Status()[0]; status.Listening || status.Error != portforward.ErrTemplateChanged.Error() {
+		t.Fatalf("changed destination should require explicit restart: %+v", status)
+	}
+	local, remote = connect(next)
+	verifyData(local, remote, "new destination")
+	apply(request("DELETE", route+"/"+id, editor, nil))
+	verifyClosed(local, remote)
+	if len(controller.Status()) != 0 {
+		t.Fatal("deleted template is still present")
 	}
 }

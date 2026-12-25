@@ -26,7 +26,7 @@ func (s *Session) changeNativeStreamPrefs(quality string, fpsCap int) {
 	s.SendStreamPrefs(quality, fpsCap)
 	patch := make(map[string]any, 2)
 	if quality != "" {
-		patch["quality"] = stream.CanonicalQuality(quality)
+		patch["quality"] = quality
 	}
 	if fpsCap > 0 {
 		patch["fpsCap"] = fpsCap
@@ -40,7 +40,9 @@ func (s *Session) saveNativePreferences(patch map[string]any) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	if response, err := desktopRequest(ctx, "/viewer-preferences", map[string]any{"id": s.cfg.DeviceID, "stream": patch}); err == nil {
+	if response, err := desktopRequest(ctx, "/viewer-preferences", map[string]any{
+		"id": s.cfg.DeviceID, "scope": os.Getenv("XDESK_VIEWER_ACCOUNT_SCOPE"), "stream": patch,
+	}); err == nil {
 		_ = response.Body.Close()
 	}
 }
@@ -57,7 +59,6 @@ func (s *Session) changeNativeChroma444(on bool) {
 func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling bool) {
 	s.prefsMu.Lock()
 	if quality != "" {
-		quality = stream.CanonicalQuality(quality)
 		s.quality = quality
 		if updateCeiling {
 			s.ceilingQuality = quality

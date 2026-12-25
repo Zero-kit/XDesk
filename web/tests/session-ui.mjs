@@ -12,6 +12,7 @@ try {
   const now = Math.floor(Date.now() / 1000);
   const data = {
     "/api/health": { initialized: true, version: APP_VERSION },
+    "/api/account/sync": { sync_rev: 0, preferences: { onboarding_completed: true, language: "zh", stream_hint_seen: true }, device_preferences: [] },
     "/api/auth/me": { user: { id: "1", username: "demo" } },
     "/api/devices": { devices: [
       { id: "work", name: "Office", os: "darwin", group_name: "ALL", online: true, allow_remote_control: true, codecs: "h264", resolution: "1920x1080", version: APP_VERSION },
@@ -41,6 +42,11 @@ try {
       const device = Object.assign(data["/api/devices"].devices[0], route.request().postDataJSON());
       return route.fulfill({ json: { device } });
     }
+    if (pathname === "/api/account/preferences" && route.request().method() === "PATCH") {
+      const snapshot = data["/api/account/sync"];
+      Object.assign(snapshot.preferences, route.request().postDataJSON());
+      return route.fulfill({ json: { sync_rev: ++snapshot.sync_rev } });
+    }
     if (pathname.startsWith("/api/")) return route.fulfill({ json: data[pathname] || {} });
     return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
   });
@@ -68,16 +74,19 @@ try {
   }
   await checkDeviceActions("文件管理", "远程终端");
   await page.locator("nav").getByText("账号与安全").click();
+  await page.getByRole("tab", { name: "会话与安全" }).click();
   await page.getByText("ONEXPLAYER", { exact: true }).waitFor();
   assert.match(await page.locator("body").innerText(), /桌面端 · Windows \(x86_64\) · 刚刚活跃/);
   assert.equal((await page.locator("body").innerText()).split("Edge · macOS").length, 2);
   assert.match(await page.locator("body").innerText(), /移动端 · Android · 2 小时前活跃/);
+  await page.getByRole("tab", { name: "账号与更新" }).click();
   await page.getByRole("button", { name: "检查更新", exact: true }).click();
   await page.locator('button[data-tip="检查失败"]').waitFor();
   await trigger.click();
   await menu.getByText("English", { exact: true }).click();
-  await page.getByText("Signed-in sessions").waitFor();
   await page.locator('button[data-tip="Check failed"]').waitFor();
+  await page.getByRole("tab", { name: "Sessions and security" }).click();
+  await page.getByText("Signed-in sessions").waitFor();
   assert.doesNotMatch(await page.locator("[data-tip]").evaluateAll(els => els.map(el => el.dataset.tip).join(" ")), /\p{Script=Han}/u);
   assert.match(await page.locator("body").innerText(), /Desktop · Windows \(x86_64\) · Active just now/);
   assert.match(await page.locator("body").innerText(), /Mobile · Android · Active 2 h ago/);
@@ -93,9 +102,10 @@ try {
   await search.click();
   const closeSearch = page.locator('button[data-tip-kbd="Esc"]');
   await closeSearch.hover();
-  await tip.waitFor();
-  assert.equal(await tip.locator("span").innerText(), "Close");
-  assert.ok(await tip.evaluate(el => {
+  const dialogTip = page.locator('[role="tooltip"]').filter({ hasText: "Close" });
+  await dialogTip.waitFor();
+  assert.equal(await dialogTip.locator("span").innerText(), "Close");
+  assert.ok(await dialogTip.evaluate(el => {
     const rect = el.getBoundingClientRect();
     el.style.pointerEvents = "auto";
     const top = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
@@ -124,7 +134,7 @@ try {
   assert.equal(await menu.count(), 0);
   await page.locator("nav").getByText("My devices", { exact: true }).click();
   await checkDeviceActions("File manager", "Remote terminal");
-  assert.match(await page.locator(".device-heading").innerText(), /macOS/);
+  assert.ok(await page.locator("article [data-tip*=macOS]").first().count());
   await page.getByRole("button", { name: "ALL", exact: true }).click();
   const online = page.getByRole("button",{name:"Online only"});
   await online.click();
@@ -209,6 +219,14 @@ try {
   await mobileSection.getByText("Offline", { exact: true }).waitFor();
   assert.equal(await watch.count(), 0);
   desktop.online = true;
+
+  await page.getByRole("button", { name: "Usage guide" }).click();
+  const resetRequest = page.waitForRequest(request => new URL(request.url()).pathname === "/api/account/preferences" &&
+    request.method() === "PATCH" && request.postDataJSON().stream_hint_seen === false);
+  await page.getByRole("button", { name: "Reset the first-stream hint" }).click();
+  await resetRequest;
+  await page.getByText("The hint will appear on your next stream.").waitFor();
+  assert.equal(data["/api/account/sync"].preferences.stream_hint_seen, false);
 
   // Check the production import graph, including routes opened directly in new windows.
   for (const tool of ["files", "workspace", "terminal", "stream"]) {

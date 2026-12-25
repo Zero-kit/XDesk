@@ -8,7 +8,7 @@ import (
 func TestRelayUpdateHostAndLoopbackGuard(t *testing.T) {
 	srv, err := Start("127.0.0.1:0", "", "xdesk.local", 49152, 49252, func() (string, string) {
 		return "xdesk", "secret"
-	})
+	}, func(string) bool { return false })
 	if err != nil {
 		t.Fatalf("Start relay failed: %v", err)
 	}
@@ -34,7 +34,7 @@ func TestRelayUpdateHostAndLoopbackGuard(t *testing.T) {
 func TestRelayFixedIPModeIgnoresUpdateHost(t *testing.T) {
 	srv, err := Start("127.0.0.1:0", "203.0.113.5", "xdesk.local", 0, 0, func() (string, string) {
 		return "xdesk", "secret"
-	})
+	}, func(string) bool { return false })
 	if err != nil {
 		t.Fatalf("Start relay failed: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestDynamicRelayGeneratorAllocatePacketConn(t *testing.T) {
 }
 
 func TestAllowTURNPeerIP(t *testing.T) {
-	blocked := []string{"0.0.0.0", "127.0.0.1", "169.254.169.254", "::1", "fe80::1", "224.0.0.1"}
+	blocked := []string{"0.0.0.0", "0.10.20.30", "127.0.0.1", "169.254.169.254", "198.18.0.1", "198.19.255.254", "::ffff:198.19.0.1", "::1", "fe80::1", "224.0.0.1"}
 	for _, s := range blocked {
 		if allowTURNPeerIP(nil, net.ParseIP(s)) {
 			t.Fatalf("expected peer IP %s to be blocked", s)

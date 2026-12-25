@@ -8,11 +8,14 @@ import { ToolFrame, useToolToast } from "../components/headless/ToolFrame";
 import { Button, ConfirmDialog, DropdownMenuContent, DropdownMenuItem, Input, Switch } from "../components/ui";
 import { usePortForwardStatus } from "../hooks/usePortForwardStatus";
 import { tr } from "../i18n";
-import { forwardBindHost, forwardError, forwardRequest, forwardTarget, forwardTargetHost, localForwardAddress, type ForwardRule, type ForwardStatus } from "../lib/portForward";
+import { applyForwardTemplates, configureForwardRuntime, forwardBindHost, forwardError, forwardRequest, forwardTarget, forwardTargetHost, localForwardAddress, type ForwardRule, type ForwardStatus } from "../lib/portForward";
+import { accountSyncOwner, fetchCurrentAccountSnapshot, forwardTemplates, writeForwardTemplate } from "../lib/accountSync";
 import { openExternalUrl } from "../lib/updater";
 import type { HeadlessPageProps } from "./headlessTypes";
 
-type Draft = Omit<ForwardRule, "local_port" | "target_port"> & { local_port: string; target_port: string };
+type Draft = Omit<ForwardRule, "local_port" | "target_port"> & {
+  local_port: string; target_port: string; override_port: string; expected_rev?: number;
+};
 
 const muted = "text-light-muted-text dark:text-dark-muted-text";
 const fieldLabel = "text-xs font-medium";
@@ -31,12 +34,13 @@ function forwardStatus(rule: ForwardStatus) {
       : { label: "forwardListening", tone: "listening" } as const;
   }
   if (rule.error === "port_forward_device_offline") return { label: "offline", tone: "neutral" } as const;
+  if (rule.error === "port_forward_template_changed") return { label: "forwardTemplateChanged", tone: "warning" } as const;
   if (rule.error) return { label: "forwardStartFailed", tone: "failed" } as const;
   return { label: "forwardStopped", tone: "neutral" } as const;
 }
 
 function draftFor(deviceId: string): Draft {
-  return { id: crypto.randomUUID(), device_id: deviceId, name: "", local_port: "", listen_all_ipv4: false, target_host: "", target_port: "" };
+  return { id: crypto.randomUUID(), device_id: deviceId, name: "", local_port: "", override_port: "", listen_all_ipv4: false, target_host: "", target_port: "" };
 }
 
 function validPort(value: string) {
@@ -96,17 +100,42 @@ export function PortForwardPage(props: HeadlessPageProps) {
 
   const openEditor = (rule?: ForwardStatus) => {
     setError("");
-    setDraft(rule ? {
-      id: rule.id, device_id: rule.device_id, name: rule.name, target_host: rule.target_host,
-      local_port: String(rule.local_port), listen_all_ipv4: rule.listen_all_ipv4, target_port: String(rule.target_port),
-    } : draftFor(device.id));
+    if (!rule) {
+      setDraft(draftFor(device.id));
+      return;
+    }
+    const template = forwardTemplates()?.find(row => row.id === rule.id);
+    if (!template) {
+      setError(tr("accountTemplateNotFound"));
+      return;
+    }
+    setDraft({
+      id: template.id, device_id: template.device_id, name: template.name, target_host: template.target_host,
+      local_port: String(template.local_port), listen_all_ipv4: rule.listen_all_ipv4,
+      target_port: String(template.target_port), override_port: rule.local_port_override?.toString() ?? "",
+      expected_rev: template.rev,
+    });
   };
 
-  const run = async (id: string, action: "enable" | "disable" | "delete") => {
+  const run = async (id: string, action: "enable" | "disable" | "delete", checkedRevision?: number, owner = accountSyncOwner()) => {
     if (action !== "enable") setChanging(ids => new Set(ids).add(id));
     setError("");
     try {
-      await forwardRequest({ action, id });
+      if (action === "delete") {
+        await writeForwardTemplate("DELETE", {}, id);
+        await applyForwardTemplates(owner);
+      } else if (action === "enable") {
+        const expected = checkedRevision ?? forwardTemplates()?.find(rule => rule.id === id)?.rev;
+        const snapshot = await fetchCurrentAccountSnapshot();
+        if (expected === undefined || snapshot.port_forward_rules?.find(rule => rule.id === id)?.rev !== expected) {
+          throw new Error("port_forward_template_changed");
+        }
+        const revision = await applyForwardTemplates(owner);
+        if (forwardTemplates()?.find(rule => rule.id === id)?.rev !== expected) throw new Error("port_forward_template_changed");
+        await forwardRequest({ action, id, revision }, owner);
+      } else {
+        await forwardRequest({ action, id }, owner);
+      }
     } catch (failure) {
       setError(forwardError(failure));
     } finally {
@@ -121,21 +150,46 @@ export function PortForwardPage(props: HeadlessPageProps) {
 
   const save = (event: FormEvent, enable: boolean) => {
     event.preventDefault();
-    if (!draft || !validPort(draft.local_port) || !validPort(draft.target_port)) {
+    if (!draft || !validPort(draft.local_port) || !validPort(draft.target_port) ||
+      (draft.override_port && !validPort(draft.override_port))) {
       setError(tr("forwardInvalidRule"));
       return;
     }
-    const rule: ForwardRule = {
-      ...draft, name: draft.name.trim(), target_host: forwardTargetHost(draft.target_host),
+    const cloud = {
+      name: draft.name.trim(), target_host: draft.target_host.trim(),
       local_port: Number(draft.local_port), target_port: Number(draft.target_port),
     };
     setBusy(true);
     setError("");
-    void forwardRequest({ action: "save", rule }).then(() => {
-      setDraft(undefined);
-      if (enable) void run(rule.id, "enable");
-      void refresh();
-    }, failure => setError(forwardError(failure))).finally(() => setBusy(false));
+    const owner = accountSyncOwner();
+    void (async () => {
+      try {
+        const snapshot = await fetchCurrentAccountSnapshot();
+        const previous = snapshot.port_forward_rules?.find(template => template.id === draft.id);
+        if (editingRule && (!previous || previous.rev !== draft.expected_rev)) {
+          throw new Error("port_forward_template_changed");
+        }
+        let templateRevision = previous?.rev ?? 1;
+        if (!previous) {
+          await writeForwardTemplate("POST", { ...cloud, id: draft.id, device_id: draft.device_id });
+        } else if (cloud.name !== previous.name || cloud.target_host !== previous.target_host ||
+          cloud.local_port !== previous.local_port || cloud.target_port !== previous.target_port) {
+          await writeForwardTemplate("PATCH", { ...cloud, expected_rev: previous.rev }, draft.id);
+          templateRevision++;
+        }
+        await configureForwardRuntime(draft.id, {
+          listen_all_ipv4: !!draft.listen_all_ipv4,
+          local_port_override: draft.override_port ? Number(draft.override_port) : null,
+        }, templateRevision, owner);
+        setDraft(undefined);
+        if (enable) void run(draft.id, "enable", templateRevision, owner);
+      } catch (failure) {
+        setError(forwardError(failure));
+      } finally {
+        setBusy(false);
+        void refresh();
+      }
+    })();
   };
 
   const choosePort = async () => {
@@ -239,10 +293,10 @@ export function PortForwardPage(props: HeadlessPageProps) {
             {draft && (
               <form className="mt-4 space-y-3" onSubmit={event => save(event, canEnable && !activeEdit)}>
                 <label className="block space-y-1"><span className={`block ${fieldLabel}`}>{tr("forwardRuleName")}</span>
-                  <Input maxLength={80} value={draft.name} disabled={busy} onChange={event => setDraft({ ...draft, name: event.target.value })} />
+                  <Input maxLength={64} value={draft.name} disabled={busy} onChange={event => setDraft({ ...draft, name: event.target.value })} />
                 </label>
                 <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2"><label htmlFor="forward-local" className={fieldLabel}>{tr("forwardLocalPort")}</label>
+                  <div className="flex items-center justify-between gap-2"><label htmlFor="forward-local" className={fieldLabel}>{tr("forwardTemplateLocalPort")}</label>
                     <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => void choosePort()}>{tr("forwardRandom")}</Button>
                   </div>
                   <div className="flex items-center gap-2">
@@ -250,6 +304,11 @@ export function PortForwardPage(props: HeadlessPageProps) {
                     <Input id="forward-local" inputMode="numeric" required maxLength={5} value={draft.local_port} disabled={busy} onChange={event => setDraft({ ...draft, local_port: event.target.value })} />
                   </div>
                 </div>
+                <label className="block space-y-1"><span className={`block ${fieldLabel}`}>{tr("forwardLocalOverride")}</span>
+                  <Input inputMode="numeric" maxLength={5} placeholder={draft.local_port} value={draft.override_port} disabled={busy}
+                    onChange={event => setDraft({ ...draft, override_port: event.target.value })} />
+                  <span className={`block text-xs ${muted}`}>{tr("forwardLocalOverrideHint")}</span>
+                </label>
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-3">
                     <span className={fieldLabel}>{tr("forwardAllIPv4")}</span>
@@ -269,9 +328,8 @@ export function PortForwardPage(props: HeadlessPageProps) {
                   <Input inputMode="numeric" required maxLength={5} value={draft.target_port} disabled={busy} onChange={event => setDraft({ ...draft, target_port: event.target.value })} />
                 </label>
                 <div className={`rounded-md border border-light-border dark:border-dark-border p-2 font-mono text-xs break-all ${muted}`}>
-                  {localForwardAddress(draft.local_port || "…", draft.listen_all_ipv4)} → {device.name} → {forwardTarget(forwardTargetHost(draft.target_host), draft.target_port || "…")}
+                  {localForwardAddress(draft.override_port || draft.local_port || "…", draft.listen_all_ipv4)} → {device.name} → {forwardTarget(forwardTargetHost(draft.target_host), draft.target_port || "…")}
                 </div>
-                {activeEdit && <p className={`text-xs ${muted}`}>{tr("forwardEditHint")}</p>}
                 {error && <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{error}</p>}
                 <footer className="flex flex-wrap justify-end gap-2">
                   <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => setDraft(undefined)}>{tr("cancel")}</Button>

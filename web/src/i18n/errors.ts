@@ -13,6 +13,8 @@ const messages: Record<string, MessageKey> = {
   update_asset_unavailable: "noUpdatePackageAvailable",
   device_not_found: "deviceNotFound",
   device_offline: "deviceIsOffline",
+  device_power_failed: "remotePowerRejected",
+  device_power_timeout: "remotePowerTimeout",
   device_owned_by_another_account: "deviceAlreadyOwned",
   hash_error: "hashError",
   host_remote_control_disabled: "targetAccessDenied",
@@ -21,6 +23,10 @@ const messages: Record<string, MessageKey> = {
   invalid_cursor: "invalidCursor",
   invalid_jpeg: "invalidImage",
   invalid_json: "invalidRequest",
+  invalid_preference: "invalidRequest",
+  account_template_not_found: "accountTemplateNotFound",
+  account_template_changed: "accountTemplateChanged",
+  account_template_limit: "accountTemplateLimit",
   invalid_turn_public_port: "invalidTurnPort",
   invalid_username_or_password_min_6: "invalidCredentialsLength",
   no_online_relay_host: "wakeRelayRequired",
@@ -54,10 +60,17 @@ export interface ControlMessages {
 export function localizeControl(packet: ControlMessages, language: Locale = locale()) {
   for (const field of ["message", "error"] as const) {
     const code = packet[`${field}_code`];
-    if (typeof code !== "string" || !Object.hasOwn(hostMessages, code)) continue;
+    if (typeof code !== "string" || !code) continue;
+    if (!Object.hasOwn(hostMessages, code)) {
+      packet[field] ??= code;
+      continue;
+    }
     const args = packet[`${field}_args`];
     const text = hostMessages[code as keyof typeof hostMessages][language === "en-US" ? 1 : 0];
-    if (text.includes("{0}") && (!Array.isArray(args) || args.length < (text.includes("{1}") ? 2 : 1))) continue;
+    if (text.includes("{0}") && (!Array.isArray(args) || args.length < (text.includes("{1}") ? 2 : 1))) {
+      packet[field] ??= code;
+      continue;
+    }
     packet[field] = text.replace(/\{(\d+)\}/g, (_, i) => String((args as string[])[i]));
   }
 }

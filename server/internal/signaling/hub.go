@@ -22,6 +22,8 @@ func allowWSOrigin(r *http.Request) bool {
 }
 
 type Message struct {
+	SyncRev         int64           `json:"sync_rev,omitempty"`
+	Scope           string          `json:"scope,omitempty"`
 	Type            string          `json:"type"`
 	Purpose         string          `json:"purpose,omitempty"`
 	ProtocolVersion int             `json:"protocol_version,omitempty"`
@@ -90,8 +92,10 @@ type Hub struct {
 	mu       sync.RWMutex
 	rooms    map[string]*userRoom
 	forward  map[forwardKey]*forwardRoute
+	relays   map[forwardKey]*desktopRelayRoute
 	metrics  map[string]HostMetrics
 	previews map[string]*devicePreview
+	power    map[string]pendingPower
 	store    *store.Store
 	authMgr  *auth.Manager
 	upgrader websocket.Upgrader
@@ -101,8 +105,10 @@ func NewHub(st *store.Store, authMgr *auth.Manager) *Hub {
 	return &Hub{
 		rooms:    make(map[string]*userRoom),
 		forward:  make(map[forwardKey]*forwardRoute),
+		relays:   make(map[forwardKey]*desktopRelayRoute),
 		metrics:  make(map[string]HostMetrics),
 		previews: make(map[string]*devicePreview),
+		power:    make(map[string]pendingPower),
 		store:    st,
 		authMgr:  authMgr,
 		upgrader: websocket.Upgrader{
@@ -188,6 +194,18 @@ func (h *Hub) DisconnectSession(userID, sessionID string) {
 	}
 }
 
+func (h *Hub) DisconnectHost(userID, deviceID string) {
+	h.mu.RLock()
+	var host *peer
+	if room := h.rooms[userID]; room != nil {
+		host = room.hosts[deviceID]
+	}
+	h.mu.RUnlock()
+	if host != nil {
+		_ = host.conn.Close()
+	}
+}
+
 // DisconnectUser closes all active signaling sockets for userID except keepSessionID (if non-empty).
 func (h *Hub) DisconnectUser(userID, keepSessionID string) {
 	var toClose []*websocket.Conn
@@ -220,6 +238,10 @@ func (h *Hub) Stats() (onlineHosts int, onlineControllers int) {
 	return
 }
 
+func (h *Hub) BroadcastAccountSync(userID, scope string, revision int64) {
+	h.broadcastToRoom(userID, Message{Type: "account.sync", Scope: scope, SyncRev: revision})
+}
+
 func (h *Hub) BroadcastUpdatePolicies(userID string) {
 	h.broadcastToRoom(userID, Message{Type: "device.update_policy"})
 }
@@ -228,6 +250,9 @@ func (h *Hub) BroadcastDeviceUpdate(userID, deviceID string) {
 	dev, err := h.store.GetDevice(userID, deviceID)
 	if err != nil {
 		return
+	}
+	if !dev.AllowRemoteControl {
+		h.revokeDesktopRelaysForDevice(userID, deviceID)
 	}
 	online := h.IsHostOnline(userID, deviceID)
 	cpu, mem := h.GetHostMetrics(userID, deviceID)
@@ -330,6 +355,12 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"device_id required for host"}`, http.StatusBadRequest)
 		return
 	}
+	if role == "host" {
+		if _, err := h.store.GetDevice(claims.UserID, deviceID); err != nil {
+			http.Error(w, `{"error":"device_not_found"}`, http.StatusNotFound)
+			return
+		}
+	}
 	mobileDeviceID := ""
 	if role == "controller" {
 		mobileDeviceID = r.URL.Query().Get("mobile_device_id")
@@ -380,9 +411,14 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	h.registerPeer(p)
 	defer h.unregisterPeer(p)
+	expiry := time.AfterFunc(time.Until(p.expires), func() { _ = conn.Close() })
+	defer expiry.Stop()
 
 	if role == "host" {
-		_ = h.store.TouchDevice(claims.UserID, deviceID, "", 0, "", "", "", nil)
+		if err := h.store.TouchDevice(claims.UserID, deviceID, "", 0, "", "", "", nil); err != nil {
+			_ = conn.Close()
+			return
+		}
 		h.BroadcastDeviceUpdate(claims.UserID, deviceID)
 	} else if mobileDeviceID != "" {
 		_ = h.store.TouchDeviceLastSeen(p.userID, mobileDeviceID)
@@ -442,6 +478,11 @@ func (h *Hub) unregisterPeer(p *peer) {
 		}
 		if len(room.hosts) == 0 && len(room.controllers) == 0 {
 			delete(h.rooms, p.userID)
+		}
+	}
+	for key, route := range h.relays {
+		if route.host == p || route.controller == p {
+			h.closeDesktopRelayLocked(key)
 		}
 	}
 	h.mu.Unlock()
@@ -550,6 +591,8 @@ func (h *Hub) readLoop(p *peer) {
 					h.BroadcastDeviceUpdate(p.userID, p.deviceID)
 				}
 			}
+		case "device.command.ack":
+			h.completeDevicePower(p, msg)
 		case "rtc.offer", "rtc.answer", "rtc.ice", "rtc.hangup", "host.disconnect", "relay.request", "quic.offer", "quic.answer", "port_forward.error", "port_forward.accepted", "port_forward.revoked", "port_forward.audit":
 			h.relaySignaling(p, msg)
 		case "ping":
@@ -619,6 +662,10 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 		if isConnectReq {
 			h.sendError(sender, msg.SessionID, "target_offline")
 		}
+		return
+	}
+	if msg.Type == "relay.request" && (!isConnectReq || target.role != "host" || !h.openDesktopRelay(sender, target, msg.SessionID)) {
+		h.sendError(sender, msg.SessionID, "invalid_relay_session")
 		return
 	}
 
@@ -696,6 +743,9 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 		h.mu.Lock()
 		sender.auditSessionID, sender.auditTargetID = msg.SessionID, targetDev.ID
 		h.mu.Unlock()
+	}
+	if msg.Type == "rtc.hangup" || msg.Type == "host.disconnect" {
+		h.endDesktopRelay(sender, target, msg.SessionID)
 	}
 
 	msg.From = sender.id

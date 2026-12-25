@@ -171,6 +171,14 @@ pub(super) fn update_log(message: &str) {
 }
 
 fn build_agent(connect_secs: u64, read_secs: u64) -> Result<(ureq::Agent, &'static str), String> {
+    build_http_agent(connect_secs, read_secs, false)
+}
+
+pub(super) fn receipt_agent() -> Result<ureq::Agent, String> {
+    build_http_agent(5, 8, true).map(|(agent, _)| agent)
+}
+
+fn build_http_agent(connect_secs: u64, read_secs: u64, receipt: bool) -> Result<(ureq::Agent, &'static str), String> {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
     let mut builder = ureq::Agent::config_builder()
@@ -181,6 +189,9 @@ fn build_agent(connect_secs: u64, read_secs: u64) -> Result<(ureq::Agent, &'stat
             .provider(TlsProvider::NativeTls)
             .root_certs(RootCerts::PlatformVerifier)
             .build());
+    if receipt {
+        builder = builder.max_redirects(0).timeout_global(Some(Duration::from_secs(read_secs)));
+    }
     let proxy_label = if has_proxy_env() {
         "env"
     } else if let Some(proxy_url) = detect_system_proxy() {

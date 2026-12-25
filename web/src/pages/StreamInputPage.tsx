@@ -93,13 +93,12 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
             control={
               <SegmentedControl
                 ariaLabel={tr("preferredCodec")}
-                value={prefs.codec}
+                value={mode === "desktop" && prefs.codec === "av1" ? "auto" : prefs.codec}
                 onChange={(v) => update("codec", v)}
                 options={
                   mode === "desktop"
                     ? [
                         { value: "auto", label: tr("autoLabel") },
-                        { value: "av1", label: "AV1", mono: true },
                         { value: "h265", label: "H.265", mono: true },
                         { value: "h264", label: "H.264", mono: true },
                       ]

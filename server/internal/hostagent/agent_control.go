@@ -93,6 +93,9 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			ps.stopFileClipboard()
 		}
 		if old && !*pkt.Standby {
+			if a.moveHandoverDisplays(ps, false) {
+				a.sendDisplayList(ps)
+			}
 			ps.requestKeyframe()
 		}
 		return
@@ -103,7 +106,11 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	if ps.probing.Load() {
 		switch pkt.Type {
 		case "stream.promote":
+			displayChanged := a.moveHandoverDisplays(ps, true)
 			ps.probing.Store(false)
+			if displayChanged {
+				a.sendDisplayList(ps)
+			}
 			return
 		case "audio.prefs", "relay.ping", "keyframe.req":
 		default:
@@ -173,11 +180,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			newFPS = pkt.FPSCap
 			newFPS = min(144, max(15, newFPS))
 		}
-		preset := stream.CanonicalQuality(pkt.Quality)
-		if preset != pkt.Quality && pkt.BitrateKbps == 0 {
-			// Older Android builds sent the legacy ID with no target bitrate.
-			pkt.BitrateKbps = stream.PresetBitrate(preset)
-		}
+		preset := pkt.Quality
 		newBitrate := ps.targetBitrateKbps
 		if pkt.BitrateKbps > 0 {
 			newBitrate = pkt.BitrateKbps
@@ -412,15 +415,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		go a.handlePowerAction(ps, pkt.Action)
 	case "privacy.toggle":
 		if pkt.Enabled != nil {
-			a.privacyActive.Store(*pkt.Enabled)
-			SetPrivacyBlackout(*pkt.Enabled)
-			if *pkt.Enabled {
-				a.peersMu.Lock()
-				a.mute.begin(muteOutput)
-				a.peersMu.Unlock()
-			} else {
-				a.restoreOutput()
-			}
+			a.setPeerPrivacy(ps, *pkt.Enabled)
 		}
 	case "file.chunk":
 		if done, savedPath, err := ps.fileRecv.addChunk(pkt.ID, pkt.Index, pkt.Data); done {

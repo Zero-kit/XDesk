@@ -93,7 +93,7 @@ test("local writes hold the queue until confirmed, ignore late packets and surfa
   q.add([
     { path: "/a", name: "safe.txt", save: async blob => {
       attempts++;
-      assert.equal(await blob.text(), "sample");
+      assert.equal(await new Blob(blob).text(), "sample");
       await new Promise(resolve => { finish = resolve; });
     } },
     { path: "/b", name: "b", save: async () => { throw Error("disk full"); } },
@@ -164,7 +164,7 @@ test("retry resumes a partial download and verifies the assembled data", async t
   const prefix = "x".repeat(32768);
   const sha256 = createHash("sha256").update(prefix + "y").digest("hex");
   let result;
-  queue.add([{path: "/f", name: "f", save: async blob => { result = await blob.text(); }}]);
+  queue.add([{path: "/f", name: "f", save: async blob => { result = await new Blob(blob).text(); }}]);
   const [first] = queue.tasks;
   queue.receive({type:"fs.file.start", id:first.id, chunks:2, size:32769, sha256});
   queue.receive({type:"fs.file.chunk", id:first.id, index:0, data:btoa(prefix)});

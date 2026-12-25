@@ -20,6 +20,7 @@ export interface LocalTouchCursor {
 interface UseTouchInputOptions {
   activeDisplayId: number | null;
   connState: "connecting" | "connected" | "error";
+  viewOnly: boolean;
   stageRef: RefObject<HTMLDivElement | null>;
   remoteCursorLocked: boolean;
   getNormalizedVideoPoint: (clientX: number, clientY: number) => { x: number; y: number };
@@ -75,6 +76,7 @@ function haptic(ms = 12) {
 export function useTouchInput({
   activeDisplayId,
   connState,
+  viewOnly,
   stageRef,
   remoteCursorLocked,
   getNormalizedVideoPoint,
@@ -263,6 +265,11 @@ export function useTouchInput({
     clearLongPress();
     stopMomentum();
 
+    if (viewOnly && e.touches.length !== 2) {
+      st.mode = "none";
+      return;
+    }
+
     const now = performance.now();
     const pt = midpoint(e.touches);
     st.fingerCount = e.touches.length;
@@ -283,7 +290,7 @@ export function useTouchInput({
         sendCtrl(JSON.stringify({ type: "mb", btn: 0, dn: false }));
         setLocalCursor((prev) => ({ ...prev, dragging: false }));
       }
-      st.mode = "pending";
+      st.mode = viewOnly ? "pinch" : "pending";
       st.startX = pt.x;
       st.startY = pt.y;
       st.lastX = pt.x;
@@ -335,6 +342,7 @@ export function useTouchInput({
   const handleTouchMove = (e: ReactTouchEvent<HTMLDivElement>) => {
     if (connState !== "connected" || e.touches.length === 0) return;
     const st = stRef.current;
+    if (viewOnly && (e.touches.length !== 2 || st.mode !== "pinch")) return;
     const now = performance.now();
     const dtMs = Math.max(4, now - st.lastMoveAt);
     const pt = midpoint(e.touches);
@@ -481,6 +489,12 @@ export function useTouchInput({
     if (connState !== "connected") return;
     const st = stRef.current;
     clearLongPress();
+
+    if (viewOnly) {
+      st.mode = "none";
+      st.fingerCount = 0;
+      return;
+    }
 
     if (e.touches.length > 0) {
       st.fingerCount = e.touches.length;

@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.R
+import org.json.JSONObject
 import com.xdesk.mobile.XDeskApplication
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.ui.theme.XDeskColors
@@ -48,8 +49,13 @@ fun LanguageMenu(modifier: Modifier = Modifier) {
                     onClick = {
                         expanded = false
                         if (!active) {
-                            app.changeLanguage(tag)
-                            if (Build.VERSION.SDK_INT < 33) activity.recreate()
+                            if (app.accountPreferences.isBound()) {
+                                val value = tag.substringBefore('-').ifEmpty { "auto" }
+                                app.accountPreferences.patch(JSONObject().put("language", value))
+                            } else {
+                                app.changeLanguage(tag)
+                                if (Build.VERSION.SDK_INT < 33) activity.recreate()
+                            }
                         }
                     }
                 )

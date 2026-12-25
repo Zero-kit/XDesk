@@ -221,3 +221,74 @@ func TestAllIPv4RuleAcceptsNonLoopbackConnection(t *testing.T) {
 		t.Fatal("external listener was left open after disabling the rule")
 	}
 }
+
+func TestCloudTemplatesRetireListenersWithoutOpeningNewPorts(t *testing.T) {
+	wire := &controllerTestTransport{done: make(chan struct{}), targets: make(chan string, 2)}
+	port, err := RandomPort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := Rule{ID: "cloud-rule", Device: "host", LocalPort: port, TargetHost: "alpha.example", TargetPort: 80}
+	c := NewController(nil, func(context.Context, Rule) (Transport, error) { return wire, nil },
+		func([]Rule) error { t.Error("cloud snapshot modified the legacy file"); return nil })
+	defer c.Close("test")
+	if err := c.ReconcileTemplates(1, []Rule{base}); err != nil {
+		t.Fatal(err)
+	}
+	if c.Status()[0].Listening {
+		t.Fatal("new cloud template started automatically")
+	}
+	if err := c.Enable(context.Background(), base.ID); err != nil {
+		t.Fatal(err)
+	}
+	socket, err := net.DialTimeout("tcp4", base.LocalAddress(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	select {
+	case got := <-wire.targets:
+		if got != base.TargetHost {
+			t.Fatalf("unexpected target %s", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("test connection was never established")
+	}
+	renamed := base
+	renamed.Name = "Renamed"
+	if err := c.ReconcileTemplates(2, []Rule{renamed}); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Status()[0].Listening || c.Status()[0].Active != 1 {
+		t.Fatal("a template rename stopped a live connection")
+	}
+	relocated := renamed
+	relocated.TargetHost = "beta.example"
+	if err := c.ReconcileTemplates(3, []Rule{relocated, relocated}); !errors.Is(err, ErrInvalidRule) {
+		t.Fatalf("duplicate id: %v", err)
+	}
+	if !c.Status()[0].Listening {
+		t.Fatal("invalid snapshot affected existing listener")
+	}
+	if err := c.ReconcileTemplates(3, []Rule{relocated}); err != nil {
+		t.Fatal(err)
+	}
+	status := c.Status()[0]
+	if status.Listening || status.Error != ErrTemplateChanged.Error() || status.TargetHost != relocated.TargetHost {
+		t.Fatalf("expected stopped rule and the new template, got %+v", status)
+	}
+	_ = socket.SetReadDeadline(time.Now().Add(time.Second))
+	var data [1]byte
+	if _, err := socket.Read(data[:]); !errors.Is(err, io.EOF) {
+		t.Fatalf("old target connection survived: %v", err)
+	}
+	if err := c.ReconcileTemplates(4, []Rule{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ReconcileTemplates(3, []Rule{relocated}); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Status()) != 0 {
+		t.Fatal("stale snapshot recreated a deleted template")
+	}
+}

@@ -18,6 +18,8 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 internal class UpdatePolicyHttpException(val status: Int) : IllegalStateException(msgText(R.string.operation_failed))
+internal class AccountSessionExpired : SecurityException(msgText(R.string.account_sync_session_expired))
+internal class MobileDeviceOwnershipConflict : IllegalStateException("device_owned_by_another_account")
 
 class XDeskApi {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -105,7 +107,7 @@ class XDeskApi {
                     val userObj = obj.optJSONObject("user")
                     val uname = userObj?.optString("username").orEmpty().ifBlank { username.trim() }
                     val isAdmin = userObj?.optBoolean("is_admin", false) ?: false
-                    AuthSession(serverUrl = base, token = token, username = uname, isAdmin = isAdmin)
+                    AuthSession(serverUrl = base, token = token, username = uname, isAdmin = isAdmin, userId = userObj?.optString("id").orEmpty())
                 }
             }
         }
@@ -253,6 +255,12 @@ class XDeskApi {
                     .post(body)
                     .build()
                 client.newCall(req).execute().use { resp ->
+                    if (resp.code == 403) {
+                        val body = resp.body?.string().orEmpty()
+                        if (runCatching { JSONObject(body).optString("error") }.getOrNull() == "device_owned_by_another_account") {
+                            throw MobileDeviceOwnershipConflict()
+                        }
+                    }
                     if (!resp.isSuccessful) throw IllegalStateException("register failed (${resp.code})")
                 }
             }
@@ -361,6 +369,8 @@ class XDeskApi {
                         throw IllegalStateException(
                             when (err) {
                                 "device_offline" -> msgText(R.string.device_is_offline)
+                                "device_power_failed" -> msgText(R.string.device_power_failed)
+                                "device_power_timeout" -> msgText(R.string.device_power_timeout)
                                 "host_remote_control_disabled" -> msgText(R.string.hosting_disabled_on_this_device)
                                 else -> msgText(R.string.command_http, resp.code)
                             }
@@ -519,6 +529,31 @@ class XDeskApi {
             }
         }
 
+    suspend fun accountPreferenceRequest(
+        session: AuthSession, path: String, patch: JSONObject? = null, method: String = if (patch == null) "GET" else "PATCH",
+    ): JSONObject =
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder().url("${session.serverUrl}$path")
+                .header("Authorization", "Bearer ${session.token}")
+            request.method(method, patch?.toString()?.toRequestBody(jsonMedia))
+            client.newCall(request.build()).execute().use { response ->
+                if (response.code == 401) throw AccountSessionExpired()
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val reason = runCatching { JSONObject(body).optString("error") }.getOrDefault("")
+                    val message = when (reason) {
+                        "invalid_preference", "invalid_json" -> msgText(R.string.account_sync_invalid_preference)
+                        "account_template_not_found", "device_not_found" -> msgText(R.string.account_sync_item_missing)
+                        "account_template_changed" -> msgText(R.string.account_sync_item_changed)
+                        "account_template_limit" -> msgText(R.string.account_sync_item_limit)
+                        else -> msgText(R.string.request_http, response.code)
+                    }
+                    throw IllegalStateException(message)
+                }
+                JSONObject(body)
+            }
+        }
+
     private suspend fun fetchWSTicket(session: AuthSession): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -542,6 +577,7 @@ class XDeskApi {
     suspend fun watchDeviceStatus(
         session: AuthSession,
         deviceId: String,
+        onAccountSync: (Long?, Boolean) -> Unit = { _, _ -> },
         onDeviceStatusChanged: () -> Unit,
     ) {
         val ticket = fetchWSTicket(session).getOrNull()?.takeIf { it.isNotBlank() } ?: return
@@ -555,7 +591,10 @@ class XDeskApi {
             req,
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    val t = runCatching { JSONObject(text).optString("type") }.getOrDefault("")
+                    val event = runCatching { JSONObject(text) }.getOrNull() ?: return
+                    val t = event.optString("type")
+                    if (t == "account.sync") onAccountSync(event.optLong("sync_rev"), event.optString("scope") == "all")
+                    if (t == "ws.ready") onAccountSync(null, false)
                     if (t == "device.status" || t == "device.update_policy" || t == "ws.ready") {
                         onDeviceStatusChanged()
                     }

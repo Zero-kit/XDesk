@@ -38,8 +38,14 @@ import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincDialog
 import com.xdesk.mobile.ui.components.ZincInput
 import com.xdesk.mobile.ui.theme.XDeskColors
-import org.json.JSONArray
-import org.json.JSONObject
+import com.xdesk.mobile.XDeskApplication
+import com.xdesk.mobile.data.PreferenceView
+import com.xdesk.mobile.data.TouchDirection
+import com.xdesk.mobile.data.TouchEdit
+import com.xdesk.mobile.data.TouchKeySpec
+import com.xdesk.mobile.data.TouchLayout
+import com.xdesk.mobile.data.TouchOrientation
+import com.xdesk.mobile.data.selectedTouchLayout
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -65,25 +71,44 @@ internal fun mappedKeys(combo: String): List<Int>? {
 // Android's split touch dispatch gives each child its own pointer stream.
 // Touch outside a control still reaches the original relative/absolute touch surface.
 @SuppressLint("ViewConstructor", "SetTextI18n", "ClickableViewAccessibility")
-class GameKeyOverlay(context: Context, device: String, private val send: (Int, Boolean) -> Unit) : FrameLayout(context) {
-    private val store = context.getSharedPreferences("stream_game_keys", Context.MODE_PRIVATE)
-    private val prefix = "pad.$device."
-    private var profile by mutableStateOf(store.getInt(prefix+"profile", 0))
-    private var visible = store.getBoolean(prefix+"enabled", false)
+class GameKeyOverlay(
+    context: Context,
+    private val device: String,
+    private val token: String,
+    private val send: (Int, Boolean) -> Unit,
+) : FrameLayout(context) {
+    private val sync = (context.applicationContext as XDeskApplication).accountPreferences
+    private var layouts by mutableStateOf(emptyList<TouchLayout>())
+    private var ready by mutableStateOf(false)
+    private var displayed by mutableStateOf<TouchLayout?>(null)
+    private var profile = 0
+    private var visible by mutableStateOf(false)
     private var edit by mutableStateOf(false)
-    private enum class Panel { Menu, Profiles, Opacity, Reset }
+    private enum class Panel { Menu, Profiles, Opacity, Reset, Create, Manage, ManageActions, Rename, Delete }
     private data class KeyEdit(val key: PadKey, val adding: Boolean)
     private var panel by mutableStateOf<Panel?>(null)
     private var keyEdit by mutableStateOf<KeyEdit?>(null)
+    private var managed: TouchLayout? = null
     private var alphaPct = 75
     private var keys = mutableListOf<PadKey>()
     private val holds = mutableMapOf<View, List<Int>>()
     private val profiles = arrayOf(msgText(R.string.action_games), msgText(R.string.office_shortcuts), msgText(R.string.custom))
-    val layoutName: String get() = profiles.getOrElse(profile) { profiles.first() }
+    val layoutName: String get() = displayed?.name ?: profiles[0]
     private fun dp(v: Int) = (resources.displayMetrics.density * v).roundToInt()
-    private fun layoutKey() = prefix + profile + if (width > height) ".wide" else ".tall"
+    private fun orientation() = if (width > height) TouchOrientation.Wide else TouchOrientation.Tall
 
     init { isMotionEventSplittingEnabled = true }
+
+    internal fun accountChanged(snapshot: PreferenceView) {
+        val ownsSession = sync.matches(token)
+        ready = ownsSession && snapshot.revision >= 0
+        if (!ownsSession) {
+            edit = false
+            dismissDialogs()
+        }
+        layouts = if (ownsSession) snapshot.layouts.filter { it.device == device || it.device == null } else emptyList()
+        if (!ownsSession || (!edit && displayed != selectedTouchLayout(layouts, device))) load()
+    }
 
     private fun defaults() = when (profile) {
         1 -> mutableListOf(PadKey("CTRL+C",.15f,.84f), PadKey("CTRL+V",.36f,.84f),
@@ -94,30 +119,64 @@ class GameKeyOverlay(context: Context, device: String, private val send: (Int, B
     }
 
     private fun load() {
-        val name = layoutKey()
-        alphaPct = store.getInt(name+".opacity",75)
-        keys = runCatching {
-            val a = JSONArray(store.getString(name, null) ?: error("new layout"))
-            MutableList(a.length()) { i ->
-                val o = a.getJSONObject(i)
-                PadKey(o.getString("combo"),o.getDouble("x").toFloat(),o.getDouble("y").toFloat(),o.getInt("size"))
-            }
-        }.getOrElse { defaults() }
+        displayed = selectedTouchLayout(layouts, device)
+        profile = displayed?.profile ?: 0
+        visible = displayed?.enabled == true
+        val direction = displayed?.directions?.get(orientation())
+        alphaPct = direction?.opacity ?: 75
+        keys = direction?.keys?.mapTo(mutableListOf()) { PadKey(it.combo, it.x, it.y, it.size) } ?: defaults()
         rebuild()
     }
 
-    private fun save() {
-        val a = JSONArray()
-        keys.forEach { a.put(JSONObject().put("combo",it.combo).put("x",it.x).put("y",it.y).put("size",it.size)) }
-        store.edit().putString(layoutKey(), a.toString()).putInt(layoutKey()+".opacity",alphaPct)
-            .putInt(prefix+"profile",profile).putBoolean(prefix+"enabled",visible).apply()
+    private fun currentDirection() = TouchDirection(alphaPct, keys.map { TouchKeySpec(it.combo, it.x, it.y, it.size) })
+
+    private fun saveDirection(direction: TouchDirection?, enable: Boolean? = null) {
+        val row = displayed
+        val orientation = orientation()
+        if (row?.device == device) {
+            sync.editLayout(token, TouchEdit.Update(row.id, enabled = enable, direction = orientation to direction))
+        } else {
+            val directions = row?.directions.orEmpty().toMutableMap()
+            if (direction == null) directions.remove(orientation) else directions[orientation] = direction
+            sync.editLayout(token, TouchEdit.Create(TouchLayout(device = device, profile = profile,
+                name = layoutName, enabled = enable ?: visible, selected = true, directions = directions)))
+        }
     }
 
-    override fun onSizeChanged(w: Int,h: Int,oldW: Int,oldH: Int) {
-        super.onSizeChanged(w,h,oldW,oldH)
+    private fun chooseLayout(row: TouchLayout) {
+        if (row.device == device) {
+            sync.editLayout(token, TouchEdit.Update(row.id, enabled = true, selected = true))
+        } else {
+            sync.editLayout(token, TouchEdit.Create(row.copy(id = java.util.UUID.randomUUID().toString(),
+                device = device, enabled = true, selected = true)))
+        }
+        panel = null
+    }
+
+    private fun choosePreset(slot: Int) {
+        val saved = layouts.firstOrNull { it.device == device && it.profile == slot }
+        if (saved != null) chooseLayout(saved)
+        else sync.editLayout(token, TouchEdit.Create(TouchLayout(device = device, profile = slot,
+            name = profiles[slot], selected = true)))
+        panel = null
+    }
+
+    private fun toggleVisibility() {
+        val row = displayed
+        if (row?.device == device) sync.editLayout(token, TouchEdit.Update(row.id, enabled = !visible))
+        else sync.editLayout(token, TouchEdit.Create(TouchLayout(device = device, profile = profile, name = layoutName,
+            enabled = !visible, selected = true, directions = row?.directions.orEmpty())))
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldW: Int, oldH: Int) {
+        super.onSizeChanged(w, h, oldW, oldH)
         if (w > 0 && h > 0) {
-            keyEdit = null
-            load()
+            if ((w > h) != (oldW > oldH)) {
+                edit = false
+                keyEdit = null
+            }
+            // Replacing children during the parent's layout pass can leave new keys unmeasured.
+            post { if (edit) rebuild() else load() }
         }
     }
 
@@ -161,36 +220,49 @@ class GameKeyOverlay(context: Context, device: String, private val send: (Int, B
     fun Dialogs() {
         when (panel) {
             Panel.Menu -> {
+                if (!ready) {
+                    ZincDialog(title = msgText(R.string.virtual_keys), onDismiss = { panel = null }) {
+                        Text(msgText(R.string.touch_layouts_unavailable), color = XDeskColors.muted)
+                    }
+                    return
+                }
                 val options = listOf(
                     if (visible) msgText(R.string.hide_keys) else msgText(R.string.show_keys),
                     msgText(R.string.profile) + layoutName,
                     msgText(R.string.edit_layout),
                     msgText(R.string.key_opacity, alphaPct),
                     msgText(R.string.reset_layout),
+                    msgText(R.string.new_touch_layout),
+                    msgText(R.string.manage_touch_layouts),
                 )
                 KeyChoices(msgText(R.string.virtual_keys), options) { index ->
                     panel = when (index) {
-                        0 -> { visible = !visible; edit = false; save(); rebuild(); null }
+                        0 -> { edit = false; toggleVisibility(); null }
                         1 -> Panel.Profiles
                         2 -> { visible = true; edit = true; rebuild(); null }
                         3 -> Panel.Opacity
-                        else -> Panel.Reset
+                        4 -> Panel.Reset
+                        5 -> Panel.Create
+                        else -> Panel.Manage
                     }
                 }
             }
-            Panel.Profiles -> KeyChoices(msgText(R.string.choose_profile), profiles.toList(), profile) {
-                profile = it
-                visible = true
-                load()
-                save()
-                panel = null
+            Panel.Profiles -> {
+                val saved = layouts.sortedBy { it.name }
+                val labels = profiles.toList() + saved.map { row ->
+                    if (row.device == null) msgText(R.string.general_touch_layout, row.name) else row.name
+                }
+                val selected = if (displayed == null) 0 else saved.indexOfFirst { it.id == displayed?.id }
+                    .takeIf { it >= 0 }?.plus(profiles.size) ?: -1
+                KeyChoices(msgText(R.string.choose_profile), labels, selected) { index ->
+                    if (index < profiles.size) choosePreset(index) else chooseLayout(saved[index - profiles.size])
+                }
             }
             Panel.Opacity -> {
                 val opacities = listOf(40, 60, 75, 90)
                 KeyChoices(msgText(R.string.key_opacity, alphaPct), opacities.map { "$it%" }, opacities.indexOf(alphaPct)) {
                     alphaPct = opacities[it]
-                    save()
-                    rebuild()
+                    saveDirection(currentDirection())
                     panel = null
                 }
             }
@@ -198,9 +270,72 @@ class GameKeyOverlay(context: Context, device: String, private val send: (Int, B
                 title = msgText(R.string.reset_layout),
                 onDismiss = { panel = null },
                 confirmText = msgText(R.string.restore),
-                onConfirm = { keys = defaults(); save(); rebuild(); panel = null },
+                onConfirm = { saveDirection(null); panel = null },
                 danger = true,
             ) { Text(msgText(R.string.reset_profile_prompt), color = XDeskColors.muted) }
+            Panel.Create, Panel.Rename -> {
+                val renaming = panel == Panel.Rename
+                var name by remember(panel, managed?.id) { mutableStateOf(if (renaming) managed?.name.orEmpty() else "") }
+                ZincDialog(
+                    title = msgText(if (renaming) R.string.rename else R.string.new_touch_layout),
+                    onDismiss = { panel = null },
+                    confirmText = if (renaming) msgText(R.string.save) else null,
+                    confirmEnabled = name.isNotBlank(),
+                    onConfirm = {
+                        managed?.let { sync.editLayout(token, TouchEdit.Update(it.id, name = name.trim())) }
+                        panel = null
+                    },
+                ) {
+                    ZincInput(
+                        value = name,
+                        onValueChange = { if (it.length <= 64) name = it },
+                        placeholder = msgText(R.string.touch_layout_name),
+                    )
+                    if (!renaming) {
+                        ZincButton(modifier = Modifier.fillMaxWidth(), enabled = name.isNotBlank(), onClick = {
+                            createNamedLayout(name.trim(), general = false)
+                            panel = null
+                        }) { Text(msgText(R.string.save)) }
+                        ZincButton(modifier = Modifier.fillMaxWidth(), variant = ZincButtonVariant.Outline,
+                            enabled = name.isNotBlank(), onClick = {
+                                createNamedLayout(name.trim(), general = true)
+                                panel = null
+                            },
+                        ) { Text(msgText(R.string.save_general_touch_layout)) }
+                    }
+                }
+            }
+            Panel.Manage -> {
+                val saved = layouts.sortedBy { it.name }
+                if (saved.isEmpty()) {
+                    ZincDialog(title = msgText(R.string.manage_touch_layouts), onDismiss = { panel = null }) {
+                        Text(msgText(R.string.no_saved_touch_layouts), color = XDeskColors.muted)
+                    }
+                } else KeyChoices(msgText(R.string.manage_touch_layouts), saved.map {
+                    if (it.device == null) msgText(R.string.general_touch_layout, it.name) else it.name
+                }) { index ->
+                    managed = saved[index]
+                    panel = Panel.ManageActions
+                }
+            }
+            Panel.ManageActions -> ZincDialog(title = managed?.name.orEmpty(), onDismiss = { panel = null }) {
+                ZincButton(modifier = Modifier.fillMaxWidth(), variant = ZincButtonVariant.Outline,
+                    onClick = { panel = Panel.Rename },
+                ) { Text(msgText(R.string.rename)) }
+                ZincButton(modifier = Modifier.fillMaxWidth(), variant = ZincButtonVariant.Danger,
+                    onClick = { panel = Panel.Delete },
+                ) { Text(msgText(R.string.label_delete)) }
+            }
+            Panel.Delete -> ZincDialog(
+                title = msgText(R.string.label_delete),
+                onDismiss = { panel = null },
+                confirmText = msgText(R.string.label_delete),
+                danger = true,
+                onConfirm = {
+                    managed?.let { sync.editLayout(token, TouchEdit.Delete(it.id)) }
+                    panel = null
+                },
+            ) { Text(msgText(R.string.delete_touch_layout_prompt, managed?.name.orEmpty()), color = XDeskColors.muted) }
             null -> Unit
         }
         keyEdit?.let { request ->
@@ -213,7 +348,7 @@ class GameKeyOverlay(context: Context, device: String, private val send: (Int, B
                 confirmText = msgText(R.string.ok),
                 onConfirm = {
                     val value = combo.uppercase(Locale.ROOT).replace(" ", "")
-                    if (value != "WASD" && mappedKeys(value) == null) {
+                    if (value.length > 32 || (value != "WASD" && mappedKeys(value) == null)) {
                         invalid = true
                     } else {
                         request.key.combo = value
@@ -250,6 +385,15 @@ class GameKeyOverlay(context: Context, device: String, private val send: (Int, B
         }
     }
 
+    private fun createNamedLayout(name: String, general: Boolean) {
+        val source = displayed
+        sync.editLayout(token, TouchEdit.Create(TouchLayout(
+            device = if (general) null else device, profile = profile, name = name,
+            enabled = if (general) visible else true, selected = !general,
+            directions = source?.directions.orEmpty(),
+        )))
+    }
+
     @Composable
     private fun KeyChoices(title: String, options: List<String>, selected: Int = -1, onSelect: (Int) -> Unit) {
         ZincDialog(title = title, onDismiss = { panel = null }) {
@@ -278,18 +422,20 @@ class GameKeyOverlay(context: Context, device: String, private val send: (Int, B
             ) {
                 ZincButton(
                     variant = ZincButtonVariant.Outline,
+                    enabled = keys.size < 64,
                     onClick = { customize(PadKey("Q", 0.5f, 0.5f), true) },
                 ) { Text(msgText(R.string.key)) }
                 ZincButton(
                     variant = ZincButtonVariant.Outline,
-                    onClick = { edit = false; visible = store.getBoolean(prefix + "enabled", false); load() },
+                    onClick = { edit = false; load() },
                 ) { Text(msgText(R.string.cancel)) }
-                ZincButton(onClick = { edit = false; save(); rebuild() }) { Text(msgText(R.string.save)) }
+                ZincButton(onClick = { edit = false; saveDirection(currentDirection(), enable = true); load() }) { Text(msgText(R.string.save)) }
             }
         }
     }
 
     private fun rebuild() {
+        if (width == 0 || height == 0) return
         release(); removeAllViews()
         isClickable=edit
         if(!visible) return

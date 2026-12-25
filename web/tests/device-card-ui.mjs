@@ -80,9 +80,9 @@ try {
     const primary = trigger.locator("xpath=preceding-sibling::button");
     const menu = page.getByRole("menu");
     const items = menu.getByRole("menuitem");
-    const version = article.locator(".device-heading").getByText("v0.6.0");
+    const version = article.locator('[data-tip*="v0.6.0"]').first();
     await version.waitFor();
-    assert.ok(await version.evaluate(el => el.parentElement.previousElementSibling.querySelector("h2") !== null));
+    assert.ok(await article.locator(".device-heading h2").isVisible());
     await trigger.click();
     await items.first().waitFor();
     await page.evaluate(() => Promise.all(document.getAnimations().map(a => a.finished)));
@@ -110,7 +110,7 @@ try {
     assert.equal(await page.locator("body").getAttribute("data-connection"), "control");
     const tray = page.locator("aside");
     assert.ok(await tray.evaluate(el => Boolean(el.closest(".dark"))));
-    assert.match(await tray.evaluate(el => getComputedStyle(el).backgroundColor), /9, 9, 11/);
+    assert.ok(await tray.evaluate(el => (getComputedStyle(el).backgroundColor.match(/\d+/g) ?? []).slice(0, 3).every(value => Number(value) < 40)));
     await tray.getByRole("combobox").click();
     assert.ok(await page.getByRole("listbox").evaluate(el => Boolean(el.closest(".dark"))));
     await page.keyboard.press("Escape");

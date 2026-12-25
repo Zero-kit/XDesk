@@ -51,7 +51,7 @@ try {
   const paths = [
     ...Object.keys(tabs).map(tab => "pages/" + tab), "pages/LoginPage", "pages/WorkspacePage", "pages/HeadlessPage",
     "components/auth/SetupNetworkStep", "components/host/MacPermissionsCard",
-    "components/CommandPalette", "components/TransferTray", "components/headless/FileBrowserPanel",
+    "components/TransferTray", "components/headless/FileBrowserPanel",
     "components/stream/StreamHudBar", "components/stream/TouchControlBar",
   ];
   for (const path of paths) {

@@ -10,6 +10,17 @@ import (
 	"xdesk/server/internal/stream"
 )
 
+func normalizeTargetCodec(c string) string {
+	switch c {
+	case "", "auto":
+		return ""
+	case "h265":
+		return codecHEVC
+	default:
+		return c
+	}
+}
+
 func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	if ps.rootCtx != nil && ps.rootCtx.Err() != nil {
 		return
@@ -91,11 +102,21 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		old := ps.standby.Swap(*pkt.Standby)
 		if !old && *pkt.Standby {
 			ps.stopFileClipboard()
+			a.stopCapture(ps)
+			select {
+			case ps.audioChange <- struct{}{}:
+			default:
+			}
 		}
 		if old && !*pkt.Standby {
 			if a.moveHandoverDisplays(ps, false) {
 				a.sendDisplayList(ps)
 			}
+			select {
+			case ps.audioChange <- struct{}{}:
+			default:
+			}
+			a.startCapture(ps, true)
 			ps.requestKeyframe()
 		}
 		return
@@ -199,13 +220,10 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			ps.requestedKbps = newBitrate
 			newBitrate = ps.routeBitrate(quality)
 		}
-		newCodec := ps.targetCodec
+		curCodec := normalizeTargetCodec(ps.targetCodec)
+		newCodec := curCodec
 		if pkt.Codec == codecAV1 || pkt.Codec == codecHEVC || pkt.Codec == "h265" || pkt.Codec == codecH264 || pkt.Codec == "auto" {
-			if pkt.Codec == "h265" {
-				newCodec = codecHEVC
-			} else {
-				newCodec = pkt.Codec
-			}
+			newCodec = normalizeTargetCodec(pkt.Codec)
 		}
 		newRemoteCursor := ps.remoteCursor
 		if pkt.RemoteCursor != nil {
@@ -250,7 +268,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			ps.targetFPS = newFPS
 		}
 		onlyBitrateChanged := !fpsEffectivelyChanged &&
-			newCodec == ps.targetCodec &&
+			newCodec == curCodec &&
 			newRemoteCursor == ps.remoteCursor &&
 			newChroma444 == ps.chroma444 &&
 			!wsHEVCChanged &&
@@ -269,7 +287,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			a.sendCaptureState(ps, applied)
 			return
 		}
-		if fpsEffectivelyChanged || newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality || newCodec != ps.targetCodec || newRemoteCursor != ps.remoteCursor || newChroma444 != ps.chroma444 || wsHEVCChanged {
+		if fpsEffectivelyChanged || newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality || newCodec != curCodec || newRemoteCursor != ps.remoteCursor || newChroma444 != ps.chroma444 || wsHEVCChanged {
 			ps.targetQuality = quality
 			ps.targetFPS = newFPS
 			ps.targetBitrateKbps = newBitrate

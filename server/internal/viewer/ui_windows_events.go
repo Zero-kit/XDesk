@@ -109,11 +109,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		s.SetRemoteCursor(id == cmdRemoteCursor)
 		refreshWinVideoCursor()
 	case cmdChroma444:
-		winUI.mu.Lock()
-		next := !winUI.chroma444
-		winUI.chroma444 = next
-		winUI.mu.Unlock()
-		s.changeNativeChroma444(next)
+		s.changeNativeChroma444(!s.routed().chroma444.Load())
 	case cmdCaptureSysKeys:
 		winUI.mu.Lock()
 		winUI.captureSysKeys = !winUI.captureSysKeys

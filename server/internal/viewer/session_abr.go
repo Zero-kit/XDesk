@@ -97,6 +97,7 @@ func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling boo
 		"abr_enabled":   s.cfg.ABREnabled,
 		"remote_cursor": s.remoteCursor.Load() || s.ViewOnly(),
 		"chroma_444":    s.chroma444.Load(),
+		"ws_hevc":       !s.preferH264.Load() && !s.chroma444.Load(),
 		"codec":         codec,
 	})
 }

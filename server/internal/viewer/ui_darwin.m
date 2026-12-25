@@ -1311,9 +1311,11 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         }
         gController.window = win;
 
-        NSView *rootView = [[NSView alloc] initWithFrame:rect];
+        // Restoring or zooming the window can change its content size.
+        NSView *rootView = [[NSView alloc] initWithFrame:win.contentView.bounds];
         rootView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         win.contentView = rootView;
+        rect = rootView.bounds;
 
         XDeskVideoView *videoView = [[XDeskVideoView alloc] initWithFrame:NSMakeRect(0, 0, rect.size.width, rect.size.height - titleBarH)];
         videoView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;

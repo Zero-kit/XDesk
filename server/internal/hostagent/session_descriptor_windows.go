@@ -30,6 +30,10 @@ func withSessionDescriptorUser(run func() error) error {
 	if err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &sessionID); err != nil {
 		return err
 	}
+	return withInteractiveSessionUser(sessionID, run)
+}
+
+func withInteractiveSessionUser(sessionID uint32, run func() error) error {
 	var userToken windows.Token
 	if err := windows.WTSQueryUserToken(sessionID, &userToken); err != nil {
 		return err

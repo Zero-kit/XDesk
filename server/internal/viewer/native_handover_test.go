@@ -244,3 +244,74 @@ func TestNativeHandoverDefersDuringInputAndFileTransfer(t *testing.T) {
 		t.Fatal("handover would interrupt an active file transfer")
 	}
 }
+
+func TestStreamPrefsWSHEVC(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	got := make(chan map[string]any, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			if len(data) < 2 || data[0] != 3 {
+				continue
+			}
+			var pkt map[string]any
+			if json.Unmarshal(data[1:], &pkt) == nil && pkt["type"] == "stream.prefs" {
+				got <- pkt
+			}
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + srv.URL[len("http"):]
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	s := NewSession(Config{Quality: "balanced", FPSCap: 60}, Callbacks{})
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	defer s.cancel()
+	s.connected.Store(true)
+	s.transportMode = "ws-relay"
+	s.relayWS = conn
+
+	readPrefs := func() map[string]any {
+		t.Helper()
+		select {
+		case p := <-got:
+			return p
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for stream.prefs")
+			return nil
+		}
+	}
+
+	s.applyStreamPrefs("balanced", 60, true)
+	p := readPrefs()
+	if p["ws_hevc"] != true {
+		t.Fatalf("expected ws_hevc=true for auto codec without chroma444, got %#v", p["ws_hevc"])
+	}
+
+	s.chroma444.Store(true)
+	s.applyStreamPrefs("balanced", 60, true)
+	p = readPrefs()
+	if p["ws_hevc"] != false {
+		t.Fatalf("expected ws_hevc=false when chroma444 is enabled, got %#v", p["ws_hevc"])
+	}
+
+	s.chroma444.Store(false)
+	s.PreferH264()
+	p = readPrefs()
+	if p["ws_hevc"] != false || p["codec"] != "h264" {
+		t.Fatalf("expected ws_hevc=false and codec=h264 after PreferH264, got %#v", p)
+	}
+}

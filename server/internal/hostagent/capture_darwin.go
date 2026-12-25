@@ -4,7 +4,7 @@ package hostagent
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework Metal -framework ScreenCaptureKit -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework Foundation -framework AppKit -framework AudioToolbox
+#cgo LDFLAGS: -framework Metal -framework ScreenCaptureKit -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework Foundation -framework AppKit -framework AudioToolbox -framework IOKit
 #include "capture_darwin.h"
 */
 import "C"
@@ -260,7 +260,11 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 		if ctx.Err() != nil {
 			return
 		}
-		log.Printf("[capture] macOS native ScreenCaptureKit start failed (code=%d); ensure Screen Recording permission is granted and hardware encoding is available", rc)
+		if rc == -10 {
+			log.Printf("[capture] macOS native ScreenCaptureKit start failed: no active displays (display may be asleep or locked)")
+		} else {
+			log.Printf("[capture] macOS native ScreenCaptureKit start failed (code=%d); ensure Screen Recording permission is granted and hardware encoding is available", rc)
+		}
 		return
 	}
 	log.Printf("[capture] started native macOS %s (display=%d, chroma444=%v) at %d fps, %d kbps", pipeLabel, displayID, ctrl.chroma444, fps, bitrateKbps)

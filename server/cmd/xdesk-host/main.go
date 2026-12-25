@@ -96,7 +96,7 @@ func main() {
 		if *token != "" {
 			args = append(args, "-token", *token)
 		}
-		if *deviceID != "" {
+		if *deviceID != "" && !*serviceRun {
 			args = append(args, "-id", *deviceID)
 		}
 		if *deviceName != "" {
@@ -148,7 +148,7 @@ func main() {
 	}
 	if *serviceRun {
 		hostagent.InitServiceLog()
-		if err := hostagent.RunAsWindowsService(buildWorkerArgs()); err != nil {
+		if err := hostagent.RunAsWindowsService(buildWorkerArgs(), *serverURL, *token, *forwardSettings, *deviceID); err != nil {
 			log.Fatalf("[service] run failed: %v", err)
 		}
 		return

@@ -65,6 +65,7 @@ type Agent struct {
 	peersMu       sync.Mutex
 	peers         map[string]*peerSlot
 	hadPeer       bool
+	lockTimer     *time.Timer
 	outputMu      sync.Mutex
 	mute          localMute
 	privacyActive atomic.Bool
@@ -120,6 +121,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	}()
 	privacyOwner.Store(a)
 	defer func() {
+		a.peersMu.Lock()
+		a.cancelPendingLockLocked()
+		a.peersMu.Unlock()
 		privacyOwner.CompareAndSwap(a, nil)
 		a.restoreOutput()
 	}()

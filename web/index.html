@@ -7,6 +7,7 @@
     <title>XDesk</title>
     <script>
       (function () {
+        document.documentElement.toggleAttribute("data-host-sessions", new URLSearchParams(location.search).has("host-sessions"));
         try {
           var t = localStorage.getItem("xdesk_theme_mode") || "system";
           var dark = t === "dark" || (t !== "light" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
@@ -15,7 +16,7 @@
       })();
     </script>
   </head>
-  <body class="bg-light-background text-light-on-background dark:bg-dark-background dark:text-dark-on-background font-sans antialiased selection:bg-light-primary selection:text-light-on-primary dark:selection:bg-dark-primary dark:selection:text-dark-on-primary">
+  <body class="text-light-on-background dark:text-dark-on-background font-sans antialiased selection:bg-light-primary selection:text-light-on-primary dark:selection:bg-dark-primary dark:selection:text-dark-on-primary">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

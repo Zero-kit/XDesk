@@ -3,8 +3,46 @@ package hostagent
 import (
 	"context"
 	"encoding/json"
+	"time"
+
 	"github.com/pion/webrtc/v4"
 )
+
+var (
+	lockOnDisconnectDelay = 5 * time.Second
+	lockWorkstationFunc   = LockWorkstation
+)
+
+func (a *Agent) cancelPendingLockLocked() {
+	if a.lockTimer != nil {
+		a.lockTimer.Stop()
+		a.lockTimer = nil
+	}
+}
+
+func (a *Agent) scheduleLockOnDisconnect() {
+	a.peersMu.Lock()
+	defer a.peersMu.Unlock()
+	a.cancelPendingLockLocked()
+	var timer *time.Timer
+	timer = time.AfterFunc(lockOnDisconnectDelay, func() {
+		a.peersMu.Lock()
+		if a.lockTimer != timer {
+			a.peersMu.Unlock()
+			return
+		}
+		a.lockTimer = nil
+		for _, s := range a.peers {
+			if s.peer == nil || !s.peer.headless {
+				a.peersMu.Unlock()
+				return
+			}
+		}
+		a.peersMu.Unlock()
+		lockWorkstationFunc()
+	})
+	a.lockTimer = timer
+}
 
 // Reserve in signaling order, before asynchronous dialing. Even a fallback
 // with the same SessionID gets a distinct slot for its transport callbacks.
@@ -30,6 +68,7 @@ func (a *Agent) reservePeer(parent context.Context, env signalingEnvelope) *peer
 	a.peersMu.Lock()
 	old := a.peers[slot.id]
 	a.peers[slot.id] = slot
+	a.cancelPendingLockLocked()
 	a.peersMu.Unlock()
 	if old != nil {
 		old.cancel()
@@ -88,6 +127,7 @@ func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
 		slot.peer = ps
 		if !ps.headless {
 			a.hadPeer = true
+			a.cancelPendingLockLocked()
 		}
 	}
 	a.peersMu.Unlock()
@@ -140,7 +180,7 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 		ResetInputState()
 		ReleaseGamepads()
 		if a.cfg.LockOnDisconnect {
-			LockWorkstation()
+			a.scheduleLockOnDisconnect()
 		}
 	}
 }

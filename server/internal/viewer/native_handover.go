@@ -236,6 +236,9 @@ func (s *Session) promoteNativeDirect(original *attempt, child *Session) {
 	m.active.Store(child)
 	m.failures, m.retired = 0, false
 	child.promotedDirect.Store(true)
+	if chroma444 := s.chroma444.Load(); chroma444 != child.cfg.Chroma444 {
+		child.chroma444.Store(chroma444)
+	}
 	child.audio.set(s.audio.on())
 	child.remoteCursor.Store(s.remoteCursor.Load())
 	child.sendCurrentPrefs()
@@ -262,6 +265,14 @@ func (s *Session) confirmNativeDirect(child *Session) bool {
 	}
 	m.render.Stop()
 	m.render = nil
+	if child.getMode() == "quic" && !s.preferH264.Load() && !child.chroma444.Load() && child.preferH264.Load() {
+		child.preferH264.Store(false)
+		want := strings.TrimSpace(s.cfg.Codec)
+		if want == "" {
+			want = "auto"
+		}
+		go child.RequestCodec(want)
+	}
 	original := s.attempt.Load()
 	m.warm = time.AfterFunc(nativeWarmRelay, func() {
 		m.mu.Lock()

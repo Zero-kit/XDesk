@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.6.3-dev.7",
+    "changes": [
+      "修复 Windows 覆盖升级后「当前本机」显示离线的问题。已有后台服务会自动继承当前账号的设备 ID，无需手动重装服务。",
+      "修复 macOS 串流窗口恢复或最大化时顶栏按钮被裁切，以及 Windows 原生串流连续点击「操作」时菜单叠加的问题。",
+      "修复「控制中」浮窗在胶囊圆角外露出矩形底色的问题。",
+      "修复 Windows 原生查看器连接 macOS 时可能黑屏的问题。解码失败时重建解码器并请求关键帧，4:4:4 回退到 4:2:0 后在切流时保持生效。",
+      "原生查看器走 WS 中转时上报 H.265 能力，避免切到局域网直连（QUIC / WebRTC）后锁死在 H.264；QUIC 切流确认后也会恢复到偏好编码。",
+      "WS 中转进入热备时暂停音视频采集并在切回时恢复，同时归一化 auto 编码偏好以减少切流时的重复采集重启。",
+      "为「断开时锁屏」增加 5 秒重连宽限期，修复 macOS 息屏重连时的自动唤醒与错误日志提示，补充 xdesk-host 辅助功能权限告警并修复 macOS 鼠标侧键误判为左键。Android 构建号为 39。"
+    ],
+    "summaryEn": "Reconnected the existing Windows host service after upgrades, fixed clipped macOS toolbar controls, stacked Windows menus, transparent session badge corners, and Windows decoder recovery when streaming macOS, enabled H.265 negotiation and upgrade across WS relay and QUIC handover, paused standby relay capture, added a disconnect lock grace period, and improved macOS wake, Accessibility diagnostics, and mouse side button handling."
+  },
+  {
     "version": "0.6.3-dev.6",
     "changes": [
       "登录同一账号后可同步串流偏好、设备星标、端口转发规则模板和移动端按键方案。端口转发的运行状态留在本机，云端模板变化时会保护正在运行的转发。",

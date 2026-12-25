@@ -442,11 +442,36 @@ func UninstallWindowsService() error {
 }
 
 type xdeskWindowsService struct {
-	workerArgs []string
+	workerArgs   []string
+	identityPath string
+	deviceID     string
 }
 
 func quoteWinArg(s string) string {
 	return syscall.EscapeArg(s)
+}
+
+func readServiceDeviceID(path, previous string) string {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return previous
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return previous
+	}
+	file := os.NewFile(uintptr(handle), path)
+	defer file.Close()
+	var info windows.ByHandleFileInformation
+	if kind, err := windows.GetFileType(handle); err != nil || kind != windows.FILE_TYPE_DISK {
+		return previous
+	}
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil ||
+		info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
+		return previous
+	}
+	return decodeServiceDeviceID(file, previous)
 }
 
 func spawnWorkerInSession(sessionID uint32, exePath string, workerArgs []string) (windows.Handle, error) {
@@ -517,6 +542,7 @@ func (ws *xdeskWindowsService) Execute(_ []string, req <-chan svc.ChangeRequest,
 
 	var child windows.Handle
 	var childSession uint32 = 0xFFFFFFFF
+	var childDeviceID string
 	stopChild := func() {
 		if child != 0 {
 			_ = windows.TerminateProcess(child, 0)
@@ -548,7 +574,15 @@ func (ws *xdeskWindowsService) Execute(_ []string, req <-chan svc.ChangeRequest,
 			if sid == 0xFFFFFFFF {
 				continue
 			}
-			needSpawn := child == 0 || childSession != sid
+			if ws.identityPath != "" {
+				// The desktop can create its account identity after the installer
+				// has restarted SCM. Read it with the interactive user's access.
+				_ = withInteractiveSessionUser(sid, func() error {
+					ws.deviceID = readServiceDeviceID(ws.identityPath, ws.deviceID)
+					return nil
+				})
+			}
+			needSpawn := child == 0 || childSession != sid || childDeviceID != ws.deviceID
 			if !needSpawn && child != 0 {
 				var code uint32
 				if err := windows.GetExitCodeProcess(child, &code); err == nil && code != 259 { // STILL_ACTIVE = 259
@@ -557,20 +591,25 @@ func (ws *xdeskWindowsService) Execute(_ []string, req <-chan svc.ChangeRequest,
 			}
 			if needSpawn {
 				stopChild()
-				h, err := spawnWorkerInSession(sid, exePath, ws.workerArgs)
+				h, err := spawnWorkerInSession(sid, exePath, serviceWorkerDeviceArgs(ws.workerArgs, ws.deviceID))
 				if err != nil {
 					log.Printf("[service] spawn worker in session %d failed: %v", sid, err)
 					continue
 				}
 				child = h
 				childSession = sid
+				childDeviceID = ws.deviceID
 			}
 		}
 	}
 }
 
-func RunAsWindowsService(workerArgs []string) error {
-	return svc.Run(WindowsServiceName, &xdeskWindowsService{workerArgs: workerArgs})
+func RunAsWindowsService(workerArgs []string, serverURL, token, settingsPath, deviceID string) error {
+	return svc.Run(WindowsServiceName, &xdeskWindowsService{
+		workerArgs:   workerArgs,
+		identityPath: serviceAccountIdentityPath(serverURL, token, settingsPath),
+		deviceID:     deviceID,
+	})
 }
 
 // The SCM can terminate the service without delivering Stop. Hold a process

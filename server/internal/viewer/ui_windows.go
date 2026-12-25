@@ -270,7 +270,6 @@ type winUIState struct {
 	cursorHidden     bool
 	remoteCursor     bool
 	hiddenCursor     bool
-	chroma444        bool
 	captureSysKeys   bool
 	privacyBlackout  bool
 	cmdCtrlSwap      bool

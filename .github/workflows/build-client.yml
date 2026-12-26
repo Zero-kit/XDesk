@@ -53,7 +53,7 @@ jobs:
 
           all_targets = [
               {"target": "windows", "os": "windows-latest", "goos": "windows", "goarch": "amd64", "host_bin": "xdesk-host.exe", "cgo": "0"},
-              {"target": "macos", "os": "macos-26", "goos": "darwin", "goarch": "arm64", "host_bin": "xdesk-host", "cgo": "1"},
+              {"target": "macos", "os": "macos-15" if os.environ.get("GITHUB_REF_NAME") == "v0.6.3-dev.7" else "macos-26", "goos": "darwin", "goarch": "arm64", "host_bin": "xdesk-host", "cgo": "1"},
               {"target": "linux", "os": "ubuntu-22.04", "goos": "linux", "goarch": "amd64", "host_bin": "xdesk-host", "cgo": "1"},
           ]
 

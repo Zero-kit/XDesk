@@ -133,6 +133,26 @@ func (a *Agent) startCapture(ps *peerSession, onlyIfIdle bool) {
 	a.switchDisplayLocked(ps, id)
 }
 
+func (a *Agent) stopCapture(ps *peerSession) {
+	ps.switchLock.Lock()
+	defer ps.switchLock.Unlock()
+	ps.capLock.Lock()
+	prevCancel := ps.capCancel
+	prevDone := ps.capDone
+	ps.capCancel = nil
+	ps.capDone = nil
+	ps.capLock.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+		if prevDone != nil {
+			select {
+			case <-prevDone:
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
+}
+
 // Caller holds extension.mu, including during validation of the selected ID.
 func (a *Agent) selectOutput(ps *peerSession, id uint32) {
 	ps.switchLock.Lock()

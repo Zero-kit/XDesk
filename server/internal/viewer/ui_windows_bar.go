@@ -880,7 +880,6 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 	locked := winUI.cursorLocked
 	remoteCur := winUI.remoteCursor
 	hiddenCur := winUI.hiddenCursor
-	chroma444 := winUI.chroma444
 	capSysKeys := winUI.captureSysKeys
 	privacyOn := winUI.privacyBlackout
 	swapOn := winUI.cmdCtrlSwap
@@ -1029,7 +1028,7 @@ func handleWinBarClick(hwnd uintptr, x, y int32) {
 		menuItems = append(menuItems, []winMenuItem{
 			{Separator: true},
 			{Label: Localized("显示与画面", "Display & video"), Header: true},
-			{Label: Localized("4:4:4 清晰文字模式", "4:4:4 sharp text"), Cmd: cmdChroma444, Checked: chroma444},
+			{Label: Localized("4:4:4 清晰文字模式", "4:4:4 sharp text"), Cmd: cmdChroma444, Checked: s != nil && s.routed().chroma444.Load()},
 			{Label: Localized("远端隐私黑屏", "Blank remote screen"), Cmd: cmdPrivacyBlackout, Checked: privacyOn},
 			{Label: Localized("性能监控面板", "Performance panel"), Hint: "Ctrl+Shift+I", Cmd: cmdMetricsHUD, Checked: metricsOn},
 			{Label: Localized("刷新画面", "Refresh video"), Cmd: cmdRefreshStream},

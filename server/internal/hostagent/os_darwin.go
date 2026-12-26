@@ -14,6 +14,10 @@ package hostagent
 #include "clipboard_darwin.h"
 #include "cursor_darwin.h"
 
+static int xdesk_mac_post_event_trusted(void) {
+    return (AXIsProcessTrusted() || CGPreflightPostEventAccess()) ? 1 : 0;
+}
+
 static CGEventSourceRef xdesk_mac_event_source(void) {
     static CGEventSourceRef src = NULL;
     static int inited = 0;
@@ -142,6 +146,9 @@ static void xdesk_mac_mouse_button(int btn, int down) {
     } else if (btn == 1) {
         cgBtn = kCGMouseButtonCenter;
         type = down ? kCGEventOtherMouseDown : kCGEventOtherMouseUp;
+    } else if (btn >= 3) {
+        cgBtn = (CGMouseButton)btn;
+        type = down ? kCGEventOtherMouseDown : kCGEventOtherMouseUp;
     } else {
         gLeftDown = down ? 1 : 0;
         cgBtn = kCGMouseButtonLeft;
@@ -158,9 +165,12 @@ static void xdesk_mac_mouse_button(int btn, int down) {
         gLastClickPos = cur;
         gLastClickBtn = btn;
     }
-    CGEventRef ev = CGEventCreateMouseEvent(NULL, type, cur, cgBtn);
+    CGEventRef ev = CGEventCreateMouseEvent(xdesk_mac_event_source(), type, cur, cgBtn);
     if (ev != NULL) {
         CGEventSetIntegerValueField(ev, kCGMouseEventClickState, gClickCount > 0 ? gClickCount : 1);
+        if (btn >= 3) {
+            CGEventSetIntegerValueField(ev, kCGMouseEventButtonNumber, btn);
+        }
         CGEventSetFlags(ev, gModFlags);
         CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
@@ -168,7 +178,7 @@ static void xdesk_mac_mouse_button(int btn, int down) {
 }
 
 static void xdesk_mac_mouse_wheel(int dx, int dy) {
-    CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, (int32_t)(dy / 10), (int32_t)(dx / 10));
+    CGEventRef ev = CGEventCreateScrollWheelEvent(xdesk_mac_event_source(), kCGScrollEventUnitPixel, 2, (int32_t)(dy / 10), (int32_t)(dx / 10));
     if (ev != NULL) {
         CGEventSetFlags(ev, gModFlags);
         CGEventPost(kCGHIDEventTap, ev);
@@ -195,7 +205,7 @@ static void xdesk_mac_key(uint16_t keycode, int down) {
         } else {
             gModFlags &= ~modFlag;
         }
-        CGEventRef ev = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, down != 0);
+        CGEventRef ev = CGEventCreateKeyboardEvent(xdesk_mac_event_source(), (CGKeyCode)keycode, down != 0);
         if (ev != NULL) {
             CGEventSetType(ev, kCGEventFlagsChanged);
             CGEventSetFlags(ev, gModFlags);
@@ -204,7 +214,7 @@ static void xdesk_mac_key(uint16_t keycode, int down) {
         }
         return;
     }
-    CGEventRef ev = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, down != 0);
+    CGEventRef ev = CGEventCreateKeyboardEvent(xdesk_mac_event_source(), (CGKeyCode)keycode, down != 0);
     if (ev != NULL) {
         CGEventSetFlags(ev, gModFlags);
         CGEventPost(kCGHIDEventTap, ev);
@@ -238,14 +248,33 @@ import (
 	"encoding/hex"
 	"image"
 	"image/png"
+	"log"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf16"
 	"unsafe"
 )
 
-var macWarpTracker centerWarpTracker
+var (
+	macWarpTracker      centerWarpTracker
+	macLastTrustWarnMs  atomic.Int64
+)
+
+func warnIfMacInputUntrusted() {
+	if C.xdesk_mac_post_event_trusted() != 0 {
+		return
+	}
+	now := time.Now().UnixMilli()
+	prev := macLastTrustWarnMs.Load()
+	if prev > 0 && now-prev < 60_000 {
+		return
+	}
+	if macLastTrustWarnMs.CompareAndSwap(prev, now) {
+		log.Printf("[input] macOS Accessibility permission not granted to xdesk-host; remote mouse/keyboard events will be ignored by macOS (re-grant XDesk in System Settings -> Privacy & Security -> Accessibility and restart)")
+	}
+}
 
 func SampleCursor() CursorSample {
 	pt := C.xdesk_mac_cursor_pos()
@@ -282,14 +311,17 @@ func muteOutput() (restoreMute, error) {
 }
 
 func InjectMouseRelative(dx, dy int) {
+	warnIfMacInputUntrusted()
 	C.xdesk_mac_mouse_move_rel(C.int(dx), C.int(dy))
 }
 
 func injectMouseOnDisplay(displayID uint32, nx, ny float64) {
+	warnIfMacInputUntrusted()
 	C.xdesk_mac_mouse_move_abs(C.uint32_t(displayID), C.double(nx), C.double(ny))
 }
 
 func InjectMouseButton(button int, down bool) {
+	warnIfMacInputUntrusted()
 	d := 0
 	if down {
 		d = 1
@@ -301,6 +333,7 @@ func InjectMouseWheelXY(dx, dy int) {
 	if dx == 0 && dy == 0 {
 		return
 	}
+	warnIfMacInputUntrusted()
 	C.xdesk_mac_mouse_wheel(C.int(dx), C.int(dy))
 }
 
@@ -309,6 +342,7 @@ func InjectKey(vk uint16, down bool) {
 	if !ok {
 		return
 	}
+	warnIfMacInputUntrusted()
 	d := 0
 	if down {
 		d = 1

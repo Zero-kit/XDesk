@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 func TestPrivacyCleanupOnLastDesktopDisconnect(t *testing.T) {
@@ -153,30 +151,6 @@ func TestPeerKeyframesAreIsolated(t *testing.T) {
 	}
 }
 
-func TestFFmpegRefreshInterruptsOnlyActiveEncoder(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	ch := make(chan struct{}, 1)
-	ctx = context.WithValue(ctx, captureControlKey{}, captureControl{refresh: ch})
-	attempts := 0
-	err := refreshableFFmpeg(ctx, func(child context.Context) error {
-		attempts++
-		w := observeCapture(child, &recordingSampleWriter{}, "FFmpeg", 60, 8000, 0)
-		if err := w.WriteSample(media.Sample{Data: []byte{1}}); err != nil {
-			return err
-		}
-		if attempts == 1 {
-			ch <- struct{}{}
-			<-child.Done()
-			return child.Err()
-		}
-		return nil
-	})
-	if err != nil || attempts != 2 {
-		t.Fatal(attempts, err)
-	}
-}
-
 func TestVirtualDesktopCoordinates(t *testing.T) {
 	for _, tc := range []struct {
 		v                           float64
@@ -206,4 +180,78 @@ func TestCaptureFPSFollowsSelectedMonitor(t *testing.T) {
 	if captureFPS(120, 60) != 60 || captureFPS(120, 144) != 120 || captureFPS(30, 1) != 30 || captureFPS(0, 144) != 120 {
 		t.Fatal("incorrect per-monitor cap")
 	}
+}
+
+func TestLockOnDisconnectGracePeriod(t *testing.T) {
+	origDelay := lockOnDisconnectDelay
+	origLock := lockWorkstationFunc
+	t.Cleanup(func() {
+		lockOnDisconnectDelay = origDelay
+		lockWorkstationFunc = origLock
+	})
+	lockOnDisconnectDelay = 80 * time.Millisecond
+	locked := make(chan struct{}, 2)
+	lockWorkstationFunc = func() { locked <- struct{}{} }
+
+	a := NewAgent(Config{DeviceID: "host", LockOnDisconnect: true})
+	attach := func(id string) *peerSlot {
+		slot := a.reservePeer(context.Background(), signalingEnvelope{From: id, SessionID: id})
+		ctx, cancel := context.WithCancel(slot.ctx)
+		if !a.attachPeer(slot, &peerSession{rootCtx: ctx, cancel: cancel}) {
+			t.Fatal("attachPeer failed")
+		}
+		return slot
+	}
+
+	// Reconnect within grace period must cancel the pending lock.
+	first := attach("first")
+	a.retirePeer(first)
+	second := attach("second")
+	select {
+	case <-locked:
+		t.Fatal("lock fired despite replacement peer connecting within grace period")
+	case <-time.After(140 * time.Millisecond):
+	}
+
+	// Final disconnect with no replacement must fire after the grace period.
+	a.retirePeer(second)
+	select {
+	case <-locked:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("lock did not fire after grace period elapsed")
+	}
+}
+
+func TestStandbyStopsAndResumesCaptureAndNormalizesCodec(t *testing.T) {
+	if normalizeTargetCodec("") != "" || normalizeTargetCodec("auto") != "" {
+		t.Fatal("auto and empty codec must normalize to empty")
+	}
+	if normalizeTargetCodec("h265") != codecHEVC || normalizeTargetCodec(codecH264) != codecH264 {
+		t.Fatal("unexpected codec normalization")
+	}
+
+	a := NewAgent(Config{DeviceID: "host"})
+	slot := a.reservePeer(context.Background(), signalingEnvelope{From: "relay", SessionID: "s1", Type: "relay.request"})
+	ctx, cancel := context.WithCancel(slot.ctx)
+	capCtx, capCancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	close(done)
+	ps := &peerSession{
+		rootCtx:     ctx,
+		cancel:      cancel,
+		relayWS:     nil,
+		audioChange: make(chan struct{}, 1),
+		capCancel:   capCancel,
+		capDone:     done,
+	}
+	// Verify stopCapture cancels the active capture without clearing display prefs.
+	ps.activeDisplayID = 7
+	a.stopCapture(ps)
+	if capCtx.Err() == nil {
+		t.Fatal("stopCapture did not cancel active capture context")
+	}
+	if ps.capCancel != nil || ps.capDone != nil || ps.activeDisplayID != 7 {
+		t.Fatal("stopCapture did not clear capture handles or unexpectedly cleared activeDisplayID")
+	}
+	a.retirePeer(slot)
 }

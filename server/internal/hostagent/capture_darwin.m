@@ -9,6 +9,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #include <unistd.h>
 #include "capture_darwin.h"
 
@@ -228,6 +229,14 @@ static BOOL waitForCapture(uint64_t handle, dispatch_semaphore_t sem) {
     return NO;
 }
 
+static void xdeskWakeDisplay(void) {
+    IOPMAssertionID aid = kIOPMNullAssertionID;
+    if (IOPMAssertionDeclareUserActivity(CFSTR("XDesk remote session"), kIOPMUserActiveLocal, &aid) == kIOReturnSuccess &&
+        aid != kIOPMNullAssertionID) {
+        IOPMAssertionRelease(aid);
+    }
+}
+
 @implementation XDeskMacCapturer
 
 - (int)startWithDisplayID:(uint32_t)displayID fps:(int)fps bitrateKbps:(int)bitrateKbps chroma444:(BOOL)chroma444 useHEVC:(BOOL)useHEVC {
@@ -245,6 +254,28 @@ static BOOL waitForCapture(uint64_t handle, dispatch_semaphore_t sem) {
         }];
 
         if (!waitForCapture(self.handle, sem)) { return -7; }
+        if (contentErr == nil && (content == nil || content.displays.count == 0)) {
+            xdeskWakeDisplay();
+            for (int i = 0; i < 7; i++) {
+                if (xdeskCaptureCancelled(self.handle)) return -7;
+                usleep(50 * 1000);
+            }
+            content = nil;
+            contentErr = nil;
+            dispatch_semaphore_t retrySem = dispatch_semaphore_create(0);
+            [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+                                                      onScreenWindowsOnly:YES
+                                                        completionHandler:^(SCShareableContent * _Nullable shareableContent, NSError * _Nullable error) {
+                content = shareableContent;
+                contentErr = error;
+                dispatch_semaphore_signal(retrySem);
+            }];
+            if (!waitForCapture(self.handle, retrySem)) { return -7; }
+            if (contentErr == nil && (content == nil || content.displays.count == 0)) {
+                NSLog(@"[xdesk-mac] no active displays after wake attempt (display may be asleep or locked)");
+                return -10;
+            }
+        }
         if (contentErr != nil || content == nil || content.displays.count == 0) {
             NSLog(@"[xdesk-mac] getShareableContent failed: %@", contentErr);
             return -1;

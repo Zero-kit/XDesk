@@ -3,6 +3,10 @@
 @tailwind components;
 @tailwind utilities;
 
+html:not([data-host-sessions]) body {
+  @apply bg-light-background dark:bg-dark-background;
+}
+
 html[data-host-sessions],
 html[data-host-sessions] body,
 html[data-host-sessions] #root {

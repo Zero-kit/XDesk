@@ -283,7 +283,8 @@ func (s *Session) RequestCodec(codec string) {
 	if codec == "" {
 		return
 	}
-	s.sendControlPacket(map[string]any{"type": "stream.prefs", "codec": codec})
+	wsHEVC := codec != "h264" && !s.chroma444.Load()
+	s.sendControlPacket(map[string]any{"type": "stream.prefs", "codec": codec, "ws_hevc": wsHEVC})
 }
 
 func (s *Session) PreferH264() {
@@ -363,12 +364,10 @@ func (s *Session) SetViewOnly(on bool) {
 }
 
 func (s *Session) SetChroma444(on bool) {
-	if active := s.routed(); active != s {
-		active.SetChroma444(on)
-		return
-	}
 	s.chroma444.Store(on)
-	s.sendControlPacket(map[string]any{"type": "stream.prefs", "chroma_444": on})
+	active := s.routed()
+	active.chroma444.Store(on)
+	active.sendControlPacket(map[string]any{"type": "stream.prefs", "chroma_444": on})
 }
 
 func (s *Session) RequestKeyframe() {

@@ -262,6 +262,12 @@ func winShadcnMenuProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			winMenuState.mu.Unlock()
 		}
 		return 0
+	case wmDestroy:
+		winMenuState.mu.Lock()
+		if winMenuState.hwnd == hwnd {
+			winMenuState.done = true
+		}
+		winMenuState.mu.Unlock()
 	}
 	r, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
 	return r
@@ -274,6 +280,32 @@ func showShadcnWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) 
 }
 
 func pickWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) uintptr {
+	if parentHwnd == 0 || len(items) == 0 {
+		return 0
+	}
+	winMenuState.mu.Lock()
+	// The popup's message loop also dispatches clicks to the toolbar. Close
+	// the existing popup when such a click tries to open another one.
+	if winMenuState.parent != 0 {
+		winMenuState.done = true
+		winMenuState.mu.Unlock()
+		return 0
+	}
+	winMenuState.parent = parentHwnd
+	winMenuState.hoverIdx = -1
+	winMenuState.selected = 0
+	winMenuState.done = false
+	winMenuState.mu.Unlock()
+	defer func() {
+		winMenuState.mu.Lock()
+		winMenuState.parent = 0
+		winMenuState.hwnd = 0
+		winMenuState.items = nil
+		winMenuState.rects = nil
+		winMenuState.dwmBorder = false
+		winMenuState.mu.Unlock()
+	}()
+
 	registerWinShadcnMenuClass()
 	dpi := winDPI(parentHwnd)
 	sc := func(v int32) int32 { return scaleDPI(v, dpi) }
@@ -342,12 +374,8 @@ func pickWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) uintpt
 	}
 
 	winMenuState.mu.Lock()
-	winMenuState.parent = parentHwnd
 	winMenuState.items = items
 	winMenuState.rects = rects
-	winMenuState.hoverIdx = -1
-	winMenuState.selected = 0
-	winMenuState.done = false
 	winMenuState.mu.Unlock()
 
 	inst, _, _ := procGetModuleHandleW.Call(0)
@@ -383,7 +411,13 @@ func pickWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) uintpt
 			break
 		}
 		ret, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
-		if int32(ret) <= 0 {
+		if int32(ret) == 0 {
+			// Keep WM_QUIT available to the viewer's outer message loop.
+			procPostQuitMessage.Call(m.WParam)
+			procDestroyWindow.Call(hwnd)
+			return 0
+		}
+		if int32(ret) < 0 {
 			break
 		}
 		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
@@ -393,8 +427,6 @@ func pickWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) uintpt
 	procDestroyWindow.Call(hwnd)
 	winMenuState.mu.Lock()
 	sel := winMenuState.selected
-	winMenuState.hwnd = 0
-	winMenuState.dwmBorder = false
 	winMenuState.mu.Unlock()
 
 	procSetFocus.Call(parentHwnd)

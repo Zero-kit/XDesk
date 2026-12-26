@@ -2,7 +2,7 @@
 
 package product
 
-const Version = "0.6.3-dev.6"
+const Version = "0.6.3-dev.7"
 const DefaultServerURL = "http://localhost:8080"
 const FallbackSTUNURL = "stun:stun.l.google.com:19302"
 const MaxTransferFileMB = 512

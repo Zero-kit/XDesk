@@ -1,6 +1,6 @@
 [package]
 name = "xdesk-client"
-version = "0.6.3-dev.6"
+version = "0.6.3-dev.7"
 license = "AGPL-3.0-only"
 description = "XDesk Unified Controller & Host Desktop Client"
 authors = ["XDesk"]

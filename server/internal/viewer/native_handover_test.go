@@ -39,7 +39,7 @@ func TestNativeRelayUpgradesToQUICAndResumesAfterDrop(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		if conn.WriteJSON(signalingMsg{Type: "ws.ready", DirectUpgrade: true}) != nil {
+		if conn.WriteJSON(map[string]any{"type": "ws.ready", "to": "peer"}) != nil {
 			return
 		}
 		var offer signalingMsg
@@ -99,7 +99,6 @@ func TestNativeRelayUpgradesToQUICAndResumesAfterDrop(t *testing.T) {
 		}
 		defer conn.Close()
 		send := func(data []byte) { _ = conn.WriteMessage(websocket.BinaryMessage, data) }
-		send(append([]byte{3}, []byte(`{"type":"transport.capabilities"}`)...))
 		send(append([]byte{3}, []byte(`{"type":"displays.list","active_id":1,"displays":[{"id":1,"is_main":true}]}`)...))
 		send([]byte{1, 1, 0, 0, 0, 0, 0x21})
 		for {
@@ -145,6 +144,14 @@ func TestNativeRelayUpgradesToQUICAndResumesAfterDrop(t *testing.T) {
 	}
 	expectFrame(0x21)
 	root.VideoPresented()
+	root.SendGamepadState(0, 1, 0, 0, 0, 0, 0, 0)
+	if root.nativeHandoverIdle() {
+		t.Fatal("held gamepad should defer probing")
+	}
+	root.SendGamepadState(0, 0, 2, 0, 1200, -100, 0, 0)
+	if !root.nativeHandoverIdle() {
+		t.Fatal("centered gamepad should allow probing")
+	}
 	root.probeNativeDirect(time.Now().Add(4 * time.Second))
 	var direct *qstream.HostConn
 	select {
@@ -152,6 +159,9 @@ func TestNativeRelayUpgradesToQUICAndResumesAfterDrop(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("QUIC candidate did not connect")
 	}
+	// Simulate changing settings after the candidate has started dialing.
+	root.SetViewOnly(true)
+	root.SendStreamPrefs("eco", 60)
 	idr := []byte{0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 0x22}
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
@@ -166,6 +176,10 @@ func TestNativeRelayUpgradesToQUICAndResumesAfterDrop(t *testing.T) {
 		}
 	}
 	expectFrame(0x22)
+	if got := root.MetricsData(0, 0); !root.ViewOnly() || got.Quality != "eco" || got.FPSCap != 60 || got.MediaBytes < uint64(len(idr)+1) {
+		t.Fatalf("promotion lost preferences or media history: %+v", got)
+	}
+	root.SendStreamPrefs("balanced", 30)
 	select {
 	case <-promoted:
 	case <-ctx.Done():
@@ -184,6 +198,9 @@ func TestNativeRelayUpgradesToQUICAndResumesAfterDrop(t *testing.T) {
 		}
 	}
 	expectFrame(0x23)
+	if got := root.MetricsData(0, 0); !root.ViewOnly() || got.Quality != "balanced" || got.FPSCap != 30 || got.MediaBytes < uint64(len(idr)+2) {
+		t.Fatalf("fallback lost preferences or media history: %+v", got)
+	}
 }
 
 func TestNativeHandoverRetainsRelayUntilPresentation(t *testing.T) {
@@ -226,20 +243,19 @@ func TestNativeHandoverDefersDuringInputAndFileTransfer(t *testing.T) {
 	s.connected.Store(true)
 	s.gotFirstFrame.Store(true)
 	s.mainDisplay.Store(true)
-	now := time.Now()
 	if !s.nativeHandoverIdle() {
 		t.Fatal("idle primary display should be eligible for handover")
 	}
-	s.lastInputUnixMs.Store(now.UnixMilli())
+	s.SendMouseRel(2, 1)
 	if !s.nativeHandoverIdle() {
 		t.Fatal("recent pointer movement alone must not prevent handover")
 	}
 	s.inputGamepads = 1
 	if !s.nativeCanProbe() || s.nativeHandoverIdle() {
-		t.Fatal("held input permits probing but must defer handover")
+		t.Fatal("held input should block handover on an eligible transport")
 	}
 	s.inputGamepads = 0
-	s.fileSending.Store(1)
+	s.upload.Store(&fileUpload{})
 	if s.nativeHandoverIdle() {
 		t.Fatal("handover would interrupt an active file transfer")
 	}
@@ -282,7 +298,8 @@ func TestStreamPrefsWSHEVC(t *testing.T) {
 	defer s.cancel()
 	s.connected.Store(true)
 	s.transportMode = "ws-relay"
-	s.relayWS = conn
+	s.relayWS = newRelayWriter(conn, &s.inputSent)
+	defer s.closeRelay()
 
 	readPrefs := func() map[string]any {
 		t.Helper()
@@ -313,5 +330,11 @@ func TestStreamPrefsWSHEVC(t *testing.T) {
 	p = readPrefs()
 	if p["ws_hevc"] != false || p["codec"] != "h264" {
 		t.Fatalf("expected ws_hevc=false and codec=h264 after PreferH264, got %#v", p)
+	}
+	s.cfg.VideoLimitKbps = 1500
+	s.SendStreamPrefs("original", 30)
+	p = readPrefs()
+	if p["video_limit_kbps"] != float64(1500) || p["bitrate_kbps"] != float64(1500) || p["fps_cap"] != float64(30) {
+		t.Fatalf("missing relay rate limit: %#v", p)
 	}
 }

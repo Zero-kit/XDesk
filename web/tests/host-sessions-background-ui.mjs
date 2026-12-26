@@ -31,6 +31,15 @@ try {
         "rgba(0, 0, 0, 0)", `${selector} should be transparent in ${theme} mode`);
     }
     assert.notEqual(await capsule.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
+    const opposite = theme === "light" ? "dark" : "light";
+    await page.evaluate(theme => {
+      const channel = new BroadcastChannel("xdesk-host-badge-appearance");
+      channel.postMessage({ theme, language: "zh-CN" });
+      channel.close();
+    }, opposite);
+    await capsule.getByText("控制中").waitFor();
+    assert.equal(await page.locator("html").evaluate(el => el.classList.contains("dark")), opposite === "dark");
+    assert.deepEqual(await page.evaluate(() => [localStorage.xdesk_theme_mode, localStorage.getItem("xdesk_language")]), [theme, null]);
     await page.goto("http://xdesk.test/");
     assert.notEqual(await page.locator("body").evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
     await page.close();

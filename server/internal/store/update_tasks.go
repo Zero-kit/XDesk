@@ -9,31 +9,6 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-const updateTaskMigration = `
-ALTER TABLE devices ADD COLUMN reported_update_installer TEXT NOT NULL DEFAULT '';
-CREATE TABLE device_update_tasks (
-	id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
-	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-	device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-	policy_rev INTEGER NOT NULL,
-	channel TEXT NOT NULL,
-	target_version TEXT NOT NULL,
-	target_build_code INTEGER NOT NULL DEFAULT 0,
-	asset_name TEXT NOT NULL,
-	asset_url TEXT NOT NULL,
-	asset_sha256 TEXT NOT NULL,
-	status TEXT NOT NULL DEFAULT 'pending',
-	error_message TEXT NOT NULL DEFAULT '',
-	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL,
-	installing_started_at INTEGER
-);
-CREATE INDEX idx_device_update_tasks_history ON device_update_tasks(user_id, device_id, created_at DESC);
-CREATE UNIQUE INDEX idx_device_update_tasks_active ON device_update_tasks(device_id)
-	WHERE status IN ('pending','downloading','verifying','awaiting_confirmation','installing');
-PRAGMA user_version = 3;
-`
-
 const taskFields = `id, device_id, policy_rev, channel, target_version, target_build_code, asset_name, asset_url,
 	asset_sha256, status, error_message, created_at, updated_at, installing_started_at`
 
@@ -98,6 +73,23 @@ func expireInstallingTasks(tx *sql.Tx, userID, deviceID string, now time.Time) e
 		}
 	}
 	return nil
+}
+
+// UpdateTarget reads only the target platform and policy. The final insert
+// rechecks ownership and revision after the network request completes.
+func (s *Store) UpdateTarget(userID, sessionID, deviceID string) (string, DeviceUpdatePolicy, error) {
+	var platform string
+	var policy DeviceUpdatePolicy
+	err := s.db.QueryRow(
+		"SELECT d.os, d.reported_update_installer, d.update_channel_rev, COALESCE(NULLIF(d.update_channel,''), u.update_channel) "+
+			"FROM devices d JOIN users u ON u.id=d.user_id JOIN sessions s ON s.user_id=u.id "+
+			"WHERE d.user_id=? AND s.id=? AND d.id=?",
+		userID, sessionID, deviceID,
+	).Scan(&platform, &policy.Installer, &policy.Revision, &policy.Effective)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", policy, ErrNotFound
+	}
+	return platform, policy, err
 }
 
 func (s *Store) CreateUpdateTask(target UpdateTask, audit AuditLog) (*UpdateTask, error) {

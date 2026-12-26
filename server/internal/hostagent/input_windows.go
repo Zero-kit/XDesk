@@ -3,6 +3,7 @@
 package hostagent
 
 import (
+	"image"
 	"sync"
 	"time"
 	"unicode/utf16"
@@ -65,140 +66,54 @@ type keybdInputStruct struct {
 	_    uint64
 }
 
-var (
-	warpMu       sync.Mutex
-	warpPrevX    int32
-	warpPrevY    int32
-	warpHasPrev  bool
-	warpHits     int
-	warpLastHit  time.Time
-	warpLastMove time.Time
+type cursorSampler struct{}
 
-	procGetAsyncKeyState = user32.NewProc("GetAsyncKeyState")
-)
+func (*cursorSampler) close() {}
 
-func detectCenterWarp(x, y int32) bool {
-	hwnd, _, _ := procGetForegroundWindow.Call()
-	if hwnd == 0 {
-		return false
-	}
-	var wrc rect
-	if r, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wrc))); r == 0 {
-		return false
-	}
-	w := wrc.Right - wrc.Left
-	h := wrc.Bottom - wrc.Top
-	if w < 100 || h < 100 {
-		return false
-	}
-	cx := wrc.Left + w/2
-	cy := wrc.Top + h/2
-
-	absI32 := func(v int32) int32 {
-		if v < 0 {
-			return -v
-		}
-		return v
-	}
-
-	now := time.Now()
-	warpMu.Lock()
-	defer warpMu.Unlock()
-
-	if warpHasPrev {
-		prevDist := max(absI32(warpPrevX-cx), absI32(warpPrevY-cy))
-		currDist := max(absI32(x-cx), absI32(y-cy))
-		// 3D camera warps snap back near window center (<=4px) after moving away (>=12px).
-		if prevDist >= 12 && currDist <= 4 {
-			if now.Sub(warpLastHit) > 600*time.Millisecond {
-				warpHits = 1
-			} else {
-				warpHits++
-			}
-			warpLastHit = now
-		} else if prevDist >= 12 && currDist >= 12 {
-			warpLastMove = now
-			if !warpLastHit.IsZero() && warpLastMove.Sub(warpLastHit) > 250*time.Millisecond {
-				warpHits = 0
-			}
-		}
-	}
-	warpPrevX = x
-	warpPrevY = y
-	warpHasPrev = true
-
-	if warpHits >= 2 && now.Sub(warpLastHit) <= 600*time.Millisecond {
-		return true
-	}
-	return false
-}
-
-func SampleCursor() CursorSample {
+func (*cursorSampler) read(displayID uint32, _ string) (cursorObservation, bool) {
 	ci := cursorInfo{CbSize: uint32(unsafe.Sizeof(cursorInfo{}))}
-	r1, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci)))
-	showing := true
-	if r1 != 0 {
-		showing = (ci.Flags & cursorShowing) != 0
+	if ok, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); ok == 0 {
+		return cursorObservation{}, false
 	}
-
-	var rc rect
-	r2, _, _ := procGetClipCursor.Call(uintptr(unsafe.Pointer(&rc)))
-	clippedTiny := false
-	clippedWindow := false
-	if r2 != 0 {
-		w := rc.Right - rc.Left
-		if w < 0 {
-			w = -w
-		}
-		h := rc.Bottom - rc.Top
-		if h < 0 {
-			h = -h
-		}
-		clippedTiny = w > 0 && h > 0 && w <= 16 && h <= 16
-		vw, _, _ := procGetSystemMetrics.Call(78) // SM_CXVIRTUALSCREEN
-		vh, _, _ := procGetSystemMetrics.Call(79) // SM_CYVIRTUALSCREEN
-		if vw > 0 && vh > 0 && w > 0 && h > 0 && (int32(vw)-w > 4 || int32(vh)-h > 4) {
-			clippedWindow = true
+	o := cursorObservation{CursorSample: CursorSample{
+		CursorShowing: ci.Flags&cursorShowing != 0,
+		X:             int(ci.PtScreenPos.X),
+		Y:             int(ci.PtScreenPos.Y),
+	}}
+	// Use the same DXGI desktop rectangle as injectMouseOnDisplay, including
+	// outputs to the left of or above the primary display.
+	if cache := outputCache.Load(); cache != nil {
+		if d, ok := (*cache)[displayID]; ok {
+			o.bounds = image.Rect(d.left, d.top, d.left+d.Width, d.top+d.Height)
 		}
 	}
-
+	o.warpTarget = o.bounds
 	if hwnd, _, _ := procGetForegroundWindow.Call(); hwnd != 0 {
-		if r, _, _ := procIsHungAppWindow.Call(hwnd); r != 0 {
-			if clippedTiny {
-				_, _, _ = procClipCursor.Call(0)
-			}
-			warpMu.Lock()
-			warpHasPrev = false
-			warpHits = 0
-			warpMu.Unlock()
-			return CursorSample{
-				CursorShowing:      true,
-				ClippedTinyRect:    false,
-				ClippedWindow:      false,
-				CenterWarpDetected: false,
-				X:                  int(ci.PtScreenPos.X),
-				Y:                  int(ci.PtScreenPos.Y),
-			}
+		if hung, _, _ := procIsHungAppWindow.Call(hwnd); hung != 0 {
+			o.CursorShowing = true
+			o.warpTarget = image.Rectangle{}
+			return o, true
+		}
+		var win rect
+		if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&win))); ok != 0 {
+			o.warpTarget = image.Rect(int(win.Left), int(win.Top), int(win.Right), int(win.Bottom))
 		}
 	}
-
-	centerWarp := detectCenterWarp(ci.PtScreenPos.X, ci.PtScreenPos.Y)
-	transparent := false
-	if showing {
-		if img, ok := CaptureCursorImage(); ok && img.Empty {
-			transparent = true
+	var rc rect
+	if ok, _, _ := procGetClipCursor.Call(uintptr(unsafe.Pointer(&rc))); ok != 0 {
+		w, h := rc.Right-rc.Left, rc.Bottom-rc.Top
+		if w > 0 && h > 0 {
+			o.ClippedTinyRect = w <= 16 && h <= 16
+			vw, _, _ := procGetSystemMetrics.Call(78) // SM_CXVIRTUALSCREEN
+			vh, _, _ := procGetSystemMetrics.Call(79) // SM_CYVIRTUALSCREEN
+			o.ClippedWindow = vw > 0 && vh > 0 && (int32(vw)-w > 4 || int32(vh)-h > 4)
 		}
 	}
-
-	return CursorSample{
-		CursorShowing:      showing,
-		ClippedTinyRect:    clippedTiny,
-		ClippedWindow:      clippedWindow,
-		CenterWarpDetected: centerWarp,
-		TransparentCursor:  transparent,
-		X:                  int(ci.PtScreenPos.X),
-		Y:                  int(ci.PtScreenPos.Y),
+	if o.CursorShowing && ci.HCursor != 0 {
+		o.img, _ = captureCursorImage(ci.HCursor)
+		o.shape = cursorShape(ci.HCursor)
 	}
+	return o, true
 }
 
 func InjectMouseRelative(dx, dy int) {
@@ -369,29 +284,8 @@ func InjectText(text string) {
 	}
 }
 
-func isVKDown(vk uint16) bool {
-	st, _, _ := procGetAsyncKeyState.Call(uintptr(vk))
-	return (uint16(st) & 0x8000) != 0
-}
-
+// Held controls are released by their owning sessions. A machine-wide
+// keyboard scan would also release keys held by the local user.
 func ResetInputState() {
 	_, _, _ = procClipCursor.Call(0)
-	for _, vk := range []uint16{0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5} {
-		if isVKDown(vk) {
-			InjectKey(vk, false)
-		}
-	}
-	// Only release mouse buttons that are actually held down; a stray RIGHTUP pops up context menus on Windows.
-	btnVK := [5]uint16{0x01, 0x04, 0x02, 0x05, 0x06}
-	for btn, vk := range btnVK {
-		if isVKDown(vk) {
-			InjectMouseButton(btn, false)
-		}
-	}
-	warpMu.Lock()
-	warpHasPrev = false
-	warpHits = 0
-	warpLastHit = time.Time{}
-	warpLastMove = time.Time{}
-	warpMu.Unlock()
 }

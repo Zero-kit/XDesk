@@ -12,6 +12,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 
 /**
  * Lightweight foreground service keeping the remote streaming socket alive when
@@ -22,6 +24,8 @@ class StreamKeepAliveService : Service() {
         private const val CHANNEL_ID = "xdesk_stream_keepalive"
         private const val NOTIF_ID = 1001
         private const val EXTRA_DEVICE = "device_name"
+        private val timeoutEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        internal val timeouts = timeoutEvents.asSharedFlow()
 
         fun start(context: Context, deviceName: String) {
             val intent = Intent(context, StreamKeepAliveService::class.java).apply {
@@ -40,6 +44,12 @@ class StreamKeepAliveService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15+ gives dataSync services only a few seconds to stop.
+        stopSelf()
+        timeoutEvents.tryEmit(Unit)
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val deviceName = intent?.getStringExtra(EXTRA_DEVICE).orEmpty().ifBlank { msgText(R.string.remote_computer) }

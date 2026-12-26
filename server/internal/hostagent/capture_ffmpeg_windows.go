@@ -152,7 +152,7 @@ func runWindowsFFmpegOutput(ctx context.Context, track SampleWriter, fps, bitrat
 	if cw, ok := track.(CodecAwareSampleWriter); ok && cw.PreferHEVC() {
 		preferHEVC = true
 	}
-	preferAV1, _ := ctx.Value(preferAV1Key{}).(bool)
+	_, locked := track.(*rtcWriter)
 
 	var lastErr error
 	ctrl := controls(ctx)
@@ -164,21 +164,30 @@ func runWindowsFFmpegOutput(ctx context.Context, track SampleWriter, fps, bitrat
 		source = "gfxcapture"
 		// Windows Graphics Capture already returns the monitor's oriented image.
 		rotation = 0
-		candidates = windowsCaptureCandidates(fps, bitrateKbps, preferHEVC, preferAV1, ctrl.chroma444, d.adapter, graphicsSource)
+		candidates = windowsCaptureCandidates(fps, bitrateKbps, preferHEVC, ctrl.av1, ctrl.chroma444, d.adapter, graphicsSource)
 	} else {
-		candidates = windowsDXGICandidates(fps, bitrateKbps, preferHEVC, preferAV1, ctrl.remoteCursor, ctrl.chroma444, d.adapter, d.index)
+		candidates = windowsDXGICandidates(fps, bitrateKbps, preferHEVC, ctrl.av1, ctrl.remoteCursor, ctrl.chroma444, d.adapter, d.index)
 	}
 	log.Printf("[capture] display=%d adapter=%d output=%d desktop=(%d,%d) size=%dx%d rotation=%d source=%s remote_cursor=%v",
 		d.ID, d.adapter, d.index, d.left, d.top, d.Width, d.Height, d.rotation, source, ctrl.remoteCursor)
-	cacheKey := fmt.Sprintf("%s,hevc=%v,av1=%v,c444=%v", source, preferHEVC, preferAV1, ctrl.chroma444)
+	cacheKey := fmt.Sprintf("%s,adapter=%d,hevc=%v,av1=%v,c444=%v", source, d.adapter, preferHEVC, ctrl.av1, ctrl.chroma444)
 	cached, _ := workingEncoders.Load(cacheKey)
 	last, _ := cached.(string)
 	preference := os.Getenv("XDESK_ENCODER")
 	sort.SliceStable(candidates, func(i, j int) bool {
+		if ctrl.chroma444 {
+			wantI, wantJ := strings.HasSuffix(candidates[i].name, "_444"), strings.HasSuffix(candidates[j].name, "_444")
+			if wantI != wantJ {
+				return wantI
+			}
+		}
 		return encoderRank(candidates[i].name, preference, last) < encoderRank(candidates[j].name, preference, last)
 	})
 	probeStarted := time.Now()
 	for _, cand := range candidates {
+		if cand.isAV1 != ctrl.av1 || locked && cand.isHEVC != preferHEVC {
+			continue
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -256,10 +265,18 @@ func runWindowsFFmpegCandidate(
 	defer func() { cancel(); waitProc() }()
 
 	stats := bufio.NewScanner(stderr)
+	read := func() ([]byte, error) { return readVideoPacket(stats, stdout) }
+	if cand.isAV1 {
+		// IVF carries post-mux packet lengths on stdout. Drain diagnostics
+		// separately so a verbose driver cannot block the video pipe.
+		go func() { _, _ = io.Copy(io.Discard, stderr) }()
+		var ivf av1IVFReader
+		read = func() ([]byte, error) { return ivf.read(stdout) }
+	}
 	// Stop candidates that cannot produce a first frame. Canceling the process
 	// also releases either blocked pipe read.
 	timeout := time.AfterFunc(3*time.Second, cancel)
-	data, err := readVideoPacket(stats, stdout)
+	data, err := read()
 	if !timeout.Stop() {
 		if err != nil {
 			return fmt.Errorf("GPU encoder startup timed out: %w", err)
@@ -269,6 +286,10 @@ func runWindowsFFmpegCandidate(
 	if err != nil {
 		return fmt.Errorf("no initial video packet: %w", err)
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
 	codec := codecH264
 	if cand.isAV1 {
 		codec = codecAV1
@@ -292,7 +313,7 @@ func runWindowsFFmpegCandidate(
 		if err := track.WriteSample(media.Sample{Data: data, Duration: duration}); err != nil {
 			return err
 		}
-		data, err = readVideoPacket(stats, stdout)
+		data, err = read()
 		if err != nil {
 			return fmt.Errorf("video stream ended: %w", err)
 		}

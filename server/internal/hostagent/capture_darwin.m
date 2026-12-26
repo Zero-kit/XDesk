@@ -10,6 +10,7 @@
 #import <CoreVideo/CoreVideo.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
+#include <limits.h>
 #include <unistd.h>
 #include "capture_darwin.h"
 
@@ -237,6 +238,23 @@ static void xdeskWakeDisplay(void) {
     }
 }
 
+// AverageBitRate is the encoder setting reported to the viewer. Peak limits
+// are a separate, optional property and must follow the accepted average.
+static OSStatus applyEncoderBitrate(VTCompressionSessionRef session, int kbps) {
+    if (kbps <= 0 || kbps > INT_MAX / 1000) return kVTParameterErr;
+    int bps = kbps * 1000;
+    OSStatus status = VTSessionSetProperty(session, kVTCompressionPropertyKey_AverageBitRate,
+                                            (__bridge CFNumberRef)@(bps));
+    if (status != noErr) return status;
+    NSArray *limits = @[@((bps / 8) * 3 / 2), @1.0];
+    OSStatus peak = VTSessionSetProperty(session, kVTCompressionPropertyKey_DataRateLimits,
+                                         (__bridge CFArrayRef)limits);
+    if (peak != noErr) {
+        NSLog(@"[xdesk-mac] VideoToolbox rejected peak limit for %d kbps (status=%d)", kbps, (int)peak);
+    }
+    return noErr;
+}
+
 @implementation XDeskMacCapturer
 
 - (int)startWithDisplayID:(uint32_t)displayID fps:(int)fps bitrateKbps:(int)bitrateKbps chroma444:(BOOL)chroma444 useHEVC:(BOOL)useHEVC {
@@ -401,11 +419,11 @@ static void xdeskWakeDisplay(void) {
                 VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
             }
         }
-        int maxKeyframeInterval = fps * 2;
+        int maxKeyframeInterval = MAX(15, fps * 2);
         CFNumberRef kfNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &maxKeyframeInterval);
         VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, kfNum);
         CFRelease(kfNum);
-        double maxKfDur = 2.0;
+        double maxKfDur = 15.0; // Frame count still limits motion to two seconds.
         CFNumberRef kfDurNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &maxKfDur);
         VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, kfDurNum);
         CFRelease(kfDurNum);
@@ -413,16 +431,8 @@ static void xdeskWakeDisplay(void) {
         VTSessionSetProperty(session, kVTCompressionPropertyKey_ExpectedFrameRate, fpsNum);
         CFRelease(fpsNum);
 
-        int avgBitrate = bitrateKbps * 1000;
-        CFNumberRef brNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &avgBitrate);
-        OSStatus rateStatus = VTSessionSetProperty(session, kVTCompressionPropertyKey_AverageBitRate, brNum);
-        CFRelease(brNum);
+        OSStatus rateStatus = applyEncoderBitrate(session, bitrateKbps);
         if (rateStatus != noErr) { [self stop]; return -6; }
-        // Enforce peak rate cap at startup so VideoToolbox does not burst 40-100Mbps spikes on Retina.
-        int peakBytesPerSec = (avgBitrate / 8) * 3 / 2;
-        double oneSec = 1.0;
-        NSArray *initLimits = @[@(peakBytesPerSec), @(oneSec)];
-        VTSessionSetProperty(session, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFArrayRef)initLimits);
 
         VTCompressionSessionPrepareToEncodeFrames(session);
 
@@ -1036,26 +1046,40 @@ void xdesk_mac_capture_stop(uint64_t handle) {
 
 #endif
 
-void xdesk_mac_capture_set_bitrate(uint64_t handle, int bitrate_kbps) {
-    if (bitrate_kbps <= 0) return;
-    initCapturerRegistry();
-    [gCapturersLock lock];
-    XDeskMacCapturer *capturer = gCapturers[@(handle)];
-    [gCapturersLock unlock];
-    if (capturer.sampleQueue) {
-        dispatch_async(capturer.sampleQueue, ^{
-            if (capturer.vtSession == NULL) return;
-            int avgBitrate = bitrate_kbps * 1000;
-            CFNumberRef brNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &avgBitrate);
-            if (brNum != NULL) {
-                VTSessionSetProperty(capturer.vtSession, kVTCompressionPropertyKey_AverageBitRate, brNum);
-                CFRelease(brNum);
+int xdesk_mac_capture_set_bitrate(uint64_t handle, int bitrate_kbps) {
+    @autoreleasepool {
+        initCapturerRegistry();
+        [gCapturersLock lock];
+        XDeskMacCapturer *capturer = gCapturers[@(handle)];
+        [gCapturersLock unlock];
+        if (!capturer.sampleQueue) return 0;
+
+        // Only called from the Go capture control loop, never a sample callback.
+        // Hold no registry or peer lock while waiting. Go notifies after return.
+        __block int accepted = 0;
+        dispatch_sync(capturer.sampleQueue, ^{
+            VTCompressionSessionRef session = capturer.vtSession;
+            if (!session) return;
+            OSStatus status = applyEncoderBitrate(session, bitrate_kbps);
+            if (status == noErr) {
+                accepted = bitrate_kbps;
+                return;
             }
-            int peakBytesPerSec = (avgBitrate / 8) * 3 / 2;
-            double oneSec = 1.0;
-            NSArray *limits = @[@(peakBytesPerSec), @(oneSec)];
-            VTSessionSetProperty(capturer.vtSession, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFArrayRef)limits);
+            // A rejected change may leave the previous value in effect. Only
+            // report it when the encoder still exposes a valid setting.
+            CFTypeRef value = NULL;
+            OSStatus read = VTSessionCopyProperty(session, kVTCompressionPropertyKey_AverageBitRate,
+                                                  kCFAllocatorDefault, &value);
+            int bps = 0;
+            if (read == noErr && value && CFGetTypeID(value) == CFNumberGetTypeID() &&
+                CFNumberGetValue((CFNumberRef)value, kCFNumberIntType, &bps) && bps > 0) {
+                accepted = bps / 1000;
+            }
+            if (value) CFRelease(value);
+            NSLog(@"[xdesk-mac] VideoToolbox rejected %d kbps (status=%d, encoder_kbps=%d)",
+                  bitrate_kbps, (int)status, accepted);
         });
+        return accepted;
     }
 }
 

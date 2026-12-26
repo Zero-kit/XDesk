@@ -23,7 +23,8 @@
 
 - **被控端安全权限与防火墙**：`allow_remote_control`、`allow_terminal`、`disable_files`、`privacy_screen`、`port_forward`（被控端转发开关及 CIDR / 端口白名单）。这些设置不进入偏好同步，也不应用到另一台机器。现有设备注册与状态上报继续按单设备处理。
 - **被控端硬件与本机环境**：`encoder`（NVENC / AMF / QSV / VideoToolbox）、`virtual_display` 及分辨率/刷新率、`input_injection`、`auto_start`、`launchers`（本机应用与 Steam 路径）。
-- **控制端硬件、网络与运行态**：`codec`、`transportMode`、`unadjustedMovement`、`pollingAggregationMs`、`keyboardLock`、`webClipboardMode`、文件传输限速、**端口转发的运行态开关（`enabled` / `listening`）与 `listen_all_ipv4`（`0.0.0.0`）**。
+- **控制端硬件、网络与运行态**：`codec`、`hdr10`、`transportMode`、`unadjustedMovement`、`pollingAggregationMs`、`keyboardLock`、`webClipboardMode`、文件传输限速、**端口转发的运行态开关（`enabled` / `listening`）与 `listen_all_ipv4`（`0.0.0.0`）**。
+- **视频码率上限** `videoLimitKbps` 仅保存在当前控制端，单位为 kbps。`0` 表示跟随画质档位。正值随串流会话发给被控端，直连和中转均适用，不写入账号或单设备偏好。
 - **几何位置与本地凭据**：串流 HUD 停靠位置、性能面板停靠角、Android 悬浮球坐标、`custom_server_url`、设备身份凭据、本地更新包缓存。
 
 ---
@@ -36,11 +37,11 @@
 | --- | --- | --- | --- |
 | `quality` | 读写（`eco / balanced / original`） | 读写（`eco / balanced / original`） | 全端 `balanced` |
 | `abr_enabled` | 读写（布尔） | 读写（布尔） | 全端 `true` |
-| `fps_cap` | 读写（`60 / 120 / 144`） | 读写（`60 / 120 / 144`）；既有 `30` FPS 保留为本机覆盖，不上传 | Web/桌面 `120`；Android `60` |
+| `fps_cap` | 读写（`30 / 60 / 120 / 144`） | 读写（`30 / 60 / 120 / 144`） | Web/桌面 `120`，Android `60` |
 | `chroma` | 读写（`420 / 444`） | 读写（映射 `chroma444` 布尔） | 全端 `420`（`chroma444=false`） |
 | `default_audio_on` | 读写（布尔） | 读写（映射 `audioEnabled`） | 全端 `true` |
 | `desktop_clipboard_mode` | 读写（`text_only / text_image / off`） | 仅读（`off` 时禁用；其他值允许本机开关决定是否启用；Android 改开关只写本机） | Web/桌面 `text_image`；Android `true` |
-| `smart_mouse_mode` | 读写（`auto / relative / absolute`） | 不读写（忽略） | Web/桌面 `auto` |
+| `smart_mouse_mode` | 读写（`auto / relative / absolute`） | 读写（`auto / relative / absolute`） | 全端 `auto` |
 | `touch_mode` | 不读写（忽略） | 读写（`trackpad / direct`） | Android `trackpad` |
 | `cmd_ctrl_swap` | 读写（`auto / on / off`） | 不读写（忽略） | Web/桌面 `auto` |
 | `theme` | 读写（`system / light / dark`） | 读写（`system / light / dark`） | 全端 `system` |
@@ -48,7 +49,9 @@
 | `onboarding_completed` | 读写（布尔） | 不读写（忽略） | Web/桌面 `false` |
 | `stream_hint_seen` | 读写（布尔） | 读写（`usage_guide.stream_hint_seen`） | 全端 `false` |
 
-> 单设备覆盖表 `user_device_preferences` 遵循同样拆分：桌面读写 `stream_smart_mouse`，Android 读写 `stream_touch_mode`，互不混用；其余 `stream_quality`、`stream_fps_cap`、`stream_chroma` 三端共用。
+> 单设备覆盖表 `user_device_preferences` 的 `stream_quality`、`stream_fps_cap`、`stream_chroma`、`stream_smart_mouse` 由 Web、桌面和 Android 共用。Android 另用 `stream_touch_mode` 保存触控板或直触模式。
+
+Android 优先使用单设备帧率 `stream_fps_cap`，没有覆盖时读取账号 `fps_cap`，两者都为空时使用 60 FPS。30 FPS 与其他档位使用相同的同步规则。智能鼠标也按单设备、账号、平台默认的顺序读取。
 
 ---
 
@@ -74,7 +77,7 @@
 | `user_id` | `TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE` | 归属账号 |
 | `quality` | `TEXT NULL` | `eco` / `balanced` / `original` |
 | `abr_enabled` | `INTEGER NULL` | `0` / `1` |
-| `fps_cap` | `INTEGER NULL` | `60` / `120` / `144` |
+| `fps_cap` | `INTEGER NULL` | `30` / `60` / `120` / `144` |
 | `chroma` | `TEXT NULL` | `420` / `444` |
 | `default_audio_on` | `INTEGER NULL` | `0` / `1` |
 | `desktop_clipboard_mode` | `TEXT NULL` | `text_only` / `text_image` / `off` |
@@ -99,9 +102,9 @@
 | `favorite` | `INTEGER NOT NULL DEFAULT 0` | 星标收藏 |
 | `last_connected_at` | `INTEGER NOT NULL DEFAULT 0` | 最近连接 Unix 毫秒时间戳 |
 | `stream_quality` | `TEXT NULL` | 单设备画质覆盖；`NULL` 跟随账号默认 |
-| `stream_fps_cap` | `INTEGER NULL` | 单设备帧率覆盖；`NULL` 跟随账号默认 |
+| `stream_fps_cap` | `INTEGER NULL` | 单设备帧率可选 `30` / `60` / `120` / `144`，`NULL` 跟随账号默认 |
 | `stream_chroma` | `TEXT NULL` | 单设备色度覆盖；`NULL` 跟随账号默认 |
-| `stream_smart_mouse` | `TEXT NULL` | 桌面单设备鼠标模式覆盖；`NULL` 跟随账号默认 |
+| `stream_smart_mouse` | `TEXT NULL` | Web、桌面和 Android 单设备鼠标模式覆盖，`NULL` 跟随账号默认 |
 | `stream_touch_mode` | `TEXT NULL` | Android 单设备触控模式覆盖；`NULL` 跟随账号默认 |
 | `rev` | `INTEGER NOT NULL DEFAULT 0` | 记录修订号 |
 | `updated_at` | `INTEGER NOT NULL DEFAULT 0` | Unix 秒级时间戳 |

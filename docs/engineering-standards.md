@@ -33,7 +33,8 @@
   - 跨端共用规则（代理 Fake-IP 过滤、协议常量、画质/显示预设、版本号、图标）必须收敛到单一数据源，**禁止**在多个包/平台之间复制粘贴同一套实现。
 - **版本、图标与协议统一**：
   - 版本号与图标严格以 `config/release.json`、`client/src-tauri/icons/icon.png` 为单一数据源，通过 `scripts/sync-config.py` 与 `scripts/sync-icons.sh` 同步（包括 `windows.manifest` 等容易遗漏的清单）并由 CI 强校验。
-  - 核心信令与数据协议必须携带显式 `protocol_version`，避免多端灰度联调时出现静默协议错配。
+  - 信令与控制消息只保留当前格式。修改线格式时，在同一变更中同步服务端、桌面、Web、Android、测试和文档。升级与回滚均使用同一批次的构建。
+  - 客户端只在收到含非空接收方标识的首条文本消息 `ws.ready` 后开始会话。端口转发校验成功标志和错误信息的一致性。能力协商和消息校验独立执行，详见[传输协议](p2p-transport-architecture.md#信令与控制协议)。
 - **无历史兼容包袱（参见[核心原则与项目目标](../DESIGN.md#1-核心原则与项目目标)）**：
   - 每次评审顺手检查并清理废弃兼容分支、旧版迁移循环（如重复忽略 `duplicate column` 的 `ALTER TABLE`）、失效标识文件回退（如旧 `XDesk-build-*`）以及过时的架构文档描述。
 
@@ -110,5 +111,5 @@ python3 scripts/sync-motion.py --check
 git status --short server/internal/webui/dist/.gitkeep
 
 # 4. Tauri Rust 静态检查与单元测试
-(cd client/src-tauri && cargo check --tests && cargo test --lib)
+(cd client/src-tauri && cargo test --locked --tests)
 ```

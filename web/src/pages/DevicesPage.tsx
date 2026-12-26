@@ -1,15 +1,17 @@
-import { usePortForwardStatus } from "../hooks/usePortForwardStatus";
+import { ForwardRulesContext } from "../hooks/usePortForwardStatus";
 import { UpdatePolicyContext } from "../hooks/useUpdatePolicies";
 import { devicePreferences, devicePreferencesEvent, updateDevicePreference } from "../lib/devicePreferences";
 import type { HeadlessMode } from "../lib/toolWindow";
+import { deviceSearchText } from "../components/devices/deviceSearch";
 import { isMobileOs } from "../lib/deviceOs";
 import { tr } from "../i18n/index.ts";
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Download, Monitor, Search, X } from "lucide-react";
-import { ApiError, deleteDevice, Device, isDeviceOnline, sendDeviceCommand, updateDevice, wakeDevice } from "../lib/api";
-import { ClientMode, invokeTauri } from "../lib/platform";
+import { ApiError, createDeviceUpdateTask, deleteDevice, Device, getStoredToken, isDeviceOnline, sendDeviceCommand, updateDevice, wakeDevice } from "../lib/api";
+import { ClientMode, getServerBaseUrl, invokeTauri } from "../lib/platform";
 import { compareSemver } from "../lib/updater";
 import { Button, ConfirmDialog, Input } from "../components/ui";
+import { useVisiblePoll } from "../hooks/useVisiblePoll";
 import { useDevicePreviews } from "../hooks/useDevicePreviews";
 import { DeviceCard } from "../components/devices/DeviceCard";
 
@@ -23,7 +25,7 @@ interface DevicesPageProps {
   onRefresh: () => Promise<void>;
   onOpenHostSettings: () => void;
   onConnect: (device: Device, viewOnly?: boolean) => void;
-  onOpenTool: (device: Device, tool: HeadlessMode) => void;
+  onOpenTool: (device: Device, tool: HeadlessMode, notify?: (message: string) => void) => void;
 }
 
 export function DevicesPage({
@@ -38,21 +40,14 @@ export function DevicesPage({
   onConnect,
   onOpenTool,
 }: DevicesPageProps) {
-  const { rules: forwarding } = usePortForwardStatus(mode === "desktop");
+  const forwarding = useContext(ForwardRulesContext);
+  const local = mode === "desktop" ? devices.find(device => device.id === localDeviceId) : undefined;
   const [hostSessions, setHostSessions] = useState(0);
-  useEffect(() => {
-    if (mode !== "desktop") return;
-    let live = true;
-    let timer = 0;
-    const read = async () => {
-      const count = await invokeTauri<number>("host_session_count");
-      if (!live) return;
-      if (count != null) setHostSessions(count);
-      timer = window.setTimeout(read, 750);
-    };
-    void read();
-    return () => { live = false; window.clearTimeout(timer); };
-  }, [mode]);
+  const readHostSessions = useCallback(async (signal: AbortSignal) => {
+    const count = await invokeTauri<number>("host_session_count");
+    if (!signal.aborted && count != null) setHostSessions(count);
+  }, []);
+  useVisiblePoll(Boolean(local), 750, readHostSessions);
   const forwardingCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const rule of forwarding) {
@@ -66,8 +61,7 @@ export function DevicesPage({
   const [commandStatus, setCommandStatus] = useState<Record<string, { text: string; error?: boolean }>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
-  const [wakingId, setWakingId] = useState<string | null>(null);
-  const [wakeStatus, setWakeStatus] = useState<Record<string, string>>({});
+  const [wakingIds, setWakingIds] = useState(() => new Set<string>());
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [editingMetaId, setEditingMetaId] = useState<string | null>(null);
   const [metaGroup, setMetaGroup] = useState("");
@@ -76,10 +70,10 @@ export function DevicesPage({
   const groups = useMemo(() => {
     const set = new Set<string>();
     for (const d of devices) {
-      if (d.group_name?.trim()) set.add(d.group_name.trim());
+      if (d !== local && d.group_name?.trim()) set.add(d.group_name.trim());
     }
     return Array.from(set).sort();
-  }, [devices]);
+  }, [devices, local]);
 
   const activeGroup = selectedGroup !== null && groups.includes(selectedGroup) ? selectedGroup : null;
   useEffect(() => {
@@ -93,69 +87,46 @@ export function DevicesPage({
   useEffect(() => {
     const update = () => setPreferences(devicePreferences());
     window.addEventListener(devicePreferencesEvent, update);
-    window.addEventListener("storage", update);
     return () => {
       window.removeEventListener(devicePreferencesEvent, update);
-      window.removeEventListener("storage", update);
     };
   }, []);
-  const local = mode === "desktop" ? devices.find(device => device.id === localDeviceId) : undefined;
-  const hasRemoteDevices = devices.some(device => device !== local);
-  const sortedDevices = useMemo(() => {
-    const term = query.trim().toLocaleLowerCase();
-    const filtered = devices.filter(d => d !== local &&
-      (!onlineOnly || isDeviceOnline(d)) &&
-      (activeGroup === null || d.group_name?.trim() === activeGroup) &&
-      (!term || [d.name, d.group_name, d.notes, d.id].some(value => value?.toLocaleLowerCase().includes(term))),
-    );
-    return filtered.sort((a, b) =>
+  // Sorting and search indexing depend on the device snapshot, not on every
+  // keypress, menu transition or thumbnail response.
+  const index = useMemo(() => devices.filter(d => d !== local)
+    .sort((a, b) =>
       Number(Boolean(preferences[b.id]?.favorite)) - Number(Boolean(preferences[a.id]?.favorite)) ||
       (preferences[b.id]?.connectedAt ?? 0) - (preferences[a.id]?.connectedAt ?? 0) ||
       Number(isDeviceOnline(b)) - Number(isDeviceOnline(a)) ||
       a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
-    );
-  }, [devices, local, activeGroup, onlineOnly, query, preferences]);
+    )
+    .map(device => ({ device, mobile: isMobileOs(device.os), text: deviceSearchText(device) })),
+  [devices, local, preferences]);
+  const hasRemoteDevices = index.length > 0;
+  const term = query.trim().toLowerCase();
+  const deviceSections = useMemo(() => {
+    const computers: Device[] = [];
+    const phones: Device[] = [];
+    for (const { device, mobile, text } of index) {
+      if ((onlineOnly && !isDeviceOnline(device)) ||
+          (activeGroup !== null && device.group_name?.trim() !== activeGroup) ||
+          (term && !text.includes(term))) continue;
+      (mobile ? phones : computers).push(device);
+    }
+    return [
+      { label: "computerDevices" as const, devices: computers },
+      { label: "mobileDevices" as const, devices: phones },
+    ].filter(section => section.devices.length > 0);
+  }, [index, onlineOnly, activeGroup, term]);
 
-  const deviceSections = [
-    { label: "computerDevices" as const, devices: sortedDevices.filter(d => !isMobileOs(d.os)) },
-    { label: "mobileDevices" as const, devices: sortedDevices.filter(d => isMobileOs(d.os)) },
-  ].filter(section => section.devices.length > 0);
-
-  const { previews, refreshingPreviewId, loadPreview, registerCardEl } = useDevicePreviews(
-    sortedDevices,
-    mode,
-    localDeviceId,
-  );
-
-  useEffect(() => {
-    if (!menuOpenId) return;
-    const onMouseDown = (e: MouseEvent) => {
-      if (!(e.target instanceof Element) || !e.target.closest(`[data-device-menu="${menuOpenId}"]`)) {
-        setMenuOpenId(null);
-        setConfirmDeleteId(null);
-        setConfirmCmd(null);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setMenuOpenId(null);
-        setConfirmDeleteId(null);
-        setConfirmCmd(null);
-      }
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [menuOpenId]);
+  const previews = useDevicePreviews(devices);
 
   const showDeviceStatus = (id: string, text: string, error = false) => {
-    setCommandStatus((prev) => ({ ...prev, [id]: { text, error } }));
+    const status = { text, error };
+    setCommandStatus((prev) => ({ ...prev, [id]: status }));
     window.setTimeout(() => {
       setCommandStatus((prev) => {
-        if (prev[id]?.text !== text) return prev;
+        if (prev[id] !== status) return prev;
         const next = { ...prev };
         delete next[id];
         return next;
@@ -201,48 +172,49 @@ export function DevicesPage({
     }
   };
 
+  const pendingCommands = useRef(new Set<string>());
   const handleSendCommand = async (id: string, action: "update" | "reboot" | "shutdown") => {
     setMenuOpenId(null);
     setConfirmDeleteId(null);
     setConfirmCmd(null);
-    const labelMap = {
-      update: tr("remoteUpdateRequested"),
-      reboot: tr("restartRequested"),
-      shutdown: tr("shutdownRequested"),
-    };
+    if (pendingCommands.current.has(id)) return;
+    pendingCommands.current.add(id);
     try {
-      await sendDeviceCommand(id, action);
-      showDeviceStatus(id, labelMap[action]);
+      if (action === "update") {
+        const task = await createDeviceUpdateTask(id);
+        showDeviceStatus(id, tr("remoteUpdateRequested", task.target_version));
+      } else {
+        await sendDeviceCommand(id, action);
+        showDeviceStatus(id, tr(action === "reboot" ? "restartRequested" : "shutdownRequested"));
+      }
     } catch (err) {
       const message = err instanceof ApiError ? err.message : tr("commandFailed");
       showDeviceStatus(id, message, true);
+    } finally {
+      pendingCommands.current.delete(id);
     }
   };
 
   const handleWake = async (id: string) => {
-    if (wakingId === id) return;
-    setWakingId(id);
+    if (wakingIds.has(id)) return;
+    setWakingIds(prev => new Set(prev).add(id));
     try {
       await wakeDevice(id);
-      setWakeStatus((prev) => ({ ...prev, [id]: tr("wakePacketSent") }));
+      showDeviceStatus(id, tr("wakePacketSent"));
     } catch (err) {
-      const label = err instanceof ApiError ? err.message : tr("wakeFailed");
-      setWakeStatus((prev) => ({ ...prev, [id]: label }));
+      showDeviceStatus(id, err instanceof ApiError ? err.message : tr("wakeFailed"), true);
     } finally {
-      setWakingId(null);
-      window.setTimeout(() => {
-        setWakeStatus((prev) => {
-          const next = { ...prev };
-          delete next[id];
-          return next;
-        });
-      }, 3500);
+      setWakingIds(prev => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
   const remoteCount = devices.length - Number(Boolean(local));
   const onlineCount = devices.filter(device => device !== local && isDeviceOnline(device)).length;
-  const onlineHostCount = useMemo(() => devices.filter(d => d.online).length, [devices]);
+  const onlineHostCount = useMemo(() => devices.filter(d => d.online && !isMobileOs(d.os)).length, [devices]);
   const outdatedOnlineDesktops = useMemo(() => {
     if (!serverVersion) return [];
     return devices.filter(
@@ -261,26 +233,31 @@ export function DevicesPage({
     if (batchUpdating || outdatedOnlineDesktops.length === 0) return;
     setBatchUpdating(true);
     try {
-      await Promise.allSettled(
-        outdatedOnlineDesktops.map((d) => handleSendCommand(d.id, "update")),
-      );
+      const token = getStoredToken();
+      const server = getServerBaseUrl();
+      const queue = outdatedOnlineDesktops.values();
+      const worker = async () => {
+        for (const device of queue) {
+          if (token !== getStoredToken() || server !== getServerBaseUrl()) return;
+          await handleSendCommand(device.id, "update");
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, outdatedOnlineDesktops.length) }, worker));
     } finally {
       setBatchUpdating(false);
     }
   };
 
-  const target = devices.find(d=>d.id===(confirmDeleteId ?? confirmCmd?.id));
+  const target = devices.find(device => device.id === (confirmDeleteId ?? confirmCmd?.id));
   const confirmingUpdate = confirmCmd?.action === "update";
   const policies = useContext(UpdatePolicyContext);
-  const policy = policies?.loadError ? undefined : policies?.snapshot?.devices.find(device => device.device_id === target?.id);
-  const reportedChannel = policy?.reported_update_channel;
-  const channelPending = policy && policy.reported_update_channel_rev !== null &&
-    policy.reported_update_channel_rev < policy.update_channel_rev;
+  const byDevice = useMemo(() => new Map(policies?.snapshot?.devices.map(item => [item.device_id, item])),
+    [policies?.snapshot?.devices]);
+  const policy = target && !policies?.loadError ? byDevice.get(target.id) : undefined;
+  const policyMessage = tr(policies?.loadError ?? (policies?.snapshot ? "updatePolicyMissing" : "updatePolicyLoading"));
   const remoteUpdateDescription = [
     tr("remoteUpdateWarning"),
-    reportedChannel ? tr("deviceReportedChannel", tr(reportedChannel === "preview" ? "previewChannel" : "stableChannel"))
-      : tr("remoteUpdateChannelUnknown"),
-    channelPending && tr("remoteUpdateChannelPending"),
+    policy && tr("remoteUpdateChannel", tr(policy.effective_update_channel === "preview" ? "previewChannel" : "stableChannel")),
   ].filter(Boolean).join(" ");
   const action = confirmDeleteId ? tr("remove")
     : confirmingUpdate ? tr("remoteUpdate") : confirmCmd?.action === "shutdown" ? tr("shutDown") : tr("restart");
@@ -289,7 +266,7 @@ export function DevicesPage({
       {local && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-light-border px-3 py-2 text-xs dark:border-dark-border">
           <span className={`size-2 rounded-full ${local.online ? "bg-online" : "bg-light-muted-text"}`} aria-hidden />
-          <strong className="font-medium">{tr("thisDevice")} · {local.name}</strong>
+          <strong className="min-w-0 truncate font-medium" data-tip={local.name} data-tip-truncate>{tr("thisDevice")} · {local.name}</strong>
           <span className="secondary-text">{tr(hostSessions > 0 ? "hostSessionControlling" : local.online ? local.allow_remote_control ? "hostReadyForConnections" : "hostingDisabled" : "offline")}</span>
           {local.online && local.cpu_percent != null && <span className="secondary-text tabular-nums">CPU {local.cpu_percent}%</span>}
           {local.online && local.mem_percent != null && <span className="secondary-text tabular-nums">RAM {local.mem_percent}%</span>}
@@ -299,11 +276,11 @@ export function DevicesPage({
       )}
       {hasRemoteDevices && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-light-muted-text dark:text-dark-muted-text">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative w-44 max-w-full">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
+            <div className="relative w-full sm:w-44">
               <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" />
               <Input ref={searchInput} value={query} onChange={event => setQuery(event.target.value)} type="search"
-                aria-label={tr("searchDevices")} placeholder={tr("searchDevices")}
+                aria-label={tr("searchDevices")} placeholder={tr("searchDevices")} data-tip={tr("deviceSearchHint")}
                 className="h-8 pl-8 pr-8 [&::-webkit-search-cancel-button]:hidden" />
               {query && (
                 <Button variant="ghost" size="xs" className="absolute inset-y-0 right-0 h-8 w-8 px-0"
@@ -312,7 +289,7 @@ export function DevicesPage({
                 </Button>
               )}
             </div>
-            <span className="tabular-nums">{tr("deviceCounts", remoteCount, onlineCount)}</span>
+            <span className="tabular-nums max-sm:mr-auto">{tr("deviceCounts", remoteCount, onlineCount)}</span>
             <button
               type="button"
               aria-pressed={onlineOnly}
@@ -322,7 +299,7 @@ export function DevicesPage({
               {tr("onlineOnly")}
             </button>
             {groups.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1 ml-2">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1 max-sm:w-full sm:pl-2">
                 <button
                   type="button"
                   aria-pressed={activeGroup === null}
@@ -339,9 +316,11 @@ export function DevicesPage({
                   <button
                     key={g}
                     type="button"
+                    data-tip={g}
+                    data-tip-truncate
                     aria-pressed={activeGroup === g}
                     onClick={() => setSelectedGroup(g)}
-                    className={`h-7 px-2.5 rounded-md text-xs border ${
+                    className={`h-7 max-w-full truncate px-2.5 rounded-md text-xs border ${
                       activeGroup === g
                         ? "bg-light-on-surface dark:bg-dark-on-surface text-light-surface dark:text-dark-surface border-transparent"
                         : "border-light-border dark:border-dark-border hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
@@ -391,7 +370,7 @@ export function DevicesPage({
             </ol>
           )}
         </div>
-      ) : sortedDevices.length === 0 ? (
+      ) : deviceSections.length === 0 ? (
         <div className="flex flex-col items-center gap-3 py-10 text-center">
           <Search aria-hidden="true" className="size-7 text-light-muted-text dark:text-dark-muted-text" />
           <p role="status" className="secondary-text">{tr("noMatchingDevices")}</p>
@@ -417,8 +396,6 @@ export function DevicesPage({
                   serverVersion={serverVersion}
                   onlineCount={onlineHostCount}
                   forwardingCount={forwardingCounts.get(d.id)}
-                  previewUrl={d.online && d.allow_remote_control ? previews[d.id] : undefined}
-                  refreshingPreview={refreshingPreviewId === d.id}
                   menuOpen={menuOpenId === d.id}
                   commandStatus={commandStatus[d.id]}
                   renaming={renamingId === d.id}
@@ -426,21 +403,24 @@ export function DevicesPage({
                   editingMeta={editingMetaId === d.id}
                   metaGroup={metaGroup}
                   metaNotes={metaNotes}
-                  waking={wakingId === d.id}
-                  wakeStatus={wakeStatus[d.id]}
-                  onRegisterEl={registerCardEl}
+                  waking={wakingIds.has(d.id)}
+                  policy={policies?.loadError ? undefined : byDevice.get(d.id)}
+                  policyMessage={policyMessage}
+                  onRegisterEl={previews.watch}
                   onConnect={onConnect}
                   favorite={Boolean(preferences[d.id]?.favorite)}
                   onToggleFavorite={() => {
                     setPreferences(updateDevicePreference(d.id, { favorite: !preferences[d.id]?.favorite }));
                     setMenuOpenId(null);
                   }}
-                  onOpenTool={onOpenTool}
-                  onRefreshPreview={(id) => void loadPreview(id, true)}
-                  onToggleMenu={() => {
-                    setConfirmDeleteId(null);
-                    setConfirmCmd(null);
-                    setMenuOpenId(menuOpenId === d.id ? null : d.id);
+                  onOpenTool={(device, tool) => onOpenTool(device, tool, message => showDeviceStatus(device.id, message, true))}
+                  onRefreshPreview={previews.refresh}
+                  onMenuChange={open => {
+                    if (open) {
+                      setConfirmDeleteId(null);
+                      setConfirmCmd(null);
+                    }
+                    setMenuOpenId(current => open ? d.id : current === d.id ? null : current);
                   }}
                   onStartRename={() => {
                     setMenuOpenId(null);

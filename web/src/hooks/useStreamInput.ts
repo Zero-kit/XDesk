@@ -1,10 +1,14 @@
-import { Dispatch, MouseEvent as ReactMouseEvent, MutableRefObject, SetStateAction, useEffect, useRef, WheelEvent as ReactWheelEvent } from "react";
-import { encodeGamepad, encodeMouseAbs, encodeMouseRel, encodeMouseWheel } from "../lib/inputBinary";
+import { Dispatch, MouseEvent as ReactMouseEvent, MutableRefObject, SetStateAction, useCallback, useEffect, useRef, useState, WheelEvent as ReactWheelEvent } from "react";
+import { type GamepadSample, AbsolutePointer, encodeMouseRel, WheelAccumulator } from "../lib/inputBinary";
+import { unlockPoint, visibleFrame } from "../lib/videoPointer";
+import { GamepadReports } from "../lib/gamepadReports";
 import { domCodeToWindowsVK } from "../lib/keycodes";
 import { shouldSwapCmdCtrl } from "../lib/deviceOs";
 import { isApplePlatform, ClientMode, invokeTauri } from "../lib/platform";
 import { ControllerPreferences, SmartMouseMode } from "../lib/prefs";
 import { VideoWatch } from "../lib/videoWatch";
+import { useIsomorphicLayoutEffect } from "./useIsomorphicLayoutEffect";
+import { useStreamPaste } from "./useStreamPaste";
 
 interface UseStreamInputOptions {
   viewOnly: boolean;
@@ -16,7 +20,6 @@ interface UseStreamInputOptions {
   autoClip: boolean;
   smartMouse: SmartMouseMode;
   smartMouseRef: MutableRefObject<SmartMouseMode>;
-  pointerLocked: boolean;
   setPointerLocked: Dispatch<SetStateAction<boolean>>;
   setNeedsLockGesture: Dispatch<SetStateAction<boolean>>;
   remoteCursorLockedRef: MutableRefObject<boolean>;
@@ -31,7 +34,7 @@ interface UseStreamInputOptions {
   sendCtrl: (jsonText: string) => boolean;
   sendInputRt: (payload: Uint8Array) => boolean;
   receiveClipboard: (text: string) => Promise<void>;
-  sendClipboardImageFile: (file: Blob) => Promise<void>;
+  showToast: (message: string) => void;
   setHudCollapsed: Dispatch<SetStateAction<boolean>>;
   setShowMetrics: Dispatch<SetStateAction<boolean>>;
 }
@@ -46,7 +49,6 @@ export function useStreamInput({
   autoClip,
   smartMouse,
   smartMouseRef,
-  pointerLocked,
   setPointerLocked,
   setNeedsLockGesture,
   remoteCursorLockedRef,
@@ -61,25 +63,29 @@ export function useStreamInput({
   sendCtrl,
   sendInputRt,
   receiveClipboard,
-  sendClipboardImageFile,
+  showToast,
   setHudCollapsed,
   setShowMetrics,
 }: UseStreamInputOptions) {
-  const relAccumRef = useRef<{ dx: number; dy: number; timer: number }>({
-    dx: 0,
-    dy: 0,
-    timer: 0,
-  });
+  const relAccumRef = useRef({ dx: 0, dy: 0, timer: 0, lastSent: -Infinity });
   const relFracRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
   const lockEnteredAtRef = useRef<number>(0);
-  const absMoveRef = useRef<{ x: number; y: number; raf: number }>({
-    x: 0.5,
-    y: 0.5,
-    raf: 0,
-  });
+  const [pointer] = useState(() => new AbsolutePointer());
+  const [wheel] = useState(() => new WheelAccumulator());
+  const absMoveRef = useRef({ x: 0, y: 0, timer: 0, lastSent: -Infinity });
+  const cancelAbsoluteMove = () => {
+    const move = absMoveRef.current;
+    if (move.timer) window.clearTimeout(move.timer);
+    move.timer = 0;
+    move.lastSent = -Infinity;
+  };
   const releaseControls = useRef<(resetHost?: boolean) => void>();
+  const [reports] = useState(() => new GamepadReports());
   const releaseGamepads = useRef<() => void>();
-  const pressedKeysRef = useRef<Set<number>>(new Set());
+  // Release the VK that was sent on keydown even if the keyboard mapping
+  // or the focused element changes before keyup.
+  const [pressedKeys] = useState(() => new Map<string, number>());
+  const paste = useStreamPaste(sendCtrl, showToast, pressedKeys, lastSyncedClipRef);
   const pressedButtonsRef = useRef<Set<number>>(new Set());
   const cachedRectRef = useRef<{ el: HTMLElement | null; rect: DOMRect | null }>({ el: null, rect: null });
 
@@ -102,77 +108,107 @@ export function useStreamInput({
         window.clearTimeout(relAccumRef.current.timer);
         relAccumRef.current.timer = 0;
       }
-      if (absMoveRef.current.raf) {
-        window.cancelAnimationFrame(absMoveRef.current.raf);
-        absMoveRef.current.raf = 0;
-      }
+      cancelAbsoluteMove();
     };
   }, []);
 
-  const applyPointerLock = async (shouldLock: boolean) => {
-    if (viewOnly && shouldLock) return;
+  const getStageRect = useCallback(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const cache = cachedRectRef.current;
+    if (cache.el !== el || !cache.rect) {
+      cache.rect = el.getBoundingClientRect();
+      cache.el = el;
+    }
+    return cache.rect;
+  }, [stageRef]);
+
+  const getFrame = useCallback((fresh = false) => {
+    const relay = transportModeRef.current === "ws-relay";
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    // Touch input already inverts viewport zoom. Only a native warp needs the transformed media box.
+    const rect = fresh ? (relay ? canvas : video)?.getBoundingClientRect() : getStageRect();
+    if (!rect) return;
+    return visibleFrame(rect, relay ? canvas?.width || 0 : video?.videoWidth || 0,
+      relay ? canvas?.height || 0 : video?.videoHeight || 0, videoRotationRef.current);
+  }, [getStageRect, transportModeRef, videoRef, canvasRef, videoRotationRef]);
+  const cancelRelativeMove = () => {
+    wheel.clear();
+    const pending = relAccumRef.current;
+    if (pending.timer) window.clearTimeout(pending.timer);
+    pending.timer = pending.dx = pending.dy = 0;
+    pending.lastSent = -Infinity;
+    relFracRef.current.dx = relFracRef.current.dy = 0;
+  };
+  const wantsLock = useRef(false);
+  const applyPointerLock = async (shouldLock: boolean, x?: unknown, y?: unknown) => {
     const stage = stageRef.current;
-    const navKb = (navigator as Navigator & { keyboard?: { lock: (keys?: string[]) => Promise<void>; unlock?: () => void } }).keyboard;
-    if (!shouldLock) {
+    const navKb = (navigator as Navigator & { keyboard?: { lock: () => Promise<void>; unlock?: () => void } }).keyboard;
+    wantsLock.current = shouldLock && !viewOnly && connState === "connected" && typeof stage?.requestPointerLock === "function";
+    if (!wantsLock.current) {
+      cancelRelativeMove();
       setNeedsLockGesture(false);
-      if (document.pointerLockElement) {
-        document.exitPointerLock();
-      }
+      const locked = !!stage && document.pointerLockElement === stage;
+      if (locked) document.exitPointerLock();
       navKb?.unlock?.();
-      if (mode === "desktop") {
-        void invokeTauri("set_native_cursor_lock", {
-          locked: false,
-          alignX: null,
-          alignY: null,
-        });
+      if (locked && mode === "desktop" && !viewOnly && smartMouseRef.current === "auto" &&
+          !document.hidden && document.hasFocus()) {
+        const point = unlockPoint(getFrame(true), x, y);
+        if (point) void invokeTauri("align_stream_cursor", point);
       }
       return;
     }
+    // The host is already in camera mode, even while the browser waits for a gesture.
+    cancelAbsoluteMove();
     if (!stage || document.pointerLockElement === stage) {
       setNeedsLockGesture(false);
       return;
     }
     try {
-      await stage.requestPointerLock({
-        unadjustedMovement: prefs.unadjustedMovement,
-      } as PointerLockOptions);
-      setNeedsLockGesture(false);
-      if (mode === "web" && prefs.keyboardLock) {
-        await navKb?.lock().catch(() => {});
-      }
-    } catch {
       try {
-        await stage.requestPointerLock();
-        setNeedsLockGesture(false);
+        await stage.requestPointerLock({ unadjustedMovement: prefs.unadjustedMovement } as PointerLockOptions);
       } catch {
-        setNeedsLockGesture(true);
+        if (!wantsLock.current) return;
+        await stage.requestPointerLock();
       }
+      if (!wantsLock.current) return;
+      setNeedsLockGesture(false);
+      if (mode === "web" && prefs.keyboardLock) await navKb?.lock().catch(() => {});
+    } catch {
+      setNeedsLockGesture(wantsLock.current);
     }
   };
 
-  // Sync Smart Mouse mode changes immediately across Desktop & Web
-  useEffect(() => {
-    smartMouseRef.current = smartMouse;
-    if (smartMouse === "absolute") {
-      void applyPointerLock(false);
-    } else if (smartMouse === "relative") {
-      void applyPointerLock(true);
-    } else {
-      void applyPointerLock(remoteCursorLockedRef.current);
-    }
-  }, [smartMouse]);
+  // Cancel pending samples before a timer can outlive the control session.
+  useIsomorphicLayoutEffect(() => {
+    if (viewOnly || connState !== "connected") return;
+    return () => {
+      wantsLock.current = false;
+      releaseControls.current?.(false);
+    };
+  }, [connState, viewOnly]);
 
   // Track browser Pointer Lock status & forward keyboard/paste events
   useEffect(() => {
     const onLockChange = () => {
-      const locked = document.pointerLockElement === stageRef.current;
-      if (locked && viewOnly) {
+      const locked = !!stageRef.current && document.pointerLockElement === stageRef.current;
+      if (locked && (viewOnly || !wantsLock.current)) {
         void applyPointerLock(false);
         setPointerLocked(false);
         return;
       }
+      if (!locked) {
+        cancelRelativeMove();
+        if (wantsLock.current) {
+          releaseControls.current?.(false);
+          setNeedsLockGesture(true);
+        }
+        if (!document.fullscreenElement) (navigator as Navigator & { keyboard?: { unlock: () => void } }).keyboard?.unlock();
+      }
       setPointerLocked(locked);
       if (locked) {
+        cancelAbsoluteMove();
         lockEnteredAtRef.current = performance.now();
         relFracRef.current.dx = 0;
         relFracRef.current.dy = 0;
@@ -180,10 +216,8 @@ export function useStreamInput({
       }
     };
     const swapCmdCtrl = shouldSwapCmdCtrl(prefs.cmdCtrlSwap, isApplePlatform(), deviceOs);
-    let pastePending = false;
-    const deferredReleases: string[] = [];
-    let pasted = false;
-    const sendKey = (code: string, down: boolean) => {
+    let inputGeneration = 0;
+    const keyValue = (code: string) => {
       let mappedCode = code;
       if (swapCmdCtrl) {
         if (code === "MetaLeft") mappedCode = "ControlLeft";
@@ -191,38 +225,33 @@ export function useStreamInput({
         else if (code === "ControlLeft") mappedCode = "MetaLeft";
         else if (code === "ControlRight") mappedCode = "MetaRight";
       }
-      const vk = domCodeToWindowsVK(mappedCode);
+      return pressedKeys.get(code) ?? domCodeToWindowsVK(mappedCode);
+    };
+    const sendKey = (code: string, down: boolean) => {
+      const vk = keyValue(code);
       if (vk > 0) {
-        if (down) {
-          pressedKeysRef.current.add(vk);
-        } else if (!pressedKeysRef.current.delete(vk)) {
+        if (!down && !pressedKeys.delete(code)) {
           // A local dialog may have consumed the matching keydown.
           return;
         }
-        sendCtrl(JSON.stringify({ type: "key", vk, down }));
+        // A failed repeat still needs the keyup for the original press.
+        if (sendCtrl(JSON.stringify({ type: "key", vk, down })) && down) pressedKeys.set(code, vk);
       }
     };
     const releaseAllInputs = (resetHost = true) => {
-      for (const vk of pressedKeysRef.current) {
+      inputGeneration++;
+      paste.cancel();
+      releaseGamepads.current?.();
+      for (const vk of pressedKeys.values()) {
         sendCtrl(JSON.stringify({ type: "key", vk, down: false }));
       }
-      pressedKeysRef.current.clear();
+      pressedKeys.clear();
       for (const btn of pressedButtonsRef.current) {
         sendCtrl(JSON.stringify({ type: "mb", btn, dn: false }));
       }
       pressedButtonsRef.current.clear();
-      if (absMoveRef.current.raf) {
-        window.cancelAnimationFrame(absMoveRef.current.raf);
-        absMoveRef.current.raf = 0;
-      }
-      if (relAccumRef.current.timer) {
-        window.clearTimeout(relAccumRef.current.timer);
-        relAccumRef.current.timer = 0;
-      }
-      relAccumRef.current.dx = 0;
-      relAccumRef.current.dy = 0;
-      relFracRef.current.dx = 0;
-      relFracRef.current.dy = 0;
+      cancelAbsoluteMove();
+      cancelRelativeMove();
       if (resetHost) sendCtrl(JSON.stringify({ type: "input.reset" }));
     };
     releaseControls.current = releaseAllInputs;
@@ -245,73 +274,46 @@ export function useStreamInput({
         return;
       }
       if (viewOnly || connState !== "connected") return;
-      const isPasteCombo = autoClip && (e.ctrlKey || e.metaKey) && e.code === "KeyV";
-      // Always preventDefault (even when local CJK IME sets isComposing/keyCode=229) so physical e.code
-      // goes straight to the remote host's IME without popping up a local candidate window.
-      if (!isPasteCombo) {
+      if (e.repeat && !pressedKeys.has(e.code)) {
         e.preventDefault();
-      }
-      const isMod = /^(Shift|Control|Alt|Meta)(Left|Right)$/.test(e.code);
-      if (!e.repeat || !isMod) {
-        if (!e.repeat && isPasteCombo) {
-          if (pastePending) return;
-          pastePending = true;
-          pasted = false;
-          void (async () => {
-            try {
-              const text = await navigator.clipboard?.readText();
-              if (text && !pasted) {
-                lastSyncedClipRef.current = text;
-                sendCtrl(JSON.stringify({ type: "clipboard.text", text }));
-              }
-            } catch {
-              // The browser paste event can supply text without read permission.
-            } finally {
-              pastePending = false;
-              sendKey("KeyV", true);
-              for (const code of deferredReleases.splice(0)) sendKey(code, false);
-            }
-          })();
-          return;
-        }
-        sendKey(e.code, true);
-      }
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-    if (viewOnly) return;
-      if (isLocalEditableTarget(e.target)) return;
-      if (connState !== "connected") return;
-      if (pastePending && /^(KeyV|ControlLeft|ControlRight|MetaLeft|MetaRight)$/.test(e.code)) {
-        deferredReleases.push(e.code);
         return;
       }
-      sendKey(e.code, false);
+      if (autoClip && e.code === "KeyV") {
+        if (e.repeat && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          return;
+        }
+        if (e.ctrlKey || e.metaKey) {
+          // Let the browser supply the paste event without sending V yet.
+          inputGeneration++;
+          const modifier = (name: string) => keyValue(name + (pressedKeys.has(name + "Right") ? "Right" : "Left"));
+          const keys: number[] = [];
+          if (e.ctrlKey) keys.push(modifier("Control"));
+          if (e.metaKey) keys.push(modifier("Meta"));
+          if (e.shiftKey) keys.push(modifier("Shift"));
+          void paste.shortcut(keys);
+          return;
+        }
+      }
+      // A later keystroke can change the target or the meaning of V.
+      if (!e.repeat && paste.pending()) paste.cancel();
+      // Send physical codes directly to the remote IME.
+      e.preventDefault();
+      if (!e.repeat || !/^(Shift|Control|Alt|Meta)(Left|Right)$/.test(e.code)) sendKey(e.code, true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (viewOnly || connState !== "connected") return;
+      if (pressedKeys.has(e.code)) sendKey(e.code, false);
     };
     const onPaste = (e: ClipboardEvent) => {
       if (viewOnly || isLocalEditableTarget(e.target)) return;
-      if (connState !== "connected" || !autoClip) return;
-      const items = e.clipboardData?.items;
-      if (items && (clipMode === "text_image" || clipMode === "auto_focus")) {
-        for (let i = 0; i < items.length; i++) {
-          const item = items[i];
-          if (item.type.startsWith("image/")) {
-            const file = item.getAsFile();
-            if (file && file.size > 0 && file.size <= 4 * 1024 * 1024) {
-              void sendClipboardImageFile(file);
-              pasted = true;
-              return;
-            }
-          }
-        }
-      }
-      const text = e.clipboardData?.getData("text/plain");
-      if (text) {
-        lastSyncedClipRef.current = text;
-        pasted = sendCtrl(JSON.stringify({ type: "clipboard.text", text }));
-      }
+      if (connState !== "connected" || !autoClip || document.hidden || !document.hasFocus()) return;
+      inputGeneration++;
+      paste.onPaste(e, clipMode === "text_image" || clipMode === "auto_focus");
     };
     const onWindowFocus = () => {
-      if (connState !== "connected" || !autoClip) return;
+      if (viewOnly || connState !== "connected" || !autoClip || paste.pending()) return;
+      const generation = inputGeneration;
       if (pendingClipRef.current) {
         void receiveClipboard(pendingClipRef.current);
         return;
@@ -319,7 +321,7 @@ export function useStreamInput({
       void (async () => {
         try {
           const text = await navigator.clipboard?.readText();
-          if (text && text !== lastSyncedClipRef.current) {
+          if (generation === inputGeneration && !paste.pending() && text && text !== lastSyncedClipRef.current) {
             lastSyncedClipRef.current = text;
             sendCtrl(JSON.stringify({ type: "clipboard.text", text }));
           }
@@ -329,7 +331,7 @@ export function useStreamInput({
       })();
     };
     const onVisibilityChange = () => {
-      if (document.hidden) {
+      if (document.hidden && !viewOnly && connState === "connected") {
         releaseAllInputs();
       }
       watchRef.current.resume(performance.now());
@@ -340,12 +342,13 @@ export function useStreamInput({
     };
 
     const onLockError = () => {
+      if (document.pointerLockElement === stageRef.current) return;
       setPointerLocked(false);
-      setNeedsLockGesture(true);
+      setNeedsLockGesture(wantsLock.current && !viewOnly);
     };
     const onFullscreenChange = () => {
       const navKb = (navigator as Navigator & { keyboard?: { lock: (keys?: string[]) => Promise<void>; unlock?: () => void } }).keyboard;
-      if (!viewOnly && document.fullscreenElement && prefs.keyboardLock) {
+      if (!viewOnly && connState === "connected" && document.fullscreenElement && prefs.keyboardLock) {
         void navKb?.lock().catch(() => {});
       } else if (!document.pointerLockElement) {
         navKb?.unlock?.();
@@ -356,12 +359,17 @@ export function useStreamInput({
     document.addEventListener("fullscreenchange", onFullscreenChange);
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("focus", onWindowFocus);
-    const onBlur = () => releaseAllInputs();
+    const onBlur = () => {
+      if (!viewOnly && connState === "connected") releaseAllInputs();
+    };
     window.addEventListener("blur", onBlur);
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("paste", onPaste);
+    window.addEventListener("pointerdown", paste.cancel, true);
     return () => {
+      inputGeneration++;
+      if (paste.pending()) releaseAllInputs(false);
       document.removeEventListener("pointerlockchange", onLockChange);
       document.removeEventListener("pointerlockerror", onLockError);
       document.removeEventListener("fullscreenchange", onFullscreenChange);
@@ -369,35 +377,65 @@ export function useStreamInput({
       window.removeEventListener("focus", onWindowFocus);
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("paste", onPaste);
+      window.removeEventListener("pointerdown", paste.cancel, true);
       const navKb = (navigator as Navigator & { keyboard?: { unlock?: () => void } }).keyboard;
       navKb?.unlock?.();
     };
   }, [connState, autoClip, prefs.cmdCtrlSwap, prefs.keyboardLock, viewOnly, deviceOs, clipMode]);
 
-  // Poll connected Gamepads at ~125Hz and forward compact 14-byte binary XUSB reports over input-rt
+  useEffect(() => {
+    smartMouseRef.current = smartMouse;
+    void applyPointerLock(smartMouse === "relative" || (smartMouse === "auto" && remoteCursorLockedRef.current));
+  }, [smartMouse, viewOnly, connState]);
+
+  // Poll connected Gamepads at ~125Hz and forward sequenced XUSB reports over input-rt
   useEffect(() => {
     if (viewOnly || connState !== "connected" || typeof navigator.getGamepads !== "function") return;
-    const prevHash = new Map<number, string>();
+    const padsOut = reports;
+    const report = (sample: GamepadSample) => {
+      const state = padsOut.update(sample, transportModeRef.current === "ws-relay", performance.now());
+      if (state && !sendInputRt(state)) padsOut.sendFailed(state);
+    };
     const activeSlots = new Set<number>();
     releaseGamepads.current = () => {
-      if (activeSlots.size === 0) return;
-      for (const i of activeSlots) sendInputRt(encodeGamepad(i, 0, 0, 0, 0, 0, 0, 0));
-      sendCtrl(JSON.stringify({ type: "gamepad.reset" }));
+      if (activeSlots.size === 0 && !padsOut.hasReports) return;
+      const seq = padsOut.reset();
+      sendCtrl(JSON.stringify({ type: "gamepad.reset", gamepad_seq: seq }));
       activeSlots.clear();
     };
+    let route = transportModeRef.current;
     const toI16 = (v: number) => Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
     const toU8 = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
-    const timer = window.setInterval(() => {
-      const pads = navigator.getGamepads();
-      if (!pads) return;
+    // A connected controller needs low-latency sampling. Otherwise wait for a
+    // hot-plug/focus event instead of waking every 8 ms throughout a session.
+    let timer: number | undefined;
+    const stop = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+      releaseGamepads.current?.();
+    };
+    const poll = () => {
+      if (document.hidden || !document.hasFocus()) return stop();
+      let pads: ReturnType<Navigator["getGamepads"]>;
+      try {
+        pads = navigator.getGamepads();
+      } catch {
+        // An embedded webview may expose the API but disallow its use.
+        return stop();
+      }
+      if (!pads) return stop();
+      if (route !== transportModeRef.current) {
+        padsOut.reset();
+        route = transportModeRef.current;
+      }
       for (let i = 0; i < 4; i++) {
         const gp = pads[i];
         if (!gp || !gp.connected) {
           if (activeSlots.delete(i)) {
-            prevHash.delete(i);
-            sendInputRt(encodeGamepad(i, 0, 0, 0, 0, 0, 0, 0));
+            padsOut.stopRumble(i);
+            report([i, 0, 0, 0, 0, 0, 0, 0]);
           }
           continue;
         }
@@ -425,71 +463,58 @@ export function useStreamInput({
         const ly = toI16(-(gp.axes[1] ?? 0));
         const rx = toI16(gp.axes[2] ?? 0);
         const ry = toI16(-(gp.axes[3] ?? 0));
-        const sig = `${mask},${lt},${rt},${lx},${ly},${rx},${ry}`;
-        if (prevHash.get(i) === sig) continue;
-        prevHash.set(i, sig);
-        sendInputRt(encodeGamepad(i, mask, lt, rt, lx, ly, rx, ry));
+        report([i, mask, lt, rt, lx, ly, rx, ry]);
       }
-    }, 8);
+      if (!activeSlots.size) return stop();
+      padsOut.retry(performance.now(), sendInputRt);
+      if (timer === undefined) timer = window.setInterval(poll, 8);
+    };
+    window.addEventListener("gamepadconnected", poll);
+    window.addEventListener("gamepaddisconnected", poll);
+    window.addEventListener("focus", poll);
+    window.addEventListener("blur", stop);
+    document.addEventListener("visibilitychange", poll);
+    poll();
     return () => {
-      window.clearInterval(timer);
+      window.removeEventListener("gamepadconnected", poll);
+      window.removeEventListener("gamepaddisconnected", poll);
+      window.removeEventListener("focus", poll);
+      window.removeEventListener("blur", stop);
+      document.removeEventListener("visibilitychange", poll);
+      stop();
       releaseGamepads.current = undefined;
     };
-  }, [connState, viewOnly]);
-
-  const requestLockIfNeeded = async () => {
-    if (viewOnly) return;
-    const shouldLock =
-      smartMouse === "relative" || (smartMouse === "auto" && remoteCursorLockedRef.current);
-    if (!shouldLock) return;
-    await applyPointerLock(true);
-  };
+  }, [connState, viewOnly, reports]);
 
   const getNormalizedVideoPoint = (clientX: number, clientY: number) => {
-    const isWS = transportModeRef.current === "ws-relay";
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    const el = isWS ? canvas : video;
-    const rot = videoRotationRef.current;
-    const swap = rot === 90 || rot === 270;
-    const targetEl = swap ? stageRef.current : el || stageRef.current;
-    let rect = cachedRectRef.current.el === targetEl ? cachedRectRef.current.rect : null;
-    if (!rect && targetEl) {
-      rect = targetEl.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        cachedRectRef.current = { el: targetEl, rect };
-      }
+    const frame = getFrame();
+    if (!frame) return { x: 0.5, y: 0.5 };
+    const unit = (value: number) => Math.min(1, Math.max(0, value));
+    return {
+      x: unit((clientX - frame.left) / Math.max(1, frame.width - 1)),
+      y: unit((clientY - frame.top) / Math.max(1, frame.height - 1)),
+    };
+  };
+
+  const fromTouch = (e: ReactMouseEvent) =>
+    (e.nativeEvent as (MouseEvent & { sourceCapabilities?: { firesTouchEvents: boolean } }) | undefined)
+      ?.sourceCapabilities?.firesTouchEvents;
+  const flushRelativeMove = () => {
+    const batch = relAccumRef.current;
+    batch.timer = 0;
+    if (batch.dx || batch.dy) {
+      batch.lastSent = performance.now();
+      sendInputRt(encodeMouseRel(batch.dx, batch.dy));
+      batch.dx = batch.dy = 0;
     }
-    if (!rect || rect.width <= 0 || rect.height <= 0) {
-      return { x: 0.5, y: 0.5 };
-    }
-    let vx = rect.left;
-    let vy = rect.top;
-    let vw = rect.width;
-    let vh = rect.height;
-    const rawW = isWS ? canvas?.width || 0 : video?.videoWidth || 0;
-    const rawH = isWS ? canvas?.height || 0 : video?.videoHeight || 0;
-    const mediaW = swap ? rawH : rawW;
-    const mediaH = swap ? rawW : rawH;
-    if (mediaW > 0 && mediaH > 0) {
-      const containerRatio = rect.width / rect.height;
-      const videoRatio = mediaW / mediaH;
-      if (videoRatio > containerRatio) {
-        vh = rect.width / videoRatio;
-        vy = rect.top + (rect.height - vh) / 2;
-      } else {
-        vw = rect.height * videoRatio;
-        vx = rect.left + (rect.width - vw) / 2;
-      }
-    }
-    const nx = Math.min(1, Math.max(0, (clientX - vx) / Math.max(1, vw)));
-    const ny = Math.min(1, Math.max(0, (clientY - vy) / Math.max(1, vh)));
-    return { x: nx, y: ny };
   };
 
   const handleMouseMove = (e: ReactMouseEvent<HTMLDivElement>) => {
-    if (viewOnly || (e.target instanceof Element && e.target.closest("[data-stream-local-input]"))) return;
-    const isLocked = document.pointerLockElement === stageRef.current || pointerLocked;
+    if (viewOnly || connState !== "connected" || fromTouch(e)) return;
+    const isLocked = document.pointerLockElement === stageRef.current;
+    if (isLocked !== wantsLock.current) return;
+    if (!isLocked && e.target !== stageRef.current && e.target instanceof Element &&
+        e.target.closest("[data-stream-local-input]")) return;
     const useRelative = isLocked && smartMouseRef.current !== "absolute";
     if (useRelative) {
       // Guard against Chromium/WebView2 delta spikes right after Pointer Lock entry
@@ -511,77 +536,93 @@ export function useStreamInput({
       relFracRef.current.dx -= intDx;
       relFracRef.current.dy -= intDy;
 
-      const aggMs = prefs.pollingAggregationMs;
-      if (aggMs <= 0) {
-        sendInputRt(encodeMouseRel(intDx, intDy));
-        return;
+      // Dispatch the first delta now, then accumulate until the next send window.
+      const batch = relAccumRef.current;
+      batch.dx += intDx;
+      batch.dy += intDy;
+      const wait = prefs.pollingAggregationMs - (performance.now() - batch.lastSent);
+      if (wait <= 0) {
+        // An overdue timer can be behind the current input task.
+        if (batch.timer) window.clearTimeout(batch.timer);
+        flushRelativeMove();
+      } else if (!batch.timer) {
+        batch.timer = window.setTimeout(flushRelativeMove, Math.ceil(wait));
       }
-      // Send the first delta immediately for crisp response, then coalesce rapid follow-ups.
-      if (!relAccumRef.current.timer) {
-        sendInputRt(encodeMouseRel(intDx, intDy));
-        relAccumRef.current.timer = window.setTimeout(() => {
-          const dx = relAccumRef.current.dx;
-          const dy = relAccumRef.current.dy;
-          relAccumRef.current.dx = 0;
-          relAccumRef.current.dy = 0;
-          relAccumRef.current.timer = 0;
-          if (dx !== 0 || dy !== 0) {
-            sendInputRt(encodeMouseRel(dx, dy));
-          }
-        }, aggMs);
-        return;
-      }
-      relAccumRef.current.dx += intDx;
-      relAccumRef.current.dy += intDy;
     } else {
       const pt = getNormalizedVideoPoint(e.clientX, e.clientY);
-      absMoveRef.current.x = pt.x;
-      absMoveRef.current.y = pt.y;
-      if (!absMoveRef.current.raf) {
-        absMoveRef.current.raf = window.requestAnimationFrame(() => {
-          absMoveRef.current.raf = 0;
-          sendInputRt(encodeMouseAbs(absMoveRef.current.x, absMoveRef.current.y));
-        });
-      }
+      // Do not wait for a render frame. Send the first event immediately and
+      // keep only the newest position during the next 8 ms.
+      const move = absMoveRef.current;
+      move.x = pt.x;
+      move.y = pt.y;
+      if (move.timer) return;
+      const send = () => {
+        move.timer = 0;
+        move.lastSent = performance.now();
+        sendInputRt(pointer.move(move.x, move.y));
+      };
+      const wait = 8 - (performance.now() - move.lastSent);
+      if (wait <= 0) send();
+      else move.timer = window.setTimeout(send, Math.ceil(wait));
     }
   };
 
   const handleMouseButton = (e: ReactMouseEvent<HTMLDivElement>, down: boolean) => {
-    if (viewOnly) return;
-    const isLocked = document.pointerLockElement === stageRef.current || pointerLocked;
-    if (down && !isLocked) {
-      void requestLockIfNeeded();
-    }
+    if (viewOnly || connState !== "connected" || fromTouch(e)) return;
+    const isLocked = document.pointerLockElement === stageRef.current;
     if (down) {
+      if (e.target instanceof Element && e.target.closest("[data-stream-local-input]")) return;
+      if (isLocked !== wantsLock.current) {
+        if (wantsLock.current) void applyPointerLock(true);
+        return;
+      }
       pressedButtonsRef.current.add(e.button);
-    } else {
-      pressedButtonsRef.current.delete(e.button);
-    }
-    const useRelative = isLocked && smartMouseRef.current !== "absolute";
-    if (!useRelative) {
-      const pt = getNormalizedVideoPoint(e.clientX, e.clientY);
-      sendCtrl(JSON.stringify({ type: "mb", btn: e.button, dn: down, has_xy: true, x: pt.x, y: pt.y }));
+    } else if (!pressedButtonsRef.current.delete(e.button)) {
+      // Mouseup is captured before local overlays can swallow a remote drag.
+      // Ignore releases originating from a local button.
       return;
+    }
+    if (!isLocked && !wantsLock.current) {
+      cancelAbsoluteMove(); // The reliable click carries its own position.
+      const pt = getNormalizedVideoPoint(e.clientX, e.clientY);
+      sendCtrl(pointer.button(e.button, down, pt.x, pt.y));
+      return;
+    }
+    // Submit an accumulated aim delta before firing, not after the click.
+    if (relAccumRef.current.timer) {
+      window.clearTimeout(relAccumRef.current.timer);
+      flushRelativeMove();
     }
     sendCtrl(JSON.stringify({ type: "mb", btn: e.button, dn: down }));
   };
 
   const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
-    if (viewOnly || (e.target instanceof Element && e.target.closest("[data-stream-local-input]"))) return;
-    if (e.deltaY === 0 && e.deltaX === 0) return;
-    const dy = e.deltaY === 0 ? 0 : e.deltaY < 0 ? 120 : -120;
-    const dx = e.deltaX === 0 ? 0 : e.deltaX > 0 ? 120 : -120;
-    sendInputRt(encodeMouseWheel(dx, dy));
+    if (viewOnly || connState !== "connected" || (e.target instanceof Element && e.target.closest("[data-stream-local-input]"))) return;
+    const packet = wheel.take(e.deltaMode, e.deltaX, e.deltaY);
+    if (packet) sendInputRt(packet);
   };
 
   return {
     applyPointerLock,
-    requestLockIfNeeded,
+    pointer,
+    cancelAbsoluteMove,
     getNormalizedVideoPoint,
+    getStageRect,
+    getFrame,
     handleMouseMove,
     handleMouseButton,
     handleWheel,
-    releaseLocalInputs: () => { releaseControls.current?.(false); releaseGamepads.current?.(); },
-    inputIsIdle: () => pressedKeysRef.current.size === 0 && pressedButtonsRef.current.size === 0,
+    releaseLocalInputs: () => releaseControls.current?.(),
+    onGamepadRumble: (index: number, large: number, small: number) => {
+      if (connState !== "connected" || viewOnly || document.hidden || !document.hasFocus() || !(large || small)) {
+        return reports.stopRumble(index);
+      }
+      reports.rumble(index, large, small, navigator.getGamepads?.()[index]);
+    },
+    onPasteAck: paste.onPasteAck,
+    pasteText: paste.pasteText,
+    cancelPendingPaste: () => { if (paste.pending()) releaseControls.current?.(false); },
+    inputIsIdle: () => !absMoveRef.current.timer && !relAccumRef.current.timer && !paste.pending() &&
+      reports.idle && pressedKeys.size === 0 && pressedButtonsRef.current.size === 0,
   };
 }

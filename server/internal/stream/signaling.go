@@ -1,0 +1,50 @@
+package stream
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// DialSignaling returns a connection only after both peers have completed the
+// signaling handshake. No heartbeat, offer or application command may precede ws.ready.
+func DialSignaling(ctx context.Context, endpoint, token string) (*websocket.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	header := http.Header{"Authorization": {"Bearer " + token}}
+	conn, response, err := WSDialer().DialContext(ctx, endpoint, header)
+	if err != nil {
+		if response == nil {
+			return nil, err
+		}
+		defer response.Body.Close()
+		return nil, fmt.Errorf("HTTP %d: %w", response.StatusCode, err)
+	}
+
+	// A proxy can complete the upgrade without forwarding the greeting.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	conn.SetReadLimit(4096)
+	kind, raw, err := conn.ReadMessage()
+	if !stop() || err != nil {
+		_ = conn.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	var ready struct {
+		Type string `json:"type"`
+		To   string `json:"to"`
+	}
+	if kind != websocket.TextMessage || json.Unmarshal(raw, &ready) != nil || ready.Type != "ws.ready" || strings.TrimSpace(ready.To) == "" {
+		_ = conn.Close()
+		return nil, ErrProtocolMismatch
+	}
+	conn.SetReadLimit(0)
+	return conn, nil
+}

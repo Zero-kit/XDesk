@@ -3,10 +3,9 @@
 package hostagent
 
 import (
+	"context"
 	"strings"
-	"sync"
 	"syscall"
-	"time"
 	"unsafe"
 )
 
@@ -27,7 +26,7 @@ const (
 	waveMapper      = 0xFFFFFFFF
 	whdrDone        = 0x00000001
 	whdrPrepared    = 0x00000002
-	winMicRingCount = 12
+	winMicRingCount = 5
 )
 
 type waveFormatEx struct {
@@ -68,28 +67,33 @@ type winMicSlot struct {
 }
 
 var (
-	winMicMu    sync.Mutex
-	winMicOut   uintptr
-	winMicRate  int
-	winMicSlots [winMicRingCount]winMicSlot
-	winMicIdx   int
-	winMicTimer *time.Timer
+	winMicOut     uintptr
+	winMicRate    int
+	winMicSlots   [winMicRingCount]winMicSlot
+	winMicIdx     int
+	winMicBlocked int
 )
 
 func findPreferredWinWaveOutDevice() uintptr {
 	n, _, _ := procWaveOutGetNumDevs.Call()
 	for i := uintptr(0); i < n; i++ {
-		var caps waveOutCapsW
-		r, _, _ := procWaveOutGetDevCapsW.Call(i, uintptr(unsafe.Pointer(&caps)), unsafe.Sizeof(caps))
-		if r != 0 {
-			continue
-		}
-		name := strings.ToLower(syscall.UTF16ToString(caps.szPname[:]))
-		if strings.Contains(name, "cable input") || strings.Contains(name, "vb-audio") || strings.Contains(name, "virtual") {
+		if isVirtualWaveOut(i) {
 			return i
 		}
 	}
 	return waveMapper
+}
+
+// WinMM truncates the endpoint label to 31 UTF-16 units. Exclude generic
+// VB-Audio mixers and physical or renamed speakers without the cable prefix.
+func isVirtualWaveOut(device uintptr) bool {
+	var caps waveOutCapsW
+	r, _, _ := procWaveOutGetDevCapsW.Call(device, uintptr(unsafe.Pointer(&caps)), unsafe.Sizeof(caps))
+	if r != 0 {
+		return false
+	}
+	name := strings.ToLower(syscall.UTF16ToString(caps.szPname[:]))
+	return strings.HasPrefix(name, "cable input (vb-audio virtual c") || strings.HasPrefix(name, "cable input (vb-audio cable")
 }
 
 func closeWinMicLocked() {
@@ -108,6 +112,17 @@ func closeWinMicLocked() {
 	winMicOut = 0
 	winMicRate = 0
 	winMicIdx = 0
+	winMicBlocked = 0
+}
+
+type winVirtualMic struct{}
+
+func (winVirtualMic) close() { closeWinMicLocked() }
+func openVirtualMic(_ context.Context) micDevice {
+	if !openWinMicLocked(micRate) {
+		return nil
+	}
+	return winVirtualMic{}
 }
 
 func openWinMicLocked(sampleRate int) bool {
@@ -125,6 +140,9 @@ func openWinMicLocked(sampleRate int) bool {
 		cbSize:          0,
 	}
 	devID := findPreferredWinWaveOutDevice()
+	if devID == waveMapper {
+		return false
+	}
 	var hOut uintptr
 	r, _, _ := procWaveOutOpen.Call(
 		uintptr(unsafe.Pointer(&hOut)),
@@ -134,17 +152,11 @@ func openWinMicLocked(sampleRate int) bool {
 		0,
 		0,
 	)
-	if r != 0 && devID != waveMapper {
-		r, _, _ = procWaveOutOpen.Call(
-			uintptr(unsafe.Pointer(&hOut)),
-			waveMapper,
-			uintptr(unsafe.Pointer(&wfx)),
-			0,
-			0,
-			0,
-		)
-	}
 	if r != 0 || hOut == 0 {
+		return false
+	}
+	if !isVirtualWaveOut(hOut) {
+		procWaveOutClose.Call(hOut)
 		return false
 	}
 	winMicOut = hOut
@@ -152,58 +164,29 @@ func openWinMicLocked(sampleRate int) bool {
 	return true
 }
 
-// FeedHostMicPCM plays mono PCM16 microphone audio on Windows, preferring a
-// VB-Audio CABLE Input virtual device when installed and falling back to default output.
-func FeedHostMicPCM(pcm []byte, sampleRate int) {
-	if len(pcm) < 2 {
-		return
-	}
-	if sampleRate <= 0 {
-		sampleRate = 16000
-	}
-	winMicMu.Lock()
-	defer winMicMu.Unlock()
-
-	if !openWinMicLocked(sampleRate) {
-		return
-	}
-
+func (winVirtualMic) write(pcm []byte) bool {
 	slot := &winMicSlots[winMicIdx%winMicRingCount]
 	winMicIdx++
 
 	if slot.hdr.dwFlags&whdrPrepared != 0 {
 		if slot.hdr.dwFlags&whdrDone == 0 {
 			// Buffer is still playing; drop this chunk to avoid blocking the control loop.
-			return
+			winMicBlocked++
+			return winMicBlocked < 25 // End after 500ms without a free slot.
 		}
-		procWaveOutUnprepHdr.Call(winMicOut, uintptr(unsafe.Pointer(&slot.hdr)), unsafe.Sizeof(slot.hdr))
+		if r, _, _ := procWaveOutUnprepHdr.Call(winMicOut, uintptr(unsafe.Pointer(&slot.hdr)), unsafe.Sizeof(slot.hdr)); r != 0 {
+			return false
+		}
 	}
-
+	winMicBlocked = 0
 	slot.buf = append(slot.buf[:0], pcm...)
 	slot.hdr = waveHdr{
 		lpData:         uintptr(unsafe.Pointer(&slot.buf[0])),
 		dwBufferLength: uint32(len(slot.buf)),
 	}
 	if r, _, _ := procWaveOutPrepareHdr.Call(winMicOut, uintptr(unsafe.Pointer(&slot.hdr)), unsafe.Sizeof(slot.hdr)); r != 0 {
-		return
+		return false
 	}
-	procWaveOutWrite.Call(winMicOut, uintptr(unsafe.Pointer(&slot.hdr)), unsafe.Sizeof(slot.hdr))
-
-	if winMicTimer != nil {
-		winMicTimer.Stop()
-	}
-	winMicTimer = time.AfterFunc(4*time.Second, func() {
-		StopHostMic()
-	})
-}
-
-// StopHostMic closes the Windows waveOut microphone playback handle.
-func StopHostMic() {
-	winMicMu.Lock()
-	defer winMicMu.Unlock()
-	if winMicTimer != nil {
-		winMicTimer.Stop()
-		winMicTimer = nil
-	}
-	closeWinMicLocked()
+	r, _, _ := procWaveOutWrite.Call(winMicOut, uintptr(unsafe.Pointer(&slot.hdr)), unsafe.Sizeof(slot.hdr))
+	return r == 0
 }

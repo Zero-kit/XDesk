@@ -18,13 +18,11 @@ type winThemePalette struct {
 	PillBorder      uintptr
 	TrackBg         uintptr
 	ActiveBg        uintptr
+	ActiveHover     uintptr
 	ActiveFg        uintptr
 	TextMain        uintptr
 	TextMuted       uintptr
 	Green           uintptr
-	GreenBg         uintptr
-	GreenHover      uintptr
-	GreenBd         uintptr
 	RedBg           uintptr
 	RedHover        uintptr
 	RedBd           uintptr
@@ -42,9 +40,6 @@ type winThemePalette struct {
 	ConfirmBorder   uintptr
 	ConfirmBtnBg    uintptr
 	ConfirmBtnHover uintptr
-	HudBg           uintptr
-	HudBorder       uintptr
-	HudText         uintptr
 	DwmBorder       uint32
 	DwmCaption      uint32
 }
@@ -94,23 +89,29 @@ func isWinDarkTheme() bool {
 }
 
 func curWinPalette() winThemePalette {
-	if isWinDarkTheme() {
+	winUI.mu.Lock()
+	fullscreen := winUI.fullscreen
+	winUI.mu.Unlock()
+	return winPalette(fullscreen || isWinDarkTheme())
+}
+
+// HUDs drawn over video always use the dark Zinc palette.
+func winPalette(dark bool) winThemePalette {
+	if dark {
 		return winThemePalette{
 			Dark:            true,
-			BarBg:           rgbColor(24, 24, 27),    // #18181B
-			Sep:             rgbColor(39, 39, 42),    // #27272A
-			PillBg:          rgbColor(39, 39, 42),    // #27272A
-			PillHover:       rgbColor(52, 52, 58),    // #34343A
-			PillBorder:      rgbColor(63, 63, 70),    // #3F3F46
-			TrackBg:         rgbColor(36, 36, 40),    // #242428
+			BarBg:           rgbColor(24, 24, 27), // #18181B
+			Sep:             rgbColor(39, 39, 42), // #27272A
+			PillBg:          rgbColor(39, 39, 42), // #27272A
+			PillHover:       rgbColor(52, 52, 58), // #34343A
+			PillBorder:      rgbColor(63, 63, 70), // #3F3F46
+			TrackBg:         rgbColor(36, 36, 40), // #242428
+			ActiveHover:     rgbColor(228, 228, 231),
 			ActiveBg:        rgbColor(250, 250, 250), // #FAFAFA
 			ActiveFg:        rgbColor(9, 9, 11),      // #09090B
 			TextMain:        rgbColor(244, 244, 245), // #F4F4F5
 			TextMuted:       rgbColor(161, 161, 170), // #A1A1AA
 			Green:           rgbColor(16, 185, 129),  // #10B981
-			GreenBg:         rgbColor(16, 56, 44),    // emerald dark tint
-			GreenHover:      rgbColor(20, 73, 55),
-			GreenBd:         rgbColor(20, 120, 88),
 			RedBg:           rgbColor(64, 24, 26),
 			RedHover:        rgbColor(84, 28, 30),
 			RedBd:           rgbColor(153, 45, 45),
@@ -128,9 +129,6 @@ func curWinPalette() winThemePalette {
 			ConfirmBorder:   rgbColor(63, 63, 70),    // #3F3F46
 			ConfirmBtnBg:    rgbColor(39, 39, 42),    // #27272A
 			ConfirmBtnHover: rgbColor(52, 52, 58),    // #34343A
-			HudBg:           rgbColor(24, 24, 27),    // #18181B
-			HudBorder:       rgbColor(63, 63, 70),    // #3F3F46
-			HudText:         rgbColor(244, 244, 245), // #F4F4F5
 			DwmBorder:       uint32(rgbColor(42, 42, 46)),
 			DwmCaption:      uint32(rgbColor(24, 24, 27)),
 		}
@@ -143,14 +141,12 @@ func curWinPalette() winThemePalette {
 		PillHover:       rgbColor(244, 244, 245), // #F4F4F5
 		PillBorder:      rgbColor(228, 228, 231), // #E4E4E7
 		TrackBg:         rgbColor(228, 228, 231), // #E4E4E7
+		ActiveHover:     rgbColor(39, 39, 42),
 		ActiveBg:        rgbColor(24, 24, 27),    // #18181B
 		ActiveFg:        rgbColor(255, 255, 255), // #FFFFFF
 		TextMain:        rgbColor(24, 24, 27),    // #18181B
 		TextMuted:       rgbColor(113, 113, 122), // #71717A
 		Green:           rgbColor(4, 120, 87),    // #047857
-		GreenBg:         rgbColor(236, 253, 245), // #ECFDF5
-		GreenHover:      rgbColor(209, 250, 229),
-		GreenBd:         rgbColor(167, 243, 208), // #A7F3D0
 		RedBg:           rgbColor(254, 242, 242), // #FEF2F2
 		RedHover:        rgbColor(254, 226, 226), // #FEE2E2
 		RedBd:           rgbColor(254, 202, 202), // #FECACA
@@ -168,9 +164,6 @@ func curWinPalette() winThemePalette {
 		ConfirmBorder:   rgbColor(212, 212, 216), // #D4D4D8
 		ConfirmBtnBg:    rgbColor(255, 255, 255), // #FFFFFF
 		ConfirmBtnHover: rgbColor(244, 244, 245), // #F4F4F5
-		HudBg:           rgbColor(255, 255, 255), // #FFFFFF
-		HudBorder:       rgbColor(212, 212, 216), // #D4D4D8
-		HudText:         rgbColor(24, 24, 27),    // #18181B
 		DwmBorder:       uint32(rgbColor(228, 228, 231)),
 		DwmCaption:      uint32(rgbColor(255, 255, 255)),
 	}

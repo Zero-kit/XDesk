@@ -126,13 +126,13 @@ func winStreamHintProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		defer procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		var rc winRect
 		procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-		palette := curWinPalette()
-		fillWinChromeRect(dc, rc, palette.HudBorder)
+		palette := winPalette(true)
+		fillWinChromeRect(dc, rc, palette.PillBorder)
 		if rc.Right-rc.Left > 2 && rc.Bottom-rc.Top > 2 {
 			fillWinChromeRect(dc, winRect{
 				Left: rc.Left + 1, Top: rc.Top + 1,
 				Right: rc.Right - 1, Bottom: rc.Bottom - 1,
-			}, palette.HudBg)
+			}, palette.BarBg)
 		}
 		dpi := winDPI(hwnd)
 		sc := func(n int32) int32 { return scaleDPI(n, dpi) }
@@ -148,8 +148,8 @@ func winStreamHintProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		if winStreamHintHover {
 			buttonBackground = palette.ConfirmBtnHover
 		}
-		drawWinRoundBox(dc, button, sc(6), buttonBackground, palette.HudBorder, true)
-		fg := palette.HudText
+		drawWinRoundBox(dc, button, sc(6), buttonBackground, palette.PillBorder, true)
+		fg := palette.TextMain
 		drawWinText(dc, Localized("移至顶部显示工具栏 · F11 全屏", "Move to the top for the toolbar · F11 full screen"),
 			winRect{Left: sc(12), Right: button.Left - sc(6), Bottom: rc.Bottom}, fg, dtSingleLine|dtVCenter|dtEndEllipsis|dtNoPrefix)
 		drawWinText(dc, Localized("知道了", "Got it"), button, fg, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)

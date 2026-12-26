@@ -1,6 +1,6 @@
 import { locale } from "../i18n/index.ts";
 import { serverMessage } from "../i18n/errors.ts";
-import { getServerBaseUrl, getWsBaseUrl, invokeTauriStrict } from "./platform";
+import { getServerBaseUrl, getServerTransportBaseUrl, getWsBaseUrl, invokeTauriStrict } from "./platform";
 import type { AccountSnapshot, PreferenceFields } from "./accountSync.ts";
 
 export interface User {
@@ -37,6 +37,7 @@ export interface Device {
   last_seen_at: number;
   online: boolean;
   controller_online?: boolean;
+  privacy_active?: boolean;
   cpu_percent?: number;
   mem_percent?: number;
 }
@@ -77,6 +78,7 @@ export interface AdminSettings {
   turn_user: string;
   turn_pass: string;
   turn_public_port?: string;
+  embedded_turn_enabled: boolean;
   effective_stun_url?: string;
   effective_turn_url?: string;
   relay_ip?: string;
@@ -139,29 +141,34 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}, session?: { server: string; token: string }): Promise<T> {
-  const token = session ? session.token : getStoredToken();
+async function request<T>(
+  path: string, init: RequestInit = {}, session?: { server: string; token: string; direct?: boolean },
+): Promise<T> {
+  const server = session?.server ?? getServerBaseUrl();
+  const publicRequest = path === "/api/health" || path === "/api/auth/login" || path === "/api/auth/register";
+  const token = publicRequest ? "" : session?.token ?? getStoredToken();
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+    ...(init.body != null ? { "Content-Type": "application/json" } : {}),
     "Accept-Language": locale(),
     ...(init.headers as Record<string, string> | undefined),
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
-  const resp = await fetch((session?.server ?? getServerBaseUrl()) + path, {
+  const transport = session?.direct ? server : getServerTransportBaseUrl(server);
+  const resp = await fetch(transport + path, {
     ...init,
+    redirect: "error",
     headers,
   });
   const data = await resp.json().catch(() => ({}));
+  if (init.signal?.aborted) throw init.signal.reason;
   if (!resp.ok) {
     if (
       resp.status === 401 &&
       token &&
       token === getStoredToken() &&
-      (!session || session.server === getServerBaseUrl()) &&
-      path !== "/api/auth/login" &&
-      path !== "/api/auth/register"
+      server === getServerBaseUrl()
     ) {
       setStoredToken("");
       window.dispatchEvent(new CustomEvent("xdesk:unauthorized"));
@@ -169,6 +176,17 @@ async function request<T>(path: string, init: RequestInit = {}, session?: { serv
     throw new ApiError(data.error || `HTTP ${resp.status}`, resp.status);
   }
   return data as T;
+}
+
+// Also works on embedded WebViews without AbortSignal.timeout.
+async function timedRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 10_000);
+  try {
+    return await request<T>(path, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 export function accountSyncAPI(server: string, token: string) {
@@ -187,15 +205,22 @@ export function accountSyncAPI(server: string, token: string) {
   };
 }
 
-export async function fetchHealth(): Promise<HealthInfo> {
+export async function fetchHealth(
+  signal: AbortSignal, server = getServerBaseUrl(), { direct = false }: { direct?: boolean } = {},
+): Promise<HealthInfo> {
   const t0 = performance.now();
-  const res = await request<HealthInfo>("/api/health");
-  res.rttMs = Math.round(performance.now() - t0);
-  return res;
+  const res = await request<HealthInfo>("/api/health", {
+    signal, credentials: "omit", cache: "no-store",
+  }, { server, token: "", direct });
+  if (res?.status !== "ok" || typeof res.version !== "string" || !res.version.trim() ||
+      typeof res.initialized !== "boolean" || typeof res.registration_open !== "boolean") {
+    throw new ApiError("invalid_health_response", 200);
+  }
+  return { ...res, rttMs: Math.round(performance.now() - t0) };
 }
 
 export function fetchICE(): Promise<{ ice_servers: RTCIceServer[] }> {
-  return request("/api/ice");
+  return timedRequest("/api/ice");
 }
 
 export function login(
@@ -204,7 +229,7 @@ export function login(
   deviceName: string,
   clientInfo?: string,
 ): Promise<AuthResponse> {
-  return request<AuthResponse>("/api/auth/login", {
+  return timedRequest<AuthResponse>("/api/auth/login", {
     method: "POST",
     body: JSON.stringify({ username, password, device_name: deviceName, client_info: clientInfo }),
   });
@@ -216,28 +241,29 @@ export function register(
   deviceName: string,
   clientInfo?: string,
 ): Promise<AuthResponse> {
-  return request<AuthResponse>("/api/auth/register", {
+  return timedRequest<AuthResponse>("/api/auth/register", {
     method: "POST",
     body: JSON.stringify({ username, password, device_name: deviceName, client_info: clientInfo }),
   });
 }
 
-export function fetchMe(): Promise<{ user: User; session_id: string }> {
-  return request("/api/auth/me");
+export function fetchMe(signal?: AbortSignal): Promise<{ user: User; session_id: string }> {
+  return request("/api/auth/me", { signal });
 }
 
-export function fetchWSTicket(): Promise<{ ticket: string }> {
-  return request("/api/auth/ws-ticket", { method: "POST" });
+export function fetchWSTicket(signal?: AbortSignal): Promise<{ ticket: string }> {
+  const path = "/api/auth/ws-ticket";
+  return signal ? request(path, { method: "POST", signal }) : timedRequest(path, { method: "POST" });
 }
 
-export async function fetchDevicePreview(id: string, refresh = false): Promise<string | null> {
+export async function fetchDevicePreview(id: string, refresh = false, signal?: AbortSignal): Promise<string | null> {
   const token = getStoredToken();
   if (!token) return null;
   const q = refresh ? "?refresh=1" : "";
   try {
     const resp = await fetch(
-      `${getServerBaseUrl()}/api/devices/${encodeURIComponent(id)}/preview${q}`,
-      { headers: { Authorization: `Bearer ${token}` } },
+      `${getServerTransportBaseUrl()}/api/devices/${encodeURIComponent(id)}/preview${q}`,
+      { signal, headers: { Authorization: `Bearer ${token}` } },
     );
     if (resp.status !== 200) return null;
     const blob = await resp.blob();
@@ -255,8 +281,8 @@ export function changePassword(currentPassword: string, newPassword: string): Pr
   });
 }
 
-export function fetchSessions(): Promise<{ sessions: SessionInfo[]; current_session_id: string }> {
-  return request("/api/auth/sessions");
+export function fetchSessions(signal?: AbortSignal): Promise<{ sessions: SessionInfo[]; current_session_id: string }> {
+  return request("/api/auth/sessions", { signal });
 }
 
 export function deleteSession(id: string): Promise<{ ok: boolean }> {
@@ -264,7 +290,7 @@ export function deleteSession(id: string): Promise<{ ok: boolean }> {
 }
 
 export function fetchDevices(): Promise<{ devices: Device[] }> {
-  return request("/api/devices");
+  return timedRequest("/api/devices");
 }
 
 export function registerDevice(payload: Partial<Device> & { id: string; name: string }): Promise<{ device: Device }> {
@@ -278,7 +304,7 @@ export function updateDevice(
   id: string,
   patch: Partial<Pick<Device, "name" | "allow_remote_control" | "resolution" | "refresh_rate" | "gpu" | "codecs" | "group_name" | "notes">>,
 ): Promise<{ device: Device }> {
-  return request(`/api/devices/${encodeURIComponent(id)}`, {
+  return timedRequest(`/api/devices/${encodeURIComponent(id)}`, {
     method: "PATCH",
     body: JSON.stringify(patch),
   });
@@ -289,12 +315,12 @@ export function deleteDevice(id: string): Promise<{ ok: boolean }> {
 }
 
 export function wakeDevice(id: string): Promise<{ ok: boolean; relayed_hosts: number }> {
-  return request(`/api/devices/${encodeURIComponent(id)}/wake`, { method: "POST" });
+  return timedRequest(`/api/devices/${encodeURIComponent(id)}/wake`, { method: "POST" });
 }
 
 export function sendDeviceCommand(
   id: string,
-  action: "update" | "reboot" | "shutdown",
+  action: "reboot" | "shutdown",
 ): Promise<{ ok: boolean }> {
   return request(`/api/devices/${encodeURIComponent(id)}/command`, {
     method: "POST",
@@ -302,12 +328,12 @@ export function sendDeviceCommand(
   });
 }
 
-export function listAuditLogs(last?: AuditLog): Promise<{ logs: AuditLog[]; more?: boolean }> {
-  return request("/api/audit-logs"+(last ? `?before=${last.created_at}&id=${last.id}` : ""));
+export function listAuditLogs(last?: AuditLog, signal?: AbortSignal): Promise<{ logs: AuditLog[]; more?: boolean }> {
+  return request("/api/audit-logs" + (last ? `?before=${last.created_at}&id=${last.id}` : ""), { signal });
 }
 
 export function fetchAdminSettings(): Promise<AdminSettings> {
-  return request("/api/admin/settings");
+  return timedRequest("/api/admin/settings");
 }
 
 export function patchAdminSettings(patch: {
@@ -319,14 +345,14 @@ export function patchAdminSettings(patch: {
   turn_pass?: string;
   turn_public_port?: string;
 }): Promise<AdminSettings> {
-  return request("/api/admin/settings", {
+  return timedRequest("/api/admin/settings", {
     method: "PATCH",
     body: JSON.stringify(patch),
   });
 }
 
 export function testAdminRelay(): Promise<RelayProbeResult> {
-  return request("/api/admin/test-relay", { method: "POST" });
+  return timedRequest("/api/admin/test-relay", { method: "POST" });
 }
 
 export function fetchAdminUsers(): Promise<{ users: User[] }> {
@@ -351,13 +377,10 @@ export function adminDeleteUser(id: string): Promise<{ ok: boolean }> {
   return request(`/api/admin/users/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
-export const PROTOCOL_VERSION = 1;
-
 export interface SignalingEnvelope {
   type: string;
   sync_rev?: number;
   scope?: string;
-  protocol_version?: number;
   candidate?: boolean;
   candidate_for?: string;
   from?: string;
@@ -366,6 +389,7 @@ export interface SignalingEnvelope {
   device_id?: string;
   online?: boolean;
   allow_remote_control?: boolean;
+  privacy_active?: boolean;
   resolution?: string;
   refresh_rate?: number;
   codecs?: string;
@@ -378,11 +402,11 @@ export interface SignalingEnvelope {
 
 export class SignalingSocket {
   private ws: WebSocket | null = null;
+  private ready = false;
   private listeners = new Set<(msg: SignalingEnvelope) => void>();
-  private closedByUser = false;
-  private reconnectTimer: number | null = null;
+  private attempt: AbortController | null = null;
+  private timer: number | null = null;
   private reconnectAttempt = 0;
-  private connectSeq = 0;
 
   constructor(
     private role: "controller" | "host",
@@ -390,66 +414,99 @@ export class SignalingSocket {
   ) {}
 
   connect(): void {
-    if (!getStoredToken()) return;
-    this.closedByUser = false;
-    const seq = ++this.connectSeq;
-    void (async () => {
-      const qs = new URLSearchParams({ role: this.role });
-      if (this.deviceId) qs.set("device_id", this.deviceId);
-      try {
-        const res = await fetchWSTicket();
-        if (!res.ticket) {
-          this.scheduleReconnect();
-          return;
-        }
-        qs.set("ticket", res.ticket);
-      } catch {
-        this.scheduleReconnect();
+    if (this.attempt || !getStoredToken()) return;
+    this.clearTimer();
+    const attempt = new AbortController();
+    this.attempt = attempt;
+    // Bound the entire handshake, including the HTTP response body, the
+    // WebSocket upgrade and ws.ready. A bare socket open is not readiness.
+    this.timer = window.setTimeout(() => {
+      if (!this.ready) this.retry(attempt);
+    }, 10_000);
+    void this.open(attempt);
+  }
+
+  private async open(attempt: AbortController): Promise<void> {
+    let ws: WebSocket;
+    try {
+      const res = await fetchWSTicket(attempt.signal);
+      if (this.attempt !== attempt) return;
+      if (!res.ticket) {
+        this.retry(attempt);
         return;
       }
-      if (this.closedByUser || seq !== this.connectSeq) return;
-      this.openSocket(`${getWsBaseUrl()}/ws?${qs.toString()}`);
-    })();
-  }
-
-  private scheduleReconnect(): void {
-    if (this.closedByUser) return;
-    const delay = Math.min(30000, 2500 * Math.pow(2, this.reconnectAttempt));
-    this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 4);
-    this.reconnectTimer = window.setTimeout(() => this.connect(), delay);
-  }
-
-  private openSocket(url: string): void {
-    const ws = new WebSocket(url);
+      const qs = new URLSearchParams({ role: this.role, ticket: res.ticket });
+      if (this.deviceId) qs.set("device_id", this.deviceId);
+      ws = new WebSocket(`${getWsBaseUrl()}/ws?${qs}`);
+    } catch {
+      this.retry(attempt);
+      return;
+    }
     this.ws = ws;
-
-    ws.onopen = () => {
-      this.reconnectAttempt = 0;
-    };
-
     ws.onmessage = (ev) => {
-      if (this.ws !== ws) return;
+      if (this.attempt !== attempt) return;
+      let msg: SignalingEnvelope | undefined;
       try {
-        const msg = JSON.parse(ev.data as string) as SignalingEnvelope;
-        this.listeners.forEach((fn) => fn(msg));
+        msg = JSON.parse(ev.data as string) as SignalingEnvelope;
       } catch {
-        // ignore malformed packets
+        if (this.ready) return;
       }
+      if (!this.ready) {
+        if (msg?.type !== "ws.ready" || typeof msg.to !== "string" || !msg.to.trim()) {
+          this.protocolError();
+          return;
+        }
+        this.clearTimer();
+        this.ready = true;
+        this.reconnectAttempt = 0;
+      } else if (msg?.type === "ws.ready") {
+        return;
+      } else if (msg?.type === "protocol.error") {
+        this.protocolError();
+        return;
+      }
+      if (msg) this.listeners.forEach(fn => fn(msg));
     };
+    ws.onerror = ws.onclose = () => this.retry(attempt);
+  }
 
-    ws.onclose = () => {
-      if (this.ws !== ws) return;
-      this.ws = null;
-      if (!this.closedByUser) {
-        const delay = Math.min(30000, 2500 * Math.pow(2, this.reconnectAttempt));
-        this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 4);
-        this.reconnectTimer = window.setTimeout(() => this.connect(), delay);
-      }
-    };
+  private protocolError(): void {
+    this.close();
+    this.listeners.forEach(fn => fn({ type: "protocol.error" }));
+  }
+
+  private retry(attempt: AbortController): void {
+    if (this.attempt !== attempt) return;
+    this.stopAttempt();
+    const delay = Math.min(30_000, 2500 * 2 ** this.reconnectAttempt);
+    this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 4);
+    const timer = window.setTimeout(() => {
+      if (this.timer !== timer) return;
+      this.timer = null;
+      this.connect();
+    }, delay);
+    this.timer = timer;
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== null) window.clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  private stopAttempt(): void {
+    this.clearTimer();
+    // Invalidate callbacks before abort/close can dispatch further events.
+    const attempt = this.attempt;
+    const ws = this.ws;
+    this.attempt = null;
+    this.ws = null;
+    this.ready = false;
+    attempt?.abort();
+    ws?.close();
   }
 
   send(msg: SignalingEnvelope): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.ready && this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(msg));
     }
   }
@@ -460,15 +517,8 @@ export class SignalingSocket {
   }
 
   close(): void {
-    this.closedByUser = true;
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.ws) {
-      this.ws.close();
-      this.ws = null;
-    }
+    this.stopAttempt();
+    this.reconnectAttempt = 0;
   }
 }
 
@@ -561,8 +611,14 @@ export async function fetchDeviceUpdateTask(deviceId?: string): Promise<DeviceUp
   return task && typeof task.id === "string" && deviceUpdateTaskStatuses.includes(task.status) ? task : null;
 }
 
-export function createDeviceUpdateTask(deviceId: string): Promise<DeviceUpdateTask> {
-  return request(`/api/devices/${encodeURIComponent(deviceId)}/update-task`, { method: "POST" });
+export async function createDeviceUpdateTask(deviceId: string): Promise<DeviceUpdateTask> {
+  const task = await timedRequest<DeviceUpdateTask>(
+    "/api/devices/" + encodeURIComponent(deviceId) + "/update-task", { method: "POST" },
+  );
+  if (!task?.id || task.device_id !== deviceId || task.status !== "pending" || !task.target_version) {
+    throw new ApiError("invalid_update_task", 502);
+  }
+  return task;
 }
 
 export function cancelDeviceUpdateTask(deviceId: string, id: string, endWaiting = false): Promise<void> {

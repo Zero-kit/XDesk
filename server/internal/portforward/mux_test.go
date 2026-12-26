@@ -51,7 +51,7 @@ func TestMuxAtCapacityKeepsExistingStreams(t *testing.T) {
 	}
 	response := wire.sent[0]
 	if response[0] != muxResult || binary.BigEndian.Uint32(response[1:5]) != excess ||
-		!errors.Is(decodeResult(response[5:], 0), ErrLimit) {
+		!errors.Is(decodeResult(response[5:]), ErrLimit) {
 		t.Fatalf("excess stream response = %q", response)
 	}
 	stream := mux.streams[1]
@@ -67,5 +67,16 @@ func TestMuxAtCapacityKeepsExistingStreams(t *testing.T) {
 	case <-stream.fin:
 	default:
 		t.Fatal("existing stream did not receive its half-close")
+	}
+}
+
+func TestForwardResultRequiresExplicitOutcome(t *testing.T) {
+	for _, raw := range []string{`{}`, `null`, `{"ok":false}`, `{"ok":true,"error":"timeout"}`, `{"error":"unknown"}`} {
+		if err := decodeResult([]byte(raw)); !errors.Is(err, ErrProtocol) {
+			t.Fatalf("accepted invalid protocol response %s: %v", raw, err)
+		}
+	}
+	if err := decodeResult(encodeResult(nil)); err != nil {
+		t.Fatal(err)
 	}
 }

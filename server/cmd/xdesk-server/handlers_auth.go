@@ -80,7 +80,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
-	devLabel := (store.Session{DeviceName: req.DeviceName, UserAgent: req.ClientInfo}).AuditDeviceName()
+	devLabel := strings.TrimSpace(req.DeviceName)
 	if devLabel == "" {
 		devLabel = messages.Text("web_client", nil, "Web", wantsEnglish(r))
 	}
@@ -120,7 +120,7 @@ func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, us
 		writeErr(w, http.StatusInternalServerError, "token_error")
 		return
 	}
-	deviceName = (store.Session{DeviceName: deviceName, UserAgent: clientInfo}).AuditDeviceName()
+	deviceName = strings.TrimSpace(deviceName)
 	if deviceName == "" {
 		deviceName = messages.Text("web_client", nil, "Web", wantsEnglish(r))
 	}
@@ -223,7 +223,7 @@ func (s *Server) sessionDeviceName(sessionID string) string {
 	if err != nil {
 		return ""
 	}
-	return sess.AuditDeviceName()
+	return sess.DeviceName
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
@@ -256,7 +256,7 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	_ = s.store.AddAuditLog(store.AuditLog{
 		UserID:       claims.UserID,
 		SourceDevice: s.sessionDeviceName(claims.SessionID),
-		DeviceName:   targetSess.AuditDeviceName(),
+		DeviceName:   targetSess.DeviceName,
 		Action:       "auth.session_revoke",
 		RemoteIP:     clientIP(r),
 		Detail:       "强制下线登录会话",

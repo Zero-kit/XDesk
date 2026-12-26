@@ -1,5 +1,6 @@
 import { MutableRefObject, useEffect, useRef } from "react";
 import { ControllerPreferences } from "../lib/prefs";
+import { receivedMediaDelta } from "../lib/mediaUsage";
 import { VideoWatch } from "../lib/videoWatch";
 
 export interface StreamStats {
@@ -23,6 +24,7 @@ export interface AbrState {
 interface UseStreamStatsAndAbrOptions {
   connState: "connecting" | "connected" | "error";
   abrEnabled: boolean;
+  fixedProfile: boolean;
   showMetricsRef: MutableRefObject<boolean>;
   externalRttRef?: MutableRefObject<number | null>;
   pcRef: MutableRefObject<RTCPeerConnection | null>;
@@ -56,6 +58,7 @@ function formatCodec(mime?: string): string {
 export function useStreamStatsAndAbr({
   connState,
   abrEnabled,
+  fixedProfile,
   showMetricsRef,
   externalRttRef,
   pcRef,
@@ -74,6 +77,7 @@ export function useStreamStatsAndAbr({
     rttMs: null,
     packetLoss: null,
   });
+  const droppedRef = useRef(0);
   const hadAudioRef = useRef(false);
 
   // Poll WebRTC stats every second. Only push React state updates when the metrics overlay
@@ -82,6 +86,7 @@ export function useStreamStatsAndAbr({
     let lastPC: RTCPeerConnection | null = null;
     let lastBytes: number | undefined;
     let lastFrames: number | undefined;
+    let lastDropped: number | undefined;
     let audioPrev: { bytes: number; ts: number } | undefined;
     let packetsPrev: { lost: number; received: number } | undefined;
     let lastTs = performance.now();
@@ -94,6 +99,7 @@ export function useStreamStatsAndAbr({
         setStats({ fps: null, videoKbps: null, rttMs: null, codec: "" });
       }
       lastPC = null;
+      droppedRef.current = 0;
       hadAudioRef.current = false;
     };
     const timer = window.setInterval(async () => {
@@ -106,11 +112,13 @@ export function useStreamStatsAndAbr({
       if (lastPC && (lastPC !== pc || performance.now() - lastReportAt > 3000)) clearReadings();
       const report = await pc.getStats().catch(() => null);
       if (pc !== pcRef.current || id !== poll) return;
+      if (report) mediaBytesRef.current += receivedMediaDelta(pc, report);
       lastReportAt = performance.now();
       if (lastPC !== pc) {
         audioPrev = undefined;
         packetsPrev = undefined;
         lastFrames = undefined;
+        lastDropped = undefined;
         lastBytes = undefined;
         hadAudioRef.current = false;
         lastPC = pc;
@@ -142,7 +150,6 @@ export function useStreamStatsAndAbr({
             audioPrev && ts > audioPrev.ts && bytes >= audioPrev.bytes
               ? ((bytes - audioPrev.bytes) * 8) / (ts - audioPrev.ts)
               : null;
-          mediaBytesRef.current += Math.max(0, bytes - (audioPrev?.bytes ?? 0));
           audioPrev = { bytes, ts };
           patch.audioKbps = audioKbps;
         } else if (stat.type === "inbound-rtp" && stat.kind === "video") {
@@ -170,10 +177,13 @@ export function useStreamStatsAndAbr({
               ? Math.round((frames - lastFrames) / dt)
               : (stat.framesPerSecond ?? null);
           if (bytes !== undefined && bytes > (lastBytes ?? 0)) {
-            mediaBytesRef.current += bytes - (lastBytes ?? 0);
             watchRef.current.packet(performance.now());
           }
           if (frames !== undefined && frames > (lastFrames ?? 0)) presented();
+          if (typeof stat.framesDropped === "number") {
+            droppedRef.current += Math.max(0, stat.framesDropped - (lastDropped ?? stat.framesDropped));
+            lastDropped = stat.framesDropped;
+          }
           lastFrames = frames;
           lastBytes = bytes;
           lastTs = now;
@@ -218,7 +228,8 @@ export function useStreamStatsAndAbr({
   // Single-loop ABR: forward 1Hz network telemetry to the Host ABR controller instead of
   // switching discrete quality tiers on the client (which causes encoder restarts).
   useEffect(() => {
-    if (connState !== "connected") return;
+    droppedRef.current = 0;
+    if (connState !== "connected" || fixedProfile) return;
     if (!abrEnabled) {
       const ceiling = userCeilingQualityRef.current;
       abrStateRef.current = {
@@ -234,16 +245,18 @@ export function useStreamStatsAndAbr({
     const timer = window.setInterval(() => {
       const rttMs = pcRef.current ? latestStatsRef.current.rttMs : externalRttRef?.current ?? null;
       const packetLoss = pcRef.current ? latestStatsRef.current.packetLoss : null;
-      if (rttMs == null && packetLoss == null) return;
+      const dropped = pcRef.current ? droppedRef.current : 0;
+      droppedRef.current = 0;
+      if (rttMs == null && packetLoss == null && !dropped) return;
       sendCtrl(
         JSON.stringify({
           type: "abr.telemetry",
           rtt_ms: rttMs ?? -1,
           loss_pct: packetLoss ?? undefined,
-          dropped_delta: 0,
+          dropped_delta: dropped,
         }),
       );
     }, 1000);
     return () => clearInterval(timer);
-  }, [connState, abrEnabled]);
+  }, [connState, abrEnabled, fixedProfile]);
 }

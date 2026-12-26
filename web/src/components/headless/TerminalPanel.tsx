@@ -39,12 +39,17 @@ export default function TerminalPanel({
     const element = host.current;
     if (!connected || !element) return;
     const id = `term_${generation}`;
+    const terminalTheme = () => {
+      const { backgroundColor, color } = getComputedStyle(element);
+      return { background: backgroundColor, foreground: color, cursor: color, cursorAccent: backgroundColor };
+    };
     const term = new Terminal({
       cursorBlink: true,
       fontFamily: 'Menlo, Consolas, "Liberation Mono", monospace',
       fontSize: 14,
       scrollback: 5000,
-      theme: { background: "#09090b", foreground: "#e4e4e7" },
+      theme: terminalTheme(),
+      minimumContrastRatio: 4.5,
       disableStdin: true,
     });
     const fit = new FitAddon();
@@ -60,6 +65,10 @@ export default function TerminalPanel({
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(element);
+    // Update the renderer in place. Recreating the terminal would close
+    // the remote PTY and discard scrollback when the account theme changes.
+    const theme = new MutationObserver(() => { term.options.theme = terminalTheme(); });
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     setExited("");
     setShell("");
     const send = (type: string, body: object = {}) => sendCtrl(JSON.stringify({ type, id, ...body }));
@@ -125,6 +134,7 @@ export default function TerminalPanel({
       input.dispose();
       size.dispose();
       observer.disconnect();
+      theme.disconnect();
       interrupt.current = undefined;
       focus.current = undefined;
       term.dispose();
@@ -143,17 +153,17 @@ export default function TerminalPanel({
   const showStatus = error || !connected || exited || (touch && shell);
   const statusText = error || (!connected ? tr("connectingLabel") : exited || shell);
   return (
-    <section className="dark flex flex-1 flex-col min-h-0 bg-dark-background text-dark-on-surface">
+    <section className="flex flex-1 flex-col min-h-0 bg-background text-foreground">
       {showStatus && (
-        <div className="flex items-center justify-between gap-3 border-b border-dark-border px-3 py-2 text-xs text-dark-muted-text">
-          <span className={error ? "truncate text-hud-danger" : "truncate"} role={error ? "alert" : undefined} data-tip={statusText} data-tip-truncate>
+        <div className="flex items-center justify-between gap-3 border-b border-border px-3 py-2 text-xs text-muted-foreground">
+          <span className={error ? "truncate text-destructive" : "truncate"} role={error ? "alert" : undefined} data-tip={statusText} data-tip-truncate>
             {statusText}
           </span>
           {touch && connected && shell && !exited && (
             <Button
               size="xs"
               variant="ghost"
-              className="shrink-0 text-dark-on-surface hover:bg-dark-surface-subtle"
+              className="shrink-0 text-foreground hover:bg-muted"
               data-tip={tr("interruptCommand")}
               data-tip-kbd="Ctrl+C"
               onMouseDown={(e) => e.preventDefault()}
@@ -171,7 +181,7 @@ export default function TerminalPanel({
       )}
       {/* FitAddon measures the full host box, so keep padding outside it. */}
       <div className="flex-1 min-h-0 px-3 pt-2.5 pb-2">
-        <div ref={host} className="h-full overflow-hidden" />
+        <div ref={host} className="h-full overflow-hidden bg-background text-foreground" />
       </div>
     </section>
   );

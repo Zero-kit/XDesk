@@ -63,8 +63,9 @@ export function useRemoteDesktopUpdate(local: DeviceUpdatePolicy | undefined, ch
       }
     };
     const wake = () => {
+      if (running.current) return;
       window.clearTimeout(timer);
-      if (!running.current) void poll();
+      void poll();
     };
     window.addEventListener("xdesk:update-task", wake);
     void poll();

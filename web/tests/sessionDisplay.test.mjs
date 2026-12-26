@@ -1,4 +1,5 @@
 import test from "node:test";
+import { desktopPlatform, formatOsName } from "../src/lib/deviceOs.ts";
 import assert from "node:assert/strict";
 import { sessionActivity, sessionClient, sessionIdentity } from "../src/lib/sessionDisplay.ts";
 
@@ -22,17 +23,22 @@ test("Session activity uses seconds and tolerates clock skew", () => {
   assert.equal(sessionActivity(0, now), "活跃时间未知");
 });
 
-test("session identities distinguish historical generic labels from real names", () => {
+test("session identities use the saved name verbatim and fall back only when empty", () => {
   const ua = "ONEXPLAYER · Windows (x86_64)";
-  for (const name of ["XDesk 桌面客户端", "XDesk Desktop Client", "XDesk Web 控制端", ""]) {
-    assert.deepEqual(sessionIdentity(name, ua), { title: "ONEXPLAYER", client: "桌面端 · Windows (x86_64)" });
-  }
+  assert.equal(sessionIdentity("XDesk Desktop Client", ua).title, "XDesk Desktop Client");
+  assert.deepEqual(sessionIdentity("", ua), { title: "ONEXPLAYER", client: "桌面端 · Windows (x86_64)" });
   assert.equal(sessionIdentity("Home PC", ua).title, "Home PC");
-  assert.deepEqual(sessionIdentity("XDesk 桌面客户端", "", { hostname: "MacBook", os: "macos", arch: "aarch64" }),
+  assert.deepEqual(sessionIdentity("", "", { hostname: "MacBook", os: "macos", arch: "aarch64" }),
     { title: "MacBook", client: "桌面端 · macOS (aarch64)" });
   const browser = "Mozilla/5.0 (Macintosh; Intel Mac OS X) Chrome/135 Safari/537 Edg/135";
-  for (const name of ["XDesk Web 控制端", "XDesk Web client", "Web 控制端"]) {
-    assert.deepEqual(sessionIdentity(name, browser), { title: "Edge · macOS", client: "" });
-  }
+  assert.deepEqual(sessionIdentity("Edge · macOS", browser), { title: "Edge · macOS", client: "" });
   assert.deepEqual(sessionIdentity("Studio", browser), { title: "Studio", client: "Edge · macOS" });
+});
+
+test("controller-only registration keeps the installer architecture outside the OS label", () => {
+  for (const [os, arch, canonical] of [["macOS", "x86_64", "amd64"], ["linux", "aarch64", "arm64"], ["Windows", "x86", "386"]]) {
+    const platform = desktopPlatform({ hostname: "Studio", os, arch });
+    assert.equal(platform, os + " " + canonical);
+    assert.equal(formatOsName(platform), formatOsName(os));
+  }
 });

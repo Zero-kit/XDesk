@@ -1,3 +1,4 @@
+import { isMobileOs } from "./deviceOs.ts";
 import { DISPLAY_PRESETS } from "./product.ts";
 import type { DisplayMode, RemoteDisplay } from "./displayProtocol.ts";
 export type { DisplayMode, RemoteDisplay } from "./displayProtocol.ts";
@@ -18,12 +19,13 @@ export function displayTip(display: RemoteDisplay): string {
   return locale() === "en-US" ? `${name} (${badges})` : `${name}（${badges}）`;
 }
 
-type DeviceTarget = { id: string; name: string };
+type DeviceTarget = { id: string; name: string; os?: string };
 export interface StreamOptions {
   display?: number;
   extend?: boolean;
   secondary?: boolean;
   viewOnly?: boolean;
+  mobileShare?: boolean;
   screenIndex?: number;
   dockToken?: string;
   parentHwnd?: number;
@@ -45,6 +47,7 @@ export function streamOptions(): StreamOptions {
     display: Number(params.get("display")) || undefined,
     extend: params.get("extend") === "1",
     secondary: params.get("secondary") === "1",
+    ...(params.get("share") === "1" ? { mobileShare: true } : {}),
     ...(params.has("view") ? { viewOnly: params.get("view") === "1" } : {}),
     ...(dockToken ? { dockToken } : {}),
   };
@@ -53,6 +56,8 @@ export function streamOptions(): StreamOptions {
 export function streamUrl(device: DeviceTarget, options: StreamOptions) {
   const url = new URL(location.pathname, location.origin);
   url.searchParams.set("stream", device.id);
+  // Device metadata may arrive after the first offer in a new tab.
+  if (isMobileOs(device.os)) url.searchParams.set("share", "1");
   if (options.display != null) url.searchParams.set("display", String(options.display));
   if (options.extend) url.searchParams.set("extend", "1");
   if (options.secondary) url.searchParams.set("secondary", "1");

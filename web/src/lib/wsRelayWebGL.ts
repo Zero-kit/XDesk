@@ -3,6 +3,8 @@ export class WebGL2FrameRenderer {
   private tex: WebGLTexture | null;
   private prog: WebGLProgram | null;
   private vao: WebGLVertexArrayObject | null;
+  private width = 0;
+  private height = 0;
 
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl;
@@ -22,7 +24,12 @@ export class WebGL2FrameRenderer {
     const vs = this.compile(gl.VERTEX_SHADER, vsSrc);
     const fs = this.compile(gl.FRAGMENT_SHADER, fsSrc);
     const prog = gl.createProgram();
-    if (!vs || !fs || !prog) throw new Error("webgl2 init failed");
+    if (!vs || !fs || !prog) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      if (prog) gl.deleteProgram(prog);
+      throw new Error("webgl2 init failed");
+    }
     gl.attachShader(prog, vs);
     gl.attachShader(prog, fs);
     gl.linkProgram(prog);
@@ -35,6 +42,10 @@ export class WebGL2FrameRenderer {
     this.prog = prog;
     this.vao = gl.createVertexArray();
     this.tex = gl.createTexture();
+    if (!this.tex || !this.vao || gl.isContextLost()) {
+      this.dispose();
+      throw new Error("webgl2 resources unavailable");
+    }
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -56,7 +67,7 @@ export class WebGL2FrameRenderer {
 
   draw(frame: VideoFrame, w: number, h: number): void {
     const gl = this.gl;
-    if (!this.prog || !this.tex) return;
+    if (!this.prog || !this.tex || !this.vao) throw new Error("webgl2 renderer disposed");
     gl.viewport(0, 0, w, h);
     gl.useProgram(this.prog);
     gl.bindVertexArray(this.vao);
@@ -64,6 +75,14 @@ export class WebGL2FrameRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    // WebGL silently discards draws on a lost context. Check upload errors
+    // only for a new texture size to avoid a GPU round-trip on every frame.
+    if (gl.isContextLost()) throw new Error("webgl2 context lost");
+    if (w !== this.width || h !== this.height) {
+      if (gl.getError() !== gl.NO_ERROR) throw new Error("webgl2 frame upload failed");
+      this.width = w;
+      this.height = h;
+    }
   }
 
   dispose(): void {

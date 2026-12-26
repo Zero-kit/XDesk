@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { forwardRequest, forwardTemplatesEvent, type ForwardStatus } from "../lib/portForward";
+import { sameRows } from "../lib/sameRows";
+import { useVisiblePoll } from "./useVisiblePoll";
 import { accountSyncOwner, subscribeAccountSync } from "../lib/accountSync";
+
+export const ForwardRulesContext = createContext<ForwardStatus[]>([]);
 
 export function usePortForwardStatus(enabled: boolean) {
   const owner = useSyncExternalStore(subscribeAccountSync, accountSyncOwner, () => "");
@@ -12,19 +16,19 @@ export function usePortForwardStatus(enabled: boolean) {
     reading.current = owner;
     try {
       const next = await forwardRequest<ForwardStatus[]>({ action: "status" }, owner);
-      if (accountSyncOwner() === owner) setState({ owner, rules: next });
+      if (accountSyncOwner() !== owner) return;
+      const rules = Array.isArray(next) ? next : [];
+      setState(previous => previous?.owner === owner && !previous.error && sameRows(previous.rules, rules)
+        ? previous : { owner, rules });
     } catch (failure) {
       if (accountSyncOwner() === owner) setState({ owner, rules: [], error: failure });
     } finally {
       if (reading.current === owner) reading.current = "";
     }
   }, [enabled, owner]);
+  useVisiblePoll(enabled && Boolean(owner), 1500, refresh);
   useEffect(() => {
-    if (!enabled) return;
-    void refresh();
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void refresh();
-    }, 1500);
+    if (!enabled || !owner) return;
     window.addEventListener("focus", refresh);
     const onTemplates = (event: Event) => {
       const detail = (event as CustomEvent<unknown>).detail;
@@ -33,7 +37,6 @@ export function usePortForwardStatus(enabled: boolean) {
     };
     window.addEventListener(forwardTemplatesEvent, onTemplates);
     return () => {
-      window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
       window.removeEventListener(forwardTemplatesEvent, onTemplates);
     };

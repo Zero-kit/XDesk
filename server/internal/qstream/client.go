@@ -3,6 +3,7 @@ package qstream
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,7 +16,8 @@ type ClientConn struct {
 	conn            quic.Connection
 	ctrlStream      quic.Stream
 	ctrlWriteMu     sync.Mutex
-	onVideo         func(frame []byte, codec string)
+	ctrlWriteErr    error
+	onVideo         func(frame []byte, codec string, hdr10 bool)
 	onCtrl          func([]byte)
 	onDisconnect    func(error)
 	latestStreamID  atomic.Uint64
@@ -33,7 +35,7 @@ func DialHappyEyeballs(
 	ctx context.Context,
 	endpoints []string,
 	certSHA256, authToken string,
-	onVideo func(frame []byte, codec string),
+	onVideo func(frame []byte, codec string, hdr10 bool),
 	onAudio func(uint16, []byte),
 	onCtrl func([]byte),
 	onDisconnect func(error),
@@ -156,13 +158,49 @@ func DialAuthenticated(ctx context.Context, endpoints []string, certSHA256, auth
 	return winner, stream, nil
 }
 
-func (cc *ClientConn) SendCtrl(payload []byte) error {
-	cc.ctrlWriteMu.Lock()
-	defer cc.ctrlWriteMu.Unlock()
-	if cc.ctx.Err() != nil {
-		return cc.ctx.Err()
+const clientWriteTimeout = 2 * time.Second
+
+// WriteFramed writes the entire length-prefixed record in one call.
+// A short write must never leave the next record inside this one's payload.
+type controlFrameWriter struct{ io.Writer }
+
+func (w controlFrameWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if n != len(p) && err == nil {
+		err = io.ErrShortWrite
 	}
-	return WriteFramed(cc.ctrlStream, MsgCtrl, payload)
+	return n, err
+}
+
+func (cc *ClientConn) sendReliable(kind byte, payload []byte) error {
+	// Spend the same budget while waiting behind another writer. A stalled
+	// stream must not cost two more seconds for every queued input report.
+	deadline := time.Now().Add(clientWriteTimeout)
+	cc.ctrlWriteMu.Lock()
+	if err := cc.ctx.Err(); err != nil {
+		cc.ctrlWriteMu.Unlock()
+		return err
+	}
+	if err := cc.ctrlWriteErr; err != nil {
+		cc.ctrlWriteMu.Unlock()
+		return err
+	}
+	err := cc.ctrlStream.SetWriteDeadline(deadline)
+	if err == nil {
+		err = WriteFramed(controlFrameWriter{cc.ctrlStream}, kind, payload)
+	}
+	// Poison the stream before unlocking, then run teardown outside the lock.
+	// Each successful write leaves its deadline for the next write to replace.
+	cc.ctrlWriteErr = err
+	cc.ctrlWriteMu.Unlock()
+	if err != nil {
+		cc.handleDrop(err)
+	}
+	return err
+}
+
+func (cc *ClientConn) SendCtrl(payload []byte) error {
+	return cc.sendReliable(MsgCtrl, payload)
 }
 
 func (cc *ClientConn) SendInput(payload []byte) error {
@@ -172,9 +210,7 @@ func (cc *ClientConn) SendInput(payload []byte) error {
 	if err := cc.conn.SendDatagram(payload); err == nil {
 		return nil
 	}
-	cc.ctrlWriteMu.Lock()
-	defer cc.ctrlWriteMu.Unlock()
-	return WriteFramed(cc.ctrlStream, MsgInput, payload)
+	return cc.sendReliable(MsgInput, payload)
 }
 
 func (cc *ClientConn) ctrlReadLoop() {
@@ -220,19 +256,29 @@ func (cc *ClientConn) readVideoStream(id uint64, stream quic.ReceiveStream) {
 			return
 		}
 		if cc.onVideo != nil && len(frame) > 0 {
-			codec := "H.264"
-			switch codecByte {
-			case CodecH265:
-				codec = "H.265"
-			case CodecAV1:
-				codec = "AV1"
+			codec, hdr10 := videoCodec(codecByte)
+			if codec == "" {
+				continue
 			}
 			cc.videoCallbackMu.Lock()
 			if cc.latestStreamID.Load() == id {
-				cc.onVideo(frame, codec)
+				cc.onVideo(frame, codec, hdr10)
 			}
 			cc.videoCallbackMu.Unlock()
 		}
+	}
+}
+
+func videoCodec(flags byte) (string, bool) {
+	switch flags &^ CodecFlagHDR10 {
+	case CodecH264:
+		return "H.264", false
+	case CodecH265:
+		return "H.265", flags&CodecFlagHDR10 != 0
+	case CodecAV1:
+		return "AV1", false
+	default:
+		return "", false
 	}
 }
 
@@ -245,7 +291,8 @@ func (cc *ClientConn) handleDrop(err error) {
 		_ = cc.conn.CloseWithError(0, "disconnected")
 	})
 	if fired && !alreadyClosed && err != nil && cc.onDisconnect != nil {
-		cc.onDisconnect(err)
+		// SendCtrl and SendInput may be called with viewer locks held.
+		go cc.onDisconnect(err)
 	}
 }
 

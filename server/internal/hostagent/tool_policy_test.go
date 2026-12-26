@@ -47,7 +47,7 @@ func TestToolQueueDelayedReader(t *testing.T) {
 		if i == 130 {
 			return []byte(`{"type":"pty.exit"}`)
 		}
-		return []byte(fmt.Sprintf(`{"type":"fs.file.chunk","index":%d}`, i))
+		return []byte(fmt.Sprintf(`{"type":"file.probe.res","offset":%d}`, i))
 	}
 	done := make(chan struct{})
 	go func() {

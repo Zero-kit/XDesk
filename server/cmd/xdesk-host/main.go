@@ -16,6 +16,7 @@ import (
 
 	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/product"
+	"xdesk/server/internal/stream"
 
 	"xdesk/server/internal/hostagent"
 )
@@ -34,6 +35,7 @@ func main() {
 		return
 	}
 	serverURL := flag.String("server", envOr("XDESK_SERVER_URL", product.DefaultServerURL), "XDesk server base URL")
+	insecureTLS := flag.Bool("insecure-tls", envBool("XDESK_INSECURE_TLS"), "Skip HTTPS certificate verification for the configured server")
 	token := flag.String("token", envOr("XDESK_TOKEN", ""), "Pre-authenticated JWT token (used by desktop sidecar)")
 	username := flag.String("username", envOr("XDESK_USERNAME", ""), "Account username")
 	password := flag.String("password", envOr("XDESK_PASSWORD", ""), "Account password")
@@ -59,7 +61,21 @@ func main() {
 	forwardController := flag.String("port-forward-controller", "", "Run the local port forwarding controller using the specified rules file")
 	forwardSettings := flag.String("port-forward-settings", "", "Desktop host settings file for port forwarding")
 	validateForward := flag.Bool("port-forward-validate", false, "Validate port forwarding policy from standard input")
+	gamepadCapability := flag.Bool("gamepad-capability", false, "Check this process's macOS virtual HID entitlement without creating a device")
 	flag.Parse()
+	if *insecureTLS {
+		if err := stream.SetInsecureServerTLS(*serverURL, true); err != nil {
+			log.Fatalf("[tls] invalid -insecure-tls: %v", err)
+		}
+	}
+	if *gamepadCapability {
+		result := "unavailable\n"
+		if hostagent.VirtualGamepadEntitled() {
+			result = "granted\n"
+		}
+		_, _ = io.WriteString(os.Stdout, result)
+		return
+	}
 	if *validateForward {
 		var settings portforward.Settings
 		if err := json.NewDecoder(io.LimitReader(os.Stdin, 64<<10)).Decode(&settings); err != nil {
@@ -93,6 +109,9 @@ func main() {
 	}
 	buildWorkerArgs := func() []string {
 		args := []string{"-server", *serverURL}
+		if *insecureTLS {
+			args = append(args, "-insecure-tls")
+		}
 		if *token != "" {
 			args = append(args, "-token", *token)
 		}
@@ -260,4 +279,9 @@ func envOr(k, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(k string) bool {
+	v := strings.TrimSpace(os.Getenv(k))
+	return v == "1" || strings.EqualFold(v, "true")
 }

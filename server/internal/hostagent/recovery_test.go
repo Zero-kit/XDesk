@@ -118,13 +118,13 @@ func TestGPUSharingAndIsolation(t *testing.T) {
 		return &gpuSubscriber{meter: &captureCounters{}, frames: make(chan gpuSample, 1), states: make(chan captureState, 1)}
 	}
 	run := func(ctx context.Context, _ SampleWriter, _, _ int) error { <-ctx.Done(); return ctx.Err() }
-	key := gpuProfile{1, 60, 5000, false}
+	key := gpuProfile{1, 60, 5000, false, false}
 	a, b := makeSub(), makeSub()
 	g := pool.join(key, a, run)
 	if pool.join(key, b, run) != g {
 		t.Fatal("capture not shared")
 	}
-	for _, other := range []gpuProfile{{2, 60, 5000, false}, {1, 30, 5000, false}, {1, 60, 8000, false}, {1, 60, 5000, true}} {
+	for _, other := range []gpuProfile{{2, 60, 5000, false, false}, {1, 30, 5000, false, false}, {1, 60, 8000, false, false}, {1, 60, 5000, true, false}, {1, 60, 5000, true, true}} {
 		c := makeSub()
 		separate := pool.join(other, c, run)
 		if separate == g {
@@ -176,7 +176,7 @@ func TestGPUSharingAndIsolation(t *testing.T) {
 func TestPrivacyPreventsPreviewCapture(t *testing.T) {
 	a := NewAgent(Config{PrivacyScreen: true})
 	a.privacyActive.Store(true)
-	a.capturePreviewRequest(context.Background(), func(int) ([]byte, error) {
+	a.capturePreviewRequest(context.Background(), "req-active", func(int) ([]byte, error) {
 		t.Fatal("preview capture ran during privacy mode")
 		return nil, nil
 	})

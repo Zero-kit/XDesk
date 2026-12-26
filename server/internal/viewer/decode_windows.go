@@ -10,6 +10,9 @@ import (
 	"sync/atomic"
 	"time"
 	"unsafe"
+
+	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/stream"
 )
 
 type mftRegisterTypeInfo struct {
@@ -31,8 +34,8 @@ type mftOutputDataBuffer struct {
 }
 
 type encodedFrame struct {
-	data   []byte
-	isHEVC bool
+	data  []byte
+	codec string
 }
 
 type winRenderer struct {
@@ -97,7 +100,7 @@ type winRenderer struct {
 	// Media Foundation decoder (owned by render goroutine)
 	mft               *comObj
 	mftEventGen       *comObj
-	mftIsHEVC         bool
+	mftCodec          string
 	mftIsAsync        bool
 	mftChroma444      bool
 	mftOutputFailed   bool
@@ -133,7 +136,7 @@ func newWinRenderer(hwnd uintptr, sess *Session, initW, initH uint32) *winRender
 	return r
 }
 
-func (r *winRenderer) enqueue(data []byte, isHEVC bool) {
+func (r *winRenderer) enqueue(data []byte, codec string) {
 	if len(data) == 0 {
 		return
 	}
@@ -142,7 +145,7 @@ func (r *winRenderer) enqueue(data []byte, isHEVC bool) {
 	select {
 	case <-r.stopCh:
 		return
-	case r.frameCh <- encodedFrame{data: cp, isHEVC: isHEVC}:
+	case r.frameCh <- encodedFrame{data: cp, codec: codec}:
 	default:
 		// Drop oldest queued frame to keep decode latency minimal, and mark broken reference chain.
 		select {
@@ -151,7 +154,7 @@ func (r *winRenderer) enqueue(data []byte, isHEVC bool) {
 		default:
 		}
 		select {
-		case r.frameCh <- encodedFrame{data: cp, isHEVC: isHEVC}:
+		case r.frameCh <- encodedFrame{data: cp, codec: codec}:
 		default:
 			r.droppedQueued.Store(true)
 		}
@@ -236,53 +239,40 @@ func (r *winRenderer) run() {
 	}
 }
 
-func annexBHasIDR(data []byte, isHEVC bool) bool {
-	n := len(data)
-	for i := 0; i+3 < n; i++ {
-		sc := 0
-		if data[i] == 0 && data[i+1] == 0 {
-			if data[i+2] == 1 {
-				sc = 3
-			} else if i+4 < n && data[i+2] == 0 && data[i+3] == 1 {
-				sc = 4
-			}
-		}
-		if sc > 0 && i+sc < n {
-			b := data[i+sc]
-			if isHEVC {
-				nt := (b >> 1) & 0x3F
-				if nt >= 16 && nt <= 21 {
-					return true
-				}
-			} else {
-				if b&0x1F == 5 {
-					return true
-				}
-			}
-			i += sc
-		}
+func nativeKeyframe(data []byte, codec string) bool {
+	if codec == "AV1" {
+		return stream.AV1DecoderReady(data)
 	}
-	return false
+	return qstream.ContainsIDR(data, codec == "H.265")
 }
 
 func (r *winRenderer) handleFrame(f encodedFrame) {
 	want444 := r.sess != nil && r.sess.routed().chroma444.Load()
-	if r.mft == nil || r.mftIsHEVC != f.isHEVC || r.mftChroma444 != want444 {
+	if r.mft == nil || r.mftCodec != f.codec || r.mftChroma444 != want444 {
 		r.releaseMFT()
 		r.awaitingIDR = true
 	}
-	if r.droppedQueued.Swap(false) && !annexBHasIDR(f.data, f.isHEVC) {
+	if r.droppedQueued.Swap(false) {
 		r.awaitingIDR = true
 	}
 	if r.awaitingIDR {
-		if !annexBHasIDR(f.data, f.isHEVC) {
+		if !nativeKeyframe(f.data, f.codec) {
 			r.requestDecoderKeyframe()
 			return
 		}
 		if r.mft == nil {
-			if err := r.initMFT(f.isHEVC, want444); err != nil {
-				log.Printf("[viewer/win] initMFT(hevc=%v, chroma444=%v) failed: %v", f.isHEVC, want444, err)
-				r.recoverDecoder(f.isHEVC)
+			width, height := 1920, 1080
+			if f.codec == "AV1" {
+				var ok bool
+				width, height, _, ok = stream.AV1Config(f.data)
+				if !ok {
+					r.recoverDecoder(f.codec)
+					return
+				}
+			}
+			if err := r.initMFT(f.codec, want444, width, height); err != nil {
+				log.Printf("[viewer/win] initMFT(codec=%s, chroma444=%v) failed: %v", f.codec, want444, err)
+				r.recoverDecoder(f.codec)
 				return
 			}
 		}
@@ -293,9 +283,9 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 	if err := r.feedMFT(f.data); err != nil {
 		if r.decodeErrCount < 8 {
 			r.decodeErrCount++
-			log.Printf("[viewer/win] feedMFT(hevc=%v, async=%v, len=%d) failed: %v", f.isHEVC, r.mftIsAsync, len(f.data), err)
+			log.Printf("[viewer/win] feedMFT(codec=%s, async=%v, len=%d) failed: %v", f.codec, r.mftIsAsync, len(f.data), err)
 		}
-		r.recoverDecoder(f.isHEVC)
+		r.recoverDecoder(f.codec)
 		return
 	}
 	if r.mftIsAsync {
@@ -306,14 +296,14 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 		r.drainMFT()
 	}
 	if r.mftOutputFailed {
-		r.recoverDecoder(f.isHEVC)
+		r.recoverDecoder(f.codec)
 		return
 	}
 
 	if r.presentedCount == 0 {
 		r.fedWithoutPresent++
 		if r.fedWithoutPresent >= 15 {
-			r.recoverDecoder(f.isHEVC)
+			r.recoverDecoder(f.codec)
 		}
 	} else {
 		r.fedWithoutPresent = 0
@@ -327,7 +317,7 @@ func (r *winRenderer) requestDecoderKeyframe() {
 	}
 }
 
-func (r *winRenderer) recoverDecoder(isHEVC bool) {
+func (r *winRenderer) recoverDecoder(codec string) {
 	r.releaseMFT()
 	r.awaitingIDR = true
 	r.fedWithoutPresent = 0
@@ -337,17 +327,17 @@ func (r *winRenderer) recoverDecoder(isHEVC bool) {
 		case active.chroma444.Load():
 			log.Printf("[viewer/win] decoder failed with 4:4:4 enabled; requesting 4:2:0")
 			r.sess.SetChroma444(false)
-		case isHEVC && !active.preferH264.Load():
-			log.Printf("[viewer/win] HEVC decoder failed; requesting H.264")
-			r.sess.PreferH264()
+		case codec != "H.264" && !active.preferH264.Load() && !active.codecRejected.Swap(true):
+			log.Printf("[viewer/win] %s decoder failed", codec)
+			go active.decoderUnavailable()
 		}
 	}
 	r.requestDecoderKeyframe()
 }
 
-func (r *winRenderer) initMFT(isHEVC, want444 bool) error {
+func (r *winRenderer) initMFT(codec string, want444 bool, width, height int) error {
 	var mft *comObj
-	if !isHEVC {
+	if codec == "H.264" {
 		hr, _, _ := procCoCreateInstance.Call(
 			uintptr(unsafe.Pointer(&clsidCMSH264DecoderMFT)),
 			0,
@@ -361,7 +351,7 @@ func (r *winRenderer) initMFT(isHEVC, want444 bool) error {
 	}
 	if mft == nil {
 		var err error
-		mft, err = enumerateVideoDecoderMFT(isHEVC)
+		mft, err = enumerateVideoDecoderMFT(codec)
 		if err != nil {
 			return err
 		}
@@ -396,7 +386,7 @@ func (r *winRenderer) initMFT(isHEVC, want444 bool) error {
 		}
 	}
 
-	inType, err := makeMFVideoType(isHEVC)
+	inType, err := makeMFVideoType(codec, width, height)
 	if err != nil {
 		if evGen != nil {
 			evGen.release()
@@ -428,19 +418,64 @@ func (r *winRenderer) initMFT(isHEVC, want444 bool) error {
 
 	r.mft = mft
 	r.mftEventGen = evGen
-	r.mftIsHEVC = isHEVC
+	r.mftCodec = codec
+	r.presentedCount, r.fedWithoutPresent = 0, 0
 	r.mftIsAsync = isAsync
 	r.mftChroma444 = want444
 	r.asyncNeedInput = 0
-	log.Printf("[viewer/win] MFT ready (hevc=%v, chroma444=%v, async=%v, d3d11=%v, outFlags=0x%x)", isHEVC, want444, isAsync, d3dSet, r.mftOutInfo.DwFlags)
+	log.Printf("[viewer/win] MFT ready (codec=%s, chroma444=%v, async=%v, d3d11=%v, outFlags=0x%x)", codec, want444, isAsync, d3dSet, r.mftOutInfo.DwFlags)
 	return nil
 }
 
-func enumerateVideoDecoderMFT(isHEVC bool) (*comObj, error) {
-	subtype := mfVideoFormatH264
-	if isHEVC {
-		subtype = mfVideoFormatHEVC
+func mfVideoSubtype(codec string) guid {
+	switch codec {
+	case "AV1":
+		return mfVideoFormatAV1
+	case "H.265":
+		return mfVideoFormatHEVC
 	}
+	return mfVideoFormatH264
+}
+
+func NativeHDR10Supported() bool { return false }
+
+// The AV1 Video Extension is optional. Exercise activation, input type
+// and NV12 output selection before advertising it. Keep a stalled driver
+// from blocking viewer startup or changing the UI thread's COM apartment.
+func NativeAV1Supported() bool {
+	done := make(chan bool, 1)
+	go func() { done <- probeAV1MFT() }()
+	select {
+	case ok := <-done:
+		return ok
+	case <-time.After(500 * time.Millisecond):
+		return false
+	}
+}
+
+func probeAV1MFT() bool {
+	if unsafe.Sizeof(uintptr(0)) != 8 || procMFTEnum2.Find() != nil || procMFStartup.Find() != nil || procMFShutdown.Find() != nil {
+		return false
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hr, _, _ := procCoInitializeEx.Call(0, 0)
+	if checkHR("CoInitializeEx", hr) != nil {
+		return false
+	}
+	defer procCoUninitialize.Call()
+	hr, _, _ = procMFStartup.Call(0x00020070, 0)
+	if checkHR("MFStartup", hr) != nil {
+		return false
+	}
+	defer procMFShutdown.Call()
+	var probe winRenderer
+	defer probe.releaseMFT()
+	return probe.initMFT("AV1", false, 1920, 1080) == nil
+}
+
+func enumerateVideoDecoderMFT(codec string) (*comObj, error) {
+	subtype := mfVideoSubtype(codec)
 	in := mftRegisterTypeInfo{mfMediaTypeVideo, subtype}
 	out := mftRegisterTypeInfo{mfMediaTypeVideo, mfVideoFormatNV12}
 	// Prefer synchronous MFTs first; fall back to async/hardware MFTs (e.g. HEVC Video Extension).
@@ -485,23 +520,20 @@ func enumerateVideoDecoderMFT(isHEVC bool) (*comObj, error) {
 	if lastErr != nil {
 		return nil, lastErr
 	}
-	return nil, fmt.Errorf("no MediaFoundation decoder MFT found (hevc=%v)", isHEVC)
+	return nil, fmt.Errorf("no MediaFoundation decoder MFT found (codec=%s)", codec)
 }
 
-func makeMFVideoType(isHEVC bool) (*comObj, error) {
+func makeMFVideoType(codec string, width, height int) (*comObj, error) {
 	var mt *comObj
 	hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&mt)))
 	if err := checkHR("MFCreateMediaType", hr); err != nil {
 		return nil, err
 	}
-	subtype := mfVideoFormatH264
-	if isHEVC {
-		subtype = mfVideoFormatHEVC
-	}
+	subtype := mfVideoSubtype(codec)
 	mt.call(24, unsafe.Pointer(&mfMtMajorType), unsafe.Pointer(&mfMediaTypeVideo))
 	mt.call(24, unsafe.Pointer(&mfMtSubtype), unsafe.Pointer(&subtype))
-	mt.call(22, unsafe.Pointer(&mfMtFrameSize), uint64(1920)<<32|uint64(1080)) // Initial hint; decoder updates via STREAM_CHANGE
-	mt.call(21, unsafe.Pointer(&mfMtInterlaceMode), 2)                         // Progressive
+	mt.call(22, unsafe.Pointer(&mfMtFrameSize), uint64(width)<<32|uint64(height)) // Initial hint; decoder updates via STREAM_CHANGE
+	mt.call(21, unsafe.Pointer(&mfMtInterlaceMode), 2)                            // Progressive
 	return mt, nil
 }
 

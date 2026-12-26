@@ -271,3 +271,58 @@ func TestRTPReorderH265SingleAndFU(t *testing.T) {
 		t.Fatalf("unexpected H.265 frame: got %x want %x", frames[0], want)
 	}
 }
+
+func TestRTPAggregationAndFragmentOwnership(t *testing.T) {
+	for _, tt := range []struct {
+		hevc    bool
+		packets [][]byte
+		want    []byte
+	}{
+		{false, [][]byte{{24, 0, 2, 0x67, 1, 0, 2, 0x68, 1}, {0x7c, 0x85, 0xab}, {0x7c, 0x45, 0xcd}}, []byte{0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 1, 0, 0, 0, 1, 0x65, 0xab, 0xcd}},
+		{true, [][]byte{{96, 1, 0, 2, 64, 1, 0, 2, 66, 1}, {98, 1, 0x93, 0xab}, {98, 1, 0x53, 0xcd}}, []byte{0, 0, 0, 1, 64, 1, 0, 0, 0, 1, 66, 1, 0, 0, 0, 1, 38, 1, 0xab, 0xcd}},
+	} {
+		a := newRTPFrameAssembler(tt.hevc, 0)
+		for i, p := range tt.packets {
+			end := i == len(tt.packets)-1
+			frames, pli := a.Push(makeSingleNAL(uint16(i), 1, end, p...), time.Time{})
+			if pli || (len(frames) == 1) != end {
+				t.Fatalf("hevc=%t packet=%d pli=%t frames=%d", tt.hevc, i, pli, len(frames))
+			}
+			if end {
+				for _, data := range tt.packets {
+					clear(data)
+				}
+				if !bytes.Equal(frames[0], tt.want) {
+					t.Fatalf("hevc=%t got %x, want %x", tt.hevc, frames[0], tt.want)
+				}
+			}
+		}
+	}
+}
+
+func TestRTPMalformedFrameRecovery(t *testing.T) {
+	for _, tt := range []struct {
+		hevc    bool
+		packets [][]byte
+	}{
+		{false, [][]byte{{0x7c, 0x45, 1}}},
+		{false, [][]byte{{0x7c, 0x85, 1}, {0x7c, 0x85, 2}, {0x7c, 0x45, 3}}},
+		{false, [][]byte{{24, 0, 3, 0x67, 1}}},
+		{true, [][]byte{{98, 1, 0x93, 1}}},
+		{true, [][]byte{{98, 1, 0x93, 1}, {98, 1, 0x54, 2}}},
+		{true, [][]byte{{96, 1, 0, 2, 64, 1, 0}}},
+	} {
+		a := newRTPFrameAssembler(tt.hevc, 0)
+		for i, p := range tt.packets {
+			end := i == len(tt.packets)-1
+			frames, pli := a.Push(makeSingleNAL(uint16(i), 1, end, p...), time.Time{})
+			if len(frames) > 0 || pli != end || end && len(a.pkts) != 0 {
+				t.Fatalf("invalid packets=%x pli=%t frames=%d", tt.packets, pli, len(frames))
+			}
+		}
+		frames, pli := a.Push(makeSingleNAL(uint16(len(tt.packets)), 2, true, 0x26, 1), time.Time{})
+		if pli || len(frames) != 1 {
+			t.Fatalf("did not recover from %x", tt.packets)
+		}
+	}
+}

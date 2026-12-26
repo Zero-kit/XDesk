@@ -1,25 +1,37 @@
 package com.xdesk.mobile
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import androidx.core.net.toUri
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -34,41 +46,84 @@ import com.xdesk.mobile.data.HealthInfo
 import com.xdesk.mobile.data.MobileDeviceOwnershipConflict
 import com.xdesk.mobile.data.PrefsStore
 import com.xdesk.mobile.data.XDeskApi
+import com.xdesk.mobile.data.intentReference
+import com.xdesk.mobile.data.isLanServer
+import com.xdesk.mobile.data.matchingReference
+import com.xdesk.mobile.share.ScreenShareConsent
+import com.xdesk.mobile.share.ScreenShareRequest
 import com.xdesk.mobile.share.ScreenShareService
 import com.xdesk.mobile.stream.StreamActivity
+import com.xdesk.mobile.stream.hardwareVideoCodecs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.xdesk.mobile.ui.AccountScreen
 import com.xdesk.mobile.ui.AuditLogsScreen
 import com.xdesk.mobile.ui.DevicesScreen
 import com.xdesk.mobile.ui.LoginScreen
+import com.xdesk.mobile.ui.LocalNetworkAction
 import com.xdesk.mobile.ui.components.ZincBottomNavBar
+import com.xdesk.mobile.ui.theme.MotionTokens
 import com.xdesk.mobile.ui.theme.XDeskColors
 import com.xdesk.mobile.ui.theme.XDeskTheme
 
 class MainActivity : ComponentActivity() {
-    private var pendingShareSession: AuthSession? = null
-    private var pendingShareDeviceId: String = ""
-    private var pendingShareCodec: String = "auto"
-    private var pendingShareAudio: Boolean = false
+    private val shareConsent by viewModels<ScreenShareConsent>()
+    private var lanGranted by mutableStateOf(false)
+    private var lanNeedsSettings by mutableStateOf(false)
+
+    private val localNetworkLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            lanGranted = granted
+            lanNeedsSettings = !granted && Build.VERSION.SDK_INT >= 37 &&
+                !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        }
+
+    private fun checkLocalNetwork() {
+        lanGranted = Build.VERSION.SDK_INT < 37 ||
+            checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+        if (lanGranted) lanNeedsSettings = false
+    }
+
+    override fun onResume() {
+        super.onResume()
+        checkLocalNetwork()
+    }
+
+    private fun requestLocalNetwork() {
+        if (Build.VERSION.SDK_INT < 37 || lanGranted) return
+        if (lanNeedsSettings) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
+        } else {
+            localNetworkLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        }
+    }
 
     private val screenCaptureLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val sess = pendingShareSession
-            val devId = pendingShareDeviceId
-            if (result.resultCode == Activity.RESULT_OK && result.data != null && sess != null && devId.isNotBlank()) {
+            val request = shareConsent.pending ?: return@registerForActivityResult
+            shareConsent.pending = null
+            val data = result.data
+            if (PrefsStore(this).loadSession().matchingReference(request.sessionRef) == null) return@registerForActivityResult
+            if (result.resultCode == Activity.RESULT_OK && data != null) {
                 ScreenShareService.start(
                     context = this,
                     resultCode = result.resultCode,
-                    resultData = result.data!!,
-                    serverUrl = sess.serverUrl,
-                    token = sess.token,
-                    deviceId = devId,
+                    resultData = data,
+                    sessionRef = request.sessionRef,
+                    deviceId = request.deviceId,
                     deviceName = "Android (${Build.MODEL})",
-                    codec = pendingShareCodec,
-                    shareAudio = pendingShareAudio,
+                    codec = request.codec,
+                    shareAudio = request.shareAudio,
+                    quality = request.quality,
                 )
             } else if (result.resultCode != Activity.RESULT_OK) {
                 Toast.makeText(this, msgText(R.string.share_cancelled), Toast.LENGTH_SHORT).show()
             }
+        }
+
+    private val audioPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            launchScreenConsent(granted)
         }
 
     private fun requestScreenShare(
@@ -76,20 +131,39 @@ class MainActivity : ComponentActivity() {
         deviceId: String,
         codec: String,
         shareAudio: Boolean,
+        quality: String,
     ) {
-        if (deviceId.isBlank()) return
-        pendingShareSession = session
-        pendingShareDeviceId = deviceId
-        pendingShareCodec = codec
-        pendingShareAudio = shareAudio
+        if (deviceId.isBlank() || shareConsent.pending != null) return
+        val request = ScreenShareRequest(session.intentReference(), deviceId, codec, shareAudio, quality)
+        shareConsent.pending = request
+        val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (request.needsAudioPermission(Build.VERSION.SDK_INT, granted)) {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            launchScreenConsent(granted)
+        }
+    }
+
+    private fun launchScreenConsent(audioGranted: Boolean) {
+        val request = shareConsent.pending ?: return
+        if (PrefsStore(this).loadSession().matchingReference(request.sessionRef) == null) {
+            shareConsent.pending = null
+            return
+        }
+        val authorized = request.authorized(Build.VERSION.SDK_INT, audioGranted)
+        if (request.shareAudio && !authorized.shareAudio) {
+            Toast.makeText(this, msgText(R.string.share_audio_unavailable), Toast.LENGTH_LONG).show()
+        }
+        shareConsent.pending = authorized
         val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         screenCaptureLauncher.launch(mgr.createScreenCaptureIntent())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        checkLocalNetwork()
         val prefsStore = PrefsStore(this)
-        val api = XDeskApi()
+        val api = XDeskApi(prefsStore::getInsecureTlsServer)
         val app = application as XDeskApplication
         val accountSync = app.accountPreferences
 
@@ -97,17 +171,37 @@ class MainActivity : ComponentActivity() {
             val preferenceView by accountSync.view.collectAsState()
             val expiredSession by accountSync.expiredSession.collectAsState()
             var themeMode by remember { mutableStateOf(prefsStore.getThemeMode()) }
+            var shareQuality by remember { mutableStateOf(prefsStore.getShareQuality()) }
             var shareCodec by remember { mutableStateOf(prefsStore.getShareCodec()) }
             var shareAudio by remember { mutableStateOf(prefsStore.getShareAudio()) }
 
             XDeskTheme(themeMode = themeMode) {
+                val dark = XDeskColors.isDark
+                LaunchedEffect(dark) {
+                    // Android 15 makes system bars transparent. Keep their icons
+                    // legible even when app and system themes are different.
+                    val clear = android.graphics.Color.TRANSPARENT
+                    val style = if (dark) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, clear)
+                    enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                }
                 var session by remember { mutableStateOf<AuthSession?>(prefsStore.loadSession()) }
                 var activeTab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("devices") }
                 var health by remember { mutableStateOf<HealthInfo?>(null) }
-                var deviceUpdateTick by remember { mutableStateOf(0) }
+                var deviceUpdateTick by remember { mutableIntStateOf(0) }
                 val shareState by ScreenShareService.state.collectAsState()
 
-                val current = session
+                val lanAction = remember(lanGranted, lanNeedsSettings) {
+                    if (lanGranted) null else LocalNetworkAction(lanNeedsSettings, ::requestLocalNetwork)
+                }
+                // Keep a saved LAN session while permission is pending. Granting
+                // access resumes that session without sending credentials again.
+                val current = remember(session, lanGranted) {
+                    session?.takeUnless { !lanGranted && isLanServer(it.serverUrl) }
+                }
+                LaunchedEffect(current != null) {
+                    if (current != null) withContext(Dispatchers.Default) { hardwareVideoCodecs }
+                }
+                var pendingPrivacy by remember(current?.serverUrl, current?.token) { mutableStateOf(emptySet<String>()) }
                 var localDeviceId by remember(current?.serverUrl, current?.userId) {
                     mutableStateOf(current?.takeIf { it.userId.isNotBlank() }?.let { prefsStore.getOrCreateDeviceId(it) }.orEmpty())
                 }
@@ -170,16 +264,22 @@ class MainActivity : ComponentActivity() {
                                 registered = registration.isSuccess
                             }
                             if (registered) {
-                                api.watchDeviceStatus(current, deviceId, onAccountSync = { revision, devicesChanged ->
+                                val retry = api.watchDeviceStatus(current, deviceId, onAccountSync = { revision, devicesChanged ->
                                     runOnUiThread {
                                         if (accountSync.matches(current.token)) {
                                             accountSync.refresh(revision)
                                             if (devicesChanged) deviceUpdateTick++
                                         }
                                     }
-                                }) {
-                                    runOnUiThread { deviceUpdateTick++ }
+                                }) { privateDeviceId ->
+                                    runOnUiThread {
+                                        if (session?.token == current.token) {
+                                            if (privateDeviceId != null) pendingPrivacy = pendingPrivacy + privateDeviceId
+                                            deviceUpdateTick++
+                                        }
+                                    }
                                 }
+                                if (!retry) return@repeatOnLifecycle
                             }
                             delay(3_000)
                         }
@@ -209,13 +309,24 @@ class MainActivity : ComponentActivity() {
                     if (current == null) {
                         LoginScreen(
                             initialServerUrl = prefsStore.getServerUrl(),
+                            initialInsecureTlsUrl = prefsStore.getInsecureTlsServer(),
                             themeMode = themeMode,
                             onThemeModeChange = { next ->
                                 themeMode = next
                                 prefsStore.setThemeMode(next)
                             },
                             api = api,
-                            onServerUrlChange = { prefsStore.setServerUrl(it) },
+                            lanAction = lanAction,
+                            onServerUrlChange = { next, insecureTls ->
+                                val prevInsecure = prefsStore.getInsecureTlsServer()
+                                val nextInsecure = next.takeIf { insecureTls && it.startsWith("https://") }.orEmpty()
+                                if (session?.serverUrl != next || prevInsecure != nextInsecure) session = null
+                                prefsStore.setServerUrl(next, insecureTls)
+                                com.xdesk.core.mobilecore.Mobilecore.setInsecureServerTLS(
+                                    nextInsecure,
+                                    nextInsecure.isNotEmpty(),
+                                )
+                            },
                             onLoginSuccess = { s ->
                                 prefsStore.saveSession(s)
                                 accountSync.bind(s)
@@ -226,6 +337,8 @@ class MainActivity : ComponentActivity() {
                     } else {
                         val colors = XDeskColors
                         Scaffold(
+                            modifier = Modifier.imePadding(),
+                            contentWindowInsets = WindowInsets.safeDrawing,
                             containerColor = colors.bg,
                             bottomBar = {
                                 ZincBottomNavBar(
@@ -235,7 +348,8 @@ class MainActivity : ComponentActivity() {
                             },
                         ) { innerPadding ->
                             val handleLogout = {
-                                if (shareState.sharing) ScreenShareService.stop(this@MainActivity)
+                                shareConsent.pending = null
+                                ScreenShareService.stop(this@MainActivity)
                                 accountSync.bind(null)
                                 prefsStore.clearSession()
                                 session = null
@@ -251,11 +365,13 @@ class MainActivity : ComponentActivity() {
                                     Toast.makeText(this@MainActivity, preferenceView.error, Toast.LENGTH_LONG).show()
                                 }
                             }
+                            val offset = with(LocalDensity.current) { MotionTokens.offset.dp.roundToPx() }
                             AnimatedContent(
                                 targetState = activeTab,
                                 transitionSpec = {
-                                    (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 28 }) togetherWith
-                                        fadeOut(tween(120))
+                                    (fadeIn(tween(MotionTokens.panelMs, easing = MotionTokens.ease)) +
+                                        slideInVertically(tween(MotionTokens.panelMs, easing = MotionTokens.ease)) { offset }) togetherWith
+                                        fadeOut(tween(MotionTokens.controlMs, easing = MotionTokens.ease))
                                 },
                                 label = "tabTransition",
                             ) { tab ->
@@ -268,6 +384,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                     "account" -> AccountScreen(
                                         session = current,
+                                        lanAction = lanAction,
                                         api = api,
                                         health = health,
                                         themeMode = themeMode,
@@ -278,6 +395,11 @@ class MainActivity : ComponentActivity() {
                                         clipboardAvailable = preferenceView.fields.optString("desktop_clipboard_mode") != "off",
                                         onSavePrefs = prefsStore::saveStreamPrefs,
                                         shareState = shareState,
+                                        shareQuality = shareQuality,
+                                        onShareQualityChange = { next ->
+                                            shareQuality = next
+                                            prefsStore.setShareQuality(next)
+                                        },
                                         shareCodec = shareCodec,
                                         onShareCodecChange = { next ->
                                             shareCodec = next
@@ -289,7 +411,7 @@ class MainActivity : ComponentActivity() {
                                             prefsStore.setShareAudio(next)
                                         },
                                         onStartScreenShare = {
-                                            requestScreenShare(current, localDeviceId, shareCodec, shareAudio)
+                                            requestScreenShare(current, localDeviceId, shareCodec, shareAudio, shareQuality)
                                         },
                                         onStopScreenShare = { ScreenShareService.stop(this@MainActivity) },
                                         onLogout = handleLogout,
@@ -301,19 +423,22 @@ class MainActivity : ComponentActivity() {
                                         api = api,
                                         health = health,
                                         deviceUpdateTick = deviceUpdateTick,
+                                        pendingPrivacy = pendingPrivacy,
+                                        onDevicesLoaded = { tick ->
+                                            if (tick == deviceUpdateTick) pendingPrivacy = emptySet()
+                                        },
                                         devicePreferences = preferenceView.devices,
                                         onToggleFavorite = { id, next -> accountSync.patch(JSONObject().put("favorite", next), id) },
                                         shareState = shareState,
                                         onStartScreenShare = {
-                                            requestScreenShare(current, localDeviceId, shareCodec, shareAudio)
+                                            requestScreenShare(current, localDeviceId, shareCodec, shareAudio, shareQuality)
                                         },
                                         onStopScreenShare = { ScreenShareService.stop(this@MainActivity) },
                                         onConnect = { dev, viewOnly ->
                                             accountSync.patch(JSONObject().put("last_connected_at", System.currentTimeMillis()), dev.id)
                                             startActivity(
                                                 Intent(this@MainActivity, StreamActivity::class.java).apply {
-                                                    putExtra(StreamActivity.EXTRA_SERVER_URL, current.serverUrl)
-                                                    putExtra(StreamActivity.EXTRA_TOKEN, current.token)
+                                                    putExtra(StreamActivity.EXTRA_SESSION_REF, current.intentReference())
                                                     putExtra(StreamActivity.EXTRA_DEVICE_ID, dev.id)
                                                     putExtra(StreamActivity.EXTRA_DEVICE_NAME, dev.name)
                                                     putExtra(StreamActivity.EXTRA_DEVICE_OS, dev.os)

@@ -64,9 +64,9 @@ func (a *Agent) pushHotBitrate(ps *peerSession, kbps int) {
 	// switchDisplay on REMB fluctuations causes 0.5-1.5s freeze stutters on WebRTC LAN.
 	ps.applied.Bitrate = kbps
 	sendLatestBitrate(ps.bitrateCh, kbps)
-	applied := ps.applied
+	// Serialize the requested target with the subsequent encoder acknowledgement.
+	a.sendCaptureState(ps, ps.applied)
 	ps.capLock.Unlock()
-	a.sendCaptureState(ps, applied)
 }
 
 // The viewer may request a direct preset before ICE selects a relay.
@@ -94,9 +94,8 @@ func (a *Agent) selectedPairChanged(ps *peerSession, pair *webrtc.ICECandidatePa
 	if ps.bitrateCh != nil && ps.applied.FPS > 0 && supportsHotBitrate(ps.applied.Pipeline) {
 		ps.applied.Bitrate = target
 		sendLatestBitrate(ps.bitrateCh, target)
-		state := ps.applied
+		a.sendCaptureState(ps, ps.applied)
 		ps.capLock.Unlock()
-		a.sendCaptureState(ps, state)
 		return
 	}
 	running := ps.capDone != nil
@@ -106,6 +105,33 @@ func (a *Agent) selectedPairChanged(ps *peerSession, pair *webrtc.ICECandidatePa
 	}
 }
 
+func rtcOfferCodec(sdp, requested string) string {
+	requested = normalizeTargetCodec(requested)
+	av1, hevc := false, false
+	for _, line := range strings.Split(sdp, "\n") {
+		if !strings.HasPrefix(line, "a=rtpmap:") {
+			continue
+		}
+		_, fmt, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(fmt)) {
+		case "AV1/90000":
+			av1 = true
+		case "H265/90000":
+			hevc = true
+		}
+	}
+	if requested == codecAV1 && av1 {
+		return codecAV1
+	}
+	if hevc && requested != codecH264 && requested != codecAV1 {
+		return codecHEVC
+	}
+	return codecH264
+}
+
 func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	rootCtx := slot.ctx
 	var offer webrtc.SessionDescription
@@ -113,7 +139,12 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		a.retirePeer(slot)
 		return
 	}
-	offerHasH265 := strings.Contains(strings.ToUpper(offer.SDP), "H265/90000")
+	var prefs struct {
+		Codec     string `json:"codec"`
+		Chroma444 bool   `json:"chroma_444"`
+	}
+	_ = json.Unmarshal(env.Payload, &prefs)
+	codec := rtcOfferCodec(offer.SDP, prefs.Codec)
 
 	a.ice.ensureFresh(rootCtx, a.cfg.ServerURL, a.token)
 
@@ -170,7 +201,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 
-	videoTrack, err := newRTCWriter(sessCtx, false, offerHasH265)
+	videoTrack, err := newRTCWriter(sessCtx, false, codec)
 	if err != nil {
 		cancel()
 		_ = pc.Close()
@@ -183,7 +214,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 	var audioTrack SampleWriter
-	if audio, e := newRTCWriter(sessCtx, true, false); e == nil {
+	if audio, e := newRTCWriter(sessCtx, true, ""); e == nil {
 		if sender, e := pc.AddTrack(audio); e == nil {
 			audioTrack = audio
 			go func() {
@@ -203,6 +234,8 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		pc:                 pc,
 		cancel:             cancel,
 		videoTrack:         videoTrack,
+		targetCodec:        codec,
+		chroma444:          codec == codecH264 && prefs.Chroma444,
 		audioTrack:         audioTrack,
 		rootCtx:            sessCtx,
 		abr:                newHostABR(a.cfg.BitrateKbps),
@@ -325,6 +358,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 				a.sendCaptureState(ps, ps.applied)
 				ps.capLock.Unlock()
 				a.sendDisplayList(ps)
+				go a.sendCurrentPrivacy(ps)
 				go a.runSmartMouseLoop(sessCtx, ps)
 				go a.runClipboardSyncLoop(sessCtx, ps)
 			})
@@ -351,7 +385,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 		a.retirePeer(slot)
 		return
 	}
-	log.Printf("[rtc] answer created peer=%s offerHasH265=%v", env.From, offerHasH265)
+	log.Printf("[rtc] answer created peer=%s codec=%s", env.From, codec)
 
 	if sessCtx.Err() != nil {
 		return
@@ -380,7 +414,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	relayURL := stream.RelayURL(a.cfg.ServerURL, env.SessionID, "host")
 	hdr := http.Header{"Authorization": {"Bearer " + a.token}}
 
-	conn, _, err := websocket.DefaultDialer.DialContext(rootCtx, relayURL, hdr)
+	conn, _, err := stream.WSDialer().DialContext(rootCtx, relayURL, hdr)
 	if err != nil {
 		log.Printf("[ws-relay] host dial failed: %v", err)
 		return
@@ -388,14 +422,17 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 
 	sessCtx, cancel := context.WithCancel(rootCtx)
 	ctrlCh := make(chan []byte, 128)
-	var mediaCh chan relayFrame
+	var videoCh, audioCh chan relayFrame
+	var wsVideo *wsSampleWriter
 	var videoTrack, audioTrack SampleWriter
 	var abr *hostABR
 	if !headless {
-		mediaCh = make(chan relayFrame, 8)
+		videoCh = make(chan relayFrame, stream.RelayVideoQueueFrames)
+		audioCh = make(chan relayFrame, 4)
 		now := time.Now()
-		videoTrack = &wsSampleWriter{ctx: sessCtx, ch: mediaCh, frameType: 0x01, startTime: now}
-		audioTrack = &wsSampleWriter{ctx: sessCtx, ch: mediaCh, frameType: 0x02, startTime: now}
+		wsVideo = &wsSampleWriter{ctx: sessCtx, ch: videoCh, frameType: 0x01, startTime: now}
+		videoTrack = wsVideo
+		audioTrack = &wsSampleWriter{ctx: sessCtx, ch: audioCh, frameType: 0x02, startTime: now}
 		abr = newHostABR(a.cfg.BitrateKbps)
 	}
 	ps := &peerSession{
@@ -413,10 +450,10 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		toolMode:           mode,
 	}
 
-	if wsWriter, ok := ps.videoTrack.(*wsSampleWriter); ok {
-		wsWriter.refresh = ps.requestKeyframe
-		wsWriter.keys = &ps.keysGenerated
-		wsWriter.standby = &ps.standby
+	if wsVideo != nil {
+		wsVideo.refresh = ps.requestKeyframe
+		wsVideo.keys = &ps.keysGenerated
+		wsVideo.standby = &ps.standby
 	}
 	if !a.attachPeer(slot, ps) {
 		return
@@ -444,34 +481,36 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 
 		}
 		for {
-			// Prioritize control/cursor messages over media frames.
-			select {
-			case msg := <-ctrlCh:
-				if !writeBin(msg) {
-					a.retirePeer(slot)
-					return
-				}
-				continue
-			default:
-			}
+			// Control and audio must not wait behind a backlog of pictures.
+			var frame relayFrame
 			select {
 			case <-sessCtx.Done():
 				return
 			case msg := <-ctrlCh:
-				if !writeBin(msg) {
-					a.retirePeer(slot)
+				frame.data = msg
+			case frame = <-audioCh:
+			default:
+				select {
+				case <-sessCtx.Done():
 					return
+				case msg := <-ctrlCh:
+					frame.data = msg
+				case frame = <-audioCh:
+				case frame = <-videoCh:
+					if !wsVideo.takeVideo(frame, time.Now()) {
+						continue
+					}
 				}
-			case frame := <-mediaCh:
-				if ps.standby.Load() {
-					continue
-				}
-				if !writeBin(frame.data) {
-					a.retirePeer(slot)
-					return
-				}
-				frame.sent(ps)
 			}
+			if !frame.at.IsZero() && (ps.standby.Load() ||
+				frame.data[0] == 2 && (ps.audioMuted.Load() || time.Since(frame.at) > 80*time.Millisecond)) {
+				continue
+			}
+			if !writeBin(frame.data) {
+				a.retirePeer(slot)
+				return
+			}
+			frame.sent(ps)
 		}
 	}()
 
@@ -483,7 +522,6 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		})
 		a.sendCtrlJSON(ps, readyMsg)
 	} else {
-		a.sendCtrlJSON(ps, []byte(`{"type":"transport.capabilities"}`))
 		a.muteFor(slot)
 		a.startCapture(ps, true)
 		if ps.audioTrack != nil {
@@ -493,8 +531,9 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 		go a.runClipboardSyncLoop(sessCtx, ps)
 	}
 
+	read := stream.NewWSReader(conn)
 	for {
-		_, data, err := stream.ReadWS(conn)
+		_, data, err := read()
 		if err != nil {
 			a.retirePeer(slot)
 			return
@@ -521,6 +560,8 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		Opus      bool   `json:"opus_datagrams"`
 		Audio     bool   `json:"audio_enabled"`
 		Codec     string `json:"codec"`
+		HDR10     bool   `json:"hdr10"`
+		Chroma444 bool   `json:"chroma_444"`
 	}
 	_ = json.Unmarshal(env.Payload, &req)
 	if req.AuthToken == "" {
@@ -593,9 +634,9 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 	ps.probing.Store(env.Candidate)
 
 	ps.audioMuted.Store(!req.Audio)
-	if env.Candidate && req.Codec == codecH264 {
-		ps.targetCodec = codecH264
-	}
+	ps.targetCodec = normalizeTargetCodec(req.Codec)
+	ps.chroma444 = req.Chroma444 && ps.targetCodec == codecH264
+	ps.hdr10 = req.HDR10 && supportsHDR10(true, ps.targetCodec, ps.chroma444)
 	acceptCtx, acceptCancel := context.WithTimeout(sessCtx, 8*time.Second)
 	ready := make(chan struct{})
 	active := func() bool {

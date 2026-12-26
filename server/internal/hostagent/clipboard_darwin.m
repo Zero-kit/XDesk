@@ -29,15 +29,15 @@ char *xdesk_mac_clipboard_read_text(void) {
     }
 }
 
-void xdesk_mac_clipboard_write_text(const char *utf8) {
-    if (!utf8) return;
+int xdesk_mac_clipboard_write_text(const char *utf8) {
+    if (!utf8) return 0;
     @autoreleasepool {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
-        if (!pb) return;
+        if (!pb) return 0;
         NSString *str = [NSString stringWithUTF8String:utf8];
-        if (!str) return;
+        if (!str) return 0;
         [pb clearContents];
-        [pb setString:str forType:NSPasteboardTypeString];
+        return [pb setString:str forType:NSPasteboardTypeString] ? 1 : 0;
     }
 }
 

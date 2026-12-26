@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 
+from release_metadata import semver
+
 
 DEFAULT_REPO = json.loads((Path(__file__).resolve().parents[1] / "config/release.json").read_text(encoding="utf-8"))["githubRepo"]
 
@@ -26,12 +28,15 @@ def git(*args: str) -> str:
 
 
 def find_prev_tag(tag: str) -> str:
-    tags = [t for t in git("tag", "--list", "v*", "--sort=v:refname").splitlines() if t]
-    try:
-        idx = tags.index(tag)
-    except ValueError:
+    current = semver(tag)
+    if current is None:
         return ""
-    return tags[idx - 1] if idx > 0 else ""
+    # Git's version sort puts v1.2.3 before v1.2.3-dev.1. Stable notes
+    # compare against the last stable tag, previews against the last build.
+    tags = git("tag", "--list", "v*").splitlines()
+    earlier = [(version, name) for name in tags if (version := semver(name))
+               and version < current and (not current[3] or version[3])]
+    return max(earlier)[1] if earlier else ""
 
 
 def clean_release_subject(subject: str) -> str:

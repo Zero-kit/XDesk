@@ -1,11 +1,11 @@
 import { SettingsPanel, SettingsRoot, SettingsTabs } from "../components/SettingsTabs";
 import { PortForwardSettings } from "../components/host/PortForwardSettings";
 import { tr } from "../i18n/index.ts";
-import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
-import { ClipboardCopy, FolderOpen } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { ArrowDown, ArrowUp, ClipboardCopy, FolderOpen } from "lucide-react";
 import { MacLocalSignStatus, MacPermissions, MacPermissionsCard } from "../components/host/MacPermissionsCard";
 import { ConfirmDialog, Button, Card, Checkbox, Input, Select, SegmentedControl, SettingRow, Switch } from "../components/ui";
-import { getDesktopInfo, getServerBaseUrl, localPlatform, invokeTauri, invokeTauriStrict } from "../lib/platform";
+import { getDesktopInfo, getServerBaseUrl, localPlatform, invokeTauri, invokeTauriStrict, isTauriRuntime } from "../lib/platform";
 import { DEFAULT_HOST_CONFIG, LocalHostConfig } from "../lib/prefs";
 import { APP_VERSION } from "../lib/product";
 
@@ -18,7 +18,7 @@ const feedbackClass = {
 interface LocalHostPageProps {
   hostRunning: boolean | null;
   config: LocalHostConfig;
-  onChange: (next: LocalHostConfig) => void;
+  onChange: (next: LocalHostConfig) => Promise<boolean> | void;
   onForwardApplied: (next: LocalHostConfig) => void;
   draft: Partial<LocalHostConfig>;
   setDraft: Dispatch<SetStateAction<Partial<LocalHostConfig>>>;
@@ -67,6 +67,41 @@ async function changeDriver(action: DriverAction): Promise<DriverResult> {
   const status = await queryDriver();
   if (action === "install" && status.driver !== "ready") error = "driverFailed";
   return { ...status, error };
+}
+
+function AutoStartRow({ enabled, onChange }: { enabled: boolean; onChange: (next: boolean) => void }) {
+  const [failed, setFailed] = useState(false);
+  const [checking, setChecking] = useState(false);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    void invokeTauriStrict("sync_auto_start", { retry: false })
+      .then(() => { if (active) setFailed(false); })
+      .catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [enabled]);
+
+  const retry = async () => {
+    setChecking(true);
+    try {
+      await invokeTauriStrict("sync_auto_start", { retry: true });
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    } finally {
+      setChecking(false);
+    }
+  };
+  return <SettingRow
+    title={tr("startInBackgroundAtLogin")}
+    description={tr(failed ? "autoStartFailed" : "loginStartupHelp")}
+    control={<div className="flex items-center gap-2">
+      {failed && <Button size="xs" variant="secondary" disabled={checking}
+        onClick={() => void retry()}>{tr(checking ? "checking" : "retry")}</Button>}
+      <Switch checked={enabled} disabled={checking} onChange={onChange} label={tr("startInBackgroundAtLogin")} />
+    </div>}
+  />;
 }
 
 function WindowsDriverRow({ running }: { running: boolean }) {
@@ -125,6 +160,7 @@ function WindowsDriverRow({ running }: { running: boolean }) {
 
 export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning, draft, setDraft, svcBusy, setSvcBusy }: LocalHostPageProps) {
   const windowsHost = localPlatform() === "windows";
+  const [tab, setTab] = useState("sharing");
   const [linux, setLinux] = useState<LinuxOutputs | null>(null);
   const [perms, setPerms] = useState<MacPermissions | null>(null);
   const [signStatus, setSignStatus] = useState<MacLocalSignStatus | null>(null);
@@ -220,7 +256,10 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
       const next = await invokeTauriStrict<WinServiceStatus>("install_windows_service", { config });
       if (!next.running) throw new Error(tr("serviceNotReady"));
       setWinSvc(next);
-      onChange(config);
+      if (await onChange(config) === false) {
+        setSvcMsg({ text: tr("saveFailed"), tone: "error" });
+        return;
+      }
       setDraft(current => {
         const remaining = { ...current };
         for (const key of Object.keys(draft) as (keyof LocalHostConfig)[]) {
@@ -237,7 +276,7 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
   };
 
   return (
-    <SettingsRoot defaultValue="sharing" className="settings-page w-full">
+    <SettingsRoot value={tab} onValueChange={setTab} className="settings-page w-full">
       <SettingsTabs label={tr("hostSettings")} sections={[
         ["sharing", tr("sharingPermissions")], ["forwarding", tr("portForward")], ["launcher", tr("applicationLauncher")],
       ]} />
@@ -328,13 +367,20 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
               }
             />
           </fieldset>
-          <SettingRow
-            title={tr("startInBackgroundAtLogin")}
-            description={tr("loginStartupHelp")}
-            control={
-              <Switch checked={config.auto_start} onChange={(v) => update("auto_start", v)} label={tr("startInBackgroundAtLogin")} />
-            }
-          />
+          {perms?.supported && (
+            <SettingRow
+              title={tr("macGamepadMapping")}
+              description={signStatus?.virtual_gamepad === false && !config.mac_gamepad_mapping
+                ? tr("macGamepadMappingUnavailable")
+                : tr("macGamepadMappingHelp")}
+              control={<Switch
+                checked={config.mac_gamepad_mapping}
+                onChange={(value) => update("mac_gamepad_mapping", value)}
+                label={tr("macGamepadMapping")}
+              />}
+            />
+          )}
+          <AutoStartRow enabled={config.auto_start} onChange={v => update("auto_start", v)} />
           <SettingRow
             title={tr("lockOnDisconnect")}
             description={tr("lockOnDisconnectHelp")}
@@ -612,6 +658,10 @@ function LauncherSettings({
   const [feedback, setFeedback] = useState<{ text: string; tone: "info" | "success" | "error" }>();
   const [games, setGames] = useState<typeof items>([]);
   const [selected, setSelected] = useState<string[]>([]);
+  const [scanning, setScanning] = useState(false);
+  const existing = useMemo(() => new Set(items.filter(item => item.kind === "steam").map(item => item.target)), [items]);
+  const chosen = useMemo(() => new Set(selected.filter(id => !existing.has(id))), [existing, selected]);
+  const atLimit = items.length + chosen.size >= 32;
   const clear = () => {
     setEditing(null);
     setName("");
@@ -633,6 +683,9 @@ function LauncherSettings({
     }
   };
   const scan = async () => {
+    setScanning(true);
+    setGames([]);
+    setFeedback(undefined);
     try {
       const found = await invokeTauriStrict<typeof items>("steam_games");
       setSelected([]);
@@ -640,6 +693,8 @@ function LauncherSettings({
       setFeedback(found.length ? undefined : { text: tr("noInstalledGamesFound"), tone: "info" });
     } catch (e) {
       setFeedback({ text: String(e), tone: "error" });
+    } finally {
+      setScanning(false);
     }
   };
   const move = (i: number, by: number) => {
@@ -677,7 +732,7 @@ function LauncherSettings({
           </span>
           <div className="ml-auto flex shrink-0 gap-1">
             <Button size="xs" disabled={!i || editing !== null} aria-label={tr("moveUp")} data-tip={tr("moveUp")} onClick={() => move(i, -1)}>
-              ↑
+              <ArrowUp aria-hidden className="size-3.5" />
             </Button>
             <Button
               size="xs"
@@ -685,7 +740,7 @@ function LauncherSettings({
               aria-label={tr("moveDown")} data-tip={tr("moveDown")}
               onClick={() => move(i, 1)}
             >
-              ↓
+              <ArrowDown aria-hidden className="size-3.5" />
             </Button>
             <Button
               size="xs"
@@ -763,8 +818,8 @@ function LauncherSettings({
           {editing === null ? tr("add") : tr("save")}
         </Button>
         {editing !== null && <Button size="md" onClick={clear}>{tr("cancel")}</Button>}
-        <Button size="md" disabled={editing !== null} onClick={scan}>
-          {tr("scanSteam")}
+        <Button size="md" disabled={editing !== null || scanning || items.length >= 32} aria-busy={scanning} onClick={scan}>
+          {tr(scanning ? "working" : "scanSteam")}
         </Button>
       </div>
       {feedback && <p role={feedback.tone === "error" ? "alert" : "status"} className={`break-words text-[13px] ${feedbackClass[feedback.tone]}`}>{feedback.text}</p>}
@@ -774,8 +829,8 @@ function LauncherSettings({
             {games.map((g) => (
               <label key={g.target} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-[13px] hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle has-[:disabled]:cursor-default has-[:disabled]:opacity-50">
                 <Checkbox
-                  checked={selected.includes(g.target)}
-                  disabled={items.some((t) => t.kind === "steam" && t.target === g.target)}
+                  checked={chosen.has(g.target)}
+                  disabled={existing.has(g.target) || (atLimit && !chosen.has(g.target))}
                   onCheckedChange={(checked) =>
                     setSelected(checked ? [...selected, g.target] : selected.filter((id) => id !== g.target))
                   }
@@ -787,21 +842,18 @@ function LauncherSettings({
           <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="primary"
-              disabled={!selected.length || editing !== null || selected.length + items.length > 32}
+              disabled={!chosen.size || editing !== null || chosen.size + items.length > 32}
               onClick={() => {
                 onChange([
                   ...items,
                   ...games
-                    .filter(
-                      (g) =>
-                        selected.includes(g.target) && !items.some((t) => t.kind === "steam" && t.target === g.target),
-                    )
+                    .filter(g => chosen.has(g.target))
                     .map((g) => ({ ...g, name: g.name.slice(0, 40) })),
                 ]);
                 setGames([]);
               }}
             >
-              {tr("addSelectedGames", selected.length)}
+              {tr("addSelectedGames", chosen.size)}
             </Button>
             <Button variant="secondary" onClick={() => setGames([])}>{tr("close")}</Button>
           </div>

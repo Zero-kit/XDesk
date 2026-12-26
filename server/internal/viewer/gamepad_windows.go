@@ -80,24 +80,21 @@ func (s *Session) gamepadLoop() {
 	defer ticker.Stop()
 
 	var connected [4]bool
+	var route *Session
 	var last [4]xinputGamepad
-
-	defer func() {
-		for i := 0; i < 4; i++ {
-			if connected[i] {
-				SetNativeGamepadRumble(i, 0, 0)
-			}
-		}
-	}()
 
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
-			if !s.connected.Load() || s.hidden.Load() {
+			active := s.routed()
+			if s.gamepadBlurred.Load() || !active.connected.Load() || active.hidden.Load() || active.ViewOnly() {
+				route = nil
 				continue
 			}
+			resync := active != route
+			route = active
 			for i := 0; i < 4; i++ {
 				var st xinputState
 				ret, _, _ := syscall.SyscallN(xinputGetStateAddr, uintptr(i), uintptr(unsafe.Pointer(&st)))
@@ -105,11 +102,12 @@ func (s *Session) gamepadLoop() {
 					if connected[i] {
 						connected[i] = false
 						last[i] = xinputGamepad{}
+						active.detachGamepad(i)
 						s.SendGamepadState(i, 0, 0, 0, 0, 0, 0, 0)
 					}
 					continue
 				}
-				if !connected[i] || st.Gamepad != last[i] {
+				if resync || !connected[i] || st.Gamepad != last[i] {
 					connected[i] = true
 					last[i] = st.Gamepad
 					gp := st.Gamepad

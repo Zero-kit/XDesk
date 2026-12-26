@@ -21,6 +21,11 @@ func SleepSystem() error {
 	return exec.Command("systemctl", "suspend").Start()
 }
 
+func privacyDisplayState() (bool, bool) {
+	// A display-sleep request doesn't guarantee persistent blackout.
+	return IsPrivacyBlackoutActive(), false
+}
+
 func IsPrivacyBlackoutActive() bool {
 	privacyMu.Lock()
 	defer privacyMu.Unlock()
@@ -33,7 +38,6 @@ func SetPrivacyBlackout(on bool) {
 	if privacyActive == on {
 		return
 	}
-	privacyActive = on
 	if runtime.GOOS == "darwin" {
 		if on {
 			undo := privacyUndo{Kind: "mac-display"}
@@ -41,10 +45,14 @@ func SetPrivacyBlackout(on bool) {
 				privacyActive = false
 				return
 			}
-			_ = exec.Command("pmset", "displaysleepnow").Run()
+			privacyActive = exec.Command("pmset", "displaysleepnow").Run() == nil
+			if !privacyActive {
+				clearPrivacyUndo(undo)
+			}
 		} else {
 			undo := privacyUndo{Kind: "mac-display"}
 			if restorePrivacyDisplay(undo) == nil {
+				privacyActive = false
 				clearPrivacyUndo(undo)
 			}
 		}

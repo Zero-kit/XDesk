@@ -22,6 +22,9 @@ const (
 	// A per-frame credit cost prevents a peer from filling the queue with
 	// tiny frames while staying under the byte budget.
 	minimumCredit = 1024
+	// Coalesce only credit returns, never data. Less than 1/32 of the
+	// window can be withheld, so a drained receiver cannot stall its peer.
+	creditBatch = creditWindow / 32
 )
 
 type FrameChannel interface {
@@ -56,7 +59,7 @@ func ConnectMux(ctx context.Context, wire FrameChannel) (*Mux, error) {
 		if len(frame) < 5 || frame[0] != muxReady || binary.BigEndian.Uint32(frame[1:5]) != 0 || len(frame) > 5+maxMetadata {
 			err = ErrProtocol
 		} else {
-			err = decodeResult(frame[5:], ProtocolVersion)
+			err = decodeResult(frame[5:])
 		}
 	}
 	if err != nil {
@@ -78,7 +81,7 @@ func ServeMux(ctx context.Context, wire FrameChannel, host *Host) error {
 		stopSession := context.AfterFunc(session.ctx, func() { _ = mux.Close() })
 		defer stopSession()
 	}
-	if sendErr := mux.send(muxReady, 0, encodeResult(ProtocolVersion, err)); sendErr != nil {
+	if sendErr := mux.send(muxReady, 0, encodeResult(err)); sendErr != nil {
 		return sendErr
 	}
 	if err != nil {
@@ -126,7 +129,7 @@ func (m *Mux) read() error {
 			m.next = id
 			if len(m.streams) >= maxDeviceConnections {
 				m.mu.Unlock()
-				if err := m.send(muxResult, id, encodeResult(0, ErrLimit)); err != nil {
+				if err := m.send(muxResult, id, encodeResult(ErrLimit)); err != nil {
 					return err
 				}
 				continue
@@ -168,7 +171,7 @@ func (m *Mux) handleOpen(sub *muxStream, payload []byte) {
 	if target != nil {
 		defer target.Close()
 	}
-	if m.send(muxResult, sub.id, encodeResult(0, err)) != nil || err != nil {
+	if m.send(muxResult, sub.id, encodeResult(err)) != nil || err != nil {
 		return
 	}
 	socket := target.Conn().(*net.TCPConn)
@@ -239,8 +242,9 @@ type muxStream struct {
 	finReceived    bool
 	resultReceived bool
 	// Only the splice reader accesses the current packet.
-	packet     []byte
-	packetCost int
+	packet        []byte
+	packetCost    int
+	pendingCredit int
 }
 
 func (s *muxStream) remove() {
@@ -269,7 +273,7 @@ func (s *muxStream) receive(kind byte, payload []byte) bool {
 			return false
 		}
 		s.resultReceived = true
-		s.reply <- decodeResult(payload, 0)
+		s.reply <- decodeResult(payload)
 	case muxData:
 		cost := max(len(payload), minimumCredit)
 		if s.finReceived || len(payload) == 0 || cost > s.recvCredit {
@@ -335,11 +339,17 @@ func (s *muxStream) Read(b []byte) (int, error) {
 	n := copy(b, s.packet)
 	s.packet = s.packet[n:]
 	if len(s.packet) == 0 {
+		s.packet = nil
+		s.pendingCredit += s.packetCost
+		if s.pendingCredit < creditBatch {
+			return n, nil
+		}
 		var credit [4]byte
-		binary.BigEndian.PutUint32(credit[:], uint32(s.packetCost))
+		binary.BigEndian.PutUint32(credit[:], uint32(s.pendingCredit))
 		s.mu.Lock()
-		s.recvCredit += s.packetCost
+		s.recvCredit += s.pendingCredit
 		s.mu.Unlock()
+		s.pendingCredit = 0
 		if err := s.mux.send(muxCredit, s.id, credit[:]); err != nil {
 			return n, err
 		}

@@ -1,11 +1,36 @@
 package hostagent
 
-import "sync"
+import (
+	"encoding/json"
+	"image"
+	"time"
+)
+
+const (
+	cursorSampleInterval = 8 * time.Millisecond
+	cursorUnlockDelay    = 40 * time.Millisecond
+	cursorIdleDelay      = 1500 * time.Millisecond
+)
 
 type CursorLockState struct {
-	Locked bool `json:"locked"`
-	X      int  `json:"x"`
-	Y      int  `json:"y"`
+	Locked bool
+	X, Y   int
+}
+
+// cursor.state uses the same unsigned 16-bit axes as absolute mouse input.
+// Desktop pixels may be negative, scaled, or on a different monitor. Omit
+// both axes when the viewer cannot align to a point in its capture.
+func (state CursorLockState) packet(bounds image.Rectangle) []byte {
+	msg := map[string]any{"type": "cursor.state", "locked": state.Locked}
+	if image.Pt(state.X, state.Y).In(bounds) && bounds.Dx() > 1 && bounds.Dy() > 1 {
+		axis := func(pixel, size int) int {
+			return (pixel*65535 + (size-1)/2) / (size - 1)
+		}
+		msg["x"] = axis(state.X-bounds.Min.X, bounds.Dx())
+		msg["y"] = axis(state.Y-bounds.Min.Y, bounds.Dy())
+	}
+	raw, _ := json.Marshal(msg)
+	return raw
 }
 
 type CursorSample struct {
@@ -15,136 +40,106 @@ type CursorSample struct {
 	CenterWarpDetected bool
 	TransparentCursor  bool
 	RecentlyTyped      bool
-	MenuKeyFastUnlock  bool
 	PrivacyActive      bool
 	X                  int
 	Y                  int
 }
 
-// SmartMouseDetector implements asymmetric debounce (0ms lock, ~40ms unlock)
-// for seamless FPS 3D camera <-> UI menu switching.
+type cursorObservation struct {
+	CursorSample
+	bounds                       image.Rectangle // capture in the cursor's OS coordinate space
+	warpTarget                   image.Rectangle // foreground window or display
+	shape                        string
+	img                          CursorImage
+	cursorMissing, cursorLost    bool
+	hiddenMotion, unprovenHidden bool
+}
+
+// Each session has its own monotonic clock, capture area and warp history.
 type SmartMouseDetector struct {
-	unlockDebounceMs  int64
 	locked            bool
 	hasLastPos        bool
-	lastX             int
-	lastY             int
+	lastX, lastY      int
+	lastMotionAt      int64
 	unlockCandidateAt int64
 	hasUnlockCand     bool
+	warp              centerWarpTracker
+	bounds            image.Rectangle
 }
 
-func NewSmartMouseDetector(unlockDebounceMs int64) *SmartMouseDetector {
-	return &SmartMouseDetector{
-		unlockDebounceMs: unlockDebounceMs,
+func (d *SmartMouseDetector) observe(o cursorObservation, nowMs int64) (CursorLockState, bool) {
+	if o.bounds != d.bounds {
+		*d = SmartMouseDetector{locked: d.locked, bounds: o.bounds}
 	}
+	if !o.bounds.Empty() && !image.Pt(o.X, o.Y).In(o.bounds) {
+		// Another monitor's game must not capture this viewer's mouse.
+		d.warp = centerWarpTracker{}
+		return d.Evaluate(CursorSample{CursorShowing: true, X: o.X, Y: o.Y}, nowMs)
+	}
+	o.CenterWarpDetected = d.warp.observe(image.Pt(o.X, o.Y), o.warpTarget, nowMs)
+	o.TransparentCursor = o.img.Empty || o.hiddenMotion
+	if o.unprovenHidden {
+		o.CursorShowing = true
+		o.TransparentCursor = false
+	}
+	return d.Evaluate(o.CursorSample, nowMs)
 }
 
-// Evaluate processes a sample at timestamp nowMs and returns (nextState, changed).
+// Evaluate locks on the first positive sample. All exits, including menu
+// keys, require a continuous 40 ms of unlocked samples.
 func (d *SmartMouseDetector) Evaluate(s CursorSample, nowMs int64) (CursorLockState, bool) {
-	// While local privacy blackout is active, ignore bare hidden-cursor glitches
-	// unless an explicit 3D lock signal (tiny clip or center warp) is observed.
-	if s.PrivacyActive && !s.ClippedTinyRect && !s.CenterWarpDetected {
-		s.CursorShowing = true
-		s.TransparentCursor = false
+	moved := d.hasLastPos && (s.X != d.lastX || s.Y != d.lastY)
+	if !d.hasLastPos || moved {
+		d.lastMotionAt = nowMs
 	}
-
-	// Strong signals always lock immediately (even while typing or stationary).
-	// A hidden cursor clipped to a game window is also a definitive 3D lock signal.
-	strongLock := s.ClippedTinyRect || s.CenterWarpDetected || s.TransparentCursor || (!s.CursorShowing && s.ClippedWindow)
-	// Bare !CursorShowing can come from Windows hiding the pointer while typing
-	// (SPI_SETMOUSEVANISH) or from idle video players. Windows always unhides
-	// SPI_SETMOUSEVANISH on the first mouse move, so any movement while hidden
-	// is a real 3D camera lock even right after WASD/Tab/Esc key presses.
-	movedWhileHidden := d.hasLastPos && (s.X != d.lastX || s.Y != d.lastY)
-	hiddenLock := !s.CursorShowing && (d.locked || movedWhileHidden)
-	shouldLock := strongLock || hiddenLock
-	if shouldLock {
-		d.hasUnlockCand = false
-		if !d.locked {
-			d.locked = true
-			d.lastX = s.X
-			d.lastY = s.Y
-			d.hasLastPos = true
-			return CursorLockState{Locked: true, X: s.X, Y: s.Y}, true
+	// A stationary pointer hidden by a keystroke or an idle video player
+	// isn't evidence of camera control. Movement while hidden always is.
+	hidden := !s.CursorShowing && (d.locked || s.ClippedWindow || moved ||
+		(!s.RecentlyTyped && nowMs-d.lastMotionAt < cursorIdleDelay.Milliseconds()))
+	strong := s.ClippedTinyRect || s.CenterWarpDetected
+	lock := strong || (!s.PrivacyActive && (hidden || s.TransparentCursor))
+	if d.locked && !lock {
+		if !d.hasUnlockCand {
+			d.hasUnlockCand = true
+			d.unlockCandidateAt = nowMs
 		}
-		return CursorLockState{Locked: true, X: d.lastX, Y: d.lastY}, false
+		if nowMs-d.unlockCandidateAt < cursorUnlockDelay.Milliseconds() {
+			return CursorLockState{Locked: true, X: d.lastX, Y: d.lastY}, false
+		}
 	}
-
-	if !d.locked {
-		d.hasUnlockCand = false
-		d.lastX = s.X
-		d.lastY = s.Y
-		d.hasLastPos = true
-		return CursorLockState{Locked: false, X: s.X, Y: s.Y}, false
-	}
-
-	// Fast-path 0ms unlock when the user just pressed a menu key (Esc/Tab/Alt/M/I)
-	// and the cursor reappeared.
-	if s.MenuKeyFastUnlock {
-		d.locked = false
-		d.hasUnlockCand = false
-		d.lastX = s.X
-		d.lastY = s.Y
-		return CursorLockState{Locked: false, X: s.X, Y: s.Y}, true
-	}
-
-	if !d.hasUnlockCand {
-		d.hasUnlockCand = true
-		d.unlockCandidateAt = nowMs
-		return CursorLockState{Locked: true, X: d.lastX, Y: d.lastY}, false
-	}
-
-	if nowMs-d.unlockCandidateAt >= d.unlockDebounceMs {
-		d.locked = false
-		d.hasUnlockCand = false
-		d.lastX = s.X
-		d.lastY = s.Y
-		return CursorLockState{Locked: false, X: s.X, Y: s.Y}, true
-	}
-
-	return CursorLockState{Locked: true, X: d.lastX, Y: d.lastY}, false
+	changed := d.locked != lock
+	d.locked = lock
+	d.hasUnlockCand = false
+	d.hasLastPos = true
+	d.lastX, d.lastY = s.X, s.Y
+	return CursorLockState{Locked: lock, X: s.X, Y: s.Y}, changed
 }
 
-// centerWarpTracker detects repeated cursor warps back to a window or screen center
-// (common in 3D/FPS games across Windows, macOS, and Linux).
+// Two snaps to the same center distinguish a game warp from ordinary
+// movement. The history window is not a hold timer for the locked state.
 type centerWarpTracker struct {
-	mu       sync.Mutex
-	prevX    int
-	prevY    int
-	hasPrev  bool
-	hits     int
-	lastHit  int64
-	lastMove int64
+	target  image.Rectangle
+	prev    image.Point
+	hasHit  bool
+	lastHit int64
 }
 
-func (w *centerWarpTracker) observe(x, y, cx, cy int, nowMs int64) bool {
-	abs := func(v int) int {
-		if v < 0 {
-			return -v
-		}
-		return v
+func (w *centerWarpTracker) observe(p image.Point, target image.Rectangle, nowMs int64) bool {
+	if target != w.target || target.Dx() < 100 || target.Dy() < 100 {
+		*w = centerWarpTracker{target: target, prev: p}
+		return false
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.hasPrev {
-		prevDist := max(abs(w.prevX-cx), abs(w.prevY-cy))
-		currDist := max(abs(x-cx), abs(y-cy))
-		if prevDist >= 12 && currDist <= 4 {
-			if nowMs-w.lastHit > 600 {
-				w.hits = 1
-			} else {
-				w.hits++
-			}
-			w.lastHit = nowMs
-		} else if prevDist >= 12 && currDist >= 12 {
-			w.lastMove = nowMs
-			if w.lastHit > 0 && w.lastMove-w.lastHit > 250 {
-				w.hits = 0
-			}
-		}
+	center := target.Min.Add(target.Size().Div(2))
+	dist := func(pos image.Point) int {
+		d := pos.Sub(center)
+		return max(d.X, -d.X, d.Y, -d.Y)
 	}
-	w.prevX = x
-	w.prevY = y
-	w.hasPrev = true
-	return w.hits >= 2 && nowMs-w.lastHit <= 600
+	snapped := dist(w.prev) >= 12 && dist(p) <= 4
+	w.prev = p
+	if !snapped {
+		return false
+	}
+	warped := w.hasHit && nowMs-w.lastHit <= 600
+	w.hasHit, w.lastHit = true, nowMs
+	return warped
 }

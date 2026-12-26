@@ -5,6 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"image"
+	"runtime"
+	"slices"
 	"time"
 
 	"xdesk/server/internal/stream"
@@ -12,89 +15,141 @@ import (
 
 const maxHostCursorCache = 64
 
-func touchCursorLRU(order []string, hash string) ([]string, bool) {
-	for i, h := range order {
-		if h == hash {
-			order = append(append(order[:i], order[i+1:]...), hash)
-			return order, true
+type cursorSync struct {
+	shape, hash string
+	order       []string
+	lastAttempt time.Time
+}
+
+// Mirror the viewer LRU only after a packet enters the ordered control
+// channel. A full queue or a throttled PNG must not create phantom hits.
+func (c *cursorSync) send(ctx context.Context, ps *peerSession, sample cursorObservation, now time.Time) {
+	if shape := sample.shape; shape != "" && shape != c.shape {
+		payload, _ := json.Marshal(struct {
+			Type  string `json:"type"`
+			Shape string `json:"shape"`
+		}{"cursor.shape", shape})
+		if !ps.sendControl(ctx, payload, false, false) {
+			return
 		}
+		c.shape = shape
 	}
-	if len(order) >= maxHostCursorCache {
-		order = order[1:]
+	img := sample.img
+	if img.Empty || img.Hash == "" || img.Hash == c.hash {
+		return
 	}
-	return append(order, hash), false
+	index := slices.Index(c.order, img.Hash)
+	msg := struct {
+		Type   string `json:"type"`
+		Hash   string `json:"hash"`
+		Cached bool   `json:"cached,omitempty"`
+		HotX   int    `json:"hot_x"`
+		HotY   int    `json:"hot_y"`
+		PNG    string `json:"png,omitempty"`
+		W      int    `json:"w,omitempty"`
+		H      int    `json:"h,omitempty"`
+	}{Type: "cursor.image", Hash: img.Hash, HotX: img.HotX, HotY: img.HotY, Cached: index >= 0}
+	if !msg.Cached {
+		if img.PNG == "" || now.Sub(c.lastAttempt) < 60*time.Millisecond {
+			return
+		}
+		c.lastAttempt = now
+		msg.PNG, msg.W, msg.H = img.PNG, img.W, img.H
+	}
+	payload, _ := json.Marshal(msg)
+	if !ps.sendControl(ctx, payload, false, false) {
+		return
+	}
+	if index < 0 && len(c.order) >= maxHostCursorCache {
+		index = 0
+	}
+	if index >= 0 {
+		c.order = slices.Delete(c.order, index, index+1)
+	}
+	c.order = append(c.order, img.Hash)
+	c.hash = img.Hash
 }
 
 func (a *Agent) runSmartMouseLoop(ctx context.Context, ps *peerSession) {
-	detector := NewSmartMouseDetector(24)
-	ticker := time.NewTicker(8 * time.Millisecond)
+	var detector SmartMouseDetector
+	var sampler cursorSampler
+	defer sampler.close()
+	start := time.Now()
+	ticker := time.NewTicker(cursorSampleInterval)
 	defer ticker.Stop()
-	lastShape := ""
-	lastImgHash := ""
-	var sentHashes []string
-	var lastImgSent time.Time
+	synced := false
+	var cursor cursorSync
+	var pos overlayPositionSync
+	var retryAck time.Time
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-ticker.C:
-			nowMs := now.UnixMilli()
-			sample := SampleCursor()
-			lastKey := ps.lastKeyMs.Load()
-			sample.RecentlyTyped = lastKey > 0 && nowMs-lastKey < 1500
-			lastMenu := ps.lastMenuKeyMs.Load()
-			sample.MenuKeyFastUnlock = lastMenu > 0 && nowMs-lastMenu < 300
-			sample.PrivacyActive = IsPrivacyBlackoutActive()
-			next, changed := detector.Evaluate(sample, nowMs)
-			if changed {
-				payload, _ := json.Marshal(map[string]any{
-					"type":   "cursor.state",
-					"locked": next.Locked,
-					"x":      next.X,
-					"y":      next.Y,
-				})
-				a.sendCtrlJSON(ps, payload)
+		case <-ticker.C:
+			if ps.probing.Load() || ps.standby.Load() {
+				synced = false
+				cursor = cursorSync{}
+				pos = overlayPositionSync{}
+				continue
 			}
-			shape := CurrentCursorShape()
-			if shape != "" && shape != lastShape {
-				lastShape = shape
-				payload, _ := json.Marshal(map[string]any{
-					"type":  "cursor.shape",
-					"shape": shape,
-				})
-				a.sendCtrlJSON(ps, payload)
+			now := time.Now()
+			ps.capLock.Lock()
+			if ps.cursorAckPending.Load() && ps.applied.Pipeline != "" && !now.Before(retryAck) {
+				retryAck = now.Add(80 * time.Millisecond)
+				a.sendCaptureState(ps, ps.applied)
 			}
-			if img, ok := CaptureCursorImage(); ok && !img.Empty && img.Hash != "" && img.Hash != lastImgHash {
-				var hit bool
-				sentHashes, hit = touchCursorLRU(sentHashes, img.Hash)
-				if hit {
-					lastImgHash = img.Hash
-					payload, _ := json.Marshal(map[string]any{
-						"type":   "cursor.image",
-						"hash":   img.Hash,
-						"cached": true,
-						"hot_x":  img.HotX,
-						"hot_y":  img.HotY,
-					})
-					a.sendCtrlJSON(ps, payload)
-				} else if time.Since(lastImgSent) >= 60*time.Millisecond {
-					lastImgHash = img.Hash
-					lastImgSent = time.Now()
-					payload, _ := json.Marshal(map[string]any{
-						"type":  "cursor.image",
-						"png":   img.PNG,
-						"hot_x": img.HotX,
-						"hot_y": img.HotY,
-						"w":     img.W,
-						"h":     img.H,
-						"hash":  img.Hash,
-					})
-					a.sendCtrlJSON(ps, payload)
-				} else {
-					// Rate-limited miss: remove from sentHashes so the next tick sends the full PNG.
-					sentHashes = sentHashes[:len(sentHashes)-1]
+			id, pipeline := ps.activeDisplayID, ps.applied.Pipeline
+			p := ps.portal.Load()
+			overlayRevision := ps.cursorOverlayRev
+			overlay := ps.applied.CursorOverlay && !ps.cursorAckPending.Load() && p != nil && p.cursor != nil
+			ps.capLock.Unlock()
+			if !overlay {
+				pos = overlayPositionSync{}
+			} else if pos.source != p || pos.revision != overlayRevision {
+				pos = overlayPositionSync{source: p, revision: overlayRevision}
+				cursor.hash = ""
+			}
+			var sample cursorObservation
+			ok := true
+			if p != nil {
+				// Wayland input and coordinates belong to the selected source.
+				// Revocation or an unavailable grant must release any auto-lock.
+				sample.CursorShowing = true
+				if p.cursor != nil && !p.cursorFailed.Load() && pipeline != "" {
+					sample = p.cursor()
+					if sample.cursorLost {
+						a.cursorObserverLost(ps, p)
+						overlay = false
+					}
+					if p != ps.portal.Load() {
+						continue
+					}
 				}
+			} else {
+				sample, ok = sampler.read(id, pipeline)
+			}
+			if !ok {
+				detector.hasUnlockCand = false
+				continue
+			}
+			lastKey := ps.lastKeyMs.Load()
+			sample.RecentlyTyped = lastKey > 0 && now.UnixMilli()-lastKey < cursorIdleDelay.Milliseconds()
+			sample.PrivacyActive = IsPrivacyBlackoutActive()
+			next, changed := detector.observe(sample, now.Sub(start).Milliseconds())
+			if changed || !synced {
+				bounds := sample.bounds
+				if !changed {
+					// Synchronizing a new route must not warp a free pointer.
+					bounds = image.Rectangle{}
+				}
+				synced = ps.sendControl(ctx, next.packet(bounds), false, true)
+			}
+			if !next.Locked && image.Pt(sample.X, sample.Y).In(sample.bounds) {
+				cursor.send(ctx, ps, sample, now)
+			}
+			if overlay && ps.portal.Load() == p {
+				pos.send(ctx, ps, sample, next.Locked, now)
 			}
 		}
 	}
@@ -105,90 +160,77 @@ func sha256Hex(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (a *Agent) runClipboardSyncLoop(ctx context.Context, ps *peerSession) {
-	// Seed initial clipboard hash so connecting does not immediately push stale content.
-	if initText := ReadClipboardText(); initText != "" {
-		ps.clipMu.Lock()
-		ps.lastClipHash = sha256Hex(initText)
-		ps.clipMu.Unlock()
+// Signed subtraction handles sequence wraparound. Caller holds gamepadMu.
+func (ps *peerSession) acceptGamepad(idx int, seq uint32) bool {
+	last := ps.gamepadSeq[idx]
+	if seq == 0 || (last != 0 && int32(seq-last) <= 0) {
+		return false
 	}
-	if initImg, ok := ReadClipboardImagePNG(); ok && len(initImg) > 0 {
-		ps.clipMu.Lock()
-		ps.lastClipImgHash = sha256Hex(string(initImg))
-		ps.clipMu.Unlock()
+	ps.gamepadSeq[idx] = seq
+	return true
+}
+
+func (ps *peerSession) handleInputPacket(raw []byte) {
+	if ps.headless || ps.rootCtx == nil || ps.rootCtx.Err() != nil || ps.standby.Load() || ps.probing.Load() {
+		return
 	}
-
-	ticker := time.NewTicker(400 * time.Millisecond)
-	defer ticker.Stop()
-	tickCount := 0
-
-	for {
-		select {
-		case <-ctx.Done():
+	if pad, seq, ok := stream.DecodeBinaryGamepad(raw); ok {
+		ps.gamepadMu.Lock()
+		defer ps.gamepadMu.Unlock()
+		if p := ps.portal.Load(); p != nil && !p.desktopGranted {
 			return
-		case <-ticker.C:
-			tickCount++
-			text := ReadClipboardText()
-			if text != "" {
-				hash := sha256Hex(text)
-				ps.clipMu.Lock()
-				same := hash == ps.lastClipHash
-				if !same {
-					ps.lastClipHash = hash
-				}
-				ps.clipMu.Unlock()
-				if !same {
-					payload, _ := json.Marshal(map[string]any{
-						"type": "clipboard.text",
-						"text": text,
-						"hash": hash,
-					})
-					a.sendCtrlJSON(ps, payload)
+		}
+		if ps.standby.Load() || ps.rootCtx.Err() != nil || !ps.acceptGamepad(pad.Index, seq) {
+			return
+		}
+		if pad == (stream.GamepadState{Index: pad.Index}) {
+			ps.activeGamepads.And(^(uint32(1) << pad.Index))
+		} else {
+			ps.activeGamepads.Or(1 << pad.Index)
+		}
+		ps.routeGamepad(pad)
+		return
+	}
+	if m, ok := stream.DecodeBinaryInput(raw); ok {
+		ps.pointerMu.Lock()
+		defer ps.pointerMu.Unlock()
+		if ps.standby.Load() || ps.rootCtx.Err() != nil || ps.portal.Load() == blockedPortalInput {
+			return
+		}
+		switch m.Kind {
+		case stream.InputBinMouseRel:
+			if m.DX != 0 || m.DY != 0 {
+				if p := ps.portal.Load(); p != nil {
+					p.send('R', float64(m.DX), float64(m.DY))
+				} else {
+					InjectMouseRelative(m.DX, m.DY)
 				}
 			}
-			// Check image clipboard every ~1.2s to keep polling overhead low.
-			if tickCount%3 == 0 {
-				if pngBytes, ok := ReadClipboardImagePNG(); ok && len(pngBytes) > 0 {
-					sum := sha256.Sum256(pngBytes)
-					hash := hex.EncodeToString(sum[:])
-					ps.clipMu.Lock()
-					same := hash == ps.lastClipImgHash
-					if !same {
-						ps.lastClipImgHash = hash
-					}
-					ps.clipMu.Unlock()
-					if !same {
-						sendClipboardImage(func(p []byte) { a.sendCtrlJSON(ps, p) }, pngBytes, hash)
-					}
+		case stream.InputBinMouseAbs:
+			ps.pointer.move(m.PointerSeq, m.X, m.Y, ps.mouseAbsolute)
+		case stream.InputBinMouseWheel:
+			if runtime.GOOS == "linux" {
+				m.DX = discreteWheel(&ps.wheelX, m.DX)
+				m.DY = discreteWheel(&ps.wheelY, m.DY)
+				if m.DX == 0 && m.DY == 0 {
+					return
 				}
+			}
+			if p := ps.portal.Load(); p != nil {
+				p.send('W', float64(m.DX), float64(m.DY))
+			} else {
+				InjectMouseWheelXY(m.DX, m.DY)
 			}
 		}
 	}
 }
 
-func (ps *peerSession) handleInputPacket(raw []byte) {
-	if ps.rootCtx.Err() != nil || ps.standby.Load() || ps.probing.Load() {
-		return
-	}
-	if idx, btn, lt, rt, lx, ly, rx, ry, ok := stream.DecodeBinaryGamepad(raw); ok {
-		if idx >= 0 && idx < 4 {
-			ps.activeGamepads.Or(1 << uint(idx))
-		}
-		InjectGamepadState(idx, btn, lt, rt, lx, ly, rx, ry)
-		return
-	}
-	if kind, a, b, nx, ny, ok := stream.DecodeBinaryInput(raw); ok {
-		switch kind {
-		case stream.InputBinMouseRel:
-			if a != 0 || b != 0 {
-				InjectMouseRelative(a, b)
-			}
-		case stream.InputBinMouseAbs:
-			ps.mouseAbsolute(nx, ny)
-		case stream.InputBinMouseWheel:
-			InjectMouseWheelXY(a, b)
-		}
-	}
+// X11 button events and the portal discrete axis use whole notches.
+// Keep fractions per peer under pointerMu and cap a single injection burst.
+func discreteWheel(remainder *int, delta int) int {
+	sum := *remainder + delta
+	*remainder = sum % 120
+	return max(-12, min(12, sum/120)) * 120
 }
 
 const maxInjectTextRunes = 4096
@@ -225,32 +267,28 @@ func sanitizeTypeText(text string) string {
 	return string(out)
 }
 
-func handleShortcutCombo(combo string) {
+func (ps *peerSession) handleShortcutCombo(combo string) {
+	input := ps.portal.Load()
+	key := func(vk uint16, down bool) { heldControl{vk: vk, portal: input}.inject(down) }
 	tap := func(vk uint16) {
-		InjectKey(vk, true)
-		InjectKey(vk, false)
+		key(vk, true)
+		key(vk, false)
 	}
 	combo2 := func(m, k uint16) {
-		InjectKey(m, true)
-		InjectKey(k, true)
-		InjectKey(k, false)
-		InjectKey(m, false)
+		key(m, true)
+		key(k, true)
+		key(k, false)
+		key(m, false)
 	}
 	combo3 := func(m1, m2, k uint16) {
-		InjectKey(m1, true)
-		InjectKey(m2, true)
-		InjectKey(k, true)
-		InjectKey(k, false)
-		InjectKey(m2, false)
-		InjectKey(m1, false)
+		key(m1, true)
+		key(m2, true)
+		key(k, true)
+		key(k, false)
+		key(m2, false)
+		key(m1, false)
 	}
 	switch combo {
-	case "Ctrl+Alt+Del":
-		if hostagentSendCAD := SendCtrlAltDel(); hostagentSendCAD {
-			return
-		}
-		// Fall back to Ctrl + Shift + Esc (Task Manager) on user-mode Windows hosts.
-		combo3(0x11, 0x10, 0x1B)
 	case "Ctrl+Shift+Esc":
 		combo3(0x11, 0x10, 0x1B)
 	case "Win", "Super":

@@ -8,44 +8,127 @@ import (
 	"github.com/pion/opus"
 	"github.com/pion/webrtc/v4/pkg/media"
 	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/stream"
 )
 
-// PushCodecConfig caches Annex-B SPS/PPS/VPS parameter sets for newly joined viewers.
+// Android encoders can emit an av1C decoder record instead of raw config
+// OBUs. Strip the container header and make the final OBU self-delimiting
+// before concatenating it with a frame. Sized access units need no copy.
+func normalizeShareAV1(data []byte, config bool) []byte {
+	if len(data) > stream.MaxVideoFrameSize {
+		return nil
+	}
+	if config && len(data) >= 4 && data[0] == 0x81 {
+		data = data[4:]
+	}
+	for unit := data; len(unit) != 0; {
+		header, body, rest, ok := stream.NextAV1OBU(unit)
+		if !ok {
+			return nil
+		}
+		if header[0]&2 == 0 {
+			prefix := len(data) - len(unit)
+			out := make([]byte, 0, len(data)+binary.MaxVarintLen32)
+			out = append(out, data[:prefix+len(header)]...)
+			out[prefix] |= 2
+			out = binary.AppendUvarint(out, uint64(len(body)))
+			return append(out, body...)
+		}
+		unit = rest
+	}
+	return data
+}
+
+// PushCodecConfig caches decoder parameter sets for newly joined viewers.
 func (h *ScreenHost) PushCodecConfig(codec string, cfg []byte) {
-	if len(cfg) == 0 {
+	norm := normalizeShareCodec(codec)
+	if norm == "av1" {
+		cfg = normalizeShareAV1(cfg, true)
+	} else if len(cfg) == 0 {
 		return
 	}
 	cp := make([]byte, len(cfg))
 	copy(cp, cfg)
 	h.viewersMu.Lock()
-	h.activeCode = normalizeShareCodec(codec)
+	h.activeCode = norm
 	h.codecCfg = cp
 	h.viewersMu.Unlock()
 }
 
-// PushEncodedFrame broadcasts an encoded Annex-B H.264 / H.265 / AV1 frame to all active viewers.
+// NeedsVideoFrame skips copying MediaCodec buffers across JNI when all
+// viewers are paused or waiting for a keyframe. Always retain codec config.
+func (h *ScreenHost) NeedsVideoFrame(isKey bool) bool {
+	h.viewersMu.RLock()
+	defer h.viewersMu.RUnlock()
+	for _, v := range h.viewers {
+		if v.paused.Load() == 0 && (isKey || !v.needKey.Load()) {
+			return true
+		}
+	}
+	return false
+}
+
+// AudioCaptureStopped marks a failed AudioRecord for the lifetime of this
+// share. New viewers must not negotiate a track that can never deliver audio.
+func (h *ScreenHost) AudioCaptureStopped() { h.audioFailed.Store(true) }
+
+func (h *ScreenHost) audioAvailable() bool { return h.cfg.AudioEnabled && !h.audioFailed.Load() }
+
+// NeedsAudioFrame lets the Android reader drain its reusable capture buffer
+// without creating a JNI copy, a Go queue entry or an Opus packet.
+func (h *ScreenHost) NeedsAudioFrame() bool {
+	if !h.audioAvailable() {
+		return false
+	}
+	h.viewersMu.RLock()
+	defer h.viewersMu.RUnlock()
+	for _, v := range h.viewers {
+		if v.wantsAudio() {
+			return true
+		}
+	}
+	return false
+}
+
+// PushEncodedFrame broadcasts Annex B H.264/H.265 or low-overhead AV1.
 func (h *ScreenHost) PushEncodedFrame(codec string, annexB []byte, isKey bool) {
-	if len(annexB) == 0 {
+	norm := normalizeShareCodec(codec)
+	if norm == "av1" {
+		annexB = normalizeShareAV1(annexB, false)
+	}
+	if len(annexB) == 0 || len(annexB) > stream.MaxVideoFrameSize {
 		return
 	}
-	norm := normalizeShareCodec(codec)
 	h.viewersMu.RLock()
 	if len(h.viewers) == 0 {
 		h.viewersMu.RUnlock()
 		return
 	}
 	payload := annexB
-	if isKey && len(h.codecCfg) > 0 {
-		buf := make([]byte, len(h.codecCfg)+len(annexB))
-		copy(buf, h.codecCfg)
-		copy(buf[len(h.codecCfg):], annexB)
-		payload = buf
+	if isKey && len(h.codecCfg) > 0 && h.activeCode == norm && (norm != "av1" || !stream.AV1DecoderReady(payload)) {
+		// A temporal delimiter, if present, must stay first.
+		prefix := 0
+		if norm == "av1" && annexB[0]>>3 == 2 {
+			_, _, rest, _ := stream.NextAV1OBU(annexB)
+			prefix = len(annexB) - len(rest)
+		}
+		payload = make([]byte, 0, len(h.codecCfg)+len(annexB))
+		payload = append(payload, annexB[:prefix]...)
+		payload = append(payload, h.codecCfg...)
+		payload = append(payload, annexB[prefix:]...)
 	}
-	list := make([]*shareViewer, 0, len(h.viewers))
+	var local [4]*shareViewer
+	list := local[:0]
 	for _, v := range h.viewers {
-		list = append(list, v)
+		if v.paused.Load() == 0 {
+			list = append(list, v)
+		}
 	}
 	h.viewersMu.RUnlock()
+
+	if norm == "av1" {
+		isKey = stream.AV1DecoderReady(payload)
+	}
 
 	dur := time.Second / time.Duration(max(1, h.cfg.FPS))
 	var flag byte
@@ -62,7 +145,7 @@ func (h *ScreenHost) PushEncodedFrame(codec string, annexB []byte, isKey bool) {
 	}
 
 	for _, v := range list {
-		if v.needKey.Load() && !isKey {
+		if v.paused.Load() != 0 || (v.needKey.Load() && !isKey) {
 			continue
 		}
 		if isKey {
@@ -82,15 +165,17 @@ func (h *ScreenHost) PushEncodedFrame(codec string, annexB []byte, isKey bool) {
 			select {
 			case v.relayVideo <- pkt:
 			default:
+				// A dropped delta breaks subsequent frames. Clear the backlog
+				// and resume this viewer only on a decodable keyframe.
+				discardShareQueue(v.relayVideo)
 				if isKey {
-					select {
-					case <-v.relayVideo:
-					default:
-					}
 					select {
 					case v.relayVideo <- pkt:
 					default:
 					}
+				} else {
+					v.needKey.Store(true)
+					h.requestKeyframe()
 				}
 			}
 		}
@@ -136,16 +221,15 @@ func (h *ScreenHost) runAudio(ctx context.Context) {
 
 func (h *ScreenHost) broadcastAudio(pcm16LE []byte) {
 	h.viewersMu.RLock()
-	hasViewers := len(h.viewers) > 0
-	var list []*shareViewer
-	if hasViewers {
-		list = make([]*shareViewer, 0, len(h.viewers))
-		for _, v := range h.viewers {
+	var local [4]*shareViewer
+	list := local[:0]
+	for _, v := range h.viewers {
+		if v.wantsAudio() {
 			list = append(list, v)
 		}
 	}
 	h.viewersMu.RUnlock()
-	if !hasViewers {
+	if len(list) == 0 {
 		h.opusUsed = 0
 		return
 	}
@@ -172,23 +256,30 @@ func (h *ScreenHost) broadcastAudio(pcm16LE []byte) {
 			continue
 		}
 		h.opusUsed = 0
-		pkt := make([]byte, 1275)
-		size, err := h.opusEnc.Encode(h.opusPCM[:], pkt)
+		// The relay needs one leading tag byte. All writers consume these
+		// bytes read-only, so they can share one packet across transports.
+		pkt := make([]byte, 1+1275)
+		pkt[0] = 0x02
+		size, err := h.opusEnc.Encode(h.opusPCM[:], pkt[1:])
 		if err != nil || size <= 0 {
 			continue
 		}
-		opusData := pkt[:size]
+		pkt = pkt[:size+1]
 		for _, v := range list {
+			if !v.wantsAudio() {
+				continue
+			}
 			if v.directAudio != nil {
-				queueShareAudio(v.directAudio, opusData)
+				queueShareAudio(v.directAudio, pkt[1:])
 			} else if v.relayAudio != nil {
-				buf := make([]byte, 1+len(opusData))
-				buf[0] = 0x02
-				copy(buf[1:], opusData)
-				queueShareAudio(v.relayAudio, buf)
+				queueShareAudio(v.relayAudio, pkt)
 			}
 		}
 	}
+}
+
+func (v *shareViewer) wantsAudio() bool {
+	return v.paused.Load() == 0 && !v.muted.Load() && (v.directAudio != nil || v.relayAudio != nil)
 }
 
 func (v *shareViewer) writeWebRTCAudio(packet []byte) error {
@@ -201,7 +292,9 @@ func (v *shareViewer) sendDirectAudio(ctx context.Context, write func([]byte) er
 		case <-ctx.Done():
 			return
 		case packet := <-v.directAudio:
-			_ = write(packet)
+			if v.wantsAudio() {
+				_ = write(packet)
+			}
 		}
 	}
 }

@@ -10,14 +10,15 @@ import (
 // Callbacks capture the attempt that installed them. A timer or a dial from
 // an old signaling socket must never take ownership of its replacement.
 type attempt struct {
-	watch     videoWatch
-	recovery  recoveryStats
-	id, token string
-	decided   atomic.Bool
-	rtcOnce   sync.Once
-	offerMu   sync.Mutex
-	offerSent bool
-	localICE  []signalingMsg
+	watch      videoWatch
+	recovery   recoveryStats
+	id, token  string
+	decided    atomic.Bool
+	codecRetry atomic.Bool
+	rtcOnce    sync.Once
+	offerMu    sync.Mutex
+	offerSent  bool
+	localICE   []signalingMsg
 }
 
 func newAttempt() *attempt {

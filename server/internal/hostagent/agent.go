@@ -21,7 +21,6 @@ import (
 	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/product"
 
-	"xdesk/server/internal/messages"
 	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
@@ -57,11 +56,16 @@ type Agent struct {
 	captures      captureLifetime
 	displayRoute  sync.RWMutex
 	gpu           gpuPool
+	codecs        atomic.Uint32
+	inputs        heldInputs
+	gamepads      padRouter
 	cfg           Config
 	token         string
 	ice           iceCache
 	wsMu          sync.Mutex
 	ws            *websocket.Conn
+	wsPrivacy     bool // last value sent on ws, protected by wsMu
+	privacyQueued atomic.Bool
 	peersMu       sync.Mutex
 	peers         map[string]*peerSlot
 	hadPeer       bool
@@ -91,10 +95,13 @@ func NewAgent(cfg Config) *Agent {
 		_, _ = rand.Read(buf)
 		cfg.DeviceID = "host_" + sanitizeID(cfg.DeviceName) + "_" + hex.EncodeToString(buf)
 	}
-	return &Agent{
-		cfg:   cfg,
-		peers: make(map[string]*peerSlot),
+	a := &Agent{
+		cfg:    cfg,
+		inputs: heldInputs{send: heldControl.inject},
+		peers:  make(map[string]*peerSlot),
 	}
+	a.gamepads.open = a.openGamepad
+	return a
 }
 
 func sanitizeID(s string) string {
@@ -113,11 +120,11 @@ func sanitizeID(s string) string {
 func (a *Agent) Run(ctx context.Context) error {
 	stopLocal := a.startSessionMonitor()
 	defer stopLocal()
-	SetGamepadRumbleHandler(a.broadcastGamepadRumble)
-	SetGamepadNoticeHandler(a.broadcastGamepadNotice)
+	SetGamepadRumbleHandler(a.gamepads.rumble)
 	defer func() {
 		SetGamepadRumbleHandler(nil)
-		SetGamepadNoticeHandler(nil)
+		a.gamepads.closeAll()
+		ReleaseGamepads()
 	}()
 	privacyOwner.Store(a)
 	defer func() {
@@ -230,6 +237,31 @@ func localLANIP() string {
 	return ""
 }
 
+// Record actual encoder startup once per capture generation. Listing
+// installed drivers alone cannot prove that a stream can be encoded.
+// Reconnects and heartbeats never open a probe encoder or capture the screen.
+var deviceCodecs = [...]struct{ id, label string }{{codecH264, "H.264"}, {codecHEVC, "H.265"}, {codecAV1, "AV1"}}
+
+func (a *Agent) recordCodec(codec string) {
+	for i, c := range deviceCodecs {
+		if codec == c.id {
+			a.codecs.Or(1 << i)
+			return
+		}
+	}
+}
+
+func (a *Agent) confirmedCodecs() string {
+	mask := a.codecs.Load()
+	var names []string
+	for i, c := range deviceCodecs {
+		if mask&(1<<i) != 0 {
+			names = append(names, c.label)
+		}
+	}
+	return strings.Join(names, ",")
+}
+
 func (a *Agent) registerDevice(ctx context.Context) error {
 	hz := PrimaryRefreshRate()
 	lanIP := localLANIP()
@@ -238,6 +270,7 @@ func (a *Agent) registerDevice(ctx context.Context) error {
 		"name":         a.cfg.DeviceName,
 		"os":           runtime.GOOS + " " + runtime.GOARCH,
 		"gpu":          displayGPU(),
+		"codecs":       a.confirmedCodecs(),
 		"resolution":   screenResolution(),
 		"refresh_rate": hz,
 		"lan_ip":       lanIP,
@@ -261,41 +294,8 @@ func (a *Agent) registerDevice(ctx context.Context) error {
 	return nil
 }
 
-func (a *Agent) broadcastGamepadRumble(index int, large, small uint8) {
-	payload, err := json.Marshal(map[string]any{
-		"type":  "gp.rumble",
-		"i":     index,
-		"large": large,
-		"small": small,
-	})
-	if err != nil {
-		return
-	}
-	a.broadcastCtrlJSON(payload)
-}
-
-func (a *Agent) broadcastGamepadNotice(msg string) {
-	if msg == "" {
-		return
-	}
-	payload, err := messages.Marshal(map[string]any{
-		"type":    "gp.notice",
-		"message": msg,
-	})
-	if err != nil {
-		return
-	}
-	a.broadcastCtrlJSON(payload)
-}
-
-func (a *Agent) broadcastCtrlJSON(payload []byte) {
-	for _, ps := range a.displayPeers() {
-		a.sendCtrlJSON(ps, payload)
-	}
-}
-
 func (a *Agent) sendCtrlJSON(ps *peerSession, payload []byte) {
-	reliable := ps.headless || (ps.relayCtrlCh != nil && stream.IsFileControl(payload))
+	reliable := ps.headless || stream.IsFileControl(payload)
 	ps.sendControl(ps.rootCtx, payload, false, reliable)
 }
 

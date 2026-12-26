@@ -32,24 +32,21 @@ func (s *Session) gamepadLoop() {
 	defer ticker.Stop()
 
 	var connected [4]bool
+	var route *Session
 	var last [4]darwinGamepadState
-
-	defer func() {
-		for i := 0; i < 4; i++ {
-			if connected[i] {
-				SetNativeGamepadRumble(i, 0, 0)
-			}
-		}
-	}()
 
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-ticker.C:
-			if !s.connected.Load() || s.hidden.Load() {
+			active := s.routed()
+			if s.gamepadBlurred.Load() || !active.connected.Load() || active.hidden.Load() || active.ViewOnly() {
+				route = nil
 				continue
 			}
+			resync := active != route
+			route = active
 			for i := 0; i < 4; i++ {
 				var b C.uint16_t
 				var lt, rt C.uint8_t
@@ -59,8 +56,8 @@ func (s *Session) gamepadLoop() {
 					if connected[i] {
 						connected[i] = false
 						last[i] = darwinGamepadState{}
+						active.detachGamepad(i)
 						s.SendGamepadState(i, 0, 0, 0, 0, 0, 0, 0)
-						SetNativeGamepadRumble(i, 0, 0)
 					}
 					continue
 				}
@@ -73,7 +70,7 @@ func (s *Session) gamepadLoop() {
 					rx:      int16(rx),
 					ry:      int16(ry),
 				}
-				if !connected[i] || cur != last[i] {
+				if resync || !connected[i] || cur != last[i] {
 					connected[i] = true
 					last[i] = cur
 					s.SendGamepadState(i, cur.buttons, cur.lt, cur.rt, cur.lx, cur.ly, cur.rx, cur.ry)

@@ -19,6 +19,17 @@ export function primaryShortcut(key: string, shift = false) {
   return (shift ? "Ctrl+Shift+" : "Ctrl+") + key;
 }
 
+export function streamShortcuts() {
+  const modifier = isApplePlatform() ? "⌃⌥" : "Ctrl+Alt+";
+  return {
+    toolbar: primaryShortcut("H", true),
+    metrics: primaryShortcut("I", true),
+    mouseLock: modifier + "L",
+    mouseAuto: modifier + (isApplePlatform() ? "⇧L" : "Shift+L"),
+    viewOnly: modifier + "V",
+  };
+}
+
 export function getDesktopInfo() {
   return invokeTauri<DesktopInfo>("get_device_info");
 }
@@ -48,6 +59,48 @@ export function getClientMode(): ClientMode {
 
 const CUSTOM_SERVER_KEY = "xdesk_custom_server_url";
 
+export interface DesktopServerTlsState {
+  server_url: string;
+  insecure_tls: boolean;
+  proxy_base_url?: string | null;
+}
+
+let desktopTlsState: DesktopServerTlsState | null = null;
+
+export function applyDesktopServerTlsState(state: DesktopServerTlsState | null): void {
+  desktopTlsState = state;
+}
+
+export async function syncDesktopServerTlsState(): Promise<DesktopServerTlsState | null> {
+  if (!isTauriRuntime()) return null;
+  const state = await invokeTauri<DesktopServerTlsState>("get_server_tls_state");
+  desktopTlsState = state;
+  return state;
+}
+
+export function isDesktopInsecureTls(server = getServerBaseUrl()): boolean {
+  if (!isTauriRuntime() || !desktopTlsState?.insecure_tls) return false;
+  const cleanTarget = server.trim().replace(/\/+$/, "").toLowerCase();
+  const cleanState = desktopTlsState.server_url.trim().replace(/\/+$/, "").toLowerCase();
+  return cleanTarget === cleanState && cleanTarget.startsWith("https://");
+}
+
+// Match the Android login field: a host or host:port implies HTTPS.
+export function normalizeServerUrl(input: string): string | null {
+  const value = input.trim();
+  if (!value || /[\s\\?#]/.test(value)) return null;
+  const base = value.includes("://") ? value : "https://" + value;
+  const authority = /^https?:\/\/([^/]+)/i.exec(base)?.[1];
+  if (!authority || authority.includes("@") || authority.endsWith(":")) return null;
+  try {
+    const url = new URL(base);
+    if (url.port === "0") return null;
+    return url.href.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
 function getCustomServerUrl(): string {
   if (typeof window === "undefined") return "";
   return (localStorage.getItem(CUSTOM_SERVER_KEY) || "").trim();
@@ -64,8 +117,8 @@ export function setCustomServerUrl(url: string): void {
 
 export function getDefaultDesktopServerUrl(): string {
   const envUrl = (import.meta.env.VITE_SERVER_URL as string | undefined)?.trim();
-  if (envUrl) return envUrl.replace(/\/+$/, "");
-  if (typeof window !== "undefined" && window.location.origin.startsWith("http")) {
+  if (envUrl) return normalizeServerUrl(envUrl) ?? envUrl;
+  if (!isTauriRuntime() && typeof window !== "undefined" && window.location.origin.startsWith("http")) {
     return window.location.origin;
   }
   return DEFAULT_SERVER_URL;
@@ -83,8 +136,19 @@ export function getServerBaseUrl(): string {
   return DEFAULT_SERVER_URL;
 }
 
+export function getServerTransportBaseUrl(server = getServerBaseUrl()): string {
+  if (isTauriRuntime() && desktopTlsState?.insecure_tls && desktopTlsState?.proxy_base_url) {
+    const cleanTarget = server.trim().replace(/\/+$/, "").toLowerCase();
+    const cleanState = desktopTlsState.server_url.trim().replace(/\/+$/, "").toLowerCase();
+    if (cleanTarget === cleanState) {
+      return desktopTlsState.proxy_base_url.replace(/\/+$/, "");
+    }
+  }
+  return server;
+}
+
 export function getWsBaseUrl(): string {
-  const base = getServerBaseUrl();
+  const base = getServerTransportBaseUrl();
   if (base.startsWith("https://")) {
     return "wss://" + base.slice("https://".length);
   }

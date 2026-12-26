@@ -6,6 +6,7 @@
 
 @interface XDeskMetricsCardView ()
 @property (nonatomic, copy) NSDictionary *metricsData;
+@property (nonatomic, assign) BOOL hdr10;
 @property (nonatomic, assign) int fallbackW;
 @property (nonatomic, assign) int fallbackH;
 @end
@@ -20,7 +21,8 @@
     return YES;
 }
 
-- (void)updateWithJSON:(NSString *)jsonStr videoWidth:(int)vw videoHeight:(int)vh {
+- (void)updateWithJSON:(NSString *)jsonStr videoWidth:(int)vw videoHeight:(int)vh hdr10:(BOOL)hdr10 {
+    self.hdr10 = hdr10;
     self.fallbackW = vw;
     self.fallbackH = vh;
     if (jsonStr.length > 0) {
@@ -47,44 +49,19 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
 
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
-    BOOL dark = isDarkAppearance();
     NSRect b = self.bounds;
     CGFloat w = b.size.width;
     CGFloat h = b.size.height;
 
-    NSColor *cBg = dark
-        ? [NSColor colorWithSRGBRed:0.094 green:0.094 blue:0.106 alpha:0.92]
-        : [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:0.94];
-    NSColor *cBorder = dark
-        ? [NSColor colorWithSRGBRed:0.247 green:0.247 blue:0.275 alpha:1.0]
-        : [NSColor colorWithSRGBRed:0.894 green:0.894 blue:0.906 alpha:1.0];
-    NSColor *cSep = dark
-        ? [NSColor colorWithSRGBRed:0.153 green:0.153 blue:0.165 alpha:1.0]
-        : [NSColor colorWithSRGBRed:0.894 green:0.894 blue:0.906 alpha:1.0];
-    NSColor *cSubtle = dark
-        ? [NSColor colorWithSRGBRed:0.141 green:0.141 blue:0.157 alpha:1.0]
-        : [NSColor colorWithSRGBRed:0.957 green:0.957 blue:0.961 alpha:1.0];
-    NSColor *cText = dark
-        ? [NSColor colorWithSRGBRed:0.980 green:0.980 blue:0.980 alpha:1.0]
-        : [NSColor colorWithSRGBRed:0.094 green:0.094 blue:0.106 alpha:1.0];
-    NSColor *cMuted = dark
-        ? [NSColor colorWithSRGBRed:0.631 green:0.631 blue:0.667 alpha:1.0]
-        : [NSColor colorWithSRGBRed:0.443 green:0.443 blue:0.478 alpha:1.0];
-    NSColor *cGreen = dark
-        ? [NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:1.0]
-        : [NSColor colorWithSRGBRed:0.016 green:0.471 blue:0.341 alpha:1.0];
-    NSColor *cGreenBg = dark
-        ? [NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:0.15]
-        : [NSColor colorWithSRGBRed:0.925 green:0.992 blue:0.961 alpha:1.0];
-    NSColor *cGreenBd = dark
-        ? [NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:0.35]
-        : [NSColor colorWithSRGBRed:0.655 green:0.953 blue:0.816 alpha:1.0];
-    NSColor *cAmber = dark
-        ? [NSColor colorWithSRGBRed:0.961 green:0.620 blue:0.043 alpha:1.0]
-        : [NSColor colorWithSRGBRed:0.706 green:0.325 blue:0.035 alpha:1.0];
-    NSColor *cRed = dark
-        ? [NSColor colorWithSRGBRed:0.973 green:0.443 blue:0.443 alpha:1.0]
-        : [NSColor colorWithSRGBRed:0.863 green:0.149 blue:0.149 alpha:1.0];
+    NSColor *cBg = [NSColor colorWithSRGBRed:0.094 green:0.094 blue:0.106 alpha:0.68];
+    NSColor *cBorder = [NSColor colorWithSRGBRed:0.247 green:0.247 blue:0.275 alpha:1.0];
+    NSColor *cSep = [NSColor colorWithSRGBRed:0.153 green:0.153 blue:0.165 alpha:1.0];
+    NSColor *cSubtle = [NSColor colorWithSRGBRed:0.141 green:0.141 blue:0.157 alpha:1.0];
+    NSColor *cText = [NSColor colorWithSRGBRed:0.980 green:0.980 blue:0.980 alpha:1.0];
+    NSColor *cMuted = [NSColor colorWithSRGBRed:0.631 green:0.631 blue:0.667 alpha:1.0];
+    NSColor *cGreen = [NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:1.0];
+    NSColor *cAmber = [NSColor colorWithSRGBRed:0.961 green:0.620 blue:0.043 alpha:1.0];
+    NSColor *cRed = [NSColor colorWithSRGBRed:0.973 green:0.443 blue:0.443 alpha:1.0];
 
     // Card background + border
     NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5) xRadius:10.0 yRadius:10.0];
@@ -97,6 +74,9 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
     NSDictionary *m = self.metricsData ?: @{};
     NSString *modeStr = [m[@"mode"] isKindOfClass:[NSString class]] ? m[@"mode"] : XDText(@"连接中", @"Connecting");
     NSString *codecStr = [m[@"codec"] isKindOfClass:[NSString class]] ? m[@"codec"] : @"—";
+    if ([codecStr isEqualToString:@"H.265"]) {
+        codecStr = self.hdr10 ? @"H.265 · HDR10" : @"H.265 · SDR";
+    }
     int fps = m[@"fps"] ? [m[@"fps"] intValue] : -1;
     int fpsCap = [m[@"fps_cap"] intValue];
     int kbps = m[@"bitrate_kbps"] ? [m[@"bitrate_kbps"] intValue] : -1;
@@ -137,11 +117,11 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
     rx -= mw + 6.0;
     NSRect modeRC = NSMakeRect(rx, 7.0, mw, 18.0);
     NSBezierPath *modePill = [NSBezierPath bezierPathWithRoundedRect:modeRC xRadius:4.0 yRadius:4.0];
-    [cGreenBg setFill];
+    [cSubtle setFill];
     [modePill fill];
-    [cGreenBd setStroke];
+    [cBorder setStroke];
     [modePill stroke];
-    drawMetricsText(modeStr, NSMakeRect(modeRC.origin.x, 9.0, mw, 14.0), fontLbl, cGreen, NSTextAlignmentCenter);
+    drawMetricsText(modeStr, NSMakeRect(modeRC.origin.x, 9.0, mw, 14.0), fontLbl, cText, NSTextAlignmentCenter);
 
     // Divider
     [cSep setFill];
@@ -161,9 +141,13 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
         else if (rttMs <= 80) rttCol = cAmber;
         else rttCol = cRed;
     }
-    NSString *brStr = @"—";
-    if (kbps >= 1000) brStr = [NSString stringWithFormat:@"%.1f Mbps", (double)kbps / 1000.0];
-    else if (kbps >= 0) brStr = [NSString stringWithFormat:@"%d kbps", kbps];
+    NSString *(^rate)(int) = ^NSString *(int value) {
+        if (value < 0) return @"—";
+        if (value >= 1000) return [NSString stringWithFormat:@"%.1f Mbps", (double)value / 1000.0];
+        return [NSString stringWithFormat:@"%d kbps", value];
+    };
+    int target = [m[@"target_kbps"] intValue], encoder = [m[@"encoder_kbps"] intValue];
+    int hostSend = m[@"video_send_kbps"] ? [m[@"video_send_kbps"] intValue] : -1;
 
     NSString *resStr = (vw > 0 && vh > 0) ? [NSString stringWithFormat:@"%d×%d", vw, vh] : @"—";
     NSString *dropStr = [NSString stringWithFormat:@"%lld", dropped];
@@ -171,11 +155,11 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
     NSString *audioStr = audioOn ? XDText(@"开启", @"On") : XDText(@"静音", @"Muted");
     NSColor *audioCol = audioOn ? cGreen : cMuted;
 
-    NSArray<NSString *> *labels = @[XDText(@"实时帧率", @"FPS"), XDText(@"网络延迟", @"Latency"), XDText(@"实时码率", @"Bitrate"), XDText(@"画面分辨率", @"Resolution"), XDText(@"累计丢帧", @"Dropped"), XDText(@"远端音频", @"Remote audio")];
-    NSArray<NSString *> *values = @[fpsStr, rttStr, brStr, resStr, dropStr, audioStr];
-    NSArray<NSColor *> *colors = @[cText, rttCol, cText, cText, dropCol, audioCol];
+    NSArray<NSString *> *labels = @[XDText(@"实时帧率", @"FPS"), XDText(@"网络延迟", @"Latency"), XDText(@"视频接收", @"Video RX"), XDText(@"画面分辨率", @"Resolution"), XDText(@"累计丢帧", @"Dropped"), XDText(@"远端音频", @"Remote audio"), XDText(@"视频目标", @"Target"), XDText(@"编码设置", @"Encoder"), XDText(@"主机发送", @"Host TX")];
+    NSArray<NSString *> *values = @[fpsStr, rttStr, rate(kbps), resStr, dropStr, audioStr, rate(target > 0 ? target : -1), rate(encoder > 0 ? encoder : -1), rate(hostSend)];
+    NSArray<NSColor *> *colors = @[cText, rttCol, cText, cText, dropCol, audioCol, cText, cText, cText];
 
-    for (NSUInteger i = 0; i < 6; i++) {
+    for (NSUInteger i = 0; i < labels.count; i++) {
         CGFloat cx = pad + (CGFloat)(i % 3) * colW;
         CGFloat cy = gridTop + (CGFloat)(i / 3) * rowH;
         drawMetricsText(labels[i], NSMakeRect(cx, cy, colW - 4.0, 14.0), fontLbl, cMuted, NSTextAlignmentLeft);
@@ -183,7 +167,7 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
     }
 
     // --- 30s Live FPS Sparkline Chart ---
-    CGFloat chartTop = gridTop + rowH * 2.0 + 4.0;
+    CGFloat chartTop = gridTop + rowH * 3.0 + 4.0;
     NSRect chartRC = NSMakeRect(pad, chartTop, w - pad * 2.0, h - chartTop - 10.0);
     NSBezierPath *chartBox = [NSBezierPath bezierPathWithRoundedRect:chartRC xRadius:6.0 yRadius:6.0];
     [cSubtle setFill];
@@ -192,7 +176,8 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
     chartBox.lineWidth = 1.0;
     [chartBox stroke];
 
-    drawMetricsText(XDText(@"FPS 趋势 (30s)", @"FPS trend (30s)"), NSMakeRect(chartRC.origin.x + 8.0, chartRC.origin.y + 4.0, 120.0, 13.0), fontLbl, cMuted, NSTextAlignmentLeft);
+    NSString *usage = [NSString stringWithFormat:XDText(@"FPS (30s) · 接收 %.1f MiB", @"FPS (30s) · RX %.1f MiB"), [m[@"media_bytes"] doubleValue] / 1048576.0];
+    drawMetricsText(usage, NSMakeRect(chartRC.origin.x + 8.0, chartRC.origin.y + 4.0, NSWidth(chartRC) - 80.0, 13.0), fontLbl, cMuted, NSTextAlignmentLeft);
     if (fpsCap > 0) {
         NSString *capStr = [NSString stringWithFormat:XDText(@"上限 %d", @"Limit %d"), fpsCap];
         drawMetricsText(capStr, NSMakeRect(NSMaxX(chartRC) - 68.0, chartRC.origin.y + 4.0, 60.0, 13.0), fontLbl, cMuted, NSTextAlignmentRight);
@@ -229,7 +214,7 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
             [fill lineToPoint:NSMakePoint(plotR, plotB)];
             [fill closePath];
 
-            [[cGreen colorWithAlphaComponent:dark ? 0.16 : 0.14] setFill];
+            [[cGreen colorWithAlphaComponent:0.16] setFill];
             [fill fill];
             [cGreen setStroke];
             line.lineWidth = 1.6;

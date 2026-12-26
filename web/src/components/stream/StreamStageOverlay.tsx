@@ -1,9 +1,10 @@
 import { tr } from "../../i18n/index.ts";
 import { RefObject } from "react";
+import { useIsomorphicLayoutEffect } from "../../hooks/useIsomorphicLayoutEffect";
 import { Monitor, RefreshCw } from "lucide-react";
 import { Button } from "../ui";
 import { ConnState } from "../../hooks/useStreamConnection";
-import { LocalTouchCursor } from "../../hooks/useTouchInput";
+import type { StageCursor } from "../../hooks/useCursorOverlay";
 import { MAX_TRANSFER_FILE_MB } from "../../lib/product";
 import { ViewportTransform } from "../../lib/touchMath";
 
@@ -17,9 +18,10 @@ interface StreamStageOverlayProps {
   videoRotation: number;
   audioOn: boolean;
   viewport?: ViewportTransform;
-  localCursor?: LocalTouchCursor;
+  stageCursor?: StageCursor;
   videoRef: RefObject<HTMLVideoElement>;
   canvasRef: RefObject<HTMLCanvasElement>;
+  canvasKey?: number;
   onVideoLoadedData: () => void;
   onRetry: () => void;
   onDisconnect: () => void;
@@ -35,9 +37,10 @@ export function StreamStageOverlay({
   videoRotation,
   audioOn,
   viewport,
-  localCursor,
+  stageCursor,
   videoRef,
   canvasRef,
+  canvasKey,
   onVideoLoadedData,
   onRetry,
   onDisconnect,
@@ -59,6 +62,24 @@ export function StreamStageOverlay({
     videoRotation === 90 || videoRotation === 270
       ? "absolute object-contain bg-dark-background pointer-events-none select-none"
       : "absolute inset-0 w-full h-full object-contain bg-dark-background pointer-events-none select-none";
+
+  const reposition = stageCursor?.visible && connState === "connected" ? stageCursor.reposition : undefined;
+  useIsomorphicLayoutEffect(() => {
+    if (!reposition) return;
+    const media = transportMode === "p2p" ? videoRef.current : canvasRef.current;
+    if (!media) return;
+    const observer = new ResizeObserver(reposition);
+    observer.observe(media);
+    media.addEventListener("resize", reposition);
+    const attributes = transportMode === "ws-relay" ? new MutationObserver(reposition) : undefined;
+    attributes?.observe(media, { attributeFilter: ["width", "height"] });
+    return () => {
+      observer.disconnect();
+      media.removeEventListener("resize", reposition);
+      attributes?.disconnect();
+    };
+  }, [reposition, videoRef, canvasRef, canvasKey, transportMode]);
+  useIsomorphicLayoutEffect(() => { reposition?.(); }, [viewport?.scale, videoRotation, transportMode, reposition]);
 
   const zoomed = viewport && viewport.scale > 1.001;
   const viewportStyle = zoomed
@@ -85,7 +106,7 @@ export function StreamStageOverlay({
       )}
 
       <div style={viewportStyle} className="absolute inset-0 pointer-events-none select-none">
-        <canvas ref={canvasRef} style={rotatedStyle}
+        <canvas key={canvasKey} ref={canvasRef} style={rotatedStyle}
           className={`${mediaClassName} ${transportMode === "ws-relay" ? "" : "opacity-0"}`} />
         <video
           ref={videoRef}
@@ -97,34 +118,36 @@ export function StreamStageOverlay({
           className={`${mediaClassName} ${transportMode === "ws-relay" ? "opacity-0" : ""}`}
         />
 
-        {connState === "connected" && localCursor?.visible && (
+        {connState === "connected" && stageCursor?.visible && (
           <div
-            style={{
-              left: `${localCursor.nx * 100}%`,
-              top: `${localCursor.ny * 100}%`,
-              transform: zoomed ? `scale(${1 / viewport.scale})` : undefined,
-              transformOrigin: "0 0",
-            }}
-            className="absolute z-20 pointer-events-none select-none"
+            ref={stageCursor.element}
+            data-remote-cursor={stageCursor.remote || undefined}
+            aria-hidden
+            className="absolute left-0 top-0 z-20 origin-top-left pointer-events-none select-none"
           >
-            {localCursor.dragging && (
+            {stageCursor.dragging && (
               <span className="absolute -left-2.5 -top-2.5 w-5 h-5 rounded-full border-2 border-online/80 bg-online/15" />
             )}
-            <svg
-              width="20"
-              height="20"
-              viewBox="0 0 20 20"
-              fill="none"
-              className="drop-shadow-[0_1px_2px_rgba(0,0,0,0.75)]"
-            >
-              <path
-                d="M2.5 1.5L16.5 10.2L10.3 11.4L7.2 17.5L2.5 1.5Z"
-                fill="#FFFFFF"
-                stroke="#09090B"
-                strokeWidth="1.4"
-                strokeLinejoin="round"
-              />
-            </svg>
+            {stageCursor.sprite ? (
+              <img src={stageCursor.sprite.src} alt="" draggable={false}
+                style={{ transform: `translate(-${stageCursor.sprite.hotX}px, -${stageCursor.sprite.hotY}px)` }} />
+            ) : (
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 20 20"
+                fill="none"
+                className="drop-shadow-[0_1px_2px_rgba(0,0,0,0.75)]"
+              >
+                <path
+                  d="M2.5 1.5L16.5 10.2L10.3 11.4L7.2 17.5L2.5 1.5Z"
+                  fill="#FFFFFF"
+                  stroke="#09090B"
+                  strokeWidth="1.4"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            )}
           </div>
         )}
       </div>

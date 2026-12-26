@@ -56,12 +56,8 @@ func encodeScaledJPEG(src image.Image, maxWidth int, quality int) ([]byte, error
 	return buf.Bytes(), nil
 }
 
-func (a *Agent) handlePreviewRequest(parent context.Context) {
-	a.capturePreviewRequest(parent, CapturePreviewJPEG)
-}
-
-func (a *Agent) capturePreviewRequest(parent context.Context, capture func(int) ([]byte, error)) {
-	if a.privacyActive.Load() {
+func (a *Agent) capturePreviewRequest(parent context.Context, requestID string, capture func(int) ([]byte, error)) {
+	if requestID == "" || parent.Err() != nil || a.privacyActive.Load() {
 		return
 	}
 	if !a.previewBusy.CompareAndSwap(false, true) {
@@ -98,6 +94,7 @@ func (a *Agent) capturePreviewRequest(parent context.Context, capture func(int) 
 	}
 	req.Header.Set("Authorization", "Bearer "+a.token)
 	req.Header.Set("Content-Type", "image/jpeg")
+	req.Header.Set("X-XDesk-Preview-Request", requestID)
 	resp, err := stream.APIClient.Do(req)
 	if err != nil {
 		log.Printf("[preview] upload failed: %v", err)

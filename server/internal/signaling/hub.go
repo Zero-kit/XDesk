@@ -22,32 +22,32 @@ func allowWSOrigin(r *http.Request) bool {
 }
 
 type Message struct {
-	SyncRev         int64           `json:"sync_rev,omitempty"`
-	Scope           string          `json:"scope,omitempty"`
-	Type            string          `json:"type"`
-	Purpose         string          `json:"purpose,omitempty"`
-	ProtocolVersion int             `json:"protocol_version,omitempty"`
-	From            string          `json:"from,omitempty"`
-	To              string          `json:"to,omitempty"`
-	SessionID       string          `json:"session_id,omitempty"`
-	DeviceID        string          `json:"device_id,omitempty"`
-	SourceDevice    string          `json:"source_device,omitempty"`
-	Candidate       bool            `json:"candidate,omitempty"`
-	CandidateFor    string          `json:"candidate_for,omitempty"`
-	CandidatePeer   string          `json:"candidate_peer,omitempty"`
-	DirectUpgrade   bool            `json:"direct_upgrade,omitempty"`
-	Online          *bool           `json:"online,omitempty"`
-	AllowRemote     *bool           `json:"allow_remote_control,omitempty"`
-	Resolution      string          `json:"resolution,omitempty"`
-	RefreshRate     int             `json:"refresh_rate,omitempty"`
-	Codecs          string          `json:"codecs,omitempty"`
-	LANIP           string          `json:"lan_ip,omitempty"`
-	MACAddress      string          `json:"mac_address,omitempty"`
-	Version         string          `json:"version,omitempty"`
-	CPUPercent      *int            `json:"cpu_percent,omitempty"`
-	MemPercent      *int            `json:"mem_percent,omitempty"`
-	Payload         json.RawMessage `json:"payload,omitempty"`
-	Error           string          `json:"error,omitempty"`
+	SyncRev int64  `json:"sync_rev,omitempty"`
+	Scope   string `json:"scope,omitempty"`
+	Type    string `json:"type"`
+	Purpose string `json:"purpose,omitempty"`
+
+	From          string          `json:"from,omitempty"`
+	To            string          `json:"to,omitempty"`
+	SessionID     string          `json:"session_id,omitempty"`
+	DeviceID      string          `json:"device_id,omitempty"`
+	SourceDevice  string          `json:"source_device,omitempty"`
+	Candidate     bool            `json:"candidate,omitempty"`
+	CandidateFor  string          `json:"candidate_for,omitempty"`
+	CandidatePeer string          `json:"candidate_peer,omitempty"`
+	Online        *bool           `json:"online,omitempty"`
+	PrivacyActive *bool           `json:"privacy_active,omitempty"`
+	AllowRemote   *bool           `json:"allow_remote_control,omitempty"`
+	Resolution    string          `json:"resolution,omitempty"`
+	RefreshRate   int             `json:"refresh_rate,omitempty"`
+	Codecs        *string         `json:"codecs,omitempty"`
+	LANIP         string          `json:"lan_ip,omitempty"`
+	MACAddress    string          `json:"mac_address,omitempty"`
+	Version       string          `json:"version,omitempty"`
+	CPUPercent    *int            `json:"cpu_percent,omitempty"`
+	MemPercent    *int            `json:"mem_percent,omitempty"`
+	Payload       json.RawMessage `json:"payload,omitempty"`
+	Error         string          `json:"error,omitempty"`
 }
 
 type HostMetrics struct {
@@ -64,6 +64,8 @@ type peer struct {
 	role             string // "host" | "controller"
 	deviceID         string
 	mobileDeviceID   string
+	mobileHost       bool
+	privacyActive    bool // protected by Hub.mu, only valid for this host connection
 	sourceDevice     string
 	remoteIP         string
 	lastAuditSessID  string
@@ -96,6 +98,7 @@ type Hub struct {
 	metrics  map[string]HostMetrics
 	previews map[string]*devicePreview
 	power    map[string]pendingPower
+	wake     map[string]*pendingWake
 	store    *store.Store
 	authMgr  *auth.Manager
 	upgrader websocket.Upgrader
@@ -109,6 +112,7 @@ func NewHub(st *store.Store, authMgr *auth.Manager) *Hub {
 		metrics:  make(map[string]HostMetrics),
 		previews: make(map[string]*devicePreview),
 		power:    make(map[string]pendingPower),
+		wake:     make(map[string]*pendingWake),
 		store:    st,
 		authMgr:  authMgr,
 		upgrader: websocket.Upgrader{
@@ -119,15 +123,34 @@ func NewHub(st *store.Store, authMgr *auth.Manager) *Hub {
 	}
 }
 
-func (h *Hub) IsHostOnline(userID, deviceID string) bool {
+func (h *Hub) HostPresence(userID, deviceID string) (online, privacyActive bool) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	room := h.rooms[userID]
-	if room == nil {
+	return h.rooms[userID].hostPresence(deviceID)
+}
+
+func (room *userRoom) hostPresence(deviceID string) (online, privacyActive bool) {
+	if room == nil || room.hosts[deviceID] == nil {
+		return false, false
+	}
+	return true, room.hosts[deviceID].privacyActive
+}
+
+func (h *Hub) updatePrivacy(p *peer, msg Message) bool {
+	if p.role != "host" || msg.PrivacyActive == nil || (msg.DeviceID != "" && msg.DeviceID != p.deviceID) {
 		return false
 	}
-	_, ok := room.hosts[deviceID]
-	return ok
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	room := h.rooms[p.userID]
+	if room == nil || room.hosts[p.deviceID] != p || p.privacyActive == *msg.PrivacyActive {
+		return false
+	}
+	p.privacyActive = *msg.PrivacyActive
+	if p.privacyActive {
+		h.clearPreviewLocked(p.userID + ":" + p.deviceID)
+	}
+	return true
 }
 
 func (h *Hub) OnlineMobileControllers(userID string) map[string]bool {
@@ -254,7 +277,6 @@ func (h *Hub) BroadcastDeviceUpdate(userID, deviceID string) {
 	if !dev.AllowRemoteControl {
 		h.revokeDesktopRelaysForDevice(userID, deviceID)
 	}
-	online := h.IsHostOnline(userID, deviceID)
 	cpu, mem := h.GetHostMetrics(userID, deviceID)
 	allow := dev.AllowRemoteControl
 	if !allow {
@@ -263,80 +285,15 @@ func (h *Hub) BroadcastDeviceUpdate(userID, deviceID string) {
 	h.broadcastToRoom(userID, Message{
 		Type:        "device.status",
 		DeviceID:    deviceID,
-		Online:      &online,
 		AllowRemote: &allow,
 		Resolution:  dev.Resolution,
 		RefreshRate: dev.RefreshRate,
-		Codecs:      dev.Codecs,
+		Codecs:      &dev.Codecs,
 		LANIP:       dev.LANIP,
 		Version:     dev.Version,
 		CPUPercent:  cpu,
 		MemPercent:  mem,
 	})
-}
-
-// SendWakeToOnlineHosts forwards a Wake-on-LAN request to all online host agents of userID
-// (excluding targetDeviceID) so a peer on the same LAN can broadcast the Magic Packet.
-func (h *Hub) SendWakeToOnlineHosts(userID, targetDeviceID, mac string) int {
-	out, err := json.Marshal(Message{
-		Type:       "device.wake",
-		DeviceID:   targetDeviceID,
-		MACAddress: mac,
-	})
-	if err != nil {
-		return 0
-	}
-	h.mu.RLock()
-	room := h.rooms[userID]
-	var targets []*peer
-	if room != nil {
-		for id, hostPeer := range room.hosts {
-			if id != targetDeviceID {
-				targets = append(targets, hostPeer)
-			}
-		}
-	}
-	h.mu.RUnlock()
-	for _, t := range targets {
-		h.trySend(t, out)
-	}
-	return len(targets)
-}
-
-// SendDeviceCommand sends a remote management command ("update", "restart", "shutdown")
-// to an online host device. For "update", it also notifies controller sockets in the user room
-// so the desktop Tauri shell owning targetDeviceID can trigger its built-in silent updater.
-func (h *Hub) SendDeviceCommand(userID, targetDeviceID, action string) bool {
-	payload, err := json.Marshal(map[string]string{"action": action})
-	if err != nil {
-		return false
-	}
-	msg := Message{
-		Type:     "device.command",
-		DeviceID: targetDeviceID,
-		Payload:  payload,
-	}
-	out, err := json.Marshal(msg)
-	if err != nil {
-		return false
-	}
-
-	h.mu.RLock()
-	room := h.rooms[userID]
-	var hostPeer *peer
-	if room != nil {
-		hostPeer = room.hosts[targetDeviceID]
-	}
-	h.mu.RUnlock()
-
-	if hostPeer == nil {
-		return false
-	}
-	h.trySend(hostPeer, out)
-	if action == "update" {
-		h.broadcastToRoom(userID, msg)
-	}
-	return true
 }
 
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
@@ -346,24 +303,30 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role := r.URL.Query().Get("role")
-	if role != "host" && role != "controller" {
-		role = "controller"
+	query := r.URL.Query()
+	role := query.Get("role")
+	if len(query["role"]) != 1 || (role != "host" && role != "controller") {
+		http.Error(w, `{"error":"invalid_role"}`, http.StatusBadRequest)
+		return
 	}
-	deviceID := r.URL.Query().Get("device_id")
+	deviceID := query.Get("device_id")
 	if role == "host" && deviceID == "" {
 		http.Error(w, `{"error":"device_id required for host"}`, http.StatusBadRequest)
 		return
 	}
+	mobileHost := false
 	if role == "host" {
-		if _, err := h.store.GetDevice(claims.UserID, deviceID); err != nil {
+		device, err := h.store.GetDevice(claims.UserID, deviceID)
+		if err != nil {
 			http.Error(w, `{"error":"device_not_found"}`, http.StatusNotFound)
 			return
 		}
+		os, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(device.OS)), " ")
+		mobileHost = os == "android" || os == "ios" || os == "ipados"
 	}
 	mobileDeviceID := ""
 	if role == "controller" {
-		mobileDeviceID = r.URL.Query().Get("mobile_device_id")
+		mobileDeviceID = query.Get("mobile_device_id")
 		if mobileDeviceID != "" {
 			device, err := h.store.GetDevice(claims.UserID, mobileDeviceID)
 			os, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(device.OS)), " ")
@@ -387,7 +350,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	sourceDevice := ""
 	if role == "controller" && claims.SessionID != "" {
 		if sess, serr := h.store.GetSession(claims.SessionID); serr == nil {
-			sourceDevice = sess.AuditDeviceName()
+			sourceDevice = sess.DeviceName
 		}
 		if sourceDevice == "" {
 			sourceDevice = messages.Text("web_client", nil, "Web", messages.PreferEnglish(r.Header.Get("Accept-Language")))
@@ -402,6 +365,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		role:           role,
 		deviceID:       deviceID,
 		mobileDeviceID: mobileDeviceID,
+		mobileHost:     mobileHost,
 		sourceDevice:   sourceDevice,
 		remoteIP:       wsClientIP(r),
 		conn:           conn,
@@ -409,13 +373,22 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		done:           make(chan struct{}),
 	}
 
+	// Queue the greeting before registration can enqueue a device update or offer.
+	welcome, _ := json.Marshal(Message{
+		Type: "ws.ready",
+
+		To:       p.id,
+		DeviceID: deviceID,
+	})
+	h.trySend(p, welcome)
+
 	h.registerPeer(p)
 	defer h.unregisterPeer(p)
 	expiry := time.AfterFunc(time.Until(p.expires), func() { _ = conn.Close() })
 	defer expiry.Stop()
 
 	if role == "host" {
-		if err := h.store.TouchDevice(claims.UserID, deviceID, "", 0, "", "", "", nil); err != nil {
+		if err := h.store.TouchDevice(claims.UserID, deviceID, "", 0, nil, "", "", nil); err != nil {
 			_ = conn.Close()
 			return
 		}
@@ -424,15 +397,6 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		_ = h.store.TouchDeviceLastSeen(p.userID, mobileDeviceID)
 		h.BroadcastDeviceUpdate(p.userID, mobileDeviceID)
 	}
-
-	welcome, _ := json.Marshal(Message{
-		Type:            "ws.ready",
-		ProtocolVersion: stream.ProtocolVersion,
-		DirectUpgrade:   true,
-		To:              p.id,
-		DeviceID:        deviceID,
-	})
-	h.trySend(p, welcome)
 
 	go h.writeLoop(p)
 	h.readLoop(p)
@@ -451,7 +415,9 @@ func (h *Hub) registerPeer(p *peer) {
 	}
 	if p.role == "host" {
 		old = room.hosts[p.deviceID]
-		delete(h.metrics, p.userID+":"+p.deviceID)
+		key := p.userID + ":" + p.deviceID
+		delete(h.metrics, key)
+		h.clearPreviewLocked(key)
 		room.hosts[p.deviceID] = p
 	} else {
 		room.controllers[p.id] = p
@@ -463,15 +429,17 @@ func (h *Hub) registerPeer(p *peer) {
 }
 
 func (h *Hub) unregisterPeer(p *peer) {
+	removedHost := false
 	h.mu.Lock()
 	room := h.rooms[p.userID]
 	if room != nil {
 		if p.role == "host" {
 			if cur := room.hosts[p.deviceID]; cur == p {
+				removedHost = true
 				delete(room.hosts, p.deviceID)
 				key := p.userID + ":" + p.deviceID
 				delete(h.metrics, key)
-				delete(h.previews, key)
+				h.clearPreviewLocked(key)
 			}
 		} else {
 			delete(room.controllers, p.id)
@@ -492,7 +460,9 @@ func (h *Hub) unregisterPeer(p *peer) {
 	_ = p.conn.Close()
 
 	if p.role == "host" {
-		h.BroadcastDeviceUpdate(p.userID, p.deviceID)
+		if removedHost {
+			h.BroadcastDeviceUpdate(p.userID, p.deviceID)
+		}
 	} else {
 		if p.mobileDeviceID != "" {
 			_ = h.store.TouchDeviceLastSeen(p.userID, p.mobileDeviceID)
@@ -564,6 +534,10 @@ func (h *Hub) readLoop(p *peer) {
 					Action: "session.tool", Detail: detail, SourceDevice: source, RemoteIP: remoteIP,
 				})
 			}
+		case "device.privacy":
+			if h.updatePrivacy(p, msg) {
+				h.BroadcastDeviceUpdate(p.userID, p.deviceID)
+			}
 		case "device.heartbeat":
 			if p.role == "host" {
 				lanIP := strings.TrimSpace(msg.LANIP)
@@ -585,12 +559,18 @@ func (h *Hub) readLoop(p *peer) {
 						allowSig = "0"
 					}
 				}
-				hbSig := fmt.Sprintf("%s|%d|%s|%s|%s|%s|%d|%d", msg.Resolution, msg.RefreshRate, msg.Codecs, lanIP, msg.Version, allowSig, percentSignature(msg.CPUPercent), percentSignature(msg.MemPercent))
+				codecSig := ""
+				if msg.Codecs != nil {
+					codecSig = *msg.Codecs
+				}
+				hbSig := fmt.Sprintf("%s|%d|%s|%s|%s|%s|%d|%d", msg.Resolution, msg.RefreshRate, codecSig, lanIP, msg.Version, allowSig, percentSignature(msg.CPUPercent), percentSignature(msg.MemPercent))
 				if hbSig != p.lastHBSig {
 					p.lastHBSig = hbSig
 					h.BroadcastDeviceUpdate(p.userID, p.deviceID)
 				}
 			}
+		case "device.wake.ack":
+			h.completeWake(p, msg)
 		case "device.command.ack":
 			h.completeDevicePower(p, msg)
 		case "rtc.offer", "rtc.answer", "rtc.ice", "rtc.hangup", "host.disconnect", "relay.request", "quic.offer", "quic.answer", "port_forward.error", "port_forward.accepted", "port_forward.revoked", "port_forward.audit":
@@ -767,23 +747,23 @@ func (h *Hub) sendError(p *peer, sessionID, code string) {
 }
 
 func (h *Hub) broadcastToRoom(userID string, msg Message) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	room := h.rooms[userID]
+	if room == nil || len(room.controllers) == 0 {
+		return
+	}
+	// Snapshot and enqueue under the same read lock. A delayed heartbeat or
+	// disconnect must never send stale privacy state after a newer transition.
+	if msg.Type == "device.status" {
+		online, privacy := room.hostPresence(msg.DeviceID)
+		msg.Online, msg.PrivacyActive = &online, &privacy
+	}
 	out, err := json.Marshal(msg)
 	if err != nil {
 		return
 	}
-	h.mu.RLock()
-	room := h.rooms[userID]
-	if room == nil {
-		h.mu.RUnlock()
-		return
-	}
-	targets := make([]*peer, 0, len(room.controllers))
 	for _, c := range room.controllers {
-		targets = append(targets, c)
-	}
-	h.mu.RUnlock()
-
-	for _, c := range targets {
 		h.trySend(c, out)
 	}
 }

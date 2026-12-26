@@ -13,10 +13,10 @@ func (s *Session) updateFileClipboard() {
 	if s.candidateFor != "" && !s.promotedDirect.Load() {
 		return
 	}
-	if !s.cfg.ClipboardEnabled || !s.cfg.NativeFileClipboard || s.ctx == nil || !fileclipboard.Available() {
+	if !s.cfg.NativeFileClipboard || s.ctx == nil || !fileclipboard.Available() {
 		return
 	}
-	s.sendControlUnchecked(map[string]any{"type": fileclipboard.EnableType, "enabled": !s.ViewOnly()})
+	s.sendControlUnchecked(map[string]any{"type": fileclipboard.EnableType, "enabled": s.effectiveClipboard() == clipRich})
 }
 
 func (s *Session) stopFileClipboard() {
@@ -33,7 +33,7 @@ func (s *Session) handleFileClipboard(kind string, raw []byte) bool {
 	if !strings.HasPrefix(kind, "clipboard.files.") {
 		return false
 	}
-	if !s.cfg.ClipboardEnabled || !s.cfg.NativeFileClipboard || s.ViewOnly() || s.ctx == nil || s.ctx.Err() != nil {
+	if s.effectiveClipboard() != clipRich || !s.cfg.NativeFileClipboard || s.ctx == nil || s.ctx.Err() != nil {
 		return true
 	}
 	s.fileClipboardMu.Lock()
@@ -41,7 +41,7 @@ func (s *Session) handleFileClipboard(kind string, raw []byte) bool {
 		a := s.attempt.Load()
 		lastUpdate := time.Time{}
 		s.fileClipboard = fileclipboard.Start(s.ctx, func(ctx context.Context, data []byte) bool {
-			return ctx.Err() == nil && s.live(a) && !s.ViewOnly() && s.activeTransport().SendCtrlRaw(data, false)
+			return ctx.Err() == nil && s.live(a) && s.effectiveClipboard() == clipRich && s.activeTransport().SendCtrlRaw(data, false)
 		}, func(received, total int64) {
 			if received == total {
 				s.notifyTransientStatus(Localized("剪贴板文件已接收", "Clipboard files received"), 3*time.Second)

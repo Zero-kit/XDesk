@@ -17,6 +17,7 @@ import (
 
 	"xdesk/server/internal/displayprotocol"
 	"xdesk/server/internal/product"
+	"xdesk/server/internal/stream"
 
 	"github.com/pion/webrtc/v4/pkg/media"
 )
@@ -68,14 +69,14 @@ type confirmedWriter struct {
 	latch *atomic.Bool
 	SampleWriter
 	first   sync.Once
-	confirm func()
+	confirm func([]byte)
 	observe func([]byte)
 }
 
 func (w *confirmedWriter) WriteSample(sample media.Sample) error {
 	err := writeCapture(w.SampleWriter, sample, w.latch)
 	if err == nil && len(sample.Data) > 0 {
-		w.first.Do(w.confirm)
+		w.first.Do(func() { w.confirm(sample.Data) })
 		if w.observe != nil {
 			w.observe(sample.Data)
 		}
@@ -83,14 +84,17 @@ func (w *confirmedWriter) WriteSample(sample media.Sample) error {
 	return err
 }
 
-func observeCapture(ctx context.Context, track SampleWriter, pipeline string, fps, bitrate, rotation int) *confirmedWriter {
-	return &confirmedWriter{SampleWriter: track, latch: frameLatch(ctx), confirm: func() {
-		notifyCapture(ctx, captureState{Pipeline: pipeline, FPS: fps, Bitrate: bitrate, Rotation: rotation})
+func observeCapture(ctx context.Context, track SampleWriter, pipeline string, fps, bitrate, rotation int, codec string) *confirmedWriter {
+	return &confirmedWriter{SampleWriter: track, latch: frameLatch(ctx), confirm: func(data []byte) {
+		ctrl := controls(ctx)
+		state := captureState{Pipeline: pipeline, FPS: fps, Bitrate: bitrate, Rotation: rotation, HDR10: ctrl.hdr10, encodedCodec: codec, cursorIncluded: ctrl.remoteCursor}
+		state.Chroma444 = ctrl.chroma444 && chroma444SPS(data, codec)
+		notifyCapture(ctx, state)
 	}}
 }
 
 func observeCLICapture(ctx context.Context, track SampleWriter, pipeline string, fps, bitrate, rotation int, codec string) SampleWriter {
-	w := observeCapture(ctx, track, pipeline, fps, bitrate, rotation)
+	w := observeCapture(ctx, track, pipeline, fps, bitrate, rotation, codec)
 	if frames, ok := ctx.Value(ffmpegRefreshKey{}).(*ffmpegFrameObserver); ok {
 		w.observe = func(data []byte) {
 			if ctx.Err() == nil {
@@ -147,38 +151,6 @@ func wireDisplays(inventory []DisplayInfo) []displayprotocol.Display {
 		})
 	}
 	return displays
-}
-
-// SplitAnnexB splits an Annex-B H.264 byte buffer into individual NALUs (without start codes).
-func SplitAnnexB(buf []byte) [][]byte {
-	var nalus [][]byte
-	start := -1
-	i := 0
-	for i < len(buf) {
-		scLen := 0
-		if i+3 < len(buf) && buf[i] == 0x00 && buf[i+1] == 0x00 && buf[i+2] == 0x00 && buf[i+3] == 0x01 {
-			scLen = 4
-		} else if i+2 < len(buf) && buf[i] == 0x00 && buf[i+1] == 0x00 && buf[i+2] == 0x01 {
-			scLen = 3
-		}
-		if scLen > 0 {
-			if start >= 0 && i > start {
-				nalu := make([]byte, i-start)
-				copy(nalu, buf[start:i])
-				nalus = append(nalus, nalu)
-			}
-			i += scLen
-			start = i
-			continue
-		}
-		i++
-	}
-	if start >= 0 && start < len(buf) {
-		nalu := make([]byte, len(buf)-start)
-		copy(nalu, buf[start:])
-		nalus = append(nalus, nalu)
-	}
-	return nalus
 }
 
 // startFFmpegCapture serves as fallback when native OS capture/encoder is unavailable (e.g. Linux X11 or headless VMs).
@@ -248,18 +220,13 @@ func flushCompleteNALUsCodec(buf []byte, track SampleWriter, dur time.Duration, 
 	hasVCL := false
 	flushAU := func() {
 		if len(au) > 0 {
-			out := make([]byte, len(au))
-			copy(out, au)
-			_ = track.WriteSample(media.Sample{Data: out, Duration: dur})
-			au = au[:0]
+			_ = track.WriteSample(media.Sample{Data: au, Duration: dur})
+			au = nil
 		}
 		hasVCL = false
 	}
 
-	for _, nalu := range SplitAnnexB(complete) {
-		if len(nalu) == 0 {
-			continue
-		}
+	for nalu := range stream.AnnexBNALUs(complete) {
 		var isAUD, isNonVCL, isVCL, isFirstSlice bool
 		if isHEVC {
 			nt := (nalu[0] >> 1) & 0x3F

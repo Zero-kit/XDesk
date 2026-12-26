@@ -238,6 +238,37 @@ pub fn check_latest_release(preview: bool) -> Result<LatestReleaseInfo, String> 
     Ok(info)
 }
 
+fn is_desktop_installer(name: &str, os: &str) -> bool {
+    let lowercase = name.to_ascii_lowercase();
+    let mut parts = lowercase.split(['-', '_', '.']);
+    if parts.next() != Some("xdesk")
+        || matches!(parts.next(), Some("host" | "server" | "viewer" | "android"))
+    {
+        return false;
+    }
+    let suffixes: &[&str] = match os {
+        "windows" => &["-setup.exe", ".msi"],
+        "macos" => &[".dmg"],
+        "linux" => &[".appimage", ".deb", ".rpm"],
+        _ => return false,
+    };
+    suffixes.iter().any(|suffix| lowercase.ends_with(suffix))
+}
+
+#[test]
+fn accepts_only_platform_installers() {
+    for name in ["XDesk_1.2.3_x64-setup.exe", "XDesk_1.2.3_x64_en-US.msi"] {
+        assert!(is_desktop_installer(name, "windows"));
+    }
+    for name in ["XDesk_1.2.3.exe", "XDesk-server-setup.exe", "other.msi", "XDesk.dmg"] {
+        assert!(!is_desktop_installer(name, "windows"));
+    }
+    assert!(is_desktop_installer("XDesk_aarch64.dmg", "macos"));
+    assert!(is_desktop_installer("xdesk_1.2.3_amd64.deb", "linux"));
+    assert!(is_desktop_installer("XDesk-1.2.3-1.x86_64.rpm", "linux"));
+    assert!(is_desktop_installer("XDesk_amd64.AppImage", "linux"));
+}
+
 fn installer_matches_arch(name: &str, arch: &str, default_arch: &str) -> bool {
     let normalized = name.to_ascii_lowercase().replace("x86_64", "amd64");
     for token in normalized.split(['-', '_', '.']) {
@@ -262,7 +293,9 @@ pub fn current_update_digest(url: &str, preview: bool) -> Result<String, String>
         if let Some(digest) = release.assets.iter()
             .find(|asset| {
                 let default_arch = if cfg!(target_os = "macos") { "aarch64" } else { "x86_64" };
-                asset.download_url == url && installer_matches_arch(&asset.name, release.arch, default_arch)
+                asset.download_url == url
+                    && is_desktop_installer(&asset.name, std::env::consts::OS)
+                    && installer_matches_arch(&asset.name, release.arch, default_arch)
             })
             .and_then(|asset| asset.digest.as_deref())
             .and_then(|digest| digest.strip_prefix("sha256:"))
@@ -322,10 +355,7 @@ where
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    if url_file_lower.contains("xdesk-host")
-        || url_file_lower.contains("xdesk-server")
-        || url_file_lower.contains("xdesk-viewer")
-    {
+    if !is_desktop_installer(&url_file_lower, std::env::consts::OS) {
         return Err(crate::i18n::text("更新地址指向非桌面端安装包组件", "Update URL points to a component instead of the desktop installer").to_string());
     }
 

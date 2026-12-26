@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
+import json
 import runpy
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 build_manifests = runpy.run_path(str(Path(__file__).with_name("build-update-manifests.py")))["build_manifests"]
+notes = runpy.run_path(str(Path(__file__).with_name("gen-release-notes.py")))
 REPO = "Zero-kit/XDesk"
 CHECKSUM = "a" * 64
 
@@ -31,6 +34,28 @@ def release(tag, *, draft=False, bad_digest=False):
 
 
 class ManifestTests(unittest.TestCase):
+    def test_release_comparisons_follow_channel_and_version_order(self):
+        previous = notes["find_prev_tag"]
+        tags = "\n".join(["v0.6.1", "v0.6.2", "v0.6.2-dev.2", "v0.6.2-dev.10", "v0.6.3-dev.1", "vbad"])
+        with patch.dict(previous.__globals__, git=lambda *args: tags):
+            self.assertEqual(previous("v0.6.1"), "")
+            self.assertEqual(previous("v0.6.2-dev.10"), "v0.6.2-dev.2")
+            self.assertEqual(previous("v0.6.2"), "v0.6.1")
+            self.assertEqual(previous("v0.6.3-dev.1"), "v0.6.2")
+
+    def test_release_importance_survives_notes_and_catalog_generation(self):
+        stable = release("v0.6.1")
+        reason = "修复连接失败 --> 请升级"
+        config = json.dumps({"important": True, "importantReason": reason})
+        generate = notes["build_notes"]
+        with patch.dict(generate.__globals__, git=lambda cmd, *args: config if cmd == "show" else ""):
+            stable["body"] = generate(stable["tag_name"], REPO)
+        entry = build_manifests([[stable]], REPO)["stable"][0]
+        self.assertTrue(entry["important"])
+        self.assertEqual(entry["important_reason"], reason)
+        self.assertNotIn("xdesk-update", entry["notes"])
+        self.assertNotIn("快速部署服务端", entry["notes"])
+
     def test_selects_complete_public_releases_in_precedence_order(self):
         releases = build_manifests([
             [release("v0.6.2-dev.2"), release("v0.6.3", draft=True), release("v0.6.4", bad_digest=True)],

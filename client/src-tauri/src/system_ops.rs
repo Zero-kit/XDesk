@@ -244,8 +244,8 @@ pub fn read_recent_log_file(filename: &str, max_lines: Option<usize>) -> String 
             let service_log = std::path::PathBuf::from(&program_data)
                 .join("XDesk-Service-Logs")
                 .join("service.log");
-            match std::fs::read_to_string(&service_log) {
-                Ok(content) => return tail_log_lines(&content, limit),
+            match std::fs::File::open(&service_log).and_then(|file| read_log_tail(file, limit)) {
+                Ok(content) => return content,
                 Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                     return format!(
                         "Windows service log requires administrator access. {}",
@@ -257,16 +257,72 @@ pub fn read_recent_log_file(filename: &str, max_lines: Option<usize>) -> String 
         }
         return String::new();
     }
-    let Ok(content) = std::fs::read_to_string(&log_path) else {
-        return String::new();
-    };
-    tail_log_lines(&content, limit)
+    std::fs::File::open(log_path)
+        .and_then(|file| read_log_tail(file, limit))
+        .unwrap_or_default()
 }
 
-fn tail_log_lines(content: &str, limit: usize) -> String {
-    let lines: Vec<&str> = content.lines().collect();
-    let start = lines.len().saturating_sub(limit);
-    lines[start..].join("\n")
+const MAX_LOG_TAIL_BYTES: usize = 256 * 1024;
+
+// Logs can grow for the full lifetime of a running host. Read only enough
+// complete lines for the diagnostics report, even when one line is enormous.
+fn read_log_tail(
+    mut file: impl std::io::Read + std::io::Seek,
+    limit: usize,
+) -> std::io::Result<String> {
+    use std::io::SeekFrom;
+    let mut pos = file.seek(SeekFrom::End(0))?;
+    let mut block = [0u8; 8192];
+    let mut tail = Vec::with_capacity(block.len());
+    let mut breaks = 0;
+    while pos > 0 && tail.len() < MAX_LOG_TAIL_BYTES && breaks <= limit {
+        let n = pos.min(block.len() as u64) as usize;
+        pos -= n as u64;
+        file.seek(SeekFrom::Start(pos))?;
+        file.read_exact(&mut block[..n])?;
+        breaks += block[..n].iter().filter(|&&b| b == b'\n').count();
+        tail.extend(block[..n].iter().rev().copied());
+    }
+    tail.reverse();
+    let text = String::from_utf8_lossy(&tail);
+    let mut lines: Vec<_> = text.lines().rev().take(limit).collect();
+    let truncated = pos > 0 && lines.len() > breaks.saturating_sub(text.ends_with('\n') as usize);
+    lines.reverse();
+    let mut result = lines.join("\n");
+    if truncated {
+        result.insert(0, '…');
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn tail_matches_lines_for_newlines_and_split_utf8() {
+        for data in ["", "\n", "a\nb", "a\r\nb\r\n", "a\n\nb\n", "a\r\n\r\n"] {
+            for limit in 1..=4 {
+                let lines = data.lines().collect::<Vec<_>>();
+                let expected = lines[lines.len().saturating_sub(limit)..].join("\n");
+                assert_eq!(read_log_tail(Cursor::new(data), limit).unwrap(), expected);
+            }
+        }
+        let line = format!("€{}", "x".repeat(8190));
+        let data = format!("previous\n{line}\n");
+        assert_eq!(read_log_tail(Cursor::new(data), 1).unwrap(), line);
+    }
+
+    #[test]
+    fn diagnostics_bound_unterminated_records_and_keep_the_latest_lines() {
+        let mut data = "a".repeat(MAX_LOG_TAIL_BYTES * 2);
+        data.push_str("\r\nnewest\r\n");
+        assert_eq!(read_log_tail(Cursor::new(&data), 1).unwrap(), "newest");
+        let result = read_log_tail(Cursor::new(&data), 2).unwrap();
+        assert!(result.starts_with('…') && result.ends_with("\nnewest"));
+        assert!(result.len() <= MAX_LOG_TAIL_BYTES + '…'.len_utf8());
+    }
 }
 
 pub fn restart_app_os(app: &tauri::AppHandle, manager: &HostProcessManager) -> Result<(), String> {
@@ -288,14 +344,3 @@ pub fn restart_app_os(app: &tauri::AppHandle, manager: &HostProcessManager) -> R
     }
     app.restart();
 }
-
-#[cfg(target_os = "windows")]
-pub fn align_os_cursor(x: i32, y: i32) {
-    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
-    unsafe {
-        let _ = SetCursorPos(x, y);
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn align_os_cursor(_x: i32, _y: i32) {}

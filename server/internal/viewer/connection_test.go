@@ -22,7 +22,7 @@ func TestProtocolMismatchEndsViewerSession(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		_ = conn.WriteJSON(signalingMsg{Type: "ws.ready", ProtocolVersion: stream.ProtocolVersion + 1})
+		_ = conn.WriteJSON(map[string]any{"type": "ws.ready", "to": ""})
 	}))
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -50,7 +50,7 @@ func TestRelayPresentationAndInput(t *testing.T) {
 			return
 		}
 		defer c.Close()
-		if c.WriteJSON(signalingMsg{Type: "ws.ready"}) != nil {
+		if c.WriteJSON(map[string]any{"type": "ws.ready", "to": "peer"}) != nil {
 			return
 		}
 		var m signalingMsg

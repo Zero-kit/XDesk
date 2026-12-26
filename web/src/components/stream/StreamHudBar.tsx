@@ -1,6 +1,5 @@
 import type { QuickTool } from "../../lib/toolWindow";
 import { tr } from "../../i18n/index.ts";
-import { useMenuPlacement } from "../../hooks/useMenuPlacement";
 import { useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
@@ -20,17 +19,23 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { isApplePlatform, primaryShortcut, ClientMode } from "../../lib/platform";
+import { isApplePlatform, primaryShortcut, streamShortcuts, ClientMode } from "../../lib/platform";
 import { ControllerPreferences, SmartMouseMode } from "../../lib/prefs";
 import { ConfirmDialog, SegmentedControl, WindowControls } from "../ui";
 import { StreamHudExpandedPanel } from "./StreamHudExpandedPanel";
 import { DisplaysMenu, PowerMenu, ShortcutsMenu } from "./StreamHudMenus";
 import { displayDockMime, displayLabel, displayTip, type DisplayMode, type RemoteDisplay } from "../../lib/displayWindows";
 
+// Keep horizontal dragging on the compositor. The dock is committed once on release.
+function dockTransform(percent: number) {
+  return "translate3d(calc(clamp(68px, " + percent + "vw, 100vw - 68px) - 50%), 0, 0)";
+}
+
 interface StreamHudBarProps {
   mode: ClientMode;
   deviceName: string;
   deviceOs?: string;
+  canSendCAD?: boolean;
   viewOnly?: boolean;
   fixedViewOnly?: boolean;
   onToggleViewOnly?: () => void;
@@ -64,6 +69,7 @@ interface StreamHudBarProps {
   audioHint: string;
   onToggleAudio: () => void;
   micOn: boolean;
+  micPending: boolean;
   onToggleMic: () => void;
   touchBarOpen: boolean;
   onToggleTouchBar: () => void;
@@ -80,8 +86,11 @@ interface StreamHudBarProps {
   onSmartMouseChange: (next: SmartMouseMode) => void;
   remoteCursorMode: boolean;
   chroma444: boolean;
+  chromaPending: boolean;
   onToggleChroma444: () => void;
   privacyBlackout: boolean;
+  privacyPending: boolean;
+  privacyIncomplete: boolean;
   onTogglePrivacyBlackout: () => void;
   onOpenTool: (tool: QuickTool) => void;
   onPowerAction: (action: "lock" | "sleep" | "restart" | "shutdown") => void;
@@ -106,6 +115,7 @@ export function StreamHudBar({
   mode,
   deviceName,
   deviceOs,
+  canSendCAD,
   viewOnly = false,
   fixedViewOnly = false,
   onToggleViewOnly,
@@ -139,6 +149,7 @@ export function StreamHudBar({
   audioHint,
   onToggleAudio,
   micOn,
+  micPending,
   onToggleMic,
   touchBarOpen,
   onToggleTouchBar,
@@ -155,8 +166,11 @@ export function StreamHudBar({
   onSmartMouseChange,
   remoteCursorMode,
   chroma444,
+  chromaPending,
   onToggleChroma444,
   privacyBlackout,
+  privacyPending,
+  privacyIncomplete,
   onTogglePrivacyBlackout,
   onOpenTool,
   onPowerAction,
@@ -179,59 +193,33 @@ export function StreamHudBar({
   const [openMenu, setOpenMenu] = useState<"shortcuts" | "displays" | "power" | null>(null);
   const [help, setHelp] = useState(false);
   const [dock, setDock] = useState(() => Number(localStorage.getItem("xdesk.hud.x")) || 50);
-  const drag = useRef({ start: 0, moved: false });
+  const handle = useRef<HTMLDivElement>(null);
+  const drag = useRef({ start: 0, moved: false, offset: 0 });
   const [idle, setIdle] = useState(false);
   useEffect(() => {
     setOpenMenu(null);
     if (viewOnly) setRemoveDisplay(null);
     setHelp(false);
     setIdle(false);
+    if (!hudCollapsed) return;
     const timer = setTimeout(() => setIdle(true), 4500);
     return () => clearTimeout(timer);
   }, [hudCollapsed, hudExpanded, viewOnly]);
   const shortcutsOpen = openMenu === "shortcuts";
   const shortcutsBtnRef = useRef<HTMLButtonElement | null>(null);
-  const shortcutsMenuRef = useRef<HTMLDivElement | null>(null);
   const displaysOpen = openMenu === "displays";
   const hasDisplayMenu = displays.length > 1 || displays.some(d => d.managed);
   const displaysBtnRef = useRef<HTMLButtonElement | null>(null);
   const addDisplayBtnRef = useRef<HTMLButtonElement | null>(null);
   const displayAnchor = contextDisplay != null ? contextAnchor : creatingDisplay ? addDisplayBtnRef : displaysBtnRef;
-  const displaysMenuRef = useRef<HTMLDivElement | null>(null);
   const powerOpen = openMenu === "power";
   const powerBtnRef = useRef<HTMLButtonElement | null>(null);
-  const powerMenuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  useMenuPlacement(shortcutsOpen, shortcutsBtnRef, shortcutsMenuRef);
   useEffect(() => {
     if (displaysOpen && (contextDisplay != null ? !displays.some(d => d.id === contextDisplay) :
       creatingDisplay ? displays.length === 0 : !hasDisplayMenu)) setOpenMenu(null);
   }, [displaysOpen, displays, contextDisplay, creatingDisplay, hasDisplayMenu]);
-  useMenuPlacement(displaysOpen, displayAnchor, displaysMenuRef);
-  useMenuPlacement(powerOpen, powerBtnRef, powerMenuRef);
-  useEffect(() => {
-    if (!openMenu) return;
-    const [anchor, panel] =
-      openMenu === "power"
-        ? [powerBtnRef, powerMenuRef]
-        : openMenu === "displays"
-          ? [displayAnchor, displaysMenuRef]
-          : [shortcutsBtnRef, shortcutsMenuRef];
-    const outside = (e: PointerEvent) => {
-      if (!anchor.current?.contains(e.target as Node) && !panel.current?.contains(e.target as Node)) setOpenMenu(null);
-    };
-    const escape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenMenu(null);
-    };
-    window.addEventListener("pointerdown", outside);
-    window.addEventListener("keydown", escape);
-    return () => {
-      window.removeEventListener("pointerdown", outside);
-      window.removeEventListener("keydown", escape);
-    };
-  }, [openMenu, displayAnchor]);
-
   const dragTab = useRef<{ id: number; x: number; y: number } | null>(null);
   const suppressDisplayClick = useRef(false);
   const [tearOffReady, setTearOffReady] = useState(false);
@@ -310,25 +298,36 @@ export function StreamHudBar({
     >
       {hudCollapsed ? (
         <div
-          style={{ left: `clamp(68px, ${dock}%, 100% - 68px)` }}
-          className="absolute top-0 -translate-x-1/2 pointer-events-auto group touch-none"
+          ref={handle}
+          style={{ transform: dockTransform(dock) }}
+          className="absolute left-0 top-0 pointer-events-auto group touch-none"
         >
           <button
             type="button"
             aria-label={tr("showControls")}
             data-tip={tr("showControlsHint")} data-tip-kbd={hudShortcut("H")}
             onPointerDown={(e) => {
-              drag.current = { start: e.clientX, moved: false };
+              if (!e.isPrimary || e.button !== 0) return;
+              const box = e.currentTarget.getBoundingClientRect();
+              drag.current = { start: e.clientX, moved: false, offset: box.left + box.width / 2 - e.clientX };
               e.currentTarget.setPointerCapture(e.pointerId);
             }}
             onPointerMove={(e) => {
               if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
               if (Math.abs(e.clientX - drag.current.start) > 4) drag.current.moved = true;
-              if (drag.current.moved) setDock(Math.max(1, Math.min(99, (e.clientX * 100) / innerWidth)));
+              if (drag.current.moved && handle.current) {
+                handle.current.style.transform = dockTransform(((e.clientX + drag.current.offset) * 100) / innerWidth);
+              }
+            }}
+            onPointerCancel={() => {
+              if (handle.current) handle.current.style.transform = dockTransform(dock);
             }}
             onPointerUp={(e) => {
-              if (drag.current.moved)
-                localStorage.setItem("xdesk.hud.x", String(Math.max(1, Math.min(99, (e.clientX * 100) / innerWidth))));
+              if (!drag.current.moved || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+              const next = Math.max(1, Math.min(99, ((e.clientX + drag.current.offset) * 100) / innerWidth));
+              if (handle.current) handle.current.style.transform = dockTransform(next);
+              setDock(next);
+              localStorage.setItem("xdesk.hud.x", String(next));
             }}
             onClick={(e) => {
               e.stopPropagation();
@@ -336,11 +335,11 @@ export function StreamHudBar({
             }}
             onMouseDown={(e) => e.stopPropagation()}
             onMouseUp={(e) => e.stopPropagation()}
-            className={`${idle ? "-translate-y-3/4" : "translate-y-0"} h-5 px-4 rounded-full bg-hud-surface/80 group-hover:bg-hud-surface/95 backdrop-blur-md border border-hud-border/80 text-hud-muted group-hover:text-hud-text flex items-center gap-1 transition-all duration-150 opacity-90 group-hover:translate-y-0 focus-visible:translate-y-0 shadow-sm`}
+            className={`${idle ? "-translate-y-3/4" : "translate-y-0"} h-5 px-4 rounded-full bg-hud-surface/80 group-hover:bg-hud-surface/95 backdrop-blur-md border border-hud-border/80 text-hud-muted group-hover:text-hud-text flex items-center gap-1 hud-handle opacity-90 group-hover:translate-y-0 focus-visible:translate-y-0 shadow-sm`}
           >
             <ChevronDown className="w-3.5 h-3.5" />
             <span className="text-[11px] font-medium">XDesk</span>
-            {!idle && <small className="text-[10px]">{tr("toolbar")}</small>}
+            <small className="text-[10px]">{tr("toolbar")}</small>
           </button>
         </div>
       ) : (
@@ -394,7 +393,7 @@ export function StreamHudBar({
                         if (data) { e.preventDefault(); onDisplayDrop?.(data); }
                       }}>
                       <SegmentedControl
-                        scrollable
+                        displayTabs
                         ariaLabel={tr("displayLabel")}
                         value={selectedDisplay}
                         onChange={selectDisplay}
@@ -411,7 +410,7 @@ export function StreamHudBar({
                           },
                           action: canRemoveDisplay(display) ? (
                             <button type="button" aria-label={tr("displayRemoveTitle", displayLabel(display))} data-tip={tr("displayRemoveConfirm")}
-                              className={`mr-0.5 rounded-sm p-1 text-light-muted-text hover:bg-red-500/15 hover:text-red-500 dark:text-dark-muted-text dark:hover:text-red-400 ${display.id === selectedDisplay ? "" : "invisible group-hover/tab:visible group-focus-within/tab:visible"}`}
+                              className={`mr-0.5 rounded-sm p-1 text-light-muted-text hover:bg-error-surface hover:text-error-text dark:text-dark-muted-text dark:hover:bg-hud-danger-bg dark:hover:text-hud-danger ${display.id === selectedDisplay ? "" : "invisible group-hover/tab:visible group-focus-within/tab:visible"}`}
                               onClick={() => requestRemoveDisplay(display.id)}><X className="size-3" /></button>
                           ) : undefined,
                           label: (
@@ -448,10 +447,10 @@ export function StreamHudBar({
                                 onOpenDisplayWindow?.(drag.id);
                               }}>
                               <Monitor className="w-3.5 h-3.5" />
-                              {display.is_main && <span className="text-amber-600 dark:text-amber-400" aria-label={tr("primary")}>★</span>}
+                              {display.is_main && <span className="text-warning-text dark:text-warning" aria-label={tr("primary")}>★</span>}
                               {display.is_virtual && (
                                 <span aria-label={tr("virtual")}
-                                  className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-zinc-400/50 bg-zinc-400/10 px-1 font-mono text-[10px] leading-none">
+                                  className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-light-border bg-light-surface-subtle dark:border-dark-border dark:bg-dark-surface-subtle px-1 font-mono text-[10px] leading-none">
                                   V
                                 </span>
                               )}
@@ -539,8 +538,9 @@ export function StreamHudBar({
               <button
                 type="button"
                 disabled={connState !== "connected"}
+                aria-pressed={micOn}
                 data-tip={
-                  micOn ? tr("disableMicrophoneForwarding") : tr("microphoneHelp")
+                  micPending ? tr("micCancel") : micOn ? tr("disableMicrophoneForwarding") : tr("microphoneHelp")
                 }
                 onClick={onToggleMic}
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
@@ -552,7 +552,7 @@ export function StreamHudBar({
                 }`}
               >
                 {micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
-                <span>{tr("microphone")}</span>
+                <span>{tr(micPending ? "micConnecting" : "microphone")}</span>
               </button>
             )}
 
@@ -624,20 +624,23 @@ export function StreamHudBar({
             <div className="rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle px-3 py-1.5 text-[11px] text-light-muted-text dark:text-dark-muted-text">
               {tr("streamShortcuts", hudShortcut("H"), hudShortcut("I"), hudShortcut("O"))}
               {!fixedViewOnly && displays.length > 1 && <> · {isApplePlatform() ? "⌃⌥D" : "Ctrl+Alt+D"} {tr("nextDisplay")}</>}
-              {onToggleViewOnly && <> · {isApplePlatform() ? "⌃⌥V" : "Ctrl+Alt+V"} {tr("viewOnly")}</>}
+              {onToggleViewOnly && <> · {streamShortcuts().viewOnly} {tr("viewOnly")}</>}
               {!viewOnly && navigator.maxTouchPoints > 0 && <> · {tr("touchKeysShortcut")}</>}
             </div>
           )}
           {hudExpanded && (
             <StreamHudExpandedPanel
-              mode={mode}
+              fixedProfile={fixedViewOnly}
               viewOnly={viewOnly}
               connState={connState}
               clipMode={clipMode}
               showMetrics={showMetrics}
               touchBarOpen={touchBarOpen}
               chroma444={chroma444}
+              chromaPending={chromaPending}
               privacyBlackout={privacyBlackout}
+              privacyPending={privacyPending}
+              privacyIncomplete={privacyIncomplete}
               powerOpen={powerOpen}
               powerBtnRef={powerBtnRef}
               fileInputRef={fileInputRef}
@@ -671,8 +674,9 @@ export function StreamHudBar({
 
       {shortcutsOpen && !hudCollapsed && (
         <ShortcutsMenu
-          menuRef={shortcutsMenuRef}
+          anchor={shortcutsBtnRef}
           deviceOs={deviceOs}
+          canSendCAD={canSendCAD}
           onSendShortcut={onSendShortcut}
           onClose={() => setOpenMenu(null)}
         />
@@ -680,7 +684,7 @@ export function StreamHudBar({
 
       {displaysOpen && !hudCollapsed && (contextDisplay != null || creatingDisplay || hasDisplayMenu) && (
         <DisplaysMenu
-          menuRef={displaysMenuRef}
+          anchor={displayAnchor}
           displays={displays}
           activeDisplayId={selectedDisplay}
           contextDisplayId={contextDisplay}
@@ -710,7 +714,7 @@ export function StreamHudBar({
       {displayBusy && <div role="status" className="sr-only">{displayBusy}</div>}
 
       {powerOpen && !hudCollapsed && (
-        <PowerMenu menuRef={powerMenuRef} onPowerAction={onPowerAction} onClose={() => setOpenMenu(null)} />
+        <PowerMenu anchor={powerBtnRef} onPowerAction={onPowerAction} onClose={() => setOpenMenu(null)} />
       )}
 
       {tearOffReady && <div role="status" className="pointer-events-none rounded-full border border-hud-border bg-hud-surface/90 px-2 py-1 text-xs text-hud-text">{tr("releaseToOpenDisplay")}</div>}

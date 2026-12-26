@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,14 +21,14 @@ import (
 )
 
 type Signal struct {
-	Type            string          `json:"type"`
-	Purpose         string          `json:"purpose,omitempty"`
-	From            string          `json:"from,omitempty"`
-	To              string          `json:"to,omitempty"`
-	SessionID       string          `json:"session_id,omitempty"`
-	ProtocolVersion int             `json:"protocol_version,omitempty"`
-	Payload         json.RawMessage `json:"payload,omitempty"`
-	Error           string          `json:"error,omitempty"`
+	Type      string `json:"type"`
+	Purpose   string `json:"purpose,omitempty"`
+	From      string `json:"from,omitempty"`
+	To        string `json:"to,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+
+	Payload json.RawMessage `json:"payload,omitempty"`
+	Error   string          `json:"error,omitempty"`
 }
 
 type offer struct {
@@ -58,7 +57,7 @@ func NewHostSignaling(host *Host, server, token string, send func(Signal), ice f
 
 // Handle is scoped to the host's current authenticated signaling connection.
 func (s *HostSignaling) Handle(ctx context.Context, msg Signal) {
-	if msg.Purpose != Purpose || msg.From == "" || msg.SessionID == "" || msg.ProtocolVersion != ProtocolVersion {
+	if msg.Purpose != Purpose || msg.From == "" || msg.SessionID == "" {
 		return
 	}
 	key := hostSession{msg.From, msg.SessionID}
@@ -117,7 +116,7 @@ func (h *Host) enabled() bool {
 }
 
 func (s *HostSignaling) reply(msg Signal, kind string, payload any, err error) {
-	out := Signal{Type: kind, Purpose: Purpose, To: msg.From, SessionID: msg.SessionID, ProtocolVersion: ProtocolVersion}
+	out := Signal{Type: kind, Purpose: Purpose, To: msg.From, SessionID: msg.SessionID}
 	if payload != nil {
 		out.Payload, _ = json.Marshal(payload)
 	}
@@ -259,7 +258,7 @@ func (s *controllerSignal) send(kind string, payload any) error {
 }
 
 func (s *controllerSignal) sendBefore(kind string, payload any, deadline time.Time) error {
-	msg := Signal{Type: kind, To: s.target, Purpose: Purpose, ProtocolVersion: ProtocolVersion, SessionID: s.id}
+	msg := Signal{Type: kind, To: s.target, Purpose: Purpose, SessionID: s.id}
 	if payload != nil {
 		msg.Payload, _ = json.Marshal(payload)
 	}
@@ -277,23 +276,26 @@ func (s *controllerSignal) read() {
 			return
 		}
 		_ = s.conn.SetReadDeadline(time.Now().Add(65 * time.Second))
-		if msg.Type == "port_forward.revoked" && msg.SessionID == s.id {
-			s.expired.Store(msg.Error == ErrSessionExpired.Error())
-			s.revoked.Store(true)
+		if msg.SessionID != s.id {
+			continue
 		}
-		if (msg.Type == "port_forward.close" || msg.Type == "port_forward.revoked") && msg.SessionID == s.id {
+		if msg.Type != "rtc.error" && msg.Purpose != Purpose {
 			_ = s.conn.Close()
 			return
 		}
-		if msg.Type == "port_forward.audit_ack" && msg.SessionID == s.id &&
-			msg.Purpose == Purpose && msg.ProtocolVersion == ProtocolVersion {
+		if msg.Type == "port_forward.revoked" {
+			s.expired.Store(msg.Error == ErrSessionExpired.Error())
+			s.revoked.Store(true)
+		}
+		if msg.Type == "port_forward.close" || msg.Type == "port_forward.revoked" {
+			_ = s.conn.Close()
+			return
+		}
+		if msg.Type == "port_forward.audit_ack" {
 			select {
 			case s.auditAck <- struct{}{}:
 			default:
 			}
-			continue
-		}
-		if msg.SessionID != s.id && msg.Type != "ws.ready" {
 			continue
 		}
 		select {
@@ -348,7 +350,7 @@ func NewDialer(server, token string) DialTransport {
 				return transport, nil
 			}
 			lastErr = errors.Join(lastErr, fmt.Errorf("%s: %w", kind, err))
-			if errors.Is(err, ErrDisabled) || errors.Is(err, ErrLimit) || errors.Is(err, ErrSessionExpired) || errors.Is(err, ErrOffline) {
+			if errors.Is(err, stream.ErrProtocolMismatch) || errors.Is(err, ErrDisabled) || errors.Is(err, ErrLimit) || errors.Is(err, ErrSessionExpired) || errors.Is(err, ErrOffline) {
 				break
 			}
 		}
@@ -362,8 +364,7 @@ func connect(ctx context.Context, server, token string, rule Rule, kind string) 
 		return nil, err
 	}
 	s := &controllerSignal{id: relayPrefix + hex.EncodeToString(random), target: rule.Device, incoming: make(chan Signal, 8), auditAck: make(chan struct{}, 1), done: make(chan struct{})}
-	hdr := http.Header{"Authorization": {"Bearer " + token}}
-	socket, _, err := websocket.DefaultDialer.DialContext(ctx, stream.ControllerSignalURL(server), hdr)
+	socket, err := stream.DialSignaling(ctx, stream.ControllerSignalURL(server), token)
 	if err != nil {
 		return nil, err
 	}
@@ -381,10 +382,6 @@ func connect(ctx context.Context, server, token string, rule Rule, kind string) 
 			_ = s.conn.Close()
 		}
 	}()
-	if _, err := s.next(ctx, "ws.ready"); err != nil {
-		return nil, err
-	}
-
 	transport, err := s.connect(ctx, server, token, kind, rule)
 	if err != nil {
 		return nil, err
@@ -423,10 +420,7 @@ func (s *controllerSignal) connect(ctx context.Context, server, token, kind stri
 		}
 		return ConnectQUIC(ctx, answer.Endpoints, answer.Fingerprint, req.Token)
 	case "rtc.offer":
-		servers, err := iceconfig.Fetch(ctx, server, token)
-		if err != nil {
-			servers = iceconfig.Fallback()
-		}
+		servers, _ := iceconfig.Fetch(ctx, server, token)
 		pc, err := newForwardPeer(servers)
 		if err != nil {
 			return nil, err
@@ -494,7 +488,7 @@ func (s *controllerSignal) answer(ctx context.Context, kind string) (offer, erro
 		return offer{}, err
 	}
 	var answer offer
-	if msg.Purpose != Purpose || msg.ProtocolVersion != ProtocolVersion || json.Unmarshal(msg.Payload, &answer) != nil {
+	if json.Unmarshal(msg.Payload, &answer) != nil {
 		return offer{}, ErrProtocol
 	}
 	return answer, nil

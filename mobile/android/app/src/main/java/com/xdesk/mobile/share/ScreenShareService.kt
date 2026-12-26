@@ -2,7 +2,7 @@ package com.xdesk.mobile.share
 
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
-import android.annotation.SuppressLint
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,6 +10,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -19,7 +20,6 @@ import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
-import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -31,6 +31,7 @@ import android.os.IBinder
 import android.os.Process
 import android.util.Log
 import android.view.Surface
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.xdesk.core.mobilecore.Mobilecore
 import com.xdesk.core.mobilecore.ScreenHost
@@ -38,6 +39,10 @@ import com.xdesk.core.mobilecore.ScreenHostConfig
 import com.xdesk.core.mobilecore.ScreenHostListener
 import com.xdesk.mobile.BuildConfig
 import com.xdesk.mobile.MainActivity
+import com.xdesk.mobile.stream.hardwareVideoCodecs
+import com.xdesk.mobile.stream.videoMime
+import com.xdesk.mobile.data.PrefsStore
+import com.xdesk.mobile.data.matchingReference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,9 +52,13 @@ data class ScreenShareState(
     val sharing: Boolean = false,
     val status: String = "idle",
     val codec: String = "h264",
+    val quality: String = "balanced",
+    val audioActive: Boolean = false,
     val viewerCount: Int = 0,
     val error: String = "",
-)
+) {
+    fun audioChecked(preference: Boolean): Boolean = if (sharing) audioActive else preference
+}
 
 /**
  * View-only Android screen sharing service using MediaProjection + hardware MediaCodec
@@ -61,89 +70,50 @@ class ScreenShareService : Service() {
     companion object {
         private const val CHANNEL_ID = "xdesk_screen_share"
         private const val NOTIF_ID = 1002
+        private const val AUDIO_FRAME_BYTES = 48_000 / 50 * 2 * 2 // 20 ms of stereo PCM16
 
         const val ACTION_START = "com.xdesk.mobile.action.START_SCREEN_SHARE"
         const val ACTION_STOP = "com.xdesk.mobile.action.STOP_SCREEN_SHARE"
 
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
-        const val EXTRA_SERVER_URL = "server_url"
-        const val EXTRA_TOKEN = "token"
+        const val EXTRA_SESSION_REF = "session_ref"
         const val EXTRA_DEVICE_ID = "device_id"
         const val EXTRA_DEVICE_NAME = "device_name"
         const val EXTRA_CODEC = "codec"
+        const val EXTRA_QUALITY = "quality"
         const val EXTRA_SHARE_AUDIO = "share_audio"
 
         private val _state = MutableStateFlow(ScreenShareState())
         val state: StateFlow<ScreenShareState> = _state.asStateFlow()
 
-        fun hasHardwareEncoder(mime: String): Boolean {
-            return runCatching {
-                val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-                list.codecInfos.any { info ->
-                    if (!info.isEncoder) return@any false
-                    if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) return@any false
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        info.isHardwareAccelerated && !info.isSoftwareOnly
-                    } else {
-                        val n = info.name.lowercase()
-                        !n.startsWith("omx.google.") && !n.startsWith("c2.android.") && !n.contains(".sw.")
-                    }
-                }
-            }.getOrDefault(false)
-        }
-
-        fun resolveEncoderCodec(preferred: String): Pair<String, String> {
-            return when (preferred.trim().lowercase()) {
-                "h264" -> "h264" to MediaFormat.MIMETYPE_VIDEO_AVC
-                "av1" -> when {
-                    hasHardwareEncoder("video/av01") -> "av1" to "video/av01"
-                    hasHardwareEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC) -> "h265" to MediaFormat.MIMETYPE_VIDEO_HEVC
-                    else -> "h264" to MediaFormat.MIMETYPE_VIDEO_AVC
-                }
-                "h265", "hevc" -> if (hasHardwareEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC)) {
-                    "h265" to MediaFormat.MIMETYPE_VIDEO_HEVC
-                } else {
-                    "h264" to MediaFormat.MIMETYPE_VIDEO_AVC
-                }
-                else -> if (hasHardwareEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC)) {
-                    "h265" to MediaFormat.MIMETYPE_VIDEO_HEVC
-                } else {
-                    "h264" to MediaFormat.MIMETYPE_VIDEO_AVC
-                }
-            }
-        }
-
         fun start(
             context: Context,
             resultCode: Int,
             resultData: Intent,
-            serverUrl: String,
-            token: String,
+            sessionRef: String,
             deviceId: String,
             deviceName: String,
             codec: String = "auto",
+            quality: String = "balanced",
             shareAudio: Boolean = false,
         ) {
             val intent = Intent(context, ScreenShareService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_RESULT_CODE, resultCode)
                 putExtra(EXTRA_RESULT_DATA, resultData)
-                putExtra(EXTRA_SERVER_URL, serverUrl)
-                putExtra(EXTRA_TOKEN, token)
+                putExtra(EXTRA_SESSION_REF, sessionRef)
                 putExtra(EXTRA_DEVICE_ID, deviceId)
                 putExtra(EXTRA_DEVICE_NAME, deviceName)
                 putExtra(EXTRA_CODEC, codec)
+                putExtra(EXTRA_QUALITY, quality)
                 putExtra(EXTRA_SHARE_AUDIO, shareAudio)
             }
             context.startForegroundService(intent)
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, ScreenShareService::class.java).apply {
-                action = ACTION_STOP
-            }
-            context.startService(intent)
+            context.stopService(Intent(context, ScreenShareService::class.java))
         }
     }
 
@@ -162,7 +132,7 @@ class ScreenShareService : Service() {
     private var audioRecord: AudioRecord? = null
     private var audioThread: Thread? = null
     private var activeCodecName = "h264"
-    private var activeMime = MediaFormat.MIMETYPE_VIDEO_AVC
+    private var activeProfile = ShareVideoProfile.Balanced
     private var activeW = 720
     private var activeH = 1280
     private var activeDpi = 320
@@ -188,14 +158,14 @@ class ScreenShareService : Service() {
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
                 @Suppress("DEPRECATION")
                 val resultData = intent.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
-                val serverUrl = intent.getStringExtra(EXTRA_SERVER_URL).orEmpty()
-                val token = intent.getStringExtra(EXTRA_TOKEN).orEmpty()
+                val sessionRef = intent.getStringExtra(EXTRA_SESSION_REF)
                 val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty()
                 val deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME).orEmpty().ifBlank { "Android (${Build.MODEL})" }
                 val prefCodec = intent.getStringExtra(EXTRA_CODEC).orEmpty().ifBlank { "auto" }
+                val profile = ShareVideoProfile.resolve(intent.getStringExtra(EXTRA_QUALITY))
                 val shareAudio = intent.getBooleanExtra(EXTRA_SHARE_AUDIO, false)
 
-                if (resultData == null || serverUrl.isBlank() || token.isBlank() || deviceId.isBlank()) {
+                if (resultData == null || resultCode != android.app.Activity.RESULT_OK || sessionRef.isNullOrBlank() || deviceId.isBlank()) {
                     capture.post {
                         stopSharing()
                         _state.value = ScreenShareState(status = "error", error = msgText(R.string.missing_screen_sharing_parameters))
@@ -214,9 +184,14 @@ class ScreenShareService : Service() {
                     startForeground(NOTIF_ID, notification)
                 }
                 capture.post {
-                    if (!destroyed.get()) {
-                        startSharing(startId, resultCode, resultData, serverUrl, token, deviceId, deviceName, prefCodec, shareAudio)
+                    if (destroyed.get()) return@post
+                    val session = PrefsStore(this).loadSession().matchingReference(sessionRef)
+                    if (session == null) {
+                        stopSharing()
+                        stopSelfResult(startId)
+                        return@post
                     }
+                    startSharing(startId, resultCode, resultData, session.serverUrl, session.token, deviceId, deviceName, prefCodec, shareAudio, profile)
                 }
             }
         }
@@ -247,25 +222,24 @@ class ScreenShareService : Service() {
 
     }
 
-    private fun computeEncodedSize(rawW: Int, rawH: Int): Pair<Int, Int> {
-        val w = rawW.coerceAtLeast(360)
-        val h = rawH.coerceAtLeast(360)
-        val maxEdge = 1280f
-        val scale = (maxEdge / maxOf(w, h)).coerceAtMost(1f)
-        val encW = ((w * scale).toInt() / 16).coerceAtLeast(20) * 16
-        val encH = ((h * scale).toInt() / 16).coerceAtLeast(20) * 16
-        return encW to encH
-    }
-
-    private fun startVideoEncoder(w: Int, h: Int, mime: String, fps: Int): Pair<MediaCodec, Surface> {
+    private fun startVideoEncoder(w: Int, h: Int): Pair<MediaCodec, Surface> {
+        val mime = videoMime(activeCodecName)
+        val fps = activeProfile.fps
         val format = MediaFormat.createVideoFormat(mime, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, if (mime == MediaFormat.MIMETYPE_VIDEO_AVC) 4_000_000 else 3_000_000)
+            setInteger(MediaFormat.KEY_BIT_RATE, activeProfile.bitrateKbps(activeCodecName) * 1000)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat())
+            }
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
         }
-        val codec = MediaCodec.createEncoderByType(mime)
+        val name = hardwareVideoCodecs.encoders[mime]
+        val codec = if (name != null) MediaCodec.createByCodecName(name) else {
+            check(mime == MediaFormat.MIMETYPE_VIDEO_AVC)
+            MediaCodec.createEncoderByType(mime)
+        }
         var surface: Surface? = null
         try {
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -281,13 +255,14 @@ class ScreenShareService : Service() {
 
     private fun handleContentResize(newW: Int, newH: Int) {
         if (!running.get()) return
-        val (encW, encH) = computeEncodedSize(newW, newH)
+        if (newW <= 0 || newH <= 0) return
+        val (encW, encH) = activeProfile.encodedSize(newW, newH)
         if (encW == activeW && encH == activeH) return
         val host = screenHost ?: return
         val vd = virtualDisplay ?: return
 
         val (newCodec, newSurface) = try {
-            startVideoEncoder(encW, encH, activeMime, 30)
+            startVideoEncoder(encW, encH)
         } catch (e: Exception) {
             Log.w("XDeskShare", "Could not create resized encoder", e)
             return
@@ -313,15 +288,16 @@ class ScreenShareService : Service() {
         drainThread = startDrain(newCodec, host)
     }
 
-    @SuppressLint("MissingPermission")
-    private fun startAudioPlaybackCapture(mp: MediaProjection, host: ScreenHost) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        runCatching {
+    private fun openPlaybackCapture(mp: MediaProjection): AudioRecord? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) return null
+        var candidate: AudioRecord? = null
+        return runCatching {
             val sampleRate = 48_000
             val channelMask = AudioFormat.CHANNEL_IN_STEREO
             val encoding = AudioFormat.ENCODING_PCM_16BIT
-            val frameBytes = sampleRate / 50 * 2 * 2 // 20ms, stereo PCM16
-            val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelMask, encoding).coerceAtLeast(frameBytes * 4)
+            val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelMask, encoding).coerceAtLeast(AUDIO_FRAME_BYTES * 4)
 
             val config = AudioPlaybackCaptureConfiguration.Builder(mp)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
@@ -341,34 +317,53 @@ class ScreenShareService : Service() {
                 .setAudioPlaybackCaptureConfig(config)
                 .build()
 
-            audioRecord = rec
+            candidate = rec
+            check(rec.state == AudioRecord.STATE_INITIALIZED)
             rec.startRecording()
-            audioThread = Thread({
-                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
-                val buf = ByteArray(frameBytes)
-                var used = 0
-                runCatching {
-                    while (running.get() && !Thread.currentThread().isInterrupted) {
-                        val read = rec.read(buf, used, buf.size - used, AudioRecord.READ_BLOCKING)
-                        if (read <= 0) {
-                            if (running.get()) Log.w("XDeskShareAudio", "AudioRecord read stopped ($read)")
-                            break
-                        }
-                        used += read
-                        if (used == buf.size && running.get() && !Thread.currentThread().isInterrupted) {
-                            host.pushAudioPCM(buf)
-                            used = 0
-                        }
-                    }
-                }.onFailure {
-                    if (running.get()) Log.w("XDeskShareAudio", "Playback capture stopped", it)
-                }
-            }, "xdesk-screen-audio").apply { start() }
-        }.onFailure {
+            check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+            rec
+        }.getOrElse {
             Log.w("XDeskShareAudio", "Could not start playback capture", it)
-            runCatching { audioRecord?.release() }
-            audioRecord = null
+            runCatching { candidate?.release() }
+            null
         }
+    }
+
+    private fun startAudioReader(rec: AudioRecord, host: ScreenHost) {
+        val expectedGeneration = generation
+        audioThread = Thread({
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+            val buf = ByteArray(AUDIO_FRAME_BYTES)
+            var used = 0
+            runCatching {
+                while (running.get() && !Thread.currentThread().isInterrupted) {
+                    val read = rec.read(buf, used, buf.size - used, AudioRecord.READ_BLOCKING)
+                    if (read <= 0) {
+                        if (running.get()) Log.w("XDeskShareAudio", "AudioRecord read stopped ($read)")
+                        break
+                    }
+                    used += read
+                    if (used == buf.size && running.get() && !Thread.currentThread().isInterrupted) {
+                        if (host.needsAudioFrame()) host.pushAudioPCM(buf)
+                        used = 0
+                    }
+                }
+            }.onFailure {
+                if (running.get()) Log.w("XDeskShareAudio", "Playback capture stopped", it)
+            }
+            // Do not turn a late shutdown callback into an error on a new share.
+            if (running.get()) forCapture(expectedGeneration) {
+                if (audioRecord === rec && screenHost === host && running.get()) {
+                    audioRecord = null
+                    runCatching { rec.release() }
+                    host.audioCaptureStopped()
+                    _state.value = _state.value.copy(audioActive = false)
+                    Handler(mainLooper).post {
+                        Toast.makeText(this, msgText(R.string.share_audio_unavailable), Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }, "xdesk-screen-audio").apply { start() }
     }
 
     private fun startSharing(
@@ -381,20 +376,14 @@ class ScreenShareService : Service() {
         deviceName: String,
         prefCodec: String,
         shareAudio: Boolean,
+        profile: ShareVideoProfile,
     ) {
         stopSharing()
         val currentGeneration = generation
         try {
             val metrics = resources.displayMetrics
-            val (encW, encH) = computeEncodedSize(metrics.widthPixels, metrics.heightPixels)
-            val fps = 30
-            activeW = encW
-            activeH = encH
+            activeProfile = profile
             activeDpi = metrics.densityDpi.coerceAtLeast(160)
-
-            val (resolvedCodec, resolvedMime) = resolveEncoderCodec(prefCodec)
-            activeCodecName = resolvedCodec
-            activeMime = resolvedMime
 
             val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val mp = mgr.getMediaProjection(resultCode, resultData)
@@ -417,7 +406,32 @@ class ScreenShareService : Service() {
             projectionCallback = callback
             mp.registerCallback(callback, capture)
 
-            val (codec, surface) = startVideoEncoder(encW, encH, activeMime, fps)
+            fun startProfile(): Pair<MediaCodec, Surface> {
+                val (w, h) = activeProfile.encodedSize(metrics.widthPixels, metrics.heightPixels)
+                activeW = w
+                activeH = h
+                // Hardware capability lists can overstate the accepted frame
+                // rate or size. Fall back before publishing a fixed-codec share.
+                for (codec in hardwareVideoCodecs.encoderChoices(prefCodec)) {
+                    activeCodecName = codec
+                    try {
+                        return startVideoEncoder(w, h)
+                    } catch (e: Exception) {
+                        if (codec == "h264") throw e
+                        Log.w("XDeskShare", "Cannot encode $codec at ${w}x$h", e)
+                    }
+                }
+                error("No video encoder candidate")
+            }
+            val (codec, surface) = try {
+                startProfile()
+            } catch (error: Exception) {
+                if (profile != ShareVideoProfile.High) throw error
+                activeProfile = ShareVideoProfile.Balanced
+                startProfile()
+            }
+            val encW = activeW
+            val encH = activeH
             encoder = codec
             inputSurface = surface
 
@@ -432,6 +446,13 @@ class ScreenShareService : Service() {
                 null,
             )
 
+            val playback = if (shareAudio) openPlaybackCapture(mp) else null
+            audioRecord = playback
+            if (shareAudio && playback == null) {
+                Handler(mainLooper).post {
+                    Toast.makeText(this, msgText(R.string.share_audio_unavailable), Toast.LENGTH_LONG).show()
+                }
+            }
             val cfg = ScreenHostConfig().apply {
                 setServerURL(serverUrl)
                 setToken(token)
@@ -441,11 +462,15 @@ class ScreenShareService : Service() {
                 setVersion(BuildConfig.VERSION_NAME)
                 setWidth(encW.toLong())
                 setHeight(encH.toLong())
-                setFPS(fps.toLong())
+                setFPS(activeProfile.fps.toLong())
+                setQuality(activeProfile.quality)
+                setBitrateKbps(activeProfile.bitrateKbps(activeCodecName).toLong())
                 setCodec(activeCodecName)
-                setAudioEnabled(shareAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                setAudioEnabled(playback != null)
             }
 
+            val insecureUrl = com.xdesk.mobile.data.readInsecureTlsServer(this)
+            Mobilecore.setInsecureServerTLS(insecureUrl, insecureUrl.isNotEmpty())
             val host = Mobilecore.newScreenHost(
                 cfg,
                 object : ScreenHostListener {
@@ -491,13 +516,12 @@ class ScreenShareService : Service() {
             )
             screenHost = host
             running.set(true)
-            _state.value = ScreenShareState(sharing = true, status = "sharing", codec = activeCodecName, viewerCount = 0)
+            _state.value = ScreenShareState(sharing = true, status = "sharing", codec = activeCodecName,
+                quality = activeProfile.quality, audioActive = playback != null)
             host.start()
 
             drainThread = startDrain(codec, host)
-            if (shareAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startAudioPlaybackCapture(mp, host)
-            }
+            if (playback != null) startAudioReader(playback, host)
         } catch (t: Throwable) {
             stopSharing()
             _state.value = ScreenShareState(
@@ -518,31 +542,50 @@ class ScreenShareService : Service() {
 
     private fun startDrain(codec: MediaCodec, host: ScreenHost): Thread {
         val codecTag = activeCodecName
-        return Thread({ drainLoop(codec, host, codecTag) }, "xdesk-screen-encoder").apply { start() }
+        return Thread({
+            try {
+                drainLoop(codec, host, codecTag)
+            } catch (error: Exception) {
+                capture.post {
+                    if (!destroyed.get() && running.get() && encoder === codec) {
+                        Log.w("XDeskShare", "Screen encoder stopped", error)
+                        stopSharing(resetState = false)
+                        _state.value = ScreenShareState(status = "error", error = msgText(R.string.screen_encoder_failed))
+                        stopSelf()
+                    }
+                }
+            }
+        }, "xdesk-screen-encoder").apply { start() }
     }
 
     private fun drainLoop(codec: MediaCodec, host: ScreenHost, codecTag: String) {
         val info = MediaCodec.BufferInfo()
         while (running.get() && !Thread.currentThread().isInterrupted) {
-            val outIdx = try {
-                codec.dequeueOutputBuffer(info, 25_000L)
-            } catch (_: Throwable) {
-                break
+            val outIdx = codec.dequeueOutputBuffer(info, 25_000L)
+            if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && codecTag == "av1") {
+                // Some encoders publish av1C only in the format change event.
+                val csd = codec.outputFormat.getByteBuffer("csd-0")?.duplicate()
+                if (csd != null && csd.hasRemaining()) {
+                    val bytes = ByteArray(csd.remaining())
+                    csd.get(bytes)
+                    host.pushCodecConfig(codecTag, bytes)
+                }
             }
             if (outIdx >= 0) {
                 try {
                     val buf = codec.getOutputBuffer(outIdx)
                     if (buf != null && info.size > 0) {
+                        val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                        val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                        if (!isConfig && !host.needsVideoFrame(isKey)) continue
                         buf.position(info.offset)
                         buf.limit(info.offset + info.size)
                         val data = ByteArray(info.size)
                         buf.get(data)
                         if (!running.get() || Thread.currentThread().isInterrupted) break
-                        val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                         if (isConfig) {
                             host.pushCodecConfig(codecTag, data)
                         } else {
-                            val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                             host.pushEncodedFrame(codecTag, data, isKey)
                         }
                     }

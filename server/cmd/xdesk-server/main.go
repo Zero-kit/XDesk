@@ -86,6 +86,7 @@ func (l *authRateLimiter) allow(key string, limit int, window time.Duration) boo
 }
 
 type Server struct {
+	releases       releaseCache
 	cfg            Config
 	store          *store.Store
 	auth           *auth.Manager
@@ -226,28 +227,38 @@ func (s *Server) embeddedTURNCredentials() (string, string) {
 	return "xdesk", secret
 }
 
-func (s *Server) settingOrDefault(key, envFallback string) string {
-	v, _ := s.store.GetSetting(key, "")
-	if v = strings.TrimSpace(v); v != "" {
+func settingOrDefault(value, envFallback string) string {
+	if v := strings.TrimSpace(value); v != "" {
 		return v
 	}
 	return strings.TrimSpace(envFallback)
 }
 
-func (s *Server) effectiveICEConfig() (stunURL, turnURL, turnUser, turnPass string) {
-	stunURL = s.settingOrDefault("stun_url", s.cfg.STUNURL)
-	turnURL = s.settingOrDefault("turn_url", s.cfg.TURNURL)
-	turnUser = s.settingOrDefault("turn_user", s.cfg.TURNUser)
-	turnPass = s.settingOrDefault("turn_pass", s.cfg.TURNPass)
-	return
+type iceConfig struct {
+	stunURL, turnURL, turnUser, turnPass string
+	publicHost, publicPort               string
+}
+
+func (s *Server) effectiveICEConfig() iceConfig {
+	v, _ := s.store.NetworkSettings()
+	return iceConfig{
+		stunURL:    settingOrDefault(v["stun_url"], s.cfg.STUNURL),
+		turnURL:    settingOrDefault(v["turn_url"], s.cfg.TURNURL),
+		turnUser:   settingOrDefault(v["turn_user"], s.cfg.TURNUser),
+		turnPass:   settingOrDefault(v["turn_pass"], s.cfg.TURNPass),
+		publicHost: settingOrDefault(v["public_host"], s.cfg.PublicHost),
+		publicPort: settingOrDefault(v["turn_public_port"], s.cfg.TURNPublicPort),
+	}
 }
 
 func (s *Server) effectivePublicHost() string {
-	return s.settingOrDefault("public_host", s.cfg.PublicHost)
+	host, _ := s.store.GetSetting("public_host", "")
+	return settingOrDefault(host, s.cfg.PublicHost)
 }
 
 func (s *Server) effectiveTURNPublicPort() string {
-	return s.settingOrDefault("turn_public_port", s.cfg.TURNPublicPort)
+	port, _ := s.store.GetSetting("turn_public_port", "")
+	return settingOrDefault(port, s.cfg.TURNPublicPort)
 }
 
 func normalizeSettingValue(submitted, envDefault string) string {
@@ -325,35 +336,34 @@ func requestHostPort(r *http.Request, publicHost string) (string, string) {
 	return "127.0.0.1", ""
 }
 
-func (s *Server) resolveEffectiveICE(r *http.Request) (stunURL, turnURL, turnUser, turnPass, host, effectivePort string) {
-	stunURL, turnURL, turnUser, turnPass = s.effectiveICEConfig()
-
-	pubHost := s.effectivePublicHost()
-	host, reqPort := requestHostPort(r, pubHost)
-	if pubPort := s.effectiveTURNPublicPort(); pubPort != "" {
-		effectivePort = pubPort
-	} else if s.sharedTURNPort && reqPort != "" {
-		effectivePort = reqPort
-	} else {
-		effectivePort = s.cfg.TURNPort
-		if effectivePort == "" {
-			effectivePort = "8080"
+func (s *Server) resolveEffectiveICE(r *http.Request, cfg iceConfig) (stunURL, turnURL, turnUser, turnPass string) {
+	stunURL, turnURL, turnUser, turnPass = cfg.stunURL, cfg.turnURL, cfg.turnUser, cfg.turnPass
+	host, reqPort := requestHostPort(r, cfg.publicHost)
+	effectivePort := cfg.publicPort
+	if effectivePort == "" {
+		if s.sharedTURNPort && reqPort != "" {
+			effectivePort = reqPort
+		} else {
+			effectivePort = s.cfg.TURNPort
+			if effectivePort == "" {
+				effectivePort = "8080"
+			}
 		}
 	}
 
-	if stunURL == "" {
+	if !s.cfg.DisableEmbeddedTURN && stunURL == "" {
 		stunURL = "stun:" + net.JoinHostPort(host, effectivePort)
 	}
-	if turnURL == "" {
+	if !s.cfg.DisableEmbeddedTURN && turnURL == "" {
 		turnURL = "turn:" + net.JoinHostPort(host, effectivePort)
 		turnUser, turnPass = s.issueEmbeddedTURNCredentials(r)
 		// Only update the global TURN relay IP from trusted server-side configuration
 		// (env var or admin-saved DB setting), never from unvalidated request headers.
-		if pubHost != "" {
+		if cfg.publicHost != "" {
 			s.refreshRelayHost()
 		}
 	}
-	return stunURL, turnURL, turnUser, turnPass, host, effectivePort
+	return stunURL, turnURL, turnUser, turnPass
 }
 
 func (s *Server) autoDetectNetworkOnFirstAdmin(r *http.Request) {
@@ -414,30 +424,23 @@ func optionalTURNTLSListener(certFile, keyFile, publicHost, address string) (net
 }
 
 func (s *Server) handleICE(w http.ResponseWriter, r *http.Request) {
-	stunURL, turnURL, turnUser, turnPass, _, _ := s.resolveEffectiveICE(r)
+	stunURL, turnURL, turnUser, turnPass := s.resolveEffectiveICE(r, s.effectiveICEConfig())
 
-	iceServers := make([]map[string]any, 0, 5)
-	iceServers = append(iceServers, map[string]any{"urls": stunURL})
-	turn := map[string]any{"urls": turnURL}
-	if turnUser != "" {
-		turn["username"] = turnUser
-		turn["credential"] = turnPass
+	iceServers := make([]map[string]any, 0, 3)
+	if stunURL != "" {
+		iceServers = append(iceServers, map[string]any{"urls": stunURL})
 	}
-	iceServers = append(iceServers, turn)
-	if s.turnTLSURL != "" {
+	if turnURL != "" {
+		turn := map[string]any{"urls": turnURL}
+		if turnUser != "" {
+			turn["username"] = turnUser
+			turn["credential"] = turnPass
+		}
+		iceServers = append(iceServers, turn)
+	}
+	if !s.cfg.DisableEmbeddedTURN && s.turnTLSURL != "" {
 		if username, password := s.issueEmbeddedTURNCredentials(r); username != "" {
 			iceServers = append(iceServers, map[string]any{"urls": s.turnTLSURL, "username": username, "credential": password})
-		}
-	}
-
-	// Append public STUN fallbacks so P2P hole-punching still works when deployed behind TCP-only frp.
-	for _, pubSTUN := range []string{
-		"stun:stun.miwifi.com:3478",
-		"stun:stun.qq.com:3478",
-		"stun:stun.cloudflare.com:3478",
-	} {
-		if pubSTUN != stunURL {
-			iceServers = append(iceServers, map[string]any{"urls": pubSTUN})
 		}
 	}
 
@@ -526,6 +529,16 @@ func envUint16(key string, fallback uint16) uint16 {
 
 func main() {
 	addr := envOr("XDESK_ADDR", ":8080")
+	if len(os.Args) == 2 && os.Args[1] == "-healthcheck" {
+		if err := checkWebHealth(addr); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	web, err := loadWebTLS()
+	if err != nil {
+		log.Fatalf("configure web TLS: %v", err)
+	}
 	defaultTURNPort := extractPortOnly(addr)
 	if defaultTURNPort == "" {
 		defaultTURNPort = "8080"
@@ -533,7 +546,7 @@ func main() {
 	jwtSecret := envOr("XDESK_JWT_SECRET", "")
 	cfg := Config{
 		Addr:                addr,
-		DBPath:              envOr("XDESK_DB_PATH", "./data/xdesk.db"),
+		DBPath:              webDBPath(),
 		JWTSecret:           jwtSecret,
 		PublicHost:          envOr("XDESK_PUBLIC_HOST", ""),
 		TURNPort:            envOr("XDESK_TURN_PORT", defaultTURNPort),
@@ -570,6 +583,10 @@ func main() {
 	}
 
 	srv := NewServer(cfg, st)
+	raw, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		log.Fatalf("listen %s: %v", cfg.Addr, err)
+	}
 
 	if !cfg.DisableEmbeddedTURN {
 		var listeners []net.Listener
@@ -588,6 +605,7 @@ func main() {
 			if tlsListener != nil {
 				_ = tlsListener.Close()
 			}
+			srv.cfg.DisableEmbeddedTURN = true
 			log.Printf("[turn] embedded STUN/TURN skipped: %v", err)
 		} else {
 			srv.SetRelay(turnSrv)
@@ -644,16 +662,26 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
+	if web.automatic {
+		web.logSelfSigned()
+	}
+	go web.watch(sigCtx)
+	listener, protocols := web.listener(raw)
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-sigCtx.Done()
 		log.Printf("shutting down xdesk-server gracefully...")
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = httpSrv.Shutdown(shutCtx)
+		if err := httpSrv.Shutdown(shutCtx); err != nil {
+			log.Printf("graceful shutdown: %v", err)
+		}
 	}()
 
-	log.Printf("xdesk-server %s listening on %s (db=%s)", Version, cfg.Addr, cfg.DBPath)
-	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	log.Printf("xdesk-server %s listening on %s (%s, db=%s)", Version, listener.Addr(), protocols, cfg.DBPath)
+	if err := httpSrv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
 	}
+	<-shutdownDone
 }

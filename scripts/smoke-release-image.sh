@@ -15,7 +15,8 @@ for platform in linux/amd64 linux/arm64; do
     while (( SECONDS < deadline )); do
         if health=$(docker exec "$container" wget -qO- -T 1 http://127.0.0.1:8080/api/health) &&
             jq -e --arg version "$version" '.status == "ok" and .version == $version and .initialized == false' <<< "$health" >/dev/null &&
-            docker exec "$container" test -s /app/data/xdesk.db; then
+            docker exec "$container" test -s /app/data/xdesk.db &&
+            docker exec "$container" /app/xdesk-server -healthcheck; then
             ready=true
             break
         fi

@@ -1,14 +1,26 @@
 import * as Tabs from "@radix-ui/react-tabs";
-import type { ReactNode } from "react";
+import { createContext, useContext, useRef, type ComponentProps, type ReactNode } from "react";
+import { useIsomorphicLayoutEffect } from "../hooks/useIsomorphicLayoutEffect";
+
+const SelectedTab = createContext("");
+const PanelActive = createContext(true);
+
+export function SettingsRoot({ value, ...props }: ComponentProps<typeof Tabs.Root> & { value: string }) {
+  return <SelectedTab.Provider value={value}><Tabs.Root value={value} {...props} /></SelectedTab.Provider>;
+}
+
+export function useSettingsPanelActive() {
+  return useContext(PanelActive);
+}
 
 export function SettingsTabs({ label, sections }: {
   label: string;
   sections: ReadonlyArray<readonly [string, string]>;
 }) {
   return (
-    <Tabs.List aria-label={label} className="flex flex-wrap gap-1 rounded-md border border-light-border bg-light-surface-subtle p-1 dark:border-dark-border dark:bg-dark-surface-subtle">
+    <Tabs.List aria-label={label} className="choice-list flex gap-1 p-1">
       {sections.map(([id, title]) => (
-        <Tabs.Trigger key={id} value={id} className="rounded-sm px-3 py-1.5 text-sm text-light-muted-text data-[state=active]:bg-light-surface data-[state=active]:font-medium data-[state=active]:text-light-on-surface dark:text-dark-muted-text dark:data-[state=active]:bg-dark-surface dark:data-[state=active]:text-dark-on-surface">
+        <Tabs.Trigger key={id} value={id} className="choice-item px-3 py-1.5 text-sm">
           {title}
         </Tabs.Trigger>
       ))}
@@ -17,7 +29,15 @@ export function SettingsTabs({ label, sections }: {
 }
 
 export function SettingsPanel({ value, children }: { value: string; children: ReactNode }) {
-  return <Tabs.Content value={value} forceMount className="space-y-4 data-[state=inactive]:hidden">{children}</Tabs.Content>;
+  const active = useContext(SelectedTab) === value;
+  // Retain drafts on return, without running effects for panels never opened.
+  const visited = useRef(false);
+  useIsomorphicLayoutEffect(() => {
+    if (active) visited.current = true;
+  }, [active]);
+  return (
+    <Tabs.Content value={value} forceMount hidden={!active} className="settings-panel space-y-4 data-[state=inactive]:hidden">
+      <PanelActive.Provider value={active}>{(active || visited.current) && children}</PanelActive.Provider>
+    </Tabs.Content>
+  );
 }
-
-export const SettingsRoot = Tabs.Root;

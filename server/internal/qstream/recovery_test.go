@@ -66,8 +66,8 @@ func TestRecoveryRetryAfterSuppressedRequest(t *testing.T) {
 		t.Fatal("idle stream failed to retry")
 	}
 	write(false)
-	if h.VideoSent() != 0 {
-		t.Fatal("suppressed delta counted as sent")
+	if h.VideoSent() != 0 || h.VideoBytesSent() != 0 {
+		t.Fatal("failed keyframe or suppressed delta counted as sent")
 	}
 	write(true)
 	select {
@@ -85,6 +85,9 @@ func TestRecoveryRetryAfterSuppressedRequest(t *testing.T) {
 	write(true)
 	if !first.Load() {
 		t.Fatal("successful keyframe did not confirm migration")
+	}
+	if got := h.VideoBytesSent(); got != 1 {
+		t.Fatalf("sent %d bytes, want only the one-byte keyframe payload", got)
 	}
 	h.retryIDR(1)
 	s := h.VideoRecovery()

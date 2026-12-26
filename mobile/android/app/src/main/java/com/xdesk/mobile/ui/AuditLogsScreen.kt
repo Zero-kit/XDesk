@@ -1,5 +1,7 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincIconButton
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
@@ -10,7 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,8 +40,11 @@ import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.ui.components.ZincPullToRefresh
 import com.xdesk.mobile.ui.components.ZincInput
 import com.xdesk.mobile.ui.theme.XDeskColors
-import com.xdesk.mobile.ui.theme.staggeredCardEnter
+import com.xdesk.mobile.ui.theme.cardPlacement
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -118,14 +123,14 @@ private fun auditDetail(item: AuditLogItem): String {
         resolvedIp.takeIf(String::isNotBlank), reason.takeIf(String::isNotBlank)).joinToString(" · ")
 }
 
-private fun formatAuditTime(unixSec: Long): String {
-    if (unixSec <= 0L) return "—"
-    return SimpleDateFormat("MM-dd HH:mm:ss", messageLocale()).format(Date(unixSec * 1000L))
-}
+private data class AuditRow(val item: AuditLogItem, val meta: AuditMeta, val detail: String, val time: String)
 
-private fun formatCsvTime(unixSec: Long): String {
-    if (unixSec <= 0L) return ""
-    return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", messageLocale()).format(Date(unixSec * 1000L))
+private fun auditRows(logs: List<AuditLogItem>): List<AuditRow> {
+    val format = SimpleDateFormat("MM-dd HH:mm:ss", messageLocale())
+    return logs.map { item ->
+        val time = if (item.createdAt > 0L) format.format(Date(item.createdAt * 1000L)) else "—"
+        AuditRow(item, auditMetaFor(item.action), auditDetail(item), time)
+    }
 }
 
 private fun csvEscape(raw: String): String =
@@ -142,7 +147,7 @@ fun AuditLogsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var logs by remember(session.token) { mutableStateOf<List<AuditLogItem>>(emptyList()) }
+    var logs by remember(session.token) { mutableStateOf<List<AuditRow>>(emptyList()) }
     var loading by remember(session.token) { mutableStateOf(true) }
     var loaded by remember(session.token) { mutableStateOf(false) }
     var loadError by remember(session.token) { mutableStateOf<String?>(null) }
@@ -158,8 +163,8 @@ fun AuditLogsScreen(
             val result = api.listAuditLogs(session)
             ensureActive()
             result
-                .onSuccess {
-                    logs = it
+                .onSuccess { items ->
+                    logs = withContext(Dispatchers.Default) { auditRows(items) }
                     loadError = null
                 }
                 .onFailure {
@@ -174,7 +179,7 @@ fun AuditLogsScreen(
     LaunchedEffect(session.token) { load() }
 
     val filtered = remember(logs, filter, dateRange, query) {
-        val q = query.trim().lowercase()
+        val q = query.trim()
         val nowSec = System.currentTimeMillis() / 1000L
         val minCreatedAt = when (dateRange) {
             "today" -> {
@@ -189,48 +194,55 @@ fun AuditLogsScreen(
             "30d" -> nowSec - 30L * 86400L
             else -> 0L
         }
-        logs.filter { item ->
-            val meta = auditMetaFor(item.action)
+        logs.filter { (item, meta, detail) ->
             if (filter != "all" && meta.category != filter) return@filter false
             if (minCreatedAt > 0L && item.createdAt < minCreatedAt) return@filter false
             if (q.isEmpty()) return@filter true
-            meta.label.lowercase().contains(q) ||
-                item.sourceDevice.lowercase().contains(q) ||
-                item.deviceName.lowercase().contains(q) ||
-                auditDetail(item).lowercase().contains(q) ||
-                item.remoteIp.lowercase().contains(q)
+            meta.label.contains(q, ignoreCase = true) ||
+                item.sourceDevice.contains(q, ignoreCase = true) ||
+                item.deviceName.contains(q, ignoreCase = true) ||
+                detail.contains(q, ignoreCase = true) ||
+                item.remoteIp.contains(q, ignoreCase = true)
         }
     }
 
+    var exporting by remember(session.token) { mutableStateOf(false) }
     fun exportCsv() {
-        if (filtered.isEmpty()) return
-        runCatching {
-            val header = msgText(R.string.audit_csv_header)
-            val rows = filtered.map { item ->
-                listOf(
-                    csvEscape(formatCsvTime(item.createdAt)),
-                    csvEscape(auditMetaFor(item.action).label),
-                    csvEscape(item.sourceDevice),
-                    csvEscape(item.deviceName),
-                    csvEscape(auditDetail(item)),
-                    csvEscape(item.remoteIp),
-                ).joinToString(",")
+        if (filtered.isEmpty() || exporting) return
+        exporting = true
+        scope.launch {
+            try {
+                val uri = withContext(Dispatchers.IO) {
+                    val locale = messageLocale()
+                    val format = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", locale)
+                    val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                    val date = SimpleDateFormat("yyyy-MM-dd", locale).format(Date())
+                    val file = File.createTempFile("xdesk-audit-$date-", ".csv", dir)
+                    file.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        writer.write("\uFEFF" + msgText(R.string.audit_csv_header))
+                        for ((item, meta, detail) in filtered) {
+                            ensureActive()
+                            val time = if (item.createdAt > 0L) format.format(Date(item.createdAt * 1000L)) else ""
+                            writer.write("\r\n")
+                            writer.write(listOf(time, meta.label, item.sourceDevice, item.deviceName, detail, item.remoteIp)
+                                .joinToString(",", transform = ::csvEscape))
+                        }
+                    }
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                }
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/csv"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, msgText(R.string.export_audit_log_as_csv)))
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                Toast.makeText(context, msgText(R.string.export_failed), Toast.LENGTH_SHORT).show()
+            } finally {
+                exporting = false
             }
-            val csv = "\uFEFF" + (listOf(header) + rows).joinToString("\r\n")
-            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-            val dateStr = SimpleDateFormat("yyyy-MM-dd", messageLocale()).format(Date())
-            val outFile = File(dir, "xdesk-audit-$dateStr.csv")
-            outFile.writeText(csv, Charsets.UTF_8)
-
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/csv"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(Intent.createChooser(intent, msgText(R.string.export_audit_log_as_csv)))
-        }.onFailure {
-            Toast.makeText(context, it.message ?: msgText(R.string.export_failed), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -253,36 +265,26 @@ fun AuditLogsScreen(
                 Text(msgText(R.string.audit_summary, filtered.size), color = colors.muted, fontSize = 11.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Surface(
+                ZincButton(
                     onClick = { exportCsv() },
-                    enabled = filtered.isNotEmpty(),
-                    shape = RoundedCornerShape(8.dp),
-                    color = colors.surface,
-                    border = BorderStroke(1.dp, colors.border),
+                    enabled = !exporting && filtered.isNotEmpty(),
+                    variant = ZincButtonVariant.Outline,
+                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = msgText(R.string.export_csv), tint = if (filtered.isNotEmpty()) colors.text else colors.muted, modifier = Modifier.size(14.dp))
-                        Text("CSV", color = if (filtered.isNotEmpty()) colors.text else colors.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
+                    if (exporting) CircularProgressIndicator(Modifier.size(14.dp), color = colors.muted, strokeWidth = 2.dp)
+                    else Icon(Icons.Default.Download, contentDescription = msgText(R.string.export_csv), modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("CSV", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
-                Surface(
-                    onClick = { if (!loading) load() },
-                    shape = RoundedCornerShape(8.dp),
-                    color = colors.surface,
-                    border = BorderStroke(1.dp, colors.border),
+                ZincButton(
+                    onClick = { load() },
+                    enabled = !loading,
+                    variant = ZincButtonVariant.Outline,
+                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = msgText(R.string.refresh), tint = colors.text, modifier = Modifier.size(14.dp))
-                        Text(msgText(R.string.refresh), color = colors.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(msgText(R.string.refresh), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
@@ -408,9 +410,9 @@ fun AuditLogsScreen(
                         }
                     }
                 } else {
-                    itemsIndexed(filtered, key = { _, it -> it.id }) { idx, item ->
-                        Box(modifier = Modifier.staggeredCardEnter(idx)) {
-                            AuditRowCard(item)
+                    items(filtered, key = { it.item.id }) { row ->
+                        Box(modifier = Modifier.cardPlacement(this)) {
+                            AuditRowCard(row)
                         }
                     }
                 }
@@ -421,9 +423,9 @@ fun AuditLogsScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AuditRowCard(item: AuditLogItem) {
+private fun AuditRowCard(row: AuditRow) {
     val colors = XDeskColors
-    val meta = auditMetaFor(item.action)
+    val (item, meta, detail, time) = row
     val badgeBg = when (meta.tone) {
         "online" -> colors.onlineSurface
         "danger" -> colors.dangerSurface
@@ -472,7 +474,7 @@ private fun AuditRowCard(item: AuditLogItem) {
                     )
                 }
                 Text(
-                    formatAuditTime(item.createdAt),
+                    time,
                     color = colors.muted,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
@@ -535,7 +537,7 @@ private fun AuditRowCard(item: AuditLogItem) {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    auditDetail(item),
+                    detail,
                     color = colors.muted,
                     fontSize = 12.sp,
                     maxLines = 2,

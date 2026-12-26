@@ -9,17 +9,46 @@ import (
 
 type captureControlKey struct{}
 type captureControl struct {
-	display      uint32
-	refresh      <-chan struct{}
-	bitrate      <-chan int
-	remoteCursor bool
-	chroma444    bool
+	peer          *peerSession
+	inputs        *heldInputs
+	display       uint32
+	refresh       <-chan struct{}
+	bitrate       <-chan int
+	ceiling       func() int
+	abr           *hostABR
+	remoteCursor  bool
+	cursorOverlay bool
+	chroma444     bool
+	av1, hdr10    bool
 }
 
 func controls(ctx context.Context) captureControl {
 	c, _ := ctx.Value(captureControlKey{}).(captureControl)
 	return c
 }
+
+func (ps *peerSession) captureCeiling() int {
+	ps.capLock.Lock()
+	defer ps.capLock.Unlock()
+	return ps.targetBitrateKbps
+}
+
+// Read both the current route cap and ABR target on every encoder open.
+// An encoder can restart long after consuming a hot bitrate change.
+func (c captureControl) openBitrate(fallback int) int {
+	if c.ceiling != nil {
+		if limit := c.ceiling(); limit > 0 {
+			fallback = limit
+		}
+	}
+	if c.abr != nil {
+		if current := c.abr.Current(); current > 0 && (fallback <= 0 || current < fallback) {
+			return current
+		}
+	}
+	return fallback
+}
+
 func (ps *peerSession) requestKeyframe() {
 	ps.capLock.Lock()
 	defer ps.capLock.Unlock()
@@ -33,6 +62,10 @@ func (ps *peerSession) requestKeyframe() {
 	}
 }
 func (ps *peerSession) mouseAbsolute(x, y float64) {
+	if p := ps.portal.Load(); p != nil {
+		p.send('A', x, y)
+		return
+	}
 	ps.capLock.Lock()
 	id := ps.activeDisplayID
 	ps.capLock.Unlock()

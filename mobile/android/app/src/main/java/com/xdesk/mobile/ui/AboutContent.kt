@@ -11,8 +11,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
@@ -72,7 +72,7 @@ internal fun AboutContent() {
     HorizontalDivider(color = colors.border)
     AboutRow(onClick = { uriHandler.openUri(sourceUrl) }) {
         Text(msgText(R.string.project_source), Modifier.weight(1f), color = colors.text, fontSize = 13.sp)
-        Icon(Icons.Default.OpenInNew, contentDescription = null, tint = colors.muted, modifier = Modifier.size(12.dp))
+        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = colors.muted, modifier = Modifier.size(12.dp))
     }
     AboutRow(onClick = { historyOpen = !historyOpen }) {
         AboutChevron(historyOpen)
@@ -105,7 +105,7 @@ internal fun AboutContent() {
                     AboutRow(onClick = { uriHandler.openUri("$sourceUrl/releases/tag/$tag") }) {
                         Text(tag, Modifier.weight(1f), color = colors.text, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                         if (tag == "v${BuildConfig.VERSION_NAME}") AboutBadge(msgText(R.string.current))
-                        Icon(Icons.Default.OpenInNew, contentDescription = null, tint = colors.muted, modifier = Modifier.size(12.dp))
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = colors.muted, modifier = Modifier.size(12.dp))
                     }
                 }
                 history.filter { it !== featured }.forEach { entry ->
@@ -150,7 +150,7 @@ private fun AboutRow(onClick: () -> Unit, content: @Composable androidx.compose.
 
 @Composable
 private fun AboutChevron(expanded: Boolean) {
-    Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = XDeskColors.muted,
+    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = XDeskColors.muted,
         modifier = Modifier.size(16.dp).rotate(if (expanded) 90f else 0f))
 }
 

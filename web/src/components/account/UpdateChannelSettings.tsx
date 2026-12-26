@@ -1,15 +1,9 @@
-import { createContext, useContext, useState } from "react";
+import { useContext, useState } from "react";
 import { tr } from "../../i18n/index.ts";
 import { saveDefaultUpdateChannel } from "../../lib/api";
-import { UpdatePolicyContext } from "../../hooks/useUpdatePolicies";
+import { UpdatePolicyContext, UpdateChannelContext } from "../../hooks/useUpdatePolicies";
 import type { UpdateChannel } from "../../lib/updater";
 import { Button, Card, SegmentedControl, SettingRow } from "../ui";
-
-export const UpdateChannelContext = createContext<{
-  channel: UpdateChannel;
-  disabled: boolean;
-  select: (channel: UpdateChannel) => void;
-} | null>(null);
 
 function ChannelControl({ value, onChange, label, disabled }: {
   value: UpdateChannel;

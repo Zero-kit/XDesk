@@ -1,9 +1,10 @@
 package com.xdesk.mobile
 
+import androidx.core.content.edit
 import android.app.Application
 import android.app.LocaleManager
-import android.content.Context
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.os.Build
 import android.os.LocaleList
 import androidx.annotation.StringRes
@@ -21,7 +22,7 @@ class XDeskApplication : Application() {
         } else settings.getString("choice", "").orEmpty()
 
     fun changeLanguage(tag: String) {
-        settings.edit().putString("local_choice", tag).apply()
+        settings.edit { putString("local_choice", tag) }
         applyLanguage(tag)
     }
 
@@ -33,14 +34,16 @@ class XDeskApplication : Application() {
         if (Build.VERSION.SDK_INT >= 33) {
             getSystemService(LocaleManager::class.java).applicationLocales = LocaleList.forLanguageTags(tag)
         } else {
-            settings.edit().putString("choice", tag).apply()
+            settings.edit { putString("choice", tag) }
             refreshStrings()
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        if (!settings.contains("local_choice")) settings.edit().putString("local_choice", language).apply()
+        if (!settings.contains("local_choice")) settings.edit { putString("local_choice", language) }
+        val insecureUrl = com.xdesk.mobile.data.readInsecureTlsServer(this)
+        Mobilecore.setInsecureServerTLS(insecureUrl, insecureUrl.isNotEmpty())
         refreshStrings()
     }
 
@@ -54,14 +57,14 @@ class XDeskApplication : Application() {
         val preferred = if (tag.isEmpty()) resources.configuration.locales[0]
             else Locale.forLanguageTag(tag.substringBefore(','))
         val resolved = if (preferred.language == "zh") Locale.SIMPLIFIED_CHINESE else Locale.US
-        strings = createConfigurationContext(Configuration().apply { setLocale(resolved) })
+        strings = createConfigurationContext(Configuration().apply { setLocale(resolved) }).resources
         Mobilecore.setLanguage(resolved.toLanguageTag())
     }
 }
 
-@Volatile private lateinit var strings: Context
+@Volatile private lateinit var strings: Resources
 
 fun msgText(@StringRes id: Int, vararg args: Any?): String =
     if (args.isEmpty()) strings.getString(id) else strings.getString(id, *args)
 
-fun messageLocale(): Locale = strings.resources.configuration.locales[0]
+fun messageLocale(): Locale = strings.configuration.locales[0]

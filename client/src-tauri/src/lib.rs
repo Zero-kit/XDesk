@@ -13,6 +13,7 @@ mod host_sessions;
 mod virtual_display;
 pub mod local_ipc;
 pub mod macos_permissions;
+pub mod server_tls;
 pub mod system_ops;
 pub mod tray;
 pub mod updater;
@@ -24,7 +25,7 @@ use macos_permissions::{
     setup_local_sign, MacLocalSignStatus, MacPermissions,
 };
 use system_ops::{
-    align_os_cursor, collect_device_info, open_external_url_os, open_log_dir_os,
+    collect_device_info, open_external_url_os, open_log_dir_os,
     read_recent_log_file, resolve_sidecar_binary, restart_app_os, DeviceInfo,
 };
 use std::collections::HashMap;
@@ -42,15 +43,76 @@ fn get_host_config() -> HostConfig {
 }
 
 #[tauri::command]
-fn update_host_config(config: HostConfig) -> Result<(), String> {
-    config::apply_auto_start(config.auto_start);
-    edit_host_config(|current| {
-        let settings = current.port_forward.clone();
-        let revision = current.port_forward_revision;
-        *current = config;
-        current.port_forward = settings;
-        current.port_forward_revision = revision;
-    }).map(|_| ())
+fn get_server_tls_state(
+    bridge: State<'_, server_tls::InsecureServerBridge>,
+) -> server_tls::ServerTlsState {
+    bridge.state_for(&load_host_config())
+}
+
+#[tauri::command]
+async fn test_insecure_server_health(url: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || server_tls::check_insecure_server_health(&url))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn set_custom_server_url(
+    bridge: State<'_, server_tls::InsecureServerBridge>,
+    url: Option<String>,
+    insecure_tls: Option<bool>,
+) -> Result<server_tls::ServerTlsState, String> {
+    let clean_custom = url
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty());
+    let cfg = edit_host_config(|current| {
+        current.custom_server_url = clean_custom;
+        let effective = effective_server_url(current);
+        let allow = insecure_tls.unwrap_or(false) && effective.starts_with("https://");
+        current.insecure_tls_url = allow.then_some(effective);
+    })?;
+    Ok(bridge.state_for(&cfg))
+}
+
+// The login window and port forwarding manager own separate parts of this file.
+fn merge_host_settings(current: &mut HostConfig, mut incoming: HostConfig) {
+    std::mem::swap(&mut current.port_forward, &mut incoming.port_forward);
+    incoming.port_forward_revision = current.port_forward_revision;
+    incoming.custom_server_url = current.custom_server_url.take();
+    incoming.insecure_tls_url = current.insecure_tls_url.take();
+    *current = incoming;
+}
+
+#[tauri::command]
+async fn update_host_config(config: HostConfig) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        config::save_with_startup(config.auto_start, || {
+            edit_host_config(|current| merge_host_settings(current, config)).map(|_| ())
+        })
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn sync_auto_start(retry: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || config::sync_auto_start(retry))
+        .await.map_err(|e| e.to_string())?
+}
+
+#[test]
+fn host_settings_preserve_server_and_forwarding() {
+    let mut current = HostConfig {
+        custom_server_url: Some("https://example.test".into()),
+        insecure_tls_url: Some("https://example.test".into()),
+        port_forward_revision: 42,
+        ..HostConfig::default()
+    };
+    let mut incoming = HostConfig::default();
+    incoming.port_forward.enabled = !current.port_forward.enabled;
+    incoming.auto_start = !current.auto_start;
+    let mut expected = current.clone();
+    expected.auto_start = incoming.auto_start;
+    merge_host_settings(&mut current, incoming);
+    assert_eq!(current, expected);
 }
 
 #[tauri::command]
@@ -83,9 +145,11 @@ async fn start_host_agent(
         {
             cfg = edit_host_config(|current| current.custom_server_url = Some(server.clone()))?;
         }
+        let insecure_tls = config::effective_insecure_tls(&cfg, &server);
         let resource_dir = app.path().resource_dir().ok();
         manager.start(
             &server,
+            insecure_tls,
             &token,
             &device_id,
             &device_name,
@@ -146,8 +210,9 @@ fn open_macos_privacy_settings(kind: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_macos_local_sign_status() -> MacLocalSignStatus {
-    check_local_sign_status()
+async fn get_macos_local_sign_status() -> Result<MacLocalSignStatus, String> {
+    tauri::async_runtime::spawn_blocking(check_local_sign_status)
+        .await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -164,23 +229,25 @@ async fn restart_app(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_device_info() -> DeviceInfo {
-    collect_device_info()
+async fn get_device_info() -> Result<DeviceInfo, String> {
+    tauri::async_runtime::spawn_blocking(collect_device_info)
+        .await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn set_native_cursor_lock(
-    window: tauri::WebviewWindow,
-    locked: bool,
-    align_x: Option<i32>,
-    align_y: Option<i32>,
-) -> Result<(), String> {
-    let _ = window.set_cursor_grab(locked);
-    let _ = window.set_cursor_visible(!locked);
-    if !locked {
-        if let (Some(x), Some(y)) = (align_x, align_y) {
-            align_os_cursor(x, y);
-        }
+fn align_stream_cursor(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(), String> {
+    if !window.is_focused().unwrap_or(false) {
+        return Ok(());
+    }
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let size = window.inner_size().map_err(|e| e.to_string())?;
+    // A zoomed video can extend outside the window. Never warp onto another app.
+    if (0.0..size.width as f64).contains(&(x * scale))
+        && (0.0..size.height as f64).contains(&(y * scale))
+    {
+        window
+            .set_cursor_position(tauri::LogicalPosition::new(x, y))
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -193,16 +260,19 @@ async fn open_native_viewer(
     device_id: String,
     account_scope: Option<String>,
     device_name: String,
+    device_os: String,
     token: String,
     server_url: String,
     quality: String,
     fps_cap: u32,
     audio_enabled: bool,
-    clipboard_enabled: bool,
+    clipboard_mode: String,
     abr_enabled: Option<bool>,
+    video_limit_kbps: Option<u32>,
     cmd_ctrl_swap: Option<bool>,
     chroma_444: Option<bool>,
     codec: Option<String>,
+    hdr10: Option<bool>,
     smart_mouse_mode: Option<String>,
     transport_mode: Option<String>,
     theme: Option<String>,
@@ -254,6 +324,9 @@ async fn open_native_viewer(
     };
 
     let mut cmd = std::process::Command::new(bin);
+    if let Some(limit) = video_limit_kbps.filter(|v| *v > 0) {
+        cmd.arg("--video-limit-kbps").arg(limit.to_string());
+    }
     cmd.args([
         "--server",
         &server_url,
@@ -268,9 +341,14 @@ async fn open_native_viewer(
     ])
     .env("XDESK_TOKEN", &token)
     .env("XDESK_VIEWER_ACCOUNT_SCOPE", account_scope.as_deref().unwrap_or(""))
+    .env("XDESK_DEVICE_OS", &device_os)
     .env("XDESK_VIEW_ONLY", if view_only { "1" } else { "0" })
     .env("XDESK_AUDIO", if audio_enabled { "1" } else { "0" })
-    .env("XDESK_CLIPBOARD", if clipboard_enabled { "1" } else { "0" })
+    .env("XDESK_CLIPBOARD_MODE", match clipboard_mode.as_str() {
+        "text_only" => "text_only",
+        "text_image" => "text_image",
+        _ => "off",
+    })
     .env("XDESK_ABR", if abr_enabled.unwrap_or(true) { "1" } else { "0" })
     .env(
         "XDESK_CMD_CTRL_SWAP",
@@ -281,6 +359,7 @@ async fn open_native_viewer(
         if chroma_444.unwrap_or(false) { "1" } else { "0" },
     )
     .env("XDESK_CODEC", codec.as_deref().unwrap_or("auto"))
+    .env("XDESK_HDR10", if hdr10.unwrap_or(false) { "1" } else { "0" })
     .env(
         "XDESK_SMART_MOUSE",
         smart_mouse_mode.as_deref().unwrap_or("auto"),
@@ -291,6 +370,8 @@ async fn open_native_viewer(
     .stdin(std::process::Stdio::null())
     .stdout(stdout_cfg)
     .stderr(stderr_cfg);
+    let insecure_tls = config::effective_insecure_tls(&load_host_config(), &server_url);
+    cmd.env("XDESK_INSECURE_TLS", if insecure_tls { "1" } else { "0" });
     if !ipc.addr.is_empty() {
         cmd.env("XDESK_TAURI_IPC", format!("http://{}", ipc.addr))
             .env("XDESK_TAURI_IPC_TOKEN", &ipc.token);
@@ -694,10 +775,15 @@ pub fn run() {
         .manage(ViewerProcessMap::default())
         .manage(tool_window::ToolOpeners::default())
         .manage(port_forward::ForwardProcess::default())
+        .manage(server_tls::InsecureServerBridge::default())
         .setup(|app| {
             #[cfg(windows)]
             app.handle().plugin(tauri_plugin_dialog::init())?;
-            config::apply_auto_start(load_host_config().auto_start);
+            tauri::async_runtime::spawn_blocking(|| {
+                if let Err(error) = config::sync_auto_start(false) {
+                    eprintln!("XDesk startup registration: {error}");
+                }
+            });
             let ipc = local_ipc::start_local_ipc(app.handle().clone());
             app.manage(ipc);
             #[cfg(target_os = "windows")]
@@ -748,13 +834,17 @@ pub fn run() {
             local_files::local_action, local_files::local_begin, local_files::local_append, local_files::local_finish,
             launcher::choose_launcher, launcher::steam_games, launcher::test_launcher,
             update_host_config,
+            sync_auto_start,
+            set_custom_server_url,
+            get_server_tls_state,
+            test_insecure_server_health,
             start_host_agent,
             host_agent_running,
             stop_host_agent,
             get_windows_service_status,
             install_windows_service,
             uninstall_windows_service,
-            set_native_cursor_lock,
+            align_stream_cursor,
             get_macos_permissions,
             request_macos_permission,
             open_macos_privacy_settings,

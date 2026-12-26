@@ -21,6 +21,7 @@ pub struct WinServiceStatus {
 struct HostLaunchParams {
     language: &'static str,
     server_url: String,
+    insecure_tls: bool,
     token: String,
     device_id: String,
     device_name: String,
@@ -42,6 +43,16 @@ pub struct HostProcessManager {
     last_params: Mutex<Option<HostLaunchParams>>,
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn bundled_host(contents: &std::path::Path) -> PathBuf {
+    // An approved helper is its own app so macOS can validate its profile.
+    let helper = contents.join("Helpers/XDeskHost.app/Contents/MacOS/xdesk-host");
+    if helper.is_file() {
+        return helper;
+    }
+    contents.join("Resources/xdesk-host")
+}
+
 impl HostProcessManager {
     fn resolve_binary(resource_dir: Option<PathBuf>) -> Option<PathBuf> {
         let name = if cfg!(target_os = "windows") {
@@ -50,6 +61,17 @@ impl HostProcessManager {
             "xdesk-host"
         };
 
+        #[cfg(target_os = "macos")]
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(contents) = exe.parent().and_then(std::path::Path::parent) {
+                if contents.ends_with("Contents") {
+                    let path = bundled_host(contents);
+                    if path.is_file() {
+                        return Some(path);
+                    }
+                }
+            }
+        }
         if let Some(res_dir) = resource_dir {
             let direct = res_dir.join(name);
             if direct.exists() {
@@ -207,6 +229,8 @@ impl HostProcessManager {
                 params.virtual_display = cfg.virtual_display;
                 params.virtual_display_res = cfg.virtual_display_res.clone();
                 params.virtual_display_hz = cfg.virtual_display_hz;
+                params.insecure_tls =
+                    crate::config::effective_insecure_tls(&cfg, &params.server_url);
             }
             let bin = Self::resolve_binary(params.resource_dir.clone())
                 .ok_or_else(|| crate::i18n::text("未找到 xdesk-host.exe", "xdesk-host.exe not found").to_string())?;
@@ -227,6 +251,9 @@ impl HostProcessManager {
                 .arg(&params.device_name)
                 .creation_flags(CREATE_NO_WINDOW);
             cmd.arg("-port-forward-settings").arg(crate::config::config_path());
+            if params.insecure_tls {
+                cmd.arg("-insecure-tls");
+            }
             cmd.arg("-launchers").arg(&params.launchers);
             if params.allow_terminal {
                 cmd.arg("-allow-terminal");
@@ -289,6 +316,7 @@ impl HostProcessManager {
             if let Some(params) = restore {
                 let _ = self.start(
                     &params.server_url,
+                    params.insecure_tls,
                     &params.token,
                     &params.device_id,
                     &params.device_name,
@@ -312,6 +340,7 @@ impl HostProcessManager {
     pub fn start(
         &self,
         server_url: &str,
+        insecure_tls: bool,
         token: &str,
         device_id: &str,
         device_name: &str,
@@ -331,6 +360,7 @@ impl HostProcessManager {
         let params = HostLaunchParams {
             language: crate::i18n::locale(),
             server_url: server_url.to_string(),
+            insecure_tls,
             token: token.to_string(),
             device_id: device_id.to_string(),
             device_name: device_name.to_string(),
@@ -413,6 +443,7 @@ impl HostProcessManager {
             .env("XDESK_PARENT_PIPE", "1")
             .stdin(Stdio::piped())
             .env("XDESK_TOKEN", token)
+            .env("XDESK_INSECURE_TLS", if insecure_tls { "1" } else { "0" })
             .env("XDESK_ENCODER", encoder)
             .stdout(stdout_cfg)
             .stderr(stderr_cfg);
@@ -526,7 +557,7 @@ mod runtime_status_tests {
         fs::write(&host, "#!/bin/sh\necho start >> \"$HOME/.xdesk/events\"\nread line\necho stop >> \"$HOME/.xdesk/events\"\n").unwrap();
         fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
         let manager = HostProcessManager::default();
-        let start = |hz| manager.start("local", "test", "id", "host", "[]", false, false,
+        let start = |hz| manager.start("local", false, "test", "id", "host", "[]", false, false,
             false, true, "1920x1080", hz, false, "auto", Some(dir.clone())).unwrap();
         thread::scope(|scope| {
             for _ in 0..8 {
@@ -558,4 +589,19 @@ mod runtime_status_tests {
         }
         assert!(!manager.is_running().unwrap());
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn bundled_host_prefers_the_signed_helper() {
+    let bundle = tempfile::tempdir().unwrap();
+    let contents = bundle.path();
+    let plain = contents.join("Resources/xdesk-host");
+    std::fs::create_dir_all(plain.parent().unwrap()).unwrap();
+    std::fs::write(&plain, b"").unwrap();
+    assert_eq!(bundled_host(contents), plain);
+    let nested = contents.join("Helpers/XDeskHost.app/Contents/MacOS/xdesk-host");
+    std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    std::fs::write(&nested, b"").unwrap();
+    assert_eq!(bundled_host(contents), nested);
 }

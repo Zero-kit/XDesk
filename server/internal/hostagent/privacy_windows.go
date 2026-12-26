@@ -131,8 +131,9 @@ type privacyMsg struct {
 }
 
 type windowsPrivacyWorker struct {
-	stop windows.Handle
-	done chan struct{}
+	stop  windows.Handle
+	ready chan struct{}
+	done  chan struct{}
 }
 
 type privacyKbdLLHookStruct struct {
@@ -162,6 +163,20 @@ func SleepSystem() error {
 		return err
 	}
 	return nil
+}
+
+func privacyDisplayState() (bool, bool) {
+	privacyMu.Lock()
+	defer privacyMu.Unlock()
+	if privacyWorker == nil {
+		return false, false
+	}
+	select {
+	case <-privacyWorker.ready:
+		return true, privacyActive
+	default:
+		return false, false
+	}
 }
 
 func IsPrivacyBlackoutActive() bool {
@@ -335,22 +350,33 @@ func SetPrivacyBlackout(on bool) {
 		log.Printf("[privacy] create Windows blackout stop event: %v", err)
 		return
 	}
-	worker := &windowsPrivacyWorker{stop: stop, done: make(chan struct{})}
+	worker := &windowsPrivacyWorker{stop: stop, ready: make(chan struct{}), done: make(chan struct{})}
 	privacyActive = true
 	privacyWorker = worker
 	privacyMu.Unlock()
 
 	go runWindowsPrivacyOverlay(worker)
+	select {
+	case <-worker.ready:
+	case <-worker.done:
+	case <-time.After(3 * time.Second):
+		log.Print("[privacy] Windows overlay startup timed out")
+		SetPrivacyBlackout(false)
+	}
 }
 
 func runWindowsPrivacyOverlay(worker *windowsPrivacyWorker) {
 	defer func() {
 		privacyMu.Lock()
 		_ = windows.CloseHandle(worker.stop)
+		unexpected := privacyActive
 		privacyActive = false
 		privacyWorker = nil
 		close(worker.done)
 		privacyMu.Unlock()
+		if unexpected {
+			reportPrivacyChange()
+		}
 	}()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -405,10 +431,13 @@ func runWindowsPrivacyOverlay(worker *windowsPrivacyWorker) {
 			)
 			if hwnd == 0 {
 				log.Printf("[privacy] failed to create blackout overlay window: %v", createErr)
-				continue
+				return
 			}
-			procPrivacySetLayered.Call(hwnd, 0, 255, privacyLWAAlpha)
-			if procPrivacySetAffinity.Find() == nil {
+			if ok, _, _ := procPrivacySetLayered.Call(hwnd, 0, 255, privacyLWAAlpha); ok == 0 || procPrivacySetAffinity.Find() != nil {
+				procPrivacyDestroyWindow.Call(hwnd)
+				return
+			}
+			{
 				r, _, affErr := procPrivacySetAffinity.Call(hwnd, privacyWDAExcludeCap)
 				if r == 0 {
 					log.Printf("[privacy] SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed (%v); aborting overlay to avoid black stream", affErr)
@@ -437,11 +466,14 @@ func runWindowsPrivacyOverlay(worker *windowsPrivacyWorker) {
 
 		hwndTopmost := ^uintptr(0) // HWND_TOPMOST (-1)
 		for _, hwnd := range created {
-			procPrivacySetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, privacySWPNoMove|privacySWPNoSize|privacySWPNoActivate|privacySWPShowWindow)
+			if ok, _, _ := procPrivacySetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, privacySWPNoMove|privacySWPNoSize|privacySWPNoActivate|privacySWPShowWindow); ok == 0 {
+				return
+			}
 			procPrivacyInvalidateRect.Call(hwnd, 0, 1)
 			procPrivacyUpdateWindow.Call(hwnd)
 			procPrivacySetTimer.Call(hwnd, privacyTopmostTimerID, 1000, 0)
 		}
+		close(worker.ready)
 		log.Printf("[privacy] Windows per-monitor blackout enabled (%d monitor(s), local input blocked; Ctrl+Alt+Shift+P to exit)", len(created))
 
 		pumpWindowsPrivacyMessages(worker.stop)

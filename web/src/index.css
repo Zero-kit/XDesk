@@ -14,6 +14,15 @@ html[data-host-sessions] #root {
   overflow: hidden;
 }
 
+@keyframes xdesk-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .progress-indeterminate { animation: xdesk-progress 1.4s ease-in-out infinite; }
+}
+
 @keyframes transfer-dismiss {
   to { opacity: 0; }
 }
@@ -25,7 +34,7 @@ html[data-host-sessions] #root {
     --card: 0 0% 100%;
     --card-foreground: 240 6% 10%;
     --muted: 240 5% 96%;
-    --muted-foreground: 240 4% 46%;
+    --muted-foreground: 240 4% 42%;
     --border: 240 6% 90%;
     --input: 240 6% 90%;
     --primary: 240 6% 10%;
@@ -122,7 +131,7 @@ html[data-host-sessions] #root {
 @keyframes xdesk-page-enter {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(var(--motion-offset));
   }
   to {
     opacity: 1;
@@ -175,12 +184,24 @@ html[data-host-sessions] #root {
 @keyframes xdesk-card-enter {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.99);
+    transform: translateY(var(--motion-offset));
   }
   to {
     opacity: 1;
     transform: none;
   }
+}
+
+@keyframes xdesk-panel-switch {
+  from { opacity: 0.55; transform: translateY(2px); }
+}
+
+@keyframes xdesk-modal-exit {
+  to { opacity: 0; transform: scale(0.985); }
+}
+
+@keyframes xdesk-backdrop-exit {
+  to { opacity: 0; }
 }
 
 @keyframes xdesk-pulse-ring {
@@ -199,14 +220,26 @@ html[data-host-sessions] #root {
 }
 
 @layer utilities {
+  .settings-panel[data-state="active"] {
+    animation: xdesk-panel-switch var(--motion-control) var(--motion-ease);
+  }
   .animate-page-enter {
-    animation: xdesk-page-enter 220ms var(--motion-ease) both;
+    animation: xdesk-page-enter var(--motion-panel) var(--motion-ease) backwards;
   }
   .animate-panel-enter {
     animation: xdesk-panel-enter var(--motion-panel) var(--motion-ease) both;
   }
   .animate-modal-enter {
-    animation: xdesk-modal-enter var(--motion-panel) var(--motion-ease) both;
+    transform-origin: var(--radix-popper-transform-origin, center);
+    animation: xdesk-modal-enter var(--motion-panel) var(--motion-ease) backwards;
+  }
+  .animate-modal-enter[data-state="closed"],
+  .animate-backdrop-enter[data-state="closed"] {
+    pointer-events: none !important;
+    animation: xdesk-modal-exit calc(var(--motion-panel) / 2) ease-out forwards;
+  }
+  .animate-backdrop-enter[data-state="closed"] {
+    animation-name: xdesk-backdrop-exit;
   }
   .animate-backdrop-enter {
     animation: xdesk-backdrop-enter 160ms ease-out both;
@@ -215,7 +248,7 @@ html[data-host-sessions] #root {
     animation: xdesk-toast-enter var(--motion-panel) var(--motion-ease) both;
   }
   .animate-card-enter {
-    animation: xdesk-card-enter 240ms var(--motion-ease) both;
+    animation: xdesk-card-enter var(--motion-panel) var(--motion-ease) backwards;
   }
   .animate-pulse-ring {
     animation: xdesk-pulse-ring 2.2s var(--motion-ease) infinite;
@@ -223,6 +256,7 @@ html[data-host-sessions] #root {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .settings-panel,
   .animate-page-enter,
   .animate-panel-enter,
   .animate-modal-enter,
@@ -235,11 +269,15 @@ html[data-host-sessions] #root {
 }
 
 @layer components {
+  .choice-list { @apply max-w-full flex-wrap items-center rounded-md border border-border bg-muted; }
+  .choice-item { @apply rounded-sm font-medium text-muted-foreground enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50; }
+  .choice-item[data-state="active"] { @apply bg-card text-card-foreground shadow-sm; }
+  .choice-item:focus-visible { @apply relative z-10 ring-2 ring-ring; }
   .settings-page { @apply mx-auto flex max-w-[920px] min-w-0 flex-col gap-4 sm:gap-5; }
-  .section-title { @apply text-[15px] font-semibold leading-6 text-light-on-surface dark:text-dark-on-surface; }
-  .secondary-text { @apply text-[13px] leading-relaxed text-light-muted-text dark:text-dark-muted-text; }
+  .section-title { @apply text-[15px] font-semibold leading-6 text-foreground; }
+  .secondary-text { @apply text-[13px] leading-relaxed text-muted-foreground; }
   @media (pointer: coarse) {
-    .ui-button, .settings-page [role="tab"], .settings-page input:not([type="checkbox"]), .settings-page [role="combobox"] {
+    .ui-button, .settings-page .choice-item, .settings-page input:not([type="checkbox"]), .settings-page [role="combobox"] {
       min-height: 40px;
     }
   }
@@ -332,16 +370,19 @@ html[data-host-sessions] #root {
 
 /* Independent scale keeps positioning transforms intact on floating controls. */
 @media (prefers-reduced-motion: no-preference) {
-  .stream-controls button:enabled {
+  .stream-controls button:enabled:not(.ui-button), .ui-button:enabled {
     transition: background-color var(--motion-control) var(--motion-ease),
       color var(--motion-control) var(--motion-ease), border-color var(--motion-control) var(--motion-ease),
       opacity var(--motion-control) var(--motion-ease), scale var(--motion-press) var(--motion-ease);
   }
-  .stream-controls button:enabled:active {
+  .stream-controls button.hud-handle:enabled {
+    transition-property: background-color, color, border-color, transform, scale;
+  }
+  .stream-controls button:enabled:not(.ui-button):active, .ui-button:enabled:active {
     scale: var(--motion-pressed-scale);
     transition-duration: calc(var(--motion-press) * 0.35);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .stream-controls button, .stream-controls button svg { transition: none !important; }
+  *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; }
 }

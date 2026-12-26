@@ -1,6 +1,19 @@
 import { useCallback, useRef } from "react";
 import type { WSRelayPlayer } from "../lib/wsRelayPlayer";
 
+// readyState can still be open when the RTC send buffer fills or the
+// transport closes underneath us. Callers use false to retry or cancel.
+function sendRTC(ch: RTCDataChannel | null, message: string | Uint8Array): boolean {
+  if (!ch || ch.readyState !== "open") return false;
+  try {
+    if (typeof message === "string") ch.send(message);
+    else ch.send(message as Uint8Array<ArrayBuffer>);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function useStreamChannels() {
   const inputRtRef = useRef<RTCDataChannel | null>(null);
   const ctrlChRef = useRef<RTCDataChannel | null>(null);
@@ -9,25 +22,17 @@ export function useStreamChannels() {
 
   const sendInputRt = useCallback((payload: Uint8Array): boolean => {
     if (transportModeRef.current === "ws-relay") {
-      if (!wsRelayRef.current) return false;
-      wsRelayRef.current.sendInputBinary(payload);
-      return true;
+      return wsRelayRef.current?.sendInputBinary(payload) ?? false;
     }
-    const ch = inputRtRef.current;
-    if (!ch || ch.readyState !== "open") return false;
-    ch.send(payload as Uint8Array<ArrayBuffer>);
-    return true;
+    return sendRTC(inputRtRef.current, payload);
   }, []);
 
-  const sendCtrl = useCallback((jsonText: string): boolean => {
+  const sendCtrl = useCallback((message: string | Uint8Array): boolean => {
     if (transportModeRef.current === "ws-relay") {
       if (!wsRelayRef.current) return false;
-      return wsRelayRef.current.sendCtrl(jsonText);
+      return wsRelayRef.current.sendCtrl(message);
     }
-    const ch = ctrlChRef.current;
-    if (!ch || ch.readyState !== "open") return false;
-    ch.send(jsonText);
-    return true;
+    return sendRTC(ctrlChRef.current, message);
   }, []);
 
   const buffered = () => transportModeRef.current === "ws-relay"

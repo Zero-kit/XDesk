@@ -31,6 +31,7 @@ type HostConn struct {
 	awaitingIDR      bool
 	recovery         idrRecovery
 	videoSent        atomic.Uint64
+	videoBytesSent   atomic.Uint64
 	slowWriteStreak  int
 	lastEarlyCongest time.Time
 	lastHealthyTick  time.Time
@@ -173,6 +174,10 @@ func (hc *HostConn) SetOnHealthy(fn func()) {
 	hc.streamMu.Unlock()
 }
 
+// VideoBytesSent counts encoded video payload after successful frame writes.
+// Dropped deltas, cancelled streams and QUIC framing do not contribute.
+func (hc *HostConn) VideoBytesSent() uint64 { return hc.videoBytesSent.Load() }
+
 func (hc *HostConn) WriteVideoFrame(annexB []byte, isHEVC bool) error {
 	codec := byte(CodecH264)
 	if isHEVC {
@@ -247,6 +252,7 @@ func (hc *HostConn) WriteTrackedVideo(annexB []byte, codec byte, isIDR bool, fir
 		}
 		return err
 	}
+	hc.videoBytesSent.Add(uint64(len(annexB)))
 	hc.videoSent.Add(1)
 	if isIDR {
 		hc.recovery.stats.Sent++

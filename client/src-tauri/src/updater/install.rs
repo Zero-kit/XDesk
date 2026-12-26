@@ -113,7 +113,7 @@ if hdiutil attach -nobrowse -quiet -mountpoint \"$MNT\" \"$DMG\"; then\n\
   if [ -n \"$SRC_APP\" ]; then\n\
     if ditto \"$SRC_APP\" \"$NEW_APP\"; then\n\
       xattr -dr com.apple.quarantine \"$NEW_APP\" >/dev/null 2>&1 || true\n\
-      if security find-identity -v -p codesigning 2>/dev/null | grep -q \"XDesk Local Sign\"; then\n\
+      if [ ! -d \"$NEW_APP/Contents/Helpers/XDeskHost.app\" ] && security find-identity -v -p codesigning 2>/dev/null | grep -q \"XDesk Local Sign\"; then\n\
         codesign --force --sign \"XDesk Local Sign\" \"$NEW_APP/Contents/Resources/xdesk-host\" >/dev/null 2>&1 || true\n\
         codesign --force --sign \"XDesk Local Sign\" \"$NEW_APP/Contents/Resources/xdesk-viewer\" >/dev/null 2>&1 || true\n\
         codesign --force --sign \"XDesk Local Sign\" \"$NEW_APP\" >/dev/null 2>&1 || true\n\

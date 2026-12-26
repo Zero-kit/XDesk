@@ -1,8 +1,15 @@
 import { createContext, useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, bindUpdateDevice, fetchUpdatePolicies, getStoredToken, reportUpdatePolicy, type LocalDeviceIdentity, type PolicyChannel, type UpdatePolicies } from "../lib/api";
 import { getServerBaseUrl, invokeTauri, localPlatform } from "../lib/platform";
+import { sameRows } from "../lib/sameRows";
 import { APP_VERSION } from "../lib/product";
-import { getUpdateChannel } from "../lib/updater";
+import { getUpdateChannel, type UpdateChannel } from "../lib/updater";
+
+export const UpdateChannelContext = createContext<{
+  channel: UpdateChannel;
+  disabled: boolean;
+  select: (channel: UpdateChannel) => void;
+} | null>(null);
 
 interface AppliedPolicy {
   epoch: string;
@@ -65,7 +72,9 @@ export function useUpdatePolicies(userId: string | undefined, desktopIdentity: L
         }
       }
       setBindingError("");
-      setSnapshot(policies);
+      setSnapshot(previous => previous && previous.local_device_id === policies.local_device_id &&
+        previous.account_update_channel === policies.account_update_channel &&
+        sameRows(previous.devices, policies.devices) ? previous : policies);
     } catch (error) {
       if (token !== getStoredToken() || id !== requestId.current) return;
       const status = error instanceof ApiError ? error.status : undefined;

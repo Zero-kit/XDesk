@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       server_url:
-        description: "Default server URL built into the APK (optional)"
+        description: "Default server URL (HTTP or HTTPS)"
         required: false
         default: ""
   push:
@@ -34,7 +34,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git clone --depth=1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          format=sha1
+          if [[ ${#GITHUB_SHA} == 64 ]]; then format=sha256; fi
+          git init --object-format="$format" .
+          git fetch --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
 
       - name: Verify shared settings and release tag
         shell: bash
@@ -46,8 +50,10 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
-          cache-dependency-path: server/go.sum
+          go-version: "1.26"
+          cache-dependency-path: |
+            server/go.sum
+            scripts/build-android-aar.sh
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -58,35 +64,18 @@ jobs:
       - name: Set up Android SDK & NDK
         uses: android-actions/setup-android@v3
         with:
-          packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018"
-
-      - name: Install gomobile
-        working-directory: server
-        run: |
-          go install golang.org/x/mobile/cmd/gomobile@latest
-          go install golang.org/x/mobile/cmd/gobind@latest
-          gomobile init
+          cmdline-tools-version: "15641748" # CLI 21 reads SDK XML v4 and supports Android 37.1 on JDK 17.
+          packages: "platform-tools platforms;android-37.1 build-tools;36.0.0 ndk;27.2.12479018"
 
       - name: Build xdeskcore.aar (arm64 + amd64)
-        working-directory: server
-        env:
-          ANDROID_HOME: ${{ env.ANDROID_HOME }}
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
         run: |
-          mkdir -p ../mobile/android/app/libs
-          go get -tool golang.org/x/mobile/cmd/gobind
-          gomobile bind \
-            -target=android/arm64,android/amd64 \
-            -androidapi=26 \
-            -javapkg=com.xdesk.core \
-            -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" \
-            -o ../mobile/android/app/libs/xdeskcore.aar \
-            ./pkg/mobilecore
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" bash scripts/build-android-aar.sh
+          git diff --exit-code -- server/go.mod server/go.sum
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.10.2"
+          gradle-version: "9.5.0"
 
       - name: Decode release keystore (if configured)
         id: keystore
@@ -110,7 +99,7 @@ jobs:
         shell: bash
         working-directory: mobile/android
         env:
-          XDESK_DEFAULT_SERVER_URL: ${{ inputs.server_url }}
+          XDESK_SERVER_URL: ${{ inputs.server_url }}
           ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -122,14 +111,14 @@ jobs:
             target=assembleRelease
           fi
           log_file="$RUNNER_TEMP/xdesk-gradle-build.log"
-          if gradle --no-daemon :app:testDebugUnitTest "$target" 2>&1 | tee "$log_file"; then
+          if gradle --no-daemon :app:testDebugUnitTest :app:lintDebug "$target" 2>&1 | tee "$log_file"; then
             exit 0
           fi
           if ! grep -Eq 'Could not (GET|HEAD).*https://maven-central\.storage-download\.googleapis\.com/' "$log_file"; then
             exit 1
           fi
           echo "::warning::Central mirror request failed. Retrying against Maven Central."
-          XDESK_SKIP_CENTRAL_MIRROR=true gradle --no-daemon :app:testDebugUnitTest "$target"
+          XDESK_SKIP_CENTRAL_MIRROR=true gradle --no-daemon :app:testDebugUnitTest :app:lintDebug "$target"
 
       - name: Rename APK artifact
         run: |
@@ -141,13 +130,50 @@ jobs:
           fi
           ls -lh "XDesk-android-${VERSION}.apk"
 
-      - name: Record Android build code for same-version updates
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Verify APK signature, build code, assets and network policy
+        shell: bash
         run: |
-          apk="XDesk-android-${GITHUB_REF_NAME}.apk"
-          code=$(python3 -c 'import json; print(json.load(open("config/release.json"))["androidVersionCode"])')
-          read -r digest _ < <(sha256sum "$apk")
-          printf '%s\n' "$GITHUB_SHA" > "XDesk-android-build-$code-$digest.txt"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          version=$(jq -er .version config/release.json)
+          code=$(jq -er .androidVersionCode config/release.json)
+          apk="XDesk-android-v$version.apk"
+          "$tools/apksigner" verify "$apk"
+          info=$("$tools/aapt" dump badging "$apk")
+          if ! grep -Fq "package: name='com.xdesk.mobile' versionCode='$code' versionName='$version'" <<< "$info"; then
+            echo "::error::APK package or version does not match config/release.json"
+            exit 1
+          fi
+          for abi in arm64-v8a x86_64; do
+            unzip -tq "$apk" "lib/$abi/libgojni.so"
+          done
+          unzip -p "$apk" assets/release-history.json | cmp - config/release-history.json
+          python3 - "$tools/aapt2" "$apk" <<'PY'
+          import re, subprocess, sys
+          def dump(kind, *args):
+              return subprocess.check_output([sys.argv[1], "dump", kind, sys.argv[2], *args], text=True)
+          # Release optimization shortens XML paths. Resolve the manifest's actual resource ID.
+          manifest = dump("xmltree", "--file", "AndroidManifest.xml")
+          ref = re.search(r":networkSecurityConfig\([^)]+\)=@(0x\w+)", manifest)
+          if not ref:
+              raise SystemExit("No network security configuration in packaged manifest")
+          entry = re.search(r"(?m)^\s*resource " + ref[1] + r" xml/\S+\s+\(\) \(file\) (\S+)", dump("resources"))
+          if not entry:
+              raise SystemExit("Cannot locate packaged network security configuration")
+          policy = dump("xmltree", "--file", entry[1])
+          # Check both HTTP availability and the HTTPS trust anchors in the APK.
+          if (re.findall(r"cleartextTrafficPermitted=(\w+)", policy) != ["true"]
+                  or re.findall(r'src="([^"]+)"', policy) != ["system"]
+                  or "domain-config" in policy or "debug-overrides" in policy):
+              raise SystemExit("Unexpected Android cleartext or TLS trust policy")
+          PY
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            if grep -q '^application-debuggable' <<< "$info"; then
+              echo "::error::Cannot publish a debuggable APK"
+              exit 1
+            fi
+            digest=$(python3 -c 'import hashlib, sys; print(hashlib.file_digest(open(sys.argv[1], "rb"), "sha256").hexdigest())' "$apk")
+            printf '%s\n' "$GITHUB_SHA" > "XDesk-android-build-$code-$digest.txt"
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

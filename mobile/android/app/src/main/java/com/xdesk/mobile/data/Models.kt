@@ -1,5 +1,7 @@
 package com.xdesk.mobile.data
 
+import com.xdesk.mobile.stream.VIDEO_LIMITS_KBPS
+
 data class AuthSession(
     val serverUrl: String,
     val token: String,
@@ -29,11 +31,17 @@ data class DeviceItem(
     val online: Boolean,
     val controllerOnline: Boolean = false,
     val allowRemoteControl: Boolean,
+    val privacyActive: Boolean,
     val cpuPercent: Double?,
     val memPercent: Double?,
     val groupName: String,
 ) {
     val isOnline: Boolean get() = online || controllerOnline
+
+    // A status event can precede the next list response, or arrive while it is
+    // in flight. Apply privacy immediately without changing remote access.
+    internal fun withPendingPrivacy(blocked: Set<String>): DeviceItem =
+        if (!privacyActive && id in blocked) copy(privacyActive = true) else this
 }
 
 data class AuditLogItem(
@@ -65,12 +73,15 @@ data class HealthInfo(
 data class StreamPrefs(
     val quality: String = "balanced",     // "eco" | "balanced" | "original"
     val fpsCap: Int = 60,                 // 30 | 60 | 120 | 144
-    val codec: String = "auto",           // "auto" | "h265" | "h264"
+    val codec: String = "auto",           // "auto" | "av1" | "h265" | "h264"
+    val hdr10: Boolean = false,          // local display and decoder preference
     val transportMode: String = "auto",   // "auto" | "turn" | "ws-relay"
     val touchMode: String = "trackpad",   // "trackpad" | "direct"
+    val smartMouseMode: String = "auto",
     val chroma444: Boolean = false,
     val audioEnabled: Boolean = true,
     val abrEnabled: Boolean = true,
+    val videoLimitKbps: Int = 0,
     val clipboardEnabled: Boolean = true,
     val landscape: Boolean = true,
     val fabOnRight: Boolean = false,
@@ -79,6 +90,7 @@ data class StreamPrefs(
     val mouseYRatio: Float = 0.3f,
 )
 
+internal fun canonicalVideoLimitKbps(value: Int): Int = value.takeIf { it in VIDEO_LIMITS_KBPS } ?: 0
 
 internal fun canonicalStreamQuality(value: String?): String = when (value) {
     "eco" -> "eco"

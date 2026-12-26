@@ -6,14 +6,23 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"strings"
 	"sync"
+	"sync/atomic"
 
 	"xdesk/server/internal/messages"
+	"xdesk/server/internal/stream"
 	"xdesk/server/internal/viewer"
 )
 
 // SetLanguage applies the Android application language to stream callbacks.
 func SetLanguage(tag string) { viewer.SetLanguage(tag) }
+
+// SetInsecureServerTLS controls whether TLS certificate verification is skipped
+// for the configured HTTPS server origin.
+func SetInsecureServerTLS(serverURL string, insecure bool) {
+	_ = stream.SetInsecureServerTLS(serverURL, insecure)
+}
 
 // ControlMessage resolves structured host replies for the Android launcher.
 func ControlMessage(code, argsJSON, fallback string) string {
@@ -31,32 +40,39 @@ type Config struct {
 	Token            string
 	DeviceID         string
 	DeviceName       string
-	Quality          string // "low" | "balanced" | "high"
+	DeviceOS         string
+	Quality          string // "eco" | "balanced" | "original"
 	FPSCap           int    // 30 | 60 | 120 | 144
 	Chroma444        bool
+	AV1              bool   // hardware decode capability
+	HDR10            bool   // requested only with a compatible display and HEVC Main10 decoder
 	Codec            string // "auto" | "h265" | "h264" | "av1"
 	TransportMode    string // "auto" | "turn" | "ws-relay"
 	AudioEnabled     bool
 	ViewOnly         bool
 	ClipboardEnabled bool
 	ABREnabled       bool
+	VideoLimitKbps   int
 }
 
 // Listener receives callbacks from the Go streaming engine.
-// Video frames are Annex-B NALUs; audio frames are interleaved stereo 48kHz PCM16 LE.
+// Video frames are Annex B NALUs or low-overhead AV1 OBUs.
+// Audio frames are interleaved stereo 48kHz PCM16 LE.
 type Listener interface {
-	OnVideoFrame(annexB []byte, codec string)
+	OnVideoFrame(data []byte, codec string, av1Key bool, hdr10 bool)
 	OnAudioPCM(pcm16LE []byte)
 	OnStatus(status string)
+	OnNotice(message string)
 	OnError(msg string)
 	OnStreamState(quality string, fps int, bitrateKbps int, pipeline string)
+	OnChroma444(requested, active bool)
+	OnRemoteCursorUnavailable()
 	OnCursorState(locked bool, x int, y int)
 	OnCursorShape(shape string)
 	OnClipboard(text string)
 	OnVideoRotation(degrees int)
 	OnGamepadRumble(index int, large int, small int)
 	OnStats(statsLine string)
-	OnDisplay(name string)
 	OnDisplays(tabsJSON string)
 }
 
@@ -66,6 +82,14 @@ type Session struct {
 	session *viewer.Session
 	started bool
 	closed  bool
+}
+
+// Android handles plain text only. Never request image or file payloads.
+func clipboardMode(enabled bool) string {
+	if enabled {
+		return "text_only"
+	}
+	return "off"
 }
 
 // NewSession constructs a mobile viewer session bound to the given Config and Listener.
@@ -95,26 +119,33 @@ func NewSession(cfg *Config, listener Listener) *Session {
 		ParallelDirect:      true,
 		ViewOnly:            cfg.ViewOnly,
 		AudioEnabled:        cfg.AudioEnabled,
-		ClipboardEnabled:    cfg.ClipboardEnabled,
+		ClipboardMode:       clipboardMode(cfg.ClipboardEnabled),
 		ABREnabled:          cfg.ABREnabled,
+		VideoLimitKbps:      cfg.VideoLimitKbps,
 		Codec:               codec,
-		SmartMouseMode:      "auto",
+		AV1:                 cfg.AV1,
+		HDR10:               cfg.HDR10,
 		TransportMode:       transport,
 		ServerURL:           cfg.ServerURL,
 		Token:               cfg.Token,
 		DeviceID:            cfg.DeviceID,
 		DeviceName:          cfg.DeviceName,
+		DeviceOS:            cfg.DeviceOS,
 		Quality:             quality,
 		FPSCap:              fpsCap,
 		Chroma444:           cfg.Chroma444,
 	}
 
-	var pcmBuf []byte
+	// Snapshot the transport's color flag with the frame, before the decoder
+	// queues it. A later route switch must not relabel a queued SDR frame.
+	var hdr10 atomic.Bool
 	vcb := viewer.Callbacks{
-		OnVideoFrame: func(annexB []byte, codec string) {
-			if listener != nil && len(annexB) > 0 {
+		OnHDR10: hdr10.Store,
+		OnVideoFrame: func(data []byte, codec string) {
+			if listener != nil && len(data) > 0 {
 				// gomobile already copies []byte across JNI into a fresh Java byte[]; avoid double copying.
-				listener.OnVideoFrame(annexB, codec)
+				av1Key := strings.EqualFold(codec, "AV1") && stream.AV1DecoderReady(data)
+				listener.OnVideoFrame(data, codec, av1Key, hdr10.Load())
 			}
 		},
 		OnPCM: func(samples []int16) {
@@ -125,22 +156,22 @@ func NewSession(cfg *Config, listener Listener) *Session {
 				listener.OnAudioPCM(nil)
 				return
 			}
-			need := len(samples) * 2
-			if cap(pcmBuf) < need {
-				pcmBuf = make([]byte, need)
-			} else {
-				pcmBuf = pcmBuf[:need]
-			}
+			// Route changes can overlap callbacks. Encode directly into this
+			// callback's output and avoid a shared scratch buffer and second copy.
+			out := make([]byte, len(samples)*2)
 			for i, s := range samples {
-				binary.LittleEndian.PutUint16(pcmBuf[i*2:], uint16(s))
+				binary.LittleEndian.PutUint16(out[i*2:], uint16(s))
 			}
-			out := make([]byte, need)
-			copy(out, pcmBuf)
 			listener.OnAudioPCM(out)
 		},
 		OnStatus: func(status string) {
 			if listener != nil {
 				listener.OnStatus(status)
+			}
+		},
+		OnNotice: func(message string) {
+			if listener != nil {
+				listener.OnNotice(message)
 			}
 		},
 		OnError: func(msg string) {
@@ -151,6 +182,16 @@ func NewSession(cfg *Config, listener Listener) *Session {
 		OnStreamState: func(quality string, fps, bitrate int, pipeline string) {
 			if listener != nil {
 				listener.OnStreamState(quality, fps, bitrate, pipeline)
+			}
+		},
+		OnChroma444: func(requested, active bool) {
+			if listener != nil {
+				listener.OnChroma444(requested, active)
+			}
+		},
+		OnRemoteCursorUnavailable: func() {
+			if listener != nil {
+				listener.OnRemoteCursorUnavailable()
 			}
 		},
 		OnCursorState: func(locked bool, x, y int) {
@@ -192,11 +233,6 @@ func NewSession(cfg *Config, listener Listener) *Session {
 				listener.OnDisplays(string(data))
 			}
 		},
-		OnDisplay: func(name string) {
-			if listener != nil {
-				listener.OnDisplay(name)
-			}
-		},
 	}
 
 	return &Session{
@@ -216,7 +252,8 @@ func (s *Session) Start() {
 	s.mu.Unlock()
 }
 
-// Close tears down the session and releases all network resources.
+// Close detaches immediately. Android calls this on its main thread, so
+// flushing held input and closing network transports must run elsewhere.
 func (s *Session) Close() {
 	s.mu.Lock()
 	if s.closed {
@@ -229,7 +266,7 @@ func (s *Session) Close() {
 	s.mu.Unlock()
 
 	if vs != nil {
-		vs.Close()
+		go vs.Close()
 	}
 }
 
@@ -242,6 +279,12 @@ func (s *Session) active() *viewer.Session {
 func (s *Session) SetViewOnly(on bool) {
 	if vs := s.active(); vs != nil {
 		vs.SetViewOnly(on)
+	}
+}
+
+func (s *Session) SetClipboardEnabled(on bool) {
+	if vs := s.active(); vs != nil {
+		vs.SetClipboardMode(clipboardMode(on))
 	}
 }
 
@@ -334,6 +377,12 @@ func (s *Session) SendStreamPrefs(quality string, fpsCap int) {
 func (s *Session) SetChroma444(on bool) {
 	if vs := s.active(); vs != nil {
 		vs.SetChroma444(on)
+	}
+}
+
+func (s *Session) SetRemoteCursor(on bool) {
+	if vs := s.active(); vs != nil {
+		vs.SetRemoteCursor(on)
 	}
 }
 

@@ -15,6 +15,7 @@ export interface MacLocalSignStatus {
   has_cert: boolean;
   app_signed: boolean;
   can_sign_app: boolean;
+  virtual_gamepad: boolean;
   app_path: string;
 }
 
@@ -144,7 +145,7 @@ export function MacPermissionsCard({
             </div>
           }
         />
-        {signStatus?.supported && (
+        {signStatus?.supported && (signStatus.can_sign_app || !signStatus.app_path) && (
           <SettingRow
             title={tr("localSigning")}
             description={

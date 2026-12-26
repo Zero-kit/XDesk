@@ -5,6 +5,7 @@ import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincIconButton
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
+import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -24,6 +25,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,19 +39,32 @@ import com.xdesk.mobile.data.SessionItem
 import com.xdesk.mobile.data.StreamPrefs
 import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.share.ScreenShareState
+import com.xdesk.mobile.share.ShareVideoProfile
+import com.xdesk.mobile.stream.VIDEO_LIMITS_KBPS
 import com.xdesk.mobile.ui.components.ZincDialog
 import com.xdesk.mobile.ui.components.ZincInput
 import com.xdesk.mobile.ui.components.ZincOptionRow
-import com.xdesk.mobile.ui.components.ZincSwitch
+import com.xdesk.mobile.ui.components.ZincSelect
+import com.xdesk.mobile.ui.components.ZincSwitchRow
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
+import java.text.NumberFormat
 import java.util.Date
 import com.xdesk.mobile.messageLocale
+import androidx.compose.ui.platform.LocalView
+import com.xdesk.mobile.stream.VideoCodecs
+import com.xdesk.mobile.stream.hardwareVideoCodecs
+import com.xdesk.mobile.stream.supportsHdr10
+import com.xdesk.mobile.stream.videoMime
+import com.xdesk.mobile.stream.videoName
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AccountScreen(
     session: AuthSession,
+    lanAction: LocalNetworkAction?,
     api: XDeskApi,
     health: HealthInfo?,
     themeMode: String,
@@ -56,6 +73,8 @@ fun AccountScreen(
     clipboardAvailable: Boolean,
     onSavePrefs: (StreamPrefs, StreamPrefs) -> Unit,
     shareState: ScreenShareState,
+    shareQuality: String,
+    onShareQualityChange: (String) -> Unit,
     shareCodec: String,
     onShareCodecChange: (String) -> Unit,
     shareAudio: Boolean,
@@ -68,9 +87,8 @@ fun AccountScreen(
     val colors = XDeskColors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sessionDisplay = remember(context, messageLocale()) {
+    val sessionDisplay = remember(messageLocale()) {
         SessionDisplay(
-            context.resources.getStringArray(R.array.generic_session_names).toList(),
             msgText(R.string.session_desktop),
             msgText(R.string.session_mobile),
             msgText(R.string.unknown_client),
@@ -78,9 +96,20 @@ fun AccountScreen(
     }
 
     var prefs by remember(initialPrefs) { mutableStateOf(initialPrefs) }
+    val codecs by produceState<VideoCodecs?>(null) {
+        value = withContext(Dispatchers.Default) { hardwareVideoCodecs }
+    }
+    val hdrDisplay = LocalView.current.display.supportsHdr10()
+    val hdrAvailable = hdrDisplay && codecs?.main10Decoder != null
+    fun codecOptions(share: Boolean) = codecs?.options(share).orEmpty().map {
+        it to if (it == "auto") msgText(R.string.auto_label) else videoName(videoMime(it))
+    }
     var sessions by remember { mutableStateOf<List<SessionItem>>(emptyList()) }
     var currentSessionId by remember { mutableStateOf("") }
-    var loadingSessions by remember { mutableStateOf(false) }
+    var loadingSessions by remember { mutableStateOf(true) }
+    var sessionsRefresh by remember { mutableIntStateOf(0) }
+    var sessionsError by remember { mutableStateOf(false) }
+    var revokingId by remember { mutableStateOf<String?>(null) }
 
     var pwdDialogOpen by remember { mutableStateOf(false) }
     var guideOpen by remember { mutableStateOf(false) }
@@ -95,6 +124,7 @@ fun AccountScreen(
     var adminTurnPort by remember { mutableStateOf("") }
     var adminLoaded by remember { mutableStateOf(false) }
     var adminSaving by remember { mutableStateOf(false) }
+    var registrationSaving by remember { mutableStateOf(false) }
     var adminErr by remember { mutableStateOf("") }
 
     fun updatePrefs(next: StreamPrefs) {
@@ -103,23 +133,23 @@ fun AccountScreen(
         onSavePrefs(previous, next)
     }
 
-    fun loadSessions() {
+    LaunchedEffect(session.token, sessionsRefresh) {
         loadingSessions = true
-        scope.launch {
-            api.listSessions(session)
-                .onSuccess { (list, curId) ->
-                    sessions = list
-                    currentSessionId = curId
-                }
-                .onFailure {
-                    if (it is SecurityException) onLogout()
-                }
-            loadingSessions = false
-        }
+        sessionsError = false
+        api.listSessions(session)
+            .onSuccess { (list, curId) ->
+                sessions = list
+                currentSessionId = curId
+            }
+            .onFailure {
+                if (it is SecurityException) onLogout() else sessionsError = true
+            }
+        loadingSessions = false
     }
 
     fun loadAdminSettings() {
         if (!session.isAdmin) return
+        adminErr = ""
         scope.launch {
             api.fetchAdminSettings(session)
                 .onSuccess { cfg ->
@@ -130,12 +160,12 @@ fun AccountScreen(
                 }
                 .onFailure {
                     if (it is SecurityException) onLogout()
+                    else adminErr = msgText(R.string.admin_load_failed)
                 }
         }
     }
 
     LaunchedEffect(session.token) {
-        loadSessions()
         loadAdminSettings()
     }
 
@@ -269,13 +299,32 @@ fun AccountScreen(
                 Text(shareState.error, color = colors.danger, fontSize = 11.sp)
             }
             HorizontalDivider(color = colors.border)
+            PrefLabel(msgText(R.string.sharing_profile))
+            ZincOptionRow(
+                options = ShareVideoProfile.entries.map { it.quality to "${it.maxEdge}px · ${it.fps}" },
+                selected = if (shareState.sharing) shareState.quality else shareQuality,
+                enabled = !shareState.sharing,
+                onSelect = onShareQualityChange,
+            )
+            Text(msgText(R.string.sharing_profile_note), color = colors.muted, fontSize = 11.sp)
             PrefLabel(msgText(R.string.sharing_codec))
             ZincOptionRow(
-                options = listOf("auto" to msgText(R.string.auto_label), "h265" to "H.265", "h264" to "H.264", "av1" to "AV1"),
-                selected = shareCodec,
+                options = codecOptions(share = true),
+                selected = if (shareState.sharing) shareState.codec else shareCodec.takeIf { it in codecs?.options(true).orEmpty() } ?: "auto",
+                enabled = !shareState.sharing && codecs != null,
                 onSelect = onShareCodecChange,
             )
-            ZincSwitchRow(msgText(R.string.share_device_audio), shareAudio, onCheckedChange = onShareAudioChange)
+            val supportsPlayback = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            ZincSwitchRow(
+                msgText(R.string.share_device_audio),
+                checked = supportsPlayback && shareState.audioChecked(shareAudio),
+                enabled = supportsPlayback && !shareState.sharing,
+                onCheckedChange = onShareAudioChange,
+            )
+            if (supportsPlayback && shareAudio && !shareState.audioActive) {
+                val note = if (shareState.sharing) R.string.share_audio_unavailable else R.string.share_audio_permission_note
+                Text(msgText(note), color = colors.muted, fontSize = 11.sp)
+            }
         }
 
         // Theme Appearance Card
@@ -294,22 +343,36 @@ fun AccountScreen(
 
             PrefLabel(msgText(R.string.quality_preset))
             ZincOptionRow(
-                options = listOf("eco" to msgText(R.string.data_saver), "balanced" to msgText(R.string.balanced), "original" to msgText(R.string.original)),
+                options = streamQualityOptions(),
                 selected = prefs.quality,
                 onSelect = { updatePrefs(prefs.copy(quality = it)) },
             )
 
             PrefLabel(msgText(R.string.frame_rate_limit))
             ZincOptionRow(
-                options = listOf("30" to "30", "60" to "60", "120" to "120", "144" to "144"),
-                selected = prefs.fpsCap.toString(),
-                onSelect = { updatePrefs(prefs.copy(fpsCap = it.toIntOrNull() ?: 60)) },
+                options = streamFrameRateOptions,
+                selected = prefs.fpsCap,
+                onSelect = { updatePrefs(prefs.copy(fpsCap = it)) },
             )
+
+            PrefLabel(msgText(R.string.video_limit_mbps))
+            ZincSelect(
+                label = msgText(R.string.video_limit_mbps),
+                options = remember(messageLocale()) {
+                    val format = NumberFormat.getNumberInstance(messageLocale())
+                    listOf(0 to msgText(R.string.follow_quality_preset)) +
+                        VIDEO_LIMITS_KBPS.map { it to "${format.format(it / 1000.0)} Mbps" }
+                },
+                selected = prefs.videoLimitKbps,
+                onSelect = { updatePrefs(prefs.copy(videoLimitKbps = it)) },
+            )
+            Text(msgText(R.string.video_limit_help), color = colors.muted, fontSize = 12.sp)
 
             PrefLabel(msgText(R.string.video_codec))
             ZincOptionRow(
-                options = listOf("auto" to msgText(R.string.auto_label), "h265" to "H.265", "h264" to "H.264"),
-                selected = prefs.codec,
+                options = codecOptions(share = false),
+                selected = prefs.codec.takeIf { it in codecs?.options(false).orEmpty() } ?: "auto",
+                enabled = codecs != null,
                 onSelect = { updatePrefs(prefs.copy(codec = it)) },
             )
 
@@ -319,6 +382,15 @@ fun AccountScreen(
                 selected = prefs.transportMode,
                 onSelect = { updatePrefs(prefs.copy(transportMode = it)) },
             )
+            lanAction?.Prompt()
+
+            PrefLabel(msgText(R.string.smart_mouse))
+            ZincOptionRow(
+                options = smartMouseOptions(),
+                selected = prefs.smartMouseMode,
+                onSelect = { updatePrefs(prefs.copy(smartMouseMode = it)) },
+            )
+            Text(msgText(R.string.smart_mouse_hint), color = colors.muted, fontSize = 12.sp)
 
             PrefLabel(msgText(R.string.default_touch_mode))
             ZincOptionRow(
@@ -330,23 +402,44 @@ fun AccountScreen(
             HorizontalDivider(color = colors.border)
             ZincSwitchRow(msgText(R.string.enable_remote_audio_by_default), prefs.audioEnabled) { updatePrefs(prefs.copy(audioEnabled = it)) }
             ZincSwitchRow(msgText(R.string.stream_chroma_444), prefs.chroma444) { updatePrefs(prefs.copy(chroma444 = it)) }
+            Text(msgText(R.string.stream_chroma_444_note), color = colors.muted, fontSize = 12.sp)
+            if (hdrAvailable) {
+                val compatible = !prefs.chroma444 && prefs.transportMode != "turn" &&
+                    (prefs.codec == "auto" || prefs.codec == "h265")
+                ZincSwitchRow("HDR10", prefs.hdr10 && compatible, enabled = compatible) { updatePrefs(prefs.copy(hdr10 = it)) }
+                Text(msgText(R.string.hdr10_note), color = colors.muted, fontSize = 12.sp)
+            }
             ZincSwitchRow(msgText(R.string.adaptive_bitrate_abr), prefs.abrEnabled) { updatePrefs(prefs.copy(abrEnabled = it)) }
             ZincSwitchRow(msgText(R.string.clipboard_sync), prefs.clipboardEnabled, enabled = clipboardAvailable) { updatePrefs(prefs.copy(clipboardEnabled = it)) }
         }
 
         // Admin Server Settings Card (mirrors Web AdminServerSection)
-        if (session.isAdmin && adminLoaded) {
+        if (session.isAdmin) {
             SectionCard {
                 Text(msgText(R.string.server_administration), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                ZincSwitchRow(msgText(R.string.allow_public_registration), adminRegOpen) { checked ->
+                if (!adminLoaded) {
+                    if (adminErr.isBlank()) {
+                        Text(msgText(R.string.loading), color = colors.muted, fontSize = 12.sp)
+                    } else {
+                        AccountError(adminErr)
+                        ZincButton(variant = ZincButtonVariant.Outline, onClick = ::loadAdminSettings) {
+                            Text(msgText(R.string.refresh), fontSize = 12.sp)
+                        }
+                    }
+                    return@SectionCard
+                }
+                ZincSwitchRow(msgText(R.string.allow_public_registration), adminRegOpen, enabled = !registrationSaving) { checked ->
+                    registrationSaving = true
                     adminRegOpen = checked
                     scope.launch {
                         api.patchAdminSettings(session, registrationOpen = checked)
                             .onSuccess { Toast.makeText(context, msgText(R.string.registration_setting_updated), Toast.LENGTH_SHORT).show() }
                             .onFailure {
                                 adminRegOpen = !checked
-                                Toast.makeText(context, it.message ?: msgText(R.string.save_failed), Toast.LENGTH_SHORT).show()
+                                if (it is SecurityException) onLogout()
+                                else Toast.makeText(context, it.message ?: msgText(R.string.save_failed), Toast.LENGTH_SHORT).show()
                             }
+                        registrationSaving = false
                     }
                 }
                 ZincInput(
@@ -362,24 +455,27 @@ fun AccountScreen(
                     placeholder = msgText(R.string.leave_blank_to_use_server_port),
                 )
                 if (adminErr.isNotEmpty()) {
-                    Text(adminErr, color = colors.danger, fontSize = 11.sp)
+                    AccountError(adminErr)
                 }
                 ZincButton(
                     enabled = !adminSaving,
                     onClick = {
                         adminSaving = true
                         adminErr = ""
+                        val host = adminPublicHost
+                        val port = adminTurnPort
                         scope.launch {
                             api.patchAdminSettings(
                                 session = session,
-                                publicHost = adminPublicHost,
-                                turnPublicPort = adminTurnPort,
+                                publicHost = host,
+                                turnPublicPort = port,
                             ).onSuccess { cfg ->
-                                adminPublicHost = cfg.publicHost
-                                adminTurnPort = cfg.turnPublicPort
+                                if (adminPublicHost == host) adminPublicHost = cfg.publicHost
+                                if (adminTurnPort == port) adminTurnPort = cfg.turnPublicPort
                                 Toast.makeText(context, msgText(R.string.server_settings_saved), Toast.LENGTH_SHORT).show()
                             }.onFailure {
-                                adminErr = it.message ?: msgText(R.string.save_failed)
+                                if (it is SecurityException) onLogout()
+                                else adminErr = it.message ?: msgText(R.string.save_failed)
                             }
                             adminSaving = false
                         }
@@ -413,13 +509,14 @@ fun AccountScreen(
                         Spacer(Modifier.width(4.dp))
                         Text(msgText(R.string.change_password_label), color = colors.text, fontSize = 12.sp)
                     }
-                    ZincIconButton(onClick = { if (!loadingSessions) loadSessions() }, modifier = Modifier.size(32.dp)) {
+                    ZincIconButton(onClick = { sessionsRefresh++ }, enabled = !loadingSessions, modifier = Modifier.size(40.dp)) {
                         Icon(Icons.Default.Refresh, contentDescription = msgText(R.string.refresh_sessions), tint = colors.muted, modifier = Modifier.size(16.dp))
                     }
                 }
             }
 
-            if (sessions.isEmpty()) {
+            if (sessionsError) AccountError(msgText(R.string.sessions_load_failed))
+            if (sessions.isEmpty() && !sessionsError) {
                 Text(if (loadingSessions) msgText(R.string.loading) else msgText(R.string.no_active_sessions), color = colors.muted, fontSize = 12.sp)
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -486,22 +583,27 @@ fun AccountScreen(
                                 }
                                 if (!isCur) {
                                     ZincButton(
-                                        variant = ZincButtonVariant.Text,
+                                        variant = ZincButtonVariant.Danger,
+                                        enabled = revokingId == null,
                                         onClick = {
+                                            revokingId = s.id
                                             scope.launch {
                                                 api.revokeSession(session, s.id)
                                                     .onSuccess {
+                                                        sessions = sessions.filterNot { it.id == s.id }
                                                         Toast.makeText(context, msgText(R.string.session_revoked), Toast.LENGTH_SHORT).show()
-                                                        loadSessions()
+                                                        sessionsRefresh++
                                                     }
                                                     .onFailure {
-                                                        Toast.makeText(context, it.message ?: msgText(R.string.operation_failed), Toast.LENGTH_SHORT).show()
+                                                        if (it is SecurityException) onLogout()
+                                                        else Toast.makeText(context, it.message ?: msgText(R.string.operation_failed), Toast.LENGTH_SHORT).show()
                                                     }
+                                                revokingId = null
                                             }
                                         },
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                     ) {
-                                        Text(msgText(R.string.sign_out_label), color = colors.danger, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        Text(msgText(if (revokingId == s.id) R.string.loading else R.string.sign_out_label), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                     }
                                 }
                             }
@@ -513,12 +615,10 @@ fun AccountScreen(
 
         // Logout button
         ZincButton(
-            variant = ZincButtonVariant.Outline,
+            variant = ZincButtonVariant.Danger,
             onClick = onLogout,
             modifier = Modifier.fillMaxWidth().height(44.dp),
             shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.45f)),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
         ) {
             Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
@@ -533,7 +633,12 @@ fun AccountScreen(
     if (pwdDialogOpen) {
         ZincDialog(
             title = msgText(R.string.change_account_password),
-            onDismiss = { pwdDialogOpen = false },
+            onDismiss = {
+                pwdDialogOpen = false
+                curPwd = ""
+                newPwd = ""
+                pwdErr = ""
+            },
             confirmText = if (savingPwd) msgText(R.string.saving) else msgText(R.string.confirm_change),
             confirmEnabled = !savingPwd,
             dismissEnabled = !savingPwd,
@@ -552,7 +657,7 @@ fun AccountScreen(
                             curPwd = ""
                             newPwd = ""
                             Toast.makeText(context, msgText(R.string.password_changed), Toast.LENGTH_SHORT).show()
-                            loadSessions()
+                            sessionsRefresh++
                         }
                         .onFailure {
                             savingPwd = false
@@ -577,10 +682,16 @@ fun AccountScreen(
                 isPassword = true,
             )
             if (pwdErr.isNotEmpty()) {
-                Text(pwdErr, color = colors.danger, fontSize = 12.sp)
+                AccountError(pwdErr)
             }
         }
     }
+}
+
+@Composable
+private fun AccountError(text: String) {
+    Text(text, color = XDeskColors.danger, fontSize = 12.sp,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
 }
 
 @Composable
@@ -603,20 +714,4 @@ private fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 private fun PrefLabel(text: String) {
     Text(text, color = XDeskColors.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-}
-
-@Composable
-private fun ZincSwitchRow(label: String, checked: Boolean, enabled: Boolean = true, onCheckedChange: (Boolean) -> Unit) {
-    val colors = XDeskColors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(label, modifier = Modifier.weight(1f).padding(end = 8.dp), color = colors.text, fontSize = 13.sp)
-        ZincSwitch(
-            checked = checked,
-            onCheckedChange = if (enabled) onCheckedChange else null,
-        )
-    }
 }

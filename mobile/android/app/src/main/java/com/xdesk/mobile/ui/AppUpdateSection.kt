@@ -47,12 +47,14 @@ internal fun AppUpdateSection() {
     var updateHint by remember { mutableStateOf("") }
     var updateHintError by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
-    var downloadPct by remember { mutableStateOf(0) }
-    var downloadedBytes by remember { mutableStateOf(0L) }
-    var totalBytes by remember { mutableStateOf(-1L) }
+    var downloadPct by remember { mutableIntStateOf(0) }
+    var downloadedBytes by remember { mutableLongStateOf(0L) }
+    var totalBytes by remember { mutableLongStateOf(-1L) }
     var updateDialog by remember { mutableStateOf(false) }
     var verifying by remember { mutableStateOf(false) }
-    var preparedApk by remember(channel, updateInfo?.downloadUrl, updateInfo?.apkDigest) { mutableStateOf<java.io.File?>(null) }
+    var preparedApk by remember(channel, updateInfo?.downloadUrl, updateInfo?.latestBuildCode, updateInfo?.apkDigest) {
+        mutableStateOf<java.io.File?>(null)
+    }
     val remoteConfirmation by RemoteApkInstall.confirmation.collectAsState()
     var preparingRemote by remember { mutableStateOf(false) }
 
@@ -94,11 +96,7 @@ internal fun AppUpdateSection() {
                         if (policySession != null && policySession.channel != selected) return@onSuccess
                         updateInfo = info
                         updateHintError = false
-                        updateHint = when {
-                            info.isBuilding -> msgText(R.string.update_building, info.latestVersion)
-                            !info.hasUpdate -> msgText(R.string.up_to_date)
-                            else -> ""
-                        }
+                        updateHint = if (info.hasUpdate) "" else msgText(R.string.up_to_date)
                     }
                     .onFailure { error ->
                         if (policySession != null && policySession.channel != selected) return@onFailure
@@ -173,8 +171,7 @@ internal fun AppUpdateSection() {
         }
     }
     if (updateDialog) updateInfo?.let { candidate ->
-        val needsPermission = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
-            !context.packageManager.canRequestPackageInstalls()
+        val needsPermission = !context.packageManager.canRequestPackageInstalls()
         ZincDialog(
             title = msgText(R.string.guide_update_title),
             onDismiss = { updateDialog = false },
@@ -185,7 +182,7 @@ internal fun AppUpdateSection() {
                 prepareUpdate(candidate, install = preparedApk != null)
             },
         ) {
-            Text("v${candidate.currentVersion} → v${candidate.latestVersion}", fontSize = 13.sp)
+            Text("v${candidate.currentVersion} → v${candidate.updateVersionLabel}", fontSize = 13.sp)
             if (candidate.important) {
                 Text(candidate.importantReason.ifBlank { msgText(R.string.important_update) },
                     color = XDeskColors.danger, fontSize = 13.sp)
@@ -222,7 +219,7 @@ internal fun AppUpdateSection() {
         policySession?.automaticCheck?.onSuccess { info ->
             updateInfo = info
             updateHintError = false
-            updateHint = if (info.isBuilding) msgText(R.string.update_building, info.latestVersion) else ""
+            updateHint = ""
         }?.onFailure {
             updateInfo = null
             updateHint = it.message ?: msgText(R.string.check_failed)
@@ -290,7 +287,7 @@ internal fun AppUpdateSection() {
 private fun UpdateChannelOptions(
     channel: UpdateChannel,
     enabled: Boolean,
-    modifier: Modifier = Modifier.fillMaxWidth(),
+    modifier: Modifier = Modifier,
     onSelect: (UpdateChannel) -> Unit,
 ) {
     ZincOptionRow(

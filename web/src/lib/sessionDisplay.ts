@@ -1,21 +1,13 @@
 import { type DesktopInfo, formatOsName } from "./deviceOs.ts";
-import { tr, translate } from "../i18n/index.ts";
+import { tr } from "../i18n/index.ts";
 
 function desktopInfo(ua: string): DesktopInfo | undefined {
   const match = ua.trim().match(/^(.+?)\s+·\s+(macos|darwin|windows|linux)\s*\(([^()]+)\)$/i);
   return match ? { hostname: match[1].trim(), os: match[2], arch: match[3].trim() } : undefined;
 }
 
-// Older releases saved the UI label as the device name, in the language used at login.
-const genericNames = new Set(
-  (["xdeskDesktopClient", "xdeskDesktopLabel", "xdeskWebClient", "webClient"] as const)
-    .flatMap(key => [translate("zh-CN", key), translate("en-US", key)])
-    .map(name => name.toLowerCase()),
-);
-
 export function sessionIdentity(deviceName: string, ua: string, currentDesktop?: DesktopInfo | null) {
-  const saved = deviceName.trim();
-  const name = genericNames.has(saved.toLowerCase()) ? "" : saved;
+  const name = deviceName.trim();
   const desktop = desktopInfo(ua) ?? currentDesktop;
   if (desktop) {
     const title = name || desktop.hostname || tr("unknownDevice");

@@ -34,7 +34,9 @@ const fixture = await build({
         if (relay) relays.push(this);
         queueMicrotask(() => {
           this.onopen?.();
-          if (!relay) this.onmessage({data: JSON.stringify({type:"ws.ready"})});
+          if (!relay) {
+            this.onmessage({data: JSON.stringify({type:"ws.ready", to: "peer"})});
+          }
           else this.receive({type:"session.ready", mode:tool, os:"darwin"});
         });
       }
@@ -128,7 +130,7 @@ async function checkPlatform(platform) {
     await page.evaluate((value) => document.documentElement.classList.toggle("dark", value), dark);
     assert.equal(
       await tab("zsh 1").evaluate((el) => getComputedStyle(el.parentElement).backgroundColor),
-      "rgb(24, 24, 27)",
+      dark ? "rgb(24, 24, 27)" : "rgb(255, 255, 255)",
     );
     const newTab = button("New terminal tab");
     await newTab.hover();
@@ -138,7 +140,7 @@ async function checkPlatform(platform) {
         await Promise.allSettled(el.getAnimations().map(animation => animation.finished));
         return getComputedStyle(el).backgroundColor.replace(/^rgba/, "rgb").replace(/, 1\)$/, ")");
       }),
-      "rgb(39, 39, 42)",
+      dark ? "rgb(39, 39, 42)" : "rgb(244, 244, 245)",
     );
     assert.ok(
       await page
@@ -146,6 +148,8 @@ async function checkPlatform(platform) {
         .evaluate((el) => el.getBoundingClientRect().top - el.closest("section").getBoundingClientRect().top >= 10),
     );
   }
+  assert.equal(await page.evaluate(() => messages.filter(p => p.type === "pty.open").length), 1,
+    "theme changes must not restart a running shell");
   await tab("zsh 1").press("F2");
   await page.getByRole("textbox", { name: "Rename tab" }).press("Escape");
   await tab("zsh 1").waitFor();

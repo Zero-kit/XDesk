@@ -15,13 +15,19 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -29,6 +35,10 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -36,9 +46,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
@@ -134,16 +146,66 @@ fun ZincPullToRefresh(
 }
 
 @Composable
+internal fun <T> ZincSelect(
+    label: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val colors = XDeskColors
+    val current = options.firstOrNull { it.first == selected }?.second.orEmpty()
+    Box(modifier.fillMaxWidth()) {
+        ZincButton(
+            variant = ZincButtonVariant.Outline,
+            modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = label
+                stateDescription = current
+            },
+            onClick = { expanded = true },
+            enabled = options.isNotEmpty(),
+        ) {
+            Text(
+                current.ifEmpty { label },
+                modifier = Modifier.weight(1f),
+                fontSize = 13.sp,
+            )
+            Icon(Icons.Default.UnfoldMore, null, Modifier.size(16.dp), tint = colors.muted)
+        }
+        ZincDropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { (value, title) ->
+                val active = selected == value
+                DropdownMenuItem(
+                    modifier = Modifier.semantics { this.selected = active },
+                    text = { Text(title, color = if (active) colors.text else colors.muted, fontSize = 13.sp) },
+                    leadingIcon = {
+                        Box(Modifier.size(16.dp)) {
+                            if (active) Icon(Icons.Default.Check, null, tint = colors.text)
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        if (!active) onSelect(value)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun <T> ZincOptionRow(
     options: List<Pair<T, String>>,
     selected: T,
     onSelect: (T) -> Unit,
-    modifier: Modifier = Modifier.fillMaxWidth(),
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
     val colors = XDeskColors
     Row(
         modifier = modifier
+            .fillMaxWidth()
             .selectableGroup()
             .alpha(if (enabled) 1f else 0.55f)
             .height(IntrinsicSize.Min)

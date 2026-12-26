@@ -8,10 +8,12 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 	"github.com/quic-go/quic-go"
 	"xdesk/server/internal/iceconfig"
@@ -81,17 +83,18 @@ func (h *ScreenHost) handleQUICOffer(sessCtx context.Context, env hostEnvelope, 
 		startTime: time.Now(),
 		cancel:    cancel,
 	}
+	v.muted.Store(!req.Audio)
 	acceptCtx, acceptCancel := context.WithTimeout(sessCtx, 8*time.Second)
+	var connected atomic.Pointer[qstream.HostConn]
 	hc, err := qstream.AcceptHost(
 		acceptCtx,
 		ln,
 		req.AuthToken,
 		func(data []byte) {
-			var pkt struct {
-				Type string `json:"type"`
-			}
-			if json.Unmarshal(data, &pkt) == nil && (pkt.Type == "stream.keyframe" || pkt.Type == "stream.refresh" || pkt.Type == "keyframe.req") {
-				h.requestKeyframe()
+			if reply := h.handleShareControl(v, data); reply != nil {
+				if conn := connected.Load(); conn != nil {
+					conn.SendCtrl(reply)
+				}
 			}
 		},
 		func([]byte) {}, // View-only: ignore all remote input packets.
@@ -122,6 +125,7 @@ func (h *ScreenHost) handleQUICOffer(sessCtx context.Context, env hostEnvelope, 
 	}
 
 	v.quicConn = hc
+	connected.Store(hc)
 	if !h.addViewer(sessCtx, v, offer) {
 		return
 	}
@@ -194,10 +198,17 @@ func (h *ScreenHost) handleOffer(sessCtx context.Context, env hostEnvelope, pend
 			_ = pc.Close()
 		}
 	}()
+	var options []func(*webrtc.TrackLocalStaticRTP)
+	if mime == webrtc.MimeTypeAV1 {
+		options = append(options, webrtc.WithPayloader(func(webrtc.RTPCodecCapability) (rtp.Payloader, error) {
+			return stream.AV1Payloader{}, nil
+		}))
+	}
 	track, err := webrtc.NewTrackLocalStaticSample(
 		webrtc.RTPCodecCapability{MimeType: mime, ClockRate: 90000},
 		"video",
 		"xdesk-android-screen",
+		options...,
 	)
 	if err != nil {
 		return
@@ -208,7 +219,7 @@ func (h *ScreenHost) handleOffer(sessCtx context.Context, env hostEnvelope, pend
 	}
 
 	var audioTrack *webrtc.TrackLocalStaticSample
-	if h.cfg.AudioEnabled {
+	if h.audioAvailable() {
 		if at, aerr := webrtc.NewTrackLocalStaticSample(
 			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2},
 			"audio",
@@ -272,11 +283,8 @@ func (h *ScreenHost) handleOffer(sessCtx context.Context, env hostEnvelope, pend
 				_ = dc.SendText(string(h.streamStateJSON()))
 			})
 			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-				var pkt struct {
-					Type string `json:"type"`
-				}
-				if json.Unmarshal(msg.Data, &pkt) == nil && (pkt.Type == "stream.keyframe" || pkt.Type == "stream.refresh" || pkt.Type == "keyframe.req") {
-					h.requestKeyframe()
+				if reply := h.handleShareControl(v, msg.Data); reply != nil {
+					_ = dc.SendText(string(reply))
 				}
 			})
 		}
@@ -329,7 +337,7 @@ func (h *ScreenHost) handleRelayRequest(sessCtx context.Context, env hostEnvelop
 	relayURL := stream.RelayURL(h.cfg.ServerURL, env.SessionID, "host")
 	hdr := http.Header{"Authorization": {"Bearer " + h.cfg.Token}}
 
-	conn, _, err := websocket.DefaultDialer.DialContext(sessCtx, relayURL, hdr)
+	conn, _, err := stream.WSDialer().DialContext(sessCtx, relayURL, hdr)
 	if err != nil {
 		return
 	}
@@ -337,7 +345,8 @@ func (h *ScreenHost) handleRelayRequest(sessCtx context.Context, env hostEnvelop
 		id:         env.From,
 		sessionID:  env.SessionID,
 		relayWS:    conn,
-		relayVideo: make(chan []byte, 16),
+		relayVideo: make(chan []byte, 4),
+		relayCtrl:  make(chan []byte, 2),
 		relayAudio: make(chan []byte, shareAudioQueueFrames),
 		startTime:  time.Now(),
 		cancel:     offer.cancel,
@@ -358,25 +367,93 @@ func (h *ScreenHost) handleRelayRequest(sessCtx context.Context, env hostEnvelop
 		defer h.removeViewer(v)
 		for {
 			pkt := v.nextRelayPacket(sessCtx)
-			if pkt == nil || write(pkt) != nil {
+			if pkt == nil {
+				return
+			}
+			if pkt[0] != 0x03 && (v.paused.Load() != 0 || (pkt[0] == 0x02 && v.muted.Load())) {
+				continue
+			}
+			if write(pkt) != nil {
 				return
 			}
 		}
 	}()
 
+	read := stream.NewWSReader(conn)
 	for {
-		_, data, err := stream.ReadWS(conn)
+		_, data, err := read()
 		if err != nil {
 			h.removeViewer(v)
 			return
 		}
 		if len(data) > 1 && data[0] == 0x03 {
-			var pkt struct {
-				Type string `json:"type"`
+			if reply := h.handleShareControl(v, data[1:]); reply != nil {
+				select {
+				case v.relayCtrl <- append([]byte{0x03}, reply...):
+				default:
+				}
 			}
-			if json.Unmarshal(data[1:], &pkt) == nil && (pkt.Type == "stream.keyframe" || pkt.Type == "stream.refresh" || pkt.Type == "keyframe.req") {
+		}
+	}
+}
+
+// One encoder feeds all viewers. A viewer may pause its own stream or opt
+// out of audio, but must never reconfigure somebody else's encoder or input.
+func (h *ScreenHost) handleShareControl(v *shareViewer, data []byte) []byte {
+	var pkt struct {
+		Type    string  `json:"type"`
+		Hidden  *bool   `json:"hidden"`
+		Standby *bool   `json:"standby"`
+		TS      float64 `json:"ts"`
+		Audio   *bool   `json:"audio_enabled"`
+	}
+	if json.Unmarshal(data, &pkt) != nil {
+		return nil
+	}
+	switch pkt.Type {
+	case "relay.ping":
+		reply, _ := json.Marshal(map[string]any{"type": "relay.pong", "ts": pkt.TS})
+		return reply
+	case "audio.prefs", "stream.prefs":
+		if pkt.Audio != nil {
+			v.muted.Store(!*pkt.Audio)
+			if !*pkt.Audio {
+				discardShareQueue(v.relayAudio)
+			}
+		}
+	case "stream.visibility", "stream.standby":
+		flag, pause := uint32(1), pkt.Hidden
+		if pkt.Type == "stream.standby" {
+			flag, pause = 2, pkt.Standby
+		}
+		if pause == nil {
+			return nil
+		}
+		if *pause {
+			if v.paused.Or(flag) == 0 {
+				discardShareQueue(v.relayVideo)
+				discardShareQueue(v.relayAudio)
+			}
+		} else if v.paused.Load()&flag != 0 {
+			v.needKey.Store(true)
+			if v.paused.And(^flag) == flag {
 				h.requestKeyframe()
 			}
+		}
+	case "keyframe.req", "capture.restart":
+		if v.paused.Load() == 0 {
+			h.requestKeyframe()
+		}
+	}
+	return nil
+}
+
+func discardShareQueue(queue chan []byte) {
+	for n := len(queue); n > 0; n-- {
+		select {
+		case <-queue:
+		default:
+			return
 		}
 	}
 }
@@ -386,6 +463,11 @@ func (v *shareViewer) nextRelayPacket(ctx context.Context) []byte {
 		return nil
 	}
 	select {
+	case pkt := <-v.relayCtrl:
+		return pkt
+	default:
+	}
+	select {
 	case pkt := <-v.relayAudio:
 		return pkt
 	default:
@@ -393,6 +475,8 @@ func (v *shareViewer) nextRelayPacket(ctx context.Context) []byte {
 	select {
 	case <-ctx.Done():
 		return nil
+	case pkt := <-v.relayCtrl:
+		return pkt
 	case pkt := <-v.relayAudio:
 		return pkt
 	case pkt := <-v.relayVideo:

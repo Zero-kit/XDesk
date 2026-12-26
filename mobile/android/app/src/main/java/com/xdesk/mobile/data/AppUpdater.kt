@@ -1,13 +1,17 @@
 package com.xdesk.mobile.data
 
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import com.xdesk.mobile.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionSpec
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -22,20 +26,19 @@ import java.util.concurrent.TimeUnit
 
 data class AppUpdateInfo(
     val hasUpdate: Boolean,
-    val isBuilding: Boolean,
     val currentVersion: String,
     val latestVersion: String,
     val downloadUrl: String,
     val releaseUrl: String,
     val assetName: String,
-    val latestBuildCode: Int? = null,
-    val apkDigest: String = "",
+    val latestBuildCode: Int,
+    val apkDigest: String,
     val notes: String = "",
     val important: Boolean = false,
     val importantReason: String = "",
 ) {
     val updateVersionLabel: String
-        get() = if (currentVersion == latestVersion && latestBuildCode != null) {
+        get() = if (currentVersion == latestVersion) {
             "$latestVersion ($latestBuildCode)"
         } else latestVersion
 }
@@ -72,18 +75,51 @@ internal fun isOfficialApkUrl(url: HttpUrl, redirected: Boolean): Boolean {
     }
 }
 
-internal fun sameVersionAndroidBuild(
+internal data class AndroidReleaseAsset(
+    val name: String,
+    val url: String,
+    val digest: String,
+    val state: String,
+)
+
+internal fun resolveAndroidUpdate(
+    tag: String,
+    buildCode: Int?,
+    assets: List<AndroidReleaseAsset>,
     installedVersion: String,
-    releaseVersion: String,
     installedBuildCode: Int,
-    apkDigest: String,
-    uploadedAssetNames: List<String>,
-): Int? {
-    if (installedVersion != releaseVersion || !apkDigest.startsWith("sha256:")) return null
-    return uploadedAssetNames.mapNotNull { name ->
-        val (code, checksum) = androidBuildMarker.matchEntire(name)?.destructured ?: return@mapNotNull null
-        code.toIntOrNull()?.takeIf { it > installedBuildCode && apkDigest == "sha256:$checksum" }
-    }.maxOrNull()
+): AppUpdateInfo? {
+    if (!releaseTag.matches(tag) || buildCode == null || buildCode <= 0) return null
+    val base = "https://github.com/${BuildConfig.GITHUB_REPO}/releases"
+    val name = "XDesk-android-$tag.apk"
+    val uploaded = assets.filter { it.state == "uploaded" }
+    val apk = uploaded.singleOrNull { it.name == name } ?: return null
+    if (apk.url != "$base/download/$tag/$name") return null
+
+    // Only this build's marker may supply a missing digest. A conflicting
+    // digest or an ambiguous marker must never be replaced with another hash.
+    val markers = uploaded.mapNotNull { asset ->
+        val (code, hash) = androidBuildMarker.matchEntire(asset.name)?.destructured ?: return@mapNotNull null
+        val number = code.toIntOrNull() ?: return null
+        number to hash
+    }
+    val checksum = markers.filter { (code, _) -> code == buildCode }
+        .map { (_, hash) -> hash }.distinct().singleOrNull() ?: return null
+    if (markers.any { (code, hash) -> hash == checksum && code > buildCode }) return null
+    val digest = "sha256:$checksum"
+    if (apk.digest.isNotEmpty() && apk.digest != digest) return null
+    val latest = normalizeVersion(tag)
+    val current = normalizeVersion(installedVersion)
+    return AppUpdateInfo(
+        hasUpdate = compareSemver(latest, current) >= 0 && buildCode > installedBuildCode,
+        currentVersion = current,
+        latestVersion = latest,
+        latestBuildCode = buildCode,
+        assetName = name,
+        downloadUrl = apk.url,
+        releaseUrl = "$base/tag/$tag",
+        apkDigest = digest,
+    )
 }
 
 private fun normalizeVersion(v: String): String = v.trim().removePrefix("v").removePrefix("V")
@@ -134,8 +170,9 @@ fun getUpdateChannel(context: Context): UpdateChannel =
         UpdateChannel.Preview else UpdateChannel.Stable
 
 fun setUpdateChannel(context: Context, channel: UpdateChannel) {
-    context.getSharedPreferences("app_updates", Context.MODE_PRIVATE).edit()
-        .putBoolean("preview", channel == UpdateChannel.Preview).apply()
+    context.getSharedPreferences("app_updates", Context.MODE_PRIVATE).edit {
+        putBoolean("preview", channel == UpdateChannel.Preview)
+    }
 }
 
 private val releaseTag = Regex("""v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?""")
@@ -163,6 +200,8 @@ class AppUpdater(context: Context) {
     }
 
     private val client = OkHttpClient.Builder()
+        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+        .followSslRedirects(false)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -172,7 +211,7 @@ class AppUpdater(context: Context) {
         runCatching {
             val owner = GITHUB_REPO.substringBefore('/').lowercase()
             val repo = GITHUB_REPO.substringAfter('/')
-            val channelName = if (channel == UpdateChannel.Preview) "preview" else "stable"
+            val channelName = channel.wireName()
             val req = Request.Builder()
                 .url("https://$owner.github.io/$repo/manifest-$channelName.json")
                 .header("Accept", "application/json")
@@ -186,66 +225,33 @@ class AppUpdater(context: Context) {
                 }
                 val body = resp.body?.string().orEmpty()
                 val manifest = JSONObject(body)
-                check(manifest.optInt("schema") == 1) { msgText(R.string.check_failed) }
+                check(manifest.opt("schema") == 1) { msgText(R.string.check_failed) }
                 val releases = manifest.getJSONArray("releases")
                 val entries = (0 until releases.length()).mapNotNull { releases.optJSONObject(it) }
-                    .filter { channel == UpdateChannel.Preview || '-' !in it.optString("tag_name") }
+                    .filter { channel == UpdateChannel.Preview || (!it.optBoolean("prerelease") && '-' !in it.optString("tag_name")) }
                 val newest = newestPublishedTag(entries.map { it.optString("tag_name") to it.optBoolean("draft") })
-                val rel = entries.firstOrNull { !it.optBoolean("draft") && it.optString("tag_name") == newest }
                     ?: error(msgText(R.string.check_failed))
-                val current = normalizeVersion(BuildConfig.VERSION_NAME)
-                val latest = normalizeVersion(rel.optString("tag_name", current))
-                val canonicalApk = "XDesk-android-v$latest.apk"
-                val releaseUrl = rel.optString("html_url", "https://github.com/$GITHUB_REPO/releases/latest")
-                val assets = rel.optJSONArray("assets")
-
-                var downloadUrl = ""
-                var assetName = ""
-                var apkDigest = ""
-                val uploadedAssetNames = mutableListOf<String>()
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val a = assets.optJSONObject(i) ?: continue
-                        if (a.optString("state") != "uploaded") continue
-                        val name = a.optString("name")
-                        uploadedAssetNames += name
-                        val url = a.optString("browser_download_url")
-                        if (url.isNotBlank() && name.endsWith(".apk", ignoreCase = true) &&
-                            (downloadUrl.isEmpty() || name.equals(canonicalApk, ignoreCase = true) ||
-                                (name.contains("android", ignoreCase = true) && !assetName.contains("android", ignoreCase = true)))
-                        ) {
-                            assetName = name
-                            downloadUrl = url
-                            apkDigest = a.optString("digest")
-                        }
-                    }
+                val rel = entries.singleOrNull { !it.optBoolean("draft") && it.optString("tag_name") == newest }
+                    ?: error(msgText(R.string.check_failed))
+                val assets = rel.optJSONArray("assets") ?: error(msgText(R.string.check_failed))
+                val entriesForTag = (0 until assets.length()).mapNotNull { index ->
+                    val asset = assets.optJSONObject(index) ?: return@mapNotNull null
+                    AndroidReleaseAsset(
+                        name = asset.optString("name"),
+                        url = asset.optString("browser_download_url"),
+                        digest = if (asset.isNull("digest")) "" else asset.optString("digest"),
+                        state = asset.optString("state"),
+                    )
                 }
-
-                if (!sha256DigestPattern.matches(apkDigest)) {
-                    val markerDigest = uploadedAssetNames.mapNotNull { name ->
-                        val (code, checksum) = androidBuildMarker.matchEntire(name)?.destructured ?: return@mapNotNull null
-                        code.toIntOrNull()?.let { it to "sha256:$checksum" }
-                    }.maxByOrNull { it.first }?.second
-                    if (markerDigest != null) apkDigest = markerDigest
+                val update = resolveAndroidUpdate(
+                    newest, rel.opt("android_version_code") as? Int, entriesForTag,
+                    BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
+                ) ?: error(msgText(R.string.check_failed))
+                manifestCache.edit {
+                    putString(manifestCacheKey(channel), body)
+                    putLong("${manifestCacheKey(channel)}:time", System.currentTimeMillis())
                 }
-                val cmp = compareSemver(latest, current)
-                val publishedBuildCode = sameVersionAndroidBuild(latest, latest, 0, apkDigest, uploadedAssetNames)
-                val compatibleBuild = publishedBuildCode == null || publishedBuildCode > BuildConfig.VERSION_CODE
-                val newerBuild = sameVersionAndroidBuild(
-                    current, latest, BuildConfig.VERSION_CODE, apkDigest, uploadedAssetNames,
-                )
-                manifestCache.edit().putString(manifestCacheKey(channel), body)
-                    .putLong("${manifestCacheKey(channel)}:time", System.currentTimeMillis()).apply()
-                AppUpdateInfo(
-                    hasUpdate = (cmp > 0 || newerBuild != null) && compatibleBuild && downloadUrl.isNotBlank(),
-                    isBuilding = cmp > 0 && downloadUrl.isBlank(),
-                    currentVersion = current,
-                    latestVersion = latest,
-                    downloadUrl = downloadUrl,
-                    releaseUrl = releaseUrl,
-                    assetName = assetName,
-                    latestBuildCode = newerBuild,
-                    apkDigest = apkDigest,
+                update.copy(
                     notes = rel.optString("notes").take(800),
                     important = rel.optBoolean("important"),
                     importantReason = rel.optString("important_reason").take(300),
@@ -270,11 +276,22 @@ class AppUpdater(context: Context) {
             check(getUpdateChannel(context) == channel) { msgText(R.string.check_failed) }
             val fresh = checkForUpdates(channel).getOrThrow()
             check(fresh.hasUpdate && fresh.latestVersion == candidate.latestVersion &&
+                fresh.latestBuildCode == candidate.latestBuildCode && fresh.assetName == candidate.assetName &&
                 fresh.downloadUrl == candidate.downloadUrl && fresh.apkDigest == candidate.apkDigest &&
                 sha256DigestPattern.matches(fresh.apkDigest)) { msgText(R.string.check_failed) }
         }
         confirmCandidate()
         val file = downloadApk(context, candidate.downloadUrl, candidate.latestVersion, candidate.apkDigest, onVerifying, onProgress).getOrThrow()
+        withContext(Dispatchers.IO) {
+            val info = context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+            if (info == null || info.packageName != context.packageName ||
+                info.versionName != candidate.latestVersion ||
+                PackageInfoCompat.getLongVersionCode(info) != candidate.latestBuildCode.toLong()
+            ) {
+                file.delete()
+                error(msgText(R.string.update_package_mismatch))
+            }
+        }
         confirmCandidate()
         file
     }
@@ -305,7 +322,7 @@ class AppUpdater(context: Context) {
         }?.forEach { it.delete() }
     }
 
-    suspend fun downloadApk(
+    private suspend fun downloadApk(
         context: Context,
         downloadUrl: String,
         version: String,
@@ -378,12 +395,10 @@ class AppUpdater(context: Context) {
     }
 
     fun launchInstaller(context: Context, apkFile: File) {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
-            !context.packageManager.canRequestPackageInstalls()
-        ) {
+        if (!context.packageManager.canRequestPackageInstalls()) {
             val settingsIntent = Intent(
                 android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                android.net.Uri.parse("package:${context.packageName}"),
+                "package:${context.packageName}".toUri(),
             ).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

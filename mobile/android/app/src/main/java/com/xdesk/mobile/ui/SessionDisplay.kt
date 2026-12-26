@@ -7,15 +7,12 @@ private val edge = Regex("""Edg(e|A|iOS)?/""", RegexOption.IGNORE_CASE)
 
 // Keep the login formats and browser precedence aligned with web/src/lib/sessionDisplay.ts.
 internal class SessionDisplay(
-    genericNames: List<String>,
     private val desktop: String,
     private val mobile: String,
     private val unknown: String,
 ) {
-    private val generic = genericNames.map { it.lowercase() }.toSet()
-
     fun identity(deviceName: String, userAgent: String): SessionIdentity {
-        val name = deviceName.trim().takeUnless { it.lowercase() in generic }.orEmpty()
+        val name = deviceName.trim()
         val ua = userAgent.trim()
         desktopInfo.matchEntire(ua)?.let {
             val (host, os, arch) = it.destructured

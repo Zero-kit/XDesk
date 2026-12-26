@@ -1,3 +1,5 @@
+import { UpdateDownload } from "../components/UpdateDownload";
+import { sessionClient } from "../lib/sessionDisplay";
 import { locale, tr } from "../i18n/index.ts";
 import { LanguageSelect } from "../i18n/LanguageSelect";
 import React, { useEffect, useId, useState } from "react";
@@ -8,16 +10,16 @@ import {
   Download,
   Eye,
   EyeOff,
-  Lock,
   Moon,
-  Pencil,
   RefreshCw,
   Sun,
 } from "lucide-react";
+import { ServerConnection } from "../components/auth/ServerConnection";
 import { SetupNetworkStep } from "../components/auth/SetupNetworkStep";
 import { Button, Input, WindowControls } from "../components/ui";
 import { XDeskLogo } from "../components/XDeskLogo";
 import {
+  ApiError,
   AdminSettings,
   fetchAdminSettings,
   HealthInfo,
@@ -30,10 +32,6 @@ import {
 import {
   getDesktopInfo,
   ClientMode,
-  getDefaultDesktopServerUrl,
-  getServerBaseUrl,
-  invokeTauri,
-  setCustomServerUrl,
 } from "../lib/platform";
 import { ThemeMode } from "../lib/theme";
 import {
@@ -50,7 +48,10 @@ interface LoginPageProps {
   health: HealthInfo | null;
   theme: ThemeMode;
   onThemeChange: (t: ThemeMode) => void;
-  onServerUrlChange: () => void;
+  onLoginIntent: () => void;
+  checkingHealth: boolean;
+  onRetry: () => void;
+  onServerUrlChange: (health: HealthInfo) => void;
   onSuccess: (user: User, sessionId: string) => void;
 }
 
@@ -59,6 +60,9 @@ export function LoginPage({
   health,
   theme,
   onThemeChange,
+  onLoginIntent,
+  checkingHealth,
+  onRetry,
   onServerUrlChange,
   onSuccess,
 }: LoginPageProps) {
@@ -84,7 +88,6 @@ export function LoginPage({
   }, [language]);
   const [loading, setLoading] = useState(false);
   const [editingServer, setEditingServer] = useState(false);
-  const [serverDraft, setServerDraft] = useState(() => getServerBaseUrl());
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -92,12 +95,8 @@ export function LoginPage({
   const [updateHint, setUpdateHint] = useState("");
 
   useEffect(() => {
-    if (isFirstSetup) {
-      setIsRegister(true);
-    }
-  }, [isFirstSetup]);
-
-  const serverUrl = getServerBaseUrl();
+    if (!health?.registration_open) setIsRegister(false);
+  }, [health]);
 
   const handleCheckUpdate = async () => {
     if (checkingUpdate || updating) return;
@@ -142,34 +141,14 @@ export function LoginPage({
     }
   };
 
-  const saveServerUrl = (url: string) => {
-    const clean = url.trim().replace(/\/+$/, "");
-    setCustomServerUrl(clean);
-    if (serverUrl !== getServerBaseUrl()) {
-      setIsRegister(false);
-      setSetupStep(1);
-      setPendingAuth(null);
-      setSetupAdminCfg(null);
-      setError("");
-    }
-    setServerDraft(clean || getDefaultDesktopServerUrl());
-    setEditingServer(false);
-    if (mode === "desktop") {
-      void invokeTauri<Record<string, unknown>>("get_host_config").then((cfg) => {
-        if (cfg) return invokeTauri("update_host_config", {
-          config: { ...cfg, custom_server_url: clean || null },
-        });
-      });
-    }
-    onServerUrlChange();
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading || editingServer || !health) return;
+    onLoginIntent();
     setError("");
     setLoading(true);
     try {
-      let deviceName = mode === "desktop" ? tr("xdeskDesktopClient") : tr("xdeskWebClient");
+      let deviceName = mode === "desktop" ? "XDesk" : sessionClient(navigator.userAgent);
       let clientInfo: string | undefined;
       if (mode === "desktop") {
         const info = await getDesktopInfo();
@@ -182,6 +161,10 @@ export function LoginPage({
       const res = registering
         ? await register(username, password, deviceName, clientInfo)
         : await login(username, password, deviceName, clientInfo);
+      if (!res?.token || !res.session_id || !res.user?.id) {
+        setError(tr("serverUnexpectedResponse"));
+        return;
+      }
       setStoredToken(res.token);
 
       if (registering && res.user.is_admin) {
@@ -200,7 +183,7 @@ export function LoginPage({
 
       onSuccess(res.user, res.session_id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : tr("requestFailed"));
+      setError(err instanceof ApiError ? err.message : tr("serverUnreachable"));
     } finally {
       setLoading(false);
     }
@@ -276,7 +259,7 @@ export function LoginPage({
       <main
         className={`w-full ${
           setupStep === 2 ? "max-w-[460px]" : "max-w-[400px]"
-        } bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-8 flex flex-col gap-6 shadow-sm transition-all duration-200 animate-page-enter`}
+        } bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-8 flex flex-col gap-6 shadow-sm animate-page-enter`}
       >
         <header className="flex flex-col items-center text-center gap-4">
           <XDeskLogo className="w-11 h-11 shrink-0" />
@@ -328,70 +311,27 @@ export function LoginPage({
           )}
 
           {setupStep === 1 && (
-            <>
-              {/* Server Status Pill (Desktop allows optional click-to-edit custom URL) */}
-              <div className="w-full px-3.5 py-2 rounded-lg bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0 max-w-full">
-                  <Lock className="w-3.5 h-3.5 text-light-on-surface-subtle dark:text-dark-on-surface-subtle shrink-0" />
-                  <span
-                    className="font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle break-all"
-                  >
-                    {serverUrl}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className={`inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums ${health ? "text-emerald-text dark:text-online" : "text-error-text dark:text-hud-danger"}`}>
-                    <span className={`w-2 h-2 rounded-full ${health ? "bg-online" : "bg-error"}`} />
-                    {!health ? tr("offline") : health.rttMs == null ? tr("online") : tr("onlineMs", health.rttMs)}
-                  </span>
-                  {mode === "desktop" && (
-                    <button
-                      type="button"
-                      data-tip={tr("customServerAddress")}
-                      aria-label={tr("customServerAddress")}
-                      onClick={() => {
-                        setServerDraft(serverUrl);
-                        setEditingServer((v) => !v);
-                      }}
-                      className="p-1 rounded-md hover:bg-light-surface dark:hover:bg-dark-surface text-light-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
-                    >
-                      <Pencil className="w-3 h-3 dark:text-dark-muted-text" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {mode === "desktop" && editingServer && (
-                <div className="w-full p-3 rounded-lg border border-light-border dark:border-dark-border bg-light-background dark:bg-dark-background flex flex-col gap-2 text-left animate-panel-enter">
-                  <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
-                    {tr("serverAddressHint")}
-                  </span>
-                  <Input
-                    type="url"
-                    autoFocus
-                    aria-label={tr("serverAddressHint")}
-                    value={serverDraft}
-                    onKeyDown={(e) => {
-                      if (e.nativeEvent.isComposing || !["Enter", "Escape"].includes(e.key)) return;
-                      e.preventDefault();
-                      if (e.key === "Enter") saveServerUrl(serverDraft);
-                      else setEditingServer(false);
-                    }}
-                    onChange={(e) => setServerDraft(e.target.value)}
-                    placeholder="https://desk.myserver.io"
-                    className="h-8 font-mono text-[12px]"
-                  />
-                  <div className="flex items-center justify-end gap-2">
-                    <Button variant="secondary" size="sm" onClick={() => saveServerUrl("")}>
-                      {tr("reset")}
-                    </Button>
-                    <Button variant="primary" size="sm" onClick={() => saveServerUrl(serverDraft)}>
-                      {tr("saveAndTest")}
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </>
+            <ServerConnection
+              health={health}
+              checking={checkingHealth}
+              disabled={loading}
+              editable={mode === "desktop"}
+              editing={editingServer}
+              onEditingChange={open => {
+                if (open) onLoginIntent();
+                setEditingServer(open);
+                setError("");
+              }}
+              onRetry={onRetry}
+              onVerified={(result, changed) => {
+                if (changed) {
+                  setPassword("");
+                  setPasswordVisible(false);
+                  setIsRegister(false);
+                }
+                onServerUrlChange(result);
+              }}
+            />
           )}
         </header>
 
@@ -445,12 +385,12 @@ export function LoginPage({
             </div>
 
             {error && (
-              <div className="px-3 py-2 rounded-md border border-error-border bg-error-surface text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger text-[12px] animate-panel-enter">
+              <div role="alert" className="px-3 py-2 rounded-md border border-error-border bg-error-surface text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger text-[12px] animate-panel-enter">
                 {error}
               </div>
             )}
 
-            <Button type="submit" variant="primary" size="md" disabled={loading} className="mt-1 h-10 w-full text-[14px]">
+            <Button type="submit" variant="primary" size="md" disabled={loading || editingServer || !health} className="mt-1 h-10 w-full text-[14px]">
               {loading ? (
                 tr("processing")
               ) : isFirstSetup ? (
@@ -481,7 +421,7 @@ export function LoginPage({
           />
         )}
 
-        {!showWizard && (health?.registration_open ?? true) && (
+        {!showWizard && !editingServer && health?.registration_open && (
           <div className="text-center text-[12px] text-light-muted-text dark:text-dark-muted-text">
             <button
               type="button"
@@ -536,27 +476,7 @@ export function LoginPage({
                 )}
               </div>
               {updating && (
-                <div className="flex flex-col gap-1">
-                  <div className="w-full h-1.5 rounded-full bg-light-border dark:bg-dark-border overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-online transition-all duration-150"
-                      style={{
-                        width:
-                          updateProgress?.stage === "verifying" || updateProgress?.stage === "installing"
-                            ? "100%"
-                            : updateProgress && updateProgress.pct >= 0
-                              ? `${Math.max(4, updateProgress.pct)}%`
-                              : "35%",
-                      }}
-                    />
-                  </div>
-                  {updateProgress && updateProgress.downloaded > 0 && (
-                    <span className="font-mono text-[10px] text-light-muted-text dark:text-dark-muted-text tabular-nums text-right">
-                      {(updateProgress.downloaded / 1048576).toFixed(1)}
-                      {updateProgress.total > 0 ? ` / ${(updateProgress.total / 1048576).toFixed(1)} MB` : " MB"}
-                    </span>
-                  )}
-                </div>
+                <UpdateDownload progress={updateProgress} />
               )}
             </div>
           ) : health?.version ? (

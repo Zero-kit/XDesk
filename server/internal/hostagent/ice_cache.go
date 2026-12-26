@@ -2,7 +2,6 @@ package hostagent
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -82,10 +81,8 @@ func (c *iceCache) refresh(ctx context.Context, serverURL, token string) {
 	fresh, err := iceconfig.Fetch(ctx, serverURL, token)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(fresh) > 0 {
+	if err == nil {
 		c.servers = fresh
 		c.fetched = time.Now()
-	} else if errors.Is(err, iceconfig.ErrTransport) && len(c.servers) == 0 {
-		c.servers = iceconfig.Fallback()
 	}
 }

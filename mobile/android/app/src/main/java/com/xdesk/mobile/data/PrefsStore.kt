@@ -1,11 +1,23 @@
 package com.xdesk.mobile.data
 
+import androidx.core.content.edit
 import android.content.Context
+import android.content.SharedPreferences
 import com.xdesk.mobile.BuildConfig
 import com.xdesk.mobile.XDeskApplication
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+
+internal fun readInsecureTlsServer(sp: SharedPreferences): String {
+    val serverUrl = sp.getString("server_url", "").orEmpty().ifBlank { BuildConfig.DEFAULT_SERVER_URL }.trimEnd('/')
+    val insecureUrl = sp.getString("insecure_tls_url", "").orEmpty().trimEnd('/')
+    if (!serverUrl.startsWith("https://") || insecureUrl != serverUrl) return ""
+    return serverUrl
+}
+
+internal fun readInsecureTlsServer(context: Context): String =
+    readInsecureTlsServer(context.getSharedPreferences("xdesk_prefs", Context.MODE_PRIVATE))
 
 class PrefsStore(context: Context) {
     private val app = context.applicationContext as XDeskApplication
@@ -17,36 +29,37 @@ class PrefsStore(context: Context) {
         val existing = sp.getString(key, "").orEmpty()
         if (!replaceConflicting && existing.isNotBlank()) return existing
         val created = "and_" + UUID.randomUUID().toString().replace("-", "").take(12)
-        sp.edit().putString(key, created).apply()
+        sp.edit { putString(key, created) }
         return created
     }
 
     fun loadSession(): AuthSession? {
-        val url = getServerUrl()
+        // A changed build default must never receive a previously saved token.
+        val url = sp.getString("server_url", "").orEmpty()
         val token = sp.getString("token", "") ?: ""
         val user = sp.getString("username", "") ?: ""
         val isAdmin = sp.getBoolean("is_admin", false)
-        if (url.isBlank() || token.isBlank()) return null
+        if (token.isBlank() || normalizeServerUrl(url) != url) return null
         return AuthSession(serverUrl = url, token = token, username = user, isAdmin = isAdmin, userId = sp.getString("user_id", "").orEmpty())
     }
 
     fun saveSession(session: AuthSession) {
-        sp.edit()
-            .putString("server_url", session.serverUrl.trimEnd('/'))
-            .putString("token", session.token)
-            .putString("username", session.username)
-            .putString("user_id", session.userId)
-            .putBoolean("is_admin", session.isAdmin)
-            .apply()
+        sp.edit {
+            putString("server_url", session.serverUrl.trimEnd('/'))
+            putString("token", session.token)
+            putString("username", session.username)
+            putString("user_id", session.userId)
+            putBoolean("is_admin", session.isAdmin)
+        }
     }
 
     fun clearSession() {
-        sp.edit()
-            .remove("token")
-            .remove("username")
-            .remove("user_id")
-            .remove("is_admin")
-            .apply()
+        sp.edit {
+            remove("token")
+            remove("username")
+            remove("user_id")
+            remove("is_admin")
+        }
     }
 
     fun getServerUrl(): String {
@@ -54,37 +67,59 @@ class PrefsStore(context: Context) {
         return saved.ifBlank { BuildConfig.DEFAULT_SERVER_URL }
     }
 
-    fun setServerUrl(url: String) {
-        sp.edit().putString("server_url", url.trim().trimEnd('/')).apply()
+    fun getInsecureTlsServer(): String = readInsecureTlsServer(sp)
+
+    fun setServerUrl(url: String, insecureTls: Boolean = false) {
+        val next = url.trim().trimEnd('/')
+        val insecureUrl = next.takeIf { insecureTls && it.startsWith("https://") }.orEmpty()
+        if (next == sp.getString("server_url", "") &&
+            insecureUrl == sp.getString("insecure_tls_url", "").orEmpty()
+        ) return
+        sp.edit {
+            putString("server_url", next)
+            putString("insecure_tls_url", insecureUrl)
+            remove("trusted_cert_url")
+            remove("trusted_cert_sha256")
+            remove("token")
+            remove("username")
+            remove("user_id")
+            remove("is_admin")
+        }
     }
 
     fun getThemeMode(): String = sp.getString("theme_mode", "system") ?: "system"
 
     fun setThemeMode(mode: String) {
-        sp.edit().putString("theme_mode", mode).apply()
+        sp.edit { putString("theme_mode", mode) }
+    }
+
+    fun getShareQuality(): String = canonicalStreamQuality(sp.getString("share_quality", "balanced"))
+
+    fun setShareQuality(quality: String) {
+        sp.edit { putString("share_quality", canonicalStreamQuality(quality)) }
     }
 
     fun getShareCodec(): String = sp.getString("share_codec", "auto") ?: "auto"
 
     fun setShareCodec(codec: String) {
-        sp.edit().putString("share_codec", codec).apply()
+        sp.edit { putString("share_codec", codec) }
     }
 
     fun getShareAudio(): Boolean = sp.getBoolean("share_audio", false)
 
     fun setShareAudio(enabled: Boolean) {
-        sp.edit().putBoolean("share_audio", enabled).apply()
+        sp.edit { putBoolean("share_audio", enabled) }
     }
 
     fun loadStreamPrefs(deviceId: String = ""): StreamPrefs {
         val defaults = loadGlobalStreamPrefs()
         if (deviceId.isEmpty()) return defaults
         if (sync.isBound()) {
-            val lowFps = sync.localPreferenceKey("low_fps", deviceId)?.let { sp.getBoolean(it, false) } == true
-            val row = sync.view.value.devices[deviceId] ?: return if (lowFps) defaults.copy(fpsCap = 30) else defaults
+            val row = sync.view.value.devices[deviceId] ?: return defaults
             return defaults.copy(
                 quality = if (row.isNull("stream_quality")) defaults.quality else canonicalStreamQuality(row.optString("stream_quality")),
-                fpsCap = if (lowFps) 30 else row.optInt("stream_fps_cap", defaults.fpsCap),
+                fpsCap = row.optInt("stream_fps_cap", defaults.fpsCap),
+                smartMouseMode = row.optString("stream_smart_mouse").mouseModeOr(defaults.smartMouseMode),
                 chroma444 = if (row.isNull("stream_chroma")) defaults.chroma444 else row.optString("stream_chroma") == "444",
                 touchMode = row.optString("stream_touch_mode").takeIf { it == "direct" || it == "trackpad" } ?: defaults.touchMode,
             )
@@ -94,12 +129,10 @@ class PrefsStore(context: Context) {
 
     fun saveDeviceStreamPrefs(deviceId: String, previous: StreamPrefs, next: StreamPrefs) {
         if (sync.isBound()) {
-            if (previous.fpsCap != next.fpsCap) {
-                sync.localPreferenceKey("low_fps", deviceId)?.let { sp.edit().putBoolean(it, next.fpsCap == 30).apply() }
-            }
             sync.patch(JSONObject().apply {
                 if (previous.quality != next.quality) put("stream_quality", next.quality)
-                if (previous.fpsCap != next.fpsCap && next.fpsCap != 30) put("stream_fps_cap", next.fpsCap)
+                if (previous.fpsCap != next.fpsCap) put("stream_fps_cap", next.fpsCap)
+                if (previous.smartMouseMode != next.smartMouseMode) put("stream_smart_mouse", next.smartMouseMode)
                 if (previous.chroma444 != next.chroma444) put("stream_chroma", if (next.chroma444) "444" else "420")
                 if (previous.touchMode != next.touchMode) put("stream_touch_mode", next.touchMode)
             }, deviceId)
@@ -108,6 +141,8 @@ class PrefsStore(context: Context) {
 
     private fun loadLocalStreamPrefs(): StreamPrefs = StreamPrefs(
         codec = sp.getString("codec", "auto") ?: "auto",
+        hdr10 = sp.getBoolean("hdr10", false),
+        videoLimitKbps = canonicalVideoLimitKbps(sp.getInt("video_limit_kbps", 0)),
         transportMode = sp.getString("transport_mode", "auto") ?: "auto",
         clipboardEnabled = sp.getBoolean("clipboard_enabled", true),
         landscape = sp.getBoolean("landscape", true),
@@ -121,10 +156,10 @@ class PrefsStore(context: Context) {
         val local = loadLocalStreamPrefs()
         if (!sync.isBound()) return local
         val fields = sync.view.value.fields
-        val lowFps = sync.localPreferenceKey("low_fps")?.let { sp.getBoolean(it, false) } == true
         return local.copy(
             quality = canonicalStreamQuality(fields.optString("quality", "balanced")),
-            fpsCap = if (lowFps) 30 else fields.optInt("fps_cap", 60),
+            fpsCap = fields.optInt("fps_cap", 60),
+            smartMouseMode = fields.optString("smart_mouse_mode").mouseModeOr("auto"),
             touchMode = fields.optString("touch_mode").takeIf { it == "direct" || it == "trackpad" } ?: "trackpad",
             chroma444 = fields.optString("chroma", "420") == "444",
             audioEnabled = fields.optBoolean("default_audio_on", true),
@@ -137,32 +172,35 @@ class PrefsStore(context: Context) {
         sp.getFloat(key, fallback).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: fallback
 
     fun saveStreamPrefs(before: StreamPrefs, prefs: StreamPrefs) {
-        val edit = sp.edit()
-        if (sync.isBound()) {
-            if (before.fpsCap != prefs.fpsCap) {
-                sync.localPreferenceKey("low_fps")?.let { edit.putBoolean(it, prefs.fpsCap == 30) }
-            }
+        val bound = sync.isBound()
+        if (bound) {
             sync.patch(JSONObject().apply {
                 if (before.quality != prefs.quality) put("quality", prefs.quality)
-                if (before.fpsCap != prefs.fpsCap && prefs.fpsCap != 30) put("fps_cap", prefs.fpsCap)
+                if (before.fpsCap != prefs.fpsCap) put("fps_cap", prefs.fpsCap)
                 if (before.touchMode != prefs.touchMode) put("touch_mode", prefs.touchMode)
+                if (before.smartMouseMode != prefs.smartMouseMode) put("smart_mouse_mode", prefs.smartMouseMode)
                 if (before.chroma444 != prefs.chroma444) put("chroma", if (prefs.chroma444) "444" else "420")
                 if (before.audioEnabled != prefs.audioEnabled) put("default_audio_on", prefs.audioEnabled)
                 if (before.abrEnabled != prefs.abrEnabled) put("abr_enabled", prefs.abrEnabled)
             })
-            if (sync.view.value.fields.optString("desktop_clipboard_mode", "") != "off") {
-                edit.putBoolean("clipboard_enabled", prefs.clipboardEnabled)
-            }
-        } else {
-            edit.putBoolean("clipboard_enabled", prefs.clipboardEnabled)
         }
-        edit.putString("codec", prefs.codec)
-            .putString("transport_mode", prefs.transportMode)
-            .putBoolean("landscape", prefs.landscape)
-            .putBoolean("fab_on_right", prefs.fabOnRight)
-            .putFloat("fab_y_ratio", prefs.fabYRatio)
-            .putFloat("mouse_x_ratio", prefs.mouseXRatio)
-            .putFloat("mouse_y_ratio", prefs.mouseYRatio)
-            .apply()
+        sp.edit {
+            if (!bound || sync.view.value.fields.optString("desktop_clipboard_mode", "") != "off") {
+                putBoolean("clipboard_enabled", prefs.clipboardEnabled)
+            }
+            putString("codec", prefs.codec)
+            putBoolean("hdr10", prefs.hdr10)
+            putInt("video_limit_kbps", canonicalVideoLimitKbps(prefs.videoLimitKbps))
+            putString("transport_mode", prefs.transportMode)
+            putBoolean("landscape", prefs.landscape)
+            putBoolean("fab_on_right", prefs.fabOnRight)
+            putFloat("fab_y_ratio", prefs.fabYRatio)
+            putFloat("mouse_x_ratio", prefs.mouseXRatio)
+            putFloat("mouse_y_ratio", prefs.mouseYRatio)
+        }
     }
 }
+
+
+internal fun String.mouseModeOr(default: String) =
+    if (this == "auto" || this == "absolute" || this == "relative") this else default

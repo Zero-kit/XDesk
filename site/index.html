@@ -296,6 +296,10 @@
       .brand .badge { display: none; }
       .dl-asset { flex-direction: column; align-items: flex-start; }
     }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+    }
   </style>
 </head>
 <body>
@@ -346,8 +350,8 @@
             <span class="dot"></span>
             <span data-i18n="heroBadge">AGPL-3.0 开源 · 单容器零外部依赖</span>
           </div>
-          <h1 data-i18n="heroTitle">只登账号，直连你的每一台电脑</h1>
-          <p data-i18n="heroSubtitle">开源自托管跨平台远程桌面与低延迟串流系统。无需记忆设备码，原生硬件编解码配合 QUIC / WebRTC / WS 三级链路，兼顾高频办公、多屏扩展与远程游戏。</p>
+          <h1 data-i18n="heroTitle">登录账号，连接你的每一台电脑</h1>
+          <p data-i18n="heroSubtitle">自托管跨平台远程桌面，支持硬件编解码、自动选路、多屏扩展、FPS 智能鼠标和独立远程工具。</p>
           <div class="hero-cta">
             <button id="hero-dl-btn" onclick="openRecommendedDownload()" class="btn btn-primary">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
@@ -359,19 +363,19 @@
 
           <div class="stat-strip">
             <div class="stat-box">
-              <span class="stat-val" data-i18n="stat1Val">5 端原生</span>
+              <span class="stat-val" data-i18n="stat1Val">5 个平台</span>
               <span class="stat-lbl" data-i18n="stat1">macOS / Win / Linux / Web / Android</span>
             </div>
             <div class="stat-box">
-              <span class="stat-val">H.265 · 4:4:4</span>
-              <span class="stat-lbl" data-i18n="stat2">原生硬解 + 锐利文字 + HDR→SDR</span>
+              <span class="stat-val">H.264 · 4:4:4</span>
+              <span class="stat-lbl" data-i18n="stat2">原生硬解 + 锐利文字 + 自适应码率</span>
             </div>
             <div class="stat-box">
-              <span class="stat-val">QUIC → RTC → WS</span>
+              <span class="stat-val">QUIC · RTC · WS</span>
               <span class="stat-lbl" data-i18n="stat3">自动选路 + 内置 TURN 中继</span>
             </div>
             <div class="stat-box">
-              <span class="stat-val" data-i18n="stat4Val">512 MB 续传</span>
+              <span class="stat-val" data-i18n="stat4Val">512 MiB 续传</span>
               <span class="stat-lbl" data-i18n="stat4">独立双栏文件管理 + 多标签终端</span>
             </div>
           </div>
@@ -384,7 +388,7 @@
           <div class="preview-bar">
             <div style="display:flex;align-items:center;gap:12px;">
               <div class="traffic-lights"><span></span><span></span><span></span></div>
-              <span style="font-size:12px;color:var(--muted-fg);font-family:var(--font-mono);" id="preview-caption">XDesk · 设备墙实机视图</span>
+              <span style="font-size:12px;color:var(--muted-fg);font-family:var(--font-mono);" id="preview-caption">XDesk · 设备墙示例</span>
             </div>
             <div class="segmented" role="tablist">
               <button class="seg-btn active" data-preview="wall" onclick="setPreview('wall')" data-i18n="tabWall">设备墙</button>
@@ -404,7 +408,7 @@
               </div>
             </div>
             <div style="padding:12px 16px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;font-size:12.5px;color:var(--muted-fg);">
-              <span data-i18n="wallNote">分区展示电脑与移动端，支持分组筛选、实时预览缩略图、三端 CPU/内存监控与 ⌘K 快速跳转。</span>
+              <span data-i18n="wallNote">按分组筛选电脑与移动设备，使用 Ctrl / ⌘ + K 快速查找。桌面预览按需加载，主机开启隐私模式时自动隐藏。</span>
               <span style="font-family:var(--font-mono);">shadcn/ui Zinc</span>
             </div>
           </div>
@@ -421,44 +425,44 @@
           <div class="section-head">
             <div>
               <h2 class="section-title" data-i18n="featHeading">核心能力</h2>
-              <p class="section-sub" data-i18n="featSub">不是套壳浏览器，三端原生硬解、细粒度权限与单容器自建一次到位</p>
+              <p class="section-sub" data-i18n="featSub">支持桌面原生串流、浏览器访问和 Android 控制，可按主机设置权限。</p>
             </div>
           </div>
           <div class="grid-3">
             <div class="card">
               <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg></div>
-              <h3 data-i18n="f1Title">全平台原生客户端</h3>
-              <p data-i18n="f1Desc">桌面设备墙由 Tauri 承载，连接时自动拉起零拷贝原生 Viewer；Android 原生 Jetpack Compose + MediaCodec 独立线程硬解，配合单手悬浮虚拟鼠标。</p>
+              <h3 data-i18n="f1Title">桌面、浏览器和 Android</h3>
+              <p data-i18n="f1Desc">桌面客户端优先打开原生查看器，浏览器可直接连接。Android 可控制电脑或共享手机屏幕。观看手机共享时优先尝试直连。</p>
               <div class="tag-row"><span class="mini-tag">VideoToolbox</span><span class="mini-tag">D3D11 / MFT</span><span class="mini-tag">MediaCodec</span></div>
             </div>
             <div class="card">
               <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" x2="12.01" y1="20" y2="20"/></svg></div>
               <h3 data-i18n="f2Title">高清晰度与弱网自适应</h3>
-              <p data-i18n="f2Desc">支持 H.265/HEVC、AV1（QUIC）、4:4:4 无色度抽样锐利文字与 HDR→SDR 映射；内置单环 ABR 自适应码率与音频 2:1 XOR-FEC 抗丢包。</p>
+              <p data-i18n="f2Desc">按设备能力选用 H.265 或 AV1。H.264 文字模式可请求 4:4:4，不支持时回退 4:2:0。实验性 HDR10 仅限兼容的 Windows 主机经 QUIC 或 WS 发送至 Mac 和 Android。</p>
               <div class="tag-row"><span class="mini-tag">H.265 / AV1</span><span class="mini-tag">4:4:4</span><span class="mini-tag">ABR / FEC</span></div>
             </div>
             <div class="card">
               <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v4"/></svg></div>
-              <h3 data-i18n="f3Title">FPS 智能鼠标与全平台手柄</h3>
-              <p data-i18n="f3Desc">自动区分第一人称相对视角锁定与桌面绝对光标，全链路纯二进制实时输入；支持真光标渲染、跨系统 Cmd/Ctrl 互换、中文 IME 及手柄双马达震动。</p>
-              <div class="tag-row"><span class="mini-tag">Binary Input</span><span class="mini-tag">0ms Cursor</span><span class="mini-tag">Rumble</span></div>
+              <h3 data-i18n="f3Title">FPS 智能鼠标与手柄</h3>
+              <p data-i18n="f3Desc">在 FPS 瞄准与桌面定位之间自动或手动切换。Windows 和 Linux 主机可按玩家回传手柄震动。Mac 可用键鼠映射，获授权的安装包还支持虚拟手柄。</p>
+              <div class="tag-row"><span class="mini-tag">Binary Input</span><span class="mini-tag">Local Cursor</span><span class="mini-tag">Gamepad</span></div>
             </div>
             <div class="card">
               <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="12" x="3" y="4" rx="2"/><path d="M7 20h10"/><path d="M12 16v4"/></svg></div>
               <h3 data-i18n="f4Title">多屏同显与无线副屏</h3>
-              <p data-i18n="f4Desc">支持多显示器标签切换（Ctrl+Alt+D）、拆分为独立窗口，并可在无物理屏或需要扩展屏时按需创建虚拟显示器，把平板/手机变成无线副屏。</p>
+              <p data-i18n="f4Desc">Windows 和 macOS 主机可切换多个显示器或将画面拆分到不同窗口。可按需创建虚拟副屏，Windows 需要兼容驱动。Linux 主机当前只采集单个画面。</p>
               <div class="tag-row"><span class="mini-tag">macOS Virtual</span><span class="mini-tag">Windows VDD</span><span class="mini-tag">Detached</span></div>
             </div>
             <div class="card">
               <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg></div>
-              <h3 data-i18n="f5Title">独立无头工具窗口</h3>
-              <p data-i18n="f5Desc">无需建立视频串流即可直接打开双栏文件管理器（支持拖拽、目录打包、限速与 512MB 断点续传）、多标签远程终端及应用/游戏启动器。</p>
+              <h3 data-i18n="f5Title">独立远程工具</h3>
+              <p data-i18n="f5Desc">Web 和桌面端可直接打开双栏文件管理器、多标签终端与应用启动器。文件支持限速和断点续传，单文件上限 512 MiB。本地 TCP 端口转发仅限桌面客户端。</p>
               <div class="tag-row"><span class="mini-tag">Dual-Pane Files</span><span class="mini-tag">Multi-Tab PTY</span><span class="mini-tag">Launcher</span></div>
             </div>
             <div class="card">
               <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/></svg></div>
-              <h3 data-i18n="f6Title">单容器自建与企业级安全</h3>
-              <p data-i18n="f6Desc">单 Go 二进制打包 WebUI、SQLite 与 TURN 中继；提供仅观看模式、隐私黑屏、断线锁屏、单设备权限开关、审计日志导出与 SHA-256 自更新。</p>
+              <h3 data-i18n="f6Title">自托管与审计</h3>
+              <p data-i18n="f6Desc">单个 Go 程序内置 Web 控制台、SQLite 与 TURN。支持仅观看、隐私黑屏、断开锁屏和审计日志导出。主机反馈隐私操作结果，部分生效时请核实屏幕和静音状态。</p>
               <div class="tag-row"><span class="mini-tag">View-Only</span><span class="mini-tag">Blackout</span><span class="mini-tag">Audit Logs</span></div>
             </div>
           </div>
@@ -504,7 +508,7 @@
           <div class="section-head">
             <div>
               <h2 class="section-title" data-i18n="deployHeading">30 秒完成自建</h2>
-              <p class="section-sub" data-i18n="deploySub">支持 Docker Compose、单条 Docker 命令与 Linux 单二进制裸机运行</p>
+              <p class="section-sub" data-i18n="deploySub">选择 Docker Compose、Docker 命令或 Linux 二进制。首次启动会离线生成自签名证书。</p>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <div class="segmented">
@@ -519,7 +523,7 @@
             <div class="code-card">
               <div class="code-head">
                 <span id="deploy-code-title">docker-compose.yml</span>
-                <button class="code-copy" onclick="copyText(document.getElementById('deploy-code-body').textContent)" data-i18n="copy">复制</button>
+                <button class="code-copy" data-i18n="copy">复制</button>
               </div>
               <pre id="deploy-code-body"></pre>
             </div>
@@ -603,7 +607,7 @@
             <div class="code-card" style="margin-top:4px;">
               <div class="code-head">
                 <span>Docker Pull</span>
-                <button class="code-copy" onclick="copyText(document.getElementById('docker-pull-cmd').textContent)" data-i18n="copy">复制</button>
+                <button class="code-copy" data-i18n="copy">复制</button>
               </div>
               <pre id="docker-pull-cmd">docker pull ghcr.io/zero-kit/xdesk-server:latest</pre>
             </div>
@@ -615,10 +619,10 @@
             <div class="code-card" style="margin-top:4px;">
               <div class="code-head">
                 <span>macOS / Linux / Windows PowerShell</span>
-                <button class="code-copy" onclick="copyText(document.getElementById('sha-verify-cmd').textContent)" data-i18n="copy">复制</button>
+                <button class="code-copy" data-i18n="copy">复制</button>
               </div>
               <pre id="sha-verify-cmd"># macOS
-shasum -a 256 XDesk-*.dmg
+shasum -a 256 XDesk*.dmg
 # Linux
 sha256sum XDesk_*
 # Windows PowerShell
@@ -650,7 +654,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
     </div>
   </footer>
 
-  <div class="toast" id="toast">已复制</div>
+  <div class="toast" id="toast" role="status">已复制</div>
 
   <script>
     const I18N = {
@@ -659,29 +663,29 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         navHome: "首页", navDownload: "下载中心", navDocs: "文档中心",
         tipLight: "浅色", tipDark: "深色", tipSystem: "跟随系统",
         heroBadge: "AGPL-3.0 开源 · 单容器零外部依赖",
-        heroTitle: "只登账号，直连你的每一台电脑",
-        heroSubtitle: "开源自托管跨平台远程桌面与低延迟串流系统。无需记忆设备码，原生硬件编解码配合 QUIC / WebRTC / WS 三级链路，兼顾高频办公、多屏扩展与远程游戏。",
+        heroTitle: "登录账号，连接你的每一台电脑",
+        heroSubtitle: "自托管跨平台远程桌面，支持硬件编解码、自动选路、多屏扩展、FPS 智能鼠标和独立远程工具。",
         heroDeploy: "30 秒部署服务端",
-        stat1Val: "5 端原生", stat1: "macOS / Win / Linux / Web / Android",
-        stat2: "原生硬解 + 锐利文字 + HDR→SDR",
+        stat1Val: "5 个平台", stat1: "macOS / Win / Linux / Web / Android",
+        stat2: "原生硬解 + 锐利文字 + 自适应码率",
         stat3: "自动选路 + 内置 TURN 中继",
-        stat4Val: "512 MB 续传", stat4: "独立双栏文件管理 + 多标签终端",
+        stat4Val: "512 MiB 续传", stat4: "独立双栏文件管理 + 多标签终端",
         tabWall: "设备墙", tabHud: "串流 HUD", tabTools: "无头工具窗", tabArch: "传输架构",
-        capWall: "XDesk · 设备墙实机视图", capHud: "XDesk · 全屏串流性能浮层 (HUD)",
-        capTools: "XDesk · 独立双栏文件与多标签终端", capArch: "XDesk · 三级自适应传输管线",
-        wallNote: "分区展示电脑与移动端，支持分组筛选、实时预览缩略图、三端 CPU/内存监控与 ⌘K 快速跳转。",
-        featHeading: "核心能力", featSub: "不是套壳浏览器，三端原生硬解、细粒度权限与单容器自建一次到位",
-        f1Title: "全平台原生客户端", f1Desc: "桌面设备墙由 Tauri 承载，连接时自动拉起零拷贝原生 Viewer；Android 原生 Jetpack Compose + MediaCodec 独立线程硬解，配合单手悬浮虚拟鼠标。",
-        f2Title: "高清晰度与弱网自适应", f2Desc: "支持 H.265/HEVC、AV1（QUIC）、4:4:4 无色度抽样锐利文字与 HDR→SDR 映射；内置单环 ABR 自适应码率与音频 2:1 XOR-FEC 抗丢包。",
-        f3Title: "FPS 智能鼠标与全平台手柄", f3Desc: "自动区分第一人称相对视角锁定与桌面绝对光标，全链路纯二进制实时输入；支持真光标渲染、跨系统 Cmd/Ctrl 互换、中文 IME 及手柄双马达震动。",
-        f4Title: "多屏同显与无线副屏", f4Desc: "支持多显示器标签切换（Ctrl+Alt+D）、拆分为独立窗口，并可在无物理屏或需要扩展屏时按需创建虚拟显示器，把平板/手机变成无线副屏。",
-        f5Title: "独立无头工具窗口", f5Desc: "无需建立视频串流即可直接打开双栏文件管理器（支持拖拽、目录打包、限速与 512MB 断点续传）、多标签远程终端及应用/游戏启动器。",
-        f6Title: "单容器自建与企业级安全", f6Desc: "单 Go 二进制打包 WebUI、SQLite 与 TURN 中继；提供仅观看模式、隐私黑屏、断线锁屏、单设备权限开关、审计日志导出与 SHA-256 自更新。",
+        capWall: "XDesk · 设备墙示例", capHud: "XDesk · 全屏串流性能浮层 (HUD)",
+        capTools: "XDesk · 独立双栏文件与多标签终端", capArch: "XDesk · 串流自动选路",
+        wallNote: "按分组筛选电脑与移动设备，使用 Ctrl / ⌘ + K 快速查找。桌面预览按需加载，主机开启隐私模式时自动隐藏。",
+        featHeading: "核心能力", featSub: "支持桌面原生串流、浏览器访问和 Android 控制，可按主机设置权限。",
+        f1Title: "桌面、浏览器和 Android", f1Desc: "桌面客户端优先打开原生查看器，浏览器可直接连接。Android 可控制电脑或共享手机屏幕。观看手机共享时优先尝试直连。",
+        f2Title: "高清晰度与弱网自适应", f2Desc: "按设备能力选用 H.265 或 AV1。H.264 文字模式可请求 4:4:4，不支持时回退 4:2:0。实验性 HDR10 仅限兼容的 Windows 主机经 QUIC 或 WS 发送至 Mac 和 Android。",
+        f3Title: "FPS 智能鼠标与手柄", f3Desc: "在 FPS 瞄准与桌面定位之间自动或手动切换。Windows 和 Linux 主机可按玩家回传手柄震动。Mac 可用键鼠映射，获授权的安装包还支持虚拟手柄。",
+        f4Title: "多屏同显与无线副屏", f4Desc: "Windows 和 macOS 主机可切换多个显示器或将画面拆分到不同窗口。可按需创建虚拟副屏，Windows 需要兼容驱动。Linux 主机当前只采集单个画面。",
+        f5Title: "独立远程工具", f5Desc: "Web 和桌面端可直接打开双栏文件管理器、多标签终端与应用启动器。文件支持限速和断点续传，单文件上限 512 MiB。本地 TCP 端口转发仅限桌面客户端。",
+        f6Title: "自托管与审计", f6Desc: "单个 Go 程序内置 Web 控制台、SQLite 与 TURN。支持仅观看、隐私黑屏、断开锁屏和审计日志导出。主机反馈隐私操作结果，部分生效时请核实屏幕和静音状态。",
         matrixHeading: "跨端功能矩阵", matrixSub: "各端功能一览，桌面设备墙默认优先启动原生查看器",
         matrixSearch: "筛选功能（如 终端 / 副屏 / 仅观看）...", noMatch: "无匹配项",
         secHeading: "安全与更新治理", secSub: "自托管数据完全掌握在自己手里，不依赖任何第三方中转服务器",
-        deployHeading: "30 秒完成自建", deploySub: "支持 Docker Compose、单条 Docker 命令与 Linux 单二进制裸机运行",
-        tabBinary: "单二进制", readFullDocs: "完整部署文档 →", copy: "复制", copied: "已复制到剪贴板",
+        deployHeading: "30 秒完成自建", deploySub: "选择 Docker Compose、Docker 命令或 Linux 二进制。首次启动会离线生成自签名证书。",
+        tabBinary: "单二进制", readFullDocs: "完整部署文档 →", copy: "复制", copied: "已复制到剪贴板", copyFailed: "剪贴板不可用，请手动复制",
         changelogHeading: "近期版本动态", changelogSub: "查看已公开版本的更新说明",
         allReleases: "全部 Releases →",
         faqHeading: "常见问题", faqSub: "自托管部署、权限授权与传输模式的高频疑问",
@@ -690,7 +694,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         dlDockerTitle: "服务端 Docker 镜像", dlDockerDesc: "多架构镜像（linux/amd64 与 linux/arm64），稳定版使用 :latest，预览版使用 :dev。",
         shaTitle: "SHA-256 本地校验命令", shaDesc: "客户端应用内更新已自动校验 SHA-256；手动下载安装包后可用以下命令核对：",
         downloadBtn: "下载", copySha: "SHA-256",
-        sourceLive: "实时清单", sourceLoading: "正在加载版本", sourceUnavailable: "暂时无法获取版本，请查看 GitHub Releases",
+        noPlatformBuild: "当前版本未提供该平台的安装包，请切换版本渠道或查看所有平台。", sourceLive: "实时清单", sourceLoading: "正在加载版本", sourceUnavailable: "暂时无法获取版本，请查看 GitHub Releases",
         dlFor: (os, ver) => `下载 ${os} 版${ver ? ` (${ver})` : ""}`,
         dlLatest: (ver) => `下载最新版${ver ? ` (${ver})` : ""}`,
       },
@@ -700,28 +704,28 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         tipLight: "Light", tipDark: "Dark", tipSystem: "System",
         heroBadge: "AGPL-3.0 Open Source · Single Container",
         heroTitle: "Sign in once. Reach every machine.",
-        heroSubtitle: "Self-hosted cross-platform remote desktop with hardware-accelerated streaming, QUIC / WebRTC / WS failover, multi-display, FPS smart mouse, and headless tools.",
+        heroSubtitle: "Self-hosted remote desktop with hardware acceleration, automatic routing, multiple displays, FPS smart mouse and standalone remote tools.",
         heroDeploy: "30s Self-Host",
         stat1Val: "5 Platforms", stat1: "macOS / Win / Linux / Web / Android",
-        stat2: "HW Decode + Sharp Text + HDR→SDR",
+        stat2: "HW Decode + Sharp Text + ABR",
         stat3: "Auto Routing + Built-in TURN",
-        stat4Val: "512 MB Resume", stat4: "Dual-pane Files + Multi-tab PTY",
+        stat4Val: "512 MiB Resume", stat4: "Dual-pane Files + Multi-tab PTY",
         tabWall: "Device Wall", tabHud: "Stream HUD", tabTools: "Headless Tools", tabArch: "Transport",
-        capWall: "XDesk · Live Device Wall", capHud: "XDesk · Full-Screen Metrics HUD",
-        capTools: "XDesk · Dual-Pane Files & Multi-Tab Terminal", capArch: "XDesk · 3-Tier Adaptive Pipeline",
-        wallNote: "Separates computers and mobile devices with live previews, group filters, CPU/RAM metrics, and ⌘K command palette.",
-        featHeading: "Core Capabilities", featSub: "Native zero-copy performance across platforms with granular permissions and one-command self-hosting",
-        f1Title: "Native Clients Everywhere", f1Desc: "Tauri device wall launches native zero-copy viewers on desktop; Android runs native Jetpack Compose + dedicated-thread MediaCodec decode.",
-        f2Title: "Sharp Text & Adaptive Bitrate", f2Desc: "Supports H.265/HEVC, AV1 over QUIC, 4:4:4 chroma for crisp IDE text, HDR→SDR tone mapping, host ABR, and 2:1 XOR-FEC audio.",
-        f3Title: "FPS Smart Mouse & Gamepad", f3Desc: "Automatic relative/absolute cursor switching over pure binary input, 0ms local cursor, Cmd/Ctrl swap, CJK IME, and dual-motor rumble.",
-        f4Title: "Multi-Display & Wireless Screen", f4Desc: "Switch displays with Ctrl+Alt+D, detach monitors into separate windows, or spin up virtual displays for headless hosts and tablets.",
-        f5Title: "Headless Tool Windows", f5Desc: "Open dual-pane file manager (512MB resumable transfers), multi-tab remote terminal, and app launcher without starting a video stream.",
-        f6Title: "Self-Hosted & Auditable", f6Desc: "Single Go binary with embedded WebUI, SQLite, and TURN relay; view-only mode, privacy blackout, lock-on-disconnect, and SHA-256 updates.",
+        capWall: "XDesk · Device Wall Preview", capHud: "XDesk · Full-Screen Metrics HUD",
+        capTools: "XDesk · Dual-Pane Files & Multi-Tab Terminal", capArch: "XDesk · Automatic Stream Routing",
+        wallNote: "Filter computers and mobile devices by group or search with Ctrl / ⌘ + K. Desktop previews load on demand and disappear in privacy mode.",
+        featHeading: "Core Capabilities", featSub: "Connect from a native desktop viewer, browser or Android device. Set permissions for each host.",
+        f1Title: "Desktop, Web & Android", f1Desc: "Desktop clients prefer the native viewer. You can also connect in a browser. Android can control a computer or share its screen. Viewers try a direct connection to phone shares first.",
+        f2Title: "Sharp Text & Adaptive Bitrate", f2Desc: "Choose HEVC or AV1 on supported devices. H.264 text mode requests 4:4:4 and falls back to 4:2:0. Experimental HDR10 requires a compatible Windows host and a supported Mac or Android viewer over QUIC or WS.",
+        f3Title: "FPS Smart Mouse & Gamepads", f3Desc: "Switch between FPS aiming and desktop pointing automatically or manually. Windows and Linux hosts can send each player rumble feedback. Mac hosts support keyboard and mouse mapping, plus virtual gamepads on authorized builds.",
+        f4Title: "Multi-Display & Wireless Screen", f4Desc: "Switch displays on Windows and macOS hosts or open them in separate windows. Virtual displays require a compatible driver on Windows. Linux hosts currently capture a single screen.",
+        f5Title: "Standalone Remote Tools", f5Desc: "Open files, terminals and apps from the browser or desktop without starting video. Limit transfer speed and resume files up to 512 MiB each. Local TCP forwarding requires the desktop client.",
+        f6Title: "Self-Hosting & Auditing", f6Desc: "One Go binary includes the web console, SQLite and TURN. Use view-only mode, screen blanking, lock on disconnect and audit log export. If privacy mode reports partial success, check the host display and mute status.",
         matrixHeading: "Cross-Platform Feature Matrix", matrixSub: "Compare platform features. Desktop defaults to launching the native Viewer.",
         matrixSearch: "Filter features (e.g. Terminal / Display / View-only)...", noMatch: "No matching features",
         secHeading: "Security & Update Governance", secSub: "100% self-hosted control plane with zero third-party relay dependencies",
-        deployHeading: "Self-host in 30 seconds", deploySub: "Run with Docker Compose, a single docker command, or a standalone Linux binary",
-        tabBinary: "Single Binary", readFullDocs: "Full Deployment Docs →", copy: "Copy", copied: "Copied to clipboard",
+        deployHeading: "Self-host in 30 seconds", deploySub: "Use Docker Compose, Docker CLI or the Linux binary. Each server generates a self-signed certificate offline on first start.",
+        tabBinary: "Single Binary", readFullDocs: "Full Deployment Docs →", copy: "Copy", copied: "Copied to clipboard", copyFailed: "Clipboard unavailable. Copy the text manually.",
         changelogHeading: "Recent Releases", changelogSub: "Read the release notes for published versions",
         allReleases: "All Releases →",
         faqHeading: "Frequently Asked Questions", faqSub: "Common questions on NAT/TURN, permissions, virtual displays, and privacy",
@@ -730,7 +734,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         dlDockerTitle: "Server Docker Image", dlDockerDesc: "Multi-arch linux/amd64 & linux/arm64 images. Use :latest for stable or :dev for preview.",
         shaTitle: "Verify SHA-256 Locally", shaDesc: "In-app updates verify SHA-256 automatically; for manual downloads, run:",
         downloadBtn: "Download", copySha: "SHA-256",
-        sourceLive: "Live Manifest", sourceLoading: "Loading releases", sourceUnavailable: "Releases unavailable. View GitHub Releases.",
+        noPlatformBuild: "No installer for this platform in this release. Try another channel or view all platforms.", sourceLive: "Live Manifest", sourceLoading: "Loading releases", sourceUnavailable: "Releases unavailable. View GitHub Releases.",
         dlFor: (os, ver) => `Download for ${os}${ver ? ` (${ver})` : ""}`,
         dlLatest: (ver) => `Download Latest${ver ? ` (${ver})` : ""}`,
       }
@@ -747,7 +751,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
               <span class="hud-chip">+ 新建副屏</span>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <span class="hud-chip">H.265 4:4:4</span><span class="hud-chip">智能鼠标</span><span class="hud-chip">仅观看 ⌃⌥V</span><span class="hud-chip">隐私黑屏</span>
+              <span class="hud-chip">H.264 4:4:4</span><span class="hud-chip">智能鼠标</span><span class="hud-chip">仅观看 ⌃⌥V</span><span class="hud-chip">隐私黑屏</span>
             </div>
           </div>
           <div style="text-align:center;color:#71717a;font-size:13px;padding:18px 0;">
@@ -758,7 +762,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
             <div><span class="hud-m-lbl">TRANSPORT</span><span class="hud-m-val" style="color:#34d399;">QUIC IPv6</span></div>
             <div><span class="hud-m-lbl">RTT / JITTER</span><span class="hud-m-val">4.2 ms</span></div>
             <div><span class="hud-m-lbl">VIDEO</span><span class="hud-m-val">120 fps · 14.8 Mbps</span></div>
-            <div><span class="hud-m-lbl">CODEC / AUDIO</span><span class="hud-m-val">HEVC 4:4:4 · FEC</span></div>
+            <div><span class="hud-m-lbl">CODEC / AUDIO</span><span class="hud-m-val">H.264 4:4:4 · FEC</span></div>
           </div>
         </div>`,
         tools: `<div class="tools-stage">
@@ -771,16 +775,16 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
           </div>
           <div class="tool-win" style="background:#09090b;color:#e4e4e7;border-color:#27272a;">
             <div class="tool-win-bar" style="background:#18181b;border-color:#27272a;color:#e4e4e7;"><span>远程终端 · zsh (Tab 1 / Tab 2)</span><span style="font-family:var(--font-mono);font-size:11px;color:#34d399;">PTY 已连接</span></div>
-            <pre style="font-size:12px;color:#d4d4d8;padding:14px;">$ docker compose ps\nNAME           STATUS      PORTS\nxdesk-server   Up 14 days  0.0.0.0:8080->8080/tcp\n\n$ curl -s localhost:8080/api/health\n{"status":"ok","version":"0.6.2"}</pre>
+            <pre style="font-size:12px;color:#d4d4d8;padding:14px;">$ docker compose ps\nNAME           STATUS      PORTS\nxdesk-server   Up 14 days  0.0.0.0:8080->8080/tcp\n\n$ curl -s localhost:8080/api/health | jq -r .status\nok</pre>
           </div>
         </div>`,
         arch: `<div class="flow-stage">
           <div class="flow-row">
-            <div class="flow-node"><span class="badge" style="width:fit-content;">Controller</span><strong>桌面原生 / Web / Android</strong><p style="font-size:12.5px;color:var(--muted-fg);">硬件解码（VideoToolbox / D3D11 / VAAPI / MediaCodec / WebGL2）+ 纯二进制输入</p></div>
+            <div class="flow-node"><span class="badge" style="width:fit-content;">Controller</span><strong>桌面原生 / Web / Android</strong><p style="font-size:12.5px;color:var(--muted-fg);">按设备能力选择解码器，鼠标移动和手柄状态通过二进制消息传输。</p></div>
             <div class="flow-arrow">⇄</div>
-            <div class="flow-node" style="border-color:var(--online-border);"><span class="badge badge-online" style="width:fit-content;">3-Tier Auto Routing</span><strong>① QUIC 直连 → ② WebRTC P2P/TURN → ③ WS Relay</strong><p style="font-size:12.5px;color:var(--muted-fg);">300ms 并发 STUN · Fake-IP 过滤 · 2:1 XOR-FEC 音频 · 后台探测不打断当前中转</p></div>
+            <div class="flow-node" style="border-color:var(--online-border);"><span class="badge badge-online" style="width:fit-content;">Auto Routing</span><strong>QUIC · WebRTC P2P/TURN · WS 中转</strong><p style="font-size:12.5px;color:var(--muted-fg);">桌面主屏可先出中转画面再探测直连。观看手机共享优先直连，浏览器使用 WebRTC，原生端可先试 QUIC。</p></div>
             <div class="flow-arrow">⇄</div>
-            <div class="flow-node"><span class="badge" style="width:fit-content;">Host Agent</span><strong>macOS / Windows / Linux</strong><p style="font-size:12.5px;color:var(--muted-fg);">零拷贝 GPU 采集硬编 · 单环 ABR · 虚拟副屏 · 独立 PTY 终端与文件通道</p></div>
+            <div class="flow-node"><span class="badge" style="width:fit-content;">Host Agent</span><strong>macOS / Windows / Linux</strong><p style="font-size:12.5px;color:var(--muted-fg);">按硬件能力启用 GPU 编码和自适应码率，文件与终端可独立连接。</p></div>
           </div>
           <div class="callout" style="font-size:12.5px;"><strong>单中心自托管控制面（<code>xdesk-server</code>）</strong>：仅负责账号鉴权、30s 一次性 WS 票据、信令交换、RFC 8489 动态 TURN 凭据、设备状态与审计日志。直连或 P2P 成功后媒体流不经服务端转发。</div>
         </div>`
@@ -795,7 +799,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
               <span class="hud-chip">+ Add Display</span>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <span class="hud-chip">H.265 4:4:4</span><span class="hud-chip">Smart Mouse</span><span class="hud-chip">View-Only ⌃⌥V</span><span class="hud-chip">Blackout</span>
+              <span class="hud-chip">H.264 4:4:4</span><span class="hud-chip">Smart Mouse</span><span class="hud-chip">View-Only ⌃⌥V</span><span class="hud-chip">Blackout</span>
             </div>
           </div>
           <div style="text-align:center;color:#71717a;font-size:13px;padding:18px 0;">
@@ -806,7 +810,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
             <div><span class="hud-m-lbl">TRANSPORT</span><span class="hud-m-val" style="color:#34d399;">QUIC IPv6</span></div>
             <div><span class="hud-m-lbl">RTT / JITTER</span><span class="hud-m-val">4.2 ms</span></div>
             <div><span class="hud-m-lbl">VIDEO</span><span class="hud-m-val">120 fps · 14.8 Mbps</span></div>
-            <div><span class="hud-m-lbl">CODEC / AUDIO</span><span class="hud-m-val">HEVC 4:4:4 · FEC</span></div>
+            <div><span class="hud-m-lbl">CODEC / AUDIO</span><span class="hud-m-val">H.264 4:4:4 · FEC</span></div>
           </div>
         </div>`,
         tools: `<div class="tools-stage">
@@ -819,16 +823,16 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
           </div>
           <div class="tool-win" style="background:#09090b;color:#e4e4e7;border-color:#27272a;">
             <div class="tool-win-bar" style="background:#18181b;border-color:#27272a;color:#e4e4e7;"><span>Remote Terminal · zsh (Tab 1 / Tab 2)</span><span style="font-family:var(--font-mono);font-size:11px;color:#34d399;">PTY Connected</span></div>
-            <pre style="font-size:12px;color:#d4d4d8;padding:14px;">$ docker compose ps\nNAME           STATUS      PORTS\nxdesk-server   Up 14 days  0.0.0.0:8080->8080/tcp\n\n$ curl -s localhost:8080/api/health\n{"status":"ok","version":"0.6.2"}</pre>
+            <pre style="font-size:12px;color:#d4d4d8;padding:14px;">$ docker compose ps\nNAME           STATUS      PORTS\nxdesk-server   Up 14 days  0.0.0.0:8080->8080/tcp\n\n$ curl -s localhost:8080/api/health | jq -r .status\nok</pre>
           </div>
         </div>`,
         arch: `<div class="flow-stage">
           <div class="flow-row">
-            <div class="flow-node"><span class="badge" style="width:fit-content;">Controller</span><strong>Desktop Native / Web / Android</strong><p style="font-size:12.5px;color:var(--muted-fg);">Hardware decode (VideoToolbox / D3D11 / VAAPI / MediaCodec / WebGL2) + pure binary input</p></div>
+            <div class="flow-node"><span class="badge" style="width:fit-content;">Controller</span><strong>Desktop Native / Web / Android</strong><p style="font-size:12.5px;color:var(--muted-fg);">Device-aware decoding with binary messages for pointer movement and gamepad state.</p></div>
             <div class="flow-arrow">⇄</div>
-            <div class="flow-node" style="border-color:var(--online-border);"><span class="badge badge-online" style="width:fit-content;">3-Tier Auto Routing</span><strong>① QUIC Direct → ② WebRTC P2P/TURN → ③ WS Relay</strong><p style="font-size:12.5px;color:var(--muted-fg);">300ms parallel STUN · Fake-IP filter · 2:1 XOR-FEC audio · seamless background probing</p></div>
+            <div class="flow-node" style="border-color:var(--online-border);"><span class="badge badge-online" style="width:fit-content;">Auto Routing</span><strong>QUIC · WebRTC P2P/TURN · WS Relay</strong><p style="font-size:12.5px;color:var(--muted-fg);">Desktop streams can start over relay and probe for a direct route. Phone shares try direct first via WebRTC in browsers or QUIC in native viewers.</p></div>
             <div class="flow-arrow">⇄</div>
-            <div class="flow-node"><span class="badge" style="width:fit-content;">Host Agent</span><strong>macOS / Windows / Linux</strong><p style="font-size:12.5px;color:var(--muted-fg);">Zero-copy GPU capture/encode · single-loop ABR · virtual displays · headless PTY & files</p></div>
+            <div class="flow-node"><span class="badge" style="width:fit-content;">Host Agent</span><strong>macOS / Windows / Linux</strong><p style="font-size:12.5px;color:var(--muted-fg);">GPU encoding and adaptive bitrate on supported hardware. Files and terminals can connect independently.</p></div>
           </div>
           <div class="callout" style="font-size:12.5px;"><strong>Self-Hosted Control Plane (<code>xdesk-server</code>)</strong>: Handles auth, 30s one-time WS tickets, signaling, RFC 8489 TURN credentials, device state, and audit logs. Direct LAN/P2P media bypasses the server.</div>
         </div>`
@@ -840,36 +844,64 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         head: ["功能", "Web / 桌面 WebView", "Windows 原生", "macOS 原生", "Linux 原生", "Android"],
         rows: [
           ["连接桌面", "设备卡片", "设备墙 → 连接", "设备墙 → 连接", "设备墙 → 连接", "设备卡片"],
-          ["快速查找设备", "Ctrl / ⌘ + K", "设备墙 Ctrl + K", "设备墙 ⌘ + K", "设备墙 Ctrl + K", "设备页搜索"],
+          ["快速查找设备", "Ctrl / ⌘ + K", "设备墙 Ctrl + K", "设备墙 ⌘ + K", "设备墙 Ctrl + K", "设备页搜索、分组、仅在线"],
+          ["观看 Android 共享", "自动优先 WebRTC", "自动优先 QUIC", "自动优先 QUIC", "自动优先 QUIC", "自动优先 QUIC"],
+          ["AV1（SDR）", "WebRTC 协商或 WebCodecs 解码", "Media Foundation", "支持 AV1 硬解的 Mac", "FFmpeg 解码", "MediaCodec 硬解"],
+          ["4:4:4 文字模式", "展开工具栏 → 4:4:4 文字", "操作 → 4:4:4 清晰文字模式", "操作 → 4:4:4 清晰文字模式", "Ctrl+Alt+C", "串流工具栏 → 4:4:4 清晰文字"],
+          ["HDR10（实验性）", "SDR", "SDR", "支持 EDR 和 HEVC Main10 的 Mac", "SDR", "支持 HDR10 屏幕与 Main10 硬解的设备"],
+          ["麦克风转发到桌面", "控制模式 → 麦克风", "可用 Web", "可用 Web", "可用 Web", "可用支持采集的浏览器"],
           ["独立文件管理", "设备卡片「文件」", "操作 → 独立文件管理", "操作 → 独立文件管理", "Ctrl + Alt + 4", "可用 Web"],
           ["独立远程终端", "设备卡片「终端」", "操作 → 远程终端", "操作 → 远程终端", "Ctrl + Alt + 5", "可用 Web"],
-          ["串流文件传输", "更多 → 传文件 / 文件管理", "顶栏「文件」双栏窗口", "顶栏「文件」双栏窗口", "拖入文件 / 独立文件窗", "可用 Web"],
-          ["传输队列与限速", "串流页 / 独立文件页右下角", "独立文件管理", "独立文件管理", "独立文件管理", "可用 Web"],
+          ["本地 TCP 端口转发", "桌面设备卡片「设备工具 → 端口转发」", "桌面设备墙", "桌面设备墙", "桌面设备墙", "暂不支持"],
+          ["串流文件传输", "更多 → 传文件 / 文件管理", "顶栏「文件」双栏窗口", "顶栏「文件」双栏窗口", "拖入文件或打开独立文件管理", "可用 Web"],
+          ["文件剪贴板", "使用文件管理", "资源管理器 Ctrl+C / Ctrl+V", "Finder ⌘C / ⌘V", "文件管理器 Ctrl+C / Ctrl+V（X11）", "可用 Web 文件管理"],
+          ["传输队列与限速", "串流页及独立文件页右下角", "独立文件管理", "独立文件管理", "独立文件管理", "可用 Web"],
           ["多屏同显", "设备卡片 → 多屏同显", "操作 → 多屏与启动器", "操作 → 多屏与启动器", "Ctrl + Alt + 6", "单屏切换，同显可用 Web"],
           ["无线副屏", "设备卡片 → 无线副屏", "操作 → 多屏与启动器", "操作 → 多屏与启动器", "Ctrl + Alt + 6", "串流工具栏 → 无线副屏"],
           ["应用与游戏", "设备卡片 → 应用与游戏", "操作 → 多屏与启动器", "操作 → 多屏与启动器", "Ctrl + Alt + 6", "设备卡片 → 应用与游戏"],
-          ["触控虚拟按键", "触屏工具栏或三指轻点", "触屏可用 Web", "触屏可用 Web", "触屏可用 Web", "工具栏 → 虚拟按键（可编辑）"],
+          ["触控虚拟按键", "触屏工具栏或三指轻点", "触屏可用 Web", "触屏可用 Web", "触屏可用 Web", "工具栏 → 虚拟按键，可编辑布局"],
           ["性能监控", "Ctrl / ⌘ + Shift + I 或 O", "Ctrl + Shift + I", "⌘ + Shift + I", "Ctrl + Shift + I", "串流工具栏 → 监控"],
-          ["仅观看模式", "卡片下拉 / Ctrl+Alt+V", "设备墙下拉 / Ctrl+Alt+V", "设备墙下拉 / ⌃⌥V", "工具栏按钮", "卡片下拉 / 工具栏切换"],
-          ["审计日志", "按设备筛选 / 展开详情", "桌面客户端审计页", "桌面客户端审计页", "桌面客户端审计页", "审计页 / 导出 CSV"],
+          ["智能鼠标", "自动请求指针锁定，可点击画面授权", "Raw Input，Ctrl+Alt+L", "CGEvent，⌃⌥L", "SDL 相对输入，Ctrl+Alt+L", "账号或串流工具栏 → 智能鼠标 → 自动 / 相对 / 绝对"],
+          ["手柄输入", "浏览器 Gamepad API", "XInput", "Game Controller", "SDL2", "蓝牙或 USB 手柄"],
+          ["手柄震动", "支持双马达反馈的浏览器与手柄", "XInput 震动", "支持触觉反馈的手柄", "SDL2 震动", "优先使用手柄，可回退到手机振动器"],
+          ["光标显示", "展开工具栏 → 光标", "操作 → 光标", "操作 → 远端光标 / 隐藏光标", "Ctrl+Alt+O → 输入设置", "串流工具栏 → 光标显示"],
+          ["剪贴板同步", "串流工具栏", "桌面偏好 / 操作菜单", "桌面偏好 / 操作菜单", "Ctrl+Alt+O → 输入设置", "串流工具栏，仅文本"],
+          ["隐私黑屏和电源", "展开工具栏 → 电源", "操作", "操作", "Ctrl+Alt+O → 隐私与电源", "设备页可重启、关机，黑屏可用 Web"],
+          ["刷新画面", "展开工具栏 → 刷新画面", "操作 → 刷新画面", "操作 → 刷新画面", "Ctrl+Alt+O → 刷新画面", "可用 Web"],
+          ["仅观看模式", "设备卡片下拉 / Ctrl+Alt+V", "设备墙下拉 / Ctrl+Alt+V", "设备墙下拉 / Ctrl+Option+V", "Ctrl+Alt+V / 工具栏按钮", "设备卡片下拉 / 工具栏切换"],
+          ["审计日志", "按设备筛选、展开详情、加载更多", "桌面客户端审计页", "桌面客户端审计页", "桌面客户端审计页", "审计页、导出 CSV"],
         ]
       },
       en: {
         head: ["Feature", "Web / Desktop WebView", "Windows Native", "macOS Native", "Linux Native", "Android"],
         rows: [
-          ["Connect Desktop", "Device card", "Device wall → Connect", "Device wall → Connect", "Device wall → Connect", "Device card"],
-          ["Quick Search", "Ctrl / ⌘ + K", "Ctrl + K", "⌘ + K", "Ctrl + K", "Devices search bar"],
-          ["Headless File Manager", "Card → Files", "Tools → File Manager", "Tools → File Manager", "Ctrl + Alt + 4", "Via Web"],
-          ["Headless Terminal", "Card → Terminal", "Tools → Terminal", "Tools → Terminal", "Ctrl + Alt + 5", "Via Web"],
-          ["In-Stream Transfers", "More → Files", "Top bar → Files", "Top bar → Files", "Drag-drop / File window", "Via Web"],
+          ["Connect Desktop", "Device card", "Devices → Connect", "Devices → Connect", "Devices → Connect", "Device card"],
+          ["Quick Search", "Ctrl / ⌘ + K", "Devices → Ctrl + K", "Devices → ⌘ + K", "Devices → Ctrl + K", "Search, groups, online only"],
+          ["View Android Shares", "WebRTC first in Auto", "QUIC first in Auto", "QUIC first in Auto", "QUIC first in Auto", "QUIC first in Auto"],
+          ["AV1 (SDR)", "WebRTC or WebCodecs", "Media Foundation", "Mac with AV1 hardware decoding", "FFmpeg", "MediaCodec hardware decoding"],
+          ["4:4:4 Text Mode", "Expand toolbar → 4:4:4 text", "Actions → 4:4:4 sharp text", "Actions → 4:4:4 sharp text", "Ctrl+Alt+C", "Stream toolbar → 4:4:4 text"],
+          ["HDR10 (Experimental)", "SDR", "SDR", "Mac with EDR and HEVC Main10", "SDR", "HDR10 display and Main10 hardware decoding"],
+          ["Forward Mic to Desktop", "Control mode → Microphone", "Via Web", "Via Web", "Via Web", "Via a compatible browser"],
+          ["Headless File Manager", "Card → Files", "Actions → File Manager", "Actions → File Manager", "Ctrl + Alt + 4", "Via Web"],
+          ["Headless Terminal", "Card → Terminal", "Actions → Terminal", "Actions → Terminal", "Ctrl + Alt + 5", "Via Web"],
+          ["Local TCP Forwarding", "Desktop card → Device tools → Port forwarding", "Desktop device wall", "Desktop device wall", "Desktop device wall", "Unavailable"],
+          ["In-Stream Transfers", "More → Files / File Manager", "Top bar → Files", "Top bar → Files", "Drag in files or use File Manager", "Via Web"],
+          ["File Clipboard", "Use File Manager", "Explorer Ctrl+C / Ctrl+V", "Finder ⌘C / ⌘V", "File manager Ctrl+C / Ctrl+V (X11)", "Web file manager"],
           ["Queue & Rate Limit", "Bottom-right tray", "File Manager", "File Manager", "File Manager", "Via Web"],
-          ["Multi-Monitor View", "Card → Displays", "Tools → Displays & Apps", "Tools → Displays & Apps", "Ctrl + Alt + 6", "Single switch / Web side-by-side"],
-          ["Wireless Display", "Card → Wireless Display", "Tools → Displays & Apps", "Tools → Displays & Apps", "Ctrl + Alt + 6", "Stream toolbar → Wireless Display"],
-          ["Apps & Games", "Card → Apps & Games", "Tools → Displays & Apps", "Tools → Displays & Apps", "Ctrl + Alt + 6", "Card → Apps & Games"],
+          ["Multi-Monitor View", "Card → Displays", "Actions → Displays & Apps", "Actions → Displays & Apps", "Ctrl + Alt + 6", "Switch individually or view together on Web"],
+          ["Wireless Display", "Card → Wireless Display", "Actions → Displays & Apps", "Actions → Displays & Apps", "Ctrl + Alt + 6", "Stream toolbar → Wireless Display"],
+          ["Apps & Games", "Card → Apps & Games", "Actions → Displays & Apps", "Actions → Displays & Apps", "Ctrl + Alt + 6", "Card → Apps & Games"],
           ["Virtual Touch Keys", "Touch bar / 3-finger tap", "Via Web on touch", "Via Web on touch", "Via Web on touch", "Toolbar → Editable keys"],
-          ["Metrics HUD", "Ctrl / ⌘ + Shift + I / O", "Ctrl + Shift + I", "⌘ + Shift + I", "Ctrl + Shift + I", "Stream toolbar → Metrics"],
-          ["View-Only Mode", "Card menu / Ctrl+Alt+V", "Card menu / Ctrl+Alt+V", "Card menu / ⌃⌥V", "Toolbar toggle", "Card menu / Toolbar"],
-          ["Audit Logs", "Filter by device / details", "Desktop Audit tab", "Desktop Audit tab", "Desktop Audit tab", "Audit tab / CSV export"],
+          ["Metrics HUD", "Ctrl / ⌘ + Shift + I or O", "Ctrl + Shift + I", "⌘ + Shift + I", "Ctrl + Shift + I", "Stream toolbar → Metrics"],
+          ["Smart Mouse", "Auto pointer lock, click to grant", "Raw Input, Ctrl+Alt+L", "CGEvent, ⌃⌥L", "SDL relative input, Ctrl+Alt+L", "Account or stream toolbar → Auto / Relative / Absolute"],
+          ["Gamepad Input", "Browser Gamepad API", "XInput", "Game Controller", "SDL2", "Bluetooth or USB gamepad"],
+          ["Gamepad Rumble", "Browser and gamepad with dual-rumble support", "XInput vibration", "Gamepad with haptics", "SDL2 rumble", "Gamepad vibrator or phone fallback"],
+          ["Cursor Display", "Expand toolbar → Cursor", "Actions → Cursor", "Actions → Remote / Hide cursor", "Ctrl+Alt+O → Input", "Stream toolbar → Cursor"],
+          ["Clipboard Sync", "Stream toolbar", "Desktop preferences / Actions", "Desktop preferences / Actions", "Ctrl+Alt+O → Input", "Stream toolbar, text only"],
+          ["Privacy & Power", "Expanded toolbar → Power", "Actions", "Actions", "Ctrl+Alt+O → Privacy & power", "Restart or shut down from Devices, blank screen via Web"],
+          ["Refresh Video", "Expand toolbar → Refresh video", "Actions → Refresh video", "Actions → Refresh video", "Ctrl+Alt+O → Refresh", "Via Web"],
+          ["View-Only Mode", "Card menu / Ctrl+Alt+V", "Card menu / Ctrl+Alt+V", "Card menu / ⌃⌥V", "Ctrl+Alt+V / toolbar", "Card menu / toolbar"],
+          ["Audit Logs", "Filter by device, details, load more", "Desktop Audit tab", "Desktop Audit tab", "Desktop Audit tab", "Audit tab / CSV export"],
         ]
       }
     };
@@ -877,13 +909,13 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
     const SECURITY_CARDS = {
       zh: [
         ["一次性票据与动态凭据", "WebSocket 建连使用 30 秒一次性 <code>ws-ticket</code>，内置 TURN 签发 12 小时 RFC 8489 HMAC-SHA1 临时凭据，不暴露长效明文密钥。"],
-        ["细粒度被控授权", "每台主机可独立开关远控、终端、文件传输与隐私黑屏；连接前可选「仅观看模式」，切入仅观看时自动释放已按下的键鼠与手柄。"],
+        ["细粒度被控授权", "每台桌面主机可独立开关远控、终端、文件传输与端口转发。进入仅观看模式会释放已按下的键鼠与手柄，并停止麦克风转发。"],
         ["双渠道可验证自更新", "支持账号默认渠道与单设备锁定，全端统一从 GitHub Pages 读取静态清单，安装前后二次联网核对官方 GitHub Release 与 SHA-256 摘要。"],
         ["全链路审计与 SSRF 防护", "登录、连接、文件、电源与渠道变更全量落盘审计日志（Android 支持 CSV 导出）；公网可开启 <code>XDESK_TURN_DENY_PRIVATE</code> 隔离内网探测。"]
       ],
       en: [
         ["One-Time Tickets & Dynamic TURN", "WebSockets authenticate with 30s single-use <code>ws-ticket</code> tokens; built-in TURN issues 12h RFC 8489 HMAC-SHA1 credentials."],
-        ["Granular Host Permissions", "Toggle remote control, terminal, file transfers, and privacy blackout per device; view-only mode releases held keys and gamepads automatically."],
+        ["Granular Host Permissions", "Set permissions for remote control, terminals, file transfers and port forwarding per desktop host. View-only mode releases keys, mouse buttons and gamepads and stops microphone forwarding."],
         ["Verified Dual-Channel Updates", "Account defaults with per-device overrides and locks. All clients read static GitHub Pages catalogs and double-check SHA-256 before install."],
         ["Full Audit & SSRF Protection", "Logins, sessions, transfers, power actions, and channel updates are audited (with CSV export on Android). Set <code>XDESK_TURN_DENY_PRIVATE</code> on public hosts."]
       ]
@@ -893,7 +925,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
       zh: {
         head: ["端口", "协议", "用途"],
         rows: [
-          ["<code>8080</code>", "TCP", "Web 控制端、REST API 与 WebSocket 信令/中转"],
+          ["<code>8080</code>", "TCP", "Web 控制端和 REST API（HTTP / HTTPS），信令与中转（WS / WSS）"],
           ["<code>8080</code>", "UDP", "内置 TURN / STUN 监听端口"],
           ["<code>49152-49252</code>", "UDP", "TURN 媒体中继端口段（公网 NAT 穿透必备）"]
         ]
@@ -901,7 +933,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
       en: {
         head: ["Port", "Protocol", "Purpose"],
         rows: [
-          ["<code>8080</code>", "TCP", "Web UI, REST API, and WebSocket signaling/relay"],
+          ["<code>8080</code>", "TCP", "Web UI and REST API (HTTP / HTTPS), signaling and relay (WS / WSS)"],
           ["<code>8080</code>", "UDP", "Built-in TURN / STUN listener"],
           ["<code>49152-49252</code>", "UDP", "TURN media relay UDP range (for public NAT traversal)"]
         ]
@@ -911,7 +943,8 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
     const DEPLOY_SNIPPETS = {
       compose: {
         title: "docker-compose.yml",
-        code: `services:
+        code: `# Linux: [ -d ./data ] || sudo install -d -m 0750 -o 10001 -g 10001 ./data
+services:
   xdesk-server:
     image: ghcr.io/zero-kit/xdesk-server:latest
     container_name: xdesk-server
@@ -923,21 +956,20 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
     environment:
       - XDESK_ADDR=:8080
       - XDESK_DB_PATH=/app/data/xdesk.db
-      - XDESK_PUBLIC_HOST=desk.example.com
-      - XDESK_TURN_DENY_PRIVATE=1
+      - XDESK_TURN_DENY_PRIVATE=true
     volumes:
       - ./data:/app/data`
       },
       run: {
         title: "shell — docker run",
-        code: `docker run -d \\
+        code: `[ -d ./data ] || sudo install -d -m 0750 -o 10001 -g 10001 ./data
+docker run -d \\
   --name xdesk-server \\
   --restart unless-stopped \\
   -p 8080:8080/tcp \\
   -p 8080:8080/udp \\
   -p 49152-49252:49152-49252/udp \\
-  -e XDESK_PUBLIC_HOST=desk.example.com \\
-  -e XDESK_TURN_DENY_PRIVATE=1 \\
+  -e XDESK_TURN_DENY_PRIVATE=true \\
   -v "$(pwd)/data:/app/data" \\
   ghcr.io/zero-kit/xdesk-server:latest`
       },
@@ -946,23 +978,23 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         code: `chmod +x xdesk-server-linux-amd64
 XDESK_ADDR=:8080 \\
 XDESK_DB_PATH=./data/xdesk.db \\
-XDESK_PUBLIC_HOST=desk.example.com \\
+XDESK_TURN_DENY_PRIVATE=true \\
 ./xdesk-server-linux-amd64`
       }
     };
 
     const FAQS = {
       zh: [
-        ["XDesk 和 RustDesk / Parsec / Moonlight 的定位有什么区别？", "XDesk 主打「个人/小团队单容器自托管 + 只登账号直连全部设备」：无需记忆设备码和密码，一个 Go 二进制打包了 WebUI、信令、SQLite 与内置 TURN；同时提供不启动视频流就能用的独立双栏文件管理器与多标签远程终端，并兼顾 4:4:4 办公文字与 FPS 智能鼠标。"],
-        ["没有公网 IP 或在公司严格防火墙下能连吗？", "可以。XDesk 按 QUIC 直连 → WebRTC P2P → 内置 TURN → WebSocket 单 TCP 端口中转自动回退。只要你能访问自建服务端的 HTTPS/HTTP 8080 端口，即使所有 UDP 被封也能通过 WebSocket 中转稳定连接。"],
+        ["XDesk 和 RustDesk / Parsec / Moonlight 的定位有什么区别？", "XDesk 面向自托管的个人和小团队。登录账号即可查看设备。单个 Go 程序内置 Web 控制台、信令、SQLite 和 TURN。Web 与桌面端可独立使用双栏文件管理和多标签终端。串流支持 FPS 智能鼠标，兼容设备可用 4:4:4 提升文字清晰度。"],
+        ["没有公网 IP 或在公司严格防火墙下能连吗？", "如果两端都能通过 TCP 访问服务端并建立 WebSocket 连接，可使用单端口 WS 中转。反向代理需支持 WebSocket 升级。浏览器中转解码需要支持 WebCodecs 的安全上下文。"],
         ["macOS 更新客户端后需要重新勾「屏幕录制」权限吗？", "使用固定证书（例如本地固定签名证书 XDesk Local Sign）签名打包即可在覆盖升级后保持 macOS TCC 屏幕录制与辅助功能权限不失效。"],
         ["Windows 锁屏界面或弹出 UAC 权限框时能远程点吗？", "可以。在被控 Windows 客户端的「本机被控设置」中启用「Windows 系统服务模式」，即可在锁屏与 UAC 安全桌面下正常采集画面并注入键鼠。"],
         ["无显示器的主机（Mac mini / 无头 Windows）怎么用？", "macOS 原生支持按需创建虚拟显示器；Windows 安装 VirtualDrivers VDD 驱动后即可在无物理屏时自动创建虚拟屏，或随时给现有主屏添加一块无线副屏。"],
         ["官方会收集我的任何设备或连接数据吗？", "不会。服务端完全自托管在你自己的 VPS / NAS 上，SQLite 数据库仅保存在本地挂载卷中；客户端更新仅向静态 GitHub Pages 清单拉取版本号元数据。"]
       ],
       en: [
-        ["How does XDesk differ from RustDesk, Parsec, or Moonlight?", "XDesk is built for single-container self-hosting with account-based discovery: sign in once to reach all your machines without memorizing device IDs. One Go binary bundles WebUI, signaling, SQLite, and TURN, while adding headless dual-pane file management, multi-tab terminal, 4:4:4 crisp text, and FPS smart mouse."],
-        ["Does it work behind strict corporate firewalls without UDP?", "Yes. XDesk automatically falls back through QUIC → WebRTC P2P → built-in TURN → single-port WebSocket relay over TCP/HTTPS."],
+        ["How does XDesk differ from RustDesk, Parsec, or Moonlight?", "Individuals and small teams can self-host XDesk and sign in to see their devices. One Go binary bundles the web console, signaling, SQLite and TURN. Browser and desktop clients offer standalone file management and multi-tab terminals. Streams support FPS smart mouse and sharper 4:4:4 text on compatible devices."],
+        ["Does it work behind strict corporate firewalls without UDP?", "A single-port WS relay can work if both endpoints can open WebSockets to the server over TCP. Reverse proxies must support WebSocket upgrades. Browser relay decoding requires WebCodecs in a secure context."],
         ["Do macOS Screen Recording permissions persist across updates?", "Yes—signing local/personal macOS builds with a fixed certificate preserves macOS TCC Screen Recording and Accessibility grants across upgrades."],
         ["Can I interact with Windows UAC prompts and the lock screen?", "Yes. Enable Windows Service Mode in Host Settings to capture and control secure desktops and lock screens."],
         ["What about headless hosts without a physical monitor?", "macOS creates native virtual displays on demand; Windows supports VirtualDrivers VDD for both headless fallback and wireless secondary displays."],
@@ -1004,21 +1036,28 @@ XDESK_PUBLIC_HOST=desk.example.com \\
       zh: {
         deploy: `<h2>快速部署（Docker & 端口清单）</h2>
           <p>XDesk 服务端采用单二进制架构，内置 Web 前端、信令中心、SQLite 数据库与 TURN/STUN 中继服务。推荐使用 Docker Compose 启动：</p>
-          <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy" onclick="copyText(DEPLOY_SNIPPETS.compose.code)">复制</button></div><pre>${DEPLOY_SNIPPETS.compose.code}</pre></div>
+          <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy">复制</button></div><pre>${DEPLOY_SNIPPETS.compose.code}</pre></div>
           <h3>常用环境变量</h3>
           <div class="table-wrap"><table><thead><tr><th>变量</th><th>默认值</th><th>说明</th></tr></thead><tbody>
-            <tr><td><code>XDESK_ADDR</code></td><td><code>:8080</code></td><td>HTTP / WebSocket / TURN 监听地址</td></tr>
+            <tr><td><code>XDESK_ADDR</code></td><td><code>:8080</code></td><td>默认在同一 TCP 端口提供 HTTP、HTTPS、WS 和 WSS。</td></tr>
+            <tr><td><code>XDESK_TLS_CERT</code></td><td>空</td><td>外部 PEM 证书链路径。与 <code>XDESK_TLS_KEY</code> 同时设置时优先使用这对文件。</td></tr>
+            <tr><td><code>XDESK_TLS_KEY</code></td><td>空</td><td>与证书匹配的 PEM 私钥文件路径。使用 Docker 时，两个路径都要指向容器内可读取的文件。</td></tr>
+            <tr><td><code>XDESK_HTTPS_ONLY</code></td><td><code>false</code></td><td>设为 <code>true</code> 后仅接受 HTTPS 和 WSS。自签名证书和外部证书都适用。</td></tr>
             <tr><td><code>XDESK_DB_PATH</code></td><td><code>/app/data/xdesk.db</code></td><td>SQLite 数据库路径（自动开启 WAL 模式）</td></tr>
-            <tr><td><code>XDESK_PUBLIC_HOST</code></td><td>空</td><td>公网域名（支持 DDNS）或公网 IP，供内置 TURN 自动解析 Relay IP</td></tr>
-            <tr><td><code>XDESK_TURN_PUBLIC_PORT</code></td><td>同 HTTP 端口</td><td>当外部 UDP 映射端口与反代 HTTPS 端口不同步时显式指定</td></tr>
+            <tr><td><code>XDESK_PUBLIC_HOST</code></td><td>空</td><td>将外部域名（含 DDNS）或 IP 加入自动生成的证书，并供内置 TURN 解析中继地址。</td></tr>
+            <tr><td><code>XDESK_TURN_PUBLIC_PORT</code></td><td>同 Web 端口</td><td>当外部 UDP 映射端口与反代 HTTPS 端口不同步时显式指定</td></tr>
             <tr><td><code>XDESK_TURN_MIN_PORT / MAX_PORT</code></td><td><code>49152 / 49252</code></td><td>TURN 媒体中继 UDP 端口段</td></tr>
-            <tr><td><code>XDESK_TURN_DENY_PRIVATE</code></td><td><code>0</code></td><td>设为 <code>1</code> 禁止 TURN 中继指向内网私有网段（公网防 SSRF）</td></tr>
+            <tr><td><code>XDESK_TURN_DENY_PRIVATE</code></td><td><code>false</code></td><td>设为 <code>true</code> 禁止 TURN 中继指向内网私有网段（公网防 SSRF）</td></tr>
           </tbody></table></div>
-          <div class="callout">首次打开 <code>http://&lt;你的服务器&gt;:8080</code> 时，第一个注册的账号将自动成为管理员，随后可在「账号与安全」中关闭公开注册。</div>`,
+          <h3>首次访问与证书信任</h3>
+          <p>启动前可把 <code>XDESK_PUBLIC_HOST</code> 设为客户端实际使用的域名或 IP。启动后用 <code>https://&lt;域名或 IP&gt;:8080</code> 访问。默认也可使用 HTTP，但凭据会明文传输。公网直连建议设置 <code>XDESK_HTTPS_ONLY=true</code>。</p>
+          <p>未提供外部证书时，每台服务端会完全离线生成自己的自签名叶证书和独立私钥。服务端在 <code>XDESK_DB_PATH</code> 后追加 <code>.tls/</code> 作为存储目录。独立运行时默认写入 <code>./data/xdesk.db.tls/cert.pem</code> 和 <code>./data/xdesk.db.tls/key.pem</code>，容器内的目录为 <code>/app/data/xdesk.db.tls/</code>。只可分发公开证书 <code>cert.pem</code>，私钥 <code>key.pem</code> 仅供服务端保管。</p>
+          <div class="callout">客户端默认不信任自签名证书。先通过可信渠道查看服务端启动日志，例如 <code>docker compose logs xdesk-server</code>，核对证书的 SHA-256 指纹后再配置信任。Android 客户端默认只信任系统 CA。建议为 Android 和公网访问配置受信任的证书或 HTTPS 反向代理。</div>
+          <p>可运行 <code>docker compose exec xdesk-server /app/xdesk-server -healthcheck</code> 检查服务。第一个注册的账号自动成为管理员，随后可在「账号与安全」中关闭公开注册。</p>`,
         binary: `<h2>单二进制与 systemd 裸机部署</h2>
           <p>如果你不希望安装 Docker，可直接从下载中心获取对应架构的 <code>xdesk-server-linux-amd64</code> 或 <code>arm64</code> 二进制文件。</p>
           <h3>systemd 服务示例</h3>
-          <div class="code-card"><div class="code-head"><span>/etc/systemd/system/xdesk-server.service</span><button class="code-copy" onclick="copyText(document.getElementById('doc-systemd').textContent)">复制</button></div><pre id="doc-systemd">[Unit]
+          <div class="code-card"><div class="code-head"><span>/etc/systemd/system/xdesk-server.service</span><button class="code-copy">复制</button></div><pre id="doc-systemd">[Unit]
 Description=XDesk Self-Hosted Remote Desktop Server
 After=network-online.target
 
@@ -1028,23 +1067,22 @@ User=xdesk
 WorkingDirectory=/opt/xdesk
 Environment=XDESK_ADDR=:8080
 Environment=XDESK_DB_PATH=/opt/xdesk/data/xdesk.db
-Environment=XDESK_PUBLIC_HOST=desk.example.com
-Environment=XDESK_TURN_DENY_PRIVATE=1
+Environment=XDESK_TURN_DENY_PRIVATE=true
 ExecStart=/opt/xdesk/xdesk-server
 Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target</pre></div>
-          <p>启用并查看状态：<code>sudo systemctl enable --now xdesk-server && curl localhost:8080/api/health</code>。</p>`,
+          <p>确保 <code>xdesk</code> 用户可以写入 <code>/opt/xdesk/data</code>。执行 <code>sudo systemctl enable --now xdesk-server</code>，再用 <code>sudo journalctl -u xdesk-server -n 30</code> 查看启动日志和自动生成的证书指纹。</p>`,
         proxy: `<h2>HTTPS 反向代理（Nginx / Caddy）</h2>
-          <p>公网访问强烈建议套一层 HTTPS 反代以开启剪贴板 API、WebCodecs 硬解和加密信令。注意必须放行 WebSocket <code>Upgrade</code> 头部。</p>
+          <p>公网部署可用内置 HTTPS，也可在反向代理上配置证书。以下示例由代理处理 HTTPS，通过 HTTP 连接本机 XDesk。后端保留 <code>XDESK_HTTPS_ONLY=false</code>，将 Web 端口限制为仅代理可访问，并转发 WebSocket 的 <code>Upgrade</code> 头。</p>
           <h3>Caddy 示例（自动申请 TLS 证书）</h3>
-          <div class="code-card"><div class="code-head"><span>Caddyfile</span><button class="code-copy" onclick="copyText('desk.example.com {\\n  reverse_proxy 127.0.0.1:8080\\n}')">复制</button></div><pre>desk.example.com {
+          <div class="code-card"><div class="code-head"><span>Caddyfile</span><button class="code-copy">复制</button></div><pre>desk.example.com {
   reverse_proxy 127.0.0.1:8080
 }</pre></div>
           <h3>Nginx 示例</h3>
-          <div class="code-card"><div class="code-head"><span>nginx.conf</span><button class="code-copy" onclick="copyText(document.getElementById('doc-nginx').textContent)">复制</button></div><pre id="doc-nginx">location / {
+          <div class="code-card"><div class="code-head"><span>nginx.conf</span><button class="code-copy">复制</button></div><pre id="doc-nginx">location / {
   proxy_pass http://127.0.0.1:8080;
   proxy_http_version 1.1;
   proxy_set_header Upgrade $http_upgrade;
@@ -1057,8 +1095,13 @@ WantedBy=multi-user.target</pre></div>
           <div class="callout">如果 HTTPS 反代监听 443，而容器 UDP TURN 仍映射在 8080，请务必配置 <code>XDESK_TURN_PUBLIC_PORT=8080</code>。</div>`,
         install: `<h2>各端安装与系统权限</h2>
           <h3>macOS</h3><ul><li>作为被控端时，前往「系统设置 → 隐私与安全性」依次开启<strong>屏幕录制</strong>与<strong>辅助功能</strong>。</li><li>macOS 14.2+ 原生支持 <strong>Process Tap</strong> 系统音频采集，无需安装第三方虚拟声卡。</li></ul>
-          <h3>Windows</h3><ul><li>需要操作 UAC 弹窗或锁屏登录界面时，请在「本机被控设置」中开启 <strong>Windows 系统服务模式</strong>。</li><li>内置 AMD AMF / NVIDIA NVENC / Intel QSV 硬编自动探测与零拷贝管线。</li></ul>
-          <h3>Linux & Android</h3><ul><li>Linux 支持 X11 与 Wayland（PipeWire + <code>restore_token</code> 持久化授权）。</li><li>Android 首次应用内安装更新需授予「安装未知应用」权限，下载前自动校验 SHA-256。</li></ul>`,
+          <h3>Windows</h3><ul><li>需要操作 UAC 弹窗或锁屏登录界面时，请在「本机被控设置」中开启 <strong>Windows 系统服务模式</strong>。</li><li>可探测 AMD AMF、NVIDIA NVENC 和 Intel QSV 硬件编码。仅原生采集或 FFmpeg 不可用时，主机会尝试用 4:2:0 恢复画面，硬件光标可能无法嵌入视频。主机报告无法合成时，控制端恢复本地指针。</li></ul>
+          <h3>Linux & Android</h3><ul>
+            <li>Linux 支持 X11 与 Wayland 采集。使用 Wayland 时，在桌面门户中选择共享屏幕并允许键盘和鼠标控制。</li>
+            <li><strong>Wayland 智能鼠标</strong> 自动锁鼠需要指针控制权限，且桌面通过 PipeWire 提供 <code>SPA_META_Cursor</code>。可选择本地光标。Web 和桌面 WebView 在控制模式下也可单独叠加远程光标，并保留自动锁鼠。</li>
+            <li>仅观看、其他控制端或门户不支持独立光标时，远程光标优先嵌入视频。若主机无法提供远程光标或叠加中断，控制端恢复本地指针。没有独立光标状态时可手动选择相对或绝对模式。</li>
+            <li>Android 首次应用内安装更新需授予「安装未知应用」权限，下载前自动校验 SHA-256。</li>
+          </ul>`,
         vdd: `<h2>虚拟显示器与无线副屏</h2>
           <p>XDesk 支持无物理屏主机兜底，以及在主屏旁按需增加无线副屏（将平板、手机或另一台电脑作为扩展屏）。</p>
           <h3>macOS</h3><ul><li>无需第三方驱动，内置原生虚拟显示器创建与物理屏热插拔平滑迁移。</li></ul>
@@ -1070,12 +1113,31 @@ WantedBy=multi-user.target</pre></div>
             <tr><td>切换仅观看模式</td><td><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>V</kbd></td><td><kbd>⌃</kbd> + <kbd>⌥</kbd> + <kbd>V</kbd></td></tr>
             <tr><td>快速切换显示器</td><td><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd></td><td><kbd>⌃</kbd> + <kbd>⌥</kbd> + <kbd>D</kbd></td></tr>
           </tbody></table></div>
-          <ul><li><strong>办公文字</strong>：开启 <code>4:4:4</code> 色度采样 + 真光标模式 + 跨平台 Cmd/Ctrl 互换。</li><li><strong>远程游戏</strong>：开启 FPS 智能鼠标与 H.265 / AV1 硬编，原生支持蓝牙/有线手柄双马达震动。</li></ul>`,
+          <h3>画质与连接</h3>
+          <ul>
+            <li><strong>文字模式</strong> 请求 H.264 4:4:4。Web 等主机回报实际采样后才点亮开关。主机不支持或浏览器无法解码时回退至 4:2:0。</li>
+            <li><strong>HDR10</strong> 默认关闭。Windows 主机需开启 HDR 并支持 HEVC Main10 编码。控制端需使用兼容的 Mac 或 Android 原生客户端，选择自动或 H.265、4:2:0 和本地光标。仅 QUIC 和 WS 支持 HDR10。浏览器、WebRTC、仅观看、远程光标和 AV1 使用 SDR。</li>
+            <li><strong>Android 屏幕共享</strong> 仅供观看，自动模式优先尝试直连。所有观看端共用同一种编码。若无法解码，请在手机上选 H.264 后重新共享。Android 10 及以上可分享允许采集的应用声音，采集失败时只传画面。</li>
+          </ul>
+          <h3>输入与会话</h3>
+          <ul>
+            <li><strong>智能鼠标</strong> 在 FPS 游戏和桌面之间自动切换。Android 账号页或串流工具栏可选自动、相对、绝对模式。</li>
+            <li><strong>手柄与震动</strong> 每台主机最多接入 4 个手柄，震动只发给对应的玩家。Windows 主机需要 ViGEmBus。Linux 主机需要 <code>/dev/uinput</code> 写权限，震动还需读权限和 <code>FF_RUMBLE</code>。Wayland 门户会话须允许键盘和鼠标。实际反馈取决于游戏和本地硬件。</li>
+            <li><strong>Mac 虚拟手柄</strong> 若当前安装包缺少虚拟手柄授权，映射关闭时可在「本机被控 → 手柄映射为键鼠」看到提示。即使已获授权，也只有能识别通用手柄并写入 HID Haptics 双马达输出报告的程序才有震动回传，普通游戏不保证支持。</li>
+            <li><strong>Mac 键鼠映射</strong> 若游戏无法使用虚拟手柄，可授予 XDesk「辅助功能」权限，开启「手柄映射为键鼠」并重连。左摇杆控制 WASD，右摇杆控制鼠标，LT 和 RT 分别对应右键和左键。映射默认关闭，开启后仅发送键鼠输入。</li>
+            <li><strong>Linux 原生查看器</strong> 按 <kbd>Ctrl+Alt+O</kbd> 可刷新或重连。控制时，「输入设置」提供剪贴板和光标选项，「隐私与电源」提供黑屏、锁屏和电源操作。<kbd>Ctrl+Alt+Shift+M</kbd> 仅可管理 Windows 主机显示器。</li>
+            <li><strong>Web 粘贴</strong> 自动同步时按 Ctrl/Cmd+V 或使用软键盘「粘贴」，主机确认写入后才发送组合键。写入失败、页面失焦或等待超过 6 秒将取消粘贴。</li>
+            <li><strong>断开锁屏</strong> 在最后一个桌面会话结束约 5 秒后尝试锁屏，期间重连会取消。系统未确认锁定时请核实主机状态。</li>
+          </ul>
+          <h3>Web 麦克风转发</h3>
+          <p>通过 HTTPS 或 localhost 打开串流，在控制模式点击「麦克风」并授权。声音单向传到桌面主机，主机确认虚拟输入可用后才开启。Windows 需 VB-Audio 虚拟线缆，macOS 需 BlackHole 或 VB-Cable，Linux 需 <code>pactl</code> 和 <code>module-pipe-source</code>。</p>
+          <p>请在远端应用选择虚拟输入。主机在写入成功后约每 2 秒确认一次。连续 6 秒没有确认时停止采集。页面隐藏、进入仅观看、断开或切换链路都会停止转发，恢复后需重新开启并授权。</p>`,
         ops: `<h2>更新渠道管理、WAL 备份与排障</h2>
           <h3>双渠道更新管理（Stable / Preview）</h3>
           <ul><li>在「账号与安全」设置账号默认渠道；在设备卡片 <code>⋯ → 更新渠道</code> 可单设备覆盖或锁定，切回稳定版不降级。</li></ul>
           <h3>SQLite WAL 安全在线备份</h3>
-          <div class="code-card"><div class="code-head"><span>shell</span><button class="code-copy" onclick="copyText('sqlite3 data/xdesk.db \".backup data/xdesk-backup.db\"')">复制</button></div><pre>sqlite3 data/xdesk.db ".backup data/xdesk-backup.db"</pre></div>
+          <div class="code-card"><div class="code-head"><span>shell</span><button class="code-copy">复制</button></div><pre>sqlite3 data/xdesk.db ".backup data/xdesk-backup.db"</pre></div>
+          <p>SQLite 备份只包含数据库。使用自动证书时，请另行安全备份 <code>data/xdesk.db.tls/</code>，恢复时放回对应数据库路径旁，并限制私钥的读取权限。重新生成证书后需要重新核对指纹并配置信任。</p>
           <h3>常见问题排查</h3>
           <div class="table-wrap"><table><thead><tr><th>现象</th><th>处理建议</th></tr></thead><tbody>
             <tr><td>外网一直走 WS 中转、无法 P2P</td><td>检查防火墙是否放行 <code>8080/udp</code> 与 <code>49152-49252/udp</code>，并确认设置了 <code>XDESK_PUBLIC_HOST</code>。</td></tr>
@@ -1086,20 +1148,27 @@ WantedBy=multi-user.target</pre></div>
       en: {
         deploy: `<h2>Quick Deploy (Docker & Ports)</h2>
           <p>XDesk Server ships as a single Go binary bundling the Web UI, signaling hub, SQLite store, and built-in TURN/STUN relay. Launch with Docker Compose:</p>
-          <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy" onclick="copyText(DEPLOY_SNIPPETS.compose.code)">Copy</button></div><pre>${DEPLOY_SNIPPETS.compose.code}</pre></div>
+          <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy">Copy</button></div><pre>${DEPLOY_SNIPPETS.compose.code}</pre></div>
           <h3>Environment Variables</h3>
           <div class="table-wrap"><table><thead><tr><th>Variable</th><th>Default</th><th>Description</th></tr></thead><tbody>
-            <tr><td><code>XDESK_ADDR</code></td><td><code>:8080</code></td><td>HTTP / WebSocket / TURN bind address</td></tr>
+            <tr><td><code>XDESK_ADDR</code></td><td><code>:8080</code></td><td>HTTP, HTTPS, WS and WSS share this TCP port by default.</td></tr>
+            <tr><td><code>XDESK_TLS_CERT</code></td><td>empty</td><td>Path to an external PEM certificate chain. Set it together with <code>XDESK_TLS_KEY</code> to override automatic generation.</td></tr>
+            <tr><td><code>XDESK_TLS_KEY</code></td><td>empty</td><td>Path to the matching PEM private key. In Docker, both files must be readable at these paths inside the container.</td></tr>
+            <tr><td><code>XDESK_HTTPS_ONLY</code></td><td><code>false</code></td><td>Set to <code>true</code> to accept only HTTPS and WSS. Works with both automatic and external certificates.</td></tr>
             <tr><td><code>XDESK_DB_PATH</code></td><td><code>/app/data/xdesk.db</code></td><td>SQLite path (WAL mode enabled automatically)</td></tr>
-            <tr><td><code>XDESK_PUBLIC_HOST</code></td><td>empty</td><td>Public domain (DDNS supported) or IP for TURN relay resolution</td></tr>
-            <tr><td><code>XDESK_TURN_PUBLIC_PORT</code></td><td>same as HTTP</td><td>Set when external UDP port differs from HTTPS reverse proxy port</td></tr>
+            <tr><td><code>XDESK_PUBLIC_HOST</code></td><td>empty</td><td>Adds your external domain (including DDNS) or IP to the automatic certificate. Built-in TURN also uses it for relay address resolution.</td></tr>
+            <tr><td><code>XDESK_TURN_PUBLIC_PORT</code></td><td>same as Web port</td><td>Set when external UDP port differs from HTTPS reverse proxy port</td></tr>
             <tr><td><code>XDESK_TURN_MIN_PORT / MAX_PORT</code></td><td><code>49152 / 49252</code></td><td>TURN UDP media relay port range</td></tr>
-            <tr><td><code>XDESK_TURN_DENY_PRIVATE</code></td><td><code>0</code></td><td>Set to <code>1</code> on public servers to block SSRF relays to private LANs</td></tr>
+            <tr><td><code>XDESK_TURN_DENY_PRIVATE</code></td><td><code>false</code></td><td>Set to <code>true</code> on public servers to block SSRF relays to private LANs</td></tr>
           </tbody></table></div>
-          <div class="callout">The first user to register becomes the admin. You can then disable public registration in Account & Security.</div>`,
+          <h3>First connection and certificate trust</h3>
+          <p>Before starting the server, you can set <code>XDESK_PUBLIC_HOST</code> to the domain or IP your clients will use. Open <code>https://&lt;domain-or-IP&gt;:8080</code>. HTTP is also available by default and sends credentials in cleartext. For direct public access, set <code>XDESK_HTTPS_ONLY=true</code>.</p>
+          <p>Without an external certificate, each server generates its own self-signed leaf certificate and private key entirely offline. It appends <code>.tls/</code> to <code>XDESK_DB_PATH</code> for storage. The standalone binary defaults to <code>./data/xdesk.db.tls/cert.pem</code> and <code>./data/xdesk.db.tls/key.pem</code>. In Docker, both files live in <code>/app/data/xdesk.db.tls/</code>. Share only the public certificate, <code>cert.pem</code>. Keep <code>key.pem</code> private on the server.</p>
+          <div class="callout">Clients do not trust self-signed certificates by default. Read the server startup log through a trusted channel, for example with <code>docker compose logs xdesk-server</code>. Compare the certificate’s SHA-256 fingerprint before trusting it. Android trusts only system CAs by default. For Android and public access, use a trusted certificate or an HTTPS reverse proxy.</div>
+          <p>Run <code>docker compose exec xdesk-server /app/xdesk-server -healthcheck</code> to check the service. The first user to register becomes the admin. You can then disable public registration in Account &amp; Security.</p>`,
         binary: `<h2>Single Binary & systemd</h2>
           <p>Prefer bare-metal Linux? Download <code>xdesk-server-linux-amd64</code> or <code>arm64</code> from Downloads and run it as a systemd service.</p>
-          <div class="code-card"><div class="code-head"><span>/etc/systemd/system/xdesk-server.service</span><button class="code-copy" onclick="copyText(document.getElementById('doc-systemd-en').textContent)">Copy</button></div><pre id="doc-systemd-en">[Unit]
+          <div class="code-card"><div class="code-head"><span>/etc/systemd/system/xdesk-server.service</span><button class="code-copy">Copy</button></div><pre id="doc-systemd-en">[Unit]
 Description=XDesk Self-Hosted Remote Desktop Server
 After=network-online.target
 
@@ -1109,23 +1178,22 @@ User=xdesk
 WorkingDirectory=/opt/xdesk
 Environment=XDESK_ADDR=:8080
 Environment=XDESK_DB_PATH=/opt/xdesk/data/xdesk.db
-Environment=XDESK_PUBLIC_HOST=desk.example.com
-Environment=XDESK_TURN_DENY_PRIVATE=1
+Environment=XDESK_TURN_DENY_PRIVATE=true
 ExecStart=/opt/xdesk/xdesk-server
 Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target</pre></div>
-          <p>Start and verify: <code>sudo systemctl enable --now xdesk-server && curl localhost:8080/api/health</code>.</p>`,
+          <p>Give the <code>xdesk</code> user write access to <code>/opt/xdesk/data</code>. Start the service with <code>sudo systemctl enable --now xdesk-server</code>. Run <code>sudo journalctl -u xdesk-server -n 30</code> to check the startup log and the automatically generated certificate’s fingerprint.</p>`,
         proxy: `<h2>HTTPS Reverse Proxy (Nginx / Caddy)</h2>
-          <p>Use HTTPS on public deployments to enable WebCodecs, Clipboard API, and TLS signaling. Ensure WebSocket <code>Upgrade</code> headers are forwarded.</p>
+          <p>Public deployments can use built-in HTTPS or a reverse proxy. The examples below terminate TLS at the proxy and use HTTP to reach XDesk locally. Leave <code>XDESK_HTTPS_ONLY=false</code> on the backend, restrict access to its web port to the proxy and forward the WebSocket <code>Upgrade</code> header.</p>
           <h3>Caddy (automatic TLS)</h3>
-          <div class="code-card"><div class="code-head"><span>Caddyfile</span><button class="code-copy" onclick="copyText('desk.example.com {\\n  reverse_proxy 127.0.0.1:8080\\n}')">Copy</button></div><pre>desk.example.com {
+          <div class="code-card"><div class="code-head"><span>Caddyfile</span><button class="code-copy">Copy</button></div><pre>desk.example.com {
   reverse_proxy 127.0.0.1:8080
 }</pre></div>
           <h3>Nginx</h3>
-          <div class="code-card"><div class="code-head"><span>nginx.conf</span><button class="code-copy" onclick="copyText(document.getElementById('doc-nginx-en').textContent)">Copy</button></div><pre id="doc-nginx-en">location / {
+          <div class="code-card"><div class="code-head"><span>nginx.conf</span><button class="code-copy">Copy</button></div><pre id="doc-nginx-en">location / {
   proxy_pass http://127.0.0.1:8080;
   proxy_http_version 1.1;
   proxy_set_header Upgrade $http_upgrade;
@@ -1138,8 +1206,13 @@ WantedBy=multi-user.target</pre></div>
           <div class="callout">If HTTPS runs on 443 while TURN UDP stays on 8080, set <code>XDESK_TURN_PUBLIC_PORT=8080</code>.</div>`,
         install: `<h2>Client Setup & Permissions</h2>
           <h3>macOS</h3><ul><li>Grant <strong>Screen Recording</strong> and <strong>Accessibility</strong> in System Settings when hosting.</li><li>macOS 14.2+ captures system audio natively via <strong>Process Tap</strong> with no virtual audio driver.</li></ul>
-          <h3>Windows</h3><ul><li>Enable <strong>Windows Service Mode</strong> in Host Settings to interact with UAC dialogs and lock screens.</li><li>Auto-detects NVIDIA NVENC, AMD AMF, and Intel QSV zero-copy hardware encoders.</li></ul>
-          <h3>Linux & Android</h3><ul><li>Linux supports X11 and Wayland (PipeWire with persistent <code>restore_token</code>).</li><li>Android verifies APK SHA-256 before launching the installer; grant "Install unknown apps" on first update.</li></ul>`,
+          <h3>Windows</h3><ul><li>Enable <strong>Windows Service Mode</strong> in Host Settings to interact with UAC dialogs and lock screens.</li><li>Detects NVIDIA NVENC, AMD AMF and Intel QSV. With native-only capture or no working FFmpeg, the host tries native 4:2:0 to keep video flowing. The hardware cursor may be missing from the video. When the host reports this limitation, the viewer restores the local pointer.</li></ul>
+          <h3>Linux & Android</h3><ul>
+            <li>Linux supports X11 and Wayland capture. On Wayland, choose a screen and allow keyboard and pointer control in the desktop portal.</li>
+            <li><strong>Wayland smart mouse</strong> requires pointer permission and <code>SPA_META_Cursor</code> from the desktop over PipeWire for automatic pointer lock. Select Local Cursor, or use a browser or desktop WebView in control mode to overlay the remote cursor while keeping automatic lock.</li>
+            <li>View-only sessions, other viewers and portals without cursor metadata use a cursor embedded in the video when available. If the remote cursor is unavailable or the overlay fails, the viewer restores the local pointer. Without separate cursor data, choose Relative or Absolute manually.</li>
+            <li>Android verifies the APK SHA-256 before launching the installer. Grant “Install unknown apps” on the first update.</li>
+          </ul>`,
         vdd: `<h2>Virtual & Wireless Displays</h2>
           <p>XDesk supports automatic virtual displays on headless machines as well as on-demand wireless secondary displays for tablets and laptops.</p>
           <h3>macOS</h3><ul><li>Built-in native virtual display support with seamless session migration when physical monitors reconnect.</li></ul>
@@ -1151,12 +1224,31 @@ WantedBy=multi-user.target</pre></div>
             <tr><td>Toggle View-Only mode</td><td><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>V</kbd></td><td><kbd>⌃</kbd> + <kbd>⌥</kbd> + <kbd>V</kbd></td></tr>
             <tr><td>Switch display</td><td><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>D</kbd></td><td><kbd>⌃</kbd> + <kbd>⌥</kbd> + <kbd>D</kbd></td></tr>
           </tbody></table></div>
-          <ul><li><strong>Coding & Office</strong>: Enable <code>4:4:4</code> chroma + real cursor + cross-platform Cmd/Ctrl swap.</li><li><strong>Remote Gaming</strong>: Enable FPS Smart Mouse + H.265/AV1 hardware encoding; native gamepad rumble works out of the box.</li></ul>`,
+          <h3>Video &amp; connections</h3>
+          <ul>
+            <li><strong>Text mode</strong> requests H.264 4:4:4. The web switch lights up when the host confirms actual sampling. Unsupported hosts or browser decode failures fall back to 4:2:0.</li>
+            <li><strong>HDR10</strong> is off by default. Enable HDR on a Windows host with HEVC Main10 encoding. On a compatible native Mac or Android viewer, select Auto or H.265, 4:2:0 and the local cursor. Only QUIC and WS carry HDR10. Browsers, WebRTC, view-only mode, the remote cursor and AV1 use SDR.</li>
+            <li><strong>Android screen shares</strong> are view-only. Auto mode tries a direct route first. All viewers receive the same codec. If decoding fails, select H.264 on the phone and restart sharing. Android 10 and later can share permitted app audio. Video continues without sound if audio capture fails.</li>
+          </ul>
+          <h3>Input &amp; sessions</h3>
+          <ul>
+            <li><strong>Smart mouse</strong> switches automatically between FPS aiming and desktop control. On Android, choose Auto, Relative or Absolute under Account or in the stream toolbar.</li>
+            <li><strong>Gamepads and rumble</strong> support up to four controllers per host. Feedback goes only to the corresponding player. Windows hosts require ViGEmBus. Linux hosts need write access to <code>/dev/uinput</code>, plus read access and <code>FF_RUMBLE</code> for vibration. Wayland portal sessions require keyboard and mouse access. Feedback depends on the game and local hardware.</li>
+            <li><strong>Mac virtual gamepad</strong> With mapping off, check Host settings → Map gamepad to keyboard and mouse for a missing virtual gamepad entitlement. Even with an authorized build, rumble works only in apps that recognize the generic gamepad and write HID Haptics output reports for both motors. Rumble support varies by game.</li>
+            <li><strong>Mac keyboard and mouse mapping</strong> If the virtual gamepad is unavailable, grant Accessibility access to XDesk, enable “Map gamepad to keyboard and mouse” and reconnect. The left stick controls WASD and the right stick moves the pointer. LT and RT trigger right and left clicks respectively. Mapping is off by default and sends only keyboard and mouse input.</li>
+            <li><strong>Linux native viewer</strong> users can press <kbd>Ctrl+Alt+O</kbd> to refresh or reconnect. In control mode, use Input for the clipboard and cursor, or Privacy &amp; power for screen blanking, locking and power actions. <kbd>Ctrl+Alt+Shift+M</kbd> manages displays on Windows hosts only.</li>
+            <li><strong>Web paste</strong> waits for the host to confirm the clipboard write before sending Ctrl/Cmd+V in automatic sync mode or pasting from the touch keyboard. A failed write, lost focus or a six-second timeout cancels the paste.</li>
+            <li><strong>Lock on disconnect</strong> attempts to lock the host about five seconds after the last desktop session ends. Reconnecting during that interval cancels the attempt. Check the host if the system cannot confirm the lock.</li>
+          </ul>
+          <h3>Web microphone forwarding</h3>
+          <p>Open a stream over HTTPS or localhost, enter control mode, click Microphone and grant access. Audio travels one way to the desktop host once it confirms a virtual input. Windows requires a VB-Audio cable, macOS needs BlackHole or VB-Cable, and Linux needs <code>pactl</code> and <code>module-pipe-source</code>.</p>
+          <p>Select the virtual input in the remote app. The host confirms successful writes roughly every two seconds. After six seconds without confirmation, capture stops. Hiding the page, entering view-only mode, disconnecting or changing routes stops forwarding. Turn it on and authorize it again to resume.</p>`,
         ops: `<h2>Update Channels, Backups & Troubleshooting</h2>
           <h3>Stable & Preview Channels</h3>
           <ul><li>Set your account default in Account Settings, or override/lock per device from the device menu. Switching back to Stable never downgrades.</li></ul>
           <h3>Online SQLite WAL Backup</h3>
-          <div class="code-card"><div class="code-head"><span>shell</span><button class="code-copy" onclick="copyText('sqlite3 data/xdesk.db \".backup data/xdesk-backup.db\"')">Copy</button></div><pre>sqlite3 data/xdesk.db ".backup data/xdesk-backup.db"</pre></div>
+          <div class="code-card"><div class="code-head"><span>shell</span><button class="code-copy">Copy</button></div><pre>sqlite3 data/xdesk.db ".backup data/xdesk-backup.db"</pre></div>
+          <p>The SQLite backup covers only the database. If you use automatic certificates, securely back up <code>data/xdesk.db.tls/</code> separately. Restore it alongside the corresponding database and restrict access to the private key. If the certificate is regenerated, verify its fingerprint and update client trust.</p>
           <h3>Troubleshooting</h3>
           <div class="table-wrap"><table><thead><tr><th>Symptom</th><th>Fix</th></tr></thead><tbody>
             <tr><td>Stuck on WS relay instead of P2P</td><td>Ensure <code>8080/udp</code> and <code>49152-49252/udp</code> are open and <code>XDESK_PUBLIC_HOST</code> is set.</td></tr>
@@ -1377,14 +1469,19 @@ WantedBy=multi-user.target</pre></div>
 
       const assets = rel?.assets || [];
       const groups = [
-        { key: "Windows", title: "Windows", desc: "x64 NSIS / MSI Installer", items: assets.filter(a => /\.(exe|msi)$/i.test(a.name) && !/xdesk-(server|host|viewer)/i.test(a.name)) },
+        { key: "Windows", title: "Windows", desc: "x64 NSIS / MSI Installer", items: assets.filter(a => /^xdesk[-_.].*(?:-setup\.exe|\.msi)$/i.test(a.name) && !/xdesk-(server|host|viewer)/i.test(a.name)) },
         { key: "macOS", title: "macOS", desc: "Apple Silicon DMG", items: assets.filter(a => /\.dmg$/i.test(a.name)) },
-        { key: "Linux", title: "Linux", desc: "AppImage & Debian Package", items: assets.filter(a => /\.(AppImage|deb)$/i.test(a.name)) },
-        { key: "Android", title: "Android", desc: "Native Compose + MediaCodec APK", items: assets.filter(a => /\.apk$/i.test(a.name)) },
+        { key: "Linux", title: "Linux", desc: "AppImage, DEB & RPM", items: assets.filter(a => /\.(AppImage|deb|rpm)$/i.test(a.name)) },
+        { key: "Android", title: "Android", desc: "Native Compose + MediaCodec APK", items: assets.filter(a => a.name === `XDesk-android-${rel.tag_name}.apk`) },
         { key: "Server", title: "Server Binary", desc: "Standalone xdesk-server (amd64 / arm64)", items: assets.filter(a => /xdesk-server/i.test(a.name)) },
       ].filter(g => g.items.length > 0 && (state.osFilter === "all" || state.osFilter === g.key));
 
-      document.getElementById("dl-grid").innerHTML = groups.map(g => `
+      const grid = document.getElementById("dl-grid");
+      if (!groups.length) {
+        grid.textContent = rel ? t.noPlatformBuild : badge.textContent;
+        return;
+      }
+      grid.innerHTML = groups.map(g => `
         <div class="card">
           <div>
             <h3>${g.title}</h3>
@@ -1411,15 +1508,35 @@ WantedBy=multi-user.target</pre></div>
       `).join("");
     }
 
-    function copyText(text) {
-      if (navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(text).then(() => showToast(I18N[state.lang].copied));
-      } else {
-        const ta = document.createElement("textarea");
-        ta.value = text; document.body.appendChild(ta); ta.select();
-        document.execCommand("copy"); ta.remove();
-        showToast(I18N[state.lang].copied);
+    document.addEventListener("click", event => {
+      const button = event.target.closest(".code-copy");
+      if (button) void copyText(button.closest(".code-card").querySelector("pre").textContent);
+    });
+
+    async function copyText(text) {
+      let copied = false;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        } else {
+          const area = document.createElement("textarea");
+          area.value = text;
+          area.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+          const focused = document.activeElement;
+          document.body.appendChild(area);
+          try {
+            area.select();
+            copied = document.execCommand("copy") === true;
+          } finally {
+            area.remove();
+            focused?.focus({ preventScroll: true });
+          }
+        }
+      } catch {
+        // A browser permission denial should never produce a success toast.
       }
+      showToast(I18N[state.lang][copied ? "copied" : "copyFailed"]);
     }
 
     let toastTimer;

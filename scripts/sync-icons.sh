@@ -8,10 +8,15 @@ ICON_SRC="$ICON_DIR/icon.png"
 MANIFEST=config/icons.sha256
 
 icon_hashes() {
-  shasum -a 256 client/src-tauri/icons/{icon.png,32x32.png,128x128.png,icon.ico,icon.icns} \
+  python3 - client/src-tauri/icons/{icon.png,32x32.png,128x128.png,icon.ico,icon.icns} \
     web/public/favicon.png server/internal/viewer/icon_32.png \
-    mobile/android/app/src/main/res/drawable-nodpi/ic_launcher_foreground_img.png \
-    mobile/android/app/src/main/res/mipmap-{m,h,xh,xxh,xxxh}dpi/ic_launcher{,_round}.png
+    mobile/android/app/src/main/res/drawable-nodpi/ic_launcher_foreground_img.png <<'PY'
+import hashlib, sys
+from pathlib import Path
+
+for path in sys.argv[1:]:
+    print(f"{hashlib.sha256(Path(path).read_bytes()).hexdigest()}  {path}")
+PY
 }
 
 case "${1:-}" in
@@ -57,33 +62,14 @@ cp "$TMP_DIR/128.png" "$ICON_DIR/128x128.png"
 cp "$TMP_DIR/128.png" "$ROOT_DIR/web/public/favicon.png"
 cp "$TMP_DIR/32.png" "$ROOT_DIR/server/internal/viewer/icon_32.png"
 
-# 0. Sync Android launcher icons (legacy mipmap + adaptive foreground)
+# 0. The Android minimum is API 26. The system masks a single adaptive icon.
 ANDROID_RES="$ROOT_DIR/mobile/android/app/src/main/res"
 python3 - "$ICON_SRC" "$ANDROID_RES" <<'PY'
 import os, sys
-from PIL import Image, ImageDraw
+from PIL import Image
 
 src_path, res_dir = sys.argv[1], sys.argv[2]
 src = Image.open(src_path).convert("RGBA")
-
-mipmaps = {
-    "mipmap-mdpi": 48,
-    "mipmap-hdpi": 72,
-    "mipmap-xhdpi": 96,
-    "mipmap-xxhdpi": 144,
-    "mipmap-xxxhdpi": 192,
-}
-for folder, sz in mipmaps.items():
-    out_dir = os.path.join(res_dir, folder)
-    os.makedirs(out_dir, exist_ok=True)
-    resized = src.resize((sz, sz), Image.LANCZOS)
-    resized.save(os.path.join(out_dir, "ic_launcher.png"), "PNG")
-    # Round variant with circular mask
-    mask = Image.new("L", (sz, sz), 0)
-    ImageDraw.Draw(mask).ellipse((0, 0, sz - 1, sz - 1), fill=255)
-    round_img = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
-    round_img.paste(resized, (0, 0), mask)
-    round_img.save(os.path.join(out_dir, "ic_launcher_round.png"), "PNG")
 
 fg_dir = os.path.join(res_dir, "drawable-nodpi")
 os.makedirs(fg_dir, exist_ok=True)
@@ -137,6 +123,7 @@ with open(ico_path, "wb") as f:
     f.write(header + entries + payload)
 PY
 
+python3 scripts/generate-installer-assets.py
 icon_hashes > "$TMP_DIR/icons.sha256"
 mv "$TMP_DIR/icons.sha256" "$MANIFEST"
-echo "==> Synced icons from $ICON_SRC -> Desktop (icns/ico/png), Web favicon.png, Linux viewer icon_32.png, Android mipmaps + adaptive foreground"
+echo "==> Synced icons from $ICON_SRC -> Desktop, installers, Web, Linux viewer, Android"

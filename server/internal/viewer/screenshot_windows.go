@@ -12,6 +12,9 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
+
+	"golang.org/x/sys/windows"
 	"time"
 	"unsafe"
 )
@@ -19,6 +22,7 @@ import (
 const cfDIB = 8
 
 var (
+	procGlobalFree = kernel32DLL.NewProc("GlobalFree")
 	procGetDC      = user32DLL.NewProc("GetDC")
 	procReleaseDC  = user32DLL.NewProc("ReleaseDC")
 	procGetDIBitsW = gdi32DLL.NewProc("GetDIBits")
@@ -40,14 +44,14 @@ type winBitmapInfoHeader struct {
 }
 
 // writeWinClipboardNRGBA writes an NRGBA image as a bottom-up 32-bit CF_DIB to the Windows clipboard.
-func writeWinClipboardNRGBA(img *image.NRGBA) {
+func writeWinClipboardNRGBA(img *image.NRGBA) bool {
 	if img == nil {
-		return
+		return false
 	}
 	w := img.Bounds().Dx()
 	h := img.Bounds().Dy()
 	if w <= 0 || h <= 0 {
-		return
+		return false
 	}
 	hdrSize := int(unsafe.Sizeof(winBitmapInfoHeader{}))
 	pixSize := w * h * 4
@@ -55,11 +59,12 @@ func writeWinClipboardNRGBA(img *image.NRGBA) {
 
 	hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, uintptr(total))
 	if hMem == 0 {
-		return
+		return false
 	}
 	ptr, _, _ := procGlobalLock.Call(hMem)
 	if ptr == 0 {
-		return
+		procGlobalFree.Call(hMem)
+		return false
 	}
 	bih := (*winBitmapInfoHeader)(unsafe.Pointer(ptr))
 	*bih = winBitmapInfoHeader{
@@ -84,11 +89,34 @@ func writeWinClipboardNRGBA(img *image.NRGBA) {
 	}
 	procGlobalUnlock.Call(hMem)
 
-	if ok, _, _ := procOpenClipboard.Call(0); ok != 0 {
-		procEmptyClipboard.Call()
-		procSetClipboardData.Call(cfDIB, hMem)
-		procCloseClipboard.Call()
+	return publishWinClipboard(cfDIB, hMem)
+}
+
+// The clipboard requires a real window owner. The allocation transfers to
+// Windows only on success; keep each open/read-or-write/close on one thread.
+func publishWinClipboard(format, hMem uintptr) (published bool) {
+	defer func() {
+		if !published {
+			procGlobalFree.Call(hMem)
+		}
+	}()
+	winUI.mu.Lock()
+	owner := winUI.hwnd
+	winUI.mu.Unlock()
+	if owner == 0 {
+		return false
 	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if ok, _, _ := procOpenClipboard.Call(owner); ok == 0 {
+		return false
+	}
+	defer procCloseClipboard.Call()
+	if ok, _, _ := procEmptyClipboard.Call(); ok == 0 {
+		return false
+	}
+	ok, _, _ := procSetClipboardData.Call(format, hMem)
+	return ok != 0
 }
 
 // writeWinClipboardPNG decodes PNG bytes and writes them to the Windows clipboard as CF_DIB.
@@ -108,6 +136,8 @@ func writeWinClipboardPNG(pngBytes []byte) {
 
 // readWinClipboardPNG reads a CF_DIB (24-bit or 32-bit uncompressed) image from the Windows clipboard as PNG.
 func readWinClipboardPNG() []byte {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if ok, _, _ := procOpenClipboard.Call(0); ok == 0 {
 		return nil
 	}
@@ -208,9 +238,11 @@ func captureWinScreenshot(targetHwnd uintptr) (string, error) {
 	defer procDeleteObject.Call(hBmp)
 
 	oldObj, _, _ := procSelectObject.Call(hdcMem, hBmp)
-	defer procSelectObject.Call(hdcMem, oldObj)
-
-	procBitBlt.Call(hdcMem, 0, 0, uintptr(w), uintptr(h), hdcSrc, 0, 0, 0x00CC0020) // SRCCOPY
+	ok, _, _ := procBitBlt.Call(hdcMem, 0, 0, uintptr(w), uintptr(h), hdcSrc, 0, 0, 0x00CC0020) // SRCCOPY
+	procSelectObject.Call(hdcMem, oldObj)
+	if ok == 0 {
+		return "", errors.New(Localized("获取视频画面失败", "Could not capture the video"))
+	}
 
 	bih := winBitmapInfoHeader{
 		BiSize:     uint32(unsafe.Sizeof(winBitmapInfoHeader{})),
@@ -233,21 +265,26 @@ func captureWinScreenshot(targetHwnd uintptr) (string, error) {
 		img.Pix[i+3] = 255
 	}
 
-	home, _ := os.UserHomeDir()
-	desktop := filepath.Join(home, "Desktop")
-	if info, err := os.Stat(desktop); err != nil || !info.IsDir() {
-		desktop = home
-	}
-	fileName := fmt.Sprintf("XDesk_%s.png", time.Now().Format("20060102_150405"))
-	dest := filepath.Join(desktop, fileName)
-	f, err := os.Create(dest)
+	desktop, err := windows.KnownFolderPath(windows.FOLDERID_Desktop, 0)
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
-	if err := png.Encode(f, img); err != nil {
+	fileName := fmt.Sprintf("XDesk_%s.png", time.Now().Format("20060102_150405.000"))
+	dest := filepath.Join(desktop, fileName)
+	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
 		return "", err
 	}
-	writeWinClipboardNRGBA(img)
+	err = png.Encode(f, img)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(dest)
+		return "", err
+	}
+	if !writeWinClipboardNRGBA(img) {
+		return fileName, errors.New("clipboard unavailable")
+	}
 	return fileName, nil
 }

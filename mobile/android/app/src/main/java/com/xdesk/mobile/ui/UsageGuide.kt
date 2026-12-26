@@ -1,5 +1,6 @@
 package com.xdesk.mobile.ui
 
+import androidx.core.content.edit
 import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
@@ -78,7 +79,7 @@ internal fun UsageGuideDialog(serverUrl: String, health: HealthInfo?, onClose: (
     var checking by remember { mutableStateOf(false) }
     LaunchedEffect(serverUrl, refresh) {
         checking = true
-        probe = XDeskApi().fetchHealth(serverUrl).getOrNull()
+        probe = XDeskApi { com.xdesk.mobile.data.readInsecureTlsServer(context) }.fetchHealth(serverUrl).getOrNull()
         checking = false
     }
     LaunchedEffect(context) {
@@ -133,7 +134,7 @@ internal fun UsageGuideDialog(serverUrl: String, health: HealthInfo?, onClose: (
             Text(msgText(R.string.guide_gestures))
         }
         ZincButton(variant = ZincButtonVariant.Outline, onClick = {
-            guidePreferences(context).edit().remove("stream_hint_seen").apply()
+            guidePreferences(context).edit { remove("stream_hint_seen") }
             (context.applicationContext as XDeskApplication).accountPreferences.patch(
                 JSONObject().put("stream_hint_seen", false),
             )

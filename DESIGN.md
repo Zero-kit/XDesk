@@ -62,6 +62,7 @@ flowchart LR
 ### 交付物职责拆解
 
 - **`xdesk-server`（Go 单二进制 / Docker，`linux/amd64` + `linux/arm64`）**
+  - **连接入口**：HTTP、HTTPS、WS 和 WSS 默认共用一个 TCP 端口。每个部署可离线生成独立的自签名服务器证书，也可指定受信任的证书链和私钥。客户端校验服务器身份，公网部署建议只开启 HTTPS 和 WSS。
   - **账号、设备与审计中心**：JWT 鉴权、用户注册/管理、设备归属校验、在线心跳、硬件元数据同步、预览图缓存与操作审计日志。
   - **信令网关**：转发 `rtc.offer` / `rtc.answer` / `rtc.ice` / `quic.offer` / `quic.answer` / `relay.request` 及设备远程指令。
   - **内置 STUN/TURN 与 `/ws/relay` 中继**：默认与 HTTP 共用同端口（TCP+UDP `:8080`，TURN 转发 UDP `49152-49252`）；内置 `pion/turn` 支持 Peer IP 过滤；仅 TCP 可达网络（如单端口 `frp`）下自动降级为 `/ws/relay`（优先级队列 + 心跳保活）。
@@ -83,19 +84,22 @@ flowchart LR
 
 ### 3.1 控制面信令（WebSocket over TLS）
 - `device.register` / `device.heartbeat`：设备注册、在线状态、显示器列表与编码能力上报。
-- `quic.offer` / `quic.answer`：原生客户端/Android 局域网与公网双栈 QUIC 直连（ALPN `xdesk-quic-v1`）。
+- `quic.offer` / `quic.answer`：原生客户端/Android 局域网与公网双栈 QUIC 直连（ALPN `xdesk-quic`）。
 - `rtc.offer` / `rtc.answer` / `rtc.ice`：WebRTC P2P / TURN 会话协商。
 - `relay.request`：单端口 TCP `/ws/relay` 兜底中转（支持桌面串流、`workspace`、`files`、`terminal`、`port_forward` 模式）。
 
 ### 3.2 媒体通道
-- **视频**：优先 H.265 / AV1，H.264 兜底；禁用 B 帧、按需支持 4:4:4 清晰文字模式与自适应码率（ABR）。
+- **视频**：优先 H.265 / AV1，H.264 兜底；禁用 B 帧，按需支持 H.264 4:4:4 清晰文字模式与自适应码率（ABR）。AV1 以两端实际能力为准。HDR10 需通过采集、转换、HEVC Main10 编解码和显示能力检查，不满足时回到 SDR。
+- XDesk 信令和媒体封装只维护当前格式，各端配套部署。用字段、长度、序号及编解码能力校验输入。
 - **音频**：Opus 实时传输（Windows WASAPI、macOS CoreAudio、Linux PulseAudio/SDL2、Web AudioWorklet）。
 
 ### 3.3 双路数据通道（WebRTC DataChannel / QUIC Streams / WS Relay）
 | 通道 | 可靠性 | 用途 |
 | :--- | :--- | :--- |
-| `input-rt` | 非有序、不可靠 | 鼠标相对位移 $(\Delta x, \Delta y)$、滚轮、手柄高频状态（紧凑二进制帧） |
+| `input-rt` | 非有序、不可靠 | 鼠标相对位移 $(\Delta x, \Delta y)$、带序号的绝对移动、滚轮、手柄高频状态（紧凑二进制帧） |
 | `ctrl-reliable` | 有序、可靠 | 键盘 Down/Up、绝对坐标点击、剪贴板、智能鼠标状态、显示器切换、`Ctrl+Alt+Del`、文件/终端协议 |
+
+绝对移动与定位点击按[信令与控制协议](docs/p2p-transport-architecture.md#信令与控制协议)共享序号。旧移动不会覆盖新点击的位置。相对移动保持 5 字节。
 
 **桌面文件剪贴板**。macOS 在同一个原生线程执行文件剪贴板的发布和读取。两端支持时，复制普通文件只发送名称、大小和临时 ID。目标系统读取文件剪贴板时再请求内容，通过可靠控制通道分片发送，接收端校验 SHA-256 后提供临时文件路径。被控端须开启「允许文件管理与传输」，仅观看模式停用文件剪贴板。当前适配 Windows、macOS 和 Linux X11。Wayland 下依赖桌面和文件管理器的 XWayland 剪贴板桥接。每次最多 32 个普通文件，受现有文件传输大小上限约束。
 
@@ -109,6 +113,7 @@ flowchart LR
    - 桌面原生端：启用 Raw Input（`WM_INPUT` / macOS `CGEvent` delta）、2~4ms 高回报率微聚合、退出锁定时自动对齐远端光标。
    - Web 端：通过 `requestPointerLock({ unadjustedMovement: true })` + `Keyboard Lock API` 适配浏览器沙盒。
 4. **仅观看模式（View-Only）**：支持从设备卡下拉菜单或会话内快捷键切换，进入时自动释放已按住的键鼠/手柄状态，屏蔽所有输入与剪贴板发送，保留多屏切换与观察能力。Web 串流默认保留本机指针，用户可在观看设置里选择远端光标。
+5. **输入结束与恢复**：关窗前通过当前连接释放已按住的输入。失焦、切换显示器或断线时清除待发位移和触控手势。Web 端申请锁定指针时暂停绝对定位，授权点击由本机处理。
 
 ---
 
@@ -117,7 +122,7 @@ flowchart LR
 ### 5.1 核心产品原则
 - **界面语言** 默认跟随系统，可在登录页和主界面选择简体中文或英语，详见 [docs/i18n.md](docs/i18n.md)。
 - **同账号免确认直连**：同一账号名下设备默认互信，通过「本机被控」单向总开关控制是否允许被反控。
-- **零配置登录页**：默认连接当前站点（Web）或内置服务地址（桌面/Android），支持随时修改并测活。
+- **零配置登录页**：Web 连接当前站点。桌面和 Android 使用内置服务地址，允许在登录页修改。仅输入主机名或 IP 时默认使用 HTTPS。切换前通过 `/api/health` 检查服务和注册状态，验证成功后保存地址并应用检测结果。
 
 隐私模式同时管理本机显示和输出音量。启用前把原状态交给独立恢复进程，Host 异常退出后由恢复进程按目标重试恢复。隐私启用期间暂停设备预览采集，恢复动作使用独立互斥锁，信令会话可继续处理。
 

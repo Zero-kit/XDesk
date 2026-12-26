@@ -2,9 +2,13 @@ package hostagent
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"xdesk/server/internal/stream"
 
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
@@ -49,13 +53,9 @@ func (p *h265Payloader) Payload(mtu uint16, payload []byte) [][]byte {
 	if len(payload) == 0 || mtu < 4 {
 		return nil
 	}
-	nalus := SplitAnnexB(payload)
-	if len(nalus) == 0 {
-		return nil
-	}
 	maxSize := int(mtu)
 	var out [][]byte
-	for _, nalu := range nalus {
+	for nalu := range stream.AnnexBNALUs(payload) {
 		if len(nalu) < 2 {
 			continue
 		}
@@ -73,9 +73,11 @@ func (p *h265Payloader) Payload(mtu uint16, payload []byte) [][]byte {
 		hdr1 := nalu[1]
 		body := nalu[2:]
 		maxFrag := maxSize - 3
-		if maxFrag <= 0 {
-			continue
-		}
+		count := (len(body) + maxFrag - 1) / maxFrag
+		out = slices.Grow(out, count)
+		// Own the payload independently of capture memory. Limit backing
+		// storage per batch so a retained RTP packet cannot pin a huge IDR.
+		var batch []byte
 		for off := 0; off < len(body); off += maxFrag {
 			end := off + maxFrag
 			if end > len(body) {
@@ -88,7 +90,13 @@ func (p *h265Payloader) Payload(mtu uint16, payload []byte) [][]byte {
 			if end == len(body) {
 				fuHdr |= 0x40 // E bit
 			}
-			frag := make([]byte, 3+(end-off))
+			size := 3 + end - off
+			if len(batch) < size {
+				remaining := len(body) - off
+				batch = make([]byte, min(64<<10, remaining+3*((remaining+maxFrag-1)/maxFrag)))
+			}
+			frag := batch[:size:size]
+			batch = batch[size:]
 			frag[0] = hdr0
 			frag[1] = hdr1
 			frag[2] = fuHdr
@@ -101,25 +109,27 @@ func (p *h265Payloader) Payload(mtu uint16, payload []byte) [][]byte {
 
 type rtcWriter struct {
 	*webrtc.TrackLocalStaticRTP
-	sent       *atomic.Uint64
-	mu         sync.Mutex
-	clock      mediaClock
-	packets    rtp.Packetizer
-	isHEVC     bool
-	preferHEVC bool
-	activeHEVC atomic.Bool
-	ctx        context.Context
-	video      *rtcVideoQueue
+	sent          *atomic.Uint64
+	mu            sync.Mutex
+	clock         mediaClock
+	packets       rtp.Packetizer
+	codec         string
+	codecMismatch atomic.Bool
+	ctx           context.Context
+	video         *rtcVideoQueue
 }
 
-func newRTCWriter(ctx context.Context, audio bool, useHEVC bool) (*rtcWriter, error) {
+func newRTCWriter(ctx context.Context, audio bool, codec string) (*rtcWriter, error) {
 	id, mime, rate := "video", webrtc.MimeTypeH264, uint32(90000)
 	var payloader rtp.Payloader = &codecs.H264Payloader{}
 	if audio {
 		id, mime, rate = "audio", webrtc.MimeTypeOpus, 48000
 		payloader = &codecs.OpusPayloader{}
-		useHEVC = false
-	} else if useHEVC {
+		codec = ""
+	} else if codec == codecAV1 {
+		mime = webrtc.MimeTypeAV1
+		payloader = &stream.AV1Payloader{}
+	} else if codec == codecHEVC {
 		mime = webrtc.MimeTypeH265
 		payloader = &h265Payloader{}
 	}
@@ -131,27 +141,30 @@ func newRTCWriter(ctx context.Context, audio bool, useHEVC bool) (*rtcWriter, er
 		TrackLocalStaticRTP: track,
 		clock:               mediaClock{rate: rate},
 		packets:             rtp.NewPacketizer(1024, 0, 0, payloader, rtp.NewRandomSequencer(), rate),
-		isHEVC:              useHEVC,
-		preferHEVC:          useHEVC,
+		codec:               codec,
 		ctx:                 ctx,
 	}
-	w.activeHEVC.Store(useHEVC)
+
 	if !audio && ctx != nil {
-		w.video = &rtcVideoQueue{wake: make(chan struct{}, 1)}
+		w.video = &rtcVideoQueue{av1: codec == codecAV1, wake: make(chan struct{}, 1)}
 	}
 	return w, nil
 }
 
 func (w *rtcWriter) PreferHEVC() bool {
-	return w.preferHEVC
+	return w.codec == codecHEVC
 }
 
 func (w *rtcWriter) IsLockedHEVC() bool {
-	return w.isHEVC
+	return w.codec == codecHEVC
 }
 
 func (w *rtcWriter) SetActiveCodec(hevc bool) {
-	w.activeHEVC.Store(hevc)
+	w.SetActiveCodecName(annexBCodec(hevc))
+}
+
+func (w *rtcWriter) SetActiveCodecName(codec string) {
+	w.codecMismatch.Store(codec != w.codec)
 }
 
 func (w *rtcWriter) WriteSample(s media.Sample) error { return w.writeTracked(s, nil) }
@@ -160,11 +173,14 @@ func (w *rtcWriter) writeTracked(s media.Sample, first *atomic.Bool) error {
 	if len(s.Data) == 0 {
 		return nil
 	}
+	if w.codecMismatch.Load() {
+		return errors.New("capture codec differs from negotiated RTP codec")
+	}
 	if w.video != nil {
 		if err := w.ctx.Err(); err != nil {
 			return err
 		}
-		w.video.enqueueTracked(s.Data, w.isHEVC, first)
+		w.video.enqueueTracked(s.Data, w.codec == codecHEVC, first)
 		return nil
 	}
 	w.mu.Lock()

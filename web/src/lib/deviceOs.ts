@@ -6,6 +6,16 @@ export interface DesktopInfo {
   arch: string;
 }
 
+// Match the Go host's GOARCH names even when hosting is disabled.
+export function desktopArch(arch = "") {
+  const value = arch.toLowerCase();
+  return value === "x86_64" ? "amd64" : value === "aarch64" ? "arm64" : value === "x86" ? "386" : value;
+}
+
+export function desktopPlatform(info: DesktopInfo) {
+  return [info.os, desktopArch(info.arch)].filter(Boolean).join(" ");
+}
+
 const names = new Map([
   ["darwin", "macOS"], ["macos", "macOS"], ["mac os x", "macOS"], ["mac", "macOS"],
   ["win32", "Windows"], ["windows", "Windows"], ["linux", "Linux"],

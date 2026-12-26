@@ -2,7 +2,7 @@ package com.xdesk.mobile.ui
 
 import com.xdesk.mobile.ui.components.ZincIconButton
 import com.xdesk.mobile.ui.components.ZincDropdownMenu
-import android.app.Activity
+import androidx.activity.compose.LocalActivity
 import android.os.Build
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -12,7 +12,6 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.R
@@ -23,7 +22,7 @@ import com.xdesk.mobile.ui.theme.XDeskColors
 
 @Composable
 fun LanguageMenu(modifier: Modifier = Modifier) {
-    val activity = LocalContext.current as Activity
+    val activity = LocalActivity.current ?: return
     val app = activity.application as XDeskApplication
     var expanded by remember { mutableStateOf(false) }
     Box(modifier) {

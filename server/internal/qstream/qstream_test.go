@@ -140,7 +140,10 @@ func TestQUICHostViewerRoundTrip(t *testing.T) {
 		[]string{"127.0.0.1:1", addr},
 		certHash,
 		"secret-token",
-		func(frame []byte, codec string) {
+		func(frame []byte, codec string, hdr10 bool) {
+			if hdr10 {
+				codec += "-HDR10"
+			}
 			videoCh <- append([]byte(codec+":"), frame...)
 		},
 		func(_ uint16, b []byte) { audioCh <- b },
@@ -179,6 +182,27 @@ func TestQUICHostViewerRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected idr2: %x", got)
 	}
 
+	for _, tc := range []struct {
+		flags byte
+		label string
+	}{
+		{CodecH265 | CodecFlagHDR10, "H.265-HDR10:"},
+		{CodecAV1, "AV1:"},
+		{CodecAV1 | CodecFlagHDR10, "AV1:"},
+		{CodecH265, "H.265:"},
+	} {
+		if err := hc.WriteVideoFrameCodec(idr2, tc.flags, true); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case got := <-videoCh:
+			if !bytes.Equal(got, append([]byte(tc.label), idr2...)) {
+				t.Fatalf("flags %x: %x", tc.flags, got)
+			}
+		case <-ctx.Done():
+			t.Fatalf("lost frame with flags %x", tc.flags)
+		}
+	}
 	if err := hc.WriteAudio([]byte{1, 2, 3}); err != nil {
 		t.Fatal(err)
 	}

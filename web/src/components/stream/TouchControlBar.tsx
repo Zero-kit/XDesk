@@ -24,6 +24,7 @@ interface TouchControlBarProps {
   zoomScale: number;
   onResetZoom: () => void;
   onTypeClipboard: () => void;
+  onPasteText: (text: string, modifier: number) => Promise<boolean>;
   sendCtrl: (jsonText: string) => boolean;
   onClose: () => void;
 }
@@ -43,6 +44,7 @@ export function TouchControlBar({
   zoomScale,
   onResetZoom,
   onTypeClipboard,
+  onPasteText,
   sendCtrl,
   onClose,
 }: TouchControlBarProps) {
@@ -50,6 +52,7 @@ export function TouchControlBar({
   const [textOpen, setTextOpen] = useState(false);
   const [textValue, setTextValue] = useState("");
   const [typeDirect, setTypeDirect] = useState(false);
+  const [pasting, setPasting] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const latchedRef = useRef<number[]>([]);
   latchedRef.current = latched;
@@ -62,13 +65,21 @@ export function TouchControlBar({
     { label: remoteIsMac ? "⌘" : "Win", vk: 0x5b },
   ] as const;
 
+  const releaseModifiers = () => {
+    for (const vk of latchedRef.current) sendCtrl(JSON.stringify({ type: "key", vk, down: false }));
+    if (latchedRef.current.length) {
+      latchedRef.current = [];
+      setLatched([]);
+    }
+  };
   useEffect(() => {
+    if (!visible) return;
+    window.addEventListener("blur", releaseModifiers);
     return () => {
-      for (const vk of latchedRef.current) {
-        sendCtrl(JSON.stringify({ type: "key", vk, down: false }));
-      }
+      window.removeEventListener("blur", releaseModifiers);
+      releaseModifiers();
     };
-  }, []);
+  }, [visible]);
 
   if (!visible) return null;
 
@@ -86,30 +97,20 @@ export function TouchControlBar({
   const tapKey = (vk: number) => {
     sendCtrl(JSON.stringify({ type: "key", vk, down: true }));
     sendCtrl(JSON.stringify({ type: "key", vk, down: false }));
-    if (latched.length > 0) {
-      for (const modVk of latched) {
-        sendCtrl(JSON.stringify({ type: "key", vk: modVk, down: false }));
-      }
-      setLatched([]);
-    }
+    releaseModifiers();
   };
 
-  const sendSoftKeyboardText = () => {
+  const sendSoftKeyboardText = async () => {
     const text = textValue;
-    if (!text) return;
+    if (!text || pasting) return;
     if (typeDirect) {
-      sendCtrl(JSON.stringify({ type: "input.type", text }));
-    } else {
-      const modVk = remoteIsMac ? 0x5b : 0x11;
-      sendCtrl(JSON.stringify({ type: "clipboard.text", text }));
-      window.setTimeout(() => {
-        sendCtrl(JSON.stringify({ type: "key", vk: modVk, down: true }));
-        sendCtrl(JSON.stringify({ type: "key", vk: 0x56, down: true }));
-        sendCtrl(JSON.stringify({ type: "key", vk: 0x56, down: false }));
-        sendCtrl(JSON.stringify({ type: "key", vk: modVk, down: false }));
-      }, 45);
+      if (sendCtrl(JSON.stringify({ type: "input.type", text }))) setTextValue("");
+      return;
     }
-    setTextValue("");
+    releaseModifiers();
+    setPasting(true);
+    if (await onPasteText(text, remoteIsMac ? 0x5b : 0x11)) setTextValue("");
+    setPasting(false);
   };
 
   const stopEvents = {
@@ -135,6 +136,7 @@ export function TouchControlBar({
                 ? tr("typingHint")
                 : tr("pasteHint")
             }
+            disabled={pasting}
             onClick={() => setTypeDirect((v) => !v)}
             className={`h-8 px-2 rounded text-[11px] font-medium border shrink-0 transition-colors ${
               typeDirect
@@ -148,14 +150,16 @@ export function TouchControlBar({
             ref={inputRef}
             type="text"
             value={textValue}
+            readOnly={pasting}
             onChange={(e) => setTextValue(e.target.value)}
             onKeyDown={(e) => {
               e.stopPropagation();
               if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
               if (e.key === "Enter") {
                 e.preventDefault();
+                if (e.repeat || pasting) return;
                 if (textValue) {
-                  sendSoftKeyboardText();
+                  void sendSoftKeyboardText();
                 } else {
                   tapKey(0x0d);
                 }
@@ -169,7 +173,7 @@ export function TouchControlBar({
             }
             className="h-8 flex-1 min-w-0 text-[13px]"
           />
-          <Button variant="primary" size="xs" onClick={sendSoftKeyboardText} disabled={!textValue} className="h-8 px-2.5">
+          <Button variant="primary" size="xs" onClick={sendSoftKeyboardText} disabled={!textValue || pasting} aria-busy={pasting} className="h-8 px-2.5">
             <Send className="w-3.5 h-3.5" />
             <span>{tr("send")}</span>
           </Button>

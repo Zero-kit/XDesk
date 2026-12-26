@@ -11,7 +11,7 @@ try {
   await page.route("**/*", route => {
     const { origin, pathname } = new URL(route.request().url());
     if (origin !== "http://localhost") return route.abort();
-    if (pathname.startsWith("/api/")) return route.fulfill({ json: { initialized: true } });
+    if (pathname.startsWith("/api/")) return route.fulfill({ json: { status: "ok", initialized: true, registration_open: true, version: "fixture" } });
     return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
   });
   await page.goto("http://localhost/");
@@ -20,20 +20,19 @@ try {
   await language.evaluate(el => {
     el.addEventListener("pointerover", () => {
       const start = performance.now();
-      const bubble = document.querySelector('[role="tooltip"]');
       const observer = new MutationObserver(() => {
-        if (bubble.hidden) return;
+        if (!document.querySelector('[role="tooltip"]')) return;
         el.dataset.firstDelay = String(performance.now() - start);
         observer.disconnect();
       });
-      observer.observe(bubble, { attributes: true, attributeFilter: ["hidden"] });
+      observer.observe(document.body, { childList: true, subtree: true });
     }, { once: true });
   });
   await language.hover();
   await tip.waitFor();
   assert.ok(Number(await language.getAttribute("data-first-delay")) >= 240);
   assert.equal(await tip.innerText(), await language.getAttribute("data-tip"));
-  assert.ok(await tip.evaluate(el => el.parentElement === document.body && getComputedStyle(el).pointerEvents === "none"));
+  assert.ok(await tip.evaluate(el => el.parentElement.parentElement === document.body && getComputedStyle(el).pointerEvents === "none"));
 
   await page.evaluate(() => {
     const stage = document.createElement("div");
@@ -55,6 +54,7 @@ try {
   const top = await tip.boundingBox();
   assert.ok(top.x >= 8 && top.y >= (await first.boundingBox()).height);
   await last.hover();
+  await tip.waitFor({ state: "hidden" });
   assert.equal(await tip.count(), 0);
   assert.equal(await first.getAttribute("aria-describedby"), "existing");
   await last.evaluate(el => { el.textContent = el.dataset.tip = "x".repeat(140); });
@@ -87,28 +87,32 @@ try {
   await first.hover();
   await tip.waitFor();
   await page.keyboard.press("Escape");
+  await tip.waitFor({ state: "hidden" });
   assert.equal(await tip.count(), 0);
   await first.tap();
   await page.waitForTimeout(300);
+  await tip.waitFor({ state: "hidden" });
   assert.equal(await tip.count(), 0);
   await page.keyboard.press("Tab");
   await tip.waitFor();
   await last.dispatchEvent("scroll", { bubbles: false });
+  await tip.waitFor({ state: "hidden" });
   assert.equal(await tip.count(), 0);
   await page.mouse.move(180, 270);
   await first.hover();
   await tip.waitFor();
   await page.mouse.down();
+  await tip.waitFor({ state: "hidden" });
   assert.equal(await tip.count(), 0);
   await page.mouse.up();
   await page.evaluate(() => document.querySelector("#stage").requestFullscreen());
-  await page.locator("#stage [role=tooltip]").waitFor({ state: "attached" });
   await last.hover();
+  await page.locator("#stage [role=tooltip]").waitFor();
   await tip.waitFor();
   await last.evaluate(el => el.remove());
   await tip.waitFor({ state: "hidden" });
   await page.evaluate(() => document.exitFullscreen());
-  await page.locator("body > [role=tooltip]").waitFor({ state: "attached" });
+  await page.waitForFunction(() => !document.fullscreenElement);
   await first.evaluate(el => {
     el.style.top = "50%";
     el.dataset.tip = "Show controls · Drag to reposition";

@@ -2,6 +2,7 @@ package hostagent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os/exec"
@@ -60,23 +61,80 @@ func (m *localMute) cancelRetry() {
 	}
 }
 
-func (a *Agent) muteFor(slot *peerSlot) {
-	if !a.cfg.PrivacyScreen {
-		return
+type privacyState struct {
+	Type     string `json:"type"`
+	ID       string `json:"id,omitempty"`
+	Enabled  bool   `json:"enabled"`
+	Complete bool   `json:"complete"`
+}
+
+// A partial change still needs a visible off switch. Never infer success
+// from the requested setting, including when a restore is being retried.
+func (a *Agent) privacyStateLocked() privacyState {
+	display, covered := privacyDisplayState()
+	enabled := display || a.mute.active
+	complete := !enabled
+	if a.privacyActive.Load() {
+		complete = covered && a.mute.active
 	}
+	return privacyState{Type: "privacy.state", Enabled: enabled, Complete: complete}
+}
+
+// Platform retries finish outside the original request. Release privacyMu
+// first to preserve the outputMu -> privacyMu lock order.
+func reportPrivacyChange() {
+	if a := privacyOwner.Load(); a != nil {
+		a.outputMu.Lock()
+		a.publishPrivacyLocked(nil, "")
+		a.outputMu.Unlock()
+	}
+}
+
+func (a *Agent) sendCurrentPrivacy(ps *peerSession) {
+	a.outputMu.Lock()
+	defer a.outputMu.Unlock()
+	payload, _ := json.Marshal(a.privacyStateLocked())
+	a.sendCtrlJSON(ps, payload)
+}
+
+// Called under outputMu so a later restore cannot overtake a toggle.
+// Only the requester receives its correlation ID.
+func (a *Agent) publishPrivacyLocked(requester *peerSession, id string) {
+	state := a.privacyStateLocked()
+	snapshot, _ := json.Marshal(state)
+	for _, ps := range a.displayPeers() {
+		if ps == requester {
+			state.ID = id
+			payload, _ := json.Marshal(state)
+			a.sendCtrlJSON(ps, payload)
+		} else {
+			a.sendCtrlJSON(ps, snapshot)
+		}
+	}
+}
+
+func (a *Agent) muteFor(slot *peerSlot) {
 	a.outputMu.Lock()
 	defer a.outputMu.Unlock()
 	a.peersMu.Lock()
 	active := a.peers[slot.id] == slot && slot.ctx.Err() == nil
+	ps := slot.peer
 	a.peersMu.Unlock()
-	if active {
-		a.enablePrivacyLocked()
+	if active && ps != nil {
+		if a.cfg.PrivacyScreen {
+			a.enablePrivacyLocked()
+			a.publishPrivacyLocked(nil, "")
+		} else if ps.pc == nil {
+			// WebRTC gets its initial state when ctrl-reliable opens.
+			payload, _ := json.Marshal(a.privacyStateLocked())
+			a.sendCtrlJSON(ps, payload)
+		}
 	}
 }
 
 func (a *Agent) enablePrivacyLocked() {
 	a.previewMu.Lock()
-	a.privacyActive.Store(true)
+	a.setPrivacyActive(true)
 	if a.previewCancel != nil {
 		a.previewCancel()
 	}
@@ -85,7 +143,7 @@ func (a *Agent) enablePrivacyLocked() {
 	a.mute.begin(muteOutput)
 }
 
-func (a *Agent) setPeerPrivacy(ps *peerSession, on bool) {
+func (a *Agent) setPeerPrivacy(ps *peerSession, on bool, id string) {
 	a.outputMu.Lock()
 	defer a.outputMu.Unlock()
 	a.peersMu.Lock()
@@ -105,17 +163,19 @@ func (a *Agent) setPeerPrivacy(ps *peerSession, on bool) {
 	} else {
 		a.restoreOutputLocked()
 	}
+	a.publishPrivacyLocked(ps, id)
 }
 
 func (a *Agent) restoreOutput() {
 	a.outputMu.Lock()
 	defer a.outputMu.Unlock()
 	a.restoreOutputLocked()
+	a.publishPrivacyLocked(nil, "")
 }
 
 func (a *Agent) restoreOutputLocked() {
 	SetPrivacyBlackout(false)
-	a.privacyActive.Store(false)
+	a.setPrivacyActive(false)
 	if !a.mute.end() && a.mute.retry == nil {
 		a.scheduleMuteRestoreLocked(time.Second)
 	}
@@ -130,7 +190,9 @@ func (a *Agent) scheduleMuteRestoreLocked(delay time.Duration) {
 			return
 		}
 		a.mute.retry = nil
-		if !a.mute.end() && delay < 4*time.Second {
+		if a.mute.end() {
+			a.publishPrivacyLocked(nil, "")
+		} else if delay < 4*time.Second {
 			a.scheduleMuteRestoreLocked(delay * 2)
 		}
 	})

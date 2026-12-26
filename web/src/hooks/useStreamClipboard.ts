@@ -2,7 +2,6 @@ import { useRef, useState } from "react";
 import { tr } from "../i18n/index.ts";
 import type { ControllerPreferences } from "../lib/prefs";
 import type { ClipImageAssembly } from "../lib/streamControl";
-import { sendClipboardImagePayload } from "../lib/streamImages";
 
 export function useStreamClipboard(
   clipMode: ControllerPreferences["desktopClipboardMode" | "webClipboardMode"],
@@ -29,8 +28,6 @@ export function useStreamClipboard(
     }
   };
 
-  const sendClipboardImageFile = (file: Blob) => sendClipboardImagePayload(file, sendCtrl, showToast);
-
   const sendLocalText = async (type: "clipboard.text" | "input.type") => {
     if (type === "clipboard.text" && clipMode === "off") return;
     try {
@@ -45,7 +42,7 @@ export function useStreamClipboard(
 
   return {
     autoClip, pendingClip, clipImgAsmRef, lastSyncedClipRef, canReceive, setCanReceive,
-    receiveClipboard, sendClipboardImageFile,
+    receiveClipboard,
     syncClipboardNow: () => sendLocalText("clipboard.text"),
     typeClipboardNow: () => sendLocalText("input.type"),
   };

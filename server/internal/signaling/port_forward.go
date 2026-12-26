@@ -28,7 +28,7 @@ func isForwardSignal(msg Message) bool {
 
 func (h *Hub) relayForward(sender *peer, msg Message) {
 	id, ok := strings.CutPrefix(msg.SessionID, "hl_pf_")
-	if !ok || len(id) != 64 || msg.Purpose != portforward.Purpose || msg.ProtocolVersion != portforward.ProtocolVersion {
+	if !ok || len(id) != 64 || msg.Purpose != portforward.Purpose {
 		h.sendError(sender, msg.SessionID, "invalid_forward_session")
 		return
 	}
@@ -172,7 +172,7 @@ func (h *Hub) revokeDeviceForwards(user, device string) {
 }
 
 func forwardMessage(kind, session string) Message {
-	return Message{Type: kind, Purpose: portforward.Purpose, ProtocolVersion: portforward.ProtocolVersion, SessionID: session}
+	return Message{Type: kind, Purpose: portforward.Purpose, SessionID: session}
 }
 
 func (h *Hub) sendForward(target *peer, from string, msg Message) {

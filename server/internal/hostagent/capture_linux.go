@@ -4,15 +4,13 @@ package hostagent
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"io"
 	"log"
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
-	"time"
 
 	"xdesk/server/internal/product"
 )
@@ -23,12 +21,9 @@ var (
 )
 
 type linuxCaptureCandidate struct {
+	av1  bool
 	name string
 	args []string
-}
-
-func isLinuxWayland() bool {
-	return os.Getenv("WAYLAND_DISPLAY") != "" || os.Getenv("XDG_SESSION_TYPE") == "wayland"
 }
 
 func hasVAAPIDevice() string {
@@ -40,8 +35,10 @@ func hasVAAPIDevice() string {
 	return ""
 }
 
-func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444 bool) []linuxCaptureCandidate {
+func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444, av1 bool) []linuxCaptureCandidate {
 	fpsStr := strconv.Itoa(fps)
+	// At one background frame per second, avoid making every frame an IDR.
+	gopStr := strconv.Itoa(max(15, fps))
 	brStr := strconv.Itoa(bitrateKbps) + "k"
 	bufStr := strconv.Itoa(bitrateKbps*2) + "k"
 	mouseFlag := "0"
@@ -61,15 +58,28 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444 bool) []lin
 			"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
 			"-f", "x11grab", "-draw_mouse", mouseFlag, "-framerate", fpsStr, "-i", disp,
 		}
+		if av1 {
+			args := append(baseIn[:len(baseIn):len(baseIn)], "-vf", idleFilter(fps)+",format=nv12",
+				"-c:v", "av1_nvenc", "-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-delay", "0",
+				"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr, "-g", gopStr, "-bf", "0", "-force_key_frames", idleKeyframes)
+			cands = append(cands, linuxCaptureCandidate{name: "x11grab+av1_nvenc", av1: true, args: args})
+			if vaapiDev != "" {
+				args = []string{"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin", "-vaapi_device", vaapiDev,
+					"-f", "x11grab", "-draw_mouse", mouseFlag, "-framerate", fpsStr, "-i", disp,
+					"-vf", idleFilter(fps) + ",format=nv12,hwupload", "-c:v", "av1_vaapi", "-async_depth", "1",
+					"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr, "-g", gopStr, "-bf", "0", "-force_key_frames", idleKeyframes}
+				cands = append(cands, linuxCaptureCandidate{name: "x11grab+av1_vaapi", av1: true, args: args})
+			}
+		}
 		if chroma444 {
 			cands = append(cands, linuxCaptureCandidate{
 				name: "x11grab+h264_nvenc_444",
 				args: append(append([]string{}, baseIn...),
 					"-c:v", "h264_nvenc", "-profile:v", "high444p", "-preset", "p1", "-tune", "ull",
 					"-rc", "vbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-					"-g", fpsStr, "-bf", "0", "-zerolatency", "1", "-aud", "1",
-					"-vf", idleFilter(fps), "-vsync", "vfr", "-force_key_frames", idleKeyframes,
-					"-pix_fmt", "yuv444p", "-f", "h264", "pipe:1",
+					"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-aud", "1",
+					"-vf", idleFilter(fps), "-force_key_frames", idleKeyframes,
+					"-pix_fmt", "yuv444p",
 				),
 			})
 			cands = append(cands, linuxCaptureCandidate{
@@ -77,9 +87,9 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444 bool) []lin
 				args: append(append([]string{}, baseIn...),
 					"-c:v", "libx264", "-profile:v", "high444", "-preset", "ultrafast", "-tune", "zerolatency",
 					"-x264-params", "repeat-headers=1",
-					"-bf", "0", "-g", fpsStr, "-b:v", brStr,
-					"-vf", idleFilter(fps), "-vsync", "vfr", "-force_key_frames", idleKeyframes,
-					"-pix_fmt", "yuv444p", "-f", "h264", "pipe:1",
+					"-bf", "0", "-g", gopStr, "-b:v", brStr,
+					"-vf", idleFilter(fps), "-force_key_frames", idleKeyframes,
+					"-pix_fmt", "yuv444p",
 				),
 			})
 		}
@@ -89,9 +99,9 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444 bool) []lin
 			args: append(append([]string{}, baseIn...),
 				"-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull",
 				"-rc", "vbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-				"-g", fpsStr, "-bf", "0", "-zerolatency", "1", "-aud", "1",
-				"-vf", idleFilter(fps), "-vsync", "vfr", "-force_key_frames", idleKeyframes,
-				"-pix_fmt", "yuv420p", "-f", "h264", "pipe:1",
+				"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-aud", "1",
+				"-vf", idleFilter(fps), "-force_key_frames", idleKeyframes,
+				"-pix_fmt", "yuv420p",
 			),
 		})
 		// 2. Intel/AMD VAAPI
@@ -105,9 +115,8 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444 bool) []lin
 					"-vf", idleFilter(fps) + ",format=nv12,hwupload",
 					"-c:v", "h264_vaapi", "-rc_mode", "VBR",
 					"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-					"-g", fpsStr, "-bf", "0",
-					"-vsync", "vfr", "-force_key_frames", idleKeyframes,
-					"-f", "h264", "pipe:1",
+					"-g", gopStr, "-bf", "0",
+					"-force_key_frames", idleKeyframes,
 				},
 			})
 		}
@@ -117,9 +126,9 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444 bool) []lin
 			args: append(append([]string{}, baseIn...),
 				"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
 				"-x264-params", "repeat-headers=1",
-				"-bf", "0", "-g", fpsStr, "-b:v", brStr,
-				"-vf", idleFilter(fps), "-vsync", "vfr", "-force_key_frames", idleKeyframes,
-				"-pix_fmt", "yuv420p", "-f", "h264", "pipe:1",
+				"-bf", "0", "-g", gopStr, "-b:v", brStr,
+				"-vf", idleFilter(fps), "-force_key_frames", idleKeyframes,
+				"-pix_fmt", "yuv420p",
 			),
 		})
 	}
@@ -135,8 +144,7 @@ func buildLinuxCandidates(fps, bitrateKbps int, drawMouse, chroma444 bool) []lin
 				"-vf", "hwmap=derive_device=vaapi,scale_vaapi=format=nv12",
 				"-c:v", "h264_vaapi", "-rc_mode", "VBR",
 				"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-				"-g", fpsStr, "-bf", "0",
-				"-f", "h264", "pipe:1",
+				"-g", gopStr, "-bf", "0",
 			},
 		})
 	}
@@ -151,6 +159,16 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	if bitrateKbps <= 0 {
 		bitrateKbps = product.CaptureBitrateKbps
 	}
+	ctrl := controls(ctx)
+	rtc, locked := track.(*rtcWriter)
+	// Native Wayland capture currently emits only AVC. Do not replace it
+	// with an XWayland-only capture to satisfy an AV1 preference.
+	if locked && (ctrl.av1 && isLinuxWayland() || rtc.IsLockedHEVC()) {
+		return
+	}
+	if cw, ok := track.(CodecAwareSampleWriter); ok && (!ctrl.av1 || isLinuxWayland()) {
+		cw.SetActiveCodec(false)
+	}
 	if tryWaylandNativeCapture(ctx, track, fps, bitrateKbps) {
 		return
 	}
@@ -160,14 +178,13 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		return
 	}
 
-	ctrl := controls(ctx)
-	cands := buildLinuxCandidates(fps, bitrateKbps, ctrl.remoteCursor, ctrl.chroma444)
+	cands := buildLinuxCandidates(fps, bitrateKbps, ctrl.remoteCursor, ctrl.chroma444, ctrl.av1 && !isLinuxWayland())
 	linuxEncMu.Lock()
 	last := linuxLastEnc
 	linuxEncMu.Unlock()
 	if last != "" {
 		for i, c := range cands {
-			if c.name == last && i > 0 {
+			if c.name == last && i > 0 && cands[0].av1 == c.av1 && strings.HasSuffix(cands[0].name, "_444") == strings.HasSuffix(c.name, "_444") {
 				cands[0], cands[i] = cands[i], cands[0]
 				break
 			}
@@ -175,6 +192,9 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	}
 
 	for _, cand := range cands {
+		if locked && ctrl.av1 && !cand.av1 {
+			return
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -189,52 +209,26 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 }
 
 func runLinuxFFmpegCandidate(ctx context.Context, ffmpegPath string, cand linuxCaptureCandidate, track SampleWriter, fps, bitrateKbps int) error {
-	cmd := exec.CommandContext(ctx, ffmpegPath, cand.args...)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
+	codec := codecH264
+	if cand.av1 {
+		codec = codecAV1
 	}
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
-	if err := cmd.Start(); err != nil {
-		return err
+	if cw, ok := track.(interface{ SetActiveCodecName(string) }); ok {
+		cw.SetActiveCodecName(codec)
 	}
-	log.Printf("[capture] started linux %s at %d fps, %d kbps", cand.name, fps, bitrateKbps)
-
-	obs := observeCLICapture(ctx, track, "FFmpeg ("+cand.name+")", fps, bitrateKbps, 0, codecH264)
-	frameDuration := time.Second / time.Duration(fps)
-	reader := bufio.NewReaderSize(stdout, 256*1024)
-	pending := make([]byte, 0, 256*1024)
-	chunk := make([]byte, 64*1024)
-	gotData := false
-
-	for {
-		n, readErr := reader.Read(chunk)
-		if n > 0 {
-			if !gotData {
-				gotData = true
-				linuxEncMu.Lock()
-				linuxLastEnc = cand.name
-				linuxEncMu.Unlock()
-			}
-			pending = append(pending, chunk[:n]...)
-			pending = flushCompleteNALUs(pending, obs, frameDuration)
-		}
-		if readErr != nil {
-			if readErr != io.EOF && ctx.Err() == nil {
-				_ = cmd.Wait()
-				return readErr
-			}
-			break
-		}
+	obs := observeCLICapture(ctx, track, "FFmpeg ("+cand.name+")", fps, bitrateKbps, 0, codec)
+	writer := &confirmedWriter{SampleWriter: obs, confirm: func([]byte) {
+		linuxEncMu.Lock()
+		linuxLastEnc = cand.name
+		linuxEncMu.Unlock()
+		log.Printf("[capture] started linux %s at %d fps, %d kbps", cand.name, fps, bitrateKbps)
+	}}
+	if cand.av1 {
+		var ivf av1IVFReader
+		options := append(cand.args[:len(cand.args):len(cand.args)], "-fps_mode", "vfr", "-flush_packets", "1", "-f", "ivf", "pipe:1")
+		return streamVideoProcess(ctx, ffmpegPath, options, func(r *bufio.Reader) ([]byte, error) { return ivf.read(r) }, writer, fps)
 	}
-	if err := cmd.Wait(); err != nil && ctx.Err() == nil {
-		return err
-	}
-	if !gotData {
-		return io.ErrUnexpectedEOF
-	}
-	return nil
+	return streamFFmpegH264(ctx, ffmpegPath, cand.args, writer, fps)
 }
 
 func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, _ SampleWriter, _ uint32, fps int, bitrateKbps int) {

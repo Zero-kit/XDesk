@@ -8,7 +8,6 @@ import (
 )
 
 const Purpose = "port_forward"
-const ProtocolVersion = 1
 
 type openRequest struct {
 	Rule string `json:"rule_id"`
@@ -22,13 +21,13 @@ func (r openRequest) valid() bool {
 }
 
 type result struct {
-	Version int        `json:"protocol_version,omitempty"`
-	Error   string     `json:"error,omitempty"`
-	IP      netip.Addr `json:"resolved_ip,omitempty"`
+	OK    bool       `json:"ok"`
+	Error string     `json:"error,omitempty"`
+	IP    netip.Addr `json:"resolved_ip,omitempty"`
 }
 
-func encodeResult(version int, err error) []byte {
-	out := result{Version: version}
+func encodeResult(err error) []byte {
+	out := result{OK: err == nil}
 	if err != nil {
 		out.Error = errorCode(err)
 		var target *TargetError
@@ -51,9 +50,9 @@ func errorCode(err error) string {
 	return ErrConnect.Error()
 }
 
-func decodeResult(data []byte, version int) error {
+func decodeResult(data []byte) error {
 	var out result
-	if json.Unmarshal(data, &out) != nil || out.Version != version {
+	if json.Unmarshal(data, &out) != nil || out.OK != (out.Error == "") {
 		return ErrProtocol
 	}
 	if out.Error == "" {

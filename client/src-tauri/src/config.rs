@@ -12,45 +12,29 @@ pub fn baked_server_url() -> String {
         .to_string()
 }
 
-fn default_allow_terminal() -> bool {
-    product::ALLOW_TERMINAL
-}
-
-fn default_show_host_sessions() -> bool { true }
-
-fn default_virtual_hz() -> u32 { product::VIRTUAL_DISPLAY_HZ }
-
-fn default_virtual_res() -> String {
-    product::VIRTUAL_DISPLAY_RES.to_string()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct HostConfig {
     pub allow_remote_control: bool,
-    #[serde(default = "default_show_host_sessions")]
     pub show_host_sessions: bool,
     pub auto_start: bool,
-    #[serde(default = "default_allow_terminal")]
     pub allow_terminal: bool,
-    #[serde(default)]
     pub port_forward: crate::port_forward::ForwardSettings,
-    #[serde(default)]
     pub port_forward_revision: u64,
-    #[serde(default)]
     pub launchers: Vec<serde_json::Value>,
-    #[serde(default)]
     pub disable_files: bool,
     pub lock_on_disconnect: bool,
+    #[serde(default)]
+    pub mac_gamepad_mapping: bool,
     pub virtual_display: bool,
-    #[serde(default = "default_virtual_res")]
     pub virtual_display_res: String,
-    #[serde(default = "default_virtual_hz")]
     pub virtual_display_hz: u32,
     pub privacy_screen: bool,
     pub encoder: String,
     pub input_injection: String,
-    #[serde(default)]
     pub custom_server_url: Option<String>,
+    #[serde(default)]
+    pub insecure_tls_url: Option<String>,
 }
 
 impl Default for HostConfig {
@@ -59,21 +43,34 @@ impl Default for HostConfig {
             allow_remote_control: product::ALLOW_REMOTE_CONTROL,
             show_host_sessions: true,
             auto_start: product::AUTO_START,
-            allow_terminal: default_allow_terminal(),
+            allow_terminal: product::ALLOW_TERMINAL,
             port_forward: Default::default(),
             port_forward_revision: 0,
             launchers: Vec::new(),
             disable_files: product::DISABLE_FILES,
             lock_on_disconnect: product::LOCK_ON_DISCONNECT,
+            mac_gamepad_mapping: product::MAC_GAMEPAD_MAPPING,
             virtual_display: product::VIRTUAL_DISPLAY,
-            virtual_display_res: default_virtual_res(),
-            virtual_display_hz: default_virtual_hz(),
+            virtual_display_res: product::VIRTUAL_DISPLAY_RES.to_string(),
+            virtual_display_hz: product::VIRTUAL_DISPLAY_HZ,
             privacy_screen: product::PRIVACY_SCREEN,
             encoder: product::ENCODER.to_string(),
             input_injection: product::INPUT_INJECTION.to_string(),
             custom_server_url: None,
+            insecure_tls_url: None,
         }
     }
+}
+
+pub fn effective_insecure_tls(cfg: &HostConfig, server_url: &str) -> bool {
+    let clean_server = server_url.trim().trim_end_matches('/');
+    if !clean_server.starts_with("https://") {
+        return false;
+    }
+    cfg.insecure_tls_url
+        .as_deref()
+        .map(|s| s.trim().trim_end_matches('/'))
+        .is_some_and(|allowed| allowed.eq_ignore_ascii_case(clean_server))
 }
 
 pub fn effective_server_url(cfg: &HostConfig) -> String {
@@ -95,7 +92,10 @@ pub fn config_path() -> PathBuf {
 }
 
 pub fn load_host_config() -> HostConfig {
-    let path = config_path();
+    load_host_config_at(&config_path())
+}
+
+fn load_host_config_at(path: &std::path::Path) -> HostConfig {
     match fs::read_to_string(path) {
         Ok(raw) => {
             if let Ok(cfg) = serde_json::from_str::<HostConfig>(&raw) {
@@ -106,7 +106,13 @@ pub fn load_host_config() -> HostConfig {
         Err(_) => {}
     }
     // A damaged or unreadable file may contain an explicit opt-out.
-    let mut config = HostConfig { allow_terminal: false, ..HostConfig::default() };
+    let mut config = HostConfig {
+        allow_remote_control: false,
+        allow_terminal: false,
+        disable_files: true,
+        auto_start: false,
+        ..HostConfig::default()
+    };
     config.port_forward.enabled = false;
     config
 }
@@ -122,14 +128,17 @@ pub fn edit_host_config(edit: impl FnOnce(&mut HostConfig)) -> Result<HostConfig
 
 fn save_host_config(cfg: &HostConfig) -> Result<(), String> {
     let path = config_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
     let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    write_atomic(&path, &json)
+}
+
+fn write_atomic(path: &std::path::Path, contents: &str) -> Result<(), String> {
     use std::io::Write;
     let parent = path.parent().ok_or("Missing configuration directory")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    file.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+    file.write_all(contents.as_bytes())
+        .map_err(|e| e.to_string())?;
     file.persist(path).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -140,29 +149,93 @@ pub fn is_silent_launch() -> bool {
         .any(|a| a == "--autostart" || a == "--silent" || a == "--minimized")
 }
 
-pub fn apply_auto_start(enabled: bool) {
-    #[cfg(target_os = "macos")]
-    {
-        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-            return;
-        };
-        const APP_IDENTIFIER: &str = "io.xdesk.client";
-        let plist_dir = home.join("Library").join("LaunchAgents");
-        let plist_path = plist_dir.join(format!("{APP_IDENTIFIER}.plist"));
-        if !enabled {
-            let _ = fs::remove_file(plist_path);
-            return;
+// Only startup operations share this lock. Other host settings can still
+// be read and edited while the OS registers the launch task.
+static STARTUP_STATUS: std::sync::Mutex<Option<Result<(), String>>> = std::sync::Mutex::new(None);
+
+pub fn sync_auto_start(retry: bool) -> Result<(), String> {
+    let mut status = STARTUP_STATUS.lock().map_err(|e| e.to_string())?;
+    if !retry {
+        if let Some(previous) = status.as_ref() {
+            return previous.clone();
         }
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let _ = fs::create_dir_all(&plist_dir);
-        let exe_str = exe.to_string_lossy();
-        let escaped = exe_str
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
-        let plist = format!(
+    }
+    let result = apply_auto_start(load_host_config().auto_start);
+    *status = Some(result.clone());
+    result
+}
+
+pub fn save_with_startup(
+    enabled: bool,
+    save: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut status = STARTUP_STATUS.lock().map_err(|e| e.to_string())?;
+    save_startup_change(
+        &mut status,
+        load_host_config().auto_start,
+        enabled,
+        apply_auto_start,
+        save,
+    )
+}
+
+fn save_startup_change(
+    status: &mut Option<Result<(), String>>,
+    previous: bool,
+    enabled: bool,
+    mut apply: impl FnMut(bool) -> Result<(), String>,
+    save: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if previous == enabled {
+        return save();
+    }
+    apply(enabled).map_err(|err| format!("auto_start: {err}"))?;
+    if let Err(err) = save() {
+        let rollback = apply(previous);
+        *status = Some(rollback.clone());
+        rollback.map_err(|e| format!("auto_start: {e}"))?;
+        return Err(err);
+    }
+    *status = Some(Ok(()));
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn install_startup_file(path: &std::path::Path, contents: Option<&str>) -> Result<(), String> {
+    if let Some(text) = contents {
+        if fs::read_to_string(path).as_deref().ok() == Some(text) {
+            return Ok(());
+        }
+        write_atomic(path, text)
+    } else {
+        match fs::remove_file(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result.map_err(|e| e.to_string()),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn apply_auto_start(enabled: bool) -> Result<(), String> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("Missing HOME")?;
+    const APP_IDENTIFIER: &str = "io.xdesk.client";
+    let plist_path = home
+        .join("Library")
+        .join("LaunchAgents")
+        .join(format!("{APP_IDENTIFIER}.plist"));
+    if !enabled {
+        return install_startup_file(&plist_path, None);
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe_str = exe.to_string_lossy();
+    let escaped = exe_str
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let plist = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
 <plist version=\"1.0\">\n\
@@ -179,86 +252,100 @@ pub fn apply_auto_start(enabled: bool) {
 </dict>\n\
 </plist>\n"
         );
-        let _ = fs::write(plist_path, plist);
-    }
+    install_startup_file(&plist_path, Some(&plist))
+}
 
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-        const TASK_NAME: &str = "XDesk";
-
-        // Remove legacy HKCU Run entry since requireAdministrator binaries are blocked there.
-        let _ = Command::new("reg")
-            .args(["delete", RUN_KEY, "/v", TASK_NAME, "/f"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-
-        if enabled {
-            if let Ok(exe) = std::env::current_exe() {
-                let tr = format!("\"{}\" --autostart", exe.to_string_lossy());
-                let _ = Command::new("schtasks")
-                    .args([
-                        "/Create",
-                        "/TN",
-                        TASK_NAME,
-                        "/SC",
-                        "ONLOGON",
-                        "/RL",
-                        "HIGHEST",
-                        "/TR",
-                        &tr,
-                        "/F",
-                    ])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .status();
+#[cfg(target_os = "windows")]
+fn apply_auto_start(enabled: bool) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    const TASK_NAME: &str = "XDesk";
+    let mut command = Command::new("schtasks");
+    command.creation_flags(CREATE_NO_WINDOW);
+    if enabled {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let tr = format!("\"{}\" --autostart", exe.display());
+        command.args([
+            "/Create", "/TN", TASK_NAME, "/SC", "ONLOGON", "/RL", "HIGHEST", "/TR", &tr, "/F",
+        ]);
+    } else {
+        // Avoid launching schtasks on every run for users who opted out.
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            let task = PathBuf::from(root)
+                .join("System32")
+                .join("Tasks")
+                .join(TASK_NAME);
+            if matches!(task.try_exists(), Ok(false)) {
+                return Ok(());
             }
-        } else {
-            let _ = Command::new("schtasks")
-                .args(["/Delete", "/TN", TASK_NAME, "/F"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
         }
+        command.args(["/Delete", "/TN", TASK_NAME, "/F"]);
     }
+    let result = command.output().map_err(|e| e.to_string())?;
+    if result.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "schtasks {}: {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr).trim()
+        ))
+    }
+}
 
-    #[cfg(target_os = "linux")]
-    {
-        let config_home = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-        let Some(base) = config_home else {
-            return;
-        };
-        let dir = base.join("autostart");
-        let path = dir.join("xdesk.desktop");
-        if !enabled {
-            let _ = fs::remove_file(path);
-            return;
-        }
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let _ = fs::create_dir_all(&dir);
-        let desktop = format!(
-            "[Desktop Entry]\n\
-Type=Application\n\
-Name=XDesk\n\
-Exec=\"{}\" --autostart\n\
-Terminal=false\n\
-X-GNOME-Autostart-enabled=true\n",
-            exe.to_string_lossy()
-        );
-        let _ = fs::write(path, desktop);
+#[cfg(target_os = "linux")]
+fn apply_auto_start(enabled: bool) -> Result<(), String> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|h| h.join(".config"))
+        })
+        .ok_or("Missing XDG_CONFIG_HOME and HOME")?;
+    let path = base.join("autostart").join("xdesk.desktop");
+    if !enabled {
+        return install_startup_file(&path, None);
     }
+    // current_exe points inside the transient mount for AppImage packages.
+    let exe = match std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        Some(path) => path,
+        None => std::env::current_exe().map_err(|e| e.to_string())?,
+    };
+    let exec = exe.to_str().ok_or("Invalid executable path")?;
+    if exec.contains(['\n', '\r']) {
+        return Err("Invalid executable path".into());
+    }
+    let escaped = exec
+        .replace('\\', r"\\\\")
+        .replace('"', "\\\\\"")
+        .replace('$', r"\\$")
+        .replace('`', r"\\`")
+        .replace('%', "%%");
+    let desktop = format!(
+        "[Desktop Entry]\nType=Application\nName=XDesk\nExec=\"{escaped}\" --autostart\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+    );
+    install_startup_file(&path, Some(&desktop))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn apply_auto_start(_enabled: bool) -> Result<(), String> {
+    Err("Unsupported operating system".into())
 }
 
 impl HostConfig {
     pub fn launcher_args(&self) -> String {
         let mut items = self.launchers.clone();
         for item in &mut items {
-            if let Some(obj) = item.as_object_mut() { obj.remove("icon"); }
+            if let Some(obj) = item.as_object_mut() {
+                obj.remove("icon");
+            }
         }
         serde_json::Value::Array(items).to_string()
     }
@@ -269,20 +356,79 @@ mod host_config_tests {
     use super::HostConfig;
 
     #[test]
-    fn legacy_refresh_rate() {
-        let mut saved = serde_json::to_value(HostConfig::default()).unwrap();
-        saved.as_object_mut().unwrap().remove("virtual_display_hz");
-        assert_eq!(serde_json::from_value::<HostConfig>(saved).unwrap().virtual_display_hz, crate::product::VIRTUAL_DISPLAY_HZ);
+    fn failed_startup_registration_never_commits_settings() {
+        let mut status = Some(Ok(()));
+        let result = super::save_startup_change(
+            &mut status,
+            false,
+            true,
+            |_| Err("denied".into()),
+            || panic!("must not commit"),
+        );
+        assert_eq!(result.unwrap_err(), "auto_start: denied");
+        assert_eq!(status, Some(Ok(())));
     }
 
     #[test]
-    fn terminal_defaults_on_and_respects_saved_choice() {
-        let defaults = HostConfig::default();
-        assert!(defaults.allow_terminal);
-        let mut saved = serde_json::to_value(defaults).unwrap();
-        saved.as_object_mut().unwrap().remove("allow_terminal");
-        assert!(serde_json::from_value::<HostConfig>(saved.clone()).unwrap().allow_terminal);
+    fn startup_registration_rolls_back_on_write_failure() {
+        let mut status = None;
+        let mut changes = vec![];
+        let result = super::save_startup_change(
+            &mut status,
+            true,
+            false,
+            |next| {
+                changes.push(next);
+                Ok(())
+            },
+            || Err("disk full".into()),
+        );
+        assert_eq!(result.unwrap_err(), "disk full");
+        assert_eq!(changes, vec![false, true]);
+        assert_eq!(status, Some(Ok(())));
+        super::save_startup_change(
+            &mut status,
+            true,
+            true,
+            |_| panic!("unchanged settings must not register again"),
+            || Ok(()),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn startup_file_failures_are_visible_and_removal_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test-startup");
+        super::install_startup_file(&path, None).unwrap();
+        super::install_startup_file(&path, Some("first")).unwrap();
+        super::install_startup_file(&path, Some("second")).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        assert!(super::install_startup_file(&path.join("child"), Some("fail")).is_err());
+        assert!(super::install_startup_file(dir.path(), None).is_err());
+        super::install_startup_file(&path, None).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn incomplete_or_unknown_host_settings_do_not_enable_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host_config.json");
+        assert_eq!(super::load_host_config_at(&path), HostConfig::default());
+        let mut saved = serde_json::to_value(HostConfig::default()).unwrap();
         saved["allow_terminal"] = false.into();
-        assert!(!serde_json::from_value::<HostConfig>(saved).unwrap().allow_terminal);
+        std::fs::write(&path, saved.to_string()).unwrap();
+        assert!(!super::load_host_config_at(&path).allow_terminal);
+        saved["obsolete"] = true.into();
+        assert!(serde_json::from_value::<HostConfig>(saved.clone()).is_err());
+        saved.as_object_mut().unwrap().remove("obsolete");
+        for key in ["allow_terminal", "virtual_display_hz"] {
+            let mut partial = saved.clone();
+            partial.as_object_mut().unwrap().remove(key);
+            std::fs::write(&path, partial.to_string()).unwrap();
+            let loaded = super::load_host_config_at(&path);
+            assert!(!loaded.allow_remote_control && !loaded.allow_terminal && loaded.disable_files);
+            assert!(!loaded.auto_start && !loaded.port_forward.enabled);
+        }
     }
 }

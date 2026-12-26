@@ -27,10 +27,11 @@ func runIsolatedClipboardThread(fn func()) {
 	<-done
 }
 
-func WriteClipboardText(text string) {
+func WriteClipboardText(text string) bool {
+	okOut := false
 	u16, err := syscall.UTF16FromString(text)
 	if err != nil || len(u16) == 0 {
-		return
+		return false
 	}
 	runIsolatedClipboardThread(func() {
 		// EmptyClipboard needs a real owner for the following SetClipboardData.
@@ -67,8 +68,18 @@ func WriteClipboardText(text string) {
 		// Ownership transfers to the system on success; free only on failure.
 		if r, _, _ := procSetClipboardData.Call(cfUnicodeText, hMem); r == 0 {
 			procGlobalFree.Call(hMem)
+			return
 		}
+		okOut = true
 	})
+	return okOut
+}
+
+var getClipboardSequence = user32.NewProc("GetClipboardSequenceNumber")
+
+func clipboardRevision() uint64 {
+	n, _, _ := getClipboardSequence.Call()
+	return uint64(n)
 }
 
 func ReadClipboardText() string {

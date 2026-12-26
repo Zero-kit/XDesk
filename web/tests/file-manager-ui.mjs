@@ -19,6 +19,9 @@ const fixture = await build({
     import { createRoot } from "react-dom/client";
     import { FileManager } from "./src/components/headless/FileManager";
     import { useRemoteFileBrowser } from "./src/hooks/useRemoteFileBrowser";
+    import { decodeFileChunk, encodeFileChunk, FILE_DOWNLOAD } from "./src/lib/fileProtocol";
+    import { sha256 } from "@noble/hashes/sha2";
+    import { bytesToHex } from "@noble/hashes/utils";
     import { useEffect } from "react";
     import { setLanguage } from "./src/i18n";
     setLanguage("en-US");
@@ -52,8 +55,13 @@ const fixture = await build({
       if(cmd === "local_append") writes.push(atob(args.data));
       if(cmd === "local_finish") writes.push(args.commit);
     } };
+    window.simulateDownload = (id, text) => {
+      const bytes = new TextEncoder().encode(text);
+      fs.receive({ type: "fs.file.start", id, name: "../wrong", size: bytes.length, chunks: 1, sha256: bytesToHex(sha256(bytes)) });
+      fs.receive(decodeFileChunk(encodeFileChunk(FILE_DOWNLOAD, id, 0, bytes)));
+    };
     function Demo() {
-      const fs = useRemoteFileBrowser({sendCtrl: msg => !!sent.push(JSON.parse(msg)), buffered: () => 0, showToast: () => {}});
+      const fs = useRemoteFileBrowser({sendCtrl: msg => !!sent.push(typeof msg === "string" ? JSON.parse(msg) : decodeFileChunk(msg)), buffered: () => 0, showToast: () => {}});
       window.fs = fs;
       useEffect(() => fs.receive({ type:"fs.list.res", path: "D:/work", entries: [
         {name:"remote.txt",path:"D:/work/remote.txt",size:6,is_dir:false},
@@ -133,7 +141,7 @@ try {
   await page.waitForFunction(() => sent.some((p) => p.type === "file.chunk"));
   await page.evaluate(() => {
     const start = sent.find((p) => p.type === "file.start");
-    if (start.dir !== "D:/work" || atob(sent[1].data) !== "local") throw Error("wrong upload");
+    if (start.dir !== "D:/work" || new TextDecoder().decode(sent[1].bytes) !== "local") throw Error("wrong upload");
     fs.receive({ type: "file.ack", id: start.id, ok: true });
     fs.receive({ type: "fs.list.res", path: fs.fsPath, entries: fs.fsEntries });
   });
@@ -144,7 +152,7 @@ try {
   await page.waitForFunction(() => sent.some((p) => p.name === "Documents.zip"));
   await page.evaluate(() => {
     const { id } = sent.find((p) => p.name === "Documents.zip");
-    if (!atob(sent.find((p) => p.type === "file.chunk" && p.id === id).data).startsWith("PK"))
+    if (!new TextDecoder().decode(sent.find((p) => p.type === "file.chunk" && p.id === id).bytes).startsWith("PK"))
       throw Error("invalid ZIP");
     fs.receive({ type: "file.ack", id, ok: true });
     fs.receive({ type: "fs.list.res", path: fs.fsPath, entries: fs.fsEntries });
@@ -155,8 +163,7 @@ try {
   await local.getByText("/home/demo/Downloads").waitFor();
   await page.evaluate(() => {
     const { id } = sent.find((p) => p.type === "fs.get");
-    fs.receive({ type: "fs.file.start", id, name: "../wrong", size: 6, chunks: 1 });
-    fs.receive({ type: "fs.file.chunk", id, index: 0, data: btoa("remote") });
+    simulateDownload(id, "remote");
   });
   await page.waitForFunction(() => writes.length === 3);
   assert.deepEqual(await page.evaluate(() => writes), [{ id: 8, parts: [], name: "remote.txt" }, "remote", true]);
@@ -188,8 +195,8 @@ try {
     assert.ok(probe, error);
     await page.evaluate(id => fs.receive({type: "file.probe.res", id, offset: 0}), probe.id);
     await page.waitForFunction(id => fs.queue.tasks.some(task => task.id === id && task.state === "confirming"), probe.id);
-    const received = await page.evaluate(id => sent.filter(packet => packet.type === "file.chunk" && packet.id === id).map(packet => packet.data), probe.id);
-    assert.deepEqual(Buffer.concat(received.map(chunk => Buffer.from(chunk, "base64"))), expected);
+    const received = await page.evaluate(id => sent.filter(packet => packet.type === "file.chunk" && packet.id === id).map(packet => Array.from(packet.bytes)), probe.id);
+    assert.deepEqual(Buffer.concat(received.map(chunk => Buffer.from(chunk))), expected);
     await page.evaluate(id => {
       fs.receive({type: "file.ack", id, ok: true});
       fs.receive({type: "fs.list.res", path: "D:/work", entries: fs.fsEntries});
@@ -222,8 +229,7 @@ try {
   await remote.getByText("Download", { exact: true }).click();
   await page.evaluate(() => {
     const { id } = sent.find((p) => p.type === "fs.get");
-    fs.receive({ type: "fs.file.start", id, size: 3, chunks: 1 });
-    fs.receive({ type: "fs.file.chunk", id, index: 0, data: btoa("new") });
+    simulateDownload(id, "new");
   });
   await local.getByText("remote (1).txt").waitFor();
   assert.deepEqual(
@@ -236,7 +242,7 @@ try {
     ["original", "new"],
   );
   await local.getByText("remote.txt", { exact: true }).dragTo(remote);
-  await page.waitForFunction(() => sent.some((p) => p.type === "file.chunk" && atob(p.data) === "original"));
+  await page.waitForFunction(() => sent.some((p) => p.type === "file.chunk" && new TextDecoder().decode(p.bytes) === "original"));
   await page.evaluate(() => {
     fs.queue.reset();
     window.sent.length = 0;

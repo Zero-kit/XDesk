@@ -1,18 +1,16 @@
-import { useMenuKeyboard } from "../../hooks/useMenuKeyboard";
-import { UpdatePolicyContext } from "../../hooks/useUpdatePolicies";
 import { ArrowLeftRight, ChevronDown, Eye, MonitorPlay, Star } from "lucide-react";
 import type { HeadlessMode } from "../../lib/toolWindow";
 import { DeviceOsIcon } from "./DeviceOsIcon";
 import { formatOsName, isMobileOs } from "../../lib/deviceOs";
 import { tr } from "../../i18n/index.ts";
-import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { useMenuPlacement } from "../../hooks/useMenuPlacement";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import type { PreviewState } from "../../hooks/useDevicePreviews";
 import {
   Download,
   FolderOpen,
   PanelsTopLeft,
   MoreHorizontal,
+  ShieldCheck,
   Pencil,
   Power,
   RefreshCw,
@@ -22,11 +20,11 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import { Device } from "../../lib/api";
+import type { Device, DeviceUpdatePolicy } from "../../lib/api";
 import { ClientMode } from "../../lib/platform";
 import { compareSemver } from "../../lib/updater";
 import { UpdateTaskBadge } from "./UpdateTaskBadge";
-import { Button, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, Input } from "../ui";
+import { Button, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, Input } from "../ui";
 
 const DeviceUpdatePolicyDialog = lazy(() => import("./DeviceUpdatePolicyDialog")
   .then(module => ({ default: module.DeviceUpdatePolicyDialog })));
@@ -39,8 +37,6 @@ interface DeviceCardProps {
   serverVersion?: string;
   onlineCount: number;
   forwardingCount?: number;
-  previewUrl?: string;
-  refreshingPreview: boolean;
   menuOpen: boolean;
   commandStatus?: { text: string; error?: boolean };
   renaming: boolean;
@@ -49,14 +45,15 @@ interface DeviceCardProps {
   metaGroup: string;
   metaNotes: string;
   waking: boolean;
-  wakeStatus?: string;
-  onRegisterEl: (id: string, el: HTMLElement | null) => void;
+  policy?: DeviceUpdatePolicy;
+  policyMessage: string;
+  onRegisterEl: (id: string, el: HTMLElement, notify: (state: PreviewState) => void) => () => void;
   favorite?: boolean;
   onToggleFavorite?: () => void;
   onConnect: (device: Device, viewOnly?: boolean) => void;
   onOpenTool: (device: Device, tool: HeadlessMode) => void;
   onRefreshPreview: (id: string) => void;
-  onToggleMenu: () => void;
+  onMenuChange: (open: boolean) => void;
   onStartRename: () => void;
   onRenameTextChange: (v: string) => void;
   onRenameCancel: () => void;
@@ -81,8 +78,8 @@ function formatLastSeen(ts?: number) {
 }
 
 function metricValueClass(pct: number) {
-  if (pct >= 95) return "text-red-400 font-semibold";
-  if (pct >= 85) return "text-amber-300 font-semibold";
+  if (pct >= 95) return "text-hud-danger font-semibold";
+  if (pct >= 85) return "text-warning font-semibold";
   return "";
 }
 
@@ -94,8 +91,6 @@ export function DeviceCard({
   serverVersion,
   onlineCount,
   forwardingCount = 0,
-  previewUrl,
-  refreshingPreview,
   menuOpen,
   commandStatus,
   renaming,
@@ -104,14 +99,15 @@ export function DeviceCard({
   metaGroup,
   metaNotes,
   waking,
-  wakeStatus,
+  policy,
+  policyMessage,
   onRegisterEl,
   favorite,
   onToggleFavorite,
   onConnect,
   onOpenTool,
   onRefreshPreview,
-  onToggleMenu,
+  onMenuChange,
   onStartRename,
   onRenameTextChange,
   onRenameCancel,
@@ -125,41 +121,9 @@ export function DeviceCard({
   onRequestCommand,
   onWake,
 }: DeviceCardProps) {
+  const primaryButton = useRef<HTMLButtonElement>(null);
+  const [connectOffset, setConnectOffset] = useState(0);
   const [updatePolicyOpen, setUpdatePolicyOpen] = useState(false);
-  const policies = useContext(UpdatePolicyContext);
-  const policy = policies?.loadError ? undefined : policies?.snapshot?.devices.find(device => device.device_id === d.id);
-  const policyMessage = policies?.loadError ?? (policies?.snapshot ? "updatePolicyMissing" : "updatePolicyLoading");
-  const [connectMenuOpen, setConnectMenuOpen] = useState(false);
-  const anchor = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  const connectAnchor = useRef<HTMLDivElement>(null);
-  const connectPanel = useRef<HTMLDivElement>(null);
-  const connectTrigger = useRef<HTMLButtonElement>(null);
-  useMenuPlacement(menuOpen, anchor, panel);
-  useMenuPlacement(connectMenuOpen, connectAnchor, connectPanel);
-  useEffect(() => {
-    if (!connectMenuOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as Node | null;
-      if (target && (connectAnchor.current?.contains(target) || connectPanel.current?.contains(target))) return;
-      setConnectMenuOpen(false);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        setConnectMenuOpen(false);
-        connectTrigger.current?.focus();
-      }
-    };
-    window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
-    };
-  }, [connectMenuOpen]);
-  useMenuKeyboard(menuOpen, panel, anchor, onToggleMenu);
-  useMenuKeyboard(connectMenuOpen, connectPanel, connectTrigger, () => setConnectMenuOpen(false));
   const isSelf = d.id === localDeviceId;
   const isMobileDevice = isMobileOs(d.os);
   const systemLabel = [formatOsName(d.os), d.gpu].filter(Boolean).join(" · ");
@@ -172,8 +136,15 @@ export function DeviceCard({
     : d.online ? tr(d.allow_remote_control ? "online" : "hostingDisabled")
     : tr("offline");
   const blockSelfConnect = mode === "desktop" && isSelf;
-  const connectionLabel = isMobileSharing ? tr("watchScreen") : mode === "web" ? tr("connectViaWeb") : tr("connectLabel");
+  const connectionLabel = isMobileSharing ? tr("watchScreen") : tr("connectLabel");
   const canConnect = d.online && d.allow_remote_control && !blockSelfConnect;
+  const canPreview = canConnect && !isMobileDevice && d.privacy_active === false;
+  const article = useRef<HTMLElement>(null);
+  const [{ url: previewUrl, refreshing: refreshingPreview }, setPreview] = useState<PreviewState>({});
+  useEffect(() => {
+    if (canPreview && article.current) return onRegisterEl(d.id, article.current, setPreview);
+    setPreview(prev => prev.url !== undefined || prev.refreshing ? {} : prev);
+  }, [canPreview, d.id, onRegisterEl]);
   const canManageForwarding = mode === "desktop" && !isSelf && !isMobileDevice;
   const canRemoteManage = d.online && d.allow_remote_control && !isSelf && !isMobileDevice;
   const isOutdated = Boolean(serverVersion && d.version && compareSemver(serverVersion, d.version) > 0);
@@ -191,7 +162,7 @@ export function DeviceCard({
   const memPct = d.mem_percent;
   const hasMetrics = d.online && (cpuPct != null || memPct != null);
   const metricsPill = hasMetrics ? (
-    <div className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-full bg-black/60 text-white/95 font-mono text-[10px] leading-tight backdrop-blur-sm tabular-nums">
+    <div className="pointer-events-none absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-full bg-black/60 text-white/95 font-mono text-[10px] leading-tight backdrop-blur-sm tabular-nums">
       CPU {cpuPct == null ? "—" : <span className={metricValueClass(cpuPct)}>{cpuPct}%</span>}
       {tr("ramSeparator")}
       {memPct == null ? "—" : <span className={metricValueClass(memPct)}>{memPct}%</span>}
@@ -201,9 +172,9 @@ export function DeviceCard({
   return (
     <article
       data-preview-id={d.id}
-      ref={(el) => onRegisterEl(d.id, el)}
-      style={{ animationDelay: `${Math.min(index, 8) * 35}ms` }}
-      className={`animate-card-enter relative min-w-0 h-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-3.5 flex flex-col justify-between gap-3 transition-all duration-200 ${
+      ref={article}
+      style={{ animationDelay: `${Math.min(index, 4) * 12}ms` }}
+      className={`animate-card-enter relative min-w-0 h-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-3.5 flex flex-col justify-between gap-3 transition-[border-color,transform,box-shadow] duration-150 ${
         menuOpen ? "z-30" : ""
       } ${
         canConnect && !menuOpen
@@ -215,34 +186,45 @@ export function DeviceCard({
     >
       <div className="flex flex-col gap-2.5">
         {canConnect ? (
-          <div
-            onClick={() => onConnect(d, isMobileSharing)}
-            className="group relative w-full h-32 rounded-md overflow-hidden border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle flex items-center justify-center cursor-pointer"
-          >
-            {previewUrl ? (
-              <img
-                src={previewUrl}
-                alt={tr("desktopPreview", d.name)}
-                className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02] animate-panel-enter"
-              />
-            ) : (
-              <div className="flex items-center gap-2 text-light-muted-text dark:text-dark-muted-text">
-                <DeviceOsIcon os={d.os} />
-                <span className="text-[11px]">{tr("waitingForPreview")}</span>
-              </div>
-            )}
-            <button
+          <div className="group relative w-full h-32 rounded-md overflow-hidden border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle">
+            <button type="button" onClick={() => onConnect(d, isMobileSharing)}
+              aria-label={connectionLabel + " · " + d.name}
+              className="flex size-full items-center justify-center rounded-md focus-visible:ring-inset">
+              {isMobileSharing ? (
+                <span className="flex items-center gap-2 text-xs text-light-muted-text dark:text-dark-muted-text">
+                  <DeviceOsIcon os={d.os} />
+                  {tr("sharing")}
+                </span>
+              ) : d.privacy_active !== false ? (
+                <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                  <ShieldCheck aria-hidden className="size-4" />
+                  {tr("previewPrivate")}
+                </span>
+              ) : previewUrl ? (
+                <img
+                  src={previewUrl}
+                  alt={tr("desktopPreview", d.name)}
+                  decoding="async"
+                  className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02] animate-panel-enter"
+                />
+              ) : (
+                <span className="flex items-center gap-2 text-light-muted-text dark:text-dark-muted-text">
+                  <DeviceOsIcon os={d.os} />
+                  <span className="text-[11px]">{tr(previewUrl === null && !refreshingPreview ? "previewUnavailable" : "waitingForPreview")}</span>
+                </span>
+              )}
+            </button>
+            {canPreview && <button
               type="button"
               data-tip={tr("refreshPreview")}
               aria-label={tr("refreshPreview")}
-              onClick={(e) => {
-                e.stopPropagation();
-                onRefreshPreview(d.id);
-              }}
-              className="absolute top-1.5 right-1.5 p-1.5 rounded-md bg-black/55 text-white/90 hover:bg-black/75 preview-refresh transition-opacity backdrop-blur-sm"
+              aria-busy={refreshingPreview}
+              disabled={refreshingPreview}
+              onClick={() => onRefreshPreview(d.id)}
+              className="absolute top-1.5 right-1.5 rounded-md bg-black/55 p-1.5 text-white/90 hover:bg-black/75 preview-refresh transition-opacity backdrop-blur-sm"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshingPreview ? "animate-spin" : ""}`} />
-            </button>
+            </button>}
             <div aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-md ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]" />
             {metricsPill}
           </div>
@@ -251,7 +233,7 @@ export function DeviceCard({
             <DeviceOsIcon os={d.os} />
             {!isMobileController && (
               <span className="text-[11px]">
-                {!d.online ? tr("deviceOffline") : !d.allow_remote_control ? tr("privacyModeEnabled") : tr("thisDeviceLabel")}
+                {!d.online ? tr("deviceOffline") : !d.allow_remote_control ? tr("remoteAccessDisabled") : tr("thisDeviceLabel")}
               </span>
             )}
             {metricsPill}
@@ -290,7 +272,7 @@ export function DeviceCard({
                     data-tip={d.name} data-tip-truncate
                   >
                     {d.name}
-                    {favorite && <Star className="ml-1 inline size-3 fill-current text-amber-500" aria-label={tr("starredDevice")} />}
+                    {favorite && <Star className="ml-1 inline size-3 fill-current text-warning" aria-label={tr("starredDevice")} />}
                   </h2>
                 )}
               </div>
@@ -336,93 +318,84 @@ export function DeviceCard({
               {statusLabel}
             </span>
 
-            <div className="relative" data-device-menu={d.id}>
-              <button
-                type="button"
-                ref={anchor}
-                aria-label={tr("deviceActions")} data-tip={tr("deviceActions")}
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                onClick={onToggleMenu}
-                className="p-1 rounded-md hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text"
-              >
-                <MoreHorizontal className="w-4 h-4 dark:text-dark-muted-text" />
-              </button>
-              {menuOpen &&
-                createPortal(
-                  <div data-device-menu={d.id}>
-                    <DropdownMenuContent menuRef={panel} className="fixed w-44 min-w-0 shadow-lg [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5">
-                      <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("device")}</small>
-                      {onToggleFavorite && <DropdownMenuItem onClick={onToggleFavorite}>
-                        <Star className={`w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text ${favorite ? "fill-current" : ""}`} />
-                        <span>{tr(favorite ? "unstarDevice" : "starDevice")}</span>
-                      </DropdownMenuItem>}
-                      <DropdownMenuItem onClick={onStartRename}>
-                        <Pencil className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
-                        <span>{tr("rename")}</span>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={onStartEditMeta}>
-                        <Tag className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
-                        <span>{tr("groupNotes")}</span>
-                      </DropdownMenuItem>
-                      {((canConnect && !isMobileDevice) || canManageForwarding) && (
-                        <>
-                          <DropdownMenuSeparator />
-                          <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("deviceTools")}</small>
-                        </>
-                      )}
-                      {canConnect && !isMobileDevice && (
-                        <DropdownMenuItem
-                          onClick={() => {
-                            onToggleMenu();
-                            onOpenTool(d, "workspace");
-                          }}
-                        >
-                          <PanelsTopLeft className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
-                          <span data-tip={tr("workspaceHint")}>{tr("displaysApps")}</span>
-                        </DropdownMenuItem>
-                      )}
-                      {canManageForwarding && (
-                        <DropdownMenuItem onClick={() => { onToggleMenu(); onOpenTool(d, "port_forward"); }}>
-                          <ArrowLeftRight className="size-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
-                          <span>{tr("portForward")}</span>
-                        </DropdownMenuItem>
-                      )}
-                      <DropdownMenuSeparator />
-                      <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("maintenance")}</small>
-                      <DropdownMenuItem onClick={() => { onToggleMenu(); setUpdatePolicyOpen(true); }}>
-                        <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
-                        <span>{tr("updateChannel")}</span>
-                      </DropdownMenuItem>
-                      {canRemoteManage && (
-                        <DropdownMenuItem onClick={() => onRequestCommand("update")}>
-                          <Download className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
-                          <span>{tr("remoteUpdate")}</span>
-                        </DropdownMenuItem>
-                      )}
-                      <DropdownMenuSeparator />
-                      <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("dangerZone")}</small>
-                      {canRemoteManage && (
-                        <>
-                          <DropdownMenuItem danger onClick={() => onRequestCommand("reboot")}>
-                            <RotateCw className="w-3.5 h-3.5 shrink-0" />
-                            {tr("restart")}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem danger onClick={() => onRequestCommand("shutdown")}>
-                            <Power className="w-3.5 h-3.5 shrink-0" />
-                            {tr("shutDown")}
-                          </DropdownMenuItem>
-                        </>
-                      )}
-                      <DropdownMenuItem danger onClick={onRequestDelete}>
-                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                        {tr("removeDevice")}
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </div>,
-                  document.body,
+            <DropdownMenu open={menuOpen} onOpenChange={onMenuChange}>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={tr("deviceActions")} data-tip={tr("deviceActions")}
+                  className="p-1 rounded-md hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text"
+                >
+                  <MoreHorizontal className="w-4 h-4 dark:text-dark-muted-text" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent className="w-44 min-w-0 shadow-lg [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5">
+                <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("device")}</small>
+                {onToggleFavorite && <DropdownMenuItem onClick={onToggleFavorite}>
+                  <Star className={`w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text ${favorite ? "fill-current" : ""}`} />
+                  <span>{tr(favorite ? "unstarDevice" : "starDevice")}</span>
+                </DropdownMenuItem>}
+                <DropdownMenuItem onClick={onStartRename}>
+                  <Pencil className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                  <span>{tr("rename")}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={onStartEditMeta}>
+                  <Tag className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                  <span>{tr("groupNotes")}</span>
+                </DropdownMenuItem>
+                {((canConnect && !isMobileDevice) || canManageForwarding) && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("deviceTools")}</small>
+                  </>
                 )}
-            </div>
+                {canConnect && !isMobileDevice && (
+                  <DropdownMenuItem
+                    onClick={() => {
+                      onOpenTool(d, "workspace");
+                    }}
+                  >
+                    <PanelsTopLeft className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                    <span data-tip={tr("workspaceHint")}>{tr("displaysApps")}</span>
+                  </DropdownMenuItem>
+                )}
+                {canManageForwarding && (
+                  <DropdownMenuItem onClick={() => { onOpenTool(d, "port_forward"); }}>
+                    <ArrowLeftRight className="size-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                    <span>{tr("portForward")}</span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+                <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("maintenance")}</small>
+                <DropdownMenuItem onClick={() => { setUpdatePolicyOpen(true); }}>
+                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                  <span>{tr("updateChannel")}</span>
+                </DropdownMenuItem>
+                {canRemoteManage && (
+                  <DropdownMenuItem onClick={() => onRequestCommand("update")}>
+                    <Download className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                    <span>{tr("remoteUpdate")}</span>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+                <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("dangerZone")}</small>
+                {canRemoteManage && (
+                  <>
+                    <DropdownMenuItem danger onClick={() => onRequestCommand("reboot")}>
+                      <RotateCw className="w-3.5 h-3.5 shrink-0" />
+                      {tr("restart")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem danger onClick={() => onRequestCommand("shutdown")}>
+                      <Power className="w-3.5 h-3.5 shrink-0" />
+                      {tr("shutDown")}
+                    </DropdownMenuItem>
+                  </>
+                )}
+                <DropdownMenuItem danger onClick={onRequestDelete}>
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  {tr("removeDevice")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </header>
 
@@ -524,32 +497,29 @@ export function DeviceCard({
       <footer className="device-actions pt-4 border-t border-light-border dark:border-dark-border">
         {canConnect ? (
           <div className="flex items-center gap-1.5">
-            <div ref={connectAnchor} className="relative flex min-w-0 flex-1 items-stretch">
-              <Button variant="primary" size="md" className={isMobileDevice ? "min-w-0 flex-1" : "min-w-0 flex-1 rounded-r-none"} onClick={() => { setConnectMenuOpen(false); onConnect(d, isMobileSharing); }}>
+            <div className="relative flex min-w-0 flex-1 items-stretch">
+              <Button ref={primaryButton} variant="primary" size="md" className={isMobileDevice ? "min-w-0 flex-1" : "min-w-0 flex-1 rounded-r-none"} onClick={() => onConnect(d, isMobileSharing)}>
                 <span className="truncate" data-tip={connectionLabel} data-tip-truncate>{connectionLabel}</span>
               </Button>
               {!isMobileDevice && (
-                <Button
-                  ref={connectTrigger}
-                  variant="primary"
-                  size="md"
-                  className="device-connect-menu rounded-l-none border-l border-l-light-on-primary/20 dark:border-l-dark-on-primary/20 px-2"
-                  aria-label={tr("connectionMode")}
-                  data-tip={tr("connectionMode")}
-                  aria-haspopup="menu"
-                  aria-expanded={connectMenuOpen}
-                  onClick={() => setConnectMenuOpen(previous => !previous)}
-                >
-                  <ChevronDown className="size-4" />
-                </Button>
-              )}
-              {connectMenuOpen &&
-                createPortal(
-                  <DropdownMenuContent
-                    menuRef={connectPanel}
-                    className="fixed z-50 w-[min(220px,calc(100vw_-_16px))] [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5"
+                <DropdownMenu onOpenChange={open => {
+                  if (open) setConnectOffset(-(primaryButton.current?.getBoundingClientRect().width ?? 0));
+                }}>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="primary"
+                      size="md"
+                      className="device-connect-menu rounded-l-none border-l border-l-light-on-primary/20 dark:border-l-dark-on-primary/20 px-2"
+                      aria-label={tr("connectionMode")}
+                      data-tip={tr("connectionMode")}
+                    >
+                      <ChevronDown className="size-4" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" alignOffset={connectOffset}
+                    className="w-[min(220px,calc(100vw_-_16px))] [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5"
                   >
-                    <DropdownMenuItem onClick={() => { setConnectMenuOpen(false); onConnect(d); }}>
+                    <DropdownMenuItem onClick={() => onConnect(d)}>
                       <span className="grid size-7 shrink-0 place-items-center rounded-md bg-light-surface-subtle text-light-on-surface dark:bg-dark-surface-subtle dark:text-dark-on-surface" aria-hidden="true">
                         <MonitorPlay className="size-4" />
                       </span>
@@ -558,7 +528,7 @@ export function DeviceCard({
                         <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{tr("connectControlDescription")}</span>
                       </span>
                     </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => { setConnectMenuOpen(false); onConnect(d, true); }}>
+                    <DropdownMenuItem onClick={() => onConnect(d, true)}>
                       <span className="grid size-7 shrink-0 place-items-center rounded-md bg-emerald-surface text-emerald-text dark:bg-online/15 dark:text-online" aria-hidden="true">
                         <Eye className="size-4" />
                       </span>
@@ -567,9 +537,9 @@ export function DeviceCard({
                         <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{tr("connectViewOnlyDescription")}</span>
                       </span>
                     </DropdownMenuItem>
-                  </DropdownMenuContent>,
-                  document.body,
-                )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
             </div>
             {!isMobileDevice && (
               <>
@@ -599,7 +569,7 @@ export function DeviceCard({
         ) : !isMobileDevice && !d.online && !blockSelfConnect && d.mac_address && onlineCount > 0 ? (
           <div className="flex items-center gap-2">
             <span className="flex-1 truncate text-[12px] text-light-muted-text dark:text-dark-muted-text">
-              {wakeStatus || (formatLastSeen(d.last_seen_at) ? tr("offlineLabel", formatLastSeen(d.last_seen_at)) : tr("deviceOffline"))}
+              {formatLastSeen(d.last_seen_at) ? tr("offlineLabel", formatLastSeen(d.last_seen_at)) : tr("deviceOffline")}
             </span>
             <Button
               variant="secondary"
@@ -632,7 +602,7 @@ export function DeviceCard({
       {updatePolicyOpen && (
         <Suspense fallback={null}>
           <DeviceUpdatePolicyDialog key={policy?.device_id ?? "unavailable"} name={d.name} version={d.version}
-            policy={policy} unavailableReason={tr(policyMessage)} onClose={() => setUpdatePolicyOpen(false)} />
+            policy={policy} unavailableReason={policyMessage} onClose={() => setUpdatePolicyOpen(false)} />
         </Suspense>
       )}
     </article>

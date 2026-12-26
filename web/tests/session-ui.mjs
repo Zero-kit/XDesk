@@ -11,11 +11,12 @@ try {
   page.setDefaultTimeout(4000);
   const now = Math.floor(Date.now() / 1000);
   const data = {
-    "/api/health": { initialized: true, version: APP_VERSION },
+    "/api/auth/ws-ticket": { ticket: "local-fixture" },
+    "/api/health": { status: "ok", initialized: true, registration_open: true, version: APP_VERSION },
     "/api/account/sync": { sync_rev: 0, preferences: { onboarding_completed: true, language: "zh", stream_hint_seen: true }, device_preferences: [] },
     "/api/auth/me": { user: { id: "1", username: "demo" } },
     "/api/devices": { devices: [
-      { id: "work", name: "Office", os: "darwin", group_name: "ALL", online: true, allow_remote_control: true, codecs: "h264", resolution: "1920x1080", version: APP_VERSION },
+      { id: "work", name: "Office", os: "darwin", group_name: "ALL", online: true, privacy_active: false, allow_remote_control: true, codecs: "h264", resolution: "1920x1080", version: APP_VERSION },
     ] },
     "/api/account/update-channel": { account_update_channel: "stable", devices: [
       { device_id: "work", update_channel: "", update_channel_locked: false, update_channel_rev: 0, effective_update_channel: "stable", reported_update_channel_rev: null },
@@ -27,17 +28,32 @@ try {
       current_session_id: "2",
       sessions: [
         { id: "3", device_name: "Android (2211133C)", user_agent: "XDesk Android 15", last_seen_at: now - 7200 },
-        { id: "1", device_name: "XDesk 桌面客户端", user_agent: "ONEXPLAYER · Windows (x86_64)", last_seen_at: now },
-        { id: "2", device_name: "XDesk Web 控制端", user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X) Chrome/135 Safari/537 Edg/135", last_seen_at: now },
+        { id: "1", device_name: "ONEXPLAYER", user_agent: "ONEXPLAYER · Windows (x86_64)", last_seen_at: now },
+        { id: "2", device_name: "Edge · macOS", user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X) Chrome/135 Safari/537 Edg/135", last_seen_at: now },
       ],
     },
   };
+  let statusSocket;
+  let deviceReads = 0;
+  await page.routeWebSocket(/\/ws\?/, socket => {
+    statusSocket = socket;
+    socket.send(JSON.stringify({ type: "ws.ready", to: "peer" }));
+  });
   await page.route("**/*", route => {
     const { origin, pathname } = new URL(route.request().url());
     if (origin === `https://${GITHUB_REPO.split("/")[0].toLowerCase()}.github.io`) {
       return route.fulfill({ json: { schema: 1, releases: [] } });
     }
     if (origin !== "http://localhost") return route.abort();
+    if (pathname === "/api/devices") deviceReads++;
+    if (pathname === "/api/devices/work/preview") {
+      return new URL(route.request().url()).searchParams.has("refresh")
+        ? route.fulfill({ path: "public/favicon.png" })
+        : route.fulfill({ status: 204 });
+    }
+    if (pathname === "/api/devices/work/update-task" && route.request().method() === "POST") {
+      return route.fulfill({ status: 201, json: { id: "fixture", device_id: "work", status: "pending", target_version: "1.2.3" } });
+    }
     if (pathname === "/api/devices/work" && route.request().method() === "PATCH") {
       const device = Object.assign(data["/api/devices"].devices[0], route.request().postDataJSON());
       return route.fulfill({ json: { device } });
@@ -58,6 +74,7 @@ try {
   assert.equal(await menu.getByRole("menuitemradio").count(), 3);
   assert.ok(await menu.evaluate(el => parseInt(getComputedStyle(el).backgroundColor.match(/\d+/)[0]) < 100));
   await page.keyboard.press("ArrowDown");
+  await page.waitForFunction(el => document.activeElement === el, await menu.getByRole("menuitemradio").nth(1).elementHandle());
   await page.keyboard.press("Enter");
   await page.locator('html[lang="zh-CN"]').waitFor();
   assert.equal(await menu.count(), 0);
@@ -73,8 +90,25 @@ try {
     }
   }
   await checkDeviceActions("文件管理", "远程终端");
+  await page.getByText("暂无预览，仍可连接").waitFor();
+  await page.getByRole("button", { name: "刷新预览画面" }).click();
+  const blobURL = await page.locator('article img[src^="blob:"]').first().getAttribute("src");
+  const privacyStatus = active => {
+    data["/api/devices"].devices[0].privacy_active = active;
+    statusSocket.send(JSON.stringify({ type: "device.status", device_id: "work", privacy_active: active }));
+  };
+  const beforeStatus = deviceReads;
+  for (let n = 0; n < 8; n++) privacyStatus(true);
+  await page.getByText("隐私模式已隐藏预览").waitFor();
+  await page.waitForFunction(url => fetch(url).then(() => false, () => true), blobURL);
+  assert.equal(await page.locator("article img[src^='blob:'], .preview-refresh").count(), 0);
+  await page.waitForTimeout(250);
+  assert.equal(deviceReads, beforeStatus + 1);
+  privacyStatus(false);
+  await page.getByText("暂无预览，仍可连接").waitFor();
   await page.locator("nav").getByText("账号与安全").click();
   await page.getByRole("tab", { name: "会话与安全" }).click();
+  assert.ok(await page.evaluate(url => fetch(url).then(() => false, () => true), blobURL));
   await page.getByText("ONEXPLAYER", { exact: true }).waitFor();
   assert.match(await page.locator("body").innerText(), /桌面端 · Windows \(x86_64\) · 刚刚活跃/);
   assert.equal((await page.locator("body").innerText()).split("Edge · macOS").length, 2);
@@ -132,6 +166,17 @@ try {
   await trigger.click();
   await page.locator("h1").click();
   assert.equal(await menu.count(), 0);
+  await page.locator("nav").getByText("Streaming & input", { exact: true }).click();
+  const limit = page.getByRole("combobox", { name: "Video bitrate limit" });
+  await limit.click();
+  await page.getByRole("option", { name: "1.5 Mbps", exact: true }).click();
+  await page.getByText(/675 MB per hour/).waitFor();
+  const caps = page.getByRole("radiogroup", { name: "Frame rate limit" });
+  await caps.getByRole("radio", { checked: true }).press("End");
+  assert.equal(await caps.getByRole("radio", { checked: true }).innerText(), "144");
+  await caps.getByRole("radio", { checked: true }).press("Home");
+  assert.equal(await caps.getByRole("radio", { checked: true }).innerText(), "30");
+  assert.equal(await caps.locator('[tabindex="0"]').count(), 1);
   await page.locator("nav").getByText("My devices", { exact: true }).click();
   await checkDeviceActions("File manager", "Remote terminal");
   assert.ok(await page.locator("article [data-tip*=macOS]").first().count());
@@ -167,6 +212,10 @@ try {
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await dialog.waitFor({ state: "detached" });
   await page.setViewportSize({ width: 1240, height: 720 });
+  await actions.click();
+  await menu.getByRole("menuitem", { name: "Remote update", exact: true }).click();
+  await page.getByRole("button", { name: "Remote update", exact: true }).click();
+  await page.getByText(/Scheduled v1\.2\.3/).waitFor();
   const editMeta = async () => {
     await actions.click();
     await page.getByText("Group & notes", { exact: true }).click();
@@ -213,6 +262,23 @@ try {
   await page.reload();
   await watch.waitFor();
   assert.equal(await phoneStatus.innerText(), "Sharing");
+  await page.evaluate(() => {
+    window.open = url => { document.body.dataset.stream = url; return window; };
+  });
+  for (const method of ["keyboard", "click"]) {
+    await search.click();
+    await query.fill("Android phone");
+    const phoneRow = page.getByRole("dialog").getByRole("option", { name: /Android phone.*Watch screen/ });
+    await phoneRow.waitFor();
+    assert.equal(await page.getByRole("dialog").getByText("Files", { exact: true }).count(), 0);
+    if (method === "keyboard") await query.press("Enter");
+    else await phoneRow.click();
+    const url = new URL(await page.locator("body").getAttribute("data-stream"));
+    assert.equal(url.searchParams.get("stream"), "phone");
+    assert.equal(url.searchParams.get("view"), "1");
+    await page.evaluate(() => delete document.body.dataset.stream);
+    await closeSearch.waitFor({ state: "detached" });
+  }
   phone.online = false;
   phone.controller_online = false;
   await page.reload();

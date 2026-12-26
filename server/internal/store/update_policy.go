@@ -7,21 +7,6 @@ import (
 	"time"
 )
 
-const updatePolicyMigration = `
-ALTER TABLE users ADD COLUMN update_channel TEXT NOT NULL DEFAULT 'stable' CHECK(update_channel IN ('stable','preview'));
-ALTER TABLE sessions ADD COLUMN update_device_id TEXT REFERENCES devices(id) ON DELETE SET NULL;
-ALTER TABLE devices ADD COLUMN update_credential_hash TEXT;
-ALTER TABLE devices ADD COLUMN update_policy_epoch TEXT NOT NULL DEFAULT '';
-ALTER TABLE devices ADD COLUMN update_channel TEXT NOT NULL DEFAULT '' CHECK(update_channel IN ('','stable','preview'));
-ALTER TABLE devices ADD COLUMN update_channel_locked INTEGER NOT NULL DEFAULT 0 CHECK(update_channel_locked IN (0,1) AND (update_channel != '' OR update_channel_locked = 0));
-ALTER TABLE devices ADD COLUMN update_channel_rev INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE devices ADD COLUMN reported_update_channel TEXT NOT NULL DEFAULT '';
-ALTER TABLE devices ADD COLUMN reported_update_channel_rev INTEGER;
-ALTER TABLE devices ADD COLUMN reported_update_version TEXT NOT NULL DEFAULT '';
-ALTER TABLE devices ADD COLUMN reported_build_code INTEGER NOT NULL DEFAULT 0;
-PRAGMA user_version = 2;
-`
-
 var ErrInvalidUpdatePolicy = errors.New("invalid update policy")
 
 func ValidUpdateChannel(channel string) bool {
@@ -75,12 +60,15 @@ func (s *Store) GetUpdatePolicies(userID, sessionID string) (UpdatePolicies, err
 	if err := expireInstallingTasks(tx, userID, "", time.Now()); err != nil {
 		return result, err
 	}
-	rows, err := tx.Query(`SELECT id, update_policy_epoch, update_channel, update_channel_locked, update_channel_rev,
-		COALESCE(NULLIF(update_channel, ''), ?), reported_update_channel, reported_update_channel_rev,
-		reported_update_version, reported_build_code, reported_update_installer,
-		COALESCE((SELECT status FROM device_update_tasks t WHERE t.user_id=devices.user_id AND t.device_id=devices.id ORDER BY created_at DESC, rowid DESC LIMIT 1), ''),
-		COALESCE((SELECT target_version FROM device_update_tasks t WHERE t.user_id=devices.user_id AND t.device_id=devices.id ORDER BY created_at DESC, rowid DESC LIMIT 1), '')
-		FROM devices WHERE user_id = ? ORDER BY id`, result.DefaultChannel, userID)
+	rows, err := tx.Query(`SELECT d.id, d.update_policy_epoch, d.update_channel, d.update_channel_locked, d.update_channel_rev,
+		COALESCE(NULLIF(d.update_channel, ''), ?), d.reported_update_channel, d.reported_update_channel_rev,
+		d.reported_update_version, d.reported_build_code, d.reported_update_installer,
+		COALESCE(latest.status, ''), COALESCE(latest.target_version, '')
+		FROM devices d LEFT JOIN device_update_tasks latest ON latest.rowid = (
+			SELECT t.rowid FROM device_update_tasks t WHERE t.user_id=d.user_id AND t.device_id=d.id
+			ORDER BY t.created_at DESC, t.rowid DESC LIMIT 1
+		)
+		WHERE d.user_id = ? ORDER BY d.id`, result.DefaultChannel, userID)
 	if err != nil {
 		return result, err
 	}

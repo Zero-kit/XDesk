@@ -1,3 +1,7 @@
+import { hdrCompatible } from "./lib/videoNegotiation";
+import { useDeviceList } from "./hooks/useDeviceList";
+import { useHostSettings } from "./hooks/useHostSettings";
+import { useSessionStartup } from "./hooks/useSessionStartup";
 import { UpdatePolicyContext, useUpdatePolicies } from "./hooks/useUpdatePolicies";
 import { useRemoteDesktopUpdate } from "./hooks/useRemoteDesktopUpdate";
 import { devicePreferencesEvent, preferencesForDevice, updateDevicePreference } from "./lib/devicePreferences";
@@ -5,59 +9,55 @@ import { accountPreferenceFields, accountScope, accountSyncActive, accountSyncEr
   openAccountSync, refreshAccountSync, subscribeAccountSync, updateAccountSync } from "./lib/accountSync";
 import { openToolWindow, toolWindowTarget as readToolTarget, type HeadlessMode } from "./lib/toolWindow";
 import { tr, locale, subscribeLanguage, languageSnapshot, setLanguage, restoreLocalLanguage } from "./i18n/index.ts";
-import { lazy, Suspense, useSyncExternalStore, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, useSyncExternalStore, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { completeOnboarding, needsOnboarding } from "./lib/onboarding";
+import { PageBoundary } from "./components/PageBoundary";
 import { AppShell, NavTab } from "./components/AppShell";
 import {
   ApiError,
   accountSyncAPI,
   Device,
-  fetchDevices,
-  fetchHealth,
   fetchICE,
-  fetchMe,
   getOrCreateLocalDeviceId,
   getStoredToken,
-  HealthInfo,
   loadDesktopDeviceIdentity,
   type LocalDeviceIdentity,
   registerDevice,
   setStoredToken,
   SignalingSocket,
   updateDevice,
-  User,
 } from "./lib/api";
-import { shouldSwapCmdCtrl } from "./lib/deviceOs";
+import { desktopPlatform, shouldSwapCmdCtrl } from "./lib/deviceOs";
 import { getDesktopInfo, isApplePlatform, getClientMode, getServerBaseUrl, invokeTauri, localPlatform } from "./lib/platform";
 import type { MacPermissions } from "./components/host/MacPermissionsCard";
 import {
   ControllerPreferences,
   type DeviceStreamPreferences,
   loadControllerPrefs,
-  loadLocalHostFallback,
   LocalHostConfig,
   saveControllerPrefs,
   LOCAL_CONTROLLER_KEY,
-  saveLocalHostFallback,
 } from "./lib/prefs";
+import { publishBadgeAppearance } from "./lib/badgeAppearance";
 import { applyTheme, getSavedTheme, ThemeMode } from "./lib/theme";
-import { APP_VERSION, FALLBACK_STUN_URL } from "./lib/product";
-import { AccountPage } from "./pages/AccountPage";
-import { AuditLogsPage } from "./pages/AuditLogsPage";
+import { APP_VERSION } from "./lib/product";
 import { DevicesPage } from "./pages/DevicesPage";
 import { openDisplayWindow, streamDeviceId as readStreamDeviceId } from "./lib/displayWindows";
-import { LocalHostPage } from "./pages/LocalHostPage";
-import { OnboardingPage, completeOnboarding, needsOnboarding } from "./pages/OnboardingPage";
 import { LoginPage } from "./pages/LoginPage";
-import { StreamInputPage } from "./pages/StreamInputPage";
 import { watchForwardTemplates } from "./lib/portForward";
 
+const AccountPage = lazy(() => import("./pages/AccountPage").then(m => ({ default: m.AccountPage })));
+const LocalHostPage = lazy(() => import("./pages/LocalHostPage").then(m => ({ default: m.LocalHostPage })));
+const OnboardingPage = lazy(() => import("./pages/OnboardingPage").then(m => ({ default: m.OnboardingPage })));
+const AuditLogsPage = lazy(() => import("./pages/AuditLogsPage").then(m => ({ default: m.AuditLogsPage })));
+const StreamInputPage = lazy(() => import("./pages/StreamInputPage").then(m => ({ default: m.StreamInputPage })));
 const StreamPage = lazy(() => import("./pages/StreamPage").then(m => ({ default: m.StreamPage })));
 const HeadlessPage = lazy(() => import("./pages/HeadlessPage").then(m => ({ default: m.HeadlessPage })));
 
 function WindowLoading({ dark }: { dark: boolean }) {
   return (
     <div role="status" className={`min-h-screen grid place-items-center text-xs ${dark
-      ? "bg-zinc-950 text-zinc-400"
+      ? "bg-dark-background text-hud-muted"
       : "bg-light-background text-light-muted-text dark:bg-dark-background dark:text-dark-muted-text"}`}>
       {tr("connecting")}
     </div>
@@ -66,7 +66,7 @@ function WindowLoading({ dark }: { dark: boolean }) {
 
 async function localIdentity() {
   const info = await getDesktopInfo();
-  return { name: info?.hostname || (isApplePlatform() ? "Mac" : "Desktop"), os: info?.os };
+  return { name: info?.hostname || (isApplePlatform() ? "Mac" : "Desktop"), os: info?.os ? desktopPlatform(info) : undefined };
 }
 
 function startHost(deviceId: string, deviceName: string) {
@@ -86,9 +86,12 @@ export function App() {
     if (mode === "desktop" && !isSubWindow) void invokeTauri("set_language", { language });
   }, [mode, isSubWindow, language]);
   const [theme, setTheme] = useState<ThemeMode>(() => getSavedTheme());
-  const [health, setHealth] = useState<HealthInfo | null>(null);
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
+  useEffect(() => {
+    if (mode === "desktop" && !isSubWindow) return publishBadgeAppearance(theme, language);
+  }, [mode, isSubWindow, theme, language]);
+  const hostSettingsStore = useHostSettings();
+  const { config: hostConfig, setConfig: setHostConfig } = hostSettingsStore;
+  const { health, checkingHealth, refreshHealth, acceptServerHealth, cancelRestore, authReady, user, setUser } = useSessionStartup(setHostConfig);
   const syncServer = user ? getServerBaseUrl() : "";
   const userID = user?.id;
   const preferenceScope = userID ? accountScope(syncServer, userID) : "";
@@ -102,20 +105,18 @@ export function App() {
     if (credentials) return watchForwardTemplates(preferenceScope, forwardLifecycle.current);
   }, [mode, isSubWindow, authReady, userID, syncServer, preferenceScope]);
   const [activeTab, setActiveTab] = useState<NavTab>("devices");
+  const [aboutRequest, setAboutRequest] = useState(0);
   const [initialGuide, setInitialGuide] = useState(false);
   const [syncReady, setSyncReady] = useState(false);
   const [syncError, setSyncError] = useState("");
+  const [protocolMismatch, setProtocolMismatch] = useState(false);
   useEffect(() => {
     if (mode !== "desktop" || isSubWindow || !authReady || !user || !syncReady || !needsOnboarding()) return;
     setInitialGuide(true);
     setActiveTab("guide");
   }, [mode, isSubWindow, authReady, syncReady, user?.id]);
-  const [devices, setDevices] = useState<Device[]>([]);
-  const [deviceListStatus, setDeviceListStatus] = useState<"loading" | "ready" | "error">("loading");
-  const deviceRequest = useRef(0);
-  const [iceServers, setIceServers] = useState<RTCIceServer[]>([
-    { urls: FALLBACK_STUN_URL },
-  ]);
+  const { devices, deviceListStatus, refreshDevices, hidePreview, resetDevices } = useDeviceList();
+  const [iceServers, setIceServers] = useState<RTCIceServer[]>([]);
   const [prefs, setPrefs] = useState<ControllerPreferences>(() => loadControllerPrefs());
   useLayoutEffect(() => {
     if (!userID) return;
@@ -137,8 +138,6 @@ export function App() {
       restoreLocalLanguage();
     };
   }, [userID, syncServer]);
-  const [hostConfig, setHostConfig] = useState<LocalHostConfig>(() => loadLocalHostFallback());
-  useEffect(() => { saveLocalHostFallback(hostConfig); }, [hostConfig]);
   const [hostServiceDraft, setHostServiceDraft] = useState<Partial<LocalHostConfig>>({});
   const [hostServiceBusy, setHostServiceBusy] = useState(false);
   const [hostRunning, setHostRunning] = useState<boolean | null>(null);
@@ -231,7 +230,6 @@ export function App() {
   const localDeviceId = mode === "desktop" ? desktopIdentity?.id ?? "" : getOrCreateLocalDeviceId(preferenceScope);
   const updatePolicies = useUpdatePolicies(user?.id, desktopIdentity, desktopIdentityError);
   useRemoteDesktopUpdate(updatePolicies.local, updatePolicies.channel, mode === "desktop" && !isSubWindow && Boolean(user));
-  const ctrlSocketRef = useRef<SignalingSocket | null>(null);
 
   useEffect(() => {
     applyTheme(theme, !accountSyncActive());
@@ -243,83 +241,13 @@ export function App() {
     return () => preference?.removeEventListener?.("change", onChange);
   }, [theme, mode, isSubWindow]);
 
+  const iceRequest = useRef(0);
   const refreshIce = () => {
+    const request = ++iceRequest.current;
     void fetchICE().then(({ ice_servers }) => {
-      if (ice_servers?.length) setIceServers(ice_servers);
+      if (request !== iceRequest.current) return;
+      setIceServers(Array.isArray(ice_servers) ? ice_servers : []);
     }).catch(() => {});
-  };
-
-  const refreshHealth = async () => {
-    try {
-      const h = await fetchHealth();
-      setHealth(h);
-    } catch {
-      setHealth(null);
-    }
-  };
-
-  useEffect(() => {
-    let cancelled = false;
-    let retryTimer: number | null = null;
-
-    const loadHealthAndAuth = async () => {
-      await refreshHealth();
-
-      const tauriCfg = await invokeTauri<LocalHostConfig>("get_host_config");
-      if (!cancelled && tauriCfg) {
-        setHostConfig(tauriCfg);
-      }
-
-      const attemptRestore = async (): Promise<void> => {
-        if (cancelled) return;
-        if (!getStoredToken()) {
-          setAuthReady(true);
-          return;
-        }
-        try {
-          const me = await fetchMe();
-          if (cancelled) return;
-          setUser(me.user);
-          setAuthReady(true);
-        } catch (err) {
-          if (cancelled) return;
-          if (err instanceof ApiError && err.status === 401) {
-            setStoredToken("");
-            setAuthReady(true);
-            return;
-          }
-          // Network or 5xx error during server restart: keep the saved token and retry automatically.
-          setAuthReady(true);
-          retryTimer = window.setTimeout(() => {
-            void refreshHealth();
-            void attemptRestore();
-          }, 3000);
-        }
-      };
-
-      await attemptRestore();
-    };
-    void loadHealthAndAuth();
-
-    return () => {
-      cancelled = true;
-      if (retryTimer !== null) {
-        window.clearTimeout(retryTimer);
-      }
-    };
-  }, []);
-
-  const refreshDevices = async () => {
-    const request = ++deviceRequest.current;
-    setDeviceListStatus(status => status === "error" ? "loading" : status);
-    try {
-      const res = await fetchDevices();
-      if (request !== deviceRequest.current) return;
-      setDevices(res.devices);
-      setDeviceListStatus("ready");
-    } catch {
-      if (request === deviceRequest.current) setDeviceListStatus("error");
-    }
   };
 
   useEffect(() => {
@@ -352,8 +280,7 @@ export function App() {
           return;
         }
         if (!currentAccount()) return;
-        await refreshDevices();
-        if (!currentAccount()) return;
+        void refreshDevices();
         void updatePolicies.refresh();
 
         if (hostConfig.allow_remote_control) {
@@ -364,10 +291,15 @@ export function App() {
       });
     }
 
+    // A fleet of hosts may heartbeat at once. Collapse bursts into one read,
+    // but hide protected previews immediately, even on a slow HTTP connection.
+    let statusRefresh: number | undefined;
     const sock = new SignalingSocket("controller");
-    ctrlSocketRef.current = sock;
+    setProtocolMismatch(false);
     sock.onMessage((msg) => {
-      if (msg.type === "ws.ready") {
+      if (msg.type === "protocol.error") {
+        setProtocolMismatch(true);
+      } else if (msg.type === "ws.ready") {
         refreshAccountSync();
         void updatePolicies.refresh();
         void refreshDevices();
@@ -379,57 +311,50 @@ export function App() {
       } else if (msg.type === "device.update_policy") {
         void updatePolicies.refresh();
         window.dispatchEvent(new Event("xdesk:update-task"));
-      } else if (msg.type === "device.status") {
-        void refreshDevices();
-      } else if (
-        msg.type === "device.command" &&
-        mode === "desktop" &&
-        !isSubWindow &&
-        msg.device_id === localDeviceId
-      ) {
-        const action = (msg.payload as { action?: string } | undefined)?.action;
-        if (action === "update") {
-          window.dispatchEvent(new CustomEvent("xdesk:remote-update"));
-        }
+      } else if (msg.type === "device.status" && currentAccount()) {
+        if (msg.privacy_active && msg.device_id) hidePreview(msg.device_id);
+        if (!isSubWindow && document.hidden) return;
+        statusRefresh ??= window.setTimeout(() => {
+          statusRefresh = undefined;
+          if (currentAccount()) void refreshDevices();
+        }, 100);
       }
     });
     sock.connect();
 
     let pollTimer: number | null = null;
+    let lastRefresh = -Infinity;
     const refreshAll = () => {
+      if (document.hidden) {
+        lastRefresh = -Infinity;
+        return;
+      }
+      if (performance.now() - lastRefresh < 500) return;
+      lastRefresh = performance.now();
       refreshAccountSync();
       void updatePolicies.refresh();
       void refreshDevices();
       void refreshHealth();
     };
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        refreshAll();
-      }
-    };
     if (!isSubWindow) {
       window.addEventListener("focus", refreshAll);
-      document.addEventListener("visibilitychange", onVisibility);
-      pollTimer = window.setInterval(() => {
-        if (document.visibilityState === "visible") {
-          refreshAll();
-        }
-      }, 15_000);
+      document.addEventListener("visibilitychange", refreshAll);
+      pollTimer = window.setInterval(refreshAll, 15_000);
     }
 
     return () => {
       active = false;
       if (!isSubWindow) {
         window.removeEventListener("focus", refreshAll);
-        document.removeEventListener("visibilitychange", onVisibility);
+        document.removeEventListener("visibilitychange", refreshAll);
       }
       if (pollTimer !== null) {
         window.clearInterval(pollTimer);
       }
+      window.clearTimeout(statusRefresh);
       sock.close();
-      ctrlSocketRef.current = null;
     };
-  }, [user?.id, mode, localDeviceId, preferenceScope, syncServer, updatePolicies.refresh]);
+  }, [user?.id, mode, isSubWindow, localDeviceId, preferenceScope, syncServer, updatePolicies.refresh, refreshDevices, hidePreview]);
 
   useEffect(() => {
     if (isSubWindow) return;
@@ -445,26 +370,24 @@ export function App() {
     setPrefs(loadControllerPrefs());
   };
 
-  const handleHostConfigChange = async (next: LocalHostConfig) => {
-    setHostConfig(current => ({
-      ...next,
-      port_forward: current.port_forward,
-      port_forward_revision: current.port_forward_revision,
-    }));
-    await invokeTauri("update_host_config", { config: next });
-    if (user && mode === "desktop" && localDeviceId) {
-      if (next.allow_remote_control) {
-        const { name } = await localIdentity();
-        startHost(localDeviceId, name);
-      } else {
-        void invokeTauri("stop_host_agent");
-      }
-      await updateDevice(localDeviceId, {
-        allow_remote_control: next.allow_remote_control,
-      }).catch(() => {});
-      await refreshDevices();
+  const deviceUpdates = useRef(Promise.resolve());
+  const handleHostConfigChange = (next: LocalHostConfig) => hostSettingsStore.save(next, async current => {
+    if (!user || mode !== "desktop" || !localDeviceId) return;
+    if (next.allow_remote_control) {
+      const { name } = await localIdentity();
+      if (!current()) return;
+      startHost(localDeviceId, name);
+    } else {
+      void invokeTauri("stop_host_agent");
     }
-  };
+    const sync = deviceUpdates.current.then(async () => {
+      if (!current()) return;
+      await updateDevice(localDeviceId, { allow_remote_control: next.allow_remote_control });
+      if (current()) void refreshDevices();
+    });
+    deviceUpdates.current = sync.catch(() => {});
+    await sync;
+  });
 
   const handleLogout = () => {
     void invokeTauri("stop_host_agent");
@@ -472,12 +395,13 @@ export function App() {
     setUser(null);
     setInitialGuide(false);
     setActiveTab("devices");
+    setAboutRequest(0);
     setSyncReady(false);
     setSyncError("");
     setTheme(getSavedTheme());
-    ++deviceRequest.current;
-    setDevices([]);
-    setDeviceListStatus("loading");
+    resetDevices();
+    ++iceRequest.current;
+    setIceServers([]);
     setActiveStreamDevice(null);
     setActiveToolTarget(null);
     setHostServiceDraft({});
@@ -501,17 +425,20 @@ export function App() {
         deviceId: d.id,
         accountScope: preferenceScope,
         deviceName: d.name,
+        deviceOs: d.os ?? "",
         viewOnly,
         token: getStoredToken(),
         serverUrl: getServerBaseUrl(),
         quality: streamPrefs.quality,
         fpsCap: streamPrefs.fpsCap,
         audioEnabled: prefs.defaultAudioOn,
-        clipboardEnabled: prefs.desktopClipboardMode !== "off",
+        clipboardMode: prefs.desktopClipboardMode,
         abrEnabled: prefs.abrEnabled,
+        videoLimitKbps: prefs.videoLimitKbps,
         cmdCtrlSwap,
         chroma444: streamPrefs.chroma === "444",
-        codec: prefs.codec === "av1" ? "auto" : prefs.codec,
+        codec: prefs.codec,
+        hdr10: prefs.hdr10 && hdrCompatible(streamPrefs),
         smartMouseMode: streamPrefs.smartMouseMode,
         transportMode: prefs.transportMode,
         theme,
@@ -528,8 +455,9 @@ export function App() {
     else window.close();
   };
 
-  const handleOpenTool = (device: Device, tool: HeadlessMode) => {
-    void openToolWindow(mode, device, tool).then((opened) => {
+  const handleOpenTool = (device: Device, tool: HeadlessMode, notify?: (message: string) => void) => {
+    // Forwarding changes are restricted to dedicated desktop tool windows.
+    void openToolWindow(mode, device, tool, { notify: tool === "port_forward" ? notify : undefined }).then((opened) => {
       if (!opened && tool !== "port_forward") setActiveToolTarget({ device, tool });
     });
   };
@@ -549,7 +477,10 @@ export function App() {
         health={health}
         theme={theme}
         onThemeChange={setTheme}
-        onServerUrlChange={() => void refreshHealth()}
+        onLoginIntent={() => cancelRestore.current()}
+        checkingHealth={checkingHealth}
+        onRetry={refreshHealth}
+        onServerUrlChange={acceptServerHealth}
         onSuccess={(u) => setUser(u)}
       />
     );
@@ -575,7 +506,7 @@ export function App() {
       setActiveToolTarget(null);
     };
     return (
-      <Suspense fallback={<WindowLoading dark={resolvedToolTarget.tool === "terminal"} />}>
+      <PageBoundary fallback={<WindowLoading dark={false} />}>
         <HeadlessPage
           key={resolvedToolTarget.device.id}
           mode={mode}
@@ -586,7 +517,7 @@ export function App() {
           returnToStream={returnToStream}
           onClose={toolWindowTarget ? closeWindow : closeInlineTool}
         />
-      </Suspense>
+      </PageBoundary>
     );
   }
 
@@ -596,7 +527,7 @@ export function App() {
 
   if (streamTarget) {
     return (
-      <Suspense fallback={<WindowLoading dark />}>
+      <PageBoundary fallback={<WindowLoading dark />}>
         <StreamPage
           key={streamTarget.id}
           mode={mode}
@@ -618,11 +549,12 @@ export function App() {
             setActiveStreamDevice(null);
           }}
         />
-      </Suspense>
+      </PageBoundary>
     );
   }
 
-  const closeInitialGuide = (tab: NavTab) => {
+  const closeInitialGuide = (tab: NavTab, section?: "about") => {
+    setAboutRequest(current => section === "about" ? current + 1 : 0);
     if (initialGuide && tab !== "guide") {
       completeOnboarding();
       setInitialGuide(false);
@@ -660,42 +592,48 @@ export function App() {
         hostRunning={hostRunning}
         guideNeedsAttention={mode === "desktop" && hostConfig.allow_remote_control && (hostRunning === false || hostNeedsSetup)}
       >
-        {syncError && <p role="alert" className="mb-3 rounded-md border border-error-border bg-error-surface px-3 py-2 text-xs text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger">{tr("operationFailed", syncError)}</p>}
-        <div key={activeTab} className="animate-page-enter">
-          {activeTab === "devices" && (
-            <DevicesPage
-              mode={mode}
-              devices={devices}
-              loading={deviceListStatus === "loading"}
-              loadFailed={deviceListStatus === "error"}
-              localDeviceId={localDeviceId}
-              serverVersion={health?.version}
-              onRefresh={refreshDevices}
-              onConnect={handleConnectDevice}
-              onOpenTool={handleOpenTool}
-              onOpenHostSettings={() => closeInitialGuide("local-host")}
-            />
-          )}
-          {activeTab === "stream-input" && (
-            <StreamInputPage mode={mode} prefs={prefs} onChange={handlePrefsChange} />
-          )}
-          {activeTab === "local-host" && hostSettings}
-          {activeTab === "guide" && (
-            <OnboardingPage mode={mode} health={health} onRefreshHealth={refreshHealth}
-              firstRun={initialGuide} onNavigate={closeInitialGuide}
-              hostAllowed={hostConfig.allow_remote_control}
-              onHostAllowed={allowed => handleHostConfigChange({ ...hostConfig, allow_remote_control: allowed })} />
-          )}
-          {activeTab === "audit" && <AuditLogsPage />}
-          {activeTab === "account" && (
-            <AccountPage
-              user={user}
-              serverVersion={health?.version}
-              onIceConfigUpdated={refreshIce}
-              onLogout={handleLogout}
-            />
-          )}
-        </div>
+        {hostSettingsStore.error && (activeTab === "local-host" || activeTab === "guide") && (
+          <p role="alert" className="mb-3 rounded-md border border-error-border bg-error-surface px-3 py-2 text-xs text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger">{tr(hostSettingsStore.error)}</p>
+        )}
+        {(protocolMismatch || syncError) && <p role="alert" className="mb-3 rounded-md border border-error-border bg-error-surface px-3 py-2 text-xs text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger">{protocolMismatch ? tr("protocolMismatch") : tr("operationFailed", syncError)}</p>}
+        <PageBoundary key={activeTab}>
+          <div className="animate-page-enter">
+            {activeTab === "devices" && (
+              <DevicesPage
+                mode={mode}
+                devices={devices}
+                loading={deviceListStatus === "loading"}
+                loadFailed={deviceListStatus === "error"}
+                localDeviceId={localDeviceId}
+                serverVersion={health?.version}
+                onRefresh={refreshDevices}
+                onConnect={handleConnectDevice}
+                onOpenTool={handleOpenTool}
+                onOpenHostSettings={() => closeInitialGuide("local-host")}
+              />
+            )}
+            {activeTab === "stream-input" && (
+              <StreamInputPage mode={mode} prefs={prefs} onChange={handlePrefsChange} />
+            )}
+            {activeTab === "local-host" && hostSettings}
+            {activeTab === "guide" && (
+              <OnboardingPage mode={mode} health={health} onRefreshHealth={refreshHealth}
+                firstRun={initialGuide} onNavigate={closeInitialGuide}
+                hostAllowed={hostConfig.allow_remote_control}
+                onHostAllowed={allowed => handleHostConfigChange({ ...hostConfig, allow_remote_control: allowed })} />
+            )}
+            {activeTab === "audit" && <AuditLogsPage />}
+            {activeTab === "account" && (
+              <AccountPage
+                aboutRequest={aboutRequest}
+                user={user}
+                serverVersion={health?.version}
+                onIceConfigUpdated={refreshIce}
+                onLogout={handleLogout}
+              />
+            )}
+          </div>
+        </PageBoundary>
       </AppShell>
     </UpdatePolicyContext.Provider>
   );

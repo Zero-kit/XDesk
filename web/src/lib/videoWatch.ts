@@ -15,6 +15,8 @@ export class VideoWatch {
     this.stage = 0;
   }
 
+  get waitingForFrame() { return this.pending; }
+
   packet(now: number) {
     if (this.demandOnly && this.shown && !this.pending) this.last = now;
     this.pending = true;

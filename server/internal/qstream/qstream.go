@@ -27,10 +27,11 @@ import (
 )
 
 const (
-	ALPN      = "xdesk-quic-v1"
-	CodecH264 = 1
-	CodecH265 = 2
-	CodecAV1  = 3
+	ALPN           = "xdesk-quic"
+	CodecH264      = 1
+	CodecH265      = 2
+	CodecAV1       = 3
+	CodecFlagHDR10 = 0x80
 
 	MsgAuth    = 0x01
 	MsgAuthOK  = 0x02

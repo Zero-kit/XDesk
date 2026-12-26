@@ -4,7 +4,6 @@ import com.xdesk.mobile.msgText
 import com.xdesk.mobile.R
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
@@ -26,11 +25,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.ui.components.ZincButton
@@ -38,6 +38,7 @@ import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincDialog
 import com.xdesk.mobile.ui.components.ZincInput
 import com.xdesk.mobile.ui.theme.XDeskColors
+import com.xdesk.mobile.ui.theme.HudPalette
 import com.xdesk.mobile.XDeskApplication
 import com.xdesk.mobile.data.PreferenceView
 import com.xdesk.mobile.data.TouchDirection
@@ -84,6 +85,7 @@ class GameKeyOverlay(
     private var profile = 0
     private var visible by mutableStateOf(false)
     private var edit by mutableStateOf(false)
+    internal val editing get() = edit || panel != null || keyEdit != null
     private enum class Panel { Menu, Profiles, Opacity, Reset, Create, Manage, ManageActions, Rename, Delete }
     private data class KeyEdit(val key: PadKey, val adding: Boolean)
     private var panel by mutableStateOf<Panel?>(null)
@@ -340,7 +342,9 @@ class GameKeyOverlay(
         }
         keyEdit?.let { request ->
             var combo by remember(request) { mutableStateOf(request.key.combo) }
-            var size by remember(request) { mutableIntStateOf(request.key.size) }
+            val size = remember(request) {
+                SliderState(value = request.key.size.toFloat(), trackRange = 32f..150f)
+            }
             var invalid by remember(request) { mutableStateOf(false) }
             ZincDialog(
                 title = msgText(if (request.adding) R.string.add_key else R.string.edit_key),
@@ -352,7 +356,7 @@ class GameKeyOverlay(
                         invalid = true
                     } else {
                         request.key.combo = value
-                        request.key.size = size
+                        request.key.size = size.value.roundToInt()
                         if (request.adding) keys.add(request.key)
                         keyEdit = null
                         rebuild()
@@ -365,9 +369,10 @@ class GameKeyOverlay(
                     color = if (invalid) XDeskColors.danger else XDeskColors.muted,
                     fontSize = 13.sp,
                 )
-                Text("$size dp", color = XDeskColors.text, fontSize = 13.sp)
+                Text("${size.value.roundToInt()} dp", color = XDeskColors.text, fontSize = 13.sp)
                 Slider(
-                    value = size.toFloat(), onValueChange = { size = it.roundToInt() }, valueRange = 32f..150f,
+                    state = size,
+                    onValueChange = { size.value = it.roundToInt().toFloat() },
                     colors = SliderDefaults.colors(
                         thumbColor = XDeskColors.primary,
                         activeTrackColor = XDeskColors.primary,
@@ -415,8 +420,8 @@ class GameKeyOverlay(
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Row(
                 Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
-                    .background(ComposeColor(0xDC18181B), RoundedCornerShape(8.dp))
-                    .border(1.dp, ComposeColor(0xFF3F3F46), RoundedCornerShape(8.dp))
+                    .background(XDeskColors.surface, RoundedCornerShape(8.dp))
+                    .border(1.dp, XDeskColors.border, RoundedCornerShape(8.dp))
                     .padding(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -449,9 +454,12 @@ class GameKeyOverlay(
                 text=if(pad) "W\nA    •    D\nS" else key.combo.replace("+","+\n")
                 gravity=Gravity.CENTER
                 textSize=if(pad) 15f else 12f
-                setTextColor(Color.WHITE)
+                setTextColor(HudPalette.text.toArgb())
                 background=GradientDrawable().apply {
-                    cornerRadius=side/2f;setColor(0xBF27272A.toInt());setStroke(dp(1),if(edit) 0xff34d399.toInt() else 0xaaffffff.toInt())
+                    cornerRadius = side / 2f
+                    setColor(HudPalette.surfaceSubtle.copy(alpha = .75f).toArgb())
+                    val outline = if (edit) HudPalette.online else HudPalette.text.copy(alpha = .65f)
+                    setStroke(dp(1), outline.toArgb())
                 }
                 alpha=alphaPct/100f
                 x=key.x*maxX; y=key.y*maxY

@@ -1,8 +1,10 @@
 import { tr } from "../i18n/index.ts";
 import React from "react";
+import { useIsomorphicLayoutEffect } from "../hooks/useIsomorphicLayoutEffect";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { cva } from "class-variance-authority";
+import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import * as SwitchPrimitive from "@radix-ui/react-switch";
 import * as CheckboxPrimitive from "@radix-ui/react-checkbox";
@@ -28,16 +30,20 @@ export function Badge({ tone = "neutral", className, ...props }: React.Component
 }
 
 export function ProgressBar({ value, label, className }: {
-  value: number;
+  value: number | null;
   label: string;
   className?: string;
 }) {
-  const percent = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+  const percent = value !== null && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : undefined;
   return (
     <div role="progressbar" aria-label={label} aria-valuenow={percent}
-      className={cn("h-1.5 w-full overflow-hidden rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle", className)}>
-      <div className="h-full rounded-full bg-light-primary transition-[width] motion-reduce:transition-none dark:bg-dark-primary"
-        style={{ width: percent + "%" }} />
+      className={cn("h-1.5 w-full overflow-hidden rounded-full bg-muted", className)}>
+      {percent === undefined ? (
+        <div className="progress-indeterminate h-full w-1/3 rounded-full bg-primary" />
+      ) : (
+        <div className="h-full origin-left rounded-full bg-primary motion-safe:transition-transform"
+          style={{ transform: "scaleX(" + percent / 100 + ")" }} />
+      )}
     </div>
   );
 }
@@ -64,7 +70,7 @@ export function Card({
   return (
     <section
       className={cn(
-        "bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-4 sm:p-5 shadow-sm",
+        "rounded-xl border border-border bg-card p-4 text-card-foreground shadow-sm sm:p-5",
         className,
       )}
     >
@@ -73,19 +79,27 @@ export function Card({
   );
 }
 
-const fieldClass = "h-9 min-w-0 rounded-md border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface px-3 py-1.5 text-[13px] text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text dark:placeholder:text-dark-muted-text transition-colors hover:border-light-border-strong dark:hover:border-dark-border-strong focus:outline-none disabled:cursor-not-allowed disabled:opacity-50";
+const fieldClass = "h-9 min-w-0 rounded-md border border-input bg-card px-3 py-1.5 text-[13px] text-foreground placeholder:text-muted-foreground transition-colors hover:border-light-border-strong dark:hover:border-dark-border-strong focus-visible:border-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50";
 
 export const StreamOverlayContext = React.createContext(false);
 
+// All menus and dialogs share the same fullscreen portal destination.
+const fullscreenListeners = new Set<() => void>();
+function notifyFullscreen() {
+  for (const update of fullscreenListeners) update();
+}
+function subscribeFullscreen(update: () => void) {
+  if (!fullscreenListeners.size) document.addEventListener("fullscreenchange", notifyFullscreen);
+  fullscreenListeners.add(update);
+  return () => {
+    fullscreenListeners.delete(update);
+    if (!fullscreenListeners.size) document.removeEventListener("fullscreenchange", notifyFullscreen);
+  };
+}
 function useFullscreenContainer() {
-  const [container, setContainer] = React.useState<HTMLElement | undefined>();
-  React.useEffect(() => {
-    const update = () => setContainer(document.fullscreenElement instanceof HTMLElement ? document.fullscreenElement : undefined);
-    update();
-    document.addEventListener("fullscreenchange", update);
-    return () => document.removeEventListener("fullscreenchange", update);
-  }, []);
-  return container;
+  return React.useSyncExternalStore(subscribeFullscreen,
+    () => document.fullscreenElement instanceof HTMLElement ? document.fullscreenElement : undefined,
+    () => undefined);
 }
 
 const EMPTY_SELECT_VALUE = "__xdesk_empty__";
@@ -132,7 +146,9 @@ export function Select({
           className,
         )}
       >
-        <SelectPrimitive.Value placeholder={placeholder} />
+        <SelectPrimitive.Value placeholder={placeholder}>
+          {options.find(option => option.value === value)?.label}
+        </SelectPrimitive.Value>
         <SelectPrimitive.Icon asChild>
           <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
         </SelectPrimitive.Icon>
@@ -152,14 +168,15 @@ export function Select({
         <SelectPrimitive.Content
           position="popper"
           sideOffset={4}
-          className="z-[120] max-h-60 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-md border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-md animate-modal-enter"
+          collisionPadding={8}
+          className="z-[120] max-h-[min(15rem,var(--radix-select-content-available-height))] max-w-[calc(100vw-16px)] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-md border border-border bg-card text-card-foreground shadow-md animate-modal-enter"
         >
           <SelectPrimitive.Viewport className="p-1">
             {options.map((opt) => (
               <SelectPrimitive.Item
                 key={opt.value === "" ? EMPTY_SELECT_VALUE : opt.value}
                 value={opt.value === "" ? EMPTY_SELECT_VALUE : opt.value}
-                className="relative flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-[12px] outline-none data-[highlighted]:bg-light-surface-subtle dark:data-[highlighted]:bg-dark-surface-subtle data-[disabled]:pointer-events-none data-[disabled]:opacity-50"
+                className="relative flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-[12px] outline-none data-[highlighted]:bg-muted data-[disabled]:pointer-events-none data-[disabled]:opacity-50"
               >
                 <SelectPrimitive.ItemText>{opt.label}</SelectPrimitive.ItemText>
                 <SelectPrimitive.ItemIndicator>
@@ -219,79 +236,119 @@ export const Input = React.forwardRef<
   );
 });
 
-export function DropdownMenuContent({
-  children,
-  menuRef,
-  style,
-  className = "",
-}: {
-  children: React.ReactNode;
-  menuRef?: React.RefObject<HTMLDivElement>;
-  style?: React.CSSProperties;
-  className?: string;
-}) {
+export function Textarea({ className, ...props }: React.ComponentPropsWithoutRef<"textarea">) {
+  return <textarea className={cn(fieldClass, "block h-auto w-full resize-y", className)} {...props} />;
+}
+
+export function DropdownMenu(props: React.ComponentProps<typeof Dropdown.Root>) {
+  return <Dropdown.Root modal={false} {...props} />;
+}
+
+export const DropdownMenuTrigger = Dropdown.Trigger;
+export const DropdownMenuAction = Dropdown.Item;
+
+// HUD menus can also be opened from a display tab's context menu.
+const ExistingTrigger = React.forwardRef<HTMLButtonElement, { target: HTMLButtonElement }>(
+  function ExistingTrigger({ target }, ref) {
+    React.useImperativeHandle(ref, () => target, [target]);
+    return null;
+  },
+);
+
+export function DropdownMenuContent({ children, className, anchor, onClose, ...props }:
+  React.ComponentPropsWithoutRef<typeof Dropdown.Content> & {
+    anchor?: React.RefObject<HTMLButtonElement>;
+    onClose?: () => void;
+  }) {
+  if (typeof window === "undefined") return null;
+  const target = anchor?.current;
+  const content = (
+    <Dropdown.Portal container={document.fullscreenElement ?? document.body}>
+      <Dropdown.Content
+        loop align="end" sideOffset={6} collisionPadding={8}
+        onFocus={event => {
+          const menu = event.currentTarget;
+          if (event.target !== menu) return;
+          // Pointer-opened menus also start on the selected (or first) action.
+          queueMicrotask(() => {
+            const selected = menu.querySelector<HTMLElement>('[aria-checked="true"]');
+            if (document.activeElement === menu || (selected && menu.contains(document.activeElement))) {
+              (selected ?? menu.querySelector<HTMLElement>('[role^="menuitem"]:not([disabled])'))?.focus({ preventScroll: true });
+            }
+          });
+        }}
+        data-stream-local-input={target ? "" : undefined}
+        onCloseAutoFocus={event => {
+          // A just-opened dialog or menu may already own focus.
+          if (document.activeElement && document.activeElement !== document.body) event.preventDefault();
+        }}
+        onInteractOutside={event => {
+          if (target?.contains(event.target as Node)) event.preventDefault();
+        }}
+        onClick={e => e.stopPropagation()}
+        onMouseDown={e => e.stopPropagation()}
+        onMouseUp={e => e.stopPropagation()}
+        onMouseMove={e => e.stopPropagation()}
+        onWheel={e => e.stopPropagation()}
+        onKeyDownCapture={e => {
+          if (e.key !== "Tab") return;
+          // Resume native forward/backward tab order at the trigger, outside the portal.
+          e.stopPropagation();
+          const trigger = target ?? document.getElementById(e.currentTarget.getAttribute("aria-labelledby") ?? "");
+          trigger?.focus({ preventScroll: true });
+        }}
+        onKeyDown={e => e.stopPropagation()}
+        className={cn(
+          "z-50 min-w-[160px] max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto overscroll-contain rounded-md border p-1 shadow-md backdrop-blur-md outline-none pointer-events-auto cursor-default animate-modal-enter",
+          target ? "stream-controls dark border-hud-border bg-hud-surface/90 text-hud-text" : "border-border bg-card/95 text-card-foreground",
+          className,
+        )}
+        {...props}
+      >
+        {children}
+      </Dropdown.Content>
+    </Dropdown.Portal>
+  );
+  if (!anchor) return content;
+  if (!target) return null;
   return (
-    <div
-      ref={menuRef}
-      role="menu"
-      style={style}
-      onClick={(e) => e.stopPropagation()}
-      onMouseDown={(e) => e.stopPropagation()}
-      onMouseUp={(e) => e.stopPropagation()}
-      onMouseMove={(e) => e.stopPropagation()}
-      onWheel={(e) => e.stopPropagation()}
-      className={cn(
-        "z-30 min-w-[160px] p-1 rounded-md bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-md border border-light-border dark:border-dark-border shadow-md pointer-events-auto cursor-default animate-modal-enter",
-        className,
-      )}
-    >
-      {children}
-    </div>
+    <DropdownMenu open onOpenChange={open => { if (!open) onClose?.(); }}>
+      <Dropdown.Trigger asChild><ExistingTrigger target={target} /></Dropdown.Trigger>
+      {content}
+    </DropdownMenu>
   );
 }
 
-export function DropdownMenuItem({
-  children,
-  onClick,
-  danger = false,
-  checked,
-  tabIndex,
-  active = false,
-  className = "",
-}: {
+export function DropdownMenuItem({ children, onClick, danger, checked, className }: {
   children: React.ReactNode;
   onClick: () => void;
   danger?: boolean;
   checked?: boolean;
-  tabIndex?: number;
-  active?: boolean;
   className?: string;
 }) {
   return (
-    <button
-      type="button"
-      role={checked === undefined ? "menuitem" : "menuitemradio"}
-      aria-checked={checked}
-      tabIndex={tabIndex ?? (checked === undefined ? undefined : -1)}
-      onClick={onClick}
-      className={cn(
-        "w-full px-2 py-1.5 rounded-sm flex items-center justify-between gap-3 text-left text-[12px] transition-colors",
-        danger
-          ? "text-error-text dark:text-hud-danger hover:bg-error-surface dark:hover:bg-hud-danger-bg font-medium"
-          : active || checked === true
-            ? "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface font-medium"
-            : "text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle",
-        className,
-      )}
-    >
-      {children}
-      {checked === true && <Check aria-hidden className="h-3.5 w-3.5 shrink-0 opacity-75" />}
-    </button>
+    <Dropdown.Item asChild onSelect={onClick}>
+      <button
+        type="button"
+        role={checked === undefined ? "menuitem" : "menuitemradio"}
+        aria-checked={checked}
+        className={cn(
+          "w-full px-2 py-1.5 rounded-sm flex items-center justify-between gap-3 text-left text-[12px] outline-none transition-colors",
+          danger
+            ? "text-error-text dark:text-hud-danger data-[highlighted]:bg-error-surface dark:data-[highlighted]:bg-hud-danger-bg font-medium"
+            : "text-card-foreground data-[highlighted]:bg-muted aria-checked:font-medium",
+          className,
+        )}
+      >
+        {children}
+        {checked && <Check aria-hidden className="h-3.5 w-3.5 shrink-0 opacity-75" />}
+      </button>
+    </Dropdown.Item>
   );
 }
 
 export function DropdownMenuSeparator() {
-  return <div className="-mx-1 my-1 h-px bg-light-border dark:bg-dark-border" />;
+  return <Dropdown.Separator className="-mx-1 my-1 h-px bg-border" />;
 }
 
 export function WindowControls({ className = "", onClose }: { className?: string; onClose?: () => void }) {
@@ -345,7 +402,7 @@ export function Switch({
       checked={checked}
       aria-label={label}
       onCheckedChange={onChange}
-      className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-150 bg-light-border-strong dark:bg-dark-border-strong data-[state=checked]:bg-light-primary dark:data-[state=checked]:bg-dark-primary"
+      className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-150 bg-light-border-strong dark:bg-dark-border-strong data-[state=checked]:bg-primary"
     >
       <SwitchPrimitive.Thumb
         className="pointer-events-none inline-block h-4 w-4 rounded-full shadow-sm transition-transform duration-150 translate-x-0 bg-light-surface dark:bg-dark-muted-text data-[state=checked]:translate-x-4 data-[state=checked]:bg-light-on-primary dark:data-[state=checked]:bg-dark-on-primary"
@@ -364,71 +421,71 @@ interface SegmentOption<T extends string | number> {
   disabled?: boolean;
 }
 
-const useIsomorphicLayoutEffect = typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect;
 
 export function SegmentedControl<T extends string | number>({
   value,
   options,
   onChange,
   ariaLabel,
-  scrollable = false,
+  displayTabs = false,
 }: {
   value: T | null;
   options: SegmentOption<T>[];
   onChange: (next: T) => void;
   ariaLabel: string;
-  scrollable?: boolean;
+  displayTabs?: boolean;
 }) {
   const track = React.useRef<HTMLDivElement>(null);
+  const tabStop = options.find(opt => !opt.disabled && opt.value === value)?.value
+    ?? options.find(opt => !opt.disabled)?.value;
   useIsomorphicLayoutEffect(() => {
-    if (!scrollable) return;
+    if (!displayTabs) return;
     track.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [scrollable, value]);
+  }, [displayTabs, value]);
   return (
     <div
       ref={track}
-      role="tablist"
+      role={displayTabs ? "tablist" : "radiogroup"}
       aria-label={ariaLabel}
-      className={cn("inline-flex flex-wrap items-center p-0.5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border gap-0.5",
-        scrollable && "min-w-0 flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden")}
+      onKeyDown={event => {
+        const key = event.key;
+        const previous = key === "ArrowLeft" || (!displayTabs && key === "ArrowUp");
+        const next = key === "ArrowRight" || (!displayTabs && key === "ArrowDown");
+        if (!previous && !next && key !== "Home" && key !== "End") return;
+        const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button[role]:enabled"));
+        const i = items.indexOf(event.target as HTMLButtonElement);
+        if (i < 0) return;
+        event.stopPropagation();
+        event.preventDefault();
+        const index = key === "Home" ? 0 : key === "End" ? items.length - 1
+          : (i + (previous ? -1 : 1) + items.length) % items.length;
+        if (i === index) return;
+        items[index].focus();
+        items[index].click();
+      }}
+      onKeyUp={event => {
+        if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) ||
+          (!displayTabs && ["ArrowUp", "ArrowDown"].includes(event.key))) event.stopPropagation();
+      }}
+      className={cn("choice-list inline-flex gap-0.5 p-0.5",
+        displayTabs && "min-w-0 flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden")}
     >
       {options.map((opt) => {
         const active = opt.value === value;
         const button = (
           <button
             key={String(opt.value)}
-            role="tab"
-            aria-selected={active}
+            role={displayTabs ? "tab" : "radio"}
+            aria-selected={displayTabs ? active : undefined}
+            aria-checked={displayTabs ? undefined : active}
+            data-state={active ? "active" : "inactive"}
             data-tip={opt.tip}
             onContextMenu={opt.onContextMenu}
-            tabIndex={scrollable && value != null && !active ? -1 : undefined}
-            onKeyUp={scrollable ? (event) => {
-              if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) event.stopPropagation();
-            } : undefined}
-            onKeyDown={scrollable ? (event) => {
-              const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
-              if (!keys.includes(event.key)) return;
-              event.preventDefault();
-              event.stopPropagation();
-              const tabs = Array.from(track.current!.querySelectorAll<HTMLButtonElement>('[role="tab"]:enabled'));
-              const delta = event.key === "ArrowLeft" ? -1 : 1;
-              const i = (tabs.indexOf(event.currentTarget) + delta + tabs.length) % tabs.length;
-              const next = tabs[event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : i];
-              next.focus();
-              next.click();
-            } : undefined}
+            tabIndex={opt.value === tabStop ? 0 : -1}
             disabled={opt.disabled}
             type="button"
             onClick={() => !opt.disabled && onChange(opt.value)}
-            className={`shrink-0 px-2.5 py-1 rounded-sm text-[12px] font-medium transition-colors duration-150 ${
-              opt.mono ? "font-mono tabular-nums text-[12px]" : ""
-            } ${
-              opt.disabled
-                ? "text-light-muted-text dark:text-dark-muted-text opacity-45 cursor-not-allowed"
-                : active
-                  ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm"
-                  : "text-light-on-surface-subtle dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
-            }`}
+            className={cn("choice-item shrink-0 px-2.5 py-1 text-xs", opt.mono && "font-mono tabular-nums")}
           >
             {opt.label}
           </button>
@@ -461,11 +518,11 @@ export function SettingRow({
       } justify-between gap-3 sm:gap-5`}
     >
       <div className="flex flex-col gap-1 min-w-0 flex-1 [overflow-wrap:anywhere]">
-        <span className="text-[14px] font-medium text-light-on-surface dark:text-dark-on-surface">
+        <span className="text-[14px] font-medium text-foreground">
           {title}
         </span>
         {description && (
-          <span className="text-[13px] text-light-muted-text dark:text-dark-muted-text leading-relaxed [text-spacing-trim:space-all]">
+          <span className="text-[13px] text-muted-foreground leading-relaxed [text-spacing-trim:space-all]">
             {description}
           </span>
         )}
@@ -484,16 +541,16 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const buttonVariants = cva(
-  "ui-button inline-flex shrink-0 whitespace-nowrap items-center justify-center font-medium transition-all duration-150 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100",
+  "ui-button inline-flex shrink-0 whitespace-nowrap items-center justify-center font-medium disabled:opacity-50 disabled:cursor-not-allowed",
   {
     variants: {
       variant: {
         primary:
-          "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary border border-transparent hover:opacity-90 shadow-sm",
+          "border border-transparent bg-primary text-primary-foreground shadow-sm hover:opacity-90",
         secondary:
-          "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface border border-light-border dark:border-dark-border hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle",
+          "border border-border bg-card text-card-foreground hover:bg-muted",
         ghost:
-          "bg-transparent text-light-muted-text dark:text-dark-muted-text border border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface",
+          "border border-transparent bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground",
         danger:
           "bg-error-surface dark:bg-hud-danger-bg text-error-text dark:text-hud-danger border border-error-border dark:border-hud-danger/30 hover:opacity-90",
       },
@@ -567,8 +624,8 @@ export function ConfirmDialog({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
       <DialogPrimitive.Portal container={container}>
-        <div className={streamOverlay ? "dark cursor-default" : undefined} data-stream-local-input>
         <DialogPrimitive.Overlay
+          data-stream-local-input
           onClick={stopBubble}
           onMouseDown={stopBubble}
           onMouseUp={stopBubble}
@@ -580,6 +637,7 @@ export function ConfirmDialog({
           className="fixed inset-0 z-50 pointer-events-auto bg-black/50 backdrop-blur-sm animate-backdrop-enter"
         />
         <DialogPrimitive.Content
+          data-stream-local-input
           onClick={stopBubble}
           onMouseDown={stopBubble}
           onMouseUp={stopBubble}
@@ -595,7 +653,10 @@ export function ConfirmDialog({
               onConfirm();
             }
           }}
-          className="fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-sm [translate:-50%_-50%] pointer-events-auto bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl max-h-[calc(100dvh-2rem)] overflow-y-auto text-light-on-surface dark:text-dark-on-surface shadow-xl p-6 flex flex-col gap-4 cursor-default animate-modal-enter focus:outline-none"
+          className={cn(
+            "fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-sm [translate:-50%_-50%] pointer-events-auto bg-card border border-border rounded-xl max-h-[calc(100dvh-2rem)] overflow-y-auto text-card-foreground shadow-xl p-6 flex flex-col gap-4 cursor-default animate-modal-enter focus:outline-none",
+            streamOverlay && "dark",
+          )}
         >
           <div className="flex flex-col gap-1.5">
             <DialogPrimitive.Title className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface">
@@ -618,7 +679,6 @@ export function ConfirmDialog({
             </Button>
           </div>
         </DialogPrimitive.Content>
-        </div>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
   );

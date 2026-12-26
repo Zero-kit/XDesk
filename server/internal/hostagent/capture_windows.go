@@ -67,12 +67,11 @@ var (
 	codecApiAVEncMPVDefaultBP       = guid{0x8d390aac, 0xdc5c, 0x4200, [8]byte{0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2}}
 	codecApiAVEncMPVGOPSize         = guid{0x95f31b26, 0x95a4, 0x41aa, [8]byte{0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1}}
 	codecApiAVEncVideoForceKeyFrame = guid{0x398c1b98, 0x8353, 0x475a, [8]byte{0x9e, 0xf2, 0x8f, 0x26, 0x5d, 0x26, 0x03, 0x45}}
-	codecApiAVEncCommonMeanBitRate  = guid{0xf7222374, 0x2144, 0x4815, [8]byte{0xb5, 0x50, 0xdd, 0x90, 0x43, 0x16, 0x1e, 0x89}}
+	codecApiAVEncCommonMeanBitRate  = guid{0xf7222374, 0x2144, 0x4815, [8]byte{0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52}}
 	codecApiAVEncCommonMaxBitRate   = guid{0x9651eae4, 0x39b9, 0x4ebf, [8]byte{0x85, 0xef, 0xd7, 0xf4, 0x44, 0xec, 0x74, 0x65}}
 	iidFactory                      = guid{0x770aae78, 0xf26f, 0x4dba, [8]byte{0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}}
 	iidVideoDevice                  = guid{0x10ec4d5b, 0x975a, 0x4689, [8]byte{0xb9, 0xe4, 0xd0, 0xaa, 0xc3, 0x0f, 0xe3, 0x33}}
 	iidVideoContext                 = guid{0x61f21c45, 0x3c0e, 0x4a74, [8]byte{0x9c, 0xea, 0x67, 0x10, 0x0d, 0x9a, 0xd5, 0xe4}}
-	iidVideoContext1                = guid{0xa7f026da, 0xa5f8, 0x4487, [8]byte{0xa5, 0x64, 0x15, 0xe3, 0x43, 0x57, 0x65, 0x1e}}
 	iidMultithread                  = guid{0x9b7e4e00, 0x342c, 0x4106, [8]byte{0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0}}
 	iidEvents                       = guid{0x2cd0bd52, 0xbcd5, 0x4b89, [8]byte{0xb6, 0x2c, 0xea, 0xdc, 0x0c, 0x03, 0x1e, 0x7d}}
 	iidAllocator                    = guid{0x545b3a48, 0x3283, 0x4f62, [8]byte{0x86, 0x6f, 0xa6, 0x2d, 0x8f, 0x59, 0x8f, 0x9f}}
@@ -244,26 +243,73 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 		bitrateKbps = product.CaptureBitrateKbps
 	}
 
+	ctrl := controls(ctx)
 	only := nativeWindowsCapture()
+	// AV1 currently uses FFmpeg hardware encoders. Do not let an
+	// existing AVC/HEVC MFT session override the requested codec.
+	if ctrl.av1 {
+		if !only {
+			tryWindowsVirtualCapture(ctx, track, fps, ctrl.openBitrate(bitrateKbps))
+			for ctx.Err() == nil {
+				err := runWindowsFFmpegHardware(ctx, track, fps, ctrl.openBitrate(bitrateKbps))
+				if ctx.Err() != nil {
+					return
+				}
+				if err == errOutputChanged || err != nil && strings.Contains(err.Error(), "video stream ended") {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(150 * time.Millisecond):
+						continue
+					}
+				}
+				log.Printf("[capture] AV1 unavailable: %v", err)
+				break
+			}
+		}
+		if _, locked := track.(*rtcWriter); locked {
+			return
+		}
+		ctrl.av1 = false
+		ctx = context.WithValue(ctx, captureControlKey{}, ctrl)
+	}
+	startNative := func() error {
+		kbps := ctrl.openBitrate(bitrateKbps)
+		if pool, _ := ctx.Value(poolKey{}).(*gpuPool); pool != nil {
+			return pool.stream(ctx, track, fps, kbps, runNativeGPU)
+		}
+		return runNativeGPU(ctx, track, fps, kbps)
+	}
+	if ctrl.hdr10 {
+		if !ctrl.remoteCursor && !ctrl.chroma444 {
+			err := startNative()
+			if ctx.Err() != nil {
+				return
+			}
+			log.Printf("[capture] HDR10 unavailable, reverting to SDR: %v", err)
+		}
+		// No implicit conversion via swscale. Several versions clip all
+		// scRGB highlights above 80 nits while converting packed FP16.
+		ctrl.hdr10 = false
+		ctx = context.WithValue(ctx, captureControlKey{}, ctrl)
+	}
+	// Only the capture-local copy may be downgraded. The peer still needs
+	// the original request to compare it with the actual 4:2:0 pipeline.
+	ctx, preferFFmpeg := windowsSDRRoute(ctx, only)
+	ctrl = controls(ctx)
 	hadNativeSuccess := false
-	hadFFmpegSuccess := false
 	nativeUnsupported := false
 	for ctx.Err() == nil {
 		if !only {
-			tryWindowsVirtualCapture(ctx, track, fps, bitrateKbps)
+			tryWindowsVirtualCapture(ctx, track, fps, ctrl.openBitrate(bitrateKbps))
 			if ctx.Err() != nil {
 				return
 			}
 		}
 		var nativeErr error
-		ctrl := controls(ctx)
-		if !nativeUnsupported && !ctrl.remoteCursor && !ctrl.chroma444 {
+		if !nativeUnsupported && !preferFFmpeg {
 			startedAt := time.Now()
-			if pool, _ := ctx.Value(poolKey{}).(*gpuPool); pool != nil {
-				nativeErr = pool.stream(ctx, track, fps, bitrateKbps, runNativeGPU)
-			} else {
-				nativeErr = runNativeGPU(ctx, track, fps, bitrateKbps)
-			}
+			nativeErr = startNative()
 			if ctx.Err() != nil {
 				return
 			}
@@ -294,15 +340,13 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 			return
 		}
 		log.Print("[capture] trying FFmpeg GPU encoders")
-		ffStarted := time.Now()
-		ffErr := runWindowsFFmpegHardware(ctx, track, fps, bitrateKbps)
+		ffErr := runWindowsFFmpegHardware(ctx, track, fps, ctrl.openBitrate(bitrateKbps))
 		if ctx.Err() != nil {
 			return
 		}
-		if time.Since(ffStarted) > 2*time.Second || (ffErr != nil && strings.Contains(ffErr.Error(), "video stream ended")) {
-			hadFFmpegSuccess = true
-		}
-		if isDesktopSwitchError(ffErr) || hadFFmpegSuccess || ffErr == errOutputChanged {
+		// A slow encoder probe is not proof of a working stream. The CLI
+		// reader reports "video stream ended" only after its first sample.
+		if isDesktopSwitchError(ffErr) || ffErr == errOutputChanged || ffErr != nil && strings.Contains(ffErr.Error(), "video stream ended") {
 			retryDelay := 400 * time.Millisecond
 			if serviceWorkerMode.Load() {
 				retryDelay = 150 * time.Millisecond
@@ -313,6 +357,13 @@ func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 			case <-time.After(retryDelay):
 				continue
 			}
+		}
+		if preferFFmpeg {
+			log.Printf("[capture] FFmpeg unavailable for remote cursor or 4:4:4, retrying native 4:2:0: %v", ffErr)
+			only = true
+			ctx, preferFFmpeg = windowsSDRRoute(ctx, only)
+			ctrl = controls(ctx)
+			continue
 		}
 		log.Printf("[capture] no GPU pipeline available: %v", ffErr)
 		return

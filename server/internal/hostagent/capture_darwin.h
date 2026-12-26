@@ -33,7 +33,8 @@ extern void xdeskOnAudioPCM(uint64_t handle, void *data, int length);
 int xdesk_mac_capture_start(uint64_t handle, uint32_t display_id, int fps, int bitrate_kbps, int chroma_444, int use_hevc);
 void xdesk_mac_capture_stop(uint64_t handle);
 void xdesk_mac_capture_request_keyframe(uint64_t handle);
-void xdesk_mac_capture_set_bitrate(uint64_t handle, int bitrate_kbps);
+// Returns the accepted average bitrate in kbps, or 0 if unknown.
+int xdesk_mac_capture_set_bitrate(uint64_t handle, int bitrate_kbps);
 void xdesk_mac_cursor_toggle(uint64_t handle, int show);
 const char *xdesk_mac_cursor_shape(void);
 

@@ -13,10 +13,24 @@ import (
 // Only share native MFT output. Audio, control messages, clocks and transport
 // queues remain per peer. A different Agent never joins this pool.
 type poolKey struct{}
+
+// Some drivers support setting the initial media type but reject live
+// ICodecAPI changes. Reopen only on an explicit lower cap, never for normal
+// ABR fluctuations. Keep the last accepted rate for status on rejection.
+func mustReconfigureMFT(ctx context.Context, current, requested int) bool {
+	ceiling := controls(ctx).ceiling
+	if ceiling == nil {
+		return false
+	}
+	limit := ceiling()
+	return limit > 0 && current > limit && requested > 0 && requested <= limit
+}
+
 type gpuProfile struct {
 	display   uint32
 	fps, kbps int
 	hevc      bool
+	hdr10     bool
 }
 type gpuPool struct {
 	mu     sync.Mutex
@@ -30,6 +44,7 @@ type gpuSubscriber struct {
 	frames  chan gpuSample
 	states  chan captureState
 	meter   *captureCounters
+	ceiling func() int
 	waiting bool
 	retryAt time.Time
 }
@@ -39,6 +54,7 @@ type gpuGroup struct {
 	cancel      context.CancelFunc
 	done        chan struct{}
 	refresh     chan struct{}
+	bitrate     chan int
 	meter       captureCounters
 	members     map[*gpuSubscriber]bool
 	state       captureState
@@ -61,9 +77,76 @@ func (g *gpuGroup) requestLocked() {
 	default:
 	}
 }
+
+// Avoid acquiring a peer's capture lock while holding the shared pool lock.
+func (g *gpuGroup) ceiling() int {
+	g.pool.mu.Lock()
+	readers := make([]func() int, 0, len(g.members))
+	for sub := range g.members {
+		if sub.ceiling != nil {
+			readers = append(readers, sub.ceiling)
+		}
+	}
+	g.pool.mu.Unlock()
+	limit := 0
+	for _, read := range readers {
+		if n := read(); n > 0 && (limit == 0 || n < limit) {
+			limit = n
+		}
+	}
+	return limit
+}
+
+// Keep the profile index in sync with hot updates. A caller that already
+// owns the target profile keeps that entry if a driver rejects a change.
+func (g *gpuGroup) reindexLocked(kbps int) {
+	groups := g.pool.groups
+	if groups[g.key] == g {
+		delete(groups, g.key)
+	}
+	g.key.kbps = kbps
+	if groups[g.key] == nil {
+		groups[g.key] = g
+	}
+}
+
+// Retune in place only when nobody else depends on the current rate. A
+// shared subscriber moves to another group and waits for its own clean IDR.
+func (g *gpuGroup) retune(kbps int) bool {
+	p := g.pool
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if kbps <= 0 || kbps == g.key.kbps {
+		return true
+	}
+	select {
+	case <-g.done:
+		return true
+	default:
+	}
+	key := g.key
+	key.kbps = kbps
+	if len(g.members) > 1 || p.groups[key] != nil {
+		return false
+	}
+	g.reindexLocked(kbps)
+	sendLatestBitrate(g.bitrate, kbps)
+	return true
+}
+
 func (g *gpuGroup) announce(state captureState) {
 	g.pool.mu.Lock()
 	defer g.pool.mu.Unlock()
+	if len(g.members) == 0 {
+		return
+	}
+	if state.FPS > 0 && state.Bitrate > 0 && state.Bitrate != g.key.kbps {
+		if len(g.bitrate) > 0 {
+			// A newer target is queued behind this acknowledgement.
+			return
+		}
+		g.reindexLocked(state.Bitrate)
+	}
 	g.state = state
 	for sub := range g.members {
 		select {
@@ -97,6 +180,9 @@ func (g *gpuGroup) WriteSample(s media.Sample) error {
 				}
 				continue
 			}
+			// A recovering subscriber must not discard a clean IDR just
+			// because its stale prefix still occupies the queue.
+			discardGPUBacklog(sub.frames)
 		}
 		select {
 		case sub.frames <- gpuSample{s, hevc}:
@@ -118,23 +204,27 @@ func (p *gpuPool) join(key gpuProfile, sub *gpuSubscriber, run nativeRun) *gpuGr
 	g := p.groups[key]
 	if g == nil {
 		ctx, cancel := context.WithCancel(context.Background())
-		g = &gpuGroup{pool: p, key: key, cancel: cancel, done: make(chan struct{}), refresh: make(chan struct{}, 1), members: make(map[*gpuSubscriber]bool)}
+		g = &gpuGroup{
+			pool: p, key: key, cancel: cancel, done: make(chan struct{}),
+			refresh: make(chan struct{}, 1), bitrate: make(chan int, 1),
+			members: make(map[*gpuSubscriber]bool),
+		}
 		p.groups[key] = g
-		ctx = context.WithValue(ctx, captureControlKey{}, captureControl{display: key.display, refresh: g.refresh})
+		ctx = context.WithValue(ctx, captureControlKey{}, captureControl{display: key.display, hdr10: key.hdr10, refresh: g.refresh, bitrate: g.bitrate, ceiling: g.ceiling})
 		ctx = context.WithValue(ctx, captureCounterKey{}, &g.meter)
 		ctx = context.WithValue(ctx, captureCallbackKey{}, g.announce)
 		go func() {
 			defer cancel()
 			g.err = run(ctx, g, key.fps, key.kbps)
 			p.mu.Lock()
-			if p.groups[key] == g {
-				delete(p.groups, key)
+			if p.groups[g.key] == g {
+				delete(p.groups, g.key)
 			}
 			close(g.done)
 			p.mu.Unlock()
 		}()
 	} else {
-		if g.state.FPS > 0 {
+		if g.state.FPS > 0 && g.state.Bitrate == g.key.kbps {
 			sub.states <- g.state
 		}
 		g.requestLocked()
@@ -167,18 +257,45 @@ func (g *gpuGroup) leave(sub *gpuSubscriber) {
 func (p *gpuPool) stream(ctx context.Context, w SampleWriter, fps, kbps int, run nativeRun) error {
 	codec, _ := w.(CodecAwareSampleWriter)
 	ctl := controls(ctx)
-	key := gpuProfile{ctl.display, fps, kbps, codec != nil && codec.PreferHEVC()}
-	sub := &gpuSubscriber{frames: make(chan gpuSample, 3), states: make(chan captureState, 1), meter: captureMeter(ctx)}
+	key := gpuProfile{ctl.display, fps, kbps, codec != nil && codec.PreferHEVC(), ctl.hdr10}
+	meter := captureMeter(ctx)
+	defer meter.supported.Store(false)
+	for ctx.Err() == nil {
+		next, err := p.streamProfile(ctx, w, codec, key, run, meter)
+		if next <= 0 {
+			return err
+		}
+		key.kbps = next
+	}
+	return ctx.Err()
+}
+
+// Fresh queues prevent the old encoder's pending frames or notifications
+// from leaking into the next profile after a subscriber changes groups.
+func (p *gpuPool) streamProfile(ctx context.Context, w SampleWriter, codec CodecAwareSampleWriter, key gpuProfile, run nativeRun, meter *captureCounters) (int, error) {
+	ctl := controls(ctx)
+	sub := &gpuSubscriber{frames: make(chan gpuSample, 3), states: make(chan captureState, 1), meter: meter, ceiling: ctl.ceiling}
 	g := p.join(key, sub, run)
 	defer g.leave(sub)
-	defer sub.meter.supported.Store(false)
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return 0, ctx.Err()
 		case <-g.done:
-			return g.err
-		case <-ctl.refresh:
+			return 0, g.err
+		case next, ok := <-ctl.bitrate:
+			if !ok {
+				ctl.bitrate = nil
+				continue
+			}
+			if !g.retune(next) {
+				return next, nil
+			}
+		case _, ok := <-ctl.refresh:
+			if !ok {
+				ctl.refresh = nil
+				continue
+			}
 			p.mu.Lock()
 			g.requestLocked()
 			p.mu.Unlock()
@@ -186,13 +303,13 @@ func (p *gpuPool) stream(ctx context.Context, w SampleWriter, fps, kbps int, run
 			notifyCapture(ctx, state)
 		case frame := <-sub.frames:
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return 0, ctx.Err()
 			}
 			if codec != nil {
-				codec.SetActiveCodec(frame.hevc)
+				setActiveVideo(codec, frame.hevc, key.hdr10)
 			}
 			if err := writeCapture(w, frame.sample, frameLatch(ctx)); err != nil {
-				return err
+				return 0, err
 			}
 		}
 	}

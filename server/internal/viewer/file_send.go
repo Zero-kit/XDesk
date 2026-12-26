@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"xdesk/server/internal/stream"
@@ -21,9 +19,38 @@ import (
 const (
 	maxViewerFileBytes = stream.MaxTransferFileBytes
 	fileSendChunkBytes = stream.FileChunkBytes
+	fileAckTimeout     = 90 * time.Second
 )
 
-var fileSendMu sync.Mutex
+type fileUpload struct {
+	id     string
+	offset chan int64
+	ack    chan uploadResult
+}
+
+type uploadResult struct {
+	path string
+	err  error
+}
+
+func (u *fileUpload) finish(path string, err error) {
+	select {
+	case u.ack <- uploadResult{path, err}:
+	default:
+	}
+}
+
+// Select and pin the route under the same lock that sends stream.standby.
+// A queued upload must use whichever transport is active when it starts.
+func (s *Session) beginUpload(upload *fileUpload) *Session {
+	if m := s.handover; m != nil {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+	}
+	active := s.routed()
+	active.upload.Store(upload)
+	return active
+}
 
 func randomTransferID() string {
 	var b [6]byte
@@ -45,11 +72,15 @@ func computeLocalFileSHA256(path string) (string, error) {
 }
 
 func (s *Session) notifyTransientStatus(msg string, clearAfter time.Duration) {
+	if s.cb.OnNotice != nil {
+		s.cb.OnNotice(msg)
+		return
+	}
 	if s.cb.OnStatus == nil {
 		return
 	}
 	s.cb.OnStatus(msg)
-	if clearAfter > 0 {
+	if clearAfter > 0 && s.ctx != nil {
 		go func() {
 			select {
 			case <-s.ctx.Done():
@@ -63,26 +94,10 @@ func (s *Session) notifyTransientStatus(msg string, clearAfter time.Duration) {
 	}
 }
 
-func (s *Session) probeUploadOffset(ctx context.Context, id, name, targetDir string, size int64, shaHex string) int64 {
-	if shaHex == "" {
-		return 0
-	}
-	ch := make(chan int64, 1)
-	s.probeMu.Lock()
-	if s.probeWaiters == nil {
-		s.probeWaiters = make(map[string]chan int64)
-	}
-	s.probeWaiters[id] = ch
-	s.probeMu.Unlock()
-	defer func() {
-		s.probeMu.Lock()
-		delete(s.probeWaiters, id)
-		s.probeMu.Unlock()
-	}()
-
+func (s *Session) probeUploadOffset(ctx context.Context, upload *fileUpload, name, targetDir string, size int64, shaHex string) int64 {
 	pkt := map[string]any{
 		"type":   "file.probe",
-		"id":     id,
+		"id":     upload.id,
 		"name":   name,
 		"size":   size,
 		"sha256": shaHex,
@@ -97,14 +112,16 @@ func (s *Session) probeUploadOffset(ctx context.Context, id, name, targetDir str
 	timer := time.NewTimer(1200 * time.Millisecond)
 	defer timer.Stop()
 	select {
-	case off := <-ch:
-		if off > 0 && off < size {
+	case off := <-upload.offset:
+		if off > 0 && off < size && off%fileSendChunkBytes == 0 {
 			return off
 		}
 		return 0
 	case <-timer.C:
 		return 0
 	case <-ctx.Done():
+		return 0
+	case <-s.ctx.Done():
 		return 0
 	}
 }
@@ -124,13 +141,14 @@ func (s *Session) SendFileToDir(id, filePath, targetDir string, onProgress func(
 	return s.SendFileToDirCtx(context.Background(), id, filePath, targetDir, onProgress)
 }
 
-// SendFileToDirCtx streams a local file with resumable offset probing, SHA-256 verification, cancellation, and binary chunk support.
+// SendFileToDirCtx returns success after the host verifies and saves the file.
 func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir string, onProgress func(sent, total int64)) (string, error) {
-	if active := s.routed(); active != s {
-		return active.SendFileToDirCtx(ctx, id, filePath, targetDir, onProgress)
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	s.fileSending.Add(1)
-	defer s.fileSending.Add(-1)
+	if s.ctx == nil {
+		return id, errors.New(Localized("会话已断开", "Session disconnected"))
+	}
 	clean := strings.TrimSpace(filePath)
 	if clean == "" {
 		return "", errors.New(Localized("文件路径为空", "Empty file path"))
@@ -151,11 +169,20 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 	}
 
 	// Serialize file transfers because hostagent tracks one active fileReceiver per session.
-	fileSendMu.Lock()
-	defer fileSendMu.Unlock()
-
-	if ctx != nil && ctx.Err() != nil {
+	gate := s.uploadGate
+	select {
+	case gate <- struct{}{}:
+		defer func() { <-gate }()
+	case <-ctx.Done():
 		return id, ctx.Err()
+	case <-s.ctx.Done():
+		return id, s.ctx.Err()
+	}
+	if ctx.Err() != nil {
+		return id, ctx.Err()
+	}
+	if s.ctx.Err() != nil {
+		return id, s.ctx.Err()
 	}
 
 	if id == "" {
@@ -163,18 +190,29 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 	}
 	name := info.Name()
 
-	shaHex, _ := computeLocalFileSHA256(clean)
-	if ctx != nil && ctx.Err() != nil {
+	if !stream.ValidTransferID(id) {
+		return id, errors.New(Localized("文件传输标识无效", "Invalid file transfer ID"))
+	}
+	shaHex, err := computeLocalFileSHA256(clean)
+	if err != nil {
+		return id, fmt.Errorf(Localized("读取文件失败: %s", "File read failed: %s"), name)
+	}
+	if ctx.Err() != nil {
 		return id, ctx.Err()
 	}
-
+	upload := &fileUpload{id: id, offset: make(chan int64, 1), ack: make(chan uploadResult, 1)}
+	s = s.beginUpload(upload)
+	defer s.upload.Store(nil)
+	attempt := s.attempt.Load()
 	var offset int64
-	if size >= fileSendChunkBytes*4 && shaHex != "" {
-		probeCtx := ctx
-		if probeCtx == nil {
-			probeCtx = context.Background()
-		}
-		offset = s.probeUploadOffset(probeCtx, id, name, targetDir, size, shaHex)
+	if size > fileSendChunkBytes {
+		offset = s.probeUploadOffset(ctx, upload, name, targetDir, size, shaHex)
+	}
+	if ctx.Err() != nil {
+		return id, ctx.Err()
+	}
+	if !s.live(attempt) {
+		return id, errors.New(Localized("会话已断开", "Session disconnected"))
 	}
 
 	f, err := os.Open(clean)
@@ -224,44 +262,67 @@ func (s *Session) SendFileToDirCtx(ctx context.Context, id, filePath, targetDir 
 	}
 	lastPct := -1
 	for idx := 0; idx < chunks; idx++ {
-		if ctx != nil && ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			s.sendControlPacket(map[string]any{"type": "file.cancel", "id": id})
-			return id, context.Canceled
-		}
-		if s.ctx != nil && s.ctx.Err() != nil {
+			return id, ctx.Err()
+		case <-s.ctx.Done():
 			return id, errors.New(Localized("会话已断开", "Session disconnected"))
+		case result := <-upload.ack:
+			if result.err == nil {
+				result.err = errors.New(Localized("文件传输确认过早", "Premature file acknowledgement"))
+			}
+			return id, result.err
+		default:
 		}
-		n, readErr := io.ReadFull(f, buf)
-		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+		n, readErr := io.ReadFull(f, buf[:min(int64(len(buf)), size-sent)])
+		if readErr != nil {
+			s.sendControlPacket(map[string]any{"type": "file.cancel", "id": id})
 			return id, fmt.Errorf(Localized("读取文件失败: %s", "File read failed: %s"), name)
 		}
-		if n == 0 {
-			break
-		}
-		frame := make([]byte, 6+len(id)+n)
-		frame[0] = 0x01
-		frame[1] = byte(len(id))
-		copy(frame[2:2+len(id)], id)
-		binary.BigEndian.PutUint32(frame[2+len(id):6+len(id)], uint32(idx))
-		copy(frame[6+len(id):], buf[:n])
+		frame := stream.EncodeFileChunk(stream.FileChunkUpload, id, idx, buf[:n])
 		if !s.sendControlRaw(frame) {
 			return id, fmt.Errorf(Localized("传输中断: %s", "Transfer interrupted: %s"), name)
 		}
 		sent += int64(n)
 		if onProgress != nil {
 			onProgress(sent, size)
+		} else if sent == size && s.cb.OnStatus != nil {
+			s.cb.OnStatus(fmt.Sprintf(Localized("等待远端确认 %s…", "Waiting for remote confirmation of %s…"), name))
 		} else {
 			pct := int((sent * 100) / size)
-			if pct != lastPct && (pct%10 == 0 || idx == chunks-1) {
+			if pct != lastPct && pct%10 == 0 {
 				lastPct = pct
 				if s.cb.OnStatus != nil {
 					s.cb.OnStatus(fmt.Sprintf(Localized("正在传输 %s (%d%%)…", "Transferring %s (%d%%)…"), name, pct))
 				}
 			}
 		}
-		if idx%8 == 7 {
+		if idx%8 == 7 && sent < size {
 			time.Sleep(2 * time.Millisecond)
 		}
 	}
-	return id, nil
+	// A successful write only puts the last chunk on the wire. Keep standby
+	// blocked until the host has drained its file queue and committed the file.
+	timer := time.NewTimer(fileAckTimeout)
+	defer timer.Stop()
+	select {
+	case result := <-upload.ack:
+		if result.err != nil {
+			return id, result.err
+		}
+		msg := Localized("文件已发送至远端 Downloads/XDesk", "File sent to Downloads/XDesk on remote device")
+		if result.path != "" {
+			msg = Localized("已发送至远端: ", "Sent to remote device: ") + result.path
+		}
+		s.notifyTransientStatus(msg, 3*time.Second)
+		return id, nil
+	case <-ctx.Done():
+		s.sendControlPacket(map[string]any{"type": "file.cancel", "id": id})
+		return id, ctx.Err()
+	case <-s.ctx.Done():
+		return id, errors.New(Localized("会话已断开", "Session disconnected"))
+	case <-timer.C:
+		return id, errors.New(Localized("等待远端确认文件传输超时", "Timed out waiting for file acknowledgement"))
+	}
 }

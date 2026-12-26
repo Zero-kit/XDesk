@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"runtime"
-	"strings"
 	"sync/atomic"
 	"time"
 	"xdesk/server/internal/displayprotocol"
@@ -14,35 +13,73 @@ import (
 	"xdesk/server/internal/messages"
 )
 
-type preferAV1Key struct{}
+func supportsHDR10(variableCodec bool, codec string, chroma444 bool) bool {
+	return variableCodec && codec == codecHEVC && !chroma444
+}
+
+func captureError(track SampleWriter) string {
+	if rtc, ok := track.(*rtcWriter); ok {
+		switch rtc.codec {
+		case codecAV1:
+			return "av1_unavailable"
+		case codecHEVC:
+			return "hevc_unavailable"
+		}
+	}
+	return captureFailure()
+}
 
 // State belongs to one capture generation. A late callback from a stopped
 // encoder must never overwrite the settings of another capture or peer.
 type captureState struct {
-	ErrorCode string `json:"error_code,omitempty"`
-	Error     string `json:"error,omitempty"`
-	Type      string `json:"type"`
-	OS        string `json:"os,omitempty"`
-	Quality   string `json:"quality,omitempty"`
-	FPS       int    `json:"fps_cap,omitempty"`
-	Bitrate   int    `json:"bitrate_kbps,omitempty"`
-	Pipeline  string `json:"pipeline,omitempty"`
-	Rotation  int    `json:"degrees"`
-	Chroma444 bool   `json:"chroma_444,omitempty"`
+	CanSendCAD         bool   `json:"can_send_cad"`
+	ErrorCode          string `json:"error_code,omitempty"`
+	Error              string `json:"error,omitempty"`
+	Type               string `json:"type"`
+	OS                 string `json:"os,omitempty"`
+	Quality            string `json:"quality,omitempty"`
+	FPS                int    `json:"fps_cap,omitempty"`
+	Bitrate            int    `json:"bitrate_kbps,omitempty"`
+	TargetKbps         int    `json:"target_kbps,omitempty"`
+	EncoderKbps        int    `json:"encoder_kbps,omitempty"`
+	Pipeline           string `json:"pipeline,omitempty"`
+	Rotation           int    `json:"degrees"`
+	HDR10              bool   `json:"hdr10"`
+	Chroma444          bool   `json:"chroma_444"`
+	RequestedChroma444 bool   `json:"requested_chroma_444"`
+	CursorUnavailable  bool   `json:"remote_cursor_unavailable,omitempty"`
+	CursorOverlay      bool   `json:"cursor_overlay"`
+	cursorIncluded     bool
+	encodedCodec       string
 }
 
 func (a *Agent) sendCaptureState(ps *peerSession, state captureState) {
+	if state.Error == "av1_unavailable" || state.Error == "hevc_unavailable" {
+		// The controller handles these machine codes by renegotiating AVC.
+		// Do not first show a generic capture error containing the raw code.
+		status, _ := json.Marshal(map[string]any{"type": "host.status", "status": "error", "error": state.Error})
+		a.sendCtrlJSON(ps, status)
+		return
+	}
 	state.Type = "stream.state"
 	state.OS = runtime.GOOS
-	if !state.Chroma444 && strings.Contains(strings.ToLower(state.Pipeline), "444") {
-		state.Chroma444 = true
+	state.CanSendCAD = canSendCtrlAltDel()
+	state.TargetKbps = state.Bitrate
+	if ps.abr != nil && supportsHotBitrate(state.Pipeline) {
+		state.TargetKbps = ps.abr.Current()
 	}
 	if state.Error != "" {
 		state.ErrorCode = state.Error
 		state.Error = messages.Text(state.ErrorCode, nil, state.Error, false)
 	}
 	raw, _ := json.Marshal(state)
-	a.sendCtrlJSON(ps, raw)
+	if ps.portal.Load() != nil && state.Pipeline != "" {
+		// Keep the capture lock free of network waits. The cursor sampler
+		// retries the latest applied state before sending any overlay data.
+		ps.cursorAckPending.Store(!ps.sendControl(ps.rootCtx, raw, false, false))
+	} else {
+		a.sendCtrlJSON(ps, raw)
+	}
 	if state.Error != "" {
 		status, _ := messages.Marshal(map[string]any{"type": "host.status", "status": "error", "error": state.ErrorCode})
 		a.sendCtrlJSON(ps, status)
@@ -52,6 +89,8 @@ func (a *Agent) sendCaptureState(ps *peerSession, state captureState) {
 		a.sendCtrlJSON(ps, rotation)
 	}
 }
+
+const backgroundFPS = 1
 
 func captureFPS(requested, hz int) int {
 	if requested <= 0 {
@@ -197,28 +236,32 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 	ps.bitrateCh = make(chan int, 1)
 	ps.lastKey = time.Time{}
 	capCtx, capCancel := context.WithCancel(ps.rootCtx)
-	capCtx = context.WithValue(capCtx, captureControlKey{}, captureControl{
-		display:      displayID,
-		refresh:      ps.keyframes,
-		bitrate:      ps.bitrateCh,
-		remoteCursor: ps.remoteCursor,
-		chroma444:    ps.chroma444,
-	})
+	ctrl := captureControl{
+		peer:          ps,
+		inputs:        &a.inputs,
+		display:       displayID,
+		refresh:       ps.keyframes,
+		bitrate:       ps.bitrateCh,
+		ceiling:       ps.captureCeiling,
+		abr:           ps.abr,
+		remoteCursor:  ps.remoteCursor,
+		cursorOverlay: ps.cursorOverlay,
+		chroma444:     ps.chroma444,
+		av1:           ps.targetCodec == codecAV1,
+		hdr10:         ps.hdr10 && supportsHDR10(ps.relayWS != nil || ps.quicConn != nil, ps.targetCodec, ps.chroma444),
+	}
+	capCtx = context.WithValue(capCtx, captureControlKey{}, ctrl)
 	done := make(chan struct{})
 	ps.capCancel = capCancel
 	ps.capDone = done
 	ps.firstFrame = new(atomic.Bool)
 	capCtx = context.WithValue(capCtx, firstFrameKey{}, ps.firstFrame)
 	ps.applied = captureState{}
-	quality := ps.targetQuality
-	if ps.targetCodec == codecAV1 && (ps.relayWS != nil || ps.quicConn != nil) {
-		capCtx = context.WithValue(capCtx, preferAV1Key{}, true)
-	}
 	if qw, ok := ps.videoTrack.(*quicSampleWriter); ok {
 		qw.forceH264.Store(ps.targetCodec == codecH264)
 	}
 	if ww, ok := ps.videoTrack.(*wsSampleWriter); ok {
-		ww.preferHEVC.Store(ps.wsHEVC && ps.targetCodec != codecH264)
+		ww.preferHEVC.Store((ps.wsHEVC || ctrl.hdr10) && ps.targetCodec != codecH264)
 	}
 	// A recovery attempt must not rejoin the encoder it is trying to replace.
 	if runtime.GOOS == "windows" && time.Since(ps.lastRestart) > 10*time.Second && os.Getenv("XDESK_DISABLE_SHARED_GPU") != "1" {
@@ -229,16 +272,8 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 	if fps <= 0 {
 		fps = a.cfg.FPS
 	}
-	bitrate := ps.targetBitrateKbps
-	if bitrate <= 0 {
-		bitrate = a.cfg.BitrateKbps
-	}
-	if ps.abr != nil {
-		if cur := ps.abr.Current(); cur > 0 && cur < bitrate {
-			bitrate = cur
-		}
-	}
 	ps.capLock.Unlock()
+	bitrate := ctrl.openBitrate(a.cfg.BitrateKbps)
 
 	hz := 0
 	if displayID == 0 {
@@ -254,7 +289,7 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 	fps = captureFPS(fps, hz)
 	ps.capLock.Lock()
 	if ps.background {
-		fps = min(fps, 5)
+		fps = min(fps, backgroundFPS)
 	}
 	ps.capLock.Unlock()
 	a.sendCaptureState(ps, captureState{})
@@ -264,13 +299,21 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 		if ps.capDone != done || capCtx.Err() != nil {
 			return
 		}
-		if state.Bitrate == bitrate {
-			state.Quality = quality
+		// Only an encoder callback can update the confirmed setting. Sending
+		// an ABR request to a channel leaves the previous setting visible.
+		state.EncoderKbps = state.Bitrate
+		state.RequestedChroma444 = ctrl.chroma444
+		// Pool members can request different cursors. The original peer
+		// preference survives a capture-local fallback to a bare MFT surface.
+		ps.confirmCursor(&state, ctrl.remoteCursor)
+		if state.FPS > 0 {
+			a.recordCodec(state.encodedCodec)
+			state.Quality = ps.targetQuality
 		}
 		ps.applied = state
 		a.sendCaptureState(ps, state)
 		if state.FPS > 0 {
-			log.Printf("[capture] active pipeline=%s quality=%s fps_cap=%d target_kbps=%d", state.Pipeline, state.Quality, state.FPS, state.Bitrate)
+			log.Printf("[capture] active pipeline=%s quality=%s fps_cap=%d encoder_kbps=%d", state.Pipeline, state.Quality, state.FPS, state.Bitrate)
 		}
 	})
 
@@ -290,9 +333,12 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 			if ps.audioTrack != nil {
 				audio = sessionAudioWriter{ps}
 			}
-			StartScreenCaptureOnDisplay(capCtx, track, audio, displayID, fps, bitrate)
+			// Do not feed a native AVC encoder into a negotiated AV1 track.
+			if !ctrl.av1 || runtime.GOOS == "windows" || runtime.GOOS == "linux" || ps.pc == nil {
+				StartScreenCaptureOnDisplay(capCtx, track, audio, displayID, fps, bitrate)
+			}
 			if capCtx.Err() == nil {
-				notifyCapture(capCtx, captureState{Error: captureFailure()})
+				notifyCapture(capCtx, captureState{Error: captureError(track)})
 			}
 		}()
 	} else {

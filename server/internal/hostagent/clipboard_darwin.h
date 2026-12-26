@@ -15,7 +15,7 @@ long xdesk_mac_clipboard_change_count(void);
 char *xdesk_mac_clipboard_read_text(void);
 
 // Writes UTF-8 text to the general pasteboard.
-void xdesk_mac_clipboard_write_text(const char *utf8);
+int xdesk_mac_clipboard_write_text(const char *utf8);
 
 // Reads a PNG image from the general pasteboard (converting TIFF if needed).
 // Returns NULL if no image is available or if the PNG exceeds max_bytes.

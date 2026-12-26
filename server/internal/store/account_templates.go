@@ -17,18 +17,6 @@ import (
 	"xdesk/server/internal/portforward"
 )
 
-const accountTemplateMigration = `
-ALTER TABLE user_touch_layouts ADD COLUMN selected INTEGER NOT NULL DEFAULT 0 CHECK(selected IN (0,1));
-CREATE UNIQUE INDEX user_touch_layouts_selected
-ON user_touch_layouts(user_id, COALESCE(device_id, '')) WHERE selected = 1;
-CREATE TRIGGER detach_device_touch_layouts BEFORE DELETE ON devices
-BEGIN
- UPDATE user_touch_layouts SET selected = 0, rev = rev + 1, updated_at = unixepoch()
- WHERE device_id = OLD.id;
-END;
-PRAGMA user_version = 5;
-`
-
 var ErrAccountTemplateLimit = errors.New("account template limit reached")
 
 type TemplateMutation struct {

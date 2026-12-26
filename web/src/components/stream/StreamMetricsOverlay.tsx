@@ -63,8 +63,11 @@ interface StreamMetricsOverlayProps {
   stats: StreamTelemetryStats;
   fpsHistory: number[];
   fpsCap?: number;
+  fixedProfile?: boolean;
   mediaBytes: number;
-  rates: { capture?: number; send?: number; audioFailed?: boolean };
+  targetKbps?: number;
+  encoderKbps?: number;
+  rates: { capture?: number; send?: number; videoSendKbps?: number; audioFailed?: boolean };
   audioOn: boolean;
   hostPipeline: string;
   abrEnabled: boolean;
@@ -90,7 +93,10 @@ export function StreamMetricsOverlay({
   stats,
   fpsHistory,
   fpsCap = 60,
+  fixedProfile = false,
   mediaBytes,
+  targetKbps,
+  encoderKbps,
   rates,
   audioOn,
   hostPipeline,
@@ -129,14 +135,14 @@ export function StreamMetricsOverlay({
       : stats.rttMs <= 35
         ? "text-emerald-text dark:text-online"
         : stats.rttMs <= 80
-          ? "text-amber-600 dark:text-amber-400"
+          ? "text-warning"
           : "text-hud-danger";
 
   const lossColor =
     stats.packetLoss != null && stats.packetLoss > 0
       ? stats.packetLoss >= 2
         ? "text-hud-danger"
-        : "text-amber-600 dark:text-amber-400"
+        : "text-warning"
       : "text-light-on-surface dark:text-dark-on-surface";
 
   const relayHost = (() => {
@@ -162,7 +168,7 @@ export function StreamMetricsOverlay({
   const svgH = 30;
   let linePath = "";
   let areaPath = "";
-  if (fpsHistory.length >= 2) {
+  if (!compact && fpsHistory.length >= 2) {
     const pts = fpsHistory.map((v, i) => {
       const x = (svgW * i) / (fpsHistory.length - 1);
       const y = svgH - (svgH * Math.max(0, Math.min(maxFps, v))) / maxFps;
@@ -193,7 +199,7 @@ export function StreamMetricsOverlay({
           {...handle}
           aria-expanded={false}
           data-tip={tr("expandMetricsHint")}
-          className="touch-none cursor-grab active:cursor-grabbing flex items-center gap-2 flex-wrap max-w-[calc(100vw-28px)] rounded-full px-3 py-2 bg-dark-background/85 text-white shadow-sm text-xs tabular-nums whitespace-nowrap"
+          className="touch-none cursor-grab active:cursor-grabbing flex items-center gap-2 flex-wrap max-w-[calc(100vw-28px)] rounded-full px-3 py-2 bg-dark-background/85 text-hud-text shadow-sm text-xs tabular-nums whitespace-nowrap"
         >
           <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
           <span>{stats.fps ?? "—"} FPS</span>
@@ -201,7 +207,7 @@ export function StreamMetricsOverlay({
             {stats.rttMs ?? "—"} ms
           </span>
           <span>{formatBitrate(stats.videoKbps)}</span>
-          <span className="truncate text-zinc-300">{modeLabel.split(" ")[0]}</span>
+          <span className="truncate text-hud-muted">{modeLabel.split(" ")[0]}</span>
         </button>
       ) : (
         <div className="w-[326px] max-w-[calc(100vw-28px)] max-h-[calc(100dvh-56px)] bg-hud-surface/95 backdrop-blur-md shadow-lg border border-hud-border rounded-md overflow-y-auto animate-panel-enter">
@@ -244,7 +250,7 @@ export function StreamMetricsOverlay({
               </div>
             </div>
             <div className="min-w-0">
-              <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">{tr("bitrate")}</div>
+              <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">{tr("videoRxRate")}</div>
               <div className="font-mono text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
                 {formatBitrate(stats.videoKbps)}
               </div>
@@ -279,7 +285,7 @@ export function StreamMetricsOverlay({
           <div className="mx-3 mb-2 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border px-2 py-1.5">
             <div className="flex items-center justify-between text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text mb-1">
               <span>{tr("fpsTrend30s")}</span>
-              <span className="font-mono tabular-nums">{tr("limitLabel")} {fpsCap}</span>
+              <span className="font-mono tabular-nums">{tr("limitLabel")} {fpsCap || "—"}</span>
             </div>
             <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-[30px] block overflow-visible">
               {areaPath && <path d={areaPath} className="fill-emerald-500/15 dark:fill-emerald-400/15" />}
@@ -307,6 +313,12 @@ export function StreamMetricsOverlay({
               )}
               <span className="text-light-muted-text dark:text-dark-muted-text">{tr("totalTraffic")}</span>
               <span>{(mediaBytes / 1048576).toFixed(2)} MiB</span>
+              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("videoTargetRate")}</span>
+              <span>{formatBitrate(targetKbps ?? null)}</span>
+              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("encoderSetting")}</span>
+              <span>{formatBitrate(encoderKbps ?? null)}</span>
+              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("hostVideoTxRate")}</span>
+              <span>{formatBitrate(rates.videoSendKbps ?? null)}</span>
               <span className="text-light-muted-text dark:text-dark-muted-text">{tr("captureSend")}</span>
               <span>
                 {rates.capture !== undefined ? `${rates.capture}` : "—"} /{" "}
@@ -320,6 +332,7 @@ export function StreamMetricsOverlay({
                   <span className="select-text">{hostPipeline}</span>
                 </>
               )}
+              {!fixedProfile && <>
               <span className="text-light-muted-text dark:text-dark-muted-text">{tr("adaptiveBitrate")}</span>
               <span>
                 {!abrEnabled
@@ -338,6 +351,7 @@ export function StreamMetricsOverlay({
                       : tr("label3dLockClickToActivate")
                     : tr("freePointerInMenus")}
               </span>
+              </>}
             </div>
           )}
 

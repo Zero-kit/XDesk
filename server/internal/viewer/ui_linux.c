@@ -18,7 +18,8 @@
 typedef struct {
     uint8_t *data;
     int len;
-    int is_hevc;
+    int format;
+    int av1_key;
 } LinuxFrameNode;
 
 typedef struct {
@@ -26,7 +27,6 @@ typedef struct {
     int running;
     int clipboard_enabled;
     int audio_enabled;
-    int cursor_locked;
     int fullscreen;
     int rotation;
     int video_w;
@@ -57,6 +57,7 @@ typedef struct {
     int cursor_hot_y;
     int lock_dirty;
     int want_lock;
+    int unlock_x, unlock_y;
     int show_metrics;
     int metrics_dirty;
     uint8_t *metrics_rgba;
@@ -89,6 +90,7 @@ typedef struct {
     int q_tail;
     int q_count;
     int q_stop;
+    int q_dropped;
 
     // Audio
     pthread_mutex_t audio_mu;
@@ -236,7 +238,7 @@ static int annexb_has_idr(const uint8_t *d, int n, int is_hevc) {
     return 0;
 }
 
-static void ensure_plane_buf(uint8_t **buf, size_t *cap, size_t need) {
+static int ensure_plane_buf(uint8_t **buf, size_t *cap, size_t need) {
     if (*cap < need) {
         uint8_t *p = (uint8_t *)realloc(*buf, need);
         if (p) {
@@ -244,6 +246,7 @@ static void ensure_plane_buf(uint8_t **buf, size_t *cap, size_t need) {
             *cap = need;
         }
     }
+    return *buf != NULL && *cap >= need;
 }
 
 static inline uint8_t clamp_u8(int v) {
@@ -252,12 +255,12 @@ static inline uint8_t clamp_u8(int v) {
     return (uint8_t)v;
 }
 
-static void publish_avframe(AVFrame *f) {
-    if (!f || f->width <= 0 || f->height <= 0) return;
+static int publish_avframe(AVFrame *f) {
+    if (!f || f->width <= 0 || f->height <= 0) return AVERROR_INVALIDDATA;
     int is_nv12 = (f->format == AV_PIX_FMT_NV12);
     int is_yuv420 = (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P);
     int is_yuv444 = (f->format == AV_PIX_FMT_YUV444P || f->format == AV_PIX_FMT_YUVJ444P);
-    if (!is_nv12 && !is_yuv420 && !is_yuv444) return;
+    if (!is_nv12 && !is_yuv420 && !is_yuv444) return AVERROR(ENOSYS);
 
     int w = f->width;
     int h = f->height;
@@ -267,8 +270,8 @@ static void publish_avframe(AVFrame *f) {
     pthread_mutex_lock(&g_state.mu);
     if (is_yuv444) {
         // Convert full-chroma YUV444P directly to RGBA32 (mode=2) so SDL2 renders crisp 4:4:4 text.
-        ensure_plane_buf(&g_state.plane_y, &g_state.buf_y_cap, (size_t)w * (size_t)h * 4);
-        if (g_state.plane_y) {
+        int allocated = ensure_plane_buf(&g_state.plane_y, &g_state.buf_y_cap, (size_t)w * (size_t)h * 4);
+        if (allocated) {
             int full_range = (f->format == AV_PIX_FMT_YUVJ444P || f->color_range == AVCOL_RANGE_JPEG);
             for (int y = 0; y < h; y++) {
                 const uint8_t *py = f->data[0] + (size_t)y * (size_t)f->linesize[0];
@@ -296,17 +299,13 @@ static void publish_avframe(AVFrame *f) {
             g_state.frame_ready = 1;
         }
         pthread_mutex_unlock(&g_state.mu);
-        return;
+        return allocated ? 0 : AVERROR(ENOMEM);
     }
-    ensure_plane_buf(&g_state.plane_y, &g_state.buf_y_cap, (size_t)w * (size_t)h);
-    if (is_nv12) {
-        ensure_plane_buf(&g_state.plane_u, &g_state.buf_u_cap, (size_t)w * (size_t)ch_h);
-    } else {
-        ensure_plane_buf(&g_state.plane_u, &g_state.buf_u_cap, (size_t)ch_w * (size_t)ch_h);
-        ensure_plane_buf(&g_state.plane_v, &g_state.buf_v_cap, (size_t)ch_w * (size_t)ch_h);
-    }
-
-    if (g_state.plane_y && g_state.plane_u && (is_nv12 || g_state.plane_v)) {
+    const size_t uv_size = (size_t)(is_nv12 ? w : ch_w) * (size_t)ch_h;
+    int allocated = ensure_plane_buf(&g_state.plane_y, &g_state.buf_y_cap, (size_t)w * (size_t)h)
+        && ensure_plane_buf(&g_state.plane_u, &g_state.buf_u_cap, uv_size)
+        && (is_nv12 || ensure_plane_buf(&g_state.plane_v, &g_state.buf_v_cap, uv_size));
+    if (allocated) {
         for (int y = 0; y < h; y++) {
             memcpy(g_state.plane_y + (size_t)y * (size_t)w, f->data[0] + (size_t)y * (size_t)f->linesize[0], (size_t)w);
         }
@@ -334,10 +333,19 @@ static void publish_avframe(AVFrame *f) {
         g_state.frame_ready = 1;
     }
     pthread_mutex_unlock(&g_state.mu);
+    return allocated ? 0 : AVERROR(ENOMEM);
 }
 
-static AVCodecContext *open_decoder(int is_hevc, AVBufferRef **hw_dev_out) {
-    const AVCodec *codec = avcodec_find_decoder(is_hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
+static AVCodecContext *open_decoder(int format, AVBufferRef **hw_dev_out, int software_only) {
+    const AVCodec *codec;
+    if (format == XD_CODEC_AV1) {
+        // Some FFmpeg builds expose a native AV1 decoder that only works
+        // with an external hardware context. Probe a real CPU decoder.
+        codec = avcodec_find_decoder_by_name("libdav1d");
+        if (!codec) codec = avcodec_find_decoder_by_name("libaom-av1");
+    } else {
+        codec = avcodec_find_decoder(format == XD_CODEC_HEVC ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
+    }
     if (!codec) return NULL;
     AVCodecContext *ctx = avcodec_alloc_context3(codec);
     if (!ctx) return NULL;
@@ -347,9 +355,19 @@ static AVCodecContext *open_decoder(int is_hevc, AVBufferRef **hw_dev_out) {
     ctx->thread_count = 4;
     ctx->thread_type = FF_THREAD_SLICE;
 
+    if (format == XD_CODEC_AV1) {
+        AVDictionary *options = NULL;
+        av_dict_set(&options, "max_frame_delay", "1", 0);
+        av_dict_set(&options, "framethreads", "1", 0);
+        const int result = avcodec_open2(ctx, codec, &options);
+        av_dict_free(&options);
+        if (result < 0) avcodec_free_context(&ctx);
+        return ctx;
+    }
+
     // Try VA-API first, then CUDA (NVDEC), falling back to CPU automatically.
     AVBufferRef *hw = NULL;
-    if (av_hwdevice_ctx_create(&hw, AV_HWDEVICE_TYPE_VAAPI, NULL, NULL, 0) < 0) {
+    if (!software_only && av_hwdevice_ctx_create(&hw, AV_HWDEVICE_TYPE_VAAPI, NULL, NULL, 0) < 0) {
         if (av_hwdevice_ctx_create(&hw, AV_HWDEVICE_TYPE_CUDA, NULL, NULL, 0) < 0) {
             hw = NULL;
         }
@@ -375,6 +393,43 @@ static AVCodecContext *open_decoder(int is_hevc, AVBufferRef **hw_dev_out) {
     return ctx;
 }
 
+int xdesk_linux_supports_av1(void) {
+    AVBufferRef *hw = NULL;
+    AVCodecContext *ctx = open_decoder(XD_CODEC_AV1, &hw, 1);
+    if (!ctx) return 0;
+    avcodec_free_context(&ctx);
+    return 1;
+}
+
+static int drain_decoded_frames(AVCodecContext *ctx, AVFrame *frame, AVFrame *sw_frame, int *failures) {
+    int rc;
+    while ((rc = avcodec_receive_frame(ctx, frame)) == 0) {
+        if (frame->hw_frames_ctx != NULL) {
+            av_frame_unref(sw_frame);
+            rc = av_hwframe_transfer_data(sw_frame, frame, 0);
+            if (rc == 0) rc = publish_avframe(sw_frame);
+        } else {
+            rc = publish_avframe(frame);
+        }
+        av_frame_unref(frame);
+        if (rc < 0) return rc;
+        // An accepted packet alone does not prove a frame can be displayed.
+        *failures = 0;
+    }
+    return rc == AVERROR(EAGAIN) ? 0 : rc;
+}
+
+enum decode_recovery { RETRY_KEY, RETRY_SOFTWARE, FALLBACK_CODEC, FALLBACK_CHROMA };
+
+static enum decode_recovery decode_failure(int format, int hardware, int error, int failures) {
+    // A dropped network packet is recoverable. An unsupported pixel format
+    // or a failing decoder after a fresh IDR needs a different pipeline.
+    if (format == XD_CODEC_AV1) return FALLBACK_CODEC;
+    if (error != AVERROR(ENOSYS) && failures < 2) return RETRY_KEY;
+    if (hardware) return RETRY_SOFTWARE;
+    return format == XD_CODEC_H264 ? FALLBACK_CHROMA : FALLBACK_CODEC;
+}
+
 static void *decode_worker(void *arg) {
     (void)arg;
     AVCodecContext *ctx = NULL;
@@ -382,8 +437,8 @@ static void *decode_worker(void *arg) {
     AVPacket *pkt = av_packet_alloc();
     AVFrame *frame = av_frame_alloc();
     AVFrame *sw_frame = av_frame_alloc();
-    int cur_hevc = -1;
-    int awaiting_idr = 1;
+    int cur_format = -1;
+    int awaiting_idr = 1, software_only = 0, failures = 0;
     uint32_t last_kf_ms = 0;
 
     for (;;) {
@@ -399,6 +454,10 @@ static void *decode_worker(void *arg) {
         g_state.q[g_state.q_head].data = NULL;
         g_state.q_head = (g_state.q_head + 1) % LINUX_FRAME_Q_CAP;
         g_state.q_count--;
+        if (g_state.q_dropped) {
+            awaiting_idr = 1;
+            g_state.q_dropped = 0;
+        }
         pthread_mutex_unlock(&g_state.q_mu);
 
         if (!node.data || node.len <= 0) {
@@ -406,20 +465,18 @@ static void *decode_worker(void *arg) {
             continue;
         }
 
-        if (!ctx || cur_hevc != node.is_hevc) {
-            if (ctx) avcodec_free_context(&ctx);
-            if (hw_dev) av_buffer_unref(&hw_dev);
-            ctx = open_decoder(node.is_hevc, &hw_dev);
-            cur_hevc = node.is_hevc;
+        if (cur_format != node.format) {
+            avcodec_free_context(&ctx);
+            av_buffer_unref(&hw_dev);
+            cur_format = node.format;
+            software_only = failures = 0;
             awaiting_idr = 1;
-        }
-        if (!ctx) {
-            free(node.data);
-            continue;
         }
 
         if (awaiting_idr) {
-            if (!annexb_has_idr(node.data, node.len, node.is_hevc)) {
+            int key = node.format == XD_CODEC_AV1 ? node.av1_key :
+                annexb_has_idr(node.data, node.len, node.format == XD_CODEC_HEVC);
+            if (!key) {
                 uint32_t now = SDL_GetTicks();
                 if (now - last_kf_ms >= 350) {
                     last_kf_ms = now;
@@ -431,41 +488,39 @@ static void *decode_worker(void *arg) {
             awaiting_idr = 0;
         }
 
+        if (!ctx) ctx = open_decoder(node.format, &hw_dev, software_only);
+        if (!ctx) {
+            xdeskLinuxOnDecoderUnavailable(node.format == XD_CODEC_H264);
+            awaiting_idr = 1;
+            free(node.data);
+            continue;
+        }
         av_packet_unref(pkt);
         pkt->data = node.data;
         pkt->size = node.len;
 
         int send_rc = avcodec_send_packet(ctx, pkt);
         if (send_rc == AVERROR(EAGAIN)) {
-            // Drain pending decoded frames before retrying send_packet.
-            while (avcodec_receive_frame(ctx, frame) == 0) {
-                if (frame->hw_frames_ctx != NULL) {
-                    av_frame_unref(sw_frame);
-                    if (av_hwframe_transfer_data(sw_frame, frame, 0) == 0) {
-                        publish_avframe(sw_frame);
-                    }
-                } else {
-                    publish_avframe(frame);
-                }
-                av_frame_unref(frame);
-            }
-            send_rc = avcodec_send_packet(ctx, pkt);
+            send_rc = drain_decoded_frames(ctx, frame, sw_frame, &failures);
+            if (send_rc == 0) send_rc = avcodec_send_packet(ctx, pkt);
         }
-        if (send_rc == 0) {
-            while (avcodec_receive_frame(ctx, frame) == 0) {
-                if (frame->hw_frames_ctx != NULL) {
-                    av_frame_unref(sw_frame);
-                    if (av_hwframe_transfer_data(sw_frame, frame, 0) == 0) {
-                        publish_avframe(sw_frame);
-                    }
-                } else {
-                    publish_avframe(frame);
-                }
-                av_frame_unref(frame);
-            }
-        } else {
+        if (send_rc == 0) send_rc = drain_decoded_frames(ctx, frame, sw_frame, &failures);
+        if (send_rc < 0) {
             awaiting_idr = 1;
-            xdeskLinuxOnRequestKeyframe();
+            enum decode_recovery recovery = decode_failure(node.format, hw_dev != NULL, send_rc, ++failures);
+            if (recovery == RETRY_SOFTWARE) {
+                avcodec_free_context(&ctx);
+                av_buffer_unref(&hw_dev);
+                software_only = 1;
+                failures = 0;
+            } else if (recovery == FALLBACK_CODEC || recovery == FALLBACK_CHROMA) {
+                xdeskLinuxOnDecoderUnavailable(recovery == FALLBACK_CHROMA);
+            }
+            uint32_t now = SDL_GetTicks();
+            if (now - last_kf_ms >= 350) {
+                last_kf_ms = now;
+                xdeskLinuxOnRequestKeyframe();
+            }
         }
         free(node.data);
     }
@@ -500,25 +555,41 @@ static void compute_video_rect(int win_w, int win_h, int vid_w, int vid_h, int r
     }
 }
 
-static void norm_mouse(int mx, int my, double *nx, double *ny) {
-    pthread_mutex_lock(&g_state.mu);
-    int ww = g_state.win_w;
-    int wh = g_state.win_h;
-    int vw = g_state.video_w;
-    int vh = g_state.video_h;
-    int rot = g_state.rotation;
-    pthread_mutex_unlock(&g_state.mu);
-
-    SDL_Rect vr;
-    compute_video_rect(ww, wh, vw, vh, rot, &vr);
-    double x = vr.w > 0 ? (double)(mx - vr.x) / (double)vr.w : 0.5;
-    double y = vr.h > 0 ? (double)(my - vr.y) / (double)vr.h : 0.5;
+static void norm_mouse(SDL_Rect vr, int mx, int my, double *nx, double *ny) {
+    double x = vr.w > 1 ? (double)(mx - vr.x) / (double)(vr.w - 1) : 0.5;
+    double y = vr.h > 1 ? (double)(my - vr.y) / (double)(vr.h - 1) : 0.5;
     if (x < 0.0) x = 0.0;
     if (x > 1.0) x = 1.0;
     if (y < 0.0) y = 0.0;
     if (y > 1.0) y = 1.0;
     *nx = x;
     *ny = y;
+}
+
+static int mouse_focused_on_video(SDL_Window *win) {
+    return !g_state.view_only && SDL_GetKeyboardFocus() == win && SDL_GetMouseFocus() == win &&
+        !(SDL_GetWindowFlags(win) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED));
+}
+
+static void sync_local_clipboard(void) {
+    if (g_state.view_only || !g_state.clipboard_enabled) return;
+    char *txt = SDL_HasClipboardText() ? SDL_GetClipboardText() : NULL;
+    if (txt && txt[0]) xdeskLinuxOnClipboard(txt);
+    else xdeskLinuxSyncClipboardImage();
+    if (txt) SDL_free(txt);
+}
+
+static SDL_atomic_t restore_pointer;
+void xdesk_linux_restore_pointer(void) {
+    SDL_AtomicSet(&restore_pointer, 1);
+}
+
+static void set_mouse_lock(SDL_Window *win, int *locked, int want) {
+    int next = want && mouse_focused_on_video(win);
+    if (*locked == next || SDL_SetRelativeMouseMode(next ? SDL_TRUE : SDL_FALSE) != 0) return;
+    *locked = next;
+    SDL_FlushEvent(SDL_MOUSEMOTION);
+    xdeskViewerResetMouseMotion();
 }
 
 static SDL_SystemCursor sdl_cursor_for_shape(const char *shape) {
@@ -609,9 +680,10 @@ static void linux_gamepad_try_open(LinuxGamepadSlot slots[4], int joy_index) {
 static void linux_gamepad_close_by_id(LinuxGamepadSlot slots[4], SDL_JoystickID id) {
     for (int i = 0; i < 4; i++) {
         if (slots[i].ctrl && slots[i].instance_id == id) {
+            SDL_GameControllerRumble(slots[i].ctrl, 0, 0, 0);
             SDL_GameControllerClose(slots[i].ctrl);
             memset(&slots[i], 0, sizeof(slots[i]));
-            xdeskLinuxOnGamepad(i, 0, 0, 0, 0, 0, 0, 0);
+            xdeskLinuxDetachGamepad(i);
             return;
         }
     }
@@ -678,7 +750,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     pthread_mutex_init(&g_state.audio_mu, NULL);
 
     g_state.running = 1;
-    g_state.view_only = view_only;
+    const int fixed_share = view_only == 2;
+    g_state.view_only = view_only != 0;
     g_state.view_label = view_label;
     g_state.clipboard_enabled = clipboard_enabled != 0;
     g_state.audio_enabled = audio_enabled != 0;
@@ -694,6 +767,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     }
 
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+    SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_MODE_WARP, "0");
     int gp_ready = 1;
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
         gp_ready = 0;
@@ -772,7 +846,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     int tex_w = 0, tex_h = 0, tex_nv12 = -1;
     SDL_Texture *tabs_tex = NULL;
     SDL_Texture *view_textures[4] = {0};
-    int has_view_button = 1;
+    int has_view_button = !fixed_share;
     const int tw = XD_VIEW_W * 2, th = XD_VIEW_H * 2;
     for (int i = 0; i < 4; i++) {
         view_textures[i] = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, tw, th);
@@ -783,7 +857,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         }
     }
     int tab_count = 0, active_tab = -1, management_tab = -1, tabs_visible = 0;
-    int display_shortcut_down = 0;
+    Uint8 local_keys[SDL_NUM_SCANCODES] = {0};
     uint32_t tab_pressed = 0;
     uint32_t tab_edge_since = 0;
     uint32_t tab_ids[XD_TAB_MAX];
@@ -793,9 +867,11 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     const char *saved_mouse_mode = getenv("XDESK_SMART_MOUSE");
     int mouse_mode = saved_mouse_mode && strcmp(saved_mouse_mode, "relative") == 0 ? 1 :
         saved_mouse_mode && strcmp(saved_mouse_mode, "absolute") == 0 ? 2 : 0;
-    int cur_lock = mouse_mode == 1 && !g_state.view_only && SDL_GetKeyboardFocus() == win;
-    if (cur_lock) SDL_SetRelativeMouseMode(SDL_TRUE);
-    int view_key = 0;
+    int cur_lock = 0, remote_cursor_in_video = 0;
+    double wheel_x = 0, wheel_y = 0;
+    SDL_Rect video_rect = {0};
+    SDL_Point aligned_cursor = {-1, -1};
+    set_mouse_lock(win, &cur_lock, mouse_mode == 1);
     int cursor_visible = 1;
     int view_button_visible = has_view_button && g_state.view_only;
     int view_hover = 0;
@@ -839,7 +915,11 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             if (tab_count > 1 || management_tab >= 0) {
                 int width = tab_count * XD_TAB_W;
                 tabs_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, width, XD_TAB_H);
-                if (tabs_tex) SDL_UpdateTexture(tabs_tex, NULL, g_state.tab_pixels, width * 4);
+                if (tabs_tex) {
+                    SDL_UpdateTexture(tabs_tex, NULL, g_state.tab_pixels, width * 4);
+                    SDL_SetTextureBlendMode(tabs_tex, SDL_BLENDMODE_BLEND);
+                    SDL_SetTextureAlphaMod(tabs_tex, 236);
+                }
             }
             needs_redraw = 1;
         }
@@ -853,6 +933,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         int c_w = 0, c_h = 0, c_hx = 0, c_hy = 0;
         int dirty_lock = g_state.lock_dirty;
         int want_lock = g_state.want_lock;
+        int unlock_x = g_state.unlock_x, unlock_y = g_state.unlock_y;
         char clip_buf[65536];
         char shape_buf[32];
         if (dirty_clip) {
@@ -896,16 +977,26 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             }
             last_tick = tick;
         }
-        if (dirty_clip && g_state.clipboard_enabled) {
+        if (dirty_clip && g_state.clipboard_enabled && !g_state.view_only) {
             SDL_SetClipboardText(clip_buf);
         }
-        if (!g_state.view_only && dirty_lock && mouse_mode == 0 && cur_lock != want_lock) {
-            cur_lock = want_lock && SDL_GetKeyboardFocus() == win;
-            SDL_SetRelativeMouseMode(cur_lock ? SDL_TRUE : SDL_FALSE);
-        }
-
         int ww, wh, mouse_x, mouse_y;
+        if (dirty_lock) SDL_PumpEvents();
         SDL_GetWindowSize(win, &ww, &wh);
+        if (dirty_lock && mouse_mode == 0 && cur_lock != want_lock) {
+            int was_locked = cur_lock;
+            set_mouse_lock(win, &cur_lock, want_lock);
+            aligned_cursor.x = -1;
+            int dx, dy;
+            if (was_locked && !cur_lock && mouse_focused_on_video(win) &&
+                xdeskViewerCursorPoint(unlock_x, unlock_y, video_rect.w, video_rect.h, &dx, &dy)) {
+                SDL_Point pt = {video_rect.x + dx, video_rect.y + dy};
+                if (pt.x >= 0 && pt.x < ww && pt.y >= 0 && pt.y < wh) {
+                    aligned_cursor = pt;
+                    SDL_WarpMouseInWindow(win, pt.x, pt.y);
+                }
+            }
+        }
         uint32_t stream_hint_elapsed = SDL_GetTicks() - stream_hint_started;
         if (stream_hint_visible && stream_hint_elapsed >= 8000) {
             stream_hint_visible = 0;
@@ -977,7 +1068,11 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             if (active_cursor) SDL_FreeCursor(active_cursor);
             active_cursor = next_cursor;
         }
-        int show_cursor = !g_state.view_only || local_controls || !mouse_focused;
+        if (remote_cursor_in_video && SDL_AtomicGet(&restore_pointer)) {
+            remote_cursor_in_video = 0;
+            SDL_AtomicSet(&restore_pointer, 0);
+        }
+        int show_cursor = (!g_state.view_only && !remote_cursor_in_video) || local_controls || !mouse_focused;
         if (show_cursor != cursor_visible) {
             SDL_ShowCursor(show_cursor ? SDL_ENABLE : SDL_DISABLE);
             cursor_visible = show_cursor;
@@ -1008,29 +1103,26 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 } else if (ev.window.event == SDL_WINDOWEVENT_EXPOSED) {
                     needs_redraw = 1;
                 } else if (ev.window.event == SDL_WINDOWEVENT_MINIMIZED) {
+                    set_mouse_lock(win, &cur_lock, 0);
                     xdeskLinuxHidden(1);
                 } else if (ev.window.event == SDL_WINDOWEVENT_RESTORED) {
                     xdeskLinuxHidden(0);
                     needs_redraw = 1;
                 } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
-                    if (cur_lock) {
-                        cur_lock = 0;
-                        SDL_SetRelativeMouseMode(SDL_FALSE);
-                    }
+                    aligned_cursor.x = -1;
+                    wheel_x = wheel_y = 0;
+                    set_mouse_lock(win, &cur_lock, 0);
                     xdeskLinuxResetInput();
-                } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
-                    if (mouse_mode == 1 && !g_state.view_only) {
-                        cur_lock = SDL_SetRelativeMouseMode(SDL_TRUE) == 0;
-                    }
-                    if (g_state.clipboard_enabled && SDL_HasClipboardText()) {
-                        char *txt = SDL_GetClipboardText();
-                        if (txt && txt[0]) {
-                            xdeskLinuxOnClipboard(txt);
-                        }
-                        if (txt) SDL_free(txt);
-                    }
+                } else if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED || ev.window.event == SDL_WINDOWEVENT_ENTER) {
+                    set_mouse_lock(win, &cur_lock, mouse_mode == 1 || (mouse_mode == 0 && want_lock));
+                    if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) sync_local_clipboard();
                 }
             } else if (ev.type == SDL_MOUSEMOTION) {
+                if (SDL_GetKeyboardFocus() != win || g_state.view_only) continue;
+                if (!cur_lock && aligned_cursor.x >= 0) {
+                    if (ev.motion.x == aligned_cursor.x && ev.motion.y == aligned_cursor.y) continue;
+                    aligned_cursor.x = -1;
+                }
                 SDL_Point moved = {ev.motion.x, ev.motion.y};
                 if (!cur_lock && !ev.motion.state && stream_hint_visible && SDL_PointInRect(&moved, &hint_rect)) continue;
                 if (tab_pressed || (tabs_visible && !ev.motion.state && ev.motion.y < XD_TAB_H &&
@@ -1041,7 +1133,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                     }
                 } else {
                     double nx, ny;
-                    norm_mouse(ev.motion.x, ev.motion.y, &nx, &ny);
+                    norm_mouse(video_rect, ev.motion.x, ev.motion.y, &nx, &ny);
                     xdeskLinuxOnMouseMove(nx, ny);
                 }
             } else if (ev.type == SDL_MOUSEBUTTONDOWN || ev.type == SDL_MOUSEBUTTONUP) {
@@ -1065,6 +1157,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                     tab_pressed |= mask;
                     g_state.view_only = !g_state.view_only;
                     xdeskLinuxSetViewOnly(g_state.view_only);
+                    hint_index = 2; // Discard launch hints for the previous input policy.
+                    set_mouse_lock(win, &cur_lock, mouse_mode == 1 || (mouse_mode == 0 && want_lock));
                     refresh_window_title(win, g_state.view_only ? resume_hint : enable_view_hint);
                     needs_redraw = 1;
                     continue;
@@ -1093,119 +1187,132 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                     xdeskLinuxOnMouseButtonRel(btn, down);
                 } else {
                     double nx, ny;
-                    norm_mouse(ev.button.x, ev.button.y, &nx, &ny);
+                    norm_mouse(video_rect, ev.button.x, ev.button.y, &nx, &ny);
                     xdeskLinuxOnMouseButton(btn, down, nx, ny);
                 }
             } else if (ev.type == SDL_MOUSEWHEEL) {
-                if (ev.wheel.y != 0) {
-                    xdeskLinuxOnWheel(ev.wheel.y * 120);
-                }
+                if (g_state.view_only || SDL_GetKeyboardFocus() != win || local_controls) continue;
+                double scale = ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -120.0 : 120.0;
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+                wheel_x += scale * ev.wheel.preciseX;
+                wheel_y += scale * ev.wheel.preciseY;
+#else
+                wheel_x += scale * ev.wheel.x;
+                wheel_y += scale * ev.wheel.y;
+#endif
+                int dx = (int)wheel_x, dy = (int)wheel_y;
+                wheel_x -= dx;
+                wheel_y -= dy;
+                if (dx || dy) xdeskLinuxOnWheel(dx, dy);
             } else if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
                 int down = (ev.type == SDL_KEYDOWN) ? 1 : 0;
                 int is_repeat = ev.key.repeat ? 1 : 0;
-                SDL_Keymod mod = SDL_GetModState();
-                int ctrl_alt = ((mod & KMOD_CTRL) && (mod & KMOD_ALT));
-
-                if (ev.key.keysym.scancode == SDL_SCANCODE_V) {
-                    if (down && !is_repeat && ctrl_alt) {
-                        view_key = 1;
-                        g_state.view_only = !g_state.view_only;
-                        xdeskLinuxSetViewOnly(g_state.view_only);
-                        if (cur_lock) {
-                            cur_lock = 0;
-                            SDL_SetRelativeMouseMode(SDL_FALSE);
-                        }
-                        refresh_window_title(win, view_hover ? (g_state.view_only ? resume_hint : enable_view_hint) : NULL);
-                        needs_redraw = 1;
-                        continue;
-                    }
-                    if (view_key) {
-                        if (!down) view_key = 0;
-                        continue;
-                    }
-                }
-                if (ev.key.keysym.scancode == SDL_SCANCODE_M) {
-                    if (down && !is_repeat) {
-                        display_shortcut_down = ctrl_alt && management_tab >= 0;
-                        if (display_shortcut_down) {
-                            xdeskLinuxManageDisplay(0);
-                            continue;
-                        }
-                    }
-                    if (display_shortcut_down) {
-                        if (!down) display_shortcut_down = 0;
-                        continue;
-                    }
-                }
-                if (ctrl_alt && ev.key.keysym.scancode >= SDL_SCANCODE_4 && ev.key.keysym.scancode <= SDL_SCANCODE_6) {
-                    if (down && !is_repeat) xdeskLinuxOpenTool(ev.key.keysym.scancode - SDL_SCANCODE_4);
+                SDL_Scancode key = ev.key.keysym.scancode;
+                if ((unsigned)key >= SDL_NUM_SCANCODES) continue;
+                if ((!down || is_repeat) && local_keys[key]) {
+                    if (!down) local_keys[key] = 0;
                     continue;
                 }
-                if (!is_repeat) {
-                    if (down && (ev.key.keysym.scancode == SDL_SCANCODE_F11 || (ctrl_alt && ev.key.keysym.scancode == SDL_SCANCODE_F))) {
+                if (down && !is_repeat) {
+                    SDL_Keymod mod = ev.key.keysym.mod;
+                    int ctrl_alt = (mod & KMOD_CTRL) && (mod & KMOD_ALT);
+                    local_keys[key] = 1;
+                    if (key == SDL_SCANCODE_F11 || (ctrl_alt && key == SDL_SCANCODE_F)) {
                         g_state.fullscreen = !g_state.fullscreen;
                         SDL_SetWindowFullscreen(win, g_state.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
                         needs_redraw = 1;
                         continue;
                     }
-                    if (down && (mod & KMOD_CTRL) && (mod & KMOD_SHIFT) && ev.key.keysym.scancode == SDL_SCANCODE_I) {
+                    if ((mod & KMOD_CTRL) && (mod & KMOD_SHIFT) && key == SDL_SCANCODE_I) {
                         pthread_mutex_lock(&g_state.mu);
                         g_state.show_metrics = !g_state.show_metrics;
+                        int visible = g_state.show_metrics;
                         pthread_mutex_unlock(&g_state.mu);
+                        xdeskMetricsVisible(visible);
                         needs_redraw = 1;
                         continue;
                     }
-                    if (down && ctrl_alt) {
-                        if (ev.key.keysym.scancode == SDL_SCANCODE_L && !g_state.view_only) {
-                            cur_lock = !cur_lock;
-                            SDL_SetRelativeMouseMode(cur_lock ? SDL_TRUE : SDL_FALSE);
-                            mouse_mode = cur_lock ? 1 : 2;
-                            xdeskLinuxOnMouseMode(cur_lock);
+                    if (ctrl_alt) {
+                        if (key == SDL_SCANCODE_O) {
+                            set_mouse_lock(win, &cur_lock, 0);
+                            SDL_ShowCursor(SDL_ENABLE);
+                            cursor_visible = 1;
+                            SDL_AtomicSet(&restore_pointer, 0);
+                            int flags = xdeskLinuxSessionMenu();
+                            if (flags >= 0) {
+                                g_state.clipboard_enabled = flags & 1;
+                                remote_cursor_in_video = (flags & 2) != 0;
+                            }
+                            set_mouse_lock(win, &cur_lock, mouse_mode == 1 || (mouse_mode == 0 && want_lock));
+                            needs_redraw = 1;
                             continue;
-                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_1) {
-                            xdeskLinuxOnPrefs((char *)"eco", 0);
+                        }
+                        if (fixed_share && key != SDL_SCANCODE_A && key != SDL_SCANCODE_M) continue;
+                        if (key == SDL_SCANCODE_V) {
+                            g_state.view_only = !g_state.view_only;
+                            xdeskLinuxSetViewOnly(g_state.view_only);
+                            hint_index = 2; // Discard launch hints for the previous input policy.
+                            set_mouse_lock(win, &cur_lock, mouse_mode == 1 || (mouse_mode == 0 && want_lock));
+                            refresh_window_title(win, view_hover ? (g_state.view_only ? resume_hint : enable_view_hint) : NULL);
+                            needs_redraw = 1;
                             continue;
-                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_2) {
-                            xdeskLinuxOnPrefs((char *)"balanced", 0);
+                        }
+                        if (key == SDL_SCANCODE_L) {
+                            if (!g_state.view_only && (mod & KMOD_SHIFT)) {
+                                mouse_mode = 0;
+                                set_mouse_lock(win, &cur_lock, want_lock);
+                                xdeskLinuxOnMouseMode(mouse_mode);
+                            } else if (!g_state.view_only) {
+                                int old_lock = cur_lock;
+                                set_mouse_lock(win, &cur_lock, !cur_lock);
+                                if (old_lock != cur_lock) {
+                                    mouse_mode = cur_lock ? 1 : 2;
+                                    xdeskLinuxOnMouseMode(mouse_mode);
+                                }
+                            }
                             continue;
-                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_3) {
-                            xdeskLinuxOnPrefs((char *)"original", 0);
+                        }
+                        if (key >= SDL_SCANCODE_1 && key <= SDL_SCANCODE_3) {
+                            static char *const qualities[] = {"eco", "balanced", "original"};
+                            xdeskLinuxOnPrefs(qualities[key - SDL_SCANCODE_1], 0);
                             continue;
-                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_7) {
-                            xdeskLinuxOnPrefs((char *)"", 60);
+                        }
+                        if (key >= SDL_SCANCODE_4 && key <= SDL_SCANCODE_6) {
+                            if (!g_state.view_only) xdeskLinuxOpenTool(key - SDL_SCANCODE_4);
                             continue;
-                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_8) {
-                            xdeskLinuxOnPrefs((char *)"", 120);
+                        }
+                        // SDL's number-row scancodes run from 1 to 9, then 0.
+                        if (key >= SDL_SCANCODE_7 && key <= SDL_SCANCODE_0) {
+                            static const int fps_caps[] = {60, 120, 144, 30};
+                            xdeskLinuxOnPrefs((char *)"", fps_caps[key - SDL_SCANCODE_7]);
                             continue;
-                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_9) {
-                            xdeskLinuxOnPrefs((char *)"", 144);
-                            continue;
-                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_C) {
+                        }
+                        if (key == SDL_SCANCODE_C) {
                             xdeskLinuxToggleChroma();
                             continue;
-                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_M) {
-                            const char *modes[3] = {"auto", "turn", "ws-relay"};
-                            g_state.transport_idx = (g_state.transport_idx + 1) % 3;
-                            xdeskLinuxOnTransportMode((char *)modes[g_state.transport_idx]);
+                        }
+                        if (key == SDL_SCANCODE_M) {
+                            if (mod & KMOD_SHIFT) {
+                                if (management_tab >= 0) xdeskLinuxManageDisplay(0);
+                            } else {
+                                const char *modes[3] = {"auto", "turn", "ws-relay"};
+                                g_state.transport_idx = (g_state.transport_idx + 1) % 3;
+                                xdeskLinuxOnTransportMode((char *)modes[g_state.transport_idx]);
+                            }
                             continue;
-                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_D) {
+                        }
+                        if (key == SDL_SCANCODE_D) {
                             xdeskLinuxNextDisplay();
                             continue;
-                        } else if (ev.key.keysym.scancode == SDL_SCANCODE_A) {
+                        }
+                        if (key == SDL_SCANCODE_A) {
                             g_state.audio_enabled = !g_state.audio_enabled;
                             xdeskLinuxOnAudio(g_state.audio_enabled);
                             continue;
                         }
                     }
-                    if (down && (mod & KMOD_CTRL) && ev.key.keysym.scancode == SDL_SCANCODE_V && g_state.clipboard_enabled) {
-                        if (SDL_HasClipboardText()) {
-                            char *txt = SDL_GetClipboardText();
-                            if (txt && txt[0]) {
-                                xdeskLinuxOnClipboard(txt);
-                            }
-                            if (txt) SDL_free(txt);
-                        }
-                    }
+                    local_keys[key] = 0;
+                    if ((mod & KMOD_CTRL) && key == SDL_SCANCODE_V) sync_local_clipboard();
                 }
                 uint16_t vk = sdlScancodeToWindowsVK(ev.key.keysym.scancode);
                 int is_mod = (vk == 0x10 || vk == 0x11 || vk == 0x12 || vk == 0x5B || vk == 0x5C);
@@ -1217,7 +1324,10 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
 
         if (gp_ready) {
             uint32_t now_ms = SDL_GetTicks();
-            if (now_ms - last_gp_poll_ms >= 8) {
+            int gamepad_active = !g_state.view_only && SDL_GetKeyboardFocus() == win;
+            if (!gamepad_active) {
+                for (int i = 0; i < 4; i++) gp_slots[i].has_last = 0;
+            } else if (now_ms - last_gp_poll_ms >= 8) {
                 last_gp_poll_ms = now_ms;
                 linux_gamepad_poll(gp_slots);
             }
@@ -1236,7 +1346,8 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             pthread_mutex_unlock(&g_state.mu);
             for (int i = 0; i < 4; i++) {
                 if (rd[i] && gp_slots[i].ctrl) {
-                    SDL_GameControllerRumble(gp_slots[i].ctrl, (Uint16)rl[i] * 257, (Uint16)rs[i] * 257, 5000);
+                    if (!gamepad_active) rl[i] = rs[i] = 0;
+                    SDL_GameControllerRumble(gp_slots[i].ctrl, (Uint16)rl[i] * 257, (Uint16)rs[i] * 257, 800);
                 }
             }
         }
@@ -1303,6 +1414,13 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
             SDL_RenderClear(ren);
             SDL_Rect dst;
             compute_video_rect(out_w, out_h, tex_w, tex_h, rot, &dst);
+            // Rendering uses drawable pixels. SDL mouse events and warps use window units.
+            if (out_w > 0 && out_h > 0) {
+                video_rect.x = (dst.x * ww + out_w / 2) / out_w;
+                video_rect.y = (dst.y * wh + out_h / 2) / out_h;
+                video_rect.w = ((dst.x + dst.w) * ww + out_w / 2) / out_w - video_rect.x;
+                video_rect.h = ((dst.y + dst.h) * wh + out_h / 2) / out_h - video_rect.y;
+            }
             if (rot == 90 || rot == 270) {
                 // SDL_RenderCopyEx rotates around center; swap dst dimensions before rotation
                 int cx = dst.x + dst.w / 2;
@@ -1330,7 +1448,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 SDL_SetTextureAlphaMod(metrics_tex, (Uint8)(255 * progress));
                 SDL_RenderCopy(ren, metrics_tex, NULL, &mrc);
             }
-            if (tabs_visible) {
+            if (tabs_visible && ww > 0 && wh > 0) {
                 SDL_Rect bar = {tab_left * out_w / ww, 0, tab_width * tab_count * out_w / ww, XD_TAB_H * out_h / wh};
                 SDL_RenderCopy(ren, tabs_tex, NULL, &bar);
             }
@@ -1372,6 +1490,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         }
     }
 
+    set_mouse_lock(win, &cur_lock, 0);
     // Shutdown worker thread & SDL resources
     pthread_mutex_lock(&g_state.q_mu);
     g_state.q_stop = 1;
@@ -1406,6 +1525,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     if (tex) SDL_DestroyTexture(tex);
     for (int i = 0; i < 4; i++) {
         if (gp_slots[i].ctrl) {
+            SDL_GameControllerRumble(gp_slots[i].ctrl, 0, 0, 0);
             SDL_GameControllerClose(gp_slots[i].ctrl);
             gp_slots[i].ctrl = NULL;
         }
@@ -1416,7 +1536,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     xdeskLinuxOnWindowClosed();
 }
 
-void xdesk_linux_enqueue_frame(const uint8_t *data, int len, int is_hevc) {
+void xdesk_linux_enqueue_frame(const uint8_t *data, int len, int format, int av1_key) {
     if (!data || len <= 0) return;
     // Allocate AV_INPUT_BUFFER_PADDING_SIZE zeroed tail bytes as required by FFmpeg bitstream readers.
     uint8_t *cp = (uint8_t *)malloc((size_t)len + AV_INPUT_BUFFER_PADDING_SIZE);
@@ -1431,6 +1551,7 @@ void xdesk_linux_enqueue_frame(const uint8_t *data, int len, int is_hevc) {
         return;
     }
     if (g_state.q_count == LINUX_FRAME_Q_CAP) {
+        g_state.q_dropped = 1;
         free(g_state.q[g_state.q_head].data);
         g_state.q[g_state.q_head].data = NULL;
         g_state.q_head = (g_state.q_head + 1) % LINUX_FRAME_Q_CAP;
@@ -1438,7 +1559,8 @@ void xdesk_linux_enqueue_frame(const uint8_t *data, int len, int is_hevc) {
     }
     g_state.q[g_state.q_tail].data = cp;
     g_state.q[g_state.q_tail].len = len;
-    g_state.q[g_state.q_tail].is_hevc = is_hevc;
+    g_state.q[g_state.q_tail].format = format;
+    g_state.q[g_state.q_tail].av1_key = av1_key;
     g_state.q_tail = (g_state.q_tail + 1) % LINUX_FRAME_Q_CAP;
     g_state.q_count++;
     pthread_cond_signal(&g_state.q_cond);
@@ -1475,14 +1597,7 @@ void xdesk_linux_set_status(const char *status_text, const char *stats_text) {
     pthread_mutex_unlock(&g_state.mu);
 }
 
-void xdesk_linux_set_stream_state(const char *quality, int fps, int bitrate, const char *pipeline) {
-    (void)quality;
-    (void)fps;
-    (void)bitrate;
-    (void)pipeline;
-}
-
-int xdesk_linux_pick_display_menu(const char *title, const char *message, const char *const *labels, int count, const char *cancel) {
+int xdesk_linux_pick_display_menu(const char *title, const char *message, const char *const *labels, int count, const char *cancel, int dark) {
     enum { MENU_MAX = 12 };
     if (count < 1 || count > MENU_MAX) return -1;
     SDL_MessageBoxButtonData buttons[MENU_MAX + 1];
@@ -1490,7 +1605,15 @@ int xdesk_linux_pick_display_menu(const char *title, const char *message, const 
         buttons[i] = (SDL_MessageBoxButtonData){0, i, labels[i]};
     }
     buttons[count] = (SDL_MessageBoxButtonData){SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, -1, cancel};
+    // Use the same Zinc surfaces as the desktop shell where SDL supports custom colors.
+    const SDL_MessageBoxColorScheme light_scheme = {.colors = {
+        {255,255,255}, {9,9,11}, {228,228,231}, {244,244,245}, {212,212,216}
+    }};
+    const SDL_MessageBoxColorScheme dark_scheme = {.colors = {
+        {24,24,27}, {250,250,250}, {63,63,70}, {39,39,42}, {82,82,91}
+    }};
     SDL_MessageBoxData box = {
+        .colorScheme = dark ? &dark_scheme : &light_scheme,
         .flags = SDL_MESSAGEBOX_INFORMATION,
         .window = SDL_GetKeyboardFocus(),
         .title = title,
@@ -1555,9 +1678,11 @@ void xdesk_linux_set_cursor_image(const uint8_t *rgba, int w, int h, int hot_x, 
     pthread_mutex_unlock(&g_state.mu);
 }
 
-void xdesk_linux_set_cursor_lock(int locked) {
+void xdesk_linux_set_cursor_lock(int locked, int x, int y) {
     pthread_mutex_lock(&g_state.mu);
     g_state.want_lock = locked != 0;
+    g_state.unlock_x = x;
+    g_state.unlock_y = y;
     g_state.lock_dirty = 1;
     pthread_mutex_unlock(&g_state.mu);
 }

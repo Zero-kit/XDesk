@@ -7,6 +7,27 @@ import (
 	"time"
 )
 
+func TestUpdateTaskAndroidRebuildRequiresTargetBuild(t *testing.T) {
+	task := &UpdateTask{Status: "pending", Version: "1.2.3", BuildCode: 42}
+	report := TaskReport{Status: "satisfied", Version: task.Version, BuildCode: 41}
+	if validTaskReport(task, report) {
+		t.Fatal("an older build must not satisfy a same-version update")
+	}
+	report.BuildCode = task.BuildCode
+	if !validTaskReport(task, report) {
+		t.Fatal("the installed target build must satisfy the pending update")
+	}
+	task.Status = "awaiting_confirmation"
+	report.Status = "succeeded"
+	if !validTaskReport(task, report) {
+		t.Fatal("the target build must confirm installation")
+	}
+	report.BuildCode++
+	if validTaskReport(task, report) {
+		t.Fatal("a different build must not confirm installation")
+	}
+}
+
 func TestUpdateTaskSurvivesRestartAndRequiresDeviceBinding(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "updates.db")
 	s, err := Open(path)
@@ -115,7 +136,7 @@ func TestEndWaitingPreservesTaskStateAndAuditsLateInstallation(t *testing.T) {
 	must(err)
 
 	audit := AuditLog{UserID: owner, DeviceID: device, SourceDevice: "handset", RemoteIP: "127.0.0.1"}
-	target := UpdateTask{DeviceID: device, Channel: "stable", Version: "0.6.3", BuildCode: 7, AssetName: "XDesk.apk"}
+	target := UpdateTask{DeviceID: device, Channel: "stable", Version: "0.6.3", BuildCode: 7, AssetName: "XDesk-android-v0.6.3.apk"}
 	waiting := func() *UpdateTask {
 		task, err := s.CreateUpdateTask(target, audit)
 		must(err)
@@ -165,5 +186,33 @@ func TestEndWaitingPreservesTaskStateAndAuditsLateInstallation(t *testing.T) {
 	must(err)
 	if !changed {
 		t.Fatal("missed installer callback prevented successful recovery")
+	}
+}
+
+func TestUpdateTargetChecksOwnerAndSession(t *testing.T) {
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, name := range []string{"owner", "other"} {
+		if err := s.CreateUser(User{ID: name, Username: name}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CreateSession(Session{ID: name, UserID: name, TokenHash: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.UpsertDevice(Device{ID: "target", Name: "target", OS: "darwin arm64", UserID: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, identity := range [][2]string{{"owner", "other"}, {"other", "other"}, {"owner", "missing"}} {
+		if _, _, err := s.UpdateTarget(identity[0], identity[1], "target"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("identity %v, got %v", identity, err)
+		}
+	}
+	os, p, err := s.UpdateTarget("owner", "owner", "target")
+	if err != nil || os != "darwin arm64" || p.Effective != "stable" || p.Revision != 0 {
+		t.Fatalf("lookup got %s, %+v, %v", os, p, err)
 	}
 }

@@ -1,9 +1,11 @@
+import { offerCodec } from "../lib/videoNegotiation";
 import { serverMessage } from "../i18n/errors.ts";
 import { type MessageKey, tr } from "../i18n/index.ts";
 import { MutableRefObject, useEffect, useRef } from "react";
-import { PROTOCOL_VERSION, SignalingEnvelope, SignalingSocket } from "../lib/api";
+import { SignalingEnvelope, SignalingSocket } from "../lib/api";
 import { ControllerPreferences } from "../lib/prefs";
 import { StreamRetry } from "../lib/streamRetry";
+import { receivedMediaDelta } from "../lib/mediaUsage";
 import { VideoWatch } from "../lib/videoWatch";
 import { WSRelayPlayer } from "../lib/wsRelayPlayer";
 import { AbrState, StreamStats } from "./useStreamStatsAndAbr";
@@ -12,17 +14,20 @@ export type ConnState = "connecting" | "connected" | "error";
 
 interface UseStreamConnectionParams {
   deviceId: string;
-  relayCanProbe: MutableRefObject<() => boolean>;
+  fixedProfile: boolean;
   relayCanUpgrade: MutableRefObject<() => boolean>;
   iceServers: RTCIceServer[];
   transportPrefRef: MutableRefObject<ControllerPreferences["transportMode"]>;
   codecPrefRef: MutableRefObject<ControllerPreferences["codec"]>;
+  chroma444Ref: MutableRefObject<boolean>;
   userCeilingQualityRef: MutableRefObject<ControllerPreferences["quality"]>;
   requestedQualityRef: MutableRefObject<ControllerPreferences["quality"]>;
   abrStateRef: MutableRefObject<AbrState>;
   audioEnabledRef: MutableRefObject<boolean>;
   audioOn: boolean;
-  transportMode: "p2p" | "ws-relay";
+  replaceCanvas: () => HTMLCanvasElement | null;
+  onRelayCodecFailure: () => void;
+  onChromaFailure: () => boolean;
   transportModeRef: MutableRefObject<"p2p" | "ws-relay">;
   videoRef: MutableRefObject<HTMLVideoElement | null>;
   canvasRef: MutableRefObject<HTMLCanvasElement | null>;
@@ -44,6 +49,8 @@ interface UseStreamConnectionParams {
   setAudioOn: (v: boolean) => void;
   onAutoplayAudioBlocked?: () => void;
   setStats: (s: StreamStats) => void;
+  stopMic: () => void;
+  cancelPendingPaste: () => void;
   resetReportedState: () => void;
   presented: () => void;
   sendCtrl: (jsonText: string) => boolean;
@@ -52,6 +59,9 @@ interface UseStreamConnectionParams {
 }
 
 export function useStreamConnection(p: UseStreamConnectionParams) {
+  // A live channel outlasts the render that created it (including view-only and ICE updates).
+  const latest = useRef(p);
+  latest.current = p;
   const probeCleanup = useRef<(() => void) | null>(null);
   const standby = useRef<{
     relay: WSRelayPlayer;
@@ -61,7 +71,13 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     timer: number;
   } | null>(null);
   const relayFirst = useRef(true);
+  const rtcAvcOnly = useRef(false);
+  const rtcPreference = useRef(p.codecPrefRef.current);
+  const rtcCodec = useRef("h264");
+  const requestedCodec = () => latest.current.fixedProfile ? "auto"
+    : (rtcAvcOnly.current || p.chroma444Ref.current) ? "h264" : p.codecPrefRef.current;
   const nextProbeAt = useRef(0);
+  const probeFailures = useRef(0);
   const p2pFallbackTimerRef = useRef<number | null>(null);
 
   const clearP2PFallbackTimer = () => {
@@ -69,6 +85,17 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       window.clearTimeout(p2pFallbackTimerRef.current);
       p2pFallbackTimerRef.current = null;
     }
+  };
+
+  const usageSession = useRef(0);
+  const closePeer = (pc: RTCPeerConnection | null) => {
+    if (!pc || pc.connectionState === "closed") return;
+    const session = usageSession.current;
+    // Include short failed probes and the fraction of a second since the last poll.
+    void pc.getStats().then(report => {
+      if (usageSession.current === session) p.mediaBytesRef.current += receivedMediaDelta(pc, report);
+    }).catch(() => {});
+    pc.close();
   };
 
   const releaseStandby = () => {
@@ -92,6 +119,9 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
 
   const startWSRelayFallback = (sock: SignalingSocket, reason = tr("connectingViaWsRelay")) => {
     if (p.socketRef.current !== sock || p.transportModeRef.current === "ws-relay") return;
+    // Even a warm standby has its own peer and requires a new mic grant.
+    latest.current.stopMic();
+    latest.current.cancelPendingPaste();
     clearP2PFallbackTimer();
     const previous = standby.current;
     if (previous && !previous.watch.failed && previous.relay.sendCtrl(JSON.stringify({
@@ -103,23 +133,26 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       p.socketRef.current = previous.socket;
       p.sessionIdRef.current = previous.session;
       sock.close();
-      p.pcRef.current?.close();
+      closePeer(p.pcRef.current);
       p.pcRef.current = null;
       p.inputRtRef.current = null;
       p.ctrlChRef.current = null;
       p.wsRelayRef.current = previous.relay;
       p.transportModeRef.current = "ws-relay";
-      previous.watch.start(performance.now());
+      previous.watch.resume(performance.now());
+      previous.watch.packet(performance.now()); // Expect a fresh frame even on a static desktop.
+      previous.relay.setAudioEnabled(p.audioEnabledRef.current);
       p.watchRef.current = previous.watch;
       nextProbeAt.current = performance.now() + 8000;
       p.setTransportMode("ws-relay");
       p.setConnStage(reason);
-      p.sendStreamPrefs();
+      p.sendCtrl(JSON.stringify({ type: "stream.visibility", hidden: document.hidden }));
+      latest.current.sendStreamPrefs();
       p.sendCtrl(JSON.stringify({ type: "keyframe.req" }));
       return;
     }
     releaseStandby();
-    p.pcRef.current?.close();
+    closePeer(p.pcRef.current);
     p.pcRef.current = null;
     p.inputRtRef.current = null;
     p.ctrlChRef.current = null;
@@ -136,6 +169,12 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     p.wsRelayRef.current = new WSRelayPlayer({
       sessionId: p.sessionIdRef.current,
       canvas: p.canvasRef.current,
+      replaceCanvas: p.replaceCanvas,
+      fixedProfile: p.fixedProfile,
+      onRelayCodecFailure: p.onRelayCodecFailure,
+      onChromaFailure: () => {
+        if (p.watchRef.current === relayWatch) latest.current.onChromaFailure();
+      },
       audioEnabled: p.audioEnabledRef.current,
       onAudioBlocked: (message, autoplayBlocked) => {
         if (p.watchRef.current !== relayWatch) return;
@@ -144,9 +183,9 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
         if (autoplayBlocked) p.onAutoplayAudioBlocked?.();
       },
       onPacket: (bytes, video) => {
-        if (p.watchRef.current !== relayWatch) return;
+        if (p.watchRef.current !== relayWatch && standby.current?.watch !== relayWatch) return;
         p.mediaBytesRef.current += bytes;
-        if (video) relayWatch.packet(performance.now());
+        if (video && p.watchRef.current === relayWatch) relayWatch.packet(performance.now());
       },
       onFrame: () => {
         if (p.watchRef.current === relayWatch) p.presented();
@@ -154,13 +193,13 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       onOpen: () => {
         relayWatch.start(performance.now());
         if (document.hidden) p.sendCtrl(JSON.stringify({ type: "stream.visibility", hidden: true }));
-        p.sendStreamPrefs();
+        latest.current.sendStreamPrefs();
       },
       onFirstFrame: () => {
-        if (p.watchRef.current === relayWatch) p.sendStreamPrefs();
+        if (p.watchRef.current === relayWatch) latest.current.sendStreamPrefs();
       },
       onControlMessage: (text) => {
-        if (p.watchRef.current === relayWatch) void p.handleControlMessage(text);
+        if (p.watchRef.current === relayWatch) void latest.current.handleControlMessage(text);
       },
       onStats: (nextStats) => {
         if (p.watchRef.current === relayWatch) p.setStats(nextStats);
@@ -197,6 +236,8 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
 
   const openConnection = (probe = false) => {
     if (!probe) {
+      latest.current.stopMic();
+      latest.current.cancelPendingPaste();
       releaseStandby();
       probeCleanup.current?.();
       p.watchRef.current = new VideoWatch();
@@ -211,7 +252,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       };
       p.socketRef.current?.send({ type: "rtc.hangup", to: p.deviceId, session_id: p.sessionIdRef.current });
       p.socketRef.current?.close();
-      p.pcRef.current?.close();
+      closePeer(p.pcRef.current);
       if (p.videoRef.current) p.videoRef.current.srcObject = null;
       p.sessionIdRef.current = "rtc_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
       p.wsRelayRef.current?.close();
@@ -238,7 +279,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     if (!probe) p.socketRef.current = sock;
 
     const pc = new RTCPeerConnection({
-      iceServers: p.iceServers,
+      iceServers: latest.current.iceServers,
       bundlePolicy: "max-bundle",
       rtcpMuxPolicy: "require",
       ...(p.transportPrefRef.current === "turn" ? { iceTransportPolicy: "relay" as const } : {}),
@@ -247,14 +288,19 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     const remoteStream = new MediaStream();
     const active = () => !abandoned && (promoted ? p.socketRef.current === sock && p.pcRef.current === pc :
       p.socketRef.current === previous && p.transportModeRef.current === "ws-relay");
+    let mediaTimeout: number | undefined;
     const abandonProbe = () => {
+      if (abandoned || promoted) return;
       abandoned = true;
+      clearTimeout(mediaTimeout);
       probeCleanup.current = null;
-      if (probe && p.socketRef.current === previous) nextProbeAt.current = performance.now() + 8000;
+      if (probe && p.socketRef.current === previous) {
+        nextProbeAt.current = performance.now() + 8000 * (2 ** Math.min(probeFailures.current++, 4));
+      }
       clearTimeout(probeTimeout);
       sock.send({ type: "rtc.hangup", to: p.deviceId, session_id: sessionID });
       sock.close();
-      pc.close();
+      closePeer(pc);
       if (p.videoRef.current?.srcObject === remoteStream) p.videoRef.current.srcObject = null;
     };
     const probeTimeout = probe ? window.setTimeout(abandonProbe, 12000) : undefined;
@@ -266,8 +312,14 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     const earlyIce: RTCIceCandidateInit[] = [];
     let signalingReady = false;
 
+    const pref = requestedCodec();
+    let negotiated = "h264";
+    if (!probe) rtcPreference.current = pref;
     const videoTransceiver = pc.addTransceiver("video", { direction: "recvonly" });
     if (
+      // A fixed screen share cannot honor our desktop codec preferences.
+      // Keep every decoder offered by the browser, including HEVC and AV1.
+      !latest.current.fixedProfile &&
       typeof RTCRtpReceiver !== "undefined" &&
       typeof RTCRtpReceiver.getCapabilities === "function" &&
       typeof videoTransceiver.setCodecPreferences === "function"
@@ -275,7 +327,6 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       try {
         const caps = RTCRtpReceiver.getCapabilities("video")?.codecs ?? [];
         if (caps.length > 0) {
-          const pref = p.codecPrefRef.current;
           const hevc = caps.filter((c) => c.mimeType.toLowerCase() === "video/h265");
           const h264 = caps.filter((c) => c.mimeType.toLowerCase() === "video/h264");
           const av1 = caps.filter((c) => c.mimeType.toLowerCase() === "video/av1");
@@ -302,11 +353,14 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       maxRetransmits: 0,
     });
     if (!probe) p.inputRtRef.current = inputRt;
-    inputRt.onclose = () => {
-      if (active() && p.transportModeRef.current === "p2p" && pc.connectionState === "connected") {
+    const channelClosed = () => {
+      if (!active()) return;
+      if (!promoted) abandonProbe();
+      else if (p.transportModeRef.current === "p2p" && pc.connectionState === "connected") {
         startWSRelayFallback(sock);
       }
     };
+    inputRt.onclose = channelClosed;
 
     const ctrlCh = pc.createDataChannel("ctrl-reliable", { ordered: true });
     if (!probe) p.ctrlChRef.current = ctrlCh;
@@ -318,30 +372,52 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
         return;
       }
       if (document.hidden) p.sendCtrl(JSON.stringify({ type: "stream.visibility", hidden: true }));
-      p.sendStreamPrefs();
+      latest.current.sendStreamPrefs();
     };
 
-    ctrlCh.onclose = () => {
-      if (active() && p.transportModeRef.current === "p2p" && pc.connectionState === "connected") {
+    ctrlCh.onclose = channelClosed;
+
+    const retryWithAvc = (reason?: string) => {
+      if (latest.current.fixedProfile || negotiated === "h264" || rtcAvcOnly.current ||
+          (reason !== "av1_unavailable" && reason !== "hevc_unavailable")) return false;
+      rtcAvcOnly.current = true;
+      if (!promoted) {
+        // Keep viewing the current relay while the next offer is prepared.
+        abandonProbe();
+        nextProbeAt.current = performance.now() + 500;
+      } else if (standby.current) {
         startWSRelayFallback(sock);
+        nextProbeAt.current = performance.now() + 500;
+      } else {
+        openConnection();
       }
+      return true;
     };
-
     ctrlCh.onmessage = async (ev) => {
-      if (!active() || !promoted) return;
-      await p.handleControlMessage(ev.data as string);
+      if (!active()) return;
+      if (negotiated !== "h264" && typeof ev.data === "string" && ev.data.includes("host.status")) {
+        try {
+          const status = JSON.parse(ev.data);
+          if (status.type === "host.status" && status.status === "error" && retryWithAvc(status.error)) return;
+        } catch { /* Ignore malformed status packets. */ }
+      }
+      if (!promoted) return;
+      await latest.current.handleControlMessage(ev.data as string);
     };
 
     let waitingForProbeFrame = false;
     const verifyAndPromote = async (video: HTMLVideoElement) => {
       if (!active() || promoted || video.srcObject !== remoteStream) return;
-      if (inputRt.readyState !== "open" || ctrlCh.readyState !== "open" || !p.relayCanUpgrade.current()) {
+      if (!p.relayCanUpgrade.current()) { abandonProbe(); return; }
+      if (inputRt.readyState !== "open" || ctrlCh.readyState !== "open") {
         video.requestVideoFrameCallback(() => void verifyAndPromote(video));
         return;
       }
       let direct = false;
       try {
         const stats = await pc.getStats();
+        if (!active()) return;
+        p.mediaBytesRef.current += receivedMediaDelta(pc, stats);
         const pairs = [...stats.values()].filter(record => record.type === "transport" && record.selectedCandidatePairId);
         direct = pairs.some(transport => {
           const pair = stats.get(transport.selectedCandidatePairId);
@@ -361,8 +437,12 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       const oldSession = p.sessionIdRef.current;
       const relayWatch = p.watchRef.current;
       clearTimeout(probeTimeout);
+      clearTimeout(mediaTimeout);
+      probeFailures.current = 0;
       probeCleanup.current = null;
       promoted = true;
+      rtcPreference.current = pref;
+      rtcCodec.current = negotiated;
       relayFirst.current = false;
       p.socketRef.current = sock;
       p.sessionIdRef.current = sessionID;
@@ -375,7 +455,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       p.presented();
       p.setTransportMode("p2p");
       p.sendCtrl(JSON.stringify({ type: "stream.promote" }));
-      p.sendStreamPrefs();
+      latest.current.sendStreamPrefs();
       p.sendCtrl(JSON.stringify({ type: "audio.prefs", audio_enabled: p.audioEnabledRef.current }));
       const relay = p.wsRelayRef.current;
       p.wsRelayRef.current = null;
@@ -438,6 +518,11 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     pc.onconnectionstatechange = () => {
       if (!active()) return;
       if (!promoted) {
+        // A track can be announced before ICE completes. Only bound the
+        // overlapping media phase once the transport is connected.
+        if (pc.connectionState === "connected" && mediaTimeout === undefined) {
+          mediaTimeout = window.setTimeout(abandonProbe, 2500);
+        }
         if (pc.connectionState === "failed" || pc.connectionState === "disconnected") abandonProbe();
         return;
       }
@@ -475,7 +560,8 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
 
     sock.onMessage(async (msg: SignalingEnvelope) => {
       if ((promoted ? p.socketRef.current !== sock : !active()) || (msg.session_id && msg.session_id !== sessionID)) return;
-      if (promoted && msg.type === "host.disconnect" && msg.from === p.deviceId) {
+      if (msg.type === "protocol.error" || (promoted && msg.type === "host.disconnect" && msg.from === p.deviceId)) {
+        if (!promoted) { abandonProbe(); return; }
         abandoned = true;
         releaseStandby();
         clearP2PFallbackTimer();
@@ -485,9 +571,9 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
         p.socketRef.current = null;
         sock.close();
         p.wsRelayRef.current?.close();
-        pc.close();
+        closePeer(pc);
         p.setConnState("error");
-        p.setConnError(tr("hostSessionEnded"));
+        p.setConnError(tr(msg.type === "protocol.error" ? "protocolMismatch" : "hostSessionEnded"));
         return;
       }
       if (msg.type === "ws.ready" && signalingReady) {
@@ -498,22 +584,9 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       if (!active() && msg.type !== "rtc.error") return;
       try {
         if (msg.type === "ws.ready") {
-          if (msg.protocol_version !== undefined && msg.protocol_version !== PROTOCOL_VERSION) {
-            if (!promoted) { abandonProbe(); return; }
-            abandoned = true;
-            clearP2PFallbackTimer();
-            p.watchRef.current.failed = true;
-            p.retryRef.current.cancel();
-            p.socketRef.current = null;
-            sock.close();
-            pc.close();
-            p.setConnError(`${tr("requestFailed")} (protocol v${msg.protocol_version} != v${PROTOCOL_VERSION})`);
-            p.setConnState("error");
-            return;
-          }
           signalingReady = true;
           if (!probe && (p.transportPrefRef.current === "ws-relay" ||
-              (p.transportPrefRef.current === "auto" && relayFirst.current && typeof VideoDecoder !== "undefined" &&
+              (p.transportPrefRef.current === "auto" && !latest.current.fixedProfile && relayFirst.current && typeof VideoDecoder !== "undefined" &&
                typeof p.videoRef.current?.requestVideoFrameCallback === "function"))) {
             startWSRelayFallback(sock, tr("connectingViaWsRelay"));
             return;
@@ -522,13 +595,18 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
           if (!active()) return;
           await pc.setLocalDescription(offer);
           if (!active()) return;
+          negotiated = offerCodec(pref, offer.sdp ?? "");
+          if (!probe) rtcCodec.current = negotiated;
           sock.send({
             type: "rtc.offer",
             candidate: probe || undefined,
             candidate_for: probe ? p.sessionIdRef.current : undefined,
             to: p.deviceId,
             session_id: sessionID,
-            payload: offer,
+            payload: {
+              type: offer.type, sdp: offer.sdp, codec: negotiated,
+              chroma_444: !latest.current.fixedProfile && negotiated === "h264" && p.chroma444Ref.current,
+            },
           });
           offerSent = true;
           localIce.splice(0).forEach(sendIce);
@@ -553,6 +631,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
           if (pc.remoteDescription) await pc.addIceCandidate(candidate);
           else if (earlyIce.length < 64) earlyIce.push(candidate);
         } else if (msg.type === "rtc.error") {
+          if (active() && retryWithAvc(msg.error)) return;
           if (!promoted) { abandonProbe(); return; }
           clearP2PFallbackTimer();
           p.watchRef.current.failed = true;
@@ -572,19 +651,19 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
   const startConnection = () => openConnection();
 
   useEffect(() => {
-    if (p.transportMode === "ws-relay") {
-      p.wsRelayRef.current?.setCanvas(p.canvasRef.current);
-    }
-  }, [p.transportMode]);
-
-  useEffect(() => {
     p.audioEnabledRef.current = p.audioOn;
     p.wsRelayRef.current?.setAudioEnabled(p.audioOn);
     p.sendCtrl(JSON.stringify({ type: "audio.prefs", audio_enabled: p.audioOn }));
   }, [p.audioOn]);
 
   useEffect(() => {
+    // A deep link can open before device metadata identifies a mobile sender.
+    usageSession.current++;
     p.mediaBytesRef.current = 0;
+    rtcAvcOnly.current = false;
+    // Mobile senders have no secondary capture or main-display listing,
+    // so they cannot promote a relay-first connection to a direct route.
+    relayFirst.current = !p.fixedProfile;
     startConnection();
     return () => {
       releaseStandby();
@@ -603,27 +682,44 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       p.socketRef.current?.close();
       p.socketRef.current = null;
       p.wsRelayRef.current?.close();
-      p.pcRef.current?.close();
+      closePeer(p.pcRef.current);
+      p.pcRef.current = null;
+      usageSession.current++;
       if (document.pointerLockElement) {
         document.exitPointerLock();
       }
     };
-  }, [p.deviceId]);
+  }, [p.deviceId, p.fixedProfile]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
+      if (probeCleanup.current && !p.relayCanUpgrade.current()) probeCleanup.current();
       if (document.hidden || !p.socketRef.current) return;
       if (p.transportPrefRef.current === "auto" && p.transportModeRef.current === "ws-relay" &&
-          !probeCleanup.current && performance.now() >= nextProbeAt.current && p.relayCanProbe.current() &&
+          !probeCleanup.current && performance.now() >= nextProbeAt.current && p.relayCanUpgrade.current() &&
           typeof p.videoRef.current?.requestVideoFrameCallback === "function") {
         openConnection(true);
       }
       const action = p.watchRef.current.next(performance.now());
+      // RTC lacks a decoder error callback. Only try 4:2:0 when video packets
+      // failed to produce a picture even after a fresh keyframe request.
+      if (action === "capture.restart" && p.watchRef.current.waitingForFrame && latest.current.onChromaFailure()) return;
       if (action === "reconnect") retryConnection(p.socketRef.current, tr("noVideoFrames"));
       else if (action) p.sendCtrl(JSON.stringify({ type: action }));
     }, 500);
     return () => clearInterval(timer);
   }, []);
 
-  return { startConnection };
+  const refreshCodec = () => {
+    // The 4:4:4 path uses AVC. Do not promote a candidate still configured
+    // for an earlier format or silently switch an existing RTP payload.
+    probeCleanup.current?.();
+    const pref = requestedCodec();
+    if (p.transportModeRef.current === "p2p" && pref !== rtcPreference.current && pref !== rtcCodec.current) {
+      startConnection();
+      return true;
+    }
+    return latest.current.sendStreamPrefs();
+  };
+  return { startConnection, refreshCodec };
 }

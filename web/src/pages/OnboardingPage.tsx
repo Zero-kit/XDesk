@@ -3,35 +3,18 @@ import { tr } from "../i18n/index.ts";
 import type { NavTab } from "../components/AppShell";
 import { Button, Card, SettingRow, Switch, DisclosureRow } from "../components/ui";
 import type { HealthInfo } from "../lib/api";
-import { accountPreferenceFields, accountSyncActive, updateAccountSync } from "../lib/accountSync.ts";
-import { getServerBaseUrl, invokeTauri, invokeTauriStrict, localPlatform, primaryShortcut, type ClientMode } from "../lib/platform";
+import { streamHintKey } from "../lib/onboarding";
+import { accountSyncActive, updateAccountSync } from "../lib/accountSync.ts";
+import { getServerBaseUrl, invokeTauri, invokeTauriStrict, localPlatform, streamShortcuts, type ClientMode } from "../lib/platform";
 
-const onboardingKey = "xdesk-onboarding-complete";
 const guideDescription = "text-[13px] leading-relaxed text-light-muted-text dark:text-dark-muted-text";
 const guideRows = "mt-3 border-t border-light-border dark:border-dark-border";
-export const streamHintKey = "xdesk-stream-hint-seen";
-
 function BrowserCheckStatus({ status }: { status: "checking" | "guideSupported" | "unavailable" | "guideNotChecked" }) {
   return <span className={`whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium ${
     status === "guideSupported"
       ? "border-emerald-border bg-emerald-surface text-emerald-text dark:border-online/30 dark:bg-online/15 dark:text-online"
       : "border-light-border bg-light-surface-subtle text-light-muted-text dark:border-dark-border dark:bg-dark-surface-subtle dark:text-dark-muted-text"
   }`}>{tr(status)}</span>;
-}
-
-export function needsOnboarding() {
-  if (accountSyncActive()) return accountPreferenceFields().onboarding_completed !== true;
-  try { return localStorage.getItem(onboardingKey) !== "1"; }
-  catch { return false; }
-}
-
-export function completeOnboarding() {
-  if (accountSyncActive()) {
-    updateAccountSync({ onboarding_completed: true });
-    return;
-  }
-  try { localStorage.setItem(onboardingKey, "1"); }
-  catch { /* A browser storage policy must never block navigation. */ }
 }
 
 interface Props {
@@ -82,8 +65,9 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
     [tr("guideKeyboardLock"), typeof (navigator as Navigator & { keyboard?: { lock?: unknown } }).keyboard?.lock === "function"],
   ] as const;
 
-  const shortcutLabels = [primaryShortcut("H", true), primaryShortcut("I", true)];
-  const shortcutCopy = tr("guideStreamShortcuts", "\u0001", "\u0002");
+  const keys = streamShortcuts();
+  const shortcutLabels = [mode === "desktop" ? keys.mouseLock : keys.toolbar, keys.metrics, keys.viewOnly, keys.mouseAuto];
+  const shortcutCopy = tr(mode === "desktop" ? "guideNativeShortcuts" : "guideStreamShortcuts", "\u0001", "\u0002", "\u0003", "\u0004");
 
   return <div className="settings-page w-full">
     {firstRun && <Card className="flex flex-wrap items-center justify-between gap-3">
@@ -179,8 +163,8 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
     </Card>
     <Card className="space-y-2">
       <h2 className="section-title">{tr("guideShortcuts")}</h2>
-      <p className={guideDescription}>{shortcutCopy.split(/([\u0001\u0002])/).map((part, index) =>
-        part === "\u0001" || part === "\u0002" ? (
+      <p className={guideDescription}>{shortcutCopy.split(/([\u0001-\u0004])/).map((part, index) =>
+        /^[\u0001-\u0004]$/.test(part) ? (
           <kbd key={index} className="rounded-sm border border-light-border bg-light-surface-subtle px-1 py-0.5 font-mono text-[11px] dark:border-dark-border dark:bg-dark-surface-subtle">
             {shortcutLabels[part.charCodeAt(0) - 1]}
           </kbd>
@@ -197,7 +181,7 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
       <h2 className="section-title">{tr("guideFaq")}</h2>
       {(["screen", "display", "audio", "forward", "wol"] as const).map(topic =>
         <details key={topic} className="group border-t border-light-border pt-3 dark:border-dark-border">
-          <DisclosureRow className="text-sm font-medium">
+          <DisclosureRow className="mx-0 px-0 text-sm font-medium">
             <span>{tr(`guideFaq_${topic}`)}</span>
           </DisclosureRow>
           <p className={`mt-2 ${guideDescription}`}>{tr(`guideFaqAnswer_${topic}`)}</p>

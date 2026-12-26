@@ -1,3 +1,4 @@
+import { desktopArch } from "./deviceOs.ts";
 import { tr } from "../i18n/index.ts";
 import { invokeTauri, invokeTauriStrict, isTauriRuntime, localPlatform } from "./platform.ts";
 import { desktopChecksumManifest, newerDesktopBuild } from "./desktopBuild.ts";
@@ -63,13 +64,14 @@ function pickPlatformAsset(
 ): GitHubReleaseAsset | undefined {
   const os = localPlatform();
   const defaultArch = os === "macos" ? "arm64" : "amd64";
-  const arch = architecture === "x86_64" ? "amd64" : architecture === "aarch64" ? "arm64" : architecture || defaultArch;
+  const arch = desktopArch(architecture) || defaultArch;
   assets = assets.filter(asset => {
+    if (!/^xdesk(?:[-_.]|$)/i.test(asset.name) || /^xdesk[-_](?:server|host|viewer|android)(?:[-_.]|$)/i.test(asset.name)) return false;
     const tokens = asset.name.toLowerCase().replaceAll("x86_64", "amd64").split(/[-_.]/);
     if (tokens.includes("universal")) return arch === "amd64" || arch === "arm64";
     if (tokens.some(token => ["amd64", "x64"].includes(token))) return arch === "amd64";
     if (tokens.some(token => ["arm64", "aarch64"].includes(token))) return arch === "arm64";
-    if (tokens.some(token => ["x86", "i386", "i686"].includes(token))) return arch === "386" || arch === "x86";
+    if (tokens.some(token => ["x86", "i386", "i686"].includes(token))) return arch === "386";
     if (tokens.some(token => ["arm", "armhf", "riscv64"].includes(token))) {
       return tokens.includes(arch) || (arch === "arm" && tokens.includes("armhf"));
     }
@@ -78,12 +80,7 @@ function pickPlatformAsset(
   if (os === "windows") {
     return (
       assets.find((a) => /-setup\.exe$/i.test(a.name)) ||
-      assets.find((a) => /\.msi$/i.test(a.name)) ||
-      assets.find(
-        (a) =>
-          /^xdesk[_-].*\.exe$/i.test(a.name) &&
-          !/xdesk-(server|host|viewer)/i.test(a.name),
-      )
+      assets.find((a) => /\.msi$/i.test(a.name))
     );
   }
   if (os === "macos") {
@@ -118,7 +115,7 @@ function manifestKey(channel: UpdateChannel) {
 export function cachedUpdateManifest(channel: UpdateChannel): { fetchedAt: number; manifest: UpdateManifest } | null {
   try {
     const cached = JSON.parse(localStorage.getItem(manifestKey(channel)) ?? "null");
-    return Number.isFinite(cached?.fetchedAt) && Array.isArray(cached?.manifest?.releases) ? cached : null;
+    return Number.isFinite(cached?.fetchedAt) && cached?.manifest?.schema === 1 && Array.isArray(cached.manifest.releases) ? cached : null;
   } catch {
     return null;
   }

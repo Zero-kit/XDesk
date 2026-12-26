@@ -23,6 +23,26 @@ func (w *videoWatch) start(now time.Time) {
 		w.last = now
 	}
 }
+
+// A deliberate pause must not count as a freeze or trigger recovery.
+func (w *videoWatch) resume(now time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.last.IsZero() {
+		w.last = now
+	}
+	w.stage = 0
+}
+
+// Resuming a stopped capture must produce a fresh keyframe, including
+// when an on-demand desktop was static before the route switch.
+func (w *videoWatch) expectFrame(now time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.last, w.stage = now, 0
+	w.pending, w.presented, w.failed = true, false, false
+}
+
 func (w *videoWatch) reset() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -96,6 +116,9 @@ func (s *Session) presented() {
 	}
 }
 func (s *Session) watchVideo(now time.Time) {
+	if s.hidden.Load() || s.routed() != s || (s.candidateFor != "" && !s.promotedDirect.Load()) {
+		return
+	}
 	a := s.attempt.Load()
 	if !s.live(a) {
 		return

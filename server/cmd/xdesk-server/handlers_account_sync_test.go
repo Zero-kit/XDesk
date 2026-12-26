@@ -2,12 +2,12 @@ package main
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"xdesk/server/internal/signaling"
+	"xdesk/server/internal/stream"
 )
 
 func TestAccountPreferencesIsolationAndRevisions(t *testing.T) {
@@ -29,7 +29,7 @@ func TestAccountPreferencesIsolationAndRevisions(t *testing.T) {
 	const device = "/api/account/device-preferences/host-a"
 	request("GET", snapshot, "", nil, http.StatusUnauthorized)
 	request("POST", "/api/devices/register", a, map[string]any{"id": "host-a", "name": "Host A"}, 200)
-	hostURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws?role=host&device_id=host-a"
+	hostURL := stream.HostSignalURL(ts.URL, "host-a")
 	if conn, response, err := websocket.DefaultDialer.Dial(hostURL, http.Header{"Authorization": {"Bearer " + b}}); err == nil {
 		_ = conn.Close()
 		t.Fatal("another account opened the device's host socket")
@@ -43,13 +43,13 @@ func TestAccountPreferencesIsolationAndRevisions(t *testing.T) {
 	defer hostSocket.Close()
 	_ = hostSocket.SetReadDeadline(time.Now().Add(2 * time.Second))
 	var ready signaling.Message
-	if err := hostSocket.ReadJSON(&ready); err != nil || ready.Type != "ws.ready" {
+	if err := hostSocket.ReadJSON(&ready); err != nil || ready.Type != "ws.ready" || ready.To == "" {
 		t.Fatalf("host registration failed: %v %v", ready, err)
 	}
 	request("PATCH", device, b, map[string]any{"favorite": true}, 404)
 	request("PATCH", account, a, map[string]any{"port_forward": true}, 400)
 	request("PATCH", account, a, map[string]any{"fps_cap": 61}, 400)
-	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws?role=controller"
+	wsURL := stream.ControllerSignalURL(ts.URL)
 	ws, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Authorization": {"Bearer " + a}})
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +103,7 @@ func TestAccountPreferencesIsolationAndRevisions(t *testing.T) {
 	defer androidSocket.Close()
 	_ = androidSocket.SetReadDeadline(time.Now().Add(2 * time.Second))
 	var androidReady signaling.Message
-	if err := androidSocket.ReadJSON(&androidReady); err != nil || androidReady.Type != "ws.ready" {
+	if err := androidSocket.ReadJSON(&androidReady); err != nil || androidReady.Type != "ws.ready" || androidReady.To == "" {
 		t.Fatalf("second session did not connect: %v %v", androidReady, err)
 	}
 	t.Run("concurrent_account_and_device_edits", func(t *testing.T) {

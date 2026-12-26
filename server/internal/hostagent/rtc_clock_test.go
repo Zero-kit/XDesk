@@ -31,6 +31,7 @@ func TestH265PayloaderSingleAndFragmented(t *testing.T) {
 	smallNAL := append([]byte{0x26, 0x01}, bytes.Repeat([]byte{0xAB}, 64)...)
 	annexSmall := append([]byte{0x00, 0x00, 0x00, 0x01}, smallNAL...)
 	pkts := p.Payload(1024, annexSmall)
+	clear(annexSmall) // Capture memory may be reused while NACKs are still pending.
 	if len(pkts) != 1 {
 		t.Fatalf("expected 1 single-NAL packet, got %d", len(pkts))
 	}
@@ -39,15 +40,16 @@ func TestH265PayloaderSingleAndFragmented(t *testing.T) {
 	}
 
 	// Large NAL unit fragmented into RFC 7798 FU (type 49) packets; verify exact RFC 7798 reassembly.
-	largeNAL := append([]byte{0x26, 0x01}, bytes.Repeat([]byte{0x5A, 0xA5}, 1500)...)
+	largeNAL := append([]byte{0x26, 0x01}, bytes.Repeat([]byte{0x5A, 0xA5}, 70000)...)
 	annexLarge := append([]byte{0x00, 0x00, 0x00, 0x01}, largeNAL...)
 	frags := p.Payload(1024, annexLarge)
+	clear(annexLarge)
 	if len(frags) < 3 {
 		t.Fatalf("expected >=3 FU fragments, got %d", len(frags))
 	}
 	var rebuilt []byte
 	for i, frag := range frags {
-		if len(frag) > 1024 || len(frag) < 3 {
+		if len(frag) > 1024 || len(frag) < 3 || cap(frag) != len(frag) {
 			t.Fatalf("fragment %d invalid length: %d", i, len(frag))
 		}
 		nalType := (frag[0] >> 1) & 0x3F

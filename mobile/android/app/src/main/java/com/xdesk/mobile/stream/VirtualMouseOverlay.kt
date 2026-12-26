@@ -46,8 +46,8 @@ fun BoxScope.FloatingVirtualMouse(
             .align(Alignment.TopStart)
             .offset { IntOffset(offX.roundToInt(), offY.roundToInt()) }
             .width(74.dp)
-            .background(colors.surface.copy(alpha = 0.86f), RoundedCornerShape(16.dp))
-            .border(1.dp, colors.border, RoundedCornerShape(16.dp))
+            .background(colors.surface, RoundedCornerShape(12.dp))
+            .border(1.dp, colors.border, RoundedCornerShape(12.dp))
             .pointerInput(maxX, maxY) {
                 detectDragGestures(onDragEnd = {
                     savePosition(if (maxX > 0) offX / maxX else xRatio, if (maxY > 0) offY / maxY else yRatio)
@@ -67,7 +67,7 @@ fun BoxScope.FloatingVirtualMouse(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(topStart = 11.dp, bottomStart = 6.dp))
+                    .clip(RoundedCornerShape(topStart = 7.dp, bottomStart = 6.dp))
                     .background(colors.surfaceSubtle)
                     .clickable { onClickBtn(0) },
                 contentAlignment = Alignment.Center,
@@ -76,7 +76,7 @@ fun BoxScope.FloatingVirtualMouse(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(topEnd = 11.dp, bottomEnd = 6.dp))
+                    .clip(RoundedCornerShape(topEnd = 7.dp, bottomEnd = 6.dp))
                     .background(colors.surfaceSubtle)
                     .clickable { onClickBtn(2) },
                 contentAlignment = Alignment.Center,

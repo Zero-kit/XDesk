@@ -23,7 +23,7 @@ func DialRelay(ctx context.Context, server, token, id, role string) (FrameChanne
 		return nil, ErrProtocol
 	}
 	headers := http.Header{"Authorization": {"Bearer " + token}}
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, stream.RelayURL(server, id, role), headers)
+	conn, _, err := stream.WSDialer().DialContext(ctx, stream.RelayURL(server, id, role), headers)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +39,19 @@ func DialRelay(ctx context.Context, server, token, id, role string) (FrameChanne
 func (r *relayChannel) Close() error { return r.conn.Close() }
 func (r *relayChannel) Send(data []byte) error {
 	_ = r.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	return r.conn.WriteMessage(websocket.BinaryMessage, append([]byte{3}, data...))
+	// Mux.send holds sendMu until Close commits this entire message. Stream
+	// the relay prefix and payload directly into the WebSocket write buffer.
+	w, err := r.conn.NextWriter(websocket.BinaryMessage)
+	if err != nil {
+		return err
+	}
+	if _, err = w.Write([]byte{3}); err == nil {
+		_, err = w.Write(data)
+	}
+	if closeErr := w.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 func (r *relayChannel) Receive() ([]byte, error) {
 	kind, data, err := r.conn.ReadMessage()
@@ -114,9 +126,13 @@ func (r *rtcChannel) Close() error {
 }
 
 func (r *rtcChannel) Send(data []byte) error {
+	const highWater = 256 << 10
+	if r.dc.BufferedAmount() < highWater {
+		return r.dc.Send(data)
+	}
 	timeout := time.NewTimer(5 * time.Second)
 	defer timeout.Stop()
-	for r.dc.BufferedAmount() >= 256<<10 {
+	for r.dc.BufferedAmount() >= highWater {
 		select {
 		case <-r.writable:
 		case <-timeout.C:

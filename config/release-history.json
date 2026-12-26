@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.6.3-dev.8",
+    "changes": [
+      "服务端默认离线生成自签名证书，HTTP、HTTPS、WS 和 WSS 共用一个端口。支持重启复用证书、按地址变化重新签发及加载外部证书。",
+      "桌面和 Android 登录页支持「测试并保存」服务地址。省略协议时使用 HTTPS，检测失败保留当前服务器和输入；支持显式 HTTP，并提供仅对当前服务端生效的「忽略 HTTPS 证书校验」开关（xdesk-host / xdesk-viewer 支持 -insecure-tls）。",
+      "按设备能力协商 AV1 串流与 HDR10 显示，完善编解码回退和直连切换。",
+      "改善 FPS 智能鼠标和触控输入。锁鼠授权点击只用于获取鼠标锁，断线、切屏或关闭窗口时清理对应的按键、手柄和手势状态。",
+      "统一登录页连接状态和重试操作，更新 Android 构建工具和安装包校验。Android 构建号为 41。"
+    ],
+    "summaryEn": "Added offline TLS on the shared server port, verified server changes before saving with explicit HTTP and an opt-in origin-scoped skip-TLS-verification switch across clients, improved capability-based AV1 and HDR10 streaming, fixed input cleanup, and updated Android packaging checks."
+  },
+  {
     "version": "0.6.3-dev.7",
     "changes": [
       "修复 Windows 覆盖升级后「当前本机」显示离线的问题。已有后台服务会自动继承当前账号的设备 ID，无需手动重装服务。",

@@ -32,7 +32,7 @@ import com.xdesk.mobile.ui.components.ZincButton
 import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincDialog
 import com.xdesk.mobile.ui.components.ZincOptionRow
-import com.xdesk.mobile.ui.components.ZincSwitch
+import com.xdesk.mobile.ui.components.ZincSwitchRow
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -167,10 +167,7 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
             Text(msgText(R.string.account_default_channel_preview, channelName), color = colors.muted, fontSize = 12.sp)
         }
         if (channel.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(msgText(R.string.lock_update_channel), color = colors.text, fontSize = 13.sp)
-                ZincSwitch(checked = locked, onCheckedChange = { if (!saving) locked = it })
-            }
+            ZincSwitchRow(msgText(R.string.lock_update_channel), locked, enabled = !saving) { locked = it }
         }
         HorizontalDivider(color = colors.border)
         task?.let { current ->

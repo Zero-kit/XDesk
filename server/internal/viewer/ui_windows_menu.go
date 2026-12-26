@@ -24,16 +24,44 @@ const (
 	csDropShadow = 0x00020000
 )
 
+type winActionAccess struct{ viewOnly, clipboard, fixedShare, keyboardHook, rawMouse bool }
+
+// Hide actions which cannot be executed. View-only still supports display
+// switching and local viewing tools, including screenshots and metrics.
+func availableWinActions(items []winMenuItem, access winActionAccess) []winMenuItem {
+	out := items[:0]
+	for _, item := range items {
+		if !access.keyboardHook && item.Cmd == cmdCaptureSysKeys || !access.rawMouse && (item.Cmd == cmdAutoMouse || item.Cmd == cmdToggleLock) {
+			continue
+		}
+		if access.fixedShare && (item.Cmd == cmdViewOnly || item.Cmd == cmdChroma444) {
+			continue
+		}
+		if access.viewOnly {
+			switch item.Cmd {
+			case cmdViewOnly, cmdNextDisplay, cmdChroma444, cmdMetricsHUD, cmdRefreshStream, cmdScreenshot:
+			default:
+				continue
+			}
+		} else if item.Cmd == cmdSyncClip && !access.clipboard {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
 type winShadcnMenuState struct {
-	mu        sync.Mutex
-	hwnd      uintptr
-	parent    uintptr
-	items     []winMenuItem
-	rects     []winRect
-	hoverIdx  int
-	selected  uintptr
-	done      bool
-	dwmBorder bool
+	mu                          sync.Mutex
+	hwnd                        uintptr
+	parent                      uintptr
+	items                       []winMenuItem
+	rects                       []winRect
+	hoverIdx                    int
+	offset, maxOffset, viewport int32
+	selected                    uintptr
+	done                        bool
+	dwmBorder                   bool
 }
 
 type winMonitorInfo struct {
@@ -99,7 +127,6 @@ func paintWinShadcnMenu(hwnd uintptr) {
 	cHover := pal.MenuHover
 	cText := pal.TextMain
 	cMuted := pal.TextMuted
-	cGreen := pal.Green
 	cDanger := pal.MenuDangerFg
 	cDangerBg := pal.MenuDangerBg
 
@@ -126,7 +153,7 @@ func paintWinShadcnMenu(hwnd uintptr) {
 	winMenuState.mu.Lock()
 	items := winMenuState.items
 	rects := winMenuState.rects
-	hoverIdx := winMenuState.hoverIdx
+	hoverIdx, offset, maxOffset := winMenuState.hoverIdx, winMenuState.offset, winMenuState.maxOffset
 	winMenuState.mu.Unlock()
 
 	for i, it := range items {
@@ -134,6 +161,11 @@ func paintWinShadcnMenu(hwnd uintptr) {
 			break
 		}
 		irc := rects[i]
+		irc.Top -= offset
+		irc.Bottom -= offset
+		if irc.Bottom <= 0 || irc.Top >= h {
+			continue
+		}
 		if it.Separator {
 			sepY := (irc.Top + irc.Bottom) / 2
 			sepRC := winRect{Left: sc(1), Top: sepY, Right: w - sc(1), Bottom: sepY + 1}
@@ -159,7 +191,7 @@ func paintWinShadcnMenu(hwnd uintptr) {
 		if it.Checked {
 			procSelectObject.Call(memDC, fontReg)
 			chkRC := winRect{Left: irc.Left + sc(6), Top: irc.Top, Right: irc.Left + sc(22), Bottom: irc.Bottom}
-			drawWinText(memDC, "✓", chkRC, cGreen, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+			drawWinText(memDC, "✓", chkRC, cText, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
 		}
 		fg := cText
 		if it.Danger {
@@ -179,10 +211,45 @@ func paintWinShadcnMenu(hwnd uintptr) {
 		drawWinText(memDC, it.Label, lblRC, fg, dtSingleLine|dtVCenter|dtLeft|dtEndEllipsis|dtNoPrefix)
 	}
 
+	if maxOffset > 0 {
+		thumbH := max(sc(12), h*h/(h+maxOffset))
+		y := offset * (h - thumbH) / maxOffset
+		fillWinChromeRect(memDC, winRect{Left: w - sc(4), Top: y, Right: w - sc(2), Bottom: y + thumbH}, cMuted)
+	}
 	if !endWinChrome(memDC, hwnd) {
 		return
 	}
 	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, 0x00CC0020)
+}
+
+func (state *winShadcnMenuState) key(key uintptr) {
+	switch key {
+	case 0x1B: // Escape
+		state.done = true
+	case 0x0D, 0x20: // Enter, Space
+		if state.hoverIdx >= 0 {
+			state.selected = state.items[state.hoverIdx].Cmd
+			state.done = true
+		}
+	case 0x26, 0x28: // Up, Down
+		n, i, step := len(state.items), state.hoverIdx, 1
+		if key == 0x26 {
+			step = -1
+			if i < 0 {
+				i = 0
+			}
+		}
+		for range n {
+			i = (n + i + step) % n
+			if state.items[i].Header || state.items[i].Separator {
+				continue
+			}
+			state.hoverIdx = i
+			rc := state.rects[i]
+			state.offset = max(0, min(state.maxOffset, min(rc.Top, max(state.offset, rc.Bottom-state.viewport))))
+			break
+		}
+	}
 }
 
 func winShadcnMenuProc(hwnd, msg, wParam, lParam uintptr) uintptr {
@@ -203,7 +270,7 @@ func winShadcnMenuProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		winMenuState.mu.Lock()
 		next := -1
 		for i, rc := range winMenuState.rects {
-			if !winMenuState.items[i].Separator && !winMenuState.items[i].Header && ptInRect(rc, x, y) {
+			if !winMenuState.items[i].Separator && !winMenuState.items[i].Header && ptInRect(rc, x, y+winMenuState.offset) {
 				next = i
 				break
 			}
@@ -235,7 +302,7 @@ func winShadcnMenuProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		y := int32(int16((lParam >> 16) & 0xFFFF))
 		winMenuState.mu.Lock()
 		for i, rc := range winMenuState.rects {
-			if !winMenuState.items[i].Separator && !winMenuState.items[i].Header && ptInRect(rc, x, y) {
+			if !winMenuState.items[i].Separator && !winMenuState.items[i].Header && ptInRect(rc, x, y+winMenuState.offset) {
 				winMenuState.selected = winMenuState.items[i].Cmd
 				break
 			}
@@ -243,13 +310,20 @@ func winShadcnMenuProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		winMenuState.done = true
 		winMenuState.mu.Unlock()
 		return 0
+	case wmMouseWheel:
+		delta := int32(int16(wParam>>16)) * scaleDPI(48, winDPI(hwnd)) / 120
+		winMenuState.mu.Lock()
+		winMenuState.offset = max(0, min(winMenuState.maxOffset, winMenuState.offset-delta))
+		winMenuState.hoverIdx = -1
+		winMenuState.mu.Unlock()
+		procInvalidateRect.Call(hwnd, 0, 0)
+		return 0
 	case wmKeyDown:
-		if wParam == 0x1B { // VK_ESCAPE
-			winMenuState.mu.Lock()
-			winMenuState.done = true
-			winMenuState.mu.Unlock()
-			return 0
-		}
+		winMenuState.mu.Lock()
+		winMenuState.key(wParam)
+		winMenuState.mu.Unlock()
+		procInvalidateRect.Call(hwnd, 0, 0)
+		return 0
 	case wmKillFocus:
 		winMenuState.mu.Lock()
 		winMenuState.done = true
@@ -360,6 +434,8 @@ func pickWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) uintpt
 		work = winRect{Left: 0, Top: 0, Right: int32(sw), Bottom: int32(sh)}
 	}
 	margin := sc(8)
+	contentH := menuH
+	menuH = min(menuH, max(sc(24), work.Bottom-work.Top-2*margin))
 	if pt.X+menuW > work.Right-margin {
 		pt.X = work.Right - menuW - margin
 	}
@@ -376,6 +452,7 @@ func pickWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) uintpt
 	winMenuState.mu.Lock()
 	winMenuState.items = items
 	winMenuState.rects = rects
+	winMenuState.offset, winMenuState.maxOffset, winMenuState.viewport = 0, contentH-menuH, menuH
 	winMenuState.mu.Unlock()
 
 	inst, _, _ := procGetModuleHandleW.Call(0)

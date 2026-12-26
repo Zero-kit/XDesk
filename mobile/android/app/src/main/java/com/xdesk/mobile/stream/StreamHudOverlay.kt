@@ -4,7 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.FastOutSlowInEasing
+import com.xdesk.mobile.ui.theme.MotionTokens
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -40,11 +40,18 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import com.xdesk.mobile.ui.components.ZincDialog
+import com.xdesk.mobile.ui.components.ZincOptionRow
 import com.xdesk.mobile.ui.components.ZincSwitch
+import com.xdesk.mobile.ui.smartMouseOptions
+import com.xdesk.mobile.ui.streamFrameRateOptions
+import com.xdesk.mobile.ui.streamQualityLabel
+import com.xdesk.mobile.ui.streamQualityOptions
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -90,9 +97,9 @@ fun StreamHudOverlay(
     onReconnect: () -> Unit,
     displayBusy: Boolean,
     streamQuality: String,
+    sourceVideoSpec: String,
+    chromaChecked: Boolean?,
     onQuality: (String) -> Unit,
-    fpsCap: Int,
-    chroma444: Boolean,
     onFpsCap: (Int) -> Unit,
     onToggleChroma: () -> Unit,
     onFabPosition: (Boolean, Float) -> Unit,
@@ -104,7 +111,7 @@ fun StreamHudOverlay(
     fixedViewOnly: Boolean,
     zoomScale: Float,
     audioOn: Boolean,
-    isPortrait: Boolean,
+    canSetOrientation: Boolean,
     cursorSizePercent: Int,
     keyLayoutName: String,
     virtualMouseOpen: Boolean,
@@ -115,15 +122,20 @@ fun StreamHudOverlay(
     onToggleMod: (Int) -> Unit,
     onTapKey: (Int) -> Unit,
     onTypeClipboard: () -> Unit,
+    clipboardAvailable: Boolean,
+    onToggleClipboard: () -> Unit,
     onOpenKeyboard: () -> Unit,
     onCloseKeyboard: () -> Unit,
     onSubmitText: (String) -> Unit,
     onToggleVirtualMouse: () -> Unit,
+    onSmartMouseMode: (String) -> Unit,
+    cursorMode: String,
+    onCursorMode: (String) -> Unit,
     onKeyLayout: () -> Unit,
     onCursorSize: () -> Unit,
     displayTabs: List<DisplayTab>,
     onSelectDisplay: (Long) -> Unit,
-    onToggleOrientation: () -> Unit,
+    onToggleOrientation: (Boolean) -> Unit,
     onToggleAudio: () -> Unit,
     onToggleMetrics: () -> Unit,
     onShowToolbar: () -> Unit,
@@ -186,7 +198,7 @@ fun StreamHudOverlay(
         if (statusText.isNotEmpty()) {
             Column(
                 Modifier.align(Alignment.Center).windowInsetsPadding(WindowInsets.safeDrawing).widthIn(max = 320.dp)
-                    .clip(RoundedCornerShape(8.dp)).background(colors.surface.copy(alpha = .92f))
+                    .clip(RoundedCornerShape(8.dp)).background(colors.surface)
                     .border(1.dp, colors.border, RoundedCornerShape(8.dp)).padding(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -201,18 +213,20 @@ fun StreamHudOverlay(
         if (showMetrics && statsText.isNotEmpty()) {
             HudText(statsText, Modifier.align(Alignment.TopStart)
                 .windowInsetsPadding(WindowInsets.safeDrawing).padding(10.dp)
-                .clip(RoundedCornerShape(6.dp)).background(colors.surface.copy(alpha = .85f))
+                .clip(RoundedCornerShape(6.dp)).background(colors.surface)
+                .border(1.dp, colors.border, RoundedCornerShape(6.dp))
                 .padding(horizontal = 8.dp, vertical = 4.dp), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
         }
 
         if (displayBusy && !toolbarVisible) {
             HudText(msgText(R.string.stream_display_busy), Modifier.align(Alignment.TopEnd)
                 .windowInsetsPadding(WindowInsets.safeDrawing).padding(10.dp)
-                .clip(RoundedCornerShape(8.dp)).background(colors.surface.copy(alpha = .92f)).padding(8.dp), fontSize = 11.sp)
+                .clip(RoundedCornerShape(8.dp)).background(colors.surface)
+                .border(1.dp, colors.border, RoundedCornerShape(8.dp)).padding(8.dp), fontSize = 11.sp)
         }
 
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            if (virtualMouseOpen) {
+            if (!viewOnly && virtualMouseOpen) {
                 FloatingVirtualMouse(
                     maxX = with(density) { (maxWidth - 74.dp).toPx().coerceAtLeast(0f) },
                     maxY = with(density) { (maxHeight - 70.dp).toPx().coerceAtLeast(0f) },
@@ -236,7 +250,7 @@ fun StreamHudOverlay(
                         HudText(deviceName.ifBlank { msgText(R.string.remote_desktop) }, fontWeight = FontWeight.SemiBold,
                             color = colors.text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    HudText(listOf(hudStatsText, qualityLabel(streamQuality), if (viewOnly) msgText(R.string.stream_view_only) else "").filter { it.isNotBlank() }.joinToString(" · "),
+                    HudText(listOf(hudStatsText, if (fixedViewOnly) "" else streamQualityLabel(streamQuality), if (viewOnly) msgText(R.string.stream_view_only) else "").filter { it.isNotBlank() }.joinToString(" · "),
                         color = colors.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -251,7 +265,7 @@ fun StreamHudOverlay(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (displayTabs.isNotEmpty()) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(colors.surface.copy(alpha = .92f))
+                        Row(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(colors.surface)
                             .padding(4.dp).horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             displayTabs.forEach { tab ->
@@ -262,16 +276,16 @@ fun StreamHudOverlay(
                                             .background(if (tab.active) colors.primary else Color.Transparent),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        ShadcnActionButton(tab.active, fill = Color.Transparent, foreground = if (tab.active) colors.onPrimary else colors.muted, onClick = {
+                                        ShadcnActionButton(active = tab.active, fill = Color.Transparent, foreground = if (tab.active) colors.onPrimary else colors.muted, onClick = {
                                             if (!tab.active) onSelectDisplay(tab.id)
                                             onHideToolbar()
                                         }, onLongClick = if (canManage) ({ manageId = tab.id }) else null) {
-                                            if (tab.main) HudText("★ ", color = Color(0xFFF59E0B), fontSize = 11.sp)
+                                            if (tab.main) HudText("★ ", color = if (tab.active) colors.onPrimary else colors.warning, fontSize = 11.sp)
                                             HudText(tab.name, Modifier.widthIn(max = 130.dp), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         if (canManage) {
                                             val manageLabel = msgText(R.string.stream_manage_display, tab.name)
-                                            ShadcnActionButton(tab.active, fill = Color.Transparent, foreground = if (tab.active) colors.onPrimary else colors.muted,
+                                            ShadcnActionButton(active = tab.active, fill = Color.Transparent, foreground = if (tab.active) colors.onPrimary else colors.muted,
                                                 modifier = Modifier.semantics { contentDescription = manageLabel },
                                                 onClick = { manageId = tab.id }, padding = PaddingValues(start = 2.dp, end = 8.dp)) {
                                                 HudIcon(StreamHudIcons.Ellipsis, null, Modifier.size(14.dp), tint = LocalHudForeground.current.copy(alpha = .75f))
@@ -304,7 +318,7 @@ fun StreamHudOverlay(
                 }
                 if (displayBusy) HudText(msgText(R.string.stream_display_busy), color = colors.muted, fontSize = 12.sp)
 
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colors.surface.copy(alpha = .92f)).padding(4.dp),
+                if (!fixedViewOnly) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colors.surface).padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(
                         Triple("trackpad", R.string.trackpad, StreamHudIcons.MousePointer2),
@@ -312,9 +326,8 @@ fun StreamHudOverlay(
                         Triple("view", R.string.stream_view_only, StreamHudIcons.Eye),
                     ).forEach { (value, label, icon) ->
                         val selected = touchMode == value
-                        ShadcnActionButton(selected, Modifier.weight(1f), fill = if (selected) null else Color.Transparent,
+                        ShadcnActionButton(modifier = Modifier.weight(1f), active = selected, fill = if (selected) null else Color.Transparent,
                             height = 32.dp, foreground = if (selected) colors.onPrimary else colors.muted,
-                            enabled = !fixedViewOnly || value == "view",
                             padding = PaddingValues(horizontal = 3.dp), onClick = { if (!selected) onSelectTouchMode(value) }) {
                             HudIcon(icon, null, Modifier.size(13.dp), tint = LocalHudForeground.current)
                             Spacer(Modifier.width(4.dp))
@@ -333,40 +346,41 @@ fun StreamHudOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     HudIcon(StreamHudIcons.Eye, null, Modifier.size(14.dp), tint = colors.online)
-                    HudText(msgText(R.string.connect_view_description), color = colors.online, fontSize = 11.sp)
+                    HudText(msgText(if (fixedViewOnly) R.string.mobile_share_controlled else R.string.connect_view_description),
+                        color = colors.online, fontSize = 11.sp)
                 }
             }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ShadcnActionButton(modifier = Modifier.weight(1f).height(58.dp), shape = RoundedCornerShape(8.dp), enabled = !viewOnly, onClick = { onHideToolbar(); onOpenKeyboard() }) {
+            if (!viewOnly) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ShadcnActionButton(modifier = Modifier.weight(1f).height(58.dp), shape = RoundedCornerShape(8.dp), onClick = { onHideToolbar(); onOpenKeyboard() }) {
                     Tile(StreamHudIcons.Keyboard, msgText(R.string.keyboard))
                 }
                 ShadcnActionButton(active = audioOn, modifier = Modifier.weight(1f).height(58.dp), shape = RoundedCornerShape(8.dp), onClick = onToggleAudio) {
                     Tile(if (audioOn) StreamHudIcons.Volume2 else StreamHudIcons.VolumeX,
                         msgText(if (audioOn) R.string.sound_on else R.string.muted))
                 }
-                ShadcnActionButton(modifier = Modifier.weight(1f).height(58.dp), shape = RoundedCornerShape(8.dp), enabled = !viewOnly, onClick = { onTypeClipboard(); onHideToolbar() }) {
+                ShadcnActionButton(modifier = Modifier.weight(1f).height(58.dp), shape = RoundedCornerShape(8.dp), onClick = { onTypeClipboard(); onHideToolbar() }) {
                     Tile(StreamHudIcons.ClipboardPaste, msgText(R.string.stream_tile_paste))
                 }
-                ShadcnActionButton(virtualMouseOpen, Modifier.weight(1f).height(58.dp), shape = RoundedCornerShape(8.dp), enabled = !viewOnly, onClick = { onToggleVirtualMouse(); onHideToolbar() }) {
+                ShadcnActionButton(modifier = Modifier.weight(1f).height(58.dp), active = virtualMouseOpen, shape = RoundedCornerShape(8.dp), onClick = { onToggleVirtualMouse(); onHideToolbar() }) {
                     Tile(StreamHudIcons.Mouse, msgText(R.string.stream_tile_virtual_mouse))
                 }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (!viewOnly) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 HudText(msgText(R.string.stream_shortcut_keys), Modifier.padding(horizontal = 2.dp),
                     color = colors.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 Row(Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("Ctrl" to 0x11, (if (remoteIsMac) "Opt" else "Alt") to 0x12,
                         "Shift" to 0x10, (if (remoteIsMac) "⌘" else "Win") to 0x5B).forEach { (label, code) ->
-                        ShadcnActionButton(active = code in latchedMods, modifier = Modifier.weight(1f), height = 32.dp, shape = RoundedCornerShape(6.dp), enabled = !viewOnly, onClick = { onToggleMod(code) }) {
+                        ShadcnActionButton(active = code in latchedMods, modifier = Modifier.weight(1f), height = 32.dp, shape = RoundedCornerShape(6.dp), onClick = { onToggleMod(code) }) {
                             HudText(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace, maxLines = 1)
                         }
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("Esc" to 0x1B, "Tab" to 0x09, "Del" to 0x2E, "Enter" to 0x0D).forEach { (label, code) ->
-                        ShadcnActionButton(modifier = Modifier.weight(1f), height = 32.dp, shape = RoundedCornerShape(6.dp), enabled = !viewOnly, onClick = { onTapKey(code) }) { HudText(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace, maxLines = 1) }
+                        ShadcnActionButton(modifier = Modifier.weight(1f), height = 32.dp, shape = RoundedCornerShape(6.dp), onClick = { onTapKey(code) }) { HudText(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace, maxLines = 1) }
                     }
                 }
             }
@@ -375,49 +389,66 @@ fun StreamHudOverlay(
                 HudText(msgText(R.string.stream_display_tools), Modifier.padding(horizontal = 2.dp),
                     color = colors.muted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 ShadcnGroupCard {
-                    SettingRow(StreamHudIcons.Smartphone, msgText(R.string.stream_orientation), onToggleOrientation,
-                        value = msgText(if (isPortrait) R.string.portrait else R.string.landscape))
-                    SettingDivider()
-                    SettingRow(StreamHudIcons.Sparkles, msgText(R.string.quality_preset), { qualityMenuOpen = !qualityMenuOpen },
-                        value = qualityLabel(streamQuality))
-                    AnimatedVisibility(qualityMenuOpen) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf("eco", "balanced", "original").forEach { quality ->
-                                val selected = qualityLabel(quality) == qualityLabel(streamQuality)
-                                ShadcnActionButton(
-                                    modifier = Modifier.weight(1f),
-                                    fill = if (selected) colors.surfaceSubtle else Color.Transparent,
-                                    foreground = if (selected) colors.text else colors.muted,
-                                    onClick = { onQuality(quality); qualityMenuOpen = false },
-                                ) { HudText(qualityLabel(quality), fontSize = 11.sp, maxLines = 1) }
-                            }
-                        }
+                    if (canSetOrientation) {
+                        SettingRow(StreamHudIcons.Smartphone, msgText(R.string.stream_orientation), { onToggleOrientation(!landscape) },
+                            value = msgText(if (landscape) R.string.landscape else R.string.portrait))
+                        SettingDivider()
                     }
-                    SettingDivider()
-                    SettingRow(StreamHudIcons.Activity, msgText(R.string.fps_cap), { fpsMenuOpen = !fpsMenuOpen }, value = "$fpsCap FPS")
-                    AnimatedVisibility(fpsMenuOpen) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf(30, 60, 120, 144).forEach { fps ->
-                                ShadcnActionButton(
-                                    modifier = Modifier.weight(1f),
-                                    fill = if (fps == fpsCap) colors.surfaceSubtle else Color.Transparent,
-                                    foreground = if (fps == fpsCap) colors.text else colors.muted,
-                                    onClick = { onFpsCap(fps); fpsMenuOpen = false },
-                                ) { HudText("$fps", fontSize = 11.sp, maxLines = 1) }
-                            }
-                        }
+                    if (viewOnly) {
+                        SettingRow(StreamHudIcons.Volume2, msgText(R.string.remote_audio), onToggleAudio, checked = audioOn)
+                        SettingDivider()
                     }
-                    SettingDivider()
-                    SettingRow(StreamHudIcons.Sparkles, msgText(R.string.stream_chroma_444), onToggleChroma, checked = chroma444)
-                    SettingDivider()
+                    if (sourceVideoSpec.isNotEmpty()) {
+                        HudText(sourceVideoSpec, Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            color = colors.muted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                        SettingDivider()
+                    }
+                    if (!fixedViewOnly) {
+                        SettingRow(StreamHudIcons.Sparkles, msgText(R.string.quality_preset), { qualityMenuOpen = !qualityMenuOpen },
+                            value = streamQualityLabel(streamQuality))
+                        AnimatedVisibility(qualityMenuOpen) {
+                            ZincOptionRow(
+                                options = streamQualityOptions(),
+                                selected = streamQuality,
+                                onSelect = { onQuality(it); qualityMenuOpen = false },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 8.dp),
+                            )
+                        }
+                        SettingDivider()
+                        SettingRow(StreamHudIcons.Activity, msgText(R.string.frame_rate_limit), { fpsMenuOpen = !fpsMenuOpen }, value = "${prefs.fpsCap} FPS")
+                        AnimatedVisibility(fpsMenuOpen) {
+                            ZincOptionRow(
+                                options = streamFrameRateOptions,
+                                selected = prefs.fpsCap,
+                                onSelect = { onFpsCap(it); fpsMenuOpen = false },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 8.dp),
+                            )
+                        }
+                        SettingDivider()
+                        SettingRow(StreamHudIcons.Sparkles, msgText(R.string.stream_chroma_444), onToggleChroma,
+                            checked = chromaChecked,
+                            value = if (chromaChecked == null) msgText(R.string.stream_chroma_pending) else null)
+                        if (prefs.chroma444) {
+                            HudText(msgText(R.string.stream_chroma_444_note),
+                                Modifier.padding(horizontal = 14.dp).padding(bottom = 10.dp),
+                                color = colors.muted, fontSize = 12.sp)
+                        }
+                        SettingDivider()
+                    }
                     SettingRow(StreamHudIcons.Activity, msgText(R.string.stats), onToggleMetrics, checked = showMetrics)
                     if (!viewOnly) {
+                        if (clipboardAvailable) {
+                            SettingDivider()
+                            SettingRow(StreamHudIcons.ClipboardPaste, msgText(R.string.clipboard_sync), onToggleClipboard, checked = prefs.clipboardEnabled)
+                        }
                         SettingDivider()
                         SettingRow(StreamHudIcons.Gamepad2, msgText(R.string.virtual_keys), onKeyLayout, value = keyLayoutName)
                         SettingDivider()
-                        SettingRow(StreamHudIcons.Scaling, msgText(R.string.pointer_size), onCursorSize, value = "$cursorSizePercent%")
+                        MouseSettings(prefs.smartMouseMode, onSmartMouseMode, cursorMode, onCursorMode)
+                        if (usesTouchPointer(touchMode, virtualMouseOpen, cursorMode) && prefs.smartMouseMode != "relative") {
+                            SettingDivider()
+                            SettingRow(StreamHudIcons.Scaling, msgText(R.string.pointer_size), onCursorSize, value = "$cursorSizePercent%")
+                        }
                     }
                     if (zoomScale > 1.01f) {
                         SettingDivider()
@@ -451,7 +482,7 @@ fun StreamHudOverlay(
             }
         }
 
-        if (keyboardDialogOpen) ImeKeyboardBridge(onSubmitText = onSubmitText, onTapKey = onTapKey, onClose = onCloseKeyboard)
+        if (!viewOnly && keyboardDialogOpen) ImeKeyboardBridge(onSubmitText = onSubmitText, onTapKey = onTapKey, onClose = onCloseKeyboard)
         when {
             confirmDisconnect -> ZincDialog(
                 title = msgText(R.string.stream_confirm_disconnect),
@@ -507,15 +538,19 @@ private fun ShadcnDrawer(
     }
 
     Box(Modifier.fillMaxSize()) {
-        AnimatedVisibility(visible, Modifier.matchParentSize(), enter = fadeIn(tween(180)), exit = fadeOut(tween(160))) {
+        AnimatedVisibility(
+            visible, Modifier.matchParentSize(),
+            enter = fadeIn(tween(MotionTokens.panelMs, easing = MotionTokens.ease)),
+            exit = fadeOut(tween(MotionTokens.controlMs, easing = MotionTokens.ease)),
+        ) {
             HudScrim(.55f, onDismiss)
         }
         BoxWithConstraints(Modifier.matchParentSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            val shape = if (landscape) RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
-                else RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+            val shape = if (landscape) RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
+                else RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
             val bounds = if (landscape) Modifier.width(minOf(330.dp, maxWidth * .85f)).fillMaxHeight()
                 else Modifier.fillMaxWidth().heightIn(max = maxHeight * .82f)
-            val slide = tween<IntOffset>(240, easing = FastOutSlowInEasing)
+            val slide = tween<IntOffset>(MotionTokens.panelMs, easing = MotionTokens.ease)
             AnimatedVisibility(
                 visible,
                 Modifier.align(if (landscape) Alignment.CenterEnd else Alignment.BottomCenter),
@@ -525,7 +560,7 @@ private fun ShadcnDrawer(
                 Box(bounds.offset {
                     val distance = if (dragging) drag else animatedDrag
                     if (landscape) IntOffset(distance.roundToInt(), 0) else IntOffset(0, distance.roundToInt())
-                }.shadow(24.dp, shape, clip = false).clip(shape).background(colors.bg.copy(alpha = .94f)).semantics { paneTitle = drawerTitle }.blockHudTouches()) {
+                }.shadow(12.dp, shape, clip = false).clip(shape).hudPanel(colors.surface, colors.bg).semantics { paneTitle = drawerTitle }.blockHudTouches()) {
                     if (landscape) {
                         Box(Modifier.align(Alignment.CenterStart).fillMaxHeight().width(1.dp).background(colors.border))
                         Box(Modifier.fillMaxSize()) {
@@ -581,6 +616,13 @@ private fun DrawerContents(header: @Composable ColumnScope.() -> Unit, content: 
     }
 }
 
+// Video stays on its own SurfaceView. Cache one translucent Zinc gradient per
+// panel size and never sample the video or allocate a per-frame blur buffer.
+private fun Modifier.hudPanel(top: Color, bottom: Color) = drawWithCache {
+    val tint = Brush.verticalGradient(listOf(top, bottom))
+    onDrawBehind { drawRect(tint) }
+}
+
 @Composable
 private fun HudScrim(alpha: Float, onDismiss: () -> Unit) {
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = alpha))
@@ -622,8 +664,10 @@ private fun FloatingHudButton(
     }
 
     val dockRight = x + size / 2 > widthPx / 2
-    val width by animateDpAsState(if (idle) 22.dp else 40.dp, label = "hud width")
-    val opacity by animateFloatAsState(if (idle) .44f else .72f, label = "hud opacity")
+    val width by animateDpAsState(if (idle) 22.dp else 40.dp,
+        tween(MotionTokens.controlMs, easing = MotionTokens.ease), label = "hud width")
+    val opacity by animateFloatAsState(if (idle) .44f else .72f,
+        tween(MotionTokens.controlMs, easing = MotionTokens.ease), label = "hud opacity")
     val widthNow = with(density) { width.toPx() }
     val targetDrawX = if (idle && dockRight) (widthPx - widthNow).coerceAtLeast(0f) else x
     val animatedX by animateFloatAsState(
@@ -640,7 +684,8 @@ private fun FloatingHudButton(
         dockRight -> AbsoluteRoundedCornerShape(topLeft = 10.dp, bottomLeft = 10.dp)
         else -> AbsoluteRoundedCornerShape(topRight = 10.dp, bottomRight = 10.dp)
     }
-    val outline = if (modifiersLatched) XDeskColors.online.copy(alpha = .85f) else Color.White.copy(alpha = .14f)
+    val colors = XDeskColors
+    val outline = if (modifiersLatched) colors.online.copy(alpha = .85f) else colors.text.copy(alpha = .14f)
     Box(
         modifier = Modifier.absoluteOffset { IntOffset(drawX.roundToInt(), y.roundToInt()) }
             .size(width, 40.dp)
@@ -685,10 +730,10 @@ private fun FloatingHudButton(
                     }
                 }
             }
-            .clip(shape).background(Color(0xFF18181B).copy(alpha = opacity)).border(1.dp, outline, shape),
+            .clip(shape).background(colors.surface.copy(alpha = opacity)).border(1.dp, outline, shape),
         contentAlignment = Alignment.Center,
     ) {
-        if (idle) Box(Modifier.size(3.dp, 18.dp).background(Color.White.copy(alpha = .52f), RoundedCornerShape(50)))
+        if (idle) Box(Modifier.size(3.dp, 18.dp).background(colors.text.copy(alpha = .52f), RoundedCornerShape(50)))
         else Canvas(Modifier.size(18.dp)) {
             fun ribbon(points: FloatArray) = Path().apply {
                 moveTo(points[0] * this@Canvas.size.width / 24, points[1] * this@Canvas.size.height / 24)
@@ -697,10 +742,10 @@ private fun FloatingHudButton(
                 }
                 close()
             }
-            drawPath(ribbon(floatArrayOf(4.6f, 5.2f, 8.4f, 5.2f, 19.4f, 18.8f, 15.6f, 18.8f)), Color.White.copy(alpha = .42f))
+            drawPath(ribbon(floatArrayOf(4.6f, 5.2f, 8.4f, 5.2f, 19.4f, 18.8f, 15.6f, 18.8f)), colors.text.copy(alpha = .42f))
             val front = ribbon(floatArrayOf(15.6f, 5.2f, 19.4f, 5.2f, 8.4f, 18.8f, 4.6f, 18.8f))
-            drawPath(front, Color.White.copy(alpha = .86f))
-            drawPath(front, Color.White.copy(alpha = .38f), style = Stroke(.5.dp.toPx()))
+            drawPath(front, colors.text.copy(alpha = .86f))
+            drawPath(front, colors.text.copy(alpha = .38f), style = Stroke(.5.dp.toPx()))
         }
     }
 }
@@ -758,7 +803,7 @@ private fun ShadcnGroupCard(content: @Composable ColumnScope.() -> Unit) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ShadcnActionButton(
-    active: Boolean = false, modifier: Modifier = Modifier, enabled: Boolean = true,
+    modifier: Modifier = Modifier, active: Boolean = false, enabled: Boolean = true,
     onClick: () -> Unit, onLongClick: (() -> Unit)? = null,
     fill: Color? = null, foreground: Color? = null, shape: RoundedCornerShape = RoundedCornerShape(8.dp),
     height: Dp = 30.dp, padding: PaddingValues = PaddingValues(horizontal = 8.dp),
@@ -766,10 +811,15 @@ private fun ShadcnActionButton(
 ) {
     val colors = XDeskColors
     val textColor = if (!enabled) colors.muted else foreground ?: if (active) colors.onPrimary else colors.text
+    val border = when {
+        active || fill == Color.Transparent -> Color.Transparent
+        fill == colors.dangerSurface -> colors.danger.copy(alpha = .35f)
+        else -> colors.border
+    }
     CompositionLocalProvider(LocalHudForeground provides textColor) {
         Row(modifier.heightIn(min = height).clip(shape)
             .background(fill ?: if (active) colors.primary else colors.surface)
-            .border(1.dp, if (active) Color.Transparent else colors.border, shape)
+            .border(1.dp, border, shape)
             .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
                 role = Role.Button, enabled = enabled, onClick = onClick, onLongClick = onLongClick)
             .padding(padding),
@@ -789,7 +839,34 @@ private fun Tile(icon: ImageVector, label: String) {
 
 @Composable
 private fun SettingDivider() {
-    HudDivider(.5.dp, XDeskColors.border.copy(alpha = .6f))
+    HudDivider(1.dp, XDeskColors.border)
+}
+
+@Composable
+private fun MouseSettings(
+    mouseMode: String, onMouseMode: (String) -> Unit,
+    cursorMode: String, onCursorMode: (String) -> Unit,
+) {
+    val colors = XDeskColors
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        HudText(msgText(R.string.smart_mouse), fontWeight = FontWeight.Medium)
+        ZincOptionRow(options = smartMouseOptions(), selected = mouseMode, onSelect = onMouseMode)
+        HudText(msgText(R.string.smart_mouse_hint), color = colors.muted, fontSize = 12.sp)
+        HudText(msgText(R.string.cursor_mode), fontWeight = FontWeight.Medium)
+        ZincOptionRow(
+            options = listOf(
+                "local" to msgText(R.string.cursor_local),
+                "remote" to msgText(R.string.cursor_remote),
+                "hidden" to msgText(R.string.cursor_hidden),
+            ),
+            selected = cursorMode,
+            onSelect = onCursorMode,
+        )
+        if (cursorMode == "remote") {
+            HudText(msgText(R.string.cursor_remote_hint), color = colors.muted, fontSize = 12.sp)
+        }
+    }
 }
 
 @Composable
@@ -804,7 +881,7 @@ private fun SettingRow(icon: ImageVector, label: String, onClick: () -> Unit, va
         HudIcon(icon, null, Modifier.size(16.dp), tint = colors.muted)
         HudText(label, Modifier.weight(1f), color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (checked != null) {
-            ZincSwitch(checked, onCheckedChange = null)
+            ZincSwitch(checked)
         } else {
             value?.let { HudText(it, color = colors.muted, fontSize = 12.sp) }
             HudIcon(StreamHudIcons.ChevronRight, null, Modifier.size(14.dp), tint = colors.muted)
@@ -815,14 +892,14 @@ private fun SettingRow(icon: ImageVector, label: String, onClick: () -> Unit, va
 @Composable
 private fun DisplayPanelOverlay(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val colors = XDeskColors
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(12.dp)
     Box(Modifier.fillMaxSize()) {
         HudScrim(.60f, onDismiss)
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) {
             Column(
                 Modifier.align(Alignment.BottomCenter).widthIn(max = 340.dp).fillMaxWidth()
-                    .heightIn(max = maxHeight * .82f).shadow(24.dp, shape, clip = false)
-                    .clip(shape).background(colors.bg.copy(alpha = .94f)).border(1.dp, colors.border, shape)
+                    .heightIn(max = maxHeight * .82f).shadow(12.dp, shape, clip = false)
+                    .clip(shape).hudPanel(colors.surface, colors.bg).border(1.dp, colors.border, shape)
                     .blockHudTouches().verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 content = content,
@@ -890,7 +967,7 @@ private fun DisplayModePanel(
         }
     }
     if (onRemove != null) {
-        HudDivider(.5.dp, XDeskColors.border)
+        HudDivider(1.dp, XDeskColors.border)
         ShadcnActionButton(modifier = Modifier.fillMaxWidth(), height = 38.dp, shape = RoundedCornerShape(10.dp),
             fill = XDeskColors.dangerSurface, foreground = XDeskColors.danger, onClick = onRemove) {
             HudText(msgText(R.string.stream_remove_display))
@@ -924,9 +1001,3 @@ private fun DisplayModeGrid(
         }
     }
 }
-
-private fun qualityLabel(value: String) = msgText(when (value) {
-    "low", "eco" -> R.string.data_saver
-    "high", "original" -> R.string.original
-    else -> R.string.balanced
-})

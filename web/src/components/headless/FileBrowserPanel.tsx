@@ -320,7 +320,7 @@ export function FileBrowserPanel({
                       className="flex items-center gap-2.5 min-w-0 flex-1 basis-24 text-left disabled:cursor-default disabled:opacity-60"
                     >
                       {entry.is_dir ? (
-                        <Folder className="w-4 h-4 text-amber-500 dark:text-amber-400 shrink-0" />
+                        <Folder className="w-4 h-4 text-warning shrink-0" />
                       ) : (
                         <FileIcon className="w-4 h-4 text-light-muted-text dark:text-dark-muted-text shrink-0" />
                       )}

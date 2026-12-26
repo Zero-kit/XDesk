@@ -2,6 +2,7 @@
 import { APP_VERSION } from "../src/lib/product.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import { readdirSync, readFileSync } from "node:fs";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -9,6 +10,7 @@ import { createServer } from "vite";
 import { DEFAULT_PREFS } from "../src/lib/prefs.ts";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
+const logo = "data:image/png;base64," + readFileSync("public/favicon.png").toString("base64");
 const assets = "../server/internal/webui/dist/assets/";
 const css = readFileSync(assets + readdirSync(assets).find(name => /^index-.*\.css$/.test(name)), "utf8");
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
@@ -30,7 +32,7 @@ try {
   globalThis.localStorage = { getItem: () => null };
   const name = "EngineeringWorkstationAdministrator1234567";
   const device = {
-    id: "work", name, group_name: name, os: "windows", online: true, allow_remote_control: true,
+    id: "work", name, group_name: name, os: "windows", online: true, privacy_active: false, allow_remote_control: true,
     codecs: "h264,h265", resolution: "3840x2160", version: "0.4.0",
   };
   const props = {
@@ -46,7 +48,7 @@ try {
   };
   const tabs = {
     DevicesPage: "devices", StreamInputPage: "stream-input", LocalHostPage: "local-host",
-    AuditLogsPage: "audit", AccountPage: "account",
+    OnboardingPage: "guide", AuditLogsPage: "audit", AccountPage: "account",
   };
   const paths = [
     ...Object.keys(tabs).map(tab => "pages/" + tab), "pages/LoginPage", "pages/WorkspacePage", "pages/HeadlessPage",
@@ -61,6 +63,11 @@ try {
     if (component === "LocalHostPage") {
       Object.defineProperty(globalThis.navigator, "userAgent", { configurable: true, value: "Windows NT 10.0" });
     }
+    // Exercise the HDR row on CI even when Node itself runs on Linux.
+    if (component === "StreamInputPage") {
+      Object.defineProperty(globalThis.navigator, "platform", { configurable: true, value: "MacIntel" });
+      Object.defineProperty(globalThis.navigator, "userAgent", { configurable: true, value: "Macintosh" });
+    }
     for (const mode of ["web", "desktop"]) {
       if (mode === "web" && ["LocalHostPage", "MacPermissionsCard"].includes(component)) continue;
       const data = { ...props, mode, activeTab: tabs[component] };
@@ -68,13 +75,16 @@ try {
         setLanguage(lang);
         const view = h(View, data);
         const panel = component === "SetupNetworkStep" ? h("div", { className: "max-w-md mx-auto p-6" }, view) : view;
-        const html = renderToStaticMarkup(data.activeTab ? h(AppShell, data, view) : panel);
+        const html = renderToStaticMarkup(data.activeTab ? h(AppShell, data, view) : panel).replaceAll('src="/favicon.png"', 'src="' + logo + '"');
         assert.ok(html, path);
+        if (component === "StreamInputPage") {
+          assert.equal(html.includes("HDR10"), mode === "desktop");
+        }
         if (component === "LocalHostPage") {
           assert.match(html, /VirtualDrivers VDD/);
           assert.match(html, /120 Hz/);
         }
-        await page.setContent(`<!doctype html><html lang="${lang}"><style>${css}</style><body><div id="root">${html}</div></body></html>`);
+        await page.setContent(`<!doctype html><html lang="${lang}" class="${process.env.XDESK_LAYOUT_DARK === "1" ? "dark" : ""}"><style>${css}</style><body class="text-light-on-background dark:text-dark-on-background font-sans antialiased"><div id="root">${html}</div></body></html>`);
         if (lang === "en-US") {
           const hints = await page.locator("[data-tip]").evaluateAll(elements =>
             elements.map(el => [el.dataset.tip, el.dataset.tipKbd].join(" ")).join("\n"));
@@ -83,7 +93,12 @@ try {
         }
         const widths = mode === "desktop" ? [900, 1024, 1240] : [320, 360, 375, 390, 412, 480, 640, 768, 820, 1024, 1440];
         for (const width of widths) {
-          await page.setViewportSize({ width, height: width < 640 ? 740 : 620 });
+          const showCodecSettings = component === "StreamInputPage" && mode === "desktop" && width === 1024;
+          await page.setViewportSize({ width, height: showCodecSettings ? 984 : width < 640 ? 740 : 620 });
+          if (process.env.XDESK_LAYOUT_OUTPUT && [390, 1024].includes(width)) {
+            const file = `${component}-${mode}-${lang}-${width}.png`;
+            await page.screenshot({ path: join(process.env.XDESK_LAYOUT_OUTPUT, file) });
+          }
           const overflow = await page.evaluate(() => {
             const errors = [];
             for (const button of document.querySelectorAll("button")) {
@@ -96,6 +111,9 @@ try {
             }
             for (const el of document.querySelectorAll("body, body *")) {
               if (!el.clientWidth || !el.innerText || el.matches("option, .sr-only")) continue;
+              if (el.matches(".device-actions button .truncate") && el.scrollWidth > el.clientWidth + 2) {
+                errors.push("Clipped connection action: " + el.innerText);
+              }
               // Dynamic names may be ellipsized. Navigation and touch tools intentionally scroll.
               const clipped = el.scrollWidth > el.clientWidth + 2 &&
                 !el.matches(".truncate, .overflow-x-auto, [class*=line-clamp]") &&
@@ -110,7 +128,8 @@ try {
         }
       }
     }
-    if (component === "LocalHostPage") delete globalThis.navigator.userAgent;
+    if (component === "StreamInputPage") delete globalThis.navigator.platform;
+    if (component === "LocalHostPage" || component === "StreamInputPage") delete globalThis.navigator.userAgent;
   }
 } finally {
   delete globalThis.document;

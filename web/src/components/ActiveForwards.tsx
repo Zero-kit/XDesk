@@ -4,11 +4,11 @@ import { ArrowLeftRight, X } from "lucide-react";
 import { tr } from "../i18n";
 import type { Device } from "../lib/api";
 import { forwardRequest, forwardTarget, forwardTargetHost, localForwardAddress } from "../lib/portForward";
-import { usePortForwardStatus } from "../hooks/usePortForwardStatus";
+import type { usePortForwardStatus } from "../hooks/usePortForwardStatus";
 import { Button } from "./ui";
 
-export function ActiveForwards({ devices }: { devices: Device[] }) {
-  const { rules, error, refresh } = usePortForwardStatus(true);
+export function ActiveForwards({ devices, status }: { devices: Device[]; status: ReturnType<typeof usePortForwardStatus> }) {
+  const { rules, error, refresh } = status;
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState("");
   const [failed, setFailed] = useState(false);

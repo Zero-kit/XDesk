@@ -21,17 +21,30 @@ internal suspend fun OkHttpClient.workspaceRequest(
         if (!events.trySend(packet).isSuccess) events.close()
     }
     val listener = object : WebSocketListener() {
+        private var ready = false
+
         override fun onMessage(webSocket: WebSocket, text: String) {
-            val packet = runCatching { JSONObject(text) }.getOrNull() ?: return
-            when (packet.optString("type")) {
-                "ws.ready", "rtc.error" -> emit(packet)
+            val packet = runCatching { JSONObject(text) }.getOrNull()
+            if (!ready) {
+                if (packet == null || !isSignalingGreeting(packet.opt("type"), packet.opt("to"))) {
+                    events.close(IllegalStateException(msgText(R.string.connection_refused)))
+                    return
+                }
+                ready = true
+                emit(packet)
+            } else if (packet != null && packet.optString("type") == "rtc.error") {
+                emit(packet)
             }
         }
         override fun onOpen(webSocket: WebSocket, response: Response) {
             if (webSocket.request().url.encodedPath.endsWith("/relay")) emit(JSONObject().put("type","relay.open"))
         }
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            if (bytes.size < 2 || bytes[0].toInt() != 3) return
+            if (!ready) {
+                events.close(IllegalStateException(msgText(R.string.connection_refused)))
+                return
+            }
+            if (!webSocket.request().url.encodedPath.endsWith("/relay") || bytes.size < 2 || bytes[0].toInt() != 3) return
             val packet = runCatching { JSONObject(bytes.substring(1).utf8()) }.getOrNull() ?: return
             if (packet.has("message_code")) {
                 packet.put("message", com.xdesk.core.mobilecore.Mobilecore.controlMessage(
@@ -55,7 +68,7 @@ internal suspend fun OkHttpClient.workspaceRequest(
         }
         error(msgText(R.string.connection_closed))
     }
-    val signalSocket = socket("/ws?role=controller")
+    val signalSocket = socket(CONTROLLER_PATH)
     var relay: WebSocket? = null
     try {
         awaitPacket("ws.ready")
@@ -69,7 +82,7 @@ internal suspend fun OkHttpClient.workspaceRequest(
         awaitPacket(if (appId == null) "workspace.list" else "app.result")
     } finally {
         events.close()
-        signalSocket.send(signal("rtc.hangup").toString())
+        if (relay != null) signalSocket.send(signal("rtc.hangup").toString())
         relay?.close(1000, null)
         signalSocket.close(1000, null)
     }

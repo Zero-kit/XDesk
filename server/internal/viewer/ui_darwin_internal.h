@@ -8,6 +8,8 @@
 #import <VideoToolbox/VideoToolbox.h>
 #include <stdint.h>
 
+@class AVSampleBufferDisplayLayer;
+
 @interface XDeskVideoView : NSView
 @property (nonatomic, strong) CALayer *videoLayer;
 @property (nonatomic, assign) int videoRotation;
@@ -22,7 +24,10 @@
 @property (nonatomic, strong) NSData *cachedVPS;
 @property (nonatomic, strong) NSData *cachedSPS;
 @property (nonatomic, strong) NSData *cachedPPS;
-@property (nonatomic, assign) BOOL cachedIsHEVC;
+@property (nonatomic, assign) int decodedFormat;
+@property (nonatomic, strong) NSData *cachedAV1Config;
+@property (nonatomic, strong) AVSampleBufferDisplayLayer *hdrLayer;
+@property (nonatomic, strong) id hdrImageFormat;
 @property (nonatomic, strong) dispatch_queue_t decodeQueue;
 @property (nonatomic, assign) NSEventModifierFlags lastFlags;
 @property (nonatomic, strong) NSTrackingArea *trackingArea;
@@ -30,6 +35,7 @@
 @property (nonatomic, assign) BOOL pointerInside;
 @property (nonatomic, assign) BOOL cursorLocked;
 @property (nonatomic, copy) void (^cursorLockChanged)(void);
+@property (nonatomic, copy) BOOL (^revealToolbar)(NSPoint location);
 @property (nonatomic, assign) BOOL cursorHidden;
 @property (nonatomic, assign) BOOL remoteCursorMode;
 @property (nonatomic, assign) BOOL suppressVideoCursor;
@@ -40,13 +46,14 @@
 - (void)refreshVideoCursor;
 - (void)applyRemoteCursorShape:(NSString *)shape;
 - (void)setCursorLockState:(BOOL)locked;
+- (void)applyRemoteCursorLock:(BOOL)locked x:(int)x y:(int)y;
 - (void)applyMouseMode:(NSInteger)mode;
 - (void)applyVideoRotation:(int)degrees;
 - (void)updateVideoLayerLayout;
 @end
 
 @interface XDeskVideoView (Decode)
-- (void)enqueueAnnexB:(NSData *)data isHEVC:(BOOL)isHEVC;
+- (void)enqueueFrame:(NSData *)data format:(int)format config:(NSData *)config width:(int)width height:(int)height;
 - (void)rebuildVTSession;
 @end
 
@@ -85,10 +92,11 @@ BOOL xdeskShadcnMenuContainsPointer(void);
 void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *message, NSString *confirmTitle, BOOL danger, void (^onConfirm)(void));
 
 @interface XDeskMetricsCardView : NSView
-- (void)updateWithJSON:(NSString *)jsonStr videoWidth:(int)vw videoHeight:(int)vh;
+- (void)updateWithJSON:(NSString *)jsonStr videoWidth:(int)vw videoHeight:(int)vh hdr10:(BOOL)hdr10;
 @end
 
 extern BOOL xdeskClipboardEnabled;
+extern BOOL xdeskClipboardImages;
 extern NSInteger xdeskLastSyncedChangeCount;
 BOOL xdeskSendPasteboardTextForce(BOOL force);
 BOOL xdeskSendPasteboardText(void);

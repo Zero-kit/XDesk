@@ -21,11 +21,17 @@ const fixture = await build({
     import { LoginPage } from "./src/pages/LoginPage";
     import { DeviceCard } from "./src/components/devices/DeviceCard";
     import { UpdatePolicyContext } from "./src/hooks/useUpdatePolicies";
-    import { DEFAULT_HOST_CONFIG } from "./src/lib/prefs";
+    import { StreamInputPage } from "./src/pages/StreamInputPage";
+    import { DEFAULT_PREFS, DEFAULT_HOST_CONFIG } from "./src/lib/prefs";
     import { setLanguage } from "./src/i18n";
     setLanguage("en-US");
     window.releaseChecks = [];
+    window.policyChecks = 0;
     window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+      if (cmd === "get_port_forward_policy_status") {
+        window.policyChecks++;
+        return { state: "inactive" };
+      }
       if (cmd === "check_update") {
         window.releaseChecks.push(args.preview);
         return { tag_name: "v0.6.1", assets: [] };
@@ -42,13 +48,13 @@ const fixture = await build({
       window.showHostSettings = setHostVisible;
       window.showPalette = () => setPalette(true);
       return <>
-      <LoginPage mode="desktop" health={null} theme="system" onServerUrlChange={() => {}} />
+      <LoginPage mode="desktop" health={null} theme="system" onLoginIntent={() => {}} onServerUrlChange={async () => {}} />
       {hostVisible && <div className="settings-page"><LocalHostPage config={DEFAULT_HOST_CONFIG} hostRunning
         onChange={() => {}} draft={draft} setDraft={setDraft} svcBusy={svcBusy} setSvcBusy={setSvcBusy} /></div>}
       <div id="audit"><AuditLogsPage /></div>
       <CommandPalette open={palette} onClose={() => setPalette(false)} devices={[]}
         mode="desktop" onOpenTool={() => {}} onConnectDevice={() => {}} />
-      <DeviceCard device={{ id: "1", name: "Remote", os: "darwin", codecs: "h264", online: true, allow_remote_control: true }}
+      <DeviceCard device={{ id: "1", name: "Remote", os: "darwin", codecs: "h264", online: true, privacy_active: false, allow_remote_control: true }}
         mode="desktop" onRegisterEl={() => {}} />
       </>;
     }
@@ -62,7 +68,11 @@ const fixture = await build({
         {tab === "account" && <AccountPage user={{ id: "1", username: "Tester" }} onLogout={() => {}} />}
       </AppShell></UpdatePolicyContext.Provider>;
     }
-    createRoot(document.querySelector("#root")).render(location.search ? <Channels /> : <Fixture />);
+    function VideoSettings() {
+      const [prefs, setPrefs] = useState(DEFAULT_PREFS);
+      return <StreamInputPage mode={location.search === "?web" ? "web" : "desktop"} prefs={prefs} onChange={setPrefs}/>;
+    }
+    createRoot(document.querySelector("#root")).render(["?web", "?video"].includes(location.search) ? <VideoSettings/> : location.search ? <Channels /> : <Fixture />);
   ` },
 });
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
@@ -74,6 +84,9 @@ try {
     page.setDefaultTimeout(3000);
     await page.route("**/*", route => {
       const url = new URL(route.request().url());
+      if (url.pathname === "/api/health") return route.fulfill({ json: {
+        status: "ok", initialized: true, registration_open: true, version: "fixture",
+      } });
       if (url.pathname === "/api/auth/sessions") return route.fulfill({ json: { sessions: [], current_session_id: "" } });
       if (url.pathname === "/api/audit-logs") {
         return route.fulfill({ json: { logs: [
@@ -100,7 +113,7 @@ try {
     await page.evaluate(() => window.showPalette());
     const shortcuts = page.locator("kbd");
     await shortcuts.first().waitFor();
-    assert.deepEqual(await shortcuts.allTextContents(), ["↵", "⇧ ↵", "Alt ↵", "Esc"]);
+    assert.deepEqual(await shortcuts.allTextContents(), ["Esc"]);
     await page.keyboard.press("Escape");
     await shortcuts.first().waitFor({ state: "detached" });
     const audit = page.locator("#audit");
@@ -111,6 +124,11 @@ try {
     await deviceFilter.click();
     await page.getByRole("option", { name: "Beta Device" }).click();
     await audit.locator('span[data-tip="Alpha event"]').waitFor({ state: "detached" });
+    await audit.getByRole("button", { name: "Refresh", exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector("#audit button:has(svg.lucide-refresh-cw)").disabled);
+    assert.equal(await audit.locator('span[data-tip="Alpha event"]').count(), 0, "Refresh must preserve device filter");
+    await audit.getByRole("searchbox").fill("session.start");
+    await audit.locator('span[data-tip="Beta event"]').waitFor();
     await timeRange.click();
     await page.getByRole("option", { name: "24h" }).click();
     await audit.locator('span[data-tip="Beta event"]').waitFor({ state: "detached" });
@@ -127,7 +145,13 @@ try {
     await address.waitFor({ state: "detached" });
     assert.equal(await page.evaluate(() => localStorage.getItem("xdesk_custom_server_url")), "https://save.invalid");
     assert.equal((await page.locator("button[type=submit]").boundingBox()).height, 40);
+    const forward = page.getByRole("tab", { name: "Port forwarding" });
+    assert.equal(await page.evaluate(() => window.policyChecks), 0);
+    await forward.click();
+    await page.waitForFunction(() => window.policyChecks === 1);
     await page.getByRole("tab", { name: "Application launcher" }).click();
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    assert.equal(await page.evaluate(() => window.policyChecks), 1);
     const controls = page.getByLabel("Item type").locator("..").locator("input,select,button");
     const heights = await controls.evaluateAll(els => els.map(e => e.offsetHeight));
     assert.deepEqual(heights, Array(6).fill(hasTouch ? 40 : 36));
@@ -156,15 +180,28 @@ try {
     await warning.waitFor({state:"detached"});
     await page.goto("http://localhost/?channels");
     await page.addScriptTag({ content: fixture.outputFiles[0].text });
-    const channels = page.getByRole("tablist", { name: "This device’s channel" });
-    const stable = channels.getByRole("tab", { name: "Stable" });
-    const preview = channels.getByRole("tab", { name: "Preview" });
+    const channels = page.getByRole("radiogroup", { name: "This device’s channel" });
+    const stable = channels.getByRole("radio", { name: "Stable" });
+    const preview = channels.getByRole("radio", { name: "Preview" });
     await stable.waitFor();
+    const palette = page.getByRole("dialog").getByRole("combobox");
+    await page.evaluate(() => {
+      for (const detail of [{ shiftKey: true }, { repeat: true }, { isComposing: true }]) {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, ...detail }));
+      }
+    });
+    assert.equal(await palette.count(), 0);
+    await page.keyboard.press("Control+k");
+    await palette.waitFor();
+    await palette.dispatchEvent("keydown", { key: "Escape", isComposing: true });
+    assert.ok(await palette.isVisible());
+    await page.keyboard.press("Escape");
+    await palette.waitFor({ state: "detached" });
     await page.waitForFunction(() => window.releaseChecks.length === 1);
-    assert.equal(await stable.getAttribute("aria-selected"), "true");
+    assert.equal(await stable.getAttribute("aria-checked"), "true");
     await preview.click();
     await page.waitForFunction(() => window.releaseChecks.at(-1) === true);
-    assert.equal(await preview.getAttribute("aria-selected"), "true");
+    assert.equal(await preview.getAttribute("aria-checked"), "true");
     assert.equal(await page.evaluate(() => localStorage.getItem("xdesk_update_channel")), "preview");
     assert.equal(await page.locator("aside").getByRole("combobox", { name: "This device’s channel" }).count(), 0);
 
@@ -175,8 +212,36 @@ try {
     await channels.waitFor();
     await stable.click();
     await page.waitForFunction(() => window.releaseChecks.at(-1) === false);
-    assert.equal(await stable.getAttribute("aria-selected"), "true");
+    assert.equal(await stable.getAttribute("aria-checked"), "true");
     assert.equal(await page.locator("aside").getByRole("button", { name: "Preview", exact: true }).count(), 0);
+    for (const mode of ["web", "video"]) {
+      await page.goto("http://localhost/?" + mode);
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+        Object.defineProperty(navigator, "userAgent", { value: "Macintosh" });
+      });
+      await page.addScriptTag({ content: fixture.outputFiles[0].text });
+      const choose = name => page.getByRole("radio", { name }).click();
+      const hdr = page.getByRole("switch", { name: /HDR10/ });
+      await page.getByRole("radio", { name: "AV1" }).waitFor();
+      if (mode === "web") {
+        assert.equal(await hdr.count(), 0);
+        continue;
+      }
+      await hdr.click();
+      assert.equal(await hdr.getAttribute("aria-checked"), "true");
+      if (!hasTouch && process.env.XDESK_CODEC_SHOT) {
+        await page.setViewportSize({ width: 960, height: 1040 });
+        await page.screenshot({ path: process.env.XDESK_CODEC_SHOT });
+      }
+      for (const [incompatible, compatible] of [["AV1", "H.265"], [/4:4:4/, /4:2:0/], ["TURN relay", "WS relay"]]) {
+        await choose(incompatible);
+        assert.ok(await hdr.isDisabled());
+        assert.equal(await hdr.getAttribute("aria-checked"), "false");
+        await choose(compatible);
+        assert.equal(await hdr.getAttribute("aria-checked"), "true");
+      }
+    }
     await page.close();
   }
   console.log("Desktop settings, touch controls, launcher interactions and update channel navigation passed.");

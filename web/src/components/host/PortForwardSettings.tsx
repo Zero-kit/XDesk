@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useVisiblePoll } from "../../hooks/useVisiblePoll";
+import { useSettingsPanelActive } from "../SettingsTabs";
 import { tr } from "../../i18n";
 import { invokeTauriStrict } from "../../lib/platform";
 import { forwardError } from "../../lib/portForward";
 import type { LocalHostConfig, ForwardSettings } from "../../lib/prefs";
-import { Button, Input, SegmentedControl, SettingRow, Switch } from "../ui";
+import { Button, Input, SegmentedControl, SettingRow, Switch, Textarea } from "../ui";
 
 type PolicyState = "applied" | "pending" | "inactive" | "failed";
 interface PolicyUpdate {
@@ -26,21 +28,16 @@ export function PortForwardSettings({ settings, onApplied }: {
     return () => window.clearTimeout(timer);
   }, [saved]);
 
-  useEffect(() => {
-    if (pending) return;
-    let current = true;
-    const check = async () => {
-      try {
-        const result = await invokeTauriStrict<PolicyUpdate>("get_port_forward_policy_status");
-        if (current) setState(result.state);
-      } catch {
-        if (current) setState("pending");
-      }
-    };
-    void check();
-    const timer = window.setInterval(check, 1500);
-    return () => { current = false; window.clearInterval(timer); };
-  }, [pending, settings]);
+  const active = useSettingsPanelActive();
+  const check = useCallback(async (signal: AbortSignal) => {
+    try {
+      const result = await invokeTauriStrict<PolicyUpdate>("get_port_forward_policy_status");
+      if (!signal.aborted) setState(result.state);
+    } catch {
+      if (!signal.aborted) setState("pending");
+    }
+  }, []);
+  useVisiblePoll(active && !pending, 1500, check);
   const policy = draft ?? settings;
   const edit = (value: Partial<ForwardSettings>) => {
     setDraft({ ...policy, ...value });
@@ -83,8 +80,8 @@ export function PortForwardSettings({ settings, onApplied }: {
           />
           {policy.addresses === "custom" && (
             <label className="block space-y-1 text-xs"><span>{tr("forwardCIDRs")}</span>
-              <textarea rows={3} value={policy.cidrs} onChange={event => edit({ cidrs: event.target.value })}
-                className="block w-full rounded-md border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface p-2 font-mono text-[13px] text-light-on-surface dark:text-dark-on-surface hover:border-light-border-strong dark:hover:border-dark-border-strong focus-visible:border-light-primary dark:focus-visible:border-dark-primary focus-visible:outline-none" />
+              <Textarea rows={3} value={policy.cidrs} onChange={event => edit({ cidrs: event.target.value })}
+                className="font-mono" />
             </label>
           )}
           <label className="block space-y-1 text-xs"><span>{tr("forwardPorts")}</span>

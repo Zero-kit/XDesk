@@ -44,7 +44,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -52,18 +53,39 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.data.AuthSession
+import com.xdesk.mobile.data.previewSampleSize
 import com.xdesk.mobile.data.DeviceItem
 import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.share.ScreenShareState
 import com.xdesk.mobile.ui.theme.PulseOnlineDot
+import com.xdesk.mobile.ui.theme.HudPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
+
+private fun decodePreview(jpeg: ByteArray): ImageBitmap? {
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
+    val sample = previewSampleSize(opts.outWidth, opts.outHeight)
+    if (sample == 0 || opts.outMimeType != "image/jpeg") return null
+    opts.inJustDecodeBounds = false
+    opts.inSampleSize = sample
+    return BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)?.apply { prepareToDraw() }?.asImageBitmap()
+}
 
 @Composable
 private fun DeviceMenuHeading(label: String) {
@@ -105,7 +127,7 @@ internal fun ZincDeviceCard(
     favorite: Boolean = false,
     onToggleFavorite: () -> Unit = {},
     serverVersion: String,
-    onlineCount: Int,
+    hasWakeRelay: Boolean,
     shareState: ScreenShareState,
     onConnect: () -> Unit,
     onViewOnly: () -> Unit,
@@ -119,7 +141,6 @@ internal fun ZincDeviceCard(
     onWake: () -> Unit,
 ) {
     val colors = XDeskColors
-    val scope = rememberCoroutineScope()
     val isMobileDevice = isMobileOs(device.os)
     val isMobileSharing = isMobileDevice && device.online && device.allowRemoteControl
     val isMobileController = isMobileDevice && !isMobileSharing
@@ -127,17 +148,21 @@ internal fun ZincDeviceCard(
     val canConnect = device.online && device.allowRemoteControl && !isSelf
     val connect = if (isMobileSharing) onViewOnly else onConnect
     val canRemoteManage = canConnect && !isMobileDevice
-    val isOutdated = serverVersion.isNotBlank() && device.version.isNotBlank() && compareSemver(serverVersion, device.version) > 0
+    val canPreview = canRemoteManage && !device.privacyActive
+    val isOutdated = remember(serverVersion, device.version) {
+        serverVersion.isNotBlank() && device.version.isNotBlank() && compareSemver(serverVersion, device.version) > 0
+    }
 
-    var previewBytes by remember(device.id, device.online) { mutableStateOf<ByteArray?>(null) }
-    var refreshingPreview by remember { mutableStateOf(false) }
     var showLauncher by remember(device.id, canRemoteManage) { mutableStateOf(false) }
     if (showLauncher && canRemoteManage) LauncherDialog(session, api, device, { showLauncher = false }, onConnect)
     var connectMenuExpanded by remember(device.id) { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var updatePolicyOpen by remember(device.id) { mutableStateOf(false) }
     val policies = LocalUpdatePolicySession.current
-    val updatePolicy = policies?.snapshot?.devices?.firstOrNull { it.id == device.id && policies.loadError == null }
+    val snapshot = policies?.snapshot
+    val updatePolicy = remember(snapshot, policies?.loadError, device.id) {
+        if (policies?.loadError == null) snapshot?.devices?.firstOrNull { it.id == device.id } else null
+    }
     if (updatePolicyOpen) {
         if (updatePolicy != null) {
             DeviceUpdatePolicyDialog(device, updatePolicy, onClose = { updatePolicyOpen = false })
@@ -154,17 +179,40 @@ internal fun ZincDeviceCard(
         }
     }
 
-    LaunchedEffect(device.id, canRemoteManage) {
-        if (canRemoteManage) {
-            previewBytes = api.fetchPreviewJpeg(session, device.id, refresh = false)
+    // A change of account, access or device invalidates both the photo and
+    // its in-flight request. Manual refresh uses the same cancellation path.
+    var preview by remember(session, device.id, canPreview) { mutableStateOf<ImageBitmap?>(null) }
+    var refreshingPreview by remember(session, device.id, canPreview) { mutableStateOf(canPreview) }
+    val refreshPreview = remember(session, device.id, canPreview) { Channel<Unit>(Channel.CONFLATED) }
+    val lifecycle = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
+    LaunchedEffect(session, device.id, canPreview, lifecycle) {
+        if (!canPreview || lifecycle == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var force = false
+            var previous: ByteArray? = null
+            try {
+                while (isActive) {
+                    val jpeg = api.fetchPreviewJpeg(session, device.id, refresh = force)
+                    // Identical JPEGs reuse the existing texture. An empty or failed
+                    // response clears it, including after privacy mode is enabled.
+                    if (jpeg == null) {
+                        preview = null
+                    } else if (previous?.contentEquals(jpeg) != true) {
+                        preview = withContext(Dispatchers.Default) { decodePreview(jpeg) }
+                    }
+                    previous = jpeg
+                    refreshingPreview = false
+                    // Same cadence as the Web wall, just beyond the host cache TTL.
+                    force = withTimeoutOrNull(22_000L) { refreshPreview.receive() } != null
+                }
+            } finally {
+                preview = null
+                refreshingPreview = true
+            }
         }
     }
 
-    val bmp = remember(previewBytes) {
-        previewBytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
-    }
-
-    val hardwareChips = remember(device) {
+    val hardwareChips = remember(device.resolution, device.refreshRate, device.codecs) {
         buildList {
             if (device.resolution.isNotBlank()) add(device.resolution)
             if (device.refreshRate > 0) add("${device.refreshRate} Hz")
@@ -193,9 +241,10 @@ internal fun ZincDeviceCard(
                     .clickable(enabled = canConnect, onClick = connect),
                 contentAlignment = Alignment.Center,
             ) {
-                if (canConnect && bmp != null) {
+                val bitmap = preview
+                if (canPreview && bitmap != null) {
                     Image(
-                        bitmap = bmp.asImageBitmap(),
+                        bitmap = bitmap,
                         contentDescription = msgText(R.string.desktop_preview, device.name),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -213,8 +262,10 @@ internal fun ZincDeviceCard(
                                     isMobileController -> msgText(R.string.mobile_client_only)
                                     isSelf -> msgText(R.string.this_device_label)
                                     !device.online -> msgText(R.string.device_offline)
-                                    !device.allowRemoteControl -> msgText(R.string.privacy_mode_enabled)
-                                    else -> msgText(R.string.waiting_for_preview)
+                                    !device.allowRemoteControl -> msgText(R.string.hosting_disabled)
+                                    device.privacyActive -> msgText(R.string.preview_hidden_for_privacy)
+                                    refreshingPreview -> msgText(R.string.waiting_for_preview)
+                                    else -> msgText(R.string.preview_unavailable)
                                 },
                                 color = colors.muted,
                                 fontSize = 11.sp,
@@ -224,29 +275,21 @@ internal fun ZincDeviceCard(
                 }
 
                 // Top-right refresh preview button
-                if (canRemoteManage) {
-                    Surface(
-                        onClick = {
-                            if (!refreshingPreview) {
-                                refreshingPreview = true
-                                scope.launch {
-                                    previewBytes = api.fetchPreviewJpeg(session, device.id, refresh = true)
-                                    refreshingPreview = false
-                                }
-                            }
-                        },
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color.Black.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp),
+                if (canPreview) {
+                    ZincIconButton(
+                        onClick = { refreshingPreview = true; refreshPreview.trySend(Unit) },
+                        enabled = !refreshingPreview,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(36.dp)
+                            .background(HudPalette.bg.copy(alpha = .72f), RoundedCornerShape(6.dp)),
                     ) {
-                        Icon(
-                            Icons.Default.Refresh,
-                            contentDescription = msgText(R.string.refresh_preview),
-                            tint = Color.White.copy(alpha = 0.9f),
-                            modifier = Modifier.padding(5.dp).size(14.dp),
-                        )
+                        if (refreshingPreview) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp), color = HudPalette.text, strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = msgText(R.string.refresh_preview),
+                                tint = HudPalette.text, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
 
@@ -256,14 +299,14 @@ internal fun ZincDeviceCard(
                     val mem = device.memPercent?.let { "${it.toInt()}%" } ?: "—"
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = Color.Black.copy(alpha = 0.62f),
+                        color = HudPalette.bg.copy(alpha = .72f),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(6.dp),
                     ) {
                         Text(
                             msgText(R.string.resource_usage, cpu, mem),
-                            color = Color.White.copy(alpha = 0.95f),
+                            color = HudPalette.text,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -579,7 +622,7 @@ internal fun ZincDeviceCard(
                         }
                     }
                 }
-                !device.online && !isMobileController && device.macAddress.isNotBlank() && onlineCount > 0 -> {
+                !device.online && !isMobileController && device.macAddress.isNotBlank() && hasWakeRelay -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -744,7 +787,7 @@ internal fun DeviceCardSkeleton(announceLoading: Boolean) {
         },
         shape = shape, color = colors.surface, border = BorderStroke(1.dp, colors.border),
     ) {
-        Column(Modifier.padding(12.dp).alpha(alpha), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.padding(12.dp).graphicsLayer { this.alpha = alpha }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.fillMaxWidth().height(132.dp).background(colors.surfaceSubtle, shape))
             Box(Modifier.fillMaxWidth(0.6f).height(36.dp).background(colors.surfaceSubtle, shape))
             Box(Modifier.fillMaxWidth().height(38.dp).background(colors.surfaceSubtle, shape))

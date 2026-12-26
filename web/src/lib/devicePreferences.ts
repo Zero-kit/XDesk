@@ -1,4 +1,4 @@
-import type { ControllerPreferences, DeviceStreamPreferences } from "./prefs.ts";
+import { isFpsCap, type ControllerPreferences, type DeviceStreamPreferences } from "./prefs.ts";
 import { accountDeviceFields, accountSyncActive, updateAccountSync, type PreferenceFields } from "./accountSync.ts";
 
 export const devicePreferencesEvent = "xdesk:device-preferences";
@@ -43,7 +43,7 @@ export function preferencesForDevice(id: string, defaults: ControllerPreferences
   return {
     ...defaults,
     quality: quality === "eco" || quality === "balanced" || quality === "original" ? quality : defaults.quality,
-    fpsCap: fpsCap === 60 || fpsCap === 120 || fpsCap === 144 ? fpsCap : defaults.fpsCap,
+    fpsCap: isFpsCap(fpsCap) ? fpsCap : defaults.fpsCap,
     chroma: chroma === "420" || chroma === "444" ? chroma : defaults.chroma,
     smartMouseMode: smartMouseMode === "auto" || smartMouseMode === "relative" || smartMouseMode === "absolute"
       ? smartMouseMode : defaults.smartMouseMode,

@@ -3,7 +3,6 @@ package hostagent
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 
 	"fmt"
@@ -30,7 +29,7 @@ type fileReceiver struct {
 	tmpPath     string
 	expectedSHA string
 	file        *os.File
-	expected    int
+	size        int64
 	received    int
 	written     int64
 }
@@ -111,12 +110,16 @@ func uniqueDestPath(dir, name string) string {
 	return candidate
 }
 
-func resumablePartPath(dir, cleanName, sha256Hex string) string {
-	sha := strings.ToLower(strings.TrimSpace(sha256Hex))
-	if len(sha) >= 12 {
-		return filepath.Join(dir, fmt.Sprintf(".%s.%s.xdesk.part", cleanName, sha[:12]))
+func validTransferSHA(sha string) bool {
+	if len(sha) != sha256.Size*2 {
+		return false
 	}
-	return filepath.Join(dir, cleanName+".xdesk.part")
+	_, err := hex.DecodeString(sha)
+	return err == nil
+}
+
+func resumablePartPath(dir, cleanName, sha string) string {
+	return filepath.Join(dir, fmt.Sprintf(".%s.%s.xdesk.part", cleanName, sha[:12]))
 }
 
 func (fr *fileReceiver) resetLocked(removePart bool) {
@@ -132,17 +135,16 @@ func (fr *fileReceiver) resetLocked(removePart bool) {
 	fr.name = ""
 	fr.destPath = ""
 	fr.expectedSHA = ""
-	fr.expected = 0
+	fr.size = 0
 	fr.received = 0
 	fr.written = 0
 }
 
-// close is called on peer disconnect: preserve resumable .xdesk.part files when SHA-256 is known.
+// Preserve the partial file for a verified resume after reconnecting.
 func (fr *fileReceiver) close() {
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
-	removePart := fr.expectedSHA == ""
-	fr.resetLocked(removePart)
+	fr.resetLocked(false)
 }
 
 // cancel is called on explicit user cancel: always delete partial temp file.
@@ -157,7 +159,7 @@ func (fr *fileReceiver) cancel(id string) {
 // probe checks if a partial upload exists for (name, targetDir, sha256) and returns the aligned byte offset.
 func (fr *fileReceiver) probe(name, targetDir string, size int64, sha256Hex string) int64 {
 	sha := strings.ToLower(strings.TrimSpace(sha256Hex))
-	if len(sha) < 12 || size <= 0 || size > maxTransferFileBytes {
+	if !validTransferSHA(sha) || size <= 0 || size > maxTransferFileBytes {
 		return 0
 	}
 	dir, err := resolveTargetDir(targetDir)
@@ -176,13 +178,20 @@ func (fr *fileReceiver) probe(name, targetDir string, size int64, sha256Hex stri
 func (fr *fileReceiver) start(id, name, targetDir string, size int64, chunks int, offset int64, sha256Hex string) error {
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
-	fr.resetLocked(fr.expectedSHA == "")
+	fr.resetLocked(false)
 
-	if id == "" || size <= 0 || size > maxTransferFileBytes || chunks <= 0 || chunks > 32768 {
+	if !stream.ValidTransferID(id) || size <= 0 || size > maxTransferFileBytes {
 		return fmt.Errorf("file_invalid_size")
 	}
-	if offset < 0 || offset >= size {
+	if offset < 0 || offset >= size || offset%fsChunkBytes != 0 {
 		return fmt.Errorf("file_resume_unavailable")
+	}
+	if chunks != int((size-offset+fsChunkBytes-1)/fsChunkBytes) {
+		return fmt.Errorf("file_invalid_size")
+	}
+	sha := strings.ToLower(strings.TrimSpace(sha256Hex))
+	if !validTransferSHA(sha) {
+		return fmt.Errorf("file_checksum")
 	}
 	dir, err := resolveTargetDir(targetDir)
 	if err != nil {
@@ -190,19 +199,10 @@ func (fr *fileReceiver) start(id, name, targetDir string, size int64, chunks int
 	}
 	cleanName := sanitizeTransferFilename(name)
 	dest := uniqueDestPath(dir, cleanName)
-	sha := strings.ToLower(strings.TrimSpace(sha256Hex))
-	var tmp string
-	if len(sha) >= 12 {
-		tmp = resumablePartPath(dir, cleanName, sha)
-	} else {
-		tmp = dest + ".xdesk.part"
-	}
+	tmp := resumablePartPath(dir, cleanName, sha)
 
 	var f *os.File
 	if offset > 0 {
-		if len(sha) < 12 {
-			return fmt.Errorf("file_resume_unavailable")
-		}
 		f, err = os.OpenFile(tmp, os.O_RDWR, 0)
 		if err != nil {
 			return fmt.Errorf("file_resume_unavailable")
@@ -232,35 +232,22 @@ func (fr *fileReceiver) start(id, name, targetDir string, size int64, chunks int
 	fr.tmpPath = tmp
 	fr.expectedSHA = sha
 	fr.file = f
-	fr.expected = chunks
+	fr.size = size
 	fr.received = 0
 	fr.written = offset
 	return nil
 }
 
-func (fr *fileReceiver) addChunk(id string, index int, b64 string) (done bool, savedPath string, err error) {
-	raw, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		fr.mu.Lock()
-		if fr.id == id {
-			fr.resetLocked(false)
-		}
-		fr.mu.Unlock()
-		return true, "", err
-	}
-	return fr.addChunkRaw(id, index, raw)
-}
-
-func (fr *fileReceiver) addChunkRaw(id string, index int, raw []byte) (done bool, savedPath string, err error) {
+func (fr *fileReceiver) addChunk(id string, index int, raw []byte) (done bool, savedPath string, err error) {
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 
-	if fr.file == nil || fr.id != id || index != fr.received {
+	if fr.file == nil || fr.id != id {
 		return false, "", nil
 	}
-	if fr.written+int64(len(raw)) > maxTransferFileBytes {
-		fr.resetLocked(true)
-		return true, "", fmt.Errorf("file_too_large")
+	if index != fr.received || int64(len(raw)) != min(int64(fsChunkBytes), fr.size-fr.written) {
+		fr.resetLocked(false)
+		return true, "", fmt.Errorf("file_invalid_size")
 	}
 	if _, err := fr.file.Write(raw); err != nil {
 		fr.resetLocked(false)
@@ -268,7 +255,7 @@ func (fr *fileReceiver) addChunkRaw(id string, index int, raw []byte) (done bool
 	}
 	fr.written += int64(len(raw))
 	fr.received++
-	if fr.received < fr.expected {
+	if fr.written < fr.size {
 		return false, "", nil
 	}
 
@@ -281,12 +268,10 @@ func (fr *fileReceiver) addChunkRaw(id string, index int, raw []byte) (done bool
 	fr.id = ""
 	fr.expectedSHA = ""
 
-	if expectedSHA != "" {
-		gotSHA, serr := computeFileSHA256(tmp)
-		if serr != nil || !strings.EqualFold(gotSHA, expectedSHA) {
-			_ = os.Remove(tmp)
-			return true, "", fmt.Errorf("file_checksum")
-		}
+	gotSHA, serr := computeFileSHA256(tmp)
+	if serr != nil || gotSHA != expectedSHA {
+		_ = os.Remove(tmp)
+		return true, "", fmt.Errorf("file_checksum")
 	}
 
 	if err := os.Rename(tmp, dest); err != nil {

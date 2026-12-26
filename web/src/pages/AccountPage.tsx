@@ -3,7 +3,9 @@ import { AccountFeedback, type AccountMessage } from "../components/account/Acco
 import { tr, locale } from "../i18n/index.ts";
 import type { DesktopInfo } from "../lib/deviceOs";
 import { sessionActivity, sessionIdentity } from "../lib/sessionDisplay";
-import React, { useEffect, useLayoutEffect, useState } from "react";
+import { useIsomorphicLayoutEffect } from "../hooks/useIsomorphicLayoutEffect";
+import { useVisiblePoll } from "../hooks/useVisiblePoll";
+import React, { useCallback, useEffect, useState } from "react";
 import { LogOut, Trash2 } from "lucide-react";
 import { UpdateChannelSettings } from "../components/account/UpdateChannelSettings";
 import { ABOUT_HEADING_ID, AboutSection } from "../components/account/AboutSection";
@@ -13,19 +15,25 @@ import { changePassword, deleteSession, fetchSessions, SessionInfo, User } from 
 import { getClientMode, getServerBaseUrl, getDesktopInfo } from "../lib/platform";
 
 interface AccountPageProps {
+  aboutRequest?: number;
   user: User;
   serverVersion?: string;
   onIceConfigUpdated?: () => void;
   onLogout: () => void;
 }
 
-export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout }: AccountPageProps) {
+export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpdated, onLogout }: AccountPageProps) {
   const [tab, setTab] = useState("account");
-  useLayoutEffect(() => {
-    const showAbout = () => setTab("account");
-    window.addEventListener("xdesk-show-account-about", showAbout);
-    return () => window.removeEventListener("xdesk-show-account-about", showAbout);
-  }, []);
+  useIsomorphicLayoutEffect(() => {
+    if (!aboutRequest) return;
+    setTab("account");
+    const frame = requestAnimationFrame(() => {
+      const heading = document.getElementById(ABOUT_HEADING_ID);
+      heading?.focus({ preventScroll: true });
+      heading?.scrollIntoView({ block: "start" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [aboutRequest]);
   const [now, setNow] = useState(Date.now);
 
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
@@ -41,46 +49,29 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
   const [pwMsg, setPwMsg] = useState<AccountMessage | null>(null);
 
   useEffect(() => {
-    if (mode !== "desktop") return;
+    if (tab !== "sessions" || mode !== "desktop" || localDesktop) return;
     void getDesktopInfo()
       .then((info) => {
         if (info?.os) setLocalDesktop(info);
       })
       .catch(() => {});
-  }, [mode]);
+  }, [mode, tab, localDesktop]);
 
-  const loadSessions = async () => {
+  const [revision, refreshSessions] = useState(0);
+  const loadSessions = useCallback(async (signal: AbortSignal) => {
     try {
-      const s = await fetchSessions();
+      const s = await fetchSessions(signal);
+      if (signal.aborted) return;
       setNow(Date.now());
       setSessions(s.sessions);
       setCurrentSid(s.current_session_id);
       setSessionMsg(null);
     } catch (err) {
+      if (signal.aborted) return;
       setSessionMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("requestFailed") });
     }
-  };
-
-  useEffect(() => {
-    const refresh = () => {
-      if (!document.hidden) void loadSessions();
-    };
-    refresh();
-    const timer = window.setInterval(refresh, 60_000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [user.id]);
-
-  useLayoutEffect(() => {
-    // Session data may arrive after the sidebar shortcut has focused About.
-    const target = document.activeElement;
-    if (target?.id === ABOUT_HEADING_ID && target.getBoundingClientRect().bottom > window.innerHeight) {
-      target.scrollIntoView({ block: "start" });
-    }
-  }, [sessions, sessionMsg, localDesktop]);
+  }, [user.id, revision]);
+  useVisiblePoll(tab === "sessions", 60_000, loadSessions);
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -103,7 +94,7 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
         onLogout();
         return;
       }
-      await loadSessions();
+      refreshSessions(n => n + 1);
     } catch (err) {
       setSessionMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("requestFailed") });
     }

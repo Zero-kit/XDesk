@@ -1,5 +1,6 @@
-import { RefObject, TouchEvent as ReactTouchEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { encodeMouseAbs, encodeMouseRel, encodeMouseWheel } from "../lib/inputBinary";
+import { TouchEvent as ReactTouchEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { VideoFrame } from "../lib/videoPointer";
+import { type AbsolutePointer, encodeMouseRel, encodeMouseWheel } from "../lib/inputBinary";
 import {
   IDENTITY_VIEWPORT,
   TouchControlMode,
@@ -10,18 +11,14 @@ import {
   zoomAroundPoint,
 } from "../lib/touchMath";
 
-export interface LocalTouchCursor {
-  nx: number;
-  ny: number;
-  visible: boolean;
-  dragging: boolean;
-}
-
 interface UseTouchInputOptions {
   activeDisplayId: number | null;
   connState: "connecting" | "connected" | "error";
   viewOnly: boolean;
-  stageRef: RefObject<HTMLDivElement | null>;
+  pointer: AbsolutePointer;
+  cancelAbsoluteMove: () => void;
+  getStageRect: () => VideoFrame | undefined;
+  getFrame: () => VideoFrame | undefined;
   remoteCursorLocked: boolean;
   getNormalizedVideoPoint: (clientX: number, clientY: number) => { x: number; y: number };
   sendCtrl: (jsonText: string) => boolean;
@@ -39,6 +36,8 @@ interface TouchState {
   startAt: number;
   fingerCount: number;
   maxFingers: number;
+  relativeX: number;
+  relativeY: number;
   scrollAccumX: number;
   scrollAccumY: number;
   scrollVelX: number;
@@ -77,7 +76,10 @@ export function useTouchInput({
   activeDisplayId,
   connState,
   viewOnly,
-  stageRef,
+  pointer,
+  cancelAbsoluteMove,
+  getStageRect: readStageRect,
+  getFrame,
   remoteCursorLocked,
   getNormalizedVideoPoint,
   sendCtrl,
@@ -92,14 +94,25 @@ export function useTouchInput({
   const viewportRef = useRef<ViewportTransform>(IDENTITY_VIEWPORT);
   viewportRef.current = viewport;
 
-  const [localCursor, setLocalCursor] = useState<LocalTouchCursor>({
-    nx: 0.5,
-    ny: 0.5,
-    visible: false,
-    dragging: false,
-  });
-  const cursorRef = useRef<LocalTouchCursor>(localCursor);
-  cursorRef.current = localCursor;
+  const [cursorState, setLocalCursor] = useState({ visible: false, dragging: false });
+  const cursorRef = useRef({ nx: 0.5, ny: 0.5 });
+  const cursorElement = useRef<HTMLDivElement>(null);
+  const lastPositionAt = useRef(-Infinity);
+  // Only visibility and drag state change the markup. Move within the visible
+  // video, avoiding a full stream page render on each touch sample.
+  const paintCursor = useCallback((rect: VideoFrame, frame: VideoFrame) => {
+    const { nx, ny } = cursorRef.current;
+    const x = frame.left - rect.left + nx * Math.max(0, frame.width - 1);
+    const y = frame.top - rect.top + ny * Math.max(0, frame.height - 1);
+    if (cursorElement.current) {
+      cursorElement.current.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${1 / viewportRef.current.scale})`;
+    }
+    return { x, y };
+  }, []);
+  const reposition = useCallback(() => {
+    const rect = readStageRect();
+    if (rect) paintCursor(rect, getFrame() ?? rect);
+  }, [readStageRect, getFrame, paintCursor]);
 
   const lockedRef = useRef(remoteCursorLocked);
   lockedRef.current = remoteCursorLocked;
@@ -133,14 +146,13 @@ export function useTouchInput({
 
   const savedViews = useRef(new Map<number, ViewportTransform>());
   useLayoutEffect(() => {
-    stopMomentum();
     const next = activeDisplayId == null ? IDENTITY_VIEWPORT : savedViews.current.get(activeDisplayId) ?? IDENTITY_VIEWPORT;
     viewportRef.current = next;
     setViewport(next);
     return () => {
       if (activeDisplayId != null) savedViews.current.set(activeDisplayId, viewportRef.current);
     };
-  }, [activeDisplayId, stopMomentum]);
+  }, [activeDisplayId]);
 
   const stRef = useRef<TouchState>({
     mode: "none",
@@ -152,6 +164,8 @@ export function useTouchInput({
     startAt: 0,
     fingerCount: 0,
     maxFingers: 0,
+    relativeX: 0,
+    relativeY: 0,
     scrollAccumX: 0,
     scrollAccumY: 0,
     scrollVelX: 0,
@@ -170,22 +184,46 @@ export function useTouchInput({
     }
   }, []);
 
-  useEffect(() => {
-    return () => {
-      clearLongPress();
-      stopMomentum();
-    };
+  const sendCtrlRef = useRef(sendCtrl);
+  sendCtrlRef.current = sendCtrl;
+  const handleTouchCancel = useCallback(() => {
+    const st = stRef.current;
+    clearLongPress();
+    stopMomentum();
+    if (st.mode === "drag") {
+      sendCtrlRef.current(JSON.stringify({ type: "mb", btn: 0, dn: false }));
+      setLocalCursor((prev) => ({ ...prev, dragging: false }));
+    }
+    st.mode = "none";
+    st.fingerCount = 0;
+    st.maxFingers = 0;
+    st.lastTapAt = 0;
+    st.tapDragArmed = false;
   }, [clearLongPress, stopMomentum]);
 
-  // Hide local trackpad cursor automatically when remote enters 3D locked state.
   useEffect(() => {
-    if (remoteCursorLocked && cursorRef.current.visible) {
-      setLocalCursor((prev) => ({ ...prev, visible: false, dragging: false }));
+    const onVisibilityChange = () => {
+      if (document.hidden) handleTouchCancel();
+    };
+    window.addEventListener("blur", handleTouchCancel);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("blur", handleTouchCancel);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      handleTouchCancel();
+    };
+  }, [handleTouchCancel]);
+
+  useLayoutEffect(() => {
+    // A tap or drag belongs to the display and input mode where it started.
+    handleTouchCancel();
+    if (remoteCursorLocked || viewOnly || connState !== "connected") {
+      setLocalCursor(prev => prev.visible ? { visible: false, dragging: false } : prev);
     }
-  }, [remoteCursorLocked]);
+  }, [activeDisplayId, touchMode, remoteCursorLocked, viewOnly, connState, handleTouchCancel]);
 
   const getStageRect = () => {
-    const rect = stageRef.current?.getBoundingClientRect();
+    const rect = readStageRect();
     return rect ?? { left: 0, top: 0, width: window.innerWidth || 1, height: window.innerHeight || 1 };
   };
 
@@ -246,14 +284,22 @@ export function useTouchInput({
     let vy = st.scrollVelY;
     if (Math.hypot(vx, vy) < 1.2) return;
 
-    const step = () => {
-      vx *= 0.9;
-      vy *= 0.9;
+    // Integrate decay over elapsed time so 120/144 Hz displays have the
+    // same inertial scroll distance and duration as 60 Hz displays.
+    let last = performance.now();
+    const step = (now: number) => {
+      const frames = Math.min(4, Math.max(0, now - last) * 0.06);
+      last = now;
+      const decay = 0.9 ** frames;
+      const distance = 9 * (1 - decay);
+      const x = vx * distance, y = vy * distance;
+      vx *= decay;
+      vy *= decay;
       if (Math.hypot(vx, vy) < 0.4) {
         momentumRafRef.current = null;
         return;
       }
-      emitWheelDelta(vx, vy);
+      emitWheelDelta(x, y);
       momentumRafRef.current = window.requestAnimationFrame(step);
     };
     momentumRafRef.current = window.requestAnimationFrame(step);
@@ -265,6 +311,8 @@ export function useTouchInput({
     clearLongPress();
     stopMomentum();
 
+    cancelAbsoluteMove();
+    lastPositionAt.current = -Infinity;
     if (viewOnly && e.touches.length !== 2) {
       st.mode = "none";
       return;
@@ -291,6 +339,8 @@ export function useTouchInput({
         setLocalCursor((prev) => ({ ...prev, dragging: false }));
       }
       st.mode = viewOnly ? "pinch" : "pending";
+      st.tapDragArmed = false;
+      st.lastTapAt = 0;
       st.startX = pt.x;
       st.startY = pt.y;
       st.lastX = pt.x;
@@ -314,14 +364,15 @@ export function useTouchInput({
     st.lastMoveAt = now;
     st.startAt = now;
     st.maxFingers = 1;
+    st.relativeX = st.relativeY = 0;
     st.scrollAccumX = 0;
     st.scrollAccumY = 0;
-    st.tapDragArmed = touchModeRef.current === "trackpad" && !lockedRef.current && now - st.lastTapAt <= DOUBLE_TAP_WINDOW_MS;
+    st.tapDragArmed = touchModeRef.current === "trackpad" && !lockedRef.current && st.lastTapAt > 0 && now - st.lastTapAt <= DOUBLE_TAP_WINDOW_MS;
 
     if (touchModeRef.current === "direct" && !lockedRef.current) {
       const norm = getZoomAwareVideoPoint(pt.x, pt.y);
-      sendInputRt(encodeMouseAbs(norm.x, norm.y));
-    } else if (!lockedRef.current && !cursorRef.current.visible) {
+      sendInputRt(pointer.move(norm.x, norm.y));
+    } else if (!lockedRef.current && !cursorState.visible) {
       setLocalCursor((prev) => ({ ...prev, visible: true }));
     }
 
@@ -332,8 +383,8 @@ export function useTouchInput({
           touchModeRef.current === "trackpad"
             ? { x: cursorRef.current.nx, y: cursorRef.current.ny }
             : getZoomAwareVideoPoint(stRef.current.startX, stRef.current.startY);
-        sendCtrl(JSON.stringify({ type: "mb", btn: 2, dn: true, has_xy: true, x: p.x, y: p.y }));
-        sendCtrl(JSON.stringify({ type: "mb", btn: 2, dn: false, has_xy: true, x: p.x, y: p.y }));
+        sendCtrl(pointer.button(2, true, p.x, p.y));
+        sendCtrl(pointer.button(2, false, p.x, p.y));
         haptic(15);
       }
     }, LONG_PRESS_MS);
@@ -389,18 +440,22 @@ export function useTouchInput({
       }
 
       if (st.mode === "scroll") {
-        st.scrollVelX = dx;
-        st.scrollVelY = dy;
+        const perFrame = 1000 / (60 * dtMs);
+        st.scrollVelX = dx * perFrame;
+        st.scrollVelY = dy * perFrame;
         emitWheelDelta(dx, dy);
       }
       return;
     }
 
-    // Single finger move
-    if (st.mode === "longpress" || st.mode === "scroll" || st.mode === "pinch") return;
+    // The remaining finger of a two-finger tap must never start a drag.
+    if (st.maxFingers > 1 || st.mode === "none" || st.mode === "longpress" || st.mode === "scroll" || st.mode === "pinch") return;
 
-    const rawDx = pt.x - st.lastX;
-    const rawDy = pt.y - st.lastY;
+    // Preserve the initial displacement when crossing the tap threshold.
+    const pending = st.mode === "pending";
+    const rawDx = pt.x - (pending ? st.startX : st.lastX);
+    const rawDy = pt.y - (pending ? st.startY : st.lastY);
+    const moveMs = pending ? Math.max(4, now - st.startAt) : dtMs;
     st.lastX = pt.x;
     st.lastY = pt.y;
     st.lastMoveAt = now;
@@ -412,8 +467,15 @@ export function useTouchInput({
         st.mode = "move";
       }
       if (st.mode === "move") {
-        const accel = applyTrackpadAcceleration(rawDx, rawDy, dtMs, 1.15);
-        sendInputRt(encodeMouseRel(accel.dx, accel.dy));
+        const accel = applyTrackpadAcceleration(rawDx, rawDy, moveMs, 1.15);
+        st.relativeX += accel.dx;
+        st.relativeY += accel.dy;
+        const dx = Math.round(st.relativeX), dy = Math.round(st.relativeY);
+        if (dx || dy) {
+          st.relativeX -= dx;
+          st.relativeY -= dy;
+          sendInputRt(encodeMouseRel(dx, dy));
+        }
       }
       return;
     }
@@ -425,11 +487,11 @@ export function useTouchInput({
         clearLongPress();
         st.mode = "drag";
         const startNorm = getZoomAwareVideoPoint(st.startX, st.startY);
-        sendCtrl(JSON.stringify({ type: "mb", btn: 0, dn: true, has_xy: true, x: startNorm.x, y: startNorm.y }));
+        sendCtrl(pointer.button(0, true, startNorm.x, startNorm.y));
       }
       if (st.mode === "drag") {
         const norm = getZoomAwareVideoPoint(pt.x, pt.y);
-        sendInputRt(encodeMouseAbs(norm.x, norm.y));
+        sendInputRt(pointer.move(norm.x, norm.y));
       }
       return;
     }
@@ -441,7 +503,7 @@ export function useTouchInput({
       if (st.tapDragArmed) {
         st.mode = "drag";
         const cur = cursorRef.current;
-        sendCtrl(JSON.stringify({ type: "mb", btn: 0, dn: true, has_xy: true, x: cur.nx, y: cur.ny }));
+        sendCtrl(pointer.button(0, true, cur.nx, cur.ny));
         setLocalCursor((prev) => ({ ...prev, visible: true, dragging: true }));
         haptic(10);
       } else {
@@ -451,29 +513,31 @@ export function useTouchInput({
 
     if (st.mode === "move" || st.mode === "drag") {
       const rect = getStageRect();
-      const accel = applyTrackpadAcceleration(rawDx, rawDy, dtMs, 1.0);
+      const accel = applyTrackpadAcceleration(rawDx, rawDy, moveMs, 1.0);
       const scale = Math.max(1, viewportRef.current.scale);
-      const dnx = accel.dx / (rect.width * scale);
-      const dny = accel.dy / (rect.height * scale);
+      const frame = getFrame() ?? rect;
+      const dnx = accel.dx / (Math.max(1, frame.width - 1) * scale);
+      const dny = accel.dy / (Math.max(1, frame.height - 1) * scale);
       const nextNx = Math.min(1, Math.max(0, cursorRef.current.nx + dnx));
       const nextNy = Math.min(1, Math.max(0, cursorRef.current.ny + dny));
 
-      const nextCursor: LocalTouchCursor = {
-        nx: nextNx,
-        ny: nextNy,
-        visible: true,
-        dragging: st.mode === "drag",
-      };
-      cursorRef.current = nextCursor;
-      setLocalCursor(nextCursor);
-      sendInputRt(encodeMouseAbs(nextNx, nextNy));
+      // A finger can keep sliding far beyond the video edge. Refresh an
+      // unchanged position occasionally in case an unordered packet was lost.
+      const changed = cursorRef.current.nx !== nextNx || cursorRef.current.ny !== nextNy;
+      if (changed || now - lastPositionAt.current >= 80) {
+        cursorRef.current.nx = nextNx;
+        cursorRef.current.ny = nextNy;
+        lastPositionAt.current = sendInputRt(pointer.move(nextNx, nextNy)) ? now : -Infinity;
+      }
+      if (!changed && scale === 1) return;
+      const point = paintCursor(rect, frame);
 
       // Auto-pan zoomed viewport when cursor approaches edge
       if (scale > 1.01) {
         const panned = computeAutoPan(
           viewportRef.current,
-          nextNx * rect.width,
-          nextNy * rect.height,
+          point.x,
+          point.y,
           rect.width,
           rect.height,
         );
@@ -518,7 +582,7 @@ export function useTouchInput({
         touchModeRef.current === "trackpad"
           ? { x: cursorRef.current.nx, y: cursorRef.current.ny }
           : getZoomAwareVideoPoint(st.lastX, st.lastY);
-      sendCtrl(JSON.stringify({ type: "mb", btn: 0, dn: false, has_xy: true, x: p.x, y: p.y }));
+      sendCtrl(pointer.button(0, false, p.x, p.y));
       if (touchModeRef.current === "trackpad") {
         setLocalCursor((prev) => ({ ...prev, dragging: false }));
       }
@@ -532,8 +596,8 @@ export function useTouchInput({
           touchModeRef.current === "trackpad"
             ? { x: cursorRef.current.nx, y: cursorRef.current.ny }
             : getZoomAwareVideoPoint(st.startX, st.startY);
-        sendCtrl(JSON.stringify({ type: "mb", btn, dn: true, has_xy: true, x: p.x, y: p.y }));
-        sendCtrl(JSON.stringify({ type: "mb", btn, dn: false, has_xy: true, x: p.x, y: p.y }));
+        sendCtrl(pointer.button(btn, true, p.x, p.y));
+        sendCtrl(pointer.button(btn, false, p.x, p.y));
         if (btn === 0 && touchModeRef.current === "trackpad") {
           st.lastTapAt = now;
         }
@@ -547,26 +611,12 @@ export function useTouchInput({
     st.tapDragArmed = false;
   };
 
-  const handleTouchCancel = () => {
-    const st = stRef.current;
-    clearLongPress();
-    stopMomentum();
-    if (st.mode === "drag") {
-      sendCtrl(JSON.stringify({ type: "mb", btn: 0, dn: false }));
-      setLocalCursor((prev) => ({ ...prev, dragging: false }));
-    }
-    st.mode = "none";
-    st.fingerCount = 0;
-    st.maxFingers = 0;
-    st.tapDragArmed = false;
-  };
-
   return {
     touchMode,
     setTouchMode,
     viewport,
     resetViewport,
-    localCursor,
+    localCursor: { ...cursorState, element: cursorElement, reposition },
     handleTouchStart,
     handleTouchMove,
     handleTouchEnd,

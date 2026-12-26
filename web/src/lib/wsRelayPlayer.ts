@@ -1,13 +1,9 @@
+import { RelaySender } from "./wsRelaySender";
 import { type MessageKey, tr } from "../i18n/index.ts";
 import { fetchWSTicket } from "./api";
 import { getWsBaseUrl } from "./platform";
 import { WSRelayAudioOutput } from "./wsRelayAudio";
-import {
-  extractAvcCodecFromAnnexB,
-  extractHevcCodecFromAnnexB,
-  VIDEO_WORKER_CODE,
-} from "./wsRelayCodec";
-import { WebGL2FrameRenderer } from "./wsRelayWebGL";
+import { RelayVideo, type VideoEvent } from "./wsRelayVideo";
 
 interface WSRelayStats {
   fps: number;
@@ -20,6 +16,10 @@ interface WSRelayStats {
 interface WSRelayPlayerOptions {
   sessionId: string;
   canvas: HTMLCanvasElement | null;
+  replaceCanvas: () => HTMLCanvasElement | null;
+  fixedProfile: boolean;
+  onRelayCodecFailure: () => void;
+  onChromaFailure: () => void;
   audioEnabled: boolean;
   onOpen?: () => void;
   onFirstFrame?: () => void;
@@ -37,26 +37,19 @@ const transferredCanvases = new WeakSet<HTMLCanvasElement>();
 
 export class WSRelayPlayer {
   private ws: WebSocket | null = null;
-  private canvas: HTMLCanvasElement | null = null;
+  private handshake = new AbortController();
+  private handshakeTimer: number | null = null;
   private videoWorker: Worker | null = null;
-  private videoWorkerUrl: string | null = null;
-  private glRenderer: WebGL2FrameRenderer | null = null;
-  private ctx2d: CanvasRenderingContext2D | null = null;
-  private videoDecoder: VideoDecoder | null = null;
-  private configuredCodec = "";
-  private gotKeyframe = false;
-  private lastKeyframeReqAt = 0;
+  private video?: RelayVideo;
+  private requestedAvc = false;
   private firstFrameFired = false;
-  private unsupportedNotified = false;
+  private forced2D = false;
   private closed = false;
-  private pendingFrame: VideoFrame | null = null;
-  private rafId: number | null = null;
 
   private audio: WSRelayAudioOutput;
 
-  private encoder = new TextEncoder();
+  private sender = new RelaySender();
   private textDecoder = new TextDecoder();
-  private sendBuf = new Uint8Array(2048);
 
   private frameCount = 0;
   private byteCount = 0;
@@ -69,101 +62,96 @@ export class WSRelayPlayer {
 
   constructor(private opts: WSRelayPlayerOptions) {
     this.audio = new WSRelayAudioOutput(opts.audioEnabled, opts.onAudioBlocked);
-    this.setCanvas(opts.canvas);
-    this.connect();
+    this.attachVideo(opts.canvas);
+    this.handshakeTimer = window.setTimeout(() => this.failConnect(tr("relayUnavailable")), 10_000);
+    void this.openSocket();
   }
 
-  private disposeVideoWorker(): void {
-    if (this.videoWorker) {
-      try {
-        this.videoWorker.postMessage({ type: "close" });
-        this.videoWorker.terminate();
-      } catch {
-        // ignore
-      }
-      this.videoWorker = null;
+  private attachVideo(canvas: HTMLCanvasElement | null) {
+    // A transferred canvas is permanently owned by its worker, even after
+    // termination. Only a NEW relay replaces it. The warm standby keeps it.
+    if (canvas && transferredCanvases.has(canvas)) canvas = this.opts.replaceCanvas();
+    if (!canvas) {
+      queueMicrotask(() => this.onVideoEvent("render.failed"));
+      return;
     }
-    if (this.videoWorkerUrl) {
-      URL.revokeObjectURL(this.videoWorkerUrl);
-      this.videoWorkerUrl = null;
-    }
-  }
-
-  setCanvas(canvas: HTMLCanvasElement | null): void {
-    if (this.canvas === canvas && (this.videoWorker || this.glRenderer || this.ctx2d)) return;
-    this.disposeVideoWorker();
-    this.glRenderer?.dispose();
-    this.glRenderer = null;
-    this.ctx2d = null;
-    this.canvas = canvas;
-    if (!canvas) return;
-
-    // Prefer off-main-thread Web Worker + OffscreenCanvas WebGL2 decoding/rendering
-    // so UI events, React updates, and GC never cause video frame drops.
-    if (
-      typeof Worker !== "undefined" &&
-      typeof VideoDecoder !== "undefined" &&
-      typeof canvas.transferControlToOffscreen === "function" &&
-      !transferredCanvases.has(canvas)
-    ) {
+    if (typeof Worker !== "undefined" && typeof VideoDecoder !== "undefined" &&
+        typeof canvas.transferControlToOffscreen === "function") {
+      let worker: Worker | undefined;
       try {
+        worker = new Worker(new URL("./wsRelayWorker.ts", import.meta.url), { type: "module" });
         const offscreen = canvas.transferControlToOffscreen();
         transferredCanvases.add(canvas);
-        const blob = new Blob([VIDEO_WORKER_CODE], { type: "application/javascript" });
-        const url = URL.createObjectURL(blob);
-        const worker = new Worker(url);
-        worker.onmessage = (ev) => {
-          if (this.closed) return;
-          const m = ev.data as { type?: string };
-          if (m.type === "presented") {
-            this.frameCount++;
-            this.opts.onFrame?.();
-            if (!this.firstFrameFired) {
-              this.firstFrameFired = true;
-              this.opts.onFirstFrame?.();
-            }
-          } else if (m.type === "keyframe.req") {
-            this.sendCtrl(JSON.stringify({ type: "keyframe.req" }));
-          } else if (m.type === "hevc.failed") {
-            this.sendCtrl(JSON.stringify({ type: "stream.prefs", ws_hevc: false }));
-          } else if (m.type === "unsupported" && !this.unsupportedNotified) {
-            this.unsupportedNotified = true;
-            const msg = !window.isSecureContext
-              ? tr("relayHttpsRequired")
-              : tr("webCodecsUnsupported");
-            this.opts.onError?.(msg);
-          }
+        worker.onmessage = (event: MessageEvent<VideoEvent>) => {
+          if (this.videoWorker === worker) this.onVideoEvent(event.data);
         };
-        worker.postMessage({ type: "init", canvas: offscreen }, [offscreen]);
+        worker.onerror = event => {
+          if (this.videoWorker !== worker) return;
+          event.preventDefault();
+          // Worker loading failures do not imply WebGL is unavailable.
+          this.onVideoEvent("unsupported");
+        };
+        worker.postMessage(offscreen, [offscreen]);
         this.videoWorker = worker;
-        this.videoWorkerUrl = url;
         return;
       } catch {
-        // fall back to main-thread WebGL2 / 2D rendering
+        worker?.terminate();
+        if (transferredCanvases.has(canvas)) canvas = this.opts.replaceCanvas();
       }
     }
-
-    if (transferredCanvases.has(canvas)) return;
-
-    try {
-      const gl = canvas.getContext("webgl2", {
-        alpha: false,
-        antialias: false,
-        depth: false,
-        stencil: false,
-        desynchronized: true,
-        powerPreference: "high-performance",
-        preserveDrawingBuffer: true,
-      });
-      if (gl) {
-        this.glRenderer = new WebGL2FrameRenderer(gl);
-        return;
-      }
-    } catch {
-      // fall back to 2D canvas
-    }
-    this.ctx2d = canvas.getContext("2d", { alpha: false, desynchronized: true });
+    this.useMainThread(canvas);
   }
+
+  private useMainThread(canvas: HTMLCanvasElement | null, force2D = false) {
+    this.forced2D = force2D;
+    if (canvas) {
+      try {
+        this.video = new RelayVideo(canvas, this.onVideoEvent, force2D);
+        return;
+      } catch { /* Report failure after the player has been registered. */ }
+    }
+    queueMicrotask(() => this.onVideoEvent(canvas ? "render.failed" : "unsupported"));
+  }
+
+  private onVideoEvent = (event: VideoEvent) => {
+    if (this.closed) return;
+    if (event === "presented") {
+      this.frameCount++;
+      this.opts.onFrame?.();
+      if (!this.firstFrameFired) {
+        this.firstFrameFired = true;
+        this.opts.onFirstFrame?.();
+      }
+    } else if (event === "keyframe.req") {
+      this.sendCtrl(JSON.stringify({ type: "keyframe.req" }));
+    } else if (event === "chroma.failed" && !this.opts.fixedProfile) {
+      this.opts.onChromaFailure();
+    } else if (event === "codec.failed" || event === "chroma.failed") {
+      // Mobile shares use one encoder for all viewers. A per-viewer
+      // preference cannot change the format of an existing share.
+      if (this.opts.fixedProfile) {
+        this.close();
+        this.opts.onError?.(tr("fixedShareUnsupported"));
+      } else if (!this.requestedAvc) {
+        this.requestedAvc = true;
+        this.opts.onRelayCodecFailure();
+        this.sendCtrl(JSON.stringify({ type: "stream.prefs", ws_hevc: false, codec: "h264" }));
+      }
+    } else if (this.videoWorker || (event === "render.failed" && !this.forced2D)) {
+      // A canvas cannot change context types. Skip the failing WebGL path
+      // on its replacement, keeping the existing socket and audio output.
+      this.videoWorker?.terminate();
+      this.videoWorker = null;
+      this.video?.close();
+      this.video = undefined;
+      this.useMainThread(this.opts.replaceCanvas(), event === "render.failed");
+      this.sendCtrl(JSON.stringify({ type: "keyframe.req" }));
+    } else {
+      // A terminal decoder/render error must also stop receiving media.
+      this.close();
+      this.opts.onError?.(tr(window.isSecureContext ? "webCodecsUnsupported" : "relayHttpsRequired"));
+    }
+  };
 
   setAudioEnabled(on: boolean): void {
     this.audio.setEnabled(on);
@@ -173,62 +161,25 @@ export class WSRelayPlayer {
     return this.audio.unlock();
   }
 
-  private sendPacket(kind: number, jsonText: string): boolean {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
-    const body = this.encoder.encode(jsonText);
-    const total = 1 + body.length;
-    if (total <= this.sendBuf.length) {
-      this.sendBuf[0] = kind;
-      this.sendBuf.set(body, 1);
-      this.ws.send(this.sendBuf.subarray(0, total));
-    } else {
-      const pkt = new Uint8Array(total);
-      pkt[0] = kind;
-      pkt.set(body, 1);
-      this.ws.send(pkt);
-    }
-    return true;
-  }
-
   get bufferedAmount() { return this.ws?.bufferedAmount ?? 0; }
 
-  sendCtrl(jsonText: string): boolean {
-    return this.sendPacket(0x03, jsonText);
+  sendCtrl(message: string | Uint8Array): boolean {
+    return this.sender.send(this.ws, 0x03, message);
   }
 
-  sendInputBinary(payload: Uint8Array): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || payload.byteLength === 0) return;
-    const total = 1 + payload.byteLength;
-    if (total <= this.sendBuf.length) {
-      this.sendBuf[0] = 0x04;
-      this.sendBuf.set(payload, 1);
-      this.ws.send(this.sendBuf.subarray(0, total));
-    } else {
-      const pkt = new Uint8Array(total);
-      pkt[0] = 0x04;
-      pkt.set(payload, 1);
-      this.ws.send(pkt);
-    }
+  sendInputBinary(payload: Uint8Array): boolean {
+    return this.sender.send(this.ws, 0x04, payload);
   }
 
   close(): void {
+    if (this.closed) return;
     this.closed = true;
-    this.disposeVideoWorker();
-    if (this.rafId !== null) {
-      window.cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
-    if (this.pendingFrame) {
-      try {
-        this.pendingFrame.close();
-      } catch {
-        // ignore
-      }
-      this.pendingFrame = null;
-    }
-    this.glRenderer?.dispose();
-    this.glRenderer = null;
-    this.ctx2d = null;
+    this.handshake.abort();
+    this.clearHandshakeTimer();
+    this.videoWorker?.terminate();
+    this.videoWorker = null;
+    this.video?.close();
+    this.video = undefined;
     if (this.statsTimer !== null) {
       window.clearInterval(this.statsTimer);
       this.statsTimer = null;
@@ -245,45 +196,49 @@ export class WSRelayPlayer {
       this.ws.close();
       this.ws = null;
     }
-    if (this.videoDecoder) {
-      try {
-        if (this.videoDecoder.state !== "closed") {
-          this.videoDecoder.close();
-        }
-      } catch {
-        // ignore
-      }
-      this.videoDecoder = null;
-    }
     this.audio.dispose();
   }
 
-  private connect(): void {
-    void this.openSocket();
+  private clearHandshakeTimer() {
+    if (this.handshakeTimer !== null) window.clearTimeout(this.handshakeTimer);
+    this.handshakeTimer = null;
+  }
+
+  private failConnect(message: string) {
+    if (this.closed) return;
+    this.close();
+    this.opts.onError?.(message);
+    this.opts.onClose?.();
   }
 
   private async openSocket(): Promise<void> {
     let ticket = "";
     try {
-      const res = await fetchWSTicket();
+      const res = await fetchWSTicket(this.handshake.signal);
+      if (this.closed) return;
       ticket = res.ticket || "";
     } catch {
       ticket = "";
     }
     if (this.closed) return;
     if (!ticket) {
-      this.opts.onError?.(tr("relayTicketFailed"));
-      this.close();
-      this.opts.onClose?.();
+      this.failConnect(tr("relayTicketFailed"));
       return;
     }
     const url = `${getWsBaseUrl()}/ws/relay?ticket=${encodeURIComponent(ticket)}&session_id=${encodeURIComponent(this.opts.sessionId)}&role=controller`;
-    const ws = new WebSocket(url);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(url);
+    } catch {
+      this.failConnect(tr("relayUnavailable"));
+      return;
+    }
     ws.binaryType = "arraybuffer";
     this.ws = ws;
 
     ws.onopen = () => {
       if (this.closed) return;
+      this.clearHandshakeTimer();
       this.startStatsLoop();
       this.opts.onOpen?.();
     };
@@ -374,157 +329,15 @@ export class WSRelayPlayer {
     }, 2000);
   }
 
-  private ensureVideoDecoder(codec: string): VideoDecoder | null {
-    if (typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined") {
-      if (!this.unsupportedNotified) {
-        this.unsupportedNotified = true;
-        const msg = !window.isSecureContext
-          ? tr("relayHttpsRequired")
-          : tr("webCodecsUnsupported");
-        this.opts.onError?.(msg);
-      }
-      return null;
-    }
-
-    if (this.videoDecoder && this.videoDecoder.state === "configured" && this.configuredCodec === codec) {
-      return this.videoDecoder;
-    }
-
-    if (this.videoDecoder) {
-      try {
-        if (this.videoDecoder.state !== "closed") {
-          this.videoDecoder.close();
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    const dec = new VideoDecoder({
-      output: (frame) => {
-        if (this.closed) {
-          frame.close();
-          return;
-        }
-        if (this.pendingFrame) {
-          this.pendingFrame.close();
-        }
-        this.pendingFrame = frame;
-        this.frameCount++;
-        this.opts.onFrame?.();
-        if (!this.firstFrameFired) {
-          this.firstFrameFired = true;
-          this.opts.onFirstFrame?.();
-        }
-        if (this.rafId === null) {
-          this.rafId = window.requestAnimationFrame(() => {
-            this.rafId = null;
-            const latest = this.pendingFrame;
-            this.pendingFrame = null;
-            if (!latest) return;
-            try {
-              if (this.canvas) {
-                const w = latest.displayWidth || latest.codedWidth;
-                const h = latest.displayHeight || latest.codedHeight;
-                if (w > 0 && h > 0 && (this.canvas.width !== w || this.canvas.height !== h)) {
-                  this.canvas.width = w;
-                  this.canvas.height = h;
-                }
-                if (this.glRenderer) {
-                  this.glRenderer.draw(latest, this.canvas.width, this.canvas.height);
-                } else if (this.ctx2d) {
-                  this.ctx2d.drawImage(latest, 0, 0, this.canvas.width, this.canvas.height);
-                }
-              }
-            } finally {
-              latest.close();
-            }
-          });
-        }
-      },
-      error: () => {
-        this.gotKeyframe = false;
-      },
-    });
-
-    dec.configure({
-      codec,
-      optimizeForLatency: true,
-      hardwareAcceleration: "prefer-hardware",
-    });
-    this.videoDecoder = dec;
-    this.configuredCodec = codec;
-    return dec;
-  }
-
-  private handleVideoFrame(bytes: Uint8Array): void {
+  private handleVideoFrame(bytes: Uint8Array<ArrayBuffer>): void {
     if (bytes.length <= 6) return;
-    const isKey = (bytes[1] & 1) !== 0;
-    const isHEVC = (bytes[1] & 2) !== 0;
-    const isAV1 = (bytes[1] & 4) !== 0;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const tsMs = view.getUint32(2, false);
-    const nalBytes = bytes.subarray(6);
-
-    this.activeCodecLabel = isAV1 ? "AV1" : isHEVC ? "H.265" : "H.264";
-
+    this.activeCodecLabel = bytes[1] & 4 ? "AV1" : bytes[1] & 2 ? "H.265" : "H.264";
     if (this.videoWorker) {
-      const copy = new Uint8Array(nalBytes.byteLength);
-      copy.set(nalBytes);
-      this.videoWorker.postMessage(
-        { type: "frame", isKey, isHEVC, isAV1, tsMs, data: copy },
-        [copy.buffer],
-      );
-      return;
-    }
-
-    if (!this.gotKeyframe && !isKey) {
-      return;
-    }
-
-    const codec = isAV1
-      ? "av01.0.08M.08"
-      : isHEVC
-        ? isKey
-          ? extractHevcCodecFromAnnexB(nalBytes)
-          : this.configuredCodec || "hvc1.1.6.L120.B0"
-        : isKey
-          ? extractAvcCodecFromAnnexB(nalBytes)
-          : this.configuredCodec || "avc1.42e01f";
-    const dec = this.ensureVideoDecoder(codec);
-    if (!dec) return;
-
-    if (!isKey && dec.decodeQueueSize > 16) {
-      this.gotKeyframe = false;
-      const now = performance.now();
-      if (now - this.lastKeyframeReqAt >= 500) {
-        this.lastKeyframeReqAt = now;
-        this.sendCtrl(JSON.stringify({ type: "keyframe.req" }));
-      }
-      return;
-    }
-    if (!isKey && dec.decodeQueueSize > 6) {
-      const now = performance.now();
-      if (now - this.lastKeyframeReqAt >= 800) {
-        this.lastKeyframeReqAt = now;
-        this.sendCtrl(JSON.stringify({ type: "keyframe.req" }));
-      }
-    }
-
-    if (isKey) {
-      this.gotKeyframe = true;
-    }
-
-    try {
-      dec.decode(
-        new EncodedVideoChunk({
-          type: isKey ? "key" : "delta",
-          timestamp: tsMs * 1000,
-          data: nalBytes,
-        }),
-      );
-    } catch {
-      this.gotKeyframe = false;
+      // The full binary WebSocket message is exclusively owned here. Move
+      // its backing store, including the 6-byte header, without a JS copy.
+      this.videoWorker.postMessage(bytes.buffer, [bytes.buffer]);
+    } else {
+      this.video?.push(bytes);
     }
   }
 }

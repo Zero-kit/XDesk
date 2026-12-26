@@ -10,8 +10,9 @@
 #import <VideoToolbox/VideoToolbox.h>
 
 @interface XDeskVideoView ()
-@property(nonatomic, assign) BOOL switchingViewOnly;
-@property(nonatomic) BOOL switchingDisplay;
+@property(nonatomic, strong) NSMutableIndexSet *localKeys;
+@property(nonatomic) BOOL savedMouseCoalescing;
+@property(nonatomic) NSTimeInterval mouseModeChangedAt;
 @end
 
 @implementation XDeskVideoView
@@ -35,6 +36,7 @@
 
         _decodeQueue = dispatch_queue_create("io.xdesk.viewer.decode", DISPATCH_QUEUE_SERIAL);
         _remoteCursor = [NSCursor arrowCursor];
+        _localKeys = [NSMutableIndexSet indexSet];
         _awaitingIDR = YES;
         [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     }
@@ -131,6 +133,9 @@ static NSCursor *xdeskInvisibleCursor(void) {
 
 - (void)mouseEntered:(NSEvent *)event {
     self.pointerInside = YES;
+    if (!self.cursorLocked && self.mouseMode == 0 && self.remoteWantsLock) {
+        [self applyMouseMode:0];
+    }
     [self refreshVideoCursor];
 }
 
@@ -155,14 +160,20 @@ static NSCursor *xdeskInvisibleCursor(void) {
     }
 }
 
+- (BOOL)canControlMouse {
+    return !self.viewOnly && self.window.isKeyWindow && self.window.isVisible &&
+        !self.window.isMiniaturized && NSApp.isActive;
+}
+
 - (void)setCursorLockState:(BOOL)locked {
     BOOL wasLocked = self.cursorLocked;
-    BOOL canLock = locked && !self.viewOnly && self.window && self.window.isKeyWindow && NSApp.isActive;
+    BOOL canLock = locked && [self canControlMouse];
     if (canLock) {
-        BOOL changed = !self.cursorLocked;
-        if (changed) {
+        if (!self.cursorLocked) {
+            if (CGAssociateMouseAndMouseCursorPosition(false) != kCGErrorSuccess) return;
+            self.savedMouseCoalescing = NSEvent.mouseCoalescingEnabled;
+            NSEvent.mouseCoalescingEnabled = NO;
             self.cursorLocked = YES;
-            CGAssociateMouseAndMouseCursorPosition(false);
         }
         if (!self.cursorHidden) {
             [NSCursor hide];
@@ -174,6 +185,7 @@ static NSCursor *xdeskInvisibleCursor(void) {
         if (changed) {
             self.cursorLocked = NO;
             CGAssociateMouseAndMouseCursorPosition(true);
+            NSEvent.mouseCoalescingEnabled = self.savedMouseCoalescing;
         }
         if (self.cursorHidden) {
             [NSCursor unhide];
@@ -184,8 +196,10 @@ static NSCursor *xdeskInvisibleCursor(void) {
         }
 
     }
-    if (wasLocked != self.cursorLocked && self.cursorLockChanged) {
-        self.cursorLockChanged();
+    if (wasLocked != self.cursorLocked) {
+        self.mouseModeChangedAt = NSProcessInfo.processInfo.systemUptime;
+        xdeskViewerResetMouseMotion();
+        if (self.cursorLockChanged) self.cursorLockChanged();
     }
 }
 
@@ -196,7 +210,9 @@ static NSCursor *xdeskInvisibleCursor(void) {
     } else if (mode == 1) {
         [self setCursorLockState:YES];
     } else {
-        [self setCursorLockState:self.remoteWantsLock];
+        BOOL overVideo = !xdeskShadcnMenuContainsPointer() &&
+            [self.window.contentView hitTest:self.window.mouseLocationOutsideOfEventStream] == self;
+        [self setCursorLockState:self.remoteWantsLock && (self.cursorLocked || overVideo)];
     }
 }
 
@@ -214,9 +230,9 @@ static NSCursor *xdeskInvisibleCursor(void) {
     [self updateVideoLayerLayout];
 }
 
-- (void)updateVideoLayerLayout {
+- (NSRect)videoRect {
     NSRect b = self.bounds;
-    if (b.size.width <= 0 || b.size.height <= 0 || !self.videoLayer) return;
+    if (NSIsEmptyRect(b)) return NSZeroRect;
     BOOL swap = (self.videoRotation == 90 || self.videoRotation == 270);
     double dispW = swap ? (double)self.videoHeight : (double)self.videoWidth;
     double dispH = swap ? (double)self.videoWidth : (double)self.videoHeight;
@@ -232,6 +248,13 @@ static NSCursor *xdeskInvisibleCursor(void) {
             vr = NSMakeRect(b.origin.x, b.origin.y + (b.size.height - h) * 0.5, b.size.width, h);
         }
     }
+    return vr;
+}
+
+- (void)updateVideoLayerLayout {
+    NSRect vr = [self videoRect];
+    if (NSIsEmptyRect(vr) || !self.videoLayer) return;
+    BOOL swap = (self.videoRotation == 90 || self.videoRotation == 270);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     self.videoLayer.position = CGPointMake(NSMidX(vr), NSMidY(vr));
@@ -241,26 +264,35 @@ static NSCursor *xdeskInvisibleCursor(void) {
     [CATransaction commit];
 }
 
+- (NSRect)videoPixels {
+    return NSIntegralRectWithOptions([self convertRectToBacking:[self videoRect]], NSAlignAllEdgesInward);
+}
+
+- (void)applyRemoteCursorLock:(BOOL)locked x:(int)x y:(int)y {
+    self.remoteWantsLock = locked;
+    if (self.mouseMode != 0) return;
+    BOOL wasLocked = self.cursorLocked;
+    [self applyMouseMode:0];
+    if (locked || !wasLocked || ![self canControlMouse] || self.videoWidth <= 0 || self.videoHeight <= 0) return;
+    NSRect vr = [self videoPixels];
+    int dx, dy;
+    if (!xdeskViewerCursorPoint(x, y, (int)vr.size.width, (int)vr.size.height, &dx, &dy)) return;
+    NSPoint p = [self convertPointFromBacking:NSMakePoint(NSMinX(vr) + dx + 0.5, NSMaxY(vr) - dy - 0.5)];
+    NSPoint inWindow = [self convertPoint:p toView:nil];
+    if ([self.window.contentView hitTest:inWindow] != self || xdeskShadcnMenuContainsPointer()) return;
+    NSPoint screen = [self.window convertPointToScreen:inWindow];
+    if ([NSWindow windowNumberAtPoint:screen belowWindowWithWindowNumber:0] != self.window.windowNumber) return;
+    // AppKit and Quartz use points with opposite Y axes, both anchored to
+    // the primary screen. CGWarpMouseCursorPosition emits no mouse event.
+    NSScreen *primary = NSScreen.screens.firstObject;
+    if (primary) CGWarpMouseCursorPosition(CGPointMake(screen.x, NSMaxY(primary.frame) - screen.y));
+}
+
 - (NSPoint)normalizedPointForEvent:(NSEvent *)event {
-    NSRect b = self.bounds;
-    NSRect vr = b;
-    BOOL swap = (self.videoRotation == 90 || self.videoRotation == 270);
-    double dispW = swap ? (double)self.videoHeight : (double)self.videoWidth;
-    double dispH = swap ? (double)self.videoWidth : (double)self.videoHeight;
-    if (dispW > 0 && dispH > 0 && b.size.width > 0 && b.size.height > 0) {
-        double viewRatio = b.size.width / b.size.height;
-        double vidRatio = dispW / dispH;
-        if (viewRatio > vidRatio) {
-            double w = b.size.height * vidRatio;
-            vr = NSMakeRect(b.origin.x + (b.size.width - w) * 0.5, b.origin.y, w, b.size.height);
-        } else {
-            double h = b.size.width / vidRatio;
-            vr = NSMakeRect(b.origin.x, b.origin.y + (b.size.height - h) * 0.5, b.size.width, h);
-        }
-    }
-    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    double nx = vr.size.width > 0 ? (p.x - vr.origin.x) / vr.size.width : 0.5;
-    double ny = vr.size.height > 0 ? 1.0 - (p.y - vr.origin.y) / vr.size.height : 0.5;
+    NSRect vr = [self videoPixels];
+    NSPoint p = [self convertPointToBacking:[self convertPoint:event.locationInWindow fromView:nil]];
+    double nx = vr.size.width > 1 ? (p.x - NSMinX(vr) - 0.5) / (vr.size.width - 1) : 0.5;
+    double ny = vr.size.height > 1 ? (NSMaxY(vr) - p.y - 0.5) / (vr.size.height - 1) : 0.5;
     if (nx < 0.0) nx = 0.0;
     if (nx > 1.0) nx = 1.0;
     if (ny < 0.0) ny = 0.0;
@@ -269,9 +301,12 @@ static NSCursor *xdeskInvisibleCursor(void) {
 }
 
 - (void)dispatchMoveEvent:(NSEvent *)event {
+    if (![self canControlMouse] || event.timestamp <= self.mouseModeChangedAt) return;
     if (self.cursorLocked) {
-        int dx = (int)llround(event.deltaX);
-        int dy = (int)llround(event.deltaY);
+        CGEventRef raw = event.CGEvent;
+        if (!raw) return;
+        int dx = (int)CGEventGetIntegerValueField(raw, kCGMouseEventDeltaX);
+        int dy = (int)CGEventGetIntegerValueField(raw, kCGMouseEventDeltaY);
         if (dx != 0 || dy != 0) {
             xdeskViewerOnMouseRel(dx, dy);
         }
@@ -292,6 +327,7 @@ static NSCursor *xdeskInvisibleCursor(void) {
 
 - (void)mouseMoved:(NSEvent *)event {
     if (xdeskShadcnMenuContainsPointer()) return;
+    if (!self.cursorLocked && self.revealToolbar && self.revealToolbar(event.locationInWindow)) return;
     self.pointerInside = YES;
     [self dispatchMoveEvent:event];
 }
@@ -387,9 +423,10 @@ static NSCursor *xdeskInvisibleCursor(void) {
 }
 
 BOOL xdeskClipboardEnabled = NO;
+BOOL xdeskClipboardImages = NO;
 NSInteger xdeskLastSyncedChangeCount = -1;
 BOOL xdeskSendPasteboardTextForce(BOOL force) {
-    if (!xdeskClipboardEnabled) return NO;
+    if (!xdeskClipboardEnabled || xdeskViewerIsViewOnly()) return NO;
     NSPasteboard *pb = NSPasteboard.generalPasteboard;
     NSInteger cnt = pb.changeCount;
     if (!force && cnt == xdeskLastSyncedChangeCount) return NO;
@@ -401,6 +438,7 @@ BOOL xdeskSendPasteboardTextForce(BOOL force) {
         }
         return NO;
     }
+    if (!xdeskClipboardImages) return NO;
     NSData *pngData = [pb dataForType:NSPasteboardTypePNG];
     if (!pngData.length) {
         NSData *tiffData = [pb dataForType:NSPasteboardTypeTIFF];
@@ -424,52 +462,59 @@ BOOL xdeskSendPasteboardText(void) {
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
-    if (!self.viewOnly && self.window && self.window.isKeyWindow && (event.modifierFlags & NSEventModifierFlagCommand)) {
-        NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
-        // Keep Ctrl+Option+Q for local disconnect and Ctrl+Cmd+F for local fullscreen toggle.
-        if (event.keyCode == kVK_ANSI_Q && (mods & NSEventModifierFlagControl) && (mods & NSEventModifierFlagOption)) {
-            return NO;
-        }
-        if (event.keyCode == kVK_ANSI_F && (mods & NSEventModifierFlagControl) && !(mods & NSEventModifierFlagOption)) {
-            [self.window toggleFullScreen:nil];
+    NSEventModifierFlags mods = event.modifierFlags;
+    if (self.window.isKeyWindow && (mods & NSEventModifierFlagCommand)) {
+        BOOL localFullscreen = event.keyCode == kVK_ANSI_F && (mods & NSEventModifierFlagControl);
+        BOOL localMetrics = event.keyCode == kVK_ANSI_I && (mods & NSEventModifierFlagShift);
+        if (!self.viewOnly || localFullscreen || localMetrics) {
+            [self keyDown:event];
             return YES;
         }
-        [self keyDown:event];
-        return YES;
     }
     return [super performKeyEquivalent:event];
 }
 
-- (void)keyDown:(NSEvent *)event {
+- (BOOL)handleViewerShortcut:(NSEvent *)event {
     NSEventModifierFlags flags = event.modifierFlags;
-    if (event.keyCode == kVK_ANSI_V) {
-        if (!event.isARepeat) {
-            self.switchingViewOnly = (flags & NSEventModifierFlagControl) && (flags & NSEventModifierFlagOption);
-            if (self.switchingViewOnly) [NSApp sendAction:@selector(toggleViewOnly:) to:nil from:self];
+    BOOL ctrl = (flags & NSEventModifierFlagControl) != 0;
+    BOOL option = (flags & NSEventModifierFlagOption) != 0;
+    BOOL cmd = (flags & NSEventModifierFlagCommand) != 0;
+    if (event.keyCode == kVK_ANSI_F && ctrl && (cmd || option)) {
+        [self.window toggleFullScreen:nil];
+        return YES;
+    }
+    if (event.keyCode == kVK_ANSI_I && (flags & NSEventModifierFlagShift) && (ctrl || cmd)) {
+        [NSApp sendAction:@selector(toggleMetricsOverlay:) to:nil from:self];
+        return YES;
+    }
+    if (ctrl && option) {
+        switch (event.keyCode) {
+            case kVK_ANSI_V:
+                [NSApp sendAction:@selector(toggleViewOnly:) to:nil from:self];
+                return YES;
+            case kVK_ANSI_D:
+                return xdeskViewerCycleDisplay() != 0;
+            case kVK_ANSI_L:
+                [NSApp sendAction:(flags & NSEventModifierFlagShift) ? @selector(autoMouseMode:) : @selector(toggleCursorLock:) to:nil from:self];
+                return YES;
         }
-        if (self.switchingViewOnly) return;
     }
-    if (event.keyCode == kVK_ANSI_D) {
-        if (!event.isARepeat) self.switchingDisplay = (flags & NSEventModifierFlagControl) &&
-            (flags & NSEventModifierFlagOption) && xdeskViewerCycleDisplay();
-        if (self.switchingDisplay) return;
-    }
+    return NO;
+}
+
+- (void)keyDown:(NSEvent *)event {
     if (!event.isARepeat) {
-        if (event.keyCode == kVK_ANSI_F && (flags & NSEventModifierFlagControl) && (flags & NSEventModifierFlagOption)) {
-            [self.window toggleFullScreen:nil];
+        [self.localKeys removeIndex:event.keyCode];
+        if ([self handleViewerShortcut:event]) {
+            [self.localKeys addIndex:event.keyCode];
             return;
         }
-        if (event.keyCode == kVK_ANSI_L && (flags & NSEventModifierFlagControl) && (flags & NSEventModifierFlagOption)) {
-            [self setCursorLockState:!self.cursorLocked];
-            return;
-        }
-        if (event.keyCode == kVK_ANSI_I && (flags & NSEventModifierFlagShift) && ((flags & NSEventModifierFlagControl) || (flags & NSEventModifierFlagCommand))) {
-            [NSApp sendAction:@selector(toggleMetricsOverlay:) to:nil from:self];
-            return;
-        }
-        if (event.keyCode == kVK_ANSI_V && ((flags & NSEventModifierFlagControl) || (flags & NSEventModifierFlagCommand))) {
+        if (!self.viewOnly && event.keyCode == kVK_ANSI_V &&
+            (event.modifierFlags & (NSEventModifierFlagControl | NSEventModifierFlagCommand))) {
             xdeskSendPasteboardTextForce(NO);
         }
+    } else if ([self.localKeys containsIndex:event.keyCode]) {
+        return;
     }
     uint16_t vk = macKeyCodeToWindowsVK(event.keyCode);
     BOOL isMod = (vk == 0x10 || vk == 0x11 || vk == 0x12 || vk == 0x5B || vk == 0x5C);
@@ -479,12 +524,8 @@ BOOL xdeskSendPasteboardText(void) {
 }
 
 - (void)keyUp:(NSEvent *)event {
-    if (event.keyCode == kVK_ANSI_V && self.switchingViewOnly) {
-        self.switchingViewOnly = NO;
-        return;
-    }
-    if (event.keyCode == kVK_ANSI_D && self.switchingDisplay) {
-        self.switchingDisplay = NO;
+    if ([self.localKeys containsIndex:event.keyCode]) {
+        [self.localKeys removeIndex:event.keyCode];
         return;
     }
     uint16_t vk = macKeyCodeToWindowsVK(event.keyCode);

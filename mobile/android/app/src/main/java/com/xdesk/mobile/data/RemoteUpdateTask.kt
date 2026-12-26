@@ -1,27 +1,54 @@
 package com.xdesk.mobile.data
 
+import androidx.core.content.edit
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageInstaller
 import android.os.Build
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+
+// PackageInstaller may restart the app immediately. Report a transition only
+// after it is durable, with one retry for a transient write failure.
+internal inline fun <T> persistInstallState(begin: () -> T, commit: T.() -> Boolean) {
+    if (!begin().commit() && !begin().commit()) throw IOException("Could not persist installer state")
+}
+
+private fun SharedPreferences.record(change: SharedPreferences.Editor.() -> Unit) =
+    // KTX edit returns Unit. Each retry needs a fresh editor and the disk result.
+    persistInstallState(begin = this::edit) {
+        change()
+        commit()
+    }
+
+private val installDispatcher = Dispatchers.IO.limitedParallelism(1)
 
 internal data class RemoteUpdateTask(
     val id: String, val deviceId: String, val revision: Long, val channel: UpdateChannel,
     val version: String, val buildCode: Int, val url: String, val digest: String, val status: String,
     val errorMessage: String,
 ) {
+    fun queuedFor(targetId: String): Boolean =
+        taskId.matches(id) && targetId.isNotBlank() && deviceId == targetId &&
+            status == "pending" && version.isNotBlank()
+
     companion object {
+        private val taskId = Regex("[a-f0-9]{32}")
+
         fun parse(json: JSONObject): RemoteUpdateTask? {
             val id = json.optString("id")
-            if (!id.matches(Regex("[a-f0-9]{32}"))) return null
+            if (!taskId.matches(id)) return null
             return RemoteUpdateTask(
                 id, json.getString("device_id"), json.getLong("policy_rev"), channelFromWire(json.getString("channel")),
                 json.getString("target_version"), json.getInt("target_build_code"), json.getString("asset_url"),
@@ -53,15 +80,22 @@ internal object RemoteApkInstall {
     }
 
     fun clearTarget(context: Context, id: String) {
-        state(context).edit().remove("target:$id").remove("session:$id").remove("result:$id")
-            .remove("confirmation:$id").apply()
+        state(context).edit {
+            remove("target:$id")
+            remove("session:$id")
+            remove("result:$id")
+            remove("confirmation:$id")
+        }
         if (confirmation.value?.first == id) confirmation.value = null
     }
 
     fun result(context: Context, id: String): Int = state(context).getInt("result:$id", Int.MIN_VALUE)
     fun awaitingUserAction(context: Context, id: String): Boolean = state(context).contains("confirmation:$id")
 
-    fun resumeConfirmation(context: Context, id: String): Boolean {
+    suspend fun resumeConfirmation(context: Context, id: String): Boolean =
+        withContext(installDispatcher) { resumeOnWorker(context.applicationContext, id) }
+
+    private fun resumeOnWorker(context: Context, id: String): Boolean {
         val prefs = state(context)
         if (!awaitingUserAction(context, id) || result(context, id) != Int.MIN_VALUE) return false
         val sessionId = prefs.getInt("session:$id", -1)
@@ -77,11 +111,11 @@ internal object RemoteApkInstall {
         }
         // A vendor-specific intent may hold data that cannot be persisted.
         // Release the old session before preparing a fresh verified install.
-        check(prefs.edit().remove("session:$id").remove("confirmation:$id").commit())
         try {
+            prefs.record { remove("session:$id").remove("confirmation:$id") }
             if (session != null) installer.abandonSession(sessionId)
         } catch (error: Exception) {
-            prefs.edit().putInt("session:$id", sessionId).putString("confirmation:$id", saved.orEmpty()).commit()
+            prefs.record { putInt("session:$id", sessionId).putString("confirmation:$id", saved.orEmpty()) }
             throw error
         }
         if (confirmation.value?.first == id) confirmation.value = null
@@ -122,12 +156,15 @@ internal object RemoteApkInstall {
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
                 val result = PendingIntent.getBroadcast(context, id, intent, flags)
                 val target = JSONArray(listOf(scope, task.version, task.buildCode)).toString()
-                check(state(context).edit().putInt("session:${task.id}", id).putString("target:${task.id}", target).commit())
+                state(context).record { putInt("session:${task.id}", id).putString("target:${task.id}", target) }
                 session.commit(result.intentSender)
             }
         } catch (failure: Exception) {
-            state(context).edit().remove("session:${task.id}").remove("target:${task.id}").apply()
-            installer.abandonSession(id)
+            try {
+                state(context).record { remove("session:${task.id}").remove("target:${task.id}") }
+            } finally {
+                installer.abandonSession(id)
+            }
             throw failure
         }
     }
@@ -142,19 +179,33 @@ internal object RemoteApkInstall {
             if (result(context, id) != Int.MIN_VALUE) return
             @Suppress("DEPRECATION")
             val confirmationIntent = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
-            prefs.edit().putString("confirmation:$id", confirmationIntent?.let(::confirmationUri).orEmpty()).commit()
+            val uri = confirmationIntent?.let(::confirmationUri).orEmpty()
+            prefs.record { putString("confirmation:$id", uri) }
             confirmation.value = id to confirmationIntent
             return
         }
-        val edit = prefs.edit().putInt("result:$id", status).remove("confirmation:$id")
-        if (status != PackageInstaller.STATUS_SUCCESS) edit.remove("target:$id")
-        edit.commit()
+        prefs.record {
+            putInt("result:$id", status).remove("confirmation:$id")
+            if (status != PackageInstaller.STATUS_SUCCESS) remove("target:$id")
+        }
         if (confirmation.value?.first == id) confirmation.value = null
     }
 }
 
 class RemoteUpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        RemoteApkInstall.receive(context, intent)
+        val app = context.applicationContext
+        val pending = goAsync()
+        // Process confirmation and terminal broadcasts in arrival order,
+        // keeping the process alive through the final disk write.
+        CoroutineScope(installDispatcher).launch {
+            try {
+                RemoteApkInstall.receive(app, intent)
+            } catch (error: Exception) {
+                Log.e("XDeskUpdatePolicy", "Installer result could not be recorded", error)
+            } finally {
+                pending.finish()
+            }
+        }
     }
 }

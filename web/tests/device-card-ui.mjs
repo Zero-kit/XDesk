@@ -13,6 +13,7 @@ const fixture = await build({
   stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
     import { useState } from "react";
     import { DevicesPage } from "./src/pages/DevicesPage";
+    import { openToolWindow } from "./src/lib/toolWindow";
     import { createRoot } from "react-dom/client";
     import { StreamOverlayContext } from "./src/components/ui";
     import { TransferTray } from "./src/components/TransferTray";
@@ -25,7 +26,7 @@ const fixture = await build({
     const device = {
       id: "remote", name: "ONEXPLAYER Test Workstation", os: "windows",
       gpu: "AMD Radeon", version: "0.6.0", codecs: "h264", group_name: "Work",
-      online: true, allow_remote_control: true,
+      online: true, privacy_active: false, allow_remote_control: true,
     };
     function Fixture() {
       const [loading, setLoading] = useState(true);
@@ -34,7 +35,7 @@ const fixture = await build({
         <main className="w-full max-w-sm">
           <DevicesPage loading={loading} devices={loading ? [] : [
             device, { ...device, id: "phone", name: "Test Phone", os: "android", allow_remote_control: false },
-          ]} mode="desktop" onConnect={(_, viewOnly) => {
+          ]} mode="desktop" onOpenTool={(device, tool, notify) => openToolWindow("desktop",device,tool,{notify})} onConnect={(_, viewOnly) => {
             document.body.dataset.connection = viewOnly ? "view" : "control";
           }} />
         </main>
@@ -96,18 +97,22 @@ try {
     }
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
-    assert.ok(await trigger.evaluate(el => el === document.activeElement));
+    await page.waitForFunction(el => el === document.activeElement, await trigger.elementHandle());
     await trigger.click();
     await items.first().click();
     assert.equal(await page.locator("body").getAttribute("data-connection"), "control");
-    await trigger.focus();
+    await page.waitForFunction(el => el === document.activeElement, await trigger.elementHandle());
     await page.keyboard.press("Enter");
     await items.first().waitFor();
     await page.keyboard.press("ArrowDown");
+    await page.waitForFunction(el => document.activeElement === el, await items.nth(1).elementHandle());
     await page.keyboard.press("Enter");
     assert.equal(await page.locator("body").getAttribute("data-connection"), "view");
     await primary.click();
     assert.equal(await page.locator("body").getAttribute("data-connection"), "control");
+    await article.getByRole("button", { name: english ? "Device actions" : "设备操作" }).click();
+    await menu.getByRole("menuitem", { name: english ? "Port forwarding" : "端口转发" }).click();
+    await article.getByRole("alert").filter({hasText: english ? "Could not open tool window" : "无法打开工具窗口"}).waitFor();
     const tray = page.locator("aside");
     assert.ok(await tray.evaluate(el => Boolean(el.closest(".dark"))));
     assert.ok(await tray.evaluate(el => (getComputedStyle(el).backgroundColor.match(/\d+/g) ?? []).slice(0, 3).every(value => Number(value) < 40)));

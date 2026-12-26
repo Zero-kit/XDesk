@@ -42,5 +42,5 @@ EXPOSE 8080/tcp 8080/udp 49152-49252/udp
 ENV XDESK_ADDR=":8080"
 ENV XDESK_DB_PATH="/app/data/xdesk.db"
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:8080/api/health >/dev/null || exit 1
+  CMD ["/app/xdesk-server", "-healthcheck"]
 ENTRYPOINT ["/app/xdesk-server"]

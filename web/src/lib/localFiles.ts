@@ -1,6 +1,14 @@
 import { invokeTauriStrict as invoke, isTauriRuntime } from "./platform.ts";
-import { encodeTransferBytes, type UploadFile } from "./transfers.ts";
+import type { UploadFile } from "./transfers.ts";
 import { LOCAL_FILE_BLOCK_BYTES as block } from "./product.ts";
+
+function encodeLocalBlock(data: Uint8Array): string {
+  let binary = "";
+  for (let offset = 0; offset < data.length; offset += 8192) {
+    binary += String.fromCharCode(...data.subarray(offset, offset + 8192));
+  }
+  return btoa(binary);
+}
 
 export interface LocalItem {
   name: string;
@@ -110,14 +118,14 @@ function nativeFolder(info: FolderInfo, parts: string[] = []): LocalFolder {
             filled += count;
             offset += count;
             if (filled === buffer.length) {
-              await invoke("local_append", { id, key, data: encodeTransferBytes(buffer) });
+              await invoke("local_append", { id, key, data: encodeLocalBlock(buffer) });
               filled = 0;
             }
           }
         }
         if (filled) {
           signal.throwIfAborted();
-          await invoke("local_append", { id, key, data: encodeTransferBytes(buffer.subarray(0, filled)) });
+          await invoke("local_append", { id, key, data: encodeLocalBlock(buffer.subarray(0, filled)) });
         }
         signal.throwIfAborted();
         commit = true;

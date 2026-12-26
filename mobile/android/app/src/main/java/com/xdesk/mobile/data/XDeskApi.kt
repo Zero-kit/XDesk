@@ -7,7 +7,18 @@ import com.xdesk.mobile.BuildConfig
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import okhttp3.Call
+import okhttp3.Callback
+import java.io.IOException
+import java.net.SocketTimeoutException
+import kotlin.coroutines.resume
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -21,9 +32,54 @@ internal class UpdatePolicyHttpException(val status: Int) : IllegalStateExceptio
 internal class AccountSessionExpired : SecurityException(msgText(R.string.account_sync_session_expired))
 internal class MobileDeviceOwnershipConflict : IllegalStateException("device_owned_by_another_account")
 
-class XDeskApi {
+internal fun normalizeServerUrl(raw: String): String? {
+    val value = raw.trim()
+    if (value.isEmpty() || value.any { it.isWhitespace() || it == '\\' }) return null
+    val base = if ("://" in value) value else "https://$value"
+    val authority = base.substringAfter("://").substringBefore('/')
+    if (authority.isEmpty() || '@' in authority) return null
+    val url = base.toHttpUrlOrNull() ?: return null
+    if (url.query != null || url.fragment != null) return null
+    return url.toString().trimEnd('/')
+}
+
+// Classify only literal LAN addresses and mDNS names. Never do DNS on the
+// main thread or gate a public server on optional peer-to-peer permission.
+internal fun isLanServer(server: String): Boolean {
+    val host = server.toHttpUrlOrNull()?.host?.trimEnd('.') ?: return false
+    if (host.endsWith(".local")) return true
+    if (':' in host) {
+        val prefix = host.substringBefore(':').toIntOrNull(16) ?: return false
+        return prefix in 0xfc00..0xfdff || prefix in 0xfe80..0xfebf
+    }
+    val ip = host.split('.')
+    if (ip.size != 4) return false
+    val (first, second) = ip.map { part -> part.toIntOrNull()?.takeIf { it in 0..255 } ?: return false }
+    return first == 10 || first == 172 && second in 16..31 ||
+        first == 192 && second == 168 || first == 169 && second == 254
+}
+
+internal fun verifiedHealth(
+    status: Any?,
+    version: Any?,
+    initialized: Any?,
+    registrationOpen: Any?,
+    rttMs: Long,
+): HealthInfo {
+    require(status == "ok" && version is String && version.isNotBlank() &&
+        initialized is Boolean && registrationOpen is Boolean) { "Invalid XDesk health response" }
+    return HealthInfo("ok", version, rttMs, registrationOpen)
+}
+
+class XDeskApi(
+    private val insecureTlsServer: () -> String = { "" },
+) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
-    private val client = OkHttpClient.Builder()
+    private val previewSlots = Semaphore(3)
+    private val baseClient = OkHttpClient.Builder()
+        // The API and its WebSockets use only the configured origin. Never
+        // forward credentials or a signaling ticket to a redirect target.
+        .followRedirects(false)
         .addInterceptor { chain ->
             chain.proceed(chain.request().newBuilder()
                 .header("Accept-Language", com.xdesk.mobile.messageLocale().toLanguageTag())
@@ -33,31 +89,71 @@ class XDeskApi {
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    private fun normalizeUrl(raw: String): String {
-        val t = raw.trim().trimEnd('/')
-        return if (t.startsWith("http://") || t.startsWith("https://")) t else "https://$t"
-    }
+    private val tlsLock = Any()
+    private var cachedInsecureUrl: String = ""
+    private var cachedInsecureClient: OkHttpClient? = null
 
-    suspend fun fetchHealth(serverUrl: String): Result<HealthInfo> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val base = normalizeUrl(serverUrl)
-                val t0 = android.os.SystemClock.elapsedRealtime()
-                val req = Request.Builder().url("$base/api/health").get().build()
-                client.newCall(req).execute().use { resp ->
-                    val text = resp.body?.string().orEmpty()
-                    val rtt = android.os.SystemClock.elapsedRealtime() - t0
-                    if (!resp.isSuccessful) throw IllegalStateException("health http ${resp.code}")
-                    val obj = JSONObject(text)
-                    HealthInfo(
-                        status = obj.optString("status", "ok"),
-                        version = obj.optString("version", ""),
-                        rttMs = rtt,
-                        registrationOpen = obj.optBoolean("registration_open", true),
-                    )
-                }
+    private fun clientFor(url: HttpUrl, overrideInsecureUrl: String = ""): OkHttpClient {
+        if (overrideInsecureUrl.isNotEmpty()) {
+            return if (insecureTlsMatchesUrl(overrideInsecureUrl, url)) {
+                buildInsecureOkHttpClient(baseClient, overrideInsecureUrl)
+            } else {
+                baseClient
             }
         }
+        val activeInsecureUrl = insecureTlsServer()
+        val insecure = synchronized(tlsLock) {
+            if (activeInsecureUrl != cachedInsecureUrl) {
+                cachedInsecureClient?.connectionPool?.evictAll()
+                cachedInsecureUrl = activeInsecureUrl
+                cachedInsecureClient = activeInsecureUrl.takeIf { it.startsWith("https://") }
+                    ?.let { buildInsecureOkHttpClient(baseClient, it) }
+            }
+            cachedInsecureClient
+        }
+        return if (insecure != null && insecureTlsMatchesUrl(activeInsecureUrl, url)) insecure else baseClient
+    }
+
+    private fun clientFor(rawUrl: String): OkHttpClient {
+        val httpUrl = rawUrl.replaceFirst("wss://", "https://").replaceFirst("ws://", "http://").toHttpUrlOrNull()
+        return if (httpUrl != null) clientFor(httpUrl) else baseClient
+    }
+
+    private fun normalizeUrl(raw: String): String =
+        requireNotNull(normalizeServerUrl(raw)) { msgText(R.string.server_address_invalid) }
+
+    suspend fun fetchHealth(serverUrl: String, allowInsecureDraft: Boolean = false): Result<HealthInfo> {
+        val request = runCatching {
+            Request.Builder().url("${normalizeUrl(serverUrl)}/api/health").build()
+        }.getOrElse { return Result.failure(it) }
+        val overrideInsecure = request.url.takeIf { allowInsecureDraft && it.isHttps }
+            ?.let { normalizeServerUrl(serverUrl).orEmpty() }.orEmpty()
+        val activeClient = clientFor(request.url, overrideInsecure)
+        val start = android.os.SystemClock.elapsedRealtime()
+        return withTimeoutOrNull(5_000L) {
+            suspendCancellableCoroutine<Result<HealthInfo>> { pending ->
+                val call = activeClient.newCall(request)
+                pending.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) = pending.resume(Result.failure(e))
+
+                    override fun onResponse(call: Call, response: Response) {
+                        pending.resume(runCatching {
+                            response.use {
+                                check(it.isSuccessful) { "health http ${it.code}" }
+                                val obj = JSONObject(it.body.string())
+                                verifiedHealth(
+                                    obj.opt("status"), obj.opt("version"),
+                                    obj.opt("initialized"), obj.opt("registration_open"),
+                                    android.os.SystemClock.elapsedRealtime() - start,
+                                )
+                            }
+                        })
+                    }
+                })
+            }
+        } ?: Result.failure(SocketTimeoutException("XDesk health check timed out"))
+    }
 
     suspend fun login(serverUrl: String, username: String, password: String): Result<AuthSession> =
         authenticate(serverUrl, "/api/auth/login", username, password)
@@ -87,7 +183,7 @@ class XDeskApi {
                     .post(body)
                     .build()
 
-                client.newCall(req).execute().use { resp ->
+                clientFor(req.url).newCall(req).execute().use { resp ->
                     val text = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         val err = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
@@ -120,7 +216,7 @@ class XDeskApi {
                     .header("Authorization", "Bearer ${session.token}")
                     .get()
                     .build()
-                client.newCall(req).execute().use { resp ->
+                clientFor(req.url).newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
                     val text = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.admin_load_http, resp.code))
@@ -151,7 +247,7 @@ class XDeskApi {
                     .header("Authorization", "Bearer ${session.token}")
                     .patch(bodyObj.toString().toRequestBody(jsonMedia))
                     .build()
-                client.newCall(req).execute().use { resp ->
+                clientFor(req.url).newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
                     val text = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
@@ -178,6 +274,7 @@ class XDeskApi {
         path: String,
         method: String = "GET",
         payload: JSONObject? = null,
+        expectedStatus: Int? = null,
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         runCatching {
             val request = Request.Builder()
@@ -185,8 +282,10 @@ class XDeskApi {
                 .header("Authorization", "Bearer ${session.token}")
                 .method(method, payload?.toString()?.toRequestBody(jsonMedia))
                 .build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw UpdatePolicyHttpException(response.code)
+            clientFor(request.url).newCall(request).execute().use { response ->
+                if (!response.isSuccessful || (expectedStatus != null && response.code != expectedStatus)) {
+                    throw UpdatePolicyHttpException(response.code)
+                }
                 val body = response.body?.string().orEmpty()
                 if (response.code == 204 || body == "null") JSONObject() else JSONObject(body)
             }
@@ -199,9 +298,13 @@ class XDeskApi {
     internal suspend fun deviceUpdateTask(session: AuthSession, id: String): Result<RemoteUpdateTask?> =
         updatePolicyRequest(session, "/api/devices/${android.net.Uri.encode(id)}/update-task").mapCatching(RemoteUpdateTask::parse)
 
-    internal suspend fun scheduleDeviceUpdate(session: AuthSession, id: String): Result<RemoteUpdateTask?> =
-        updatePolicyRequest(session, "/api/devices/${android.net.Uri.encode(id)}/update-task", "POST", JSONObject())
-            .mapCatching(RemoteUpdateTask::parse)
+    internal suspend fun scheduleDeviceUpdate(session: AuthSession, id: String): Result<RemoteUpdateTask> =
+        updatePolicyRequest(session, "/api/devices/${android.net.Uri.encode(id)}/update-task", "POST", JSONObject(), expectedStatus = 201)
+            .mapCatching { response ->
+                val task = RemoteUpdateTask.parse(response)
+                check(task != null && task.queuedFor(id))
+                task
+            }
 
     internal suspend fun cancelDeviceUpdate(session: AuthSession, id: String, task: RemoteUpdateTask, endWaiting: Boolean) =
         updatePolicyRequest(session, "/api/devices/${android.net.Uri.encode(id)}/update-task/${task.id}" +
@@ -254,7 +357,7 @@ class XDeskApi {
                     .header("Authorization", "Bearer ${session.token}")
                     .post(body)
                     .build()
-                client.newCall(req).execute().use { resp ->
+                clientFor(req.url).newCall(req).execute().use { resp ->
                     if (resp.code == 403) {
                         val body = resp.body?.string().orEmpty()
                         if (runCatching { JSONObject(body).optString("error") }.getOrNull() == "device_owned_by_another_account") {
@@ -275,11 +378,11 @@ class XDeskApi {
                     .get()
                     .build()
 
-                client.newCall(req).execute().use { resp ->
+                clientFor(req.url).newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
                     val text = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.devices_load_http, resp.code))
-                    val arr = JSONObject(text).optJSONArray("devices") ?: return@use emptyList()
+                    val arr = JSONObject(text).getJSONArray("devices")
                     buildList(arr.length()) {
                         for (i in 0 until arr.length()) {
                             val d = arr.getJSONObject(i)
@@ -300,7 +403,8 @@ class XDeskApi {
                                     lastSeenAt = d.optLong("last_seen_at", 0L),
                                     online = d.optBoolean("online", false),
                                     controllerOnline = d.optBoolean("controller_online", false),
-                                    allowRemoteControl = d.optBoolean("allow_remote_control", true),
+                                    allowRemoteControl = d.optBoolean("allow_remote_control", false),
+                                    privacyActive = d.optBoolean("privacy_active", true),
                                     cpuPercent = cpuVal,
                                     memPercent = memVal,
                                     groupName = d.optString("group_name"),
@@ -330,7 +434,7 @@ class XDeskApi {
                     .header("Authorization", "Bearer ${session.token}")
                     .patch(obj.toString().toRequestBody(jsonMedia))
                     .build()
-                client.newCall(req).execute().use { resp ->
+                clientFor(req.url).newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
                     if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.device_update_http, resp.code))
                 }
@@ -345,7 +449,7 @@ class XDeskApi {
                     .header("Authorization", "Bearer ${session.token}")
                     .delete()
                     .build()
-                client.newCall(req).execute().use { resp ->
+                clientFor(req.url).newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
                     if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.device_remove_http, resp.code))
                 }
@@ -355,13 +459,14 @@ class XDeskApi {
     suspend fun sendDeviceCommand(session: AuthSession, deviceId: String, action: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
+                require(action == "reboot" || action == "shutdown")
                 val body = JSONObject().put("action", action).toString().toRequestBody(jsonMedia)
                 val req = Request.Builder()
                     .url("${session.serverUrl}/api/devices/$deviceId/command")
                     .header("Authorization", "Bearer ${session.token}")
                     .post(body)
                     .build()
-                client.newCall(req).execute().use { resp ->
+                clientFor(req.url).newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
                     if (!resp.isSuccessful) {
                         val text = resp.body?.string().orEmpty()
@@ -381,18 +486,27 @@ class XDeskApi {
         }
 
     suspend fun fetchPreviewJpeg(session: AuthSession, deviceId: String, refresh: Boolean = false): ByteArray? =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val q = if (refresh) "?refresh=1" else ""
-                val req = Request.Builder()
-                    .url("${session.serverUrl}/api/devices/$deviceId/preview$q")
+        previewSlots.withPermit {
+            val q = if (refresh) "?refresh=1" else ""
+            val req = runCatching {
+                Request.Builder()
+                    .url("${session.serverUrl}/api/devices/${android.net.Uri.encode(deviceId)}/preview$q")
                     .header("Authorization", "Bearer ${session.token}")
-                    .get()
                     .build()
-                client.newCall(req).execute().use { resp ->
-                    if (resp.code == 200) resp.body?.bytes() else null
-                }
-            }.getOrNull()
+            }.getOrNull() ?: return@withPermit null
+            suspendCancellableCoroutine<ByteArray?> { pending ->
+                val call = clientFor(req.url).newCall(req)
+                pending.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) = pending.resume(null)
+                    override fun onResponse(call: Call, response: Response) {
+                        val bytes = runCatching {
+                            response.use { if (it.code == 200) it.body?.readPreviewBytes() else null }
+                        }.getOrNull()
+                        pending.resume(bytes)
+                    }
+                })
+            }
         }
 
     suspend fun wakeDevice(session: AuthSession, deviceId: String): Result<Unit> =
@@ -403,7 +517,7 @@ class XDeskApi {
                     .header("Authorization", "Bearer ${session.token}")
                     .post("{}".toRequestBody(jsonMedia))
                     .build()
-                client.newCall(req).execute().use { resp ->
+                clientFor(req.url).newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         val text = resp.body?.string().orEmpty()
                         val err = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
@@ -411,6 +525,8 @@ class XDeskApi {
                             when (err) {
                                 "device_mac_unavailable" -> msgText(R.string.missing_mac)
                                 "no_online_relay_host" -> msgText(R.string.missing_wake_relay)
+                                "device_wake_failed" -> msgText(R.string.wake_failed)
+                                "device_wake_timeout" -> msgText(R.string.wake_timeout)
                                 else -> msgText(R.string.wake_http, resp.code)
                             }
                         )
@@ -427,7 +543,7 @@ class XDeskApi {
                     .header("Authorization", "Bearer ${session.token}")
                     .get()
                     .build()
-                client.newCall(req).execute().use { resp ->
+                clientFor(req.url).newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
                     val text = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.audit_load_http, resp.code))
@@ -461,7 +577,7 @@ class XDeskApi {
                     .header("Authorization", "Bearer ${session.token}")
                     .get()
                     .build()
-                client.newCall(req).execute().use { resp ->
+                clientFor(req.url).newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
                     val text = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.sessions_load_http, resp.code))
@@ -497,7 +613,7 @@ class XDeskApi {
                     .header("Authorization", "Bearer ${session.token}")
                     .delete()
                     .build()
-                client.newCall(req).execute().use { resp ->
+                clientFor(req.url).newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
                     if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.session_revoke_http, resp.code))
                 }
@@ -517,7 +633,7 @@ class XDeskApi {
                     .header("Authorization", "Bearer ${session.token}")
                     .post(body)
                     .build()
-                client.newCall(req).execute().use { resp ->
+                clientFor(req.url).newCall(req).execute().use { resp ->
                     if (resp.code == 401) {
                         val text = resp.body?.string().orEmpty()
                         val err = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
@@ -536,7 +652,8 @@ class XDeskApi {
             val request = Request.Builder().url("${session.serverUrl}$path")
                 .header("Authorization", "Bearer ${session.token}")
             request.method(method, patch?.toString()?.toRequestBody(jsonMedia))
-            client.newCall(request.build()).execute().use { response ->
+            val built = request.build()
+            clientFor(built.url).newCall(built).execute().use { response ->
                 if (response.code == 401) throw AccountSessionExpired()
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
@@ -562,7 +679,7 @@ class XDeskApi {
                     .header("Authorization", "Bearer ${session.token}")
                     .post("{}".toRequestBody(jsonMedia))
                     .build()
-                client.newCall(req).execute().use { resp ->
+                clientFor(req.url).newCall(req).execute().use { resp ->
                     if (resp.code == 401) throw SecurityException("unauthorized")
                     val text = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) throw IllegalStateException("ws-ticket http ${resp.code}")
@@ -572,45 +689,66 @@ class XDeskApi {
         }
 
     internal suspend fun workspace(session: AuthSession, device: String, appId: String? = null) =
-        client.workspaceRequest(session, device, appId)
+        clientFor(session.serverUrl).workspaceRequest(session, device, appId)
 
+    // Do not send or consume state before a valid controller greeting.
     suspend fun watchDeviceStatus(
         session: AuthSession,
         deviceId: String,
         onAccountSync: (Long?, Boolean) -> Unit = { _, _ -> },
-        onDeviceStatusChanged: () -> Unit,
-    ) {
-        val ticket = fetchWSTicket(session).getOrNull()?.takeIf { it.isNotBlank() } ?: return
+        onDeviceStatusChanged: (privateDeviceId: String?) -> Unit,
+    ): Boolean {
+        val ticket = fetchWSTicket(session).getOrNull()?.takeIf { it.isNotBlank() } ?: return true
         val wsBase = session.serverUrl
             .replaceFirst("https://", "wss://")
             .replaceFirst("http://", "ws://")
-        val url = "$wsBase/ws?role=controller&ticket=$ticket&mobile_device_id=${android.net.Uri.encode(deviceId)}"
+        val url = "$wsBase$CONTROLLER_PATH&ticket=$ticket&mobile_device_id=${android.net.Uri.encode(deviceId)}"
         val req = Request.Builder().url(url).build()
-        val closed = CompletableDeferred<Unit>()
-        val socket = client.newWebSocket(
+        val closed = CompletableDeferred<Boolean>()
+        val socket = clientFor(req.url).newWebSocket(
             req,
             object : WebSocketListener() {
+                private var ready = false
+
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    val event = runCatching { JSONObject(text) }.getOrNull() ?: return
-                    val t = event.optString("type")
-                    if (t == "account.sync") onAccountSync(event.optLong("sync_rev"), event.optString("scope") == "all")
-                    if (t == "ws.ready") onAccountSync(null, false)
-                    if (t == "device.status" || t == "device.update_policy" || t == "ws.ready") {
-                        onDeviceStatusChanged()
+                    if (closed.isCompleted) return
+                    val event = runCatching { JSONObject(text) }.getOrNull()
+                    val type = event?.optString("type")
+                    if (!ready) {
+                        if (!isSignalingGreeting(event?.opt("type"), event?.opt("to"))) {
+                            closed.complete(false)
+                            return
+                        }
+                        ready = true
+                        onAccountSync(null, false)
+                        onDeviceStatusChanged(null)
+                        return
                     }
+                    if (event == null) return
+                    when (type) {
+                        "account.sync" -> onAccountSync(event.optLong("sync_rev"), event.optString("scope") == "all")
+                        "device.status" -> onDeviceStatusChanged(
+                            event.optString("device_id").takeIf { it.isNotBlank() && event.optBoolean("privacy_active") }
+                        )
+                        "device.update_policy" -> onDeviceStatusChanged(null)
+                    }
+                }
+
+                override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
+                    if (!ready) closed.complete(false)
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     webSocket.close(code, null)
-                    closed.complete(Unit)
+                    closed.complete(true)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    closed.complete(Unit)
+                    closed.complete(true)
                 }
             },
         )
-        try {
+        return try {
             closed.await()
         } finally {
             socket.cancel()

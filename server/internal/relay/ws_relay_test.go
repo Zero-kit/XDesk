@@ -174,7 +174,7 @@ func TestDesktopFileFIFO(t *testing.T) {
 		append([]byte{3, 2}, bytes.Repeat([]byte{0}, 32768)...),
 		{3, 2, 1, 65, 0, 0, 0, 1, 0},
 		{3, 1, 1, 65, 0, 0, 0, 1, 0},
-		[]byte("\x03" + `{"data":"YQ==","type":"file.chunk"}`),
+		[]byte("\x03" + `{"id":"a","type":"file.ack"}`),
 	} {
 		if !p.enqueue(websocket.BinaryMessage, packet, sender) || len(p.bulkCh) != 1 || !bytes.Equal((<-p.bulkCh).data, packet) {
 			t.Fatal("file packet out of order")
@@ -217,5 +217,28 @@ func TestKeyframeRequestQueueAccounting(t *testing.T) {
 		}
 	default:
 		t.Fatal("keyframe request was not queued")
+	}
+}
+
+func TestOrderedRelayRejectsClosedSenderBeforeReservation(t *testing.T) {
+	p := &relayPeer{doneCh: make(chan struct{}), bulkCh: make(chan relayMsg, 1)}
+	sender := &relayPeer{doneCh: make(chan struct{})}
+	close(sender.doneCh)
+	if p.enqueueOrdered(websocket.BinaryMessage, []byte{3, 2}, sender) || len(p.bulkCh) != 0 || p.queued.Load() != 0 {
+		t.Fatal("accepted a canceled sender into the fast path")
+	}
+}
+
+func BenchmarkOrderedRelayUncongested(b *testing.B) {
+	p := &relayPeer{doneCh: make(chan struct{}), bulkCh: make(chan relayMsg, 1)}
+	sender := &relayPeer{doneCh: make(chan struct{})}
+	data := make([]byte, 32768)
+	data[0] = 3
+	b.ReportAllocs()
+	for b.Loop() {
+		if !p.enqueueOrdered(websocket.BinaryMessage, data, sender) {
+			b.Fatal("frame rejected")
+		}
+		p.queued.Add(-int64(len((<-p.bulkCh).data)))
 	}
 }

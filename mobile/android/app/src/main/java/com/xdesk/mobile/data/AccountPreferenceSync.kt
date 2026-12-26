@@ -1,5 +1,6 @@
 package com.xdesk.mobile.data
 
+import androidx.core.content.edit
 import android.content.Context
 import android.net.Uri
 import com.xdesk.mobile.R
@@ -28,7 +29,7 @@ internal data class PreferenceView(
 internal class AccountPreferenceSync(context: Context) {
     private val store = context.getSharedPreferences("account_sync", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val api = XDeskApi()
+    private val api = XDeskApi { readInsecureTlsServer(context) }
     private data class Edit(val patch: JSONObject, val device: String?, var committed: Long? = null)
     private data class LayoutEdit(val change: TouchEdit, val expectedRevision: Long?, var committed: Long? = null)
     private class Binding(val session: AuthSession, val key: String, var saved: JSONObject) {
@@ -50,8 +51,6 @@ internal class AccountPreferenceSync(context: Context) {
 
     fun matches(token: String?) = !token.isNullOrEmpty() && binding?.session?.token == token
     fun isBound() = binding != null
-    fun localPreferenceKey(name: String, device: String = "") =
-        binding?.let { JSONArray().put(name).put(it.key).put(device).toString() }
 
     fun bind(session: AuthSession?) {
         if (session == binding?.session) return
@@ -89,7 +88,7 @@ internal class AccountPreferenceSync(context: Context) {
                     current.known = maxOf(current.known, rev)
                     current.edits.removeAll { edit -> edit.committed?.let { it <= rev } == true }
                     current.layoutEdits.removeAll { edit -> edit.committed?.let { it <= rev } == true }
-                    store.edit().putString(current.key, next.toString()).apply()
+                    store.edit { putString(current.key, next.toString()) }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

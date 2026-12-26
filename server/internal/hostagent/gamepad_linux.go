@@ -7,6 +7,7 @@ import (
 	"os"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -67,20 +68,29 @@ type linuxInputEvent struct {
 	Value int32
 }
 
+type uinputSlot struct {
+	file       *os.File
+	inputOnly  bool
+	retryAfter time.Time
+	motors     rumbleLevel
+}
+
+type linuxGamepads struct {
+	sync.Mutex
+	slots  [4]uinputSlot
+	rumble func(index int, large, small uint8)
+}
+
 var (
-	uinputMu       sync.Mutex
-	uinputDevs     [4]*os.File
+	uinputPads     linuxGamepads
 	uinputWarnOnce sync.Once
-	noticeMu       sync.RWMutex
-	noticeHandler  func(msg string)
 )
 
-func SetGamepadRumbleHandler(_ func(index int, large, small uint8)) {}
-
-func SetGamepadNoticeHandler(fn func(msg string)) {
-	noticeMu.Lock()
-	noticeHandler = fn
-	noticeMu.Unlock()
+// The handler enqueues feedback on the pad router. It must not block or reenter.
+func SetGamepadRumbleHandler(fn func(index int, large, small uint8)) {
+	uinputPads.Lock()
+	uinputPads.rumble = fn
+	uinputPads.Unlock()
 }
 
 func ioctlInt(fd uintptr, req uintptr, val uintptr) error {
@@ -91,36 +101,37 @@ func ioctlInt(fd uintptr, req uintptr, val uintptr) error {
 	return nil
 }
 
-func openUInputGamepad(index int) *os.File {
-	f, err := os.OpenFile("/dev/uinput", os.O_WRONLY|syscall.O_NONBLOCK, 0)
+func openUInputGamepad(rumble bool) (*os.File, error) {
+	mode := os.O_WRONLY
+	if rumble {
+		mode = os.O_RDWR
+	}
+	f, err := os.OpenFile("/dev/uinput", mode|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		uinputWarnOnce.Do(func() {
-			log.Printf("[gamepad] cannot open /dev/uinput (%v); add user to input group or grant uinput permission for Linux virtual gamepad", err)
-			noticeMu.RLock()
-			fn := noticeHandler
-			noticeMu.RUnlock()
-			if fn != nil {
-				go fn("gamepad_linux")
-			}
-		})
-		return nil
+		return nil, err
 	}
-	fd := f.Fd()
-	fail := func() *os.File {
+	if err := configureUInput(f, rumble); err != nil {
 		_ = f.Close()
-		return nil
+		return nil, err
 	}
-	if ioctlInt(fd, uiSetEvBit, evKey) != nil || ioctlInt(fd, uiSetEvBit, evAbs) != nil {
-		return fail()
+	return f, nil
+}
+
+func configureUInput(f *os.File, rumble bool) error {
+	fd := f.Fd()
+	for _, ev := range []uintptr{evKey, evAbs} {
+		if err := ioctlInt(fd, uiSetEvBit, ev); err != nil {
+			return err
+		}
 	}
 	for _, btn := range []uintptr{btnSouth, btnEast, btnNorth, btnWest, btnTL, btnTR, btnSelect, btnStart, btnMode, btnThumbL, btnThumbR} {
-		if ioctlInt(fd, uiSetKeyBit, btn) != nil {
-			return fail()
+		if err := ioctlInt(fd, uiSetKeyBit, btn); err != nil {
+			return err
 		}
 	}
 	for _, ax := range []uintptr{absX, absY, absZ, absRX, absRY, absRZ, absHat0X, absHat0Y} {
-		if ioctlInt(fd, uiSetAbsBit, ax) != nil {
-			return fail()
+		if err := ioctlInt(fd, uiSetAbsBit, ax); err != nil {
+			return err
 		}
 	}
 
@@ -130,6 +141,20 @@ func openUInputGamepad(index int) *os.File {
 	udev.Vendor = 0x045e
 	udev.Product = 0x028e
 	udev.Version = 0x0110
+	if rumble {
+		// Only advertise feedback when netpoll can wake the reader for a stop
+		// deadline and when the kernel accepts both force feedback capabilities.
+		if err := f.SetReadDeadline(time.Time{}); err != nil {
+			return err
+		}
+		if err := ioctlInt(fd, uiSetEvBit, evFF); err != nil {
+			return err
+		}
+		if err := ioctlInt(fd, uiSetFFBit, ffRumble); err != nil {
+			return err
+		}
+		udev.FFEffectsMax = ffEffectCount
+	}
 	for _, ax := range []int{absX, absY, absRX, absRY} {
 		udev.Absmin[ax] = -32768
 		udev.Absmax[ax] = 32767
@@ -147,22 +172,49 @@ func openUInputGamepad(index int) *os.File {
 
 	raw := unsafe.Slice((*byte)(unsafe.Pointer(&udev)), unsafe.Sizeof(udev))
 	if _, err := f.Write(raw); err != nil {
-		return fail()
+		return err
 	}
-	if ioctlInt(fd, uiDevCreate, 0) != nil {
-		return fail()
+	return ioctlInt(fd, uiDevCreate, 0)
+}
+
+func (pads *linuxGamepads) openLocked(index int, open func(bool) (*os.File, error)) *os.File {
+	slot := &pads.slots[index]
+	if time.Now().Before(slot.retryAfter) {
+		return nil
+	}
+	f, err := open(!slot.inputOnly)
+	if err != nil && !slot.inputOnly {
+		// A failed FF setup may have already set EV_FF. Retry on a fresh fd.
+		ffErr := err
+		f, err = open(false)
+		if err == nil {
+			slot.inputOnly = true
+			log.Printf("[gamepad] #%d using input only (rumble unavailable: %v)", index, ffErr)
+		}
+	}
+	if err != nil {
+		slot.retryAfter = time.Now().Add(2 * time.Second)
+		uinputWarnOnce.Do(func() {
+			log.Printf("[gamepad] cannot configure /dev/uinput (%v); check uinput permissions", err)
+		})
+		return nil
+	}
+	slot.file = f
+	if !slot.inputOnly {
+		go pads.readFeedback(index, f, feedbackIOCTL(f))
 	}
 	log.Printf("[gamepad] virtual Xbox 360 controller #%d created via /dev/uinput", index)
 	return f
 }
 
-func emitUInputBatch(f *os.File, events []linuxInputEvent) {
+func emitUInputBatch(f *os.File, events []linuxInputEvent) error {
 	if len(events) == 0 {
-		return
+		return nil
 	}
 	size := uintptr(len(events)) * unsafe.Sizeof(events[0])
 	raw := unsafe.Slice((*byte)(unsafe.Pointer(&events[0])), size)
-	_, _ = f.Write(raw)
+	_, err := f.Write(raw)
+	return err
 }
 
 func invertLinuxAxis(v int16) int32 {
@@ -172,19 +224,19 @@ func invertLinuxAxis(v int16) int32 {
 	return int32(-v)
 }
 
-func InjectGamepadState(index int, buttons uint16, lt, rt uint8, lx, ly, rx, ry int16) {
+func injectGamepadState(index int, buttons uint16, lt, rt uint8, lx, ly, rx, ry int16) string {
 	if index < 0 || index > 3 {
-		return
+		return ""
 	}
-	uinputMu.Lock()
-	defer uinputMu.Unlock()
-	f := uinputDevs[index]
+	uinputPads.Lock()
+	defer uinputPads.Unlock()
+	slot := &uinputPads.slots[index]
+	f := slot.file
 	if f == nil {
-		f = openUInputGamepad(index)
+		f = uinputPads.openLocked(index, openUInputGamepad)
 		if f == nil {
-			return
+			return "gamepad_linux"
 		}
-		uinputDevs[index] = f
 	}
 
 	bit := func(mask uint16) int32 {
@@ -228,17 +280,48 @@ func InjectGamepadState(index int, buttons uint16, lt, rt uint8, lx, ly, rx, ry 
 		{Type: evAbs, Code: absHat0Y, Value: hatY},
 		{Type: evSyn, Code: synReport, Value: 0},
 	}
-	emitUInputBatch(f, events)
+	if err := emitUInputBatch(f, events); err != nil {
+		uinputPads.closeLocked(index)
+		slot.retryAfter = time.Now().Add(time.Second)
+		return "gamepad_linux"
+	}
+	return ""
+}
+
+func (pads *linuxGamepads) closeLocked(index int) {
+	slot := &pads.slots[index]
+	if f := slot.file; f != nil {
+		slot.file = nil
+		_ = feedbackIOCTL(f)(uiDevDestr, nil)
+		_ = f.Close()
+	}
+	if slot.motors != (rumbleLevel{}) {
+		pads.publishLocked(index, rumbleLevel{})
+	}
 }
 
 func ReleaseGamepads() {
-	uinputMu.Lock()
-	defer uinputMu.Unlock()
-	for i, f := range uinputDevs {
-		if f != nil {
-			_ = ioctlInt(f.Fd(), uiDevDestr, 0)
-			_ = f.Close()
-			uinputDevs[i] = nil
-		}
+	uinputPads.Lock()
+	defer uinputPads.Unlock()
+	for i := range uinputPads.slots {
+		uinputPads.releaseLocked(i)
 	}
+}
+
+func (pads *linuxGamepads) releaseLocked(index int) {
+	pads.closeLocked(index)
+	pads.slots[index] = uinputSlot{}
+}
+
+func releaseLinuxGamepad(index int) {
+	if index < 0 || index >= len(uinputPads.slots) {
+		return
+	}
+	uinputPads.Lock()
+	uinputPads.releaseLocked(index)
+	uinputPads.Unlock()
+}
+
+func (*Agent) openGamepad(_ *peerSession, index int) (hostPad, string) {
+	return platformPad{index: index, release: releaseLinuxGamepad}, ""
 }

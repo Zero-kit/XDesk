@@ -1,5 +1,5 @@
 // Package iceconfig loads WebRTC server settings for hosts and viewers.
-// Each caller owns its cache and decides when to use the fallback.
+// Only use endpoints authorized by this deployment. Failed lookups never add public probes.
 package iceconfig
 
 import (
@@ -11,17 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"xdesk/server/internal/product"
 	"xdesk/server/internal/stream"
 
 	"github.com/pion/webrtc/v4"
 )
-
-var ErrTransport = errors.New("ICE server request failed")
-
-func Fallback() []webrtc.ICEServer {
-	return []webrtc.ICEServer{{URLs: []string{product.FallbackSTUNURL}}}
-}
 
 // STUNAddresses returns UDP probe targets in server order, without URI parameters.
 func STUNAddresses(servers []webrtc.ICEServer) []string {
@@ -51,9 +44,12 @@ func Fetch(ctx context.Context, serverURL, token string) ([]webrtc.ICEServer, er
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := stream.APIClient.Do(req)
 	if err != nil {
-		return nil, errors.Join(ErrTransport, err)
+		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New("ICE server request failed: " + resp.Status)
+	}
 	return decode(resp.Body)
 }
 
@@ -67,6 +63,9 @@ func decode(body io.Reader) ([]webrtc.ICEServer, error) {
 	}
 	if err := json.NewDecoder(body).Decode(&out); err != nil {
 		return nil, err
+	}
+	if out.ICEServers == nil {
+		return nil, errors.New("missing ICE server list")
 	}
 	fresh := make([]webrtc.ICEServer, 0, len(out.ICEServers))
 	for _, s := range out.ICEServers {

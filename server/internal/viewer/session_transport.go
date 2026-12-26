@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
 )
@@ -17,9 +16,7 @@ func (s *Session) sendQUICOffer() {
 	a := s.attempt.Load()
 	token := a.token
 	payload := map[string]any{"auth_token": token, "opus_datagrams": s.cb.OnPCM != nil, "audio_enabled": s.audio.on()}
-	if s.candidateFor != "" {
-		payload["codec"] = s.cfg.Codec
-	}
+	s.addCodecPrefs(payload, s.preferredCodec(), "quic")
 	raw, _ := json.Marshal(payload)
 	s.sendSignaling(signalingMsg{
 		Type:         "quic.offer",
@@ -92,13 +89,14 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		ans.Endpoints,
 		ans.CertSHA256,
 		ans.AuthToken,
-		func(frame []byte, codec string) {
+		func(frame []byte, codec string, hdr10 bool) {
 			if !s.live(a) {
 				return
 			}
 			s.gotFirstFrame.Store(true)
 			s.frameCounter.Add(1)
 			s.byteCounter.Add(int64(len(frame)))
+			s.mediaBytes.Add(uint64(len(frame)))
 			s.modeMu.Lock()
 			s.activeCodec = codec
 			s.modeMu.Unlock()
@@ -106,12 +104,11 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 			if !s.cfg.WaitForPresentation {
 				s.presented()
 			}
-			if s.cb.OnVideoFrame != nil {
-				s.cb.OnVideoFrame(frame, codec)
-			}
+			s.deliverVideo(frame, codec, hdr10)
 		},
 		func(seq uint16, p []byte) {
 			if s.live(a) {
+				s.mediaBytes.Add(uint64(len(p)))
 				s.audio.sequenced(seq, p)
 			}
 		},
@@ -167,7 +164,6 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		return
 	}
 	s.transportMode = "quic"
-	s.directProbeFails = 0
 	if addr := cc.RemoteAddr(); addr != "" {
 		if host, _, err := net.SplitHostPort(addr); err == nil {
 			s.remoteIP = host
@@ -253,6 +249,7 @@ func (s *Session) startWSRelay(a *attempt) {
 	s.connected.Store(false)
 	s.gotFirstFrame.Store(false)
 	s.pcMu.Unlock()
+	s.stopRumble()
 	if pc != nil {
 		_ = pc.Close()
 	}
@@ -276,7 +273,7 @@ func (s *Session) startWSRelay(a *attempt) {
 	hdr := http.Header{"Authorization": {"Bearer " + s.cfg.Token}}
 
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, relayURL, hdr)
+	conn, _, err := stream.WSDialer().DialContext(ctx, relayURL, hdr)
 	cancel()
 	if err != nil {
 		s.reconnectAttempt(a, Localized("中继连接失败，正在自动重连...", "Relay failed. Reconnecting…"))
@@ -289,8 +286,12 @@ func (s *Session) startWSRelay(a *attempt) {
 		_ = conn.Close()
 		return
 	}
-	s.relayWS = conn
+	conn.SetReadLimit(stream.MaxVideoFrameSize + stream.RelayVideoHeader)
+	writer := newRelayWriter(conn, &s.inputSent)
+	s.relayWS = writer
 	s.relayMu.Unlock()
+	defer writer.stop()
+	defer conn.Close()
 
 	s.sendSignaling(signalingMsg{
 		Type:      "relay.request",
@@ -301,8 +302,9 @@ func (s *Session) startWSRelay(a *attempt) {
 	a.watch.start(time.Now())
 	relayReady := false
 
+	read := stream.NewWSReader(conn)
 	for {
-		_, data, err := stream.ReadWS(conn)
+		_, data, err := read()
 		if err != nil {
 			if s.ctx.Err() == nil {
 				s.reconnectAttempt(a, Localized("单端口中继已断开，正在自动重连...", "Single-port relay disconnected. Reconnecting…"))
@@ -317,7 +319,8 @@ func (s *Session) startWSRelay(a *attempt) {
 		}
 		switch data[0] {
 		case 0x01:
-			if len(data) <= 6 {
+			frame, codec := relayVideoFrame(data)
+			if len(frame) == 0 {
 				continue
 			}
 			// The first preference packet can precede the host joining the relay.
@@ -325,34 +328,40 @@ func (s *Session) startWSRelay(a *attempt) {
 				relayReady = true
 				s.sendCurrentPrefs()
 			}
-			codec := "H.264"
-			if data[1]&4 != 0 {
-				codec = "AV1"
-			} else if data[1]&2 != 0 {
-				codec = "H.265"
-			}
 			s.modeMu.Lock()
 			s.activeCodec = codec
 			s.modeMu.Unlock()
-			payload := data[6:]
-			frameCopy := make([]byte, len(payload))
-			copy(frameCopy, payload)
 			s.connected.Store(true)
 			s.gotFirstFrame.Store(true)
 			s.frameCounter.Add(1)
-			s.byteCounter.Add(int64(len(frameCopy)))
+			s.byteCounter.Add(int64(len(frame)))
+			s.mediaBytes.Add(uint64(len(frame)))
 			a.watch.packet(time.Now())
 			if !s.cfg.WaitForPresentation {
 				s.presented()
 			}
-			if s.cb.OnVideoFrame != nil {
-				s.cb.OnVideoFrame(frameCopy, codec)
-			}
+			s.deliverVideo(frame, codec, data[1]&stream.RelayFlagHDR10 != 0)
 		case 0x02:
+			s.mediaBytes.Add(uint64(len(data) - 1))
 			s.audio.packet(data[1:])
 		case 0x03:
 			s.rxCount.Add(1)
 			s.handleControlText(data[1:])
 		}
 	}
+}
+
+// Gorilla ReadMessage returns a new owned byte slice for each message.
+// Strip the relay header without copying the whole video frame again.
+func relayVideoFrame(data []byte) ([]byte, string) {
+	if len(data) <= stream.RelayVideoHeader {
+		return nil, ""
+	}
+	codec := "H.264"
+	if data[1]&4 != 0 {
+		codec = "AV1"
+	} else if data[1]&2 != 0 {
+		codec = "H.265"
+	}
+	return data[stream.RelayVideoHeader:len(data):len(data)], codec
 }

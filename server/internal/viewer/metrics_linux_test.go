@@ -20,14 +20,17 @@ func TestLinuxHUDLanguages(t *testing.T) {
 			t.Fatalf("mode %s: %s", id, got)
 		}
 	}
-	for _, dark := range []bool{false, true} {
-		m := ViewerMetrics{ModeID: "lan", FPS: 60, Codec: "H264", AudioOn: true}
-		SetLanguage("zh-CN")
-		zh, w, h := renderLinuxMetricsRGBA(m, dark)
-		SetLanguage("en-US")
-		en, _, _ := renderLinuxMetricsRGBA(m, dark)
-		if len(zh) != 4*w*h || len(zh) != len(en) || bytes.Equal(en, zh) {
-			t.Fatal("invalid localized metrics bitmap")
-		}
+	m := ViewerMetrics{ModeID: "lan", FPS: 60, Codec: "H264", AudioOn: true}
+	SetLanguage("zh-CN")
+	zh, w, h := renderLinuxMetricsRGBA(m)
+	SetLanguage("en-US")
+	en, _, _ := renderLinuxMetricsRGBA(m)
+	if len(zh) != 4*w*h || len(zh) != len(en) || bytes.Equal(en, zh) {
+		t.Fatal("invalid localized metrics bitmap")
+	}
+	// Check the card's surface at an inset pixel away from labels and strokes.
+	i := (2*w + 2) * 4
+	if zh[i] > 40 || zh[i+1] > 40 || zh[i+2] > 45 || zh[i+3] < 200 || zh[i+3] == 255 {
+		t.Fatalf("expected translucent dark HUD, got %v", zh[i:i+4])
 	}
 }

@@ -54,7 +54,7 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 			}
 			defer signaling.Close()
 			var ready portforward.Signal
-			if err := signaling.ReadJSON(&ready); err != nil || ready.Type != "ws.ready" {
+			if err := signaling.ReadJSON(&ready); err != nil || ready.Type != "ws.ready" || ready.To == "" {
 				t.Fatalf("host greeting: %v %v", ready, err)
 			}
 			policy, _ := portforward.Compile(portforward.Settings{Enabled: true})
@@ -82,7 +82,7 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 					if strings.HasSuffix(msg.Type, ".offer") || msg.Type == "relay.request" {
 						if msg.Type != mode {
 							incoming <- portforward.Signal{Type: "port_forward.error", Purpose: portforward.Purpose,
-								To: msg.From, SessionID: msg.SessionID, ProtocolVersion: portforward.ProtocolVersion, Error: portforward.ErrConnect.Error()}
+								To: msg.From, SessionID: msg.SessionID, Error: portforward.ErrConnect.Error()}
 							continue
 						}
 					}
@@ -240,7 +240,7 @@ func verifyRunningForwardTemplateChanges(t *testing.T, ctx context.Context, base
 		return data
 	}
 	viewer := request("POST", "/api/auth/login", "", map[string]string{"username": "forwarder", "password": "password123"})["token"].(string)
-	socket, _, err := websocket.DefaultDialer.DialContext(ctx, "ws"+strings.TrimPrefix(baseURL, "http")+"/ws?role=controller",
+	socket, _, err := websocket.DefaultDialer.DialContext(ctx, stream.ControllerSignalURL(baseURL),
 		http.Header{"Authorization": {"Bearer " + viewer}})
 	if err != nil {
 		t.Fatal(err)
@@ -248,7 +248,7 @@ func verifyRunningForwardTemplateChanges(t *testing.T, ctx context.Context, base
 	defer socket.Close()
 	_ = socket.SetReadDeadline(time.Now().Add(2 * time.Second))
 	var ready signaling.Message
-	if err := socket.ReadJSON(&ready); err != nil || ready.Type != "ws.ready" {
+	if err := socket.ReadJSON(&ready); err != nil || ready.Type != "ws.ready" || ready.To == "" {
 		t.Fatalf("viewer did not connect to signaling: %v %v", ready, err)
 	}
 	localPort, err := portforward.RandomPort()

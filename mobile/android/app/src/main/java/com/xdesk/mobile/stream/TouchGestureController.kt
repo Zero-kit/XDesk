@@ -1,11 +1,9 @@
 package com.xdesk.mobile.stream
 
 import android.os.Handler
-import android.os.SystemClock
 import android.view.MotionEvent
 import kotlin.math.abs
 import kotlin.math.hypot
-import kotlin.math.roundToInt
 import kotlin.math.truncate
 
 /**
@@ -35,6 +33,13 @@ class TouchGestureController(
 ) {
     private fun screenToVideoNorm(x: Float, y: Float) = getVideoBounds().normalize(x, y, getViewport())
 
+    // Android renders the physical pointer. Keep touch input in sync without
+    // feeding a second absolute move or drawing a second pointer.
+    fun alignWithMouse(nx: Float, ny: Float) {
+        cursorNx = nx
+        cursorNy = ny
+    }
+
     fun moveCursor(dx: Float, dy: Float) {
         val vp = getViewport()
         val bounds = getVideoBounds()
@@ -42,7 +47,34 @@ class TouchGestureController(
         cursorNy = (cursorNy + dy / (bounds.height * vp.scale)).coerceIn(0f, 1f)
         onCursorUpdate(cursorNx, cursorNy, cursorDragging, true)
         onMouseAbs(cursorNx, cursorNy)
+        panToCursor(vp, bounds)
+    }
 
+    // Called after the lock flag changes. End a desktop drag without
+    // sending its old absolute position into the game. On exit, update the
+    // software cursor only, never echo an alignment move to the host.
+    fun onRemoteCursorState(locked: Boolean, x: Long, y: Long) {
+        if (!locked) clearRelativeMotion()
+        if (locked) {
+            cleanup()
+            tapDragArmed = false
+            lastTapAt = 0L
+            if (mode == Mode.DRAG) {
+                onMouseButtonRel(0, false)
+                cursorDragging = false
+                mode = Mode.MOVE
+            }
+        } else {
+            TouchMath.remoteCursor(x, y)?.let { (nx, ny) ->
+                cursorNx = nx
+                cursorNy = ny
+                if (getTouchMode() == "trackpad") panToCursor(getViewport(), getVideoBounds())
+            }
+        }
+        onCursorUpdate(cursorNx, cursorNy, cursorDragging, !locked)
+    }
+
+    private fun panToCursor(vp: ViewportState, bounds: VideoBounds) {
         if (vp.scale > 1.01f) {
             val (stageW, stageH) = getStageSize()
             val panned = TouchMath.computeAutoPan(
@@ -53,13 +85,29 @@ class TouchGestureController(
         }
     }
 
+    private val relativeX = MotionRemainder()
+    private val relativeY = MotionRemainder()
+
+    fun moveRelative(dx: Float, dy: Float) {
+        val x = relativeX.take(dx)
+        val y = relativeY.take(dy)
+        if (x != 0 || y != 0) onMouseRel(x, y)
+    }
+
+    private fun clearRelativeMotion() {
+        relativeX.clear()
+        relativeY.clear()
+    }
+
     private val directDragSlop = (10f * density).coerceAtLeast(10f)
     private val trackpadMoveSlop = (5f * density).coerceAtLeast(5f)
     private val lockedMoveSlop = (4f * density).coerceAtLeast(4f)
     private enum class Mode { NONE, PENDING, MOVE, DRAG, SCROLL, PINCH, LONG_PRESS, THREE_FINGER }
 
     var cursorNx = 0.5f
+        private set
     var cursorNy = 0.5f
+        private set
     private var cursorDragging = false
 
     private var mode = Mode.NONE
@@ -93,6 +141,7 @@ class TouchGestureController(
 
     fun cancelGesture() {
         cleanup()
+        clearRelativeMotion()
         releaseDrag()
         tapDragArmed = false
         lastTapAt = 0L
@@ -108,8 +157,31 @@ class TouchGestureController(
         cursorDragging = false
     }
 
-    fun onTouch(ev: MotionEvent): Boolean {
-        val now = SystemClock.uptimeMillis()
+    fun performPrimaryClick() {
+        if (getTouchMode() == "view") {
+            onThreeFingerTap()
+        } else if (mode == Mode.NONE || mode == Mode.PENDING) {
+            clickButton(0)
+        }
+    }
+
+    private fun clickButton(button: Int) {
+        // An accessibility action may have no screen coordinates. In direct mode
+        // use the current host pointer instead of a previous gesture's position.
+        val trackpad = getTouchMode() == "trackpad"
+        if (isRemoteLocked() || (!trackpad && mode == Mode.NONE)) {
+            onMouseButtonRel(button, true)
+            onMouseButtonRel(button, false)
+        } else {
+            val (nx, ny) = if (trackpad) cursorNx to cursorNy else screenToVideoNorm(startX, startY)
+            onMouseButton(button, true, nx, ny)
+            onMouseButton(button, false, nx, ny)
+        }
+    }
+
+    fun onTouch(ev: MotionEvent, performClick: () -> Unit): Boolean {
+        // Use input time so a delayed UI thread cannot amplify the next move.
+        val now = ev.eventTime
         val viewOnly = getTouchMode() == "view"
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -130,7 +202,7 @@ class TouchGestureController(
                     val (nx, ny) = screenToVideoNorm(ev.x, ev.y)
                     onMouseAbs(nx, ny)
                 }
-                if (!viewOnly) mainHandler.postDelayed(longPressRunnable, 420L)
+                if (!viewOnly && !isRemoteLocked()) mainHandler.postAtTime(longPressRunnable, now + 420L)
                 return true
             }
 
@@ -156,9 +228,9 @@ class TouchGestureController(
 
             MotionEvent.ACTION_MOVE -> {
                 if (ev.pointerCount >= 3 || mode == Mode.THREE_FINGER) return true
-                val dt = (now - lastMoveAt).coerceAtLeast(4L).toFloat()
-                val (stageW, stageH) = getStageSize()
-
+                // After lifting one of two fingers, the remaining finger is
+                // no longer the centroid. Never turn this jump into a drag.
+                if (ev.pointerCount == 1 && maxFingers > 1) return true
                 if (ev.pointerCount == 2) {
                     mainHandler.removeCallbacks(longPressRunnable)
                     val mx = (ev.getX(0) + ev.getX(1)) / 2f
@@ -175,10 +247,11 @@ class TouchGestureController(
                         else if (hypot((mx - startX).toDouble(), (my - startY).toDouble()) >= 12.0) mode = Mode.SCROLL
                     }
                     if (mode == Mode.PINCH && pinchStartDist > 0f) {
+                        val (stageW, stageH) = getStageSize()
                         val next = TouchMath.zoomAround(
                             getViewport(),
                             pinchStartScale * (curDist / pinchStartDist),
-                            mx, my, dx, dy,
+                            mx - dx, my - dy, dx, dy,
                             stageW, stageH,
                         )
                         onViewportChange(next)
@@ -204,6 +277,7 @@ class TouchGestureController(
                 }
 
                 if (viewOnly) return true
+                val dt = (now - lastMoveAt).toFloat()
                 val rawDx = ev.x - lastX
                 val rawDy = ev.y - lastY
                 lastX = ev.x
@@ -216,8 +290,8 @@ class TouchGestureController(
                         mode = Mode.MOVE
                     }
                     if (mode == Mode.MOVE) {
-                        val (adx, ady) = TouchMath.applyTrackpadAcceleration(rawDx, rawDy, dt, 1.15f)
-                        onMouseRel(adx.roundToInt(), ady.roundToInt())
+                        val gain = TouchMath.trackpadGain(rawDx, rawDy, dt, 1.15f)
+                        moveRelative(rawDx * gain, rawDy * gain)
                     }
                     return true
                 }
@@ -249,8 +323,8 @@ class TouchGestureController(
                     }
                 }
                 if (mode == Mode.MOVE || mode == Mode.DRAG) {
-                    val (adx, ady) = TouchMath.applyTrackpadAcceleration(rawDx, rawDy, dt, 1f)
-                    moveCursor(adx, ady)
+                    val gain = TouchMath.trackpadGain(rawDx, rawDy, dt)
+                    moveCursor(rawDx * gain, rawDy * gain)
                 }
                 return true
             }
@@ -265,23 +339,19 @@ class TouchGestureController(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 mainHandler.removeCallbacks(longPressRunnable)
                 val elapsed = now - startAt
-                if (mode == Mode.THREE_FINGER && elapsed <= 350L) {
+                if (mode == Mode.THREE_FINGER && elapsed <= 350L && ev.actionMasked == MotionEvent.ACTION_UP) {
                     onThreeFingerTap()
                     onHaptic(10L)
                 } else if (mode == Mode.DRAG) {
                     releaseDrag()
                 } else if (!viewOnly && mode == Mode.PENDING && ev.actionMasked == MotionEvent.ACTION_UP) {
-                    val btn = if (maxFingers >= 2) 2 else 0
-                    if (isRemoteLocked()) {
-                        onMouseButtonRel(btn, true)
-                        onMouseButtonRel(btn, false)
+                    if (maxFingers >= 2) {
+                        clickButton(2)
+                        onHaptic(12L)
                     } else {
-                        val (nx, ny) = if (getTouchMode() == "trackpad") cursorNx to cursorNy else screenToVideoNorm(startX, startY)
-                        onMouseButton(btn, true, nx, ny)
-                        onMouseButton(btn, false, nx, ny)
-                        if (btn == 0 && getTouchMode() == "trackpad") lastTapAt = now
+                        performClick()
+                        if (!isRemoteLocked() && getTouchMode() == "trackpad") lastTapAt = now
                     }
-                    if (btn == 2) onHaptic(12L)
                 }
                 mode = Mode.NONE
                 maxFingers = 0

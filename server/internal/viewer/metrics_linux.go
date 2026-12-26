@@ -5,16 +5,8 @@ package viewer
 import (
 	"fmt"
 	"image/color"
-	"os"
 	"strings"
 )
-
-func isLinuxDarkTheme() bool {
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("XDESK_THEME")), "light") {
-		return false
-	}
-	return true
-}
 
 // 5x7 uppercase/symbol bitmap glyphs (each byte is 5 bits wide, MSB on left).
 var linuxGlyph5x7 = map[rune][7]byte{
@@ -204,7 +196,7 @@ func linuxModeTag(mode string) string {
 	}
 }
 
-func renderLinuxMetricsRGBA(m ViewerMetrics, dark bool) ([]byte, int, int) {
+func renderLinuxMetricsRGBA(m ViewerMetrics) ([]byte, int, int) {
 	const w, h = 326, 196
 	cv := newRGBACanvas(w, h)
 
@@ -215,21 +207,8 @@ func renderLinuxMetricsRGBA(m ViewerMetrics, dark bool) ([]byte, int, int) {
 	cText := color.NRGBA{250, 250, 250, 255}
 	cMuted := color.NRGBA{161, 161, 170, 255}
 	cGreen := color.NRGBA{16, 185, 129, 255}
-	cGreenFill := color.NRGBA{16, 185, 129, 42}
 	cAmber := color.NRGBA{245, 158, 11, 255}
 	cRed := color.NRGBA{248, 113, 113, 255}
-	if !dark {
-		cBg = color.NRGBA{255, 255, 255, 242}
-		cBorder = color.NRGBA{212, 212, 216, 255}
-		cSep = color.NRGBA{228, 228, 231, 255}
-		cSubtle = color.NRGBA{244, 244, 245, 255}
-		cText = color.NRGBA{24, 24, 27, 255}
-		cMuted = color.NRGBA{113, 113, 122, 255}
-		cGreen = color.NRGBA{4, 120, 87, 255}
-		cGreenFill = color.NRGBA{4, 120, 87, 36}
-		cAmber = color.NRGBA{180, 83, 9, 255}
-		cRed = color.NRGBA{220, 38, 38, 255}
-	}
 
 	cv.fillRect(0, 0, w, h, cBg)
 	cv.strokeRect(0, 0, w, h, cBorder)
@@ -259,9 +238,9 @@ func renderLinuxMetricsRGBA(m ViewerMetrics, dark bool) ([]byte, int, int) {
 
 	mw := len(modeTag)*6 + 12
 	rx -= mw + 6
-	cv.fillRect(rx, 8, mw, 17, cGreenFill)
-	cv.strokeRect(rx, 8, mw, 17, cGreen)
-	cv.drawText(rx+6, 13, modeTag, 1, cGreen)
+	cv.fillRect(rx, 8, mw, 17, cSubtle)
+	cv.strokeRect(rx, 8, mw, 17, cBorder)
+	cv.drawText(rx+6, 13, modeTag, 1, cText)
 
 	cv.fillRect(1, 32, w-2, 1, cSep)
 

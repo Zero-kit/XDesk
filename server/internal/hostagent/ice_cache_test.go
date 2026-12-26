@@ -60,7 +60,7 @@ func TestICECacheRefresh(t *testing.T) {
 	}
 	var cold iceCache
 	cold.refresh(ctx, srv.URL, "test")
-	if len(cold.snapshot()) != 1 || !cold.fetched.IsZero() {
-		t.Fatal("expected temporary cold start fallback")
+	if len(cold.snapshot()) != 0 || !cold.fetched.IsZero() {
+		t.Fatal("cold start must not inject any ICE endpoints")
 	}
 }

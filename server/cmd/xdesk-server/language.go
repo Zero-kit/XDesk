@@ -77,8 +77,14 @@ func probeDiagnostic(raw string, english bool) (string, string) {
 	}
 	code, arg, _ := strings.Cut(raw, ":")
 	labels, ok := map[string][2]string{
-		"stun_timeout":    {"超时未收到 STUN 回包（请检查 UDP 端口映射与防火墙）", "STUN timed out. Check UDP port forwarding and firewall rules"},
-		"turn_timeout":    {"超时未收到 TURN 回包（请检查 UDP 端口与安全组）", "TURN timed out. Check UDP ports and security groups"},
+		"stun_timeout":    {"STUN 请求超时，请检查端口和防火墙", "STUN timed out. Check ports and firewall rules."},
+		"turn_timeout":    {"TURN 请求超时，请检查端口和防火墙", "TURN timed out. Check ports and firewall rules."},
+		"stun_address":    {"STUN 地址或传输协议无效", "Invalid STUN address or transport."},
+		"turn_address":    {"TURN 地址或传输协议无效", "Invalid TURN address or transport."},
+		"stun_connect":    {"无法连接 STUN 服务", "Could not connect to STUN."},
+		"turn_connect":    {"无法连接 TURN 服务", "Could not connect to TURN."},
+		"stun_failed":     {"STUN 绑定失败，请检查地址和端口", "STUN binding failed. Check the address and port."},
+		"turn_failed":     {"TURN 分配失败，请检查凭证和中继端口", "TURN allocation failed. Check credentials and relay ports."},
 		"stun_missing":    {"未配置 STUN 地址", "STUN address not configured"},
 		"turn_missing":    {"未配置 TURN 地址", "TURN address not configured"},
 		"stun_malformed":  {"STUN 回包格式异常", "Malformed STUN response"},

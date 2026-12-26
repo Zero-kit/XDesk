@@ -21,7 +21,7 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 		return err
 	}
 	// Register H265/HEVC only when neither H.264-only nor 4:4:4 chroma (H.264-only) is requested.
-	if !s.preferH264.Load() && !s.chroma444.Load() {
+	if s.preferredCodec() != "h264" {
 		_ = m.RegisterCodec(webrtc.RTPCodecParameters{
 			RTPCodecCapability: webrtc.RTPCodecCapability{
 				MimeType:  webrtc.MimeTypeH265,
@@ -58,9 +58,13 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 		return err
 	}
 
-	if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+	video, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
 		Direction: webrtc.RTPTransceiverDirectionRecvonly,
-	}); err != nil {
+	})
+	if err == nil {
+		err = video.SetCodecPreferences(s.rtcVideoCodecs(video.Receiver().GetParameters().Codecs))
+	}
+	if err != nil {
 		_ = pc.Close()
 		return err
 	}
@@ -92,6 +96,9 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 			return
 		}
 		s.inputOpen.Store(false)
+		if s.candidateFor != "" {
+			s.cancel()
+		}
 	})
 
 	ctrlDC, err := pc.CreateDataChannel("ctrl-reliable", nil)
@@ -111,6 +118,9 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 			return
 		}
 		s.ctrlOpen.Store(false)
+		if s.candidateFor != "" {
+			s.cancel()
+		}
 	})
 	ctrlDC.OnMessage(func(msg webrtc.DataChannelMessage) {
 		if !active() {
@@ -155,9 +165,6 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
 			s.clearP2PTimer()
-			s.modeMu.Lock()
-			s.directProbeFails = 0
-			s.modeMu.Unlock()
 			s.connected.Store(true)
 			a.watch.start(time.Now())
 			if s.gotFirstFrame.Load() && s.cb.OnStatus != nil && !s.cfg.WaitForPresentation {
@@ -205,8 +212,14 @@ func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackR
 	mime := strings.ToLower(track.Codec().MimeType)
 	isHEVC := strings.Contains(mime, "h265") || strings.Contains(mime, "hevc")
 	codecLabel := "H.264"
-	if isHEVC {
+	switch {
+	case isHEVC:
 		codecLabel = "H.265"
+	case strings.EqualFold(mime, webrtc.MimeTypeAV1):
+		codecLabel = "AV1"
+	case !strings.EqualFold(mime, webrtc.MimeTypeH264):
+		s.decoderUnavailable()
+		return
 	}
 	s.modeMu.Lock()
 	s.activeCodec = codecLabel
@@ -230,6 +243,7 @@ func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackR
 	}()
 
 	asm := newRTPFrameAssembler(isHEVC, 30*time.Millisecond)
+	asm.isAV1 = codecLabel == "AV1"
 	if traceRecovery {
 		asm.stats = &a.recovery
 	}
@@ -243,6 +257,7 @@ func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackR
 		if !active() {
 			return
 		}
+		s.mediaBytes.Add(uint64(len(pkt.Payload)))
 		now := time.Now()
 		if !baselineRecovery && !now.Before(nextBudget) {
 			s.modeMu.RLock()
@@ -270,9 +285,7 @@ func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackR
 			if !s.cfg.WaitForPresentation {
 				s.presented()
 			}
-			if s.cb.OnVideoFrame != nil {
-				s.cb.OnVideoFrame(frameCopy, codecLabel)
-			}
+			s.deliverVideo(frameCopy, codecLabel, false)
 		}
 	}
 }
@@ -295,7 +308,11 @@ func (s *Session) sendOffer(a *attempt) error {
 	if err := pc.SetLocalDescription(offer); err != nil {
 		return err
 	}
-	raw, _ := json.Marshal(offer)
+	raw, _ := json.Marshal(struct {
+		webrtc.SessionDescription
+		Codec     string `json:"codec"`
+		Chroma444 bool   `json:"chroma_444"`
+	}{offer, s.preferredCodec(), s.chroma444.Load()})
 	a.sendRTC(signalingMsg{
 		Type:         "rtc.offer",
 		To:           s.cfg.DeviceID,

@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,11 +29,15 @@ type Config struct {
 	ParallelDirect      bool
 	AudioEnabled        bool
 	ViewOnly            bool
-	ClipboardEnabled    bool
+	ClipboardMode       string
+	DeviceOS            string
 	ABREnabled          bool
+	VideoLimitKbps      int
 	CmdCtrlSwap         bool
 	Chroma444           bool
 	Codec               string
+	AV1                 bool // Viewer can decode AV1, including a fixed-codec mobile share.
+	HDR10               bool // HEVC Main10 with PQ on QUIC or relay only.
 	SmartMouseMode      string
 	TransportMode       string
 	Theme               string
@@ -63,35 +67,37 @@ type DisplayTab struct {
 }
 
 type Callbacks struct {
-	OnDisplays       func([]DisplayTab)
-	OnPCM            func([]int16)
-	OnStreamState    func(quality string, fps, bitrate int, pipeline string)
-	OnDisplay        func(string)
-	OnClipboard      func(string)
-	OnClipboardImage func([]byte)
-	OnVideoFrame     func(annexB []byte, codec string)
-	OnVideoPresented func()
-	OnStatus         func(status string)
-	OnStats          func(statsLine string)
-	OnCursorShape    func(shape string)
-	OnCursorImage    func(pngBase64 string, hotX, hotY int)
-	OnCursorState    func(locked bool, x, y int)
-	OnVideoRotation  func(degrees int)
-	OnGamepadRumble  func(index int, large, small uint8)
-	OnError          func(msg string)
+	OnDisplays                func([]DisplayTab)
+	OnPCM                     func([]int16)
+	OnStreamState             func(quality string, fps, bitrate int, pipeline string)
+	OnRemoteCursorUnavailable func()
+	OnChroma444               func(requested, active bool)
+	OnDisplay                 func(string)
+	OnClipboard               func(string)
+	OnClipboardImage          func([]byte)
+	OnVideoFrame              func(data []byte, codec string)
+	OnHDR10                   func(active bool)
+	OnVideoPresented          func()
+	OnStatus                  func(status string)
+	OnNotice                  func(message string) // Optional transient UI separate from connection state.
+	OnStats                   func(statsLine string)
+	OnCursorShape             func(shape string)
+	OnCursorImage             func(pngBase64 string, hotX, hotY int)
+	OnCursorState             func(locked bool, x, y int) // Capture-relative 0..65535, or (-1, -1) without an unlock target.
+	OnVideoRotation           func(degrees int)
+	OnGamepadRumble           func(index int, large, small uint8)
+	OnError                   func(msg string)
 }
 
 type signalingMsg struct {
-	Type            string          `json:"type"`
-	ProtocolVersion int             `json:"protocol_version,omitempty"`
-	From            string          `json:"from,omitempty"`
-	To              string          `json:"to,omitempty"`
-	SessionID       string          `json:"session_id,omitempty"`
-	Candidate       bool            `json:"candidate,omitempty"`
-	CandidateFor    string          `json:"candidate_for,omitempty"`
-	DirectUpgrade   bool            `json:"direct_upgrade,omitempty"`
-	Payload         json.RawMessage `json:"payload,omitempty"`
-	Error           string          `json:"error,omitempty"`
+	Type         string          `json:"type"`
+	From         string          `json:"from,omitempty"`
+	To           string          `json:"to,omitempty"`
+	SessionID    string          `json:"session_id,omitempty"`
+	Candidate    bool            `json:"candidate,omitempty"`
+	CandidateFor string          `json:"candidate_for,omitempty"`
+	Payload      json.RawMessage `json:"payload,omitempty"`
+	Error        string          `json:"error,omitempty"`
 }
 
 type Session struct {
@@ -102,10 +108,15 @@ type Session struct {
 	nextDisplayOperation atomic.Uint64
 	handover             *nativeHandover
 	candidateFor         string
-	fileSending          atomic.Int32
+	probeCodec           string // initial codec for seamless handover, guarded by prefsMu
+	upload               atomic.Pointer[fileUpload]
 	mainDisplay          atomic.Bool
+	canSendCAD           atomic.Bool
+	fixedShare           atomic.Bool
+	clipboardMode        atomic.Uint32
 	privacyMode          atomic.Bool
-	peerHandover         atomic.Bool
+	privacyPending       atomic.Pointer[privacyRequest]
+	preferenceWrites     nativePreferenceWrites
 	initialRelayTried    atomic.Bool
 	promotedDirect       atomic.Bool
 
@@ -121,51 +132,59 @@ type Session struct {
 	ctrlDC  *webrtc.DataChannel
 
 	relayMu sync.Mutex
-	relayWS *websocket.Conn
+	relayWS *relayWriter
 
 	quicMu      sync.Mutex
 	quicClient  *qstream.ClientConn
 	quicTimerMu sync.Mutex
 	quicTimer   *time.Timer
 
-	modeMu           sync.RWMutex
-	transportMode    string // "quic" | "p2p" | "ws-relay"
-	remoteIP         string
-	remoteOS         string
-	activeCodec      string
-	hostAudioFailed  bool
-	pipeline         string
-	lastPongAt       time.Time
-	lastRTTMs        int64
-	lastFPS          int
-	lastBitrateKbps  int
-	lastModeLabel    string
-	lastModeID       string
-	fpsHistory       []int
-	rttHistory       []int
-	pingAt           time.Time
-	gapBudget        gapBudget
-	wsRelaySince     time.Time
-	lastDirectProbe  time.Time
-	directProbeFails int
-	probingDirect    atomic.Bool
-	lastInputUnixMs  atomic.Int64
-	connected        atomic.Bool
-	gotFirstFrame    atomic.Bool
-	retryViaRelay    atomic.Bool
-	hidden           atomic.Bool
-	preferH264       atomic.Bool
-	remoteCursor     atomic.Bool
-	viewOnly         atomic.Bool
-	inputGamepads    uint32
-	inputPolicyMu    sync.Mutex
-	heldKeys         map[uint16]bool
-	heldButtons      map[int]bool
-	chroma444        atomic.Bool
-	cmdCtrlSwap      atomic.Bool
-	clipImgAsm       viewerClipImageAssembler
-	fileClipboard    *stream.ClipboardLink
-	fileClipboardMu  sync.Mutex
+	modeMu          sync.RWMutex
+	transportMode   string // "quic" | "p2p" | "ws-relay"
+	remoteIP        string
+	remoteOS        string
+	activeCodec     string
+	hostAudioFailed bool
+	hostTargetKbps  int
+	hostEncoderKbps int
+	hostSendKbps    int
+	pipeline        string
+	lastPongAt      time.Time
+	lastRTTMs       int64
+	lastFPS         int
+	lastBitrateKbps int
+	lastModeLabel   string
+	lastModeID      string
+	fpsHistory      []int
+	rttHistory      []int
+	pingAt          time.Time
+	gapBudget       gapBudget
+	wsRelaySince    time.Time
+	connected       atomic.Bool
+	gotFirstFrame   atomic.Bool
+	retryViaRelay   atomic.Bool
+	hidden          atomic.Bool
+	preferH264      atomic.Bool
+	hdr10Active     atomic.Bool
+	hdr10Notified   atomic.Bool
+	codecRejected   atomic.Bool
+	remoteCursor    atomic.Bool
+	viewOnly        atomic.Bool
+	inputGamepads   uint32
+	gamepadSeq      uint32
+	gamepadPending  atomic.Bool
+	gamepadWake     chan struct{}
+	gamepads        [4]gamepadReport
+	feedback        gamepadFeedback
+	gamepadBlurred  atomic.Bool
+	inputPolicyMu   sync.Mutex
+	heldKeys        keyBindings
+	heldButtons     map[int]bool
+	chroma444       atomic.Bool
+	cmdCtrlSwap     atomic.Bool
+	clipImgAsm      stream.ClipboardImageAssembler
+	fileClipboard   *stream.ClipboardLink
+	fileClipboardMu sync.Mutex
 
 	nextDisplay atomic.Uint32
 	videoSSRC   atomic.Uint32
@@ -176,14 +195,12 @@ type Session struct {
 
 	frameCounter  atomic.Int64
 	byteCounter   atomic.Int64
+	mediaBytes    *atomic.Uint64 // shared by the active and probing transports
 	droppedFrames atomic.Int64
 	inputOpen     atomic.Bool
 	ctrlOpen      atomic.Bool
 	inputSent     atomic.Int64
 	rxCount       atomic.Int64
-	lastPtMu      sync.Mutex
-	lastPtX       float64
-	lastPtY       float64
 
 	audio          audioPlayback
 	prefsMu        sync.Mutex
@@ -194,19 +211,15 @@ type Session struct {
 	abrGoodStreak  int
 	abrLastSwitch  time.Time
 
-	mouseAbsCh  chan [2]float64
-	mouseRelMu  sync.Mutex
-	mouseRelDX  int
-	mouseRelDY  int
-	mouseRelCh  chan struct{}
+	mouse       mouseMotion
+	mouseWake   chan struct{}
 	reconnectCh chan struct{}
 
 	cursorCacheMu sync.Mutex
 	cursorCache   map[string]cachedCursorImg
 	cursorOrder   []string
 
-	probeMu      sync.Mutex
-	probeWaiters map[string]chan int64
+	uploadGate chan struct{}
 
 	closedOnce sync.Once
 }
@@ -218,27 +231,34 @@ func randomSessionID() string {
 }
 
 func NewSession(cfg Config, cb Callbacks) *Session {
+	cfg.AV1 = cfg.AV1 || strings.EqualFold(strings.TrimSpace(cfg.Codec), "av1")
 	cfg.ServerURL = strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
 	s := &Session{
-		cfg:   cfg,
-		audio: audioPlayback{enabled: cfg.AudioEnabled, play: cb.OnPCM},
-		cb:    cb,
+		cfg:        cfg,
+		mediaBytes: new(atomic.Uint64),
+		audio:      audioPlayback{enabled: cfg.AudioEnabled, play: cb.OnPCM},
+		cb:         cb,
 
 		transportMode:   "p2p",
 		lastRTTMs:       -1,
 		lastFPS:         -1,
 		lastBitrateKbps: -1,
+		hostSendKbps:    -1,
 		quality:         cfg.Quality,
 		ceilingQuality:  cfg.Quality,
 		fpsCap:          cfg.FPSCap,
-		mouseAbsCh:      make(chan [2]float64, 1),
-		mouseRelCh:      make(chan struct{}, 1),
+		mouseWake:       make(chan struct{}, 1),
+		gamepadWake:     make(chan struct{}, 1),
+		uploadGate:      make(chan struct{}, 1),
 		reconnectCh:     make(chan struct{}, 1),
 	}
-	s.viewOnly.Store(cfg.ViewOnly)
+	s.remoteOS = strings.ToLower(strings.TrimSpace(cfg.DeviceOS))
+	s.fixedShare.Store(IsMobileShare(s.remoteOS))
+	s.viewOnly.Store(cfg.ViewOnly || s.fixedShare.Load())
+	s.clipboardMode.Store(parseClipboardMode(cfg.ClipboardMode))
 	s.cmdCtrlSwap.Store(cfg.CmdCtrlSwap)
-	s.chroma444.Store(cfg.Chroma444)
-	s.preferH264.Store(strings.EqualFold(strings.TrimSpace(cfg.Codec), "h264"))
+	s.chroma444.Store(cfg.Chroma444 && !s.fixedShare.Load())
+	s.preferH264.Store(!s.fixedShare.Load() && strings.EqualFold(strings.TrimSpace(cfg.Codec), "h264"))
 	s.attempt.Store(newAttempt())
 	if cfg.ParallelDirect {
 		s.handover = &nativeHandover{original: cb}
@@ -248,6 +268,7 @@ func NewSession(cfg Config, cb Callbacks) *Session {
 				s.handover.frameMu.Lock()
 				defer s.handover.frameMu.Unlock()
 				if s.handover.active.Load() == nil {
+					s.notifyHDR10(s.hdr10Active.Load(), cb.OnHDR10)
 					cb.OnVideoFrame(data, codec)
 				}
 			}
@@ -270,9 +291,13 @@ func (s *Session) StartAsync(parentCtx context.Context) {
 }
 
 func (s *Session) run() error {
+	defer s.stopRumble()
 	go s.mouseMoveLoop()
 	go s.statsLoop()
-	go s.gamepadLoop()
+	// The root polls once and routes input to the current transport.
+	if s.candidateFor == "" {
+		go s.gamepadLoop()
+	}
 
 	for {
 		if s.ctx.Err() != nil {
@@ -301,7 +326,11 @@ func (s *Session) run() error {
 				s.cb.OnStatus(fmt.Sprintf(Localized("连接中断（%v），正在重试…", "Disconnected (%v). Retrying…"), err))
 			}
 		}
+		switchingCodec := s.attempt.Load().codecRetry.Load()
 		s.resetAttempt()
+		if switchingCodec {
+			continue
+		}
 		select {
 		case <-s.ctx.Done():
 			return nil
@@ -312,9 +341,16 @@ func (s *Session) run() error {
 
 func (s *Session) resetAttempt() {
 	s.attempt.Store(newAttempt())
+	s.connected.Store(false)
+	s.stopRumble()
+	if upload := s.upload.Load(); upload != nil {
+		upload.finish("", errors.New(Localized("会话已断开", "Session disconnected")))
+	}
 	s.stopFileClipboard()
+	s.privacyPending.Store(nil)
+	s.privacyMode.Store(false)
+	s.canSendCAD.Store(false)
 	s.mainDisplay.Store(false)
-	s.peerHandover.Store(false)
 	s.nextDisplay.Store(0)
 	s.videoSSRC.Store(0)
 	s.audio.reset()
@@ -337,12 +373,7 @@ func (s *Session) resetAttempt() {
 	s.ctrlDC = nil
 	s.pcMu.Unlock()
 
-	s.relayMu.Lock()
-	if s.relayWS != nil {
-		_ = s.relayWS.Close()
-		s.relayWS = nil
-	}
-	s.relayMu.Unlock()
+	s.closeRelay()
 
 	s.quicMu.Lock()
 	if s.quicClient != nil {
@@ -352,11 +383,12 @@ func (s *Session) resetAttempt() {
 	s.quicMu.Unlock()
 
 	s.finishDisplayOperation(s.displayOperation.Load())
-	s.connected.Store(false)
 	s.inputPolicyMu.Lock()
 	clear(s.heldKeys)
 	clear(s.heldButtons)
+	s.mouse.reset()
 	s.inputGamepads = 0
+	s.clearGamepadRetries()
 	s.inputPolicyMu.Unlock()
 	s.gotFirstFrame.Store(false)
 	s.frameCounter.Store(0)
@@ -383,7 +415,9 @@ func (s *Session) resetAttempt() {
 	s.transportMode = "p2p"
 	s.remoteIP = ""
 	s.activeCodec = ""
+	s.codecRejected.Store(false)
 	s.hostAudioFailed, s.pipeline = false, ""
+	s.hostTargetKbps, s.hostEncoderKbps, s.hostSendKbps = 0, 0, -1
 	s.lastPongAt = time.Time{}
 	s.lastFPS, s.lastBitrateKbps = -1, -1
 	s.fpsHistory, s.rttHistory = nil, nil
@@ -392,7 +426,6 @@ func (s *Session) resetAttempt() {
 	s.pingAt = time.Time{}
 	s.gapBudget = gapBudget{}
 	s.wsRelaySince = time.Time{}
-	s.lastDirectProbe = time.Time{}
 	s.modeMu.Unlock()
 
 	s.cursorCacheMu.Lock()
@@ -423,13 +456,12 @@ func (s *Session) runAttempt() error {
 	}
 
 	wsURL := stream.ControllerSignalURL(s.cfg.ServerURL)
-	hdr := http.Header{"Authorization": {"Bearer " + s.cfg.Token}}
-
-	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
-	conn, resp, err := websocket.DefaultDialer.DialContext(ctx, wsURL, hdr)
-	cancel()
-	if err != nil && resp != nil {
-		return fmt.Errorf(Localized("信令握手失败 HTTP %d", "Signaling handshake failed HTTP %d"), resp.StatusCode)
+	conn, err := stream.DialSignaling(s.ctx, wsURL, s.cfg.Token)
+	if errors.Is(err, stream.ErrProtocolMismatch) {
+		if s.cb.OnError != nil {
+			s.cb.OnError(Localized("信令握手异常，请检查服务地址并同步更新各端", "Invalid signaling handshake. Check the server address and update all devices"))
+		}
+		return err
 	}
 	if err != nil {
 		return fmt.Errorf(Localized("信令连接失败: %w", "Signaling connection failed: %w"), err)
@@ -445,18 +477,31 @@ func (s *Session) runAttempt() error {
 	defer stop()
 	s.wsMu.Unlock()
 
-	// A proxy can complete the upgrade without forwarding the server greeting.
-	ready := false
-	timeout := time.AfterFunc(10*time.Second, func() { _ = conn.Close() })
-	defer timeout.Stop()
+	mode := s.preferredTransport()
+	// Mobile screen shares have no display list or secondary capture.
+	// Start direct instead of waiting for an impossible relay promotion.
+	if s.handover != nil && !s.fixedShare.Load() && (mode == "" || mode == "auto") && !s.initialRelayTried.Swap(true) {
+		mode = "ws-relay"
+	}
+	if s.retryViaRelay.Swap(false) && (mode == "" || mode == "auto") {
+		mode = "ws-relay"
+	}
+	switch mode {
+	case "ws-relay":
+		go s.startWSRelay(a)
+	case "turn":
+		a.decided.Store(true)
+		go s.fallbackToWebRTC(a)
+	default:
+		s.sendQUICOffer()
+	}
+
+	read := stream.NewWSReader(conn)
 	for {
-		_, raw, err := stream.ReadWS(conn)
+		_, raw, err := read()
 		if err != nil {
 			if s.ctx.Err() != nil {
 				return nil
-			}
-			if !ready {
-				return fmt.Errorf("%s", Localized("未收到信令服务就绪消息", "No signaling welcome received"))
 			}
 			return err
 		}
@@ -473,36 +518,6 @@ func (s *Session) runAttempt() error {
 			continue
 		}
 		switch msg.Type {
-		case "ws.ready":
-			if ready {
-				continue
-			}
-			if msg.ProtocolVersion != 0 && msg.ProtocolVersion != stream.ProtocolVersion {
-				timeout.Stop()
-				errMsg := fmt.Sprintf("%s (protocol v%d != v%d)", Localized("协议版本不匹配，请更新客户端或服务端", "Protocol version mismatch. Please update client or server"), msg.ProtocolVersion, stream.ProtocolVersion)
-				if s.cb.OnError != nil {
-					s.cb.OnError(errMsg)
-				}
-				return fmt.Errorf("%w: %s", stream.ErrProtocolMismatch, errMsg)
-			}
-			ready = true
-			timeout.Stop()
-			mode := s.preferredTransport()
-			if s.handover != nil && msg.DirectUpgrade && (mode == "" || mode == "auto") && !s.initialRelayTried.Swap(true) {
-				mode = "ws-relay"
-			}
-			if s.retryViaRelay.Swap(false) && (mode == "" || mode == "auto") {
-				mode = "ws-relay"
-			}
-			switch mode {
-			case "ws-relay":
-				go s.startWSRelay(a)
-			case "turn":
-				a.decided.Store(true)
-				go s.fallbackToWebRTC(a)
-			default:
-				s.sendQUICOffer()
-			}
 		case "quic.answer":
 			go s.handleQUICAnswer(a, msg.Payload)
 		case "rtc.answer":
@@ -536,11 +551,34 @@ func (s *Session) runAttempt() error {
 
 var errHostDisconnected = errors.New("remote device ended the session")
 
+// Let teardown continue in the background if a transport stalls.
+func waitForShutdown(timeout time.Duration, fn func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
+}
+
 func (s *Session) Close() {
 	s.closedOnce.Do(func() {
+		s.routed().stopRumble()
+		if s.cancel != nil {
+			// Closing the signaling socket via its context interrupts a
+			// blocked hangup, including one waiting on an earlier writer.
+			fallback := time.AfterFunc(250*time.Millisecond, s.cancel)
+			defer fallback.Stop()
+		}
+		s.privacyPending.Store(nil)
 		s.audio.set(false)
 		s.clearQUICTimer()
 		s.clearP2PTimer()
+		waitForShutdown(100*time.Millisecond, s.closeInput)
+		s.drainRelay()
 		s.sendSignaling(signalingMsg{
 			Type:      "rtc.hangup",
 			To:        s.cfg.DeviceID,
@@ -565,12 +603,7 @@ func (s *Session) Close() {
 		s.ctrlDC = nil
 		s.pcMu.Unlock()
 
-		s.relayMu.Lock()
-		if s.relayWS != nil {
-			_ = s.relayWS.Close()
-			s.relayWS = nil
-		}
-		s.relayMu.Unlock()
+		s.closeRelay()
 
 		s.quicMu.Lock()
 		if s.quicClient != nil {
@@ -578,14 +611,12 @@ func (s *Session) Close() {
 			s.quicClient = nil
 		}
 		s.quicMu.Unlock()
+		s.preferenceWrites.drain()
 	})
 }
 
 func (s *Session) fetchICEServers() []webrtc.ICEServer {
 	servers, _ := iceconfig.Fetch(s.ctx, s.cfg.ServerURL, s.cfg.Token)
-	if len(servers) == 0 {
-		return iceconfig.Fallback()
-	}
 	return servers
 }
 
@@ -609,48 +640,56 @@ func (s *Session) clearQUICTimer() {
 
 func (s *Session) handleControlText(raw []byte) {
 	var pkt struct {
-		TS          int64                     `json:"ts"`
-		AudioFailed bool                      `json:"audio_failed"`
-		Capture     *int                      `json:"capture_fps"`
-		Send        *int                      `json:"send_fps"`
-		OS          string                    `json:"os"`
-		Quality     string                    `json:"quality"`
-		FPS         int                       `json:"fps_cap"`
-		Bitrate     int                       `json:"bitrate_kbps"`
-		Pipeline    string                    `json:"pipeline"`
-		Chroma444   bool                      `json:"chroma_444"`
-		ActiveID    uint32                    `json:"active_id"`
-		Displays    []displayprotocol.Display `json:"displays"`
-		Text        string                    `json:"text"`
-		Type        string                    `json:"type"`
-		Status      string                    `json:"status"`
+		TS                int64                     `json:"ts"`
+		AudioFailed       bool                      `json:"audio_failed"`
+		VideoSendKbps     *int                      `json:"video_send_kbps"`
+		TargetKbps        int                       `json:"target_kbps"`
+		EncoderKbps       int                       `json:"encoder_kbps"`
+		Capture           *int                      `json:"capture_fps"`
+		Send              *int                      `json:"send_fps"`
+		OS                string                    `json:"os"`
+		Quality           string                    `json:"quality"`
+		FPS               int                       `json:"fps_cap"`
+		Bitrate           int                       `json:"bitrate_kbps"`
+		Pipeline          string                    `json:"pipeline"`
+		Chroma444         bool                      `json:"chroma_444"`
+		CursorUnavailable bool                      `json:"remote_cursor_unavailable"`
+		Requested444      bool                      `json:"requested_chroma_444"`
+		CanSendCAD        bool                      `json:"can_send_cad"`
+		ActiveID          uint32                    `json:"active_id"`
+		Displays          []displayprotocol.Display `json:"displays"`
+		Text              string                    `json:"text"`
+		Type              string                    `json:"type"`
+		Status            string                    `json:"status"`
 		messages.Fields
-		Error    string `json:"error"`
-		OK       bool   `json:"ok"`
-		Path     string `json:"path"`
-		Shape    string `json:"shape"`
-		PNG      string `json:"png"`
-		Cached   bool   `json:"cached"`
-		HotX     int    `json:"hot_x"`
-		HotY     int    `json:"hot_y"`
-		Locked   *bool  `json:"locked"`
-		X        int    `json:"x"`
-		Y        int    `json:"y"`
-		Degrees  int    `json:"degrees"`
-		Width    int    `json:"width"`
-		Height   int    `json:"height"`
-		Restored bool   `json:"restored"`
-		ID       string `json:"id"`
-		Hash     string `json:"hash"`
-		Size     int    `json:"size"`
-		Chunks   int    `json:"chunks"`
-		Index    int    `json:"index"`
-		Data     string `json:"data"`
-		Offset   int64  `json:"offset"`
-		I        int    `json:"i"`
-		Large    uint8  `json:"large"`
-		Small    uint8  `json:"small"`
-		Message  string `json:"message"`
+		Error    string          `json:"error"`
+		OK       bool            `json:"ok"`
+		Enabled  *bool           `json:"enabled"`
+		Complete *bool           `json:"complete"`
+		Path     string          `json:"path"`
+		Shape    string          `json:"shape"`
+		PNG      string          `json:"png"`
+		Cached   bool            `json:"cached"`
+		HotX     int             `json:"hot_x"`
+		HotY     int             `json:"hot_y"`
+		Locked   *bool           `json:"locked"`
+		X        json.RawMessage `json:"x"`
+		Y        json.RawMessage `json:"y"`
+		Degrees  int             `json:"degrees"`
+		Width    int             `json:"width"`
+		Height   int             `json:"height"`
+		Restored bool            `json:"restored"`
+		ID       string          `json:"id"`
+		Hash     string          `json:"hash"`
+		Size     int             `json:"size"`
+		Chunks   int             `json:"chunks"`
+		Index    int             `json:"index"`
+		Data     string          `json:"data"`
+		Offset   int64           `json:"offset"`
+		I        *int            `json:"i"`
+		Large    uint8           `json:"large"`
+		Small    uint8           `json:"small"`
+		Message  string          `json:"message"`
 	}
 	if json.Unmarshal(raw, &pkt) != nil {
 		return
@@ -663,6 +702,12 @@ func (s *Session) handleControlText(raw []byte) {
 	}
 	if pkt.MessageCode != "" {
 		pkt.Message = messages.Text(pkt.MessageCode, pkt.MessageArgs, pkt.MessageCode, english.Load())
+	}
+	if pkt.Type == "privacy.state" {
+		if pkt.Enabled != nil && pkt.Complete != nil {
+			s.receivePrivacyState(pkt.ID, *pkt.Enabled, *pkt.Complete)
+		}
+		return
 	}
 	if pkt.Type == "system.power.ack" {
 		if pkt.Error != "" {
@@ -677,12 +722,12 @@ func (s *Session) handleControlText(raw []byte) {
 		return
 	}
 	if pkt.Type == "gp.rumble" {
-		if !s.ViewOnly() && s.cb.OnGamepadRumble != nil {
-			s.cb.OnGamepadRumble(pkt.I, pkt.Large, pkt.Small)
+		if pkt.I != nil {
+			s.receiveRumble(*pkt.I, pkt.Large, pkt.Small)
 		}
 		return
 	}
-	if pkt.Type == "gp.notice" && pkt.Message != "" {
+	if (pkt.Type == "gp.notice" || pkt.Type == "shortcut.notice") && pkt.Message != "" {
 		s.notifyTransientStatus(pkt.Message, 5*time.Second)
 		return
 	}
@@ -705,7 +750,17 @@ func (s *Session) handleControlText(raw []byte) {
 	}
 	if pkt.Type == "cursor.state" && pkt.Locked != nil {
 		if s.cb.OnCursorState != nil {
-			s.cb.OnCursorState(*pkt.Locked, pkt.X, pkt.Y)
+			x, y := -1, -1
+			// A missing or malformed coordinate must never prevent unlocking
+			// or silently turn into a jump to the desktop's top-left corner.
+			if !*pkt.Locked && len(pkt.X) <= 5 && len(pkt.Y) <= 5 {
+				u, xErr := strconv.ParseUint(string(pkt.X), 10, 16)
+				v, yErr := strconv.ParseUint(string(pkt.Y), 10, 16)
+				if xErr == nil && yErr == nil {
+					x, y = int(u), int(v)
+				}
+			}
+			s.cb.OnCursorState(*pkt.Locked, x, y)
 		}
 		return
 	}
@@ -725,17 +780,40 @@ func (s *Session) handleControlText(raw []byte) {
 	if pkt.Type == "stream.metrics" {
 		s.modeMu.Lock()
 		s.hostAudioFailed = pkt.AudioFailed
+		s.hostSendKbps = -1
+		if pkt.VideoSendKbps != nil {
+			s.hostSendKbps = *pkt.VideoSendKbps
+		}
 		s.modeMu.Unlock()
 		return
 	}
 	if pkt.Type == "stream.state" {
+		s.canSendCAD.Store(pkt.CanSendCAD && strings.EqualFold(pkt.OS, "windows"))
 		if pkt.OS != "" {
+			deviceOS := strings.ToLower(strings.TrimSpace(pkt.OS))
 			s.modeMu.Lock()
-			s.remoteOS = strings.ToLower(strings.TrimSpace(pkt.OS))
+			s.remoteOS = deviceOS
 			s.modeMu.Unlock()
+			if IsMobileShare(deviceOS) && !s.fixedShare.Swap(true) {
+				s.chroma444.Store(false)
+				s.SetViewOnly(true)
+			}
 		}
-		if pkt.Pipeline != "" && !pkt.Chroma444 && s.chroma444.CompareAndSwap(true, false) {
-			s.notifyTransientStatus(Localized("远端显卡不支持 4:4:4 硬编，已自动回退 4:2:0", "Remote GPU lacks 4:4:4 encoding. Switched to 4:2:0"), 3*time.Second)
+		if pkt.CursorUnavailable && pkt.Pipeline != "" && pkt.Error == "" && !s.fixedShare.Load() && s.remoteCursor.CompareAndSwap(true, false) {
+			if s.cb.OnRemoteCursorUnavailable != nil {
+				s.cb.OnRemoteCursorUnavailable()
+			}
+			s.notifyTransientStatus(Localized("编码器不支持远程光标，已恢复本地指针", "Remote cursor unavailable. Using the local pointer."), 3*time.Second)
+		}
+		// A relay can deliver its initial 4:2:0 pipeline before receiving
+		// our preferences. Only the matching request can confirm a fallback.
+		if pkt.Pipeline != "" && pkt.Error == "" && !s.fixedShare.Load() && pkt.Requested444 == s.chroma444.Load() {
+			if pkt.Requested444 && !pkt.Chroma444 && s.chroma444.CompareAndSwap(true, false) {
+				s.notifyTransientStatus(Localized("当前串流不支持 4:4:4，已回退到 4:2:0", "4:4:4 unavailable on this stream. Switched to 4:2:0"), 3*time.Second)
+			}
+			if s.cb.OnChroma444 != nil {
+				s.cb.OnChroma444(pkt.Requested444, pkt.Chroma444)
+			}
 		}
 		w := &s.attempt.Load().watch
 		w.mu.Lock()
@@ -748,13 +826,17 @@ func (s *Session) handleControlText(raw []byte) {
 		if pkt.Error != "" && s.cb.OnStatus != nil {
 			s.cb.OnStatus(Localized("被控端采集异常: ", "Host capture error: ") + pkt.Error)
 		}
-	}
-	if pkt.Type == "stream.state" && s.cb.OnStreamState != nil {
 		s.modeMu.Lock()
 		s.pipeline = pkt.Pipeline
-		s.hostAudioFailed = false
+		s.hostTargetKbps, s.hostEncoderKbps = pkt.TargetKbps, pkt.EncoderKbps
+		if pkt.FPS == 0 {
+			s.hostAudioFailed = false
+			s.hostSendKbps = -1
+		}
 		s.modeMu.Unlock()
-		s.cb.OnStreamState(pkt.Quality, pkt.FPS, pkt.Bitrate, pkt.Pipeline)
+		if s.cb.OnStreamState != nil {
+			s.cb.OnStreamState(pkt.Quality, pkt.FPS, pkt.Bitrate, pkt.Pipeline)
+		}
 		return
 	}
 	if pkt.Type == "displays.list" {
@@ -792,25 +874,21 @@ func (s *Session) handleControlText(raw []byte) {
 		}
 		return
 	}
-	if pkt.Type == "transport.capabilities" {
-		s.peerHandover.Store(true)
-		return
-	}
 	if pkt.Type == "clipboard.text" {
-		if !s.ViewOnly() && s.cfg.ClipboardEnabled && s.cb.OnClipboard != nil && pkt.Text != "" && !strings.ContainsRune(pkt.Text, 0) {
+		if s.effectiveClipboard() != clipOff && s.cb.OnClipboard != nil && pkt.Text != "" && !strings.ContainsRune(pkt.Text, 0) {
 			s.cb.OnClipboard(pkt.Text)
 		}
 		return
 	}
 	if pkt.Type == "clipboard.image.start" {
-		if !s.ViewOnly() && s.cfg.ClipboardEnabled {
-			s.clipImgAsm.start(pkt.ID, pkt.Hash, pkt.Size, pkt.Chunks)
+		if s.clipboardImages() {
+			s.clipImgAsm.Start(pkt.ID, pkt.Hash, pkt.Size, pkt.Chunks)
 		}
 		return
 	}
 	if pkt.Type == "clipboard.image.chunk" {
-		if !s.ViewOnly() && s.cfg.ClipboardEnabled {
-			if pngBytes, done := s.clipImgAsm.addChunk(pkt.ID, pkt.Index, pkt.Data); done && s.cb.OnClipboardImage != nil {
+		if s.clipboardImages() {
+			if pngBytes, _, done := s.clipImgAsm.Add(pkt.ID, pkt.Index, pkt.Data); done && s.cb.OnClipboardImage != nil {
 				s.cb.OnClipboardImage(pngBytes)
 			}
 		}
@@ -834,36 +912,52 @@ func (s *Session) handleControlText(raw []byte) {
 		}
 		return
 	}
-	if pkt.Type == "file.probe.res" && pkt.ID != "" {
-		s.probeMu.Lock()
-		ch := s.probeWaiters[pkt.ID]
-		s.probeMu.Unlock()
-		if ch != nil {
+	if pkt.Type == "file.probe.res" || pkt.Type == "file.ack" {
+		upload := s.upload.Load()
+		if upload == nil || upload.id != pkt.ID {
+			return
+		}
+		if pkt.Type == "file.probe.res" {
 			select {
-			case ch <- pkt.Offset:
+			case upload.offset <- pkt.Offset:
 			default:
 			}
-		}
-		return
-	}
-	if pkt.Type == "file.ack" {
-		if pkt.OK {
-			msg := Localized("文件已发送至远端 Downloads/XDesk", "File sent to Downloads/XDesk on remote device")
-			if pkt.Path != "" {
-				msg = Localized("已发送至远端: ", "Sent to remote device: ") + pkt.Path
+		} else if pkt.OK {
+			upload.finish(pkt.Path, nil)
+		} else {
+			msg := Localized("文件传输失败", "Transfer failed")
+			if pkt.Error != "" {
+				msg += ": " + pkt.Error
 			}
-			s.notifyTransientStatus(msg, 3*time.Second)
-		} else if pkt.Error != "" {
-			s.notifyTransientStatus(Localized("文件传输失败: ", "Transfer failed: ")+pkt.Error, 3*time.Second)
+			upload.finish("", errors.New(msg))
 		}
 		return
 	}
 	if pkt.Type == "host.status" && pkt.Status == "error" && pkt.Error != "" {
+		if (pkt.Error == "av1_unavailable" || pkt.Error == "hevc_unavailable") && !s.fixedScreenShare() && !s.preferH264.Load() {
+			if s.routed() == s {
+				s.PreferH264()
+			}
+			return
+		}
 		if s.cb.OnStatus != nil {
 			s.cb.OnStatus(Localized("被控端采集异常: ", "Host capture error: ") + pkt.Error)
 		}
 	}
 }
+
+// IsMobileShare recognizes mobile OS names with optional versions, such as
+// Android 14. These hosts share a single view-only encoder among all viewers.
+func IsMobileShare(os string) bool {
+	name, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(os)), " ")
+	switch name {
+	case "android", "ios", "iphone", "ipad", "ipados":
+		return true
+	}
+	return false
+}
+
+func (s *Session) fixedScreenShare() bool { return s.routed().fixedShare.Load() }
 
 func (s *Session) RemoteOS() string {
 	if active := s.routed(); active != s {

@@ -1,14 +1,35 @@
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Transfers } from "../src/lib/transfers.ts";
-import { menuPlacement } from "../src/lib/menuPlacement.ts";
+import { encodeFileChunk, decodeFileChunk, FILE_UPLOAD, FILE_DOWNLOAD } from "../src/lib/fileProtocol.ts";
+
+const digest = text => createHash("sha256").update(text).digest("hex");
+const download = (id, index, text) =>
+  decodeFileChunk(encodeFileChunk(FILE_DOWNLOAD, id, index, new TextEncoder().encode(text)));
+
+test("binary file chunks match the Go frame vector at nonzero offsets", () => {
+  for (const kind of [FILE_UPLOAD, FILE_DOWNLOAD]) {
+    const bytes = new Uint8Array([0, 0x80, 0xff]);
+    const frame = encodeFileChunk(kind, "A中", 0x1234, bytes);
+    assert.deepEqual([...frame], [kind, 4, 65, 0xe4, 0xb8, 0xad, 0, 0, 0x12, 0x34, 0, 0x80, 0xff]);
+    const relay = new Uint8Array([3, ...frame]);
+    assert.deepEqual(decodeFileChunk(relay.subarray(1)), {
+      type: kind === FILE_UPLOAD ? "file.chunk" : "fs.file.chunk", id: "A中", index: 0x1234, bytes,
+    });
+    assert.equal(decodeFileChunk(frame.subarray(0,10)), undefined);
+    frame[1] = 0;
+    assert.equal(decodeFileChunk(frame), undefined);
+  }
+  assert.throws(() => encodeFileChunk(FILE_UPLOAD, "X".repeat(256), 0, new Uint8Array([1])));
+});
 
 function setup(t) {
   const queue = new Transfers(),
     packets = [];
   queue.send = (text) => {
-    packets.push(JSON.parse(text));
+    packets.push(typeof text === "string" ? JSON.parse(text) : decodeFileChunk(text));
     return true;
   };
   t.after(() => queue.reset());
@@ -55,19 +76,11 @@ test("download accounts for distinct chunks and validates sizes", (t) => {
   const { queue: q } = setup(t);
   q.add([{ path: "/b", name: "b" }]);
   const [{ id }] = q.tasks;
-  q.receive({ id, type: "fs.file.start", chunks: 2, size: 32769 });
-  for (let i = 0; i < 2; i++) q.receive({ id, type: "fs.file.chunk", index: 1, data: btoa("b") });
+  q.receive({ id, type: "fs.file.start", chunks: 2, size: 32769, sha256: digest("x".repeat(32768) + "b") });
+  for (let i = 0; i < 2; i++) q.receive(download(id, 1, "b"));
   assert.equal(q.tasks[0].bytes, 1);
-  q.receive({ id, type: "fs.file.chunk", index: 0, data: btoa("short") });
+  q.receive(download(id, 0, "short"));
   assert.equal(q.tasks[0].state, "failed");
-});
-test("menu flips above a lower-right anchor and clamps within narrow screens", () => {
-  const r = menuPlacement({ left: 305, right: 332, top: 310, bottom: 340 }, 180, 198, 350, 360);
-  assert.equal(r.left, 152);
-  assert.equal(r.top, 106);
-  const tall = menuPlacement({ left: 0, right: 20, top: 60, bottom: 80 }, 200, 600, 320, 400);
-  assert.equal(tall.left, 8);
-  assert.equal(tall.top + tall.maxHeight, 392);
 });
 
 test("live download rate respects manual and congestion ceilings", (t) => {
@@ -99,8 +112,8 @@ test("local writes hold the queue until confirmed, ignore late packets and surfa
     { path: "/b", name: "b", save: async () => { throw Error("disk full"); } },
   ]);
   const [a, b] = q.tasks;
-  q.receive({ type: "fs.file.start", id: a.id, size: 6, chunks: 1, name: "../other" });
-  const chunk = { type: "fs.file.chunk", id: a.id, index: 0, data: btoa("sample") };
+  q.receive({ type: "fs.file.start", id: a.id, size: 6, chunks: 1, name: "../other", sha256: digest("sample") });
+  const chunk = download(a.id, 0, "sample");
   q.receive(chunk);
   q.receive(chunk);
   await sleep(5);
@@ -111,7 +124,7 @@ test("local writes hold the queue until confirmed, ignore late packets and surfa
   finish();
   await sleep(5);
   assert.equal(a.state, "completed");
-  q.receive({ type: "fs.file.start", id: b.id, size: 0, chunks: 0 });
+  q.receive({ type: "fs.file.start", id: b.id, size: 0, chunks: 0, sha256: digest("") });
   await sleep(5);
   assert.equal(b.state, "failed");
 });
@@ -124,7 +137,7 @@ test("cancellation interrupts local saving without completing the next task", as
     return new Promise(resolve => s.addEventListener("abort", resolve));
   } }, { path: "/b", name: "b" }]);
   const [a,b] = q.tasks;
-  q.receive({ type: "fs.file.start", id: a.id, size: 0, chunks: 0 });
+  q.receive({ type: "fs.file.start", id: a.id, size: 0, chunks: 0, sha256: digest("") });
   q.cancel(a);
   await sleep(5);
   assert.ok(signal.aborted);
@@ -145,7 +158,7 @@ test("probe resumes verified uploads at the host chunk boundary", async t => {
   assert.equal(start.offset, 32768);
   assert.equal(start.chunks, 1);
   assert.equal(start.sha256, probe.sha256);
-  assert.equal(atob(chunk.data), "tail");
+  assert.equal(new TextDecoder().decode(chunk.bytes), "tail");
   assert.equal(queue.tasks[0].bytes, 32772);
 });
 
@@ -154,12 +167,11 @@ test("invalid download checksum prevents saving", t => {
   queue.add([{name:"a", path:"/a", save:async () => assert.fail()}]);
   const [{id}] = queue.tasks;
   queue.receive({type:"fs.file.start", id, size:1, chunks:1, sha256:"0".repeat(64)});
-  queue.receive({type:"fs.file.chunk", id, index:0, data:btoa("a")});
+  queue.receive(download(id, 0, "a"));
   assert.equal(queue.tasks[0].state, "failed");
 });
 
 test("retry resumes a partial download and verifies the assembled data", async t => {
-  const {createHash} = await import("node:crypto");
   const {queue, packets} = setup(t);
   const prefix = "x".repeat(32768);
   const sha256 = createHash("sha256").update(prefix + "y").digest("hex");
@@ -167,13 +179,13 @@ test("retry resumes a partial download and verifies the assembled data", async t
   queue.add([{path: "/f", name: "f", save: async blob => { result = await new Blob(blob).text(); }}]);
   const [first] = queue.tasks;
   queue.receive({type:"fs.file.start", id:first.id, chunks:2, size:32769, sha256});
-  queue.receive({type:"fs.file.chunk", id:first.id, index:0, data:btoa(prefix)});
+  queue.receive(download(first.id, 0, prefix));
   queue.reset();
   queue.retry(first);
   assert.equal(packets.at(-1).offset, 32768);
   const [{id}] = queue.tasks;
   queue.receive({type:"fs.file.start", id, chunks:1, size:32769, offset:32768, sha256});
-  queue.receive({type:"fs.file.chunk", id, index:0, data:btoa("y")});
+  queue.receive(download(id, 0, "y"));
   await sleep(15);
   assert.equal(result, prefix+"y");
 });
@@ -186,7 +198,7 @@ test("uploads a 6 MiB file in 32 KiB chunks", { timeout: 5000 }, async t => {
     const send = queue.send;
     queue.send = text => {
       const sent = send(text);
-      if (JSON.parse(text).type === "file.probe") resolve();
+      if (typeof text === "string" && JSON.parse(text).type === "file.probe") resolve();
       return sent;
     };
   });
@@ -202,7 +214,7 @@ test("uploads a 6 MiB file in 32 KiB chunks", { timeout: 5000 }, async t => {
   await completed;
   const chunks = packets.filter(packet => packet.type === "file.chunk");
   assert.equal(chunks.length, 192);
-  assert.ok(chunks.every(packet => atob(packet.data).length === 32768));
+  assert.ok(chunks.every((packet, index) => packet.bytes.length === 32768 && packet.index === index));
   queue.receive({ type: "file.ack", id: task.id, ok: true });
   assert.equal(task.state, "completed");
 });
@@ -217,4 +229,18 @@ test("reports file reads separately from rejected sends and releases the queue",
   ]);
   await sleep(15);
   assert.deepEqual(queue.tasks.map(task => task.error), [tr("uploadReadFailed"), tr("uploadSendFailed")]);
+});
+
+
+test("download rejects a missing digest and ignores a base64 chunk", t => {
+  const { queue } = setup(t);
+  queue.add([{ path: "/f", name:"f" }]);
+  const [first] = queue.tasks;
+  queue.receive({ type: "fs.file.start", id:first.id, chunks: 1, size: 1 });
+  assert.equal(first.state, "failed");
+  queue.retry(first);
+  const [second] = queue.tasks;
+  queue.receive({ type: "fs.file.start", id:second.id, chunks: 1, size: 1, sha256:digest("a") });
+  queue.receive({ type: "fs.file.chunk", id:second.id, index: 0, data: "YQ==" });
+  assert.equal(second.bytes, 0);
 });

@@ -283,27 +283,11 @@ void styleToggleButton(NSButton *btn, BOOL active, BOOL dark) {
         styleActionButton(btn, NO, dark);
         return;
     }
-    btn.wantsLayer = YES;
-    btn.bordered = NO;
+    styleSegmentButton(btn, YES, dark);
     btn.layer.cornerRadius = 5.5;
     btn.layer.borderWidth = 1.0;
-    CGColorRef bg = dark
-        ? CGColorCreateGenericRGB(0.063, 0.725, 0.506, 0.16) // emerald #10B981 / 16%
-        : CGColorCreateGenericRGB(0.925, 0.992, 0.961, 1.0); // #ECFDF5
-    CGColorRef bd = dark
-        ? CGColorCreateGenericRGB(0.063, 0.725, 0.506, 0.35)
-        : CGColorCreateGenericRGB(0.655, 0.953, 0.816, 1.0); // #A7F3D0
-    xdeskSetChromeBackground(btn, bg);
-    btn.layer.borderColor = bd;
-    CGColorRelease(bg);
-    CGColorRelease(bd);
-    NSColor *fg = dark
-        ? [NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:1.0]  // #10B981
-        : [NSColor colorWithSRGBRed:0.016 green:0.471 blue:0.341 alpha:1.0]; // #047857
-    btn.attributedTitle = [[NSAttributedString alloc] initWithString:btn.title attributes:@{
-        NSForegroundColorAttributeName: fg,
-        NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold],
-    }];
+    btn.layer.borderColor = btn.layer.backgroundColor;
+
 }
 
 NSTextField *makeHudTextField(NSString *text, CGFloat size, NSColor *color) {

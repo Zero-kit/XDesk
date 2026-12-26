@@ -49,7 +49,7 @@
         if (spec.checked) {
             NSTextField *chk = [NSTextField labelWithString:@"✓"];
             chk.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
-            chk.textColor = [NSColor colorWithSRGBRed:0.063 green:0.725 blue:0.506 alpha:1.0]; // #10B981
+            chk.textColor = [NSColor colorWithWhite:dark ? 0.98 : 0.10 alpha:1.0];
             chk.alignment = NSTextAlignmentCenter;
             chk.frame = NSMakeRect(4, 5, 16, 16);
             [self addSubview:chk];
@@ -207,7 +207,7 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
         return;
     }
 
-    BOOL dark = isDarkAppearance();
+    BOOL dark = (parentWindow.styleMask & NSWindowStyleMaskFullScreen) || isDarkAppearance();
     CGFloat pad = 5.0;
     CGFloat rowH = 24.0;
     CGFloat hdrH = 19.0;
@@ -223,17 +223,21 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
     NSRect anchorInWin = [anchorView convertRect:anchorView.bounds toView:nil];
     NSRect anchorOnScreen = [parentWindow convertRectToScreen:anchorInWin];
     CGFloat px = anchorOnScreen.origin.x;
-    CGFloat py = anchorOnScreen.origin.y - totalH - 4.0;
+    CGFloat menuH = totalH;
+    CGFloat py = anchorOnScreen.origin.y - menuH - 4.0;
 
     NSScreen *scr = parentWindow.screen ?: NSScreen.mainScreen;
     if (scr) {
         NSRect vf = scr.visibleFrame;
         if (px + menuW > NSMaxX(vf) - 8.0) px = NSMaxX(vf) - menuW - 8.0;
         if (px < NSMinX(vf) + 8.0) px = NSMinX(vf) + 8.0;
-        if (py < NSMinY(vf) + 8.0) py = NSMaxY(anchorOnScreen) + 4.0;
+        menuH = MIN(totalH, MAX(rowH, NSHeight(vf) - 16.0));
+        CGFloat above = NSMaxY(anchorOnScreen) + 4.0;
+        if (py < NSMinY(vf) + 8.0 && above + menuH <= NSMaxY(vf) - 8.0) py = above;
+        py = MAX(NSMinY(vf) + 8.0, MIN(py, NSMaxY(vf) - menuH - 8.0));
     }
 
-    NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(px, py, menuW, totalH)
+    NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(px, py, menuW, menuH)
                                                 styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
                                                   backing:NSBackingStoreBuffered
                                                     defer:NO];
@@ -277,7 +281,7 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
             NSTextField *hdr = [NSTextField labelWithString:sp.title ?: @""];
             hdr.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightSemibold];
             hdr.textColor = dark
-                ? [NSColor colorWithSRGBRed:0.443 green:0.443 blue:0.478 alpha:1.0]
+                ? [NSColor colorWithSRGBRed:0.631 green:0.631 blue:0.667 alpha:1.0]
                 : [NSColor colorWithSRGBRed:0.443 green:0.443 blue:0.478 alpha:1.0];
             hdr.frame = NSMakeRect(pad + 8.0, curY + 3.0, menuW - pad * 2.0 - 16.0, 14.0);
             [box addSubview:hdr];
@@ -294,18 +298,52 @@ void xdeskShowShadcnMenu(NSWindow *parentWindow, NSView *anchorView, NSArray<XDe
     }
 
     panel.animationBehavior = NSWindowAnimationBehaviorNone;
-    panel.contentView = box;
-    xdeskAnimatePanelEntry(box);
+    if (menuH < totalH) {
+        NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, menuW, menuH)];
+        scroll.hasVerticalScroller = YES;
+        scroll.scrollerStyle = NSScrollerStyleOverlay;
+        scroll.drawsBackground = NO;
+        scroll.documentView = box;
+        scroll.wantsLayer = YES;
+        scroll.layer.cornerRadius = 7;
+        scroll.layer.masksToBounds = YES;
+        panel.contentView = scroll;
+        [box scrollPoint:NSMakePoint(0, totalH - menuH)];
+    } else {
+        panel.contentView = box;
+    }
+    xdeskAnimatePanelEntry(panel.contentView);
     gShadcnMenuPanel = panel;
     [panel orderFront:nil];
     if (xdeskShadcnMenuContainsPointer()) [[NSCursor arrowCursor] set];
 
+    __block XDeskShadcnMenuRow *selectedRow = nil;
     gShadcnMenuLocalMon = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskKeyDown)
                                                                 handler:^NSEvent *(NSEvent *ev) {
         if (!gShadcnMenuPanel) return ev;
         if (ev.type == NSEventTypeKeyDown) {
             if (ev.keyCode == 53) { // Escape
                 xdeskDismissShadcnMenu();
+                return nil;
+            }
+            BOOL up = ev.keyCode == 126, down = ev.keyCode == 125;
+            if (up || down) {
+                NSArray *rows = [box.subviews filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSView *view, NSDictionary *bindings) {
+                    return [view isKindOfClass:XDeskShadcnMenuRow.class];
+                }]];
+                if (rows.count == 0) return nil;
+                NSInteger i = selectedRow ? [rows indexOfObjectIdenticalTo:selectedRow] : (up ? 0 : -1);
+                selectedRow.hovered = NO;
+                [selectedRow applyHoverColor];
+                NSInteger n = (NSInteger)rows.count;
+                selectedRow = rows[(i + n + (up ? -1 : 1)) % n];
+                selectedRow.hovered = YES;
+                [selectedRow applyHoverColor];
+                [selectedRow scrollRectToVisible:selectedRow.bounds];
+                return nil;
+            }
+            if (ev.keyCode == 36 || ev.keyCode == 49 || ev.keyCode == 76) {
+                if (selectedRow && !ev.isARepeat) selectedRow.onSelect(selectedRow.spec);
                 return nil;
             }
             return ev;
@@ -358,7 +396,7 @@ void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *m
     if (!parentWindow) return;
     if (gConfirmTarget) [gConfirmTarget closeDialog];
 
-    BOOL dark = isDarkAppearance();
+    BOOL dark = (parentWindow.styleMask & NSWindowStyleMaskFullScreen) || isDarkAppearance();
     CGFloat w = XDUseEnglish() ? 400.0 : 360.0, h = 148.0;
     NSRect pf = parentWindow.frame;
     NSRect frame = NSMakeRect(NSMidX(pf) - w * 0.5, NSMidY(pf) - h * 0.5, w, h);

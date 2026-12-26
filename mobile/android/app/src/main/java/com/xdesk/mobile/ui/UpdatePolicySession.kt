@@ -1,10 +1,10 @@
 package com.xdesk.mobile.ui
 
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
-import android.net.Uri
-import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -70,7 +70,7 @@ internal class UpdatePolicySession(
         if (policies.localDeviceId.isEmpty() && policies.devices.any { it.id == deviceId }) {
             val credentialKey = "device_credential:$key"
             val credential = prefs.getString(credentialKey, null) ?: UUID.randomUUID().toString().also {
-                prefs.edit().putString(credentialKey, it).apply()
+                prefs.edit { putString(credentialKey, it) }
             }
             policies = api.bindUpdateDevice(session, deviceId, credential)
                 .onFailure { Log.w(UPDATE_POLICY_LOG, "Bind device failed (${it.javaClass.simpleName})") }
@@ -139,8 +139,8 @@ internal class UpdatePolicySession(
             check(task.deviceId == deviceId && task.revision == policy.revision && task.channel == channel)
             if (RemoteApkInstall.resumeConfirmation(context, task.id)) return@runCatching
             if (RemoteApkInstall.submitted(context, task.id)) return@runCatching
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-                context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+            if (!context.packageManager.canRequestPackageInstalls()) {
+                context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${context.packageName}".toUri())
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 return@runCatching
             }
@@ -149,12 +149,13 @@ internal class UpdatePolicySession(
                 api.reportRemoteUpdateTask(session, task, "satisfied").getOrThrow()
                 return@runCatching
             }
-            check(versionOrder <= 0 && BuildConfig.VERSION_CODE < task.buildCode)
             val update = updater.checkForUpdates(channel).getOrThrow()
-            check(update.hasUpdate && update.latestVersion == task.version && update.downloadUrl == task.url &&
-                update.apkDigest == "sha256:${task.digest}")
-            if (task.status == "pending") api.reportRemoteUpdateTask(session, task, "downloading").getOrThrow()
             try {
+                check(versionOrder <= 0 && BuildConfig.VERSION_CODE < task.buildCode)
+                check(update.hasUpdate && update.latestVersion == task.version &&
+                    update.latestBuildCode == task.buildCode && update.downloadUrl == task.url &&
+                    update.apkDigest == "sha256:${task.digest}")
+                if (task.status == "pending") api.reportRemoteUpdateTask(session, task, "downloading").getOrThrow()
                 val file = updater.prepareApk(context, update, channel) { _, _, _ -> }.getOrThrow()
                 if (task.status == "pending" || task.status == "downloading") {
                     api.reportRemoteUpdateTask(session, task, "verifying").getOrThrow()
@@ -186,8 +187,12 @@ internal class UpdatePolicySession(
     }
 
     private fun rememberChannel(key: String, next: UpdateChannel, policy: DeviceUpdatePolicy) {
-        prefs.edit().putString("epoch:$key", policy.epoch).putLong("revision:$key", policy.revision).putString("channel:$key", next.wireName())
-            .putBoolean("preview", next == UpdateChannel.Preview).apply()
+        prefs.edit {
+            putString("epoch:$key", policy.epoch)
+            putLong("revision:$key", policy.revision)
+            putString("channel:$key", next.wireName())
+            putBoolean("preview", next == UpdateChannel.Preview)
+        }
         if (channel != next) automaticCheck = null
         channel = next
     }

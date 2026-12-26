@@ -16,8 +16,14 @@ services:
     environment:
       - XDESK_ADDR=:8080
       - XDESK_DB_PATH=/app/data/xdesk.db
+      # 默认同端口提供 HTTP、HTTPS、WS 和 WSS。首次启动会在数据卷中离线生成自签名证书。
+      # 如需使用自己的证书，打开下面两项和下方只读挂载。
+      # - XDESK_TLS_CERT=/app/tls/fullchain.pem
+      # - XDESK_TLS_KEY=/app/tls/privkey.pem
+      # 自签名和外部证书均可关闭明文入口。
+      # - XDESK_HTTPS_ONLY=true
       - XDESK_JWT_SECRET=${XDESK_JWT_SECRET:-}
-      # 推荐统一配置公网域名（支持 DDNS）或公网 IP，内置 TURN 会自动解析 Relay IP：
+      # 指定外部域名或 IP，可将它加入自动证书，并让内置 TURN 解析 Relay IP。
       # - XDESK_PUBLIC_HOST=desk.example.com
       # 仅在套用 Nginx HTTPS 443 反代、或容器外 UDP 映射端口与 HTTP 端口不同步时设置：
       # - XDESK_TURN_PUBLIC_PORT=18080
@@ -25,3 +31,4 @@ services:
       # - XDESK_TURN_MAX_PORT=49252
     volumes:
       - ./data:/app/data
+      # - ./tls:/app/tls:ro

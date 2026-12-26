@@ -2,12 +2,12 @@ package main
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"xdesk/server/internal/signaling"
+	"xdesk/server/internal/stream"
 )
 
 func TestMobileControllerPresenceIsSeparateFromScreenSharing(t *testing.T) {
@@ -45,30 +45,25 @@ func TestMobileControllerPresenceIsSeparateFromScreenSharing(t *testing.T) {
 		}
 	}
 
-	wsBase := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws?"
-	connect := func(query string) *websocket.Conn {
+	connect := func(endpoint string) *websocket.Conn {
 		t.Helper()
 		ticket := call("POST", "/api/auth/ws-ticket", token, nil, http.StatusOK)["ticket"].(string)
-		conn, _, err := websocket.DefaultDialer.Dial(wsBase+query+"&ticket="+ticket, nil)
+		conn, _, err := websocket.DefaultDialer.Dial(endpoint+"&ticket="+ticket, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = conn.Close() })
 		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-		for {
-			var message signaling.Message
-			if err := conn.ReadJSON(&message); err != nil {
-				t.Fatal(err)
-			}
-			if message.Type == "ws.ready" {
-				return conn
-			}
+		var ready signaling.Message
+		if err := conn.ReadJSON(&ready); err != nil || ready.Type != "ws.ready" || ready.To == "" {
+			t.Fatalf("first message must be the versioned greeting: %+v, %v", ready, err)
 		}
+		return conn
 	}
-	controllerQuery := "role=controller&mobile_device_id=phone"
+	controllerURL := stream.ControllerSignalURL(server.URL) + "&mobile_device_id=phone"
 	other := registerUser("other-mobile-presence")
 	otherTicket := call("POST", "/api/auth/ws-ticket", other, nil, http.StatusOK)["ticket"].(string)
-	rejected, response, err := websocket.DefaultDialer.Dial(wsBase+controllerQuery+"&ticket="+otherTicket, nil)
+	rejected, response, err := websocket.DefaultDialer.Dial(controllerURL+"&ticket="+otherTicket, nil)
 	if rejected != nil {
 		_ = rejected.Close()
 	}
@@ -80,8 +75,8 @@ func TestMobileControllerPresenceIsSeparateFromScreenSharing(t *testing.T) {
 	}
 
 	assertPresence(false, false)
-	observer := connect("role=controller")
-	first := connect(controllerQuery)
+	observer := connect(stream.ControllerSignalURL(server.URL))
+	first := connect(controllerURL)
 	assertPresence(false, true)
 	var message signaling.Message
 	if err := observer.ReadJSON(&message); err != nil || message.Type != "device.status" || message.DeviceID != "phone" {
@@ -91,12 +86,12 @@ func TestMobileControllerPresenceIsSeparateFromScreenSharing(t *testing.T) {
 	device["allow_remote_control"] = true
 	call("POST", "/api/devices/register", token, device, http.StatusOK)
 	assertPresence(false, true)
-	host := connect("role=host&device_id=phone")
+	host := connect(stream.HostSignalURL(server.URL, "phone"))
 	assertPresence(true, true)
 	_ = host.Close()
 	assertPresence(false, true)
 
-	second := connect(controllerQuery)
+	second := connect(controllerURL)
 	_ = first.Close()
 	assertPresence(false, true)
 	_ = second.Close()

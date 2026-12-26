@@ -1,6 +1,7 @@
 package hostagent
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -54,31 +55,34 @@ fi
 }
 
 func TestMutterPartialRestoreKeepsFailedCRTC(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("PATH", dir)
-	t.Setenv("PRIVACY_TEST_RETRY", filepath.Join(dir, "retry"))
-	stub := `#!/bin/sh
-case "$8" in
-    *.GetCurrentState) printf '(uint32 1,)\n' ;;
-    *.SetCrtcGamma)
-        if [ "${10}" = 2 ] && [ ! -f "$PRIVACY_TEST_RETRY" ]; then
-            : > "$PRIVACY_TEST_RETRY"
-            exit 1
-        fi
-        ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(dir, "gdbus"), []byte(stub), 0700); err != nil {
-		t.Fatal(err)
-	}
 	privacyMu.Lock()
 	defer privacyMu.Unlock()
-	waylandMutterCrtcs = []uint32{1, 2}
-	defer func() { waylandMutterCrtcs = nil }()
-	if restoreLinuxPrivacyLocked() || len(waylandMutterCrtcs) != 1 || waylandMutterCrtcs[0] != 2 {
-		t.Fatalf("expected only CRTC 2 to remain pending, got %v", waylandMutterCrtcs)
+	old := runMutterGamma
+	defer func() { runMutterGamma = old; waylandMutterCrtcs = nil }()
+	retry := true
+	runMutterGamma = func(mode string, undo privacyUndo) ([]byte, error) {
+		if mode == "snapshot" {
+			return []byte(`{"27":[[1,2],[2,7],[0,65535]],"63":[[3,4],[4,5],[6,7]]}`), nil
+		}
+		if undo.Kind != "mutter-display" || undo.Target != "27" && undo.Target != "63" {
+			t.Fatalf("unexpected target %+v", undo)
+		}
+		if undo.Target == "27" && undo.Value != "[[1,2],[2,7],[0,65535]]" {
+			t.Fatal("altered original calibration")
+		}
+		if mode == "restore" && undo.Target == "63" && retry {
+			retry = false
+			return nil, errors.New("busy")
+		}
+		return nil, nil
 	}
-	if !restoreLinuxPrivacyLocked() {
-		t.Fatalf("retry did not restore remaining CRTC: %v", waylandMutterCrtcs)
+	if active, covered := blackoutMutter(); !active || !covered {
+		t.Fatal("missed active displays")
+	}
+	if restoreLinuxPrivacyLocked() || len(waylandMutterCrtcs) != 1 || waylandMutterCrtcs["63"].Value != "[[3,4],[4,5],[6,7]]" {
+		t.Fatalf("pending LUTs %v", waylandMutterCrtcs)
+	}
+	if !restoreLinuxPrivacyLocked() || len(waylandMutterCrtcs) != 0 {
+		t.Fatal("failed restore retry")
 	}
 }

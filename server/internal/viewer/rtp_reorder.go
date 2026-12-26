@@ -20,6 +20,7 @@ func seqDiff(a, b uint16) int {
 type rtpFrameAssembler struct {
 	stats               *recoveryStats
 	isHEVC              bool
+	isAV1               bool
 	maxWait             time.Duration
 	hasExpected         bool
 	expectedSeq         uint16
@@ -175,106 +176,127 @@ func (a *rtpFrameAssembler) drainReady(now time.Time) (frames [][]byte, needPLI 
 }
 
 func (a *rtpFrameAssembler) isPartitionHead(payload []byte) bool {
+	if a.isAV1 {
+		return len(payload) >= 2 && payload[0]&0x80 == 0
+	}
 	if a.isHEVC {
 		return (&codecs.H265Packet{}).IsPartitionHead(payload)
 	}
 	return (&codecs.H264Packet{}).IsPartitionHead(payload)
 }
 
-// depacketizeH265 converts an RFC 7798 H.265 RTP payload (Single NAL, AP type 48, or FU type 49)
-// into Annex-B NAL unit bytes, accumulating FU fragments in fuBuf until the E bit is set.
-func depacketizeH265(payload []byte, fuBuf *[]byte) ([]byte, error) {
-	if len(payload) < 2 {
-		return nil, nil
-	}
-	nalType := (payload[0] >> 1) & 0x3F
-	switch {
-	case nalType <= 47:
-		// Single NAL unit packet
-		*fuBuf = (*fuBuf)[:0]
-		out := make([]byte, 4+len(payload))
-		out[3] = 1
-		copy(out[4:], payload)
-		return out, nil
-	case nalType == 48:
-		// Aggregation Packet (AP): [2-byte PayloadHdr] followed by repeated [2-byte NALU size][NALU]
-		*fuBuf = (*fuBuf)[:0]
-		var out []byte
-		off := 2
-		for off+2 <= len(payload) {
-			sz := int(payload[off])<<8 | int(payload[off+1])
-			off += 2
-			if sz <= 0 || off+sz > len(payload) {
-				break
-			}
-			out = append(out, 0, 0, 0, 1)
-			out = append(out, payload[off:off+sz]...)
-			off += sz
-		}
-		return out, nil
-	case nalType == 49:
-		// Fragmentation Unit (FU): [2-byte PayloadHdr][1-byte FU header: S|E|FuType][FU payload]
-		if len(payload) < 3 {
-			return nil, nil
-		}
-		fuHdr := payload[2]
-		start := (fuHdr & 0x80) != 0
-		end := (fuHdr & 0x40) != 0
-		origType := fuHdr & 0x3F
-		if start {
-			hdr0 := (payload[0] & 0x81) | (origType << 1)
-			hdr1 := payload[1]
-			*fuBuf = append((*fuBuf)[:0], 0, 0, 0, 1, hdr0, hdr1)
-			*fuBuf = append(*fuBuf, payload[3:]...)
-		} else if len(*fuBuf) > 0 {
-			*fuBuf = append(*fuBuf, payload[3:]...)
-		} else {
-			return nil, nil
-		}
-		if end {
-			out := make([]byte, len(*fuBuf))
-			copy(out, *fuBuf)
-			*fuBuf = (*fuBuf)[:0]
-			return out, nil
-		}
-		return nil, nil
-	default:
-		return nil, nil
-	}
-}
-
+// The whole range is present before depacketization. Assemble FU-A (AVC)
+// and FU (HEVC) directly into one owned buffer instead of growing a fragment
+// buffer and then copying the complete NAL twice. No RTP storage escapes.
 func (a *rtpFrameAssembler) depacketizeRange(startSeq, endSeq uint16) []byte {
-	var frame []byte
-	invalid := false
-	var h264 codecs.H264Packet
-	var hevcFUBuf []byte
-
-	for s := startSeq; ; s++ {
-		p := a.pkts[s]
-		delete(a.pkts, s)
-		delete(a.arrived, s)
-
-		var nalu []byte
-		var err error
-		if a.isHEVC {
-			nalu, err = depacketizeH265(p.Payload, &hevcFUBuf)
-		} else {
-			nalu, err = h264.Unmarshal(p.Payload)
-		}
-		if err != nil || len(frame)+len(nalu) > stream.MaxVideoFrameSize {
-			invalid = true
-		}
-		if !invalid && len(nalu) > 0 {
-			frame = append(frame, nalu...)
-		}
-		if s == endSeq {
+	// Four bytes per packet cover the Annex-B prefixes on single NALs and
+	// the reconstructed header on fragmented NALs. APs can expand further.
+	size := 0
+	for i := startSeq; ; i++ {
+		size = min(stream.MaxVideoFrameSize, size+4+len(a.pkts[i].Payload))
+		if i == endSeq {
 			break
 		}
 	}
-	if invalid {
+	frame := make([]byte, 0, size)
+	var fu rtpFragment
+	var av1 stream.AV1RTPAssembler
+	ok := true
+	for i := startSeq; ; i++ {
+		pkt := a.pkts[i]
+		delete(a.pkts, i)
+		delete(a.arrived, i)
+		if ok && a.isAV1 {
+			frame, ok = av1.Append(frame, pkt.Payload, i == endSeq)
+		} else if ok {
+			frame, ok = fu.appendPacket(frame, pkt.Payload, a.isHEVC)
+		}
+		if i == endSeq {
+			break
+		}
+	}
+	if !ok || fu.open {
 		return nil
 	}
 	return frame
+}
+
+type rtpFragment struct {
+	open   bool
+	header [2]byte
+}
+
+func (fu *rtpFragment) appendPacket(frame, payload []byte, hevc bool) ([]byte, bool) {
+	if len(payload) == 0 || hevc && len(payload) < 2 {
+		return nil, false
+	}
+	kind, headerSize, aggregate, fragment := payload[0]&31, 1, byte(24), byte(28)
+	if hevc {
+		kind, headerSize, aggregate, fragment = (payload[0]>>1)&63, 2, 48, 49
+	}
+	switch {
+	case kind == fragment:
+		if len(payload) <= headerSize+1 {
+			return nil, false
+		}
+		flags := payload[headerSize]
+		start, end := flags&0x80 != 0, flags&0x40 != 0
+		// A lost first fragment, a nested start, or a changed NAL header
+		// invalidates the frame. Never pass a partial slice to the decoder.
+		if start == fu.open || start && end {
+			return nil, false
+		}
+		header := [2]byte{payload[0]&0xe0 | flags&31, 0}
+		if hevc {
+			header = [2]byte{payload[0]&0x81 | (flags&63)<<1, payload[1]}
+		}
+		body := payload[headerSize+1:]
+		if start {
+			if len(frame)+4+headerSize > stream.MaxVideoFrameSize {
+				return nil, false
+			}
+			frame = append(frame, 0, 0, 0, 1)
+			frame = append(frame, header[:headerSize]...)
+			fu.header = header
+		} else if header != fu.header {
+			return nil, false
+		}
+		if len(frame)+len(body) > stream.MaxVideoFrameSize {
+			return nil, false
+		}
+		fu.open = !end
+		return append(frame, body...), true
+	case fu.open:
+		return nil, false
+	case kind == aggregate:
+		// STAP-A and AP both use big-endian two-byte lengths.
+		data := payload[headerSize:]
+		if len(data) == 0 {
+			return nil, false
+		}
+		for len(data) > 0 {
+			if len(data) < 2 {
+				return nil, false
+			}
+			n := int(data[0])<<8 | int(data[1])
+			data = data[2:]
+			if n < headerSize || n > len(data) || len(frame)+4+n > stream.MaxVideoFrameSize {
+				return nil, false
+			}
+			frame = append(frame, 0, 0, 0, 1)
+			frame = append(frame, data[:n]...)
+			data = data[n:]
+		}
+		return frame, true
+	case kind < aggregate && (hevc || kind != 0):
+		if len(frame)+4+len(payload) > stream.MaxVideoFrameSize {
+			return nil, false
+		}
+		frame = append(frame, 0, 0, 0, 1)
+		return append(frame, payload...), true
+	default:
+		return nil, false
+	}
 }
 
 func (a *rtpFrameAssembler) shouldSkipGap(gapSeq uint16, now time.Time) bool {

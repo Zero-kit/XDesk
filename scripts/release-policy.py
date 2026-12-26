@@ -13,13 +13,15 @@ from release_metadata import check_published_baseline, semver, stable_ci_succeed
 
 
 SENSITIVE = (
-    ".github/workflows/*release*.yml", ".github/workflows/build-*.yml",
+    ".github/workflows/*release*.yml", ".github/workflows/build-*.yml", ".github/workflows/ci.yml",
     "scripts/*release*.py", "scripts/upload-release-assets.sh", "scripts/build-update-manifests.py",
-    "scripts/sync-config.py", "scripts/build-macos-app.sh", "server/Dockerfile",
+    "scripts/sync-config.py", "scripts/build-macos-app.sh", "scripts/build-desktop.mjs", "scripts/build-android-aar.sh", "server/Dockerfile",
     "client/src-tauri/tauri.conf.json", "client/src-tauri/*nsis*", "client/src-tauri/*wix*",
+    "client/src-tauri/windows/*.wxs", "client/src-tauri/src/*windows*.ps1",
     "client/src-tauri/src/updater*", "web/src/lib/updater.ts", "web/src/lib/semver.ts",
+    "web/src/hooks/useRemoteDesktopUpdate.ts",
     "web/src/lib/desktopBuild.ts", "mobile/android/*.gradle.kts", "mobile/android/app/*.gradle.kts",
-    "*/data/AppUpdater.kt", "*/AndroidManifest.xml", "server/internal/store/*",
+    "*/data/AppUpdater.kt", "*/data/RemoteUpdateTask.kt", "*/AndroidManifest.xml", "server/internal/store/*",
     "server/internal/stream/*", "server/internal/displayprotocol/*", "server/internal/signaling/*",
     "server/internal/relay/*", "server/internal/qstream/*", "server/internal/auth/*",
     ".github/workflows/publish-update-manifests.yml", "scripts/smoke-release-image.sh",

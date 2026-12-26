@@ -1,3 +1,4 @@
+import { UpdateDownload } from "./UpdateDownload";
 import { useLocalizedText } from "../i18n/useLocalizedText";
 import { LanguageSelect } from "../i18n/LanguageSelect";
 import { tr } from "../i18n/index.ts";
@@ -21,12 +22,11 @@ import {
 } from "lucide-react";
 import { CommandPalette } from "./CommandPalette";
 import { Button, ProgressBar, WindowControls } from "./ui";
-import { ABOUT_HEADING_ID } from "./account/AboutSection";
-import { UpdatePolicyContext } from "../hooks/useUpdatePolicies";
-import { UpdateChannelContext } from "./account/UpdateChannelSettings";
+import { ForwardRulesContext, usePortForwardStatus } from "../hooks/usePortForwardStatus";
+import { UpdatePolicyContext, UpdateChannelContext } from "../hooks/useUpdatePolicies";
 import { XDeskLogo } from "./XDeskLogo";
 import { Device, HealthInfo, isDeviceOnline } from "../lib/api";
-import { primaryShortcut, ClientMode, getServerBaseUrl, invokeTauri, isMacDesktop } from "../lib/platform";
+import { primaryShortcut, ClientMode, getServerBaseUrl, invokeTauri, isApplePlatform, isMacDesktop } from "../lib/platform";
 import { ThemeMode } from "../lib/theme";
 import {
   checkForUpdates,
@@ -63,7 +63,7 @@ function hasSeenImportantUpdate(version: string) {
 interface AppShellProps {
   mode: ClientMode;
   activeTab: NavTab;
-  onTabChange: (tab: NavTab) => void;
+  onTabChange: (tab: NavTab, section?: "about") => void;
   theme: ThemeMode;
   onThemeChange: (t: ThemeMode) => void;
   devices: Device[];
@@ -91,8 +91,8 @@ export function AppShell({
   guideNeedsAttention,
   children,
 }: AppShellProps) {
+  const forwards = usePortForwardStatus(mode === "desktop");
   const [cmdOpen, setCmdOpen] = useState(false);
-  const [showAbout, setShowAbout] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -109,20 +109,8 @@ export function AppShell({
   const updateFailed = updateStatus === "updateFailed" || updateStatus === "checkFailed" || updateStatus === "installerNotReady";
   const [updateErrorDetail, setUpdateErrorDetail] = useLocalizedText();
 
-  useEffect(() => {
-    if (!showAbout || activeTab !== "account") return;
-    window.dispatchEvent(new Event("xdesk-show-account-about"));
-    requestAnimationFrame(() => {
-      const heading = document.getElementById(ABOUT_HEADING_ID);
-      heading?.focus({ preventScroll: true });
-      heading?.scrollIntoView({ block: "start" });
-    });
-    setShowAbout(false);
-  }, [activeTab, showAbout]);
-
   function openAbout() {
-    setShowAbout(true);
-    onTabChange("account");
+    onTabChange("account", "about");
   }
 
   useEffect(() => {
@@ -252,11 +240,6 @@ export function AppShell({
   useEffect(() => {
     if (mode === "desktop") {
       void runUpdateCheck(false);
-      const onRemoteUpdate = () => {
-        void handleSilentUpdate();
-      };
-      window.addEventListener("xdesk:remote-update", onRemoteUpdate);
-      return () => window.removeEventListener("xdesk:remote-update", onRemoteUpdate);
     }
   }, [mode]);
 
@@ -321,23 +304,24 @@ export function AppShell({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setCmdOpen((prev) => !prev);
-      } else if (e.key === "Escape") {
-        setCmdOpen(false);
-      }
+      // Radix owns Escape, including cancellation of IME composition.
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey || e.shiftKey ||
+          e.metaKey === e.ctrlKey || e.key.toLowerCase() !== "k") return;
+      if (!cmdOpen && (document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]') ||
+          (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.matches('textarea,input:not([type="search"])'))))) return;
+      e.preventDefault();
+      if (!e.repeat) setCmdOpen(prev => !prev);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [cmdOpen]);
 
-  const navItems: { id: NavTab; label: string; icon: React.ReactNode; desktopOnly?: boolean }[] = [
-    { id: "devices", label: tr("myDevices"), icon: <Monitor className="w-[18px] h-[18px]" /> },
-    { id: "audit", label: tr("auditLog"), icon: <ClipboardList className="w-[18px] h-[18px]" /> },
-    { id: "stream-input", label: tr("streamingInput"), icon: <SlidersHorizontal className="w-[18px] h-[18px]" /> },
-    { id: "local-host", label: tr("hostSettings"), icon: <Server className="w-[18px] h-[18px]" />, desktopOnly: true },
-    { id: "account", label: tr("accountSecurity"), icon: <ShieldCheck className="w-[18px] h-[18px]" /> },
+  const navItems: { id: NavTab; shortLabel: string; label: string; icon: React.ReactNode; desktopOnly?: boolean }[] = [
+    { id: "devices", label: tr("myDevices"), shortLabel: tr("navDevices"), icon: <Monitor className="w-[18px] h-[18px]" /> },
+    { id: "audit", label: tr("auditLog"), shortLabel: tr("navLogs"), icon: <ClipboardList className="w-[18px] h-[18px]" /> },
+    { id: "stream-input", label: tr("streamingInput"), shortLabel: tr("navStream"), icon: <SlidersHorizontal className="w-[18px] h-[18px]" /> },
+    { id: "local-host", label: tr("hostSettings"), shortLabel: tr("navHost"), icon: <Server className="w-[18px] h-[18px]" />, desktopOnly: true },
+    { id: "account", label: tr("accountSecurity"), shortLabel: tr("navAccount"), icon: <ShieldCheck className="w-[18px] h-[18px]" /> },
   ];
 
   const visibleNav = navItems.filter((n) => (mode === "desktop" ? true : !n.desktopOnly));
@@ -345,7 +329,7 @@ export function AppShell({
   const versionMismatch = Boolean(health?.version && health.version !== APP_VERSION);
   const searchShortcut = primaryShortcut("K");
   const mac = isMacDesktop(mode);
-  const onlineCount = devices.filter(isDeviceOnline).length;
+  const onlineCount = React.useMemo(() => devices.reduce((n, d) => n + Number(isDeviceOnline(d)), 0), [devices]);
   const serverUrl = getServerBaseUrl();
   const serverInfo = [
     health?.version && `v${health.version}`,
@@ -406,7 +390,7 @@ export function AppShell({
               className="hidden md:block absolute top-0 left-0 right-0 h-9"
             />
           )}
-          <div className={`flex flex-col gap-6 ${mac ? "" : "md:gap-3"}`}>
+          <div className={`flex flex-col gap-3 ${mac ? "md:gap-6" : ""}`}>
             {/* Brand Logo */}
             <div
               data-tauri-drag-region={mode === "desktop" ? true : undefined}
@@ -435,27 +419,29 @@ export function AppShell({
             </div>
 
             {/* Navigation */}
-            <nav aria-label={tr("mainNavigation")} className="flex md:flex-col gap-1 overflow-x-auto max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden">
+            <nav aria-label={tr("mainNavigation")} className="flex gap-1 md:flex-col">
               {visibleNav.map((item) => {
                 const active = item.id === activeTab;
                 return (
                   <React.Fragment key={item.id}>
-                  {item.id === "stream-input" && <span aria-hidden className="my-1 w-px self-stretch bg-light-border md:mx-1 md:h-px md:w-auto dark:bg-dark-border" />}
+                  {item.id === "stream-input" && <span aria-hidden className="my-1 hidden md:block w-px self-stretch bg-light-border md:mx-1 md:h-px md:w-auto dark:bg-dark-border" />}
                   <button
                     type="button"
                     onClick={() => onTabChange(item.id)}
                     aria-current={active ? "page" : undefined}
-                    className={`flex items-center gap-2.5 px-2.5 py-2 rounded-md text-[13px] whitespace-nowrap shrink-0 active:scale-[0.98] transition-all duration-150 ${
+                    aria-label={item.label}
+                    className={`flex flex-1 flex-col items-center gap-1 py-1.5 rounded-md text-[11px] md:flex-none md:flex-row md:gap-2.5 md:px-2.5 md:py-2 md:text-[13px] whitespace-nowrap active:scale-[0.98] transition-colors duration-150 ${
                       active
                         ? "font-semibold bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
                         : "font-medium text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface"
                     }`}
                   >
                     {item.icon}
-                    <span>{item.label}</span>
+                    <span className="hidden md:inline">{item.label}</span>
+                    <span className="md:hidden">{item.shortLabel}</span>
                     {item.id === "devices" && (
                       <span
-                        className="ml-auto text-[11px] font-normal tabular-nums text-light-muted-text dark:text-dark-muted-text"
+                        className="ml-auto hidden md:inline text-[11px] font-normal tabular-nums text-light-muted-text dark:text-dark-muted-text"
                         data-tip={tr("deviceAvailability", onlineCount, devices.length)}
                       >
                         {onlineCount}/{devices.length}
@@ -471,7 +457,7 @@ export function AppShell({
           {/* Bottom Compact Status Card */}
           <div className="hidden md:flex rounded-lg bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border p-2.5 flex-col gap-1.5">
             <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between gap-1">
+              <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5">
                 <span className="inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-light-on-surface-subtle dark:text-dark-on-surface-subtle">
                   <span className={`w-2 h-2 rounded-full ${health ? "bg-online" : "bg-light-muted-text"}`} />
                   {health ? tr("serverOnline") : tr("serverOffline")}
@@ -592,27 +578,7 @@ export function AppShell({
                   )}
                 </div>
                 {updating && (
-                  <div className="flex flex-col gap-1 pt-0.5">
-                    <div className="w-full h-1.5 rounded-full bg-light-border dark:bg-dark-border overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-online transition-all duration-150"
-                        style={{
-                          width:
-                            updateProgress?.stage === "verifying" || updateProgress?.stage === "installing"
-                              ? "100%"
-                              : updateProgress && updateProgress.pct >= 0
-                                ? `${Math.max(4, updateProgress.pct)}%`
-                                : "35%",
-                        }}
-                      />
-                    </div>
-                    {updateProgress && updateProgress.downloaded > 0 && (
-                      <span className="font-mono text-[10px] text-light-muted-text dark:text-dark-muted-text tabular-nums text-right">
-                        {(updateProgress.downloaded / 1048576).toFixed(1)}
-                        {updateProgress.total > 0 ? ` / ${(updateProgress.total / 1048576).toFixed(1)} MB` : " MB"}
-                      </span>
-                    )}
-                  </div>
+                  <UpdateDownload progress={updateProgress} />
                 )}
               </>
             ) : (
@@ -675,7 +641,7 @@ export function AppShell({
             </h1>
 
             <div className="flex shrink-0 items-center gap-1.5">
-              {mode === "desktop" && <ActiveForwards devices={devices} />}
+              {mode === "desktop" && <ActiveForwards devices={devices} status={forwards} />}
               <Button variant="ghost" size="sm" className="relative" aria-label={tr("usageGuide")} data-tip={tr("usageGuide")}
                 aria-current={activeTab === "guide" ? "page" : undefined} onClick={() => onTabChange("guide")}>
                 <CircleHelp className="size-4" aria-hidden />
@@ -684,6 +650,9 @@ export function AppShell({
               <button
                 type="button"
                 aria-label={tr("commandOrJump")}
+                aria-haspopup="dialog"
+                aria-expanded={cmdOpen}
+                aria-keyshortcuts={isApplePlatform() ? "Meta+K" : "Control+K"}
                 data-tip={tr("commandOrJump")} data-tip-kbd={searchShortcut}
                 onClick={() => setCmdOpen(true)}
                 className="flex min-w-0 items-center justify-center lg:justify-between gap-2 w-8 lg:w-56 lg:px-3 h-8 rounded-md bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text hover:border-light-border-strong dark:hover:border-dark-border-strong transition-colors"
@@ -744,7 +713,7 @@ export function AppShell({
               <UpdateChannelContext.Provider value={mode === "desktop"
                 ? { channel, disabled: checkingUpdate || updating || !policies?.local || policies.local.update_channel_locked, select: selectUpdateChannel }
                 : null}>
-                {children}
+                <ForwardRulesContext.Provider value={forwards.rules}>{children}</ForwardRulesContext.Provider>
               </UpdateChannelContext.Provider>
             </main>
           </div>

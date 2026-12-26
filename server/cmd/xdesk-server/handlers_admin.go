@@ -19,10 +19,8 @@ func (s *Server) handleGetAdminSettings(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	regOpen, _ := s.store.GetSetting("registration_open", "true")
-	stunURL, turnURL, turnUser, turnPass := s.effectiveICEConfig()
-	publicHost := s.effectivePublicHost()
-	turnPublicPort := s.effectiveTURNPublicPort()
-	effSTUN, effTURN, _, _, _, _ := s.resolveEffectiveICE(r)
+	cfg := s.effectiveICEConfig()
+	effSTUN, effTURN, _, _ := s.resolveEffectiveICE(r, cfg)
 	users, _ := s.store.CountUsers()
 	hosts, ctrls := s.hub.Stats()
 
@@ -34,21 +32,22 @@ func (s *Server) handleGetAdminSettings(w http.ResponseWriter, r *http.Request) 
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"registration_open":  regOpen == "true",
-		"total_users":        users,
-		"online_hosts":       hosts,
-		"online_controllers": ctrls,
-		"public_host":        publicHost,
-		"stun_url":           stunURL,
-		"turn_url":           turnURL,
-		"turn_user":          turnUser,
-		"turn_pass":          turnPass,
-		"turn_public_port":   turnPublicPort,
-		"effective_stun_url": effSTUN,
-		"effective_turn_url": effTURN,
-		"turn_port":          s.cfg.TURNPort,
-		"relay_ip":           relayIP,
-		"turn_port_range":    fmt.Sprintf("%d-%d", minP, maxP),
+		"registration_open":     regOpen == "true",
+		"total_users":           users,
+		"online_hosts":          hosts,
+		"online_controllers":    ctrls,
+		"public_host":           cfg.publicHost,
+		"stun_url":              cfg.stunURL,
+		"turn_url":              cfg.turnURL,
+		"turn_user":             cfg.turnUser,
+		"turn_pass":             cfg.turnPass,
+		"turn_public_port":      cfg.publicPort,
+		"effective_stun_url":    effSTUN,
+		"effective_turn_url":    effTURN,
+		"embedded_turn_enabled": !s.cfg.DisableEmbeddedTURN,
+		"turn_port":             s.cfg.TURNPort,
+		"relay_ip":              relayIP,
+		"turn_port_range":       fmt.Sprintf("%d-%d", minP, maxP),
 	})
 }
 
@@ -71,24 +70,12 @@ func (s *Server) handlePatchAdminSettings(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
+	changes := map[string]string{}
 	if req.RegistrationOpen != nil {
-		val := "false"
-		if *req.RegistrationOpen {
-			val = "true"
-		}
-		if err := s.store.SetSetting("registration_open", val); err != nil {
-			writeErr(w, http.StatusInternalServerError, "db_error")
-			return
-		}
+		changes["registration_open"] = strconv.FormatBool(*req.RegistrationOpen)
 	}
 	if req.PublicHost != nil {
-		hostStr := sanitizePublicHost(*req.PublicHost)
-		dbVal := normalizeSettingValue(hostStr, sanitizePublicHost(s.cfg.PublicHost))
-		if err := s.store.SetSetting("public_host", dbVal); err != nil {
-			writeErr(w, http.StatusInternalServerError, "db_error")
-			return
-		}
-		s.refreshRelayHost()
+		changes["public_host"] = normalizeSettingValue(sanitizePublicHost(*req.PublicHost), sanitizePublicHost(s.cfg.PublicHost))
 	}
 	if req.TURNPublicPort != nil {
 		portStr := strings.TrimSpace(*req.TURNPublicPort)
@@ -100,11 +87,7 @@ func (s *Server) handlePatchAdminSettings(w http.ResponseWriter, r *http.Request
 			}
 			portStr = strconv.FormatUint(p, 10)
 		}
-		dbVal := normalizeSettingValue(portStr, s.cfg.TURNPublicPort)
-		if err := s.store.SetSetting("turn_public_port", dbVal); err != nil {
-			writeErr(w, http.StatusInternalServerError, "db_error")
-			return
-		}
+		changes["turn_public_port"] = normalizeSettingValue(portStr, s.cfg.TURNPublicPort)
 	}
 	for _, pair := range []struct {
 		key        string
@@ -116,13 +99,21 @@ func (s *Server) handlePatchAdminSettings(w http.ResponseWriter, r *http.Request
 		{"turn_user", req.TURNUser, s.cfg.TURNUser},
 		{"turn_pass", req.TURNPass, s.cfg.TURNPass},
 	} {
-		if pair.val != nil {
-			dbVal := normalizeSettingValue(*pair.val, pair.envDefault)
-			if err := s.store.SetSetting(pair.key, dbVal); err != nil {
-				writeErr(w, http.StatusInternalServerError, "db_error")
-				return
-			}
+		if pair.val == nil {
+			continue
 		}
+		if kind, url := strings.CutSuffix(pair.key, "_url"); url && strings.TrimSpace(*pair.val) != "" && relayURI(*pair.val, kind) == nil {
+			writeErr(w, http.StatusBadRequest, "invalid_"+pair.key)
+			return
+		}
+		changes[pair.key] = normalizeSettingValue(*pair.val, pair.envDefault)
+	}
+	if err := s.store.SetSettings(changes); err != nil {
+		writeErr(w, http.StatusInternalServerError, "db_error")
+		return
+	}
+	if req.PublicHost != nil {
+		s.refreshRelayHost()
 	}
 	s.handleGetAdminSettings(w, r)
 }

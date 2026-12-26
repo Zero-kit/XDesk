@@ -18,6 +18,33 @@ static int xdesk_mac_post_event_trusted(void) {
     return (AXIsProcessTrusted() || CGPreflightPostEventAccess()) ? 1 : 0;
 }
 
+static int xdesk_mac_locked(void) {
+    CFDictionaryRef session = CGSessionCopyCurrentDictionary();
+    if (!session) return 0;
+    CFTypeRef value = CFDictionaryGetValue(session, CFSTR("CGSSessionScreenIsLocked"));
+    int locked = value && CFEqual(value, kCFBooleanTrue);
+    CFRelease(session);
+    return locked;
+}
+
+// macOS's Lock Screen shortcut, using the host's existing input permission.
+// No automation prompt, shell command, or dependency on display sleep policy.
+static int xdesk_mac_lock(void) {
+    if (!xdesk_mac_post_event_trusted()) return 0;
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL, 12, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(NULL, 12, false);
+    if (down && up) {
+        CGEventSetFlags(down, kCGEventFlagMaskControl | kCGEventFlagMaskCommand);
+        CGEventSetFlags(up, 0);
+        CGEventPost(kCGHIDEventTap, down);
+        CGEventPost(kCGHIDEventTap, up);
+    }
+    int sent = down && up;
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    return sent;
+}
+
 static CGEventSourceRef xdesk_mac_event_source(void) {
     static CGEventSourceRef src = NULL;
     static int inited = 0;
@@ -54,13 +81,16 @@ static void xdesk_mac_screen_size(int *w, int *h) {
 
 static CGPoint xdesk_mac_cursor_pos(void) {
     CGEventRef ev = CGEventCreate(NULL);
+    if (!ev) return CGPointZero;
     CGPoint pt = CGEventGetLocation(ev);
-    if (ev != NULL) CFRelease(ev);
+    CFRelease(ev);
     return pt;
 }
 
 static int gLeftDown = 0;
 static int gRightDown = 0;
+static uint32_t gOtherDown = 0;
+static int gWheelRemainderX = 0, gWheelRemainderY = 0;
 static int gHasAbsPos = 0;
 static double gLastAbsX = 0;
 static double gLastAbsY = 0;
@@ -73,6 +103,8 @@ static int64_t gClickCount = 0;
 static void xdesk_mac_reset_input_state(void) {
     gLeftDown = 0;
     gRightDown = 0;
+    gOtherDown = 0;
+    gWheelRemainderX = gWheelRemainderY = 0;
     gHasAbsPos = 0;
     gLastAbsX = 0;
     gLastAbsY = 0;
@@ -85,23 +117,30 @@ static void xdesk_mac_reset_input_state(void) {
 static CGEventType xdesk_mac_move_type(void) {
     if (gLeftDown) return kCGEventLeftMouseDragged;
     if (gRightDown) return kCGEventRightMouseDragged;
+    if (gOtherDown) return kCGEventOtherMouseDragged;
     return kCGEventMouseMoved;
+}
+
+static CGMouseButton xdesk_mac_move_button(void) {
+    if (gLeftDown) return kCGMouseButtonLeft;
+    if (gRightDown) return kCGMouseButtonRight;
+    if (gOtherDown) return (CGMouseButton)__builtin_ctz(gOtherDown);
+    return kCGMouseButtonLeft;
 }
 
 static void xdesk_mac_mouse_move_rel(int dx, int dy) {
     gHasAbsPos = 0;
     CGPoint cur = xdesk_mac_cursor_pos();
     CGDirectDisplayID id = CGMainDisplayID();
-    double maxW = (double)CGDisplayPixelsWide(id);
-    double maxH = (double)CGDisplayPixelsHigh(id);
-    double nx = cur.x + dx;
-    double ny = cur.y + dy;
-    if (nx < 0) nx = 0;
-    if (ny < 0) ny = 0;
-    if (nx >= maxW) nx = maxW - 1;
-    if (ny >= maxH) ny = maxH - 1;
+    uint32_t count = 0;
+    if (CGGetDisplaysWithPoint(cur, 1, &id, &count) != kCGErrorSuccess || count == 0) {
+        id = CGMainDisplayID();
+    }
+    CGRect bounds = CGDisplayBounds(id);
+    double nx = fmin(CGRectGetMaxX(bounds) - 1, fmax(CGRectGetMinX(bounds), cur.x + dx));
+    double ny = fmin(CGRectGetMaxY(bounds) - 1, fmax(CGRectGetMinY(bounds), cur.y + dy));
 
-    CGEventRef ev = CGEventCreateMouseEvent(xdesk_mac_event_source(), xdesk_mac_move_type(), CGPointMake(nx, ny), gRightDown ? kCGMouseButtonRight : kCGMouseButtonLeft);
+    CGEventRef ev = CGEventCreateMouseEvent(xdesk_mac_event_source(), xdesk_mac_move_type(), CGPointMake(nx, ny), xdesk_mac_move_button());
     if (ev != NULL) {
         CGEventSetIntegerValueField(ev, kCGMouseEventDeltaX, dx);
         CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, dy);
@@ -122,12 +161,12 @@ static void xdesk_mac_mouse_move_abs(uint32_t display_id, double normX, double n
         id = CGMainDisplayID();
         bounds = CGDisplayBounds(id);
     }
-    double px = bounds.origin.x + normX * bounds.size.width;
-    double py = bounds.origin.y + normY * bounds.size.height;
+    double px = bounds.origin.x + normX * (bounds.size.width - 1);
+    double py = bounds.origin.y + normY * (bounds.size.height - 1);
     gLastAbsX = px;
     gLastAbsY = py;
     gHasAbsPos = 1;
-    CGEventRef ev = CGEventCreateMouseEvent(xdesk_mac_event_source(), xdesk_mac_move_type(), CGPointMake(px, py), gRightDown ? kCGMouseButtonRight : kCGMouseButtonLeft);
+    CGEventRef ev = CGEventCreateMouseEvent(xdesk_mac_event_source(), xdesk_mac_move_type(), CGPointMake(px, py), xdesk_mac_move_button());
     if (ev != NULL) {
         CGEventSetFlags(ev, gModFlags);
         CGEventPost(kCGHIDEventTap, ev);
@@ -154,6 +193,11 @@ static void xdesk_mac_mouse_button(int btn, int down) {
         cgBtn = kCGMouseButtonLeft;
         type = down ? kCGEventLeftMouseDown : kCGEventLeftMouseUp;
     }
+    if (cgBtn >= kCGMouseButtonCenter && cgBtn < 32) {
+        uint32_t bit = 1u << cgBtn;
+        if (down) gOtherDown |= bit;
+        else gOtherDown &= ~bit;
+    }
     if (down != 0) {
         double now = CFAbsoluteTimeGetCurrent();
         if (btn == gLastClickBtn && (now - gLastClickSec) <= 0.5 && fabs(cur.x - gLastClickPos.x) <= 6.0 && fabs(cur.y - gLastClickPos.y) <= 6.0) {
@@ -178,6 +222,11 @@ static void xdesk_mac_mouse_button(int btn, int down) {
 }
 
 static void xdesk_mac_mouse_wheel(int dx, int dy) {
+    dx += gWheelRemainderX;
+    dy += gWheelRemainderY;
+    gWheelRemainderX = dx % 10;
+    gWheelRemainderY = dy % 10;
+    if (dx / 10 == 0 && dy / 10 == 0) return;
     CGEventRef ev = CGEventCreateScrollWheelEvent(xdesk_mac_event_source(), kCGScrollEventUnitPixel, 2, (int32_t)(dy / 10), (int32_t)(dx / 10));
     if (ev != NULL) {
         CGEventSetFlags(ev, gModFlags);
@@ -243,13 +292,12 @@ import "C"
 
 import (
 	"bytes"
-	"crypto/sha256"
+	"context"
 	"encoding/base64"
-	"encoding/hex"
+	"errors"
 	"image"
 	"image/png"
 	"log"
-	"os/exec"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -257,16 +305,21 @@ import (
 	"unsafe"
 )
 
-var (
-	macWarpTracker      centerWarpTracker
-	macLastTrustWarnMs  atomic.Int64
-)
+// Pointer datagrams and reliable controls arrive on different goroutines.
+// The CGEvent source, modifiers, button masks and drag position are shared.
+var macInputMu sync.Mutex
+var macLastTrustWarnMs, macNextTrustCheckMs atomic.Int64
+
+func macPadMappingTrusted() bool { return C.xdesk_mac_post_event_trusted() != 0 }
 
 func warnIfMacInputUntrusted() {
-	if C.xdesk_mac_post_event_trusted() != 0 {
+	// Trust is enforced by macOS on every post. Only rate-limit the
+	// diagnostic probe, which can otherwise run 500 times per second.
+	now := time.Now().UnixMilli()
+	next := macNextTrustCheckMs.Load()
+	if now < next || !macNextTrustCheckMs.CompareAndSwap(next, now+1000) || C.xdesk_mac_post_event_trusted() != 0 {
 		return
 	}
-	now := time.Now().UnixMilli()
 	prev := macLastTrustWarnMs.Load()
 	if prev > 0 && now-prev < 60_000 {
 		return
@@ -276,23 +329,31 @@ func warnIfMacInputUntrusted() {
 	}
 }
 
-func SampleCursor() CursorSample {
-	pt := C.xdesk_mac_cursor_pos()
-	x, y := int(pt.x), int(pt.y)
-	warp := false
-	if w, h := PrimaryScreenInfo(); w >= 100 && h >= 100 {
-		warp = macWarpTracker.observe(x, y, w/2, h/2, time.Now().UnixMilli())
-	}
-	return CursorSample{
-		CursorShowing:      CGCursorIsVisibleCompat(),
-		CenterWarpDetected: warp,
-		X:                  x,
-		Y:                  y,
-	}
-}
+type cursorSampler struct{}
 
-func CGCursorIsVisibleCompat() bool {
-	return C.xdesk_mac_cursor_is_visible() != 0
+func (*cursorSampler) close() {}
+
+func (*cursorSampler) read(displayID uint32, _ string) (cursorObservation, bool) {
+	id := C.CGDirectDisplayID(displayID)
+	if id == 0 {
+		id = C.CGMainDisplayID()
+	}
+	// CGEventGetLocation and CGDisplayBounds both use global logical points.
+	// Pixel dimensions on a Retina output would offset the warp center.
+	b := C.CGDisplayBounds(id)
+	left, top := int(b.origin.x), int(b.origin.y)
+	bounds := image.Rect(left, top, left+int(b.size.width), top+int(b.size.height))
+	pt := C.xdesk_mac_cursor_pos()
+	o := cursorObservation{
+		CursorSample: CursorSample{X: int(pt.x), Y: int(pt.y), CursorShowing: C.xdesk_mac_cursor_is_visible() != 0},
+		bounds:       bounds,
+		warpTarget:   bounds,
+	}
+	if o.CursorShowing {
+		o.img, _ = CaptureCursorImage()
+		o.shape = CurrentCursorShape()
+	}
+	return o, true
 }
 
 func muteOutput() (restoreMute, error) {
@@ -312,12 +373,16 @@ func muteOutput() (restoreMute, error) {
 
 func InjectMouseRelative(dx, dy int) {
 	warnIfMacInputUntrusted()
+	macInputMu.Lock()
 	C.xdesk_mac_mouse_move_rel(C.int(dx), C.int(dy))
+	macInputMu.Unlock()
 }
 
 func injectMouseOnDisplay(displayID uint32, nx, ny float64) {
 	warnIfMacInputUntrusted()
+	macInputMu.Lock()
 	C.xdesk_mac_mouse_move_abs(C.uint32_t(displayID), C.double(nx), C.double(ny))
+	macInputMu.Unlock()
 }
 
 func InjectMouseButton(button int, down bool) {
@@ -326,7 +391,9 @@ func InjectMouseButton(button int, down bool) {
 	if down {
 		d = 1
 	}
+	macInputMu.Lock()
 	C.xdesk_mac_mouse_button(C.int(button), C.int(d))
+	macInputMu.Unlock()
 }
 
 func InjectMouseWheelXY(dx, dy int) {
@@ -334,7 +401,9 @@ func InjectMouseWheelXY(dx, dy int) {
 		return
 	}
 	warnIfMacInputUntrusted()
+	macInputMu.Lock()
 	C.xdesk_mac_mouse_wheel(C.int(dx), C.int(dy))
+	macInputMu.Unlock()
 }
 
 func InjectKey(vk uint16, down bool) {
@@ -347,7 +416,9 @@ func InjectKey(vk uint16, down bool) {
 	if down {
 		d = 1
 	}
+	macInputMu.Lock()
 	C.xdesk_mac_key(C.uint16_t(kc), C.int(d))
+	macInputMu.Unlock()
 }
 
 var macTypeTextMu sync.Mutex
@@ -367,7 +438,9 @@ func InjectText(text string) {
 		default:
 			units := utf16.Encode([]rune{r})
 			if len(units) > 0 {
+				macInputMu.Lock()
 				C.xdesk_mac_type_unicode((*C.uint16_t)(unsafe.Pointer(&units[0])), C.int(len(units)))
+				macInputMu.Unlock()
 			}
 		}
 		time.Sleep(4 * time.Millisecond)
@@ -375,7 +448,9 @@ func InjectText(text string) {
 }
 
 func ResetInputState() {
+	macInputMu.Lock()
 	C.xdesk_mac_reset_input_state()
+	macInputMu.Unlock()
 }
 
 var (
@@ -428,10 +503,7 @@ func CaptureCursorImage() (CursorImage, bool) {
 		}
 	}
 
-	hasher := sha256.New()
-	hasher.Write(raw)
-	hasher.Write([]byte{byte(hx), byte(hy), byte(w), byte(h)})
-	hash := hex.EncodeToString(hasher.Sum(nil)[:8])
+	hash := cursorImageHash(raw, int(hx), int(hy), int(w), int(h))
 
 	macCursorMu.Lock()
 	macLastCursorAt = time.Now()
@@ -474,8 +546,17 @@ func CaptureCursorImage() (CursorImage, bool) {
 	return out, true
 }
 
-func LockWorkstation() {
-	_ = exec.Command("pmset", "displaysleepnow").Start()
+func LockWorkstation() error {
+	locked := func() bool { return C.xdesk_mac_locked() != 0 }
+	if locked() {
+		return nil
+	}
+	if C.xdesk_mac_lock() == 0 {
+		return errors.New("could not send Lock Screen shortcut without Accessibility access")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return verifySessionLock(ctx, locked)
 }
 
 func PrimaryScreenInfo() (int, int) {
@@ -497,16 +578,23 @@ var macClipCache struct {
 	img       []byte
 }
 
-func WriteClipboardText(text string) {
+func WriteClipboardText(text string) bool {
 	cs := C.CString(text)
 	defer C.free(unsafe.Pointer(cs))
 	macClipCache.mu.Lock()
 	defer macClipCache.mu.Unlock()
-	C.xdesk_mac_clipboard_write_text(cs)
+	if C.xdesk_mac_clipboard_write_text(cs) == 0 {
+		return false
+	}
 	cnt := int64(C.xdesk_mac_clipboard_change_count())
 	macClipCache.textCount = cnt
 	macClipCache.textValid = true
 	macClipCache.text = text
+	return true
+}
+
+func clipboardRevision() uint64 {
+	return uint64(C.xdesk_mac_clipboard_change_count())
 }
 
 func ReadClipboardText() string {

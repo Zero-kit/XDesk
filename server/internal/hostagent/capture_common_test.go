@@ -81,7 +81,7 @@ func TestCaptureReportsActualBackendAfterFirstSample(t *testing.T) {
 	var states []captureState
 	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), captureCallbackKey{}, func(s captureState) { states = append(states, s) }))
 	defer cancel()
-	writer := observeCapture(ctx, &recordingSampleWriter{}, "DXGI+MFT", 60, 5000, 90)
+	writer := observeCapture(ctx, &recordingSampleWriter{}, "DXGI+MFT", 60, 5000, 90, codecH264)
 	writer.WriteSample(media.Sample{})
 	if len(states) != 0 {
 		t.Fatal("empty sample confirmed state")
@@ -93,7 +93,7 @@ func TestCaptureReportsActualBackendAfterFirstSample(t *testing.T) {
 		t.Fatalf("states: %+v", states)
 	}
 	cancel()
-	observeCapture(ctx, &recordingSampleWriter{}, "stale", 120, 35000, 0).WriteSample(media.Sample{Data: []byte{1}})
+	observeCapture(ctx, &recordingSampleWriter{}, "stale", 120, 35000, 0, codecH264).WriteSample(media.Sample{Data: []byte{1}})
 	if len(states) != 1 {
 		t.Fatal("canceled session reported active")
 	}

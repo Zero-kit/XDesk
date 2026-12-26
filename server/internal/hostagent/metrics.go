@@ -26,23 +26,24 @@ func captureMeter(ctx context.Context) *captureCounters {
 
 func (a *Agent) reportRates(ctx context.Context, ps *peerSession, c *captureCounters) {
 	last := time.Now()
-	prev := ps.sentFrames()
+	prev := ps.videoTotals()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-tick.C:
+		case <-tick.C:
+			now := time.Now()
 			dt := now.Sub(last).Seconds()
 			if dt <= 0 {
 				continue
 			}
-			n := ps.sentFrames()
+			n := ps.videoTotals()
 			if traceRecovery {
 				ps.logRecovery()
 			}
-			stats := map[string]any{"type": "stream.metrics", "send_fps": math.Round(float64(n-prev) / dt)}
+			stats := n.rates(prev, dt)
 			stats["audio_failed"] = ps.audioFailed.Load() && !ps.audioMuted.Load()
 			prev, last = n, now
 			fresh := c.fresh.Swap(0)
@@ -60,12 +61,25 @@ func (a *Agent) reportRates(ctx context.Context, ps *peerSession, c *captureCoun
 var traceRecovery = os.Getenv("XDESK_RECOVERY_STATS") == "1"
 var baselineRecovery = os.Getenv("XDESK_RECOVERY_BASELINE") == "1"
 
-func (ps *peerSession) sentFrames() uint64 {
+// Track payload from complete writes to the selected transport. This excludes
+// audio, transport headers, retransmissions and anything still in a queue.
+type videoTotals struct{ frames, payloadBytes uint64 }
+
+func (ps *peerSession) videoTotals() videoTotals {
 	if ps.quicConn != nil {
-		return ps.quicConn.VideoSent()
+		return videoTotals{ps.quicConn.VideoSent(), ps.quicConn.VideoBytesSent()}
 	}
-	return ps.videoSent.Load()
+	return videoTotals{ps.videoSent.Load(), ps.videoBytesSent.Load()}
 }
+
+func (v videoTotals) rates(prev videoTotals, seconds float64) map[string]any {
+	return map[string]any{
+		"type":            "stream.metrics",
+		"send_fps":        math.Round(float64(v.frames-prev.frames) / seconds),
+		"video_send_kbps": math.Round(float64(v.payloadBytes-prev.payloadBytes) * 8 / 1000 / seconds),
+	}
+}
+
 func (ps *peerSession) logRecovery() {
 	if ps.quicConn != nil {
 		s := ps.quicConn.VideoRecovery()

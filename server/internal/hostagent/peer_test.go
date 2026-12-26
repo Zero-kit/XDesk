@@ -29,7 +29,7 @@ func TestPrivacyCleanupOnLastDesktopDisconnect(t *testing.T) {
 	a.mute = localMute{active: true, restore: func() error { restores++; return nil }}
 
 	a.hangup(signalingEnvelope{From: first.id, SessionID: first.session})
-	a.setPeerPrivacy(firstPeer, false)
+	a.setPeerPrivacy(firstPeer, false, "stale")
 	if !a.privacyActive.Load() || restores != 0 {
 		t.Fatal("retired peer changed privacy while another desktop remained connected")
 	}
@@ -191,7 +191,7 @@ func TestLockOnDisconnectGracePeriod(t *testing.T) {
 	})
 	lockOnDisconnectDelay = 80 * time.Millisecond
 	locked := make(chan struct{}, 2)
-	lockWorkstationFunc = func() { locked <- struct{}{} }
+	lockWorkstationFunc = func() error { locked <- struct{}{}; return nil }
 
 	a := NewAgent(Config{DeviceID: "host", LockOnDisconnect: true})
 	attach := func(id string) *peerSlot {

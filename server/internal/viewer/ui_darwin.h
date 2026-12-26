@@ -7,6 +7,8 @@
 extern "C" {
 #endif
 
+extern void xdeskMetricsVisible(int on);
+
 void xdesk_viewer_set_initial_window(int x, int y, int w, int h, int has_pos, int maximized);
 extern void xdeskViewerSaveWindowState(int x, int y, int w, int h, int maximized);
 void xdesk_viewer_refresh_theme(int theme);
@@ -31,11 +33,18 @@ void xdesk_viewer_set_clipboard_image(const uint8_t *png, int len);
 extern int xdeskViewerOnClipboard(char *text);
 extern int xdeskViewerOnClipboardImage(uint8_t *png, int len);
 void xdesk_viewer_set_metrics_text(const char *text);
-void xdesk_viewer_enqueue_frame(const uint8_t *data, int len, int is_hevc);
+enum { XDeskAVC, XDeskHEVC, XDeskHDR10, XDeskAV1 };
+int xdesk_av1_supported(void);
+int xdesk_hdr10_supported(void);
+extern void xdeskViewerOnDecoderUnavailable(int avc444);
+void xdesk_viewer_enqueue_frame(const uint8_t *data, int len, int format, const uint8_t *config, int configLen, int width, int height);
 void xdesk_viewer_set_status(const char *status_text, const char *stats_text);
+void xdesk_viewer_restore_pointer(void);
 void xdesk_viewer_set_cursor_shape(const char *shape);
 void xdesk_viewer_set_cursor_image(const char *png_base64, int hot_x, int hot_y);
-void xdesk_viewer_set_cursor_lock(int locked);
+void xdesk_viewer_set_cursor_lock(int locked, int x, int y);
+extern int xdeskViewerCursorPoint(int x, int y, int width, int height, int *px, int *py);
+extern void xdeskViewerResetMouseMotion(void);
 void xdesk_viewer_set_rotation(int degrees);
 
 extern void xdeskViewerOnMouseMove(double nx, double ny);
@@ -44,7 +53,7 @@ extern void xdeskViewerOnMouseButton(int btn, int down, double nx, double ny);
 extern void xdeskViewerOnMouseButtonRel(int btn, int down);
 extern void xdeskViewerOnWheelXY(int dx, int dy);
 extern void xdeskViewerOnKey(int vk, int down);
-extern void xdeskViewerResetInput(void);
+extern void xdeskViewerInputFocus(int focused);
 extern void xdeskViewerOnPrefs(char *quality, int fps);
 extern void xdeskViewerOnMouseMode(int mode);
 extern void xdeskViewerOnTransportMode(char *mode);
@@ -58,6 +67,10 @@ extern void xdeskViewerOnWindowClosed(void);
 extern void xdeskViewerOnDropFile(char *path);
 extern void xdeskViewerRefreshStream(void);
 extern int xdeskViewerSetPrivacyBlackout(int on);
+extern int xdeskViewerPrivacyEnabled(void);
+extern int xdeskViewerCanSendCAD(void);
+extern int xdeskViewerChroma444(void);
+extern int xdeskViewerFixedShare(void);
 extern void xdeskViewerSetCmdCtrlSwap(int on);
 extern void xdeskViewerNotifyStatus(char *msg);
 void xdesk_viewer_show_stream_hint(void);

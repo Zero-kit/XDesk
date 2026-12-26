@@ -40,7 +40,7 @@ func ConnectQUIC(ctx context.Context, endpoints []string, certHash, token string
 		if kind != quicReady {
 			err = ErrProtocol
 		} else {
-			err = decodeResult(data, ProtocolVersion)
+			err = decodeResult(data)
 		}
 	}
 	if err != nil {
@@ -86,7 +86,7 @@ func (c *QUICClient) Bridge(ctx context.Context, local *net.TCPConn, rule, host 
 	if kind != quicOpenResult {
 		return ErrProtocol
 	}
-	if err := decodeResult(reply, 0); err != nil {
+	if err := decodeResult(reply); err != nil {
 		return err
 	}
 	_ = stream.SetDeadline(time.Time{})
@@ -108,7 +108,7 @@ func ServeQUIC(ctx, accept context.Context, listener *quic.Listener, token strin
 	defer conn.CloseWithError(0, "")
 	_ = control.SetWriteDeadline(deadline(ctx, openTimeout))
 	session, err := host.Begin(ctx)
-	if sendErr := qstream.WriteFramed(control, quicReady, encodeResult(ProtocolVersion, err)); sendErr != nil {
+	if sendErr := qstream.WriteFramed(control, quicReady, encodeResult(err)); sendErr != nil {
 		if session != nil {
 			session.Close()
 		}
@@ -158,7 +158,7 @@ func serveQUICStream(session *Session, stream quicDuplex) {
 	}
 	// Connecting to the target has a separate deadline from reporting the result.
 	_ = stream.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if err := qstream.WriteFramed(stream, quicOpenResult, encodeResult(0, openErr)); err != nil {
+	if err := qstream.WriteFramed(stream, quicOpenResult, encodeResult(openErr)); err != nil {
 		return
 	}
 	if openErr != nil {

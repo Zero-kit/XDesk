@@ -29,21 +29,23 @@ Web 控制端 v0.6.1 实际运行画面，设备列表使用演示数据。[观�
 - **三端原生高性能 Viewer + 高帧率网页端**
   macOS（VideoToolbox + Cocoa）、Windows（MediaFoundation 硬解 + D3D11 NV12 Shader + WASAPI）、Linux（FFmpeg VA-API/NVDEC + SDL2）全部提供原生硬解串流窗口；内置网页端支持 WebRTC H.265 优先协商、WS 中继动态 H.265、独立 `Web Worker + OffscreenCanvas WebGL2` 解码渲染与 `AudioWorklet` 低抖动音频播放，打开浏览器即可远控。
 - **设备墙与多端会话**
-  设备卡片显示系统、显卡和可用的 CPU、内存数据。桌面预览按可见范围加载，触屏可点按预览右上角刷新。在「账号与安全」中可按设备名、系统和最近活跃时间识别并注销会话。
+  设备卡片显示系统、显卡和可用的 CPU、内存数据。桌面主机上报本次进程已实际输出过的编码，首次串流前可能为空。手机上报本次共享使用的编码。桌面预览按可见范围加载，触屏可点按预览右上角刷新。开启隐私模式后，在线设备墙会隐藏该主机的预览，仍可连接。服务端、桌面端和 Android 端需配套升级。在「账号与安全」中可按设备名、系统和最近活跃时间识别并注销会话。
 - **Android 控制与屏幕共享**
-  手机上可通过触控板、虚拟按键或手柄操作远程桌面。开启屏幕共享并完成系统授权后，同账号的其他设备可观看 Android 屏幕。
+  设备页支持搜索、分组和仅在线筛选。可用触控板、虚拟按键或外接键鼠控制桌面。智能鼠标可选自动、相对或绝对模式。开启屏幕共享并完成系统授权后，同账号的其他设备可观看 Android 屏幕。Android 10 及以上可分享允许采集的应用播放声音，权限不足或采集失败时只传画面。
 - **多路径智能传输与优先级队列**
-  支持 QUIC、WebRTC P2P、TURN 和单端口 WS 中转。服务端和被控端支持直连升级时，自动模式可先通过 WS 中转出画面，再在后台探测直连。WebRTC 具备异步 RTP Pacer，WS 中转隔离控制、音频和视频队列。
+  支持 QUIC、WebRTC P2P、TURN 和单端口 WS 中转。连接桌面主屏时，自动模式可先通过 WS 中转出画面，再在后台探测直连。观看 Android 共享时优先尝试直连，浏览器使用 WebRTC，原生端可先尝试 QUIC。WebRTC 异步发送 RTP 视频包，WS 中转将控制、音频和视频分开排队。遇到视频积压时，两条路径都会丢弃过时画面并请求关键帧，减少操作后的等待时间。
 - **硬件编解码与自适应码率（ABR）**
-  支持 Apple VideoToolbox、NVIDIA NVENC、AMD AMF、Intel QSV，支持 H.264 / H.265 / AV1（QUIC & WS 中转试验）；由被控端单环 ABR 结合 GCC/TWCC、RTCP 丢包与 1Hz 遥测在编码器上热调码率（不重启采集器），网络恢复后自动回满至当前画质上限；Windows 解码遇不兼容码流时自动回退 4:2:0 / H.264。
+  支持 Apple VideoToolbox、NVIDIA NVENC、AMD AMF、Intel QSV 和 H.264 / H.265 / AV1，实际编码取决于主机硬件、接收端解码能力和连接方式。开启 ABR 后，macOS VideoToolbox 和支持动态调节的 Windows 硬件 MFT 可根据网络状况实时调整视频码率。Windows 解码遇到不兼容码流时自动回退到 4:2:0 / H.264。
 - **游戏与办公级输入体验**
-  原生 Raw Input 1:1 追踪、3D 视角智能鼠标自动锁定/解锁、远端真实光标同步、跨平台 `Cmd / Ctrl` 自动互换、多显示器切换、双向剪贴板（文本 + PNG 图片）、Web 移动端触控手势与虚拟快捷键栏，以及双向麦克风音频透传。
+  智能鼠标可在 FPS 相对视角和桌面绝对定位之间切换。桌面端支持 `Cmd / Ctrl` 互换、文本及 PNG 剪贴板。Windows 和 Linux 主机可向对应玩家回传手柄震动。获授权的 macOS 主机可使用通用虚拟手柄，并向兼容 HID Haptics 的程序提供震动接口。主机用户也可开启键鼠映射。详见[手柄输入与震动](#手柄输入与震动)。
+- **Web 麦克风转发**
+  在 HTTPS 或 localhost 打开 Web 串流，进入控制模式，点击工具栏「麦克风」并授权。声音从浏览器单向传到桌面主机，主机确认虚拟输入设备可用后才开启。页面隐藏、进入仅观看、断开或切换链路都会停止转发，恢复后需重新点击授权。详见[虚拟麦克风配置](docs/feature-matrix.md#虚拟麦克风)。
 - **双栏文件传输与断点续传**
   Web、Windows、macOS、Linux 的设备管理和串流菜单共用独立文件管理器。支持双向拖放、文件夹 ZIP 传输、上传断点续传、SHA-256 校验与任务重试，单个文件上限 512 MiB。
 - **桌面文件剪贴板**
   Windows、macOS 和 Linux X11 可在文件管理器跨机复制与粘贴普通文件。复制时同步清单，目标系统读取文件剪贴板时传输内容。需要被控端开放文件传输权限。详见[跨端功能矩阵](docs/feature-matrix.md)。
 - **性能监控、隐私与会话管理**
-  Windows / macOS / Linux / Web 四端统一 shadcn 风格性能监控卡片（支持 `Ctrl/Cmd+Shift+I` 呼出）、主题同步与全局窗口位置记忆；支持桌面主机隐私黑屏和独立审计日志页；内置 WS 30 秒一次性短期票据（`/api/auth/ws-ticket`）、TURN RFC 8489 12h 动态临时凭证、会话注销即时断连与公网 TURN 私网隔离（`XDESK_TURN_DENY_PRIVATE`）。
+  Web 和桌面主界面共用 shadcn 风格组件。桌面原生窗口与浏览器可按 `Ctrl/Cmd+Shift+I` 查看性能。隐私模式反馈屏幕和静音处理结果，操作记录可在审计页查询。服务端支持 30 秒一次性 WS 票据（`/api/auth/ws-ticket`）、12 小时 TURN 临时凭据、注销会话时断连和公网 TURN 私网隔离（`XDESK_TURN_DENY_PRIVATE`）。
 - **单容器部署**
   服务端为纯 Go 单二进制，内嵌 Web 控制端、SQLite 数据库及与 HTTP 共用同端口的内置 STUN/TURN 中继；即使仅映射 1 个 TCP 端口（如 frp 穿透），也能通过该端口使用 WS 中转。
 
@@ -56,6 +58,10 @@ Web 控制端 v0.6.1 实际运行画面，设备列表使用演示数据。[观�
 - **仅观看模式**　在设备卡片「连接」旁的下拉菜单中选择「仅观看」，或在串流内按 `Ctrl+Alt+V`（macOS 为 `⌃⌥V`）随时切换与恢复控制。进入后自动释放本地按键、触控拖拽与手柄状态，屏蔽输入与剪贴板发送，并保留多屏切换。
 - Windows 和 macOS 原生 Viewer 在「操作 → 设备工具」中打开独立文件管理、远程终端或多屏与启动器。Linux 原生 Viewer 的对应快捷键依次为 `Ctrl + Alt + 4 / 5 / 6`，首帧显示后标题栏会短暂提示常用快捷键。这些入口由桌面客户端提供，打开工具时保留原有串流。
 - Web 串流顶部的 XDesk 胶囊可水平拖动并记住位置，闲置后贴顶收起。点胶囊或按 `Ctrl / ⌘ + Shift + H` 展开，在「?」中查看快捷键。截图、模拟键入、传文件、打开文件管理和刷新画面后会收起更多工具。画质和帧率可以连续调整。
+- **帧率与省流**　可选 30 / 60 / 120 / 144 FPS，Linux 原生 Viewer 对应快捷键为 `Ctrl+Alt+0/7/8/9`。移动网络下可先试「省流」和 30 FPS。若想保留较高帧率，可在 Web 或桌面端的「串流与输入」、Android 账号页的「串流与输入默认偏好」设置「视频码率上限」。帧率可跨端同步，码率上限仅在本机生效。
+- **远程操作**　隐私模式会反馈主机屏幕与静音的处理结果，提示部分生效时请检查主机。Ctrl+Alt+Del 需要 Windows 主机启用系统服务。唤醒回执表示有在线主机发出了唤醒包，目标设备上线需等待实际状态更新。远程升级按设备创建更新任务，任务排队后可跟踪安装结果。
+- **断开锁屏**　开启后，最后一个桌面会话结束约 5 秒后尝试锁屏，期间重连会取消。手动锁屏等待系统确认。macOS 需要辅助功能权限，Linux 依赖桌面会话和 `loginctl` 的锁屏状态。若未能确认，请在主机上核实。
+- **后台降帧**　原生串流窗口最小化、Web 标签页隐藏或 Android 串流页面暂停时，桌面被控端将该会话的视频采集目标降至 1 FPS。回到前台后恢复原帧率设置。后台仍会产生流量，结束使用时可断开连接。
 - Web 串流页和独立文件页可批量上传文件。传输面板显示进度、平均速度和预计剩余时间，支持折叠、限速、取消、重试与清理记录。文件按队列传输，上传完成以主机确认写入为准。串流拥堵时自动降低文件传输速度。单个文件上限 512 MiB。
 - Web 与桌面客户端的审计页可按设备筛选、展开长详情、每次加载 100 条记录。筛选和导出作用于已加载的记录。
 
@@ -84,11 +90,29 @@ macOS 和 Windows 在物理屏恢复后会迁移受影响的串流会话。主�
 
 ## Android 虚拟按键与指针
 
-Android 客户端支持 Android 8.0（API 26）及以上版本，APK 包含 `arm64-v8a` 和 `x86_64`。屏幕共享为仅观看模式，Android 10 及以上可按系统和应用授权共享播放音频。
+Android 客户端支持 Android 8.0（API 26）及以上版本，APK 包含 `arm64-v8a` 和 `x86_64`。屏幕共享为仅观看模式，Android 10 及以上可按系统和应用授权共享播放音频。共享前可选长边和帧率，分别为 960 像素 24 FPS、1280 像素 30 FPS 和 1920 像素 60 FPS。高档无法启动时尝试中档。同一手机的观看者共用视频规格，可独立静音。观看端进入后台时，手机暂停向该连接发送媒体，恢复时请求关键帧。
+
+外接键鼠支持指针捕获、常用组合键与功能键。文本剪贴板同步仅在控制页位于前台、获得焦点且允许操作时启用，跳过标记为敏感的内容与 URI。
 
 串流工具栏中选择「虚拟按键 → 显示按键」。按住 WASD 圆盘滑动可斜向移动，同时可按其他键。进入「编辑布局」后拖动位置，点按修改大小、键值或删除，最后点「保存」。支持 `CTRL+SHIFT+S` 等组合键及 `LMB`、`MMB`、`RMB` 鼠标键。游戏、办公和自定义方案按设备及横竖屏分别保存。
 
-「指针大小」可选 60%、75%（默认）和 100%。该设置只调整触控板模式的本地指针，放大画面不会放大指针。
+在「智能鼠标」选择自动、相对或绝对模式，账号默认与单设备覆盖均可跨端同步。「光标显示」可选本地、远程或隐藏。远程光标随画面传输，串流切换为 SDR。
+
+「指针大小」可选 60%、75%（默认）和 100%。该设置调整触控板或虚拟鼠标的本地指针，放大画面不会放大指针。
+
+## 手柄输入与震动
+
+将手柄连接到控制端，再进入串流并按一次按键。每台桌面主机最多同时分配 4 个手柄槽位。多人连接时，震动只返回给操作该手柄的会话。控制端需要支持震动的系统接口和硬件，Android 优先使用手柄振动器，没有时可使用手机振动器。
+
+- **Windows 主机**需要安装 ViGEmBus，支持手柄输入与震动。
+- **Linux 主机**需要运行 XDesk 的用户能写入 `/dev/uinput`。震动还需要读权限和内核支持 `FF_RUMBLE`。只有写权限时仍可使用手柄输入。通过 Wayland 桌面门户连接时，还要在系统提示中允许键盘和鼠标控制。
+- **macOS 主机**在「本机被控」里显示当前安装包是否具有虚拟手柄授权。获得授权的主机使用 `IOHIDUserDevice` 创建通用手柄。仅当游戏或应用识别该设备并写入 HID Haptics 报告时，主机才能回传双马达震动。使用 Apple Game Controller 的游戏可能忽略虚拟 HID 设备。临时签名或本地重签无法授予此能力。
+
+如果 Mac 或游戏不接受虚拟手柄，在主机端授予 XDesk「辅助功能」权限，打开「本机被控 → 手柄映射为键鼠」并重新连接。此选项默认关闭，创建虚拟手柄失败时不会自行开启。
+
+- 左摇杆对应 WASD，右摇杆控制鼠标，十字键对应方向键。
+- LT 和 RT 分别对应鼠标右键和左键，LB 和 RB 分别对应 Q 和 F。
+- A、B、X、Y 依次对应空格、Ctrl、R、E。按下左右摇杆分别对应 Shift 和 C，Start 和 Back 分别对应 Esc 和 Tab。
 
 ## 本地 TCP 端口转发
 
@@ -117,11 +141,25 @@ Android 客户端支持 Android 8.0（API 26）及以上版本，APK 包含 `arm
 
 | 平台 | 控制端（Viewer） | 被控端（Host） | 视频硬编 / 硬解 | 音频 | 剪贴板 |
 | --- | --- | --- | --- | --- | --- |
-| **macOS** | 原生 Cocoa + VideoToolbox | ScreenCaptureKit + VideoToolbox | H.264 / H.265 | CoreAudio AudioQueue (Opus) | 文本 + 图片 |
-| **Windows** | 原生 Win32 + D3D11 + MediaFoundation | DXGI + Hardware MFT / FFmpeg 硬编 | H.264 / H.265 / AV1（A / N / I 三卡） | WASAPI 回环与播放 (Opus) | 文本 + 图片 |
-| **Linux** | 原生 SDL2 + FFmpeg | X11 / Wayland (PipeWire) + FFmpeg | VA-API / NVDEC 硬解（自动回退软解） | PulseAudio / SDL2 (Opus) | 文本 + 图片 |
+| **macOS** | 原生 Cocoa + VideoToolbox | ScreenCaptureKit + VideoToolbox | H.264 / H.265，支持 AV1 硬解的机型可接收 AV1 | CoreAudio AudioQueue (Opus) | 文本 + 图片 |
+| **Windows** | 原生 Win32 + D3D11 + MediaFoundation | DXGI + Hardware MFT / FFmpeg 硬编 | H.264 / H.265 / AV1（硬件及系统组件支持时） | WASAPI 回环与播放 (Opus) | 文本 + 图片 |
+| **Linux** | 原生 SDL2 + FFmpeg | X11 + FFmpeg 或 Wayland + PipeWire / GStreamer | VA-API / NVDEC 硬解（自动回退软解） | PulseAudio / SDL2 (Opus) | 文本 + 图片 |
 | **Web 浏览器** | WebRTC + WebCodecs（Worker + WebGL2） | — | H.264 / H.265 / AV1（依赖浏览器） | WebRTC / AudioWorklet Opus | 文本 + 图片 |
-| **Android** | 触控、虚拟按键、手柄 | 屏幕共享（仅观看） | MediaCodec，按设备能力选择 H.264 / H.265 | 串流播放、可选共享音频 | 文本 |
+| **Android** | 触控、外接键鼠、虚拟按键、手柄 | 屏幕共享（仅观看） | MediaCodec，按设备能力选择 H.264 / H.265 / AV1 | 串流播放、可选共享音频 | 文本 |
+
+### 编码和显示选择
+
+- 通常使用「自动」。希望节省带宽时可以试选 AV1，对比相同画质下的实际码率和延迟。Windows 和 Linux X11 的 AV1 发送依赖 FFmpeg 和显卡硬编，Android 屏幕共享依赖硬件编码器。WebRTC 需要双方协商成功，QUIC 和 WS 也会检查接收端能力。AV1 仅用于 SDR。
+- 文字模式请求 H.264 4:4:4，Web 等待主机回报实际采样后才点亮按钮。主机无法输出 4:4:4 或浏览器无法解码时回退至 4:2:0。Windows 主机请求远程光标或 4:4:4 时优先尝试 FFmpeg。仅使用原生采集或 FFmpeg 不可用时会尝试原生 4:2:0 保持画面，此时无法保证硬件光标已合成到视频。主机报告无法合成时，控制端恢复本地指针。
+- 手机共享在开始时确定一种编码。若观看者无法解码，请在手机上选 H.264 后重新共享。
+- HDR10 为默认关闭的实验功能。被控端需要 Windows HDR 屏幕、支持浮点采集和 P010 转换的显卡及 HEVC Main10 编码。控制端需要支持扩展动态范围显示和 HEVC 硬解的 Mac，或支持 HDR10 显示和 Main10 硬解的 Android 设备。
+- 在控制端选择「自动」或 H.265、4:2:0 和「自动」或 WS 中转，打开 HDR10。只有 QUIC 和 WS 可传 HDR10。WebRTC、浏览器、仅观看、主机内嵌光标、AV1 和不符合要求的设备使用 SDR。跨机型色彩和延迟需在实际硬件上验证。
+
+Linux 被控端按桌面环境准备采集依赖。
+
+- **X11**　安装支持 `x11grab`、`mpdecimate`、H.264 编码和 AVI 封装的 FFmpeg。可用 NVENC、VA-API 或 `libx264`。AV1 需要支持该编码的 NVENC 或 VA-API 和 IVF 封装。AVI 仅用于 H.264 本机管道标记帧边界，静态画面的最后一帧无需等待下一帧即可发送。
+- **Wayland**　当前提供单画面采集。优先使用支持 ScreenCast 和 RemoteDesktop 的 `xdg-desktop-portal` 后端、PipeWire、Python 3 的 PyGObject（Gio / GLib）及 GStreamer。请确认 `gst-launch-1.0` 和 `pipewiresrc`、`videorate`、`videoconvert`、`x264enc`、`multipartmux`、`fdsink` 等插件可用。wlroots 桌面还可使用支持 `libx264` 和 AVI 封装的 `wf-recorder`。
+- **Wayland 输入授权**　在桌面门户中选择屏幕并允许键盘和鼠标控制。仅允许分享画面时无法使用完整的远程输入。自动锁鼠需要指针控制权限及桌面通过 PipeWire 提供的 `SPA_META_Cursor`。本地光标模式支持自动锁鼠。Web 和桌面 WebView 在控制模式下还可单独绘制远程光标，同时保留自动锁鼠，切换时复用已有元数据流。直接将指针嵌入视频时没有独立元数据。桌面未提供光标状态时可手动选择相对或绝对模式。
 
 ---
 
@@ -129,19 +167,25 @@ Android 客户端支持 Android 8.0（API 26）及以上版本，APK 包含 `arm
 
 ### 方式一：Docker Compose（推荐）
 
-在仓库根目录启动服务。默认从源码构建，数据库保存在宿主机的 `./data` 目录。
+在仓库根目录启动服务。默认从源码构建，数据库保存在宿主机的 `./data` 目录。Linux 首次部署前请确保该目录对容器用户 UID 10001 可写。
 
 ```bash
+# 仅首次在 Linux 新建目录时执行
+[ -d ./data ] || sudo install -d -m 0750 -o 10001 -g 10001 ./data
 docker compose up -d --build
 ```
 
-打开 `http://localhost:8080`，按向导创建首个管理员账号。其他设备填写可访问的服务器地址。首次启动时，服务端会生成 JWT 签名密钥并保存在 SQLite 中。若使用外部密钥，请通过 `XDESK_JWT_SECRET` 持续传入同一值。
+启动后可直接打开 `https://localhost:8080`。服务端默认离线生成自签名证书，首次连接请对照服务端日志核对 SHA-256 指纹。也可在本机使用 `http://localhost:8080`。按向导创建首个管理员账号，其他设备填写可访问的服务器地址。首次启动时，服务端会生成 JWT 签名密钥并保存在 SQLite 中。若使用外部密钥，请通过 `XDESK_JWT_SECRET` 持续传入同一值。
+
+在桌面或 Android 登录页点击服务端地址旁的编辑按钮，输入域名或 IP 和端口，例如 `desk.example.com:8080`，点击「测试并保存」。省略协议时使用 HTTPS。连接成功后显示响应时间，检测失败时保留当前服务器和地址草稿。Android 访问局域网时可在此授权。
 
 使用预构建镜像时，在 [docker-compose.yml](docker-compose.yml) 中启用 `image: ghcr.io/zero-kit/xdesk-server:latest` 并移除 `build` 段，执行 `docker compose pull && docker compose up -d`。镜像支持 `linux/amd64` 和 `linux/arm64`。
 
 测试环境可用 `ghcr.io/zero-kit/xdesk-server:dev` 跟踪最新预览版，或使用 `:0.6.2-dev.1` 这样的固定标签部署指定预览版。
 
 #### 升级与数据备份
+
+信令和媒体封装仅使用当前格式。升级时请一并替换服务端、桌面主控与被控组件、Android 客户端，并刷新已打开的浏览器页面。请勿混用不同批次的构建，回滚时也应成套操作。数据库使用 SQLite 结构版本 5。服务只接受空库或当前结构，其他版本会停止启动并保留原数据。可用 `sqlite3 -readonly data/xdesk.db 'PRAGMA user_version;'` 核对。桌面主机配置缺字段或包含未知字段时会关闭远控、文件、终端、端口转发和自启，需在客户端重新确认设置。
 
 升级前建议先对 SQLite 数据库做一致性备份（避免直接拷贝运行中的 WAL 文件）：
 
@@ -150,6 +194,8 @@ sqlite3 data/xdesk.db ".backup data/xdesk.db.bak"
 # 或先停止容器再备份整个 ./data 目录：
 docker compose stop && cp -a data data.bak && docker compose up -d
 ```
+
+SQLite 的 `.backup` 不包含自动生成的 TLS 文件。如需保留原有证书身份，请一并安全备份 `data/xdesk.db.tls/`，恢复时保持私钥仅服务端用户可读。
 
 生产环境推荐使用固定版本标签（例如 `ghcr.io/zero-kit/xdesk-server:0.5.6`），变更标签后执行 `docker compose pull && docker compose up -d` 即可完成升级。
 
@@ -174,6 +220,34 @@ XDESK_PORT=18080 docker compose up -d
 
 后续重建容器时继续传入 `XDESK_PORT`，也可将其写入同目录的 `.env` 文件。
 
+#### 同一端口使用 HTTP 和 HTTPS
+
+直接运行 `./xdesk-server` 就能在 `XDESK_ADDR` 上使用 HTTP、HTTPS、WS 和 WSS。默认不需要网络、域名或预先配置的证书。设置 `XDESK_HTTPS_ONLY=true` 可关闭明文入口，包括使用自签名证书时。
+
+**自动证书**
+
+- 每个部署独立生成自签名服务器证书和私钥，存储目录为 `XDESK_DB_PATH` 后加 `.tls/`，默认为 `./data/xdesk.db.tls/`，容器内为 `/app/data/xdesk.db.tls/`。可向客户端提供 `cert.pem`，请勿传出 `key.pem`。使用内存数据库时证书仅在进程内有效。
+- 证书覆盖 `localhost`、IPv4 和 IPv6 回环地址及明确指定的监听主机。未设置对外地址时，签发时加入本机主机名，监听所有接口时还会包含本机私网 IP。这些名字和地址对连接者可见。容器、端口映射或局域网地址发生变化时，可在启动前设置 `XDESK_PUBLIC_HOST` 为实际访问的域名或 IP。例如 `XDESK_PUBLIC_HOST=192.168.1.20 ./xdesk-server`。指定后不再自动发现主机名和网卡地址。
+- 重启复用已有证书。显式配置的地址范围变化或证书有效期剩余 30 天时，用原私钥重新签发一年有效的证书。默认监听所有接口且未指定对外地址时，自动发现的地址保留至续签，以便容器重建后保持指纹稳定。自签名证书需要客户端信任。请通过可信途径核对服务端启动日志中的 SHA-256 指纹，重新签发后也要重新核对。默认 Android 包需要系统信任的证书链。
+- 服务器本机可运行 `./xdesk-server -healthcheck`，或执行 `curl --cacert ./data/xdesk.db.tls/cert.pem https://localhost:8080/api/health` 检查 HTTPS。
+
+**使用已有证书**
+
+同时指定 PEM 证书链和私钥时优先使用这对文件，不改动自动证书。示例中的证书需覆盖实际访问的域名。
+
+```bash
+XDESK_ADDR=:8080 \
+XDESK_TLS_CERT=/etc/xdesk/tls/fullchain.pem \
+XDESK_TLS_KEY=/etc/xdesk/tls/privkey.pem \
+./xdesk-server
+```
+
+配置后可用 `https://desk.example.com:8080` 访问，HTTPS 客户端会使用 WSS。双协议模式也接受 `http://desk.example.com:8080`，不会强制跳转。HTTP 会明文传输登录凭据和会话数据，公网建议同时设置 `XDESK_HTTPS_ONLY=true`，关闭明文入口。请在客户端直接填写最终的 HTTPS 地址。
+
+在 Docker Compose 中改用外部证书时，将证书和私钥放在仓库根目录的 `tls/` 下，取消 [docker-compose.yml](docker-compose.yml) 中两个证书变量和只读挂载的注释，确保容器用户 UID 10001 能读取证书和私钥。无需额外映射 TCP 端口。可通过 `docker compose exec xdesk-server /app/xdesk-server -healthcheck` 在容器内检查 HTTPS。
+
+外部证书须在有效期内，适用于服务器身份验证，且包含访问域名或 IP 对应的主体备用名称（SAN）。证书配置不完整、文件无法读取、证书无效或密钥不匹配时会停止启动。运行中每分钟检查一次，校验成功后新连接使用更新后的证书。替换失败时继续使用上一对并记录错误。健康检查会核对挂载的证书和服务状态，换证尚未加载时可能短暂失败。外部证书的签发和续期由部署方负责。独立的 TURN over TLS 监听器仍需使用另一 TCP 地址或端口。
+
 #### 套用 Nginx / Caddy HTTPS（`443`）反向代理
 
 HTTPS 反向代理负责 Web 和信令连接。内置 STUN/TURN 还需单独开放 UDP 端口。
@@ -195,7 +269,7 @@ localPort = 8080
 remotePort = 8080
 ```
 
-客户端会尝试建立直连。仅转发 TCP 时，内置 STUN/TURN 的 UDP 入口无法通过这条隧道访问。直连失败时，客户端可通过同端口的 `/ws/relay` 中转。
+客户端仅使用服务端下发的 STUN / TURN 地址，默认使用自建服务。没有可用的 ICE 配置时，仍可尝试局域网连接和 WS 中继。仅转发 TCP 时，内置 STUN/TURN 的 UDP 入口无法通过这条隧道访问。直连失败时，客户端可通过同端口的 `/ws/relay` 中转。
 
 #### Linux VPS 宿主机网络模式
 
@@ -219,14 +293,16 @@ mkdir -p bin
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `XDESK_ADDR` | `:8080` | HTTP / WebSocket 监听地址 |
+| `XDESK_ADDR` | `:8080` | HTTP、HTTPS、WS、WSS 共用的 TCP 监听地址 |
+| `XDESK_TLS_CERT` / `XDESK_TLS_KEY` | 留空 | 留空时离线生成自签名证书。两项同时指定时使用外部 PEM 证书链和私钥 |
+| `XDESK_HTTPS_ONLY` | `false` | 设为 `true` 时只允许 HTTPS 和 WSS，适用于自动和外部证书 |
 | `XDESK_DB_PATH` | `./data/xdesk.db` | SQLite 数据库路径 |
 | `XDESK_JWT_SECRET` | 自动生成并持久化 | JWT 签名密钥（建议生产环境显式指定） |
-| `XDESK_PUBLIC_HOST` | 留空 | 公网域名（含 DDNS）或公网 IPv4，启动时及每 5 分钟自动解析刷新 TURN Relay IP |
+| `XDESK_PUBLIC_HOST` | 留空 | 外部域名（含 DDNS）或 IP，加入自动证书。启动时及每 5 分钟自动解析刷新 TURN Relay IP |
 | `XDESK_TURN_PORT` | 跟随 `XDESK_ADDR` | 内置 STUN / TURN 容器内监听 UDP 端口 |
 | `XDESK_TURN_PUBLIC_PORT` | 留空 | 对外下发的 STUN / TURN 端口覆盖（反代 / 端口映射场景使用） |
 | `XDESK_TURN_MIN_PORT` / `XDESK_TURN_MAX_PORT` | `49152` / `49252` | TURN 中继 UDP 转发端口段 |
-| `XDESK_DISABLE_TURN` | `false` | 设为 `true` 可停用内置 TURN |
+| `XDESK_DISABLE_TURN` | `false` | 设为 `true` 可停用内置 STUN/TURN，仅下发显式配置的地址 |
 | `XDESK_STUN_URL` / `XDESK_TURN_URL` | 留空 | 自定义 STUN 和 TURN 地址 |
 | `XDESK_TURN_TLS_CERT` / `XDESK_TURN_TLS_KEY` | 留空 | 同时设置证书链和私钥文件路径可开启内置 TURN over TLS |
 | `XDESK_TURN_TLS_HOST` | 跟随公网主机名 | 证书覆盖且客户端可访问的 TURN TLS 主机名 |
@@ -255,7 +331,11 @@ flowchart LR
     S <-->|"3. 同端口 /ws/relay"| H
 ```
 
-桌面客户端和 Android 的手动构建工作流可通过 `server_url` 设置默认服务地址。桌面端登录页点击地址旁的铅笔图标可修改地址，按 `Enter` 保存并测试，按 `Esc` 取消。浏览器默认连接当前站点。
+桌面客户端和 Android 的手动构建工作流可通过 `server_url` 设置默认服务地址。本地构建可设置 `XDESK_SERVER_URL`，未指定时读取 `config/release.json` 的 `defaultServerUrl`。默认的 localhost 只适用于同机测试，分发前请替换为设备可访问的服务地址。桌面端登录页点击地址旁的铅笔图标可修改地址，按 `Enter` 测试连接，成功后自动保存。按 `Esc` 取消。浏览器默认连接当前站点。
+
+Android 和桌面客户端都支持公网及局域网 HTTP。填写完整的 `http://` 地址后点击「测试并保存」。省略协议时使用 HTTPS。HTTP 会明文传输凭据和会话数据。Android 和桌面客户端连接使用自签名证书的 HTTPS 服务时，可在地址编辑区按需开启「忽略 HTTPS 证书校验」（仅对当前保存的服务端生效，默认关闭）；独立运行的 `xdesk-host` / `xdesk-viewer` 可通过 `-insecure-tls` 或 `XDESK_INSECURE_TLS=1` 开启。
+
+Android 17 及以上访问局域网服务或使用同网段直连时需授予本地网络权限。在登录页或账号页按提示授权。拒绝该权限仍可登录公网服务，局域网连接会受限。
 
 | 阅读主题 | 入口 |
 | --- | --- |
@@ -280,14 +360,18 @@ flowchart LR
 
 | 要调整的内容 | 维护入口 |
 | --- | --- |
-| 发布版本、Android 构建号、GitHub 更新仓库和桌面默认服务地址 | [config/release.json](config/release.json) |
-| 文件传输上限、备用 STUN 地址、直连与中继码率（kbps）、采集初始码率、桌面主机和虚拟屏默认值 | [config/stream.json](config/stream.json) |
+| 发布版本、Android 构建号、GitHub 更新仓库、桌面及 Android 默认服务地址 | [config/release.json](config/release.json) |
+| 文件传输上限、直连与中继码率（kbps）、本机视频码率上限选项、采集初始码率、桌面主机和虚拟屏默认值 | [config/stream.json](config/stream.json) |
 
 应用图标以 `client/src-tauri/icons/icon.png` 为源图。换图后安装 Pillow，执行 `bash scripts/sync-icons.sh`，将各端生成的图标与 `config/icons.sha256` 一起提交。日常构建只校验已提交的资源。
 
 调整默认值后，在仓库根目录运行 `python3 scripts/sync-config.py`，将生成的源码、包清单及锁文件一起提交。已保存的用户设置优先。命令行 Host 的授权选项和移动端触控偏好由各端独立管理。
 
-发布新版本时运行 `bash scripts/bump-version.sh 1.2.3`，将示例版本替换为目标版本，也支持 `1.2.3-rc.1`。版本变化时，脚本会同步各端版本并将 Android 构建号加一。重复执行相同版本会保留构建号。同版本重新发布 APK 时，可单独提高 `androidVersionCode`。发布标签使用 `v` 前缀，例如 `v1.2.3`。
+发布新版本时运行 `bash scripts/bump-version.sh 1.2.3`，将示例版本替换为目标版本，也支持 `1.2.3-rc.1`。版本变化时，脚本会同步各端版本、将 Android 构建号加一，并清除上一版本的 `important` 和 `importantReason`。需要提示重要更新时，在升版后设置这两项。重复执行相同版本会保留构建号和更新提示。同版本重新发布 APK 时，可单独提高 `androidVersionCode`。发布标签使用 `v` 前缀，例如 `v1.2.3`。
+
+### 桌面安装包
+
+在 `web` 目录运行 `npm ci` 后，从 `client` 目录运行 `npx @tauri-apps/cli@2 build`。Tauri 调用 [build-desktop.mjs](scripts/build-desktop.mjs) 构建 Web、Host 和 Viewer。打包前重新创建专用目录 `client/src-tauri/target/xdesk-sidecars`，只收录本次目标平台的组件。Windows 本地打包可设置 `XDESK_BUNDLE_FFMPEG` 指向具有 gfxcapture 的 FFmpeg 可执行文件。CI 会校验 FFmpeg，桌面构建直接复用同一提交的 Web 产物。
 
 ### macOS 客户端构建
 
@@ -300,11 +384,35 @@ bash scripts/build-macos-app.sh
 
 脚本会校验共享配置，构建内嵌 Web、原生 Host、Viewer 和 Tauri 客户端，生成 `bin/XDesk.app`。可用 `XDESK_SERVER_URL` 指定默认服务器，用 `CODESIGN_IDENTITY` 指定签名身份。脚本会自动查找本地签名证书，找不到时使用临时签名。
 
+**可选的 Mac 虚拟手柄发行构建**
+
+执行 `bin/XDesk.app/Contents/Resources/xdesk-host -gamepad-capability` 可只读查询该进程的授权，输出 `granted` 或 `unavailable`，不会创建手柄。Apple 要求实际创建虚拟 HID 的进程持有 [虚拟 HID 权限](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.hid.virtual.device)。需为主机辅助程序申请[相应能力](https://developer.apple.com/help/account/capabilities/capability-requests/)，使用包含该权限的 Developer ID 描述文件，按 [Apple 受限权限签名指南](https://developer.apple.com/documentation/xcode/signing-a-daemon-with-a-restricted-entitlement) 独立签名后再签外层应用。
+
+```bash
+python3 scripts/package-macos-hid.py \
+  --app bin/XDesk.app --profile /path/XDeskHost.provisionprofile \
+  --identity 'Developer ID Application: Example (ABCDE12345)' \
+  --host-id io.example.xdesk.host --output-dir bin/hid-release
+```
+
+将示例替换成获批准的团队签名和辅助程序标识，输出目录须为新目录。授权版的主机位于 `Contents/Helpers/XDeskHost.app/Contents/MacOS/xdesk-host`，正式分发还需完成公证。更新时也需使用带已授权辅助程序的发行包。安装普通版后，虚拟手柄授权不会自动保留。授权只允许创建虚拟设备，[游戏是否识别](https://developer.apple.com/forums/thread/812774)取决于系统和应用。实现遵循 [USB HID Usage Tables](https://www.usb.org/sites/default/files/hut1_5.pdf) 的 Haptics 用法，输出报告依次为强马达触发、强度、弱马达触发、强度。触发值 1 保持，2 停止，3 震动，强度为 0 到 100。默认 2 秒停止，可通过特性报告设置 1 到 10 秒。
+
 Windows / Linux 桌面安装包及 Android APK 的完整依赖与打包步骤可分别参考 [build-client.yml](.github/workflows/build-client.yml) 和 [build-android.yml](.github/workflows/build-android.yml)。
+
+### Android 客户端构建
+
+准备 Go 1.26 或更高版本、JDK 17、Android SDK 37.1、NDK 27.2.12479018、Build Tools 36.0.0 和 Gradle 9.5.0。设置 `ANDROID_HOME` 后，在仓库根目录运行以下命令。
+
+```bash
+ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" bash scripts/build-android-aar.sh
+(cd mobile/android && gradle :app:testDebugUnitTest :app:lintDebug :app:assembleDebug)
+```
+
+脚本在临时目录解析固定版本的移动工具，使用当前 [mobilecore](server/pkg/mobilecore) 源码生成 `mobile/android/app/libs/xdeskcore.aar`，保留服务端的 Go 模块文件。更新 Go 串流代码或切换分支后重新生成 AAR，以免 Kotlin 调用旧接口。
 
 ### 回归测试
 
-在仓库根目录执行。Go 竞态检测需要启用 CGO 和本机编译工具链，Linux 原生 Viewer 还需 SDL2、FFmpeg 开发库和 pkg-config。各平台依赖可参考 [CI 工作流](.github/workflows/ci.yml)。
+在仓库根目录执行。Go 竞态检测需要启用 CGO 和本机编译工具链，Linux 原生 Viewer 还需 SDL2、FFmpeg 开发库和 pkg-config。启用 CGO 编译 Linux 被控端时需要 PipeWire 和 SPA 头文件，在 Ubuntu / Debian 上可安装 `libpipewire-0.3-dev`。各平台依赖可参考 [CI 工作流](.github/workflows/ci.yml)。
 
 ```bash
 python3 scripts/sync-config.py --check
@@ -314,7 +422,7 @@ python3 scripts/sync-motion.py --check
 python3 scripts/check-i18n.py
 (cd web && npm ci && npm run typecheck && npm test && npm run build)
 (cd server && go vet ./... && go test -race -timeout=90s ./...)
-(cd client/src-tauri && cargo check --tests && cargo test --lib)
+(cd client/src-tauri && cargo test --locked --tests)
 ```
 
 浏览器回归使用生产构建产物和本地模拟数据。请先在 Web 测试环境中安装 Playwright 和 Chromium。自定义浏览器路径可通过 `CHROMIUM_PATH` 指定。
@@ -322,9 +430,10 @@ python3 scripts/check-i18n.py
 ```bash
 (
   cd web || exit 1
-  for suite in desktop-update-interval-ui device-card-ui file-manager-ui i18n-layout inline-edit-layout server-upgrade-ui session-ui settings-ui stream-ui stream-upgrade-ui terminal-ui tooltip-ui; do
-    node --experimental-strip-types "tests/$suite.mjs" || exit 1
+  for suite in tests/*-ui.mjs tests/*-layout.mjs; do
+    node --experimental-strip-types "$suite" || exit 1
   done
+  XDESK_LAYOUT_DARK=1 node --experimental-strip-types tests/i18n-layout.mjs
 )
 ```
 
@@ -347,13 +456,15 @@ python3 scripts/check-i18n.py
 <details>
 <summary><b>展开查看串流画质、显卡编码、音频、剪贴板与多会话排查细节</b></summary>
 
-- **画质与自适应码率**　各画质档位的直连目标和中继上限见 [stream.json](config/stream.json) 的 `qualityKbps`。开启 ABR 后，主机根据丢包、丢帧、相对近期基线增加的延迟和传输拥塞调整码率。网络恢复后，码率逐步回升至当前画质上限。实际帧率还受主机刷新率限制。
-
+- **视频码率与流量**　各画质档位的直连和中转目标见 [stream.json](config/stream.json) 的 `qualityKbps`。设置本机上限后，视频编码目标取线路档位和上限中的较低值。持续 2 Mbps 的视频每小时约用 900 MB，音频、重传和协议开销另计。关键帧可能造成短时流量峰值。
+- **自适应码率**　支持实时调节的编码器会在开启 ABR 后根据丢包、丢帧、延迟和拥塞情况调整码率，网络恢复后逐步回升。FFmpeg 和 GStreamer 在启动采集时设置码率，切换画质或线路可能重启采集。实际帧率还受主机刷新率限制。
 - **浏览器声音与设备墙预览**：Web 端若被浏览器自动播放策略拦截静音，首次点击或触控远程画面会自动解除静音恢复声音（WS 中转音频需通过 HTTPS 或 `localhost` 访问）；macOS 被控端需授予「屏幕录制」权限。
-- **实时切换连接模式与常用快捷键**：macOS 原生窗口可点击顶部状态栏或在菜单栏切换（`⌃⌘F` / `⌃⌥F` 全屏、`⌃⌥V` 仅观看、`⌘⇧I` 性能监控）；Windows 原生窗口可在顶部工具栏切换（`F11` / `Ctrl+Alt+F` 全屏、`Ctrl+Alt+V` 仅观看、`Ctrl+Shift+I` 性能监控）；Linux 原生窗口支持 `Ctrl+Alt+M` 切连接模式、`Ctrl+Shift+I` 性能监控、`F11` / `Ctrl+Alt+F` 全屏、`Ctrl+Alt+L` 锁定鼠标、`Ctrl+Alt+D` 切换显示器、`Ctrl+Alt+1/2/3` 切换画质；Web 串流页展开顶部控制栏即可切换（`Ctrl+Alt+V` / `⌃⌥V` 仅观看、`Ctrl/Cmd+Shift+I` 或 `O` 性能监控）。
-- **静态降帧检查**：Windows 和 macOS 原生路径静止时目标约为 `1 FPS`，Windows FFmpeg 硬编路径完全静止时可能为 `0 FPS`；时钟、光标闪烁或移动窗口时会立刻恢复。
+- **智能鼠标**　选择“自动”后，被控端每 8 毫秒采样，检测到锁定立即切换，连续 40 毫秒检测到自由光标后解锁。原生查看器按 2 毫秒聚合相对移动，Web 默认 3 毫秒。以上为程序参数，实际延迟还取决于输入设备、网络、编解码和显示器。
+- **常用快捷键**　Windows 和 Linux 原生查看器按 `Ctrl+Alt+L` 锁定或解锁鼠标，`Ctrl+Alt+V` 切换仅观看，`Ctrl+Shift+I` 查看性能，`F11` 或 `Ctrl+Alt+F` 切换全屏。macOS 对应 `⌃⌥L`、`⌃⌥V`、`⌘⇧I` 和 `⌃⌘F`。按 `Ctrl+Alt+Shift+L`（macOS 为 `⌃⌥⇧L`）恢复智能鼠标自动识别。Web 按 `Ctrl/Cmd+Shift+H` 收起或展开工具栏，`Ctrl/Cmd+Shift+I` 或 `O` 查看性能，`Ctrl+Alt+V` 切换仅观看。
+- **Linux 原生查看器**　`Ctrl+Alt+O` 打开会话菜单，可按权限操作隐私黑屏、电源、刷新画面、剪贴板和光标。`Ctrl+Alt+M` 切换连接模式，`Ctrl+Alt+D` 切换显示器，`Ctrl+Alt+Shift+M` 管理显示器（仅 Windows 主机），`Ctrl+Alt+C` 切换 4:4:4 文字模式，`Ctrl+Alt+1/2/3` 切换画质。
+- **静态降帧检查**　Windows 和 macOS 原生采集、Linux X11 的 FFmpeg 采集在画面静止时目标约为 `1 FPS`，Windows FFmpeg 硬编完全静止时可能为 `0 FPS`。时钟、光标闪烁或移动窗口会触发更新。
 - **Windows 显卡编码路径**：在「本机被控设置 → 视频编码偏好」可指定优先 AMD AMF / NVIDIA NVENC / Intel QSV。查看 `%APPDATA%\.xdesk\host.log` 中的 `[capture] active pipeline=` 确认实际路径。运行 `xdesk-gpu-check.exe`（加 `-hevc` 或 `-audio`）可单独压测原生 GPU 编码与 WASAPI 音频采集。
-- **剪贴板**：三端被控端均支持文本 + 图片（PNG，上限 4 MiB）同步（macOS `NSPasteboard`、Windows Win32 API、Linux `wl-clipboard` / `xclip`）。纯浏览器通过非 HTTPS 访问时受限于浏览器权限，可按 `Ctrl/Cmd+V` 发送或点击顶部「粘贴远端文本」接收。
+- **剪贴板**　桌面主机支持文本和 PNG 图片（上限 4 MiB），Linux 需 `wl-clipboard` 或 `xclip`。Web 自动同步下的 `Ctrl/Cmd+V` 和触屏软键盘的「粘贴」会等主机确认写入。写入失败、等待超过 6 秒或页面失焦时取消粘贴，避免误用旧内容。浏览器权限受限时可尝试 HTTPS。
 - **多会话与日志关联**：使用连接时间与日志中的 `session=` 关联两端记录；单帧编码上限为 `32 MiB`。Windows 原生硬编支持多控制端共享同参数采集编码（可通过 `XDESK_DISABLE_SHARED_GPU=1` 关闭）。
 
 </details>

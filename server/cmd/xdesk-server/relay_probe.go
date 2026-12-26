@@ -1,128 +1,124 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/binary"
-	"fmt"
+	"context"
+	"crypto/tls"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/pion/stun/v3"
+	"github.com/pion/turn/v4"
 	"xdesk/server/internal/auth"
 )
 
-func stripSchemeHostPort(rawURL, defaultPort string) (host, port string) {
-	s := strings.TrimSpace(rawURL)
-	if idx := strings.Index(s, ":"); idx >= 0 {
-		prefix := strings.ToLower(s[:idx])
-		if prefix == "stun" || prefix == "turn" || prefix == "turns" || prefix == "stuns" {
-			s = s[idx+1:]
+// A connected UDP socket restricts replies to the server being checked.
+type probeUDP struct{ net.Conn }
+
+func (c probeUDP) ReadFrom(b []byte) (int, net.Addr, error) {
+	n, err := c.Read(b)
+	return n, c.RemoteAddr(), err
+}
+
+func (c probeUDP) WriteTo(b []byte, _ net.Addr) (int, error) { return c.Write(b) }
+
+type relayProbe struct {
+	ip      string
+	rtt     int64
+	failure string
+}
+
+func relayURI(raw, kind string) *stun.URI {
+	uri, err := stun.ParseURI(strings.TrimSpace(raw))
+	if err != nil || uri.Port <= 0 || uri.Port > 65535 || strings.ContainsAny(uri.Host, " /@") ||
+		(uri.Scheme.String() != kind && uri.Scheme.String() != kind+"s") {
+		return nil
+	}
+	return uri
+}
+
+func probeRelay(ctx context.Context, kind, address, user, password string) (result relayProbe) {
+	if address == "" {
+		result.failure = kind + "_missing"
+		return
+	}
+	uri := relayURI(address, kind)
+	if uri == nil || (uri.IsSecure() && uri.Proto != stun.ProtoTypeTCP) {
+		result.failure = kind + "_address"
+		return
+	}
+	start := time.Now()
+	defer func() {
+		if ctx.Err() != nil {
+			result.failure = kind + "_timeout"
 		}
+	}()
+	// The embedded server and pion/turn client use IPv4. Resolve once under
+	// the request deadline and use the connected address for the transaction.
+	addr := net.JoinHostPort(uri.Host, strconv.Itoa(uri.Port))
+	dialer := &net.Dialer{}
+	var conn net.Conn
+	var err error
+	if uri.IsSecure() {
+		secure := &tls.Dialer{NetDialer: dialer, Config: &tls.Config{ServerName: uri.Host, MinVersion: tls.VersionTLS12}}
+		conn, err = secure.DialContext(ctx, "tcp4", addr)
+	} else {
+		conn, err = dialer.DialContext(ctx, uri.Proto.String()+"4", addr)
 	}
-	s = strings.TrimPrefix(s, "//")
-	if q := strings.IndexByte(s, '?'); q >= 0 {
-		s = s[:q]
-	}
-	h, p := splitHostPortLoose(s)
-	if p == "" {
-		p = defaultPort
-	}
-	return h, p
-}
-
-func isPrivateIPv4Str(ipStr string) bool {
-	ip := net.ParseIP(strings.TrimSpace(ipStr))
-	if ip == nil {
-		return false
-	}
-	v4 := ip.To4()
-	if v4 == nil {
-		return false
-	}
-	return v4[0] == 10 ||
-		v4[0] == 127 ||
-		(v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) ||
-		(v4[0] == 192 && v4[1] == 168) ||
-		(v4[0] == 169 && v4[1] == 254)
-}
-
-func probeSTUNBinding(addr string, timeout time.Duration) (ok bool, rttMs int64, errMsg string) {
-	conn, err := net.DialTimeout("udp4", addr, timeout)
 	if err != nil {
-		return false, 0, err.Error()
+		result.failure = kind + "_connect"
+		return
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(timeout))
-
-	req := make([]byte, 20)
-	binary.BigEndian.PutUint16(req[0:2], 0x0001) // Binding Request
-	binary.BigEndian.PutUint16(req[2:4], 0)
-	binary.BigEndian.PutUint32(req[4:8], 0x2112A442)
-	_, _ = rand.Read(req[8:20])
-
-	start := time.Now()
-	if _, err := conn.Write(req); err != nil {
-		return false, 0, err.Error()
+	if end, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(end)
 	}
-	buf := make([]byte, 512)
-	n, err := conn.Read(buf)
+	peer := conn.RemoteAddr().String()
+	result.ip, _, _ = net.SplitHostPort(peer)
+	var socket net.PacketConn = probeUDP{conn}
+	if uri.Proto == stun.ProtoTypeTCP {
+		socket = turn.NewSTUNConn(conn)
+	}
+	cfg := turn.ClientConfig{Conn: socket, Username: user, Password: password}
+	if kind == "turn" {
+		cfg.TURNServerAddr = peer
+	} else {
+		cfg.STUNServerAddr = peer
+	}
+	client, err := turn.NewClient(&cfg)
 	if err != nil {
-		return false, 0, "stun_timeout"
+		result.failure = kind + "_connect"
+		return
 	}
-	rtt := time.Since(start).Milliseconds()
-	if rtt < 1 {
-		rtt = 1
+	defer client.Close()
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.Close()
+		client.Close()
+	})
+	defer stop()
+	if err = client.Listen(); err != nil {
+		result.failure = kind + "_connect"
+		return
 	}
-	if n < 20 {
-		return false, rtt, "stun_malformed"
+	if kind == "turn" {
+		// A 401 response is only the initial challenge. Verify the actual
+		// credentials and release the temporary relay allocation immediately.
+		var allocation net.PacketConn
+		allocation, err = client.Allocate()
+		if err == nil {
+			_ = allocation.Close()
+		}
+	} else {
+		_, err = client.SendBindingRequest()
 	}
-	msgType := binary.BigEndian.Uint16(buf[0:2])
-	if msgType == 0x0101 {
-		return true, rtt, ""
-	}
-	return false, rtt, fmt.Sprintf("stun_unexpected:0x%04x", msgType)
-}
-
-func probeTURNAllocate(addr string, timeout time.Duration) (ok bool, rttMs int64, errMsg string) {
-	conn, err := net.DialTimeout("udp4", addr, timeout)
 	if err != nil {
-		return false, 0, err.Error()
+		result.failure = kind + "_failed"
+		return
 	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(timeout))
-
-	req := make([]byte, 28)
-	binary.BigEndian.PutUint16(req[0:2], 0x0003) // Allocate Request
-	binary.BigEndian.PutUint16(req[2:4], 8)      // 8-byte attribute
-	binary.BigEndian.PutUint32(req[4:8], 0x2112A442)
-	_, _ = rand.Read(req[8:20])
-	binary.BigEndian.PutUint16(req[20:22], 0x0019) // REQUESTED-TRANSPORT
-	binary.BigEndian.PutUint16(req[22:24], 4)
-	req[24] = 17 // UDP
-
-	start := time.Now()
-	if _, err := conn.Write(req); err != nil {
-		return false, 0, err.Error()
-	}
-	buf := make([]byte, 512)
-	n, err := conn.Read(buf)
-	if err != nil {
-		return false, 0, "turn_timeout"
-	}
-	rtt := time.Since(start).Milliseconds()
-	if rtt < 1 {
-		rtt = 1
-	}
-	if n < 20 {
-		return false, rtt, "turn_malformed"
-	}
-	msgType := binary.BigEndian.Uint16(buf[0:2])
-	// 0x0113 = Allocate Error Response (401 Unauthorized challenge), 0x0103 = Allocate Success.
-	if msgType == 0x0113 || msgType == 0x0103 {
-		return true, rtt, ""
-	}
-	return false, rtt, fmt.Sprintf("turn_unexpected:0x%04x", msgType)
+	result.rtt = max(time.Since(start).Milliseconds(), 1)
+	return
 }
 
 func (s *Server) handleAdminTestRelay(w http.ResponseWriter, r *http.Request) {
@@ -132,54 +128,34 @@ func (s *Server) handleAdminTestRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	effSTUN, effTURN, _, _, _, effPort := s.resolveEffectiveICE(r)
-	relayIP := ""
-	if s.relay != nil {
-		relayIP = s.relay.CurrentRelayIP()
+	effSTUN, effTURN, user, password := s.resolveEffectiveICE(r, s.effectiveICEConfig())
+	relayIP := s.relay.CurrentRelayIP()
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	stunResult := make(chan relayProbe, 1)
+	go func() { stunResult <- probeRelay(ctx, "stun", effSTUN, "", "") }()
+	t := probeRelay(ctx, "turn", effTURN, user, password)
+	b := <-stunResult
+	resolvedIP := b.ip
+	if resolvedIP == "" {
+		resolvedIP = t.ip
 	}
-
-	stunHost, stunPort := stripSchemeHostPort(effSTUN, effPort)
-	turnHost, turnPort := stripSchemeHostPort(effTURN, effPort)
-
-	resolvedIP := ""
-	if stunHost != "" {
-		if ip := net.ParseIP(stunHost); ip != nil {
-			resolvedIP = ip.String()
-		} else if ips, err := net.LookupIP(stunHost); err == nil {
-			for _, ip := range ips {
-				if v4 := ip.To4(); v4 != nil {
-					resolvedIP = v4.String()
-					break
-				}
-			}
-		}
-	}
-
-	stunOK, stunRTT, stunErr := false, int64(0), "stun_missing"
-	if stunHost != "" && stunPort != "" {
-		stunOK, stunRTT, stunErr = probeSTUNBinding(net.JoinHostPort(stunHost, stunPort), 2*time.Second)
-	}
-
-	turnOK, turnRTT, turnErr := false, int64(0), "turn_missing"
-	if turnHost != "" && turnPort != "" {
-		turnOK, turnRTT, turnErr = probeTURNAllocate(net.JoinHostPort(turnHost, turnPort), 2*time.Second)
-	}
-
-	stunCode, stunDetail := probeDiagnostic(stunErr, wantsEnglish(r))
-	turnCode, turnDetail := probeDiagnostic(turnErr, wantsEnglish(r))
+	ip := net.ParseIP(relayIP)
+	stunCode, stunDetail := probeDiagnostic(b.failure, wantsEnglish(r))
+	turnCode, turnDetail := probeDiagnostic(t.failure, wantsEnglish(r))
 	w.Header().Add("Vary", "Accept-Language")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"stun_error_code": stunCode, "turn_error_code": turnCode,
 		"stun_url":         effSTUN,
 		"turn_url":         effTURN,
 		"relay_ip":         relayIP,
-		"relay_ip_private": isPrivateIPv4Str(relayIP),
+		"relay_ip_private": ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast(),
 		"resolved_ip":      resolvedIP,
-		"stun_ok":          stunOK,
-		"stun_rtt_ms":      stunRTT,
+		"stun_ok":          b.failure == "",
+		"stun_rtt_ms":      b.rtt,
 		"stun_error":       stunDetail,
-		"turn_ok":          turnOK,
-		"turn_rtt_ms":      turnRTT,
+		"turn_ok":          t.failure == "",
+		"turn_rtt_ms":      t.rtt,
 		"turn_error":       turnDetail,
 	})
 }

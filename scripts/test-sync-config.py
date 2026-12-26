@@ -16,7 +16,7 @@ class SharedConfigTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for rel in ("scripts/sync-config.py", "scripts/bump-version.sh",
+        for rel in ("scripts/sync-config.py", "scripts/bump-version.sh", "scripts/release_metadata.py",
                     "config/release.json", "config/stream.json",
                     "web/package.json", "web/package-lock.json",
                     "client/src-tauri/tauri.conf.json", "client/src-tauri/Cargo.toml",
@@ -32,6 +32,20 @@ class SharedConfigTest(unittest.TestCase):
         run = subprocess.run([sys.executable, "scripts/sync-config.py", *args],
                              cwd=self.root, text=True, capture_output=True)
         self.assertEqual(run.returncode == 0, success, run.stderr)
+
+    def test_local_video_limits(self):
+        config = self.root / "config/stream.json"
+        stream = json.loads(config.read_text())
+        for invalid in ([], [0], [1000], [50001], [2500, 2000], [1500, 1500], ["2000"]):
+            stream["videoLimitsKbps"] = invalid
+            config.write_text(json.dumps(stream))
+            self.sync(success=False)
+        stream["videoLimitsKbps"] = [1800, 3600]
+        config.write_text(json.dumps(stream))
+        self.sync()
+        for path in ("web/src/lib/product.ts",
+                     "mobile/android/app/src/main/java/com/xdesk/mobile/stream/StreamGenerated.kt"):
+            self.assertIn("1800, 3600", (self.root / path).read_text())
 
     def test_bump(self):
         old = json.loads(self.release.read_text())
@@ -53,10 +67,23 @@ class SharedConfigTest(unittest.TestCase):
             self.assertIn(f'"{version}"', (self.root / rel).read_text())
         self.assertIn(f'version="{version.split("-")[0]}.0"', (self.root / "server/cmd/xdesk-viewer/windows.manifest").read_text())
 
+    def test_update_importance_belongs_to_one_version(self):
+        release = json.loads(self.release.read_text())
+        release.update(important=True, importantReason="修复升级失败")
+        self.release.write_text(json.dumps(release))
+        self.sync("--version", release["version"])
+        self.assertEqual(json.loads(self.release.read_text()), release)
+
+        self.sync("--version", release["version"] + "-next")
+        bumped = json.loads(self.release.read_text())
+        self.assertNotIn("important", bumped)
+        self.assertNotIn("importantReason", bumped)
+        self.sync("--check")
+
     def test_read_only_check_and_resync(self):
         config = self.root / "config/stream.json"
         stream = json.loads(config.read_text())
-        stream["fallbackStunUrl"] = "stun:relay.example.org:3478"
+        stream["videoLimitsKbps"][0] = 1300
         stream["maxTransferFileMB"] = 77
         stream["localFileBlockBytes"] = 123456
         stream["displayPresets"][0]["refresh_rate"] = 75
@@ -73,8 +100,9 @@ class SharedConfigTest(unittest.TestCase):
 
         for rel in ("server/internal/product/config_generated.go", "web/src/lib/product.ts"):
             generated = (self.root / rel).read_text()
-            self.assertIn(stream["fallbackStunUrl"], generated)
             self.assertIn(" = 77", generated)
+        kotlin = self.root / "mobile/android/app/src/main/java/com/xdesk/mobile/stream/StreamGenerated.kt"
+        self.assertIn("listOf(1300,", kotlin.read_text())
         for rel in ("client/src-tauri/src/product.rs", "web/src/lib/product.ts"):
             self.assertIn("123456", (self.root / rel).read_text())
         for rel, marker in (
@@ -83,9 +111,24 @@ class SharedConfigTest(unittest.TestCase):
                 ("mobile/android/app/src/main/java/com/xdesk/mobile/stream/DisplayPresetsGenerated.kt",
                  "WirelessDisplayMode(1920, 1080, 75)")):
             self.assertIn(marker, (self.root / rel).read_text())
-        for key, value in (("maxTransferFileMB", 1025), ("fallbackStunUrl", "stun:server:99999")):
+        for key, value in (("maxTransferFileMB", 1025), ("unknownStreamField", 1)):
             config.write_text(json.dumps({**stream, key: value}))
             self.sync(success=False)
+
+    def test_optional_update_metadata(self):
+        base = json.loads(self.release.read_text())
+        for key in ("important", "importantReason"):
+            base.pop(key, None)
+        for metadata in ({}, {"important": False}, {"important": True},
+                         {"important": True, "importantReason": "修复升级失败"}):
+            with self.subTest(metadata=metadata):
+                self.release.write_text(json.dumps({**base, **metadata}))
+                self.sync("--check")
+        for metadata in ({"important": 1}, {"important": "false"}, {"importantReason": "missing flag"},
+                         {"important": True, "importantReason": 42}, {"importance": True}):
+            with self.subTest(metadata=metadata):
+                self.release.write_text(json.dumps({**base, **metadata}))
+                self.sync("--check", success=False)
 
     def test_reject_invalid_before_writing(self):
         before = self.release.read_bytes()

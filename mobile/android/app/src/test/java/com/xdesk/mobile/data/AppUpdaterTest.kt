@@ -16,29 +16,61 @@ class AppUpdaterTest {
 
     private val apkHash = "1".repeat(64)
     private val digest = "sha256:$apkHash"
+    private val apkName = "XDesk-android-v0.5.6.apk"
+    private val base = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/download/v0.5.6"
+    private val apk = AndroidReleaseAsset(apkName, "$base/$apkName", digest, "uploaded")
+    private fun marker(code: Int = 12, hash: String = apkHash) =
+        AndroidReleaseAsset("XDesk-android-build-$code-$hash.txt", "", "", "uploaded")
+
+    private fun resolve(
+        assets: List<AndroidReleaseAsset> = listOf(apk, marker()),
+        code: Int? = 12,
+        installed: String = "0.5.6",
+        installedCode: Int = 11,
+    ) = resolveAndroidUpdate("v0.5.6", code, assets, installed, installedCode)
 
     @Test
-    fun offersNewBuildOfSameVersion() {
-        assertEquals(
-            12,
-            sameVersionAndroidBuild("0.5.6", "0.5.6", 11, digest, listOf("XDesk-android-build-12-$apkHash.txt")),
-        )
+    fun offersNewBuildOfSameVersionAndPreventsDowngrades() {
+        val update = checkNotNull(resolve())
+        assertTrue(update.hasUpdate)
+        assertEquals(12, update.latestBuildCode)
+        assertEquals("0.5.6 (12)", update.updateVersionLabel)
+        assertTrue(checkNotNull(resolve(installed = "0.5.6-rc.1")).hasUpdate)
+        assertFalse(checkNotNull(resolve(installed = "0.5.7")).hasUpdate)
+        assertFalse(checkNotNull(resolve(installedCode = 12)).hasUpdate)
+        assertFalse(checkNotNull(resolve(installed = "0.5.5", installedCode = 13)).hasUpdate)
     }
 
     @Test
-    fun ignoresInstalledOlderAndUnrelatedBuilds() {
-        assertNull(sameVersionAndroidBuild("0.5.6", "0.5.6", 11, digest, listOf(
-            "XDesk-android-build-10-$apkHash.txt",
-            "XDesk-android-build-11-$apkHash.txt",
-            "XDesk-android-build-12-${"2".repeat(64)}.txt",
-        )))
+    fun selectsOnlyTheUploadedCanonicalApkForThisTag() {
+        val other = apk.copy(name = "XDesk-android.apk", url = "$base/XDesk-android.apk")
+        assertEquals(apk.url, resolve(listOf(other, marker(), apk))?.downloadUrl)
+        assertNull(resolve(listOf(other, marker())))
+        assertNull(resolve(listOf(apk.copy(url = other.url), marker())))
+        assertNull(resolve(listOf(apk.copy(state = "starter"), marker())))
+        assertNull(resolve(listOf(apk, apk, marker())))
+        assertNull(resolve(listOf(marker())))
     }
 
     @Test
-    fun requiresMatchingVersionAndUploadedApkDigest() {
-        val assets = listOf("XDesk-android-build-12-$apkHash.txt")
-        assertNull(sameVersionAndroidBuild("0.5.6-rc.1", "0.5.6", 11, digest, assets))
-        assertNull(sameVersionAndroidBuild("0.5.6", "0.5.6", 11, "", assets))
+    fun requiresMatchingPositiveBuildCodeAndUnambiguousMarker() {
+        assertNull(resolve(code = null))
+        assertNull(resolve(code = 0))
+        assertNull(resolve(code = 13))
+        assertNull(resolve(listOf(apk)))
+        assertNull(resolve(listOf(apk, marker().copy(state = "starter"))))
+        assertNull(resolve(listOf(apk, marker(hash = "2".repeat(64)))))
+        assertNull(resolve(listOf(apk, marker(), marker(13))))
+        assertNull(resolve(listOf(apk, marker(), marker(hash = "2".repeat(64)))))
+        assertNull(resolve(listOf(apk.copy(digest = "invalid"), marker())))
+    }
+
+    @Test
+    fun onlyTheDeclaredBuildCanSupplyAMissingDigest() {
+        val missing = apk.copy(digest = "")
+        val unrelated = marker(13, "2".repeat(64))
+        assertNull(resolve(listOf(missing, unrelated)))
+        assertEquals(digest, resolve(listOf(missing, unrelated, marker()))?.apkDigest)
     }
 
     @Test

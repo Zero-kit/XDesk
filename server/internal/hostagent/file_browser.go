@@ -3,8 +3,6 @@ package hostagent
 import (
 	"archive/zip"
 	"context"
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +15,7 @@ import (
 	"time"
 
 	"xdesk/server/internal/messages"
+	"xdesk/server/internal/stream"
 )
 
 type remoteFSEntry struct {
@@ -253,7 +252,7 @@ func (ps *peerSession) cancelFSGet(id string) {
 	ps.fsCancelMu.Unlock()
 }
 
-func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath string, useBinary bool, reqOffset int64) {
+func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath string, reqOffset int64) {
 	select {
 	case fsGetSem <- struct{}{}:
 		defer func() { <-fsGetSem }()
@@ -269,7 +268,6 @@ func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath
 		}
 		a.auditFileResult(ps, "download", completed)
 	}()
-	filePath = filepath.Clean(strings.TrimSpace(filePath))
 	sendErr := func(msg string, args ...string) {
 		payload, _ := messages.Marshal(map[string]any{
 			"type":  "fs.file.ack",
@@ -279,10 +277,15 @@ func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath
 		})
 		ps.sendControl(dlCtx, payload, false, true)
 	}
-	if filePath == "" {
+	if !stream.ValidTransferID(id) {
+		sendErr("file_invalid_size")
+		return
+	}
+	if strings.TrimSpace(filePath) == "" {
 		sendErr("path_missing")
 		return
 	}
+	filePath = filepath.Clean(strings.TrimSpace(filePath))
 	info, err := os.Stat(filePath)
 	if err != nil {
 		sendErr("file_stat_failed", err.Error())
@@ -315,13 +318,17 @@ func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath
 		sendErr("file_too_large")
 		return
 	}
-	shaDigest, _ := transferSHA256(dlCtx, targetPath)
+	shaDigest, err := transferSHA256(dlCtx, targetPath)
 	if dlCtx.Err() != nil {
 		return
 	}
 
+	if err != nil {
+		sendErr("file_read_failed", err.Error())
+		return
+	}
 	offset := reqOffset
-	if isDir || offset < 0 || offset >= size {
+	if isDir || offset < 0 || offset >= size || offset%fsChunkBytes != 0 {
 		offset = 0
 	}
 
@@ -355,7 +362,6 @@ func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath
 	}
 
 	buf := make([]byte, fsChunkBytes)
-	canBin := useBinary && len(id) > 0 && len(id) < 255
 	for idx := 0; idx < chunks; idx++ {
 		// Reserve space on the reliable channel for interactive controls.
 		for {
@@ -379,26 +385,9 @@ func (a *Agent) handleFSGet(dlCtx context.Context, ps *peerSession, id, filePath
 			sendErr("file_read_failed", readErr.Error())
 			return
 		}
-		if canBin {
-			frame := make([]byte, 6+len(id)+n)
-			frame[0] = 0x02
-			frame[1] = byte(len(id))
-			copy(frame[2:2+len(id)], id)
-			binary.BigEndian.PutUint32(frame[2+len(id):6+len(id)], uint32(idx))
-			copy(frame[6+len(id):], buf[:n])
-			if !ps.sendControl(dlCtx, frame, true, true) {
-				return
-			}
-		} else {
-			chunkMsg, _ := json.Marshal(map[string]any{
-				"type":  "fs.file.chunk",
-				"id":    id,
-				"index": idx,
-				"data":  base64.StdEncoding.EncodeToString(buf[:n]),
-			})
-			if !ps.sendControl(dlCtx, chunkMsg, false, true) {
-				return
-			}
+		frame := stream.EncodeFileChunk(stream.FileChunkDownload, id, idx, buf[:n])
+		if !ps.sendControl(dlCtx, frame, true, true) {
+			return
 		}
 		remaining -= int64(n)
 		ps.fsCancelMu.Lock()

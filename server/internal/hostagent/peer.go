@@ -3,6 +3,7 @@ package hostagent
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -39,7 +40,9 @@ func (a *Agent) scheduleLockOnDisconnect() {
 			}
 		}
 		a.peersMu.Unlock()
-		lockWorkstationFunc()
+		if err := lockWorkstationFunc(); err != nil {
+			log.Printf("[host] lock on disconnect failed: %v", err)
+		}
 	})
 	a.lockTimer = timer
 }
@@ -73,7 +76,7 @@ func (a *Agent) reservePeer(parent context.Context, env signalingEnvelope) *peer
 	if old != nil {
 		old.cancel()
 		if old.peer != nil {
-			go old.peer.shutdown()
+			go a.shutdownPeer(old.peer)
 		}
 	}
 	return slot
@@ -99,6 +102,10 @@ func (a *Agent) connectPeer(slot *peerSlot, env signalingEnvelope) {
 }
 
 func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
+	ps.pads = &a.gamepads
+	if isLinuxWayland() {
+		ps.portal.Store(blockedPortalInput)
+	}
 	a.peersMu.Lock()
 	var original *peerSession
 	if previous := a.peers[slot.previousID]; previous != nil && previous.session == slot.previousSession {
@@ -115,9 +122,11 @@ func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
 		ps.targetBitrateKbps = original.targetBitrateKbps
 		if ps.targetCodec == "" {
 			ps.targetCodec = original.targetCodec
+			ps.chroma444 = original.chroma444
+			ps.hdr10 = original.hdr10
 		}
 		ps.remoteCursor = original.remoteCursor
-		ps.chroma444 = original.chroma444
+		ps.cursorOverlay = original.cursorOverlay
 		ps.activeDisplayID = original.activeDisplayID
 		original.capLock.Unlock()
 	}
@@ -132,7 +141,7 @@ func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
 	}
 	a.peersMu.Unlock()
 	if !ok {
-		ps.shutdown()
+		a.shutdownPeer(ps)
 	}
 	return ok
 }
@@ -157,7 +166,7 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 	a.peersMu.Unlock()
 	slot.cancel()
 	if ps != nil {
-		ps.shutdown()
+		a.shutdownPeer(ps)
 	}
 	// A replacement can arrive while capture is draining. Check again before
 	// changing machine-wide input, mute or lock state.
@@ -177,7 +186,7 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 	a.peersMu.Unlock()
 	if shouldCleanup {
 		a.restoreOutputLocked()
-		ResetInputState()
+		a.inputs.resetIdle()
 		ReleaseGamepads()
 		if a.cfg.LockOnDisconnect {
 			a.scheduleLockOnDisconnect()

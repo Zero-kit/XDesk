@@ -1,6 +1,7 @@
 package mobilecore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"testing"
@@ -140,7 +141,7 @@ func TestShareAV1OfferAttachesNegotiatedTrack(t *testing.T) {
 	if err := receiver.SetLocalDescription(sdp); err != nil {
 		t.Fatal(err)
 	}
-	payload, err := json.Marshal(sdp)
+	payload, err := json.Marshal(map[string]any{"type": sdp.Type, "sdp": sdp.SDP, "codec": "av1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,5 +187,46 @@ func TestShareRelayKeepsAudioWhenVideoQueueIsFull(t *testing.T) {
 	}
 	if pkt := v.nextRelayPacket(ctx); len(pkt) != 7 || pkt[0] != 0x01 || pkt[6] != 12 {
 		t.Fatalf("expected newest video keyframe, got %v", pkt)
+	}
+}
+
+func TestShareAV1ConfigurationAndIndependentKeyframe(t *testing.T) {
+	h := NewScreenHost(&ScreenHostConfig{Codec: "av1"}, nil)
+	v := &shareViewer{relayVideo: make(chan []byte, 3), startTime: time.Now()}
+	v.needKey.Store(true)
+	h.viewers["relay"] = v
+	// av1C then an unsized sequence header. No sequence alone, or frame
+	// without a sequence, may satisfy a new viewer's recovery request.
+	h.PushEncodedFrame("av1", []byte{0x32, 1, 0x10}, true)
+	if !v.needKey.Load() || len(v.relayVideo) != 0 {
+		t.Fatal("accepted AV1 without sequence header")
+	}
+	h.PushCodecConfig("av1", []byte{0x81, 0, 0, 0, 0x08, 0x01})
+	h.PushEncodedFrame("av1", []byte{0x12, 0, 0x30, 0x10}, true)
+	want := []byte{0x12, 0, 0x0a, 1, 0x01, 0x32, 1, 0x10}
+	for i := 0; i < 2; i++ {
+		if i == 1 {
+			h.PushEncodedFrame("av1", want, true)
+		}
+		select {
+		case pkt := <-v.relayVideo:
+			if v.needKey.Load() || pkt[1] != 5 || !bytes.Equal(pkt[6:], want) {
+				t.Fatalf("unexpected AV1 access unit: %x", pkt)
+			}
+		default:
+			t.Fatal("missing AV1 keyframe")
+		}
+	}
+}
+
+func TestShareAV1BoundsAndZeroCopy(t *testing.T) {
+	data := []byte{0x32, 1, 0x30}
+	if got := normalizeShareAV1(data, false); len(got) == 0 || &got[0] != &data[0] {
+		t.Fatal("valid low-overhead data was copied")
+	}
+	for _, broken := range [][]byte{{0x0a, 3, 1}, {0x80}, {0x36}, {0x32, 0x80}} {
+		if got := normalizeShareAV1(broken, false); got != nil {
+			t.Fatalf("malformed OBU accepted: %x", broken)
+		}
 	}
 }

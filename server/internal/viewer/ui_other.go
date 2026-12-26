@@ -2,8 +2,11 @@
 
 package viewer
 
-func EnqueueNativeFrame(_ []byte, _ bool) {}
+func NativeAV1Supported() bool                      { return false }
+func NativeHDR10Supported() bool                    { return false }
+func EnqueueNativeFrame(_ []byte, _ string, _ bool) {}
 
+func RestoreNativePointer()       {}
 func SetNativeStatus(_, _ string) {}
 func ShowNativeStreamHint()       {}
 
@@ -15,7 +18,7 @@ func SetNativeCursorShape(_ string) {}
 
 func SetNativeCursorImage(_ string, _, _ int) {}
 
-func SetNativeCursorLock(_ bool) {}
+func SetNativeCursorLock(_ bool, _, _ int) {}
 
 func SetNativeVideoRotation(_ int) {}
 

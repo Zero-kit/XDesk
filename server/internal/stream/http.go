@@ -10,7 +10,16 @@ import (
 	"time"
 )
 
-var APIClient = &http.Client{Timeout: 10 * time.Second}
+func newAPIClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialTLSContext = DialTLSContext
+	return &http.Client{
+		Transport: transport,
+		Timeout:   10 * time.Second,
+	}
+}
+
+var APIClient = newAPIClient()
 
 type trustedProxyConfig struct {
 	mode  string // "loopback" (default), "private", "all", "none", "list"

@@ -1,6 +1,6 @@
 [package]
 name = "xdesk-client"
-version = "0.6.3-dev.7"
+version = "0.6.3-dev.8"
 license = "AGPL-3.0-only"
 description = "XDesk Unified Controller & Host Desktop Client"
 authors = ["XDesk"]
@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 base64 = "0.21"
 getrandom = "0.2"
+native-tls = "0.2"
 sha2 = "0.10"
 tempfile = "3"
 ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default", "socks-proxy"] }

@@ -39,7 +39,7 @@ func TestDesktopRelayFileBackpressure(t *testing.T) {
 	defer cancel()
 	ps := &peerSession{rootCtx: ctx, cancel: cancel, relayCtrlCh: make(chan []byte, 1)}
 	a := new(Agent)
-	for _, data := range []string{`{"id":"1","type":"fs.file.start"}`, `{"type":"fs.file.chunk"}`, `{"type":"file.ack"}`, `{"type":"file.probe.res"}`} {
+	for _, data := range []string{`{"id":"1","type":"fs.file.start"}`, `{"type":"file.ack"}`, `{"type":"file.probe.res"}`} {
 		ps.relayCtrlCh <- []byte{0}
 		done := make(chan struct{})
 		go func() { a.sendCtrlJSON(ps, []byte(data)); close(done) }()
@@ -97,14 +97,14 @@ func TestDesktopDownloadWithSlowRelay(t *testing.T) {
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, useBinary := range []bool{false, true} {
+	for _, headless := range []bool{false, true} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		ps := &peerSession{rootCtx: ctx, cancel: cancel, relayCtrlCh: make(chan []byte, 1)}
+		ps := &peerSession{rootCtx: ctx, cancel: cancel, headless: headless, toolMode: "files", relayCtrlCh: make(chan []byte, 1)}
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			new(Agent).handleFSGet(ctx, ps, "x", path, useBinary, 0)
+			new(Agent).handleFSGet(ctx, ps, "x", path, 0)
 		}()
 		var got []byte
 		for i := -1; i < 33; i++ {
@@ -113,12 +113,12 @@ func TestDesktopDownloadWithSlowRelay(t *testing.T) {
 			select {
 			case packet = <-ps.relayCtrlCh:
 			case <-ctx.Done():
-				t.Fatalf("binary=%t stalled at %d", useBinary, i)
+				t.Fatalf("headless=%t stalled at %d", headless, i)
 			}
 			if len(packet) < 2 || packet[0] != 3 {
 				t.Fatal("missing control header")
 			}
-			if i >= 0 && useBinary {
+			if i >= 0 {
 				if len(packet) < 8 || !bytes.Equal(packet[1:4], []byte{2, 1, 'x'}) || int(binary.BigEndian.Uint32(packet[4:8])) != i {
 					t.Fatal("invalid chunk", i)
 				}
@@ -126,22 +126,12 @@ func TestDesktopDownloadWithSlowRelay(t *testing.T) {
 				continue
 			}
 			var msg struct {
-				Type, ID      string
-				Index, Chunks int
-				Data          []byte
+				Type, ID, SHA256 string
+				Chunks           int
 			}
-			if err := json.Unmarshal(packet[1:], &msg); err != nil || msg.ID != "x" {
-				t.Fatal("invalid file message", err)
-			}
-			if i < 0 {
-				if msg.Type != "fs.file.start" || msg.Chunks != 33 {
-					t.Fatal("missing file header")
-				}
-			} else {
-				if msg.Type != "fs.file.chunk" || msg.Index != i {
-					t.Fatal("unexpected chunk", i)
-				}
-				got = append(got, msg.Data...)
+			if err := json.Unmarshal(packet[1:], &msg); err != nil || msg.ID != "x" ||
+				msg.Type != "fs.file.start" || msg.Chunks != 33 || !validTransferSHA(msg.SHA256) {
+				t.Fatal("invalid file header", err)
 			}
 		}
 		select {

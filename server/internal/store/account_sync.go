@@ -10,46 +10,6 @@ import (
 	"time"
 )
 
-const accountSyncMigration = `
-ALTER TABLE users ADD COLUMN sync_rev INTEGER NOT NULL DEFAULT 0;
-CREATE TABLE user_preferences (
- user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
- quality TEXT, abr_enabled INTEGER, fps_cap INTEGER, chroma TEXT,
- default_audio_on INTEGER, desktop_clipboard_mode TEXT, smart_mouse_mode TEXT,
- touch_mode TEXT, cmd_ctrl_swap TEXT, theme TEXT, language TEXT,
- onboarding_completed INTEGER, stream_hint_seen INTEGER,
- rev INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE user_device_preferences (
- user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
- device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
- favorite INTEGER NOT NULL DEFAULT 0, last_connected_at INTEGER NOT NULL DEFAULT 0,
- stream_quality TEXT, stream_fps_cap INTEGER, stream_chroma TEXT,
- stream_smart_mouse TEXT, stream_touch_mode TEXT,
- rev INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0,
- PRIMARY KEY (user_id, device_id)
-);
-CREATE INDEX user_device_preferences_device ON user_device_preferences(device_id);
-CREATE TABLE user_port_forward_rules (
- id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
- device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, name TEXT NOT NULL DEFAULT '',
- local_port INTEGER NOT NULL CHECK(local_port BETWEEN 1 AND 65535), target_host TEXT NOT NULL DEFAULT '',
- target_port INTEGER NOT NULL CHECK(target_port BETWEEN 1 AND 65535),
- rev INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-);
-CREATE INDEX user_port_forward_rules_owner ON user_port_forward_rules(user_id, device_id);
-CREATE INDEX user_port_forward_rules_device ON user_port_forward_rules(device_id);
-CREATE TABLE user_touch_layouts (
- id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
- device_id TEXT REFERENCES devices(id) ON DELETE SET NULL, profile INTEGER NOT NULL DEFAULT 0 CHECK(profile BETWEEN 0 AND 2),
- name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, layout_json TEXT NOT NULL,
- rev INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL
-);
-CREATE INDEX user_touch_layouts_owner ON user_touch_layouts(user_id);
-CREATE INDEX user_touch_layouts_device ON user_touch_layouts(device_id);
-PRAGMA user_version = 4;
-`
-
 type preferenceField struct{ name, kind, choices string }
 
 var accountFields = []preferenceField{
@@ -193,7 +153,7 @@ func validatedPreference(field preferenceField, value any) (any, bool) {
 		}
 	case "fps":
 		n, ok := value.(int64)
-		return n, ok && (n == 60 || n == 120 || n == 144)
+		return n, ok && (n == 30 || n == 60 || n == 120 || n == 144)
 	case "timestamp":
 		n, ok := value.(int64)
 		return n, ok && n >= 0 && n <= time.Now().Add(5*time.Minute).UnixMilli()

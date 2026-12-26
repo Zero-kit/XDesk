@@ -36,6 +36,8 @@ type ScreenHostConfig struct {
 	Width        int
 	Height       int
 	FPS          int
+	Quality      string
+	BitrateKbps  int
 	Codec        string // "h264" | "h265" | "av1"
 	AudioEnabled bool
 }
@@ -49,18 +51,17 @@ type ScreenHostListener interface {
 }
 
 type hostEnvelope struct {
-	ProtocolVersion int             `json:"protocol_version,omitempty"`
-	Type            string          `json:"type"`
-	From            string          `json:"from,omitempty"`
-	To              string          `json:"to,omitempty"`
-	SessionID       string          `json:"session_id,omitempty"`
-	DeviceID        string          `json:"device_id,omitempty"`
-	AllowRemote     *bool           `json:"allow_remote_control,omitempty"`
-	Resolution      string          `json:"resolution,omitempty"`
-	RefreshRate     int             `json:"refresh_rate,omitempty"`
-	Codecs          string          `json:"codecs,omitempty"`
-	Version         string          `json:"version,omitempty"`
-	Payload         json.RawMessage `json:"payload,omitempty"`
+	Type        string          `json:"type"`
+	From        string          `json:"from,omitempty"`
+	To          string          `json:"to,omitempty"`
+	SessionID   string          `json:"session_id,omitempty"`
+	DeviceID    string          `json:"device_id,omitempty"`
+	AllowRemote *bool           `json:"allow_remote_control,omitempty"`
+	Resolution  string          `json:"resolution,omitempty"`
+	RefreshRate int             `json:"refresh_rate,omitempty"`
+	Codecs      string          `json:"codecs,omitempty"`
+	Version     string          `json:"version,omitempty"`
+	Payload     json.RawMessage `json:"payload,omitempty"`
 }
 
 type shareViewer struct {
@@ -71,6 +72,7 @@ type shareViewer struct {
 	audioTrack  *webrtc.TrackLocalStaticSample
 	relayWS     *websocket.Conn
 	relayVideo  chan []byte
+	relayCtrl   chan []byte
 	relayAudio  chan []byte
 	directAudio chan []byte
 	quicConn    *qstream.HostConn
@@ -79,6 +81,8 @@ type shareViewer struct {
 	startTime   time.Time
 	cancel      context.CancelFunc
 	needKey     atomic.Bool
+	paused      atomic.Uint32
+	muted       atomic.Bool
 }
 
 type shareOffer struct {
@@ -113,10 +117,11 @@ type ScreenHost struct {
 	codecCfg   []byte
 	activeCode string
 
-	audioPCM chan []byte
-	opusEnc  *opus.Encoder
-	opusPCM  [shareOpusPCMBytes]byte
-	opusUsed int
+	audioFailed atomic.Bool
+	audioPCM    chan []byte
+	opusEnc     *opus.Encoder
+	opusPCM     [shareOpusPCMBytes]byte
+	opusUsed    int
 }
 
 func normalizeShareCodec(c string) string {
@@ -154,6 +159,15 @@ func NewScreenHost(cfg *ScreenHostConfig, listener ScreenHostListener) *ScreenHo
 		c.OS = "Android"
 	}
 	c.Codec = normalizeShareCodec(c.Codec)
+	if c.Quality == "" {
+		c.Quality = "balanced"
+	}
+	if c.BitrateKbps <= 0 {
+		c.BitrateKbps = 3000
+		if c.Codec == "h264" {
+			c.BitrateKbps = 4000
+		}
+	}
 	h := &ScreenHost{
 		cfg:        c,
 		listener:   listener,
@@ -326,8 +340,8 @@ func (h *ScreenHost) registerDevice(ctx context.Context, allowRemote bool) error
 }
 
 func (h *ScreenHost) fetchICE(ctx context.Context) {
-	fresh, _ := iceconfig.Fetch(ctx, h.cfg.ServerURL, h.cfg.Token)
-	if len(fresh) > 0 {
+	fresh, err := iceconfig.Fetch(ctx, h.cfg.ServerURL, h.cfg.Token)
+	if err == nil {
 		h.iceMu.Lock()
 		h.iceServers = fresh
 		h.iceMu.Unlock()
@@ -337,9 +351,6 @@ func (h *ScreenHost) fetchICE(ctx context.Context) {
 func (h *ScreenHost) getICEServers() []webrtc.ICEServer {
 	h.iceMu.RLock()
 	defer h.iceMu.RUnlock()
-	if len(h.iceServers) == 0 {
-		return iceconfig.Fallback()
-	}
 	cp := make([]webrtc.ICEServer, len(h.iceServers))
 	copy(cp, h.iceServers)
 	return cp
@@ -378,9 +389,7 @@ func (h *ScreenHost) run(ctx context.Context) {
 func (h *ScreenHost) runWSLoop(ctx context.Context) error {
 	h.fetchICE(ctx)
 	wsURL := stream.HostSignalURL(h.cfg.ServerURL, h.cfg.DeviceID)
-	hdr := http.Header{"Authorization": {"Bearer " + h.cfg.Token}}
-
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, wsURL, hdr)
+	conn, err := stream.DialSignaling(ctx, wsURL, h.cfg.Token)
 	if err != nil {
 		return err
 	}
@@ -432,8 +441,9 @@ func (h *ScreenHost) runWSLoop(ctx context.Context) error {
 		}
 	}()
 
+	read := stream.NewWSReader(conn)
 	for {
-		_, raw, err := stream.ReadWS(conn)
+		_, raw, err := read()
 		if err != nil {
 			return err
 		}
@@ -442,10 +452,6 @@ func (h *ScreenHost) runWSLoop(ctx context.Context) error {
 			continue
 		}
 		switch env.Type {
-		case "ws.ready":
-			if env.ProtocolVersion != 0 && env.ProtocolVersion != stream.ProtocolVersion {
-				return fmt.Errorf("%w: server v%d, host v%d", stream.ErrProtocolMismatch, env.ProtocolVersion, stream.ProtocolVersion)
-			}
 		case "rtc.offer", "quic.offer", "relay.request":
 			if env.From != "" && env.SessionID != "" {
 				h.startViewerOffer(ctx, env)
@@ -528,7 +534,7 @@ func (h *ScreenHost) hangupViewer(id, session string) {
 func (h *ScreenHost) addViewer(ctx context.Context, v *shareViewer, offer *shareOffer) bool {
 	v.needKey.Store(true)
 	var sendAudio func([]byte) error
-	if h.cfg.AudioEnabled {
+	if h.audioAvailable() {
 		if v.quicConn != nil && v.opusAudio {
 			sendAudio = v.quicConn.WriteAudio
 		} else if v.audioTrack != nil {
@@ -583,13 +589,14 @@ func (h *ScreenHost) removeViewer(v *shareViewer) {
 func (h *ScreenHost) streamStateJSON() []byte {
 	c := h.shareCodec()
 	raw, _ := json.Marshal(map[string]any{
-		"type":         "stream.state",
-		"os":           "android",
-		"quality":      "balanced",
-		"fps_cap":      h.cfg.FPS,
-		"bitrate_kbps": 4000,
-		"pipeline":     fmt.Sprintf("Android MediaProjection · %s", codecDisplayName(c)),
-		"degrees":      0,
+		"type":          "stream.state",
+		"os":            "android",
+		"quality":       h.cfg.Quality,
+		"fps_cap":       h.cfg.FPS,
+		"bitrate_kbps":  h.cfg.BitrateKbps,
+		"audio_enabled": h.audioAvailable(),
+		"pipeline":      fmt.Sprintf("Android MediaProjection · %s", codecDisplayName(c)),
+		"degrees":       0,
 	})
 	return raw
 }

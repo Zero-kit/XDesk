@@ -1,11 +1,8 @@
-import { createPortal } from "react-dom";
-import { useMenuKeyboard } from "../hooks/useMenuKeyboard";
-import { useMenuPlacement } from "../hooks/useMenuPlacement";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowRight, ArrowLeftRight, Copy, ExternalLink, MoreVertical, Plus } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { ToolFrame, useToolToast } from "../components/headless/ToolFrame";
-import { Button, ConfirmDialog, DropdownMenuContent, DropdownMenuItem, Input, Switch } from "../components/ui";
+import { Button, ConfirmDialog, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, Input, Switch } from "../components/ui";
 import { usePortForwardStatus } from "../hooks/usePortForwardStatus";
 import { tr } from "../i18n";
 import { applyForwardTemplates, configureForwardRuntime, forwardBindHost, forwardError, forwardRequest, forwardTarget, forwardTargetHost, localForwardAddress, type ForwardRule, type ForwardStatus } from "../lib/portForward";
@@ -48,35 +45,20 @@ function validPort(value: string) {
 }
 
 function RuleActions({ disabled, edit, remove }: { disabled: boolean; edit: () => void; remove: () => void }) {
-  const [open, setOpen] = useState(false);
-  const anchor = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  useMenuPlacement(open, anchor, menu);
-  useMenuKeyboard(open, menu, anchor, () => setOpen(false));
-  useEffect(() => {
-    if (!open) return;
-    const dismiss = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!anchor.current?.contains(target) && !menu.current?.contains(target)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
-  }, [open]);
   return (
-    <>
-      <button ref={anchor} type="button" disabled={disabled}
-        className={`rounded-md p-1.5 hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle ${muted}`}
-        aria-haspopup="menu" aria-expanded={open} aria-label={tr("forwardActions")} data-tip={tr("forwardActions")}
-        onClick={() => setOpen(value => !value)}>
-        <MoreVertical className="size-4" />
-      </button>
-      {open && createPortal(
-        <DropdownMenuContent menuRef={menu} className="fixed">
-          <DropdownMenuItem onClick={() => { setOpen(false); edit(); }}>{tr("edit")}</DropdownMenuItem>
-          <DropdownMenuItem danger onClick={() => { setOpen(false); remove(); }}>{tr("delete")}</DropdownMenuItem>
-        </DropdownMenuContent>, document.body,
-      )}
-    </>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" disabled={disabled}
+          className={`rounded-md p-1.5 hover:bg-muted ${muted}`}
+          aria-label={tr("forwardActions")} data-tip={tr("forwardActions")}>
+          <MoreVertical className="size-4" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <DropdownMenuItem onClick={edit}>{tr("edit")}</DropdownMenuItem>
+        <DropdownMenuItem danger onClick={remove}>{tr("delete")}</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

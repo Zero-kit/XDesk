@@ -87,6 +87,7 @@ func (s *Session) readOpus(track *webrtc.TrackRemote, active func() bool) {
 		if err != nil || !active() {
 			return
 		}
+		s.mediaBytes.Add(uint64(len(pkt.Payload)))
 		s.audio.sequenced(pkt.SequenceNumber, pkt.Payload)
 	}
 }
@@ -176,6 +177,10 @@ func (s *Session) sendAudioPrefs() {
 }
 
 func (s *Session) SetAudio(on bool) {
+	if m := s.handover; m != nil {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+	}
 	if active := s.routed(); active != s {
 		active.SetAudio(on)
 		return

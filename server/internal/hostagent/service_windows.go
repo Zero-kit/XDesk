@@ -27,21 +27,22 @@ const WindowsServiceName = "XDeskHostService"
 var (
 	serviceWorkerMode atomic.Bool
 
-	advapi32Svc                 = windows.NewLazySystemDLL("advapi32.dll")
-	kernel32Svc                 = windows.NewLazySystemDLL("kernel32.dll")
-	wtsapi32Svc                 = windows.NewLazySystemDLL("wtsapi32.dll")
-	userenvSvc                  = windows.NewLazySystemDLL("userenv.dll")
-	sasDLL                      = windows.NewLazySystemDLL("sas.dll")
-	procWTSGetActiveConsole     = kernel32Svc.NewProc("WTSGetActiveConsoleSessionId")
-	procWTSQueryUserToken       = wtsapi32Svc.NewProc("WTSQueryUserToken")
-	procGetUserProfileDirectory = userenvSvc.NewProc("GetUserProfileDirectoryW")
-	procOpenInputDesktop        = user32.NewProc("OpenInputDesktop")
-	procSetThreadDesktop        = user32.NewProc("SetThreadDesktop")
-	procCloseDesktop            = user32.NewProc("CloseDesktop")
-	procGetUserObjectInfoW      = user32.NewProc("GetUserObjectInformationW")
-	procSendSAS                 = sasDLL.NewProc("SendSAS")
-	procCreateProcessAsUserW    = advapi32Svc.NewProc("CreateProcessAsUserW")
-	lastLoggedDesktop           atomic.Value
+	advapi32Svc                    = windows.NewLazySystemDLL("advapi32.dll")
+	kernel32Svc                    = windows.NewLazySystemDLL("kernel32.dll")
+	wtsapi32Svc                    = windows.NewLazySystemDLL("wtsapi32.dll")
+	userenvSvc                     = windows.NewLazySystemDLL("userenv.dll")
+	sasDLL                         = windows.NewLazySystemDLL("sas.dll")
+	procWTSGetActiveConsole        = kernel32Svc.NewProc("WTSGetActiveConsoleSessionId")
+	procWTSQuerySessionInformation = wtsapi32Svc.NewProc("WTSQuerySessionInformationW")
+	procWTSQueryUserToken          = wtsapi32Svc.NewProc("WTSQueryUserToken")
+	procGetUserProfileDirectory    = userenvSvc.NewProc("GetUserProfileDirectoryW")
+	procOpenInputDesktop           = user32.NewProc("OpenInputDesktop")
+	procSetThreadDesktop           = user32.NewProc("SetThreadDesktop")
+	procCloseDesktop               = user32.NewProc("CloseDesktop")
+	procGetUserObjectInfoW         = user32.NewProc("GetUserObjectInformationW")
+	procSendSAS                    = sasDLL.NewProc("SendSAS")
+	procCreateProcessAsUserW       = advapi32Svc.NewProc("CreateProcessAsUserW")
+	lastLoggedDesktop              atomic.Value
 )
 
 // InitServiceLog keeps privileged service logging in the protected ProgramData directory.
@@ -240,17 +241,49 @@ func activeUserHomeDir() string {
 	return queryActiveConsoleUserHomeDir()
 }
 
-// lockActiveUserWorkstation locks the active console user's desktop when running
-// as LocalSystem (calling LockWorkStation directly from LocalSystem fails silently).
-func lockActiveUserWorkstation() bool {
-	if !serviceWorkerMode.Load() {
+func sessionLocked(sid uint32) bool {
+	// WTSINFOEXW Level 1's union is aligned to 8 bytes on Windows.
+	var info *struct{ Level, Padding, SessionID, State, Flags uint32 }
+	var size uint32
+	const sessionInfoEx = 25
+	ok, _, _ := procWTSQuerySessionInformation.Call(0, uintptr(sid), sessionInfoEx, uintptr(unsafe.Pointer(&info)), uintptr(unsafe.Pointer(&size)))
+	if ok == 0 || info == nil {
 		return false
 	}
-	sidRaw, _, _ := procWTSGetActiveConsole.Call()
-	sid := uint32(sidRaw)
-	if sid == 0xFFFFFFFF {
-		return false
+	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(info)))
+	return uintptr(size) >= unsafe.Sizeof(*info) && info.Level == 1 && info.SessionID == sid && info.Flags == 0 // WTS_SESSIONSTATE_LOCK
+}
+
+func LockWorkstation() error {
+	service := serviceWorkerMode.Load()
+	var sid uint32
+	if service {
+		raw, _, _ := procWTSGetActiveConsole.Call()
+		sid = uint32(raw)
+		if sid == 0xffffffff {
+			return fmt.Errorf("no interactive console session")
+		}
+	} else if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &sid); err != nil {
+		return err
 	}
+	locked := func() bool { return sessionLocked(sid) }
+	if locked() {
+		return nil
+	}
+	if service {
+		if !lockActiveUserWorkstation(sid) {
+			return fmt.Errorf("could not launch LockWorkStation in session %d", sid)
+		}
+	} else if ok, _, err := procLockWorkStation.Call(); ok == 0 {
+		return fmt.Errorf("LockWorkStation: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return verifySessionLock(ctx, locked)
+}
+
+// LocalSystem must invoke LockWorkStation in the interactive user's session.
+func lockActiveUserWorkstation(sid uint32) bool {
 	var tok windows.Token
 	if r, _, _ := procWTSQueryUserToken.Call(uintptr(sid), uintptr(unsafe.Pointer(&tok))); r == 0 || tok == 0 {
 		return false
@@ -304,13 +337,14 @@ func lockActiveUserWorkstation() bool {
 	return true
 }
 
+func canSendCtrlAltDel() bool {
+	return serviceWorkerMode.Load() && procSendSAS.Find() == nil
+}
+
 // SendCtrlAltDel triggers the real Windows Secure Attention Sequence (Ctrl+Alt+Del)
 // when running in SYSTEM service mode. Returns false in normal user mode.
 func SendCtrlAltDel() bool {
-	if !serviceWorkerMode.Load() {
-		return false
-	}
-	if procSendSAS.Find() != nil {
+	if !canSendCtrlAltDel() {
 		return false
 	}
 	procSendSAS.Call(0) // AsUser = FALSE (service)

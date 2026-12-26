@@ -251,7 +251,7 @@ func streamH264Process(ctx context.Context, bin string, args []string, label str
 		return err
 	}
 	log.Printf("[capture] started linux %s at %d fps, %d kbps", label, fps, bitrateKbps)
-	obs := observeCapture(ctx, track, label, fps, bitrateKbps, 0)
+	obs := observeCLICapture(ctx, track, label, fps, bitrateKbps, 0, codecH264)
 	frameDuration := time.Second / time.Duration(fps)
 	reader := bufio.NewReaderSize(stdout, 256*1024)
 	pending := make([]byte, 0, 256*1024)

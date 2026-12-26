@@ -201,7 +201,7 @@ func runLinuxFFmpegCandidate(ctx context.Context, ffmpegPath string, cand linuxC
 	}
 	log.Printf("[capture] started linux %s at %d fps, %d kbps", cand.name, fps, bitrateKbps)
 
-	obs := observeCapture(ctx, track, "FFmpeg ("+cand.name+")", fps, bitrateKbps, 0)
+	obs := observeCLICapture(ctx, track, "FFmpeg ("+cand.name+")", fps, bitrateKbps, 0, codecH264)
 	frameDuration := time.Second / time.Duration(fps)
 	reader := bufio.NewReaderSize(stdout, 256*1024)
 	pending := make([]byte, 0, 256*1024)

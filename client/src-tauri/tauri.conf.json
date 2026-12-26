@@ -64,7 +64,7 @@
     },
     "windows": {
       "wix": {
-        "version": "0.6.3.39",
+        "version": "0.6.3.40",
         "dialogImagePath": "installer-assets/wix-dialog.bmp",
         "bannerPath": "installer-assets/wix-banner.bmp",
         "fragmentPaths": ["windows/uninstall.wxs"],

@@ -269,21 +269,21 @@ func runWindowsFFmpegCandidate(
 	if err != nil {
 		return fmt.Errorf("no initial video packet: %w", err)
 	}
+	codec := codecH264
+	if cand.isAV1 {
+		codec = codecAV1
+	} else if cand.isHEVC {
+		codec = codecHEVC
+	}
 	if cw, ok := track.(CodecAwareSampleWriter); ok {
 		if cn, ok2 := track.(interface{ SetActiveCodecName(string) }); ok2 {
-			if cand.isAV1 {
-				cn.SetActiveCodecName(codecAV1)
-			} else if cand.isHEVC {
-				cn.SetActiveCodecName(codecHEVC)
-			} else {
-				cn.SetActiveCodecName(codecH264)
-			}
+			cn.SetActiveCodecName(codec)
 		} else {
 			cw.SetActiveCodec(cand.isHEVC)
 		}
 	}
 	workingEncoders.Store(cacheKey, cand.name)
-	track = observeCapture(ctx, track, "FFmpeg("+cand.name+")", fps, bitrateKbps, rotation)
+	track = observeCLICapture(ctx, track, "FFmpeg("+cand.name+")", fps, bitrateKbps, rotation, codec)
 	duration := time.Second / time.Duration(fps)
 	for {
 		if ctx.Err() != nil {

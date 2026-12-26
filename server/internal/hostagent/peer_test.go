@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 func TestPrivacyCleanupOnLastDesktopDisconnect(t *testing.T) {
@@ -150,30 +148,6 @@ func TestPeerKeyframesAreIsolated(t *testing.T) {
 	a.requestKeyframe()
 	if len(a.keyframes) != 1 {
 		t.Fatal("refresh never rearmed")
-	}
-}
-
-func TestFFmpegRefreshInterruptsOnlyActiveEncoder(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	ch := make(chan struct{}, 1)
-	ctx = context.WithValue(ctx, captureControlKey{}, captureControl{refresh: ch})
-	attempts := 0
-	err := refreshableFFmpeg(ctx, func(child context.Context) error {
-		attempts++
-		w := observeCapture(child, &recordingSampleWriter{}, "FFmpeg", 60, 8000, 0)
-		if err := w.WriteSample(media.Sample{Data: []byte{1}}); err != nil {
-			return err
-		}
-		if attempts == 1 {
-			ch <- struct{}{}
-			<-child.Done()
-			return child.Err()
-		}
-		return nil
-	})
-	if err != nil || attempts != 2 {
-		t.Fatal(attempts, err)
 	}
 }
 

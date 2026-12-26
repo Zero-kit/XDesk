@@ -69,24 +69,42 @@ type confirmedWriter struct {
 	SampleWriter
 	first   sync.Once
 	confirm func()
+	observe func([]byte)
 }
 
 func (w *confirmedWriter) WriteSample(sample media.Sample) error {
 	err := writeCapture(w.SampleWriter, sample, w.latch)
 	if err == nil && len(sample.Data) > 0 {
 		w.first.Do(w.confirm)
+		if w.observe != nil {
+			w.observe(sample.Data)
+		}
 	}
 	return err
 }
 
-func observeCapture(ctx context.Context, track SampleWriter, pipeline string, fps, bitrate, rotation int) SampleWriter {
+func observeCapture(ctx context.Context, track SampleWriter, pipeline string, fps, bitrate, rotation int) *confirmedWriter {
 	return &confirmedWriter{SampleWriter: track, latch: frameLatch(ctx), confirm: func() {
-
-		if ch, ok := ctx.Value(refreshStartedKey{}).(chan struct{}); ok {
-			close(ch)
-		}
 		notifyCapture(ctx, captureState{Pipeline: pipeline, FPS: fps, Bitrate: bitrate, Rotation: rotation})
 	}}
+}
+
+func observeCLICapture(ctx context.Context, track SampleWriter, pipeline string, fps, bitrate, rotation int, codec string) SampleWriter {
+	w := observeCapture(ctx, track, pipeline, fps, bitrate, rotation)
+	if frames, ok := ctx.Value(ffmpegRefreshKey{}).(*ffmpegFrameObserver); ok {
+		w.observe = func(data []byte) {
+			if ctx.Err() == nil {
+				keyframe := false
+				if codec == codecAV1 {
+					keyframe = av1DecoderReady(data)
+				} else {
+					keyframe = decoderReady(data, codec == codecHEVC)
+				}
+				frames.observe(keyframe)
+			}
+		}
+	}
+	return w
 }
 
 // SampleWriter abstracts WebRTC track writes and WebSocket relay frame writes.
@@ -192,7 +210,7 @@ func startFFmpegCapture(ctx context.Context, track SampleWriter, fps int, bitrat
 	}
 	log.Printf("[capture] started ffmpeg fallback (%s) at %d fps, %d kbps", runtime.GOOS, fps, bitrateKbps)
 
-	track = observeCapture(ctx, track, "FFmpeg", fps, bitrateKbps, 0)
+	track = observeCLICapture(ctx, track, "FFmpeg", fps, bitrateKbps, 0, codecH264)
 	frameDuration := time.Second / time.Duration(fps)
 	reader := bufio.NewReaderSize(stdout, 256*1024)
 	pending := make([]byte, 0, 256*1024)

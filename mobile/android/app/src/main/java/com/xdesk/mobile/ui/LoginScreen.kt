@@ -116,6 +116,14 @@ internal data class LoginServer(
     }
 }
 
+// The status bar represents the saved address, even while a draft is being tested.
+internal fun LoginServer.connectionWarning(): Int? = when {
+    url.startsWith("http://") -> R.string.server_http_warning
+    url.startsWith("https://") && insecureTlsUrl == url -> R.string.server_insecure_https_warning
+    else -> null
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LoginScreen(
     initialServerUrl: String,
@@ -139,7 +147,7 @@ fun LoginScreen(
     }
     val serverUrl = server.url
     val cleartext = serverUrl.startsWith("http://")
-    val insecureHttps = serverUrl.startsWith("https://") && server.insecureTlsUrl == serverUrl
+    val connectionWarning = server.connectionWarning()
     val lanGranted = lanAction == null
     val needsLan = !lanGranted && isLanServer(serverUrl)
     val serverDraft = server.draft
@@ -185,7 +193,7 @@ fun LoginScreen(
             LanguageMenu()
             Row(
                 modifier = Modifier
-                    .border(1.dp, colors.border, RoundedCornerShape(6.dp))
+                    .border(1.dp, colors.borderStrong, RoundedCornerShape(6.dp))
                     .clip(RoundedCornerShape(6.dp))
                     .background(colors.surfaceSubtle)
                     .padding(2.dp),
@@ -224,7 +232,7 @@ fun LoginScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 48.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 48.dp),
             contentAlignment = Alignment.Center,
         ) {
             Surface(
@@ -236,7 +244,7 @@ fun LoginScreen(
                 border = BorderStroke(1.dp, colors.border),
             ) {
                 Column(
-                    modifier = Modifier.padding(28.dp),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
                     // Centered header: Logo + title + subtitle
@@ -269,39 +277,39 @@ fun LoginScreen(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(6.dp),
                             color = colors.surfaceSubtle,
-                            border = BorderStroke(1.dp, colors.border),
+                            border = BorderStroke(1.dp, colors.borderStrong),
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    Icon(
-                                        if (cleartext) Icons.Default.LockOpen else Icons.Default.Lock,
-                                        contentDescription = null,
-                                        tint = if (cleartext) colors.warning else colors.muted,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Text(
-                                        serverUrl.ifBlank { msgText(R.string.server_address_not_set) },
-                                        color = colors.muted,
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            if (connectionWarning != null) Icons.Default.LockOpen else Icons.Default.Lock,
+                                            contentDescription = null,
+                                            tint = if (connectionWarning != null) colors.warning else colors.muted,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            serverUrl.ifBlank { msgText(R.string.server_address_not_set) },
+                                            color = colors.muted,
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     val h = health
                                     val online = h != null && !needsLan
                                     Row(
@@ -336,6 +344,11 @@ fun LoginScreen(
                                             fontFamily = FontFamily.Monospace,
                                         )
                                     }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
                                     if (!editingServer && server.failed && !needsLan) {
                                         ZincIconButton(
                                             onClick = { server = server.copy(failed = false) },
@@ -363,9 +376,10 @@ fun LoginScreen(
                             }
                         }
 
-                        if (!editingServer && (cleartext || insecureHttps)) {
+                        if (!editingServer && connectionWarning != null) {
                             Text(
-                                msgText(if (cleartext) R.string.server_http_warning else R.string.server_insecure_https_warning),
+                                msgText(connectionWarning),
+                                modifier = Modifier.fillMaxWidth(),
                                 color = colors.warning,
                                 fontSize = 12.sp,
                             )
@@ -427,9 +441,10 @@ fun LoginScreen(
                                     if (draftNeedsLan || error == R.string.server_check_failed && draftUrl?.startsWith("https://") == true) {
                                         lanAction?.Prompt()
                                     }
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         if (BuildConfig.DEFAULT_SERVER_URL.isNotBlank()) {
                                             ZincButton(

@@ -221,9 +221,7 @@ func xdeskLinuxOnRequestKeyframe() {
 	linuxUIMu.RLock()
 	s := linuxUISess
 	linuxUIMu.RUnlock()
-	if s != nil {
-		s.RequestKeyframe()
-	}
+	s.requestDecoderKeyframe()
 }
 
 //export xdeskLinuxOnWindowClosed

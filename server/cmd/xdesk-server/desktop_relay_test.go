@@ -53,6 +53,23 @@ func TestDesktopRelayUsesLiveSignalingRoute(t *testing.T) {
 
 func exerciseDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *websocket.Dialer) {
 	t.Helper()
+	r := startDesktopRelay(t, hostURL, controllerURL, dialer)
+	status, _ := doJSON(t, "PATCH", hostURL+"/api/devices/relay-fixture-host", r.hostToken, map[string]bool{"allow_remote_control": false})
+	if status != http.StatusOK {
+		t.Fatalf("disable remote control: %d", status)
+	}
+	requireRelayClosed(t, r.controller)
+}
+
+type desktopRelayFixture struct {
+	hostSignal, controllerSignal *websocket.Conn
+	host, controller             *websocket.Conn
+	hostToken, controllerToken   string
+	user, parent                 string
+}
+
+func startDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *websocket.Dialer) desktopRelayFixture {
+	t.Helper()
 	request := func(method, path, token string, body any) map[string]any {
 		t.Helper()
 		status, data := doJSON(t, method, hostURL+path, token, body)
@@ -62,7 +79,8 @@ func exerciseDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *w
 		return data
 	}
 	credentials := map[string]string{"username": "relay-fixture", "password": "test-password"}
-	hostToken := request("POST", "/api/auth/register", "", credentials)["token"].(string)
+	account := request("POST", "/api/auth/register", "", credentials)
+	hostToken := account["token"].(string)
 	controllerToken := request("POST", "/api/auth/login", "", credentials)["token"].(string)
 	request("POST", "/api/devices/register", hostToken, map[string]string{"id": "relay-fixture-host", "name": "Relay fixture"})
 	base := "ws" + strings.TrimPrefix(hostURL, "http")
@@ -79,10 +97,14 @@ func exerciseDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *w
 	route := base + "/ws/relay?session_id=desktop-fixture&role="
 	hostSignal := dial(stream.HostSignalURL(hostURL, "relay-fixture-host"), hostToken)
 	controllerSignal := dial(stream.ControllerSignalURL(controllerURL), controllerToken)
+	var parent string
 	for _, conn := range []*websocket.Conn{hostSignal, controllerSignal} {
 		var ready signaling.Message
 		if err := conn.ReadJSON(&ready); err != nil || ready.Type != "ws.ready" || ready.To == "" {
 			t.Fatalf("signaling handshake: %v %v", ready, err)
+		}
+		if conn == controllerSignal {
+			parent = ready.To
 		}
 	}
 	requireForbidden := func(token string) {
@@ -126,13 +148,110 @@ func exerciseDesktopRelay(t *testing.T, hostURL, controllerURL string, dialer *w
 			t.Fatalf("authorized relay did not forward the fixture: %v %v", got, err)
 		}
 	}
-	request("PATCH", "/api/devices/relay-fixture-host", hostToken, map[string]bool{"allow_remote_control": false})
+	return desktopRelayFixture{
+		hostSignal: hostSignal, controllerSignal: controllerSignal, host: host, controller: controller,
+		hostToken: hostToken, controllerToken: controllerToken, user: account["user"].(map[string]any)["id"].(string), parent: parent,
+	}
+}
+
+func requireRelayClosed(t *testing.T, controller *websocket.Conn) {
+	t.Helper()
 	_ = controller.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, _, err := controller.ReadMessage(); err == nil {
-		t.Fatal("relay remained active after remote control was disabled")
+		t.Fatal("retired relay remained active")
 	} else if timeout, ok := err.(interface{ Timeout() bool }); ok && timeout.Timeout() {
-		t.Fatal("relay did not close promptly after permission was revoked")
+		t.Fatal("retired relay did not close promptly")
 	}
+}
+
+func TestPrivateDesktopRelayHandover(t *testing.T) {
+	app, server := setupTestServer(t)
+	r := startDesktopRelay(t, server.URL, server.URL, websocket.DefaultDialer)
+	const device, relayID = "relay-fixture-host", "desktop-fixture"
+	write := func(conn *websocket.Conn, msg signaling.Message) {
+		t.Helper()
+		if err := conn.WriteJSON(msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Use the host's ordered signaling stream as a barrier. Relay retirement
+	// and audit writes must be complete before it sees the forwarded hangup.
+	expect := func(kind, session string) signaling.Message {
+		t.Helper()
+		var got signaling.Message
+		if err := r.hostSignal.ReadJSON(&got); err != nil || got.Type != kind || got.SessionID != session {
+			t.Fatalf("expected %s for %s, got %+v, err=%v", kind, session, got, err)
+		}
+		return got
+	}
+	privacy := true
+	write(r.hostSignal, signaling.Message{Type: "device.privacy", PrivacyActive: &privacy})
+	write(r.hostSignal, signaling.Message{Type: "ping"})
+	expect("pong", "")
+	checkSession := func(ended bool) {
+		t.Helper()
+		if online, active := app.hub.HostPresence(r.user, device); !online || !active {
+			t.Fatal("lost the host's privacy state")
+		}
+		logs, err := app.store.ListAuditLogs(r.user, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var opened, closed int
+		for _, entry := range logs {
+			switch entry.Action {
+			case "session.connect":
+				opened++
+			case "session.disconnect":
+				closed++
+				if !strings.Contains(entry.Detail, "WebRTC") {
+					t.Fatalf("ended on the wrong route: %s", entry.Detail)
+				}
+			}
+		}
+		if opened != 1 || closed > 1 || (closed == 1) != ended {
+			t.Fatalf("ended=%t, got %d connects and %d disconnects", ended, opened, closed)
+		}
+	}
+	checkSession(false)
+
+	probe := func(kind, id string) *websocket.Conn {
+		t.Helper()
+		conn, err := stream.DialSignaling(t.Context(), stream.ControllerSignalURL(server.URL), r.controllerToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		write(conn, signaling.Message{Type: kind, To: device, SessionID: id, Candidate: true, CandidateFor: relayID, CandidatePeer: "untrusted"})
+		got := expect(kind, id)
+		if !got.Candidate || got.CandidatePeer != r.parent || got.CandidateFor != relayID || got.From == "" || got.From == r.parent {
+			t.Fatalf("probe not bound to the original socket: %+v", got)
+		}
+		return conn
+	}
+	// An unsuccessful direct attempt must leave the original media socket live.
+	failed := probe("quic.offer", "failed")
+	write(failed, signaling.Message{Type: "rtc.hangup", To: device, SessionID: "failed"})
+	expect("rtc.hangup", "failed")
+	frame := []byte{1, 1, 0, 0, 0, 4, 0, 0, 1, 0x65, 0x80}
+	if err := r.host.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, err := r.controller.ReadMessage(); err != nil || string(got) != string(frame) {
+		t.Fatalf("failed probe interrupted the relay: %x %v", got, err)
+	}
+	checkSession(false)
+	successor := probe("rtc.offer", "direct")
+	write(r.controllerSignal, signaling.Message{Type: "rtc.hangup", To: device, SessionID: relayID, SuccessorSessionID: "direct"})
+	if got := expect("rtc.hangup", relayID); got.SuccessorSessionID != "" {
+		t.Fatal("hub-only successor ID escaped to the host")
+	}
+	requireRelayClosed(t, r.controller)
+	requireRelayClosed(t, r.host)
+	checkSession(false)
+	write(successor, signaling.Message{Type: "rtc.hangup", To: device, SessionID: "direct"})
+	expect("rtc.hangup", "direct")
+	checkSession(true)
 }
 
 func TestSignalingRequiresExactlyOneRole(t *testing.T) {

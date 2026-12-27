@@ -130,9 +130,9 @@ func (a *attempt) logRecovery(now time.Time) {
 	w := &a.watch
 	w.mu.Lock()
 	count, total := w.freezes, w.frozen
-	if w.stalled(now) {
+	if gap := w.freezeDuration(now); gap > 0 {
 		count++
-		total += now.Sub(w.last)
+		total += gap
 	}
 	w.mu.Unlock()
 	a.recovery.mu.Lock()

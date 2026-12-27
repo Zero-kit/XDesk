@@ -65,8 +65,8 @@ export function MacPermissionsCard({
     <Card className="flex flex-col gap-4">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-[15px] font-semibold">{tr("macosPermissions")}</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="section-title">{tr("macosPermissions")}</h2>
             <span
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${
                 allPermsReady
@@ -94,10 +94,11 @@ export function MacPermissionsCard({
 
       <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
         <SettingRow
+          wideControl
           title={tr("screenRecording")}
           description={tr("screenRecordingHelp")}
           control={
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span
                 className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                   perms.screen_recording
@@ -120,10 +121,11 @@ export function MacPermissionsCard({
           }
         />
         <SettingRow
+          wideControl
           title={tr("accessibility")}
           description={tr("accessibilityHelp")}
           control={
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span
                 className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                   perms.accessibility
@@ -147,6 +149,7 @@ export function MacPermissionsCard({
         />
         {signStatus?.supported && (signStatus.can_sign_app || !signStatus.app_path) && (
           <SettingRow
+            wideControl
             title={tr("localSigning")}
             description={
               signStatus.app_signed
@@ -156,7 +159,7 @@ export function MacPermissionsCard({
                   : tr("localSigningHelp")
             }
             control={
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span
                   className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                     signStatus.app_signed
@@ -179,7 +182,7 @@ export function MacPermissionsCard({
       </div>
       {signMsg && (
         <div className="flex flex-wrap items-center justify-between gap-2 animate-panel-enter">
-          <p role={!signing && !signDone ? "alert" : "status"} className={`text-[12px] ${signDone ? "text-emerald-text dark:text-online" : signing ? "text-light-muted-text dark:text-dark-muted-text" : "text-error-text dark:text-hud-danger"}`}>
+          <p role={!signing && !signDone ? "alert" : "status"} className={`text-[12px] [overflow-wrap:anywhere] ${signDone ? "text-emerald-text dark:text-online" : signing ? "text-light-muted-text dark:text-dark-muted-text" : "text-error-text dark:text-hud-danger"}`}>
             {signMsg}
           </p>
           {signDone && (

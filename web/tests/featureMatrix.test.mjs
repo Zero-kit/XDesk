@@ -57,3 +57,39 @@ test("documented controller entries cover every platform", () => {
   assert(card.includes('onOpenTool(d, "port_forward")'));
   assert(shell.includes('"port_forward"'));
 });
+
+test("Web, desktop and Android expose matching host shortcuts and refresh controls", () => {
+  const doc = read("docs/feature-matrix.md");
+  const mobile = "mobile/android/app/src/main/java/com/xdesk/mobile/stream/";
+  const viewer = read("server/internal/viewer/native_shortcuts.go");
+  const web = read("web/src/components/stream/StreamHudMenus.tsx");
+  for (const [system, key] of [["windows", "WIN"], ["darwin", "MAC"], ["linux", "LINUX"]]) {
+    const nativeCase = viewer.split('case "' + system + '"')[1].split(/\n\s*case "/)[0];
+    const webMenu = web.split("const " + key + "_SHORTCUT_ITEMS")[1].split("];")[0];
+    const nativeCombos = Array.from(nativeCase.matchAll(/Localized\([^\n]+?\), "[^"]*", "([^"]+)"/g), m => m[1]);
+    const webCombos = Array.from(webMenu.matchAll(/combo: "([^"]+)"/g), m => m[1]);
+    assert.ok(webCombos.length > 0);
+    assert.deepEqual(nativeCombos, webCombos, system);
+  }
+  assert.match(doc, /常用快捷键 .*Ctrl\+Alt\+O → 常用快捷键 .*串流工具栏 → 常用快捷键/);
+  assert.match(doc, /刷新画面 .*串流工具栏 → 显示与工具 → 刷新画面/);
+  assert.match(doc, /本地截图 .*Ctrl\+Alt\+O → 本地截图 .*串流工具栏 → 显示与工具 → 本地截图/);
+  assert.match(read("server/pkg/mobilecore/mobilecore.go"), /vs\.NativeShortcuts\(\)/);
+  const activity = read(mobile + "StreamActivity.kt");
+  assert.match(activity, /\.shortcutsJSON\(\)/);
+  assert.match(activity, /\.sendShortcut\(combo\)/);
+  assert.match(activity, /\.refreshStream\(\)/);
+  assert.match(activity, /screenshot\.capture\(surfaceView,/);
+  assert.match(read(mobile + "StreamScreenshot.kt"), /PixelCopy\.request\(view,/);
+  assert.match(read("server/internal/viewer/ui_linux.c"), /xdeskLinuxScreenshot\(rendered/);
+});
+
+test("audit event categories and status colors agree on Android and Web", () => {
+  const android = read("mobile/android/app/src/main/java/com/xdesk/mobile/ui/AuditLogsScreen.kt");
+  const web = read("web/src/pages/AuditLogsPage.tsx");
+  const events = (source, pattern) => Array.from(source.matchAll(pattern), ([, event, category, tone]) =>
+    [event, category, tone === "online" ? "success" : tone]).sort();
+  const webEvents = events(web, /"([a-z_.]+)": \{\s+get label\(\)[^\n]+\s+category: "(\w+)",\s+tone: "(\w+)"/g);
+  assert.ok(webEvents.some(([event]) => event === "port_forward.enable"));
+  assert.deepEqual(events(android, /"([a-z_.]+)" -> AuditMeta\([^\n]+?, "(\w+)", "(\w+)"\)/g), webEvents);
+});

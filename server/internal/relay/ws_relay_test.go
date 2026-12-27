@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
 	"xdesk/server/internal/auth"
@@ -209,7 +210,7 @@ func TestDesktopFileFIFO(t *testing.T) {
 
 func TestKeyframeRequestQueueAccounting(t *testing.T) {
 	p := &relayPeer{hiCh: make(chan relayMsg, 1), doneCh: make(chan struct{})}
-	p.requestKeyframe()
+	p.requestKeyframe(stream.RelayRetry)
 	select {
 	case request := <-p.hiCh:
 		if p.queued.Load() != int64(len(request.data)) {

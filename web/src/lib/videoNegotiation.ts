@@ -1,5 +1,16 @@
 import type { ControllerPreferences } from "./prefs";
 
+// A background upgrade can only replace a working WS connection with a
+// direct candidate. Keep STUN, without allocating TURN or copying credentials.
+export function directIceServers(servers: RTCIceServer[]): RTCIceServer[] {
+  return servers.flatMap(({ urls }) => {
+    const stun = (typeof urls === "string" ? [urls] : urls)
+      .map(url => url.trim().split("?", 1)[0])
+      .filter(url => /^stuns?:[^/\s]+$/i.test(url));
+    return stun.length ? [{ urls: stun }] : [];
+  });
+}
+
 type Preference = ControllerPreferences["codec"];
 
 export function hdrCompatible(prefs: Pick<ControllerPreferences, "codec" | "chroma" | "transportMode">) {

@@ -199,6 +199,10 @@ try {
           server_url: origin, insecure_tls: true, proxy_base_url: transport,
         };
         if (command === "set_custom_server_url") window.serverWrites++;
+        if (command === "test_insecure_server_health") {
+          if (window.invalidResponse) throw "invalid_health_response";
+          return new Promise(resolve => { window.resolveNativeProbe = resolve; });
+        }
         return null;
       },
     };
@@ -223,6 +227,23 @@ try {
   await strict.getByRole("button", { name: "Test and save" }).click();
   await strict.getByRole("alert").filter({ hasText: /Check the address and network/ }).waitFor();
   assert.deepEqual(attempted, [strictOrigin]);
+  assert.equal(await strict.evaluate(() => window.serverWrites), 0);
+  await certificateOption.click();
+  await strict.clock.install();
+  await strict.getByRole("button", { name: "Test and save" }).click();
+  await strict.waitForFunction(() => typeof window.resolveNativeProbe === "function");
+  await strict.clock.fastForward(5100);
+  await strict.getByRole("alert").filter({ hasText: /Could not reach XDesk/ }).waitFor();
+  const serverInput = strict.locator('input[type="url"]');
+  assert.ok(await serverInput.isEditable());
+  await serverInput.fill("next.test");
+  await strict.evaluate(info => window.resolveNativeProbe(info), api["/api/health"]);
+  assert.equal(await serverInput.inputValue(), "next.test");
+  assert.equal(await certificateOption.getAttribute("aria-checked"), "false");
+  await strict.evaluate(() => window.invalidResponse = true);
+  await certificateOption.click();
+  await strict.getByRole("button", { name: "Test and save" }).click();
+  await strict.getByRole("alert").filter({ hasText: /valid XDesk response/ }).waitFor();
   assert.equal(await strict.evaluate(() => window.serverWrites), 0);
   await strict.close();
 

@@ -1,4 +1,4 @@
-import { offerCodec, relayCodec, hdrCompatible } from "../src/lib/videoNegotiation.ts";
+import { directIceServers, offerCodec, relayCodec, hdrCompatible } from "../src/lib/videoNegotiation.ts";
 import { RelaySender } from "../src/lib/wsRelaySender.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -277,4 +277,13 @@ test("precision wheels preserve both axes across pixel, line and page modes", ()
   wheel.clear();
   assert.equal(wheel.take(0, 0, 0.3), null);
   assert.equal(wheel.take(0, 0, NaN), null);
+});
+
+
+test("direct probes retain STUN and leave foreground TURN credentials untouched", () => {
+  const mixed = {urls:["turn:relay:3478", "stun:host:3478?transport=udp"], username:"user", credential:"pass"};
+  assert.deepEqual(directIceServers([mixed, {urls:"turns:tls:443"}, {urls:"stuns:[::1]:5349"}]),
+    [{urls:["stun:host:3478"]}, {urls:["stuns:[::1]:5349"]}]);
+  assert.equal(mixed.urls.length, 2);
+  assert.equal(mixed.credential, "pass");
 });

@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { isApplePlatform, primaryShortcut, streamShortcuts, ClientMode } from "../../lib/platform";
+import { desktopHostOs } from "./streamHost";
 import { ControllerPreferences, SmartMouseMode } from "../../lib/prefs";
 import { ConfirmDialog, SegmentedControl, WindowControls } from "../ui";
 import { StreamHudExpandedPanel } from "./StreamHudExpandedPanel";
@@ -65,7 +66,7 @@ interface StreamHudBarProps {
   onReceiveClipboard: () => void;
   audioOn: boolean;
   audioFailed?: boolean;
-  audioKbps?: number | null;
+  receivingAudio: boolean;
   audioHint: string;
   onToggleAudio: () => void;
   micOn: boolean;
@@ -145,7 +146,7 @@ export function StreamHudBar({
   onReceiveClipboard,
   audioOn,
   audioFailed,
-  audioKbps,
+  receivingAudio,
   audioHint,
   onToggleAudio,
   micOn,
@@ -183,6 +184,10 @@ export function StreamHudBar({
   pointerLocked,
 }: StreamHudBarProps) {
   const [hudExpanded, setHudExpanded] = useState(false);
+  const connected = connState === "connected";
+  const canControl = connected && !viewOnly;
+  const hostOs = desktopHostOs(deviceOs);
+  const canManageDisplays = canControl && hostOs === "Windows";
   const settingsHint = viewOnly
     ? tr(hudExpanded ? "collapseWatchSettings" : "expandWatchSettings")
     : tr(hudExpanded ? "collapseToolsAndQualitySettings" : "expandToolsAndQualitySettings");
@@ -198,13 +203,13 @@ export function StreamHudBar({
   const [idle, setIdle] = useState(false);
   useEffect(() => {
     setOpenMenu(null);
-    if (viewOnly) setRemoveDisplay(null);
+    if (!canControl) setRemoveDisplay(null);
     setHelp(false);
     setIdle(false);
     if (!hudCollapsed) return;
     const timer = setTimeout(() => setIdle(true), 4500);
     return () => clearTimeout(timer);
-  }, [hudCollapsed, hudExpanded, viewOnly]);
+  }, [hudCollapsed, hudExpanded, viewOnly, connected, hostOs]);
   const shortcutsOpen = openMenu === "shortcuts";
   const shortcutsBtnRef = useRef<HTMLButtonElement | null>(null);
   const displaysOpen = openMenu === "displays";
@@ -255,7 +260,7 @@ export function StreamHudBar({
       if (event.code !== "KeyD") return;
       if (event.type === "keydown" && !event.repeat) {
         const el = event.target;
-        const editable = el instanceof HTMLElement && (el.isContentEditable || el.matches("input, textarea, select"));
+        const editable = el instanceof HTMLElement && (el.isContentEditable || el.closest("input, textarea, select, [data-stream-local-input]"));
         switchingKey.current = !editable && !fixedViewOnly && connState === "connected" && visibleDisplays.length > 1 &&
           event.ctrlKey && event.altKey && !event.getModifierState("AltGraph");
         if (switchingKey.current) {
@@ -275,10 +280,11 @@ export function StreamHudBar({
       window.removeEventListener("keyup", onKey, true);
     };
   }, [displays, hiddenDisplayIds, selectedDisplay, connState, fixedViewOnly, onSelectDisplay]);
-  const canExtend = onExtendDisplay && /^(win32|windows)/i.test(deviceOs ?? "") && displays.length > 0 && displays.filter(d => d.managed).length < 4;
+  const canExtend = canManageDisplays && onExtendDisplay && displays.length > 0 && displays.filter(d => d.managed).length < 4;
+  const macExtension = canControl && onExtendDisplay && hostOs === "macOS" && displays.some(d => d.is_main && !d.is_virtual);
   const hiddenCount = displays.length - visibleDisplays.length;
   const displayMenuHint = hiddenCount ? `${tr("displayMenuHint")} · ${tr("displayHiddenCount", hiddenCount)}` : tr("displayMenuHint");
-  const canRemoveDisplay = (d: RemoteDisplay) => Boolean(d.managed && d.is_virtual && d.removable && displays.length > 1 && !displayBusy && onRemoveDisplay);
+  const canRemoveDisplay = (d: RemoteDisplay) => Boolean(canManageDisplays && d.managed && d.is_virtual && d.removable && displays.length > 1 && !displayBusy && onRemoveDisplay);
   const requestRemoveDisplay = (id: number) => {
     const display = displays.find(d => d.id === id);
     if (display && canRemoveDisplay(display)) {
@@ -294,13 +300,13 @@ export function StreamHudBar({
       onTouchEnd={(e) => e.stopPropagation()}
       onMouseMove={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className={`dark stream-controls relative z-20 px-4 flex flex-col items-center gap-2 pointer-events-none cursor-default ${hudCollapsed ? "pt-1.5" : "pt-3"}`}
+      className={`dark stream-controls relative z-20 flex flex-col items-center gap-2 pointer-events-none cursor-default ${hudCollapsed ? "shrink-0" : "min-h-0 px-4 pt-3"}`}
     >
       {hudCollapsed ? (
         <div
           ref={handle}
           style={{ transform: dockTransform(dock) }}
-          className="absolute left-0 top-0 pointer-events-auto group touch-none"
+          className="self-start pointer-events-auto group touch-none"
         >
           <button
             type="button"
@@ -346,7 +352,7 @@ export function StreamHudBar({
         <div data-stream-toolbar
           onMouseMove={(e) => e.stopPropagation()}
           onWheel={(e) => e.stopPropagation()}
-          className={`${hudExpanded ? "hud-panel w-[1120px]" : ""} pointer-events-auto cursor-default bg-hud-surface/90 backdrop-blur-md max-w-full max-h-[75vh] overflow-auto border border-hud-border text-hud-text rounded-lg px-4 py-2 shadow-md flex flex-col gap-2 animate-panel-enter`}
+          className={`${hudExpanded ? "hud-panel w-[1120px]" : ""} pointer-events-auto cursor-default bg-hud-surface/90 backdrop-blur-md max-w-full max-h-[75dvh] overflow-auto overscroll-contain [&>*]:shrink-0 border border-hud-border text-hud-text rounded-lg px-4 py-2 shadow-md flex flex-col gap-2 animate-panel-enter`}
           onClick={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
           onMouseUp={(e) => e.stopPropagation()}
@@ -379,7 +385,7 @@ export function StreamHudBar({
                     <PanelTopOpen className="size-3.5" />{tr("returnDisplayTab")}
                   </button>
                 )}
-                {(hasDisplayMenu || (canExtend && displays.length === 1)) && (
+                {connected && (hasDisplayMenu || (canExtend && displays.length === 1)) && (
                   <div className="flex items-center gap-1 min-w-0 pr-2 border-r border-light-border dark:border-dark-border">
                     <div className="flex min-w-0 max-w-[min(420px,66vw)]"
                       onDragOver={e => {
@@ -460,7 +466,7 @@ export function StreamHudBar({
                         }))}
                       />
                     </div>
-                    {(canExtend || displayBusy) && (
+                    {(canExtend || (displayBusy && canManageDisplays)) && (
                       <button ref={addDisplayBtnRef} type="button" aria-label={displayBusy || tr("addWirelessDisplay")} data-tip={displayBusy || tr("addWirelessDisplay")}
                         disabled={Boolean(displayBusy)} aria-busy={Boolean(displayBusy)}
                         onClick={() => { setContextDisplay(null); setCreatingDisplay(true); setOpenMenu(displaysOpen && creatingDisplay ? null : "displays"); }}
@@ -478,17 +484,27 @@ export function StreamHudBar({
                   </div>
                 )}
 
-                {!viewOnly && (
+                {macExtension && (
+                  <button type="button" disabled={Boolean(displayBusy)} aria-busy={Boolean(displayBusy)}
+                    data-tip={displayBusy || tr("wirelessDisplayHelp")}
+                    onClick={() => onExtendDisplay?.()}
+                    className="inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs disabled:opacity-50 enabled:hover:bg-dark-surface-subtle">
+                    {displayBusy ? <RefreshCw className="size-3.5 motion-safe:animate-spin" /> : <Monitor className="size-3.5" />}
+                    {tr("wirelessDisplay")}
+                  </button>
+                )}
+                {!viewOnly && hostOs && (
                 <button
                   ref={shortcutsBtnRef}
                   type="button"
+                  disabled={!connected}
                   aria-expanded={shortcutsOpen}
                   aria-haspopup="menu"
                   data-tip={tr("sendRemoteShortcutsHint")}
                   onClick={() => {
                     setOpenMenu(shortcutsOpen ? null : "shortcuts");
                   }}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm disabled:opacity-50 disabled:cursor-not-allowed enabled:hover:bg-light-surface-subtle dark:enabled:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
                     shortcutsOpen ? "bg-light-surface-subtle dark:bg-dark-surface-subtle" : ""
                   }`}
                 >
@@ -502,7 +518,7 @@ export function StreamHudBar({
               </>
             )}
 
-            {!viewOnly && canReceiveClip && clipMode !== "off" && (
+            {canControl && canReceiveClip && clipMode !== "off" && (
               <button
                 type="button"
                 onClick={onReceiveClipboard}
@@ -518,11 +534,12 @@ export function StreamHudBar({
                 audioOn
                   ? audioFailed
                     ? tr("remoteAudioUnavailable")
-                    : audioKbps
+                    : receivingAudio
                       ? tr("muteRemoteAudio")
                       : tr("enabledWaitingForRemoteAudio")
                   : audioHint || tr("enableRemoteAudio")
               }
+              aria-pressed={audioOn}
               onClick={onToggleAudio}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
                 audioOn && !audioFailed
@@ -575,7 +592,7 @@ export function StreamHudBar({
               <span>{tr("hide")}</span>
             </button>
 
-            {needsLockGesture && !pointerLocked && connState === "connected" && (
+            {canControl && needsLockGesture && !pointerLocked && (
               <span
                 data-tip={tr("pointerLockHint")}
                 className="px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] text-light-muted-text dark:text-dark-muted-text"
@@ -623,7 +640,7 @@ export function StreamHudBar({
           {help && (
             <div className="rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle px-3 py-1.5 text-[11px] text-light-muted-text dark:text-dark-muted-text">
               {tr("streamShortcuts", hudShortcut("H"), hudShortcut("I"), hudShortcut("O"))}
-              {!fixedViewOnly && displays.length > 1 && <> · {isApplePlatform() ? "⌃⌥D" : "Ctrl+Alt+D"} {tr("nextDisplay")}</>}
+              {connected && !fixedViewOnly && visibleDisplays.length > 1 && <> · {isApplePlatform() ? "⌃⌥D" : "Ctrl+Alt+D"} {tr("nextDisplay")}</>}
               {onToggleViewOnly && <> · {streamShortcuts().viewOnly} {tr("viewOnly")}</>}
               {!viewOnly && navigator.maxTouchPoints > 0 && <> · {tr("touchKeysShortcut")}</>}
             </div>
@@ -672,7 +689,7 @@ export function StreamHudBar({
         </div>
       )}
 
-      {shortcutsOpen && !hudCollapsed && (
+      {canControl && hostOs && shortcutsOpen && !hudCollapsed && (
         <ShortcutsMenu
           anchor={shortcutsBtnRef}
           deviceOs={deviceOs}
@@ -682,7 +699,7 @@ export function StreamHudBar({
         />
       )}
 
-      {displaysOpen && !hudCollapsed && (contextDisplay != null || creatingDisplay || hasDisplayMenu) && (
+      {connected && displaysOpen && !hudCollapsed && (contextDisplay != null || creatingDisplay || hasDisplayMenu) && (
         <DisplaysMenu
           anchor={displayAnchor}
           displays={displays}
@@ -691,17 +708,17 @@ export function StreamHudBar({
           busy={displayBusy}
           onSelectDisplay={selectDisplay}
           onOpenDisplayWindow={onOpenDisplayWindow}
-          onDisplayMode={onDisplayMode}
-          onCreateDisplay={creatingDisplay ? onExtendDisplay : undefined}
+          onDisplayMode={canManageDisplays ? onDisplayMode : undefined}
+          onCreateDisplay={creatingDisplay && canExtend ? onExtendDisplay : undefined}
           canStopViewing={visibleDisplays.length > 1}
           hiddenDisplayIds={hiddenDisplayIds}
           onStopViewing={onStopViewing}
-          onRemoveDisplay={requestRemoveDisplay}
+          onRemoveDisplay={canManageDisplays && onRemoveDisplay ? requestRemoveDisplay : undefined}
           onClose={() => setOpenMenu(null)}
         />
       )}
 
-      {removeDisplay && <ConfirmDialog open danger confirmOnEnter
+      {removeDisplay && canRemoveDisplay(removeDisplay) && <ConfirmDialog open danger confirmOnEnter
         title={tr("displayRemoveTitle", displayLabel(removeDisplay))}
         description={tr("displayRemoveDescription")}
         confirmLabel={tr("displayRemoveConfirm")}
@@ -713,13 +730,13 @@ export function StreamHudBar({
         }} />}
       {displayBusy && <div role="status" className="sr-only">{displayBusy}</div>}
 
-      {powerOpen && !hudCollapsed && (
+      {canControl && powerOpen && !hudCollapsed && (
         <PowerMenu anchor={powerBtnRef} onPowerAction={onPowerAction} onClose={() => setOpenMenu(null)} />
       )}
 
       {tearOffReady && <div role="status" className="pointer-events-none rounded-full border border-hud-border bg-hud-surface/90 px-2 py-1 text-xs text-hud-text">{tr("releaseToOpenDisplay")}</div>}
       {toast && (
-        <div className="bg-light-surface/90 dark:bg-dark-surface/90 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface text-[12px] px-3 py-1 rounded-full pointer-events-none animate-toast-enter">
+        <div role="status" data-stream-toast className="bg-light-surface/90 dark:bg-dark-surface/90 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface text-[12px] px-3 py-1 rounded-full pointer-events-none animate-toast-enter">
           {toast}
         </div>
       )}

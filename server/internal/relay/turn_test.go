@@ -24,10 +24,21 @@ func TestRelayUpdateHostAndLoopbackGuard(t *testing.T) {
 		t.Fatalf("expected relay IP 47.100.1.2, got %s", got)
 	}
 
-	// Subsequent localhost request must not overwrite an established client-connected host IP.
-	srv.UpdateHost("localhost")
-	if got := srv.CurrentRelayIP(); got != "47.100.1.2" {
-		t.Fatalf("expected relay IP to stay 47.100.1.2 after localhost, got %s", got)
+	for _, host := range []string{"localhost", "198.18.0.1", "[::ffff:198.19.255.254]"} {
+		srv.UpdateHost(host)
+		if got := srv.CurrentRelayIP(); got != "47.100.1.2" {
+			t.Fatalf("host %s overwrote working relay address with %s", host, got)
+		}
+	}
+}
+
+func TestRelayRejectsFixedFakeIP(t *testing.T) {
+	srv, err := Start("127.0.0.1:0", "198.19.0.1", "xdesk.local", 0, 0, func() (string, string) {
+		return "xdesk", "secret"
+	}, func(string) bool { return false })
+	if err == nil {
+		srv.Close()
+		t.Fatal("proxy Fake-IP accepted as a fixed relay address")
 	}
 }
 

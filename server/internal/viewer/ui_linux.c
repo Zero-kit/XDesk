@@ -876,6 +876,7 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
     int view_button_visible = has_view_button && g_state.view_only;
     int view_hover = 0;
     int needs_redraw = 0;
+    int screenshot = 0;
     XDeskPanelMotion metrics_motion = {0};
     int metrics_visible = 0;
     SDL_Texture *stream_hint = NULL;
@@ -1240,8 +1241,9 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                             SDL_AtomicSet(&restore_pointer, 0);
                             int flags = xdeskLinuxSessionMenu();
                             if (flags >= 0) {
-                                g_state.clipboard_enabled = flags & 1;
-                                remote_cursor_in_video = (flags & 2) != 0;
+                                g_state.clipboard_enabled = flags & XD_MENU_CLIPBOARD;
+                                remote_cursor_in_video = (flags & XD_MENU_REMOTE_CURSOR) != 0;
+                                if (flags & XD_MENU_SCREENSHOT) screenshot = 1;
                             }
                             set_mouse_lock(win, &cur_lock, mouse_mode == 1 || (mouse_mode == 0 && want_lock));
                             needs_redraw = 1;
@@ -1406,6 +1408,10 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
         }
         metrics_visible = metrics_ready;
         float progress = metrics_ready ? xdesk_panel_progress(&metrics_motion, now, &needs_redraw) : 1;
+        if (screenshot && !tex) {
+            xdeskLinuxScreenshot(NULL, 0, 0, 0, 0);
+            screenshot = 0;
+        }
         if ((has_frame || needs_redraw) && tex) {
             needs_redraw = 0;
             int out_w = 0, out_h = 0;
@@ -1421,14 +1427,18 @@ void xdesk_linux_run(const char *title, int clipboard_enabled, int audio_enabled
                 video_rect.w = ((dst.x + dst.w) * ww + out_w / 2) / out_w - video_rect.x;
                 video_rect.h = ((dst.y + dst.h) * wh + out_h / 2) / out_h - video_rect.y;
             }
+            SDL_Rect rdst = dst;
             if (rot == 90 || rot == 270) {
                 // SDL_RenderCopyEx rotates around center; swap dst dimensions before rotation
                 int cx = dst.x + dst.w / 2;
                 int cy = dst.y + dst.h / 2;
-                SDL_Rect rdst = {cx - dst.h / 2, cy - dst.w / 2, dst.h, dst.w};
-                SDL_RenderCopyEx(ren, tex, NULL, &rdst, (double)rot, NULL, SDL_FLIP_NONE);
-            } else {
-                SDL_RenderCopyEx(ren, tex, NULL, &dst, (double)rot, NULL, SDL_FLIP_NONE);
+                rdst = (SDL_Rect){cx - dst.h / 2, cy - dst.w / 2, dst.h, dst.w};
+            }
+            int rendered = SDL_RenderCopyEx(ren, tex, NULL, &rdst, (double)rot, NULL, SDL_FLIP_NONE);
+            if (screenshot) {
+                // Read only the rotated video, before drawing any local HUD.
+                xdeskLinuxScreenshot(rendered == 0 ? ren : NULL, dst.x, dst.y, dst.w, dst.h);
+                screenshot = 0;
             }
             if (metrics_ready) {
                 double sx = (cur_win_w > 0 && out_w > cur_win_w) ? ((double)out_w / (double)cur_win_w) : 1.0;

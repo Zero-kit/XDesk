@@ -2,6 +2,7 @@ package hostagent
 
 import (
 	"encoding/json"
+	"log"
 	"time"
 
 	"xdesk/server/internal/messages"
@@ -19,6 +20,17 @@ func normalizeTargetCodec(c string) string {
 	default:
 		return ""
 	}
+}
+
+// Both the upstream WS writer and the downstream relay can drop a video
+// chain. Ordinary decoder refreshes and retries must leave the target alone.
+func (a *Agent) recoverRelayVideo(ps *peerSession, congested bool) {
+	if congested && ps.relayCtrlCh != nil && ps.abr != nil {
+		if next, ok := ps.abr.OnCongestionDrop(time.Now()); ok {
+			a.pushHotBitrate(ps, next)
+		}
+	}
+	ps.requestKeyframe()
 }
 
 func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
@@ -51,6 +63,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		return
 	}
 	var pkt struct {
+		RelayCongested bool    `json:"relay_congested"`
 		Mic            uint32  `json:"mic"`
 		RefreshRate    int     `json:"refresh_rate"`
 		AddDisplay     bool    `json:"add_display"`
@@ -112,6 +125,9 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	}
 	if pkt.Type == "stream.standby" && ps.relayWS != nil && !ps.headless && pkt.Standby != nil {
 		old := ps.standby.Swap(*pkt.Standby)
+		if old != *pkt.Standby {
+			log.Printf("[transport] host session=%s WS standby=%t", ps.recoveryID, *pkt.Standby)
+		}
 		if !old && *pkt.Standby {
 			hostMic.stop(ps, 0)
 			a.inputs.release(ps)
@@ -128,6 +144,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			if a.moveHandoverDisplays(ps, false) {
 				a.sendDisplayList(ps)
 			}
+			go a.sendCurrentPrivacy(ps)
 			select {
 			case ps.audioChange <- struct{}{}:
 			default:
@@ -145,6 +162,14 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		case "stream.promote":
 			displayChanged := a.moveHandoverDisplays(ps, true)
 			ps.probing.Store(false)
+			route := "webrtc"
+			if ps.quicConn != nil {
+				route = "quic"
+			}
+			log.Printf("[transport] host session=%s candidate promoted via %s", ps.recoveryID, route)
+			// A probing controller can discard control snapshots before
+			// switching to this channel. Report the current state again.
+			go a.sendCurrentPrivacy(ps)
 			if displayChanged {
 				a.sendDisplayList(ps)
 			}
@@ -224,6 +249,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 			newFPS = min(144, max(15, newFPS))
 		}
 		preset := pkt.Quality
+		firstDirectPrefs := ps.handoverFrom != nil && ps.requestedKbps == 0 && pkt.BitrateKbps > 0
 		newBitrate := ps.targetBitrateKbps
 		if pkt.BitrateKbps > 0 {
 			newBitrate = pkt.BitrateKbps
@@ -277,7 +303,13 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		restoreBitrate := false
 		if ps.abr != nil {
 			if newBitrate > 0 {
-				ps.abr.SetCeiling(newBitrate)
+				startKbps := 0
+				if firstDirectPrefs && !ps.usingTURN && pkt.ABREnabled != nil && *pkt.ABREnabled &&
+					ps.bitrateCh != nil && ps.applied.FPS > 0 && supportsHotBitrate(ps.applied.Pipeline) &&
+					newBitrate > ps.targetBitrateKbps {
+					startKbps = min(ps.targetBitrateKbps, ps.applied.Bitrate)
+				}
+				ps.abr.setCeiling(newBitrate, startKbps)
 			}
 			if pkt.ABREnabled != nil {
 				_, restoreBitrate = ps.abr.SetEnabled(*pkt.ABREnabled)
@@ -378,7 +410,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		ps.capLock.Unlock()
 		a.startCapture(ps, false)
 	case "keyframe.req":
-		ps.requestKeyframe()
+		a.recoverRelayVideo(ps, pkt.RelayCongested)
 	case "key":
 		if pkt.VK > 0 && pkt.VK <= 0xff {
 			ps.lastKeyMs.Store(time.Now().UnixMilli())

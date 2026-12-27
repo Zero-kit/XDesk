@@ -1,5 +1,6 @@
 import { ArrowLeftRight, ChevronDown, Eye, MonitorPlay, Star } from "lucide-react";
 import type { HeadlessMode } from "../../lib/toolWindow";
+import { DeviceDetailsDialog, deviceVersionLabel } from "./DeviceDialog";
 import { DeviceOsIcon } from "./DeviceOsIcon";
 import { formatOsName, isMobileOs } from "../../lib/deviceOs";
 import { tr } from "../../i18n/index.ts";
@@ -8,6 +9,7 @@ import type { PreviewState } from "../../hooks/useDevicePreviews";
 import {
   Download,
   FolderOpen,
+  Info,
   PanelsTopLeft,
   MoreHorizontal,
   ShieldCheck,
@@ -24,6 +26,7 @@ import type { Device, DeviceUpdatePolicy } from "../../lib/api";
 import { ClientMode } from "../../lib/platform";
 import { compareSemver } from "../../lib/updater";
 import { UpdateTaskBadge } from "./UpdateTaskBadge";
+import { canScheduleUpdate } from "./updateTaskActions";
 import { Button, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, Input } from "../ui";
 
 const DeviceUpdatePolicyDialog = lazy(() => import("./DeviceUpdatePolicyDialog")
@@ -123,6 +126,7 @@ export function DeviceCard({
 }: DeviceCardProps) {
   const primaryButton = useRef<HTMLButtonElement>(null);
   const [connectOffset, setConnectOffset] = useState(0);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [updatePolicyOpen, setUpdatePolicyOpen] = useState(false);
   const isSelf = d.id === localDeviceId;
   const isMobileDevice = isMobileOs(d.os);
@@ -158,6 +162,8 @@ export function DeviceCard({
       .join(" / "),
   ].filter(Boolean);
 
+  const secondaryInfo = displayDetails.join(" · ") || details.join(" · ") || (!isOutdated ? deviceVersionLabel(d.version) : "");
+  const showForwarding = canManageForwarding && forwardingCount > 0;
   const cpuPct = d.cpu_percent;
   const memPct = d.mem_percent;
   const hasMetrics = d.online && (cpuPct != null || memPct != null);
@@ -189,7 +195,7 @@ export function DeviceCard({
           <div className="group relative w-full h-32 rounded-md overflow-hidden border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle">
             <button type="button" onClick={() => onConnect(d, isMobileSharing)}
               aria-label={connectionLabel + " · " + d.name}
-              className="flex size-full items-center justify-center rounded-md focus-visible:ring-inset">
+              className="relative flex size-full items-center justify-center rounded-md focus-visible:after:absolute focus-visible:after:inset-0 focus-visible:after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring">
               {isMobileSharing ? (
                 <span className="flex items-center gap-2 text-xs text-light-muted-text dark:text-dark-muted-text">
                   <DeviceOsIcon os={d.os} />
@@ -267,12 +273,13 @@ export function DeviceCard({
                     className="h-7 px-2 py-0 text-[14px] font-semibold focus-visible:!shadow-none focus-visible:border-light-primary dark:focus-visible:border-dark-primary"
                   />
                 ) : (
-                  <h2
-                    className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate"
-                    data-tip={d.name} data-tip-truncate
-                  >
-                    {d.name}
-                    {favorite && <Star className="ml-1 inline size-3 fill-current text-warning" aria-label={tr("starredDevice")} />}
+                  <h2 className="flex min-w-0 items-center gap-1 text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                    <button type="button" onClick={() => setDetailsOpen(true)}
+                      className="truncate rounded-sm text-left hover:underline underline-offset-4"
+                      aria-label={`${tr("deviceDetails")} · ${d.name}`} data-tip={d.name} data-tip-truncate>
+                      {d.name}
+                    </button>
+                    {favorite && <Star role="img" aria-label={tr("starredDevice")} className="size-3 shrink-0 fill-current text-warning" />}
                   </h2>
                 )}
               </div>
@@ -289,8 +296,8 @@ export function DeviceCard({
                   {systemLabel}
                 </span>
                 {isOutdated && !renaming && (
-                  <span data-tip={tr("clientOutdated", d.version, serverVersion)}
-                    className="shrink-0 font-mono text-[11px] text-warning-text dark:text-warning">v{d.version}</span>
+                  <span data-tip={tr("clientOutdated", deviceVersionLabel(d.version), deviceVersionLabel(serverVersion))}
+                    className="shrink-0 font-mono text-[11px] text-warning-text dark:text-warning">{deviceVersionLabel(d.version)}</span>
                 )}
               </div>
             </div>
@@ -334,6 +341,10 @@ export function DeviceCard({
                   <Star className={`w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text ${favorite ? "fill-current" : ""}`} />
                   <span>{tr(favorite ? "unstarDevice" : "starDevice")}</span>
                 </DropdownMenuItem>}
+                <DropdownMenuItem onClick={() => setDetailsOpen(true)}>
+                  <Info className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span>{tr("deviceDetails")}</span>
+                </DropdownMenuItem>
                 <DropdownMenuItem onClick={onStartRename}>
                   <Pencil className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
                   <span>{tr("rename")}</span>
@@ -371,7 +382,10 @@ export function DeviceCard({
                   <span>{tr("updateChannel")}</span>
                 </DropdownMenuItem>
                 {canRemoteManage && (
-                  <DropdownMenuItem onClick={() => onRequestCommand("update")}>
+                  <DropdownMenuItem onClick={() => {
+                    if (canScheduleUpdate(policy?.latest_update_task_status)) onRequestCommand("update");
+                    else setUpdatePolicyOpen(true);
+                  }}>
                     <Download className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
                     <span>{tr("remoteUpdate")}</span>
                   </DropdownMenuItem>
@@ -399,23 +413,23 @@ export function DeviceCard({
           </div>
         </header>
 
-        <div className="flex min-h-[18px] items-center gap-2">
-          <div className="min-w-0 flex-1">
-            {(details.length > 0 || systemLabel || d.version) && (
-              <p className="truncate font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text"
-                data-tip={[systemLabel, d.version && `v${d.version}`, ...details].filter(Boolean).join(" · ")}>
-                {displayDetails.join(" · ") || systemLabel || (d.version ? `v${d.version}` : details.join(" · "))}
+        {(secondaryInfo || showForwarding) && (
+          <div className="flex min-h-[18px] items-center gap-2">
+            {secondaryInfo && (
+              <p className="min-w-0 flex-1 truncate font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text"
+                data-tip={[systemLabel, deviceVersionLabel(d.version), ...details].filter(Boolean).join(" · ")}>
+                {secondaryInfo}
               </p>
             )}
+            {showForwarding && (
+              <button type="button" onClick={() => onOpenTool(d, "port_forward")}
+                className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-light-border px-2 py-0.5 text-[11px] text-light-muted-text hover:bg-light-surface-subtle dark:border-dark-border dark:text-dark-muted-text dark:hover:bg-dark-surface-subtle">
+                <ArrowLeftRight aria-hidden="true" className="size-3" />
+                {tr("forwardListeningCount", forwardingCount)}
+              </button>
+            )}
           </div>
-          {canManageForwarding && forwardingCount > 0 && (
-            <button type="button" onClick={() => onOpenTool(d, "port_forward")}
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-light-border px-2 py-0.5 text-[11px] text-light-muted-text hover:bg-light-surface-subtle dark:border-dark-border dark:text-dark-muted-text dark:hover:bg-dark-surface-subtle">
-              <ArrowLeftRight aria-hidden="true" className="size-3" />
-              {tr("forwardListeningCount", forwardingCount)}
-            </button>
-          )}
-        </div>
+        )}
 
         {policy?.latest_update_task_status && (
           <button type="button" onClick={() => setUpdatePolicyOpen(true)}
@@ -599,6 +613,7 @@ export function DeviceCard({
           </Button>
         )}
       </footer>
+      {detailsOpen && <DeviceDetailsDialog device={d} onClose={() => setDetailsOpen(false)} />}
       {updatePolicyOpen && (
         <Suspense fallback={null}>
           <DeviceUpdatePolicyDialog key={policy?.device_id ?? "unavailable"} name={d.name} version={d.version}

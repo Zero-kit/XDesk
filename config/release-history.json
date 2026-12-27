@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.6.3-dev.9",
+    "changes": [
+      "修复开启隐私黑屏后桌面查看器停止探测直连的问题。自动模式先通过 WS 起播，再尝试局域网和 P2P 直连。新线路确认显示首帧后再退出中转，切换失败时保留或恢复原画面。",
+      "过滤代理虚拟地址和无效的局域网出口地址。刷新 ICE 配置时保留可用的 STUN 地址，避免继续使用过期的 TURN 凭据。",
+      "改进高帧率串流的拥塞检测和切线后的码率恢复。Windows 和 macOS 分开处理新旧线路的解码帧，减少积压和切换时的画面停顿。",
+      "文件管理、终端和工作台独立记录连接，避免干扰桌面隐私状态和 Android 屏幕共享。修复被控端重连时旧中继未及时关闭的问题。",
+      "统一 Web、桌面和 Android 的设备详情、更新操作和串流工具布局，改善小屏、大字体和触控操作。关闭性能面板后减少 Web 页面刷新。",
+      "Linux 和 Android 支持在串流中保存本地截图。更新清单按实际 APK 校验构建标记，避免重复打包后显示旧构建号。Android 构建号为 42。"
+    ],
+    "summaryEn": "Restored LAN and P2P upgrades with privacy blackout enabled and improved relay fallback, ICE refresh, high-frame-rate streaming and decoder recovery. Isolated desktop tools from screen sharing, aligned device and update controls across clients, added local screenshots on Linux and Android, and fixed stale Android build markers after an APK rebuild."
+  },
+  {
     "version": "0.6.3-dev.8",
     "changes": [
       "服务端默认离线生成自签名证书，HTTP、HTTPS、WS 和 WSS 共用一个端口。支持重启复用证书、按地址变化重新签发及加载外部证书。",

@@ -1,4 +1,4 @@
-import { offerCodec } from "../lib/videoNegotiation";
+import { directIceServers, offerCodec } from "../lib/videoNegotiation";
 import { serverMessage } from "../i18n/errors.ts";
 import { type MessageKey, tr } from "../i18n/index.ts";
 import { MutableRefObject, useEffect, useRef } from "react";
@@ -103,7 +103,10 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     if (!previous) return;
     standby.current = null;
     window.clearTimeout(previous.timer);
-    previous.socket.send({ type: "rtc.hangup", to: p.deviceId, session_id: previous.session });
+    previous.socket.send({
+      type: "rtc.hangup", to: p.deviceId, session_id: previous.session,
+      successor_session_id: p.sessionIdRef.current,
+    });
     previous.socket.close();
     previous.relay.close();
   };
@@ -160,6 +163,8 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     p.transportModeRef.current = "ws-relay";
     p.resetReportedState();
     p.setTransportMode("ws-relay");
+    // A new relay cannot accept input until it presents its first frame.
+    p.setConnState("connecting");
     p.setConnStage(reason);
 
     p.wsRelayRef.current?.close();
@@ -279,7 +284,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     if (!probe) p.socketRef.current = sock;
 
     const pc = new RTCPeerConnection({
-      iceServers: latest.current.iceServers,
+      iceServers: probe ? directIceServers(latest.current.iceServers) : latest.current.iceServers,
       bundlePolicy: "max-bundle",
       rtcpMuxPolicy: "require",
       ...(p.transportPrefRef.current === "turn" ? { iceTransportPolicy: "relay" as const } : {}),
@@ -289,13 +294,15 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     const active = () => !abandoned && (promoted ? p.socketRef.current === sock && p.pcRef.current === pc :
       p.socketRef.current === previous && p.transportModeRef.current === "ws-relay");
     let mediaTimeout: number | undefined;
-    const abandonProbe = () => {
+    const abandonProbe = (failed = true) => {
       if (abandoned || promoted) return;
       abandoned = true;
       clearTimeout(mediaTimeout);
       probeCleanup.current = null;
       if (probe && p.socketRef.current === previous) {
-        nextProbeAt.current = performance.now() + 8000 * (2 ** Math.min(probeFailures.current++, 4));
+        // Input or a preference change can interrupt a healthy candidate.
+        const delay = failed ? 8000 * (2 ** Math.min(probeFailures.current++, 4)) : 1000;
+        nextProbeAt.current = performance.now() + delay;
       }
       clearTimeout(probeTimeout);
       sock.send({ type: "rtc.hangup", to: p.deviceId, session_id: sessionID });
@@ -304,7 +311,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       if (p.videoRef.current?.srcObject === remoteStream) p.videoRef.current.srcObject = null;
     };
     const probeTimeout = probe ? window.setTimeout(abandonProbe, 12000) : undefined;
-    if (probe) probeCleanup.current = abandonProbe;
+    if (probe) probeCleanup.current = () => abandonProbe(false);
     const fallback = () => {
       if (promoted) startWSRelayFallback(sock);
       else abandonProbe();
@@ -365,10 +372,21 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     const ctrlCh = pc.createDataChannel("ctrl-reliable", { ordered: true });
     if (!probe) p.ctrlChRef.current = ctrlCh;
 
+    // A static desktop may deliver its only decoded frame before either
+    // data channel opens. Re-check that same frame when both are usable.
+    let earlyFrame: HTMLVideoElement | null = null;
+    const resumeEarlyFrame = () => {
+      if (!earlyFrame || inputRt.readyState !== "open" || ctrlCh.readyState !== "open") return;
+      const video = earlyFrame;
+      earlyFrame = null;
+      void verifyAndPromote(video);
+    };
+    inputRt.onopen = resumeEarlyFrame;
     ctrlCh.onopen = () => {
       if (!active()) return;
       if (!promoted) {
         ctrlCh.send(JSON.stringify({ type: "audio.prefs", audio_enabled: false }));
+        resumeEarlyFrame();
         return;
       }
       if (document.hidden) p.sendCtrl(JSON.stringify({ type: "stream.visibility", hidden: true }));
@@ -383,7 +401,7 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       rtcAvcOnly.current = true;
       if (!promoted) {
         // Keep viewing the current relay while the next offer is prepared.
-        abandonProbe();
+        abandonProbe(false);
         nextProbeAt.current = performance.now() + 500;
       } else if (standby.current) {
         startWSRelayFallback(sock);
@@ -408,9 +426,9 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
     let waitingForProbeFrame = false;
     const verifyAndPromote = async (video: HTMLVideoElement) => {
       if (!active() || promoted || video.srcObject !== remoteStream) return;
-      if (!p.relayCanUpgrade.current()) { abandonProbe(); return; }
+      if (!p.relayCanUpgrade.current()) { abandonProbe(false); return; }
       if (inputRt.readyState !== "open" || ctrlCh.readyState !== "open") {
-        video.requestVideoFrameCallback(() => void verifyAndPromote(video));
+        earlyFrame = video;
         return;
       }
       let direct = false;
@@ -430,10 +448,8 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
       }
       if (!active()) return;
       if (!direct) { abandonProbe(); return; }
-      if (!p.relayCanUpgrade.current() || ctrlCh.readyState !== "open" || inputRt.readyState !== "open") {
-        video.requestVideoFrameCallback(() => void verifyAndPromote(video));
-        return;
-      }
+      if (!p.relayCanUpgrade.current()) { abandonProbe(false); return; }
+      if (ctrlCh.readyState !== "open" || inputRt.readyState !== "open") { abandonProbe(); return; }
       const oldSession = p.sessionIdRef.current;
       const relayWatch = p.watchRef.current;
       clearTimeout(probeTimeout);
@@ -464,7 +480,9 @@ export function useStreamConnection(p: UseStreamConnectionParams) {
           timer: window.setTimeout(releaseStandby, 6000) };
       } else {
         relay?.close();
-        previous?.send({ type: "rtc.hangup", to: p.deviceId, session_id: oldSession });
+        previous?.send({
+          type: "rtc.hangup", to: p.deviceId, session_id: oldSession, successor_session_id: sessionID,
+        });
         previous?.close();
       }
     };

@@ -117,10 +117,10 @@ export function StreamHudExpandedPanel({
                 onSyncClipboard();
                 onCloseExpanded();
               }}
-              disabled={clipMode === "off"}
+              disabled={connState !== "connected" || clipMode === "off"}
               data-tip={clipMode === "off" ? tr("clipboardSyncIsOff") : tr("sendLocalTextToRemoteDevice")}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm text-[12px] font-medium transition-colors ${
-                clipMode === "off"
+                connState !== "connected" || clipMode === "off"
                   ? "text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
                   : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
               }`}
@@ -135,7 +135,8 @@ export function StreamHudExpandedPanel({
                 onCloseExpanded();
               }}
               data-tip={tr("typeClipboardHelp")}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
+              disabled={connState !== "connected"}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm disabled:opacity-50 disabled:cursor-not-allowed enabled:hover:bg-light-surface-subtle dark:enabled:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
             >
               <ClipboardType className="w-3.5 h-3.5" />
               <span>{tr("typeText")}</span>
@@ -220,6 +221,7 @@ export function StreamHudExpandedPanel({
             type="button"
             data-tip={showMetrics ? tr("hideMetricsHint") : tr("showMetricsHint")}
             data-tip-kbd={primaryShortcut("I", true)}
+            aria-pressed={showMetrics}
             onClick={onToggleMetrics}
             className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
               showMetrics
@@ -234,6 +236,7 @@ export function StreamHudExpandedPanel({
             <button
               type="button"
               data-tip={touchBarOpen ? tr("hideTouchShortcuts") : tr("showVirtualKeysHint")}
+              aria-expanded={touchBarOpen}
               onClick={onToggleTouchBar}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
                 touchBarOpen

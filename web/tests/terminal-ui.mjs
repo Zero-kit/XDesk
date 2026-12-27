@@ -53,8 +53,8 @@ const fixture = await build({
         if (pkt.type==="workspace.list") this.receive({
           type:"workspace.list", extend:true, apps:[{id:"notes",name:"Notes",kind:"app"}],
           displays:[
-            {id:1,name:"Main monitor",width:2560,height:1600,is_main:true},
-            {id:2,name:"Second monitor",width:1920,height:1080,is_virtual:true}
+            {id:1,name:"Main monitor " + "A".repeat(128),width:2560,height:1600,is_main:true},
+            {id:2,name:"Second monitor " + "B".repeat(128),width:1920,height:1080,is_virtual:true}
           ]
         });
       }
@@ -238,6 +238,35 @@ async function checkDesktop(platform, tool) {
   assert.equal((await header.boundingBox()).height, 48);
   if (tool === "workspace") {
     await page.getByRole("heading", { name: "Remote displays" }).waitFor();
+    await page.getByText(/Multi-view assigns .*\. Wireless display/).waitFor();
+    for (const width of [320, 640, 1024]) {
+      await page.setViewportSize({ width, height: 580 });
+      for (const [monitor, label] of [[/Main monitor/, /Primary$/], [/Second monitor/, /Virtual$/]]) {
+        const tile = page.getByRole("button", { name: monitor });
+        const badge = tile.getByText(label);
+        assert.ok(await badge.evaluate(el => {
+          const box = el.getBoundingClientRect();
+          const button = el.closest("button");
+          const bounds = button.getBoundingClientRect();
+          return box.width > 0 && box.right <= bounds.right && box.left >= bounds.left &&
+            el.scrollWidth <= el.clientWidth && button.scrollWidth <= button.clientWidth;
+        }), "Display badge should fit inside the tile at " + width);
+        assert.ok(await tile.locator("[data-tip-truncate]").evaluate(el =>
+          el.scrollWidth > el.clientWidth && el.textContent === el.dataset.tip
+        ), "Only the display name should truncate");
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 240 });
+    const workspace = page.locator("main .settings-page");
+    assert.ok(await workspace.evaluate(content => {
+      const pane = content.parentElement;
+      return content.clientWidth === 920 && pane.getBoundingClientRect().right === innerWidth &&
+        pane.scrollHeight > pane.clientHeight && getComputedStyle(pane).overflowY === "auto" &&
+        pane.getBoundingClientRect().bottom === innerHeight;
+    }), "The workspace must scroll at the window edge while keeping content centered.");
+    await page.getByRole("button", { name: /Notes/ }).scrollIntoViewIfNeeded();
+    assert.ok(await workspace.evaluate(content => content.parentElement.scrollTop > 0 && scrollY === 0));
+    await page.setViewportSize({ width: 640, height: 420 });
     assert.equal(await page.getByRole("status").count(), 0);
     await page.getByRole("button", { name: "Open desktop" }).click();
     await page.getByRole("button", { name: /Main monitor.*Back to stream/ }).click();
@@ -262,8 +291,9 @@ async function checkDesktop(platform, tool) {
     await page.getByRole("button", { name: /Second monitor.*Open in new window/ }).click();
     await page.getByRole("status").waitFor({ state: "hidden" });
     await page.getByRole("button", { name: /Notes/ }).click();
-    await page.evaluate(() => relays[0].receive({ type: "app.result", id: "notes", ok: false, message: "App failed" }));
-    await page.getByRole("alert").filter({ hasText: "App failed" }).waitFor();
+    await page.evaluate(() => relays[0].receive({ type: "app.result", id: "notes", ok: false, message: "App failed " + "A".repeat(256) }));
+    const launchError = page.getByRole("alert").filter({ hasText: "App failed" });
+    assert.ok(await launchError.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
     assert.equal(await page.evaluate(() => !!window.didClose), false);
     await page.getByRole("button", { name: /Notes/ }).click();
     await page.evaluate(() => relays[0].receive({ type: "app.result", id: "notes", ok: true, message: "App launched" }));

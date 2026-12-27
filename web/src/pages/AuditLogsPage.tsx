@@ -22,7 +22,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { AuditLog, listAuditLogs } from "../lib/api";
-import { Badge, Button, Card, Input, SegmentedControl, Select } from "../components/ui";
+import { Badge, Button, Card, InlineFeedback, Input, SegmentedControl, Select } from "../components/ui";
 
 type AuditFilter = "all" | "session" | "device" | "auth";
 type TimeRange = "all" | "24h" | "7d" | "30d";
@@ -256,9 +256,9 @@ const AuditRow = memo(function AuditRow({ item, detail, time }: {
       <span className="font-mono tabular-nums text-xs text-light-muted-text dark:text-dark-muted-text">
         {item.created_at ? time.format(item.created_at * 1000) : "—"}
       </span>
-      <Badge tone={meta.tone} className="max-w-full justify-self-start gap-1.5">
+      <Badge tone={meta.tone} className="max-w-full justify-self-start gap-1.5 [&>svg]:shrink-0">
         {meta.icon}
-        <span className="truncate" data-tip={meta.label} data-tip-truncate>
+        <span className="min-w-0 [overflow-wrap:anywhere]">
           {meta.label}
         </span>
       </Badge>
@@ -268,12 +268,12 @@ const AuditRow = memo(function AuditRow({ item, detail, time }: {
             {item.source_device}
           </span>
         )}
-        {item.source_device && item.device_name && (
+        {item.source_device && (item.device_name || item.device_id) && (
           <ArrowRight aria-hidden="true" className="mt-0.5 w-3.5 h-3.5 text-light-muted-text dark:text-dark-muted-text shrink-0" />
         )}
-        {item.device_name && (
+        {(item.device_name || item.device_id) && (
           <span className="min-w-0 break-words">
-            {item.device_name}
+            {item.device_name || item.device_id}
           </span>
         )}
       </div>
@@ -342,14 +342,17 @@ export function AuditLogsPage() {
     for (const { device_id: id, device_name: name } of logs) {
       if (id && !names.has(id)) names.set(id, name || id);
     }
-    return [{ value: "", label: tr("allDevices") }, ...Array.from(names, ([value, label]) => ({ value, label }))];
+    const counts = new Map<string, number>();
+    for (const name of names.values()) counts.set(name, (counts.get(name) ?? 0) + 1);
+    return [{ value: "", label: tr("allDevices") }, ...Array.from(names, ([value, label]) =>
+      ({ value, label: counts.get(label) === 1 ? label : `${label} · ${value}` }))];
   }, [logs, language]);
   const index = useMemo(() => logs.map(item => {
     const meta = ACTION_META[item.action];
     const category = meta?.category ??
       (item.action.startsWith("auth.") ? "auth" : item.action.startsWith("session.") ? "session" : "device");
     const detail = auditDetail(item);
-    const text = [meta?.label, item.action, item.source_device, item.device_name, item.remote_ip,
+    const text = [meta?.label, item.action, item.source_device, item.device_id, item.device_name, item.remote_ip,
       detail, detail !== item.detail ? item.detail : ""].join("\n").toLowerCase();
     return { item, detail, category, text };
   }), [logs, language]);
@@ -365,18 +368,21 @@ export function AuditLogsPage() {
   }, [index, filter, timeRange, query, device]);
 
   const exportCSV = () => {
-    const esc = (v: string) => `"${(v || "").replace(/"/g, '""')}"`;
+    const esc = (v: string) => {
+      const text = /^[=+@-]/.test(v.trimStart()) ? "'" + v : v;
+      return `"${text.replace(/"/g, '""')}"`;
+    };
     const header = [tr("time"), tr("eventType"), tr("sourceDevice"), tr("targetDevice"), tr("details"), tr("remoteIp")].join(",");
     const timestamp = new Intl.DateTimeFormat(language, { dateStyle: "short", timeStyle: "medium" });
-    const rows = filtered.map(({ item }) => {
+    const rows = filtered.map(({ item, detail }) => {
       const label = ACTION_META[item.action]?.label || item.action;
       const ts = item.created_at ? timestamp.format(item.created_at * 1000) : "";
       return [
         esc(ts),
         esc(label),
         esc(item.source_device || ""),
-        esc(item.device_name || ""),
-        esc(item.detail || ""),
+        esc(item.device_name || item.device_id || ""),
+        esc(detail || ""),
         esc(item.remote_ip || ""),
       ].join(",");
     });
@@ -391,74 +397,73 @@ export function AuditLogsPage() {
   };
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="audit-page flex flex-col gap-5">
       {/* Filter & Search Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="audit-toolbar">
         <SegmentedControl
           ariaLabel={tr("filterByEventType")}
           value={filter}
           onChange={setFilter}
           options={[
             { value: "all", label: tr("all") },
-            { value: "session", label: tr("remoteConnection") },
+            { value: "session", label: tr("auditSessions") },
             { value: "device", label: tr("deviceManagement") },
             { value: "auth", label: tr("accountSecurityLabel") },
           ]}
         />
 
-        <div className="flex min-w-0 w-full flex-wrap items-center gap-2 sm:w-auto justify-end">
-          <Select
-            className="h-8 w-28 text-xs"
-            aria-label={tr("timeRange")}
-            data-tip={tr("timeRange")}
-            value={timeRange}
-            onValueChange={value => setTimeRange(value as TimeRange)}
-            options={[
-              { value: "all", label: tr("anyTime") },
-              { value: "24h", label: "24h" },
-              { value: "7d", label: tr("label7Days") },
-              { value: "30d", label: tr("label30Days") },
-            ]}
+        <Select
+          className="h-8 w-full min-w-0 text-xs"
+          aria-label={tr("timeRange")}
+          data-tip={tr("timeRange")}
+          value={timeRange}
+          onValueChange={value => setTimeRange(value as TimeRange)}
+          options={[
+            { value: "all", label: tr("anyTime") },
+            { value: "24h", label: "24h" },
+            { value: "7d", label: tr("label7Days") },
+            { value: "30d", label: tr("label30Days") },
+          ]}
+        />
+        <Select
+          className="h-8 w-full min-w-0 text-xs"
+          aria-label={tr("filterByDevice")}
+          data-tip={tr("filterByDevice")}
+          value={device}
+          onValueChange={setDevice}
+          options={deviceOptions}
+        />
+        <div className="audit-search relative min-w-0">
+          <Search className="w-3.5 h-3.5 text-light-muted-text dark:text-dark-muted-text absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Input
+            type="search"
+            aria-label={tr("searchDevicesIpsOrDetails")}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={tr("searchDevicesIpsOrDetails")}
+            className="h-8 pl-8 text-[12px]"
           />
-          <Select
-            className="h-8 w-40 min-w-0 max-w-full text-xs"
-            aria-label={tr("filterByDevice")}
-            data-tip={tr("filterByDevice")}
-            value={device}
-            onValueChange={setDevice}
-            options={deviceOptions}
-          />
-          <div className="relative w-full sm:w-52">
-            <Search className="w-3.5 h-3.5 text-light-muted-text dark:text-dark-muted-text absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <Input
-              type="search"
-              aria-label={tr("searchDevicesIpsOrDetails")}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={tr("searchDevicesIpsOrDetails")}
-              className="h-8 pl-8 text-[12px]"
-            />
-          </div>
-          <Button variant="secondary" size="sm" onClick={exportCSV} disabled={filtered.length === 0}>
-            <Download className="w-3.5 h-3.5" />
-            <span>{tr("exportCsv")}</span>
-          </Button>
-          <Button variant="secondary" size="sm" onClick={() => void load()} disabled={loading}>
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            <span>{tr("refresh")}</span>
-          </Button>
         </div>
+        <Button variant="secondary" size="sm" onClick={exportCSV} disabled={filtered.length === 0}>
+          <Download className="w-3.5 h-3.5" />
+          <span>{tr("exportCsv")}</span>
+        </Button>
+        <Button variant="secondary" size="sm" onClick={() => void load()} disabled={loading}>
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+          <span>{tr("refresh")}</span>
+        </Button>
       </div>
 
       {/* Audit Log List Card */}
       <Card className="audit-list p-0 sm:p-0">
         <div className="rounded-t-xl px-4 py-2.5 bg-light-surface-subtle dark:bg-dark-surface-subtle border-b border-light-border dark:border-dark-border flex items-center justify-between text-[11px] font-medium text-light-muted-text dark:text-dark-muted-text">
           <span>{tr("loadedCount", logs.length)}</span>
-          <span className="font-mono tabular-nums">{tr("totalCount", filtered.length)}</span>
+          <span className="font-mono tabular-nums">{tr("matchingCount", filtered.length)}</span>
         </div>
 
-        {filtered.length === 0 ? (
-          <div className="py-16 px-4 text-center flex flex-col items-center gap-2.5">
+        {loadError && <InlineFeedback tone="error" className="p-4 text-center text-sm">{tr("couldNotLoadLogTryAgain")}</InlineFeedback>}
+        {filtered.length === 0 && !loadError && (
+          <div role="status" className="py-16 px-4 text-center flex flex-col items-center gap-2.5">
             <ClipboardList className="w-7 h-7 text-light-muted-text dark:text-dark-muted-text opacity-70" />
             <div className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
               {loading ? tr("loadingAuditLog") : more ? tr("noLoadedMatches", logs.length) : tr("noMatchingEvents")}
@@ -469,7 +474,8 @@ export function AuditLogsPage() {
               </p>
             )}
           </div>
-        ) : (
+        )}
+        {filtered.length > 0 && (
           <div className="divide-y divide-light-border/70 dark:divide-dark-border/70">
             <div className="audit-row audit-head sticky top-0 z-10 border-b border-light-border bg-light-surface dark:border-dark-border dark:bg-dark-surface text-xs font-medium text-light-muted-text dark:text-dark-muted-text">
               <span>{tr("time")}</span>
@@ -482,7 +488,6 @@ export function AuditLogsPage() {
           </div>
         )}
       </Card>
-      {loadError && <p role="alert" className="text-center text-xs text-error-text dark:text-hud-danger">{tr("couldNotLoadLogTryAgain")}</p>}
       {more && (
         <Button className="self-center" disabled={loading} onClick={() => void load(true)}>
           {tr("loadMore")}

@@ -44,6 +44,8 @@ data class DeviceItem(
         if (!privacyActive && id in blocked) copy(privacyActive = true) else this
 }
 
+data class AuditLogPage(val logs: List<AuditLogItem>, val more: Boolean)
+
 data class AuditLogItem(
     val id: Long,
     val deviceId: String,

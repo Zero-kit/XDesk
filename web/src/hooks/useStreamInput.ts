@@ -12,6 +12,7 @@ import { useStreamPaste } from "./useStreamPaste";
 
 interface UseStreamInputOptions {
   viewOnly: boolean;
+  activeDisplayId: number | null;
   mode: ClientMode;
   deviceOs?: string;
   connState: "connecting" | "connected" | "error";
@@ -41,6 +42,7 @@ interface UseStreamInputOptions {
 
 export function useStreamInput({
   viewOnly,
+  activeDisplayId,
   mode,
   deviceOs,
   connState,
@@ -180,14 +182,14 @@ export function useStreamInput({
     }
   };
 
-  // Cancel pending samples before a timer can outlive the control session.
+  // A delayed move, drag or paste belongs only to its original display.
   useIsomorphicLayoutEffect(() => {
     if (viewOnly || connState !== "connected") return;
     return () => {
       wantsLock.current = false;
       releaseControls.current?.(false);
     };
-  }, [connState, viewOnly]);
+  }, [connState, viewOnly, activeDisplayId]);
 
   // Track browser Pointer Lock status & forward keyboard/paste events
   useEffect(() => {
@@ -388,7 +390,7 @@ export function useStreamInput({
   useEffect(() => {
     smartMouseRef.current = smartMouse;
     void applyPointerLock(smartMouse === "relative" || (smartMouse === "auto" && remoteCursorLockedRef.current));
-  }, [smartMouse, viewOnly, connState]);
+  }, [smartMouse, viewOnly, connState, activeDisplayId]);
 
   // Poll connected Gamepads at ~125Hz and forward sequenced XUSB reports over input-rt
   useEffect(() => {

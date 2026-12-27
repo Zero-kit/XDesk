@@ -79,7 +79,7 @@ export function HostSessionsBadge() {
         {sessions.length > 1 && <span className="shrink-0 tabular-nums">· {sessions.length}</span>}
       </button>
       <button type="button" aria-label={tr("hostSessionDismiss")} disabled={busy}
-        onClick={() => void act("dismiss_host_session_badge")} className="grid size-6 shrink-0 place-items-center rounded-full hover:bg-light-surface-subtle dark:hover:bg-hud-control">
+        onClick={() => void act("dismiss_host_session_badge")} className="grid size-6 shrink-0 place-items-center rounded-full hover:bg-light-surface-subtle dark:hover:bg-hud-border">
         <X className="size-3.5" aria-hidden />
         <span className="sr-only">{tr("hostSessionDismiss")}</span>
       </button>
@@ -100,7 +100,7 @@ export function HostSessionsBadge() {
         }}>{tr("hostSessionCollapse")}</Button>
       </header>
       <ul className="min-h-0 flex-1 divide-y divide-light-border overflow-y-auto border-y border-light-border text-xs dark:divide-hud-border dark:border-hud-border">
-        {sessions.map(item => <li key={item.session} className="flex h-7 items-center justify-between gap-2">
+        {sessions.map(item => <li key={item.session} className="flex min-h-7 items-center justify-between gap-2">
           <span className="min-w-0 truncate">{item.source || tr("hostSessionController")}</span>
           <Button size="xs" variant="danger" disabled={busy} className="shrink-0"
             onClick={() => void act("disconnect_host_session", { peer: item.peer, session: item.session })}>{tr("disconnectLabel")}</Button>

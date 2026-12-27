@@ -2,7 +2,7 @@ import { tr } from "../../i18n/index.ts";
 import { RefObject } from "react";
 import { useIsomorphicLayoutEffect } from "../../hooks/useIsomorphicLayoutEffect";
 import { Monitor, RefreshCw } from "lucide-react";
-import { Button } from "../ui";
+import { Button, InlineFeedback } from "../ui";
 import { ConnState } from "../../hooks/useStreamConnection";
 import type { StageCursor } from "../../hooks/useCursorOverlay";
 import { MAX_TRANSFER_FILE_MB } from "../../lib/product";
@@ -165,9 +165,9 @@ export function StreamStageOverlay({
               <div className="text-[15px] font-semibold">
                 {connState === "connecting" ? tr("connectingTo", deviceName) : tr("notConnected")}
               </div>
-              <p className="text-[13px] text-dark-muted-text">
-                {connState === "connecting" ? connStage : connError}
-              </p>
+              <InlineFeedback tone={connState === "error" ? "error" : "info"} className="text-[13px]">
+                {connState === "connecting" ? connStage : connError || tr("connectionFailed")}
+              </InlineFeedback>
             </div>
             <div className="flex flex-wrap justify-center items-center gap-2">
               {connState === "error" && (

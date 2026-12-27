@@ -45,3 +45,16 @@ func TestWinMenuNavigationAndViewOnly(t *testing.T) {
 		t.Fatalf("view-only actions: %+v", got)
 	}
 }
+
+func TestWinMenuClipboardModeRemainsAvailableWhenSyncIsOff(t *testing.T) {
+	items := []winMenuItem{{Cmd: cmdClipboardMode}, {Cmd: cmdSyncClip}, {Cmd: cmdShortcutBase}}
+	for _, restricted := range []winActionAccess{{viewOnly: true}, {fixedShare: true}} {
+		if len(availableWinActions(items, restricted)) != 0 {
+			t.Fatal("input exposed to a view-only session")
+		}
+	}
+	got := availableWinActions(items, winActionAccess{})
+	if len(got) != 2 || got[0].Cmd != cmdClipboardMode || got[1].Cmd != cmdShortcutBase {
+		t.Fatalf("unexpected actions with clipboard off: %+v", got)
+	}
+}

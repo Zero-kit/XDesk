@@ -6,17 +6,13 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"image"
 	"image/draw"
 	"image/png"
-	"os"
-	"path/filepath"
 	"runtime"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"time"
-	"unsafe"
 )
 
 const cfDIB = 8
@@ -269,18 +265,8 @@ func captureWinScreenshot(targetHwnd uintptr) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	fileName := fmt.Sprintf("XDesk_%s.png", time.Now().Format("20060102_150405.000"))
-	dest := filepath.Join(desktop, fileName)
-	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	fileName, err := saveScreenshotPNG(desktop, img, nil)
 	if err != nil {
-		return "", err
-	}
-	err = png.Encode(f, img)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		_ = os.Remove(dest)
 		return "", err
 	}
 	if !writeWinClipboardNRGBA(img) {

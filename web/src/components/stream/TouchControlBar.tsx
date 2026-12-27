@@ -1,4 +1,4 @@
-import { isMacOs } from "../../lib/deviceOs";
+import { desktopHostOs } from "./streamHost";
 import { tr } from "../../i18n/index.ts";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -53,16 +53,16 @@ export function TouchControlBar({
   const [textValue, setTextValue] = useState("");
   const [typeDirect, setTypeDirect] = useState(false);
   const [pasting, setPasting] = useState(false);
-  const inputRef = useRef<HTMLInputElement | null>(null);
   const latchedRef = useRef<number[]>([]);
   latchedRef.current = latched;
 
-  const remoteIsMac = isMacOs(deviceOs);
+  const hostOs = desktopHostOs(deviceOs);
+  const remoteIsMac = hostOs === "macOS";
   const modifiers = [
     { label: "Ctrl", vk: 0x11 },
     { label: remoteIsMac ? "Opt" : "Alt", vk: 0x12 },
     { label: "Shift", vk: 0x10 },
-    { label: remoteIsMac ? "⌘" : "Win", vk: 0x5b },
+    { label: remoteIsMac ? "⌘" : hostOs === "Windows" ? "Win" : hostOs === "Linux" ? "Super" : "Meta", vk: 0x5b },
   ] as const;
 
   const releaseModifiers = () => {
@@ -117,6 +117,8 @@ export function TouchControlBar({
     onClick: (e: React.MouseEvent) => e.stopPropagation(),
     onMouseDown: (e: React.MouseEvent) => e.stopPropagation(),
     onMouseUp: (e: React.MouseEvent) => e.stopPropagation(),
+    onMouseMove: (e: React.MouseEvent) => e.stopPropagation(),
+    onWheel: (e: React.WheelEvent) => e.stopPropagation(),
     onTouchStart: (e: React.TouchEvent) => e.stopPropagation(),
     onTouchMove: (e: React.TouchEvent) => e.stopPropagation(),
     onTouchEnd: (e: React.TouchEvent) => e.stopPropagation(),
@@ -125,7 +127,8 @@ export function TouchControlBar({
   return (
     <div
       {...stopEvents}
-      className="dark stream-controls fixed bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[96vw] flex flex-col items-center gap-1.5 pointer-events-auto cursor-default"
+      data-touch-controls
+      className="dark stream-controls relative self-center shrink-0 z-30 max-w-[96vw] flex flex-col items-center gap-1.5 pointer-events-none [&>*]:pointer-events-auto cursor-default"
     >
       {textOpen && (
         <div className="w-[min(460px,94vw)] px-2.5 py-1.5 rounded-lg bg-hud-surface/95 backdrop-blur-md border border-hud-border shadow-lg flex items-center gap-1.5 animate-panel-enter">
@@ -137,6 +140,7 @@ export function TouchControlBar({
                 : tr("pasteHint")
             }
             disabled={pasting}
+            aria-pressed={typeDirect}
             onClick={() => setTypeDirect((v) => !v)}
             className={`h-8 px-2 rounded text-[11px] font-medium border shrink-0 transition-colors ${
               typeDirect
@@ -147,8 +151,9 @@ export function TouchControlBar({
             {typeDirect ? tr("type") : tr("paste")}
           </button>
           <Input
-            ref={inputRef}
+            autoFocus
             type="text"
+            aria-label={tr("keyboard")}
             value={textValue}
             readOnly={pasting}
             onChange={(e) => setTextValue(e.target.value)}
@@ -191,6 +196,7 @@ export function TouchControlBar({
               ? tr("trackpadHelp")
               : tr("directTouchHelp")
           }
+          aria-pressed={touchMode === "trackpad"}
           onClick={() => onTouchModeChange(touchMode === "trackpad" ? "direct" : "trackpad")}
           className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[12px] font-medium border shrink-0 transition-colors ${
             touchMode === "trackpad"
@@ -297,13 +303,8 @@ export function TouchControlBar({
 
         <button
           type="button"
-          onClick={() => {
-            setTextOpen((v) => {
-              const next = !v;
-              if (next) window.setTimeout(() => inputRef.current?.focus(), 40);
-              return next;
-            });
-          }}
+          aria-expanded={textOpen}
+          onClick={() => setTextOpen((open) => !open)}
           className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[12px] font-medium border shrink-0 ${
             textOpen
               ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40 dark:text-online"

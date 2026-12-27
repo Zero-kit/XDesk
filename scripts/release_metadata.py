@@ -92,10 +92,15 @@ def check_release(release, tag, draft):
 
 
 def android_build_code(assets, tag):
+    return android_build_marker(assets, tag)[0]
+
+
+def android_build_marker(assets, tag):
     uploaded = [asset for asset in assets if asset["state"] == "uploaded" and asset["size"] > 0]
     apk = next((asset for asset in uploaded if asset["name"] == f"XDesk-android-{tag}.apk"), {})
-    codes = [int(match[1]) for asset in uploaded if (match := ANDROID_MARKER.fullmatch(asset["name"]))
-             and apk.get("digest") == f"sha256:{match[2]}"]
-    if not codes:
+    matches = [(int(match[1]), asset["name"]) for asset in uploaded
+               if (match := ANDROID_MARKER.fullmatch(asset["name"]))
+               and apk.get("digest") == f"sha256:{match[2]}"]
+    if not matches:
         raise ValueError(f"Release {tag} has no Android build marker matching the uploaded APK SHA-256")
-    return max(codes)
+    return max(matches)

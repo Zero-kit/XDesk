@@ -97,7 +97,7 @@ internal fun AboutContent() {
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(8.dp),
             color = colors.surfaceSubtle,
-            border = BorderStroke(1.dp, colors.border),
+            border = BorderStroke(1.dp, colors.borderStrong),
         ) {
             Column(Modifier.padding(4.dp)) {
                 featured?.let { AboutVersion(it, expanded, toggleVersion) }
@@ -160,7 +160,7 @@ private fun AboutBadge(label: String, secondary: String? = null) {
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = colors.surfaceSubtle,
-        border = BorderStroke(1.dp, colors.border),
+        border = BorderStroke(1.dp, colors.borderStrong),
     ) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(label, color = colors.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)

@@ -18,6 +18,7 @@ const fixture = await build({
     contents: `
     import { createRoot } from "react-dom/client";
     import { FileManager } from "./src/components/headless/FileManager";
+    import { ToolFrame, useToolToast } from "./src/components/headless/ToolFrame";
     import { useRemoteFileBrowser } from "./src/hooks/useRemoteFileBrowser";
     import { decodeFileChunk, encodeFileChunk, FILE_DOWNLOAD } from "./src/lib/fileProtocol";
     import { sha256 } from "@noble/hashes/sha2";
@@ -61,30 +62,81 @@ const fixture = await build({
       fs.receive(decodeFileChunk(encodeFileChunk(FILE_DOWNLOAD, id, 0, bytes)));
     };
     function Demo() {
-      const fs = useRemoteFileBrowser({sendCtrl: msg => !!sent.push(typeof msg === "string" ? JSON.parse(msg) : decodeFileChunk(msg)), buffered: () => 0, showToast: () => {}});
+      const notice = useToolToast();
+      const fs = useRemoteFileBrowser({
+        sendCtrl: msg => !window.rejectSend && !!sent.push(typeof msg === "string" ? JSON.parse(msg) : decodeFileChunk(msg)),
+        buffered: () => 0, showToast: notice.notify,
+      });
       window.fs = fs;
       useEffect(() => fs.receive({ type:"fs.list.res", path: "D:/work", entries: [
         {name:"remote.txt",path:"D:/work/remote.txt",size:6,is_dir:false},
         {name:"Archive",path:"D:/work/Archive",size:0,is_dir:true},
       ] }), []);
-      return <FileManager connected fs={fs} deviceOs="windows" />;
+      return <ToolFrame {...notice} status="connected" mode="desktop" initialTool="files" device={{name:"Demo",os:"windows"}}>
+        <FileManager connected fs={fs} deviceOs="windows" error={fs.fsError} notify={notice.notify} />
+      </ToolFrame>;
     }
     createRoot(document.querySelector("#root")).render(<Demo />);
   `,
   },
 });
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
-try {
-  const page = await browser.newPage({ viewport: { width: 960, height: 600 } });
+async function openManager(hasTouch = false) {
+  const page = await browser.newPage({ hasTouch, viewport: { width: 960, height: 600 } });
   page.setDefaultTimeout(4000);
   await page.route("**/*", (route) =>
     route.fulfill({
       contentType: "text/html",
-      body: `<!doctype html><html lang="en"><style>${css}</style><body><div id="root" class="h-screen flex flex-col"></div></body></html>`,
+      body: `<!doctype html><html lang="en"><style>${css}</style><body><div id="root" class="h-dvh flex flex-col"></div></body></html>`,
     }),
   );
   await page.goto("http://localhost/");
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  return page;
+}
+
+try {
+  const touch = await openManager(true);
+  const touchLocal = touch.getByRole("region", { name: "Local" });
+  await touchLocal.getByText("Browse…").waitFor();
+  for (const width of [320, 640]) {
+    await touch.setViewportSize({ width, height: 600 });
+    const { fits, aligned } = await touch.getByRole("region").evaluateAll(([local, remote]) => {
+      const heading = local.firstElementChild;
+      const bounds = heading.getBoundingClientRect();
+      const buttons = Array.from(heading.querySelectorAll("button"));
+      return {
+        fits: buttons.length === 5 && buttons.every((button) => {
+          const rect = button.getBoundingClientRect();
+          return rect.width >= 40 && rect.height >= 40 && rect.left >= bounds.left && rect.right <= bounds.right &&
+            rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+        }),
+        aligned: bounds.bottom === remote.firstElementChild.getBoundingClientRect().bottom,
+      };
+    });
+    assert.ok(fits, `Touch actions fit the local heading at ${width}px`);
+    if (width === 640) assert.ok(aligned, "Side-by-side headings align after wrapping");
+  }
+  await touchLocal.getByRole("button", { name: "Downloads", exact: true }).tap();
+  await touchLocal.getByText("/home/demo/Downloads").waitFor();
+  await touchLocal.getByRole("button", { name: "Home", exact: true }).press("Enter");
+  await touchLocal.getByText("/home/demo", { exact: true }).waitFor();
+  await touch.evaluate(() => {
+    window.rejectSend = true;
+    fs.handleRenameEntry(fs.fsEntries[0], "renamed.txt");
+  });
+  await touch.getByRole("alert").filter({ hasText: "Connection interrupted" }).waitFor();
+  await touch.evaluate(() => {
+    window.rejectSend = false;
+    fs.receive({ type: "fs.rename.res", ok: false, error: "Permission denied" });
+  });
+  await touch.getByRole("alert").filter({ hasText: "Permission denied" }).waitFor();
+  await touch.evaluate(() => fs.receive({ type: "fs.rename.res", ok: true }));
+  await touch.getByRole("status").filter({ hasText: "Remote file operation succeeded" }).waitFor();
+  assert.equal(await touch.getByRole("alert").count(), 0);
+  await touch.close();
+
+  const page = await openManager();
   const local = page.getByRole("region", { name: "Local" });
   const remote = page.getByRole("region", { name: "Remote" });
   const up = local.getByRole("button", { name: "Up", exact: true });
@@ -125,7 +177,11 @@ try {
   assert.equal(await page.evaluate(() => sent.length), 0);
   await editPath(remote, "D:/games");
   assert.deepEqual(await page.evaluate(() => sent.pop()), { type: "fs.list", path: "D:/games" });
+  await page.evaluate(() => fs.receive({ type: "fs.list.res", error: "Access denied " + "X".repeat(400) }));
+  const listError = remote.getByRole("alert").filter({ hasText: "Access denied" });
+  assert.ok(await listError.evaluate(el => el.scrollWidth <= el.clientWidth));
   await page.evaluate(() => fs.receive({ type: "fs.list.res", path: "D:/work", entries: fs.fsEntries }));
+  await listError.waitFor({ state: "hidden" });
   await local.getByText("Browse…").click();
   await local.getByText("local.txt").click();
   await remote.getByText("remote.txt").click();

@@ -159,6 +159,7 @@
 @property (nonatomic, strong) NSView *leftGroup;
 @property (nonatomic, strong) NSView *rightGroup;
 @property (nonatomic, strong) NSTextField *devLabel;
+@property (nonatomic) CGFloat preferredDeviceWidth;
 @property (nonatomic, strong) NSView *displayTabs;
 @property (nonatomic) BOOL canAddDisplay;
 @property (nonatomic, copy) NSArray *creationPresets;
@@ -193,6 +194,7 @@
 @property (nonatomic, assign) BOOL chroma444Mode;
 @property (nonatomic, strong) NSMenuItem *chroma444MenuItem;
 @property (nonatomic, strong) NSMenu *mouseModeMenu;
+@property (nonatomic, strong) NSMenu *clipboardMenu;
 @property (nonatomic, strong) NSMenuItem *privacyMenuItem;
 @property (nonatomic, assign) BOOL cmdCtrlSwapMode;
 @property (nonatomic, strong) NSMenuItem *cmdCtrlSwapMenuItem;
@@ -296,7 +298,10 @@
 
 - (void)layoutHudPill {
     if (!self.hudPill || !self.hudLabel || !self.leftGroup) return;
-    CGFloat tabX = NSMaxX(self.devLabel.frame) + 8;
+    if (self.rightGroup) {
+        self.leftGroup.frame = xdeskLeftGroupFrame(NSMinX(self.rightGroup.frame), NSHeight(self.titleBar.bounds),
+                                                  self.fullscreenHUD);
+    }
     NSInteger count = 0;
     BOOL managed = NO;
     for (NSDictionary *item in self.displayItems) {
@@ -304,9 +309,15 @@
         if ([item[@"managed"] boolValue]) managed = YES;
     }
     NSInteger hidden = self.displayItems.count - count;
-    CGFloat available = MAX(0, self.leftGroup.bounds.size.width - tabX);
     BOOL hasAdd = self.canAddDisplay || self.displayBusy.length;
     BOOL show = self.displayItems.count > 1 || hasAdd || managed;
+    NSRect name = self.devLabel.frame;
+    name.size.width = xdeskDeviceNameWidth(NSWidth(self.leftGroup.bounds), self.preferredDeviceWidth, show);
+    self.devLabel.frame = name;
+    CGFloat tabX = NSMaxX(name) + 8;
+    CGFloat available = MAX(0, NSWidth(self.leftGroup.bounds) - tabX);
+    // Collapse tabs to the display menu before losing the transport control.
+    if (show && available >= 24 + 8 + 96) available -= 8 + 96;
     CGFloat extra = hasAdd ? 54 : 30;
     BOOL compact = available < count * 38 + extra;
     CGFloat tabW = show ? MIN(available, compact ? 100 : count * 108 + extra) : 0;
@@ -366,6 +377,20 @@
     }
 }
 
+- (void)layoutMetricsPanel {
+    if (!self.metricsPanel || !self.videoView) return;
+    NSRect panel = self.metricsPanel.frame;
+    panel.origin.y = xdeskMetricsPanelY(NSHeight(self.videoView.bounds), NSHeight(panel), NSHeight(self.titleBar.frame),
+                                       self.fullscreenHUD, self.titleBar.hidden);
+    self.metricsPanel.frame = panel;
+}
+
+- (void)setFullscreenToolbarHidden:(BOOL)hidden {
+    if (self.titleBar.hidden == hidden) return;
+    self.titleBar.hidden = hidden;
+    [self layoutMetricsPanel];
+}
+
 - (void)dismissStreamHint:(id)sender {
     NSVisualEffectView *hint = self.streamHint;
     self.streamHint = nil;
@@ -380,6 +405,7 @@
 - (void)windowDidResize:(NSNotification *)notification {
     [self layoutHudPill];
     [self layoutStatusBanner];
+    [self layoutMetricsPanel];
     if (self.window && self.videoView) {
         [self.window invalidateCursorRectsForView:self.videoView];
     }
@@ -393,9 +419,6 @@
 
 - (void)windowWillEnterFullScreen:(NSNotification *)notification {
     self.fullscreenHUD = YES;
-    NSRect f = self.leftGroup.frame;
-    f.origin.x = 16.0;
-    self.leftGroup.frame = f;
     if (self.fullscreenButton) {
         self.fullscreenButton.title = XDText(@"退出全屏", @"Exit full");
         [self applyTitleBarTheme];
@@ -408,13 +431,17 @@
 - (void)windowDidEnterFullScreen:(NSNotification *)notification {
     self.videoView.frame = self.window.contentView.bounds;
     self.titleBar.hidden = YES;
+    [self layoutMetricsPanel];
+    [self layoutStatusBanner];
     __weak typeof(self) weakSelf = self;
     self.videoView.revealToolbar = ^BOOL(NSPoint location) {
         XDeskViewerController *controller = weakSelf;
         CGFloat fromTop = NSMaxY(controller.window.contentView.bounds) - location.y;
-        if (fromTop <= 4.0) controller.titleBar.hidden = NO;
-        if (fromTop > NSHeight(controller.titleBar.frame) + 8.0) controller.titleBar.hidden = YES;
-        return !controller.titleBar.hidden;
+        CGFloat barHeight = NSHeight(controller.titleBar.frame);
+        BOOL hidden = controller.titleBar.hidden;
+        BOOL consumed = xdeskToolbarMotion(fromTop, barHeight, &hidden);
+        [controller setFullscreenToolbarHidden:hidden];
+        return consumed;
     };
 }
 
@@ -425,9 +452,7 @@
     NSRect bounds = self.window.contentView.bounds;
     bounds.size.height -= NSHeight(self.titleBar.frame);
     self.videoView.frame = bounds;
-    NSRect f = self.leftGroup.frame;
-    f.origin.x = 78.0;
-    self.leftGroup.frame = f;
+    [self layoutMetricsPanel];
     if (self.fullscreenButton) {
         self.fullscreenButton.title = XDText(@"全屏", @"Full");
         [self applyTitleBarTheme];
@@ -657,8 +682,25 @@
     [self applyTitleBarTheme];
     xdeskViewerOnAudio((int)button.tag);
 }
+- (void)selectClipboardMode:(NSMenuItem *)sender {
+    if (self.videoView.viewOnly || xdeskViewerFixedShare()) return;
+    xdeskViewerSetClipboardMode((int)sender.tag);
+    [self.window makeFirstResponder:self.videoView];
+}
+- (void)showClipboardMenu:(NSView *)anchor {
+    if (self.videoView.viewOnly || xdeskViewerFixedShare()) return;
+    __weak typeof(self) weakSelf = self;
+    int mode = xdeskViewerClipboardMode();
+    NSMutableArray *items = [NSMutableArray arrayWithObject:[XDeskMenuItemSpec header:self.clipboardMenu.title]];
+    for (NSMenuItem *item in self.clipboardMenu.itemArray) {
+        [items addObject:[XDeskMenuItemSpec itemWithTitle:item.title hint:nil checked:item.tag == mode danger:NO handler:^{
+            [weakSelf selectClipboardMode:item];
+        }]];
+    }
+    xdeskShowShadcnSubmenu(self.window, anchor, items);
+}
 - (void)syncClipboard:(id)sender {
-    if (self.videoView.viewOnly || !xdeskClipboardEnabled) return;
+    if (self.videoView.viewOnly || xdeskViewerClipboardMode() == XDeskClipOff) return;
     BOOL sent = xdeskSendPasteboardText();
     xdeskViewerNotifyStatus(sent ? (char *)XDString("剪贴板已发送", "Clipboard sent")
         : (char *)XDString("未能发送剪贴板，请检查内容或连接", "Clipboard not sent. Check the content or connection."));
@@ -687,7 +729,7 @@
     NSButton *button = self.actionButtons.firstObject;
     if (!button) return;
     BOOL locked = self.videoView.cursorLocked;
-    if (locked && self.fullscreenHUD) self.titleBar.hidden = YES;
+    if (locked && self.fullscreenHUD) [self setFullscreenToolbarHidden:YES];
     styleToggleButton(button, locked, self.darkChrome);
     button.toolTip = locked
         ? XDText(@"鼠标已锁定 · ⌃⌥L 解锁", @"Pointer locked · ⌃⌥L to unlock")
@@ -734,9 +776,6 @@
     rightFrame.origin.x -= delta;
     rightFrame.size.width += delta;
     self.rightGroup.frame = rightFrame;
-    NSRect leftFrame = self.leftGroup.frame;
-    leftFrame.size.width -= delta;
-    self.leftGroup.frame = leftFrame;
     [self layoutHudPill];
 }
 
@@ -894,33 +933,18 @@
 - (void)powerRestart:(id)sender { [self triggerPowerAction:"restart" confirmLabel:XDText(@"重启", @"Restart")]; }
 - (void)powerShutdown:(id)sender { [self triggerPowerAction:"shutdown" confirmLabel:XDText(@"关机", @"Shut down")]; }
 - (NSArray<XDeskMenuItemSpec *> *)remoteShortcuts {
-    int remoteOS = xdeskViewerRemoteOSCode();
-    if (remoteOS < 0) return @[];
-    if (remoteOS == 1) {
-        return @[
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"聚焦搜索", @"Spotlight") hint:@"⌘+Space" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Space"); }],
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"切换应用", @"Switch apps") hint:@"⌘+Tab" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Tab"); }],
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"强制退出", @"Force quit") hint:@"⌘+⌥+Esc" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Cmd+Option+Esc"); }],
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"锁定屏幕", @"Lock screen") hint:@"⌃+⌘+Q" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Cmd+Q"); }],
-        ];
-    } else if (remoteOS == 2) {
-        return @[
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"显示桌面", @"Show desktop") hint:@"Super+D" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Super+D"); }],
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"切换窗口", @"Switch windows") hint:@"Alt+Tab" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Alt+Tab"); }],
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"打开终端", @"Open terminal") hint:@"Ctrl+Alt+T" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Alt+T"); }],
-        ];
-    } else {
-        NSMutableArray *actions = [NSMutableArray array];
-        if (xdeskViewerCanSendCAD()) {
-            [actions addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"发送 Ctrl+Alt+Del", @"Send Ctrl+Alt+Del") hint:nil checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Alt+Del"); }]];
-        }
-        [actions addObjectsFromArray:@[
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"任务管理器", @"Task Manager") hint:@"Ctrl+Shift+Esc" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Ctrl+Shift+Esc"); }],
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"显示桌面", @"Show desktop") hint:@"Win+D" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Win+D"); }],
-            [XDeskMenuItemSpec itemWithTitle:XDText(@"切换窗口", @"Switch windows") hint:@"Alt+Tab" checked:NO danger:NO handler:^{ xdeskViewerOnShortcut((char *)"Alt+Tab"); }],
-        ]];
-        return actions;
+    char *json = xdeskViewerRemoteShortcuts();
+    if (!json) return @[];
+    NSData *data = [NSData dataWithBytesNoCopy:json length:strlen(json) freeWhenDone:YES];
+    NSArray *items = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    NSMutableArray *actions = [NSMutableArray arrayWithCapacity:items.count];
+    for (NSDictionary *item in items) {
+        NSString *combo = item[@"Combo"];
+        [actions addObject:[XDeskMenuItemSpec itemWithTitle:item[@"Title"] hint:item[@"Hint"] checked:NO danger:NO handler:^{
+            xdeskViewerOnShortcut((char *)combo.UTF8String);
+        }]];
     }
+    return actions;
 }
 
 - (void)sendRemoteShortcut:(NSMenuItem *)sender {
@@ -936,7 +960,11 @@
     if (xdeskViewerFixedShare() && (action == @selector(toggleChroma444Mode:) ||
         action == @selector(selectFPS:) || action == @selector(selectQualityEco:) ||
         action == @selector(selectQualityBalanced:) || action == @selector(selectQualityOriginal:))) return NO;
-    if (action == @selector(syncClipboard:)) return xdeskClipboardEnabled && !self.videoView.viewOnly;
+    if (action == @selector(selectClipboardMode:)) {
+        item.state = item.tag == xdeskViewerClipboardMode() ? NSControlStateValueOn : NSControlStateValueOff;
+        return !self.videoView.viewOnly && !xdeskViewerFixedShare();
+    }
+    if (action == @selector(syncClipboard:)) return xdeskViewerClipboardMode() != XDeskClipOff && !self.videoView.viewOnly;
     if (!self.videoView.viewOnly) return YES;
     return action != @selector(openFileManager:) && action != @selector(sendRemoteShortcut:)
         && action != @selector(toggleCursorLock:) && action != @selector(selectMouseMode:)
@@ -1007,8 +1035,9 @@
             [XDeskMenuItemSpec itemWithTitle:XDText(@"远端光标", @"Remote cursor") hint:nil checked:remoteCur danger:NO handler:^{ [weakSelf toggleRemoteCursorMode:nil]; }],
             [XDeskMenuItemSpec itemWithTitle:XDText(@"隐藏光标", @"Hide cursor") hint:nil checked:self.videoView.suppressVideoCursor danger:NO handler:^{ [weakSelf toggleHiddenCursor:nil]; }],
             [XDeskMenuItemSpec itemWithTitle:XDText(@"Cmd / Ctrl 键互换", @"Swap Cmd / Ctrl") hint:nil checked:self.cmdCtrlSwapMode danger:NO handler:^{ [weakSelf toggleCmdCtrlSwap:nil]; }],
+            [XDeskMenuItemSpec itemWithTitle:XDText(@"剪贴板同步", @"Clipboard sync") hint:@"›" checked:NO danger:NO handler:^{ [weakSelf showClipboardMenu:anchor]; }],
         ]];
-        if (xdeskClipboardEnabled) [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"同步本地剪贴板", @"Sync local clipboard") hint:nil checked:NO danger:NO handler:^{ [weakSelf syncClipboard:nil]; }]];
+        if (xdeskViewerClipboardMode() != XDeskClipOff) [items addObject:[XDeskMenuItemSpec itemWithTitle:XDText(@"同步本地剪贴板", @"Sync local clipboard") hint:nil checked:NO danger:NO handler:^{ [weakSelf syncClipboard:nil]; }]];
         [items addObjectsFromArray:@[
             [XDeskMenuItemSpec itemWithTitle:XDText(@"远端隐私黑屏", @"Blank remote screen") hint:nil checked:xdeskViewerPrivacyEnabled() danger:NO handler:^{ [weakSelf togglePrivacyBlackout:nil]; }],
             [XDeskMenuItemSpec separator],
@@ -1083,7 +1112,7 @@ void xdesk_viewer_set_clipboard(const char *text) {
     @autoreleasepool {
         NSString *value = [NSString stringWithUTF8String:text];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!xdeskClipboardEnabled || gController.videoView.viewOnly || !gController.window.isKeyWindow || !value.length) return;
+            if (xdeskViewerClipboardMode() == XDeskClipOff || gController.videoView.viewOnly || !gController.window.isKeyWindow || !value.length) return;
             NSPasteboard *board = NSPasteboard.generalPasteboard;
             [board clearContents];
             [board setString:value forType:NSPasteboardTypeString];
@@ -1097,7 +1126,7 @@ void xdesk_viewer_set_clipboard_image(const uint8_t *png, int len) {
     @autoreleasepool {
         NSData *data = [NSData dataWithBytes:png length:(NSUInteger)len];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!xdeskClipboardImages || gController.videoView.viewOnly || !gController.window.isKeyWindow || !data.length) return;
+            if (xdeskViewerClipboardMode() != XDeskClipRich || gController.videoView.viewOnly || !gController.window.isKeyWindow || !data.length) return;
             NSPasteboard *board = NSPasteboard.generalPasteboard;
             [board clearContents];
             [board setData:data forType:NSPasteboardTypePNG];
@@ -1250,9 +1279,7 @@ void xdesk_viewer_refresh_theme(int theme) {
     });
 }
 
-void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enabled, int theme) {
-    xdeskClipboardEnabled = clipboard_enabled != 0;
-    xdeskClipboardImages = clipboard_enabled == 2;
+void xdesk_viewer_run(const char *title, const char *clipboard_labels, int audio_enabled, int theme) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -1347,6 +1374,17 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         [[actMenu addItemWithTitle:XDText(@"一键截图 (存至桌面并复制)", @"Save screenshot to desktop and copy") action:@selector(takeScreenshot:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:XDText(@"性能监控面板 (⌘⇧I)", @"Performance panel (⌘⇧I)") action:@selector(toggleMetricsOverlay:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:XDText(@"文件管理…", @"File manager…") action:@selector(openFileManager:) keyEquivalent:@""] setTarget:gController];
+        NSMenuItem *clipItem = [actMenu addItemWithTitle:XDText(@"剪贴板同步", @"Clipboard sync") action:nil keyEquivalent:@""];
+        NSMenu *clipMenu = [[NSMenu alloc] initWithTitle:XDText(@"剪贴板同步 · 本次会话", @"Clipboard sync · This session")];
+        NSData *clipData = [NSData dataWithBytes:clipboard_labels length:strlen(clipboard_labels)];
+        NSArray *clipNames = [NSJSONSerialization JSONObjectWithData:clipData options:0 error:nil];
+        for (NSInteger i = 0; i < (NSInteger)clipNames.count; i++) {
+            NSMenuItem *item = [clipMenu addItemWithTitle:clipNames[i] action:@selector(selectClipboardMode:) keyEquivalent:@""];
+            item.target = gController;
+            item.tag = i;
+        }
+        clipItem.submenu = clipMenu;
+        gController.clipboardMenu = clipMenu;
         [[actMenu addItemWithTitle:XDText(@"同步本地剪贴板", @"Sync local clipboard") action:@selector(syncClipboard:) keyEquivalent:@""] setTarget:gController];
         [[actMenu addItemWithTitle:XDText(@"刷新画面", @"Refresh video") action:@selector(refreshStream:) keyEquivalent:@""] setTarget:gController];
         NSMenuItem *powerSubItem = [[NSMenuItem alloc] initWithTitle:XDText(@"远端电源", @"Remote power") action:nil keyEquivalent:@""];
@@ -1446,6 +1484,8 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
         devLbl.frame = NSMakeRect(0, 12, devW, 16);
         [leftGroup addSubview:devLbl];
         gController.devLabel = devLbl;
+        gController.preferredDeviceWidth = devW;
+        devLbl.toolTip = shortName;
 
         CGFloat tabX = devW + 10.0;
         NSView *tabs = [[NSView alloc] initWithFrame:NSMakeRect(tabX, 7, 72, 26)];
@@ -1608,12 +1648,12 @@ void xdesk_viewer_run(const char *title, int clipboard_enabled, int audio_enable
     }
 }
 
-void xdesk_viewer_enqueue_frame(const uint8_t *data, int len, int format, const uint8_t *config, int configLen, int width, int height) {
+void xdesk_viewer_enqueue_frame(uint64_t owner, const uint8_t *data, int len, int format, const uint8_t *config, int configLen, int width, int height) {
     if (!gController || !gController.videoView || !data || len <= 0) return;
     @autoreleasepool {
         NSData *copied = [NSData dataWithBytes:data length:(NSUInteger)len];
         NSData *av1C = configLen > 0 ? [NSData dataWithBytes:config length:(NSUInteger)configLen] : nil;
-        [gController.videoView enqueueFrame:copied format:format config:av1C width:width height:height];
+        [gController.videoView enqueueFrame:copied owner:owner format:format config:av1C width:width height:height];
     }
 }
 

@@ -55,7 +55,7 @@ internal fun TouchGuideDialog(onClose: () -> Unit) {
                         Modifier.weight(1f).fillMaxHeight(),
                         shape = RoundedCornerShape(8.dp),
                         color = colors.surfaceSubtle,
-                        border = BorderStroke(1.dp, colors.border),
+                        border = BorderStroke(1.dp, colors.borderStrong),
                     ) {
                         Text(msgText(gesture), Modifier.padding(10.dp), color = colors.text, fontSize = 12.sp)
                     }
@@ -150,7 +150,7 @@ private fun GuideInfoBlock(content: @Composable ColumnScope.() -> Unit) {
         Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(8.dp),
         color = colors.surfaceSubtle,
-        border = BorderStroke(1.dp, colors.border),
+        border = BorderStroke(1.dp, colors.borderStrong),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
     }

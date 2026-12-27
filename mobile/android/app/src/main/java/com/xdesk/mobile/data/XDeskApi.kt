@@ -430,7 +430,7 @@ class XDeskApi(
                 if (groupName != null) obj.put("group_name", groupName)
                 if (notes != null) obj.put("notes", notes)
                 val req = Request.Builder()
-                    .url("${session.serverUrl}/api/devices/$deviceId")
+                    .url("${session.serverUrl}/api/devices/${android.net.Uri.encode(deviceId)}")
                     .header("Authorization", "Bearer ${session.token}")
                     .patch(obj.toString().toRequestBody(jsonMedia))
                     .build()
@@ -445,7 +445,7 @@ class XDeskApi(
         withContext(Dispatchers.IO) {
             runCatching {
                 val req = Request.Builder()
-                    .url("${session.serverUrl}/api/devices/$deviceId")
+                    .url("${session.serverUrl}/api/devices/${android.net.Uri.encode(deviceId)}")
                     .header("Authorization", "Bearer ${session.token}")
                     .delete()
                     .build()
@@ -462,7 +462,7 @@ class XDeskApi(
                 require(action == "reboot" || action == "shutdown")
                 val body = JSONObject().put("action", action).toString().toRequestBody(jsonMedia)
                 val req = Request.Builder()
-                    .url("${session.serverUrl}/api/devices/$deviceId/command")
+                    .url("${session.serverUrl}/api/devices/${android.net.Uri.encode(deviceId)}/command")
                     .header("Authorization", "Bearer ${session.token}")
                     .post(body)
                     .build()
@@ -513,7 +513,7 @@ class XDeskApi(
         withContext(Dispatchers.IO) {
             runCatching {
                 val req = Request.Builder()
-                    .url("${session.serverUrl}/api/devices/$deviceId/wake")
+                    .url("${session.serverUrl}/api/devices/${android.net.Uri.encode(deviceId)}/wake")
                     .header("Authorization", "Bearer ${session.token}")
                     .post("{}".toRequestBody(jsonMedia))
                     .build()
@@ -535,11 +535,12 @@ class XDeskApi(
             }
         }
 
-    suspend fun listAuditLogs(session: AuthSession): Result<List<AuditLogItem>> =
+    suspend fun listAuditLogs(session: AuthSession, last: AuditLogItem? = null): Result<AuditLogPage> =
         withContext(Dispatchers.IO) {
             runCatching {
+                val cursor = last?.let { "?before=${it.createdAt}&id=${it.id}" }.orEmpty()
                 val req = Request.Builder()
-                    .url("${session.serverUrl}/api/audit-logs")
+                    .url("${session.serverUrl}/api/audit-logs$cursor")
                     .header("Authorization", "Bearer ${session.token}")
                     .get()
                     .build()
@@ -547,13 +548,14 @@ class XDeskApi(
                     if (resp.code == 401) throw SecurityException("unauthorized")
                     val text = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) throw IllegalStateException(msgText(R.string.audit_load_http, resp.code))
-                    val arr = JSONObject(text).optJSONArray("logs") ?: return@use emptyList()
-                    buildList(arr.length()) {
+                    val page = JSONObject(text)
+                    val arr = page.getJSONArray("logs")
+                    val logs = buildList(arr.length()) {
                         for (i in 0 until arr.length()) {
                             val o = arr.getJSONObject(i)
                             add(
                                 AuditLogItem(
-                                    id = o.optLong("id", i.toLong()),
+                                    id = o.getLong("id"),
                                     deviceId = o.optString("device_id"),
                                     deviceName = o.optString("device_name"),
                                     sourceDevice = o.optString("source_device"),
@@ -565,6 +567,7 @@ class XDeskApi(
                             )
                         }
                     }
+                    AuditLogPage(logs, logs.isNotEmpty() && page.optBoolean("more"))
                 }
             }
         }

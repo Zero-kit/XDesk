@@ -110,11 +110,11 @@ func (a *Agent) monitorSessions(w http.ResponseWriter, r *http.Request) {
 	if valid {
 		// Cancel while the slot is still current so a late frame cannot keep it active.
 		closed = append(closed, slot)
-		if previous := a.peers[slot.previousID]; previous != nil && previous.session == slot.previousSession {
+		if previous := slot.previous; previous != nil && a.peers[previous.id] == previous {
 			closed = append(closed, previous)
 		}
 		for _, candidate := range a.peers {
-			if candidate.previousID == slot.id && candidate.previousSession == slot.session {
+			if candidate.previous == slot {
 				closed = append(closed, candidate)
 			}
 		}

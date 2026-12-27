@@ -11,7 +11,6 @@ import (
 	"time"
 	"unsafe"
 
-	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
 )
 
@@ -33,16 +32,11 @@ type mftOutputDataBuffer struct {
 	PEvents    *comObj
 }
 
-type encodedFrame struct {
-	data  []byte
-	codec string
-}
-
 type winRenderer struct {
 	hwnd uintptr
 	sess *Session
 
-	frameCh  chan encodedFrame
+	queue    decoderQueue
 	stopCh   chan struct{}
 	doneCh   chan struct{}
 	stopOnce sync.Once
@@ -100,6 +94,7 @@ type winRenderer struct {
 	// Media Foundation decoder (owned by render goroutine)
 	mft               *comObj
 	mftEventGen       *comObj
+	mftOwner          *attempt
 	mftCodec          string
 	mftIsAsync        bool
 	mftChroma444      bool
@@ -107,8 +102,6 @@ type winRenderer struct {
 	asyncNeedInput    int
 	mftOutInfo        mftOutputStreamInfo
 	awaitingIDR       bool
-	droppedQueued     atomic.Bool
-	lastKeyframeAt    time.Time
 	framePTS          int64
 	presentedCount    uint64
 	decodeErrCount    uint64
@@ -125,7 +118,7 @@ func newWinRenderer(hwnd uintptr, sess *Session, initW, initH uint32) *winRender
 	r := &winRenderer{
 		hwnd:        hwnd,
 		sess:        sess,
-		frameCh:     make(chan encodedFrame, 3),
+		queue:       decoderQueue{frames: make(chan encodedFrame, 3)},
 		stopCh:      make(chan struct{}),
 		doneCh:      make(chan struct{}),
 		wantW:       initW,
@@ -140,24 +133,11 @@ func (r *winRenderer) enqueue(data []byte, codec string) {
 	if len(data) == 0 {
 		return
 	}
-	cp := make([]byte, len(data))
-	copy(cp, data)
 	select {
 	case <-r.stopCh:
 		return
-	case r.frameCh <- encodedFrame{data: cp, codec: codec}:
 	default:
-		// Drop oldest queued frame to keep decode latency minimal, and mark broken reference chain.
-		select {
-		case <-r.frameCh:
-			r.droppedQueued.Store(true)
-		default:
-		}
-		select {
-		case r.frameCh <- encodedFrame{data: cp, codec: codec}:
-		default:
-			r.droppedQueued.Store(true)
-		}
+		r.queue.push(r.sess, data, codec)
 	}
 }
 
@@ -228,36 +208,36 @@ func (r *winRenderer) run() {
 		case <-resizeTick.C:
 			if r.mftIsAsync {
 				r.pumpAsyncEvents(false, false)
+				if r.mftOutputFailed {
+					r.recoverDecoder(r.mftCodec)
+				}
 			}
-			if r.applyPendingResize() && (r.nv12Tex != nil || r.swTexY != nil) {
+			if r.applyPendingResize() && (r.nv12Tex != nil || r.swTexY != nil || r.ayuvTex != nil) {
 				r.drawNV12()
 			}
-		case f := <-r.frameCh:
+		case f := <-r.queue.frames:
+			if r.sess != nil && r.sess.routed().attempt.Load() != f.owner {
+				r.awaitingIDR = true
+				continue
+			}
 			r.applyPendingResize()
 			r.handleFrame(f)
 		}
 	}
 }
 
-func nativeKeyframe(data []byte, codec string) bool {
-	if codec == "AV1" {
-		return stream.AV1DecoderReady(data)
-	}
-	return qstream.ContainsIDR(data, codec == "H.265")
-}
-
 func (r *winRenderer) handleFrame(f encodedFrame) {
 	want444 := r.sess != nil && r.sess.routed().chroma444.Load()
-	if r.mft == nil || r.mftCodec != f.codec || r.mftChroma444 != want444 {
+	// Even with the same codec the old transform can still have delayed
+	// samples. Never count one of those as the new route's first picture.
+	if r.mft == nil || r.mftOwner != f.owner || r.mftCodec != f.codec || r.mftChroma444 != want444 {
 		r.releaseMFT()
-		r.awaitingIDR = true
-	}
-	if r.droppedQueued.Swap(false) {
+		r.mftOwner = f.owner
 		r.awaitingIDR = true
 	}
 	if r.awaitingIDR {
 		if !nativeKeyframe(f.data, f.codec) {
-			r.requestDecoderKeyframe()
+			r.sess.requestDecoderKeyframe()
 			return
 		}
 		if r.mft == nil {
@@ -310,19 +290,15 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 	}
 }
 
-func (r *winRenderer) requestDecoderKeyframe() {
-	if r.sess != nil && time.Since(r.lastKeyframeAt) >= 350*time.Millisecond {
-		r.lastKeyframeAt = time.Now()
-		r.sess.RequestKeyframe()
-	}
-}
-
 func (r *winRenderer) recoverDecoder(codec string) {
 	r.releaseMFT()
 	r.awaitingIDR = true
 	r.fedWithoutPresent = 0
 	if r.sess != nil {
 		active := r.sess.routed()
+		if !active.live(r.mftOwner) {
+			return
+		}
 		switch {
 		case active.chroma444.Load():
 			log.Printf("[viewer/win] decoder failed with 4:4:4 enabled; requesting 4:2:0")
@@ -332,7 +308,7 @@ func (r *winRenderer) recoverDecoder(codec string) {
 			go active.decoderUnavailable()
 		}
 	}
-	r.requestDecoderKeyframe()
+	r.sess.requestDecoderKeyframe()
 }
 
 func (r *winRenderer) initMFT(codec string, want444 bool, width, height int) error {
@@ -637,8 +613,8 @@ func (r *winRenderer) pumpAsyncEvents(waitNeedInput, waitOutput bool) {
 		hr := r.mftEventGen.call(3, mfEventFlagNoWait, unsafe.Pointer(&ev)) // IMFMediaEventGenerator::GetEvent(NO_WAIT)
 		if uint32(hr) == mfENoEventsAvail {
 			needWaitIn := waitNeedInput && r.asyncNeedInput <= 0
-			// Don't block waiting for output if newer frames are already queued in frameCh.
-			needWaitOut := waitOutput && !gotOutput && len(r.frameCh) == 0
+			// Don't block waiting for output if newer frames are already queued.
+			needWaitOut := waitOutput && !gotOutput && len(r.queue.frames) == 0
 			if (!needWaitIn && !needWaitOut) || time.Now().After(deadline) {
 				return
 			}
@@ -792,7 +768,25 @@ func (r *winRenderer) drainMFTOnce() bool {
 	return true
 }
 
+// Count both DXVA textures and system-memory output. Otherwise the startup
+// watchdog resets a working software decoder after every 15 input frames.
+func (r *winRenderer) presentDecoded(path string, w, h uint32) {
+	if !r.drawNV12() {
+		return
+	}
+	if r.presentedCount == 0 {
+		log.Printf("[viewer/win] first frame presented via %s (%dx%d)", path, w, h)
+	}
+	r.presentedCount++
+	if r.sess != nil {
+		r.sess.routed().presentedFor(r.mftOwner)
+	}
+}
+
 func (r *winRenderer) presentSample(sample *comObj) {
+	if r.sess != nil && !r.sess.routed().live(r.mftOwner) {
+		return
+	}
 	buf, err := sample.object("GetBufferByIndex", 40, uint32(0))
 	if err != nil {
 		return
@@ -814,11 +808,7 @@ func (r *winRenderer) presentSample(sample *comObj) {
 					r.dc.call(46, r.ayuvTex, uint32(0), uint32(0), uint32(0), uint32(0), tex, subIdx, unsafe.Pointer(&box))
 					r.useSW = false
 					r.useAYUV = true
-					if r.presentedCount == 0 {
-						log.Printf("[viewer/win] first frame presented via D3D11 GPU AYUV 4:4:4 (%dx%d)", desc.Width, desc.Height)
-					}
-					r.presentedCount++
-					r.drawNV12()
+					r.presentDecoded("D3D11 GPU AYUV 4:4:4", desc.Width, desc.Height)
 					return
 				}
 			}
@@ -828,11 +818,7 @@ func (r *winRenderer) presentSample(sample *comObj) {
 					r.dc.call(46, r.nv12Tex, uint32(0), uint32(0), uint32(0), uint32(0), tex, subIdx, unsafe.Pointer(&box))
 					r.useSW = false
 					r.useAYUV = false
-					if r.presentedCount == 0 {
-						log.Printf("[viewer/win] first frame presented via D3D11 GPU NV12 (%dx%d)", desc.Width, desc.Height)
-					}
-					r.presentedCount++
-					r.drawNV12()
+					r.presentDecoded("D3D11 GPU NV12", desc.Width, desc.Height)
 					return
 				}
 			}
@@ -877,6 +863,8 @@ func (r *winRenderer) presentSample(sample *comObj) {
 			}
 		}
 		r.dc.call(15, r.swTexY, uint32(0))
+	} else {
+		return
 	}
 	// Map UV plane
 	uvH := h / 2
@@ -891,9 +879,12 @@ func (r *winRenderer) presentSample(sample *comObj) {
 			}
 		}
 		r.dc.call(15, r.swTexUV, uint32(0))
+	} else {
+		return
 	}
 	r.useSW = true
-	r.drawNV12()
+	r.useAYUV = false
+	r.presentDecoded("system-memory NV12", w, h)
 }
 
 func (r *winRenderer) releaseMFT() {

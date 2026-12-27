@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"testing"
 	"time"
+	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
 )
@@ -38,7 +39,7 @@ func TestRelayNewKeySupersedesFullQueue(t *testing.T) {
 		if !bytes.Equal(msg.data, want) {
 			t.Fatal("stale frame ahead of recovery")
 		}
-		if send, req := p.video.Take(p.videoCh, &p.queued, msg, msg.at); !send || req {
+		if send, req := p.video.Take(p.videoCh, &p.queued, msg, msg.at); !send || req != stream.RelayOK {
 			t.Fatal("invalid recovery chain")
 		}
 	}
@@ -96,6 +97,9 @@ func TestRelayVideoExpiryRequestsRecovery(t *testing.T) {
 	if !p.writeMsg(expired) || len(p.videoCh) != 0 || p.queued.Load() != 0 || len(sender.hiCh) != 1 {
 		t.Fatal("expired chain was not discarded and refreshed")
 	}
+	if msg := <-sender.hiCh; !bytes.Equal(msg.data, []byte("\x03"+`{"type":"keyframe.req","relay_congested":true}`)) {
+		t.Fatal("missing downstream queue congestion feedback")
+	}
 }
 
 func TestRelayKeepsParametersAheadOfBareIDR(t *testing.T) {
@@ -109,7 +113,7 @@ func TestRelayKeepsParametersAheadOfBareIDR(t *testing.T) {
 	}
 	for _, want := range [][]byte{headers, key} {
 		msg := <-p.videoCh
-		if send, request := p.video.Take(p.videoCh, &p.queued, msg, msg.at); !send || request || !bytes.Equal(msg.data, want) {
+		if send, request := p.video.Take(p.videoCh, &p.queued, msg, msg.at); !send || request != stream.RelayOK || !bytes.Equal(msg.data, want) {
 			t.Fatal("parameter and IDR order lost")
 		}
 	}

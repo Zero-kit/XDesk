@@ -11,23 +11,21 @@ import {
   Download,
   ExternalLink,
   Monitor,
-  Moon,
   RefreshCw,
   Search,
   Server,
   ShieldCheck,
   SlidersHorizontal,
-  Sun,
-  Contrast,
 } from "lucide-react";
 import { CommandPalette } from "./CommandPalette";
-import { Button, ProgressBar, WindowControls } from "./ui";
+import { Button, InlineFeedback, ProgressBar, WindowControls } from "./ui";
 import { ForwardRulesContext, usePortForwardStatus } from "../hooks/usePortForwardStatus";
 import { UpdatePolicyContext, UpdateChannelContext } from "../hooks/useUpdatePolicies";
 import { XDeskLogo } from "./XDeskLogo";
 import { Device, HealthInfo, isDeviceOnline } from "../lib/api";
 import { primaryShortcut, ClientMode, getServerBaseUrl, invokeTauri, isApplePlatform, isMacDesktop } from "../lib/platform";
-import { ThemeMode } from "../lib/theme";
+import type { ThemeMode } from "../lib/theme";
+import { ThemeControl } from "./ThemeControl";
 import {
   checkForUpdates,
   compareSemver,
@@ -107,6 +105,9 @@ export function AppShell({
   const [updateStatus, setUpdateHint] = useState<"" | "upToDate" | "checkFailed" | "installerNotReady" | "updateFailed" | "guidePackageManagerOpened">("");
   const updateHint = updateStatus && tr(updateStatus);
   const updateFailed = updateStatus === "updateFailed" || updateStatus === "checkFailed" || updateStatus === "installerNotReady";
+  const updateCheckClass = `inline-flex items-center gap-1 text-[11px] transition-colors ${
+    updateFailed ? "text-error-text dark:text-hud-danger" : "text-muted-foreground hover:text-foreground"
+  }`;
   const [updateErrorDetail, setUpdateErrorDetail] = useLocalizedText();
 
   function openAbout() {
@@ -343,7 +344,7 @@ export function AppShell({
     }
   })();
 
-  const [copyHint, setCopyHint] = useState("");
+  const [copyHint, setCopyHint] = useState<"" | "copied" | "copyPermissionError">("");
   const copyTimer = useRef<number>();
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
@@ -367,20 +368,20 @@ export function AppShell({
           if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
         }
       }
-      setCopyHint(tr("copied"));
+      setCopyHint("copied");
     } catch {
-      setCopyHint(tr("copyPermissionError"));
+      setCopyHint("copyPermissionError");
     }
     window.clearTimeout(copyTimer.current);
     copyTimer.current = window.setTimeout(() => setCopyHint(""), 2000);
   };
 
   return (
-    <div className="md:h-screen md:overflow-hidden min-h-screen flex flex-col bg-light-background dark:bg-dark-background text-light-on-background dark:text-dark-on-background">
+    <div className="md:h-dvh md:overflow-hidden min-h-dvh flex flex-col bg-light-background dark:bg-dark-background text-light-on-background dark:text-dark-on-background">
       <div className="flex-1 flex flex-col md:flex-row min-h-0 md:overflow-hidden">
         {/* Slim Left Sidebar (220px) */}
         <aside
-          className={`md:w-[220px] shrink-0 md:overflow-y-auto bg-light-surface dark:bg-dark-surface border-b md:border-b-0 md:border-r border-light-border dark:border-dark-border flex flex-col justify-between p-4 gap-4 ${
+          className={`md:w-[220px] shrink-0 md:overflow-y-auto bg-light-surface dark:bg-dark-surface border-b md:border-b-0 md:border-r border-light-border dark:border-dark-border flex flex-col justify-between px-3 py-2 gap-2 md:p-4 md:gap-4 ${
             mac ? "md:pt-9 relative" : "md:pt-0"
           }`}
         >
@@ -390,7 +391,7 @@ export function AppShell({
               className="hidden md:block absolute top-0 left-0 right-0 h-9"
             />
           )}
-          <div className={`flex flex-col gap-3 ${mac ? "md:gap-6" : ""}`}>
+          <div className={`flex flex-col gap-1.5 ${mac ? "md:gap-6" : "md:gap-3"}`}>
             {/* Brand Logo */}
             <div
               data-tauri-drag-region={mode === "desktop" ? true : undefined}
@@ -430,7 +431,7 @@ export function AppShell({
                     onClick={() => onTabChange(item.id)}
                     aria-current={active ? "page" : undefined}
                     aria-label={item.label}
-                    className={`flex flex-1 flex-col items-center gap-1 py-1.5 rounded-md text-[11px] md:flex-none md:flex-row md:gap-2.5 md:px-2.5 md:py-2 md:text-[13px] whitespace-nowrap active:scale-[0.98] transition-colors duration-150 ${
+                    className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 py-1 max-md:min-h-10 rounded-md text-[11px] md:flex-none md:flex-row md:gap-2.5 md:px-2.5 md:py-2 md:text-[13px] whitespace-nowrap active:scale-[0.98] transition-colors duration-150 ${
                       active
                         ? "font-semibold bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
                         : "font-medium text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface"
@@ -438,7 +439,7 @@ export function AppShell({
                   >
                     {item.icon}
                     <span className="hidden md:inline">{item.label}</span>
-                    <span className="md:hidden">{item.shortLabel}</span>
+                    <span className="max-w-full truncate md:hidden">{item.shortLabel}</span>
                     {item.id === "devices" && (
                       <span
                         className="ml-auto hidden md:inline text-[11px] font-normal tabular-nums text-light-muted-text dark:text-dark-muted-text"
@@ -468,21 +469,28 @@ export function AppShell({
                   </span>
                 )}
               </div>
-              <button
-                type="button"
-                data-tip={!copyHint && serverUrl !== serverHost ? serverUrl : undefined}
-                aria-label={tr("copyServerAddress", serverUrl)}
-                onClick={copyServerUrl}
-                className="relative w-full text-left text-[11px] leading-snug text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface hover:underline"
-              >
-                <span
-                  className={`font-mono break-all line-clamp-2 ${copyHint ? "invisible" : ""}`}
-                  data-tip={!copyHint && serverUrl === serverHost ? serverUrl : undefined} data-tip-truncate="lines"
+              <div className="grid text-[11px] leading-snug">
+                <button
+                  type="button"
+                  data-tip={!copyHint && serverUrl !== serverHost ? serverUrl : undefined}
+                  aria-label={tr("copyServerAddress", serverUrl)}
+                  onClick={copyServerUrl}
+                  className="col-start-1 row-start-1 min-w-0 text-left text-muted-foreground hover:text-foreground hover:underline"
                 >
-                  {serverHost}
-                </span>
-                <span role="status" className="absolute inset-0 flex items-center">{copyHint}</span>
-              </button>
+                  <span
+                    className={`font-mono break-all line-clamp-2 ${copyHint ? "invisible" : ""}`}
+                    data-tip={!copyHint && serverUrl === serverHost ? serverUrl : undefined} data-tip-truncate="lines"
+                  >
+                    {serverHost}
+                  </span>
+                </button>
+                {copyHint && (
+                  <InlineFeedback tone={copyHint === "copied" ? "success" : "error"}
+                    className="pointer-events-none col-start-1 row-start-1 self-center">
+                    {tr(copyHint)}
+                  </InlineFeedback>
+                )}
+              </div>
             </div>
             {mode === "desktop" ? (
               <>
@@ -560,7 +568,7 @@ export function AppShell({
                       type="button"
                       onClick={() => void runUpdateCheck(true)}
                       data-tip={updateErrorDetail || tr("installerBuildingHint", updateInfo.latestVersion)}
-                      className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
+                      className={updateCheckClass}
                     >
                       <RefreshCw className="w-3 h-3" />
                       {updateHint || tr("buildingVersion", updateInfo.latestVersion)}
@@ -570,7 +578,7 @@ export function AppShell({
                       type="button"
                       onClick={() => void runUpdateCheck(true)}
                       data-tip={updateErrorDetail || undefined}
-                      className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
+                      className={updateCheckClass}
                     >
                       <RefreshCw className="w-3 h-3" />
                       {updateHint || tr("checkForUpdates")}
@@ -616,7 +624,7 @@ export function AppShell({
                     onClick={() => void runUpdateCheck(true)}
                     disabled={!health?.version}
                     data-tip={health?.version ? updateErrorDetail || tr("checkForServerUpdates") : undefined}
-                    className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors shrink-0"
+                    className={updateCheckClass}
                   >
                     <RefreshCw className="w-3 h-3" />
                     {health?.version ? updateHint || tr("checkForUpdates") : tr("noServerVersion")}
@@ -624,6 +632,7 @@ export function AppShell({
                 )}
               </div>
             )}
+            {updateFailed && !showUpdate && <span role="alert" className="sr-only">{updateErrorDetail || updateHint}</span>}
           </div>
         </aside>
 
@@ -631,18 +640,19 @@ export function AppShell({
         <div className="flex-1 flex flex-col min-w-0 min-h-0 md:overflow-hidden">
           <header
             data-tauri-drag-region={mode === "desktop" ? true : undefined}
-            className="relative z-20 min-h-14 py-1 bg-light-surface dark:bg-dark-surface border-b border-light-border dark:border-dark-border px-3 sm:px-6 flex items-center justify-between gap-2 shrink-0"
+            className="relative z-20 min-h-12 md:min-h-14 py-1 bg-light-surface dark:bg-dark-surface border-b border-light-border dark:border-dark-border px-3 sm:px-6 flex items-center justify-between gap-2 shrink-0"
           >
             <h1
               data-tauri-drag-region={mode === "desktop" ? true : undefined}
-              className="min-w-0 text-[15px] sm:text-[18px] leading-tight font-semibold text-light-on-surface dark:text-dark-on-surface tracking-tight"
+              data-tip={currentTitle} data-tip-truncate="lines"
+              className="min-w-0 line-clamp-2 [overflow-wrap:anywhere] text-[15px] sm:text-[18px] leading-tight font-semibold text-light-on-surface dark:text-dark-on-surface tracking-tight"
             >
               {currentTitle}
             </h1>
 
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1 md:gap-1.5">
               {mode === "desktop" && <ActiveForwards devices={devices} status={forwards} />}
-              <Button variant="ghost" size="sm" className="relative" aria-label={tr("usageGuide")} data-tip={tr("usageGuide")}
+              <Button variant="ghost" size="sm" className="relative size-8 px-0 aria-[current=page]:bg-muted aria-[current=page]:text-foreground" aria-label={tr("usageGuide")} data-tip={tr("usageGuide")}
                 aria-current={activeTab === "guide" ? "page" : undefined} onClick={() => onTabChange("guide")}>
                 <CircleHelp className="size-4" aria-hidden />
                 {guideNeedsAttention && <span className="absolute right-1 top-1 size-1.5 rounded-full bg-warning" aria-label={tr("guideNeedsAttention")} />}
@@ -667,37 +677,7 @@ export function AppShell({
               </button>
 
               <LanguageSelect />
-              <div
-                role="group"
-                aria-label={tr("theme")}
-                className="inline-flex items-center p-0.5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border"
-              >
-                {(
-                  [
-                    { id: "light", label: tr("light"), icon: <Sun className="w-4 h-4" /> },
-                    { id: "dark", label: tr("dark"), icon: <Moon className="w-4 h-4" /> },
-                    { id: "system", label: tr("system"), icon: <Contrast className="w-4 h-4" /> },
-                  ] as const
-                ).map((t) => {
-                  const active = theme === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      aria-label={t.label} data-tip={t.label}
-                      aria-pressed={active}
-                      onClick={() => onThemeChange(t.id)}
-                      className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors ${
-                        active
-                          ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm"
-                          : "text-light-on-surface-subtle dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
-                      }`}
-                    >
-                      {t.icon}
-                    </button>
-                  );
-                })}
-              </div>
+              <ThemeControl value={theme} onChange={onThemeChange} />
               {mode === "desktop" && <WindowControls />}
             </div>
           </header>
@@ -759,9 +739,11 @@ export function AppShell({
               </div>
               {downloadProgress && <ProgressBar label={tr("downloadBusy")} value={downloadPercent} />}
             </div>}
-            {!updating && updateHint && <p role="status" className={`mt-2 break-words text-xs ${
-              updateFailed ? "text-error-text dark:text-hud-danger" : "text-light-muted-text dark:text-dark-muted-text"
-            }`}>{updateErrorDetail || updateHint}</p>}
+            {!updating && updateHint && (
+              <InlineFeedback tone={updateFailed ? "error" : "info"} className="mt-2 text-xs">
+                {updateErrorDetail || updateHint}
+              </InlineFeedback>
+            )}
             <div className="mt-4 flex flex-wrap justify-end gap-2">
               <Button variant="secondary" onClick={() => setShowUpdate(false)}>{tr(updating ? "guideUpdateBackground" : updateInfo.important ? "guideLater" : "cancel")}</Button>
               {!updating && <Button variant="primary" disabled={!updateInfo.hasUpdate} onClick={() => void handleSilentUpdate()}>

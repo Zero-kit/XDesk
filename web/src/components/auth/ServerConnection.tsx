@@ -54,7 +54,16 @@ export function ServerConnection({
     const allowInsecure = isTauriRuntime() && !reset && target.startsWith("https://") && insecureTls;
     const controller = new AbortController();
     probe.current = controller;
-    const timer = window.setTimeout(() => controller.abort(), 5000);
+    const connectionError = target.startsWith("https:") && !allowInsecure ? "serverHttpsFailed" : "serverUnreachable";
+    const timer = window.setTimeout(() => {
+      // Native probes cannot be cancelled by AbortSignal. Release the editor
+      // here too, and disregard a late result after another probe starts.
+      if (probe.current !== controller || controller.signal.aborted) return;
+      probe.current = undefined;
+      controller.abort();
+      setError(connectionError);
+      setBusy(false);
+    }, 5000);
     setBusy(true);
     setError(undefined);
     let result: HealthInfo;
@@ -65,8 +74,9 @@ export function ServerConnection({
         : await fetchHealth(controller.signal, target, { direct: true });
     } catch (e) {
       if (probe.current === controller) {
-        setError(e instanceof ApiError ? "serverUnexpectedResponse"
-          : target.startsWith("https:") ? "serverHttpsFailed" : "serverUnreachable");
+        const invalidResponse = e instanceof ApiError || e === "invalid_health_response" ||
+          (typeof e === "string" && e.startsWith("health_http_"));
+        setError(invalidResponse ? "serverUnexpectedResponse" : connectionError);
         setBusy(false);
       }
       return;
@@ -111,13 +121,13 @@ export function ServerConnection({
         <span className="flex min-w-0 max-w-full items-center gap-1.5 text-muted-foreground">
           {!health ? <Globe aria-hidden className="size-3.5 shrink-0" /> :
             secure && !insecureCurrent ? <Lock aria-hidden className="size-3.5 shrink-0" /> :
-            <LockOpen role="img" aria-label={tr(insecureCurrent ? "serverInsecureHttpsWarning" : "serverCleartext")} className="size-3.5 shrink-0" />}
+            <LockOpen role="img" aria-label={tr(insecureCurrent ? "serverInsecureHttpsWarning" : "serverCleartext")} className="size-3.5 shrink-0 text-warning-text dark:text-warning" />}
           <span className="break-all font-mono text-[11px]">{server}</span>
         </span>
         <div className="ml-auto flex items-center gap-1">
           <span role="status" className={`inline-flex items-center gap-1.5 text-[11px] tabular-nums ${checking ? "text-muted-foreground" : health ? "text-emerald-text dark:text-online" : "text-error-text dark:text-hud-danger"}`}>
             {checking ? <Loader2 aria-hidden className="size-3 motion-safe:animate-spin" /> :
-              <span className={`size-1.5 rounded-full ${health ? "bg-online" : "bg-error"}`} />}
+              <span className={`size-1.5 rounded-full ${health ? "bg-online" : "bg-error dark:bg-hud-danger"}`} />}
             {checking ? tr("checking") : !health ? tr("offline") : health.rttMs == null ? tr("online") : tr("onlineMs", health.rttMs)}
           </span>
           {offline && !editing && (
@@ -158,7 +168,7 @@ export function ServerConnection({
           </label>
           {isTauriRuntime() && draftIsHttps && (
             <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2 text-muted-foreground">
+              <label className="flex cursor-pointer items-center justify-between gap-2 text-muted-foreground has-[:disabled]:cursor-not-allowed">
                 <span>{tr("allowInsecureHttps")}</span>
                 <Switch
                   checked={insecureTls}
@@ -166,7 +176,7 @@ export function ServerConnection({
                   label={tr("allowInsecureHttps")}
                   onChange={setInsecureTls}
                 />
-              </div>
+              </label>
               {insecureTls && (
                 <p className="text-warning-text dark:text-warning">{tr("serverInsecureHttpsWarning")}</p>
               )}

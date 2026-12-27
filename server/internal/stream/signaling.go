@@ -48,3 +48,22 @@ func DialSignaling(ctx context.Context, endpoint, token string) (*websocket.Conn
 	conn.SetReadLimit(0)
 	return conn, nil
 }
+
+// RelayTool returns the tool scope shared by the hub and desktop host.
+// A plain relay request opens a desktop. Port forwarding has separate signaling.
+func RelayTool(payload json.RawMessage) (tool string, valid bool) {
+	var request struct {
+		Mode string `json:"mode"`
+	}
+	if len(payload) > 0 && json.Unmarshal(payload, &request) != nil {
+		return "", false
+	}
+	switch mode := strings.ToLower(strings.TrimSpace(request.Mode)); mode {
+	case "", "desktop":
+		return "", true
+	case "workspace", "terminal", "files":
+		return mode, true
+	default:
+		return "", false
+	}
+}

@@ -466,7 +466,7 @@ func (r *winRenderer) ensureAYUVTexture(w, h uint32) error {
 	return nil
 }
 
-func (r *winRenderer) drawNV12() {
+func (r *winRenderer) drawNV12() bool {
 	useAYUV := r.useAYUV && r.srvAYUV != nil && r.psAYUV != nil
 	srvY, srvUV := r.srvY, r.srvUV
 	texW, texH := r.nv12W, r.nv12H
@@ -477,7 +477,7 @@ func (r *winRenderer) drawNV12() {
 		texW, texH = r.swW, r.swH
 	}
 	if r.rtv == nil || texW == 0 || texH == 0 || r.swapW == 0 || r.swapH == 0 || (!useAYUV && (srvY == nil || srvUV == nil)) {
-		return
+		return false
 	}
 	bg := [4]float32{0.027, 0.035, 0.055, 1.0}
 	r.dc.call(50, r.rtv, unsafe.Pointer(&bg[0]))
@@ -543,10 +543,7 @@ func (r *winRenderer) drawNV12() {
 		r.dc.call(8, 0, 2, unsafe.Pointer(&nullSRVs[0]))
 	}
 
-	r.swapChain.call(8, 0, 0)
-	if r.sess != nil {
-		r.sess.presented()
-	}
+	return int32(r.swapChain.call(8, 0, 0)) >= 0
 }
 
 func (r *winRenderer) ensureSWTextures(w, h uint32) error {

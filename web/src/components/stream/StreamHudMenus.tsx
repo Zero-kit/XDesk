@@ -1,4 +1,4 @@
-import { isMacOs } from "../../lib/deviceOs";
+import { desktopHostOs } from "./streamHost";
 import { tr } from "../../i18n/index.ts";
 import { type RefObject, useState } from "react";
 import { ExternalLink } from "lucide-react";
@@ -39,10 +39,12 @@ const LINUX_SHORTCUT_ITEMS: readonly ShortcutItem[] = [
 ];
 
 function shortcutsForOS(deviceOs?: string): readonly ShortcutItem[] {
-  const norm = (deviceOs || "").toLowerCase();
-  if (isMacOs(deviceOs)) return MAC_SHORTCUT_ITEMS;
-  if (norm.includes("linux")) return LINUX_SHORTCUT_ITEMS;
-  return WIN_SHORTCUT_ITEMS;
+  switch (desktopHostOs(deviceOs)) {
+    case "macOS": return MAC_SHORTCUT_ITEMS;
+    case "Linux": return LINUX_SHORTCUT_ITEMS;
+    case "Windows": return WIN_SHORTCUT_ITEMS;
+    default: return [];
+  }
 }
 
 interface ShortcutsMenuProps {
@@ -55,6 +57,7 @@ interface ShortcutsMenuProps {
 
 export function ShortcutsMenu({ anchor, deviceOs, canSendCAD, onSendShortcut, onClose }: ShortcutsMenuProps) {
   const items = shortcutsForOS(deviceOs).filter(item => item.combo !== "Ctrl+Alt+Del" || canSendCAD);
+  if (!items.length) return null;
   return (
     <DropdownMenuContent anchor={anchor} onClose={onClose} className="min-w-[190px]">
       {items.map((item) => (
@@ -194,7 +197,7 @@ export function DisplaysMenu({
                   }}
                   className="p-1.5 mr-0.5 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
                 >
-                  <ExternalLink className="w-3 h-3" />
+                  <ExternalLink className="size-3.5" aria-hidden />
                 </button>
               </DropdownMenuAction>
             )}

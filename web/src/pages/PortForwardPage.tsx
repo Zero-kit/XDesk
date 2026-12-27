@@ -2,7 +2,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowRight, ArrowLeftRight, Copy, ExternalLink, MoreVertical, Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { ToolFrame, useToolToast } from "../components/headless/ToolFrame";
-import { Button, ConfirmDialog, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, Input, Switch } from "../components/ui";
+import { Button, ConfirmDialog, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, InlineFeedback, Input, Switch } from "../components/ui";
 import { usePortForwardStatus } from "../hooks/usePortForwardStatus";
 import { tr } from "../i18n";
 import { applyForwardTemplates, configureForwardRuntime, forwardBindHost, forwardError, forwardRequest, forwardTarget, forwardTargetHost, localForwardAddress, type ForwardRule, type ForwardStatus } from "../lib/portForward";
@@ -66,7 +66,7 @@ export function PortForwardPage(props: HeadlessPageProps) {
   const { device } = props;
   const online = device.online === true;
   const canEnable = online && device.allow_remote_control !== false;
-  const { rules, error: loadError, refresh } = usePortForwardStatus(props.mode === "desktop");
+  const { rules, loading, error: loadError, refresh } = usePortForwardStatus(props.mode === "desktop");
   const [draft, setDraft] = useState<Draft>();
 
   const [confirm, setConfirm] = useState<ForwardStatus>();
@@ -195,20 +195,26 @@ export function PortForwardPage(props: HeadlessPageProps) {
   return (
     <ToolFrame {...props} status={online ? "connected" : "error"} toast={toast} actions={
       <>
-        <span className={`text-xs ${muted}`}>{tr(online ? "online" : "offline")} · {tr("forwardListeningCount", count)}</span>
+        <span className={`text-xs ${muted}`}>
+          {tr(online ? "online" : "offline")}
+          {!loading && loadError == null && ` · ${tr("forwardListeningCount", count)}`}
+        </span>
         <Button variant="primary" size="xs" disabled={busy} onClick={() => openEditor()}><Plus className="size-4" />{tr("forwardNew")}</Button>
       </>
     }>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className={`border-b border-light-border dark:border-dark-border px-5 py-3 text-xs ${muted}`}>{tr("forwardBackground")}</div>
         <div className="mx-auto max-w-5xl p-5 space-y-3">
-          {(loadError != null || (error && !draft)) && (
-            <p role="alert" className="rounded-md bg-error-surface dark:bg-hud-danger-bg px-3 py-2 text-error-text dark:text-hud-danger">
-              {error || forwardError(loadError)}
-            </p>
+          {loading && <p role="status" className="py-16 text-center secondary-text">{tr("loadingForwards")}</p>}
+          {loadError != null && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-error-surface px-3 py-2 dark:bg-hud-danger-bg">
+              <InlineFeedback tone="error">{forwardError(loadError)}</InlineFeedback>
+              <Button size="sm" onClick={() => void refresh()}>{tr("retry")}</Button>
+            </div>
           )}
-          {!deviceRules.length && loadError == null && (
-            <div className={`grid justify-items-center gap-3 py-16 text-center ${muted}`}>
+          {error && !draft && <InlineFeedback tone="error" className="rounded-md bg-error-surface px-3 py-2 dark:bg-hud-danger-bg">{error}</InlineFeedback>}
+          {!loading && !deviceRules.length && loadError == null && !error && (
+            <div role="status" className={`grid justify-items-center gap-3 py-16 text-center [overflow-wrap:anywhere] ${muted}`}>
               <ArrowLeftRight className="size-6" />
               <p>{tr("forwardEmpty", device.name)}</p>
             </div>
@@ -236,8 +242,13 @@ export function PortForwardPage(props: HeadlessPageProps) {
                 </div>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs tabular-nums">
                   <span>{local}</span>
-                  <Button variant="ghost" size="xs" aria-label={tr("forwardCopy")} data-tip={tr("forwardCopy")} onClick={() => {
-                    void navigator.clipboard.writeText(localForwardAddress(rule.local_port)).then(() => notify(tr("copied")), () => notify(tr("copyPermissionError")));
+                  <Button variant="ghost" size="xs" aria-label={tr("forwardCopy")} data-tip={tr("forwardCopy")} onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(localForwardAddress(rule.local_port));
+                      notify(tr("copied"), 3000, "success");
+                    } catch {
+                      notify(tr("copyPermissionError"));
+                    }
                   }}><Copy className="size-3.5" /></Button>
                   {rule.listening && (
                     <Button variant="ghost" size="xs" aria-label={tr("forwardOpenBrowser")} data-tip={tr("forwardOpenBrowser")}
@@ -257,7 +268,7 @@ export function PortForwardPage(props: HeadlessPageProps) {
                   </div>
                 )}
                 {rule.error && (
-                  <p role="status" className={`rounded-md border px-3 py-2 text-xs leading-relaxed ${statusTone[tone === "failed" ? "failed" : "warning"]}`}>
+                  <p role={tone === "failed" ? "alert" : "status"} className={`rounded-md border px-3 py-2 text-xs leading-relaxed ${statusTone[tone === "failed" ? "failed" : "warning"]}`}>
                     {forwardError(rule.error)}
                   </p>
                 )}

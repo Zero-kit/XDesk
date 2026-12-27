@@ -37,7 +37,7 @@ func availableWinActions(items []winMenuItem, access winActionAccess) []winMenuI
 		if access.fixedShare && (item.Cmd == cmdViewOnly || item.Cmd == cmdChroma444) {
 			continue
 		}
-		if access.viewOnly {
+		if access.viewOnly || access.fixedShare {
 			switch item.Cmd {
 			case cmdViewOnly, cmdNextDisplay, cmdChroma444, cmdMetricsHUD, cmdRefreshStream, cmdScreenshot:
 			default:
@@ -62,13 +62,6 @@ type winShadcnMenuState struct {
 	selected                    uintptr
 	done                        bool
 	dwmBorder                   bool
-}
-
-type winMonitorInfo struct {
-	CbSize    uint32
-	RcMonitor winRect
-	RcWork    winRect
-	DwFlags   uint32
 }
 
 var (
@@ -419,34 +412,12 @@ func pickWinMenu(parentHwnd uintptr, anchor winRect, items []winMenuItem) uintpt
 	pt := winPoint{X: anchor.Left, Y: anchor.Bottom + sc(4)}
 	procClientToScreen.Call(parentHwnd, uintptr(unsafe.Pointer(&pt)))
 
-	// Clamp to the current monitor's work area (supports multi-monitor & negative coordinates)
-	work := winRect{Left: 0, Top: 0}
-	if hMon, _, _ := procMonitorFromWindow.Call(parentHwnd, 2); hMon != 0 { // MONITOR_DEFAULTTONEAREST
-		var mi winMonitorInfo
-		mi.CbSize = uint32(unsafe.Sizeof(mi))
-		if ok, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); ok != 0 {
-			work = mi.RcWork
-		}
-	}
-	if work.Right <= work.Left || work.Bottom <= work.Top {
-		sw, _, _ := procGetSystemMetrics.Call(0)
-		sh, _, _ := procGetSystemMetrics.Call(1)
-		work = winRect{Left: 0, Top: 0, Right: int32(sw), Bottom: int32(sh)}
-	}
-	margin := sc(8)
 	contentH := menuH
-	menuH = min(menuH, max(sc(24), work.Bottom-work.Top-2*margin))
-	if pt.X+menuW > work.Right-margin {
-		pt.X = work.Right - menuW - margin
-	}
-	if pt.X < work.Left+margin {
-		pt.X = work.Left + margin
-	}
-	if pt.Y+menuH > work.Bottom-margin {
-		pt.Y = work.Bottom - menuH - margin
-	}
-	if pt.Y < work.Top+margin {
-		pt.Y = work.Top + margin
+	bounds := fitWinBounds(pt.X, pt.Y, menuW, menuH, winMonitorBounds(parentHwnd, false), sc(8))
+	pt.X, pt.Y = bounds.Left, bounds.Top
+	menuW, menuH = bounds.Right-bounds.Left, bounds.Bottom-bounds.Top
+	for i := range rects {
+		rects[i].Right = menuW - pad
 	}
 
 	winMenuState.mu.Lock()

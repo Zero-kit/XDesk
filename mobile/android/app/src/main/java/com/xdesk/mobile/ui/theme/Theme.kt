@@ -19,6 +19,7 @@ data class XDeskPalette(
     val surface: Color,
     val surfaceSubtle: Color,
     val border: Color,
+    val borderStrong: Color,
     val text: Color,
     val muted: Color,
     val primary: Color,
@@ -38,6 +39,7 @@ private val DarkPalette = XDeskPalette(
     surface = Color(0xFF18181B),
     surfaceSubtle = Color(0xFF27272A),
     border = Color(0xFF27272A),
+    borderStrong = Color(0xFF3F3F46),
     text = Color(0xFFFAFAFA),
     muted = Color(0xFFA1A1AA),
     primary = Color(0xFFFAFAFA),
@@ -57,6 +59,7 @@ private val LightPalette = XDeskPalette(
     surface = Color(0xFFFFFFFF),
     surfaceSubtle = Color(0xFFF4F4F5),
     border = Color(0xFFE4E4E7),
+    borderStrong = Color(0xFFD4D4D8),
     text = Color(0xFF18181B),
     muted = Color(0xFF71717A),
     primary = Color(0xFF18181B),
@@ -75,7 +78,7 @@ private val LightPalette = XDeskPalette(
 internal val HudPalette = DarkPalette.copy(
     bg = DarkPalette.bg.copy(alpha = .94f),
     surface = DarkPalette.surface.copy(alpha = .90f),
-    border = Color(0xFF3F3F46),
+    border = DarkPalette.borderStrong,
 )
 
 val LocalXDeskPalette = staticCompositionLocalOf { DarkPalette }

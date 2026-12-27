@@ -34,7 +34,7 @@ const fixture = await build({
     import { openToolWindow } from "./src/lib/toolWindow";
     import { useStreamDisplays } from "./src/hooks/useStreamDisplays";
     import { readDisplayEvent } from "./src/lib/displayProtocol";
-    import { setLanguage } from "./src/i18n";
+    import { setLanguage, tr } from "./src/i18n";
     setLanguage("en-US");
     window.sent = [];
     function Fixture() {
@@ -79,21 +79,29 @@ const fixture = await build({
       return <output data-testid="display-session">{session.displays.length}/{session.activeDisplayId}</output>;
     }
     window.showDisplaySession = () => root.render(<DisplaySessionFixture />);
-    window.showTools = () => root.render(<StreamHudBar displays={[{id:1,name:"Display 1"},{id:2,name:"Display 2"}]} activeDisplayId={1} connState="connected"
-      onOpenTool={tool => openToolWindow("web", {id:"pc/1",name:"Demo"}, tool)} />);
+    window.showTools = ({ lang = "en-US", viewOnly = false, fixed = false, touch = false } = {}) => {
+      setLanguage(lang);
+      root.render(<StreamHudBar key={lang + viewOnly + fixed + touch} viewOnly={viewOnly} fixedViewOnly={fixed} touchBarOpen={touch}
+        displays={[{id:1,name:"Display 1"},{id:2,name:"Display 2"}]} activeDisplayId={1} connState="connected"
+        onOpenTool={tool => openToolWindow("web", {id:"pc/1",name:"Demo"}, tool)} />);
+      return tr(viewOnly ? "expandWatchSettings" : "expandToolsAndQualitySettings");
+    };
     function Panels() {
       const [anchor, setAnchor] = useState(null);
-      return <>
+      return <div className="flex h-dvh flex-col">
       <button ref={setAnchor} type="button" aria-label="Display menu" />
       <DisplaysMenu anchor={{current: anchor}} onClose={() => {}} displays={[{id:1, name:"Display".repeat(60), is_main:true, is_virtual:true,
         width:3840, height:2160, refresh_rate:120}]} />
-      <StreamMetricsOverlay stats={{fps:120, rttMs:1234, videoKbps:65000}}
-        fpsCap={120} fpsHistory={[]} expanded={false} />
-      </>;
+      <div className="stream-widgets pointer-events-none">
+        <StreamMetricsOverlay stats={{fps:120, rttMs:1234, videoKbps:65000}}
+          fpsCap={120} fpsHistory={[]} expanded={false} />
+      </div>
+      </div>;
     }
     window.showPanels = () => root.render(<Panels />);
     window.showHost = () => root.render(<LocalHostPage onChange={next => window.savedHost = next} config={DEFAULT_HOST_CONFIG} draft={{}} setDraft={() => {}} svcBusy={false} setSvcBusy={() => {}} />);
     window.showError = () => root.render(<StreamStageOverlay connState="error" connError={"x".repeat(500)} />);
+    window.showConnecting = () => root.render(<StreamStageOverlay connState="connecting" connStage="Connecting fixture" deviceName="Demo" />);
     function OverlayFixture() {
       const [open, setOpen] = useState(false);
       const [value, setValue] = useState("1");
@@ -183,9 +191,10 @@ const fixture = await build({
       root.render(<MicrophoneFixture />);
     };
     window.hideFixture = () => root.render(null);
-    window.showTransferAndConnectControls = () => {
+    window.showTransferAndConnectControls = (failed = false) => {
       const queue = {
-        tasks: [{ id: "sample", name: "sample.txt", state: "completed", bytes: 1, total: 1, source: { file: {} } }],
+        tasks: [{ id: "sample", name: "sample.txt", state: failed ? "failed" : "completed",
+          error: failed ? "File failed " + "x".repeat(300) : "", bytes: 1, total: 1, source: { file: {} } }],
         limit: 1, finished: () => true, setRate: () => {},
       };
       root.render(<>
@@ -295,6 +304,34 @@ try {
   const terminal = await opening;
   await terminal.waitForURL("http://localhost/?terminal=pc%2F1");
   await terminal.close();
+  await page.setViewportSize({ width: 1090, height: 720 });
+  for (const lang of ["zh-CN", "en-US"]) {
+    for (const mode of [{}, { touch: true }, { viewOnly: true }, { viewOnly: true, fixed: true }]) {
+      const label = await page.evaluate(options => window.showTools(options), { lang, ...mode });
+      await button(label).click();
+      const tools = page.locator(".hud-tools");
+      await tools.waitFor();
+      const groups = await tools.evaluate(panel => [...panel.children].map(group => {
+        const keys = [...group.querySelectorAll("button")];
+        return {
+          count: keys.length,
+          width: group.clientWidth,
+          panelWidth: panel.clientWidth,
+          gap: group.getBoundingClientRect().right - keys.at(-1).getBoundingClientRect().right,
+          inline: group.querySelector("small").getBoundingClientRect().bottom > keys[0].getBoundingClientRect().top,
+          overflow: keys.some(key => key.scrollWidth > key.clientWidth + 1),
+        };
+      }));
+      assert.ok(groups[0].panelWidth >= 1020 && groups.every(group => !group.overflow), JSON.stringify(groups));
+      if (mode.viewOnly) {
+        assert.deepEqual(groups.map(group => group.count), [mode.fixed ? 3 : 4]);
+        assert.ok(groups[0].inline && groups[0].width === groups[0].panelWidth, JSON.stringify(groups));
+      } else {
+        assert.deepEqual(groups.map(group => group.count), [5, mode.touch ? 5 : 4, 2]);
+        assert.ok(groups.slice(0, 2).every(group => Math.abs(group.gap) < 1), JSON.stringify(groups));
+      }
+    }
+  }
   await page.setViewportSize({ width: 320, height: 260 });
   await page.evaluate(() => window.showDisplays());
   const tabs = page.getByRole("tablist").first();
@@ -320,6 +357,24 @@ try {
   assert.ok(await tabs.evaluate(el => el.scrollLeft > 0));
   await page.evaluate(() => window.showDisplays(1, 1));
   await tabs.waitFor({state:"hidden"});
+  assert.equal(await button("Send key combos").count(), 0);
+  await page.evaluate(() => window.showDisplays(1, 1, "Unknown amd64"));
+  await button("Send key combos").waitFor({state:"hidden"});
+  await page.evaluate(() => window.showDisplays(1, 1, "darwin arm64"));
+  await button("Send key combos").click();
+  await page.getByRole("menuitem", { name: /Spotlight/ }).waitFor();
+  assert.equal(await page.getByRole("menuitem", { name: /Win|Ctrl\+Alt\+Del/ }).count(), 0);
+  await page.keyboard.press("Escape");
+  await button("Wireless display").click();
+  assert.deepEqual(await page.evaluate(() => sent.at(-1)), ["extend", null]);
+  assert.equal(await page.getByRole("menu").count(), 0);
+  await page.evaluate(() => window.showDisplays(1, 1, "linux"));
+  await button("Wireless display").waitFor({ state: "hidden" });
+  assert.equal(await button("Add wireless display").count(), 0);
+  await button("Send key combos").click();
+  await page.getByRole("menuitem", { name: /Super\+D/ }).waitFor();
+  assert.equal(await page.getByRole("menuitem", { name: /Ctrl\+Alt\+Del/ }).count(), 0);
+  await page.keyboard.press("Escape");
   await page.evaluate(() => window.showDisplays(1, 1, "windows"));
   await tab(0).waitFor();
   await button("Add wireless display").click();
@@ -431,8 +486,14 @@ try {
   assert.equal(await metrics.getAttribute("aria-expanded"), "false");
   await metrics.click();
   await page.locator('footer button[aria-expanded="true"]').waitFor();
+  await page.evaluate(() => window.showConnecting());
+  const connecting = page.getByRole("status").filter({ hasText: "Connecting fixture" });
+  const progressColor = await connecting.evaluate(el => getComputedStyle(el).color);
   await page.evaluate(() => window.showError());
   await page.locator("footer").waitFor({ state: "hidden" });
+  const connectionError = page.getByRole("alert").filter({ hasText: "x".repeat(500) });
+  assert.ok(await connectionError.evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert.notEqual(await connectionError.evaluate(el => getComputedStyle(el).color), progressColor);
   assert.ok(await page.locator("button").evaluateAll(nodes => nodes.length === 2 &&
     nodes.every(el => el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth)));
   await page.evaluate(() => {
@@ -485,7 +546,7 @@ try {
   assert.equal(await page.evaluate(() => window.installs), 1);
   await page.evaluate(() => { window.driver = null; });
   await reopenHost();
-  await page.getByText(/Could not read the Windows driver store/).waitFor();
+  await page.getByRole("alert").filter({ hasText: /Could not read the Windows driver store/ }).waitFor();
   await page.evaluate(() => { window.driver = "ready"; });
   await button("Retry").click();
   await button("Installed").waitFor();
@@ -633,7 +694,13 @@ try {
   await page.evaluate(() => syntheticAudio.close());
   console.log("Microphone frames wait for the correct host acknowledgement and stop on write failure.");
 
+  await page.evaluate(() => window.showTransferAndConnectControls(true));
+  for (const tray of ["#floating-tray", "#docked-tray"]) {
+    const failure = page.locator(tray).getByRole("alert").filter({ hasText: "File failed" });
+    assert.ok(await failure.evaluate(el => el.scrollWidth <= el.clientWidth));
+  }
   await page.evaluate(() => window.showTransferAndConnectControls());
+  await page.locator("[data-transfer-tray] [role=alert]").first().waitFor({ state: "hidden" });
   const splitButton = page.locator(".device-connect-menu");
   await splitButton.waitFor();
   const borders = await splitButton.evaluate(el => {

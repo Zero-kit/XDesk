@@ -10,6 +10,7 @@ const wmAppStreamHint = 0x8009
 var (
 	winStreamHintWindow uintptr
 	winStreamHintHover  bool
+	winStreamHintBorder bool
 	winStreamHintClass  = "XDeskStreamHint"
 	winStreamHintTimer  = user32DLL.NewProc("SetTimer")
 )
@@ -42,8 +43,7 @@ func showWinStreamHint(owner uintptr) {
 	}
 	winStreamHintWindow = hwnd
 	procSetLayeredWindowAttributes.Call(hwnd, 0, 236, lwaAlpha)
-	// This hint paints its own one-pixel border in the client area.
-	applyWinPopupBorder(hwnd, winDwmSuppressBorder)
+	winStreamHintBorder = applyWinPopupBorder(hwnd, uint32(winPalette(true).PillBorder))
 	positionWinStreamHint()
 	winStreamHintTimer.Call(hwnd, 1, 8000, 0)
 }
@@ -54,21 +54,19 @@ func positionWinStreamHint() {
 	}
 	winUI.mu.Lock()
 	video := winUI.videoHwnd
+	fullscreen := winUI.fullscreen
 	winUI.mu.Unlock()
 	var rc winRect
 	if ok, _, _ := procGetWindowRect.Call(video, uintptr(unsafe.Pointer(&rc))); ok == 0 {
 		return
 	}
-	dpi := winDPI(video)
-	width := min(scaleDPI(475, dpi), rc.Right-rc.Left-scaleDPI(24, dpi))
-	height := scaleDPI(40, dpi)
-	if width < scaleDPI(220, dpi) || rc.Bottom-rc.Top < height*2 {
+	bounds, visible := winHintBounds(rc, winMonitorBounds(video, fullscreen), winDPI(video))
+	if !visible {
 		procShowWindow.Call(winStreamHintWindow, 0)
 		return
 	}
-	x := rc.Left + (rc.Right-rc.Left-width)/2
-	y := rc.Bottom - height - scaleDPI(16, dpi)
-	procSetWindowPos.Call(winStreamHintWindow, 0, uintptr(x), uintptr(y), uintptr(width), uintptr(height), 0x0010|0x0040)
+	procSetWindowPos.Call(winStreamHintWindow, 0, uintptr(bounds.Left), uintptr(bounds.Top),
+		uintptr(bounds.Right-bounds.Left), uintptr(bounds.Bottom-bounds.Top), 0x0010|0x0040)
 }
 
 func winStreamHintButtonBounds(rc winRect, dpi int32) winRect {
@@ -117,25 +115,31 @@ func winStreamHintProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmDestroy:
 		winStreamHintHover = false
+		winStreamHintBorder = false
 		winStreamHintWindow = 0
 	case wmEraseBkgnd:
 		return 1
 	case wmPaint:
 		var ps paintStruct
 		dc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		if dc == 0 {
+			return 0
+		}
 		defer procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		var rc winRect
 		procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-		palette := winPalette(true)
-		fillWinChromeRect(dc, rc, palette.PillBorder)
-		if rc.Right-rc.Left > 2 && rc.Bottom-rc.Top > 2 {
-			fillWinChromeRect(dc, winRect{
-				Left: rc.Left + 1, Top: rc.Top + 1,
-				Right: rc.Right - 1, Bottom: rc.Bottom - 1,
-			}, palette.BarBg)
+		if rc.Right <= rc.Left || rc.Bottom <= rc.Top {
+			return 0
 		}
+		palette := winPalette(true)
 		dpi := winDPI(hwnd)
 		sc := func(n int32) int32 { return scaleDPI(n, dpi) }
+		if !beginWinChrome(dc, rc, palette.BarBg) {
+			fillWinChromeRect(dc, rc, palette.BarBg)
+		}
+		if !winStreamHintBorder {
+			drawWinRoundBox(dc, rc, sc(8), palette.BarBg, palette.PillBorder, true)
+		}
 		font := makeWinFont(sc(13), 400, "Microsoft YaHei UI")
 		oldFont, _, _ := procSelectObject.Call(dc, font)
 		defer func() {
@@ -153,6 +157,7 @@ func winStreamHintProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		drawWinText(dc, Localized("移至顶部显示工具栏 · F11 全屏", "Move to the top for the toolbar · F11 full screen"),
 			winRect{Left: sc(12), Right: button.Left - sc(6), Bottom: rc.Bottom}, fg, dtSingleLine|dtVCenter|dtEndEllipsis|dtNoPrefix)
 		drawWinText(dc, Localized("知道了", "Got it"), button, fg, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
+		endWinChrome(dc, hwnd)
 		return 0
 	}
 	ret, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)

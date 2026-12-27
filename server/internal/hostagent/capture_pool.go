@@ -160,6 +160,11 @@ func (g *gpuGroup) announce(state captureState) {
 // MFT returns a newly owned immutable slice. Never block its thread on a
 // network writer. After a dropped frame resume only on a full random access unit.
 func (g *gpuGroup) WriteSample(s media.Sample) error {
+	// Congestion before the fan-out is local encoder pressure. Only
+	// subscriber queue loss provides feedback about a particular path.
+	if traceRecovery && g.meter.overflows.Load() > 0 {
+		log.Printf("[recovery] shared_mft_queue_overflows=%d", g.meter.overflows.Swap(0))
+	}
 	g.pool.mu.Lock()
 	defer g.pool.mu.Unlock()
 	fresh := g.meter.fresh.Swap(0)
@@ -168,27 +173,28 @@ func (g *gpuGroup) WriteSample(s media.Sample) error {
 	for sub := range g.members {
 		sub.meter.supported.Store(true)
 		sub.meter.fresh.Add(fresh)
-		if sub.waiting {
+		if sub.waiting || len(sub.frames) == cap(sub.frames) {
 			if !checked {
 				ready = decoderReady(s.Data, hevc)
 				checked = true
 			}
-			if !ready {
+			if ready {
+				// A clean IDR can supersede a full queue immediately.
+				discardGPUBacklog(sub.frames)
+			} else if sub.waiting {
 				if time.Now().After(sub.retryAt) {
 					g.requestLocked()
 					sub.retryAt = time.Now().Add(2 * time.Second)
 				}
 				continue
 			}
-			// A recovering subscriber must not discard a clean IDR just
-			// because its stale prefix still occupies the queue.
-			discardGPUBacklog(sub.frames)
 		}
 		select {
 		case sub.frames <- gpuSample{s, hevc}:
 			sub.waiting = false
 		default:
 			sub.waiting = true
+			sub.meter.recordOverflow()
 			g.requestLocked()
 		}
 	}

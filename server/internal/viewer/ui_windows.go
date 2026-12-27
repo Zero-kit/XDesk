@@ -140,10 +140,6 @@ const (
 	cmdToggleLock      = 1403
 	cmdAutoMouse       = 1443
 	cmdFullscreen      = 1404
-	cmdCAD             = 1405
-	cmdCSE             = 1406
-	cmdWinD            = 1407
-	cmdAltTab          = 1408
 	cmdDisconnect      = 1409
 	cmdRemoteCursor    = 1410
 	cmdHiddenCursor    = 1440
@@ -160,14 +156,11 @@ const (
 	cmdCmdCtrlSwap     = 1420
 	cmdScreenshot      = 1421
 	cmdMetricsHUD      = 1424
-	cmdMacSpotlight    = 1430
-	cmdMacCmdTab       = 1431
-	cmdMacForceQuit    = 1432
-	cmdMacLock         = 1433
-	cmdLinuxTerm       = 1434
 	cmdToolFiles       = 1435
 	cmdToolTerminal    = 1436
 	cmdToolWorkspace   = 1437
+	cmdClipboardMode   = 1444
+	cmdShortcutBase    = 1500
 )
 
 type wndClassExW struct {
@@ -183,10 +176,6 @@ type wndClassExW struct {
 	MenuName   *uint16
 	ClassName  *uint16
 	IconSm     uintptr
-}
-
-type winRect struct {
-	Left, Top, Right, Bottom int32
 }
 
 type winPoint struct {
@@ -269,7 +258,6 @@ type winUIState struct {
 	displayTabs       []DisplayTab
 	cursorShape       string
 	audioOn           bool
-	clipEnabled       bool
 	cursorLocked      bool
 	rawMouseReady     bool
 	keyboardHookReady bool
@@ -376,7 +364,7 @@ func SetNativeMaxFPS(hz int) {
 
 func SetNativeClipboard(text string) {
 	winUI.mu.Lock()
-	enabled := winUI.clipEnabled
+	enabled := winUI.sess != nil && winUI.sess.routed().effectiveClipboard() != clipOff
 	if enabled {
 		winUI.lastClipText = text
 	}
@@ -389,7 +377,7 @@ func SetNativeClipboard(text string) {
 
 func SetNativeClipboardImage(pngBytes []byte) {
 	winUI.mu.Lock()
-	enabled := winUI.clipEnabled
+	enabled := winUI.sess != nil && winUI.sess.routed().clipboardImages()
 	winUI.mu.Unlock()
 	if !enabled || len(pngBytes) == 0 {
 		return
@@ -529,7 +517,6 @@ func RunNativeUI(title string, s *Session) {
 	winUI.fps = s.cfg.FPSCap
 	winUI.transport = normTransport
 	winUI.audioOn = s.audio.on()
-	winUI.clipEnabled = s.clipboardMode.Load() != clipOff
 	winUI.mu.Unlock()
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
@@ -592,18 +579,11 @@ func RunNativeUI(title string, s *Session) {
 			posY = (int32(sh) - winH) / 2
 		}
 	}
-	if posX < 20 && !startMax {
-		posX = 20
-	}
-	if posY < 20 && !startMax {
-		posY = 20
-	}
-
 	hwnd, _, _ := procCreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(utf16Ptr(title))),
-		wsOverlappedWindow|wsClipChildren|wsVisible,
+		wsOverlappedWindow|wsClipChildren,
 		uintptr(posX), uintptr(posY), uintptr(winW), uintptr(winH),
 		0, 0, hInst, 0,
 	)
@@ -622,8 +602,13 @@ func RunNativeUI(title string, s *Session) {
 		procSendMessageW.Call(hwnd, wmSetIcon, 0, iconSm) // ICON_SMALL
 	}
 	enableWinDarkTitleBar(hwnd)
-	// Force WM_NCCALCSIZE before measuring client area for the video child window.
-	procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, 0x0001|0x0002|0x0004|0x0020) // SWP_NOSIZE|SWP_NOMOVE|SWP_NOZORDER|SWP_FRAMECHANGED
+	// Fit restored sizes to the actual monitor and DPI before showing the
+	// window. Negative positions are valid on monitors above or to the left.
+	work := winMonitorBounds(hwnd, false)
+	minW, minH := winViewerMinimum(work, winDPI(hwnd))
+	initial := fitWinBounds(posX, posY, max(winW, minW), max(winH, minH), work, 0)
+	procSetWindowPos.Call(hwnd, 0, uintptr(initial.Left), uintptr(initial.Top),
+		uintptr(initial.Right-initial.Left), uintptr(initial.Bottom-initial.Top), 0x0004|0x0020) // SWP_NOZORDER|SWP_FRAMECHANGED
 
 	var rc winRect
 	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
@@ -874,16 +859,12 @@ func toggleWinFullscreen(hwnd uintptr) {
 		winUI.savedRect = rc
 		winUI.mu.Unlock()
 
-		mon, _, _ := procMonitorFromWindow.Call(hwnd, 2) // MONITOR_DEFAULTTONEAREST
-		var mi monitorInfo
-		mi.Size = uint32(unsafe.Sizeof(mi))
-		procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi)))
-
+		monitor := winMonitorBounds(hwnd, true)
 		procSetWindowLongPtrW.Call(hwnd, uintptr(gwlStyle), (style&^wsOverlappedWindow)|wsPopup|wsVisible)
 		procSetWindowPos.Call(
 			hwnd, 0,
-			uintptr(mi.Monitor.Left), uintptr(mi.Monitor.Top),
-			uintptr(mi.Monitor.Right-mi.Monitor.Left), uintptr(mi.Monitor.Bottom-mi.Monitor.Top),
+			uintptr(monitor.Left), uintptr(monitor.Top),
+			uintptr(monitor.Right-monitor.Left), uintptr(monitor.Bottom-monitor.Top),
 			0x0020|0x0040, // SWP_FRAMECHANGED | SWP_SHOWWINDOW
 		)
 		if s != nil {

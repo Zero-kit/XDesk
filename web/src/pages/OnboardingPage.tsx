@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { tr } from "../i18n/index.ts";
 import type { NavTab } from "../components/AppShell";
-import { Button, Card, SettingRow, Switch, DisclosureRow } from "../components/ui";
+import { Button, Card, SettingRow, Switch, DisclosureRow, InlineFeedback } from "../components/ui";
 import type { HealthInfo } from "../lib/api";
 import { streamHintKey } from "../lib/onboarding";
 import { accountSyncActive, updateAccountSync } from "../lib/accountSync.ts";
@@ -173,15 +173,17 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
       {mode === "desktop" && <p className={guideDescription}>{tr(platform === "macos" ? "guideMacNativeShortcuts"
         : platform === "windows" ? "guideWindowsNativeShortcuts" : "guideLinuxNativeShortcuts")}</p>}
       <Button variant="secondary" onClick={() => void resetHints()}>{tr("guideResetStreamHint")}</Button>
-      {resetStatus !== null && <p role="status" className={`text-xs ${
-        resetStatus ? "text-emerald-text dark:text-online" : "text-error-text dark:text-hud-danger"
-      }`}>{tr(resetStatus ? "guideHintReset" : "guideHintResetFailed")}</p>}
+      {resetStatus !== null && (
+        <InlineFeedback tone={resetStatus ? "success" : "error"} className="text-xs">
+          {tr(resetStatus ? "guideHintReset" : "guideHintResetFailed")}
+        </InlineFeedback>
+      )}
     </Card>
     <Card className="space-y-3">
       <h2 className="section-title">{tr("guideFaq")}</h2>
       {(["screen", "display", "audio", "forward", "wol"] as const).map(topic =>
-        <details key={topic} className="group border-t border-light-border pt-3 dark:border-dark-border">
-          <DisclosureRow className="mx-0 px-0 text-sm font-medium">
+        <details key={topic} className="group border-t border-light-border px-2 pt-3 dark:border-dark-border">
+          <DisclosureRow className="text-sm font-medium">
             <span>{tr(`guideFaq_${topic}`)}</span>
           </DisclosureRow>
           <p className={`mt-2 ${guideDescription}`}>{tr(`guideFaqAnswer_${topic}`)}</p>

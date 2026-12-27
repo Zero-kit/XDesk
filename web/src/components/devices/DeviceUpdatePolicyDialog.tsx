@@ -1,11 +1,18 @@
 import * as Dialog from "@radix-ui/react-dialog";
+import { DeviceDialogContent, deviceVersionLabel } from "./DeviceDialog";
 import { useContext, useEffect, useState } from "react";
 import { UpdatePolicyContext } from "../../hooks/useUpdatePolicies";
 import { tr } from "../../i18n/index.ts";
 import { serverMessage } from "../../i18n/errors.ts";
-import { cancelDeviceUpdateTask, createDeviceUpdateTask, fetchDeviceUpdateTask, saveDeviceUpdatePolicy, type DeviceUpdatePolicy, type DeviceUpdateTask } from "../../lib/api";
+import { cancelDeviceUpdateTask, createDeviceUpdateTask, fetchDeviceUpdateTask, fetchUpdatePolicies, getStoredToken, saveDeviceUpdatePolicy, type DeviceUpdatePolicy, type DeviceUpdateTask } from "../../lib/api";
+import { getServerBaseUrl } from "../../lib/platform";
+import { canScheduleUpdate, reviewTimedOutUpdate, type UpdateRetryReview } from "./updateTaskActions";
 import { UpdateTaskBadge } from "./UpdateTaskBadge";
-import { Button, ConfirmDialog, SegmentedControl, Switch } from "../ui";
+import { Button, ConfirmDialog, InlineFeedback, SegmentedControl, Switch } from "../ui";
+
+function versionLabel(version: string, build: number) {
+  return deviceVersionLabel(version) + (build > 0 ? ` (${build})` : "");
+}
 
 export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableReason, onClose }: {
   name: string;
@@ -22,21 +29,32 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
   const [task, setTask] = useState<DeviceUpdateTask | null>(null);
   const [taskBusy, setTaskBusy] = useState(false);
   const [endWaitingFor, setEndWaitingFor] = useState<DeviceUpdateTask | null>(null);
+  const [confirmRetry, setConfirmRetry] = useState<string | null>(null);
+  const [review, setReview] = useState<UpdateRetryReview | null>(null);
   const deviceId = policy?.device_id;
+  const taskStatus = task?.status ?? policy?.latest_update_task_status;
+  const timedOut = taskStatus === "timed_out";
+  const taskFailed = taskStatus === "failed" || timedOut;
+  const reviewed = timedOut && review && review.taskId === task?.id &&
+    review.epoch === policy?.update_policy_epoch && review.revision === policy.update_channel_rev ? review : null;
   useEffect(() => {
-    if (!deviceId) return;
+    if (!deviceId || taskBusy) return;
     let disposed = false;
     let timeout = 0;
     const poll = async () => {
       try {
         const current = await fetchDeviceUpdateTask(deviceId);
-        if (!disposed) setTask(current);
-      } catch { /* Older self-hosted servers do not expose tasks. */ }
+        if (!disposed && (!current || current.device_id === deviceId)) {
+          setTask(current);
+          if (current?.status !== "timed_out") setConfirmRetry(null);
+          if (current?.status !== "awaiting_confirmation") setEndWaitingFor(null);
+        }
+      } catch { /* Retry at the next poll. Actions separately recheck the task. */ }
       if (!disposed) timeout = window.setTimeout(poll, 3000);
     };
     void poll();
     return () => { disposed = true; window.clearTimeout(timeout); };
-  }, [deviceId]);
+  }, [deviceId, taskBusy]);
   const status = !policy || policy.reported_update_channel_rev === null ? "updatePolicyUnreported"
     : policy.reported_update_channel_rev < policy.update_channel_rev ? "updatePolicyPending"
     : policy.reported_update_channel === policy.effective_update_channel ? "updatePolicyApplied" : "updatePolicyModified";
@@ -51,7 +69,7 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
       : "bg-light-surface dark:bg-dark-surface text-light-muted-text dark:text-dark-muted-text";
 
   async function save() {
-    if (!policy || !canSave || saving) return;
+    if (!policy || !canSave || saving || taskBusy) return;
     setSaving(true);
     setError("");
     try {
@@ -65,8 +83,47 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
     }
   }
 
+  // The first request after confirming installer exit is read-only. Recheck
+  // both the task and the reported version before the separate schedule click.
+  async function scheduleOrReview(retryId?: string) {
+    if (!deviceId || !policy || taskBusy || saving || changed) return;
+    const token = getStoredToken();
+    const server = getServerBaseUrl();
+    setTaskBusy(true);
+    setError("");
+    try {
+      const [current, snapshot] = await Promise.all([
+        fetchDeviceUpdateTask(deviceId), retryId ? fetchUpdatePolicies() : undefined,
+      ]);
+      if (token !== getStoredToken() || server !== getServerBaseUrl()) return;
+      if (!current || current.device_id === deviceId) setTask(current);
+      if (retryId) {
+        const report = snapshot?.devices.find(d => d.device_id === deviceId);
+        const next = reviewTimedOutUpdate(policy, retryId, current, report);
+        setReview(next);
+        if (!next) {
+          setError(tr("updateTaskReviewRequired"));
+          void policies?.refresh();
+          return;
+        }
+        if (!reviewed || reviewed.version !== next.version || reviewed.buildCode !== next.buildCode) return;
+      } else if (current && (current.device_id !== deviceId || !canScheduleUpdate(current.status))) {
+        setError(tr("updateTaskReviewRequired"));
+        return;
+      }
+      setTask(await createDeviceUpdateTask(deviceId));
+      setReview(null);
+      void policies?.refresh();
+    } catch (err) {
+      setReview(null);
+      setError(err instanceof Error ? serverMessage(err.message) : tr("requestFailed"));
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
   async function cancelTask(current: DeviceUpdateTask, endWaiting = false) {
-    if (!deviceId || current.device_id !== deviceId || taskBusy) return;
+    if (!deviceId || current.device_id !== deviceId || current.id !== task?.id || taskBusy || saving) return;
     setTaskBusy(true);
     setError("");
     try {
@@ -80,85 +137,97 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
   }
 
   return (
-    <Dialog.Root open onOpenChange={open => { if (!open && !saving) onClose(); }}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm animate-backdrop-enter" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-sm flex-col gap-4 overflow-y-auto rounded-xl border border-light-border bg-light-surface p-5 shadow-xl animate-modal-enter [translate:-50%_-50%] dark:border-dark-border dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface [&>*]:shrink-0">
-          <Dialog.Title className="section-title">{tr("updateChannel")}</Dialog.Title>
-          <Dialog.Description asChild>
-            {policy ? (
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-light-surface-subtle p-3 dark:bg-dark-surface-subtle">
-                  <div className="min-w-0">
-                    <div className="break-words text-sm font-medium">{name}</div>
-                    <div className="break-all font-mono text-xs text-light-muted-text dark:text-dark-muted-text">
-                      {policy.reported_update_version || version}
-                    </div>
-                  </div>
-                  <span className={`rounded-full px-2 py-1 text-xs ${statusClass}`}>{tr(status)}</span>
-                </div>
-                <p className="text-xs text-light-muted-text dark:text-dark-muted-text">
-                  {policy.reported_update_channel
-                    ? tr("deviceReportedChannel", tr(policy.reported_update_channel === "preview" ? "previewChannel" : "stableChannel"))
-                    : tr("remoteUpdateChannelUnknown")}
-                </p>
-              </div>
-            ) : (
-              <p className="text-sm text-light-muted-text dark:text-dark-muted-text">{unavailableReason}</p>
-            )}
-          </Dialog.Description>
+    <Dialog.Root open onOpenChange={open => { if (!open && !saving && !taskBusy) onClose(); }}>
+      <DeviceDialogContent>
+        <Dialog.Title className="section-title">{tr("updateChannel")}</Dialog.Title>
+        <Dialog.Description asChild>
           {policy ? (
-            <>
-              <SegmentedControl ariaLabel={tr("updateChannel")} value={channel}
-                onChange={value => { setChannel(value); if (!value) setLocked(false); }}
-                options={[
-                  { value: "", label: tr("followAccountChannel"), disabled: saving },
-                  { value: "stable", label: tr("stableChannel"), disabled: saving },
-                  { value: "preview", label: tr("previewChannel"), disabled: saving },
-                ]} />
-              {!channel && accountDefault && (
-                <p className="text-xs text-light-muted-text dark:text-dark-muted-text">
-                  {tr("accountDefaultChannelPreview", tr(accountDefault === "preview" ? "previewChannel" : "stableChannel"))}
-                </p>
-              )}
-              {channel && <label className="flex items-center justify-between gap-2 text-sm">
-                {tr("lockUpdateChannel")}
-                <Switch checked={locked} onChange={next => { if (!saving) setLocked(next); }} label={tr("lockUpdateChannel")} />
-              </label>}
-              <div className="space-y-2 border-t border-light-border pt-3 text-xs dark:border-dark-border">
-                {task && <p aria-live="polite"><UpdateTaskBadge status={task.status} version={task.target_version} /></p>}
-                {task?.error_message && <p className="text-error-text dark:text-hud-danger">{task.error_message}</p>}
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button variant="secondary" size="sm" disabled={taskBusy || saving || changed
-                    || Boolean(task && ["downloading", "verifying", "awaiting_confirmation", "installing", "timed_out"].includes(task.status))}
-                    onClick={async () => {
-                      setTaskBusy(true);
-                      setError("");
-                      try { setTask(await createDeviceUpdateTask(policy.device_id)); }
-                      catch (err) { setError(err instanceof Error ? serverMessage(err.message) : tr("requestFailed")); }
-                      finally { setTaskBusy(false); }
-                    }}>{tr("updateTaskInstall")}</Button>
-                  {task && ["pending", "downloading", "verifying", "awaiting_confirmation"].includes(task.status) && (
-                    <Button variant="ghost" size="sm" disabled={taskBusy} onClick={() => {
-                      if (task.status === "awaiting_confirmation") setEndWaitingFor(task);
-                      else void cancelTask(task);
-                    }}>{tr(task.status === "awaiting_confirmation" ? "updateTaskEndWaiting" : "updateTaskCancel")}</Button>
-                  )}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-light-surface-subtle p-3 dark:bg-dark-surface-subtle">
+                <div className="min-w-0">
+                  <div className="break-words text-sm font-medium">{name}</div>
+                  <div className="break-all font-mono text-xs text-light-muted-text dark:text-dark-muted-text">
+                    {deviceVersionLabel(reviewed?.version || policy.reported_update_version || version)}
+                  </div>
                 </div>
+                <span className={`rounded-full px-2 py-1 text-xs ${statusClass}`}>{tr(status)}</span>
               </div>
-              {error && <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{error}</p>}
-              <div className="flex justify-end gap-2">
-                <Button variant="secondary" onClick={onClose} disabled={saving}>{tr("cancel")}</Button>
-                <Button variant="primary" onClick={() => void save()} disabled={saving || !canSave}>
-                  {tr(changed || status !== "updatePolicyModified" ? "save" : "resendUpdatePolicy")}
-                </Button>
-              </div>
-            </>
+              <p className="text-xs text-light-muted-text dark:text-dark-muted-text">
+                {policy.reported_update_channel
+                  ? tr("deviceReportedChannel", tr(policy.reported_update_channel === "preview" ? "previewChannel" : "stableChannel"))
+                  : tr("remoteUpdateChannelUnknown")}
+              </p>
+            </div>
           ) : (
-            <Button variant="secondary" className="self-end" onClick={onClose}>{tr("close")}</Button>
+            <InlineFeedback tone={policies?.loadError || policies?.snapshot ? "error" : "info"} className="text-sm">
+              {unavailableReason}
+            </InlineFeedback>
           )}
-        </Dialog.Content>
-      </Dialog.Portal>
+        </Dialog.Description>
+        {policy ? (
+          <>
+            <SegmentedControl ariaLabel={tr("updateChannel")} value={channel}
+              onChange={value => { setChannel(value); if (!value) setLocked(false); }}
+              options={[
+                { value: "", label: tr("followAccountChannel"), disabled: saving || taskBusy },
+                { value: "stable", label: tr("stableChannel"), disabled: saving || taskBusy },
+                { value: "preview", label: tr("previewChannel"), disabled: saving || taskBusy },
+              ]} />
+            {!channel && accountDefault && (
+              <p className="text-xs text-light-muted-text dark:text-dark-muted-text">
+                {tr("accountDefaultChannelPreview", tr(accountDefault === "preview" ? "previewChannel" : "stableChannel"))}
+              </p>
+            )}
+            {channel && <label className="flex items-center justify-between gap-2 text-sm">
+              {tr("lockUpdateChannel")}
+              <Switch checked={locked} disabled={saving || taskBusy} onChange={setLocked} label={tr("lockUpdateChannel")} />
+            </label>}
+            <div className="space-y-2 border-t border-light-border pt-3 text-xs dark:border-dark-border">
+              {taskStatus && (
+                <InlineFeedback tone={taskFailed ? "error" : "info"}>
+                  <UpdateTaskBadge status={taskStatus} version={task?.target_version ?? policy.latest_update_task_version} />
+                  {taskFailed && task?.error_message && <span className="mt-2 block">{serverMessage(task.error_message)}</span>}
+                </InlineFeedback>
+              )}
+              {reviewed && task && <div aria-live="polite" className="space-y-1 break-words">
+                <p>{tr("updateTaskReviewVersion", versionLabel(reviewed.version, reviewed.buildCode),
+                  versionLabel(task.target_version, task.target_build_code))}</p>
+                {reviewed.satisfied && <p className="font-medium">{tr("updateTaskTargetMet")}</p>}
+              </div>}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="secondary" size="sm" disabled={taskBusy || saving || changed
+                  || (timedOut ? !task : !canScheduleUpdate(taskStatus))}
+                  onClick={() => {
+                    if (timedOut && !reviewed && task) setConfirmRetry(task.id);
+                    else void scheduleOrReview(reviewed?.taskId);
+                  }}>{tr(timedOut && !reviewed ? "updateTaskRetry" : "updateTaskInstall")}</Button>
+                {task && ["pending", "downloading", "verifying", "awaiting_confirmation"].includes(task.status) && (
+                  <Button variant="ghost" size="sm" disabled={taskBusy || saving} onClick={() => {
+                    if (task.status === "awaiting_confirmation") setEndWaitingFor(task);
+                    else void cancelTask(task);
+                  }}>{tr(task.status === "awaiting_confirmation" ? "updateTaskEndWaiting" : "updateTaskCancel")}</Button>
+                )}
+              </div>
+            </div>
+            {error && <InlineFeedback tone="error" className="text-xs">{error}</InlineFeedback>}
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={onClose} disabled={saving || taskBusy}>{tr("cancel")}</Button>
+              <Button variant="primary" onClick={() => void save()} disabled={saving || taskBusy || !canSave}>
+                {tr(changed || status !== "updatePolicyModified" ? "save" : "resendUpdatePolicy")}
+              </Button>
+            </div>
+          </>
+        ) : (
+          <Button variant="secondary" className="self-end" onClick={onClose}>{tr("close")}</Button>
+        )}
+      </DeviceDialogContent>
+      <ConfirmDialog open={confirmRetry !== null && confirmRetry === task?.id}
+        title={tr("updateTaskRetry")} description={tr("updateTaskConfirmExit", name)}
+        confirmLabel={tr("updateTaskRefreshVersion")} onCancel={() => setConfirmRetry(null)}
+        onConfirm={() => {
+          if (confirmRetry) void scheduleOrReview(confirmRetry);
+          setConfirmRetry(null);
+        }} />
       <ConfirmDialog open={endWaitingFor !== null} danger
         title={tr("updateTaskEndWaiting")} description={tr("updateTaskEndWaitingWarning")}
         confirmLabel={tr("updateTaskEndWaiting")} onCancel={() => setEndWaitingFor(null)}

@@ -6,13 +6,10 @@ import React, { useEffect, useId, useState } from "react";
 import {
   ArrowRight,
   Check,
-  Contrast,
   Download,
   Eye,
   EyeOff,
-  Moon,
   RefreshCw,
-  Sun,
 } from "lucide-react";
 import { ServerConnection } from "../components/auth/ServerConnection";
 import { SetupNetworkStep } from "../components/auth/SetupNetworkStep";
@@ -33,7 +30,8 @@ import {
   getDesktopInfo,
   ClientMode,
 } from "../lib/platform";
-import { ThemeMode } from "../lib/theme";
+import type { ThemeMode } from "../lib/theme";
+import { ThemeControl } from "../components/ThemeControl";
 import {
   checkForUpdates,
   installSilentUpdate,
@@ -211,7 +209,7 @@ export function LoginPage({
   const showWizard = isFirstSetup || setupStep === 2;
 
   return (
-    <div className="min-h-screen w-full flex flex-col items-center justify-center px-6 pb-6 pt-16 relative bg-light-background dark:bg-dark-background">
+    <div className="min-h-dvh w-full flex flex-col items-center justify-center px-6 pb-6 pt-16 relative bg-light-background dark:bg-dark-background">
       {mode === "desktop" && (
         <div
           data-tauri-drag-region
@@ -221,37 +219,7 @@ export function LoginPage({
       {/* Language, theme and window controls */}
       <div className="absolute top-3 right-4 z-20 flex items-center gap-1.5">
         <LanguageSelect />
-        <div
-          role="group"
-          aria-label={tr("theme")}
-          className="inline-flex items-center p-0.5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border"
-        >
-          {(
-            [
-              { id: "light", label: tr("light"), icon: <Sun className="w-4 h-4" /> },
-              { id: "dark", label: tr("dark"), icon: <Moon className="w-4 h-4" /> },
-              { id: "system", label: tr("system"), icon: <Contrast className="w-4 h-4" /> },
-            ] as const
-          ).map((t) => {
-            const active = theme === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                aria-label={t.label} data-tip={t.label}
-                aria-pressed={active}
-                onClick={() => onThemeChange(t.id)}
-                className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors ${
-                  active
-                    ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm"
-                    : "text-light-on-surface-subtle dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
-                }`}
-              >
-                {t.icon}
-              </button>
-            );
-          })}
-        </div>
+        <ThemeControl value={theme} onChange={onThemeChange} />
         {mode === "desktop" && <WindowControls />}
       </div>
 
@@ -259,7 +227,7 @@ export function LoginPage({
       <main
         className={`w-full ${
           setupStep === 2 ? "max-w-[460px]" : "max-w-[400px]"
-        } bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-8 flex flex-col gap-6 shadow-sm animate-page-enter`}
+        } bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-8 max-[360px]:px-5 flex flex-col gap-6 shadow-sm animate-page-enter`}
       >
         <header className="flex flex-col items-center text-center gap-4">
           <XDeskLogo className="w-11 h-11 shrink-0" />
@@ -348,7 +316,7 @@ export function LoginPage({
                 autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder={tr("usernameAtLeast2Characters")}
+                placeholder={tr("atLeast2Characters")}
                 className="h-10 text-[14px]"
               />
             </label>
@@ -366,14 +334,14 @@ export function LoginPage({
                   autoComplete={isFirstSetup || isRegister ? "new-password" : "current-password"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={tr("passwordAtLeast6Characters")}
+                  placeholder={tr("atLeast6Characters")}
                   className="h-10 pr-11 text-[14px] [&::-ms-reveal]:hidden"
                 />
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="absolute inset-y-0 right-0 h-10 w-10 px-0 text-light-muted-text dark:text-dark-muted-text"
+                  className="absolute inset-y-px right-px h-auto min-h-0 w-10 px-0 text-light-muted-text dark:text-dark-muted-text"
                   aria-label={tr(passwordVisible ? "hidePassword" : "showPassword")}
                   data-tip={tr(passwordVisible ? "hidePassword" : "showPassword")}
                   aria-controls={passwordId}

@@ -80,14 +80,22 @@ func linuxSessionInfo(s *Session) string {
 // this callback. No stream or input lock is held while waiting for the user.
 type linuxPicker func(*Session, string, string, []string) int
 
-func linuxSessionMenu(s *Session, pick linuxPicker) {
+func linuxSessionMenu(s *Session, pick linuxPicker) (screenshot bool) {
 	canControl := func() bool { return !s.fixedScreenShare() && !s.ViewOnly() }
 	title := Localized("会话", "Session")
 	choices := []string{Localized("刷新画面", "Refresh"), Localized("重新连接", "Reconnect")}
 	if canControl() {
 		choices = append(choices, Localized("输入设置", "Input"), Localized("隐私与电源", "Privacy & power"))
+		if len(s.NativeShortcuts()) > 0 {
+			choices = append(choices, Localized("常用快捷键", "Common shortcuts"))
+		}
 	}
-	switch pick(s, title, linuxSessionInfo(s), choices) {
+	// A local capture is also available for view-only and mobile shares.
+	choice := pick(s, title, linuxSessionInfo(s), append(choices, Localized("本地截图", "Screenshot")))
+	if choice == len(choices) {
+		return true
+	}
+	switch choice {
 	case 0:
 		s.RefreshStream()
 	case 1:
@@ -106,14 +114,15 @@ func linuxSessionMenu(s *Session, pick linuxPicker) {
 		if remote {
 			cursorLabel = Localized("使用本地光标", "Use local cursor")
 		}
-		mode := s.routed().clipboardMode.Load()
-		names := []string{Localized("关闭", "Off"), Localized("仅文字", "Text"), Localized("文字和图片", "Text and images")}
-		if !nativeClipboardImages {
-			names = names[:2]
-			mode = min(mode, clipText)
-		}
+		names := s.nativeClipboardLabels()
+		mode := min(int(s.routed().clipboardMode.Load()), len(names)-1)
 		clip := Localized("剪贴板", "Clipboard")
-		choice := pick(s, choices[2], clip+" · "+names[mode], []string{cursorLabel, clip})
+		swap := s.routed().cmdCtrlSwap.Load()
+		swapLabel := Localized("互换 Cmd / Ctrl", "Swap Cmd / Ctrl")
+		if swap {
+			swapLabel = Localized("恢复 Cmd / Ctrl", "Restore Cmd / Ctrl")
+		}
+		choice := pick(s, choices[2], clip+" · "+names[mode], []string{cursorLabel, clip, swapLabel})
 		if !canControl() {
 			return
 		}
@@ -121,10 +130,9 @@ func linuxSessionMenu(s *Session, pick linuxPicker) {
 		case 0:
 			s.SetRemoteCursor(!remote)
 		case 1:
-			option := pick(s, clip, names[mode], names)
-			if option >= 0 && option < len(names) && canControl() {
-				s.SetClipboardMode([]string{"off", "text_only", "text_image"}[option])
-			}
+			s.changeNativeClipboardMode(pick(s, clip, Localized("本次会话", "This session")+" · "+names[mode], names))
+		case 2:
+			s.SetCmdCtrlSwap(!swap)
 		}
 	case 3:
 		if !canControl() {
@@ -147,7 +155,22 @@ func linuxSessionMenu(s *Session, pick linuxPicker) {
 		if pick(s, labels[action], Localized("确认在远端执行此操作？", "Perform this action on the host?")+"\n"+s.cfg.DeviceName, []string{labels[action]}) == 0 && canControl() {
 			s.SendPowerAction([]string{"", "lock", "sleep", "restart", "shutdown"}[action])
 		}
+	case 4:
+		shortcuts := s.NativeShortcuts()
+		if len(shortcuts) == 0 || len(choices) <= 4 {
+			return
+		}
+		labels := make([]string, len(shortcuts))
+		details := []string{s.cfg.DeviceName}
+		for i, item := range shortcuts {
+			labels[i] = item.Combo
+			details = append(details, item.Title+" · "+item.Combo)
+		}
+		if i := pick(s, choices[4], strings.Join(details, "\n"), labels); i >= 0 && i < len(shortcuts) {
+			s.SendNativeShortcut(shortcuts[i].Combo)
+		}
 	}
+	return false
 }
 
 //export xdeskLinuxSessionMenu
@@ -159,14 +182,17 @@ func xdeskLinuxSessionMenu() C.int {
 		return -1
 	}
 	s.ResetInput()
-	linuxSessionMenu(s, pickLinuxDisplayMenu)
+	screenshot := linuxSessionMenu(s, pickLinuxDisplayMenu)
 	active := s.routed()
 	flags := C.int(0)
 	if active.clipboardMode.Load() != clipOff {
-		flags |= 1
+		flags |= C.XD_MENU_CLIPBOARD
 	}
 	if active.remoteCursor.Load() {
-		flags |= 2
+		flags |= C.XD_MENU_REMOTE_CURSOR
+	}
+	if screenshot {
+		flags |= C.XD_MENU_SCREENSHOT
 	}
 	return flags
 }

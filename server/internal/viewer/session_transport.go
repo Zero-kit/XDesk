@@ -3,6 +3,7 @@ package viewer
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -33,6 +34,7 @@ func (s *Session) sendQUICOffer() {
 	}
 	s.quicTimer = time.AfterFunc(700*time.Millisecond, func() {
 		if a.decided.CompareAndSwap(false, true) {
+			log.Printf("[transport] session=%s QUIC answer timeout, trying WebRTC", a.id)
 			s.fallbackToWebRTC(a)
 		}
 	})
@@ -78,7 +80,8 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		AuthToken  string   `json:"auth_token"`
 		Opus       bool     `json:"opus_datagrams"`
 	}
-	if json.Unmarshal(payload, &ans) != nil || len(ans.Endpoints) == 0 || ans.CertSHA256 == "" || ans.AuthToken != a.token || !ans.Opus {
+	if json.Unmarshal(payload, &ans) != nil || len(ans.Endpoints) == 0 || ans.CertSHA256 == "" || ans.AuthToken != a.token || (!ans.Opus && s.cb.OnPCM != nil) {
+		log.Printf("[transport] session=%s unusable QUIC answer, trying WebRTC", a.id)
 		s.fallbackToWebRTC(a)
 		return
 	}
@@ -128,6 +131,9 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 	)
 	dialCancel()
 	if err != nil {
+		if s.live(a) {
+			log.Printf("[transport] session=%s QUIC dial failed (%d endpoints), trying WebRTC", a.id, len(ans.Endpoints))
+		}
 		s.fallbackToWebRTC(a)
 		return
 	}
@@ -174,7 +180,13 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 	s.modeMu.Unlock()
 	s.connected.Store(true)
 	a.watch.start(time.Now())
-	s.sendCurrentPrefs()
+	if s.probeReady != nil {
+		// A probe inherits the active capture. The host accepts stream
+		// preferences only after stream.promote on the same channel.
+		s.probeReady()
+	} else {
+		s.sendCurrentPrefs()
+	}
 }
 
 func (s *Session) getMode() string {
@@ -217,6 +229,7 @@ func (s *Session) SetTransportMode(mode string) {
 	}
 	a := s.attempt.Load()
 	if a != nil {
+		a.switchRoute.Store(true)
 		s.reconnectAttempt(a, Localized("正在切换到 ", "Switching to ")+label+"...")
 	}
 }
@@ -235,6 +248,7 @@ func (s *Session) startWSRelay(a *attempt) {
 	s.transportMode = "ws-relay"
 	s.wsRelaySince = time.Now()
 	s.modeMu.Unlock()
+	log.Printf("[transport] session=%s starting WS relay, preference=%s", a.id, s.preferredTransport())
 
 	s.clearP2PTimer()
 	s.pcMu.Lock()
@@ -265,7 +279,12 @@ func (s *Session) startWSRelay(a *attempt) {
 		case "turn":
 			s.cb.OnStatus(Localized("TURN 中继未连通，已切换 WS 中转...", "TURN failed. Switched to WS relay…"))
 		default:
-			s.cb.OnStatus(Localized("P2P 受限，已切换 WS 中转...", "P2P unavailable. Switched to WS relay…"))
+			// Relay-first automatic mode hasn't tested direct paths yet.
+			if s.handover != nil && !a.decided.Load() {
+				s.cb.OnStatus(Localized("正在通过 WS 中转连接...", "Connecting via WS relay…"))
+			} else {
+				s.cb.OnStatus(Localized("P2P 受限，已切换 WS 中转...", "P2P unavailable. Switched to WS relay…"))
+			}
 		}
 	}
 

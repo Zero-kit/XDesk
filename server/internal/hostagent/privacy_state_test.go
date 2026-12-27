@@ -62,3 +62,49 @@ func TestPrivacyAcknowledgementAndObservers(t *testing.T) {
 		t.Fatal("snapshot leaked to a tool")
 	}
 }
+
+func TestDirectCandidateInheritsLiveDesktopPrivacy(t *testing.T) {
+	a := NewAgent(Config{PrivacyScreen: true})
+	attach := func(env signalingEnvelope) (*peerSlot, *peerSession) {
+		t.Helper()
+		slot := a.reservePeer(context.Background(), env)
+		t.Cleanup(slot.cancel)
+		ps := &peerSession{rootCtx: slot.ctx, relayCtrlCh: make(chan []byte, 4)}
+		if !a.attachPeer(slot, ps) {
+			t.Fatal("attach failed")
+		}
+		return slot, ps
+	}
+	original, relay := attach(signalingEnvelope{Type: "relay.request", From: "first", SessionID: "relay"})
+	slot, candidate := attach(signalingEnvelope{
+		Type: "quic.offer", From: "second", SessionID: "direct", Candidate: true,
+		CandidatePeer: original.id, CandidateFor: original.session,
+	})
+	if candidate.handoverFrom != relay {
+		t.Fatal("missing relay association")
+	}
+	candidate.probing.Store(true)
+	// Simulate a manual restore after connecting with privacy enabled by default.
+	// A probe must not apply the default again or change any physical outputs.
+	a.muteFor(slot)
+	read := func(enabled bool) {
+		t.Helper()
+		select {
+		case frame := <-candidate.relayCtrlCh:
+			var s privacyState
+			if len(frame) < 2 || json.Unmarshal(frame[1:], &s) != nil || s.Type != "privacy.state" || s.Enabled != enabled {
+				t.Fatalf("unexpected privacy snapshot %q", frame)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing privacy snapshot")
+		}
+	}
+	read(false)
+	if a.privacyActive.Load() || len(relay.relayCtrlCh) != 0 {
+		t.Fatal("probe changed the live desktop's output state")
+	}
+	// A later output change must be visible when the candidate takes over.
+	a.mute.active = true
+	a.handleControlPacket(candidate, []byte(`{"type":"stream.promote"}`))
+	read(true)
+}

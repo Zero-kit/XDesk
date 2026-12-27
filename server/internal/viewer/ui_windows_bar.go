@@ -95,6 +95,7 @@ const (
 	barHitWinMax
 	barHitWinClose
 	barHitResumeControl
+	barHitVideoPrefs
 )
 
 type dwmMargins struct {
@@ -574,7 +575,11 @@ func paintWinToolbar(hwnd uintptr) {
 		items[len(items)-1].tip = Localized("快捷键、显示、键鼠与电源操作", "Shortcuts, display, input and power")
 	}
 
-	if !fixedShare {
+	if !fixedShare && rx < sc(480) {
+		// A high-DPI work area can be narrower than the normal minimum.
+		addRightBtn(barHitVideoPrefs, Localized("画质 ▾", "Video ▾"), sc(64), cPillBg, cPillHover, cPillBorder, cTextMain, false)
+		items[len(items)-1].tip = Localized("画质与帧率", "Quality and frame rate")
+	} else if !fixedShare {
 		// FPS segmented control (hide options above the active display's refresh rate)
 		allFpsDefs := []struct {
 			id  int
@@ -590,7 +595,7 @@ func paintWinToolbar(hwnd uintptr) {
 		fpsDefs := allFpsDefs[:0]
 		var fpsTrackW int32 = sc(6)
 		for _, fd := range allFpsDefs {
-			if fd.val <= 60 || maxFPS <= 0 || fd.val <= maxFPS+5 {
+			if winFPSAvailable(fd.val, maxFPS) {
 				fpsDefs = append(fpsDefs, fd)
 				fpsTrackW += fd.w
 			}
@@ -688,7 +693,8 @@ func paintWinToolbar(hwnd uintptr) {
 	if canExtend || busy != "" {
 		extra += sc(28)
 	}
-	if lx+devW < rightBound && (!showDisplays || lx+devW+sc(int32(32*len(tabs)+10))+extra < rightBound) {
+	devW, displaySpace := winLeftGroupWidths(rightBound-lx, devW, showDisplays, dpi)
+	if devW > 0 {
 		devRect := winRect{Left: lx, Top: 0, Right: lx + devW, Bottom: h}
 		drawWinText(memDC, shortName, devRect, cTextMain, dtSingleLine|dtVCenter|dtLeft|dtEndEllipsis|dtNoPrefix)
 		lx += devW + sc(10)
@@ -697,7 +703,7 @@ func paintWinToolbar(hwnd uintptr) {
 	if showDisplays {
 		count := int32(len(tabs))
 		menuW := sc(24)
-		tw := min(sc(124), (rightBound-lx-extra)/count)
+		tw := min(sc(124), (displaySpace-extra)/count)
 		if tw >= sc(30) {
 			track := winRect{Left: lx, Top: pillY, Right: lx + tw*count + extra, Bottom: pillY + pillH}
 			drawWinRoundBox(memDC, track, rad, cTrackBg, cPillBorder, true)
@@ -760,13 +766,12 @@ func paintWinToolbar(hwnd uintptr) {
 			procSelectObject.Call(memDC, fontReg)
 			drawWinText(memDC, "▾", rc, cTextMain, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
 			if hiddenDisplays > 0 {
-				dot := winRect{Left: rc.Right - sc(7), Top: rc.Top + sc(2), Right: rc.Right - sc(3), Bottom: rc.Top + sc(6)}
-				drawWinRoundBox(memDC, dot, sc(4), cActiveFg, 0, false)
+				fillWinChromeDot(memDC, rc.Right-sc(8), rc.Top+sc(2), sc(5), cTextMain)
 			}
 			items = append(items, barItem{id: barHitDisplay, rect: rc, tip: displayHint})
 			lx = track.Right + sc(8)
-		} else if rightBound-lx >= sc(32) {
-			rc := winRect{Left: lx, Top: pillY, Right: min(lx+sc(60), rightBound), Bottom: pillY + pillH}
+		} else if displaySpace >= sc(32) {
+			rc := winRect{Left: lx, Top: pillY, Right: lx + min(sc(60), displaySpace), Bottom: pillY + pillH}
 			label := "▾"
 			for _, t := range tabs {
 				if t.Active {
@@ -835,7 +840,11 @@ func paintWinToolbar(hwnd uintptr) {
 		chevRC := winRect{Left: rc.Right - sc(18), Top: rc.Top, Right: rc.Right - sc(4), Bottom: rc.Bottom}
 		drawWinText(memDC, "▾", chevRC, cTextMuted, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
 
-		items = append(items, barItem{id: barHitTransport, rect: rc})
+		item := barItem{id: barHitTransport, rect: rc}
+		if textW > txtRC.Right-txtRC.Left {
+			item.tip = hudStr
+		}
+		items = append(items, item)
 	}
 
 	winUI.mu.Lock()
@@ -871,6 +880,7 @@ func handleWinBarClick(hwnd, surface uintptr, x, y int32) {
 		hidden[id] = isHidden
 	}
 	tr := winUI.transport
+	quality, fps, maxFPS := winUI.quality, winUI.fps, winUI.maxFPS
 	locked := winUI.cursorLocked
 	remoteCur := winUI.remoteCursor
 	hiddenCur := winUI.hiddenCursor
@@ -969,6 +979,25 @@ func handleWinBarClick(hwnd, surface uintptr, x, y int32) {
 			{Label: Localized("TURN 中继 (UDP)", "TURN relay (UDP)"), Cmd: cmdTransTurn, Checked: tr == "turn"},
 			{Label: Localized("WS 中转 (单端口)", "WS relay (single port)"), Cmd: cmdTransWS, Checked: tr == "ws-relay"},
 		})
+	case barHitVideoPrefs:
+		if s == nil || s.fixedScreenShare() {
+			return
+		}
+		menu := []winMenuItem{
+			{Label: Localized("省流", "Eco"), Cmd: cmdQualEco, Checked: quality == "eco"},
+			{Label: Localized("均衡", "Balanced"), Cmd: cmdQualBalanced, Checked: quality == "balanced"},
+			{Label: Localized("原画", "Original"), Cmd: cmdQualOriginal, Checked: quality == "original"},
+			{Separator: true},
+		}
+		for _, rate := range []struct {
+			value int
+			cmd   uintptr
+		}{{30, cmdFPS30}, {60, cmdFPS60}, {120, cmdFPS120}, {144, cmdFPS144}} {
+			if winFPSAvailable(rate.value, maxFPS) {
+				menu = append(menu, winMenuItem{Label: fmt.Sprintf("%d FPS", rate.value), Cmd: rate.cmd, Checked: fps == rate.value})
+			}
+		}
+		showShadcnWinMenu(hwnd, hit.rect, menu)
 	case barHitQualEco:
 		handleWinCommand(hwnd, cmdQualEco)
 	case barHitQualBal:
@@ -984,40 +1013,16 @@ func handleWinBarClick(hwnd, surface uintptr, x, y int32) {
 	case barHitFPS144:
 		handleWinCommand(hwnd, cmdFPS144)
 	case barHitShortcut:
-		remoteOS := ""
-		if s != nil {
-			remoteOS = s.RemoteOS()
-		}
 		var shortcutItems = []winMenuItem{{Label: Localized("设备工具", "Device tools"), Header: true}, {Label: Localized("文件管理", "File manager"), Cmd: cmdToolFiles}, {Label: Localized("远程终端", "Remote terminal"), Cmd: cmdToolTerminal}, {Label: Localized("多屏与启动器", "Displays & launcher"), Cmd: cmdToolWorkspace}}
 		if len(tabs) > 1 {
 			shortcutItems = append(shortcutItems, winMenuItem{Label: Localized("下一显示器", "Next display"), Hint: "Ctrl+Alt+D", Cmd: cmdNextDisplay})
 		}
-		if remoteOS == "darwin" || remoteOS == "macos" || remoteOS == "windows" || remoteOS == "linux" {
+		shortcuts := s.NativeShortcuts()
+		if len(shortcuts) > 0 {
 			shortcutItems = append(shortcutItems, winMenuItem{Label: Localized("常用快捷键", "Common shortcuts"), Header: true})
-		}
-		switch remoteOS {
-		case "darwin", "macos":
-			shortcutItems = append(shortcutItems,
-				winMenuItem{Label: Localized("聚焦搜索", "Spotlight"), Hint: "⌘+Space", Cmd: cmdMacSpotlight},
-				winMenuItem{Label: Localized("切换应用", "Switch apps"), Hint: "⌘+Tab", Cmd: cmdMacCmdTab},
-				winMenuItem{Label: Localized("强制退出", "Force quit"), Hint: "⌘+⌥+Esc", Cmd: cmdMacForceQuit},
-				winMenuItem{Label: Localized("锁定屏幕", "Lock screen"), Hint: "⌃+⌘+Q", Cmd: cmdMacLock},
-			)
-		case "linux":
-			shortcutItems = append(shortcutItems,
-				winMenuItem{Label: Localized("显示桌面", "Show desktop"), Hint: "Super+D", Cmd: cmdWinD},
-				winMenuItem{Label: Localized("切换窗口", "Switch windows"), Hint: "Alt+Tab", Cmd: cmdAltTab},
-				winMenuItem{Label: Localized("打开终端", "Open terminal"), Hint: "Ctrl+Alt+T", Cmd: cmdLinuxTerm},
-			)
-		case "windows":
-			if s != nil && s.routed().canSendCAD.Load() {
-				shortcutItems = append(shortcutItems, winMenuItem{Label: Localized("发送 Ctrl+Alt+Del", "Send Ctrl+Alt+Del"), Cmd: cmdCAD})
+			for i, item := range shortcuts {
+				shortcutItems = append(shortcutItems, winMenuItem{Label: item.Title, Hint: item.Hint, Cmd: cmdShortcutBase + uintptr(i)})
 			}
-			shortcutItems = append(shortcutItems,
-				winMenuItem{Label: Localized("任务管理器", "Task Manager"), Hint: "Ctrl+Shift+Esc", Cmd: cmdCSE},
-				winMenuItem{Label: Localized("显示桌面", "Show desktop"), Hint: "Win+D", Cmd: cmdWinD},
-				winMenuItem{Label: Localized("切换窗口", "Switch windows"), Hint: "Alt+Tab", Cmd: cmdAltTab},
-			)
 		}
 		viewOnly := s != nil && s.ViewOnly()
 		viewLabel := Localized("仅观看", "View only")
@@ -1043,6 +1048,7 @@ func handleWinBarClick(hwnd, surface uintptr, x, y int32) {
 			{Label: Localized("拦截系统键 (Win / Alt+Tab)", "Capture system keys (Win / Alt+Tab)"), Hint: "Ctrl+Alt+K", Cmd: cmdCaptureSysKeys, Checked: capSysKeys},
 			{Label: Localized("Cmd / Ctrl 键互换", "Swap Cmd / Ctrl"), Cmd: cmdCmdCtrlSwap, Checked: s != nil && s.routed().cmdCtrlSwap.Load()},
 			{Label: Localized("一键截图 (存至桌面)", "Save screenshot to desktop"), Cmd: cmdScreenshot},
+			{Label: Localized("剪贴板同步", "Clipboard sync"), Hint: "›", Cmd: cmdClipboardMode},
 			{Label: Localized("同步本地剪贴板", "Sync local clipboard"), Cmd: cmdSyncClip},
 			{Separator: true},
 			{Label: Localized("远端电源", "Remote power"), Header: true},
@@ -1051,7 +1057,19 @@ func handleWinBarClick(hwnd, surface uintptr, x, y int32) {
 			{Label: Localized("远端重启", "Remote restart"), Cmd: cmdPowerRestart, Danger: true},
 			{Label: Localized("远端关机", "Remote shutdown"), Cmd: cmdPowerShutdown, Danger: true},
 		}...)
-		showShadcnWinMenu(hwnd, hit.rect, availableWinActions(menuItems, winActionAccess{viewOnly: viewOnly, clipboard: s != nil && s.routed().effectiveClipboard() != clipOff, fixedShare: s != nil && s.fixedScreenShare(), keyboardHook: hook, rawMouse: raw}))
+		choice := pickWinMenu(hwnd, hit.rect, availableWinActions(menuItems, winActionAccess{viewOnly: viewOnly, clipboard: s != nil && s.routed().effectiveClipboard() != clipOff, fixedShare: s != nil && s.fixedScreenShare(), keyboardHook: hook, rawMouse: raw}))
+		if choice == cmdClipboardMode && s != nil && !s.ViewOnly() {
+			mode := s.routed().clipboardMode.Load()
+			options := []winMenuItem{{Header: true, Label: Localized("剪贴板同步 · 本次会话", "Clipboard sync · This session")}}
+			for i, label := range s.nativeClipboardLabels() {
+				options = append(options, winMenuItem{Label: label, Checked: int(mode) == i, Cmd: uintptr(i + 1)})
+			}
+			s.changeNativeClipboardMode(int(pickWinMenu(hwnd, hit.rect, options)) - 1)
+		} else if choice >= cmdShortcutBase && choice < cmdShortcutBase+uintptr(len(shortcuts)) {
+			s.SendNativeShortcut(shortcuts[choice-cmdShortcutBase].Combo)
+		} else if choice != 0 {
+			handleWinCommand(hwnd, choice)
+		}
 	case barHitResumeControl:
 		handleWinCommand(hwnd, cmdViewOnly)
 	case barHitClip:

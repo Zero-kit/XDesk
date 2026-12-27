@@ -91,30 +91,12 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		}
 	case cmdFullscreen:
 		toggleWinFullscreen(hwnd)
-	case cmdCAD:
-		s.SendShortcut("Ctrl+Alt+Del")
-	case cmdCSE:
-		s.SendShortcut("Ctrl+Shift+Esc")
-	case cmdWinD:
-		s.SendShortcut("Win+D")
-	case cmdAltTab:
-		s.SendShortcut("Alt+Tab")
-	case cmdMacSpotlight:
-		s.SendShortcut("Cmd+Space")
-	case cmdMacCmdTab:
-		s.SendShortcut("Cmd+Tab")
-	case cmdMacForceQuit:
-		s.SendShortcut("Cmd+Option+Esc")
-	case cmdMacLock:
-		s.SendShortcut("Ctrl+Cmd+Q")
 	case cmdToolFiles:
 		go s.openTool("files")
 	case cmdToolTerminal:
 		go s.openTool("terminal")
 	case cmdToolWorkspace:
 		go s.openTool("workspace")
-	case cmdLinuxTerm:
-		s.SendShortcut("Ctrl+Alt+T")
 	case cmdViewOnly:
 		s.SetViewOnly(!s.ViewOnly())
 		syncWinMouseMode(hwnd)
@@ -146,14 +128,7 @@ func handleWinCommand(hwnd uintptr, id uintptr) {
 		vhwnd := winUI.videoHwnd
 		winUI.mu.Unlock()
 		go func() {
-			name, err := captureWinScreenshot(vhwnd)
-			if err != nil && name != "" {
-				s.notifyTransientStatus(Localized("截图已保存，复制失败: ", "Screenshot saved, clipboard unavailable: ")+name, 3*time.Second)
-			} else if err != nil {
-				s.notifyTransientStatus(Localized("截图失败: ", "Screenshot failed: ")+err.Error(), 3000000000)
-			} else {
-				s.notifyTransientStatus(Localized("已截图并复制: ", "Screenshot copied: ")+name, 3000000000)
-			}
+			s.reportScreenshot(captureWinScreenshot(vhwnd))
 		}()
 	case cmdMetricsHUD:
 		mh := ensureWinMetricsHUD(hwnd)
@@ -486,9 +461,7 @@ func winViewerWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 	case wmGetMinMaxInfo:
 		if lParam != 0 {
 			mmi := (*minMaxInfo)(unsafe.Pointer(lParam))
-			dpi := winDPI(hwnd)
-			mmi.PtMinTrackSize.X = scaleDPI(760, dpi)
-			mmi.PtMinTrackSize.Y = scaleDPI(460, dpi)
+			mmi.PtMinTrackSize.X, mmi.PtMinTrackSize.Y = winViewerMinimum(winMonitorBounds(hwnd, false), winDPI(hwnd))
 			return 0
 		}
 	case wmDpiChanged:

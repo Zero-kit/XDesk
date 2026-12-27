@@ -114,7 +114,13 @@ func ServerTLSConfig(cert tls.Certificate) *tls.Config {
 	}
 }
 
-// DiscoverEndpoints collects active LAN IPv4, public global IPv6, and STUN server-reflexive endpoints.
+func usableIP(ip net.IP) bool {
+	// GlobalUnicast includes private LAN, CGNAT and IPv6 ULA (e.g. VPN)
+	// addresses, but excludes link-local addresses that need a local zone.
+	return ip.IsGlobalUnicast() && !stream.IsProxyFakeIP(ip)
+}
+
+// DiscoverEndpoints collects LAN, VPN, global IPv6 and STUN server-reflexive endpoints.
 func DiscoverEndpoints(udpConn *net.UDPConn, stunAddresses []string) []string {
 	if udpConn == nil {
 		return nil
@@ -150,15 +156,15 @@ func DiscoverEndpoints(udpConn *net.UDPConn, stunAddresses []string) []string {
 			}
 			for _, a := range addrs {
 				ipNet, ok := a.(*net.IPNet)
-				if !ok || ipNet.IP == nil || ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() {
+				if !ok || !usableIP(ipNet.IP) {
+					continue
+				}
+				if !localUDP.IP.IsUnspecified() && !localUDP.IP.Equal(ipNet.IP) {
 					continue
 				}
 				if ip4 := ipNet.IP.To4(); ip4 != nil {
-					if stream.IsProxyFakeIP(ip4) {
-						continue
-					}
 					add(net.JoinHostPort(ip4.String(), portStr))
-				} else if ipNet.IP.IsGlobalUnicast() && !ipNet.IP.IsPrivate() {
+				} else if localUDP.IP.To4() == nil {
 					ipv6Endpoints = append(ipv6Endpoints, net.JoinHostPort(ipNet.IP.String(), portStr))
 				}
 			}
@@ -173,9 +179,32 @@ func DiscoverEndpoints(udpConn *net.UDPConn, stunAddresses []string) []string {
 	}
 
 	if len(endpoints) == 0 {
-		add(fmt.Sprintf("127.0.0.1:%d", port))
+		loopback := "127.0.0.1"
+		if localUDP.IP.Equal(net.IPv6loopback) {
+			loopback = "::1"
+		}
+		add(net.JoinHostPort(loopback, portStr))
 	}
 	return endpoints
+}
+
+func stunTarget(ctx context.Context, address string) *net.UDPAddr {
+	uri, err := stun.ParseURI("stun:" + address)
+	if err != nil || uri.Port <= 0 || uri.Port > 65535 {
+		return nil
+	}
+	// Prefer IPv4 NAT mappings. IPv6-only deployments and proxy DNS
+	// returning a fake A record can still use a real AAAA record.
+	for _, family := range []string{"ip4", "ip6"} {
+		ips, _ := net.DefaultResolver.LookupNetIP(ctx, family, uri.Host)
+		for _, addr := range ips {
+			ip := net.IP(addr.AsSlice())
+			if usableIP(ip) || ip.IsLoopback() {
+				return &net.UDPAddr{IP: ip, Port: uri.Port}
+			}
+		}
+	}
+	return nil
 }
 
 func discoverSTUNEndpoint(udpConn *net.UDPConn, addresses []string, deadline time.Time) string {
@@ -192,16 +221,8 @@ func discoverSTUNEndpoint(udpConn *net.UDPConn, addresses []string, deadline tim
 		probes.Add(1)
 		go func(hostPort string) {
 			defer probes.Done()
-			host, port, err := net.SplitHostPort(hostPort)
-			if err != nil {
-				return
-			}
-			portNumber, err := net.DefaultResolver.LookupPort(ctx, "udp", port)
-			if err != nil {
-				return
-			}
-			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
-			if err != nil || len(ips) == 0 {
+			target := stunTarget(ctx, hostPort)
+			if target == nil {
 				return
 			}
 			msg, err := stun.Build(stun.TransactionID, stun.BindingRequest)
@@ -209,7 +230,6 @@ func discoverSTUNEndpoint(udpConn *net.UDPConn, addresses []string, deadline tim
 				return
 			}
 			pending.Store(msg.TransactionID, struct{}{})
-			target := &net.UDPAddr{IP: ips[0].AsSlice(), Port: portNumber}
 			if _, err := udpConn.WriteToUDP(msg.Raw, target); err != nil {
 				pending.Delete(msg.TransactionID)
 				return
@@ -246,14 +266,14 @@ func discoverSTUNEndpoint(udpConn *net.UDPConn, addresses []string, deadline tim
 			return ""
 		}
 		resp := &stun.Message{Raw: buf[:n]}
-		if resp.Decode() != nil {
+		if resp.Decode() != nil || resp.Type != stun.BindingSuccess {
 			continue
 		}
 		if _, ok := pending.Load(resp.TransactionID); !ok {
 			continue
 		}
 		var mapped stun.XORMappedAddress
-		if mapped.GetFrom(resp) == nil && mapped.IP != nil {
+		if mapped.GetFrom(resp) == nil && mapped.Port > 0 && (usableIP(mapped.IP) || mapped.IP.IsLoopback()) {
 			return net.JoinHostPort(mapped.IP.String(), strconv.Itoa(mapped.Port))
 		}
 	}

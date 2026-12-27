@@ -25,13 +25,13 @@ interface UseStreamStatsAndAbrOptions {
   connState: "connecting" | "connected" | "error";
   abrEnabled: boolean;
   fixedProfile: boolean;
-  showMetricsRef: MutableRefObject<boolean>;
   externalRttRef?: MutableRefObject<number | null>;
   pcRef: MutableRefObject<RTCPeerConnection | null>;
   mediaBytesRef: MutableRefObject<number>;
   watchRef: MutableRefObject<VideoWatch>;
   presented: () => void;
-  setStats: (sample: StreamStats) => void;
+  onSample: (sample: StreamStats) => void;
+  showMetricsRef: MutableRefObject<boolean>;
   userCeilingQualityRef: MutableRefObject<ControllerPreferences["quality"]>;
   abrStateRef: MutableRefObject<AbrState>;
   requestedQualityRef: MutableRefObject<ControllerPreferences["quality"]>;
@@ -59,13 +59,13 @@ export function useStreamStatsAndAbr({
   connState,
   abrEnabled,
   fixedProfile,
-  showMetricsRef,
   externalRttRef,
   pcRef,
   mediaBytesRef,
   watchRef,
   presented,
-  setStats,
+  onSample,
+  showMetricsRef,
   userCeilingQualityRef,
   abrStateRef,
   requestedQualityRef,
@@ -78,10 +78,8 @@ export function useStreamStatsAndAbr({
     packetLoss: null,
   });
   const droppedRef = useRef(0);
-  const hadAudioRef = useRef(false);
-
-  // Poll WebRTC stats every second. Only push React state updates when the metrics overlay
-  // is visible (or when audio activity first appears) so StreamPage avoids 1Hz full-tree re-renders.
+  // Sample independently of the overlay. StreamPage also uses these readings
+  // for audio activity and upload throttling.
   useEffect(() => {
     let lastPC: RTCPeerConnection | null = null;
     let lastBytes: number | undefined;
@@ -95,12 +93,11 @@ export function useStreamStatsAndAbr({
     let lastReportAt = 0;
     const clearReadings = () => {
       latestStatsRef.current = { rttMs: null, packetLoss: null };
-      if (lastPC && (showMetricsRef.current || hadAudioRef.current)) {
-        setStats({ fps: null, videoKbps: null, rttMs: null, codec: "" });
+      if (lastPC && pcRef.current) {
+        onSample({ fps: null, videoKbps: null, rttMs: null, codec: "" });
       }
       lastPC = null;
       droppedRef.current = 0;
-      hadAudioRef.current = false;
     };
     const timer = window.setInterval(async () => {
       const id = ++poll;
@@ -120,26 +117,9 @@ export function useStreamStatsAndAbr({
         lastFrames = undefined;
         lastDropped = undefined;
         lastBytes = undefined;
-        hadAudioRef.current = false;
         lastPC = pc;
       }
-      const codecById = new Map<string, string>();
-      const localCands = new Map<string, { type?: string }>();
-      const remoteCands = new Map<string, { type?: string; address?: string; ip?: string }>();
-      report?.forEach((stat) => {
-        if (stat.type === "codec" && stat.id && typeof stat.mimeType === "string") {
-          const label = formatCodec(stat.mimeType);
-          if (label) codecById.set(stat.id, label);
-        } else if (stat.type === "local-candidate" && stat.id) {
-          localCands.set(stat.id, { type: stat.candidateType });
-        } else if (stat.type === "remote-candidate" && stat.id) {
-          remoteCands.set(stat.id, {
-            type: stat.candidateType,
-            address: stat.address,
-            ip: stat.ip,
-          });
-        }
-      });
+      const showMetrics = showMetricsRef.current;
       // Each poll is a snapshot. Never carry a previous sample into a missing field.
       const patch: StreamStats = { fps: null, videoKbps: null, rttMs: null, packetLoss: null, audioKbps: null, codec: "" };
       report?.forEach((stat) => {
@@ -187,37 +167,36 @@ export function useStreamStatsAndAbr({
           lastFrames = frames;
           lastBytes = bytes;
           lastTs = now;
-          const codecLabel = typeof stat.codecId === "string" ? codecById.get(stat.codecId) || "" : "";
           patch.fps = fps;
           patch.videoKbps = videoKbps;
           patch.packetLoss = packetLoss;
-          if (codecLabel) patch.codec = codecLabel;
-        } else if (stat.type === "candidate-pair" && stat.nominated) {
-          const lc =
-            typeof stat.localCandidateId === "string" ? localCands.get(stat.localCandidateId) : undefined;
-          const rc =
-            typeof stat.remoteCandidateId === "string" ? remoteCands.get(stat.remoteCandidateId) : undefined;
-          let routeType: "lan" | "p2p" | "turn" | "" = "";
-          if (lc?.type === "relay" || rc?.type === "relay") {
-            routeType = "turn";
-          } else if (lc?.type === "host" && rc?.type === "host") {
-            routeType = "lan";
-          } else if (rc?.type || lc?.type) {
-            routeType = "p2p";
+          if (showMetrics && typeof stat.codecId === "string") {
+            patch.codec = formatCodec(report.get(stat.codecId)?.mimeType);
           }
-          const remoteIP = rc?.address || rc?.ip || "";
+        } else if (stat.type === "candidate-pair" && stat.nominated) {
           if (typeof stat.currentRoundTripTime === "number") {
             patch.rttMs = Math.round(stat.currentRoundTripTime * 1000);
           }
+          if (!showMetrics) return;
+          const lc =
+            typeof stat.localCandidateId === "string" ? report.get(stat.localCandidateId) : undefined;
+          const rc =
+            typeof stat.remoteCandidateId === "string" ? report.get(stat.remoteCandidateId) : undefined;
+          let routeType: "lan" | "p2p" | "turn" | "" = "";
+          if (lc?.candidateType === "relay" || rc?.candidateType === "relay") {
+            routeType = "turn";
+          } else if (lc?.candidateType === "host" && rc?.candidateType === "host") {
+            routeType = "lan";
+          } else if (rc?.candidateType || lc?.candidateType) {
+            routeType = "p2p";
+          }
+          const remoteIP = rc?.address || rc?.ip || "";
           if (routeType) patch.routeType = routeType;
           if (remoteIP) patch.remoteIP = remoteIP;
         }
       });
       latestStatsRef.current = { rttMs: patch.rttMs, packetLoss: patch.packetLoss };
-      const hasAudioNow = Boolean(patch.audioKbps && patch.audioKbps > 0);
-      const audioFlipped = hasAudioNow !== hadAudioRef.current;
-      hadAudioRef.current = hasAudioNow;
-      if (showMetricsRef.current || audioFlipped) setStats(patch);
+      onSample(patch);
     }, 1000);
     return () => {
       ++poll;

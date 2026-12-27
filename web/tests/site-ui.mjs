@@ -1,34 +1,50 @@
 // Run against the standalone product page with a local release fixture only.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 try {
-  const page = await browser.newPage({ locale: "en-US" });
+  const page = await browser.newPage({ locale: "en-US", colorScheme: "light", reducedMotion: "reduce" });
   page.setDefaultTimeout(4000);
   const errors = [];
   page.on("pageerror", err => errors.push(err.message));
   const releases = "https://github.com/Zero-kit/XDesk/releases";
-  const catalog = { schema: 1, releases: [{
-    tag_name: "v1.2.3", prerelease: false, published_at: "2026-01-01T00:00:00Z",
-    html_url: releases + "/tag/v1.2.3",
-    assets: [{ name: "XDesk-arm64.dmg", size: 4096, browser_download_url: releases + "/download/v1.2.3/XDesk-arm64.dmg" }],
-  }] };
+  const catalog = (tag, prerelease) => ({ schema: 1, releases: [{
+    tag_name: tag, prerelease, published_at: "2026-01-01T00:00:00Z",
+    html_url: releases + "/tag/" + tag,
+    assets: [{ name: "XDesk-arm64.dmg", size: 4096, browser_download_url: releases + "/download/" + tag + "/XDesk-arm64.dmg" }],
+  }] });
+  const html = readFileSync(new URL("../../site/index.html", import.meta.url), "utf8").replace(
+    "<body>", '<body><script>document.body.dataset.initialTheme = document.documentElement.className;</script>',
+  );
   await page.route("**/*", route => {
     const { origin, pathname } = new URL(route.request().url());
     if (origin !== "http://localhost") return route.abort();
-    if (pathname === "/") return route.fulfill({ path: fileURLToPath(new URL("../../site/index.html", import.meta.url)) });
-    if (pathname.endsWith(".json")) return route.fulfill({ json: catalog });
+    if (pathname === "/") return route.fulfill({ contentType: "text/html", body: html });
+    if (pathname === "/assets/devices.png") return route.fulfill({ path: "../docs/media/devices-v0.6.1.png" });
+    if (pathname.endsWith(".png")) return route.fulfill({ path: "public/favicon.png" });
+    if (pathname === "/manifest-stable.json") return route.fulfill({ json: catalog("v1.2.3", false) });
+    if (pathname === "/manifest-preview.json") {
+      return route.fulfill({ json: catalog("v1.2.4-dev.20261227.0123456789abcdef0123456789abcdef", true) });
+    }
     return route.abort();
   });
   await page.addInitScript(() => {
+    localStorage.setItem("xdesk_site_theme", "dark");
     Object.defineProperty(navigator, "clipboard", { value: {
       writeText: async value => { document.body.dataset.copied = value; },
     } });
   });
   await page.goto("http://localhost/#docs/ops");
+  assert.equal(await page.locator("body").getAttribute("data-initial-theme"), "dark");
+  await page.locator('[data-theme="system"]').click();
+  assert.equal(await page.locator("html").evaluate(el => el.classList.contains("dark")), false);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForSelector("html.dark");
+  await page.locator('[data-theme="light"]').click();
+  assert.equal(await page.locator("html").evaluate(el => el.classList.contains("dark")), false);
   const copy = page.locator("#doc-content .code-copy");
   for (const lang of ["zh", "en"]) {
     await page.locator('[data-lang="' + lang + '"]').click();
@@ -42,6 +58,11 @@ try {
   await copy.click();
   assert.match(await page.locator("#toast").innerText(), /Clipboard unavailable/);
   await page.locator('[data-nav="home"]').click();
+  const wall = page.locator("#pane-wall img");
+  const fallback = page.locator("#wall-fallback");
+  await wall.waitFor();
+  assert.ok(await wall.evaluate(el => el.naturalWidth > 0));
+  assert.ok(await fallback.isHidden());
   for (const tab of ["compose", "run", "bin"]) {
     await page.locator('[data-deploy-tab="' + tab + '"]').click();
     const code = await page.locator("#deploy-code-body").textContent();
@@ -51,10 +72,56 @@ try {
   }
   await page.locator('[data-nav="download"]').click();
   await page.getByText("XDesk-arm64.dmg").waitFor();
+  await page.locator('[data-channel="preview"]').click();
+  assert.match(await page.locator("#dl-ver-label").innerText(), /^v1\.2\.4-dev\./);
+  for (const lang of ["zh", "en"]) {
+    await page.locator('[data-lang="' + lang + '"]').click();
+    for (const tab of ["home", "docs", "download"]) {
+      await page.locator('[data-nav="' + tab + '"]').click();
+      for (const width of [320, 360, 390, 430, 640, 641, 768, 1024]) {
+        await page.setViewportSize({ width, height: 740 });
+        const label = lang + " " + tab + " at " + width;
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, label);
+        if (tab === "home") {
+          const links = page.locator("#changelog-list a");
+          assert.equal(await links.count(), 2);
+          if (width <= 360) {
+            assert.ok(await links.last().evaluate(el =>
+              el.clientHeight > 40 && el.scrollWidth <= el.clientWidth + 1 &&
+              el.getBoundingClientRect().right <= el.parentElement.getBoundingClientRect().right + 1
+            ), label + " preview release label must wrap within its link");
+          }
+          for (const preview of ["wall", "hud", "tools", "arch"]) {
+            await page.locator('[data-preview="' + preview + '"]').click();
+            assert.ok(await page.locator(".preview-pane.active").evaluate(el => el.scrollWidth <= el.clientWidth + 1), label + " " + preview);
+          }
+          if (width === 1024) assert.ok((await links.first().boundingBox()).width < 450);
+        }
+        if (tab === "download") {
+          assert.ok(await page.locator("[data-os-filter]").evaluateAll(buttons =>
+            buttons.length === 6 && buttons.every(el => el.getBoundingClientRect().right <= innerWidth)), label);
+        }
+      }
+    }
+  }
   await page.locator('[data-os-filter="Android"]').click();
   assert.match(await page.locator("#dl-grid").innerText(), /No installer/);
+  await page.route("**/assets/devices.png", route => route.abort());
+  await page.reload();
+  await page.locator('[data-nav="home"]').click();
+  await fallback.waitFor();
+  assert.ok(await wall.isHidden());
+  for (const width of [320, 640, 641, 960, 961, 1280]) {
+    await page.setViewportSize({ width, height: 740 });
+    const columns = await fallback.evaluate(grid => {
+      const cards = [...grid.children];
+      if (cards.some(card => card.scrollWidth > card.clientWidth + 1)) return 0;
+      return new Set(cards.map(card => card.getBoundingClientRect().left)).size;
+    });
+    assert.equal(columns, width <= 640 ? 1 : width <= 960 ? 2 : 3, "Device wall fallback at " + width);
+  }
   assert.deepEqual(errors, []);
-  console.log("Verified site backup copy, permission denial, Docker settings and unavailable downloads.");
+  console.log("Verified site themes, responsive layouts, backup copy, permission denial, Docker settings and downloads.");
 } finally {
   await browser.close();
 }

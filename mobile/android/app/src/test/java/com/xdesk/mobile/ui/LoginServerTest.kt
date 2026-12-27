@@ -1,5 +1,6 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.R
 import com.xdesk.mobile.data.HealthInfo
 import com.xdesk.mobile.data.verifiedHealth
 import org.junit.Assert.assertEquals
@@ -14,6 +15,15 @@ class LoginServerTest {
     private val current = LoginServer("https://desk.example", HealthInfo("ok", "1", 9, true))
     private val draft = " new.example:8080/base/ "
     private val changed = HealthInfo("ok", "2", 18, false)
+
+    @Test fun statusWarningFollowsTheSavedAddressOnly() {
+        assertNull(current.connectionWarning())
+        assertNull(LoginServer("").connectionWarning())
+        assertNull(current.copy(insecureTlsUrl = "https://other.example").connectionWarning())
+        assertNull(current.edit(draft).allowDraftInsecureTls(true).connectionWarning())
+        assertEquals(R.string.server_http_warning, LoginServer("http://desk.example").connectionWarning())
+        assertEquals(R.string.server_insecure_https_warning, current.copy(insecureTlsUrl = current.url).connectionWarning())
+    }
 
     @Test fun requiresExactHealthFieldsIncludingBothBooleans() {
         assertEquals(changed, verifiedHealth("ok", "2", false, false, 18))

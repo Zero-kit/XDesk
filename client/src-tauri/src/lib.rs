@@ -11,6 +11,7 @@ mod device_identity;
 pub mod host_manager;
 mod host_sessions;
 mod virtual_display;
+mod local_http;
 pub mod local_ipc;
 pub mod macos_permissions;
 pub mod server_tls;

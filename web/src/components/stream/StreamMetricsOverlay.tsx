@@ -1,6 +1,8 @@
 import { tr } from "../../i18n/index.ts";
 import { useRef, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
+import type { StreamStats } from "../../hooks/useStreamStatsAndAbr";
+import type { StreamRates } from "../../lib/streamControl";
 import { getServerBaseUrl } from "../../lib/platform";
 import { ControllerPreferences, SmartMouseMode } from "../../lib/prefs";
 
@@ -45,29 +47,20 @@ function useMetricsPanel() {
   };
   return { compact, panel, corner, handle };
 }
-interface StreamTelemetryStats {
-  rttMs: number | null;
-  fps: number | null;
-  videoKbps: number | null;
-  audioKbps?: number | null;
-  packetLoss?: number | null;
-  codec: string;
-  routeType?: "lan" | "p2p" | "turn" | "ws" | "";
-  remoteIP?: string;
-}
 
 interface StreamMetricsOverlayProps {
   expanded: boolean;
   onToggleExpanded: () => void;
   transportMode: "p2p" | "ws-relay";
-  stats: StreamTelemetryStats;
+  stats: StreamStats;
   fpsHistory: number[];
   fpsCap?: number;
   fixedProfile?: boolean;
+  viewOnly: boolean;
   mediaBytes: number;
   targetKbps?: number;
   encoderKbps?: number;
-  rates: { capture?: number; send?: number; videoSendKbps?: number; audioFailed?: boolean };
+  rates: StreamRates;
   audioOn: boolean;
   hostPipeline: string;
   abrEnabled: boolean;
@@ -94,6 +87,7 @@ export function StreamMetricsOverlay({
   fpsHistory,
   fpsCap = 60,
   fixedProfile = false,
+  viewOnly,
   mediaBytes,
   targetKbps,
   encoderKbps,
@@ -181,9 +175,10 @@ export function StreamMetricsOverlay({
   return (
     <footer
       ref={panel}
-      className={`dark absolute z-[19] cursor-default text-hud-text
-        ${corner.startsWith("top") ? "top-10" : "bottom-3.5"}
-        ${corner.endsWith("right") ? "right-3.5" : "left-3.5"}`}
+      data-corner={corner}
+      className={`dark relative z-[19] flex flex-col pointer-events-auto cursor-default text-hud-text
+        ${corner.startsWith("top") ? "mb-auto" : ""}
+        ${corner.endsWith("right") ? "self-end" : "self-start"}`}
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onMouseUp={(e) => e.stopPropagation()}
@@ -210,7 +205,7 @@ export function StreamMetricsOverlay({
           <span className="truncate text-hud-muted">{modeLabel.split(" ")[0]}</span>
         </button>
       ) : (
-        <div className="w-[326px] max-w-[calc(100vw-28px)] max-h-[calc(100dvh-56px)] bg-hud-surface/95 backdrop-blur-md shadow-lg border border-hud-border rounded-md overflow-y-auto animate-panel-enter">
+        <div className="w-[326px] max-w-[calc(100vw-28px)] max-h-full overscroll-contain bg-hud-surface/95 backdrop-blur-md shadow-lg border border-hud-border rounded-md overflow-y-auto animate-panel-enter">
           <button
             type="button"
             {...handle}
@@ -288,7 +283,7 @@ export function StreamMetricsOverlay({
               <span className="font-mono tabular-nums">{tr("limitLabel")} {fpsCap || "—"}</span>
             </div>
             <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-[30px] block overflow-visible">
-              {areaPath && <path d={areaPath} className="fill-emerald-500/15 dark:fill-emerald-400/15" />}
+              {areaPath && <path d={areaPath} className="fill-online/15" />}
               {linePath && (
                 <path
                   d={linePath}
@@ -296,7 +291,7 @@ export function StreamMetricsOverlay({
                   strokeWidth="1.6"
                   strokeLinejoin="round"
                   strokeLinecap="round"
-                  className="stroke-emerald-600 dark:stroke-emerald-400"
+                  className="stroke-emerald-text dark:stroke-online"
                 />
               )}
             </svg>
@@ -341,6 +336,8 @@ export function StreamMetricsOverlay({
                     ? tr("reduced", appliedQuality === "eco" ? tr("dataSaver") : tr("balanced"))
                     : tr("on")}
               </span>
+              </>}
+              {!fixedProfile && !viewOnly && <>
               <span className="text-light-muted-text dark:text-dark-muted-text">{tr("smartMouse")}</span>
               <span>
                 {smartMouse === "absolute"

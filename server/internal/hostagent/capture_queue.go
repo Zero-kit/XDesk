@@ -7,8 +7,13 @@ import "time"
 // sender only receives frames, so a socket stall never holds a queue lock.
 type encoderOutputQueue[T any] struct {
 	frames  chan T
+	meter   *captureCounters
 	waitKey bool
 	retryAt time.Time
+}
+
+func newEncoderOutputQueue[T any](meter *captureCounters) encoderOutputQueue[T] {
+	return encoderOutputQueue[T]{frames: make(chan T, 4), meter: meter}
 }
 
 func discardGPUBacklog[T any](ch chan T) {
@@ -34,6 +39,7 @@ func (q *encoderOutputQueue[T]) push(data T, key bool) {
 		// A missing reference makes all following deltas unusable. The
 		// sender may still deliver the intact prefix before a new IDR.
 		q.waitKey = true
+		q.meter.recordOverflow()
 	}
 }
 

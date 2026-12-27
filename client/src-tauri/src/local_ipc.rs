@@ -79,63 +79,31 @@ fn write_response(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = stream.flush();
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String, Vec<u8>)> {
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
-    let mut buf = Vec::with_capacity(2048);
-    let mut tmp = [0u8; 1024];
-    let header_end;
-    loop {
-        let n = stream.read(&mut tmp).ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-        if buf.len() > 32 * 1024 {
-            return None;
-        }
-    }
-
-    let header_str = String::from_utf8_lossy(&buf[..header_end]);
-    let mut lines = header_str.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let path = parts.next()?.to_string();
-
-    let mut content_len: usize = 0;
-    let mut token_hdr = String::new();
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let kl = k.trim().to_ascii_lowercase();
-            let val = v.trim();
-            if kl == "content-length" {
-                content_len = val.parse().unwrap_or(0);
-            } else if kl == "x-xdesk-ipc-token" {
-                token_hdr = val.to_string();
-            }
-        }
-    }
-    if content_len > 64 * 1024 {
+fn read_http_request(reader: &mut impl Read) -> Option<(String, String, String, Vec<u8>)> {
+    let request = crate::local_http::LocalRequest::read(reader, 32 * 1024)?;
+    if request.content_len > 64 * 1024 || request.prefix.len() > request.content_len {
         return None;
     }
-
-    let mut body = buf[header_end..].to_vec();
-    while body.len() < content_len {
-        let n = stream.read(&mut tmp).ok()?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    body.truncate(content_len);
-    Some((method, path, token_hdr, body))
+    let mut body = request.prefix;
+    let received = body.len();
+    body.resize(request.content_len, 0);
+    reader.read_exact(&mut body[received..]).ok()?;
+    let token = request
+        .head
+        .headers()
+        .get("x-xdesk-ipc-token")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    Some((
+        request.head.method().to_string(),
+        request.head.uri().to_string(),
+        token.to_string(),
+        body,
+    ))
 }
 
 fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &str) {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
     let Some((method, path, token_hdr, body)) = read_http_request(&mut stream) else {
         return;
     };
@@ -254,14 +222,32 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
 
 #[cfg(test)]
 mod tests {
-    use super::generate_token;
+    use super::{generate_token, read_http_request};
+
+    #[test]
+    fn ipc_accepts_only_complete_bounded_payloads() {
+        let header = "POST /open-tool HTTP/1.1\r\nX-XDesk-IPC-Token: fixture\r\n";
+        let valid = format!("{header}Content-Length: 2\r\n\r\n{{}}");
+        let (method, path, token, body) = read_http_request(&mut valid.as_bytes()).unwrap();
+        assert_eq!(
+            (method.as_str(), path.as_str(), token.as_str()),
+            ("POST", "/open-tool", "fixture")
+        );
+        assert_eq!(body, b"{}");
+        for len in [3, 65537] {
+            let invalid = format!("{header}Content-Length: {len}\r\n\r\n{{}}");
+            assert!(read_http_request(&mut invalid.as_bytes()).is_none());
+        }
+    }
 
     #[test]
     fn generate_token_returns_unique_hex_tokens() {
         let a = generate_token();
         let b = generate_token();
         assert_eq!(a.len(), 64);
-        assert!(a.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(a
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert_ne!(a, b);
     }
 }

@@ -35,6 +35,8 @@ const (
 
 var wsRelayKeyframeReqPkt = []byte("\x03{\"type\":\"keyframe.req\"}")
 
+var wsRelayCongestionPkt = []byte("\x03{\"type\":\"keyframe.req\",\"relay_congested\":true}")
+
 type relayMsg struct {
 	msgType int
 	data    []byte
@@ -87,8 +89,12 @@ func (p *relayPeer) isClosed() bool {
 	}
 }
 
-func (p *relayPeer) requestKeyframe() {
-	p.enqueue(websocket.BinaryMessage, wsRelayKeyframeReqPkt, nil)
+func (p *relayPeer) requestKeyframe(refresh stream.RelayRefresh) {
+	pkt := wsRelayKeyframeReqPkt
+	if refresh == stream.RelayCongested {
+		pkt = wsRelayCongestionPkt
+	}
+	p.enqueue(websocket.BinaryMessage, pkt, nil)
 }
 
 func (p *relayPeer) enqueue(msgType int, data []byte, sender *relayPeer) bool {
@@ -109,8 +115,8 @@ func (p *relayPeer) enqueue(msgType int, data []byte, sender *relayPeer) bool {
 			}
 		}
 		msg := relayMsg{msgType: msgType, data: data, at: time.Now(), sender: sender}
-		if p.video.Push(p.videoCh, &p.queued, msg, key) && sender != nil {
-			sender.requestKeyframe()
+		if refresh := p.video.Push(p.videoCh, &p.queued, msg, key); refresh != stream.RelayOK && sender != nil {
+			sender.requestKeyframe(refresh)
 		}
 		return !p.isClosed()
 	}
@@ -228,8 +234,8 @@ func (p *relayPeer) enqueueOrdered(msgType int, data []byte, sender *relayPeer) 
 func (p *relayPeer) writeMsg(msg relayMsg) bool {
 	if !msg.at.IsZero() {
 		send, refresh := p.video.Take(p.videoCh, &p.queued, msg, time.Now())
-		if refresh && msg.sender != nil {
-			msg.sender.requestKeyframe()
+		if refresh != stream.RelayOK && msg.sender != nil {
+			msg.sender.requestKeyframe(refresh)
 		}
 		if !send {
 			return true

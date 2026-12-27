@@ -7,7 +7,10 @@ import "time"
 // Decode callbacks can arrive on a codec-owned thread. Recovery must never
 // block that thread on signaling or on a simultaneous transport promotion.
 func (s *Session) nativeDecoderFailed(avc444 bool) {
-	active := s.routed()
+	s.nativeDecoderFailedFor(s.routed(), avc444)
+}
+
+func (s *Session) nativeDecoderFailedFor(active *Session, avc444 bool) {
 	if avc444 {
 		if active.chroma444.Load() {
 			go s.rejectNative444(active)

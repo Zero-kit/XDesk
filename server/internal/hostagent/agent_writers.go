@@ -136,7 +136,7 @@ func (f relayFrame) sent(ps *peerSession) {
 type wsSampleWriter struct {
 	keys       *atomic.Uint64
 	standby    *atomic.Bool
-	refresh    func()
+	refresh    func(stream.RelayRefresh)
 	ctx        context.Context
 	ch         chan relayFrame
 	frameType  byte
@@ -200,16 +200,16 @@ func (w *wsSampleWriter) writeTracked(s media.Sample, first *atomic.Bool) error 
 	binary.BigEndian.PutUint32(pkt[2:6], uint32(now.Sub(w.startTime).Milliseconds()))
 	copy(pkt[stream.RelayVideoHeader:], s.Data)
 	frame := relayFrame{data: pkt, first: first, at: now}
-	if w.video.Push(w.ch, &w.queued, frame, key) && w.refresh != nil {
-		w.refresh()
+	if refresh := w.video.Push(w.ch, &w.queued, frame, key); refresh != stream.RelayOK && w.refresh != nil {
+		w.refresh(refresh)
 	}
 	return nil
 }
 
 func (w *wsSampleWriter) takeVideo(frame relayFrame, now time.Time) bool {
 	send, refresh := w.video.Take(w.ch, &w.queued, frame, now)
-	if refresh && w.refresh != nil {
-		w.refresh()
+	if refresh != stream.RelayOK && w.refresh != nil {
+		w.refresh(refresh)
 	}
 	return send
 }

@@ -242,6 +242,35 @@ func TestLargeRTPKeyframeAcrossSequenceWrap(t *testing.T) {
 	}
 }
 
+func TestLargeRTPKeyframeLateRepairWithinBudget(t *testing.T) {
+	a := newRTPFrameAssembler(false, 30*time.Millisecond)
+	start := time.Unix(1000, 0)
+	const count = 1200
+	const missing = 5
+	payload := make([]byte, 1100)
+	for i := 0; i < count; i++ {
+		if i == missing {
+			continue
+		}
+		header := byte(5)
+		if i == 0 {
+			header |= 0x80
+		} else if i == count-1 {
+			header |= 0x40
+		}
+		pkt := makeFUA(uint16(65000+i), 42, i == count-1, 0x7c, header, payload...)
+		frames, pli := a.Push(pkt, start.Add(time.Duration(i)*10*time.Microsecond))
+		if pli || len(frames) != 0 {
+			t.Fatalf("abandoned a repairable keyframe at packet %d", i)
+		}
+	}
+	repair := makeFUA(65000+missing, 42, false, 0x7c, 5, payload...)
+	frames, pli := a.Push(repair, start.Add(20*time.Millisecond))
+	if pli || len(frames) != 1 || len(frames[0]) != 5+len(payload)*count || a.droppedFrames != 0 {
+		t.Fatalf("frames=%d drops=%d pli=%t", len(frames), a.droppedFrames, pli)
+	}
+}
+
 func TestRTPReorderH265SingleAndFU(t *testing.T) {
 	asm := newRTPFrameAssembler(true, 30*time.Millisecond)
 	t0 := time.Unix(1000, 0)

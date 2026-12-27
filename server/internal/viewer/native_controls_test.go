@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -79,6 +80,64 @@ func TestNativeShortcutRequiresHostCapability(t *testing.T) {
 	}
 }
 
+func TestNativeShortcutMenuFollowsHostAndAccess(t *testing.T) {
+	mac := []string{"Cmd+Space", "Cmd+Tab", "Cmd+Option+Esc", "Ctrl+Cmd+Q", "Cmd+Shift+4", "Cmd+H"}
+	for _, tc := range []struct {
+		os   string
+		want []string
+	}{
+		{"windows", []string{"Ctrl+Shift+Esc", "Win", "Win+D", "Alt+Tab", "PrintScreen"}},
+		{"darwin", mac}, {"macos", mac},
+		{"linux", []string{"Super", "Super+D", "Alt+Tab", "Ctrl+Alt+T", "PrintScreen"}},
+		{"android", nil}, {"", nil},
+	} {
+		s := NewSession(Config{DeviceOS: tc.os}, Callbacks{})
+		var got []string
+		for _, item := range s.NativeShortcuts() {
+			if item.Title == "" || item.Hint == "" {
+				t.Errorf("%s: no action label for %q", tc.os, item.Combo)
+			}
+			got = append(got, item.Combo)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: shortcuts = %q, want %q", tc.os, got, tc.want)
+		}
+		s.SetViewOnly(true)
+		if len(s.NativeShortcuts()) != 0 {
+			t.Errorf("%s: shortcuts exposed in view-only mode", tc.os)
+		}
+	}
+}
+
+func TestNativeClipboardMenuTracksCapabilitiesAndAccess(t *testing.T) {
+	images := nativeClipboardImages
+	defer func() { nativeClipboardImages = images }()
+	s := NewSession(Config{}, Callbacks{})
+	nativeClipboardImages = false
+	if len(s.nativeClipboardLabels()) != 2 {
+		t.Fatal("image sync exposed without local support")
+	}
+	s.changeNativeClipboardMode(int(clipRich))
+	if s.clipboardPreference() != "off" {
+		t.Fatal("invalid menu choice enabled clipboard")
+	}
+	nativeClipboardImages = true
+	if len(s.nativeClipboardLabels()) != 3 {
+		t.Fatal("missing image sync")
+	}
+	s.changeNativeClipboardMode(int(clipRich))
+	s.changeNativeClipboardMode(-1)
+	if s.clipboardPreference() != "text_image" {
+		t.Fatal("cancelling the menu lost the rich clipboard choice")
+	}
+	s.SetViewOnly(true)
+	s.changeNativeClipboardMode(int(clipText))
+	s.SetViewOnly(false)
+	if s.clipboardPreference() != "text_image" {
+		t.Fatal("stale menu action changed the view-only session's preference")
+	}
+}
+
 func TestNativeClipboardPolicyTracksActiveRoute(t *testing.T) {
 	relay := NewSession(Config{ParallelDirect: true, ClipboardMode: "text_only"}, Callbacks{})
 	child := NewSession(Config{ClipboardMode: "text_image"}, Callbacks{})
@@ -92,7 +151,7 @@ func TestNativeClipboardPolicyTracksActiveRoute(t *testing.T) {
 	if relay.clipboardPreference() != "off" || child.clipboardPreference() != "text_only" {
 		t.Fatal("standby relay retained clipboard")
 	}
-	relay.SetClipboardMode("off")
+	relay.changeNativeClipboardMode(int(clipOff))
 	relay.copyNativePreferences(child)
 	relay.handover.active.Store(nil)
 	if relay.clipboardPreference() != "off" {

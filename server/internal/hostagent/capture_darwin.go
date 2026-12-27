@@ -31,7 +31,6 @@ type macEncodedFrame struct {
 type macCaptureTarget struct {
 	ctx        context.Context
 	stopped    chan struct{}
-	meter      *captureCounters
 	codecSet   func(bool)
 	audioTrack SampleWriter
 	audioMu    sync.Mutex
@@ -69,7 +68,7 @@ func xdeskCaptureStopped(h C.uint64_t) {
 //export xdeskFreshFrame
 func xdeskFreshFrame(h C.uint64_t) {
 	if v, ok := macCaptureTargets.Load(uint64(h)); ok {
-		v.(*macCaptureTarget).meter.fresh.Add(1)
+		v.(*macCaptureTarget).output.meter.fresh.Add(1)
 	}
 }
 
@@ -200,16 +199,14 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 			markAudioError(audioTrack, true)
 		}
 	}
-	sendCh := make(chan macEncodedFrame, 4)
 	target := &macCaptureTarget{
 		ctx:        ctx,
 		stopped:    make(chan struct{}, 1),
-		meter:      meter,
 		codecSet:   codecSetter,
 		audioTrack: audioTrack,
 		audioEnc:   audioEnc,
 		duration:   time.Second / time.Duration(fps),
-		output:     encoderOutputQueue[macEncodedFrame]{frames: sendCh},
+		output:     newEncoderOutputQueue[macEncodedFrame](meter),
 	}
 	macCaptureTargets.Store(handle, target)
 	defer macCaptureTargets.Delete(handle)
@@ -232,7 +229,7 @@ func StartScreenCaptureOnDisplay(ctx context.Context, track SampleWriter, audioT
 			select {
 			case <-ctx.Done():
 				return
-			case f := <-sendCh:
+			case f := <-target.output.frames:
 				if ctx.Err() != nil {
 					return
 				}

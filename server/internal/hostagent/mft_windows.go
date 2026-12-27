@@ -392,7 +392,7 @@ func (g *desktopGPU) encode(ctx context.Context, a *comObj, track SampleWriter, 
 	progress := start
 	period := time.Second / time.Duration(fps)
 	isHEVC := subtype == mfVideoFormatHEVC
-	output := encoderOutputQueue[[]byte]{frames: make(chan []byte, 4)}
+	output := newEncoderOutputQueue[[]byte](meter)
 	sendErrCh := make(chan error, 1)
 	sendCtx, sendCancel := context.WithCancel(ctx)
 	sendDone := make(chan struct{})

@@ -189,6 +189,7 @@ func (s *Session) evaluateABR(rttMs int64, droppedDelta int64, _ time.Time) {
 
 func (s *Session) statsLoop() {
 	var prevDropped int64
+	var prevAttempt *attempt
 	last := time.Now()
 	t := time.NewTicker(1 * time.Second)
 	defer t.Stop()
@@ -257,6 +258,9 @@ func (s *Session) statsLoop() {
 				modeID, modeLabel = "ws-relay", Localized("WS 中转", "WS relay")
 				remoteIP = ""
 				s.probeNativeDirect(now)
+			}
+			if current := s.attempt.Load(); current != prevAttempt {
+				prevDropped, prevAttempt = 0, current
 			}
 			curDropped := s.droppedFrames.Load()
 			droppedDelta := curDropped - prevDropped

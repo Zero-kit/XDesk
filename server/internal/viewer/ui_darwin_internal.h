@@ -8,14 +8,47 @@
 #import <VideoToolbox/VideoToolbox.h>
 #include <stdint.h>
 
-@class AVSampleBufferDisplayLayer;
+// Anchor the two toolbar groups to each other even when the window controls
+// disappear or a different set of FPS buttons changes the right group's width.
+static inline NSRect xdeskLeftGroupFrame(CGFloat rightX, CGFloat height, BOOL fullscreen) {
+    CGFloat left = fullscreen ? 16 : 78;
+    return NSMakeRect(left, 0, MAX(0, rightX - 8 - left), height);
+}
+
+static inline CGFloat xdeskDeviceNameWidth(CGFloat room, CGFloat preferred, BOOL displays) {
+    CGFloat reserved = 8 + 96 + (displays ? 24 + 8 : 0);
+    return MIN(preferred, MAX(44, room - reserved));
+}
+
+// The exit margin keeps the bar visible without stealing movement from the video.
+static inline BOOL xdeskToolbarMotion(CGFloat fromTop, CGFloat height, BOOL *hidden) {
+    if (fromTop < 0) return NO;
+    if (fromTop <= 4) *hidden = NO;
+    if (fromTop > height + 8) *hidden = YES;
+    return !*hidden && fromTop < height;
+}
+
+static inline CGFloat xdeskMetricsPanelY(CGFloat videoHeight, CGFloat panelHeight, CGFloat barHeight,
+                                         BOOL fullscreen, BOOL hidden) {
+    return MAX(0, videoHeight - panelHeight - 14 - (fullscreen && !hidden ? barHeight : 0));
+}
+
+static inline void xdeskMetricsBadges(CGFloat right, CGFloat titleRight, CGFloat codecWidth,
+                                       CGFloat modeWidth, NSRect *codec, NSRect *mode) {
+    CGFloat available = MAX(0, right - titleRight - 8 - 6);
+    CGFloat cw = MIN(MAX(0, available - 44), MAX(36, ceil(codecWidth) + 12));
+    CGFloat mw = MIN(MIN(110, available - cw), MAX(44, ceil(modeWidth) + 14));
+    *codec = NSMakeRect(right - cw, 7, cw, 18);
+    *mode = NSMakeRect(right - cw - 6 - mw, 7, mw, 18);
+}
+
+@class AVSampleBufferDisplayLayer, XDeskDecodeRoute;
 
 @interface XDeskVideoView : NSView
 @property (nonatomic, strong) CALayer *videoLayer;
 @property (nonatomic, assign) int videoRotation;
 @property (nonatomic, assign) VTDecompressionSessionRef vtSession;
 @property (nonatomic, assign) CVPixelBufferRef latestPixelBuffer;
-@property (nonatomic, assign) CFTimeInterval lastKeyframeReqTime;
 @property (nonatomic, assign) BOOL awaitingIDR;
 @property (nonatomic, assign) int consecutiveDecodeErrors;
 @property (nonatomic, assign) int videoWidth;
@@ -29,6 +62,8 @@
 @property (nonatomic, strong) AVSampleBufferDisplayLayer *hdrLayer;
 @property (nonatomic, strong) id hdrImageFormat;
 @property (nonatomic, strong) dispatch_queue_t decodeQueue;
+@property (atomic, strong) XDeskDecodeRoute *frameRoute; // newest submitted route
+@property (nonatomic, strong) XDeskDecodeRoute *decoderRoute; // decode queue only
 @property (nonatomic, assign) NSEventModifierFlags lastFlags;
 @property (nonatomic, strong) NSTrackingArea *trackingArea;
 @property (nonatomic, strong) NSCursor *remoteCursor;
@@ -53,7 +88,7 @@
 @end
 
 @interface XDeskVideoView (Decode)
-- (void)enqueueFrame:(NSData *)data format:(int)format config:(NSData *)config width:(int)width height:(int)height;
+- (void)enqueueFrame:(NSData *)data owner:(uint64_t)owner format:(int)format config:(NSData *)config width:(int)width height:(int)height;
 - (void)rebuildVTSession;
 @end
 
@@ -95,8 +130,6 @@ void xdeskShowShadcnConfirm(NSWindow *parentWindow, NSString *title, NSString *m
 - (void)updateWithJSON:(NSString *)jsonStr videoWidth:(int)vw videoHeight:(int)vh hdr10:(BOOL)hdr10;
 @end
 
-extern BOOL xdeskClipboardEnabled;
-extern BOOL xdeskClipboardImages;
 extern NSInteger xdeskLastSyncedChangeCount;
 BOOL xdeskSendPasteboardTextForce(BOOL force);
 BOOL xdeskSendPasteboardText(void);

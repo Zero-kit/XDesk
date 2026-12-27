@@ -1,4 +1,6 @@
+// Run after npm run build with the same Playwright setup as stream-ui.mjs.
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
 
@@ -19,8 +21,13 @@ const fixture = await build({
           export class WSRelayPlayer {
             constructor(options) {
               window.receiveControl = packet => options.onControlMessage(JSON.stringify(packet));
+              window.receiveStats = sample => options.onStats(sample);
               window.chromaDecodeFailed = () => options.onChromaFailure();
-              queueMicrotask(() => { options.onOpen(); options.onFrame(); });
+              queueMicrotask(() => {
+                options.onOpen();
+                if (window.holdRelayFrame) window.presentRelay = options.onFrame;
+                else options.onFrame();
+              });
             }
             sendCtrl(raw) { window.controlPackets.push(JSON.parse(raw)); return true; }
             sendInputBinary(bytes) { window.controlPackets.push({type:"input-rt", code:bytes[0]}); return true; }
@@ -34,8 +41,8 @@ const fixture = await build({
   }],
   stdin: {
     resolveDir: process.cwd(), loader: "jsx", contents: `
-      import { createRoot } from "react-dom/client";
-      import { useRef, useState } from "react";
+      import { createRoot } from "react-dom/profiling";
+      import { Profiler, useRef, useState } from "react";
       import { useStreamConnection } from "./src/hooks/useStreamConnection";
       import { StreamPage } from "./src/pages/StreamPage";
       import { DEFAULT_PREFS } from "./src/lib/prefs";
@@ -56,6 +63,8 @@ const fixture = await build({
         send(raw) {
           const msg = JSON.parse(raw);
           window.events.push(msg.type);
+          if (msg.type === "rtc.hangup") window.lastHangup = msg;
+          if (msg.type === "rtc.offer") window.directSession = msg.session_id;
           if (msg.type === "rtc.offer") {
             offers.push(msg.payload.codec);
             window.lastOffer = msg.payload;
@@ -64,11 +73,14 @@ const fixture = await build({
       };
       setLanguage("en-US");
       window.events = [];
+      window.streamRenders = 0;
       window.offers = [];
       window.controlPackets = [];
       window.canUpgrade = location.search !== "?busy";
       window.VideoDecoder ??= class {};
       HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+        if (location.search === "?direct" && window.deliveredFrame) return 0;
+        window.deliveredFrame = true;
         return setTimeout(() => callback(performance.now()), 16);
       };
       HTMLVideoElement.prototype.play = () => Promise.resolve();
@@ -90,6 +102,13 @@ const fixture = await build({
         createDataChannel(label) {
           const channel = { readyState: "open", send() {} };
           if (label === "ctrl-reliable") this.ctrl = channel;
+          if (location.search === "?direct") {
+            channel.readyState = "connecting";
+            setTimeout(() => {
+              channel.readyState = "open";
+              channel.onopen?.();
+            }, label === "ctrl-reliable" ? 100 : 160);
+          }
           return channel;
         }
         async createOffer() {
@@ -171,19 +190,154 @@ const fixture = await build({
       }
       const fixed = location.search.startsWith("?mobile");
       const rtc444 = location.search === "?rtc-444";
-      createRoot(document.querySelector("#root")).render(location.search === "?unknown" ? <LateMobile /> : ["?view", "?mobile", "?mobile-auto", "?rtc-444", "?chroma", "?overlay"].includes(location.search) ? (
-        <StreamPage mode="web" device={{id:"fixture", name:"Device", os: fixed ? "Android 14" : location.search === "?overlay" ? "linux" : "windows"}} initialViewOnly={location.search !== "?overlay"}
-          prefs={{...DEFAULT_PREFS, fpsCap:30, videoLimitKbps:1500,
-            transportMode:rtc444 ? "turn" : location.search === "?mobile-auto" ? "auto" : "ws-relay",
-            chroma:rtc444 || fixed ? "444" : "420", codec:"h264"}} iceServers={[]} onDisconnect={() => {}}
-          onDevicePrefsChange={change => { window.savedChroma = change.chroma; }} />
+      const blackout = location.search === "?blackout";
+      createRoot(document.querySelector("#root")).render(location.search === "?unknown" ? <LateMobile /> : blackout || ["?view", "?mobile", "?mobile-auto", "?rtc-444", "?chroma", "?overlay"].includes(location.search) ? (
+        <Profiler id="stream" onRender={() => window.streamRenders++}>
+          <StreamPage mode="web" device={{id:"fixture", name:"Device", os: fixed ? "Android 14" : blackout ? "darwin" : location.search === "?overlay" ? "linux" : "windows"}} initialViewOnly={!blackout && location.search !== "?overlay"}
+            prefs={{...DEFAULT_PREFS, fpsCap:30, videoLimitKbps:1500,
+              transportMode:rtc444 ? "turn" : blackout || location.search === "?mobile-auto" ? "auto" : "ws-relay",
+              chroma:rtc444 || fixed ? "444" : "420", codec:"h264"}} iceServers={[]} onDisconnect={() => {}}
+            onDevicePrefsChange={change => { window.savedChroma = change.chroma; }} />
+        </Profiler>
       ) : <Demo />);
     `,
   },
 });
 
+async function checkTouchLayout(browser) {
+  const assets = "../server/internal/webui/dist/assets/";
+  const css = readFileSync(assets + readdirSync(assets).find(name => /^index-.*\.css$/.test(name)), "utf8");
+  const page = await browser.newPage({
+    viewport: { width: 375, height: 740 }, hasTouch: true, isMobile: true, reducedMotion: "reduce",
+  });
+  page.setDefaultTimeout(5000);
+  await page.clock.install();
+  await page.route("**/*", route => route.request().url().includes("ws-ticket")
+    ? route.fulfill({ json: { ticket: "fixture" } })
+    : route.fulfill({ contentType: "text/html", body:
+      `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style><div id="root"></div></html>` }));
+  await page.goto("http://localhost/?overlay");
+  await page.evaluate(() => {
+    localStorage.setItem("xdesk.metrics.mode", "full");
+    localStorage.setItem("xdesk.metrics.corner", "top-right");
+  });
+  await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  const button = name => page.getByRole("button", { name, exact: true });
+  await button("Got it").waitFor();
+  await page.keyboard.press("Control+Shift+I");
+  await page.locator("footer").waitFor();
+  await page.locator("#root > div").evaluate(stage => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(["layout"], "layout.txt"));
+    stage.dispatchEvent(new DragEvent("drop", { bubbles: true, dataTransfer }));
+  });
+  const tray = page.locator("[data-transfer-tray]");
+  await tray.waitFor();
+  const touch = page.locator("[data-touch-controls]");
+  const checkPanels = async (showingToast = false) => {
+    const smallKeys = await touch.locator("button").evaluateAll(keys => keys.filter(key => {
+      const { width, height } = key.getBoundingClientRect();
+      return width < 36 || height < 36;
+    }).map(key => key.ariaLabel || key.textContent));
+    assert.deepEqual(smallKeys, [], "Touch shortcuts must have at least 36×36 px targets.");
+    const panels = await page.evaluate(toast => {
+      const selectors = ["[data-stream-toolbar]", "footer > :first-child", "[data-transfer-tray]", toast ? "[data-stream-toast]" : "[data-stream-hint]", "[data-touch-controls]"];
+      return selectors.map(selector => {
+        const el = document.querySelector(selector);
+        const { left, right, top, bottom, height } = el.getBoundingClientRect();
+        const hit = document.elementFromPoint((left + right) / 2, top + 16);
+        return { selector, left, right, top, bottom, height, hit: el.contains(hit) };
+      });
+    }, showingToast);
+    const { width, height } = page.viewportSize();
+    for (const [i, p] of panels.entries()) {
+      const accessible = p.selector === "[data-stream-toast]" ? p.height >= 16 : p.hit && p.height >= 32;
+      assert.ok(accessible && p.left >= 0 && p.top >= 0 && p.right <= width && p.bottom <= height, JSON.stringify(p));
+      for (const q of panels.slice(i + 1)) {
+        assert.ok(p.right <= q.left || p.left >= q.right || p.bottom <= q.top || p.top >= q.bottom,
+          `Overlapping panels at ${width}×${height}: ${JSON.stringify([p, q])}`);
+      }
+    }
+  };
+  await checkPanels();
+  assert.equal(await button("Keyboard").getAttribute("aria-expanded"), "false");
+  await button("Keyboard").tap();
+  const keyboard = touch.getByRole("textbox", { name: "Keyboard" });
+  await keyboard.waitFor();
+  assert.ok(await keyboard.evaluate(el => el === document.activeElement));
+  assert.equal(await button("Keyboard").getAttribute("aria-expanded"), "true");
+  assert.equal(await button("Paste").getAttribute("aria-pressed"), "false");
+  await button("Paste").tap();
+  const typeDirect = touch.getByRole("button", { name: "Type", exact: true, pressed: true });
+  await typeDirect.tap();
+  await button("Expand tools and quality settings").tap();
+  assert.equal(await button("Virtual keys").getAttribute("aria-expanded"), "true");
+  assert.equal(await button("Performance").getAttribute("aria-pressed"), "true");
+  await checkPanels();
+  await page.setViewportSize({ width: 740, height: 375 });
+  await checkPanels();
+  assert.ok(await page.evaluate(() => document.elementFromPoint(120, 160)?.matches(".stream-stage")),
+    "Blank space between the panels must still accept remote input.");
+  const metrics = page.locator("footer button").first();
+  for (const [corner, x, y] of [["top-left", 20, 20], ["bottom-right", 720, 350], ["bottom-left", 20, 350]]) {
+    const r = await metrics.boundingBox();
+    await page.mouse.move(r.x + 20, r.y + 15);
+    await page.mouse.down();
+    await page.mouse.move(x, y, { steps: 4 });
+    await page.mouse.up();
+    await page.locator(`footer[data-corner="${corner}"]`).waitFor();
+    await checkPanels();
+  }
+  await metrics.tap();
+  await page.locator('footer button[aria-expanded="false"]').waitFor();
+  await checkPanels();
+  await page.setViewportSize({ width: 320, height: 260 });
+  await checkPanels();
+  await metrics.tap();
+  await page.locator('footer button[aria-expanded="true"]').waitFor();
+  await checkPanels();
+  await keyboard.tap();
+  assert.ok(await keyboard.evaluate(el => el === document.activeElement));
+  assert.equal(await button("Trackpad").getAttribute("aria-pressed"), "true");
+  await button("Trackpad").tap();
+  assert.equal(await button("Direct touch").getAttribute("aria-pressed"), "false");
+  await button("Direct touch").tap();
+  await page.locator("[data-stream-toast]").waitFor();
+  await button("Got it").waitFor({ state: "hidden" });
+  await checkPanels(true);
+  await page.clock.fastForward(2600);
+  await button("Got it").waitFor();
+  await button("Keyboard").tap();
+  await keyboard.waitFor({ state: "hidden" });
+  await checkPanels();
+  await button("Keyboard").tap();
+  await keyboard.waitFor();
+  await checkPanels();
+  await button("Got it").tap();
+  await button("Power").tap();
+  await page.getByRole("menuitem", { name: /Restart/ }).tap();
+  await button("Restart now").waitFor();
+  assert.ok(await tray.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return !!document.elementFromPoint(r.left + 12, r.top + 12)?.closest("[data-stream-local-input]");
+  }), "The confirmation dialog or its backdrop must cover the transfer queue.");
+  await button("Cancel").tap();
+  await page.setViewportSize({ width: 375, height: 740 });
+  await button("Hide").tap();
+  const handle = button("Show controls");
+  await handle.waitFor();
+  await page.clock.fastForward(4600);
+  const box = await handle.boundingBox();
+  assert.ok(box.y >= 0 && box.height >= 40, "The idle toolbar handle must remain tappable.");
+  await handle.tap();
+  await page.locator("[data-stream-toolbar]").waitFor();
+  await page.close();
+  console.log("Mobile stream controls, keyboard, hint, metrics, transfer queue and modal stacking passed.");
+}
+
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 try {
+  await checkTouchLayout(browser);
   const page = await browser.newPage();
   page.setDefaultTimeout(9000);
   await page.context().route("**/*", route => route.request().url().includes("ws-ticket")
@@ -210,6 +364,19 @@ try {
   await page.evaluate(() => identifyHost());
   await page.waitForFunction(() => events.includes("rtc.offer"));
   assert.match(await page.evaluate(() => lastOffer.sdp), /H265\/90000/);
+  await page.goto("http://localhost/?blackout");
+  await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  await page.waitForFunction(() => typeof receiveControl === "function");
+  await page.evaluate(() => {
+    receiveControl({type:"privacy.state", enabled:true, complete:true});
+    receiveControl({type:"displays.list", active_id:1, displays:[{id:1, name:"Primary", is_main:true}]});
+  });
+  await page.getByRole("button", {name:"Expand tools and quality settings"}).click();
+  const restore = page.getByRole("button", {name:"Restore screen"});
+  await restore.waitFor();
+  await page.waitForFunction(() => controlPackets.some(p => p.type === "stream.standby" && p.standby));
+  assert.equal(await restore.getAttribute("aria-pressed"), "true");
+  assert.ok(await page.evaluate(() => !controlPackets.some(p => p.type === "privacy.toggle")));
   await page.goto("http://localhost/?overlay");
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   await page.getByRole("button", {name:"Expand tools and quality settings"}).click();
@@ -334,6 +501,12 @@ try {
         assert.ok(await page.evaluate(() => !events.includes("relay-closed")));
       } else {
         await page.waitForFunction(() => events.includes("relay-closed"));
+        assert.ok(await page.evaluate(() => directSession && lastHangup.successor_session_id === directSession));
+        await page.evaluate(() => { window.holdRelayFrame = true; failDirect(); });
+        await page.locator('[data-mode="ws-relay"][data-state="connecting"]').waitFor();
+        await page.waitForFunction(() => window.presentRelay);
+        await page.evaluate(() => presentRelay());
+        await page.locator('[data-mode="ws-relay"][data-state="connected"]').waitFor();
       }
     } else {
       await page.waitForFunction(() => events.includes("rtc.hangup"));
@@ -365,6 +538,37 @@ try {
   assert.ok(await page.evaluate(() => controlPackets.every(packet => ["stream.prefs", "stream.visibility"].includes(packet.type) ||
     (packet.type === "clipboard.prefs" && packet.clipboard_mode === "off"))));
   const button = name => page.getByRole("button", { name, exact: true });
+  const audio = button("Audio");
+  await page.evaluate(() => receiveStats({ fps: 30, rttMs: 220, audioKbps: 40, videoKbps: 1500, codec: "H.264" }));
+  await page.locator('[data-tip="Mute remote audio"]').waitFor();
+  assert.equal(await audio.getAttribute("aria-pressed"), "true");
+  const hiddenRenders = await page.evaluate(async () => {
+    const paint = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    await paint();
+    const before = streamRenders;
+    if (before === 0) throw new Error("StreamPage render counter inactive");
+    for (const fps of [119, 120, 118]) {
+      await receiveControl({type:"stream.metrics", capture_fps:fps, send_fps:fps, video_send_kbps:12000, audio_failed:false});
+      receiveStats({fps, rttMs:12, audioKbps:40, videoKbps:12000, codec:"H.264"});
+      await paint();
+    }
+    return streamRenders - before;
+  });
+  assert.equal(hiddenRenders, 0, "hidden sampling should not re-render StreamPage");
+  await page.evaluate(() => receiveControl({type:"stream.metrics", audio_failed:true}));
+  await page.locator('[data-tip="Remote audio unavailable"]').waitFor();
+  await page.evaluate(() => receiveControl({type:"stream.metrics", audio_failed:false}));
+  await page.locator('[data-tip="Mute remote audio"]').waitFor();
+  await page.evaluate(() => receiveControl({type:"stream.metrics", capture_fps:117, send_fps:116, audio_failed:false}));
+  await page.keyboard.press("Control+Shift+I");
+  await page.locator("footer button").click();
+  await button("Show debug details").click();
+  await page.locator("footer").getByText("117 / 116 FPS", { exact: true }).waitFor();
+  await page.keyboard.press("Control+Shift+I");
+  await page.locator("footer").waitFor({ state: "hidden" });
+  assert.equal(await audio.getAttribute("data-tip"), "Mute remote audio");
+  await page.evaluate(() => receiveStats({ fps: 30, rttMs: 5, audioKbps: 0, videoKbps: 1500, codec: "H.264" }));
+  await page.locator('[data-tip="Enabled, waiting for remote audio"]').waitFor();
   assert.equal(await button("Send key combos").count(), 0);
   await button("Expand viewing settings").click();
   assert.ok(await button("Screenshot").isEnabled());
@@ -407,15 +611,32 @@ try {
   await page.waitForTimeout(40);
   assert.equal(await page.evaluate(() => controlPackets.filter(p => p.code === 0x11).length), moves.afterClick,
     "old coordinates must not be sent after a click");
+  await stage.evaluate(el => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([new Uint8Array(1000000)], "in-progress.txt"));
+    dataTransfer.items.add(new File(["queued"], "queued.txt"));
+    el.dispatchEvent(new DragEvent("drop", { bubbles: true, dataTransfer }));
+  });
+  await page.waitForFunction(() => controlPackets.some(p => p.type === "file.probe"));
   await button("View only").click();
   await page.waitForFunction(() => controlPackets.filter(p => p.type === "clipboard.prefs").at(-1)?.clipboard_mode === "off");
   await button("Send key combos").waitFor({ state: "hidden" });
   assert.equal(await stage.evaluate(el => getComputedStyle(el).cursor), "default");
   assert.equal(await page.evaluate(() => controlPackets.filter(p => p.remote_cursor !== undefined).length), 3);
+  assert.ok(await page.evaluate(() => controlPackets.some(p => p.type === "file.cancel" &&
+    p.id === controlPackets.find(packet => packet.type === "file.probe").id)));
+  assert.equal(await page.getByText("queued.txt").count(), 0);
   await page.evaluate(() => receiveControl({
     type: "displays.list", active_id: 1,
-    displays: [{ id: 1, name: "Primary", is_main: true }, { id: 2, name: "Second display" }],
+    displays: [{ id: 1, name: "Primary", is_main: true }, {
+      id: 2, name: "Second display", managed: true, removable: true, is_virtual: true,
+      modes: [{ width: 1920, height: 1080, refresh_rate: 60 }],
+    }],
   }));
+  await page.getByRole("tab", { name: /Second display/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Stop viewing this display" }).waitFor();
+  assert.equal(await page.getByRole("menuitem", { name: /Remove display|1920/ }).count(), 0);
+  await page.keyboard.press("Escape");
   await button("Select a display or open in a new window").click();
   const [detached] = await Promise.all([
     page.waitForEvent("popup"),
@@ -427,10 +648,30 @@ try {
   assert.equal(detachedParams.get("secondary"), "1");
   assert.equal(detachedParams.get("view"), "1");
   await detached.close();
+  await page.getByRole("button", { name: /View only · Resume control/ }).click();
+  await page.getByText("queued.txt").waitFor();
+  assert.equal(await page.getByText("Cancelled", { exact: true }).count(), 2);
+  assert.equal(await page.evaluate(() => controlPackets.some(p => p.type === "file.start")), false);
+  await button("Power").click();
+  await page.getByRole("menuitem", { name: /Restart/ }).click();
+  await button("Restart now").waitFor();
+  await page.evaluate(() => receiveControl({type:"host.status", status:"error", error:"fixture"}));
+  await button("Retry connection").waitFor();
+  assert.equal(await button("Restart now").count(), 0);
+  for (const name of ["Power", "Send key combos", "Clipboard", "Type text", "Send files"]) {
+    assert.ok(await button(name).isDisabled(), name);
+  }
+  await button("Retry connection").click();
+  await page.waitForFunction(() => controlPackets.filter(p => p.type === "clipboard.prefs").at(-1)?.clipboard_mode === "text_image");
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.equal(await page.evaluate(() => controlPackets.some(p => p.type === "system.power")), false);
   console.log("Verified view-only input blocking, visible local pointer, optional remote pointer and viewing tools");
   await page.goto("http://localhost/?mobile");
+  await page.evaluate(() => localStorage.removeItem("xdesk-stream-hint-seen"));
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   await page.waitForFunction(() => controlPackets.some(packet => packet.type === "audio.prefs"));
+  const hint = page.getByText(/to toggle the toolbar/);
+  assert.doesNotMatch(await hint.innerText(), /view-only mode/);
   await page.evaluate(() => receiveControl({type:"stream.state", os:"android", fps_cap:30, bitrate_kbps:3000}));
   await button("Expand viewing settings").click();
   await page.getByText("30 FPS · 3 Mbps").waitFor();

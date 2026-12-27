@@ -106,10 +106,10 @@ func TestHandoverPreservesManualDisplayOwnership(t *testing.T) {
 		t.Cleanup(func() { a.retirePeer(slot) })
 		return ps
 	}
-	relay := attach(signalingEnvelope{From: "relay", SessionID: "original"}, codecAV1)
+	relay := attach(signalingEnvelope{Type: "relay.request", From: "relay", SessionID: "original"}, codecAV1)
 	other := attach(signalingEnvelope{From: "other", SessionID: "unrelated"}, "")
 	candidate := attach(signalingEnvelope{
-		From: "candidate", SessionID: "probe", Candidate: true,
+		Type: "rtc.offer", From: "candidate", SessionID: "probe", Candidate: true,
 		CandidatePeer: "relay", CandidateFor: "original",
 	}, codecH264)
 	a.extension.manual = map[uint32]*peerSession{4: relay, 5: other}
@@ -254,4 +254,48 @@ func TestStandbyStopsAndResumesCaptureAndNormalizesCodec(t *testing.T) {
 		t.Fatal("stopCapture did not clear capture handles or unexpectedly cleared activeDisplayID")
 	}
 	a.retirePeer(slot)
+}
+
+func TestHandoverRejectsInvalidDesktopParent(t *testing.T) {
+	for _, mode := range []string{"terminal", "workspace", "files", "missing", "cancelled", "wrong-session", "replaced"} {
+		t.Run(mode, func(t *testing.T) {
+			a := NewAgent(Config{PrivacyScreen: true})
+			parent := signalingEnvelope{Type: "relay.request", From: "root", SessionID: "desktop"}
+			attach := func(env signalingEnvelope, headless bool) *peerSlot {
+				slot := a.reservePeer(t.Context(), env)
+				ctx, cancel := context.WithCancel(slot.ctx)
+				ps := &peerSession{rootCtx: ctx, cancel: cancel, headless: headless}
+				if !a.attachPeer(slot, ps) {
+					t.Fatal("parent attach failed")
+				}
+				t.Cleanup(func() { a.retirePeer(slot) })
+				return slot
+			}
+			env := signalingEnvelope{Type: "quic.offer", From: "next", SessionID: "candidate",
+				Candidate: true, CandidatePeer: parent.From, CandidateFor: parent.SessionID}
+			if mode != "missing" {
+				root := attach(parent, mode == "files" || mode == "terminal" || mode == "workspace")
+				if mode == "cancelled" {
+					root.cancel()
+				}
+				if mode == "wrong-session" {
+					env.CandidateFor = "stale"
+				}
+			}
+			slot := a.reservePeer(t.Context(), env)
+			if slot == nil {
+				return
+			}
+			defer a.retirePeer(slot)
+			if mode == "replaced" {
+				attach(parent, false)
+			}
+			ctx, cancel := context.WithCancel(slot.ctx)
+			ps := &peerSession{rootCtx: ctx, cancel: cancel}
+			ps.probing.Store(true)
+			if a.attachPeer(slot, ps) || ps.handoverFrom != nil || ctx.Err() == nil {
+				t.Fatal("invalid candidate inherited output state or stayed active")
+			}
+		})
+	}
 }

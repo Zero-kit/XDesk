@@ -28,7 +28,7 @@ export function UpdateChannelSettings() {
   if (!policies.snapshot) {
     return policies.bindingError ? (
       <Card>
-        <p role="alert" className="mt-2 pt-2 text-xs text-error-text dark:text-hud-danger">{policies.bindingError}</p>
+        <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{policies.bindingError}</p>
       </Card>
     ) : null;
   }
@@ -50,27 +50,29 @@ export function UpdateChannelSettings() {
   }
 
   return (
-    <Card className="divide-y divide-light-border dark:divide-dark-border">
-      <div className={settings && local ? "pb-2" : undefined}><SettingRow title={tr("accountUpdateChannel")} description={tr("accountUpdateChannelHelp")} control={
+    <Card className="divide-y divide-border py-0 sm:py-0">
+      <SettingRow title={tr("accountUpdateChannel")} description={tr("accountUpdateChannelHelp")} control={
         <ChannelControl value={policies.snapshot.account_update_channel} onChange={saveDefault}
           label={tr("accountUpdateChannel")} disabled={saving} />
-      } /></div>
+      } />
       {settings && local && (
-        <div className="space-y-2 pt-2">
-          <SettingRow title={tr("localUpdateChannel")}
-            description={local.update_channel_locked ? tr("updateChannelLocked") : temporary ? tr("temporaryUpdateChannel")
-              : local.update_channel ? tr("deviceUpdateChannelOverride") : tr("localChannelFollowsAccount")}
-            control={<ChannelControl value={settings.channel} onChange={settings.select}
-              label={tr("localUpdateChannel")} disabled={settings.disabled} />} />
-          {temporary && (
-            <Button variant="secondary" size="sm" className="self-start" disabled={settings.disabled}
-              onClick={() => settings.select(local.effective_update_channel)}>
-              {tr(local.update_channel ? "restoreUpdateChannel" : "followAccountChannel")}
-            </Button>
-          )}
-        </div>
+        <SettingRow title={tr("localUpdateChannel")}
+          description={local.update_channel_locked ? tr("updateChannelLocked") : temporary ? tr("temporaryUpdateChannel")
+            : local.update_channel ? tr("deviceUpdateChannelOverride") : tr("localChannelFollowsAccount")}
+          control={
+            <div className="flex flex-col items-start gap-2 sm:items-end">
+              <ChannelControl value={settings.channel} onChange={settings.select}
+                label={tr("localUpdateChannel")} disabled={settings.disabled} />
+              {temporary && (
+                <Button variant="secondary" size="sm" disabled={settings.disabled}
+                  onClick={() => settings.select(local.effective_update_channel)}>
+                  {tr(local.update_channel ? "restoreUpdateChannel" : "followAccountChannel")}
+                </Button>
+              )}
+            </div>
+          } />
       )}
-      {(error || policies.bindingError) && <p role="alert" className="mt-2 pt-2 text-xs text-error-text dark:text-hud-danger">{error || policies.bindingError}</p>}
+      {(error || policies.bindingError) && <p role="alert" className="py-4 text-xs text-error-text dark:text-hud-danger">{error || policies.bindingError}</p>}
     </Card>
   );
 }

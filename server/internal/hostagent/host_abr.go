@@ -10,6 +10,7 @@ const (
 	abrFloorKbps        = 1200
 	abrDropCooldown     = 1500 * time.Millisecond
 	abrRecoverCooldown  = 3000 * time.Millisecond
+	abrHandoverInterval = 800 * time.Millisecond // allow jitter in the 1 Hz receiver clock
 	abrChangeRatioDelta = 0.15
 )
 
@@ -56,17 +57,18 @@ func ScaledEncodeSize(srcW, srcH, bitrateKbps int) (int, int) {
 // and lightweight client telemetry (RTT, packet loss, dropped frames), outputting
 // smoothed, hysteresis-filtered bitrate targets within [abrFloorKbps, ceiling].
 type hostABR struct {
-	mu              sync.Mutex
-	enabled         bool
-	ceilingKbps     int
-	currentKbps     int
-	lastChange      time.Time
-	badStreak       int
-	goodStreak      int
-	rttWindow       [30]int64 // most recent valid 1 Hz samples
-	rttIndex        int
-	lastRTT         time.Time
-	holdGrowthUntil time.Time
+	mu               sync.Mutex
+	enabled          bool
+	ceilingKbps      int
+	currentKbps      int
+	lastChange       time.Time
+	badStreak        int
+	goodStreak       int
+	rttWindow        [30]int64 // most recent valid 1 Hz samples
+	rttIndex         int
+	lastRTT          time.Time
+	holdGrowthUntil  time.Time
+	nextHandoverStep time.Time
 }
 
 func newHostABR(ceilingKbps int) *hostABR {
@@ -88,6 +90,7 @@ func (a *hostABR) SetEnabled(enabled bool) (int, bool) {
 	}
 	a.resetDelay()
 	a.enabled = enabled
+	a.nextHandoverStep = time.Time{}
 	a.badStreak = 0
 	a.goodStreak = 0
 	if !enabled && a.currentKbps != a.ceilingKbps {
@@ -99,21 +102,45 @@ func (a *hostABR) SetEnabled(enabled bool) (int, bool) {
 }
 
 func (a *hostABR) SetCeiling(ceilingKbps int) {
+	a.setCeiling(ceilingKbps, 0)
+}
+
+// Only a live encoder continuing from the relay has a known startup rate.
+// Ordinary preference changes still apply the requested ceiling immediately.
+func (a *hostABR) setCeiling(ceilingKbps, startKbps int) {
 	if ceilingKbps < abrFloorKbps {
 		ceilingKbps = abrFloorKbps
 	}
 	a.mu.Lock()
-	if a.ceilingKbps == ceilingKbps {
+	if a.ceilingKbps == ceilingKbps && startKbps == 0 {
 		a.mu.Unlock()
 		return
 	}
 	a.resetDelay()
 	a.ceilingKbps = ceilingKbps
 	a.currentKbps = ceilingKbps
+	a.nextHandoverStep = time.Time{}
+	if a.enabled && startKbps >= abrFloorKbps && startKbps < ceilingKbps {
+		a.currentKbps = startKbps
+		a.nextHandoverStep = time.Now().Add(abrHandoverInterval)
+	}
 	a.lastChange = time.Time{}
 	a.badStreak = 0
 	a.goodStreak = 0
 	a.mu.Unlock()
+}
+
+// Give the receiver's 1 Hz feedback priority over fast local writes. If
+// telemetry stops, return to the ordinary transport feedback loop.
+func (a *hostABR) ramping(now time.Time) bool {
+	if a.nextHandoverStep.IsZero() {
+		return false
+	}
+	if now.Sub(a.nextHandoverStep) > abrRecoverCooldown {
+		a.nextHandoverStep = time.Time{}
+		return false
+	}
+	return true
 }
 
 func (a *hostABR) Current() int {
@@ -152,7 +179,13 @@ func (a *hostABR) ObserveBandwidth(estKbps int, now time.Time) (int, bool) {
 
 	if target < cur {
 		ratio := float64(cur-target) / float64(cur)
-		if ratio < abrChangeRatioDelta || (!a.lastChange.IsZero() && now.Sub(a.lastChange) < abrDropCooldown) {
+		if ratio < abrChangeRatioDelta {
+			return 0, false
+		}
+		// GCC includes our headroom margin. Only a material reduction
+		// should end the receiver-driven handover ramp.
+		a.nextHandoverStep = time.Time{}
+		if !a.lastChange.IsZero() && now.Sub(a.lastChange) < abrDropCooldown {
 			return 0, false
 		}
 		a.currentKbps = target
@@ -161,7 +194,7 @@ func (a *hostABR) ObserveBandwidth(estKbps int, now time.Time) (int, bool) {
 	}
 
 	if target > cur {
-		if now.Before(a.holdGrowthUntil) {
+		if now.Before(a.holdGrowthUntil) || a.ramping(now) {
 			return 0, false
 		}
 		if !a.lastChange.IsZero() && now.Sub(a.lastChange) < abrRecoverCooldown {
@@ -195,6 +228,7 @@ func (a *hostABR) ObserveBandwidth(estKbps int, now time.Time) (int, bool) {
 func (a *hostABR) OnCongestionDrop(now time.Time) (int, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.nextHandoverStep = time.Time{}
 	if !a.enabled {
 		return 0, false
 	}
@@ -225,7 +259,7 @@ func (a *hostABR) ObserveLoss(lossPct float64, now time.Time) (int, bool) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.enabled || now.Before(a.holdGrowthUntil) || a.currentKbps >= a.ceilingKbps {
+	if !a.enabled || now.Before(a.holdGrowthUntil) || a.currentKbps >= a.ceilingKbps || a.ramping(now) {
 		return 0, false
 	}
 	if !a.lastChange.IsZero() && now.Sub(a.lastChange) < abrRecoverCooldown {
@@ -282,6 +316,24 @@ func (a *hostABR) ObserveTelemetry(rttMs int64, lossPct float64, droppedDelta in
 	delay := a.excessDelay(rttMs, now)
 	isBad := lossPct >= 3.0 || droppedDelta >= 2 || delay >= 30
 	isGood := lossPct <= 0.5 && droppedDelta == 0 && delay < 15
+	if !isGood {
+		if !a.nextHandoverStep.IsZero() {
+			a.holdGrowthUntil = now.Add(abrRecoverCooldown)
+		}
+		a.nextHandoverStep = time.Time{}
+	} else if a.ramping(now) {
+		if rttMs < 0 || now.Before(a.nextHandoverStep) {
+			return 0, false
+		}
+		// Do not start a drop cooldown here. If the new path cannot carry
+		// this step, congestion feedback must be able to reverse it at once.
+		a.currentKbps = min(a.ceilingKbps, a.currentKbps+a.currentKbps/4)
+		a.nextHandoverStep = now.Add(abrHandoverInterval)
+		if a.currentKbps == a.ceilingKbps {
+			a.nextHandoverStep = time.Time{}
+		}
+		return a.currentKbps, true
+	}
 	if delay >= 15 || isBad {
 		a.holdGrowthUntil = now.Add(abrRecoverCooldown)
 	}

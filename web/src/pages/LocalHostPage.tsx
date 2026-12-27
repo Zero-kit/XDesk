@@ -4,16 +4,12 @@ import { tr } from "../i18n/index.ts";
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { ArrowDown, ArrowUp, ClipboardCopy, FolderOpen } from "lucide-react";
 import { MacLocalSignStatus, MacPermissions, MacPermissionsCard } from "../components/host/MacPermissionsCard";
-import { ConfirmDialog, Button, Card, Checkbox, Input, Select, SegmentedControl, SettingRow, Switch } from "../components/ui";
+import { ConfirmDialog, Button, Card, Checkbox, InlineFeedback, Input, Select, SegmentedControl, SettingRow, Switch } from "../components/ui";
 import { getDesktopInfo, getServerBaseUrl, localPlatform, invokeTauri, invokeTauriStrict, isTauriRuntime } from "../lib/platform";
 import { DEFAULT_HOST_CONFIG, LocalHostConfig } from "../lib/prefs";
 import { APP_VERSION } from "../lib/product";
 
-const feedbackClass = {
-  info: "text-light-muted-text dark:text-dark-muted-text",
-  success: "text-emerald-text dark:text-online",
-  error: "text-error-text dark:text-hud-danger",
-};
+type Feedback = { text: string; tone: "info" | "success" | "error" };
 
 interface LocalHostPageProps {
   hostRunning: boolean | null;
@@ -95,7 +91,7 @@ function AutoStartRow({ enabled, onChange }: { enabled: boolean; onChange: (next
   };
   return <SettingRow
     title={tr("startInBackgroundAtLogin")}
-    description={tr(failed ? "autoStartFailed" : "loginStartupHelp")}
+    description={failed ? <InlineFeedback tone="error">{tr("autoStartFailed")}</InlineFeedback> : tr("loginStartupHelp")}
     control={<div className="flex items-center gap-2">
       {failed && <Button size="xs" variant="secondary" disabled={checking}
         onClick={() => void retry()}>{tr(checking ? "checking" : "retry")}</Button>}
@@ -131,11 +127,13 @@ function WindowsDriverRow({ running }: { running: boolean }) {
   const descriptions = {
     checking: "checking",
     ready: running ? "driverStagedRunning" : "driverStaged",
-    other: "driverOther", missing: "driverPrompt", unknown: "driverUnknown",
+    other: "driverOther", missing: "driverPrompt",
   } as const;
   return <>
     <SettingRow title="VirtualDrivers VDD 26.12.3"
-      description={tr(error ?? descriptions[driver])}
+      description={error || driver === "unknown"
+        ? <InlineFeedback tone="error">{tr(error ?? "driverUnknown")}</InlineFeedback>
+        : tr(descriptions[driver])}
       control={<div className="flex flex-wrap justify-end gap-2">
         {driver === "unknown" && <Button disabled={!!busy} onClick={async () => {
           setStatus({ driver: "checking", removable: false });
@@ -158,6 +156,77 @@ function WindowsDriverRow({ running }: { running: boolean }) {
   </>;
 }
 
+function DiagnosticsCard({ config }: { config: LocalHostConfig }) {
+  const [feedback, setFeedback] = useState<Feedback>();
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (feedback?.tone !== "success") return;
+    const timer = window.setTimeout(() => setFeedback(undefined), 3000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
+  const run = async (action: "open" | "copy") => {
+    if (busy) return;
+    setBusy(true);
+    setFeedback(undefined);
+    try {
+      if (action === "open") {
+        const dir = await invokeTauriStrict<string>("open_log_dir");
+        setFeedback(dir ? { tone: "success", text: tr("opened", dir) }
+          : { tone: "error", text: tr("localFolderFailed") });
+        return;
+      }
+      const [devInfo, recentHostLog, recentViewerLog] = await Promise.all([
+        getDesktopInfo(),
+        invokeTauriStrict<string>("read_recent_host_log", { maxLines: 60 }),
+        invokeTauriStrict<string>("read_recent_viewer_log", { maxLines: 60 }),
+      ]);
+      const report = [
+        `XDesk v${APP_VERSION}`,
+        `Server: ${getServerBaseUrl()}`,
+        `Host: ${devInfo ? `${devInfo.hostname} (${devInfo.os}/${devInfo.arch})` : navigator.userAgent}`,
+        `Config: encoder=${config.encoder}, allow_remote=${config.allow_remote_control}, virtual_display=${config.virtual_display}`,
+        "--- host.log (tail 60) ---",
+        recentHostLog || "(empty)",
+        "--- viewer.log (tail 60) ---",
+        recentViewerLog || "(empty)",
+      ].join("\n");
+      await navigator.clipboard.writeText(report);
+      setFeedback({ tone: "success", text: tr("diagnosticsCopied") });
+    } catch {
+      setFeedback({ tone: "error", text: tr(action === "open" ? "localFolderFailed" : "diagnosticsCopyFailed") });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card className="flex flex-col gap-4">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="section-title">{tr("logsDiagnostics")}</h2>
+          <p className="secondary-text">{tr("diagnosticsHelp")}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void run("open")}>
+            <FolderOpen className="w-3.5 h-3.5" />
+            {tr("openLogsFolder")}
+          </Button>
+          <Button variant="primary" size="sm" disabled={busy} onClick={() => void run("copy")}>
+            <ClipboardCopy className="w-3.5 h-3.5" />
+            {tr("copyDiagnostics")}
+          </Button>
+        </div>
+      </header>
+      {feedback && (
+        <InlineFeedback tone={feedback.tone} className="text-xs font-mono animate-panel-enter">
+          {feedback.text}
+        </InlineFeedback>
+      )}
+    </Card>
+  );
+}
+
 export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning, draft, setDraft, svcBusy, setSvcBusy }: LocalHostPageProps) {
   const windowsHost = localPlatform() === "windows";
   const [tab, setTab] = useState("sharing");
@@ -169,8 +238,7 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
   const saved = config;
   if (pending) config = { ...config, ...draft };
   const [confirmRestart, setConfirmRestart] = useState(false);
-  const [svcMsg, setSvcMsg] = useState<{ text: string; tone: "info" | "success" | "error" }>();
-  const [diagMsg, setDiagMsg] = useState("");
+  const [svcMsg, setSvcMsg] = useState<Feedback>();
 
   const refreshPerms = useCallback(async () => {
     const [permRes, signRes, svcRes] = await Promise.all([
@@ -421,7 +489,7 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
           )}
         </div>
         {svcMsg && (
-          <p role={svcMsg.tone === "error" ? "alert" : "status"} className={`text-[12px] animate-panel-enter ${feedbackClass[svcMsg.tone]}`}>{svcMsg.text}</p>
+          <InlineFeedback tone={svcMsg.tone} className="text-xs animate-panel-enter">{svcMsg.text}</InlineFeedback>
         )}
       </Card>
 
@@ -540,72 +608,7 @@ export function LocalHostPage({ config, onChange, onForwardApplied, hostRunning,
         </Card>
       )}
 
-      {/* Card 4: 日志与故障诊断 */}
-      <Card className="flex flex-col gap-4">
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="section-title">{tr("logsDiagnostics")}</h2>
-            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
-              {tr("diagnosticsHelp")}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                void invokeTauri<string>("open_log_dir").then((dir) => {
-                  if (dir) {
-                    setDiagMsg(tr("opened", dir));
-                    window.setTimeout(() => setDiagMsg(""), 3000);
-                  }
-                });
-              }}
-            >
-              <FolderOpen className="w-3.5 h-3.5" />
-              {tr("openLogsFolder")}
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                void (async () => {
-                  const [devInfo, recentHostLog, recentViewerLog] = await Promise.all([
-                    getDesktopInfo(),
-                    invokeTauri<string>("read_recent_host_log", { maxLines: 60 }),
-                    invokeTauri<string>("read_recent_viewer_log", { maxLines: 60 }),
-                  ]);
-                  const report = [
-                    `XDesk v${APP_VERSION}`,
-                    `Server: ${getServerBaseUrl()}`,
-                    `Host: ${devInfo ? `${devInfo.hostname} (${devInfo.os}/${devInfo.arch})` : navigator.userAgent}`,
-                    `Config: encoder=${config.encoder}, allow_remote=${config.allow_remote_control}, virtual_display=${config.virtual_display}`,
-                    "--- host.log (tail 60) ---",
-                    recentHostLog || "(empty)",
-                    "--- viewer.log (tail 60) ---",
-                    recentViewerLog || "(empty)",
-                  ].join("\n");
-                  try {
-                    await navigator.clipboard.writeText(report);
-                    setDiagMsg(tr("diagnosticsCopied"));
-                  } catch {
-                    setDiagMsg(tr("diagnosticsCopyFailed"));
-                  }
-                  window.setTimeout(() => setDiagMsg(""), 3000);
-                })();
-              }}
-            >
-              <ClipboardCopy className="w-3.5 h-3.5" />
-              {tr("copyDiagnostics")}
-            </Button>
-          </div>
-        </header>
-        {diagMsg && (
-          <p className="text-[12px] font-mono text-light-muted-text dark:text-dark-muted-text animate-panel-enter">
-            {diagMsg}
-          </p>
-        )}
-      </Card>
+      <DiagnosticsCard config={config} />
       </SettingsPanel>
       <SettingsPanel value="forwarding">
         <Card><PortForwardSettings settings={saved.port_forward} onApplied={onForwardApplied} /></Card>
@@ -655,7 +658,7 @@ function LauncherSettings({
   const [target, setTarget] = useState("");
   const [editing, setEditing] = useState<number | null>(null);
   const [icon, setIcon] = useState("");
-  const [feedback, setFeedback] = useState<{ text: string; tone: "info" | "success" | "error" }>();
+  const [feedback, setFeedback] = useState<Feedback>();
   const [games, setGames] = useState<typeof items>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [scanning, setScanning] = useState(false);
@@ -711,10 +714,13 @@ function LauncherSettings({
         : /^\/[^/].+/.test(path);
   const duplicate = items.some((item, i) => i !== editing && item.kind === kind && item.target === path);
   return (
-    <section className="space-y-3 text-sm">
-      <header className="flex items-center justify-between">
+    <section className="launcher-editor space-y-3 text-sm">
+      <header className="flex flex-wrap items-center gap-2">
         <h2 className="section-title">{tr("appGameLauncher")}</h2>
-        <span className="secondary-text tabular-nums">{items.length} / 32</span>
+        <span className="mr-auto secondary-text tabular-nums">{items.length} / 32</span>
+        <Button size="md" disabled={editing !== null || scanning || items.length >= 32} aria-busy={scanning} onClick={scan}>
+          {tr(scanning ? "working" : "scanSteam")}
+        </Button>
       </header>
       <p className="secondary-text">{tr("launcherHelp")}</p>
       {items.map((item, i) => (
@@ -722,15 +728,17 @@ function LauncherSettings({
           key={i}
           className="flex flex-wrap items-center gap-2 border-b border-light-border dark:border-dark-border pb-3"
         >
-          {item.icon && <img width={20} height={20} alt="" src={"data:image/png;base64," + item.icon} />}
-          <span className="truncate" data-tip={item.name} data-tip-truncate>
-            {item.name}
-          </span>
-          <span className="truncate text-light-muted-text dark:text-dark-muted-text text-xs" data-tip={item.target} data-tip-truncate>
-            {item.kind === "steam" && "Steam · "}
-            {item.target}
-          </span>
-          <div className="ml-auto flex shrink-0 gap-1">
+          {item.icon && <img className="shrink-0" width={20} height={20} alt="" src={"data:image/png;base64," + item.icon} />}
+          <div className="flex min-w-0 flex-[1_1_12rem] flex-col gap-0.5">
+            <span className="truncate" data-tip={item.name} data-tip-truncate>
+              {item.name}
+            </span>
+            <span className="truncate text-light-muted-text dark:text-dark-muted-text text-xs" data-tip={item.target} data-tip-truncate>
+              {item.kind === "steam" && "Steam · "}
+              {item.target}
+            </span>
+          </div>
+          <div className="ml-auto flex max-w-full flex-wrap justify-end gap-1">
             <Button size="xs" disabled={!i || editing !== null} aria-label={tr("moveUp")} data-tip={tr("moveUp")} onClick={() => move(i, -1)}>
               <ArrowUp aria-hidden className="size-3.5" />
             </Button>
@@ -771,7 +779,7 @@ function LauncherSettings({
           </div>
         </div>
       ))}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="launcher-fields">
         <Select
           aria-label={tr("itemType")}
           data-tip={tr("itemType")}
@@ -787,7 +795,7 @@ function LauncherSettings({
           ]}
         />
         <Input
-          className="flex-1 basis-32"
+          className="w-full"
           placeholder={tr("displayName")}
           aria-label={tr("displayName")}
           maxLength={40}
@@ -795,7 +803,7 @@ function LauncherSettings({
           onChange={(e) => setName(e.target.value)}
         />
         <Input
-          className="flex-[2_1_14rem]"
+          className="launcher-target w-full"
           aria-label={tr("launchTarget")}
           value={target}
           onChange={(e) => {
@@ -804,25 +812,24 @@ function LauncherSettings({
           }}
           placeholder={kind === "steam" ? "Steam App ID" : windows ? tr("fullPathToLocalExe") : tr("absolutePathToAppOrExecutable")}
         />
-        {kind === "app" && <Button size="md" onClick={pick}>{tr("chooseApp")}</Button>}
-        <Button
-          size="md"
-          variant="primary"
-          disabled={!valid || !name.trim() || duplicate || (editing === null && items.length >= 32)}
-          onClick={() => {
-            const entry = { name: name.trim(), kind, target: path, icon };
-            onChange(editing === null ? [...items, entry] : items.map((item, i) => (i === editing ? entry : item)));
-            clear();
-          }}
-        >
-          {editing === null ? tr("add") : tr("save")}
-        </Button>
-        {editing !== null && <Button size="md" onClick={clear}>{tr("cancel")}</Button>}
-        <Button size="md" disabled={editing !== null || scanning || items.length >= 32} aria-busy={scanning} onClick={scan}>
-          {tr(scanning ? "working" : "scanSteam")}
-        </Button>
+        <div className="launcher-actions flex flex-wrap items-center justify-end gap-2">
+          {kind === "app" && <Button size="md" onClick={pick}>{tr("chooseApp")}</Button>}
+          <Button
+            size="md"
+            variant="primary"
+            disabled={!valid || !name.trim() || duplicate || (editing === null && items.length >= 32)}
+            onClick={() => {
+              const entry = { name: name.trim(), kind, target: path, icon };
+              onChange(editing === null ? [...items, entry] : items.map((item, i) => (i === editing ? entry : item)));
+              clear();
+            }}
+          >
+            {editing === null ? tr("add") : tr("save")}
+          </Button>
+          {editing !== null && <Button size="md" onClick={clear}>{tr("cancel")}</Button>}
+        </div>
       </div>
-      {feedback && <p role={feedback.tone === "error" ? "alert" : "status"} className={`break-words text-[13px] ${feedbackClass[feedback.tone]}`}>{feedback.text}</p>}
+      {feedback && <InlineFeedback tone={feedback.tone} className="text-[13px]">{feedback.text}</InlineFeedback>}
       {!!games.length && (
         <div className="space-y-2">
           <div className="max-h-48 space-y-0.5 overflow-y-auto rounded-md border border-light-border dark:border-dark-border p-1">

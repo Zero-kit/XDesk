@@ -3,17 +3,20 @@ import { UpdatePolicyContext } from "../hooks/useUpdatePolicies";
 import { devicePreferences, devicePreferencesEvent, updateDevicePreference } from "../lib/devicePreferences";
 import type { HeadlessMode } from "../lib/toolWindow";
 import { deviceSearchText } from "../components/devices/deviceSearch";
+import { canScheduleUpdate } from "../components/devices/updateTaskActions";
 import { isMobileOs } from "../lib/deviceOs";
 import { tr } from "../i18n/index.ts";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Download, Monitor, Search, X } from "lucide-react";
-import { ApiError, createDeviceUpdateTask, deleteDevice, Device, getStoredToken, isDeviceOnline, sendDeviceCommand, updateDevice, wakeDevice } from "../lib/api";
+import { ApiError, createDeviceUpdateTask, deleteDevice, Device, fetchDeviceUpdateTask, getStoredToken, isDeviceOnline, sendDeviceCommand, updateDevice, wakeDevice } from "../lib/api";
 import { ClientMode, getServerBaseUrl, invokeTauri } from "../lib/platform";
 import { compareSemver } from "../lib/updater";
-import { Button, ConfirmDialog, Input } from "../components/ui";
+import { Button, ConfirmDialog, InlineFeedback, Input } from "../components/ui";
 import { useVisiblePoll } from "../hooks/useVisiblePoll";
 import { useDevicePreviews } from "../hooks/useDevicePreviews";
 import { DeviceCard } from "../components/devices/DeviceCard";
+
+const filterButtonClass = "block max-w-full truncate rounded-md px-2.5 text-xs [@media(any-pointer:coarse)]:min-h-10 [@media(any-pointer:coarse)]:min-w-10";
 
 interface DevicesPageProps {
   mode: ClientMode;
@@ -173,6 +176,9 @@ export function DevicesPage({
   };
 
   const pendingCommands = useRef(new Set<string>());
+  const policies = useContext(UpdatePolicyContext);
+  const byDevice = useMemo(() => new Map(policies?.snapshot?.devices.map(item => [item.device_id, item])),
+    [policies?.snapshot?.devices]);
   const handleSendCommand = async (id: string, action: "update" | "reboot" | "shutdown") => {
     setMenuOpenId(null);
     setConfirmDeleteId(null);
@@ -181,6 +187,15 @@ export function DevicesPage({
     pendingCommands.current.add(id);
     try {
       if (action === "update") {
+        const token = getStoredToken();
+        const server = getServerBaseUrl();
+        const current = await fetchDeviceUpdateTask(id);
+        if (token !== getStoredToken() || server !== getServerBaseUrl()) return;
+        if (current && (current.device_id !== id || !canScheduleUpdate(current.status))) {
+          showDeviceStatus(id, tr("updateTaskReviewRequired"), true);
+          void policies?.refresh();
+          return;
+        }
         const task = await createDeviceUpdateTask(id);
         showDeviceStatus(id, tr("remoteUpdateRequested", task.target_version));
       } else {
@@ -216,17 +231,18 @@ export function DevicesPage({
   const onlineCount = devices.filter(device => device !== local && isDeviceOnline(device)).length;
   const onlineHostCount = useMemo(() => devices.filter(d => d.online && !isMobileOs(d.os)).length, [devices]);
   const outdatedOnlineDesktops = useMemo(() => {
-    if (!serverVersion) return [];
+    if (!serverVersion || policies?.loadError) return [];
     return devices.filter(
       (d) =>
         d.online &&
         d.allow_remote_control &&
         d.id !== localDeviceId &&
         !isMobileOs(d.os) &&
+        byDevice.has(d.id) && canScheduleUpdate(byDevice.get(d.id)?.latest_update_task_status) &&
         Boolean(d.version) &&
         compareSemver(serverVersion, d.version!) > 0,
     );
-  }, [devices, serverVersion, localDeviceId]);
+  }, [devices, serverVersion, localDeviceId, byDevice, policies?.loadError]);
 
   const [batchUpdating, setBatchUpdating] = useState(false);
   const handleBatchUpdate = async () => {
@@ -250,9 +266,6 @@ export function DevicesPage({
 
   const target = devices.find(device => device.id === (confirmDeleteId ?? confirmCmd?.id));
   const confirmingUpdate = confirmCmd?.action === "update";
-  const policies = useContext(UpdatePolicyContext);
-  const byDevice = useMemo(() => new Map(policies?.snapshot?.devices.map(item => [item.device_id, item])),
-    [policies?.snapshot?.devices]);
   const policy = target && !policies?.loadError ? byDevice.get(target.id) : undefined;
   const policyMessage = tr(policies?.loadError ?? (policies?.snapshot ? "updatePolicyMissing" : "updatePolicyLoading"));
   const remoteUpdateDescription = [
@@ -281,53 +294,47 @@ export function DevicesPage({
               <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" />
               <Input ref={searchInput} value={query} onChange={event => setQuery(event.target.value)} type="search"
                 aria-label={tr("searchDevices")} placeholder={tr("searchDevices")} data-tip={tr("deviceSearchHint")}
-                className="h-8 pl-8 pr-8 [&::-webkit-search-cancel-button]:hidden" />
+                className="h-8 pl-8 pr-10 [@media(pointer:coarse)]:h-10 [&::-webkit-search-cancel-button]:hidden" />
               {query && (
-                <Button variant="ghost" size="xs" className="absolute inset-y-0 right-0 h-8 w-8 px-0"
+                <Button variant="ghost" size="xs" className="absolute inset-y-px right-px h-auto min-h-0 w-8 px-0"
                   aria-label={tr("clearDeviceSearch")} data-tip={tr("clearDeviceSearch")} onClick={() => { setQuery(""); searchInput.current?.focus(); }}>
                   <X className="size-3.5" />
                 </Button>
               )}
             </div>
             <span className="tabular-nums max-sm:mr-auto">{tr("deviceCounts", remoteCount, onlineCount)}</span>
-            <button
-              type="button"
+            <Button
+              size="xs"
               aria-pressed={onlineOnly}
               onClick={() => setOnlineOnly((v) => !v)}
-              className="h-7 rounded-md border border-light-border dark:border-dark-border px-2.5 text-xs hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle aria-pressed:border-emerald-border dark:aria-pressed:border-online/30 aria-pressed:bg-online/10 aria-pressed:text-emerald-text dark:aria-pressed:text-online"
+              className={`${filterButtonClass} aria-pressed:border-emerald-border dark:aria-pressed:border-online/30 aria-pressed:bg-online/10 aria-pressed:text-emerald-text dark:aria-pressed:text-online`}
             >
               {tr("onlineOnly")}
-            </button>
+            </Button>
             {groups.length > 0 && (
               <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1 max-sm:w-full sm:pl-2">
-                <button
-                  type="button"
+                <Button
+                  size="xs"
+                  variant={activeGroup === null ? "primary" : "secondary"}
                   aria-pressed={activeGroup === null}
                   onClick={() => setSelectedGroup(null)}
-                  className={`h-7 px-2.5 rounded-md text-xs border ${
-                    activeGroup === null
-                      ? "bg-light-on-surface dark:bg-dark-on-surface text-light-surface dark:text-dark-surface border-transparent"
-                      : "border-light-border dark:border-dark-border hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
-                  }`}
+                  className={filterButtonClass}
                 >
                   {tr("all")}
-                </button>
+                </Button>
                 {groups.map((g) => (
-                  <button
+                  <Button
                     key={g}
-                    type="button"
+                    size="xs"
+                    variant={activeGroup === g ? "primary" : "secondary"}
                     data-tip={g}
                     data-tip-truncate
                     aria-pressed={activeGroup === g}
                     onClick={() => setSelectedGroup(g)}
-                    className={`h-7 max-w-full truncate px-2.5 rounded-md text-xs border ${
-                      activeGroup === g
-                        ? "bg-light-on-surface dark:bg-dark-on-surface text-light-surface dark:text-dark-surface border-transparent"
-                        : "border-light-border dark:border-dark-border hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
-                    }`}
+                    className={filterButtonClass}
                   >
                     {g}
-                  </button>
+                  </Button>
                 ))}
               </div>
             )}
@@ -346,7 +353,15 @@ export function DevicesPage({
         </div>
       )}
 
-      {loading && devices.length === 0 ? (
+      {loadFailed && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3">
+          <InlineFeedback tone="error" className="text-sm">
+            {tr(hasRemoteDevices ? "deviceRefreshFailed" : "couldNotLoadDevices")}
+          </InlineFeedback>
+          <Button size="sm" onClick={() => void onRefresh()}>{tr("retry")}</Button>
+        </div>
+      )}
+      {loading && !hasRemoteDevices ? (
         <div role="status" className="device-grid grid gap-4">
           <span className="sr-only">{tr("loadingDevices")}</span>
           {[0, 1, 2].map(index => (
@@ -357,18 +372,14 @@ export function DevicesPage({
             </div>
           ))}
         </div>
-      ) : !hasRemoteDevices ? (
+      ) : !hasRemoteDevices ? !loadFailed && (
         <div className="rounded-lg bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border p-12 text-center flex flex-col items-center gap-3">
           <Monitor className="w-8 h-8 text-light-muted-text dark:text-dark-muted-text" />
-          <div className="section-title" role="status">{tr(loadFailed ? "couldNotLoadDevices" : "noRegisteredDevices")}</div>
-          {loadFailed ? (
-            <Button variant="secondary" size="sm" onClick={() => void onRefresh()}>{tr("retry")}</Button>
-          ) : (
-            <ol className="list-inside list-decimal space-y-1 text-left text-[13px] text-light-muted-text dark:text-dark-muted-text">
-              <li>{tr("addRemoteDeviceStep")}</li>
-              <li>{tr("enableRemoteDeviceStep")}</li>
-            </ol>
-          )}
+          <div className="section-title" role="status">{tr("noRegisteredDevices")}</div>
+          <ol className="list-inside list-decimal space-y-1 text-left text-[13px] text-light-muted-text dark:text-dark-muted-text">
+            <li>{tr("addRemoteDeviceStep")}</li>
+            <li>{tr("enableRemoteDeviceStep")}</li>
+          </ol>
         </div>
       ) : deviceSections.length === 0 ? (
         <div className="flex flex-col items-center gap-3 py-10 text-center">

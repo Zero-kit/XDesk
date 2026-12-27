@@ -146,7 +146,10 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	_ = json.Unmarshal(env.Payload, &prefs)
 	codec := rtcOfferCodec(offer.SDP, prefs.Codec)
 
-	a.ice.ensureFresh(rootCtx, a.cfg.ServerURL, a.token)
+	a.ice.ensureFresh(rootCtx, a.cfg.ServerURL, a.token, env.Candidate)
+	if rootCtx.Err() != nil {
+		return
+	}
 
 	me := &webrtc.MediaEngine{}
 	_ = me.RegisterDefaultCodecs()
@@ -190,8 +193,14 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	settings.SetNet(sessionNet{Net: network, ctx: sessCtx})
 	settings.SetIPFilter(stream.AllowICEIP)
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithInterceptorRegistry(ir), webrtc.WithSettingEngine(settings))
+	servers := a.ice.snapshot()
+	if env.Candidate {
+		// A relay-to-direct upgrade cannot promote a TURN pair. Do not
+		// allocate a second relay or start capture for that unusable route.
+		servers = iceconfig.DirectOnly(servers)
+	}
 	pc, err := api.NewPeerConnection(webrtc.Configuration{
-		ICEServers:    a.ice.snapshot(),
+		ICEServers:    servers,
 		BundlePolicy:  webrtc.BundlePolicyMaxBundle,
 		RTCPMuxPolicy: webrtc.RTCPMuxPolicyRequire,
 	})
@@ -244,6 +253,9 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 
 	if dtls := rtpSender.Transport(); dtls != nil && dtls.ICETransport() != nil {
 		dtls.ICETransport().OnSelectedCandidatePairChange(func(pair *webrtc.ICECandidatePair) {
+			if pair != nil && pair.Local != nil && pair.Remote != nil {
+				log.Printf("[rtc] selected pair peer=%s probe=%t local=%s remote=%s", env.From, env.Candidate, pair.Local.Typ, pair.Remote.Typ)
+			}
 			a.selectedPairChanged(ps, pair)
 		})
 	}
@@ -309,7 +321,7 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 	}
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c == nil || sessCtx.Err() != nil {
+		if sessCtx.Err() != nil || !iceconfig.AllowCandidate(c) {
 			return
 		}
 		raw, _ := json.Marshal(c.ToJSON())
@@ -402,14 +414,11 @@ func (a *Agent) handleOffer(slot *peerSlot, env signalingEnvelope) {
 func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	rootCtx := slot.ctx
 
-	var req struct {
-		Mode string `json:"mode"`
+	mode, valid := stream.RelayTool(env.Payload)
+	if !valid {
+		return
 	}
-	if len(env.Payload) > 0 {
-		_ = json.Unmarshal(env.Payload, &req)
-	}
-	mode := strings.ToLower(strings.TrimSpace(req.Mode))
-	headless := mode == "files" || mode == "terminal" || mode == "workspace"
+	headless := mode != ""
 
 	relayURL := stream.RelayURL(a.cfg.ServerURL, env.SessionID, "host")
 	hdr := http.Header{"Authorization": {"Bearer " + a.token}}
@@ -451,7 +460,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 	}
 
 	if wsVideo != nil {
-		wsVideo.refresh = ps.requestKeyframe
+		wsVideo.refresh = func(r stream.RelayRefresh) { a.recoverRelayVideo(ps, r == stream.RelayCongested) }
 		wsVideo.keys = &ps.keysGenerated
 		wsVideo.standby = &ps.standby
 	}
@@ -553,6 +562,7 @@ func (a *Agent) handleRelayRequest(slot *peerSlot, env signalingEnvelope) {
 }
 
 func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
+	start := time.Now()
 	rootCtx := slot.ctx
 
 	var req struct {
@@ -568,6 +578,9 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 
+	// Signaling preloads ICE. Retry a failed lookup in parallel with setup:
+	// waiting for /api/ice here can exhaust the viewer's QUIC answer budget.
+	a.ice.prefetch(a.cfg.ServerURL, a.token)
 	cert, certHash, err := qstream.GeneratePinnedCert()
 	if err != nil {
 		log.Printf("[quic] cert gen failed: %v", err)
@@ -583,8 +596,8 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		return
 	}
 
-	a.ice.ensureFresh(rootCtx, a.cfg.ServerURL, a.token)
-	endpoints := qstream.DiscoverEndpoints(udpConn, iceconfig.STUNAddresses(a.ice.snapshot()))
+	stunServers := iceconfig.STUNAddresses(a.ice.snapshot())
+	endpoints := qstream.DiscoverEndpoints(udpConn, stunServers)
 
 	tr := &quic.Transport{Conn: udpConn}
 	ln, err := tr.Listen(qstream.ServerTLSConfig(cert), qstream.QUICConfig())
@@ -620,6 +633,7 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 		SessionID: env.SessionID,
 		Payload:   ansPayload,
 	})
+	answered := time.Now()
 
 	sessCtx, cancel := context.WithCancel(rootCtx)
 	ps := &peerSession{
@@ -665,6 +679,8 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 	)
 	acceptCancel()
 	if err != nil {
+		log.Printf("[quic] handshake ended peer=%s probe=%t endpoints=%d stun_servers=%d answer_ms=%d wait_ms=%d err=%v",
+			env.From, env.Candidate, len(endpoints), len(stunServers), answered.Sub(start).Milliseconds(), time.Since(answered).Milliseconds(), err)
 		cancel()
 		cleanup()
 		return
@@ -703,7 +719,8 @@ func (a *Agent) handleQUICOffer(slot *peerSlot, env signalingEnvelope) {
 	if ps.audioTrack != nil {
 		ps.audioOnce.Do(func() { go ps.runAudio(sessCtx) })
 	}
-	log.Printf("[quic] host connected peer=%s endpoints=%v", env.From, endpoints)
+	log.Printf("[quic] host connected peer=%s probe=%t endpoints=%d answer_ms=%d elapsed_ms=%d",
+		env.From, env.Candidate, len(endpoints), answered.Sub(start).Milliseconds(), time.Since(start).Milliseconds())
 	a.sendDisplayList(ps)
 	a.muteFor(slot)
 	a.startCapture(ps, true)

@@ -422,11 +422,10 @@ static NSCursor *xdeskInvisibleCursor(void) {
     xdeskViewerOnWheelXY(deltaX, deltaY);
 }
 
-BOOL xdeskClipboardEnabled = NO;
-BOOL xdeskClipboardImages = NO;
 NSInteger xdeskLastSyncedChangeCount = -1;
 BOOL xdeskSendPasteboardTextForce(BOOL force) {
-    if (!xdeskClipboardEnabled || xdeskViewerIsViewOnly()) return NO;
+    int mode = xdeskViewerClipboardMode();
+    if (mode == XDeskClipOff) return NO;
     NSPasteboard *pb = NSPasteboard.generalPasteboard;
     NSInteger cnt = pb.changeCount;
     if (!force && cnt == xdeskLastSyncedChangeCount) return NO;
@@ -438,7 +437,7 @@ BOOL xdeskSendPasteboardTextForce(BOOL force) {
         }
         return NO;
     }
-    if (!xdeskClipboardImages) return NO;
+    if (mode != XDeskClipRich) return NO;
     NSData *pngData = [pb dataForType:NSPasteboardTypePNG];
     if (!pngData.length) {
         NSData *tiffData = [pb dataForType:NSPasteboardTypeTIFF];

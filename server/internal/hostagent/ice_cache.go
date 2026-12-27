@@ -2,8 +2,10 @@ package hostagent
 
 import (
 	"context"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"xdesk/server/internal/iceconfig"
@@ -15,25 +17,54 @@ const (
 	iceCacheTTL          = 10 * time.Minute
 	iceCacheRefreshAfter = 5 * time.Minute
 	iceColdStartTimeout  = 1500 * time.Millisecond
+	iceProbeTimeout      = 250 * time.Millisecond
 )
 
 type iceCache struct {
 	mu         sync.RWMutex
 	servers    []webrtc.ICEServer
 	fetched    time.Time
-	refreshing atomic.Bool
+	refreshing chan struct{}
+}
+
+// Embedded TURN usernames carry the login-limited expiry before the
+// session ID and base username. Static usernames follow the cache TTL.
+func turnCredentialExpired(server webrtc.ICEServer, now time.Time) bool {
+	stamp, rest, ok := strings.Cut(server.Username, ":")
+	if !ok || len(stamp) != 10 {
+		return false
+	}
+	session, user, ok := strings.Cut(rest, ":")
+	if !ok || session == "" || user == "" {
+		return false
+	}
+	expires, err := strconv.ParseInt(stamp, 10, 64)
+	return err == nil && now.Unix() >= expires
 }
 
 func (c *iceCache) snapshot() []webrtc.ICEServer {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	out := make([]webrtc.ICEServer, len(c.servers))
-	copy(out, c.servers)
+	now := time.Now()
+	if now.Sub(c.fetched) >= iceCacheTTL {
+		// STUN discovery can continue even when the credential service
+		// is down. Never pass stale TURN entries to the allocator.
+		return iceconfig.DirectOnly(c.servers)
+	}
+	out := make([]webrtc.ICEServer, 0, len(c.servers))
+	for _, server := range c.servers {
+		if turnCredentialExpired(server, now) {
+			out = append(out, iceconfig.DirectOnly([]webrtc.ICEServer{server})...)
+			continue
+		}
+		server.URLs = slices.Clone(server.URLs)
+		out = append(out, server)
+	}
 	return out
 }
 
 func (c *iceCache) startBackgroundRefresh(ctx context.Context, serverURL, token string) {
-	c.triggerAsyncRefresh(ctx, serverURL, token)
+	c.refreshIfDue(ctx, serverURL, token, false)
 	go func() {
 		ticker := time.NewTicker(iceCacheRefreshAfter)
 		defer ticker.Stop()
@@ -42,38 +73,69 @@ func (c *iceCache) startBackgroundRefresh(ctx context.Context, serverURL, token 
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				c.triggerAsyncRefresh(ctx, serverURL, token)
+				c.refreshIfDue(ctx, serverURL, token, true)
 			}
 		}
 	}()
 }
 
-func (c *iceCache) triggerAsyncRefresh(parent context.Context, serverURL, token string) {
-	if !c.refreshing.CompareAndSwap(false, true) {
-		return
+// Share one request between signaling, QUIC and WebRTC. Cold WebRTC offers
+// and expired WebRTC offers may wait briefly for STUN/TURN.
+func (c *iceCache) refreshIfDue(parent context.Context, serverURL, token string, force bool) <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	age := now.Sub(c.fetched)
+	expired := age >= iceCacheTTL || slices.ContainsFunc(c.servers, func(server webrtc.ICEServer) bool {
+		return turnCredentialExpired(server, now)
+	})
+	if !force && !expired && age < iceCacheRefreshAfter {
+		return nil
 	}
-	go func() {
-		defer c.refreshing.Store(false)
-		bgCtx, cancel := context.WithTimeout(parent, 5*time.Second)
-		defer cancel()
-		c.refresh(bgCtx, serverURL, token)
-	}()
+	if c.refreshing == nil {
+		c.refreshing = make(chan struct{})
+		go func() {
+			c.refresh(parent, serverURL, token)
+			c.mu.Lock()
+			close(c.refreshing)
+			c.refreshing = nil
+			c.mu.Unlock()
+		}()
+	}
+	// A deployment without STUN or TURN returns a valid empty server list.
+	if expired {
+		return c.refreshing
+	}
+	return nil
 }
 
-func (c *iceCache) ensureFresh(ctx context.Context, serverURL, token string) {
-	c.mu.RLock()
-	empty := len(c.servers) == 0
-	age := time.Since(c.fetched)
-	c.mu.RUnlock()
+func (c *iceCache) prefetch(serverURL, token string) <-chan struct{} {
+	// A shared lookup can outlive a transport attempt. Fetch sets its own deadline.
+	return c.refreshIfDue(context.Background(), serverURL, token, false)
+}
 
-	if empty {
-		coldCtx, cancel := context.WithTimeout(ctx, iceColdStartTimeout)
-		defer cancel()
-		c.refresh(coldCtx, serverURL, token)
+func (c *iceCache) ensureFresh(ctx context.Context, serverURL, token string, probe bool) {
+	if ctx.Err() != nil {
 		return
 	}
-	if age > iceCacheRefreshAfter {
-		c.triggerAsyncRefresh(context.Background(), serverURL, token)
+	if ready := c.prefetch(serverURL, token); ready != nil {
+		if probe && len(iceconfig.DirectOnly(c.snapshot())) > 0 {
+			// This direct-only probe can use cached STUN while TURN renews.
+			return
+		}
+		// A background direct probe can already try LAN candidates. A
+		// foreground offer may require TURN, so retain its longer budget.
+		budget := iceColdStartTimeout
+		if probe {
+			budget = iceProbeTimeout
+		}
+		timer := time.NewTimer(budget)
+		defer timer.Stop()
+		select {
+		case <-ready:
+		case <-ctx.Done():
+		case <-timer.C:
+		}
 	}
 }
 

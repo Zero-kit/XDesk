@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"xdesk/server/internal/stream"
+
 	"github.com/pion/logging"
 	"github.com/pion/turn/v4"
 )
@@ -114,16 +116,18 @@ func Start(addr, publicIP, realm string, minPort, maxPort uint16, credsFn func()
 		maxPort = defaultRelayMaxPort
 	}
 
+	relayIP := net.ParseIP(strings.TrimSpace(publicIP)).To4()
+	if stream.IsProxyFakeIP(relayIP) {
+		return nil, fmt.Errorf("TURN public IP cannot be a proxy Fake-IP")
+	}
+
 	udpConn, err := net.ListenPacket("udp4", addr)
 	if err != nil {
 		return nil, fmt.Errorf("listen udp %s: %w", addr, err)
 	}
 
-	fixedIP := false
-	relayIP := net.ParseIP(strings.TrimSpace(publicIP)).To4()
-	if relayIP != nil {
-		fixedIP = true
-	} else {
+	fixedIP := relayIP != nil
+	if !fixedIP {
 		relayIP = detectOutboundIPv4()
 	}
 
@@ -237,7 +241,7 @@ func (s *RelayServer) UpdateHost(host string) {
 		if s.hasClientHost {
 			return
 		}
-		if cur != nil && !cur.IsLoopback() && !isBenchmarkRange(cur) {
+		if cur != nil && !cur.IsLoopback() && !stream.IsProxyFakeIP(cur) {
 			return
 		}
 		ip = net.IPv4(127, 0, 0, 1)
@@ -270,6 +274,9 @@ func (s *RelayServer) resolveHostIPv4(host string) net.IP {
 		return net.IPv4(127, 0, 0, 1)
 	}
 	if parsed := net.ParseIP(host); parsed != nil {
+		if stream.IsProxyFakeIP(parsed) {
+			return nil
+		}
 		return parsed.To4()
 	}
 
@@ -289,7 +296,7 @@ func (s *RelayServer) resolveHostIPv4(host string) net.IP {
 	}
 	var resolved net.IP
 	for _, candidate := range ips {
-		if v4 := candidate.To4(); v4 != nil {
+		if v4 := candidate.To4(); v4 != nil && !stream.IsProxyFakeIP(v4) {
 			resolved = append(net.IP(nil), v4...)
 			break
 		}
@@ -307,38 +314,11 @@ func (s *RelayServer) resolveHostIPv4(host string) net.IP {
 	return resolved
 }
 
-func isBenchmarkRange(ip net.IP) bool {
-	v4 := ip.To4()
-	if v4 == nil {
-		return false
-	}
-	// 198.18.0.0/15 (often used by virtual TUN/proxy interfaces)
-	return v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)
-}
-
 func detectOutboundIPv4() net.IP {
-	if conn, err := net.Dial("udp4", "8.8.8.8:80"); err == nil {
-		defer conn.Close()
-		if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok && addr.IP.To4() != nil {
-			return addr.IP.To4()
-		}
+	if ip := stream.OutboundIPv4(); ip != nil {
+		return ip
 	}
-	if ifaces, err := net.Interfaces(); err == nil {
-		for _, iface := range ifaces {
-			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-				continue
-			}
-			addrs, _ := iface.Addrs()
-			for _, a := range addrs {
-				if ipNet, ok := a.(*net.IPNet); ok {
-					if v4 := ipNet.IP.To4(); v4 != nil && !v4.IsLoopback() {
-						return v4
-					}
-				}
-			}
-		}
-	}
-	return net.ParseIP("127.0.0.1")
+	return net.IPv4(127, 0, 0, 1)
 }
 
 // allowTURNPeerIP blocks TURN relay permissions to loopback, link-local (including cloud metadata),
@@ -352,7 +332,7 @@ func allowTURNPeerIP(_ net.Addr, peerIP net.IP) bool {
 		return false
 	}
 	v4 := peerIP.To4()
-	if v4 != nil && (v4[0] == 0 || v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)) {
+	if v4 != nil && (v4[0] == 0 || stream.IsProxyFakeIP(v4)) {
 		return false
 	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("XDESK_TURN_DENY_PRIVATE")), "true") {

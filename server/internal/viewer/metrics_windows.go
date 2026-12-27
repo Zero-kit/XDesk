@@ -97,7 +97,9 @@ func paintWinMetricsHUD(hwnd uintptr) {
 	fontLbl := makeWinFont(sc(12), 400, "Microsoft YaHei UI")
 	fontVal := makeWinFont(sc(13), 700, "Consolas")
 	fontPill := makeWinFont(sc(12), 700, "Consolas")
+	oldFont, _, _ := procSelectObject.Call(memDC, fontTitle)
 	defer func() {
+		procSelectObject.Call(memDC, oldFont)
 		procDeleteObject.Call(fontTitle)
 		procDeleteObject.Call(fontLbl)
 		procDeleteObject.Call(fontVal)
@@ -120,38 +122,34 @@ func paintWinMetricsHUD(hwnd uintptr) {
 	}
 	fillWinChromeDot(memDC, dotX, dotY, dotS, dotColor)
 
-	procSelectObject.Call(memDC, fontTitle)
-	drawWinText(memDC, Localized("性能监控", "Metrics"), winRect{Left: dotX + dotS + sc(7), Top: 0, Right: sc(120), Bottom: hdrH}, pal.TextMain, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
+	title := Localized("性能监控", "Metrics")
+	titleX := dotX + dotS + sc(7)
+	titleRight := titleX + measureWinText(memDC, title) + sc(2)
+	drawWinText(memDC, title, winRect{Left: titleX, Right: titleRight, Bottom: hdrH}, pal.TextMain, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
 
-	// Right-aligned Codec + Mode badges
-	rx := w - pad
-	codecStr := m.Codec
+	// Reserve the measured title before placing either right-aligned badge.
+	codecStr, modeStr := m.Codec, m.Mode
 	if codecStr == "" {
 		codecStr = "—"
 	}
-	procSelectObject.Call(memDC, fontPill)
-	cw := measureWinText(memDC, codecStr) + sc(12)
-	if cw < sc(36) {
-		cw = sc(36)
-	}
-	rx -= cw
-	codecRC := winRect{Left: rx, Top: sc(7), Right: rx + cw, Bottom: hdrH - sc(7)}
-	drawWinRoundBox(memDC, codecRC, sc(4), pal.PillBg, pal.PillBorder, true)
-	drawWinText(memDC, codecStr, codecRC, pal.TextMain, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
-
-	modeStr := m.Mode
 	if modeStr == "" {
 		modeStr = Localized("连接中", "Connecting")
 	}
 	procSelectObject.Call(memDC, fontLbl)
-	mw := measureWinText(memDC, modeStr) + sc(14)
-	if mw > sc(110) {
-		mw = sc(110)
+	modeWidth := measureWinText(memDC, modeStr) + sc(14)
+	procSelectObject.Call(memDC, fontPill)
+	codecWidth := measureWinText(memDC, codecStr) + sc(12)
+	mw, cw := winMetricsBadgeWidths(w, titleRight, modeWidth, codecWidth, dpi)
+	badge := func(right, width int32, text string) {
+		rc := winRect{Left: right - width, Top: sc(7), Right: right, Bottom: hdrH - sc(7)}
+		drawWinRoundBox(memDC, rc, sc(4), pal.PillBg, pal.PillBorder, true)
+		rc.Left += sc(4)
+		rc.Right -= sc(4)
+		drawWinText(memDC, text, rc, pal.TextMain, dtSingleLine|dtVCenter|dtCenter|dtEndEllipsis|dtNoPrefix)
 	}
-	rx -= mw + sc(6)
-	modeRC := winRect{Left: rx, Top: sc(7), Right: rx + mw, Bottom: hdrH - sc(7)}
-	drawWinRoundBox(memDC, modeRC, sc(4), pal.PillBg, pal.PillBorder, true)
-	drawWinText(memDC, modeStr, modeRC, pal.TextMain, dtSingleLine|dtVCenter|dtCenter|dtEndEllipsis|dtNoPrefix)
+	badge(w-pad, cw, codecStr)
+	procSelectObject.Call(memDC, fontLbl)
+	badge(w-pad-cw-sc(6), mw, modeStr)
 
 	// Header divider
 	sepRC := winRect{Left: sc(1), Top: hdrH, Right: w - sc(1), Bottom: hdrH + 1}

@@ -36,6 +36,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import com.xdesk.core.mobilecore.Config
 import com.xdesk.core.mobilecore.Listener
 import com.xdesk.core.mobilecore.Mobilecore
@@ -69,6 +70,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var prefsStore: PrefsStore
     private lateinit var surfaceView: SurfaceView
+    private val screenshot = StreamScreenshot(this)
     private lateinit var gameKeys: GameKeyOverlay
     private lateinit var cursorOverlay: CursorOverlayView
     private lateinit var stageContainer: FrameLayout
@@ -101,6 +103,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var statusText by mutableStateOf(msgText(R.string.connecting_label))
     private var statsText by mutableStateOf("")
     private var hudStatsText by mutableStateOf("")
+    private var shortcutsJSON by mutableStateOf("[]")
     private var showMetrics by mutableStateOf(false)
     private var hudPrefs by mutableStateOf(StreamPrefs())
     private var canReconnect by mutableStateOf(false)
@@ -112,6 +115,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     @Volatile private var sessionGeneration = 0
     private var toolbarVisible by mutableStateOf(false)
     private var viewOnly by mutableStateOf(false)
+    private val canSendInput: Boolean
+        get() = !viewOnly && !fixedViewOnly && session != null && !canReconnect && statusText.isEmpty()
     private var fixedViewOnly = false
     private var pendingWirelessDisplay: Set<Long>? = null
     private var touchMode by mutableStateOf("trackpad")
@@ -174,7 +179,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         touchController = TouchGestureController(
             mainHandler = mainHandler,
             density = resources.displayMetrics.density,
-            getTouchMode = { if (viewOnly) "view" else touchMode },
+            getTouchMode = { if (canSendInput) touchMode else "view" },
             isRemoteLocked = { remoteCursorLocked },
             getStageSize = { stageContainer.width.toFloat() to stageContainer.height.toFloat() },
             getVideoBounds = { videoBounds },
@@ -245,7 +250,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             if (cursorOverlay.isVisible) cursorOverlay.isVisible = false
         }
         streamClipboard = StreamClipboard(this) { text ->
-            if (!viewOnly) session?.sendClipboard(text)
+            if (canSendInput) session?.sendClipboard(text)
         }
         root.addView(touchLayer, FrameLayout.LayoutParams(-1, -1))
 
@@ -253,7 +258,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             if (code < 0) session?.sendMouseButtonRel((-code - 1).toLong(), down)
             else session?.sendKey(code.toLong(), down)
         }
-        gameKeys.visibility = if (viewOnly) View.GONE else View.VISIBLE
+        gameKeys.isVisible = false
         root.addView(gameKeys, FrameLayout.LayoutParams(-1, -1))
 
         val composeHud = ComposeView(this).apply {
@@ -302,6 +307,22 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         prefs = hudPrefs,
                         canReconnect = canReconnect,
                         onReconnect = ::reconnect,
+                        capturing = screenshot.busy,
+                        onScreenshot = {
+                            val generation = decoderGeneration
+                            toolbarVisible = false
+                            screenshot.capture(surfaceView, videoW, videoH, displayedRotation) {
+                                resumed && !isFinishing && !isDestroyed && generation == decoderGeneration &&
+                                    statusText.isEmpty() && !canReconnect
+                            }
+                        },
+                        onRefreshStream = {
+                            val active = session
+                            if (active != null && statusText.isEmpty() && !canReconnect) {
+                                toolbarVisible = false
+                                lifecycleScope.launch(Dispatchers.IO) { active.refreshStream() }
+                            }
+                        },
                         displayBusy = displayBusy,
                         streamQuality = streamQuality,
                         sourceVideoSpec = if (!toolbarVisible) "" else listOfNotNull(
@@ -346,17 +367,26 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         onResetZoom = { applyViewportTransform(ViewportState()) },
                         onToggleMod = { toggleMod(it) },
                         onTapKey = { tapKey(it) },
+                        shortcutsJSON = shortcutsJSON,
+                        onShortcut = { combo ->
+                            val active = session
+                            if (active != null && canSendInput) {
+                                releaseLatchedModifiers()
+                                toolbarVisible = false
+                                lifecycleScope.launch(Dispatchers.IO) { active.sendShortcut(combo) }
+                            }
+                        },
                         onTypeClipboard = { typeClipboard() },
                         clipboardAvailable = clipboardAvailable,
                         onToggleClipboard = {
                             savePrefs { copy(clipboardEnabled = !clipboardEnabled) }
                             refreshInputAccess()
                         },
-                        onOpenKeyboard = { keyboardDialogOpen = true },
+                        onOpenKeyboard = { if (canSendInput) keyboardDialogOpen = true },
                         onCloseKeyboard = { keyboardDialogOpen = false },
-                        onSubmitText = { session?.sendTypeText(it) },
+                        onSubmitText = { if (canSendInput) session?.sendTypeText(it) },
                         onToggleVirtualMouse = {
-                            virtualMouseOpen = !virtualMouseOpen
+                            virtualMouseOpen = canSendInput && !virtualMouseOpen
                             updateTouchPointer()
                         },
                         onSmartMouseMode = { mode ->
@@ -412,8 +442,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         },
                         onVirtualMouseWheel = { dy -> session?.sendMouseWheelXY(0, dy.toLong()) },
                     )
-                    if (!viewOnly) {
-                        if (!toolbarVisible && statusText.isEmpty()) gameKeys.EditorBar()
+                    if (canSendInput) {
+                        if (!toolbarVisible) gameKeys.EditorBar()
                         gameKeys.Dialogs()
                         cursorOverlay.SizeDialog()
                     }
@@ -448,6 +478,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private fun refreshHudStats() {
+        shortcutsJSON = if (viewOnly) "[]" else session?.shortcutsJSON() ?: "[]"
         hudStatsText = runCatching {
             val snapshot = org.json.JSONObject(session?.metricsJSON(videoW.toLong(), videoH.toLong()).orEmpty())
             val path = when (snapshot.optString("mode_id")) {
@@ -498,6 +529,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         sourceVideoSpec = ""
         decodedVideoSpec = ""
         hudStatsText = ""
+        shortcutsJSON = "[]"
         audioPlayer.write(null)
         if (surfaceView.holder.surface.isValid) {
             videoDecoder?.release()
@@ -507,7 +539,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private fun requestDisplayCommand(command: String, id: Long, mode: WirelessDisplayMode?) {
         val current = session ?: return
-        if (displayBusy || viewOnly) return
+        if (displayBusy || viewOnly || statusText.isNotEmpty() || canReconnect) return
+        if (!DisplayAccess(deviceOs, !fixedViewOnly, displayTabs).allows(command, id)) return
         if (!current.changeWirelessDisplay(command, id, (mode?.width ?: 0).toLong(),
                 (mode?.height ?: 0).toLong(), (mode?.hz ?: 0).toLong())) {
             Toast.makeText(this, msgText(R.string.display_command_failed), Toast.LENGTH_SHORT).show()
@@ -670,6 +703,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                     statusText = status.orEmpty()
                     if (statusText.isEmpty()) canReconnect = false
                     refreshInputAccess()
+                    if (toolbarVisible && canSendInput) refreshHudStats()
                 }
             }
 
@@ -778,11 +812,25 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private fun refreshInputAccess() {
         if (!::externalInput.isInitialized || !::gameKeys.isInitialized) return
-        val active = resumed && hasWindowFocus() && !viewOnly && session != null
-        externalInput.enabled = active && !toolbarVisible && !keyboardDialogOpen &&
-            statusText.isEmpty() && !gameKeys.editing
+        val controlling = canSendInput
+        if (!controlling) {
+            // Reconnect resets the host's keyboard state. Drop local latches and pending IME edits too.
+            releaseLatchedModifiers()
+            keyboardDialogOpen = false
+            virtualMouseOpen = false
+            shortcutsJSON = "[]"
+            if (gameKeys.isVisible) {
+                gameKeys.release()
+                touchController.cancelGesture()
+                gameKeys.dismissDialogs()
+                cursorOverlay.dismissSizePicker()
+            }
+        }
+        gameKeys.isVisible = controlling
+        val active = resumed && hasWindowFocus() && controlling
+        externalInput.enabled = active && !toolbarVisible && !keyboardDialogOpen && !gameKeys.editing
         if (!externalInput.enabled) gamepadController.reset()
-        val syncing = active && clipboardAvailable && hudPrefs.clipboardEnabled && !canReconnect
+        val syncing = active && clipboardAvailable && hudPrefs.clipboardEnabled
         if (syncing != streamClipboard.enabled) {
             streamClipboard.enabled = syncing
             session?.setClipboardEnabled(syncing)
@@ -854,14 +902,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (fixedViewOnly && next != "view") return
         pendingWirelessDisplay = null
         val watching = next == "view"
-        if (watching) {
-            releaseLatchedModifiers()
-            gameKeys.release()
-            gameKeys.dismissDialogs()
-            cursorOverlay.dismissSizePicker()
-            keyboardDialogOpen = false
-            virtualMouseOpen = false
-        } else if (next != touchMode) {
+        if (!watching && next != touchMode) {
             touchController.cancelGesture()
             touchMode = next
             savePrefs { copy(touchMode = next) }
@@ -871,8 +912,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             gamepadController.reset()
             viewOnly = watching
             refreshInputAccess()
-            gameKeys.visibility = if (viewOnly) View.GONE else View.VISIBLE
             session?.setViewOnly(watching)
+            if (toolbarVisible) refreshHudStats()
         }
         applyMouseMode()
     }
@@ -924,12 +965,14 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private fun tapKey(vk: Int) {
+        if (!canSendInput) return
         session?.sendKey(vk.toLong(), true)
         session?.sendKey(vk.toLong(), false)
         if (latchedMods.isNotEmpty()) releaseLatchedModifiers()
     }
 
     private fun toggleMod(vk: Int) {
+        if (!canSendInput) return
         if (latchedMods.contains(vk)) {
             session?.sendKey(vk.toLong(), false)
             latchedMods = latchedMods - vk
@@ -940,6 +983,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private fun typeClipboard() {
+        if (!canSendInput) return
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
         if (text.isEmpty()) {

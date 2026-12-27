@@ -3,6 +3,7 @@ package hostagent
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/pion/webrtc/v4"
 	"xdesk/server/internal/stream"
@@ -84,6 +85,50 @@ func TestGamepadWireReleaseRejectsDelayedInput(t *testing.T) {
 	ps.resetGamepads()
 	if ps.activeGamepads.Load() != 0 {
 		t.Fatal("local shutdown failed to release gamepad")
+	}
+}
+
+func TestHandoverBitrateStartsAtLiveEncoderRate(t *testing.T) {
+	agent := new(Agent)
+	join := func() *peerSession {
+		return &peerSession{
+			rootCtx: context.Background(), handoverFrom: &peerSession{},
+			targetBitrateKbps: 12000, targetQuality: "original", targetFPS: 120,
+			abr: newHostABR(8000), bitrateCh: make(chan int, 1),
+			applied: captureState{FPS: 120, Bitrate: 12000, Pipeline: "ScreenCaptureKit + VideoToolbox HEVC"},
+		}
+	}
+	ps := join()
+	prefs := []byte(`{"type":"stream.prefs","quality":"original","bitrate_kbps":35000,"abr_enabled":true}`)
+	agent.handleControlPacket(ps, prefs)
+	now := time.Now()
+	if ps.targetBitrateKbps != 35000 || ps.applied.Bitrate != 12000 || ps.abr.Current() != 12000 {
+		t.Fatalf("promotion changed bitrate before path feedback: %+v", ps.applied)
+	}
+	for i, rate := range []int{15000, 18750, 23437, 29296, 35000} {
+		at := now.Add(time.Duration(i+1) * time.Second)
+		if _, ok := ps.abr.ObserveLoss(0, at); ok {
+			t.Fatal("local writes alone raised the bitrate")
+		}
+		if got, ok := ps.abr.ObserveTelemetry(3, 0, 0, at); !ok || got != rate {
+			t.Fatalf("step %d: got %d, want %d", i, got, rate)
+		}
+		agent.handleControlPacket(ps, prefs)
+		if ps.abr.Current() != rate {
+			t.Fatal("repeat preferences reset the handover rate")
+		}
+	}
+	ps = join()
+	agent.handleControlPacket(ps, prefs)
+	now = time.Now()
+	ps.abr.ObserveTelemetry(3, 0, 0, now.Add(time.Second))
+	if got, ok := ps.abr.OnCongestionDrop(now.Add(1100 * time.Millisecond)); !ok || got >= 15000 {
+		t.Fatal("ramp blocked immediate congestion response")
+	}
+	ps = join()
+	agent.handleControlPacket(ps, []byte(`{"type":"stream.prefs","quality":"original","bitrate_kbps":35000,"abr_enabled":false}`))
+	if ps.applied.Bitrate != 35000 {
+		t.Fatal("unexpected bitrate ramp with adaptation disabled")
 	}
 }
 

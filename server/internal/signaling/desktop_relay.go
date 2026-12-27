@@ -10,42 +10,41 @@ type desktopRelayRoute struct {
 	done             chan struct{}
 }
 
-func (h *Hub) openDesktopRelay(controller, host *peer, session string) bool {
+// Caller holds Hub.mu and has verified the live peers and session scope.
+// Publish the route and the controller's audit identity under the same lock.
+func (h *Hub) openDesktopRelayLocked(controller, host *peer, session string) bool {
 	if session == "" || len(session) > 128 || strings.TrimSpace(session) != session {
 		return false
 	}
 	key := forwardKey{controller.userID, session}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	room := h.rooms[controller.userID]
-	if room == nil || room.controllers[controller.id] != controller || room.hosts[host.deviceID] != host {
-		return false
-	}
 	if route := h.relays[key]; route != nil {
 		return route.controller == controller && route.host == host
 	}
-	for old, route := range h.relays {
-		if route.controller == controller {
-			h.closeDesktopRelayLocked(old)
-		}
-	}
+	h.closePeerRelaysLocked(controller)
 	h.relays[key] = &desktopRelayRoute{controller: controller, host: host, done: make(chan struct{})}
 	return true
-}
-
-func (h *Hub) endDesktopRelay(sender, target *peer, session string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	key := forwardKey{sender.userID, session}
-	if route := h.relays[key]; route != nil &&
-		((sender == route.controller && target == route.host) || (sender == route.host && target == route.controller)) {
-		h.closeDesktopRelayLocked(key)
-	}
 }
 
 func (h *Hub) closeDesktopRelayLocked(key forwardKey) {
 	close(h.relays[key].done)
 	delete(h.relays, key)
+}
+
+func (h *Hub) closePeerRelaysLocked(p *peer) {
+	// Controllers have one foreground session. Use its key before clearing
+	// the audit identity so routine handovers never scan other users' routes.
+	if p.role == "controller" {
+		key := forwardKey{p.userID, p.auditSessionID}
+		if route := h.relays[key]; route != nil && route.controller == p {
+			h.closeDesktopRelayLocked(key)
+		}
+		return
+	}
+	for key, route := range h.relays {
+		if route.host == p {
+			h.closeDesktopRelayLocked(key)
+		}
+	}
 }
 
 func (h *Hub) revokeDesktopRelaysForDevice(user, device string) {
@@ -63,7 +62,7 @@ func (h *Hub) AuthorizeDesktopRelay(user, authSession, session, role string) <-c
 	h.mu.RLock()
 	route := h.relays[forwardKey{user, session}]
 	h.mu.RUnlock()
-	if route == nil || authSession == "" {
+	if route == nil || authSession == "" || (role != "host" && role != "controller") {
 		return nil
 	}
 	p := route.controller

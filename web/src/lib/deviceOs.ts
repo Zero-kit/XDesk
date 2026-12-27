@@ -22,10 +22,12 @@ const names = new Map([
   ["android", "Android"], ["ios", "iOS"], ["iphone", "iPhone"], ["ipad", "iPad"],
 ]);
 
-export function formatOsName(os = "") {
+export function formatOsName(os = "", includeArchitecture = false) {
   const value = os.trim();
   const platform = value.replace(/\s+(amd64|arm64|386|arm|riscv64)$/i, "");
-  return names.get(platform.toLowerCase()) ?? value;
+  const name = names.get(platform.toLowerCase());
+  if (!name) return value;
+  return includeArchitecture ? name + value.slice(platform.length) : name;
 }
 
 export function isMobileOs(os = "") {

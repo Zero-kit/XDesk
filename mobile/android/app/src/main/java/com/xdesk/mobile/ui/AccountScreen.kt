@@ -61,6 +61,7 @@ import com.xdesk.mobile.stream.videoName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AccountScreen(
     session: AuthSession,
@@ -174,28 +175,32 @@ fun AccountScreen(
             .fillMaxSize()
             .background(colors.bg)
             .verticalScroll(rememberScrollState())
+            .wrapContentWidth(Alignment.CenterHorizontally)
+            .widthIn(max = 680.dp)
+            .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // Title
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(msgText(R.string.account_settings), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(msgText(R.string.account_settings), Modifier.weight(1f), color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             LanguageMenu()
         }
 
         // Account & Server Status Card
         SectionCard {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.align(Alignment.CenterVertically).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(session.username, color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text(session.username, Modifier.weight(1f, fill = false), color = colors.text,
+                            fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (session.isAdmin) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
@@ -222,9 +227,10 @@ fun AccountScreen(
                     )
                 }
                 Surface(
+                    modifier = Modifier.align(Alignment.CenterVertically),
                     shape = RoundedCornerShape(999.dp),
                     color = if (health != null) colors.onlineSurface else colors.surfaceSubtle,
-                    border = BorderStroke(1.dp, if (health != null) colors.onlineBorder else colors.border),
+                    border = BorderStroke(1.dp, if (health != null) colors.onlineBorder else colors.borderStrong),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -257,7 +263,7 @@ fun AccountScreen(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(msgText(R.string.screen_sharing_view_only), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -271,7 +277,6 @@ fun AccountScreen(
                         fontSize = 11.sp,
                     )
                 }
-                Spacer(Modifier.width(8.dp))
                 if (shareState.sharing) {
                     ZincButton(
                         onClick = onStopScreenShare,
@@ -528,14 +533,14 @@ fun AccountScreen(
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = colors.surfaceSubtle,
-                            border = BorderStroke(1.dp, colors.border),
+                            border = BorderStroke(1.dp, colors.borderStrong),
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

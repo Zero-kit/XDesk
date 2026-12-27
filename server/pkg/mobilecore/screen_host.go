@@ -494,6 +494,13 @@ func (h *ScreenHost) reserveViewerOffer(parent context.Context, env hostEnvelope
 }
 
 func (h *ScreenHost) startViewerOffer(parent context.Context, env hostEnvelope) {
+	if env.Type == "relay.request" {
+		// Screen sharing has no desktop tools. Reject these before reserving
+		// a viewer so a tool request cannot replace a live screen share.
+		if tool, valid := stream.RelayTool(env.Payload); !valid || tool != "" {
+			return
+		}
+	}
 	ctx, offer := h.reserveViewerOffer(parent, env)
 	go func() {
 		defer func() {

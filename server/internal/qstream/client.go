@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -63,11 +65,38 @@ func DialHappyEyeballs(
 	return cc, nil
 }
 
+// Only numeric endpoints are exchanged. Skip proxy addresses and duplicate
+// interfaces before allocating a UDP socket for each dial.
+func dialEndpoints(endpoints []string) []string {
+	seen := make(map[netip.AddrPort]struct{}, len(endpoints))
+	var out []string
+	for _, raw := range endpoints {
+		ep, err := netip.ParseAddrPort(strings.TrimSpace(raw))
+		if err != nil || ep.Port() == 0 || ep.Addr().Zone() != "" {
+			continue
+		}
+		ep = netip.AddrPortFrom(ep.Addr().Unmap(), ep.Port())
+		if _, exists := seen[ep]; exists {
+			continue
+		}
+		if !usableIP(net.IP(ep.Addr().AsSlice())) && !ep.Addr().IsLoopback() {
+			continue
+		}
+		seen[ep] = struct{}{}
+		out = append(out, ep.String())
+	}
+	return out
+}
+
 // DialAuthenticated opens the session's first bidirectional stream for
 // authentication. Callers own that stream and the connection on success.
 func DialAuthenticated(ctx context.Context, endpoints []string, certSHA256, authToken string) (quic.Connection, quic.Stream, error) {
 	if len(endpoints) == 0 {
 		return nil, nil, errors.New("no QUIC endpoints")
+	}
+	endpoints = dialEndpoints(endpoints)
+	if len(endpoints) == 0 {
+		return nil, nil, errors.New("no valid QUIC endpoints")
 	}
 
 	tlsCfg := ClientTLSConfig(certSHA256)
@@ -81,13 +110,7 @@ func DialAuthenticated(ctx context.Context, endpoints []string, certSHA256, auth
 		err  error
 	}
 	ch := make(chan dialRes)
-	var valid int
 	for _, ep := range endpoints {
-		ep = strings.TrimSpace(ep)
-		if ep == "" {
-			continue
-		}
-		valid++
 		go func(addr string) {
 			c, err := quic.DialAddr(dialCtx, addr, tlsCfg, qCfg)
 			select {
@@ -99,13 +122,9 @@ func DialAuthenticated(ctx context.Context, endpoints []string, certSHA256, auth
 			}
 		}(ep)
 	}
-	if valid == 0 {
-		return nil, nil, errors.New("no valid QUIC endpoints")
-	}
-
 	var winner quic.Connection
 	var lastErr error
-	for i := 0; i < valid; i++ {
+	for range endpoints {
 		select {
 		case <-ctx.Done():
 			return nil, nil, ctx.Err()

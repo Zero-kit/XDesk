@@ -37,15 +37,22 @@ test("missing telemetry stays distinct from measured zero and configured permiss
     }));
     assert.ok(readings({ mem_percent: 48 }).includes("CPU —" + tr("ramSeparator") + "48%"));
     assert.ok(readings({ cpu_percent: 0, mem_percent: 0 }).includes("CPU 0%" + tr("ramSeparator") + "0%"));
-    const panel = value => render(StreamMetricsOverlay, {
+    const panel = (value, props) => render(StreamMetricsOverlay, {
       expanded: true, transportMode: "ws-relay", fpsHistory: [], mediaBytes: 0, rates: {},
       stats: { fps: value, rttMs: value, packetLoss: value, videoKbps: value, codec: "" },
+      ...props,
     });
     assert.ok(text(panel(null)).includes(tr("videoLoss") + "—"));
     assert.match(panel(null), /rounded-full shrink-0 bg-light-muted-text/);
     assert.ok(text(panel(0)).includes(tr("videoLoss") + "0.0%"));
     assert.ok(text(panel(0)).includes("0 kbps"));
     assert.match(panel(0), /rounded-full shrink-0 bg-online/);
+    const viewing = text(panel(0, { viewOnly: true, smartMouse: "relative" }));
+    assert.ok(viewing.includes(tr("adaptiveBitrate")));
+    assert.ok(!viewing.includes(tr("smartMouse")));
+    assert.ok(!viewing.includes(tr("label3dLockClickToActivate")));
+    assert.ok(text(panel(0, { viewOnly: false, smartMouse: "relative" })).includes(tr("label3dLockClickToActivate")));
+    assert.ok(!text(panel(0, { viewOnly: true, fixedProfile: true })).includes(tr("adaptiveBitrate")));
   } finally {
     if (original) Object.defineProperty(globalThis, "localStorage", original);
     else delete globalThis.localStorage;

@@ -4,6 +4,66 @@ package viewer
 
 import "testing"
 
+func TestWinPopupBoundsStayWithinMonitor(t *testing.T) {
+	work := winRect{-1600, -900, -80, -80}
+	for _, dpi := range []int32{96, 120, 144, 192} {
+		sc := func(v int32) int32 { return scaleDPI(v, dpi) }
+		for _, origin := range [][2]int32{{-1800, -1000}, {-240, -150}, {-1050, -610}} {
+			rc := fitWinBounds(origin[0], origin[1], sc(360), sc(150), work, sc(8))
+			if rc.Left < work.Left+sc(8) || rc.Top < work.Top+sc(8) || rc.Right > work.Right-sc(8) || rc.Bottom > work.Bottom-sc(8) ||
+				rc.Right-rc.Left != sc(360) || rc.Bottom-rc.Top != sc(150) {
+				t.Fatalf("confirmation outside work area at %d DPI: %+v", dpi, rc)
+			}
+		}
+		hint, ok := winHintBounds(winRect{-900, -600, 100, 150}, work, dpi)
+		if !ok || hint.Left < -900 || hint.Right > work.Right || hint.Bottom != work.Bottom-sc(16) {
+			t.Fatalf("hint outside visible video at %d DPI: %+v", dpi, hint)
+		}
+		if _, ok := winHintBounds(winRect{-160, -500, 200, 500}, work, dpi); ok {
+			t.Fatal("hint did not hide when only a sliver of video was visible")
+		}
+	}
+	if got := fitWinBounds(-200, -100, 2000, 1100, work, 0); got != work {
+		t.Fatalf("oversized restored window: %+v", got)
+	}
+}
+
+func TestWinNarrowToolbarKeepsTransportReachable(t *testing.T) {
+	for _, dpi := range []int32{96, 120, 144, 192} {
+		sc := func(v int32) int32 { return scaleDPI(v, dpi) }
+		w, h := winViewerMinimum(winRect{Right: 3840, Bottom: 2160}, dpi)
+		if w != sc(920) || h != sc(460) {
+			t.Fatalf("unexpected minimum at %d DPI: %d × %d", dpi, w, h)
+		}
+		w, h = winViewerMinimum(winRect{Right: 800, Bottom: 420}, dpi)
+		if w > 800 || h > 420 {
+			t.Fatalf("minimum exceeded the work area at %d DPI", dpi)
+		}
+		for _, room := range []int32{128, 180, 212, 280, 600} {
+			name, tabs := winLeftGroupWidths(sc(room), sc(130), true, dpi)
+			if name > 0 {
+				name += sc(10)
+			}
+			if tabs < sc(32) || sc(room)-name-tabs-sc(8) < sc(84) || room >= 180 && name == 0 {
+				t.Fatalf("lost a control at %d DPI: room=%d, name=%d, tabs=%d", dpi, room, name, tabs)
+			}
+		}
+	}
+}
+
+func TestWinMetricsHeaderReservesMeasuredTitle(t *testing.T) {
+	for _, dpi := range []int32{96, 120, 144, 192, 240} {
+		sc := func(v int32) int32 { return scaleDPI(v, dpi) }
+		for _, codec := range []int32{36, 98, 400} {
+			modeW, codecW := winMetricsBadgeWidths(sc(326), sc(88), sc(170), sc(codec), dpi)
+			left := sc(326) - sc(12) - codecW - sc(6) - modeW
+			if left < sc(88)+sc(8) || modeW < sc(44) || (codec <= 98 && codecW != sc(codec)) {
+				t.Fatalf("bad header at %d DPI: mode=%d, codec=%d, left=%d", dpi, modeW, codecW, left)
+			}
+		}
+	}
+}
+
 func TestWinFullscreenBarKeepsVideoViewport(t *testing.T) {
 	for _, dpi := range []int32{96, 120, 144, 192} {
 		height := scaleDPI(40, dpi)

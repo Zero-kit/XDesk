@@ -330,9 +330,20 @@ func (s *Session) SendKey(vk int, down bool) {
 	}
 }
 
+// ShortcutsJSON shares the desktop viewer's localized, capability-filtered menu.
+func (s *Session) ShortcutsJSON() string {
+	if vs := s.active(); vs != nil {
+		if items := vs.NativeShortcuts(); len(items) > 0 {
+			data, _ := json.Marshal(items)
+			return string(data)
+		}
+	}
+	return "[]"
+}
+
 func (s *Session) SendShortcut(combo string) {
 	if vs := s.active(); vs != nil {
-		vs.SendShortcut(combo)
+		vs.SendNativeShortcut(combo)
 	}
 }
 

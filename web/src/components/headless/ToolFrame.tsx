@@ -7,8 +7,10 @@ import { openDisplayWindow } from "../../lib/displayWindows";
 import { isMacDesktop, localPlatform } from "../../lib/platform";
 import { openToolWindow } from "../../lib/toolWindow";
 import type { HeadlessPageProps } from "../../pages/headlessTypes";
-import { Button, WindowControls } from "../ui";
+import { Button, InlineFeedback, WindowControls } from "../ui";
 import { SessionStatusDot } from "./SessionStatusDot";
+
+type ToolNotice = { message: string; duration: number; tone: "success" | "error" };
 
 interface Props extends HeadlessPageProps {
   status: HeadlessStatus;
@@ -16,19 +18,21 @@ interface Props extends HeadlessPageProps {
   reconnect?: () => void;
   actions?: ReactNode;
   children: ReactNode;
-  toast?: string;
+  toast?: ToolNotice;
   notify?: (message: string) => void;
 }
 
 export function useToolToast() {
-  const [notice, setNotice] = useState<{ message: string; duration: number }>();
-  const notify = useCallback((message: string, duration = 3000) => setNotice({ message, duration }), []);
+  const [notice, setNotice] = useState<ToolNotice>();
+  const notify = useCallback((message: string, duration = 3000, tone: ToolNotice["tone"] = "error") => {
+    setNotice({ message, duration, tone });
+  }, []);
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(undefined), notice.duration);
     return () => window.clearTimeout(timer);
   }, [notice]);
-  return { toast: notice?.message, notify };
+  return { toast: notice, notify };
 }
 
 export function ToolFrame({
@@ -65,7 +69,7 @@ export function ToolFrame({
     };
   }, [device.name, title]);
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-light-background dark:bg-dark-background text-light-on-surface dark:text-dark-on-surface text-sm">
+    <div className="h-dvh w-screen flex flex-col overflow-hidden bg-light-background dark:bg-dark-background text-light-on-surface dark:text-dark-on-surface text-sm">
       <header
         data-tauri-drag-region={drag}
         className={`min-h-12 py-1.5 flex-wrap shrink-0 pr-3 ${mac ? "pl-[76px]" : "pl-3"} bg-light-surface dark:bg-dark-surface border-b border-light-border dark:border-dark-border flex items-center gap-2 select-none`}
@@ -142,11 +146,8 @@ export function ToolFrame({
       <main className="relative flex-1 flex flex-col min-h-0">
         {children}
         {toast && (
-          <div
-            role="status"
-            className="pointer-events-none fixed bottom-4 left-1/2 [translate:-50%_0] z-50 px-3.5 py-1.5 rounded-full border border-hud-border bg-hud-surface/90 text-hud-text text-[12px] shadow-md animate-toast-enter"
-          >
-            {toast}
+          <div className="dark pointer-events-none fixed bottom-4 left-1/2 [translate:-50%_0] z-50 w-max max-w-[calc(100%-2rem)] px-3.5 py-1.5 rounded-lg border border-hud-border bg-hud-surface/90 text-xs shadow-md animate-toast-enter">
+            <InlineFeedback tone={toast.tone}>{toast.message}</InlineFeedback>
           </div>
         )}
       </main>

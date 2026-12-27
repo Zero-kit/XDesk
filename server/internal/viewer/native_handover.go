@@ -2,6 +2,7 @@ package viewer
 
 import (
 	"context"
+	"log"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,24 +14,30 @@ import (
 const (
 	nativeProbeTimeout  = 12 * time.Second
 	nativeProbeMedia    = 2500 * time.Millisecond
-	nativeRenderTimeout = 4 * time.Second
+	nativeRenderTimeout = 2 * time.Second
+	nativeWarmStall     = 1500 * time.Millisecond
 	nativeWarmRelay     = 6 * time.Second
 )
 
 // nativeHandover keeps signaling and packet ownership on each connection. The
 // desktop UI and mobile bindings continue to address the original Session.
 type nativeHandover struct {
-	original Callbacks
-	active   atomic.Pointer[Session]
-	mu       sync.Mutex
-	frameMu  sync.Mutex
-	trial    *Session
-	done     chan struct{}
-	warm     *time.Timer
-	render   *time.Timer
-	retired  bool
-	lastTry  time.Time
-	failures int
+	original         Callbacks
+	active           atomic.Pointer[Session]
+	mu               sync.Mutex
+	frameMu          sync.Mutex
+	trial            *Session
+	done             chan struct{}
+	media            *time.Timer
+	warm             *time.Timer
+	render           *time.Timer
+	retired          bool
+	lastTry          time.Time
+	failures         int
+	deferred         string
+	lastWait         string
+	waitLogAt        time.Time
+	displayRequestAt time.Time
 }
 
 func gatedCallback[T any](enabled func() bool, callback func(T)) func(T) {
@@ -124,33 +131,68 @@ func (s *Session) routed() *Session {
 	return s
 }
 
-func (s *Session) nativeCanProbe() bool {
-	if s.hidden.Load() || !s.connected.Load() || !s.gotFirstFrame.Load() || !s.mainDisplay.Load() ||
-		s.displayOperation.Load() != nil || s.privacyMode.Load() || s.privacyPending.Load() != nil {
-		return false
+func (s *Session) nativeProbeBlock() string {
+	// Blackout and mute belong to the host, not to an individual transport.
+	// Only an outstanding request needs the original control channel.
+	switch {
+	case s.hidden.Load():
+		return "hidden"
+	case !s.connected.Load() || !s.gotFirstFrame.Load():
+		return "awaiting-relay"
+	case s.fixedShare.Load():
+		return "fixed-share"
+	case s.displayOperation.Load() != nil:
+		return "display-operation"
+	case s.privacyPending.Load() != nil:
+		return "privacy-pending"
 	}
-	pref := s.preferredTransport()
-	return pref == "" || pref == "auto"
+	if pref := s.preferredTransport(); pref != "" && pref != "auto" {
+		return "manual-route"
+	}
+	if !s.mainDisplay.Load() {
+		if !s.activeDisplayKnown.Load() {
+			return "awaiting-display"
+		}
+		return "secondary-or-managed-display"
+	}
+	return ""
 }
 
-func (s *Session) nativeHandoverIdle() bool {
-	if !s.nativeCanProbe() || s.upload.Load() != nil {
-		return false
+func (s *Session) nativeCanProbe() bool { return s.nativeProbeBlock() == "" }
+
+func (s *Session) nativeHandoverBlock() string {
+	if reason := s.nativeProbeBlock(); reason != "" {
+		return reason
+	}
+	if s.upload.Load() != nil {
+		return "file-transfer"
 	}
 	s.fileClipboardMu.Lock()
 	filesBusy := s.fileClipboard != nil && s.fileClipboard.Busy()
 	s.fileClipboardMu.Unlock()
 	if filesBusy {
-		return false
+		return "clipboard-transfer"
 	}
 	s.inputPolicyMu.Lock()
 	defer s.inputPolicyMu.Unlock()
-	return len(s.heldKeys) == 0 && len(s.heldButtons) == 0 && s.inputGamepads == 0
+	if len(s.heldKeys) != 0 || len(s.heldButtons) != 0 || s.inputGamepads != 0 {
+		return "input-held"
+	}
+	return ""
+}
+
+func (s *Session) nativeHandoverIdle() bool { return s.nativeHandoverBlock() == "" }
+
+func (m *nativeHandover) retryAfter() time.Duration {
+	if m.failures == 0 {
+		return 5 * time.Second
+	}
+	return 8 * time.Second << min(m.failures-1, 4)
 }
 
 func (s *Session) probeNativeDirect(now time.Time) {
 	m := s.handover
-	if m == nil || s.routed() != s || s.getMode() != "ws-relay" || !s.nativeHandoverIdle() {
+	if m == nil || s.routed() != s || s.getMode() != "ws-relay" {
 		return
 	}
 	m.mu.Lock()
@@ -158,11 +200,7 @@ func (s *Session) probeNativeDirect(now time.Time) {
 	if m.trial != nil || s.ctx.Err() != nil {
 		return
 	}
-	retry := 5 * time.Second
-	if m.failures > 0 {
-		retry = 8 * time.Second << min(m.failures-1, 4)
-	}
-	if !m.lastTry.IsZero() && now.Sub(m.lastTry) < retry {
+	if !m.lastTry.IsZero() && now.Sub(m.lastTry) < m.retryAfter() {
 		return
 	}
 	s.modeMu.RLock()
@@ -172,8 +210,21 @@ func (s *Session) probeNativeDirect(now time.Time) {
 	if since.IsZero() || now.Sub(since) < time.Second || (!strings.EqualFold(transportCodec, "H.264") && !strings.EqualFold(transportCodec, "H.265") && !strings.EqualFold(transportCodec, "AV1")) {
 		return
 	}
-	m.lastTry = now
 	originalAttempt := s.attempt.Load()
+	if reason := s.nativeHandoverBlock(); reason != "" {
+		if m.lastWait != reason && now.Sub(m.waitLogAt) >= 5*time.Second {
+			log.Printf("[transport] session=%s direct probe deferred, reason=%s", originalAttempt.id, reason)
+			m.lastWait, m.waitLogAt = reason, now
+		}
+		// The initial snapshot may have been missing or incomplete. Never
+		// assume primary, and leave known secondary displays alone.
+		if reason == "awaiting-display" && now.Sub(m.displayRequestAt) >= 15*time.Second {
+			m.displayRequestAt = now
+			s.sendControlUnchecked(map[string]any{"type": "display.list"})
+		}
+		return
+	}
+	m.lastTry, m.lastWait, m.deferred = now, "", ""
 	s.prefsMu.Lock()
 	cfg := s.cfg
 	cfg.Quality, cfg.FPSCap = s.ceilingQuality, s.fpsCap
@@ -185,7 +236,29 @@ func (s *Session) probeNativeDirect(now time.Time) {
 	cfg.WaitForPresentation = true
 
 	var child *Session
-	var mediaDeadline *time.Timer
+	// QUIC can receive an IDR before DialHappyEyeballs returns. RTP can
+	// arrive before the SCTP data channels open. Keep the first frame in
+	// the candidate reader while the live relay continues rendering.
+	ready := make(chan struct{})
+	waitForChannels := sync.OnceFunc(func() {
+		m.mu.Lock()
+		if m.trial != child || child.ctx.Err() != nil {
+			m.mu.Unlock()
+			return
+		}
+		m.media = time.AfterFunc(nativeProbeMedia, func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.trial == child && m.active.Load() != child {
+				child.cancel()
+			}
+		})
+		m.mu.Unlock()
+		select {
+		case <-ready:
+		case <-child.ctx.Done():
+		}
+	})
 	callbacks := gatedCallbacks(func() bool { return m.active.Load() == child }, m.original)
 	callbacks.OnVideoPresented = func() {
 		if s.confirmNativeDirect(child) && m.original.OnVideoPresented != nil {
@@ -193,25 +266,29 @@ func (s *Session) probeNativeDirect(now time.Time) {
 		}
 	}
 	callbacks.OnVideoFrame = func(data []byte, codec string) {
-		m.frameMu.Lock()
-		defer m.frameMu.Unlock()
-		// Keep the network handshake budget independent of the time spent
-		// receiving two video streams. Stop immediately if the user gets busy.
-		if m.active.Load() != child && mediaDeadline == nil {
-			mediaDeadline = time.AfterFunc(nativeProbeMedia, func() {
+		if m.active.Load() != child {
+			waitForChannels()
+			if child.ctx.Err() != nil {
+				return
+			}
+			if reason := s.nativeHandoverBlock(); reason != "" {
 				m.mu.Lock()
-				defer m.mu.Unlock()
 				if m.trial == child && m.active.Load() != child {
+					m.deferred = reason
 					child.cancel()
 				}
-			})
+				m.mu.Unlock()
+				return
+			}
+			// Checking the selected ICE pair can wait on the network task
+			// loop. Never hold the live relay's frame lock while doing so.
+			if !strings.EqualFold(codec, transportCodec) || !decoderReady(data, codec) || !child.directReady() {
+				return
+			}
 		}
-		if m.active.Load() != child && !s.nativeHandoverIdle() {
-			child.cancel()
-			return
-		}
-		if m.active.Load() != child && strings.EqualFold(codec, transportCodec) &&
-			decoderReady(data, codec) {
+		m.frameMu.Lock()
+		defer m.frameMu.Unlock()
+		if m.active.Load() != child {
 			s.promoteNativeDirect(originalAttempt, child)
 		}
 		if m.active.Load() == child && m.original.OnVideoFrame != nil {
@@ -225,10 +302,15 @@ func (s *Session) probeNativeDirect(now time.Time) {
 	child = NewSession(cfg, callbacks)
 	child.mediaBytes = s.mediaBytes
 	child.candidateFor = originalAttempt.id
+	child.probeReady = sync.OnceFunc(func() {
+		log.Printf("[transport] session=%s candidate=%s channels ready via %s, awaiting video handover", originalAttempt.id, child.attempt.Load().id, child.getMode())
+		close(ready)
+	})
 	child.probeCodec = strings.ReplaceAll(strings.ToLower(transportCodec), ".", "")
 	child.preferH264.Store(child.probeCodec == "h264")
 	child.ctx, child.cancel = context.WithCancel(s.ctx)
 	m.trial, m.done = child, make(chan struct{})
+	log.Printf("[transport] session=%s probing direct route from relay, candidate=%s codec=%s", originalAttempt.id, child.attempt.Load().id, transportCodec)
 	go func() {
 		timer := time.AfterFunc(nativeProbeTimeout, func() {
 			m.mu.Lock()
@@ -239,26 +321,20 @@ func (s *Session) probeNativeDirect(now time.Time) {
 		})
 		err := child.run()
 		timer.Stop()
-		m.frameMu.Lock()
-		if mediaDeadline != nil {
-			mediaDeadline.Stop()
-		}
-		m.frameMu.Unlock()
 		s.completeNativeDirect(child, err)
 	}()
 }
 
 func (s *Session) promoteNativeDirect(original *attempt, child *Session) {
 	m := s.handover
-	if pref := s.preferredTransport(); pref != "" && pref != "auto" {
-		return
-	}
-	if !s.nativeHandoverIdle() || !child.directReady() {
+	if !s.nativeHandoverIdle() {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.trial != child || m.active.Load() != nil || s.upload.Load() != nil ||
+	// SetPrivacyBlackout also takes m.mu. A request could have started
+	// between the idle check and our acquisition of the route lock.
+	if m.trial != child || m.active.Load() != nil || s.upload.Load() != nil || !s.nativeCanProbe() ||
 		!s.live(original) || child.ctx.Err() != nil || s.getMode() != "ws-relay" {
 		return
 	}
@@ -281,7 +357,11 @@ func (s *Session) promoteNativeDirect(original *attempt, child *Session) {
 	s.mouse.reset()
 	s.stopRumble()
 	m.active.Store(child)
-	m.failures, m.retired = 0, false
+	m.retired = false
+	if m.media != nil {
+		m.media.Stop()
+		m.media = nil
+	}
 	child.promotedDirect.Store(true)
 	child.sendCurrentPrefs()
 	child.sendControlUnchecked(map[string]any{"type": "display.list"})
@@ -290,9 +370,25 @@ func (s *Session) promoteNativeDirect(original *attempt, child *Session) {
 		defer m.mu.Unlock()
 		if m.active.Load() == child && m.render != nil {
 			m.render = nil
+			log.Printf("[transport] session=%s direct first presentation timed out", original.id)
 			child.cancel()
 		}
 	})
+}
+
+// The original session continues ticking during the observation period.
+// Use its clock even when a blocked direct writer cannot send telemetry.
+func (s *Session) checkWarmDirect(child *Session, now time.Time) {
+	m := s.handover
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active.Load() != child || m.warm == nil || child.hidden.Load() || child.ctx.Err() != nil {
+		return
+	}
+	if child.attempt.Load().watch.decoderStalled(now, nativeWarmStall) {
+		log.Printf("[transport] session=%s direct video stalled during handover", child.candidateFor)
+		child.cancel()
+	}
 }
 
 func (s *Session) confirmNativeDirect(child *Session) bool {
@@ -324,16 +420,25 @@ func (s *Session) confirmNativeDirect(child *Session) bool {
 		}
 	}
 	original := s.attempt.Load()
+	log.Printf("[transport] session=%s direct frame presented via %s", original.id, child.getMode())
 	m.warm = time.AfterFunc(nativeWarmRelay, func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if m.active.Load() == child {
-			if child.getMode() == "p2p" && (!child.ctrlOpen.Load() || !child.inputOpen.Load()) {
+		if m.active.Load() == child && child.ctx.Err() == nil {
+			m.warm = nil
+			if (child.getMode() == "p2p" && (!child.ctrlOpen.Load() || !child.inputOpen.Load())) ||
+				(!child.hidden.Load() && child.attempt.Load().watch.decoderStalled(time.Now(), nativeWarmStall)) {
 				child.cancel()
 				return
 			}
+			// A brief promotion followed by a stall is still a failed probe.
+			// Reset backoff only after the route survives the warm period.
+			m.failures = 0
 			m.retired = true
-			s.sendSignaling(signalingMsg{Type: "rtc.hangup", To: s.cfg.DeviceID, SessionID: original.id})
+			s.sendSignaling(signalingMsg{
+				Type: "rtc.hangup", To: s.cfg.DeviceID, SessionID: original.id,
+				SuccessorSessionID: child.attempt.Load().id,
+			})
 			s.reconnectAttempt(original, "")
 		}
 	})
@@ -368,6 +473,10 @@ func (s *Session) completeNativeDirect(child *Session, stopReason error) {
 		m.mu.Unlock()
 		return
 	}
+	if m.media != nil {
+		m.media.Stop()
+		m.media = nil
+	}
 	if m.warm != nil {
 		m.warm.Stop()
 		m.warm = nil
@@ -391,19 +500,42 @@ func (s *Session) completeNativeDirect(child *Session, stopReason error) {
 			s.cancel()
 			s.reconnectAttempt(s.attempt.Load(), "")
 		case resumed:
+			log.Printf("[transport] session=%s resumed warm relay", child.candidateFor)
 			s.attempt.Load().watch.expectFrame(time.Now())
 			s.sendVisibility()
 			s.sendCurrentPrefs()
 			s.RequestKeyframe()
 		case !closing:
-			if child.attempt.Load().codecRetry.Load() {
-				s.attempt.Load().codecRetry.Store(true)
-			}
+			previous := s.attempt.Load()
+			previous.switchRoute.Store(true)
 			s.retryViaRelay.Store(true)
-			s.reconnectAttempt(s.attempt.Load(), "")
+			log.Printf("[transport] session=%s direct path lost, opening replacement relay", child.candidateFor)
+			s.reconnectAttempt(previous, "")
 		}
 	}
-	m.failures++
+	if m.deferred != "" {
+		// A typing or file-transfer interruption is not a failed route.
+		// Exponential backoff here would pin busy users to WS for minutes.
+		m.failures = 0
+	} else {
+		m.failures++
+	}
+	if !child.promotedDirect.Load() && s.ctx.Err() == nil {
+		reason := m.deferred
+		if reason == "" {
+			switch {
+			case !child.connected.Load():
+				reason = "transport-not-connected"
+			case !child.gotFirstFrame.Load():
+				reason = "no-media"
+			case child.getMode() == "p2p" && (!child.inputOpen.Load() || !child.ctrlOpen.Load()):
+				reason = "data-channels-not-ready"
+			default:
+				reason = "no-usable-direct-keyframe"
+			}
+		}
+		log.Printf("[transport] session=%s direct probe stopped, route=%s reason=%s retry=%s", child.candidateFor, child.getMode(), reason, m.retryAfter())
+	}
 	m.lastTry = time.Now() // Start backoff at the end of a failed or dropped connection.
 	m.trial = nil
 	close(m.done)

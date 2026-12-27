@@ -168,7 +168,9 @@ internal fun <T> ZincSelect(
         ) {
             Text(
                 current.ifEmpty { label },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).padding(end = 6.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 fontSize = 13.sp,
             )
             Icon(Icons.Default.UnfoldMore, null, Modifier.size(16.dp), tint = colors.muted)
@@ -225,7 +227,7 @@ internal fun <T> ZincOptionRow(
                 },
                 shape = shape,
                 color = if (active) colors.surface else Color.Transparent,
-                border = if (active) BorderStroke(1.dp, colors.border) else null,
+                border = if (active) BorderStroke(1.dp, colors.borderStrong) else null,
             ) {
                 Box(Modifier.padding(horizontal = 4.dp, vertical = 7.dp), contentAlignment = Alignment.Center) {
                     Text(

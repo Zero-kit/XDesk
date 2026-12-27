@@ -121,7 +121,9 @@ func (a *Agent) muteFor(slot *peerSlot) {
 	ps := slot.peer
 	a.peersMu.Unlock()
 	if active && ps != nil {
-		if a.cfg.PrivacyScreen {
+		// A validated candidate inherits the live desktop's output state.
+		// Reapplying defaults here would undo a manual restore on each probe.
+		if a.cfg.PrivacyScreen && ps.handoverFrom == nil {
 			a.enablePrivacyLocked()
 			a.publishPrivacyLocked(nil, "")
 		} else if ps.pc == nil {

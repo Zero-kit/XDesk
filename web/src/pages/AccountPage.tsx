@@ -36,7 +36,8 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
   }, [aboutRequest]);
   const [now, setNow] = useState(Date.now);
 
-  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [sessions, setSessions] = useState<SessionInfo[]>();
+  const [sessionLoadError, setSessionLoadError] = useState<AccountMessage | null>(null);
   const [currentSid, setCurrentSid] = useState("");
   const [localDesktop, setLocalDesktop] = useState<DesktopInfo | null>(null);
   const mode = getClientMode();
@@ -62,13 +63,14 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
     try {
       const s = await fetchSessions(signal);
       if (signal.aborted) return;
+      if (!Array.isArray(s.sessions)) throw new Error(tr("requestFailed"));
       setNow(Date.now());
       setSessions(s.sessions);
       setCurrentSid(s.current_session_id);
-      setSessionMsg(null);
+      setSessionLoadError(null);
     } catch (err) {
       if (signal.aborted) return;
-      setSessionMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("requestFailed") });
+      setSessionLoadError({ kind: "error", text: () => err instanceof Error ? err.message : tr("requestFailed") });
     }
   }, [user.id, revision]);
   useVisiblePoll(tab === "sessions", 60_000, loadSessions);
@@ -145,7 +147,7 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
         <header>
           <h2 className="section-title">{tr("changePassword")}</h2>
         </header>
-        <form onSubmit={handlePasswordSubmit} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+        <form onSubmit={handlePasswordSubmit} className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-3 items-end">
           <label className="flex flex-col gap-1">
             <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">{tr("currentPassword")}</span>
             <Input type="password" required value={curPw} onChange={(e) => setCurPw(e.target.value)} />
@@ -170,8 +172,19 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
           </p>
         </header>
         <AccountFeedback message={sessionMsg} />
-        <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
-          {sessions.map((s) => {
+        {sessionLoadError ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <AccountFeedback message={sessionLoadError} />
+            <Button size="sm" onClick={() => {
+              setSessionLoadError(null);
+              refreshSessions(n => n + 1);
+            }}>{tr("retry")}</Button>
+          </div>
+        ) : !sessions?.length && (
+          <p role="status" className="secondary-text">{tr(sessions ? "noSignedInSessions" : "loadingSessions")}</p>
+        )}
+        <div className="divide-y divide-border border-t border-border empty:hidden">
+          {sessions?.map((s) => {
             const { title, client } = sessionIdentity(s.device_name, s.user_agent, s.id === currentSid ? localDesktop : null);
             return (
               <div key={s.id} className="py-3 flex flex-wrap items-center justify-between gap-3">

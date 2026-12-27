@@ -1,6 +1,10 @@
 package viewer
 
-import "runtime"
+import (
+	"runtime"
+
+	"xdesk/server/internal/fileclipboard"
+)
 
 var nativeClipboardImages = runtime.GOOS == "windows" || runtime.GOOS == "darwin"
 
@@ -18,6 +22,38 @@ func parseClipboardMode(mode string) uint32 {
 		return clipRich
 	default:
 		return clipOff
+	}
+}
+
+func (s *Session) nativeClipboardLabels() []string {
+	labels := []string{Localized("关闭", "Off"), Localized("仅文字", "Text only")}
+	files := s.cfg.NativeFileClipboard && fileclipboard.Available()
+	switch {
+	case nativeClipboardImages && files:
+		return append(labels, Localized("文字、图片和文件", "Text, images and files"))
+	case nativeClipboardImages:
+		return append(labels, Localized("文字和图片", "Text and images"))
+	case files:
+		return append(labels, Localized("文字和文件", "Text and files"))
+	}
+	return labels
+}
+
+// Menu choices apply to this session only. Recheck access after the picker
+// closes in case the host switched to a view-only screen share.
+func (s *Session) changeNativeClipboardMode(choice int) {
+	if s == nil || s.ViewOnly() || s.fixedScreenShare() {
+		return
+	}
+	switch choice {
+	case int(clipOff):
+		s.SetClipboardMode("off")
+	case int(clipText):
+		s.SetClipboardMode("text_only")
+	case int(clipRich):
+		if nativeClipboardImages || s.cfg.NativeFileClipboard && fileclipboard.Available() {
+			s.SetClipboardMode("text_image")
+		}
 	}
 }
 

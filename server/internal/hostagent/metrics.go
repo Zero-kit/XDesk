@@ -12,8 +12,36 @@ import (
 
 type captureCounterKey struct{}
 type captureCounters struct {
-	fresh     atomic.Uint64
-	supported atomic.Bool
+	fresh            atomic.Uint64
+	overflows        atomic.Uint64
+	supported        atomic.Bool
+	overflowAt       chan time.Time
+	previousOverflow time.Time // owned by reportRates for this capture
+}
+
+func newCaptureCounters(ps *peerSession) *captureCounters {
+	c := &captureCounters{}
+	// WS and RTP have their own congestion feedback. A shared encoder
+	// reports QUIC pressure through each subscriber's private queue.
+	if _, direct := ps.videoTrack.(*quicSampleWriter); direct && ps.abr != nil {
+		c.overflowAt = make(chan time.Time, 2)
+	}
+	return c
+}
+
+// A missing reference discards a run of deltas. Record the transition into
+// recovery once and never block the encoder or the shared GPU pool on ABR.
+func (c *captureCounters) recordOverflow() {
+	if c == nil {
+		return
+	}
+	c.overflows.Add(1)
+	if c.overflowAt != nil {
+		select {
+		case c.overflowAt <- time.Now():
+		default:
+		}
+	}
 }
 
 func captureMeter(ctx context.Context) *captureCounters {
@@ -33,6 +61,11 @@ func (a *Agent) reportRates(ctx context.Context, ps *peerSession, c *captureCoun
 		select {
 		case <-ctx.Done():
 			return
+		case at := <-c.overflowAt:
+			if ctx.Err() != nil {
+				return
+			}
+			a.observeEncoderBacklog(ps, c, at)
 		case <-tick.C:
 			now := time.Now()
 			dt := now.Sub(last).Seconds()
@@ -41,6 +74,9 @@ func (a *Agent) reportRates(ctx context.Context, ps *peerSession, c *captureCoun
 			}
 			n := ps.videoTotals()
 			if traceRecovery {
+				if drops := c.overflows.Swap(0); drops > 0 {
+					log.Printf("[recovery] host=%s encoder_queue_overflows=%d", ps.recoveryID, drops)
+				}
 				ps.logRecovery()
 			}
 			stats := n.rates(prev, dt)
@@ -55,6 +91,23 @@ func (a *Agent) reportRates(ctx context.Context, ps *peerSession, c *captureCoun
 				a.sendCtrlJSON(ps, raw)
 			}
 		}
+	}
+}
+
+// At 120 FPS the four-frame queue can fill in 33 ms. Use event times
+// so two separate chain breaks across a stats tick still count together.
+func (a *Agent) observeEncoderBacklog(ps *peerSession, c *captureCounters, now time.Time) {
+	if c.overflowAt == nil || ps.probing.Load() || ps.standby.Load() {
+		c.previousOverflow = time.Time{}
+		return
+	}
+	last := c.previousOverflow
+	c.previousOverflow = now
+	if last.IsZero() || now.Sub(last) > time.Second {
+		return
+	}
+	if next, ok := ps.abr.OnCongestionDrop(now); ok {
+		a.pushHotBitrate(ps, next)
 	}
 }
 

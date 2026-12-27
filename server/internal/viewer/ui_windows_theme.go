@@ -45,9 +45,8 @@ type winThemePalette struct {
 }
 
 const (
-	winDwmCornerAttribute = 33         // DWMWA_WINDOW_CORNER_PREFERENCE
-	winDwmBorderAttribute = 34         // DWMWA_BORDER_COLOR
-	winDwmSuppressBorder  = 0xfffffffe // DWMWA_COLOR_NONE
+	winDwmCornerAttribute = 33 // DWMWA_WINDOW_CORNER_PREFERENCE
+	winDwmBorderAttribute = 34 // DWMWA_BORDER_COLOR
 )
 
 var winViewerTheme atomic.Int32

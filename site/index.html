@@ -4,9 +4,29 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>XDesk — 开源自建跨平台远程桌面</title>
+  <script>
+    // Apply the saved palette before the first stylesheet paints the page.
+    const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+    function readPreference(key, values, fallback) {
+      try {
+        const stored = localStorage.getItem(key);
+        if (values.includes(stored)) return stored;
+      } catch { /* Storage can be unavailable in private windows. */ }
+      return fallback;
+    }
+    function savePreference(key, value) {
+      try { localStorage.setItem(key, value); } catch { /* Keep the current page usable. */ }
+    }
+    function paintTheme(theme) {
+      document.documentElement.classList.toggle("dark", theme === "dark" || (theme === "system" && systemDark.matches));
+    }
+    const initialTheme = readPreference("xdesk_site_theme", ["system", "dark", "light"], "system");
+    paintTheme(initialTheme);
+  </script>
   <link rel="icon" href="./assets/favicon.png" />
   <style>
     :root {
+      color-scheme: light;
       --bg: #fafafa;
       --fg: #18181b;
       --card: #ffffff;
@@ -31,6 +51,7 @@
     }
 
     html.dark {
+      color-scheme: dark;
       --bg: #09090b;
       --fg: #fafafa;
       --card: #111113;
@@ -70,7 +91,10 @@
       background: #18181b; color: #fafafa; border: 1px solid #3f3f46; font-size: 11px; font-weight: 500;
       white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 130ms, transform 130ms; z-index: 80;
     }
-    [data-tip]:hover::after, [data-tip]:focus-visible::after { opacity: 1; transform: translateX(-50%) translateY(0); }
+    [data-tip]:focus-visible::after { opacity: 1; transform: translateX(-50%) translateY(0); }
+    @media (hover: hover) {
+      [data-tip]:hover::after { opacity: 1; transform: translateX(-50%) translateY(0); }
+    }
 
     .icon-link[data-tip]::after { left: auto; right: 0; transform: translateY(-2px); }
     .icon-link[data-tip]:hover::after, .icon-link[data-tip]:focus-visible::after { transform: none; }
@@ -95,7 +119,7 @@
     .badge-online { background: var(--online-bg); border-color: var(--online-border); color: var(--online-text); }
     .dot { width: 6px; height: 6px; border-radius: 999px; background: var(--online); display: inline-block; }
 
-    .nav-links { display: flex; align-items: center; gap: 4px; }
+    .nav-links { display: flex; align-items: center; gap: 4px; margin-right: auto; }
     .nav-btn { padding: 6px 12px; border-radius: 6px; font-size: 13px; font-weight: 500; color: var(--muted-fg); transition: background 150ms, color 150ms; }
     .nav-btn:hover { background: var(--muted); color: var(--fg); }
     .nav-btn.active { background: var(--muted); color: var(--fg); font-weight: 600; }
@@ -233,6 +257,11 @@
 
     /* Accordion */
     .accordion { display: flex; flex-direction: column; gap: 8px; }
+    .release-links { display: flex; flex-wrap: wrap; gap: 8px; }
+    .release-links a {
+      max-width: 100%; min-height: 40px; height: auto; padding-block: 7px;
+      white-space: normal; text-align: center; overflow-wrap: anywhere;
+    }
     details.acc-item { border: 1px solid var(--border); border-radius: 9px; background: var(--card); overflow: hidden; }
     details.acc-item summary {
       padding: 13px 16px; cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -260,7 +289,7 @@
     .docs-nav-btn { text-align: left; padding: 7px 10px; border-radius: 6px; font-size: 13px; color: var(--muted-fg); transition: background 140ms, color 140ms; }
     .docs-nav-btn:hover { background: var(--muted); color: var(--fg); }
     .docs-nav-btn.active { background: var(--muted); color: var(--fg); font-weight: 600; }
-    .docs-article { display: flex; flex-direction: column; gap: 18px; max-width: 820px; }
+    .docs-article { display: flex; flex-direction: column; gap: 18px; min-width: 0; max-width: 820px; overflow-wrap: anywhere; }
     .docs-article h2 { font-size: 24px; font-weight: 650; letter-spacing: -0.025em; }
     .docs-article h3 { font-size: 16px; font-weight: 600; margin-top: 8px; }
     .docs-article p, .docs-article li { font-size: 14px; color: var(--muted-fg); }
@@ -283,18 +312,47 @@
     @media (max-width: 960px) {
       .grid-4, .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .stat-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .tools-stage, .flow-row { grid-template-columns: 1fr; }
+      .tools-stage, .flow-row { grid-template-columns: minmax(0, 1fr); }
       .flow-arrow { transform: rotate(90deg); }
-      .docs-layout { grid-template-columns: 1fr; }
+      .docs-layout { grid-template-columns: minmax(0, 1fr); }
       .docs-sidebar { position: static; border-right: none; border-bottom: 1px solid var(--border); padding: 0 0 12px; flex-direction: row; flex-wrap: wrap; }
       .docs-nav-group { display: none; }
-      .hud-metrics-card { grid-template-columns: repeat(2, minmax(110px, 1fr)); }
+      .hud-metrics-card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 760px) {
+      .brand .badge { display: none; }
     }
     @media (max-width: 640px) {
-      .grid-4, .grid-3, .grid-2 { grid-template-columns: 1fr; }
-      .nav-btn { padding: 6px 8px; font-size: 12.5px; }
-      .brand .badge { display: none; }
+      .container { padding-inline: 14px; }
+      .grid-4, .grid-3, .grid-2 { grid-template-columns: minmax(0, 1fr); }
+      .navbar { height: auto; }
+      .navbar-inner { display: grid; grid-template-columns: 1fr auto; gap: 6px; padding-block: 8px; }
+      .brand { gap: 6px; justify-self: start; }
+      .nav-actions { grid-row: 1; grid-column: 2; gap: 5px; }
+      .nav-actions [data-lang] { padding-inline: 6px; }
+      .nav-links { grid-column: 1 / -1; margin: 0; }
+      .nav-btn { flex: 1; min-height: 36px; padding: 6px 4px; }
+      .nav-actions .icon-btn { width: 32px; height: 32px; }
+      .hero { padding: 36px 0 28px; }
+      .section { padding: 32px 0; }
+      .section-head .segmented { max-width: 100%; flex-wrap: wrap; }
+      .preview-bar .segmented, #dl-platform-filter {
+        display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      #dl-platform-filter { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .page-view .seg-btn { min-height: 36px; padding-inline: 5px; white-space: normal; }
+      .hud-stage, .tools-stage, .flow-stage { padding: 12px; }
+      .hud-metrics-card { gap: 10px; padding: 12px; overflow-wrap: anywhere; }
+      .dl-header { padding-top: 24px; }
       .dl-asset { flex-direction: column; align-items: flex-start; }
+      .dl-actions { flex-wrap: wrap; }
+      .code-head { gap: 8px; }
+      .code-copy { flex-shrink: 0; }
+    }
+    @media (max-width: 359px) {
+      .nav-actions .icon-btn { width: 28px; }
+      .stat-box { padding: 10px; }
+      .stat-val { font-size: 15px; }
     }
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
@@ -305,18 +363,16 @@
 <body>
   <header class="navbar">
     <div class="container navbar-inner">
-      <div style="display:flex;align-items:center;gap:20px;">
-        <a href="#home" class="brand" onclick="navigate('home');return false;">
-          <img src="./assets/favicon.png" alt="XDesk" class="brand-icon" onerror="this.style.display='none'" />
-          <span>XDesk</span>
-          <span class="badge" id="nav-version" style="display:none"></span>
-        </a>
-        <nav class="nav-links" aria-label="Main">
-          <button class="nav-btn active" data-nav="home" onclick="navigate('home')" data-i18n="navHome">首页</button>
-          <button class="nav-btn" data-nav="download" onclick="navigate('download')" data-i18n="navDownload">下载中心</button>
-          <button class="nav-btn" data-nav="docs" onclick="navigate('docs')" data-i18n="navDocs">文档中心</button>
-        </nav>
-      </div>
+      <a href="#home" class="brand" onclick="navigate('home');return false;">
+        <img src="./assets/favicon.png" alt="" class="brand-icon" onerror="this.style.display='none'" />
+        <span>XDesk</span>
+        <span class="badge" id="nav-version" style="display:none"></span>
+      </a>
+      <nav class="nav-links" aria-label="Main">
+        <button class="nav-btn active" data-nav="home" onclick="navigate('home')" data-i18n="navHome">首页</button>
+        <button class="nav-btn" data-nav="download" onclick="navigate('download')" data-i18n="navDownload">下载中心</button>
+        <button class="nav-btn" data-nav="docs" onclick="navigate('docs')" data-i18n="navDocs">文档中心</button>
+      </nav>
 
       <div class="nav-actions">
         <div class="segmented" role="group" aria-label="Language">
@@ -401,7 +457,7 @@
           <div class="preview-pane active" id="pane-wall">
             <div class="preview-img-wrap">
               <img src="./assets/devices.png" alt="XDesk Device Wall" onerror="this.style.display='none';document.getElementById('wall-fallback').style.display='grid';" />
-              <div id="wall-fallback" style="display:none;padding:24px;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;background:var(--bg);">
+              <div id="wall-fallback" class="grid-3" style="display:none;padding:24px;background:var(--bg);">
                 <div class="card"><strong>Mac mini</strong><p>macOS · Apple M2 · 2560×1440 · H.265</p></div>
                 <div class="card"><strong>Windows Workstation</strong><p>Windows · NVIDIA RTX · 120 Hz · 4:4:4</p></div>
                 <div class="card"><strong>Linux Host</strong><p>Linux · Wayland · Wake-on-LAN</p></div>
@@ -547,7 +603,7 @@
             </div>
             <a href="https://github.com/Zero-kit/XDesk/releases" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" data-i18n="allReleases">全部 Releases →</a>
           </div>
-          <div class="accordion" id="changelog-list"></div>
+          <div class="release-links" id="changelog-list"></div>
         </div>
       </section>
 
@@ -591,8 +647,8 @@
             <button class="seg-btn" data-os-filter="Android" onclick="setOsFilter('Android')">Android</button>
             <button class="seg-btn" data-os-filter="Server" onclick="setOsFilter('Server')">Server</button>
           </div>
-          <div style="display:flex;align-items:center;gap:10px;">
-            <strong id="dl-ver-label" style="font-family:var(--font-mono);font-size:14px;"></strong>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <strong id="dl-ver-label" style="font-family:var(--font-mono);font-size:14px;overflow-wrap:anywhere;"></strong>
             <span style="color:var(--muted-fg);font-size:12.5px;font-family:var(--font-mono);" id="dl-date-label"></span>
             <a id="dl-release-link" href="https://github.com/Zero-kit/XDesk/releases" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Release Notes →</a>
           </div>
@@ -1259,8 +1315,8 @@ WantedBy=multi-user.target</pre></div>
     };
 
     let state = {
-      lang: localStorage.getItem("xdesk_site_lang") || ((navigator.language || "zh").toLowerCase().startsWith("zh") ? "zh" : "en"),
-      theme: localStorage.getItem("xdesk_site_theme") || "system",
+      lang: readPreference("xdesk_site_lang", ["zh", "en"], (navigator.language || "zh").toLowerCase().startsWith("zh") ? "zh" : "en"),
+      theme: initialTheme,
       page: "home",
       previewTab: "wall",
       channel: "stable",
@@ -1280,11 +1336,14 @@ WantedBy=multi-user.target</pre></div>
     }
 
     function applyTheme() {
-      const dark = state.theme === "dark" || (state.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-      document.documentElement.classList.toggle("dark", dark);
-      document.querySelectorAll("[data-theme]").forEach(el => el.classList.toggle("active", el.dataset.theme === state.theme));
+      paintTheme(state.theme);
+      document.querySelectorAll("[data-theme]").forEach(el => {
+        const selected = el.dataset.theme === state.theme;
+        el.classList.toggle("active", selected);
+        el.setAttribute("aria-pressed", String(selected));
+      });
     }
-    function setTheme(t) { state.theme = t; localStorage.setItem("xdesk_site_theme", t); applyTheme(); }
+    function setTheme(t) { state.theme = t; savePreference("xdesk_site_theme", t); applyTheme(); }
 
     function navigate(page, sub) {
       state.page = page;
@@ -1325,7 +1384,7 @@ WantedBy=multi-user.target</pre></div>
 
     function setLang(l) {
       state.lang = l;
-      localStorage.setItem("xdesk_site_lang", l);
+      savePreference("xdesk_site_lang", l);
       document.documentElement.lang = l === "zh" ? "zh-CN" : "en";
       document.title = I18N[l].pageTitle;
       document.querySelectorAll("[data-lang]").forEach(el => el.classList.toggle("active", el.dataset.lang === l));
@@ -1585,7 +1644,7 @@ WantedBy=multi-user.target</pre></div>
       }));
     }
 
-    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (state.theme === "system") applyTheme(); });
+    systemDark.addEventListener("change", () => { if (state.theme === "system") applyTheme(); });
     window.addEventListener("hashchange", syncFromHash);
 
     applyTheme();

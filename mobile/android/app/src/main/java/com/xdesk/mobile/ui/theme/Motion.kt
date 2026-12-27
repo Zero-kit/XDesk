@@ -8,6 +8,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -18,15 +19,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 
 // Animate a reorder (for example starring a device), never the first draw
 // of a row that has just entered the viewport during a scroll.
+private val cardPlacementSpec = tween<IntOffset>(MotionTokens.panelMs, easing = MotionTokens.ease)
+
 internal fun Modifier.cardPlacement(scope: LazyItemScope): Modifier = with(scope) {
-    this@cardPlacement.animateItem(
-        fadeInSpec = null, fadeOutSpec = null,
-        placementSpec = tween(MotionTokens.panelMs, easing = MotionTokens.ease),
-    )
+    this@cardPlacement.animateItem(fadeInSpec = null, fadeOutSpec = null, placementSpec = cardPlacementSpec)
+}
+
+internal fun Modifier.cardPlacement(scope: LazyGridItemScope): Modifier = with(scope) {
+    this@cardPlacement.animateItem(fadeInSpec = null, fadeOutSpec = null, placementSpec = cardPlacementSpec)
 }
 
 /**

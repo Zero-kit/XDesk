@@ -15,7 +15,7 @@ import {
   Upload,
 } from "lucide-react";
 import type { FileEntry } from "../../lib/fileProtocol";
-import { Button, Input } from "../ui";
+import { Button, InlineFeedback, Input } from "../ui";
 
 interface FileBrowserPanelProps {
   local?: boolean;
@@ -250,13 +250,13 @@ export function FileBrowserPanel({
 
       <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-light-border/60 dark:divide-dark-border/60">
         {error ? (
-          <div className="p-8 text-center text-[13px] text-error-text dark:text-hud-danger">{error}</div>
+          <InlineFeedback tone="error" className="p-8 text-center text-[13px]">{error}</InlineFeedback>
         ) : !connected ? (
-          <div className="p-8 text-center text-[13px] text-light-muted-text dark:text-dark-muted-text">
+          <div role="status" className="p-8 text-center text-[13px] text-light-muted-text dark:text-dark-muted-text">
             {tr("openingFileManager")}
           </div>
         ) : entries.length === 0 ? (
-          <div className="p-8 text-center text-[13px] text-light-muted-text dark:text-dark-muted-text">
+          <div role="status" className="p-8 text-center text-[13px] text-light-muted-text dark:text-dark-muted-text">
             {loading ? tr("loadingDirectory") : tr(local ? "localFolderEmpty" : "emptyFolderHint")}
           </div>
         ) : (

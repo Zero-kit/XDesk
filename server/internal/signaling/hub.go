@@ -27,27 +27,28 @@ type Message struct {
 	Type    string `json:"type"`
 	Purpose string `json:"purpose,omitempty"`
 
-	From          string          `json:"from,omitempty"`
-	To            string          `json:"to,omitempty"`
-	SessionID     string          `json:"session_id,omitempty"`
-	DeviceID      string          `json:"device_id,omitempty"`
-	SourceDevice  string          `json:"source_device,omitempty"`
-	Candidate     bool            `json:"candidate,omitempty"`
-	CandidateFor  string          `json:"candidate_for,omitempty"`
-	CandidatePeer string          `json:"candidate_peer,omitempty"`
-	Online        *bool           `json:"online,omitempty"`
-	PrivacyActive *bool           `json:"privacy_active,omitempty"`
-	AllowRemote   *bool           `json:"allow_remote_control,omitempty"`
-	Resolution    string          `json:"resolution,omitempty"`
-	RefreshRate   int             `json:"refresh_rate,omitempty"`
-	Codecs        *string         `json:"codecs,omitempty"`
-	LANIP         string          `json:"lan_ip,omitempty"`
-	MACAddress    string          `json:"mac_address,omitempty"`
-	Version       string          `json:"version,omitempty"`
-	CPUPercent    *int            `json:"cpu_percent,omitempty"`
-	MemPercent    *int            `json:"mem_percent,omitempty"`
-	Payload       json.RawMessage `json:"payload,omitempty"`
-	Error         string          `json:"error,omitempty"`
+	From               string          `json:"from,omitempty"`
+	To                 string          `json:"to,omitempty"`
+	SessionID          string          `json:"session_id,omitempty"`
+	SuccessorSessionID string          `json:"successor_session_id,omitempty"`
+	DeviceID           string          `json:"device_id,omitempty"`
+	SourceDevice       string          `json:"source_device,omitempty"`
+	Candidate          bool            `json:"candidate,omitempty"`
+	CandidateFor       string          `json:"candidate_for,omitempty"`
+	CandidatePeer      string          `json:"candidate_peer,omitempty"`
+	Online             *bool           `json:"online,omitempty"`
+	PrivacyActive      *bool           `json:"privacy_active,omitempty"`
+	AllowRemote        *bool           `json:"allow_remote_control,omitempty"`
+	Resolution         string          `json:"resolution,omitempty"`
+	RefreshRate        int             `json:"refresh_rate,omitempty"`
+	Codecs             *string         `json:"codecs,omitempty"`
+	LANIP              string          `json:"lan_ip,omitempty"`
+	MACAddress         string          `json:"mac_address,omitempty"`
+	Version            string          `json:"version,omitempty"`
+	CPUPercent         *int            `json:"cpu_percent,omitempty"`
+	MemPercent         *int            `json:"mem_percent,omitempty"`
+	Payload            json.RawMessage `json:"payload,omitempty"`
+	Error              string          `json:"error,omitempty"`
 }
 
 type HostMetrics struct {
@@ -57,28 +58,27 @@ type HostMetrics struct {
 }
 
 type peer struct {
-	id               string
-	userID           string
-	sessionID        string
-	expires          time.Time
-	role             string // "host" | "controller"
-	deviceID         string
-	mobileDeviceID   string
-	mobileHost       bool
-	privacyActive    bool // protected by Hub.mu, only valid for this host connection
-	sourceDevice     string
-	remoteIP         string
-	lastAuditSessID  string
-	activeTargetID   string
-	activeTargetName string
-	activeMode       string
-	activeSince      time.Time
-	auditSessionID   string // protected by Hub.mu
-	auditTargetID    string // protected by Hub.mu
-	lastHBSig        string
-	conn             *websocket.Conn
-	sendCh           chan []byte
-	done             chan struct{}
+	id             string
+	userID         string
+	sessionID      string
+	expires        time.Time
+	role           string // "host" | "controller"
+	deviceID       string
+	mobileDeviceID string
+	mobileHost     bool
+	privacyActive  bool // protected by Hub.mu, only valid for this host connection
+	sourceDevice   string
+	remoteIP       string
+	// Route identity and audit ownership are protected by Hub.mu.
+	auditSessionID string
+	auditTargetID  string
+	activeMode     string
+	activeAudit    *controllerAudit
+	candidateOf    *controllerAudit
+	lastHBSig      string
+	conn           *websocket.Conn
+	sendCh         chan []byte
+	done           chan struct{}
 }
 
 func wsClientIP(r *http.Request) string {
@@ -404,7 +404,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 func (h *Hub) registerPeer(p *peer) {
 	h.mu.Lock()
-	var old *peer
+	var old *websocket.Conn
 	room := h.rooms[p.userID]
 	if room == nil {
 		room = &userRoom{
@@ -414,7 +414,12 @@ func (h *Hub) registerPeer(p *peer) {
 		h.rooms[p.userID] = room
 	}
 	if p.role == "host" {
-		old = room.hosts[p.deviceID]
+		if previous := room.hosts[p.deviceID]; previous != nil && previous != p {
+			// Retire the old generation before the replacement can receive
+			// any offers. The old socket's read loop may exit much later.
+			h.closePeerRelaysLocked(previous)
+			old = previous.conn
+		}
 		key := p.userID + ":" + p.deviceID
 		delete(h.metrics, key)
 		h.clearPreviewLocked(key)
@@ -423,8 +428,8 @@ func (h *Hub) registerPeer(p *peer) {
 		room.controllers[p.id] = p
 	}
 	h.mu.Unlock()
-	if old != nil && old != p {
-		_ = old.conn.Close()
+	if old != nil {
+		_ = old.Close()
 	}
 }
 
@@ -448,11 +453,7 @@ func (h *Hub) unregisterPeer(p *peer) {
 			delete(h.rooms, p.userID)
 		}
 	}
-	for key, route := range h.relays {
-		if route.host == p || route.controller == p {
-			h.closeDesktopRelayLocked(key)
-		}
-	}
+	h.closePeerRelaysLocked(p)
 	h.mu.Unlock()
 
 	h.removeForwardRoutes(p)
@@ -592,28 +593,15 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 	}
 
 	// Enforce single-direction remote control guard when a controller initiates or signals a host.
-	isConnectReq := sender.role == "controller" && (msg.Type == "rtc.offer" || msg.Type == "relay.request" || msg.Type == "quic.offer")
+	isConnectReq := msg.Type == "rtc.offer" || msg.Type == "relay.request" || msg.Type == "quic.offer"
 	var targetDev store.Device
 	if isConnectReq {
+		if sender.role != "controller" || msg.SessionID == "" {
+			h.sendError(sender, msg.SessionID, "invalid_relay_session")
+			return
+		}
 		msg.SourceDevice = sender.sourceDevice
 		msg.CandidatePeer = ""
-		if msg.Candidate {
-			h.mu.RLock()
-			if room := h.rooms[sender.userID]; room != nil && msg.CandidateFor != "" {
-				for _, controller := range room.controllers {
-					if controller != sender && controller.sessionID == sender.sessionID &&
-						controller.auditSessionID == msg.CandidateFor && controller.auditTargetID == msg.To {
-						msg.CandidatePeer = controller.id
-						break
-					}
-				}
-			}
-			h.mu.RUnlock()
-			if msg.CandidatePeer == "" {
-				h.sendError(sender, msg.SessionID, "target_offline")
-				return
-			}
-		}
 		dev, err := h.store.GetDevice(sender.userID, msg.To)
 		if err != nil {
 			h.sendError(sender, msg.SessionID, "device_not_found")
@@ -638,26 +626,44 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 	}
 	h.mu.RUnlock()
 
+	// A controller can still hang up after the host's signaling socket
+	// disappeared. Retire that audit even if there is no host to notify.
+	if sender.role == "controller" && msg.Type == "rtc.hangup" {
+		if target == nil {
+			msg.SuccessorSessionID = ""
+		}
+		h.trackControllerHangup(sender, msg)
+	}
 	if target == nil {
 		if isConnectReq {
 			h.sendError(sender, msg.SessionID, "target_offline")
 		}
 		return
 	}
-	if msg.Type == "relay.request" && (!isConnectReq || target.role != "host" || !h.openDesktopRelay(sender, target, msg.SessionID)) {
+	if isConnectReq && target.role != "host" {
 		h.sendError(sender, msg.SessionID, "invalid_relay_session")
 		return
 	}
 
-	if msg.Type == "host.disconnect" {
-		h.mu.RLock()
-		valid := sender.role == "host" && target.role == "controller" && msg.SessionID != "" &&
+	if msg.Type == "host.disconnect" || (sender.role == "host" && msg.Type == "rtc.hangup") {
+		h.mu.Lock()
+		room := h.rooms[sender.userID]
+		valid := sender.role == "host" && target.role == "controller" && room != nil &&
+			room.hosts[sender.deviceID] == sender && room.controllers[target.id] == target && msg.SessionID != "" &&
 			target.auditSessionID == msg.SessionID && target.auditTargetID == sender.deviceID
-		h.mu.RUnlock()
+		if valid {
+			h.closePeerRelaysLocked(target)
+		}
+		if valid && target.candidateOf != nil {
+			// The host has retired this probe. A late hangup from its
+			// parent must no longer be able to transfer ownership to it.
+			target.finishAudit("")
+		}
+		h.mu.Unlock()
 		if !valid {
 			return
 		}
-		if msg.Purpose != "transport_cleanup" {
+		if msg.Type == "host.disconnect" && msg.Purpose != "transport_cleanup" {
 			if dev, err := h.store.GetDevice(sender.userID, sender.deviceID); err == nil {
 				_ = h.store.AddAuditLog(store.AuditLog{UserID: sender.userID, DeviceID: dev.ID, DeviceName: dev.Name,
 					SourceDevice: target.sourceDevice, RemoteIP: target.remoteIP, Action: "session.host_disconnect", Detail: "被控端主动断开远程连接"})
@@ -666,68 +672,13 @@ func (h *Hub) relaySignaling(sender *peer, msg Message) {
 	}
 
 	if isConnectReq {
-		key := msg.SessionID
-		if key == "" {
-			key = msg.To + ":" + msg.Type
+		if code := h.trackControllerConnect(sender, target, targetDev, &msg); code != "" {
+			h.sendError(sender, msg.SessionID, code)
+			return
 		}
-		modeDesc := "WebRTC"
-		detailPrefix := "发起远程桌面连接"
-		if msg.Type == "quic.offer" {
-			modeDesc = "QUIC 直连"
-		} else if msg.Type == "relay.request" {
-			modeDesc = "WS 中转"
-			var req struct {
-				Mode string `json:"mode"`
-			}
-			if len(msg.Payload) > 0 && json.Unmarshal(msg.Payload, &req) == nil {
-				switch strings.ToLower(strings.TrimSpace(req.Mode)) {
-				case "workspace":
-					modeDesc = "多屏与启动器"
-					detailPrefix = "打开设备工作台"
-				case "files":
-					modeDesc = "文件管理"
-					detailPrefix = "发起独立文件管理连接"
-				case "terminal":
-					modeDesc = "远程终端"
-					detailPrefix = "发起远程终端连接"
-				}
-			}
-		}
-		if sender.lastAuditSessID != key {
-			if sender.activeTargetID != "" && sender.activeTargetID != targetDev.ID {
-				h.logControllerDisconnect(sender, "切换目标断开")
-			}
-			sender.lastAuditSessID = key
-			sender.activeTargetID = targetDev.ID
-			sender.activeTargetName = targetDev.Name
-			sender.activeSince = time.Now()
-			if !msg.Candidate {
-				_ = h.store.AddAuditLog(store.AuditLog{
-					UserID:       sender.userID,
-					DeviceID:     targetDev.ID,
-					DeviceName:   targetDev.Name,
-					SourceDevice: sender.sourceDevice,
-					Action:       "session.connect",
-					RemoteIP:     sender.remoteIP,
-					Detail:       detailPrefix + " (" + modeDesc + ")",
-				})
-			}
-		}
-		sender.activeMode = modeDesc
-	} else if sender.role == "controller" && msg.Type == "rtc.hangup" &&
-		sender.activeTargetID == msg.To && (msg.SessionID == "" || sender.lastAuditSessID == msg.SessionID) {
-		h.logControllerDisconnect(sender, "主动断开远程连接")
 	}
-
-	if isConnectReq && msg.SessionID != "" {
-		h.mu.Lock()
-		sender.auditSessionID, sender.auditTargetID = msg.SessionID, targetDev.ID
-		h.mu.Unlock()
-	}
-	if msg.Type == "rtc.hangup" || msg.Type == "host.disconnect" {
-		h.endDesktopRelay(sender, target, msg.SessionID)
-	}
-
+	// The successor ID is only meaningful to the signaling hub.
+	msg.SuccessorSessionID = ""
 	msg.From = sender.id
 	out, err := json.Marshal(msg)
 	if err != nil {

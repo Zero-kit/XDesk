@@ -14,12 +14,23 @@ const (
 	relayVideoBytes = RelayQueueBytes - (1 << 20)
 )
 
+// RelayRefresh separates queue loss from retries for the same missing IDR.
+// Only the former is evidence of new transport congestion.
+type RelayRefresh uint8
+
+const (
+	RelayOK RelayRefresh = iota
+	RelayCongested
+	RelayRetry
+)
+
 // RelayVideoQueue protects a single writer's video FIFO. T carries the local
 // arrival time because the sender's protocol timestamp uses a different clock.
 // The byte counter may be shared with other queues on the same connection.
 type RelayVideoQueue[T interface{ RelayVideoInfo() ([]byte, time.Time) }] struct {
 	mu          sync.Mutex
 	waitKey     bool
+	requested   bool
 	lastRequest time.Time
 	newestKey   time.Time
 }
@@ -36,20 +47,28 @@ func (q *RelayVideoQueue[T]) discard(ch chan T, queued *atomic.Int64) {
 	}
 }
 
-// Request at most once per second while a broken reference chain persists.
-// Retrying matters when an encoder throttles the first request.
-func (q *RelayVideoQueue[T]) request(now time.Time) bool {
-	if !q.lastRequest.IsZero() && now.Sub(q.lastRequest) < time.Second {
-		return false
+// Once a keyframe has repaired the chain, a second gap only needs to
+// respect the encoder's 300 ms request limit. Back off retries within a gap.
+func (q *RelayVideoQueue[T]) request(now time.Time) RelayRefresh {
+	minDelay := 300 * time.Millisecond
+	if q.requested {
+		minDelay = time.Second
+	}
+	if !q.lastRequest.IsZero() && now.Sub(q.lastRequest) < minDelay {
+		return RelayOK
 	}
 	q.lastRequest = now
-	return true
+	if q.requested {
+		return RelayRetry
+	}
+	q.requested = true
+	return RelayCongested
 }
 
 // Push never blocks on socket I/O. Its result tells the caller to request a
 // recovery frame outside the lock. A new random access picture can replace
 // the entire unsent reference chain, including a previously queued keyframe.
-func (q *RelayVideoQueue[T]) Push(ch chan T, queued *atomic.Int64, msg T, key bool) (refresh bool) {
+func (q *RelayVideoQueue[T]) Push(ch chan T, queued *atomic.Int64, msg T, key bool) RelayRefresh {
 	data, now := msg.RelayVideoInfo()
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -76,7 +95,10 @@ func (q *RelayVideoQueue[T]) Push(ch chan T, queued *atomic.Int64, msg T, key bo
 	if queued.Add(n) <= relayVideoBytes {
 		select {
 		case ch <- msg:
-			return false
+			if key {
+				q.requested = false
+			}
+			return RelayOK
 		default:
 		}
 	}
@@ -88,19 +110,19 @@ func (q *RelayVideoQueue[T]) Push(ch chan T, queued *atomic.Int64, msg T, key bo
 
 // Take releases the selected frame's reservation. A single late frame may be
 // the last update to a static desktop. Retain it when nothing follows it.
-func (q *RelayVideoQueue[T]) Take(ch chan T, queued *atomic.Int64, msg T, now time.Time) (send, refresh bool) {
+func (q *RelayVideoQueue[T]) Take(ch chan T, queued *atomic.Int64, msg T, now time.Time) (send bool, refresh RelayRefresh) {
 	data, at := msg.RelayVideoInfo()
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	queued.Add(-int64(len(data)))
 	// A producer may supersede the frame between the channel read and Take.
 	if q.waitKey || at.Before(q.newestKey) {
-		return false, false
+		return false, RelayOK
 	}
 	if now.Sub(at) > RelayVideoQueueAge && len(ch) > 0 {
 		q.discard(ch, queued)
 		q.waitKey = true
 		return false, q.request(now)
 	}
-	return true, false
+	return true, RelayOK
 }

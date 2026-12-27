@@ -92,9 +92,25 @@ try {
           assert.doesNotMatch((await page.locator("body").innerText()).replaceAll("简体中文", ""), /\p{Script=Han}/u, path);
         }
         const widths = mode === "desktop" ? [900, 1024, 1240] : [320, 360, 375, 390, 412, 480, 640, 768, 820, 1024, 1440];
+        // The permissions card can also appear in a narrow pane inside a desktop window.
+        if (component === "MacPermissionsCard") widths.unshift(320, 360);
         for (const width of widths) {
           const showCodecSettings = component === "StreamInputPage" && mode === "desktop" && width === 1024;
           await page.setViewportSize({ width, height: showCodecSettings ? 984 : width < 640 ? 740 : 620 });
+          if (component === "LoginPage" && width === 320) {
+            const fields = page.locator("form input[autocomplete]");
+            assert.equal(await fields.count(), 2);
+            assert.ok(await fields.evaluateAll(inputs => {
+              const canvas = document.createElement("canvas").getContext("2d");
+              return inputs.every(input => {
+                const style = getComputedStyle(input, "::placeholder");
+                canvas.font = style.fontSize + " " + style.fontFamily;
+                const field = getComputedStyle(input);
+                const room = input.clientWidth - parseFloat(field.paddingLeft) - parseFloat(field.paddingRight);
+                return input.placeholder && canvas.measureText(input.placeholder).width <= room;
+              });
+            }), lang + " credential hints must fit beside the password reveal button");
+          }
           if (process.env.XDESK_LAYOUT_OUTPUT && [390, 1024].includes(width)) {
             const file = `${component}-${mode}-${lang}-${width}.png`;
             await page.screenshot({ path: join(process.env.XDESK_LAYOUT_OUTPUT, file) });

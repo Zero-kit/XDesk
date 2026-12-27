@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
+	"xdesk/server/internal/stream"
 )
 
 func TestWSVideoBackpressureAndRecovery(t *testing.T) {
@@ -21,7 +22,11 @@ func TestWSVideoBackpressureAndRecovery(t *testing.T) {
 			ps := new(peerSession)
 			w := &wsSampleWriter{
 				ctx: context.Background(), ch: make(chan relayFrame, 2), frameType: 1, startTime: time.Now(),
-				keys: &ps.keysGenerated, standby: &ps.standby, refresh: func() { requests++ },
+				keys: &ps.keysGenerated, standby: &ps.standby, refresh: func(r stream.RelayRefresh) {
+					if r == stream.RelayCongested {
+						requests++
+					}
+				},
 			}
 			w.SetActiveCodecName(codec)
 			var sent atomic.Bool
@@ -71,5 +76,30 @@ func TestWSAudioDiscardsOldest(t *testing.T) {
 	}
 	if len(w.ch) != 2 || (<-w.ch).data[1] != 2 || (<-w.ch).data[1] != 3 {
 		t.Fatal("old audio queued ahead of current samples")
+	}
+}
+
+func TestWSRelayBackpressureAdjustsEncoderInPlace(t *testing.T) {
+	a := new(Agent)
+	ps := &peerSession{
+		rootCtx: context.Background(), relayCtrlCh: make(chan []byte, 4),
+		targetFPS: 120, targetBitrateKbps: 12000,
+		abr: newHostABR(12000), keyframes: make(chan struct{}, 1), bitrateCh: make(chan int, 1),
+		applied: captureState{FPS: 120, Bitrate: 12000, Pipeline: "ScreenCaptureKit + VideoToolbox HEVC"},
+	}
+	a.handleControlPacket(ps, []byte(`{"type":"keyframe.req"}`))
+	if ps.abr.Current() != 12000 || len(ps.keyframes) != 1 {
+		t.Fatal("ordinary keyframe request changed the bitrate")
+	}
+	congested := []byte(`{"type":"keyframe.req","relay_congested":true}`)
+	a.handleControlPacket(ps, congested)
+	a.handleControlPacket(ps, congested)
+	if ps.abr.Current() != 9000 || len(ps.bitrateCh) != 1 || <-ps.bitrateCh != 9000 || ps.targetFPS != 120 || ps.applied.FPS != 120 {
+		t.Fatalf("queue pressure did not update the live encoder once: %+v", ps.applied)
+	}
+	ps.abr.SetEnabled(false)
+	a.handleControlPacket(ps, congested)
+	if ps.abr.Current() != 12000 || len(ps.bitrateCh) != 0 {
+		t.Fatal("disabled ABR changed bitrate")
 	}
 }

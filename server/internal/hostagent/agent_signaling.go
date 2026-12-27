@@ -39,7 +39,7 @@ type signalingEnvelope struct {
 }
 
 func (a *Agent) runWebSocketLoop(ctx context.Context) error {
-	a.ice.refresh(ctx, a.cfg.ServerURL, a.token)
+	a.ice.refreshIfDue(ctx, a.cfg.ServerURL, a.token, false)
 	wsURL := stream.HostSignalURL(a.cfg.ServerURL, a.cfg.DeviceID)
 	conn, err := stream.DialSignaling(ctx, wsURL, a.token)
 	if err != nil {
@@ -121,8 +121,9 @@ func (a *Agent) runWebSocketLoop(ctx context.Context) error {
 			if env.From == "" || env.SessionID == "" {
 				continue
 			}
-			slot := a.reservePeer(ctx, env)
-			go a.connectPeer(slot, env)
+			if slot := a.reservePeer(ctx, env); slot != nil {
+				go a.connectPeer(slot, env)
+			}
 		case "rtc.ice":
 			a.handleRemoteICE(env)
 		case "rtc.hangup":

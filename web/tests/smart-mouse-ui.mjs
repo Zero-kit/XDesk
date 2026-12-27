@@ -66,7 +66,7 @@ const fixture = await build({
       const refs = { smartMouseRef: useRef("auto"), remoteCursorLockedRef: useRef(false), viewOnlyRef: useRef(false) };
       refs.viewOnlyRef.current = viewOnly;
       const input = useStreamInput({
-        ...refs, mode: window.testMode, stageRef, canvasRef, viewOnly, pointerLocked, setPointerLocked,
+        ...refs, mode: window.testMode, stageRef, canvasRef, viewOnly, pointerLocked, setPointerLocked, activeDisplayId: display,
         prefs: { ...DEFAULT_PREFS, cmdCtrlSwap: "off" }, smartMouse: "auto", transportModeRef: useRef("ws-relay"), videoRef,
         videoRotationRef: useRef(0), setNeedsLockGesture: noop, connState: connection, clipMode: automatic ? "auto_focus" : "manual_only",
         autoClip: automatic, watchRef: useRef({resume(){}}), pendingClipRef: useRef(""), lastSyncedClipRef: useRef(""), showToast: msg => { window.pasteNotice = msg; },
@@ -224,6 +224,20 @@ try {
       return { active, idle: touch.touchInputIsIdle() };
     });
     assert.deepEqual(scroll, { active: true, idle: true }, "Blur cancels inertial scrolling");
+    const switched = await page.evaluate(() => {
+      log.keys.length = log.input.length = 0;
+      const now = performance.now();
+      performance.now = () => now;
+      move(1, 1);
+      move(2, 2);
+      const pending = !idleInput();
+      setDisplay(2);
+      delete performance.now;
+      return { pending, idle: idleInput() };
+    });
+    assert.deepEqual(switched, { pending: true, idle: true });
+    await page.waitForTimeout(30);
+    assert.equal(await page.evaluate(() => log.input.length), 1, "A queued move cannot cross displays");
     const pendingMove = await page.evaluate(async () => {
       log.keys.length = log.input.length = 0;
       const now = performance.now();

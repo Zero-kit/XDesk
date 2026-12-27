@@ -70,6 +70,13 @@ interface StreamControlPacket extends ControlMessages {
   message?: string;
 }
 
+export interface StreamRates {
+  capture?: number;
+  send?: number;
+  videoSendKbps?: number;
+  audioFailed?: boolean;
+}
+
 interface StreamControlContext {
   clipMode: string;
   viewOnlyRef: MutableRefObject<boolean>;
@@ -81,7 +88,7 @@ interface StreamControlContext {
   videoRotationRef: MutableRefObject<number>;
   smartMouseRef: MutableRefObject<SmartMouseMode>;
   remoteCursorLockedRef: MutableRefObject<boolean>;
-  setRates: Dispatch<SetStateAction<{ capture?: number; send?: number; videoSendKbps?: number; audioFailed?: boolean }>>;
+  reportRates: (rates: StreamRates) => void;
   setApplied: Dispatch<
     SetStateAction<{
       quality: ControllerPreferences["quality"] | null;
@@ -131,7 +138,7 @@ export async function dispatchControlMessage(
     if (pkt.type === "privacy.state" && typeof pkt.enabled === "boolean" && typeof pkt.complete === "boolean") {
       ctx.onPrivacyState(pkt.enabled, pkt.complete, pkt.id);
     } else if (pkt.type === "stream.metrics") {
-      ctx.setRates({ capture: pkt.capture_fps, send: pkt.send_fps, videoSendKbps: pkt.video_send_kbps, audioFailed: pkt.audio_failed });
+      ctx.reportRates({ capture: pkt.capture_fps, send: pkt.send_fps, videoSendKbps: pkt.video_send_kbps, audioFailed: pkt.audio_failed });
     } else if (pkt.type === "stream.state") {
       ctx.setCanSendCAD(pkt.can_send_cad === true);
       if (pkt.pipeline && !pkt.error) {
@@ -141,7 +148,7 @@ export async function dispatchControlMessage(
       if (pkt.pipeline && !pkt.error && typeof pkt.requested_chroma_444 === "boolean" && typeof pkt.chroma_444 === "boolean") {
         ctx.onChromaState(pkt.requested_chroma_444, pkt.chroma_444);
       }
-      if (!pkt.fps_cap) ctx.setRates({});
+      if (!pkt.fps_cap) ctx.reportRates({});
       const quality =
         pkt.quality === "eco" || pkt.quality === "balanced" || pkt.quality === "original"
           ? pkt.quality

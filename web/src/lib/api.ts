@@ -383,6 +383,7 @@ export interface SignalingEnvelope {
   scope?: string;
   candidate?: boolean;
   candidate_for?: string;
+  successor_session_id?: string;
   from?: string;
   to?: string;
   session_id?: string;
@@ -534,6 +535,7 @@ export interface DeviceUpdatePolicy {
   reported_update_channel: "" | PolicyChannel;
   reported_update_channel_rev: number | null;
   reported_update_version: string;
+  reported_build_code: number;
   reported_update_installer?: string;
   latest_update_task_status?: DeviceUpdateTask["status"] | "";
   latest_update_task_version?: string;

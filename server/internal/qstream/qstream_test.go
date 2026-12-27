@@ -4,12 +4,37 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/pion/stun/v3"
 	"github.com/quic-go/quic-go"
 )
+
+func TestQUICEndpointSelection(t *testing.T) {
+	allowed := []string{"192.168.1.20:45000", "100.70.3.2:4000", "[fd12::1]:9900", "[2001:db8::1]:3478"}
+	all := append(slices.Clone(allowed), "198.18.0.1:3478", "[::ffff:198.19.1.2]:123",
+		"192.168.1.20:45000", "[::ffff:192.168.1.20]:45000", "[fe80::21]:45000",
+		"[::]:443", "0.0.0.0:3111", "224.0.0.1:9999", "192.168.1.20:0", "invalid")
+	if got := dialEndpoints(all); !slices.Equal(got, allowed) {
+		t.Fatalf("dial candidates = %v, want %v", got, allowed)
+	}
+	for _, test := range []struct{ address, want string }{
+		{"192.0.2.1", "192.0.2.1:3478"},
+		{"[2001:db8::2]:9999", "[2001:db8::2]:9999"},
+		{"198.18.1.1:3478", ""},
+		{"[::ffff:198.19.1.1]:3478", ""},
+	} {
+		var got string
+		if target := stunTarget(context.Background(), test.address); target != nil {
+			got = target.String()
+		}
+		if got != test.want {
+			t.Fatalf("target for %s = %q, want %q", test.address, got, test.want)
+		}
+	}
+}
 
 func TestDiscoverSTUNEndpointUsesAndClearsDeadline(t *testing.T) {
 	listen := func() *net.UDPConn {
@@ -43,6 +68,10 @@ func TestDiscoverSTUNEndpointUsesAndClearsDeadline(t *testing.T) {
 		if request.Decode() != nil {
 			return
 		}
+		// A proxy mapping must not win the race against a real address.
+		bad := stun.MustBuild(stun.NewTransactionIDSetter(request.TransactionID), stun.BindingSuccess,
+			&stun.XORMappedAddress{IP: net.IPv4(198, 18, 0, 1), Port: from.Port})
+		_, _ = responder.WriteToUDP(bad.Raw, from)
 		reply := stun.MustBuild(stun.NewTransactionIDSetter(request.TransactionID), stun.BindingSuccess,
 			&stun.XORMappedAddress{IP: from.IP, Port: from.Port})
 		_, _ = responder.WriteToUDP(reply.Raw, from)
@@ -51,6 +80,83 @@ func TestDiscoverSTUNEndpointUsesAndClearsDeadline(t *testing.T) {
 	if got, want := discoverSTUNEndpoint(client, addresses, time.Now().Add(time.Second)), client.LocalAddr().String(); got != want {
 		t.Fatalf("STUN mapping = %q, want %q", got, want)
 	}
+}
+
+// Exercise the host's wildcard UDP listener and advertised interface addresses.
+// Stay on this machine and never contact a remote peer or a STUN service.
+func TestQUICLocalInterfaceRoundTrip(t *testing.T) {
+	udp, err := net.ListenUDP("udp", &net.UDPAddr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	endpoints := DiscoverEndpoints(udp, nil)
+	if !slices.Equal(dialEndpoints(endpoints), endpoints) {
+		t.Fatal("host advertised invalid, duplicate or proxy endpoints")
+	}
+	lan := make([]string, 0, len(endpoints))
+	for _, ep := range endpoints {
+		host, _, _ := net.SplitHostPort(ep)
+		if ip := net.ParseIP(host); ip.To4() != nil && ip.IsPrivate() {
+			lan = append(lan, ep)
+		}
+	}
+	if len(lan) == 0 {
+		t.Skip("no private IPv4 interface")
+	}
+	cert, fingerprint, err := GeneratePinnedCert()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &quic.Transport{Conn: udp}
+	defer tr.Close()
+	listener, err := tr.Listen(ServerTLSConfig(cert), QUICConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	control, reply := make(chan string, 1), make(chan string, 1)
+	video := make(chan string, 1)
+	accepted := make(chan *HostConn, 1)
+	go func() {
+		host, _ := AcceptHost(ctx, listener, "test", func(b []byte) { control <- string(b) }, nil, nil)
+		accepted <- host
+	}()
+	start := time.Now()
+	client, err := DialHappyEyeballs(ctx, lan, fingerprint, "test",
+		func(frame []byte, codec string, _ bool) { video <- codec + ":" + string(frame) },
+		nil, func(b []byte) { reply <- string(b) }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	host := <-accepted
+	if host == nil {
+		t.Fatal("local QUIC handshake failed")
+	}
+	defer host.Close()
+	if err := client.SendCtrl([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if !host.SendCtrl([]byte("pong")) {
+		t.Fatal("failed to queue control reply")
+	}
+	if err := host.WriteVideoFrameCodec([]byte("test"), CodecH264, true); err != nil {
+		t.Fatal(err)
+	}
+	for ch, want := range map[chan string]string{control: "ping", reply: "pong", video: "H.264:test"} {
+		select {
+		case got := <-ch:
+			if got != want {
+				t.Fatalf("payload %q, want %q", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("timeout waiting for %s", want)
+		}
+	}
+	t.Logf("private IPv4 candidates=%d, handshake and bidirectional data took %s", len(lan), time.Since(start))
 }
 
 func TestAcceptAuthenticatedWithStalledCandidate(t *testing.T) {

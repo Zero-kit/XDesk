@@ -64,12 +64,20 @@ func TestViewOnlySuspendsInputAndRestoresCursorPreference(t *testing.T) {
 			t.Fatalf("clipboard policy = %v, want %s", got, want)
 		}
 	}
-	s.SetClipboardMode("off")
+	s.handleControlText([]byte(`{"type":"stream.state","os":"windows","can_send_cad":true}`))
+	cad := s.NativeShortcuts()[0]
+	s.SendNativeShortcut(cad.Combo)
+	if got := next("shortcut")["combo"]; got != "Ctrl+Alt+Del" {
+		t.Fatalf("wrong remote shortcut %q", got)
+	}
+	s.handleControlText([]byte(`{"type":"stream.state","os":"windows"}`))
+	s.SendNativeShortcut(cad.Combo) // Stale menu item after capability loss.
+	s.changeNativeClipboardMode(int(clipOff))
 	expectClipboard("off")
 	if s.SendClipboard("secret") {
 		t.Fatal("disabled clipboard sent data")
 	}
-	s.SetClipboardMode("text_only")
+	s.changeNativeClipboardMode(int(clipText))
 	expectClipboard("text_only")
 	if s.SendClipboardImage([]byte("secret")) {
 		t.Fatal("text-only clipboard sent image")

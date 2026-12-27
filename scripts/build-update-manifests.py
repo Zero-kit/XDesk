@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sys
 
-from release_metadata import android_build_code, check_release, semver
+from release_metadata import ANDROID_MARKER, android_build_marker, check_release, semver
 
 
 def build_manifests(pages, repo):
@@ -21,9 +21,12 @@ def build_manifests(pages, repo):
             try:
                 check_release({"tagName": tag, "isDraft": False, "isPrerelease": release["prerelease"],
                                "assets": uploaded}, tag, draft=False)
-                build_code = android_build_code(uploaded, tag)
+                build_code, marker = android_build_marker(uploaded, tag)
             except ValueError:
                 continue
+            # A rebuilt APK can leave several markers for the same build code.
+            uploaded = [asset for asset in uploaded
+                        if not ANDROID_MARKER.fullmatch(asset["name"]) or asset["name"] == marker]
             base = f"https://github.com/{repo}/releases/"
             if release["html_url"] != f"{base}tag/{tag}" or any(
                 not asset["browser_download_url"].startswith(f"{base}download/{tag}/") for asset in uploaded

@@ -85,6 +85,18 @@ func TestOldShareViewerCannotRemoveReplacement(t *testing.T) {
 	}
 }
 
+func TestScreenShareRejectsToolRelaysBeforeViewerReservation(t *testing.T) {
+	h := NewScreenHost(&ScreenHostConfig{}, nil)
+	ctx, existing := h.reserveViewerOffer(context.Background(), hostEnvelope{From: "viewer", SessionID: "live", Type: "rtc.offer"})
+	defer existing.cancel()
+	for _, payload := range []string{`{"mode":"files"}`, `{"mode":"terminal"}`, `{"mode":"workspace"}`, `{"mode":1}`} {
+		h.startViewerOffer(ctx, hostEnvelope{From: "viewer", SessionID: "tool", Type: "relay.request", Payload: json.RawMessage(payload)})
+		if ctx.Err() != nil || h.offers["viewer"] != existing {
+			t.Fatalf("tool request replaced a screen share: %s", payload)
+		}
+	}
+}
+
 func TestShareEarlyICEFollowsPendingRTCOffer(t *testing.T) {
 	h := NewScreenHost(nil, nil)
 	env := hostEnvelope{From: "viewer", SessionID: "current", Type: "rtc.offer"}

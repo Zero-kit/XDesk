@@ -6,7 +6,24 @@
 
 自动模式观看 Android 屏幕共享时，Web 优先尝试 WebRTC，保留浏览器支持的所有视频编码。原生 Viewer 和 Android 先尝试 QUIC。手机只输出一路固定规格，观看端不等待桌面显示器列表，也不发送修改该规格的请求。直连不可用时可回退到中转。
 
-控制桌面主屏时，具备 WebCodecs 和视频帧回调的 Web 浏览器可先使用中转建立首帧，再在后台探测 WebRTC。原生 Viewer 和 Android 控制桌面主屏时，自动模式先连中转，再后台依次尝试 QUIC 和 WebRTC 直连。原生端收到可独立解码的 H.264 / H.265 / AV1 关键帧后切源，并等待渲染回执，再启动约 6 秒的中转热备计时。热备期间被控端暂停中转媒体、拒绝中转输入。直连在此期间失效时恢复中转并请求关键帧，热备关闭后则重新连接中转。副屏、隐私屏、文件传输、按键仍被按住等情况下延后切换。统一的 `DesktopSession`、编码器复用约束和逐帧渲染代际校验仍是下文的架构目标。
+控制桌面主屏时，具备 WebCodecs 和视频帧回调的 Web 浏览器可先使用中转建立首帧，再在后台探测 WebRTC。原生 Viewer 和 Android 控制桌面主屏时，自动模式先连中转，再后台依次尝试 QUIC 和 WebRTC 直连。原生端收到可独立解码的 H.264 / H.265 / AV1 关键帧后切源，并等待渲染回执，再启动约 6 秒的中转热备计时。热备期间被控端暂停中转媒体、拒绝中转输入。直连在此期间失效时恢复中转并请求关键帧，热备关闭后若直连断开，原生端立即重连一次 WS，后续连接失败再按常规间隔重试。副屏、隐私开关等待确认、文件传输、按键仍被按住等情况下延后切换。稳定的隐私黑屏和静音由主机统一保持。候选连接沿用当前状态，用户手动恢复显示后再次探测也不会重新套用自动黑屏。统一的 `DesktopSession`、编码器复用约束和逐帧渲染代际校验仍是下文的架构目标。
+
+开启自适应码率时，支持在线调整码率的 VideoToolbox 和 Windows 硬件 MFT 管线从当前编码速率开始交接。直连上限提高时，每次健康的接收端反馈最多提速 25%，以用户设置为上限。出现额外排队延迟或丢帧时结束快速提速，沿用常规拥塞控制。
+
+### 判断实际线路
+
+串流窗口的性能监控显示当前线路。确认连接方向时，先看审计页的「来源 → 目标」。自动模式从 WS 起播，连接记录显示起始方式。后台候选失败时静默清理。旧 WS 退出热备时，在 `rtc.hangup` 的顶层发送 `successor_session_id`。服务端校验登录会话、目标设备与候选归属后，把原始开始时间和操作来源交给接替线路，最终断开只记录一次。
+
+只有同一登录会话、同一目标设备上仍在使用的 WS 桌面连接可以发起后台直连升级。服务端校验中继路由和审计归属，被控端在接收候选及接入时复核原连接。文件管理、终端和工作台各自独立审计，无法向桌面传递隐私状态。移动端共享屏幕只接收观看请求，服务端和共享端都会拒绝桌面工具请求。
+
+| 排查阶段 | 可观察的信号 |
+| --- | --- |
+| 控制端延后探测 | `viewer.log` 的 `direct probe deferred` 会区分主屏信息缺失、按键占用、等待隐私确认等情况。缺失显示器清单时每 15 秒最多补拉一次。 |
+| 控制通道已通 | `channels ready` 表示直连接收条件已满足。关键帧先到时，候选可以等待控制通道就绪，WS 继续显示。 |
+| 画面切换 | `host.log` 的 `candidate promoted` 表示主机收到切换指令。原生端 `viewer.log` 的 `direct frame presented` 表示直连画面已实际显示。 |
+| 直连失效 | `resumed warm relay` 表示恢复了热备 WS。`opening replacement relay` 表示需要重新建立中转。 |
+
+Windows 日志目录为 `%USERPROFILE%\.xdesk`，macOS 为 `~/.xdesk`。对照同一时间段、同一方向的日志，并留意控制端和被控端是否均已更新。
 
 ## 信令与控制协议
 
@@ -58,24 +75,22 @@ XDesk 支持 QUIC 直连、WebRTC（P2P/TURN）和 WS 单端口中转。下文�
 
 | 能力 | 源码位置 | 当前实现与复用价值 |
 | --- | --- | --- |
-| ICE 配置缓存 | `server/internal/hostagent/ice_cache.go` | 被控端已有缓存（30s TTL），可直接扩展为长 TTL + 后台异步续期 |
-| QUIC 双栈候选与过滤 | `server/internal/qstream/qstream.go` | 已收集全局公网 IPv6，已过滤代理 TUN `198.18.0.0/15` |
+| ICE 配置缓存 | `server/internal/hostagent/ice_cache.go` | 被控端每 5 分钟后台刷新，合法空列表也可缓存。缓存满 10 分钟或内置 TURN 凭据提前过期会触发刷新。刷新失败时过滤失效的 TURN 条目，保留 STUN。QUIC 应答无需等待刷新 |
+| QUIC 双栈候选与过滤 | `server/internal/qstream/qstream.go` | 保留私网 IPv4、IPv6 ULA 和全局 IPv6，发现地址和拨号时均过滤 `198.18.0.0/15` |
 | 关键帧完整性校验 | `server/internal/hostagent/native_gpu.go` | `decoderReady()` 已检查 H.264（SPS/PPS/IDR）与 H.265（VPS/SPS/PPS/IRAP），可提取至公共媒体包 |
 | 渲染确认与断流恢复 | `server/internal/viewer/video_watch.go` | 已有 `VideoPresented()` 渲染确认与关键帧/采集重启恢复机制 |
 | WS 退避探测 | `server/internal/viewer/native_handover.go` | `probeNativeDirect()` 在保留中转的同时建立候选连接，失败后从 8 秒开始指数退避，最长 128 秒 |
 | 硬件编码共享池 | `server/internal/hostagent/capture_pool.go` | 已有 `gpuPool` / `gpuGroup` / `gpuSubscriber` 跨会话共享输出基础 |
 | WS 心跳保活 | `server/internal/relay/ws_relay.go` | 已有心跳机制，可直接支撑空连接热备 |
 | TURN 临时凭证 | `server/internal/relay/turn.go` | 内置凭证绑定登录会话，有效期取 12 小时和登录凭据剩余寿命中的较短值。会话吊销后，已签发凭证的分配和续期请求会被拒绝 |
-| 桌面 WS Relay 授权 | `server/internal/signaling/desktop_relay.go`、`server/internal/relay/ws_relay.go` | 通过实时信令确认会话、目标设备和对应登录。关闭被控权限或结束信令会话时关闭中继 |
+| 桌面 WS Relay 授权 | `server/internal/signaling/desktop_relay.go`、`server/internal/relay/ws_relay.go` | 会话归属和路由在同一临界区登记。关闭被控权限、替换被控端信令连接或结束会话时关闭对应中继 |
 
-### 1.2 核心痛点
+### 1.2 当前探测边界
 
-1. **STUN 串行阻塞撞穿 QUIC 超时**：`qstream.go` 的 `DiscoverEndpoints` 逐个串行等待 STUN 响应（单个 350ms），而控制端 `session_transport.go` 给 `quic.answer` 仅留 700ms；两个 STUN 不通即可导致同局域网也错过 QUIC。
-2. **建连关键路径同步拉取 ICE**：被控端 `ice_cache.go` 仅缓存 30s（远短于 12h 凭证寿命），控制端 `fallbackToWebRTC` 同步调用 `fetchICEServers()`，额外消耗建连 RTT。
-3. **单槽位互斥阻碍多通道并存**：`hostagent/peer.go` 的 `reservePeer()` 按控制端 ID 覆盖旧槽位并立即 `cancel()` / `shutdown()`；`viewer/session_transport.go` 的 `startWSRelay()` 会直接关闭 `PeerConnection`。
-4. **QUIC 缺乏双端同时打洞**：`handleQUICOffer` 仅为被控端单向 `Listen`、控制端单向 `Dial`，跨 NAT 场景（含开启 IPv6 入站防火墙的家宽光猫）几乎必败。
-5. **中转期间的直连恢复**。主屏空闲时在后台探测，候选连接达到切换条件后再交接输入和视频。
-6. **Pion 侧未过滤代理 Fake IP**：`agent_transport.go` 与 `session_webrtc.go` 未过滤 `198.18.0.0/15`，开代理软件时易收集无效候选。
+- QUIC 的 STUN 探测并发执行，共享 300 ms 截止时间。被控端复用同一轮 ICE 配置请求，后台 WebRTC 探测在冷缓存下最多等待 250 ms，前台保留 1.5 秒。原生查看器后台获取 ICE 配置最多等待 1 秒。
+- 自动模式已有 WS 保底时，只为后台 WebRTC 候选配置 STUN，避免分配无法接管的 TURN 线路。前台 WebRTC 和手动 TURN 保留原配置。
+- QUIC 由被控端监听、控制端拨号。双端 NAT、UDP 受限或入站防火墙仍可能影响直连。自动模式会继续尝试 WebRTC P2P，直连均不可用时维持 WS。
+- 明确选择 WS、副屏或托管输出时保留现有线路。主屏暂时忙于输入或文件传输时延后切换，操作结束后恢复探测。下文的双端协同打洞等内容属于后续设计。
 
 ---
 

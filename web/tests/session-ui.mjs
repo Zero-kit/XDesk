@@ -2,6 +2,7 @@
 import { APP_VERSION, GITHUB_REPO } from "../src/lib/product.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
@@ -22,7 +23,7 @@ try {
       { device_id: "work", update_channel: "", update_channel_locked: false, update_channel_rev: 0, effective_update_channel: "stable", reported_update_channel_rev: null },
     ] },
     "/api/audit-logs": { more: true, logs: [
-      { id: "test", created_at: now, action: "sample", detail: "Audit test detail", device_name: "Office", device_id: "work" },
+      { id: 11, created_at: now, action: "sample", detail: "Audit test detail", device_name: "Office", device_id: "work" },
     ] },
     "/api/auth/sessions": {
       current_session_id: "2",
@@ -45,6 +46,12 @@ try {
       return route.fulfill({ json: { schema: 1, releases: [] } });
     }
     if (origin !== "http://localhost") return route.abort();
+    if (pathname === "/api/audit-logs" && new URL(route.request().url()).search === `?before=${now}&id=11`) {
+      return route.fulfill({ json: { more: false, logs: [
+        { id: 10, created_at: now, action: "port_forward.enable", device_id: "lab-42", device_name: "Office",
+          source_device: " =1+2", remote_ip: "::1", detail: JSON.stringify({ target_host: "2001:db8::1", target_port: 1234 }) },
+      ] } });
+    }
     if (pathname === "/api/devices") deviceReads++;
     if (pathname === "/api/devices/work/preview") {
       return new URL(route.request().url()).searchParams.has("refresh")
@@ -69,7 +76,14 @@ try {
   await page.goto("http://localhost/");
   const trigger = page.locator('button[aria-haspopup="menu"]').filter({ has: page.locator("svg.lucide-languages") });
   const menu = page.getByRole("menu");
-  await page.getByRole("button", { name: "Dark", exact: true }).click();
+  const theme = page.getByRole("radiogroup", { name: "Theme", exact: true });
+  const dark = theme.getByRole("radio", { name: "Dark" });
+  await theme.getByRole("radio", { name: "Light" }).click();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await dark.getAttribute("aria-checked"), "true");
+  assert.equal(await dark.getAttribute("data-tip"), "Dark");
+  assert.ok(await dark.evaluate(el => el === document.activeElement));
+  assert.equal(await theme.locator('[tabindex="0"]').count(), 1);
   await trigger.click();
   assert.equal(await menu.getByRole("menuitemradio").count(), 3);
   assert.ok(await menu.evaluate(el => parseInt(getComputedStyle(el).backgroundColor.match(/\d+/)[0]) < 100));
@@ -106,7 +120,31 @@ try {
   assert.equal(deviceReads, beforeStatus + 1);
   privacyStatus(false);
   await page.getByText("暂无预览，仍可连接").waitFor();
+  const failRead = route => route.fulfill({ status: 503, json: { error: "db_error" } });
+  await page.route("**/api/devices", failRead, { times: 1 });
+  privacyStatus(false);
+  const staleDevices = page.getByRole("alert").filter({ hasText: "设备刷新失败" });
+  await staleDevices.waitFor();
+  assert.ok(await page.locator("article").getByText("Office", { exact: true }).isVisible());
+  await page.getByRole("button", { name: "重试", exact: true }).click();
+  await staleDevices.waitFor({ state: "detached" });
   await page.locator("nav").getByText("账号与安全").click();
+  const sessionsGate = Promise.withResolvers();
+  await page.route("**/api/auth/sessions", async route => {
+    await sessionsGate.promise;
+    await failRead(route);
+  }, { times: 1 });
+  await page.getByRole("tab", { name: "会话与安全" }).click();
+  const loadingSessions = page.getByRole("status").filter({ hasText: "正在加载会话" });
+  await loadingSessions.waitFor();
+  sessionsGate.resolve();
+  await page.locator("main").getByRole("alert").waitFor();
+  assert.equal(await loadingSessions.count(), 0);
+  assert.equal(await page.getByText("暂无已登录会话").count(), 0);
+  await page.route("**/api/auth/sessions", route => route.fulfill({ json: { sessions: [], current_session_id: "" } }), { times: 1 });
+  await page.getByRole("button", { name: "重试", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "暂无已登录会话" }).waitFor();
+  await page.getByRole("tab", { name: "账号与更新" }).click();
   await page.getByRole("tab", { name: "会话与安全" }).click();
   assert.ok(await page.evaluate(url => fetch(url).then(() => false, () => true), blobURL));
   await page.getByText("ONEXPLAYER", { exact: true }).waitFor();
@@ -116,9 +154,32 @@ try {
   await page.getByRole("tab", { name: "账号与更新" }).click();
   await page.getByRole("button", { name: "检查更新", exact: true }).click();
   await page.locator('button[data-tip="检查失败"]').waitFor();
+  const sidebar = page.locator("aside");
+  await sidebar.getByRole("alert").filter({ hasText: "检查失败" }).waitFor();
   await trigger.click();
   await menu.getByText("English", { exact: true }).click();
   await page.locator('button[data-tip="Check failed"]').waitFor();
+  assert.equal(await theme.getByRole("radio").count(), 3);
+  await theme.getByRole("radio", { checked: true }).press("End");
+  assert.equal(await theme.getByRole("radio", { name: "System" }).getAttribute("aria-checked"), "true");
+  const copyServer = sidebar.getByRole("button", { name: /Copy server address/ });
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+    configurable: true, value: { writeText: async () => { throw new Error("denied"); } },
+  }));
+  await copyServer.click();
+  const copyError = sidebar.getByRole("alert").filter({ hasText: "Copy failed" });
+  assert.ok(await copyError.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const parent = el.parentElement.getBoundingClientRect();
+    return el.scrollWidth <= el.clientWidth && box.bottom <= parent.bottom && box.top >= parent.top;
+  }), "A multiline copy error fits inside the server address row.");
+  const errorColor = await copyError.evaluate(el => getComputedStyle(el).color);
+  await page.evaluate(() => { navigator.clipboard.writeText = async () => {}; });
+  await copyServer.click();
+  const copied = sidebar.getByRole("status").filter({ hasText: "Copied" });
+  assert.notEqual(await copied.evaluate(el => getComputedStyle(el).color), errorColor);
+  assert.equal(await copyError.count(), 0);
+  await page.evaluate(() => { delete navigator.clipboard; });
   await page.getByRole("tab", { name: "Sessions and security" }).click();
   await page.getByText("Signed-in sessions").waitFor();
   assert.doesNotMatch(await page.locator("[data-tip]").evaluateAll(els => els.map(el => el.dataset.tip).join(" ")), /\p{Script=Han}/u);
@@ -186,6 +247,17 @@ try {
   assert.equal(await online.getAttribute("aria-pressed"),"true");
   await online.click();
   const actions = page.getByRole("button", { name: "Device actions", exact: true });
+  const details = page.getByRole("dialog", { name: "Device details" });
+  await page.getByRole("button", { name: "Device details · Office" }).click();
+  await details.getByText("work", { exact: true }).waitFor();
+  await details.getByText("macOS", { exact: true }).waitFor();
+  await details.getByText("1920x1080", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await details.waitFor({ state: "detached" });
+  await actions.click();
+  await menu.getByRole("menuitem", { name: "Device details", exact: true }).click();
+  await details.getByRole("button", { name: "Close" }).click();
+  await details.waitFor({ state: "detached" });
   for (const name of ["Device actions", "Connection mode"]) {
     const button = page.getByRole("button", { name, exact: true });
     for (const key of ["Tab", "Shift+Tab"]) {
@@ -231,13 +303,33 @@ try {
   await page.locator("article input").last().press("Enter");
   await page.getByRole("button", { name: "Studio", exact: true }).waitFor();
   await page.locator("article").waitFor();
+  await page.route("**/api/audit-logs", failRead, { times: 1 });
   await page.locator("nav").getByText("Audit log", { exact: true }).click();
+  const auditError = page.getByRole("alert").filter({ hasText: "Could not load log" });
+  await auditError.waitFor();
+  assert.equal(await page.getByText("No matching events").count(), 0);
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await page.locator(".audit-row summary").click();
+  assert.equal(await auditError.count(), 0);
   assert.equal((await page.locator(".audit-row details").innerText()).split("Audit test detail").length, 2);
   assert.equal((await page.getByLabel("Filter by device").boundingBox()).height, 32);
   assert.ok((await page.getByRole("button", { name: "Load more" }).boundingBox()).width < 200);
-  await page.getByPlaceholder("Search devices, IPs or details…").fill("no-such-event");
-  await page.getByText(/No matches in the 1 loaded records/).waitFor();
+  const auditQuery = page.getByPlaceholder("Search devices, IPs or details…");
+  await auditQuery.fill("lab-42");
+  await page.getByText(/No matches yet. Loaded 1/).waitFor();
+  await page.getByRole("button", { name: "Load more" }).click();
+  await page.getByText("Loaded 2", { exact: true }).waitFor();
+  await page.getByText("Matched 1", { exact: true }).waitFor();
+  await page.getByLabel("Filter by device").click();
+  await page.getByRole("option", { name: "Office · lab-42" }).click();
+  await auditQuery.fill("target_host");
+  await page.locator(".audit-row summary").click();
+  await page.locator(".audit-row details p").getByText("[2001:db8::1]:1234").waitFor();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export CSV" }).click();
+  const csv = await readFile(await (await download).path(), "utf8");
+  assert.ok(csv.includes('"\' =1+2"') && csv.includes("[2001:db8::1]:1234"));
+  assert.ok(!csv.includes("Audit test detail") && !csv.includes("target_host"));
 
   const phone = {
     id: "phone", name: "Android phone", os: "Android 15", version: APP_VERSION,
@@ -300,6 +392,39 @@ try {
     const selector = tool === "stream" ? "video, canvas" : tool === "terminal" ? "main section [data-tip-truncate]" : "header + main";
     await page.locator(selector).first().waitFor({ state: "attached" });
   }
+  // The port-forwarding tool opens only in a native window. Control each IPC
+  // read to cover the first load and a failed refresh without timing the poll.
+  await page.addInitScript(() => {
+    localStorage.setItem("xdesk_custom_server_url", location.origin);
+    window.__XDESK_TOOL_DEVICE_ID__ = "work";
+    window.__XDESK_TOOL_MODE__ = "port_forward";
+    window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+      if (cmd !== "port_forward_request" || args.command.action !== "status") return null;
+      const read = Promise.withResolvers();
+      window.forwardRead = read;
+      return read.promise.finally(() => { window.forwardRead = undefined; });
+    } };
+  });
+  await page.goto("http://localhost/");
+  const emptyMappings = page.getByText(/Map a local port to/);
+  await page.getByRole("status").filter({ hasText: "Loading port mappings" }).waitFor();
+  assert.equal(await emptyMappings.count(), 0);
+  await page.waitForFunction(() => !!window.forwardRead);
+  await page.evaluate(() => window.forwardRead.resolve([{
+    id: "mapping", device_id: "work", name: "Demo mapping", local_port: 8000, target_port: 80, target_host: "", listening: false,
+  }]));
+  const mapping = page.getByRole("heading", { name: "Demo mapping" });
+  await mapping.waitFor();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => !!window.forwardRead);
+  await page.evaluate(() => window.forwardRead.reject(new Error("port_forward_helper_missing")));
+  await page.getByRole("alert").filter({ hasText: "unavailable" }).waitFor();
+  assert.ok(await mapping.isVisible());
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await page.waitForFunction(() => !!window.forwardRead);
+  await page.evaluate(() => window.forwardRead.resolve([]));
+  await emptyMappings.waitFor();
+  assert.equal(await mapping.count(), 0);
   console.log("Device actions, grouping, palette, audit log, languages, sessions and lazy routes passed.");
 } finally {
   await browser.close();

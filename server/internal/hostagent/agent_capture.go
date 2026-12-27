@@ -323,7 +323,7 @@ func (a *Agent) switchDisplayLocked(ps *peerSession, displayID uint32) {
 			close(done)
 			return
 		}
-		meter := &captureCounters{}
+		meter := newCaptureCounters(ps)
 		capCtx = context.WithValue(capCtx, captureCounterKey{}, meter)
 		go a.reportRates(capCtx, ps, meter)
 		go func() {

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"runtime"
@@ -20,7 +19,6 @@ import (
 
 	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/product"
-
 	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
@@ -209,30 +207,8 @@ func screenResolution() string {
 }
 
 func localLANIP() string {
-	if conn, err := net.Dial("udp4", "8.8.8.8:80"); err == nil {
-		defer conn.Close()
-		if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok && addr.IP.To4() != nil {
-			ip := addr.IP.To4()
-			// Skip virtual proxy/TUN benchmark ranges like 198.18.0.0/15.
-			if !(ip[0] == 198 && (ip[1] == 18 || ip[1] == 19)) {
-				return ip.String()
-			}
-		}
-	}
-	if ifaces, err := net.Interfaces(); err == nil {
-		for _, iface := range ifaces {
-			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-				continue
-			}
-			addrs, _ := iface.Addrs()
-			for _, a := range addrs {
-				if ipNet, ok := a.(*net.IPNet); ok {
-					if v4 := ipNet.IP.To4(); v4 != nil && !v4.IsLoopback() && !(v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)) {
-						return v4.String()
-					}
-				}
-			}
-		}
+	if ip := stream.OutboundIPv4(); ip != nil {
+		return ip.String()
 	}
 	return ""
 }

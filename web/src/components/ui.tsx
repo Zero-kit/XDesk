@@ -402,7 +402,7 @@ export function Switch({
       checked={checked}
       aria-label={label}
       onCheckedChange={onChange}
-      className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-150 bg-light-border-strong dark:bg-dark-border-strong data-[state=checked]:bg-primary"
+      className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-150 bg-light-border-strong dark:bg-dark-border-strong data-[state=checked]:bg-primary disabled:cursor-not-allowed disabled:opacity-50"
     >
       <SwitchPrimitive.Thumb
         className="pointer-events-none inline-block h-4 w-4 rounded-full shadow-sm transition-transform duration-150 translate-x-0 bg-light-surface dark:bg-dark-muted-text data-[state=checked]:translate-x-4 data-[state=checked]:bg-light-on-primary dark:data-[state=checked]:bg-dark-on-primary"
@@ -428,12 +428,15 @@ export function SegmentedControl<T extends string | number>({
   onChange,
   ariaLabel,
   displayTabs = false,
+  iconOnly = false,
 }: {
   value: T | null;
   options: SegmentOption<T>[];
   onChange: (next: T) => void;
   ariaLabel: string;
   displayTabs?: boolean;
+  /** Use the option tooltip as the accessible name for each icon. */
+  iconOnly?: boolean;
 }) {
   const track = React.useRef<HTMLDivElement>(null);
   const tabStop = options.find(opt => !opt.disabled && opt.value === value)?.value
@@ -467,7 +470,7 @@ export function SegmentedControl<T extends string | number>({
         if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) ||
           (!displayTabs && ["ArrowUp", "ArrowDown"].includes(event.key))) event.stopPropagation();
       }}
-      className={cn("choice-list inline-flex gap-0.5 p-0.5",
+      className={cn("choice-list inline-flex p-0.5", iconOnly ? "flex-nowrap" : "gap-0.5",
         displayTabs && "min-w-0 flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden")}
     >
       {options.map((opt) => {
@@ -476,6 +479,7 @@ export function SegmentedControl<T extends string | number>({
           <button
             key={String(opt.value)}
             role={displayTabs ? "tab" : "radio"}
+            aria-label={iconOnly ? opt.tip : undefined}
             aria-selected={displayTabs ? active : undefined}
             aria-checked={displayTabs ? undefined : active}
             data-state={active ? "active" : "inactive"}
@@ -485,7 +489,9 @@ export function SegmentedControl<T extends string | number>({
             disabled={opt.disabled}
             type="button"
             onClick={() => !opt.disabled && onChange(opt.value)}
-            className={cn("choice-item shrink-0 px-2.5 py-1 text-xs", opt.mono && "font-mono tabular-nums")}
+            className={cn("choice-item shrink-0", iconOnly
+              ? "inline-flex size-7 items-center justify-center transition-colors [@media(any-pointer:coarse)]:size-9"
+              : "px-2.5 py-1 text-xs", opt.mono && "font-mono tabular-nums")}
           >
             {opt.label}
           </button>
@@ -507,7 +513,7 @@ export function SettingRow({
   wideControl = false,
 }: {
   title: string;
-  description?: string;
+  description?: React.ReactNode;
   control: React.ReactNode;
   wideControl?: boolean;
 }) {
@@ -683,3 +689,20 @@ export function ConfirmDialog({
     </DialogPrimitive.Root>
   );
 }
+
+const feedbackTones = {
+  info: "text-muted-foreground",
+  success: "text-emerald-text dark:text-online",
+  error: "text-error-text dark:text-hud-danger",
+};
+
+export const InlineFeedback = React.forwardRef<HTMLSpanElement, React.ComponentPropsWithoutRef<"span"> & {
+  tone: keyof typeof feedbackTones;
+}>(function InlineFeedback({ tone, className, children, ...props }, ref) {
+  return (
+    <span {...props} ref={ref} role={tone === "error" ? "alert" : "status"}
+      className={cn("block min-w-0 [overflow-wrap:anywhere]", feedbackTones[tone], className)}>
+      {children}
+    </span>
+  );
+});

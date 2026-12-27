@@ -157,7 +157,7 @@ func TestGPURejectedAndSupersededUpdates(t *testing.T) {
 }
 
 func TestMFTOutputQueueRecovery(t *testing.T) {
-	q := encoderOutputQueue[[]byte]{frames: make(chan []byte, 2)}
+	q := encoderOutputQueue[[]byte]{frames: make(chan []byte, 2), meter: &captureCounters{}}
 	now := time.Unix(5, 0)
 	q.push([]byte{1}, true)
 	q.push([]byte{2}, false)
@@ -172,6 +172,9 @@ func TestMFTOutputQueueRecovery(t *testing.T) {
 		t.Fatal("lost first intact frame")
 	}
 	q.push([]byte{4}, false)
+	if q.meter.overflows.Load() != 1 {
+		t.Fatal("one MFT chain break should count once until the IDR")
+	}
 	if len(q.frames) != 1 {
 		t.Fatal("broken delta escaped before recovery")
 	}
@@ -216,5 +219,40 @@ func TestEncoderReopenUsesLatestTarget(t *testing.T) {
 	ps.targetBitrateKbps = 1500
 	if got := ctrl.openBitrate(initial); got != 1500 {
 		t.Fatalf("rate exceeded the current route cap: %d", got)
+	}
+}
+
+func TestGPUBacklogIsLocalToSlowSubscriber(t *testing.T) {
+	makeSubscriber := func() *gpuSubscriber {
+		ps := &peerSession{videoTrack: &quicSampleWriter{}, abr: newHostABR(12000)}
+		return &gpuSubscriber{meter: newCaptureCounters(ps), frames: make(chan gpuSample, 1)}
+	}
+	slow, fast := makeSubscriber(), makeSubscriber()
+	g := &gpuGroup{pool: &gpuPool{}, members: map[*gpuSubscriber]bool{slow: true, fast: true}, refresh: make(chan struct{}, 1)}
+	delta := media.Sample{Data: []byte{0, 0, 1, 0x41, 1}}
+	key := media.Sample{Data: []byte{0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 2}}
+	g.meter.overflows.Store(3)
+	for _, sample := range []media.Sample{key, delta, delta, key, delta, delta} {
+		_ = g.WriteSample(sample)
+		gpuTestReceive(t, fast.frames)
+	}
+	if got := slow.meter.overflows.Load(); got != 2 {
+		t.Fatalf("two broken reference chains counted as %d", got)
+	}
+	if len(slow.meter.overflowAt) != 2 {
+		t.Fatal("missing private QUIC pressure events")
+	}
+	if fast.waiting || fast.meter.overflows.Load() != 0 || len(fast.meter.overflowAt) != 0 {
+		t.Fatal("slow subscriber transferred congestion to healthy peer")
+	}
+}
+
+func TestGPUFullSubscriberKeepsIncomingIDR(t *testing.T) {
+	sub := &gpuSubscriber{meter: &captureCounters{}, frames: make(chan gpuSample, 1)}
+	g := &gpuGroup{pool: &gpuPool{}, members: map[*gpuSubscriber]bool{sub: true}, refresh: make(chan struct{}, 1)}
+	_ = g.WriteSample(media.Sample{Data: []byte{0, 0, 1, 0x41, 1}})
+	_ = g.WriteSample(media.Sample{Data: []byte{0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 2}})
+	if sub.waiting || len(g.refresh) != 0 || !decoderReady(gpuTestReceive(t, sub.frames).sample.Data, false) {
+		t.Fatal("full subscriber asked for a replacement instead of retaining the incoming IDR")
 	}
 }

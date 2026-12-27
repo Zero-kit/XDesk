@@ -90,14 +90,15 @@ type Callbacks struct {
 }
 
 type signalingMsg struct {
-	Type         string          `json:"type"`
-	From         string          `json:"from,omitempty"`
-	To           string          `json:"to,omitempty"`
-	SessionID    string          `json:"session_id,omitempty"`
-	Candidate    bool            `json:"candidate,omitempty"`
-	CandidateFor string          `json:"candidate_for,omitempty"`
-	Payload      json.RawMessage `json:"payload,omitempty"`
-	Error        string          `json:"error,omitempty"`
+	SuccessorSessionID string          `json:"successor_session_id,omitempty"`
+	Type               string          `json:"type"`
+	From               string          `json:"from,omitempty"`
+	To                 string          `json:"to,omitempty"`
+	SessionID          string          `json:"session_id,omitempty"`
+	Candidate          bool            `json:"candidate,omitempty"`
+	CandidateFor       string          `json:"candidate_for,omitempty"`
+	Payload            json.RawMessage `json:"payload,omitempty"`
+	Error              string          `json:"error,omitempty"`
 }
 
 type Session struct {
@@ -108,14 +109,17 @@ type Session struct {
 	nextDisplayOperation atomic.Uint64
 	handover             *nativeHandover
 	candidateFor         string
+	probeReady           func() // signals that control and input can accompany the first video frame
 	probeCodec           string // initial codec for seamless handover, guarded by prefsMu
 	upload               atomic.Pointer[fileUpload]
 	mainDisplay          atomic.Bool
+	activeDisplayKnown   atomic.Bool
 	canSendCAD           atomic.Bool
 	fixedShare           atomic.Bool
 	clipboardMode        atomic.Uint32
 	privacyMode          atomic.Bool
 	privacyPending       atomic.Pointer[privacyRequest]
+	decoderRefresh       decoderRefresh
 	preferenceWrites     nativePreferenceWrites
 	initialRelayTried    atomic.Bool
 	promotedDirect       atomic.Bool
@@ -326,9 +330,13 @@ func (s *Session) run() error {
 				s.cb.OnStatus(fmt.Sprintf(Localized("连接中断（%v），正在重试…", "Disconnected (%v). Retrying…"), err))
 			}
 		}
-		switchingCodec := s.attempt.Load().codecRetry.Load()
+		// Switching away from a failed direct path or honoring a user's
+		// route choice needs no redial delay. The fresh attempt has no
+		// such exemption if signaling or the replacement relay fails.
+		previous := s.attempt.Load()
+		switching := previous.codecRetry.Load() || previous.switchRoute.Load()
 		s.resetAttempt()
-		if switchingCodec {
+		if switching {
 			continue
 		}
 		select {
@@ -351,6 +359,7 @@ func (s *Session) resetAttempt() {
 	s.privacyMode.Store(false)
 	s.canSendCAD.Store(false)
 	s.mainDisplay.Store(false)
+	s.activeDisplayKnown.Store(false)
 	s.nextDisplay.Store(0)
 	s.videoSSRC.Store(0)
 	s.audio.reset()
@@ -616,7 +625,15 @@ func (s *Session) Close() {
 }
 
 func (s *Session) fetchICEServers() []webrtc.ICEServer {
-	servers, _ := iceconfig.Fetch(s.ctx, s.cfg.ServerURL, s.cfg.Token)
+	ctx := s.ctx
+	if s.candidateFor != "" {
+		// A probe can try LAN host candidates even if the ICE endpoint
+		// stalls. Keep the full lookup budget for foreground TURN sessions.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Second)
+		defer cancel()
+	}
+	servers, _ := iceconfig.Fetch(ctx, s.cfg.ServerURL, s.cfg.Token)
 	return servers
 }
 
@@ -818,6 +835,7 @@ func (s *Session) handleControlText(raw []byte) {
 		w := &s.attempt.Load().watch
 		w.mu.Lock()
 		w.demandOnly = strings.Contains(pkt.Pipeline, "ddagrab")
+		w.idleRefresh = strings.HasPrefix(pkt.Pipeline, "ScreenCaptureKit + VideoToolbox")
 		w.failed = pkt.Error != ""
 		if w.failed {
 			w.presented = false
@@ -842,7 +860,7 @@ func (s *Session) handleControlText(raw []byte) {
 	if pkt.Type == "displays.list" {
 		name := ""
 		maxHz := 0
-		main := false
+		main, known := false, false
 		s.nextDisplay.Store(0)
 		tabs := make([]DisplayTab, 0, len(pkt.Displays))
 		for i, d := range pkt.Displays {
@@ -856,6 +874,7 @@ func (s *Session) handleControlText(raw []byte) {
 				Removable: d.Removable, Modes: d.Modes, Active: d.ID == pkt.ActiveID,
 			})
 			if d.ID == pkt.ActiveID {
+				known = true
 				main = d.IsMain && !d.Managed
 				name = label
 				maxHz = d.RefreshRate
@@ -865,6 +884,7 @@ func (s *Session) handleControlText(raw []byte) {
 			}
 		}
 		s.mainDisplay.Store(main)
+		s.activeDisplayKnown.Store(known)
 		SetNativeMaxFPS(maxHz)
 		if s.cb.OnDisplays != nil {
 			s.cb.OnDisplays(tabs)

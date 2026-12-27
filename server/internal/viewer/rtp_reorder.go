@@ -1,7 +1,6 @@
 package viewer
 
 import (
-	"sort"
 	"time"
 	"xdesk/server/internal/stream"
 
@@ -30,6 +29,10 @@ type rtpFrameAssembler struct {
 	lastEmittedTS       uint32
 	scanStart, scanNext uint16
 	scanning            bool
+	waitingGap          bool
+	waitSeq             uint16
+	waitSince           time.Time
+	lastProgress        time.Time
 	pkts                map[uint16]*rtp.Packet
 	arrived             map[uint16]time.Time
 	droppedFrames       int64
@@ -59,15 +62,14 @@ func (a *rtpFrameAssembler) Push(pkt *rtp.Packet, now time.Time) (frames [][]byt
 		return nil, false
 	}
 	if a.hasDroppedTS && pkt.Timestamp == a.droppedTS {
-		if !seqBefore(pkt.SequenceNumber, a.expectedSeq) {
-			a.expectedSeq = pkt.SequenceNumber + 1
-		}
-		return nil, false
+		a.dropUntil(pkt.SequenceNumber + 1)
+		return a.drainReady(now)
 	}
 	// 32 MiB needs ~28k full-sized fragments. Stay below half the
 	// sequence space so wraparound comparisons remain unambiguous.
 	if seqDiff(pkt.SequenceNumber, a.expectedSeq) > 30000 {
 		a.scanning = false
+		a.waitingGap = false
 		clear(a.pkts)
 		clear(a.arrived)
 		a.expectedSeq = pkt.SequenceNumber
@@ -75,8 +77,12 @@ func (a *rtpFrameAssembler) Push(pkt *rtp.Packet, now time.Time) (frames [][]byt
 		needPLI = true
 	}
 
-	a.pkts[pkt.SequenceNumber] = pkt
-	a.arrived[pkt.SequenceNumber] = now
+	// Retransmitting a fragment must not extend an outstanding repair window.
+	if a.pkts[pkt.SequenceNumber] == nil {
+		a.pkts[pkt.SequenceNumber] = pkt
+		a.arrived[pkt.SequenceNumber] = now
+		a.lastProgress = now
+	}
 
 	drained, pli := a.drainReady(now)
 	if pli {
@@ -143,7 +149,7 @@ func (a *rtpFrameAssembler) drainReady(now time.Time) (frames [][]byte, needPLI 
 			}
 
 			// Contiguous up to `cur-1`, gap at `cur`.
-			if len(a.pkts) == int(uint16(cur-a.expectedSeq)) || !a.shouldSkipGap(cur, now) {
+			if !a.shouldSkipGap(cur, now) {
 				a.scanning = true
 				a.scanStart, a.scanNext = a.expectedSeq, cur
 				break
@@ -171,6 +177,9 @@ func (a *rtpFrameAssembler) drainReady(now time.Time) (frames [][]byte, needPLI 
 		a.skipBrokenFrame(minPkt.Timestamp)
 		a.droppedFrames++
 		needPLI = true
+	}
+	if len(a.pkts) == 0 {
+		a.waitingGap = false
 	}
 	return frames, needPLI
 }
@@ -299,24 +308,37 @@ func (fu *rtpFragment) appendPacket(frame, payload []byte, hevc bool) ([]byte, b
 	}
 }
 
-func (a *rtpFrameAssembler) shouldSkipGap(gapSeq uint16, now time.Time) bool {
-	if len(a.pkts)-int(uint16(gapSeq-a.expectedSeq)) > 1024 {
-		return true
+// A complete frame never arms a timer. The last fragment may itself be
+// missing, so an unfinished frame has an inactivity deadline even before
+// a packet from the following frame establishes a sequence gap.
+func (a *rtpFrameAssembler) deadline() time.Time {
+	if len(a.pkts) == 0 {
+		return time.Time{}
 	}
-	var earliest time.Time
-	hasAfter := false
-	for seq, t := range a.arrived {
-		if seqDiff(seq, gapSeq) > 0 {
-			if !hasAfter || t.Before(earliest) {
-				earliest = t
-				hasAfter = true
+	return a.waitSince.Add(a.maxWait)
+}
+
+func (a *rtpFrameAssembler) shouldSkipGap(gapSeq uint16, now time.Time) bool {
+	// Push already bounds sequence distance. Use elapsed time, not the
+	// number of fragments behind a gap: a large IDR on a fast LAN can
+	// deliver thousands of them before the first retransmission arrives.
+	after := len(a.pkts) - int(uint16(gapSeq-a.expectedSeq))
+	if after == 0 {
+		a.waitingGap = false
+		// A repair can close the hole after the highest-sequence packet
+		// arrived. Only fresh progress restarts this tail inactivity clock.
+		a.waitSince = a.lastProgress
+	} else if !a.waitingGap || a.waitSeq != gapSeq {
+		// The earliest packet beyond a gap stays the same until it is
+		// repaired. Avoid rescanning a large IDR on every new fragment.
+		a.waitingGap, a.waitSeq, a.waitSince = true, gapSeq, now
+		for seq, t := range a.arrived {
+			if seqDiff(seq, gapSeq) > 0 && t.Before(a.waitSince) {
+				a.waitSince = t
 			}
 		}
 	}
-	if !hasAfter {
-		return false
-	}
-	expired := now.Sub(earliest) >= a.maxWait
+	expired := now.Sub(a.waitSince) >= a.maxWait
 	if expired && a.stats != nil {
 		a.stats.timeout()
 	}
@@ -341,27 +363,29 @@ func (a *rtpFrameAssembler) skipBrokenFrame(brokenTS uint32) {
 	if len(a.pkts) == 0 {
 		return
 	}
-	seqs := make([]uint16, 0, len(a.pkts))
-	for seq := range a.pkts {
-		seqs = append(seqs, seq)
-	}
-	sort.Slice(seqs, func(i, j int) bool {
-		return seqBefore(seqs[i], seqs[j])
-	})
-
-	for _, seq := range seqs {
-		p := a.pkts[seq]
-		if p.Timestamp != brokenTS {
-			a.dropUntil(seq)
-			return
+	// The reorder window is smaller than half the sequence space. Find
+	// the first frame boundary without allocating and sorting an entire IDR.
+	last := a.expectedSeq
+	var boundary uint16
+	found := false
+	for seq, p := range a.pkts {
+		if seqBefore(last, seq) {
+			last = seq
 		}
-		if p.Marker {
-			a.dropUntil(seq + 1)
-			return
+		if p.Timestamp == brokenTS {
+			if !p.Marker {
+				continue
+			}
+			seq++
+		}
+		if !found || seqBefore(seq, boundary) {
+			boundary, found = seq, true
 		}
 	}
-	last := seqs[len(seqs)-1]
-	a.dropUntil(last + 1)
+	if !found {
+		boundary = last + 1
+	}
+	a.dropUntil(boundary)
 }
 
 func (a *rtpFrameAssembler) dropUntil(newExpected uint16) {
@@ -372,5 +396,6 @@ func (a *rtpFrameAssembler) dropUntil(newExpected uint16) {
 		}
 	}
 	a.scanning = false
+	a.waitingGap = false
 	a.expectedSeq = newExpected
 }

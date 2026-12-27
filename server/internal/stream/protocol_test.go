@@ -74,3 +74,16 @@ func TestBinaryInputOnMixedControlChannel(t *testing.T) {
 		}
 	}
 }
+
+func TestOutboundCandidate(t *testing.T) {
+	for _, s := range []string{"0.0.0.0", "127.0.0.1", "169.254.0.1", "::ffff:169.254.255.254", "224.0.0.1", "255.255.255.255", "198.18.0.0", "::ffff:198.19.255.255", "::1", "2001:db8::1"} {
+		if ip := outboundCandidate(net.ParseIP(s)); ip != nil {
+			t.Errorf("unexpected outbound IPv4 for %s: %s", s, ip)
+		}
+	}
+	for _, s := range []string{"10.1.0.7", "100.64.0.2", "198.17.255.255", "198.20.0.0"} {
+		if ip := outboundCandidate(net.ParseIP(s)); len(ip) != net.IPv4len || ip.String() != s {
+			t.Errorf("expected outbound IPv4 %s, got %s", s, ip)
+		}
+	}
+}

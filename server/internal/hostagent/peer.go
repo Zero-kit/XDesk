@@ -52,8 +52,7 @@ func (a *Agent) scheduleLockOnDisconnect() {
 type peerSlot struct {
 	id, session, kind string
 	source            string
-	previousID        string
-	previousSession   string
+	previous          *peerSlot // exact desktop relay that admitted this probe
 	ctx               context.Context
 	cancel            context.CancelFunc
 	// All fields below are protected by Agent.peersMu.
@@ -62,13 +61,28 @@ type peerSlot struct {
 	candidates []webrtc.ICECandidateInit
 }
 
+// Caller holds peersMu. A tool or a dial still in progress has no
+// desktop privacy state to pass on to a direct connection.
+func (slot *peerSlot) liveDesktopRelay() bool {
+	return slot != nil && slot.kind == "relay.request" && slot.ctx.Err() == nil &&
+		slot.peer != nil && !slot.peer.headless && slot.peer.rootCtx.Err() == nil
+}
+
 func (a *Agent) reservePeer(parent context.Context, env signalingEnvelope) *peerSlot {
 	ctx, cancel := context.WithCancel(parent)
 	slot := &peerSlot{id: env.From, session: env.SessionID, kind: env.Type, source: env.SourceDevice, ctx: ctx, cancel: cancel}
-	if env.Candidate {
-		slot.previousID, slot.previousSession = env.CandidatePeer, env.CandidateFor
-	}
 	a.peersMu.Lock()
+	if env.Candidate {
+		previous := a.peers[env.CandidatePeer]
+		if (env.Type != "quic.offer" && env.Type != "rtc.offer") || env.CandidatePeer == env.From ||
+			env.CandidateFor == "" || env.CandidateFor == env.SessionID || !previous.liveDesktopRelay() ||
+			previous.session != env.CandidateFor {
+			a.peersMu.Unlock()
+			cancel()
+			return nil
+		}
+		slot.previous = previous
+	}
 	old := a.peers[slot.id]
 	a.peers[slot.id] = slot
 	a.cancelPendingLockLocked()
@@ -106,14 +120,10 @@ func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
 	if isLinuxWayland() {
 		ps.portal.Store(blockedPortalInput)
 	}
-	a.peersMu.Lock()
-	var original *peerSession
-	if previous := a.peers[slot.previousID]; previous != nil && previous.session == slot.previousSession {
-		original = previous.peer
-	}
-	a.peersMu.Unlock()
-	if original != nil {
-		ps.handoverFrom = original
+	if previous := slot.previous; previous != nil {
+		// The slot's attached peer is immutable. Revalidate its membership
+		// after copying settings, without nesting peersMu and capLock.
+		original := previous.peer
 		// Start the candidate with the same capture profile so it can join the
 		// existing native encoder pool on supported Windows configurations.
 		original.capLock.Lock()
@@ -132,6 +142,12 @@ func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
 	}
 	a.peersMu.Lock()
 	ok := a.peers[slot.id] == slot && slot.ctx.Err() == nil && slot.peer == nil
+	if previous := slot.previous; ok && previous != nil {
+		ok = a.peers[previous.id] == previous && previous.liveDesktopRelay() && !ps.headless
+		if ok {
+			ps.handoverFrom = previous.peer
+		}
+	}
 	if ok {
 		slot.peer = ps
 		if !ps.headless {

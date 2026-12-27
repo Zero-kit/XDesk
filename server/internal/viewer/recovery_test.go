@@ -136,7 +136,7 @@ func TestFreezeExcludesIdleDesktop(t *testing.T) {
 	now := time.Now()
 	w.show(now)
 	now = now.Add(time.Minute)
-	if w.stalled(now) {
+	if w.freezeDuration(now) != 0 {
 		t.Fatal("idle counted as frozen")
 	}
 	w.packet(now)

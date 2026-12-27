@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const MAX_HTTP_HEAD_BYTES: usize = 64 * 1024;
+const MAX_HEALTH_BYTES: u64 = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -40,70 +41,37 @@ pub struct InsecureServerBridge {
 }
 
 pub fn parse_https_origin(server_url: &str) -> Result<HttpsOrigin, String> {
-    let raw = server_url.trim().trim_end_matches('/');
-    if raw.is_empty() || raw.chars().any(|c| c.is_whitespace() || c == '\\') {
+    let raw = server_url.trim();
+    let Some((scheme, rest)) = raw.split_once("://") else {
         return Err("invalid_server_address".into());
-    }
-    let rest = if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case("https://") {
-        &raw[8..]
-    } else {
+    };
+    if !scheme.eq_ignore_ascii_case("https") {
         return Err("https_required".into());
-    };
-    if rest.contains('?') || rest.contains('#') {
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.ends_with(':')
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
         return Err("invalid_server_address".into());
     }
-    let (authority, path_part) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, ""),
-    };
-    if authority.is_empty() || authority.contains('@') {
+    let url = tauri::Url::parse(raw).map_err(|_| "invalid_server_address")?;
+    let port = url.port().unwrap_or(443);
+    if port == 0 || url.query().is_some() || url.fragment().is_some() {
         return Err("invalid_server_address".into());
     }
-    let (host, port) = if let Some(after_bracket) = authority.strip_prefix('[') {
-        let close = after_bracket
-            .find(']')
-            .ok_or_else(|| "invalid_server_address".to_string())?;
-        let ipv6 = &after_bracket[..close];
-        let trailing = &after_bracket[close + 1..];
-        if ipv6.is_empty() {
-            return Err("invalid_server_address".into());
-        }
-        let port = if trailing.is_empty() {
-            443
-        } else if let Some(p) = trailing.strip_prefix(':') {
-            p.parse::<u16>()
-                .ok()
-                .filter(|v| *v > 0)
-                .ok_or_else(|| "invalid_server_address".to_string())?
-        } else {
-            return Err("invalid_server_address".into());
-        };
-        (ipv6.to_ascii_lowercase(), port)
-    } else if let Some((h, p)) = authority.rsplit_once(':') {
-        if h.is_empty() || h.contains(':') {
-            return Err("invalid_server_address".into());
-        }
-        let port = p
-            .parse::<u16>()
-            .ok()
-            .filter(|v| *v > 0)
-            .ok_or_else(|| "invalid_server_address".to_string())?;
-        (h.to_ascii_lowercase(), port)
-    } else {
-        (authority.to_ascii_lowercase(), 443)
-    };
-    let host_display = if host.contains(':') {
-        format!("[{host}]")
-    } else {
-        host.clone()
-    };
+    let authority_host = url.host_str().ok_or("invalid_server_address")?;
+    let host = authority_host.trim_matches(['[', ']']).to_string();
     let host_header = if port == 443 {
-        host_display
+        authority_host.to_string()
     } else {
-        format!("{host_display}:{port}")
+        format!("{authority_host}:{port}")
     };
-    let base_path = path_part.trim_end_matches('/').to_string();
-    let normalized_url = format!("https://{host_header}{base_path}");
+    let base_path = url.path().trim_end_matches('/').to_string();
+    let normalized_url = url.as_str().trim_end_matches('/').to_string();
     Ok(HttpsOrigin {
         host,
         port,
@@ -144,79 +112,50 @@ fn connect_insecure_tls(origin: &HttpsOrigin) -> Result<TlsStream<TcpStream>, St
         .map_err(|e| e.to_string())
 }
 
-fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>, String> {
-    let mut pos = 0;
-    let mut out = Vec::new();
-    while pos < raw.len() {
-        let end = raw[pos..]
-            .windows(2)
-            .position(|w| w == b"\r\n")
-            .ok_or_else(|| "invalid_chunked_response".to_string())?;
-        let line = std::str::from_utf8(&raw[pos..pos + end])
-            .map_err(|_| "invalid_chunked_response".to_string())?;
-        let size_str = line.split(';').next().unwrap_or("").trim();
-        let size =
-            usize::from_str_radix(size_str, 16).map_err(|_| "invalid_chunked_response".to_string())?;
-        pos += end + 2;
-        if size == 0 {
-            return Ok(out);
-        }
-        if pos + size + 2 > raw.len() {
-            return Err("invalid_chunked_response".into());
-        }
-        out.extend_from_slice(&raw[pos..pos + size]);
-        pos += size + 2;
-    }
-    Ok(out)
+pub fn check_insecure_server_health(server_url: &str) -> Result<Value, String> {
+    use ureq::tls::{TlsConfig, TlsProvider};
+
+    let origin = parse_https_origin(server_url)?;
+    // A fresh agent is confined to this explicit opt-in probe. Do not follow
+    // redirects, use an environment proxy, or share it with the updater.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .https_only(true)
+        .proxy(None)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(CONNECT_TIMEOUT))
+        .max_response_header_size(MAX_HTTP_HEAD_BYTES)
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .disable_verification(true)
+                .build(),
+        )
+        .build()
+        .into();
+    let start = Instant::now();
+    let response = agent
+        .get(format!("{}/api/health", origin.normalized_url))
+        .header("Accept", "application/json")
+        .call()
+        .map_err(|_| "connection_failed")?;
+    parse_health_response(response, start)
 }
 
-pub fn check_insecure_server_health(server_url: &str) -> Result<Value, String> {
-    let origin = parse_https_origin(server_url)?;
-    let start = Instant::now();
-    let mut tls = connect_insecure_tls(&origin)?;
-    let req = format!(
-        "GET {}/api/health HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
-        origin.base_path, origin.host_header
-    );
-    tls.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
-    tls.flush().map_err(|e| e.to_string())?;
-
-    let mut raw = Vec::new();
-    tls.read_to_end(&mut raw).map_err(|e| e.to_string())?;
-    let header_end = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| "invalid_health_response".to_string())?;
-    let head = std::str::from_utf8(&raw[..header_end])
-        .map_err(|_| "invalid_health_response".to_string())?;
-    let mut lines = head.split("\r\n");
-    let status_line = lines.next().unwrap_or("");
-    let status_code = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| "invalid_health_response".to_string())?;
-    if !(200..300).contains(&status_code) {
-        return Err(format!("health_http_{status_code}"));
+fn parse_health_response(
+    response: ureq::http::Response<ureq::Body>,
+    start: Instant,
+) -> Result<Value, String> {
+    if !response.status().is_success() {
+        return Err(format!("health_http_{}", response.status().as_u16()));
     }
-    let is_chunked = lines.any(|line| {
-        if let Some((name, val)) = line.split_once(':') {
-            name.trim().eq_ignore_ascii_case("transfer-encoding")
-                && val.to_ascii_lowercase().contains("chunked")
-        } else {
-            false
-        }
-    });
-    let body_raw = &raw[header_end + 4..];
-    let body_owned;
-    let body = if is_chunked {
-        body_owned = decode_chunked_body(body_raw)?;
-        body_owned.as_slice()
-    } else {
-        body_raw
-    };
-    let mut value: Value =
-        serde_json::from_slice(body).map_err(|_| "invalid_health_response".to_string())?;
+    let body = response
+        .into_body()
+        .into_with_config()
+        .limit(MAX_HEALTH_BYTES)
+        .read_to_vec()
+        .map_err(|_| "invalid_health_response")?;
+    let mut value: Value = serde_json::from_slice(&body).map_err(|_| "invalid_health_response")?;
     let valid = value.get("status").and_then(Value::as_str) == Some("ok")
         && value
             .get("version")
@@ -231,7 +170,10 @@ pub fn check_insecure_server_health(server_url: &str) -> Result<Value, String> {
         return Err("invalid_health_response".into());
     }
     if let Some(obj) = value.as_object_mut() {
-        obj.insert("rttMs".into(), Value::from(start.elapsed().as_millis() as u64));
+        obj.insert(
+            "rttMs".into(),
+            Value::from(start.elapsed().as_millis() as u64),
+        );
     }
     Ok(value)
 }
@@ -272,10 +214,7 @@ impl InsecureServerBridge {
     pub fn state_for(&self, cfg: &HostConfig) -> ServerTlsState {
         let server_url = effective_server_url(cfg);
         let insecure_tls = effective_insecure_tls(cfg, &server_url);
-        let proxy_base_url = self
-            .configure(&server_url, insecure_tls)
-            .ok()
-            .flatten();
+        let proxy_base_url = self.configure(&server_url, insecure_tls).ok().flatten();
         ServerTlsState {
             server_url,
             insecure_tls,
@@ -284,56 +223,38 @@ impl InsecureServerBridge {
     }
 }
 
-fn rewrite_http_head(raw_head: &str, target_host_header: &str) -> (String, bool, usize) {
-    let mut lines = raw_head.split("\r\n");
-    let request_line = lines.next().unwrap_or("");
-    let mut is_websocket = false;
-    let mut content_length = 0usize;
-    let mut out_headers = Vec::new();
-    for line in lines {
-        if line.is_empty() {
+fn rewrite_http_head(head: &ureq_proto::http::Request<()>, target_host: &str) -> (Vec<u8>, bool) {
+    use ureq_proto::http::header::{CONNECTION, HOST, UPGRADE};
+    let headers = head.headers();
+    let websocket = headers
+        .get(UPGRADE)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    let mut out = format!(
+        "{} {} HTTP/1.1\r\nHost: {target_host}\r\n",
+        head.method(),
+        head.uri()
+    )
+    .into_bytes();
+    for (name, value) in headers {
+        if name == HOST || name == CONNECTION {
             continue;
         }
-        let Some((name, val)) = line.split_once(':') else {
-            continue;
-        };
-        let lower_name = name.trim().to_ascii_lowercase();
-        let trim_val = val.trim();
-        if lower_name == "host" {
-            continue;
-        }
-        if lower_name == "upgrade" && trim_val.eq_ignore_ascii_case("websocket") {
-            is_websocket = true;
-        }
-        if lower_name == "content-length" {
-            content_length = trim_val.parse::<usize>().unwrap_or(0);
-        }
-        out_headers.push((lower_name, line));
+        out.extend_from_slice(name.as_str().as_bytes());
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(value.as_bytes());
+        out.extend_from_slice(b"\r\n");
     }
-
-    let mut result = String::with_capacity(raw_head.len() + 64);
-    result.push_str(request_line);
-    result.push_str("\r\nHost: ");
-    result.push_str(target_host_header);
-    result.push_str("\r\n");
-    for (lower_name, line) in out_headers {
-        if !is_websocket && lower_name == "connection" {
-            continue;
-        }
-        result.push_str(line);
-        result.push_str("\r\n");
-    }
-    if !is_websocket {
-        result.push_str("Connection: close\r\n");
-    }
-    result.push_str("\r\n");
-    (result, is_websocket, content_length)
+    out.extend_from_slice(if websocket {
+        b"Connection: Upgrade\r\n\r\n"
+    } else {
+        b"Connection: close\r\n\r\n"
+    });
+    (out, websocket)
 }
 
 fn write_bad_gateway(client: &mut TcpStream) {
-    let _ = client.write_all(
-        b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-    );
+    let _ = client
+        .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     let _ = client.flush();
 }
 
@@ -350,28 +271,16 @@ fn handle_bridge_connection(mut client: TcpStream, target_slot: Arc<RwLock<Optio
     let _ = client.set_read_timeout(Some(IO_TIMEOUT));
     let _ = client.set_write_timeout(Some(IO_TIMEOUT));
 
-    let mut buf = Vec::with_capacity(2048);
-    let mut temp = [0u8; 4096];
-    let head_end = loop {
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-        if buf.len() >= MAX_HTTP_HEAD_BYTES {
-            write_bad_gateway(&mut client);
-            return;
-        }
-        match client.read(&mut temp) {
-            Ok(0) => return,
-            Ok(n) => buf.extend_from_slice(&temp[..n]),
-            Err(_) => return,
-        }
-    };
-    let Ok(raw_head) = std::str::from_utf8(&buf[..head_end]) else {
+    let Some(request) = crate::local_http::LocalRequest::read(&mut client, MAX_HTTP_HEAD_BYTES)
+    else {
         write_bad_gateway(&mut client);
         return;
     };
-    let (rewritten, is_ws, content_length) = rewrite_http_head(raw_head, &origin.host_header);
-    let trailing = &buf[head_end + 4..];
+    let (rewritten, is_ws) = rewrite_http_head(&request.head, &origin.host_header);
+    if !is_ws && request.prefix.len() > request.content_len {
+        write_bad_gateway(&mut client);
+        return;
+    }
 
     let mut upstream = match connect_insecure_tls(&origin) {
         Ok(s) => s,
@@ -381,26 +290,14 @@ fn handle_bridge_connection(mut client: TcpStream, target_slot: Arc<RwLock<Optio
         }
     };
 
-    if upstream.write_all(rewritten.as_bytes()).is_err()
-        || (!trailing.is_empty() && upstream.write_all(trailing).is_err())
-    {
+    if upstream.write_all(&rewritten).is_err() || upstream.write_all(&request.prefix).is_err() {
         return;
     }
-
     if !is_ws {
-        let mut remaining = content_length.saturating_sub(trailing.len());
-        while remaining > 0 {
-            let want = remaining.min(temp.len());
-            match client.read(&mut temp[..want]) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if upstream.write_all(&temp[..n]).is_err() {
-                        return;
-                    }
-                    remaining -= n;
-                }
-                Err(_) => return,
-            }
+        let remaining = (request.content_len - request.prefix.len()) as u64;
+        if !matches!(io::copy(&mut (&mut client).take(remaining), &mut upstream), Ok(n) if n == remaining)
+        {
+            return;
         }
         let _ = upstream.flush();
         let _ = io::copy(&mut upstream, &mut client);
@@ -501,6 +398,16 @@ mod tests {
         assert_eq!(o2.port, 443);
         assert_eq!(o2.host_header, "[fd00::1]");
 
+        for bad in [
+            "https://host:0",
+            "https://@host",
+            "https://host:",
+            "https://[xyz]",
+            "☃☃☃",
+            "https://host/#fragment",
+        ] {
+            assert!(parse_https_origin(bad).is_err(), "accepted {bad}");
+        }
         assert!(parse_https_origin("http://desk.home").is_err());
         assert!(parse_https_origin("https://user@desk.home").is_err());
         assert!(parse_https_origin("https://desk.home?x=1").is_err());
@@ -509,24 +416,55 @@ mod tests {
     #[test]
     fn rewrites_http_and_websocket_heads() {
         let http = "POST /api/auth/login HTTP/1.1\r\nHost: 127.0.0.1:50000\r\nConnection: keep-alive\r\nContent-Length: 12";
-        let (rewritten, is_ws, len) = rewrite_http_head(http, "desk.home:8443");
+        fn rewrite(input: &str) -> (String, bool, usize) {
+            let request = format!("{input}\r\n\r\n");
+            let parsed =
+                crate::local_http::LocalRequest::read(&mut request.as_bytes(), 4096).unwrap();
+            let (result, is_ws) = rewrite_http_head(&parsed.head, "desk.home:8443");
+            (
+                String::from_utf8(result).unwrap(),
+                is_ws,
+                parsed.content_len,
+            )
+        }
+        let (rewritten, is_ws, len) = rewrite(http);
         assert!(!is_ws);
         assert_eq!(len, 12);
+        assert!(rewritten.starts_with("POST /api/auth/login HTTP/1.1"));
+        assert!(!rewritten.contains("127.0.0.1"));
         assert!(rewritten.contains("Host: desk.home:8443\r\n"));
         assert!(rewritten.contains("Connection: close\r\n"));
         assert!(!rewritten.contains("keep-alive"));
 
         let ws = "GET /ws?ticket=abc HTTP/1.1\r\nHost: 127.0.0.1:50000\r\nConnection: Upgrade\r\nUpgrade: websocket";
-        let (rewritten_ws, is_ws2, _) = rewrite_http_head(ws, "desk.home:8443");
+        let (rewritten_ws, is_ws2, _) = rewrite(ws);
         assert!(is_ws2);
+        assert!(rewritten_ws.starts_with("GET /ws?ticket=abc HTTP/1.1"));
         assert!(rewritten_ws.contains("Host: desk.home:8443\r\n"));
         assert!(rewritten_ws.contains("Connection: Upgrade\r\n"));
-        assert!(rewritten_ws.contains("Upgrade: websocket\r\n"));
+        assert!(rewritten_ws.contains("upgrade: websocket\r\n"));
     }
 
     #[test]
-    fn decodes_chunked_body() {
-        let raw = b"4\r\n{\"a\"\r\n4\r\n:12}\r\n0\r\n\r\n";
-        assert_eq!(decode_chunked_body(raw).unwrap(), br#"{"a":12}"#);
+    fn health_response_is_bounded_and_validated() {
+        fn parse(code: u16, body: &[u8]) -> Result<Value, String> {
+            let response = ureq::http::Response::builder()
+                .status(code)
+                .body(ureq::Body::builder().data(body))
+                .unwrap();
+            parse_health_response(response, Instant::now())
+        }
+        let valid =
+            br#"{"status":"ok","version":"test","initialized":true,"registration_open":false}"#;
+        assert!(parse(200, valid).unwrap()["rttMs"].is_number());
+        assert_eq!(parse(302, valid).unwrap_err(), "health_http_302");
+        assert_eq!(parse(503, valid).unwrap_err(), "health_http_503");
+        assert_eq!(parse(200, b"{}").unwrap_err(), "invalid_health_response");
+        let mut oversized = valid.to_vec();
+        oversized.resize(MAX_HEALTH_BYTES as usize + 1, b' ');
+        assert_eq!(
+            parse(200, &oversized).unwrap_err(),
+            "invalid_health_response"
+        );
     }
 }

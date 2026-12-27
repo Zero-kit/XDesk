@@ -1,6 +1,6 @@
 [package]
 name = "xdesk-client"
-version = "0.6.3-dev.8"
+version = "0.6.3-dev.9"
 license = "AGPL-3.0-only"
 description = "XDesk Unified Controller & Host Desktop Client"
 authors = ["XDesk"]
@@ -20,6 +20,7 @@ native-tls = "0.2"
 sha2 = "0.10"
 tempfile = "3"
 ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default", "socks-proxy"] }
+ureq-proto = { version = "0.7", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"

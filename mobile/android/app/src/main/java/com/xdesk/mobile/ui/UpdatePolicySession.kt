@@ -205,6 +205,9 @@ internal class UpdatePolicySession(
 
     suspend fun deviceUpdateTask(id: String) = api.deviceUpdateTask(session, id)
 
+    suspend fun fetchDevicePolicy(id: String) = api.fetchUpdatePolicies(session)
+        .map { policies -> policies.devices.firstOrNull { it.id == id } }
+
     suspend fun scheduleDeviceUpdate(id: String) = api.scheduleDeviceUpdate(session, id)
 
     suspend fun cancelDeviceUpdate(id: String, task: RemoteUpdateTask, endWaiting: Boolean = false) =

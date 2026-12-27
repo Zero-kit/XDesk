@@ -65,6 +65,20 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual([r["tag_name"] for r in releases["preview"]], ["v0.6.2-dev.10", "v0.6.2-dev.2", "v0.6.1"])
         self.assertEqual(releases["preview"][0]["android_version_code"], 17)
 
+    def test_only_current_apk_marker_survives_a_rebuild(self):
+        item = release("v0.6.2")
+        current = item["assets"][-1]
+        for code in (16, 17):
+            old = f"XDesk-android-build-{code}-{'b' * 64}.txt"
+            item["assets"].append({**current, "name": old,
+                                   "browser_download_url": current["browser_download_url"].replace(current["name"], old)})
+        manifests = build_manifests([[item]], REPO)
+        for channel in ("stable", "preview"):
+            assets = manifests[channel][0]["assets"]
+            markers = [asset["name"] for asset in assets if asset["name"].startswith("XDesk-android-build-")]
+            self.assertEqual(markers, [current["name"]])
+            self.assertEqual(len(assets), len(item["assets"]) - 2)
+
     def test_refuses_to_replace_stable_catalog_with_empty_data(self):
         with self.assertRaisesRegex(ValueError, "No complete stable release"):
             build_manifests([[release("v0.6.2-dev.1")]], REPO)

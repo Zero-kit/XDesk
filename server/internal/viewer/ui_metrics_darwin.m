@@ -98,30 +98,30 @@ static void drawMetricsText(NSString *str, NSRect rect, NSFont *font, NSColor *c
     NSBezierPath *dot = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(pad, (hdrH - 7.0) * 0.5, 7.0, 7.0)];
     [(rttMs < 0 ? cMuted : rttMs <= 35 ? cGreen : rttMs <= 80 ? cAmber : cRed) setFill];
     [dot fill];
-    drawMetricsText(XDText(@"性能监控", @"Metrics"), NSMakeRect(pad + 13.0, 8.0, 80.0, 16.0), fontTitle, cText, NSTextAlignmentLeft);
+    NSString *title = XDText(@"性能监控", @"Metrics");
+    CGFloat titleX = pad + 13;
+    CGFloat titleW = ceil([title sizeWithAttributes:@{NSFontAttributeName: fontTitle}].width) + 2;
+    drawMetricsText(title, NSMakeRect(titleX, 8, titleW, 16), fontTitle, cText, NSTextAlignmentLeft);
 
     // Codec badge
-    CGFloat rx = w - pad;
-    CGFloat cw = MAX(36.0, ceil([codecStr sizeWithAttributes:@{NSFontAttributeName: fontPill}].width) + 12.0);
-    rx -= cw;
-    NSRect codecRC = NSMakeRect(rx, 7.0, cw, 18.0);
+    NSRect codecRC, modeRC;
+    xdeskMetricsBadges(w - pad, titleX + titleW,
+                       [codecStr sizeWithAttributes:@{NSFontAttributeName: fontPill}].width,
+                       [modeStr sizeWithAttributes:@{NSFontAttributeName: fontLbl}].width, &codecRC, &modeRC);
     NSBezierPath *codecPill = [NSBezierPath bezierPathWithRoundedRect:codecRC xRadius:4.0 yRadius:4.0];
     [cSubtle setFill];
     [codecPill fill];
     [cBorder setStroke];
     [codecPill stroke];
-    drawMetricsText(codecStr, NSMakeRect(codecRC.origin.x, 9.0, cw, 14.0), fontPill, cText, NSTextAlignmentCenter);
+    drawMetricsText(codecStr, NSInsetRect(codecRC, 4, 2), fontPill, cText, NSTextAlignmentCenter);
 
     // Mode badge
-    CGFloat mw = MIN(110.0, MAX(44.0, ceil([modeStr sizeWithAttributes:@{NSFontAttributeName: fontLbl}].width) + 14.0));
-    rx -= mw + 6.0;
-    NSRect modeRC = NSMakeRect(rx, 7.0, mw, 18.0);
     NSBezierPath *modePill = [NSBezierPath bezierPathWithRoundedRect:modeRC xRadius:4.0 yRadius:4.0];
     [cSubtle setFill];
     [modePill fill];
     [cBorder setStroke];
     [modePill stroke];
-    drawMetricsText(modeStr, NSMakeRect(modeRC.origin.x, 9.0, mw, 14.0), fontLbl, cText, NSTextAlignmentCenter);
+    drawMetricsText(modeStr, NSInsetRect(modeRC, 4, 2), fontLbl, cText, NSTextAlignmentCenter);
 
     // Divider
     [cSep setFill];

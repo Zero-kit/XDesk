@@ -1,6 +1,6 @@
 import { tr } from "../../i18n/index.ts";
 import React from "react";
-import { Button, Input, Switch } from "../ui";
+import { Button, InlineFeedback, Input, Switch } from "../ui";
 import { AdminSettings } from "../../lib/api";
 
 interface SetupNetworkStepProps {
@@ -105,9 +105,9 @@ export function SetupNetworkStep({
       </div>
 
       {error && (
-        <div className="px-3 py-2 rounded-md border border-error-border bg-error-surface text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger text-[12px] animate-panel-enter">
+        <InlineFeedback tone="error" className="px-3 py-2 rounded-md border border-error-border bg-error-surface dark:border-hud-danger/30 dark:bg-hud-danger-bg text-xs animate-panel-enter">
           {error}
-        </div>
+        </InlineFeedback>
       )}
 
       <div className="flex items-center gap-2.5 pt-1">

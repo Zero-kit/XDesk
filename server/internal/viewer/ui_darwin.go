@@ -25,6 +25,7 @@ import (
 var (
 	uiMu      sync.RWMutex
 	uiSession *Session
+	uiVideo   macFrameRoute // guarded by uiMu
 )
 
 //export xdeskViewerOnMouseMove
@@ -191,6 +192,24 @@ func SetNativeClipboardImage(pngBytes []byte) {
 	C.xdesk_viewer_set_clipboard_image((*C.uint8_t)(unsafe.Pointer(&pngBytes[0])), C.int(len(pngBytes)))
 }
 
+//export xdeskViewerClipboardMode
+func xdeskViewerClipboardMode() C.int {
+	uiMu.RLock()
+	defer uiMu.RUnlock()
+	if uiSession == nil {
+		return 0
+	}
+	return C.int(uiSession.routed().effectiveClipboard())
+}
+
+//export xdeskViewerSetClipboardMode
+func xdeskViewerSetClipboardMode(mode C.int) {
+	uiMu.RLock()
+	s := uiSession
+	uiMu.RUnlock()
+	s.changeNativeClipboardMode(int(mode))
+}
+
 //export xdeskViewerOnClipboard
 func xdeskViewerOnClipboard(text *C.char) C.int {
 	uiMu.RLock()
@@ -231,29 +250,22 @@ func xdeskViewerOnShortcut(combo *C.char) {
 		case "files", "terminal", "workspace":
 			go s.openTool(value)
 		default:
-			s.SendShortcut(value)
+			s.SendNativeShortcut(value)
 		}
 	}
 }
 
-//export xdeskViewerRemoteOSCode
-func xdeskViewerRemoteOSCode() C.int {
+//export xdeskViewerRemoteShortcuts
+func xdeskViewerRemoteShortcuts() *C.char {
 	uiMu.RLock()
 	s := uiSession
 	uiMu.RUnlock()
-	if s == nil {
-		return -1
+	items := s.NativeShortcuts()
+	if len(items) == 0 {
+		return nil
 	}
-	switch s.RemoteOS() {
-	case "windows":
-		return 0
-	case "darwin", "macos":
-		return 1
-	case "linux":
-		return 2
-	default:
-		return -1
-	}
+	data, _ := json.Marshal(items)
+	return C.CString(string(data))
 }
 
 //export xdeskViewerHidden
@@ -266,23 +278,54 @@ func xdeskViewerHidden(hidden C.int) {
 	}
 }
 
-//export xdeskViewerPresented
-func xdeskViewerPresented() {
+// Pass only a number to VideoToolbox. Reusing an attempt after warm relay
+// recovery still starts a new generation, so an old image cannot acknowledge
+// a new presentation or trigger recovery on the replacement transport.
+type macFrameRoute struct {
+	id      C.uint64_t
+	source  *Session
+	attempt *attempt
+}
+
+func macFrameID() C.uint64_t {
+	uiMu.Lock()
+	defer uiMu.Unlock()
+	if uiSession == nil {
+		return 0
+	}
+	source := uiSession.routed()
+	a := source.attempt.Load()
+	if !source.live(a) {
+		return 0
+	}
+	if uiVideo.source != source || uiVideo.attempt != a {
+		uiVideo = macFrameRoute{id: uiVideo.id + 1, source: source, attempt: a}
+	}
+	return uiVideo.id
+}
+
+func macFrameOwner(id C.uint64_t) (*Session, macFrameRoute) {
 	uiMu.RLock()
-	s := uiSession
+	root, owner := uiSession, uiVideo
 	uiMu.RUnlock()
-	if s != nil {
-		s.presented()
+	if root == nil || owner.id != id || root.routed() != owner.source || !owner.source.live(owner.attempt) {
+		return nil, macFrameRoute{}
+	}
+	return root, owner
+}
+
+//export xdeskViewerPresented
+func xdeskViewerPresented(id C.uint64_t) {
+	if _, owner := macFrameOwner(id); owner.source != nil {
+		owner.source.presentedFor(owner.attempt)
 	}
 }
 
 //export xdeskViewerOnRequestKeyframe
-func xdeskViewerOnRequestKeyframe() {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
-	if s != nil {
-		s.RequestKeyframe()
+func xdeskViewerOnRequestKeyframe(id C.uint64_t) {
+	if _, owner := macFrameOwner(id); owner.source != nil {
+		owner.source.droppedFrames.Add(1)
+		owner.source.requestDecoderKeyframe()
 	}
 }
 
@@ -301,17 +344,18 @@ func NativeAV1Supported() bool   { return C.xdesk_av1_supported() != 0 }
 func NativeHDR10Supported() bool { return C.xdesk_hdr10_supported() != 0 }
 
 //export xdeskViewerOnDecoderUnavailable
-func xdeskViewerOnDecoderUnavailable(avc444 C.int) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
-	if s != nil {
-		s.nativeDecoderFailed(avc444 != 0)
+func xdeskViewerOnDecoderUnavailable(id C.uint64_t, avc444 C.int) {
+	if root, owner := macFrameOwner(id); root != nil {
+		root.nativeDecoderFailedFor(owner.source, avc444 != 0)
 	}
 }
 
 func EnqueueNativeFrame(data []byte, codec string, hdr10 bool) {
 	if len(data) == 0 {
+		return
+	}
+	id := macFrameID()
+	if id == 0 {
 		return
 	}
 	var config []byte
@@ -323,7 +367,7 @@ func EnqueueNativeFrame(data []byte, codec string, hdr10 bool) {
 			var ok bool
 			width, height, config, ok = stream.AV1Config(data)
 			if !ok {
-				xdeskViewerOnDecoderUnavailable(0)
+				xdeskViewerOnDecoderUnavailable(id, 0)
 				return
 			}
 		}
@@ -335,7 +379,7 @@ func EnqueueNativeFrame(data []byte, codec string, hdr10 bool) {
 	default:
 		format = C.XDeskAVC
 	}
-	C.xdesk_viewer_enqueue_frame((*C.uint8_t)(unsafe.Pointer(&data[0])), C.int(len(data)), C.int(format),
+	C.xdesk_viewer_enqueue_frame(id, (*C.uint8_t)(unsafe.Pointer(&data[0])), C.int(len(data)), C.int(format),
 		(*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(config))), C.int(len(config)), C.int(width), C.int(height))
 }
 
@@ -428,13 +472,16 @@ func RunNativeUI(title string, s *Session) {
 		uiMu.Lock()
 		if uiSession == s {
 			uiSession = nil
+			uiVideo = macFrameRoute{id: uiVideo.id}
 		}
 		uiMu.Unlock()
 	}()
 
 	cTitle := C.CString(title)
 	defer C.free(unsafe.Pointer(cTitle))
-	enabled := C.int(s.clipboardMode.Load())
+	labels, _ := json.Marshal(s.nativeClipboardLabels())
+	clipboardLabels := C.CString(string(labels))
+	defer C.free(unsafe.Pointer(clipboardLabels))
 	audio := C.int(0)
 	if s.audio.on() {
 		audio = 1
@@ -457,7 +504,7 @@ func RunNativeUI(title string, s *Session) {
 	go watchViewerTheme(themeContext, initialTheme, func(theme viewerTheme) {
 		C.xdesk_viewer_refresh_theme(C.int(theme))
 	})
-	C.xdesk_viewer_run(cTitle, enabled, audio, C.int(initialTheme))
+	C.xdesk_viewer_run(cTitle, clipboardLabels, audio, C.int(initialTheme))
 }
 
 //export xdeskViewerSaveWindowState
@@ -578,16 +625,6 @@ func xdeskViewerChroma444() C.int {
 	uiMu.RLock()
 	defer uiMu.RUnlock()
 	if uiSession != nil && uiSession.routed().chroma444.Load() {
-		return 1
-	}
-	return 0
-}
-
-//export xdeskViewerCanSendCAD
-func xdeskViewerCanSendCAD() C.int {
-	uiMu.RLock()
-	defer uiMu.RUnlock()
-	if uiSession != nil && uiSession.routed().canSendCAD.Load() && !uiSession.ViewOnly() {
 		return 1
 	}
 	return 0

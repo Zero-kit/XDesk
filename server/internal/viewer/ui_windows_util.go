@@ -17,6 +17,22 @@ func utf16Ptr(s string) *uint16 {
 	return p
 }
 
+func winMonitorBounds(hwnd uintptr, fullscreen bool) winRect {
+	if mon, _, _ := procMonitorFromWindow.Call(hwnd, 2); mon != 0 { // MONITOR_DEFAULTTONEAREST
+		var mi monitorInfo
+		mi.Size = uint32(unsafe.Sizeof(mi))
+		if ok, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi))); ok != 0 {
+			if fullscreen {
+				return mi.Monitor
+			}
+			return mi.Work
+		}
+	}
+	w, _, _ := procGetSystemMetrics.Call(0)
+	h, _, _ := procGetSystemMetrics.Call(1)
+	return winRect{Right: int32(w), Bottom: int32(h)}
+}
+
 func loadWinViewerIcons(hInst uintptr) (uintptr, uintptr) {
 	const (
 		imageIcon      = 1

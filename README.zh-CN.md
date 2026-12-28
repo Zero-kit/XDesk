@@ -1,0 +1,108 @@
+<div align="center">
+
+<img src="client/src-tauri/icons/128x128.png" width="88" height="88" alt="XDesk" />
+
+# XDesk
+
+**开源、自建、低延迟的跨平台远程桌面与游戏串流系统——Go 单二进制服务端、三端原生硬解客户端与零安装网页端**
+
+[![Latest Release](https://img.shields.io/github/v/release/Zero-kit/XDesk?label=release)](https://github.com/Zero-kit/XDesk/releases)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+[![Docker](https://img.shields.io/badge/docker-ghcr.io%2Fzero--kit%2Fxdesk--server-2496ED?logo=docker&logoColor=white)](https://github.com/Zero-kit/XDesk/pkgs/container/xdesk-server)
+![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Web%20%7C%20Android-4c1)
+
+[English](README.md) · **简体中文**
+
+[项目官网](https://zero-kit.github.io/XDesk/) · [下载中心](https://zero-kit.github.io/XDesk/#download) · [快速部署](#快速部署) · [为什么选 XDesk](#为什么选-xdesk) · [平台支持](#平台与硬件支持) · [文档导航](#文档导航)
+
+</div>
+
+---
+
+## 界面预览
+
+![XDesk Web 设备墙，显示设备分组、在线状态和连接入口](docs/media/devices-v0.6.1.png)
+
+Web 控制端 v0.6.1 实际运行画面（演示数据）。[观看设备搜索动图](docs/media/device-search-v0.6.1.gif) · 串流内按 `Ctrl/Cmd+Shift+I` 可实时查看传输路径、RTT、码率与帧率，采样口径见[串流性能测试](docs/stream-performance.md)。
+
+## 为什么选 XDesk
+
+- **单二进制轻量化自建** — 纯 Go 服务端内嵌 Web 控制端、SQLite 数据库、内置 STUN/TURN 与单端口 `/ws/relay` 中转（默认 `:8080`）；仅映射 1 个 TCP 端口（如 `frp`）也能开箱使用。
+- **三端原生硬解 + 零安装网页端** — macOS（VideoToolbox + Cocoa）、Windows（Media Foundation + D3D11）、Linux（VA-API/NVDEC + SDL2）均提供原生硬解串流窗口；内置网页端基于 `WebRTC / WebCodecs + Worker + OffscreenCanvas WebGL2` 与 `AudioWorklet`，打开浏览器即可远控。
+- **办公与游戏兼顾** — 最高 144 FPS，支持 H.264 / H.265 / AV1、自适应码率（ABR）、4:4:4 文字清晰模式、实验性 HDR10、4 手柄槽位与震动回传、FPS / 桌面智能鼠标自动切换。
+- **多路径智能传输** — 在局域网 / QUIC 直连、WebRTC P2P / TURN 与带优先级队列的单端口 WS 中转之间自动回退；控制、音频与视频分开排队，拥堵时丢弃过时视频帧并请求关键帧。
+- **内置完整远控工具箱** — 多屏同显与无线副屏、双栏断点续传文件管理（单文件 512 MiB，SHA-256 校验）、多标签远程终端、本地 TCP / UDP 端口转发、应用与 Steam 启动器、隐私模式与审计日志。
+
+## 快速部署
+
+1. **使用 Docker Compose 启动服务端**（仓库根目录；预构建镜像可在 `docker-compose.yml` 中改用 `image: ghcr.io/zero-kit/xdesk-server:latest`）：
+
+   两台设备在同一局域网时，先在 Compose 文件中取消 `XDESK_PUBLIC_HOST` 的注释，填入 **Docker 宿主机的局域网 IP 或域名**。服务端会把这个地址加入自动签发的证书。
+
+   ```bash
+   # Linux 首次新建目录时确保容器用户 UID 10001 可写
+   [ -d ./data ] || sudo install -d -m 0750 -o 10001 -g 10001 ./data
+   docker compose up -d --build
+   ```
+
+   用局域网地址打开 XDesk（例如 `https://192.168.1.20:8080`），创建首个管理员账号。如果使用自动证书，先和 `docker compose logs xdesk-server` 中的 SHA-256 指纹核对，再在[每台接入设备上配置信任](docs/deployment.md#同一端口使用-http-和-https)。在初始化向导中复制「其他设备接入地址」。
+
+2. **在要被控的电脑上**，从[下载中心](https://zero-kit.github.io/XDesk/#download)安装 Windows、macOS 或 Linux 桌面端。粘贴服务端地址，点「测试并保存」后登录，在「本机被控」打开「允许同账号控制本设备」，按提示授权。
+
+3. **在用来控制的另一台设备上**，用浏览器打开同一个服务端地址，或在 XDesk 客户端填写该地址。登录同一个账号，在「我的设备」找到被控电脑，点「连接」。
+
+### 默认端口
+
+| 端口 | 协议 | 用途 |
+| --- | --- | --- |
+| `8080` | TCP | Web 控制端、REST API、WebSocket 信令与单端口中转（`/ws/relay`） |
+| `8080` | UDP | 内置 STUN / TURN 入口（与 HTTP 共用同端口） |
+| `49152-49252` | UDP | TURN 中继媒体转发端口段 |
+
+自定义端口、Nginx/Caddy 反向代理、外部 TLS 证书、`frp` 单 TCP 穿透、单二进制部署、环境变量表以及升级备份步骤，请参阅 **[部署指南](docs/deployment.md)**。
+
+## 平台与硬件支持
+
+| 平台 | 控制端（Viewer） | 被控端（Host） | 视频硬编 / 硬解 | 音频 | 剪贴板 |
+| --- | --- | --- | --- | --- | --- |
+| **macOS** | 原生 Cocoa + VideoToolbox | ScreenCaptureKit + VideoToolbox | H.264 / H.265（支持机型可接收 AV1） | CoreAudio (Opus) | 文本 + 图片 |
+| **Windows** | 原生 Win32 + D3D11 + MediaFoundation | DXGI + Hardware MFT / FFmpeg 硬编 | H.264 / H.265 / AV1（硬件支持时） | WASAPI (Opus) | 文本 + 图片 |
+| **Linux** | 原生 SDL2 + FFmpeg | X11 + FFmpeg / Wayland + PipeWire | VA-API / NVDEC（自动回退软解） | PulseAudio / SDL2 (Opus) | 文本 + 图片 |
+| **Web 浏览器** | WebRTC + WebCodecs（Worker + WebGL2） | — | H.264 / H.265 / AV1（依赖浏览器） | WebRTC / AudioWorklet Opus | 文本 + 图片 |
+| **Android** | 触控、外接键鼠、虚拟按键、手柄 | 屏幕共享（仅观看） | MediaCodec（H.264 / H.265 / AV1） | 播放与可选共享音频 | 文本 |
+
+> **支持范围说明**：桌面串流、文件管理与远程终端为主力稳定功能。**HDR10**（仅 Windows 主机与 QUIC/WS 路径）为默认关闭的实验功能；**macOS 虚拟手柄**需申请 Apple 虚拟 HID 受限权限，否则可启用内置键鼠映射回退；**Linux Wayland** 采集与输入依赖 `xdg-desktop-portal` 与 PipeWire。详见[跨端功能矩阵](docs/feature-matrix.md)与[使用指南](docs/user-guide.md)。
+
+## 架构概览
+
+```mermaid
+flowchart LR
+    C["控制端 (macOS / Windows / Linux 原生 Viewer · Web · Android)"]
+    S["xdesk-server (信令 · SQLite · 内置 STUN/TURN · /ws/relay)"]
+    H["被控端 (桌面 Host · Android 屏幕共享)"]
+
+    C <-->|"WebSocket 信令 / API"| S
+    H <-->|"WebSocket 信令 / 心跳"| S
+    C <==>|"1. 局域网 / QUIC 直连（支持时）"| H
+    C <==>|"2. WebRTC P2P / TURN 中继"| H
+    C <-->|"3. 同端口 /ws/relay 优先级队列中转"| S
+    S <-->|"3. 同端口 /ws/relay"| H
+```
+
+## 文档导航
+
+| 主题 | 文档 |
+| --- | --- |
+| 日常操作、自动虚拟屏、多屏与启动器、手柄震动、端口转发、编码显示与排查 | [使用指南](docs/user-guide.md) |
+| Docker Compose、升级备份、HTTPS/TLS、反代、`frp`、单二进制与环境变量 | [部署指南](docs/deployment.md) |
+| 跨端功能覆盖与验收清单 | [跨端功能矩阵](docs/feature-matrix.md) |
+| 共用配置、多端本地构建、macOS 虚拟手柄签名、回归测试与 CI/CD | [本地构建与发布](docs/development.md) |
+| 总体架构、协议与仓库结构 | [DESIGN.md](DESIGN.md) |
+| 传输选择、穿透演进与串流恢复 | [P2P 与传输层](docs/p2p-transport-architecture.md) · [串流恢复](docs/stream-recovery.md) |
+| 虚拟显示器与本地 TCP / UDP 端口转发 | [虚拟显示器指南](docs/virtual-display.md) · [本地端口转发](docs/port-forward.md) |
+| 性能口径与工程规范 | [串流性能测试](docs/stream-performance.md) · [工程规范](docs/engineering-standards.md) |
+| 版本历史与下载 | [GitHub Releases](https://github.com/Zero-kit/XDesk/releases) · [下载中心](https://zero-kit.github.io/XDesk/#download) |
+
+## 开源协议
+
+本项目基于 [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE) 开源。

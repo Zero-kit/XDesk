@@ -1,3 +1,4 @@
+import { copyText } from "../lib/copyText";
 import type { HostStatus } from "../lib/hostStatus";
 import { UpdateDownload } from "./UpdateDownload";
 import { useAppUpdater } from "../hooks/useAppUpdater";
@@ -120,24 +121,7 @@ export function AppShell({
 
   const copyServerUrl = async () => {
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(serverUrl);
-      } else {
-        // Self-hosted HTTP pages may not expose the Clipboard API.
-        const previous = document.activeElement;
-        const input = document.createElement("textarea");
-        input.value = serverUrl;
-        input.className = "fixed top-0 left-0 opacity-0 pointer-events-none";
-        input.readOnly = true;
-        document.body.appendChild(input);
-        try {
-          input.select();
-          if (!document.execCommand("copy")) throw new Error("copy failed");
-        } finally {
-          input.remove();
-          if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
-        }
-      }
+      await copyText(serverUrl);
       setCopyHint("copied");
     } catch {
       setCopyHint("copyPermissionError");

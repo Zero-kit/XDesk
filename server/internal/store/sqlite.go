@@ -2,9 +2,7 @@ package store
 
 import (
 	"database/sql"
-	_ "embed"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,7 +76,7 @@ type Store struct {
 	db *sql.DB
 }
 
-// Open initializes the SQLite database or opens a current database.
+// Open initializes, upgrades, or opens the SQLite database.
 func Open(dbPath string) (*Store, error) {
 	if dbPath != ":memory:" {
 		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
@@ -105,49 +103,6 @@ func Open(dbPath string) (*Store, error) {
 
 func (s *Store) Close() error {
 	return s.db.Close()
-}
-
-//go:embed schema.sql
-var schema string
-
-//go:embed query_indexes.sql
-var queryIndexes string
-
-const schemaVersion = 5
-
-func (s *Store) initialize() error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	var version int
-	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
-		return err
-	}
-	if version != 0 && version != schemaVersion {
-		return fmt.Errorf("unsupported XDesk database schema %d (expected %d)", version, schemaVersion)
-	}
-	if version == 0 {
-		var hasTables bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%')`).Scan(&hasTables); err != nil {
-			return err
-		}
-		if hasTables {
-			return errors.New("cannot initialize XDesk in an unversioned nonempty database")
-		}
-		if _, err := tx.Exec(schema); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
-			return err
-		}
-	}
-	// Apply only non-unique, additive query indexes to validated stores.
-	if _, err := tx.Exec(queryIndexes); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 func (s *Store) CountUsers() (int, error) {

@@ -151,7 +151,7 @@ func TestSessionEnforcesItsBoundRule(t *testing.T) {
 		t.Fatal("incorrect rule reached the dialer")
 		return nil, ErrProtocol
 	}
-	ctx := context.WithValue(context.Background(), sessionRuleKey{}, "bound-rule")
+	ctx := context.WithValue(context.Background(), sessionRuleKey{}, sessionRule{id: "bound-rule", protocol: ProtocolTCP})
 	session, err := host.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

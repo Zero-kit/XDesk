@@ -109,9 +109,9 @@ export function FileBrowserPanel({
       onKeyDown={(e) => {
         if (e.key === "Escape" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) setDeletingPath(null);
       }}
-      className="relative flex-1 flex flex-col min-h-0 bg-card"
+      className="relative flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-card"
     >
-      <div className="px-3 py-2.5 bg-muted border-b border-border flex flex-wrap items-center justify-between gap-2 text-[12px]">
+      <div className="min-w-0 px-3 py-2.5 bg-muted border-b border-border flex flex-wrap items-center justify-between gap-2 text-[12px]">
         <div className="flex items-center gap-2 min-w-0 flex-1 basis-40">
           <Button
             variant="secondary"
@@ -248,7 +248,7 @@ export function FileBrowserPanel({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-border/60">
+      <div className="min-w-0 min-h-0 flex-1 overflow-y-auto overflow-x-hidden divide-y divide-border/60">
         {error ? (
           <InlineFeedback tone="error" className="p-8 text-center text-[13px]">{error}</InlineFeedback>
         ) : !connected ? (
@@ -266,7 +266,7 @@ export function FileBrowserPanel({
             return (
               <div
                 key={entry.path}
-                className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-muted text-[13px]"
+                className="min-w-0 px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-muted text-[13px]"
               >
                 {isRenaming ? (
                   <div className="flex items-center gap-2 flex-1 min-w-0">
@@ -325,7 +325,7 @@ export function FileBrowserPanel({
                         <FileIcon className="w-4 h-4 text-muted-foreground shrink-0" />
                       )}
                       <span
-                        className="truncate text-card-foreground"
+                        className="min-w-0 truncate text-card-foreground"
                         data-tip={entry.name}
                         data-tip-truncate
                       >

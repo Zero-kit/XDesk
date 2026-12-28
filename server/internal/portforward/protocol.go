@@ -9,6 +9,17 @@ import (
 
 const Purpose = "port_forward"
 
+const (
+	ProtocolTCP = "tcp"
+	ProtocolUDP = "udp"
+)
+
+func ValidProtocol(protocol string) bool {
+	return protocol == ProtocolTCP || protocol == ProtocolUDP
+}
+
+const forwardVersion = 2
+
 type openRequest struct {
 	Rule string `json:"rule_id"`
 	Host string `json:"target_host"`
@@ -21,13 +32,18 @@ func (r openRequest) valid() bool {
 }
 
 type result struct {
-	OK    bool       `json:"ok"`
-	Error string     `json:"error,omitempty"`
-	IP    netip.Addr `json:"resolved_ip,omitempty"`
+	Version int        `json:"version,omitempty"`
+	OK      bool       `json:"ok"`
+	Error   string     `json:"error,omitempty"`
+	IP      netip.Addr `json:"resolved_ip,omitempty"`
 }
 
 func encodeResult(err error) []byte {
-	out := result{OK: err == nil}
+	return encodeReply(err, 0)
+}
+
+func encodeReply(err error, version int) []byte {
+	out := result{OK: err == nil, Version: version}
 	if err != nil {
 		out.Error = errorCode(err)
 		var target *TargetError
@@ -39,7 +55,7 @@ func encodeResult(err error) []byte {
 	return data
 }
 
-var operationErrors = []error{ErrDisabled, ErrDenied, ErrResolve, ErrConnect, ErrRefused, ErrTimeout, ErrLimit, ErrRevoked, ErrSessionExpired}
+var operationErrors = []error{ErrDisabled, ErrDenied, ErrResolve, ErrConnect, ErrRefused, ErrTimeout, ErrLimit, ErrRevoked, ErrSessionExpired, ErrProtocol}
 
 func errorCode(err error) string {
 	for _, known := range operationErrors {
@@ -52,7 +68,14 @@ func errorCode(err error) string {
 
 func decodeResult(data []byte) error {
 	var out result
-	if json.Unmarshal(data, &out) != nil || out.OK != (out.Error == "") {
+	if json.Unmarshal(data, &out) != nil {
+		return ErrProtocol
+	}
+	return out.operationError()
+}
+
+func (out result) operationError() error {
+	if out.OK != (out.Error == "") {
 		return ErrProtocol
 	}
 	if out.Error == "" {
@@ -67,3 +90,11 @@ func decodeResult(data []byte) error {
 }
 
 var ErrProtocol = errors.New("port_forward_protocol_error")
+
+func decodeReady(data []byte) error {
+	var reply result
+	if json.Unmarshal(data, &reply) != nil || reply.Version != forwardVersion {
+		return ErrProtocol
+	}
+	return reply.operationError()
+}

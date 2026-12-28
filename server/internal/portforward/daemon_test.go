@@ -18,8 +18,8 @@ func TestControllerPipeRemainsResponsiveDuringEnable(t *testing.T) {
 	secondPort := uint16(second.Addr().(*net.TCPAddr).Port)
 	_ = first.Close()
 	_ = second.Close()
-	steady := Rule{ID: "steady", Device: "device", LocalPort: firstPort, TargetHost: "127.0.0.1", TargetPort: 80}
-	slow := Rule{ID: "slow", Device: "device", LocalPort: secondPort, TargetHost: "127.0.0.1", TargetPort: 80}
+	steady := Rule{Protocol: ProtocolTCP, ID: "steady", Device: "device", LocalPort: firstPort, TargetHost: "127.0.0.1", TargetPort: 80}
+	slow := Rule{Protocol: ProtocolTCP, ID: "slow", Device: "device", LocalPort: secondPort, TargetHost: "127.0.0.1", TargetPort: 80}
 	wire := &controllerTestTransport{done: make(chan struct{})}
 	started := make(chan struct{})
 	controller := NewController([]Rule{steady, slow}, func(ctx context.Context, rule Rule) (Transport, error) {

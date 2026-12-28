@@ -39,7 +39,7 @@ func TestControllerEditPreservesConnections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rule := Rule{ID: "test", Device: "host", LocalPort: available, TargetHost: "old.example", TargetPort: 3000}
+	rule := Rule{Protocol: ProtocolTCP, ID: "test", Device: "host", LocalPort: available, TargetHost: "old.example", TargetPort: 3000}
 	var persistError error
 	controller := NewController([]Rule{rule}, func(context.Context, Rule) (Transport, error) { return wire, nil },
 		func([]Rule) error { return persistError })
@@ -116,7 +116,7 @@ func TestDisabledTargetDoesNotBind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rule := Rule{ID: "test", Device: "host", LocalPort: port, TargetHost: "127.0.0.1", TargetPort: 80}
+	rule := Rule{Protocol: ProtocolTCP, ID: "test", Device: "host", LocalPort: port, TargetHost: "127.0.0.1", TargetPort: 80}
 	c := NewController([]Rule{rule}, func(context.Context, Rule) (Transport, error) { return nil, ErrDisabled },
 		func([]Rule) error { return nil })
 	if err := c.Enable(context.Background(), rule.ID); !errors.Is(err, ErrDisabled) {
@@ -130,8 +130,8 @@ func TestDisabledTargetDoesNotBind(t *testing.T) {
 }
 
 func TestListenerScopeRequiresOptIn(t *testing.T) {
-	var legacy Rule
-	if err := json.Unmarshal([]byte(`{"id":"loopback","device_id":"host","target_host":"127.0.0.1","target_port":8080}`), &legacy); err != nil {
+	var loopback Rule
+	if err := json.Unmarshal([]byte(`{"protocol":"tcp","id":"loopback","device_id":"host","target_host":"127.0.0.1","target_port":8080}`), &loopback); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -141,7 +141,7 @@ func TestListenerScopeRequiresOptIn(t *testing.T) {
 		{false, "127.0.0.1"},
 		{true, "0.0.0.0"},
 	} {
-		rule := legacy
+		rule := loopback
 		if tc.allIPv4 {
 			rule.ListenAllIPv4 = true
 		}
@@ -155,8 +155,8 @@ func TestListenerScopeRequiresOptIn(t *testing.T) {
 		}
 		_ = listener.Close()
 	}
-	if legacy.ListenAllIPv4 {
-		t.Fatal("legacy rule opted in to external access")
+	if loopback.ListenAllIPv4 {
+		t.Fatal("loopback rule opted in to external access")
 	}
 }
 
@@ -175,7 +175,7 @@ func TestAllIPv4RuleAcceptsNonLoopbackConnection(t *testing.T) {
 	if ip == nil {
 		t.Skip("test host has no non-loopback IPv4 address")
 	}
-	rule := Rule{ID: "external", Device: "host", TargetHost: "127.0.0.1", TargetPort: 8080, ListenAllIPv4: true}
+	rule := Rule{Protocol: ProtocolTCP, ID: "external", Device: "host", TargetHost: "127.0.0.1", TargetPort: 8080, ListenAllIPv4: true}
 	port, err := rule.randomPort()
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +228,7 @@ func TestCloudTemplatesRetireListenersWithoutOpeningNewPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := Rule{ID: "cloud-rule", Device: "host", LocalPort: port, TargetHost: "alpha.example", TargetPort: 80}
+	base := Rule{Protocol: ProtocolTCP, ID: "cloud-rule", Device: "host", LocalPort: port, TargetHost: "alpha.example", TargetPort: 80}
 	c := NewController(nil, func(context.Context, Rule) (Transport, error) { return wire, nil },
 		func([]Rule) error { t.Error("cloud snapshot modified the legacy file"); return nil })
 	defer c.Close("test")

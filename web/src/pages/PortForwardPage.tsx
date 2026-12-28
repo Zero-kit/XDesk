@@ -2,7 +2,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowRight, ArrowLeftRight, Copy, ExternalLink, MoreVertical, Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { ToolFrame, useToolToast } from "../components/headless/ToolFrame";
-import { Button, ConfirmDialog, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, InlineFeedback, Input, Switch } from "../components/ui";
+import { Badge, Button, ConfirmDialog, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, InlineFeedback, Input, SegmentedControl, Switch } from "../components/ui";
 import { usePortForwardStatus } from "../hooks/usePortForwardStatus";
 import { tr } from "../i18n";
 import { applyForwardTemplates, configureForwardRuntime, forwardBindHost, forwardError, forwardRequest, forwardTarget, forwardTargetHost, localForwardAddress, type ForwardRule, type ForwardStatus } from "../lib/portForward";
@@ -27,7 +27,7 @@ function forwardStatus(rule: ForwardStatus) {
   if (rule.enabling) return { label: "forwardEnabling", tone: "neutral" } as const;
   if (rule.listening) {
     return rule.error
-      ? { label: "forwardLastFailed", tone: "warning" } as const
+      ? { label: rule.protocol === "udp" ? "forwardLastUDPFailed" : "forwardLastFailed", tone: "warning" } as const
       : { label: "forwardListening", tone: "listening" } as const;
   }
   if (rule.error === "port_forward_device_offline") return { label: "offline", tone: "neutral" } as const;
@@ -37,7 +37,7 @@ function forwardStatus(rule: ForwardStatus) {
 }
 
 function draftFor(deviceId: string): Draft {
-  return { id: crypto.randomUUID(), device_id: deviceId, name: "", local_port: "", override_port: "", listen_all_ipv4: false, target_host: "", target_port: "" };
+  return { id: crypto.randomUUID(), device_id: deviceId, name: "", protocol: "tcp", local_port: "", override_port: "", listen_all_ipv4: false, target_host: "", target_port: "" };
 }
 
 function validPort(value: string) {
@@ -92,7 +92,7 @@ export function PortForwardPage(props: HeadlessPageProps) {
       return;
     }
     setDraft({
-      id: template.id, device_id: template.device_id, name: template.name, target_host: template.target_host,
+      id: template.id, device_id: template.device_id, name: template.name, protocol: template.protocol, target_host: template.target_host,
       local_port: String(template.local_port), listen_all_ipv4: rule.listen_all_ipv4,
       target_port: String(template.target_port), override_port: rule.local_port_override?.toString() ?? "",
       expected_rev: template.rev,
@@ -138,9 +138,15 @@ export function PortForwardPage(props: HeadlessPageProps) {
       return;
     }
     const cloud = {
-      name: draft.name.trim(), target_host: draft.target_host.trim(),
+      protocol: draft.protocol, name: draft.name.trim(), target_host: draft.target_host.trim(),
       local_port: Number(draft.local_port), target_port: Number(draft.target_port),
     };
+    const options = {
+      listen_all_ipv4: !!draft.listen_all_ipv4,
+      local_port_override: draft.override_port ? Number(draft.override_port) : null,
+    };
+    const restartAfterSave = activeEdit && editingRule.protocol !== draft.protocol &&
+      (editingRule.local_port_override ?? null) !== options.local_port_override;
     setBusy(true);
     setError("");
     const owner = accountSyncOwner();
@@ -151,20 +157,21 @@ export function PortForwardPage(props: HeadlessPageProps) {
         if (editingRule && (!previous || previous.rev !== draft.expected_rev)) {
           throw new Error("port_forward_template_changed");
         }
+        if (restartAfterSave) {
+          // Keep the template watcher from reopening the rule with the old local port.
+          await forwardRequest({ action: "disable", id: draft.id }, owner);
+        }
         let templateRevision = previous?.rev ?? 1;
         if (!previous) {
           await writeForwardTemplate("POST", { ...cloud, id: draft.id, device_id: draft.device_id });
         } else if (cloud.name !== previous.name || cloud.target_host !== previous.target_host ||
-          cloud.local_port !== previous.local_port || cloud.target_port !== previous.target_port) {
+          cloud.protocol !== previous.protocol || cloud.local_port !== previous.local_port || cloud.target_port !== previous.target_port) {
           await writeForwardTemplate("PATCH", { ...cloud, expected_rev: previous.rev }, draft.id);
           templateRevision++;
         }
-        await configureForwardRuntime(draft.id, {
-          listen_all_ipv4: !!draft.listen_all_ipv4,
-          local_port_override: draft.override_port ? Number(draft.override_port) : null,
-        }, templateRevision, owner);
+        await configureForwardRuntime(draft.id, options, templateRevision, owner);
         setDraft(undefined);
-        if (enable) void run(draft.id, "enable", templateRevision, owner);
+        if (enable || restartAfterSave) void run(draft.id, "enable", templateRevision, owner);
       } catch (failure) {
         setError(forwardError(failure));
       } finally {
@@ -177,9 +184,10 @@ export function PortForwardPage(props: HeadlessPageProps) {
   const choosePort = async () => {
     if (!draft) return;
     const listen_all_ipv4 = !!draft.listen_all_ipv4;
+    const protocol = draft.protocol;
     try {
-      const port = await forwardRequest<number>({ action: "random", rule: { listen_all_ipv4 } });
-      setDraft(current => current?.id === draft.id && !!current.listen_all_ipv4 === listen_all_ipv4
+      const port = await forwardRequest<number>({ action: "random", rule: { listen_all_ipv4, protocol } });
+      setDraft(current => current?.id === draft.id && current.protocol === protocol && !!current.listen_all_ipv4 === listen_all_ipv4
         ? { ...current, local_port: String(port) }
         : current);
     } catch (failure) {
@@ -227,6 +235,7 @@ export function PortForwardPage(props: HeadlessPageProps) {
               <section key={rule.id} className="rounded-lg border border-border bg-card p-4 space-y-3">
                 <div className="flex flex-wrap items-center gap-3">
                   <h2 className="min-w-0 break-all font-semibold">{rule.name || target}</h2>
+                  <Badge>{rule.protocol.toUpperCase()}</Badge>
                   <span className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusTone[tone]}`}>
                     <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${tone === "neutral" ? "border border-current" : "bg-current"}`} />
                     {tr(label)}
@@ -250,7 +259,7 @@ export function PortForwardPage(props: HeadlessPageProps) {
                       notify(tr("copyPermissionError"));
                     }
                   }}><Copy className="size-3.5" /></Button>
-                  {rule.listening && (
+                  {rule.listening && rule.protocol === "tcp" && (
                     <Button variant="ghost" size="xs" aria-label={tr("forwardOpenBrowser")} data-tip={tr("forwardOpenBrowser")}
                       onClick={() => void openExternalUrl(`http://${localForwardAddress(rule.local_port)}`)}>
                       <ExternalLink className="size-3.5" />
@@ -263,7 +272,7 @@ export function PortForwardPage(props: HeadlessPageProps) {
                 </div>
                 {(rule.listening || rule.listen_all_ipv4) && (
                   <div className={`flex flex-wrap gap-x-3 gap-y-1 text-xs ${muted}`}>
-                    {rule.listening && <span>{tr("forwardActiveCount", rule.active_connections)}</span>}
+                    {rule.listening && <span>{tr(rule.protocol === "udp" ? "forwardActiveUDPCount" : "forwardActiveCount", rule.active_connections)}</span>}
                     {rule.listen_all_ipv4 && <span>{tr("forwardExternalAddress", rule.local_port)}</span>}
                   </div>
                 )}
@@ -288,6 +297,12 @@ export function PortForwardPage(props: HeadlessPageProps) {
                 <label className="block space-y-1"><span className={`block ${fieldLabel}`}>{tr("forwardRuleName")}</span>
                   <Input maxLength={64} value={draft.name} disabled={busy} onChange={event => setDraft({ ...draft, name: event.target.value })} />
                 </label>
+                <div className="space-y-1">
+                  <span className={fieldLabel}>{tr("forwardProtocol")}</span>
+                  <SegmentedControl<Draft["protocol"]> ariaLabel={tr("forwardProtocol")} value={draft.protocol}
+                    onChange={protocol => setDraft({ ...draft, protocol })}
+                    options={[{ value: "tcp", label: "TCP", disabled: busy }, { value: "udp", label: "UDP", disabled: busy }]} />
+                </div>
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-2"><label htmlFor="forward-local" className={fieldLabel}>{tr("forwardTemplateLocalPort")}</label>
                     <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => void choosePort()}>{tr("forwardRandom")}</Button>
@@ -321,7 +336,7 @@ export function PortForwardPage(props: HeadlessPageProps) {
                   <Input inputMode="numeric" required maxLength={5} value={draft.target_port} disabled={busy} onChange={event => setDraft({ ...draft, target_port: event.target.value })} />
                 </label>
                 <div className={`rounded-md border border-border  p-2 font-mono text-xs break-all ${muted}`}>
-                  {localForwardAddress(draft.override_port || draft.local_port || "…", draft.listen_all_ipv4)} → {device.name} → {forwardTarget(forwardTargetHost(draft.target_host), draft.target_port || "…")}
+                  {draft.protocol.toUpperCase()} · {localForwardAddress(draft.override_port || draft.local_port || "…", draft.listen_all_ipv4)} → {device.name} → {forwardTarget(forwardTargetHost(draft.target_host), draft.target_port || "…")}
                 </div>
                 {error && <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{error}</p>}
                 <footer className="flex flex-wrap justify-end gap-2">

@@ -33,12 +33,13 @@ type ForwardTemplatePatch struct {
 	LocalPort   *int    `json:"local_port"`
 	TargetHost  *string `json:"target_host"`
 	TargetPort  *int    `json:"target_port"`
+	Protocol    *string `json:"protocol"`
 }
 
 type forwardTemplate struct {
-	device, name, host string
-	local, port        int
-	rev                int64
+	device, name, host, protocol string
+	local, port                  int
+	rev                          int64
 }
 
 func templateID(raw string) (string, error) {
@@ -103,8 +104,8 @@ func (s *Store) SaveForwardTemplate(ctx context.Context, id string, patch Forwar
 	defer tx.Rollback()
 	var before forwardTemplate
 	var owner string
-	err = tx.QueryRow(`SELECT user_id,device_id,name,target_host,local_port,target_port,rev
-		FROM user_port_forward_rules WHERE id=?`, id).Scan(&owner, &before.device, &before.name, &before.host, &before.local, &before.port, &before.rev)
+	err = tx.QueryRow(`SELECT user_id,device_id,name,target_host,local_port,target_port,protocol,rev
+		FROM user_port_forward_rules WHERE id=?`, id).Scan(&owner, &before.device, &before.name, &before.host, &before.local, &before.port, &before.protocol, &before.rev)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return result, err
 	}
@@ -122,6 +123,15 @@ func (s *Store) SaveForwardTemplate(ctx context.Context, id string, patch Forwar
 		return result, ErrConflict
 	}
 	next := before
+	if create {
+		next.protocol = portforward.ProtocolTCP
+	}
+	if patch.Protocol != nil {
+		next.protocol = *patch.Protocol
+	}
+	if !portforward.ValidProtocol(next.protocol) {
+		return result, ErrInvalidPreference
+	}
 	if patch.Device != nil {
 		next.device = *patch.Device
 	}
@@ -157,12 +167,12 @@ func (s *Store) SaveForwardTemplate(ctx context.Context, id string, patch Forwar
 		if count >= 200 {
 			return result, ErrAccountTemplateLimit
 		}
-		_, err = tx.Exec(`INSERT INTO user_port_forward_rules(id,user_id,device_id,name,local_port,target_host,target_port,created_at,updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?)`, id, audit.UserID, next.device, next.name, next.local, next.host, next.port, now, now)
+		_, err = tx.Exec(`INSERT INTO user_port_forward_rules(id,user_id,device_id,name,local_port,target_host,target_port,protocol,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?)`, id, audit.UserID, next.device, next.name, next.local, next.host, next.port, next.protocol, now, now)
 		audit.Action = "port_forward.template_create"
 	} else if before != next {
-		_, err = tx.Exec(`UPDATE user_port_forward_rules SET name=?,local_port=?,target_host=?,target_port=?,rev=rev+1,updated_at=?
-			WHERE id=? AND user_id=?`, next.name, next.local, next.host, next.port, now, id, audit.UserID)
+		_, err = tx.Exec(`UPDATE user_port_forward_rules SET name=?,local_port=?,target_host=?,target_port=?,protocol=?,rev=rev+1,updated_at=?
+			WHERE id=? AND user_id=?`, next.name, next.local, next.host, next.port, next.protocol, now, id, audit.UserID)
 		audit.Action = "port_forward.template_update"
 	}
 	if err != nil {

@@ -111,7 +111,15 @@ export function normalizeServerUrl(input: string): string | null {
   }
 }
 
-function getCustomServerUrl(): string {
+export function isLoopbackServerUrl(value: string): boolean {
+  const { hostname } = new URL(value);
+  const host = hostname.replace(/\.$/, "");
+  return host === "localhost" || host.endsWith(".localhost") ||
+    /^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(host) || host === "[::1]" || host.startsWith("[::ffff:7f") ||
+    host === "0.0.0.0" || host === "[::]";
+}
+
+export function getCustomServerUrl(): string {
   if (typeof window === "undefined") return "";
   return (localStorage.getItem(CUSTOM_SERVER_KEY) || "").trim();
 }

@@ -4,7 +4,7 @@ import { tr, type MessageKey } from "../../i18n/index.ts";
 import { ApiError, fetchHealth, setStoredToken, type HealthInfo } from "../../lib/api";
 import {
   applyDesktopServerTlsState, getDefaultDesktopServerUrl, getServerBaseUrl,
-  invokeTauriStrict, isDesktopInsecureTls, isTauriRuntime, normalizeServerUrl,
+  invokeTauri, invokeTauriStrict, isDesktopInsecureTls, isTauriRuntime, normalizeServerUrl,
   setCustomServerUrl, type DesktopServerTlsState,
 } from "../../lib/platform";
 import { Button, Input, Switch } from "../ui";
@@ -14,6 +14,7 @@ interface ServerConnectionProps {
   checking: boolean;
   editable: boolean;
   editing: boolean;
+  initialAddress: boolean;
   disabled: boolean;
   onEditingChange: (open: boolean) => void;
   onRetry: () => void;
@@ -21,12 +22,13 @@ interface ServerConnectionProps {
 }
 
 export function ServerConnection({
-  health, checking, editable, editing, disabled, onEditingChange, onRetry, onVerified,
+  health, checking, editable, editing, initialAddress, disabled, onEditingChange, onRetry, onVerified,
 }: ServerConnectionProps) {
   const server = getServerBaseUrl();
   const [draft, setDraft] = useState(server);
   const [insecureTls, setInsecureTls] = useState(() => isDesktopInsecureTls(server));
   const [error, setError] = useState<MessageKey>();
+  const [fingerprint, setFingerprint] = useState<string>();
   const [busy, setBusy] = useState(false);
   const probe = useRef<AbortController>();
   const editButton = useRef<HTMLButtonElement>(null);
@@ -38,6 +40,7 @@ export function ServerConnection({
     probe.current = undefined;
     setBusy(false);
     setError(undefined);
+    setFingerprint(undefined);
     setDraft(server);
     setInsecureTls(isDesktopInsecureTls(server));
     onEditingChange(open);
@@ -54,18 +57,19 @@ export function ServerConnection({
     const allowInsecure = isTauriRuntime() && !reset && target.startsWith("https://") && insecureTls;
     const controller = new AbortController();
     probe.current = controller;
-    const connectionError = target.startsWith("https:") && !allowInsecure ? "serverHttpsFailed" : "serverUnreachable";
+    const checkCertificate = target.startsWith("https:") && !allowInsecure;
     const timer = window.setTimeout(() => {
       // Native probes cannot be cancelled by AbortSignal. Release the editor
       // here too, and disregard a late result after another probe starts.
       if (probe.current !== controller || controller.signal.aborted) return;
       probe.current = undefined;
       controller.abort();
-      setError(connectionError);
+      setError("serverProbeTimeout");
       setBusy(false);
     }, 5000);
     setBusy(true);
     setError(undefined);
+    setFingerprint(undefined);
     let result: HealthInfo;
     try {
       result = allowInsecure
@@ -76,8 +80,15 @@ export function ServerConnection({
       if (probe.current === controller) {
         const invalidResponse = e instanceof ApiError || e === "invalid_health_response" ||
           (typeof e === "string" && e.startsWith("health_http_"));
-        setError(invalidResponse ? "serverUnexpectedResponse" : connectionError);
-        setBusy(false);
+        const presented = !invalidResponse && checkCertificate
+          ? await invokeTauri<string>("diagnose_https_certificate", { url: target })
+          : null;
+        if (probe.current === controller) {
+          setFingerprint(presented ?? undefined);
+          setError(invalidResponse ? "serverUnexpectedResponse" :
+            presented ? "serverCertificateRejected" : "serverUnreachable");
+          setBusy(false);
+        }
       }
       return;
     } finally {
@@ -147,10 +158,14 @@ export function ServerConnection({
       </div>
       {editing ? (
         <div className="flex flex-col gap-2 border-t border-border pt-2 animate-panel-enter">
+          {initialAddress && <p className="text-muted-foreground">{tr("firstServerAddressHelp")}</p>}
           <label className="flex flex-col gap-1.5 text-muted-foreground">
             {tr("serverAddressHint")}
             <Input type="url" inputMode="url" autoComplete="off" autoCapitalize="off"
               spellCheck={false} readOnly={busy} autoFocus value={draft} aria-invalid={!!error}
+              onFocus={event => {
+                if (initialAddress && draft === server) event.currentTarget.select();
+              }}
               onKeyDown={event => {
                 if (event.nativeEvent.isComposing || !["Enter", "Escape"].includes(event.key)) return;
                 event.preventDefault();
@@ -161,6 +176,7 @@ export function ServerConnection({
                 const next = event.target.value;
                 setDraft(next);
                 setError(undefined);
+                setFingerprint(undefined);
                 const norm = normalizeServerUrl(next);
                 setInsecureTls(Boolean(norm && isDesktopInsecureTls(norm)));
               }}
@@ -182,7 +198,12 @@ export function ServerConnection({
               )}
             </div>
           )}
-          {error && <p role="alert" className="text-error-text dark:text-hud-danger">{tr(error)}</p>}
+          {error && (
+            <div role="alert" className="text-error-text dark:text-hud-danger">
+              <p>{tr(error)}</p>
+              {fingerprint && <p className="break-all font-mono">SHA-256 {fingerprint}</p>}
+            </div>
+          )}
           <div className="flex flex-wrap justify-end gap-2">
             <Button disabled={busy} onClick={() => void save(true)}>{tr("reset")}</Button>
             <Button variant="primary" disabled={busy} onClick={() => void save()}>

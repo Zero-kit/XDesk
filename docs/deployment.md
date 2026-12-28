@@ -1,0 +1,174 @@
+# XDesk 部署指南
+
+[English README](../README.md) · [简体中文 README](../README.zh-CN.md) · [使用指南](user-guide.md) · [开发与构建](development.md)
+
+本文汇总 XDesk 服务端的 Docker Compose 部署、升级与备份、HTTPS/TLS、反向代理、`frp` 单端口穿透、单二进制构建环境变量以及客户端连接配置。
+
+## Docker Compose 部署
+
+在仓库根目录启动服务。默认从源码构建，数据库保存在宿主机的 `./data` 目录。Linux 首次部署前请确保该目录对容器用户 UID 10001 可写。
+
+如果其他设备从局域网接入，先在 Compose 文件中启用 `XDESK_PUBLIC_HOST`，填实际使用的宿主机局域网 IP 或域名。
+
+```bash
+# 仅首次在 Linux 新建目录时执行
+[ -d ./data ] || sudo install -d -m 0750 -o 10001 -g 10001 ./data
+docker compose up -d --build
+```
+
+启动后可直接打开 `https://localhost:8080`。服务端默认离线生成自签名证书，首次连接请对照服务端日志核对 SHA-256 指纹。也可在本机使用 `http://localhost:8080`。按向导创建首个管理员账号，其他设备填写可访问的服务器地址。首次启动时，服务端会生成 JWT 签名密钥并保存在 SQLite 中。若使用外部密钥，请通过 `XDESK_JWT_SECRET` 持续传入同一值。
+
+桌面端首次检测到默认地址不可达时会展开地址栏，之后也可以从登录页编辑地址。Android 可在登录页编辑地址。输入管理员提供的服务端地址并点击「测试并保存」。省略协议时使用 HTTPS。连接成功后显示响应时间，检测失败时保留当前服务器和地址草稿。Android 访问局域网时可在此授权。
+
+使用预构建镜像时，在 [docker-compose.yml](../docker-compose.yml) 中启用 `image: ghcr.io/zero-kit/xdesk-server:latest` 并移除 `build` 段，执行 `docker compose pull && docker compose up -d`。镜像支持 `linux/amd64` 和 `linux/arm64`。
+
+测试环境可用 `ghcr.io/zero-kit/xdesk-server:dev` 跟踪最新预览版，或使用 `:0.6.2-dev.1` 这样的固定标签部署指定预览版。
+
+---
+
+## 升级与数据备份
+
+信令和媒体封装仅使用当前格式。升级时请一并替换服务端、桌面主控与被控组件、Android 客户端，并刷新已打开的浏览器页面。桌面主机配置缺字段或包含未知字段时会关闭远控、文件、终端、端口转发和自启，需在客户端重新确认设置。
+
+服务端启动时统一准备 SQLite 数据库。空库会创建所有功能需要的结构，版本 5 的库会在一个事务中升级到版本 6，原有端口转发规则保留为 TCP。服务端在提交前核对当前结构，缺少必需的表、字段、索引或触发器时会打印具体名称并停止启动。失败的迁移会回滚，未识别的结构版本会被拒绝。可用 `sqlite3 -readonly data/xdesk.db 'PRAGMA user_version;'` 查看当前版本。
+
+升级前建议先对 SQLite 数据库做一致性备份（避免直接拷贝运行中的 WAL 文件）：
+
+```bash
+sqlite3 data/xdesk.db ".backup data/xdesk.db.bak"
+# 或先停止容器再备份整个 ./data 目录：
+docker compose stop && cp -a data data.bak && docker compose up -d
+```
+
+SQLite 的 `.backup` 不包含自动生成的 TLS 文件。如需保留原有证书身份，请一并安全备份 `data/xdesk.db.tls/`，恢复时保持私钥仅服务端用户可读。
+
+生产环境推荐使用固定版本标签。完成备份后修改镜像标签，再执行 `docker compose pull && docker compose up -d`。若回滚到 v0.6.3，先停服务，再用升级前的备份恢复版本 5 的数据库（用 SQLite 恢复或恢复完整备份目录），然后启动旧服务端并换回配套客户端。
+
+---
+
+## 端口说明
+
+| 端口 | 协议 | 用途 |
+| --- | --- | --- |
+| `8080` | TCP | Web 控制端、REST API、WebSocket 信令与单端口中转（`/ws/relay`） |
+| `8080` | UDP | 内置 STUN / TURN 入口（与 HTTP 共用同端口） |
+| `49152-49252` | UDP | TURN 中继媒体转发端口段 |
+
+---
+
+## 自定义端口与 HTTPS / TLS 配置
+
+### 自定义宿主机端口（例如改用 `18080`）
+
+在 [docker-compose.yml](../docker-compose.yml) 的 `environment` 下设置 `XDESK_PUBLIC_HOST` 为公网域名或 IP。使用以下命令将 HTTP 和 STUN/TURN 的宿主机端口同时映射到 `18080`。
+
+```bash
+XDESK_PORT=18080 docker compose up -d
+```
+
+后续重建容器时继续传入 `XDESK_PORT`，也可将其写入同目录的 `.env` 文件。
+
+### 同一端口使用 HTTP 和 HTTPS
+
+直接运行 `./xdesk-server` 就能在 `XDESK_ADDR` 上使用 HTTP、HTTPS、WS 和 WSS。默认不需要网络、域名或预先配置的证书。设置 `XDESK_HTTPS_ONLY=true` 可关闭明文入口，包括使用自签名证书时。
+
+**自动证书**
+
+- 每个部署独立生成自签名服务器证书和私钥，存储目录为 `XDESK_DB_PATH` 后加 `.tls/`，默认为 `./data/xdesk.db.tls/`，容器内为 `/app/data/xdesk.db.tls/`。可向客户端提供 `cert.pem`，请勿传出 `key.pem`。使用内存数据库时证书仅在进程内有效。
+- 证书覆盖 `localhost`、IPv4 和 IPv6 回环地址及明确指定的监听主机。未设置对外地址时，签发时加入本机主机名，监听所有接口时还会包含本机私网 IP。这些名字和地址对连接者可见。容器、端口映射或局域网地址发生变化时，可在启动前设置 `XDESK_PUBLIC_HOST` 为实际访问的域名或 IP。例如 `XDESK_PUBLIC_HOST=192.168.1.20 ./xdesk-server`。指定后不再自动发现主机名和网卡地址。
+- 重启复用已有证书。显式配置的地址范围变化或证书有效期剩余 30 天时，用原私钥重新签发一年有效的证书。默认监听所有接口且未指定对外地址时，自动发现的地址保留至续签，以便容器重建后保持指纹稳定。自签名证书需要客户端信任。请通过可信途径核对服务端启动日志中的 SHA-256 指纹，重新签发后也要重新核对。默认 Android 包需要系统信任的证书链。
+- 局域网 Docker 首次接入时，在 Compose 的 `environment` 中启用 `XDESK_PUBLIC_HOST`，填 Docker 宿主机的局域网 IP 或域名。把已核对指纹的 `cert.pem` 按各设备的系统或浏览器方式导入信任，然后使用同一个 IP 或域名连接。使用已有可信证书的反向代理时，填写代理的实际 HTTPS 地址。
+- 服务器本机可运行 `./xdesk-server -healthcheck`，或执行 `curl --cacert ./data/xdesk.db.tls/cert.pem https://localhost:8080/api/health` 检查 HTTPS。
+
+**使用已有证书**
+
+同时指定 PEM 证书链和私钥时优先使用这对文件，不改动自动证书。示例中的证书需覆盖实际访问的域名。
+
+```bash
+XDESK_ADDR=:8080 \
+XDESK_TLS_CERT=/etc/xdesk/tls/fullchain.pem \
+XDESK_TLS_KEY=/etc/xdesk/tls/privkey.pem \
+./xdesk-server
+```
+
+配置后可用 `https://desk.example.com:8080` 访问，HTTPS 客户端会使用 WSS。双协议模式也接受 `http://desk.example.com:8080`，不会强制跳转。HTTP 会明文传输登录凭据和会话数据，公网建议同时设置 `XDESK_HTTPS_ONLY=true`，关闭明文入口。请在客户端直接填写最终的 HTTPS 地址。
+
+在 Docker Compose 中改用外部证书时，将证书和私钥放在仓库根目录的 `tls/` 下，取消 [docker-compose.yml](../docker-compose.yml) 中两个证书变量和只读挂载的注释，确保容器用户 UID 10001 能读取证书和私钥。无需额外映射 TCP 端口。可通过 `docker compose exec xdesk-server /app/xdesk-server -healthcheck` 在容器内检查 HTTPS。
+
+外部证书须在有效期内，适用于服务器身份验证，且包含访问域名或 IP 对应的主体备用名称（SAN）。证书配置不完整、文件无法读取、证书无效或密钥不匹配时会停止启动。运行中每分钟检查一次，校验成功后新连接使用更新后的证书。替换失败时继续使用上一对并记录错误。健康检查会核对挂载的证书和服务状态，换证尚未加载时可能短暂失败。外部证书的签发和续期由部署方负责。独立的 TURN over TLS 监听器仍需使用另一 TCP 地址或端口。
+
+---
+
+## 反向代理与单端口穿透
+
+### 套用 Nginx / Caddy HTTPS（`443`）反向代理
+
+HTTPS 反向代理负责 Web 和信令连接。内置 STUN/TURN 还需单独开放 UDP 端口。
+
+1. 将域名反代到 `http://127.0.0.1:8080`（需开启 WebSocket `Upgrade` / `Connection` 与 `X-Forwarded-Host` 透传）。
+2. 防火墙放行 `UDP 8080`（或宿主机映射的外部 UDP 端口）及 `UDP 49152-49252`。
+3. 管理员登录 Web 或桌面端，进入「账号与安全 → 服务端全局配置 → STUN / TURN 内置中继 → 高级配置」，将「对外 STUN / TURN 端口」设为宿主机开放的 UDP 端口。也可在服务启动前设置 `XDESK_TURN_PUBLIC_PORT`。
+
+### 通过 frp 单 TCP 端口穿透部署（无需映射任何 UDP 端口）
+
+`frpc.toml` 只需映射 1 个 TCP 端口：
+
+```toml
+[[proxies]]
+name = "xdesk"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8080
+remotePort = 8080
+```
+
+客户端仅使用服务端下发的 STUN / TURN 地址，默认使用自建服务。没有可用的 ICE 配置时，仍可尝试局域网连接和 WS 中继。仅转发 TCP 时，内置 STUN/TURN 的 UDP 入口无法通过这条隧道访问。直连失败时，客户端可通过同端口的 `/ws/relay` 中转。
+
+### Linux VPS 宿主机网络模式
+
+如希望容器直接使用宿主机网络，可在 [docker-compose.yml](../docker-compose.yml) 中注释整个 `ports` 配置段并启用 `network_mode: host`。
+
+---
+
+## 单二进制部署与环境变量
+
+在目标主机的仓库根目录执行。以下命令适用于 Linux 和 macOS，需安装 Node.js 22 的最新补丁版或更高版本、npm 和 Go 1.24 或更高版本。先构建 Web，再编译服务端，生成的二进制会包含 Web 页面。
+
+```bash
+(cd web && npm ci && npm run build)
+mkdir -p bin
+(cd server && CGO_ENABLED=0 go build -ldflags="-s -w" -o ../bin/xdesk-server ./cmd/xdesk-server)
+./bin/xdesk-server
+```
+
+使用 Docker Compose 时，将下表中的服务端变量写入服务的 `environment` 段。
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `XDESK_ADDR` | `:8080` | HTTP、HTTPS、WS、WSS 共用的 TCP 监听地址 |
+| `XDESK_TLS_CERT` / `XDESK_TLS_KEY` | 留空 | 留空时离线生成自签名证书。两项同时指定时使用外部 PEM 证书链和私钥 |
+| `XDESK_HTTPS_ONLY` | `false` | 设为 `true` 时只允许 HTTPS 和 WSS，适用于自动和外部证书 |
+| `XDESK_DB_PATH` | `./data/xdesk.db` | SQLite 数据库路径 |
+| `XDESK_JWT_SECRET` | 自动生成并持久化 | JWT 签名密钥（建议生产环境显式指定） |
+| `XDESK_PUBLIC_HOST` | 留空 | 外部域名（含 DDNS）或 IP，加入自动证书。启动时及每 5 分钟自动解析刷新 TURN Relay IP |
+| `XDESK_TURN_PORT` | 跟随 `XDESK_ADDR` | 内置 STUN / TURN 容器内监听 UDP 端口 |
+| `XDESK_TURN_PUBLIC_PORT` | 留空 | 对外下发的 STUN / TURN 端口覆盖（反代 / 端口映射场景使用） |
+| `XDESK_TURN_MIN_PORT` / `XDESK_TURN_MAX_PORT` | `49152` / `49252` | TURN 中继 UDP 转发端口段 |
+| `XDESK_DISABLE_TURN` | `false` | 设为 `true` 可停用内置 STUN/TURN，仅下发显式配置的地址 |
+| `XDESK_STUN_URL` / `XDESK_TURN_URL` | 留空 | 自定义 STUN 和 TURN 地址 |
+| `XDESK_TURN_TLS_CERT` / `XDESK_TURN_TLS_KEY` | 留空 | 同时设置证书链和私钥文件路径可开启内置 TURN over TLS |
+| `XDESK_TURN_TLS_HOST` | 跟随公网主机名 | 证书覆盖且客户端可访问的 TURN TLS 主机名 |
+| `XDESK_TURN_TLS_ADDR` | `:443` | 独立 TURN TLS 监听地址。与 HTTPS 使用不同监听地址，或经 TCP 入口按域名分流。Docker 也需映射此 TCP 端口 |
+| `XDESK_TURN_USER` / `XDESK_TURN_PASS` | 留空 | 外部 TURN 服务的用户名和密码 |
+| `XDESK_TURN_DENY_PRIVATE` | `false` | 设为 `true` 时禁止 TURN 中继转发至私网/回环地址（公网 VPS 部署推荐开启防 SSRF） |
+| `XDESK_TRUSTED_PROXIES` | `loopback` | 允许采信 `X-Forwarded-For/Host` 的反代来源（支持 `loopback` / `private` / `none` / `all` 或逗号分隔 IP/CIDR） |
+
+---
+
+## 客户端服务端地址与 TLS 配置
+
+桌面客户端和 Android 的手动构建工作流可通过 `server_url` 设置默认服务地址。本地构建可设置 `XDESK_SERVER_URL`，未指定时读取 `config/release.json` 的 `defaultServerUrl`。默认的 localhost 只适用于同机测试，分发前请替换为设备可访问的服务地址。桌面端登录页点击地址旁的铅笔图标可修改地址，按 `Enter` 测试连接，成功后自动保存。按 `Esc` 取消。浏览器默认连接当前站点。
+
+Android 和桌面客户端都支持公网及局域网 HTTP。填写完整的 `http://` 地址后点击「测试并保存」。省略协议时使用 HTTPS。HTTP 会明文传输凭据和会话数据。Android 和桌面客户端连接使用自签名证书的 HTTPS 服务时，可在地址编辑区按需开启「忽略 HTTPS 证书校验」（仅对当前保存的服务端生效，默认关闭）；独立运行的 `xdesk-host` / `xdesk-viewer` 可通过 `-insecure-tls` 或 `XDESK_INSECURE_TLS=1` 开启。
+
+Android 17 及以上访问局域网服务或使用同网段直连时需授予本地网络权限。在登录页或账号页按提示授权。拒绝该权限仍可登录公网服务，局域网连接会受限。

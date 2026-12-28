@@ -58,6 +58,13 @@ async fn test_insecure_server_health(url: String) -> Result<serde_json::Value, S
 }
 
 #[tauri::command]
+async fn diagnose_https_certificate(url: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || server_tls::diagnose_https_certificate(&url))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn set_custom_server_url(
     bridge: State<'_, server_tls::InsecureServerBridge>,
     url: Option<String>,
@@ -415,6 +422,7 @@ pub fn run() {
             set_custom_server_url,
             get_server_tls_state,
             test_insecure_server_health,
+            diagnose_https_certificate,
             start_host_agent,
             host_agent_running,
             stop_host_agent,

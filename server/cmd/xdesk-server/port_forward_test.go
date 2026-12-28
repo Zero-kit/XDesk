@@ -123,11 +123,8 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 				served <- err
 			}()
 
-			port, err := portforward.RandomPort()
-			if err != nil {
-				t.Fatal(err)
-			}
-			rule := portforward.Rule{ID: "rule", Device: device, TargetHost: "127.0.0.1", LocalPort: port, ListenAllIPv4: mode == "relay.request",
+			port := sharedForwardTestPort(t)
+			rule := portforward.Rule{Protocol: portforward.ProtocolTCP, ID: "rule", Device: device, TargetHost: "127.0.0.1", LocalPort: port, ListenAllIPv4: mode == "relay.request",
 				TargetPort: uint16(target.Addr().(*net.TCPAddr).Port)}
 			controller := portforward.NewController([]portforward.Rule{rule}, portforward.NewDialer(ts.URL, token), func([]portforward.Rule) error { return nil })
 			defer controller.Close("test_end")
@@ -203,30 +200,178 @@ func TestPortForwardAcrossTransports(t *testing.T) {
 				verifyRunningForwardTemplateChanges(t, ctx, ts.URL, token, device, target)
 			}
 
+			udpRule := verifyUDPForwarding(t, ctx, controller, rule)
+			restricted, err := portforward.Compile(portforward.Settings{Enabled: true, Ports: "1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			host.Apply(restricted, true)
+			waitForwardStatus(t, controller, udpRule.ID, func(status portforward.RuleStatus) bool {
+				return status.Listening && status.Active == 0
+			})
+			udp, err := net.Dial("udp4", udpRule.LocalAddress())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer udp.Close()
+			payload := []byte("UDP policy")
+			if _, err := udp.Write(payload); err != nil {
+				t.Fatal(err)
+			}
+			waitForwardStatus(t, controller, udpRule.ID, func(status portforward.RuleStatus) bool {
+				return status.Listening && status.Error == portforward.ErrDenied.Error()
+			})
+			host.Apply(policy, true)
+			_ = udp.SetReadDeadline(time.Now().Add(4 * time.Second))
+			if _, err := udp.Write(payload); err != nil {
+				t.Fatal(err)
+			}
+			buf := make([]byte, 64)
+			n, err := udp.Read(buf)
+			if err != nil || !bytes.Equal(buf[:n], payload) {
+				t.Fatalf("round trip after restoring the policy: %q (%v)", buf[:n], err)
+			}
+			waitForwardStatus(t, controller, udpRule.ID, func(status portforward.RuleStatus) bool {
+				return status.Listening && status.Error == ""
+			})
+
 			host.Apply(policy, false)
 			deadline := time.Now().Add(4 * time.Second)
-			for controller.Status()[0].Listening && time.Now().Before(deadline) {
+			for (controller.Status()[0].Listening || controller.Status()[1].Listening) && time.Now().Before(deadline) {
 				time.Sleep(10 * time.Millisecond)
 			}
-			if controller.Status()[0].Listening {
+			if controller.Status()[0].Listening || controller.Status()[1].Listening {
 				t.Fatal("listener survived host revocation")
 			}
+			released, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(udpRule.LocalPort)})
+			if err != nil {
+				t.Fatalf("UDP port was not released: %v", err)
+			}
+			released.Close()
 			logs, err := srv.store.ListAuditLogs(user, 20)
 			if err != nil {
 				t.Fatal(err)
 			}
 			foundEnable := false
+			foundUDP := false
 			for _, log := range logs {
 				if log.Action == "session.connect" || log.Action == "session.disconnect" {
 					t.Fatalf("forwarding mutated desktop audit: %v", log)
 				}
 				foundEnable = foundEnable || log.Action == "port_forward.enable"
+				foundUDP = foundUDP || log.Action == "port_forward.enable" && strings.Contains(log.Detail, `"protocol":"udp"`)
 			}
-			if !foundEnable {
+			if !foundEnable || !foundUDP {
 				t.Fatalf("missing forwarding audit: %v", logs)
 			}
 		})
 	}
+}
+
+func sharedForwardTestPort(t *testing.T) uint16 {
+	t.Helper()
+	// Keep the shared listener outside the ephemeral range used by transport sockets.
+	for port := 21000; port < 22000; port++ {
+		ip := net.IPv4zero
+		udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip, Port: port})
+		if err != nil {
+			continue
+		}
+		tcp, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: ip, Port: port})
+		_ = udp.Close()
+		if err == nil {
+			_ = tcp.Close()
+			return uint16(port)
+		}
+	}
+	t.Fatal("no port available for both TCP and UDP")
+	return 0
+}
+
+func verifyUDPForwarding(t *testing.T, ctx context.Context, controller *portforward.Controller, tcp portforward.Rule) portforward.Rule {
+	t.Helper()
+	target, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = target.Close() })
+	if err := target.SetWriteBuffer(1 << 16); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		buf := make([]byte, 1<<16)
+		for {
+			n, src, err := target.ReadFromUDPAddrPort(buf)
+			if err != nil {
+				return
+			}
+			_, _ = target.WriteToUDPAddrPort(buf[:n], src)
+		}
+	}()
+	rule := tcp
+	rule.ID = "udp-rule"
+	rule.Protocol = portforward.ProtocolUDP
+	rule.TargetPort = uint16(target.LocalAddr().(*net.UDPAddr).Port)
+	if err := controller.Save(rule); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.Enable(ctx, rule.ID); err != nil {
+		t.Fatalf("TCP and UDP should share the local port: %v", err)
+	}
+	first, err := net.Dial("udp4", rule.LocalAddress())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	if err := first.(*net.UDPConn).SetWriteBuffer(1 << 16); err != nil {
+		t.Fatal(err)
+	}
+	second, err := net.Dial("udp4", rule.LocalAddress())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	_ = first.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = second.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := first.Write(make([]byte, 32<<10+1)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		socket net.Conn
+		packet []byte
+	}{
+		{first, []byte("first source")},
+		{first, bytes.Repeat([]byte{2}, 32<<10)},
+		{second, []byte("second source")},
+		{second, []byte{}},
+	} {
+		if _, err := tc.socket.Write(tc.packet); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 1<<16)
+		n, err := tc.socket.Read(buf)
+		if err != nil || !bytes.Equal(tc.packet, buf[:n]) {
+			t.Fatalf("UDP round trip: want %d bytes, got %d (%v)", len(tc.packet), n, err)
+		}
+	}
+	waitForwardStatus(t, controller, rule.ID, func(status portforward.RuleStatus) bool {
+		return status.Active == 2
+	})
+	return rule
+}
+
+func waitForwardStatus(t *testing.T, controller *portforward.Controller, id string, ready func(portforward.RuleStatus) bool) {
+	t.Helper()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, status := range controller.Status() {
+			if status.ID == id && ready(status) {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("unexpected status for %s: %+v", id, controller.Status())
 }
 
 func verifyRunningForwardTemplateChanges(t *testing.T, ctx context.Context, baseURL, editor, device string, target *net.TCPListener) {

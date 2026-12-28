@@ -50,7 +50,7 @@ test("documented controller entries cover every platform", () => {
     for (const src of [mac, linux, shell])
       assert(src.includes('"' + mode + '"'), mode);
   }
-  const forwarding = rows.find((row) => row[0] === "本地 TCP 端口转发");
+  const forwarding = rows.find((row) => row[0] === "本地 TCP / UDP 端口转发");
   assert(forwarding && forwarding[1].includes("设备工具"));
   assert.deepEqual(forwarding.slice(2, 5), ["桌面设备墙", "桌面设备墙", "桌面设备墙"]);
   assert.equal(forwarding[5], "暂不支持");

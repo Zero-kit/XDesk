@@ -125,7 +125,7 @@ def build_notes(tag: str, repo: str) -> str:
             'sqlite3 data/xdesk.db ".backup data/xdesk.db.bak"',
             "```",
             "",
-            "也可以先停止容器，再备份完整数据目录或命名卷。更多部署说明见 [README](https://github.com/" + repo + "/blob/" + tag + "/README.md#升级与数据备份)。",
+            "也可以先停止容器，再备份完整数据目录或命名卷。更多部署说明见 [部署指南](https://github.com/" + repo + "/blob/" + tag + "/docs/deployment.md#升级与数据备份)。",
             "",
             "### 客户端下载",
             "- **Windows**: `*-setup.exe` / `*.msi`",

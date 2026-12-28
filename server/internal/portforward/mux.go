@@ -17,6 +17,8 @@ const (
 	muxCredit
 	muxFIN
 	muxClose
+	muxOpenUDP
+	muxDatagram
 	framePayload = 32 << 10
 	creditWindow = 256 << 10
 	// A per-frame credit cost prevents a peer from filling the queue with
@@ -59,7 +61,7 @@ func ConnectMux(ctx context.Context, wire FrameChannel) (*Mux, error) {
 		if len(frame) < 5 || frame[0] != muxReady || binary.BigEndian.Uint32(frame[1:5]) != 0 || len(frame) > 5+maxMetadata {
 			err = ErrProtocol
 		} else {
-			err = decodeResult(frame[5:])
+			err = decodeReady(frame[5:])
 		}
 	}
 	if err != nil {
@@ -81,7 +83,7 @@ func ServeMux(ctx context.Context, wire FrameChannel, host *Host) error {
 		stopSession := context.AfterFunc(session.ctx, func() { _ = mux.Close() })
 		defer stopSession()
 	}
-	if sendErr := mux.send(muxReady, 0, encodeResult(err)); sendErr != nil {
+	if sendErr := mux.send(muxReady, 0, encodeReply(err, forwardVersion)); sendErr != nil {
 		return sendErr
 	}
 	if err != nil {
@@ -100,13 +102,17 @@ func (m *Mux) Close() error {
 }
 
 func (m *Mux) send(kind byte, id uint32, payload []byte) error {
+	m.sendMu.Lock()
+	defer m.sendMu.Unlock()
+	return m.wire.Send(muxFrame(kind, id, payload))
+}
+
+func muxFrame(kind byte, id uint32, payload []byte) []byte {
 	msg := make([]byte, 5+len(payload))
 	msg[0] = kind
 	binary.BigEndian.PutUint32(msg[1:], id)
 	copy(msg[5:], payload)
-	m.sendMu.Lock()
-	defer m.sendMu.Unlock()
-	return m.wire.Send(msg)
+	return msg
 }
 
 func (m *Mux) read() error {
@@ -125,7 +131,8 @@ func (m *Mux) read() error {
 		}
 		m.mu.Lock()
 		sub := m.streams[id]
-		if kind == muxOpen && m.host != nil && sub == nil && id > m.next {
+		isOpen := kind == muxOpen || kind == muxOpenUDP
+		if isOpen && m.host != nil && sub == nil && id > m.next {
 			m.next = id
 			if len(m.streams) >= maxDeviceConnections {
 				m.mu.Unlock()
@@ -134,13 +141,13 @@ func (m *Mux) read() error {
 				}
 				continue
 			}
-			sub = m.add(id)
+			sub = m.add(id, kind == muxOpenUDP)
 			m.mu.Unlock()
 			go m.handleOpen(sub, payload)
 			continue
 		}
 		m.mu.Unlock()
-		if kind == muxOpen {
+		if isOpen {
 			return ErrProtocol
 		}
 		if sub != nil && !sub.receive(kind, payload) {
@@ -149,11 +156,15 @@ func (m *Mux) read() error {
 	}
 }
 
-func (m *Mux) add(id uint32) *muxStream {
+func (m *Mux) add(id uint32, udp bool) *muxStream {
+	capacity := creditWindow / minimumCredit
+	if udp {
+		capacity = udpQueueSize
+	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	sub := &muxStream{
-		mux: m, id: id, ctx: ctx, cancel: cancel, sentCredit: creditWindow, recvCredit: creditWindow,
-		writable: make(chan struct{}, 1), packets: make(chan []byte, creditWindow/minimumCredit),
+		mux: m, id: id, udp: udp, ctx: ctx, cancel: cancel, sentCredit: creditWindow, recvCredit: creditWindow,
+		writable: make(chan struct{}, 1), packets: make(chan []byte, capacity),
 		fin: make(chan struct{}), reply: make(chan error, 1),
 	}
 	m.streams[id] = sub
@@ -167,11 +178,19 @@ func (m *Mux) handleOpen(sub *muxStream, payload []byte) {
 		_ = m.Close()
 		return
 	}
-	target, err := m.host.Open(sub.ctx, req.Rule, req.Host, req.Port)
+	open := m.host.Open
+	if sub.udp {
+		open = m.host.OpenUDP
+	}
+	target, err := open(sub.ctx, req.Rule, req.Host, req.Port)
 	if target != nil {
 		defer target.Close()
 	}
 	if m.send(muxResult, sub.id, encodeResult(err)) != nil || err != nil {
+		return
+	}
+	if sub.udp {
+		bridgeTargetUDP(sub.ctx, target.Conn(), sub)
 		return
 	}
 	socket := target.Conn().(*net.TCPConn)
@@ -182,41 +201,11 @@ func (m *Mux) handleOpen(sub *muxStream, payload []byte) {
 }
 
 func (m *Mux) Bridge(ctx context.Context, local *net.TCPConn, rule, host string, port uint16, ready func()) error {
-	req := openRequest{Rule: rule, Host: host, Port: port}
-	if !req.valid() {
-		return ErrProtocol
-	}
-	m.openMu.Lock()
-	m.mu.Lock()
-	if len(m.streams) >= maxDeviceConnections || m.next == ^uint32(0) {
-		m.mu.Unlock()
-		m.openMu.Unlock()
-		return ErrLimit
-	}
-	m.next++
-	sub := m.add(m.next)
-	m.mu.Unlock()
-	// Keep opens ordered, even when multiple local sockets arrive together.
-	payload, _ := json.Marshal(req)
-	err := m.send(muxOpen, sub.id, payload)
-	m.openMu.Unlock()
-	defer sub.remove()
+	sub, err := m.open(ctx, openRequest{Rule: rule, Host: host, Port: port}, muxOpen)
 	if err != nil {
 		return err
 	}
-	openCtx, cancel := context.WithTimeout(ctx, openTimeout)
-	defer cancel()
-	select {
-	case err := <-sub.reply:
-		if err != nil {
-			return err
-		}
-	case <-openCtx.Done():
-		sub.abort()
-		return openCtx.Err()
-	case <-sub.ctx.Done():
-		return ErrOffline
-	}
+	defer sub.remove()
 	ready()
 	stop := context.AfterFunc(ctx, sub.abort)
 	defer stop()
@@ -227,9 +216,55 @@ func (m *Mux) Bridge(ctx context.Context, local *net.TCPConn, rule, host string,
 	return nil
 }
 
+func (m *Mux) openUDP(ctx context.Context, req openRequest) (datagramFlow, error) {
+	return m.open(ctx, req, muxOpenUDP)
+}
+
+func (m *Mux) open(ctx context.Context, req openRequest, kind byte) (*muxStream, error) {
+	if !req.valid() {
+		return nil, ErrProtocol
+	}
+	m.openMu.Lock()
+	if err := ctx.Err(); err != nil {
+		m.openMu.Unlock()
+		return nil, err
+	}
+	m.mu.Lock()
+	if len(m.streams) >= maxDeviceConnections || m.next == ^uint32(0) {
+		m.mu.Unlock()
+		m.openMu.Unlock()
+		return nil, ErrLimit
+	}
+	m.next++
+	sub := m.add(m.next, kind == muxOpenUDP)
+	m.mu.Unlock()
+	// Keep opens ordered, even when multiple local sockets arrive together.
+	payload, _ := json.Marshal(req)
+	err := m.send(kind, sub.id, payload)
+	m.openMu.Unlock()
+	if err == nil {
+		openCtx, cancel := context.WithTimeout(ctx, openTimeout)
+		defer cancel()
+		select {
+		case err = <-sub.reply:
+			if err == nil {
+				return sub, nil
+			}
+		case <-openCtx.Done():
+			sub.abort()
+			err = openCtx.Err()
+		case <-sub.ctx.Done():
+			err = ErrOffline
+		}
+	}
+	sub.remove()
+	return nil, err
+}
+
 type muxStream struct {
 	mux            *Mux
 	id             uint32
+	udp            bool
 	ctx            context.Context
 	cancel         context.CancelFunc
 	mu             sync.Mutex
@@ -241,6 +276,7 @@ type muxStream struct {
 	reply          chan error
 	finReceived    bool
 	resultReceived bool
+	datagramError  error
 	// Only the splice reader accesses the current packet.
 	packet        []byte
 	packetCost    int
@@ -255,9 +291,16 @@ func (s *muxStream) remove() {
 }
 
 func (s *muxStream) abort() {
-	if s.ctx.Err() == nil {
-		s.cancel()
-		_ = s.mux.send(muxClose, s.id, nil)
+	s.closeWithResult(nil)
+}
+
+func (s *muxStream) closeWithResult(payload []byte) {
+	s.mu.Lock()
+	closed := s.ctx.Err() != nil
+	s.cancel()
+	s.mu.Unlock()
+	if !closed {
+		_ = s.mux.send(muxClose, s.id, payload)
 	}
 }
 
@@ -274,7 +317,18 @@ func (s *muxStream) receive(kind byte, payload []byte) bool {
 		}
 		s.resultReceived = true
 		s.reply <- decodeResult(payload)
+	case muxDatagram:
+		if !s.udp || (s.mux.host == nil && !s.resultReceived) {
+			return false
+		}
+		select {
+		case s.packets <- payload:
+		default: // A slow UDP receiver must leave the other streams runnable.
+		}
 	case muxData:
+		if s.udp {
+			return false
+		}
 		cost := max(len(payload), minimumCredit)
 		if s.finReceived || len(payload) == 0 || cost > s.recvCredit {
 			return false
@@ -286,7 +340,7 @@ func (s *muxStream) receive(kind byte, payload []byte) bool {
 			return false
 		}
 	case muxCredit:
-		if len(payload) != 4 {
+		if s.udp || len(payload) != 4 {
 			return false
 		}
 		credit := int(binary.BigEndian.Uint32(payload))
@@ -299,14 +353,20 @@ func (s *muxStream) receive(kind byte, payload []byte) bool {
 		default:
 		}
 	case muxFIN:
-		if len(payload) != 0 || s.finReceived {
+		if s.udp || len(payload) != 0 || s.finReceived {
 			return false
 		}
 		s.finReceived = true
 		close(s.fin)
 	case muxClose:
 		if len(payload) != 0 {
-			return false
+			if !s.udp || s.mux.host != nil || !s.resultReceived || len(payload) > maxMetadata {
+				return false
+			}
+			s.datagramError = decodeResult(payload)
+			if s.datagramError == nil {
+				return false
+			}
 		}
 		s.cancel()
 	default:
@@ -387,3 +447,51 @@ func (s *muxStream) Write(b []byte) (int, error) {
 }
 
 func (s *muxStream) CloseWrite() error { return s.mux.send(muxFIN, s.id, nil) }
+
+func (s *muxStream) receiveDatagram() ([]byte, error) {
+	select {
+	case payload := <-s.packets:
+		if s.ctx.Err() == nil {
+			return payload, nil
+		}
+	case <-s.ctx.Done():
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.datagramError != nil {
+		return nil, s.datagramError
+	}
+	return nil, s.ctx.Err()
+}
+
+func (s *muxStream) sendDatagram(payload []byte) error {
+	m := s.mux
+	if s.ctx.Err() != nil {
+		return s.ctx.Err()
+	}
+	if len(payload) > maxUDPDatagram {
+		return ErrProtocol
+	}
+	// Don't queue UDP writes behind a busy wire or block on SCTP backpressure.
+	if !m.sendMu.TryLock() {
+		return nil
+	}
+	defer m.sendMu.Unlock()
+	if s.ctx.Err() != nil {
+		return s.ctx.Err()
+	}
+	frame := muxFrame(muxDatagram, s.id, payload)
+	if wire, ok := m.wire.(*rtcChannel); ok {
+		return wire.sendDatagram(frame)
+	}
+	return m.wire.Send(frame)
+}
+
+func (s *muxStream) failDatagrams(err error) {
+	s.closeWithResult(encodeResult(err))
+}
+
+func (s *muxStream) closeDatagrams() {
+	s.abort()
+	s.remove()
+}

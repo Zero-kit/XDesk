@@ -413,7 +413,7 @@
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
               <span id="hero-dl-label">下载最新版</span>
             </button>
-            <button class="btn btn-secondary" onclick="navigate('docs', 'deploy')" data-i18n="heroDeploy">30 秒部署服务端</button>
+            <button class="btn btn-secondary" onclick="navigate('docs', 'deploy')" data-i18n="heroDeploy">两台设备怎么连接</button>
             <a class="btn btn-ghost" href="https://github.com/Zero-kit/XDesk" target="_blank" rel="noopener noreferrer">GitHub →</a>
           </div>
 
@@ -512,7 +512,7 @@
             <div class="card">
               <div class="card-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg></div>
               <h3 data-i18n="f5Title">独立远程工具</h3>
-              <p data-i18n="f5Desc">Web 和桌面端可直接打开双栏文件管理器、多标签终端与应用启动器。文件支持限速和断点续传，单文件上限 512 MiB。本地 TCP 端口转发仅限桌面客户端。</p>
+              <p data-i18n="f5Desc">Web 和桌面端可直接打开双栏文件管理器、多标签终端与应用启动器。文件支持限速和断点续传，单文件上限 512 MiB。本地 TCP / UDP 端口转发仅限桌面客户端。</p>
               <div class="tag-row"><span class="mini-tag">Dual-Pane Files</span><span class="mini-tag">Multi-Tab PTY</span><span class="mini-tag">Launcher</span></div>
             </div>
             <div class="card">
@@ -721,7 +721,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         heroBadge: "AGPL-3.0 开源 · 单容器零外部依赖",
         heroTitle: "登录账号，连接你的每一台电脑",
         heroSubtitle: "自托管跨平台远程桌面，支持硬件编解码、自动选路、多屏扩展、FPS 智能鼠标和独立远程工具。",
-        heroDeploy: "30 秒部署服务端",
+        heroDeploy: "两台设备怎么连接",
         stat1Val: "5 个平台", stat1: "macOS / Win / Linux / Web / Android",
         stat2: "原生硬解 + 锐利文字 + 自适应码率",
         stat3: "自动选路 + 内置 TURN 中继",
@@ -735,7 +735,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         f2Title: "高清晰度与弱网自适应", f2Desc: "按设备能力选用 H.265 或 AV1。H.264 文字模式可请求 4:4:4，不支持时回退 4:2:0。兼容的 Windows 主机可通过 QUIC 或 WS 向 Windows、macOS 和 Android 原生客户端发送 HDR10 画面（实验性）。",
         f3Title: "FPS 智能鼠标与手柄", f3Desc: "在 FPS 瞄准与桌面定位之间自动或手动切换。Windows 和 Linux 主机可按玩家回传手柄震动。Mac 可用键鼠映射，获授权的安装包还支持虚拟手柄。",
         f4Title: "多屏同显与无线副屏", f4Desc: "Windows 和 macOS 主机可切换多个显示器或将画面拆分到不同窗口。可按需创建虚拟副屏，Windows 需要兼容驱动。Linux 主机当前只采集单个画面。",
-        f5Title: "独立远程工具", f5Desc: "Web 和桌面端可直接打开双栏文件管理器、多标签终端与应用启动器。文件支持限速和断点续传，单文件上限 512 MiB。本地 TCP 端口转发仅限桌面客户端。",
+        f5Title: "独立远程工具", f5Desc: "Web 和桌面端可直接打开双栏文件管理器、多标签终端与应用启动器。文件支持限速和断点续传，单文件上限 512 MiB。本地 TCP / UDP 端口转发仅限桌面客户端。",
         f6Title: "自托管与审计", f6Desc: "单个 Go 程序内置 Web 控制台、SQLite 与 TURN。支持仅观看、隐私黑屏、断开锁屏和审计日志导出。主机反馈隐私操作结果，部分生效时请核实屏幕和静音状态。",
         matrixHeading: "跨端功能矩阵", matrixSub: "各端功能一览，桌面设备墙默认优先启动原生查看器",
         matrixSearch: "筛选功能（如 终端 / 副屏 / 仅观看）...", noMatch: "无匹配项",
@@ -761,7 +761,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         heroBadge: "AGPL-3.0 Open Source · Single Container",
         heroTitle: "Sign in once. Reach every machine.",
         heroSubtitle: "Self-hosted remote desktop with hardware acceleration, automatic routing, multiple displays, FPS smart mouse and standalone remote tools.",
-        heroDeploy: "30s Self-Host",
+        heroDeploy: "Connect Two Devices",
         stat1Val: "5 Platforms", stat1: "macOS / Win / Linux / Web / Android",
         stat2: "HW Decode + Sharp Text + ABR",
         stat3: "Auto Routing + Built-in TURN",
@@ -775,7 +775,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
         f2Title: "Sharp Text & Adaptive Bitrate", f2Desc: "Choose HEVC or AV1 on supported devices. H.264 text mode requests 4:4:4 and falls back to 4:2:0. Compatible Windows hosts can stream HDR10 to native Windows, macOS and Android viewers over QUIC or WS (experimental).",
         f3Title: "FPS Smart Mouse & Gamepads", f3Desc: "Switch between FPS aiming and desktop pointing automatically or manually. Windows and Linux hosts can send each player rumble feedback. Mac hosts support keyboard and mouse mapping, plus virtual gamepads on authorized builds.",
         f4Title: "Multi-Display & Wireless Screen", f4Desc: "Switch displays on Windows and macOS hosts or open them in separate windows. Virtual displays require a compatible driver on Windows. Linux hosts currently capture a single screen.",
-        f5Title: "Standalone Remote Tools", f5Desc: "Open files, terminals and apps from the browser or desktop without starting video. Limit transfer speed and resume files up to 512 MiB each. Local TCP forwarding requires the desktop client.",
+        f5Title: "Standalone Remote Tools", f5Desc: "Open files, terminals and apps from the browser or desktop without starting video. Limit transfer speed and resume files up to 512 MiB each. Local TCP/UDP forwarding requires the desktop client.",
         f6Title: "Self-Hosting & Auditing", f6Desc: "One Go binary includes the web console, SQLite and TURN. Use view-only mode, screen blanking, lock on disconnect and audit log export. If privacy mode reports partial success, check the host display and mute status.",
         matrixHeading: "Cross-Platform Feature Matrix", matrixSub: "Compare platform features. Desktop defaults to launching the native Viewer.",
         matrixSearch: "Filter features (e.g. Terminal / Display / View-only)...", noMatch: "No matching features",
@@ -908,7 +908,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
           ["麦克风转发到桌面", "控制模式 → 麦克风", "可用 Web", "可用 Web", "可用 Web", "可用支持采集的浏览器"],
           ["独立文件管理", "设备卡片「文件」", "操作 → 独立文件管理", "操作 → 独立文件管理", "Ctrl + Alt + 4", "可用 Web"],
           ["独立远程终端", "设备卡片「终端」", "操作 → 远程终端", "操作 → 远程终端", "Ctrl + Alt + 5", "可用 Web"],
-          ["本地 TCP 端口转发", "桌面设备卡片「设备工具 → 端口转发」", "桌面设备墙", "桌面设备墙", "桌面设备墙", "暂不支持"],
+          ["本地 TCP / UDP 端口转发", "桌面设备卡片「设备工具 → 端口转发」", "桌面设备墙", "桌面设备墙", "桌面设备墙", "暂不支持"],
           ["串流文件传输", "更多 → 传文件 / 文件管理", "顶栏「文件」双栏窗口", "顶栏「文件」双栏窗口", "拖入文件或打开独立文件管理", "可用 Web"],
           ["文件剪贴板", "使用文件管理", "资源管理器 Ctrl+C / Ctrl+V", "Finder ⌘C / ⌘V", "文件管理器 Ctrl+C / Ctrl+V（X11）", "可用 Web 文件管理"],
           ["传输队列与限速", "串流页及独立文件页右下角", "独立文件管理", "独立文件管理", "独立文件管理", "可用 Web"],
@@ -940,7 +940,7 @@ Get-FileHash .\XDesk_* -Algorithm SHA256</pre>
           ["Forward Mic to Desktop", "Control mode → Microphone", "Via Web", "Via Web", "Via Web", "Via a compatible browser"],
           ["Headless File Manager", "Card → Files", "Actions → File Manager", "Actions → File Manager", "Ctrl + Alt + 4", "Via Web"],
           ["Headless Terminal", "Card → Terminal", "Actions → Terminal", "Actions → Terminal", "Ctrl + Alt + 5", "Via Web"],
-          ["Local TCP Forwarding", "Desktop card → Device tools → Port forwarding", "Desktop device wall", "Desktop device wall", "Desktop device wall", "Unavailable"],
+          ["Local TCP/UDP Forwarding", "Desktop card → Device tools → Port forwarding", "Desktop device wall", "Desktop device wall", "Desktop device wall", "Unavailable"],
           ["In-Stream Transfers", "More → Files / File Manager", "Top bar → Files", "Top bar → Files", "Drag in files or use File Manager", "Via Web"],
           ["File Clipboard", "Use File Manager", "Explorer Ctrl+C / Ctrl+V", "Finder ⌘C / ⌘V", "File manager Ctrl+C / Ctrl+V (X11)", "Web file manager"],
           ["Queue & Rate Limit", "Bottom-right tray", "File Manager", "File Manager", "File Manager", "Via Web"],
@@ -1091,6 +1091,12 @@ XDESK_TURN_DENY_PRIVATE=true \\
     const DOCS = {
       zh: {
         deploy: `<h2>快速部署（Docker & 端口清单）</h2>
+          <h3>从部署到第一次连接</h3>
+          <ol>
+            <li><strong>服务端所在机器：</strong>局域网部署时，先在下方 Compose 的 <code>environment</code> 中添加 <code>XDESK_PUBLIC_HOST</code>，填 Docker 宿主机的局域网 IP 或域名，供自动证书使用。启动后用这个地址打开 XDesk 并创建管理员账号，在初始化向导中复制「其他设备接入地址」。</li>
+            <li><strong>被控电脑：</strong>从下载中心安装 Windows、macOS 或 Linux 桌面端。粘贴接入地址，点「测试并保存」后登录，在「本机被控」打开「允许同账号控制本设备」，按提示授权。</li>
+            <li><strong>控制设备：</strong>用浏览器打开同一地址，或在 XDesk 客户端填写该地址。登录同一个账号，在「我的设备」找到被控电脑并点击「连接」。</li>
+          </ol>
           <p>XDesk 服务端采用单二进制架构，内置 Web 前端、信令中心、SQLite 数据库与 TURN/STUN 中继服务。推荐使用 Docker Compose 启动：</p>
           <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy">复制</button></div><pre>${DEPLOY_SNIPPETS.compose.code}</pre></div>
           <h3>常用环境变量</h3>
@@ -1204,6 +1210,12 @@ WantedBy=multi-user.target</pre></div>
       },
       en: {
         deploy: `<h2>Quick Deploy (Docker & Ports)</h2>
+          <h3>Connect two devices</h3>
+          <ol>
+            <li><strong>Server machine:</strong> For a LAN deployment, add <code>XDESK_PUBLIC_HOST</code> to <code>environment</code> in the Compose example below and set it to the Docker host's LAN IP or domain for the generated certificate. Start Compose, open XDesk at that address, create an admin account and copy the server address from the setup wizard.</li>
+            <li><strong>Computer you want to control:</strong> Install XDesk for Windows, macOS or Linux from Downloads. Paste the address, select Test and save, then sign in and enable Allow remote control from this account under Host settings. Grant the permissions shown for that computer.</li>
+            <li><strong>Device you control from:</strong> Open the same address in a browser or enter it in the XDesk client. Sign in with the same account, find the host in My devices and select Connect.</li>
+          </ol>
           <p>XDesk Server ships as a single Go binary bundling the Web UI, signaling hub, SQLite store, and built-in TURN/STUN relay. Launch with Docker Compose:</p>
           <div class="code-card"><div class="code-head"><span>docker-compose.yml</span><button class="code-copy">Copy</button></div><pre>${DEPLOY_SNIPPETS.compose.code}</pre></div>
           <h3>Environment Variables</h3>

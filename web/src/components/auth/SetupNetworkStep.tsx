@@ -1,10 +1,13 @@
 import { tr } from "../../i18n/index.ts";
-import React from "react";
+import React, { useState } from "react";
 import { Button, InlineFeedback, Input, Switch } from "../ui";
 import { AdminSettings } from "../../lib/api";
+import { copyText } from "../../lib/copyText";
+import { isLoopbackServerUrl, normalizeServerUrl } from "../../lib/platform";
 
 interface SetupNetworkStepProps {
   adminCfg: AdminSettings | null;
+  serverUrl: string;
   publicHost: string;
   turnPublicPort: string;
   closeRegAfterSetup: boolean;
@@ -19,6 +22,7 @@ interface SetupNetworkStepProps {
 
 export function SetupNetworkStep({
   adminCfg,
+  serverUrl,
   publicHost,
   turnPublicPort,
   closeRegAfterSetup,
@@ -30,6 +34,14 @@ export function SetupNetworkStep({
   onSkip,
   onSubmit,
 }: SetupNetworkStepProps) {
+  const [accessDraft, setAccessDraft] = useState(() => {
+    const url = normalizeServerUrl(serverUrl);
+    return url && !isLoopbackServerUrl(url) ? url : "";
+  });
+  const [copyHint, setCopyHint] = useState("");
+  const accessUrl = normalizeServerUrl(accessDraft);
+  const localAddress = accessUrl !== null && isLoopbackServerUrl(accessUrl);
+
   const isPrivateRelay = Boolean(
     adminCfg?.relay_ip &&
       /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(adminCfg.relay_ip),
@@ -37,6 +49,43 @@ export function SetupNetworkStep({
 
   return (
     <form key="step-2" className="flex flex-col gap-4 animate-page-enter" onSubmit={onSubmit}>
+      <div className="flex flex-col gap-1.5">
+        <label className="flex flex-col gap-1.5 text-[12px] font-medium text-card-foreground">
+          {tr("setupDeviceAddress")}
+          <Input
+            inputMode="url"
+            value={accessDraft}
+            onChange={event => {
+              setAccessDraft(event.target.value);
+              setCopyHint("");
+            }}
+            placeholder="https://desk.example.com"
+            className="font-mono text-[12px]"
+          />
+        </label>
+        <p className="text-[11px] text-muted-foreground">
+          {tr(!accessDraft || localAddress ? "setupDeviceAddressLocal" : "setupDeviceAddressHelp")}
+        </p>
+        <div className="flex items-center gap-2">
+          <Button
+            size="xs"
+            disabled={!accessUrl || localAddress}
+            onClick={async () => {
+              if (!accessUrl || localAddress) return;
+              try {
+                await copyText(accessUrl);
+                setCopyHint(tr("copied"));
+              } catch {
+                setCopyHint(tr("copyPermissionError"));
+              }
+            }}
+          >
+            {tr("setupCopyDeviceAddress")}
+          </Button>
+          <span role="status" className="text-[11px] text-muted-foreground">{copyHint}</span>
+        </div>
+      </div>
+
       {adminCfg && (
         <div className="rounded-lg border border-border bg-muted px-3.5 py-2.5 flex flex-col gap-1.5 text-[12px]">
           <div className="flex items-start justify-between gap-2">

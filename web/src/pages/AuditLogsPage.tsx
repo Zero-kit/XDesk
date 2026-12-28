@@ -31,16 +31,17 @@ function auditDetail(log: AuditLog) {
   if (!log.action.startsWith("port_forward.") || !log.detail) return log.detail;
   try {
     const detail = JSON.parse(log.detail) as {
-      target_host?: string; target_port?: number; resolved_ip?: string; reason?: string;
+      target_host?: string; target_port?: number; resolved_ip?: string; reason?: string; protocol?: string;
       old_target_host?: string; old_target_port?: number; existing_connections_continue?: boolean;
     };
     if (!detail.target_host || !detail.target_port) return log.detail;
     const target = forwardTarget(detail.target_host, detail.target_port);
     const parts = [
+      detail.protocol?.toUpperCase(),
       detail.old_target_host && detail.old_target_port
         ? `${forwardTarget(detail.old_target_host, detail.old_target_port)} → ${target}`
         : target,
-    ];
+    ].filter(Boolean);
     if (detail.resolved_ip) parts.push(tr("forwardResolvedIP", detail.resolved_ip));
     if (detail.existing_connections_continue) parts.push(tr("forwardEditHint"));
     if (detail.reason) {

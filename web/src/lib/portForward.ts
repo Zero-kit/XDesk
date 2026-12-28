@@ -1,8 +1,9 @@
 import { tr, type MessageKey } from "../i18n/index.ts";
 import { invokeTauriStrict } from "./platform.ts";
-import { accountSyncOwner, accountSyncRevision, forwardTemplates, subscribeAccountSync } from "./accountSync.ts";
+import { accountSyncOwner, accountSyncRevision, forwardTemplates, subscribeAccountSync, type ForwardProtocol } from "./accountSync.ts";
 
 export interface ForwardRule {
+  protocol: ForwardProtocol;
   id: string;
   device_id: string;
   name: string;

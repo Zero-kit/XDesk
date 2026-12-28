@@ -27,11 +27,11 @@ const shortcuts = [
 ] as const;
 
 const heading =
-  "flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-[3px] min-h-9 shrink-0 border-b border-border  text-[13px] font-semibold";
+  "min-w-0 flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-[3px] min-h-9 shrink-0 border-b border-border text-[13px] font-semibold";
 const muted = "text-muted-foreground ";
 // Side-by-side panes share the taller heading when the local actions wrap.
 const pane =
-  "relative min-w-0 min-h-0 flex flex-col sm:row-span-2 sm:supports-[grid-template-rows:subgrid]:grid sm:grid-rows-subgrid bg-card ";
+  "relative min-w-0 min-h-0 overflow-hidden flex flex-col sm:row-span-2 sm:supports-[grid-template-rows:subgrid]:grid sm:grid-cols-1 sm:grid-rows-subgrid bg-card ";
 
 export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerProps) {
   const [folders, setFolders] = useState<LocalFolder[]>([]);
@@ -229,7 +229,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
   const path = local?.path || tr("browserDownloads");
   return (
     <div
-      className="grid min-h-0 overflow-auto flex-1 grid-cols-1 grid-rows-2 sm:grid-rows-[auto_minmax(0,1fr)] sm:grid-cols-2 gap-px sm:gap-y-0 bg-border"
+      className="grid min-w-0 min-h-0 overflow-x-hidden overflow-y-auto flex-1 grid-cols-1 grid-rows-2 sm:grid-rows-[auto_minmax(0,1fr)] sm:grid-cols-2 gap-px sm:gap-y-0 bg-border"
       onDragEnd={() => {
         drag.current = null;
         setHighlight(undefined);

@@ -231,7 +231,7 @@ type forwardEvent struct {
 }
 
 func validAuditRule(rule portforward.Rule, device string) bool {
-	return rule.ID != "" && len(rule.ID) <= 128 && rule.Device == device &&
+	return portforward.ValidProtocol(rule.Protocol) && rule.ID != "" && len(rule.ID) <= 128 && rule.Device == device &&
 		rule.TargetHost != "" && len(rule.TargetHost) <= 254 && rule.TargetPort != 0
 }
 
@@ -297,7 +297,7 @@ func (h *Hub) auditForward(key forwardKey, route *forwardRoute, sender *peer, pa
 }
 
 func (h *Hub) writeForwardAudit(route *forwardRoute, action string, rule portforward.Rule, reason, ip string, old *portforward.Rule) error {
-	detail := map[string]any{"rule_id": rule.ID, "target_host": rule.TargetHost, "target_port": rule.TargetPort}
+	detail := map[string]any{"rule_id": rule.ID, "target_host": rule.TargetHost, "target_port": rule.TargetPort, "protocol": rule.Protocol}
 	if reason != "" {
 		detail["reason"] = reason
 	}

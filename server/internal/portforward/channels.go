@@ -97,6 +97,9 @@ func attachRTC(pc *webrtc.PeerConnection, dc *webrtc.DataChannel) (*rtcChannel, 
 			_ = channel.Close()
 			return
 		}
+		if len(msg.Data) >= 5 && msg.Data[0] == muxDatagram && len(channel.incoming) >= cap(channel.incoming)/2 {
+			return
+		}
 		select {
 		case channel.incoming <- msg.Data:
 		default:
@@ -126,14 +129,22 @@ func (r *rtcChannel) Close() error {
 	return nil
 }
 
+const rtcHighWater = 256 << 10
+
+func (r *rtcChannel) sendDatagram(data []byte) error {
+	if r.dc.BufferedAmount() >= rtcHighWater {
+		return nil
+	}
+	return r.dc.Send(data)
+}
+
 func (r *rtcChannel) Send(data []byte) error {
-	const highWater = 256 << 10
-	if r.dc.BufferedAmount() < highWater {
+	if r.dc.BufferedAmount() < rtcHighWater {
 		return r.dc.Send(data)
 	}
 	timeout := time.NewTimer(5 * time.Second)
 	defer timeout.Stop()
-	for r.dc.BufferedAmount() >= highWater {
+	for r.dc.BufferedAmount() >= rtcHighWater {
 		select {
 		case <-r.writable:
 		case <-timeout.C:

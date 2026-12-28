@@ -1,7 +1,10 @@
 export const accountSyncEvent = "xdesk:account-sync";
 type Value = string | boolean | number | null;
 export type PreferenceFields = Record<string, Value>;
+export type ForwardProtocol = "tcp" | "udp";
+
 export interface ForwardTemplate {
+  protocol: ForwardProtocol;
   id: string;
   device_id: string;
   name: string;
@@ -48,7 +51,9 @@ function readCache(key: string): AccountSnapshot | undefined {
   try {
     const cached = JSON.parse(localStorage.getItem(key) ?? "null") as AccountSnapshot | null;
     if (cached && Number.isSafeInteger(cached.sync_rev) && cached.sync_rev >= 0 &&
-      cached.preferences && Array.isArray(cached.device_preferences)) return cached;
+      cached.preferences && Array.isArray(cached.device_preferences) &&
+      (cached.port_forward_rules === undefined || (Array.isArray(cached.port_forward_rules) &&
+        cached.port_forward_rules.every(rule => rule?.protocol === "tcp" || rule?.protocol === "udp")))) return cached;
   } catch { /* A blocked store still supports live synchronization. */ }
 }
 

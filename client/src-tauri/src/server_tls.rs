@@ -2,6 +2,7 @@ use crate::config::{effective_insecure_tls, effective_server_url, HostConfig};
 use native_tls::{TlsConnector, TlsStream};
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex, RwLock};
@@ -81,7 +82,7 @@ pub fn parse_https_origin(server_url: &str) -> Result<HttpsOrigin, String> {
     })
 }
 
-fn connect_insecure_tls(origin: &HttpsOrigin) -> Result<TlsStream<TcpStream>, String> {
+fn connect_tls_socket(origin: &HttpsOrigin) -> Result<TcpStream, String> {
     let addrs: Vec<_> = (origin.host.as_str(), origin.port)
         .to_socket_addrs()
         .map_err(|e| e.to_string())?
@@ -101,7 +102,11 @@ fn connect_insecure_tls(origin: &HttpsOrigin) -> Result<TlsStream<TcpStream>, St
     let _ = sock.set_nodelay(true);
     let _ = sock.set_read_timeout(Some(IO_TIMEOUT));
     let _ = sock.set_write_timeout(Some(IO_TIMEOUT));
-    // Explicitly opted in by the user for this single server origin only.
+    Ok(sock)
+}
+
+fn connect_insecure_tls(origin: &HttpsOrigin) -> Result<TlsStream<TcpStream>, String> {
+    let sock = connect_tls_socket(origin)?;
     let connector = TlsConnector::builder()
         .danger_accept_invalid_certs(true)
         .danger_accept_invalid_hostnames(true)
@@ -110,6 +115,27 @@ fn connect_insecure_tls(origin: &HttpsOrigin) -> Result<TlsStream<TcpStream>, St
     connector
         .connect(&origin.host, sock)
         .map_err(|e| e.to_string())
+}
+
+pub fn diagnose_https_certificate(server_url: &str) -> Result<Option<String>, String> {
+    let origin = parse_https_origin(server_url)?;
+    let connector = TlsConnector::new().map_err(|e| e.to_string())?;
+    let socket = connect_tls_socket(&origin)?;
+    if connector.connect(&origin.host, socket).is_ok() {
+        return Ok(None);
+    }
+
+    // Read the presented certificate only. This connection sends no HTTP request
+    // or credentials and does not change which certificates the client trusts.
+    let stream = connect_insecure_tls(&origin)?;
+    let certificate = stream.peer_certificate().map_err(|e| e.to_string())?;
+    certificate
+        .map(|cert| {
+            cert.to_der()
+                .map(|der| format!("{:X}", Sha256::digest(der)))
+                .map_err(|e| e.to_string())
+        })
+        .transpose()
 }
 
 pub fn check_insecure_server_health(server_url: &str) -> Result<Value, String> {

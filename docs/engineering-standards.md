@@ -64,7 +64,7 @@
   - SemVer 版本比较必须正确处理预发布后缀（如 `1.2.3-rc.1 < 1.2.3-rc.2 < 1.2.3`）。
   - Android 更新器必须流式校验 APK SHA-256、检查 `canRequestPackageInstalls()` 未知来源权限，并在构建中（`isBuilding`）给出准确提示而非误报「已是最新」。
   - Windows 静默升级与 NSIS 钩子必须按安装目录路径精准结束自身 `ffmpeg.exe`，**严禁**全局 `taskkill /F /IM ffmpeg.exe` 误杀用户其他进程。
-  - SQLite 表结构变更必须使用事务包裹并维护 `PRAGMA user_version`。
+  - SQLite 建库、版本迁移和结构校验统一由服务端启动入口执行。新增结构写入 `server/internal/store/schema.sql`，并为仍支持升级的旧版本提供迁移。结构校验通过后，在同一事务中更新 `PRAGMA user_version`。缺失必需结构时列出名称并回滚，业务请求直接使用当前结构。
   - 部署与 Release Notes 文档必须包含完整端口（含 TURN UDP 端口段 `49152-49252`）及 SQLite WAL 安全备份命令。
 - **发布流水线契约（与更新器强耦合，改动前必须核对）**：
   - **双分支流转**：仓库仅保留 `dev` 和 `main` 两条常驻分支。日常改动进 `dev`，按主题拆分提交，由 GitHub CI 验证。`main` 每个正式版本只保留一笔以当前 `main` 为基线的压缩发布提交（如 `发布 v0.6.2`）。推进 `main` 后，正常将 `main` 合并回 `dev` 并显式处理版本配置冲突。正式发布后保留原标签和附件，修复发新版本。

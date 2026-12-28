@@ -225,6 +225,18 @@ try {
   assert.deepEqual(await page.evaluate(() => writes), [{ id: 8, parts: [], name: "remote.txt" }, "remote", true]);
   await remote.getByText("ZIP").click();
   assert.equal(await page.evaluate(() => fs.queue.tasks.at(-1).name), "Archive.zip");
+  await page.evaluate(() => {
+    window.__prevEntries = fs.fsEntries;
+    const longName = "NTUSER.DAT{ace191ac-3fb4-11f0-ad5f-f0d41537cbe3}.TMContainer00000000000000000001.regtrans-ms";
+    fs.receive({
+      type: "fs.list.res",
+      path: fs.fsPath,
+      entries: [
+        ...fs.fsEntries,
+        { name: longName, path: "D:/work/" + longName, size: 524288, is_dir: false },
+      ],
+    });
+  });
   for (const width of [960, 640, 360]) {
     await page.setViewportSize({ width, height: 600 });
     for (const pane of [local, remote]) {
@@ -233,7 +245,23 @@ try {
         String(width),
       );
     }
+    const gridOverflow = await local.evaluate((el) => {
+      const grid = el.parentElement;
+      return grid.scrollWidth > grid.clientWidth;
+    });
+    assert.ok(!gridOverflow, `Dual-pane grid must not overflow horizontally at ${width}px`);
+    if (width >= 640) {
+      const { headingGap, widthDiff } = await page.getByRole("region").evaluateAll(([l, r]) => ({
+        headingGap: Math.abs(r.firstElementChild.getBoundingClientRect().right - r.getBoundingClientRect().right),
+        widthDiff: Math.abs(l.getBoundingClientRect().width - r.getBoundingClientRect().width),
+      }));
+      assert.ok(headingGap <= 1, `Remote heading gap ${headingGap}px at ${width}px`);
+      assert.ok(widthDiff <= 2, `Pane width diff ${widthDiff}px at ${width}px`);
+    }
   }
+  await page.evaluate(() => {
+    fs.receive({ type: "fs.list.res", path: fs.fsPath, entries: window.__prevEntries });
+  });
   await page.evaluate(() => {
     fs.queue.reset();
     fs.receive({ type: "fs.list.res", path: "/", entries: [] });

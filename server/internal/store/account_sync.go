@@ -26,7 +26,7 @@ var devicePreferenceFields = []preferenceField{
 }
 
 var portForwardFields = []preferenceField{
-	{name: "id"}, {name: "name"}, {name: "local_port"}, {name: "target_host"}, {name: "target_port"}, {name: "created_at"},
+	{name: "id"}, {name: "name"}, {name: "local_port"}, {name: "target_host"}, {name: "target_port"}, {name: "protocol"}, {name: "created_at"},
 }
 var touchLayoutFields = []preferenceField{
 	{name: "id"}, {name: "profile"}, {name: "name"}, {name: "enabled", kind: "bool"},

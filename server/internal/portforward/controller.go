@@ -7,9 +7,11 @@ import (
 	"strconv"
 	"sync"
 	"syscall"
+	"time"
 )
 
 type Rule struct {
+	Protocol      string `json:"protocol"`
 	ID            string `json:"id"`
 	Device        string `json:"device_id"`
 	Name          string `json:"name"`
@@ -57,7 +59,7 @@ type enableAttempt struct {
 
 type runningRule struct {
 	transport Transport
-	listener  *net.TCPListener
+	listener  boundListener
 	cancel    context.CancelFunc
 	ctx       context.Context
 	pending   int
@@ -92,7 +94,7 @@ func NewController(rules []Rule, dial DialTransport, persist func([]Rule) error)
 }
 
 func (r Rule) valid() bool {
-	return r.Device != "" && len(r.Device) <= 256 && len(r.Name) <= 256 && r.LocalPort > 0 &&
+	return ValidProtocol(r.Protocol) && r.Device != "" && len(r.Device) <= 256 && len(r.Name) <= 256 && r.LocalPort > 0 &&
 		(openRequest{Rule: r.ID, Host: r.TargetHost, Port: r.TargetPort}).valid()
 }
 
@@ -119,9 +121,31 @@ func (r Rule) bindIP() net.IP {
 	return net.IPv4(127, 0, 0, 1)
 }
 
-func (r Rule) bind() (*net.TCPListener, error) {
-	addr := net.TCPAddr{IP: r.bindIP(), Port: int(r.LocalPort)}
-	listener, err := net.ListenTCP("tcp4", &addr)
+type boundListener interface {
+	Addr() net.Addr
+	Close() error
+}
+
+type udpListener struct{ *net.UDPConn }
+
+func (l udpListener) Addr() net.Addr { return l.LocalAddr() }
+
+func (r Rule) bind() (boundListener, error) {
+	var listener boundListener
+	var err error
+	switch r.Protocol {
+	case ProtocolUDP:
+		var socket *net.UDPConn
+		socket, err = net.ListenUDP("udp4", &net.UDPAddr{IP: r.bindIP(), Port: int(r.LocalPort)})
+		if err == nil {
+			err = configureUDP(socket)
+		}
+		listener = udpListener{socket}
+	case ProtocolTCP:
+		listener, err = net.ListenTCP("tcp4", &net.TCPAddr{IP: r.bindIP(), Port: int(r.LocalPort)})
+	default:
+		return nil, ErrInvalidRule
+	}
 	if errors.Is(err, syscall.EADDRINUSE) {
 		return nil, ErrPortOccupied
 	}
@@ -132,7 +156,7 @@ func (r Rule) bind() (*net.TCPListener, error) {
 }
 
 func RandomPort() (uint16, error) {
-	return (Rule{}).randomPort()
+	return (Rule{Protocol: ProtocolTCP}).randomPort()
 }
 
 func (r Rule) randomPort() (uint16, error) {
@@ -142,12 +166,19 @@ func (r Rule) randomPort() (uint16, error) {
 		return 0, err
 	}
 	defer listener.Close()
-	return uint16(listener.Addr().(*net.TCPAddr).Port), nil
+	switch addr := listener.Addr().(type) {
+	case *net.TCPAddr:
+		return uint16(addr.Port), nil
+	case *net.UDPAddr:
+		return uint16(addr.Port), nil
+	default:
+		return 0, ErrBind
+	}
 }
 
-func (c *Controller) bindRule(rule Rule) (*net.TCPListener, error) {
+func (c *Controller) bindRule(rule Rule) (boundListener, error) {
 	for id, state := range c.rules {
-		if id != rule.ID && state.run != nil && state.rule.LocalPort == rule.LocalPort {
+		if id != rule.ID && state.run != nil && state.rule.LocalPort == rule.LocalPort && state.rule.Protocol == rule.Protocol {
 			return nil, ErrPortInUse
 		}
 	}
@@ -193,8 +224,9 @@ func (c *Controller) Save(rule Rule) error {
 	if state != nil && (state.run != nil || state.enabling != nil) && state.rule.ListenAllIPv4 != rule.ListenAllIPv4 {
 		return ErrStopBeforeChangingScope
 	}
-	var replace *net.TCPListener
-	if state != nil && state.run != nil && state.rule.LocalPort != rule.LocalPort {
+	var replace boundListener
+	protocolChanged := state != nil && state.rule.Protocol != rule.Protocol
+	if state != nil && state.run != nil && state.rule.LocalPort != rule.LocalPort && !protocolChanged {
 		var err error
 		replace, err = c.bindRule(rule)
 		if err != nil {
@@ -210,6 +242,16 @@ func (c *Controller) Save(rule Rule) error {
 	if state == nil {
 		c.order = append(c.order, rule.ID)
 		c.rules[rule.ID] = &ruleState{rule: rule}
+		return nil
+	}
+	if state.run != nil && protocolChanged {
+		finish := c.detachLocked(state, ErrTemplateChanged.Error())
+		state.rule = rule
+		restart := c.prepareRestartLocked(rule.ID)
+		audit = func() {
+			finish()
+			go restart()
+		}
 		return nil
 	}
 	if state.rule.TargetHost != rule.TargetHost || state.rule.TargetPort != rule.TargetPort {
@@ -231,7 +273,10 @@ func (c *Controller) Save(rule Rule) error {
 		run := state.run
 		_ = run.listener.Close()
 		run.listener = replace
-		go c.accept(state, run, replace)
+		if _, udp := replace.(udpListener); udp {
+			run.active = 0
+		}
+		go c.serveListener(state, run, replace)
 	}
 	return nil
 }
@@ -257,7 +302,7 @@ func (c *Controller) ReconcileTemplates(revision int64, rules []Rule) error {
 	}
 	previousRevision := c.templateRev
 	c.templateRev = revision
-	var finishes []func()
+	var finishes, restarts []func()
 	for id, state := range c.rules {
 		if _, exists := next[id]; !exists {
 			finishes = append(finishes, c.detachLocked(state, "deleted"))
@@ -273,6 +318,9 @@ func (c *Controller) ReconcileTemplates(revision int64, rules []Rule) error {
 			continue
 		}
 		old := state.rule
+		restart := state.run != nil && old.Protocol != rule.Protocol &&
+			old.Device == rule.Device && old.ListenAllIPv4 == rule.ListenAllIPv4 &&
+			old.LocalPort == rule.LocalPort && old.TargetHost == rule.TargetHost && old.TargetPort == rule.TargetPort
 		old.Name = rule.Name
 		if old != rule && (state.run != nil || state.enabling != nil) {
 			reason := ErrTemplateChanged
@@ -282,6 +330,9 @@ func (c *Controller) ReconcileTemplates(revision int64, rules []Rule) error {
 			finishes = append(finishes, c.detachLocked(state, reason.Error()))
 		}
 		state.rule = rule
+		if restart {
+			restarts = append(restarts, c.prepareRestartLocked(rule.ID))
+		}
 	}
 	c.mu.Unlock()
 	var pending sync.WaitGroup
@@ -293,7 +344,19 @@ func (c *Controller) ReconcileTemplates(revision int64, rules []Rule) error {
 		}()
 	}
 	pending.Wait()
+	for _, restart := range restarts {
+		go restart()
+	}
 	return nil
+}
+
+func (c *Controller) prepareRestartLocked(id string) func() {
+	ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
+	finish, _ := c.prepareEnableLocked(ctx, id)
+	return func() {
+		defer cancel()
+		_ = finish()
+	}
 }
 
 func (c *Controller) Enable(ctx context.Context, id string) error {
@@ -309,6 +372,10 @@ func (c *Controller) Enable(ctx context.Context, id string) error {
 func (c *Controller) prepareEnable(ctx context.Context, id string) (func() error, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.prepareEnableLocked(ctx, id)
+}
+
+func (c *Controller) prepareEnableLocked(ctx context.Context, id string) (func() error, error) {
 	state := c.rules[id]
 	if state == nil {
 		return nil, ErrInvalidRule
@@ -354,7 +421,7 @@ func (c *Controller) prepareEnable(ctx context.Context, id string) (func() error
 			}
 		}
 		if err == nil {
-			var listener *net.TCPListener
+			var listener boundListener
 			listener, err = c.bindRule(rule)
 			if err == nil {
 				runCtx, cancelRun := context.WithCancel(context.Background())
@@ -363,7 +430,7 @@ func (c *Controller) prepareEnable(ctx context.Context, id string) (func() error
 				state.lastError = ""
 				audit = run.afterAudit(func() { auditTransport(transport, "port_forward.enable", rule, "") })
 				go c.watch(runCtx, state, run)
-				go c.accept(state, run, listener)
+				go c.serveListener(state, run, listener)
 				return nil
 			}
 		}
@@ -380,7 +447,7 @@ func cancelEnable(state *ruleState) {
 }
 
 func statusError(err error) string {
-	for _, known := range []error{ErrOffline, ErrSessionExpired, ErrRevoked, ErrDisabled, ErrDenied, ErrResolve, ErrRefused, ErrTimeout, ErrLimit, ErrPortOccupied, ErrPortInUse, ErrBind, ErrProtocol} {
+	for _, known := range []error{ErrOffline, ErrSessionExpired, ErrRevoked, ErrDisabled, ErrDenied, ErrResolve, ErrRefused, ErrTimeout, ErrLimit, ErrPortOccupied, ErrPortInUse, ErrBind, ErrProtocol, ErrInvalidRule} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -406,6 +473,15 @@ func (c *Controller) watch(ctx context.Context, state *ruleState, run *runningRu
 		}
 		finish := c.detachLocked(state, failure.Error())
 		go finish()
+	}
+}
+
+func (c *Controller) serveListener(state *ruleState, run *runningRule, listener boundListener) {
+	switch socket := listener.(type) {
+	case *net.TCPListener:
+		c.accept(state, run, socket)
+	case udpListener:
+		c.serveUDP(state, run, socket)
 	}
 }
 

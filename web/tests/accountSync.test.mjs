@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import {
-  accountPreferenceFields, accountSyncError, accountSyncRevision, openAccountSync,
+  accountPreferenceFields, accountScope, accountSyncError, accountSyncRevision, forwardTemplates, openAccountSync,
   refreshAccountSync, updateAccountSync,
 } from "../src/lib/accountSync.ts";
 import { loadControllerPrefs, saveControllerPrefs } from "../src/lib/prefs.ts";
@@ -22,6 +22,25 @@ async function until(predicate) {
     await wait(10);
   }
 }
+
+test("forward rules cached before the protocol migration are fetched before use", async () => {
+  const server = "https://desk.example";
+  const user = "migrated";
+  const key = "xdesk.account-sync." + accountScope(server, user);
+  values.set(key, JSON.stringify({ ...snapshot(7), port_forward_rules: [{ id: "existing" }] }));
+  const close = openAccountSync(server, user, {
+    fetch: async () => ({ ...snapshot(8), port_forward_rules: [{ id: "existing", protocol: "tcp" }] }),
+    patch: async () => ({ sync_rev: 9 }),
+  });
+  try {
+    assert.equal(forwardTemplates(), undefined);
+    await until(() => accountSyncRevision() === 8);
+    assert.deepEqual(forwardTemplates(), [{ id: "existing", protocol: "tcp" }]);
+  } finally {
+    close();
+    values.delete(key);
+  }
+});
 
 test("a PATCH receipt does not skip a newer account snapshot", async () => {
   let data = snapshot(10, { theme: "dark", quality: "balanced" });

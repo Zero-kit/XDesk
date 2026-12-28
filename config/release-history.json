@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.6.4-dev.1",
+    "changes": [
+      "桌面端新增 UDP 端口转发，支持 QUIC、WebRTC 和 WebSocket 中继。在运行中同时修改协议和本机端口覆盖时，保存两项改动后重新启用监听。",
+      "桌面端首启连不上默认服务时直接展开地址栏，连接检测区分超时、非 XDesk 响应和证书校验失败。管理员可在初始化向导中复制其他设备的接入地址。",
+      "服务端在启动事务中统一建库、迁移和校验 SQLite。v0.6.3 的数据库自动升级到版本 6，已有规则保留为 TCP。缺少必需结构时列出名称并停止启动。",
+      "改善双栏文件管理器在窄窗口和长文件名下的布局，更新中英文 README、部署指南和两机连接步骤。Android 构建号为 46。"
+    ],
+    "summaryEn": "Added desktop UDP port forwarding across QUIC, WebRTC, and WebSocket relay. Improved first-time server setup, connection diagnostics, and address sharing. Centralized transactional SQLite initialization, migration, and validation at startup. Improved narrow file manager layouts and updated the onboarding and deployment guides."
+  },
+  {
     "version": "0.6.3",
     "changes": [
       "服务端默认离线生成自签名证书并单端口复用 HTTP/HTTPS/WS/WSS；桌面和 Android 登录页支持测试后保存地址、显式 HTTP 与单源「忽略 HTTPS 证书校验」开关（覆盖代理隧道与远程更新回执）。",

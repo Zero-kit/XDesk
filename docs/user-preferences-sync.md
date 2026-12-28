@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | **账号级标量偏好** | 串流核心习惯（`quality`、`abr_enabled`、`fps_cap`、`chroma`、`default_audio_on`、`desktop_clipboard_mode`、`smart_mouse_mode`、`touch_mode`、`cmd_ctrl_swap`）、界面外观与引导（`theme`、`language`、`onboarding_completed`、`stream_hint_seen`）；可选账号默认策略（`default_show_host_sessions`、`default_lock_on_disconnect`） | 按字段增量 `PATCH`（未显式设置保持 `NULL`，沿用各端默认值） |
 | **用户 × 设备偏好** | 设备星标 `favorite`、最近连接时间 `last_connected_at`、单设备串流覆盖（`stream_quality`、`stream_fps_cap`、`stream_chroma`、`stream_smart_mouse`、`stream_touch_mode`） | 按 `(user_id, device_id)` 独立行 |
-| **控制端端口转发规则模板** | 规则名称、目标 `device_id`、`local_port`、`target_host`、`target_port` | 按规则 `id` 独立增删改 |
+| **控制端端口转发规则模板** | 规则名称、目标 `device_id`、`local_port`、`target_host`、`target_port`、`protocol` | 按规则 `id` 独立增删改 |
 | **Android 虚拟游戏按键方案** | 按设备/通用方案保存的 `profile`、显示开关、横竖屏（`wide` / `tall`）按键数组（含 `WASD` 组合控件）与透明度 `opacity` | 按方案 `id` 独立增删改 |
 
 > 设备分组（`group_name`）与备注（`notes`）已在 `devices` 表同步，更新渠道已在 [设备更新管理](update-channel-policy.md) 同步，本文档不重复定义。
@@ -121,6 +121,7 @@ Android 优先使用单设备帧率 `stream_fps_cap`，没有覆盖时读取账�
 | `device_id` | `TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE` | 目标被控设备（删设备自动级联清理） |
 | `name` | `TEXT NOT NULL DEFAULT ''` | 规则名称（≤ 64 字符） |
 | `local_port` | `INTEGER NOT NULL` | 建议本地监听端口（`1–65535`） |
+| `protocol` | `TEXT NOT NULL DEFAULT 'tcp'` | 转发协议，`tcp` 或 `udp` |
 | `target_host` | `TEXT NOT NULL DEFAULT ''` | 远端目标主机（空串表示远端回环 `127.0.0.1`） |
 | `target_port` | `INTEGER NOT NULL` | 远端目标端口（`1–65535`） |
 | `rev` | `INTEGER NOT NULL DEFAULT 1` | 规则修订号 |
@@ -191,6 +192,7 @@ Android 优先使用单设备帧率 `stream_fps_cap`，没有覆盖时读取账�
    - 现有控制器 `Controller.Save` 在保存时会直接更新运行中目标或换绑监听端口，**云端同步落地不得直接复用这条静默热改路径**；
    - **仅修改 `name`**：直接更新本地模板展示，不中断运行中的转发；
    - **修改 `target_host`、`target_port`，或修改未被本机 `local_port_override` 覆盖的 `local_port`**：如果该规则在本机正处于运行中，控制端必须**立即停止旧监听并关闭已建立的转发连接及启动中的连接、将本机 `enabled` 置为 `false`，并在界面提示「规则已在其他设备更新，请确认目标后重新启用」**，绝不静默把流量导向新目标或换绑端口。
+   - **仅修改 `protocol`**：运行中的规则释放旧监听和会话，使用新协议重新启用。
 3. **端口冲突本机覆盖**：若 B 电脑本地 `local_port` 已被占用，允许仅在本机设置 `local_port_override`，不污染云端模板。
 4. **删除与级联清理**：规则在云端被删除（或关联设备被删除）后，控制端收到同步时自动停止本地监听并删除对应 `local_forward_runtime` 条目。
 5. **不绕过被控端防火墙**：云端规则只是发起端书签，发起转发时仍须通过被控端本机的端口转发开关、CIDR 白名单与端口范围校验（见 [本地端口转发](port-forward.md)）。

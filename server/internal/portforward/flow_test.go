@@ -17,7 +17,7 @@ func TestSmallCreditReturnsAndPartialReads(t *testing.T) {
 	wire := &testMuxWire{}
 	m := newMux(wire, nil)
 	defer m.Close()
-	s := m.add(1)
+	s := m.add(1, false)
 	var b [1]byte
 	const batch = creditBatch / minimumCredit
 	for i := 0; i < batch; i++ {
@@ -44,7 +44,7 @@ func TestSmallCreditReturnsAndPartialReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.remove()
-	fresh := m.add(2)
+	fresh := m.add(2, false)
 	if fresh.pendingCredit != 0 || fresh.sentCredit != creditWindow || fresh.recvCredit != creditWindow {
 		t.Fatal("fresh stream inherited a partial window")
 	}
@@ -72,8 +72,8 @@ func TestConcurrentCreditWindowsMakeProgressBothWays(t *testing.T) {
 	defer a.Close()
 	defer b.Close()
 	for _, m := range []*Mux{a, b} {
-		m.add(1)
-		m.add(2)
+		m.add(1, false)
+		m.add(2, false)
 	}
 	done := make(chan error, 8)
 	for _, m := range []*Mux{a, b} {

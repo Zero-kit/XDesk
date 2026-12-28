@@ -155,6 +155,73 @@ try {
   assert.equal(await page.evaluate(() => window.calls.filter(c => c === "set_custom_server_url").length), 1);
   assert.deepEqual(probes, ["proxy", "redirect", "unreachable", "slow", "second"].map(name => ["https://" + name + ".test", undefined, undefined]));
 
+  const firstRun = await browser.newPage({ locale: "en-US" });
+  const fingerprint = "A1".repeat(32);
+  await firstRun.addInitScript(({ defaults, fingerprint }) => {
+    window.__TAURI_INTERNALS__ = {
+      async invoke(command, args) {
+        if (command === "get_host_config") return defaults;
+        if (command === "diagnose_https_certificate" && args.url === "https://self-signed.test") return fingerprint;
+        return null;
+      },
+    };
+  }, { defaults: DEFAULT_HOST_CONFIG, fingerprint });
+  await firstRun.route("**/*", route => {
+    const { origin, pathname } = new URL(route.request().url());
+    if (pathname === "/api/health" && origin === "https://ready.test") {
+      return route.fulfill({ json: api[pathname] });
+    }
+    if (pathname.startsWith("/api/") || origin !== "http://localhost") return route.abort();
+    return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
+  });
+  await firstRun.goto("http://localhost/");
+  const firstAddress = firstRun.locator('input[type="url"]');
+  await firstAddress.waitFor();
+  await firstAddress.fill("self-signed.test");
+  await firstAddress.press("Enter");
+  await firstRun.getByRole("alert").filter({ hasText: fingerprint }).waitFor();
+  assert.equal(await firstRun.evaluate(() => localStorage.getItem("xdesk_custom_server_url")), null);
+  await firstAddress.fill("ready.test");
+  await firstAddress.press("Enter");
+  await firstAddress.waitFor({ state: "detached" });
+  assert.equal(await firstRun.evaluate(() => localStorage.getItem("xdesk_custom_server_url")), "https://ready.test");
+  await firstRun.close();
+
+  for (const origin of ["http://localhost", "https://desk.test:8443"]) {
+    const setup = await browser.newPage({ locale: "en-US" });
+    await setup.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { value: {
+        writeText: async value => { window.copiedAddress = value; },
+      } });
+    });
+    await setup.route("**/*", route => {
+      const { pathname } = new URL(route.request().url());
+      if (pathname === "/api/health") return route.fulfill({ json: { ...api[pathname], initialized: false } });
+      if (pathname === "/api/auth/register") return route.fulfill({ json: {
+        user: { id: "1", username: "demo", is_admin: true }, token: "fixture", session_id: "setup",
+      } });
+      if (pathname.startsWith("/api/")) return route.fulfill({ json: {} });
+      return route.fulfill({ path: join("../server/internal/webui/dist", pathname === "/" ? "index.html" : pathname) });
+    });
+    await setup.goto(origin);
+    await setup.locator('input[autocomplete="username"]').fill("demo");
+    await setup.locator('input[type="password"]').fill("test-only-password");
+    await setup.getByRole("button", { name: "Create admin and continue" }).click();
+    const address = setup.getByRole("textbox", { name: "Server address for other devices" });
+    const copy = setup.getByRole("button", { name: "Copy server address" });
+    await address.waitFor();
+    const local = origin === "http://localhost";
+    assert.equal(await address.inputValue(), local ? "" : origin);
+    if (local) {
+      await address.fill("https://127.0.0.1:8080");
+      assert.ok(await copy.isDisabled());
+      await address.fill("https://192.168.1.10:8080");
+    }
+    await copy.click();
+    assert.equal(await setup.evaluate(() => window.copiedAddress), local ? "https://192.168.1.10:8080" : origin);
+    await setup.close();
+  }
+
   // A Windows service can be running while its worker is offline. Exercise both
   // session restoration and interactive login through the real desktop shell.
   for (const scenario of ["restore", "online", "login", "recover"]) {
@@ -366,7 +433,7 @@ try {
   await strict.getByRole("button", { name: "Test and save" }).click();
   await strict.waitForFunction(() => typeof window.resolveNativeProbe === "function");
   await strict.clock.fastForward(5100);
-  await strict.getByRole("alert").filter({ hasText: /Could not reach XDesk/ }).waitFor();
+  await strict.getByRole("alert").filter({ hasText: /Connection timed out/ }).waitFor();
   const serverInput = strict.locator('input[type="url"]');
   assert.ok(await serverInput.isEditable());
   await serverInput.fill("next.test");
@@ -380,7 +447,7 @@ try {
   assert.equal(await strict.evaluate(() => window.serverWrites), 0);
   await strict.close();
 
-  console.log("Startup, Windows host reconciliation and repair, host rollback, lazy navigation and server change passed.");
+  console.log("First connection, setup address sharing, certificate diagnostics, Windows host startup and server changes passed.");
 } finally {
   await browser.close();
 }

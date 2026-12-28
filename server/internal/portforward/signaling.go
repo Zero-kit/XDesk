@@ -97,7 +97,7 @@ func (s *HostSignaling) Handle(ctx context.Context, msg Signal) {
 				s.reply(msg, "port_forward.revoked", nil, nil)
 				return
 			}
-			rule := Rule{ID: event.rule, Device: msg.To, TargetHost: event.host, TargetPort: event.port}
+			rule := Rule{ID: event.rule, Device: msg.To, TargetHost: event.host, TargetPort: event.port, Protocol: event.protocol}
 			payload := map[string]any{"action": "port_forward.denied", "rule": rule, "reason": event.reason}
 			if event.ip.IsValid() {
 				payload["resolved_ip"] = event.ip.String()
@@ -121,9 +121,6 @@ func (s *HostSignaling) reply(msg Signal, kind string, payload any, err error) {
 	}
 	if err != nil {
 		out.Error = errorCode(err)
-		if errors.Is(err, ErrProtocol) {
-			out.Error = ErrProtocol.Error()
-		}
 	}
 	s.send(out)
 }
@@ -144,10 +141,10 @@ func (s *HostSignaling) serve(ctx context.Context, msg Signal) (err error) {
 	handshake, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	var req offer
-	if err := json.Unmarshal(msg.Payload, &req); err != nil || req.Rule == nil || req.Rule.ID == "" {
+	if err := json.Unmarshal(msg.Payload, &req); err != nil || req.Rule == nil || req.Rule.ID == "" || !ValidProtocol(req.Rule.Protocol) {
 		return ErrProtocol
 	}
-	ctx = context.WithValue(ctx, sessionRuleKey{}, req.Rule.ID)
+	ctx = context.WithValue(ctx, sessionRuleKey{}, sessionRule{id: req.Rule.ID, protocol: req.Rule.Protocol})
 	switch msg.Type {
 	case "quic.offer":
 		if len(req.Token) != 64 {
@@ -323,9 +320,6 @@ func (s *controllerSignal) next(ctx context.Context, kind string) (Signal, error
 						return msg, known
 					}
 				}
-				if msg.Error == ErrProtocol.Error() {
-					return msg, ErrProtocol
-				}
 				if msg.Error == "host_remote_control_disabled" {
 					return msg, ErrDisabled
 				}
@@ -349,7 +343,7 @@ func NewDialer(server, token string) DialTransport {
 				return transport, nil
 			}
 			lastErr = errors.Join(lastErr, fmt.Errorf("%s: %w", kind, err))
-			if errors.Is(err, stream.ErrProtocolMismatch) || errors.Is(err, ErrDisabled) || errors.Is(err, ErrLimit) || errors.Is(err, ErrSessionExpired) || errors.Is(err, ErrOffline) {
+			if errors.Is(err, stream.ErrProtocolMismatch) || errors.Is(err, ErrProtocol) || errors.Is(err, ErrDisabled) || errors.Is(err, ErrLimit) || errors.Is(err, ErrSessionExpired) || errors.Is(err, ErrOffline) {
 				break
 			}
 		}
@@ -498,6 +492,14 @@ type signaledTransport struct {
 	signal *controllerSignal
 	done   chan struct{}
 	once   sync.Once
+}
+
+func (t *signaledTransport) openUDP(ctx context.Context, req openRequest) (datagramFlow, error) {
+	transport, ok := t.Transport.(udpTransport)
+	if !ok {
+		return nil, ErrProtocol
+	}
+	return transport.openUDP(ctx, req)
 }
 
 func (t *signaledTransport) Done() <-chan struct{} { return t.done }

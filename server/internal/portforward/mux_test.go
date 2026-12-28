@@ -40,7 +40,7 @@ func TestMuxAtCapacityKeepsExistingStreams(t *testing.T) {
 	}}
 	mux := newMux(wire, &Session{})
 	for id := uint32(1); id < excess; id++ {
-		mux.add(id)
+		mux.add(id, false)
 	}
 	mux.next = excess - 1
 	if err := mux.read(); !errors.Is(err, io.EOF) {

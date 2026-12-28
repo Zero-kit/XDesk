@@ -28,6 +28,8 @@ import {
 } from "../lib/api";
 import {
   getDesktopInfo,
+  getCustomServerUrl,
+  getServerBaseUrl,
   ClientMode,
 } from "../lib/platform";
 import type { ThemeMode } from "../lib/theme";
@@ -86,6 +88,10 @@ export function LoginPage({
   }, [language]);
   const [loading, setLoading] = useState(false);
   const [editingServer, setEditingServer] = useState(false);
+  const [showInitialAddress, setShowInitialAddress] = useState(true);
+  const needsInitialAddress = showInitialAddress && mode === "desktop" &&
+    !health && !checkingHealth && !getCustomServerUrl();
+  const serverEditorOpen = editingServer || needsInitialAddress;
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -145,7 +151,7 @@ export function LoginPage({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (loading || editingServer || !health) return;
+    if (loading || serverEditorOpen || !health) return;
     onLoginIntent();
     setError("");
     setLoading(true);
@@ -288,9 +294,11 @@ export function LoginPage({
               checking={checkingHealth}
               disabled={loading}
               editable={mode === "desktop"}
-              editing={editingServer}
+              editing={serverEditorOpen}
+              initialAddress={needsInitialAddress}
               onEditingChange={open => {
                 if (open) onLoginIntent();
+                setShowInitialAddress(false);
                 setEditingServer(open);
                 setError("");
               }}
@@ -362,7 +370,7 @@ export function LoginPage({
               </div>
             )}
 
-            <Button type="submit" variant="primary" size="md" disabled={loading || editingServer || !health} className="mt-1 h-10 w-full text-[14px]">
+            <Button type="submit" variant="primary" size="md" disabled={loading || serverEditorOpen || !health} className="mt-1 h-10 w-full text-[14px]">
               {loading ? (
                 tr("processing")
               ) : isFirstSetup ? (
@@ -379,6 +387,7 @@ export function LoginPage({
           </form>
         ) : (
           <SetupNetworkStep
+            serverUrl={getServerBaseUrl()}
             adminCfg={setupAdminCfg}
             publicHost={publicHostDraft}
             turnPublicPort={turnPortDraft}
@@ -393,7 +402,7 @@ export function LoginPage({
           />
         )}
 
-        {!showWizard && !editingServer && health?.registration_open && (
+        {!showWizard && !serverEditorOpen && health?.registration_open && (
           <div className="text-center text-[12px] text-muted-foreground">
             <button
               type="button"

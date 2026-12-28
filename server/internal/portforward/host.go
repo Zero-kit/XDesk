@@ -50,7 +50,7 @@ func (h *Host) Apply(policy Policy, remoteAllowed bool) {
 				connection.closeLocked()
 				if connection.conn != nil {
 					session.report(policyEvent{rule: connection.rule, host: connection.name, port: connection.target.Port(),
-						ip: connection.target.Addr(), reason: "policy_changed"})
+						ip: connection.target.Addr(), reason: "policy_changed", protocol: connection.protocol})
 				}
 			}
 		}
@@ -60,16 +60,20 @@ func (h *Host) Apply(policy Policy, remoteAllowed bool) {
 type policyEventsKey struct{}
 
 type policyEvent struct {
-	revoked            bool
-	rule, host, reason string
-	port               uint16
-	ip                 netip.Addr
+	revoked                      bool
+	rule, host, reason, protocol string
+	port                         uint16
+	ip                           netip.Addr
 }
 
 type sessionRuleKey struct{}
 
+type sessionRule struct {
+	id, protocol string
+}
+
 type Session struct {
-	ruleID      string
+	rule        sessionRule
 	notify      func(policyEvent)
 	host        *Host
 	ctx         context.Context
@@ -94,8 +98,8 @@ func (h *Host) Begin(ctx context.Context) (*Session, error) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	notify, _ := ctx.Value(policyEventsKey{}).(func(policyEvent))
-	ruleID, _ := ctx.Value(sessionRuleKey{}).(string)
-	session := &Session{ruleID: ruleID, notify: notify, host: h, ctx: ctx, cancel: cancel, connections: make(map[*Target]struct{}), byRule: make(map[string]int)}
+	rule, _ := ctx.Value(sessionRuleKey{}).(sessionRule)
+	session := &Session{rule: rule, notify: notify, host: h, ctx: ctx, cancel: cancel, connections: make(map[*Target]struct{}), byRule: make(map[string]int)}
 	h.sessions[session] = struct{}{}
 	context.AfterFunc(ctx, session.Close)
 	return session, nil
@@ -123,15 +127,16 @@ func (s *Session) closeLocked() {
 	}
 }
 
-// Target is an established TCP connection tracked against the IP actually
+// Target is an established socket tracked against the IP actually
 // dialed. Close releases the connection slot and may be called concurrently.
 type Target struct {
-	name    string
-	session *Session
-	rule    string
-	target  netip.AddrPort
-	conn    net.Conn
-	cancel  context.CancelFunc
+	name     string
+	protocol string
+	session  *Session
+	rule     string
+	target   netip.AddrPort
+	conn     net.Conn
+	cancel   context.CancelFunc
 }
 
 func (t *Target) Close() error {
@@ -163,7 +168,15 @@ func (t *Target) Conn() net.Conn          { return t.conn }
 func (t *Target) Address() netip.AddrPort { return t.target }
 
 func (s *Session) Open(ctx context.Context, rule, host string, port uint16) (*Target, error) {
-	if s.ruleID != "" && rule != s.ruleID {
+	return s.open(ctx, rule, host, port, ProtocolTCP)
+}
+
+func (s *Session) OpenUDP(ctx context.Context, rule, host string, port uint16) (*Target, error) {
+	return s.open(ctx, rule, host, port, ProtocolUDP)
+}
+
+func (s *Session) open(ctx context.Context, rule, host string, port uint16, protocol string) (*Target, error) {
+	if s.rule.id != "" && (rule != s.rule.id || protocol != s.rule.protocol) {
 		return nil, ErrProtocol
 	}
 	h := s.host
@@ -174,7 +187,7 @@ func (s *Session) Open(ctx context.Context, rule, host string, port uint16) (*Ta
 	}
 	if !h.policy.allowsPort(port) {
 		h.mu.Unlock()
-		s.report(policyEvent{rule: rule, host: host, port: port, reason: "target_port_denied"})
+		s.report(policyEvent{rule: rule, host: host, port: port, reason: "target_port_denied", protocol: protocol})
 		return nil, ErrDenied
 	}
 	if h.active >= maxDeviceConnections || s.byRule[rule] >= maxRuleConnections {
@@ -182,7 +195,7 @@ func (s *Session) Open(ctx context.Context, rule, host string, port uint16) (*Ta
 		return nil, ErrLimit
 	}
 	openCtx, cancel := context.WithTimeout(s.ctx, openTimeout)
-	connection := &Target{session: s, rule: rule, name: host, cancel: cancel}
+	connection := &Target{session: s, rule: rule, name: host, protocol: protocol, cancel: cancel}
 	s.connections[connection] = struct{}{}
 	s.byRule[rule]++
 	h.active++
@@ -196,7 +209,7 @@ func (s *Session) Open(ctx context.Context, rule, host string, port uint16) (*Ta
 		_ = connection.Close()
 		var denied *TargetError
 		if errors.As(err, &denied) && errors.Is(err, ErrDenied) {
-			s.report(policyEvent{rule: rule, host: host, port: port, ip: denied.IP, reason: "target_address_denied"})
+			s.report(policyEvent{rule: rule, host: host, port: port, ip: denied.IP, reason: "target_address_denied", protocol: protocol})
 		}
 	}
 	return target, err
@@ -239,7 +252,10 @@ func (t *Target) open(ctx context.Context, host string, port uint16) (*Target, e
 		t.target = destination
 		h.mu.Unlock()
 
-		conn, err := h.dial(ctx, "tcp", destination.String())
+		conn, err := h.dial(ctx, t.protocol, destination.String())
+		if socket, ok := conn.(*net.UDPConn); err == nil && ok {
+			err = configureUDP(socket)
+		}
 		h.mu.Lock()
 		if _, tracked := s.connections[t]; !tracked || ctx.Err() != nil || !h.policy.allows(destination) {
 			revoked := s.ctx.Err() != nil

@@ -6,7 +6,7 @@ import (
 )
 
 func TestLocalOptionsRemainIndependentAcrossControllers(t *testing.T) {
-	cloud := Rule{ID: "rule", Device: "host", LocalPort: 5432, TargetPort: 5432, ListenAllIPv4: true}
+	cloud := Rule{Protocol: ProtocolTCP, ID: "rule", Device: "host", LocalPort: 5432, TargetPort: 5432, ListenAllIPv4: true}
 	dir := t.TempDir()
 	open := func(file string) *localTemplates {
 		controller := NewController(nil, NewDialer("http://127.0.0.1", "test"), func([]Rule) error {

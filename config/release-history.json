@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.6.3",
+    "changes": [
+      "服务端默认离线生成自签名证书并单端口复用 HTTP/HTTPS/WS/WSS；桌面和 Android 登录页支持测试后保存地址、显式 HTTP 与单源「忽略 HTTPS 证书校验」开关（覆盖代理隧道与远程更新回执）。",
+      "完善自动编码协商，支持 120/144 FPS AV1、Windows HDR10 播放、Wayland 实时调码率与热预热切流，修复隐私黑屏下直连升级、多线路解码切换与高帧率拥塞恢复。",
+      "新增同账号跨端偏好同步（串流偏好、设备星标、端口转发模板、移动端按键方案），完善端口转发管理与 Linux/Android 串流本地截图。",
+      "强化设备更新管理，支持持久化任务状态、重试与结束等待、Windows 覆盖升级后服务自动恢复，以及 Linux 系统安装器交互与重要更新提示。",
+      "统一 Web、桌面端与 Android 界面样式与交互，完成多端代码整理、Android 连接池与 kotlinx.serialization 迁移，并将 macOS HID 测试与 Windows Rust 检查接入 CI。Android 构建号为 45。"
+    ],
+    "summaryEn": "Added offline single-port HTTPS/WSS with opt-in origin-scoped TLS bypass across clients, improved high-refresh AV1/HDR10 streaming and P2P handover, synced account preferences across devices, strengthened remote update task and Windows service recovery, and unified multi-platform UI and architecture."
+  },
+  {
     "version": "0.6.3-dev.11",
     "changes": [
       "设备更新任务会区分当前版本、历史任务和渠道不一致。Web、桌面及 Android 支持刷新推送状态、结束等待和重试。",

@@ -33,7 +33,8 @@
   - 跨端共用规则（代理 Fake-IP 过滤、协议常量、画质/显示预设、版本号、图标）必须收敛到单一数据源，**禁止**在多个包/平台之间复制粘贴同一套实现。
 - **版本、图标与协议统一**：
   - 版本号与图标严格以 `config/release.json`、`client/src-tauri/icons/icon.png` 为单一数据源，通过 `scripts/sync-config.py` 与 `scripts/sync-icons.sh` 同步（包括 `windows.manifest` 等容易遗漏的清单）并由 CI 强校验。
-  - 核心信令与数据协议必须携带显式 `protocol_version`，避免多端灰度联调时出现静默协议错配。
+  - 信令与控制消息只保留当前格式。修改线格式时，在同一变更中同步服务端、桌面、Web、Android、测试和文档。升级与回滚均使用同一批次的构建。
+  - 客户端只在收到含非空接收方标识的首条文本消息 `ws.ready` 后开始会话。端口转发校验成功标志和错误信息的一致性。能力协商和消息校验独立执行，详见[传输协议](p2p-transport-architecture.md#信令与控制协议)。
 - **无历史兼容包袱（参见[核心原则与项目目标](../DESIGN.md#1-核心原则与项目目标)）**：
   - 每次评审顺手检查并清理废弃兼容分支、旧版迁移循环（如重复忽略 `duplicate column` 的 `ALTER TABLE`）、失效标识文件回退（如旧 `XDesk-build-*`）以及过时的架构文档描述。
 
@@ -69,9 +70,9 @@
   - **双分支流转**：仓库仅保留 `dev` 和 `main` 两条常驻分支。日常改动进 `dev`，按主题拆分提交，由 GitHub CI 验证。`main` 每个正式版本只保留一笔以当前 `main` 为基线的压缩发布提交（如 `发布 v0.6.2`）。推进 `main` 后，正常将 `main` 合并回 `dev` 并显式处理版本配置冲突。正式发布后保留原标签和附件，修复发新版本。
   - **标签触发统一发布**：发预览版时为选定的 `dev` 提交推送与 `config/release.json` 一致的标签，例如 `v0.6.2-dev.1`。正式标签打在压缩发布提交上，例如 `v0.6.2`。`release.yml` 先校验配置并创建唯一 GitHub Release 草稿，再并行构建服务端二进制、桌面安装包、Android 签名 APK 和多架构 Docker 镜像。各端安装包、二进制和校验文件上传到同一草稿。Docker 构建阶段推送固定版本与提交标签。
   - **预览版本推进**：正式版公开后，下一轮预览必须采用更高的 SemVer，例如 `v0.6.2` 之后从 `v0.6.3-dev.1` 起。草稿和历史预览仍可按原标签查阅。
-  - **验收基线**：正式提交使用 Git trailer `Verified-From: vX.Y.Z-dev.N` 明确指定同版本、已公开并完成验收的预览标签。流水线对比文件树，只允许升级版本号和 Android 构建号、同步由该预览源码生成的版本字段，以及更新 `config/release-history.json`。改了功能、配置或构建脚本就重新发预览并验收。没有预览的紧急修复必须显式声明 `Release-Hotfix: true`，并通过人工审批。
+  - **验收基线**：正式提交使用 Git trailer `Verified-From: vX.Y.Z-dev.N` 明确指定同版本、已公开并完成验收的预览标签。流水线对比文件树，允许升级版本号和 Android 构建号、设置重要更新标记和说明、同步由该预览源码生成的版本字段，以及更新 `config/release-history.json`。改了功能、部署配置或构建脚本就重新发预览并验收。没有预览的紧急修复必须显式声明 `Release-Hotfix: true`，并通过人工审批。
   - **公开前门禁**：正式提交必须在 `main` 的第一父链上，且同一提交的 CI 已通过。草稿验齐各平台资产，并核对 GitHub 上的 APK SHA-256、摘要标记和预期 Android 构建号。用本轮镜像摘要在 AMD64 和 ARM64 启动带空数据卷的容器，检查 SQLite 建库及 `/api/health` 版本。与上一公开正式版相比，涉及安装器、签名、更新器、SQLite、协议或发布链路的改动必须在 `release-approval` 环境批准后才公开。仓库需要配置 Required Reviewers，缺少审核规则时高风险发布会失败。
-  - **自动公开与渠道推进**：全端构建与公开前门禁通过后，普通正式版和预览版自动公开。高风险正式版先用草稿包验证上一正式版到本版的升级，批准后其余步骤自动执行。公开成功后同一流水线显式调用共用工作流，推进 `:dev` 或 `:latest` 并部署两份更新清单。Docker 推进按渠道串行并校验同渠道已公开版本的 SemVer 顺序。浮动标签与清单部署可独立重试。
+  - **自动公开与渠道推进**：全端构建与公开前门禁通过后，普通正式版和预览版自动公开。高风险正式版先用草稿包验证上一正式版到本版的升级，批准后其余步骤自动执行。公开成功后，发布流水线推进 `:dev` 或 `:latest`，并异步触发独立的 Pages 工作流，预览版使用 `dev`，正式版使用 `main`。Docker 推进按渠道串行并校验同渠道已公开版本的 SemVer 顺序。浮动标签与清单部署可独立重试，公网校验结果记在 Pages 工作流。
   - **审批拒绝**：覆盖安装失败时拒绝公开，在原草稿记录失败原因，弃用该版本号并保留标签、镜像和附件供追溯。修复进入 `dev`，用下一版本号重新走预览验收与正式发布。稳定渠道继续提供上一个公开版本。
   - **构建号门禁**：预览、正式及紧急正式版的 Android 构建号都必须高于两条渠道中所有已公开且带有效 APK 摘要标记的构建号。准备阶段先查一次，实际公开前在共用公开队列中重查。正式标签准备阶段会立即拒绝已失败的同提交 `main` CI，公开前依然要求它成功完成。
   - **双渠道更新策略（`stable` / `preview`）**：桌面端与 Android 均支持切换稳定版 / 预览版更新渠道。GitHub Pages 同时发布两份更新清单。稳定清单仅含正式版，预览清单包含正式版与预览版，客户端按 SemVer 选取适用版本。部署必须核验两份公网文件。
@@ -80,6 +81,7 @@
   - **Tag 强一致门禁与 Windows 安装验收**：推送 `v*` 标签由 `release.yml` 统一触发服务端、桌面三端与 Android 工作流，均以 `sync-config.py --check --tag` 校验标签与 `config/release.json` 一致。预览标签位于 `dev` 的第一父提交链。`sync-config.py` 为 Tauri MSI 生成 WiX 要求的数字版本。Windows runner 校验 NSIS `.exe` 与 MSI `.msi` 均成功产出，涉及 Windows 安装或更新的正式版在审批前验证两种安装包的覆盖安装。Windows Installer 比较产品版本时只使用前三段。
   - **桌面端先传安装包、后传 `SHA256SUMS-{target}.txt`**：`web/src/lib/desktopBuild.ts` 与 Rust `updater.rs` 依赖校验文件内的 `# XDesk build: <run_id>-<run_attempt>` 及 `updated_at >= 安装包上传时间` 判定同版本重建就绪，上传顺序不可颠倒。
   - **Android 正式发版强制 Release 签名 + 摘要标记**：`v*` 标签缺少 `ANDROID_KEYSTORE_BASE64` 必须直接失败（仅 `workflow_dispatch` 允许回退 Debug 签名）；附带的 `XDesk-android-build-{code}-{sha256}.txt` 同时承担同版本覆盖更新与 SHA-256 兜底校验。
+  - **macOS 打包**：GitHub Actions 使用 `macos-26` ARM64 runner。客户端和两个 Go sidecar 共用 Tauri 配置中的最低系统版本（macOS 12.3）。打包后校验应用签名、二进制架构和 Mach-O 最低系统版本。
   - **前端单次构建跨平台复用**：`build-client.yml` 由 `build-web` 统一产出前端静态产物并注入同一 `XDESK_BUILD_ID`，再分发给 Windows / macOS / Linux 矩阵，确保三端产物与构建号一致。
 
 ## 5. 提交规范与发布前统一门禁命令
@@ -109,5 +111,5 @@ python3 scripts/sync-motion.py --check
 git status --short server/internal/webui/dist/.gitkeep
 
 # 4. Tauri Rust 静态检查与单元测试
-(cd client/src-tauri && cargo check --tests && cargo test --lib)
+(cd client/src-tauri && cargo test --locked --tests)
 ```

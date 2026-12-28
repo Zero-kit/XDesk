@@ -56,8 +56,8 @@ func encodeScaledJPEG(src image.Image, maxWidth int, quality int) ([]byte, error
 	return buf.Bytes(), nil
 }
 
-func (a *Agent) handlePreviewRequest(parent context.Context) {
-	if a.privacyActive.Load() {
+func (a *Agent) capturePreviewRequest(parent context.Context, requestID string, capture func(int) ([]byte, error)) {
+	if requestID == "" || parent.Err() != nil || a.privacyActive.Load() {
 		return
 	}
 	if !a.previewBusy.CompareAndSwap(false, true) {
@@ -65,16 +65,28 @@ func (a *Agent) handlePreviewRequest(parent context.Context) {
 	}
 	defer a.previewBusy.Store(false)
 
-	jpg, err := CapturePreviewJPEG(480)
+	a.previewMu.Lock()
+	if a.privacyActive.Load() {
+		a.previewMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
+	a.previewCancel = cancel
+	a.previewMu.Unlock()
+	defer func() {
+		cancel()
+		a.previewMu.Lock()
+		a.previewCancel = nil
+		a.previewMu.Unlock()
+	}()
+	jpg, err := capture(480)
 	if err != nil {
 		log.Printf("[preview] capture failed: %v", err)
 		return
 	}
-	if len(jpg) == 0 || a.privacyActive.Load() {
+	if len(jpg) == 0 || ctx.Err() != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
-	defer cancel()
 	endpoint := a.cfg.ServerURL + "/api/devices/" + url.PathEscape(a.cfg.DeviceID) + "/preview"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(jpg))
 	if err != nil {
@@ -82,6 +94,7 @@ func (a *Agent) handlePreviewRequest(parent context.Context) {
 	}
 	req.Header.Set("Authorization", "Bearer "+a.token)
 	req.Header.Set("Content-Type", "image/jpeg")
+	req.Header.Set("X-XDesk-Preview-Request", requestID)
 	resp, err := stream.APIClient.Do(req)
 	if err != nil {
 		log.Printf("[preview] upload failed: %v", err)

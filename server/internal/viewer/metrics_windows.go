@@ -79,17 +79,14 @@ func paintWinMetricsHUD(hwnd uintptr) {
 		procDeleteDC.Call(memDC)
 	}()
 
-	pal := curWinPalette()
+	pal := winPalette(true)
 	cAmber := rgbColor(245, 158, 11) // #F59E0B
-	if !pal.Dark {
-		cAmber = rgbColor(180, 83, 9) // #B45309
-	}
 
 	// Card background + 1px border
-	if !beginWinChrome(memDC, rc, pal.HudBg) {
-		fillWinChromeRect(memDC, rc, pal.HudBg)
+	if !beginWinChrome(memDC, rc, pal.BarBg) {
+		fillWinChromeRect(memDC, rc, pal.BarBg)
 	}
-	drawWinRoundBox(memDC, rc, sc(10), pal.HudBg, pal.HudBorder, true)
+	drawWinRoundBox(memDC, rc, sc(10), pal.BarBg, pal.PillBorder, true)
 
 	winMetricsMu.Lock()
 	m := winMetricsSnap
@@ -100,7 +97,9 @@ func paintWinMetricsHUD(hwnd uintptr) {
 	fontLbl := makeWinFont(sc(12), 400, "Microsoft YaHei UI")
 	fontVal := makeWinFont(sc(13), 700, "Consolas")
 	fontPill := makeWinFont(sc(12), 700, "Consolas")
+	oldFont, _, _ := procSelectObject.Call(memDC, fontTitle)
 	defer func() {
+		procSelectObject.Call(memDC, oldFont)
 		procDeleteObject.Call(fontTitle)
 		procDeleteObject.Call(fontLbl)
 		procDeleteObject.Call(fontVal)
@@ -123,38 +122,34 @@ func paintWinMetricsHUD(hwnd uintptr) {
 	}
 	fillWinChromeDot(memDC, dotX, dotY, dotS, dotColor)
 
-	procSelectObject.Call(memDC, fontTitle)
-	drawWinText(memDC, Localized("性能监控", "Metrics"), winRect{Left: dotX + dotS + sc(7), Top: 0, Right: sc(120), Bottom: hdrH}, pal.HudText, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
+	title := Localized("性能监控", "Metrics")
+	titleX := dotX + dotS + sc(7)
+	titleRight := titleX + measureWinText(memDC, title) + sc(2)
+	drawWinText(memDC, title, winRect{Left: titleX, Right: titleRight, Bottom: hdrH}, pal.TextMain, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
 
-	// Right-aligned Codec + Mode badges
-	rx := w - pad
-	codecStr := m.Codec
+	// Reserve the measured title before placing either right-aligned badge.
+	codecStr, modeStr := m.Codec, m.Mode
 	if codecStr == "" {
 		codecStr = "—"
 	}
-	procSelectObject.Call(memDC, fontPill)
-	cw := measureWinText(memDC, codecStr) + sc(12)
-	if cw < sc(36) {
-		cw = sc(36)
-	}
-	rx -= cw
-	codecRC := winRect{Left: rx, Top: sc(7), Right: rx + cw, Bottom: hdrH - sc(7)}
-	drawWinRoundBox(memDC, codecRC, sc(4), pal.PillBg, pal.PillBorder, true)
-	drawWinText(memDC, codecStr, codecRC, pal.HudText, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
-
-	modeStr := m.Mode
 	if modeStr == "" {
 		modeStr = Localized("连接中", "Connecting")
 	}
 	procSelectObject.Call(memDC, fontLbl)
-	mw := measureWinText(memDC, modeStr) + sc(14)
-	if mw > sc(110) {
-		mw = sc(110)
+	modeWidth := measureWinText(memDC, modeStr) + sc(14)
+	procSelectObject.Call(memDC, fontPill)
+	codecWidth := measureWinText(memDC, codecStr) + sc(12)
+	mw, cw := winMetricsBadgeWidths(w, titleRight, modeWidth, codecWidth, dpi)
+	badge := func(right, width int32, text string) {
+		rc := winRect{Left: right - width, Top: sc(7), Right: right, Bottom: hdrH - sc(7)}
+		drawWinRoundBox(memDC, rc, sc(4), pal.PillBg, pal.PillBorder, true)
+		rc.Left += sc(4)
+		rc.Right -= sc(4)
+		drawWinText(memDC, text, rc, pal.TextMain, dtSingleLine|dtVCenter|dtCenter|dtEndEllipsis|dtNoPrefix)
 	}
-	rx -= mw + sc(6)
-	modeRC := winRect{Left: rx, Top: sc(7), Right: rx + mw, Bottom: hdrH - sc(7)}
-	drawWinRoundBox(memDC, modeRC, sc(4), pal.GreenBg, pal.GreenBd, true)
-	drawWinText(memDC, modeStr, modeRC, pal.Green, dtSingleLine|dtVCenter|dtCenter|dtEndEllipsis|dtNoPrefix)
+	badge(w-pad, cw, codecStr)
+	procSelectObject.Call(memDC, fontLbl)
+	badge(w-pad-cw-sc(6), mw, modeStr)
 
 	// Header divider
 	sepRC := winRect{Left: sc(1), Top: hdrH, Right: w - sc(1), Bottom: hdrH + 1}
@@ -170,7 +165,7 @@ func paintWinMetricsHUD(hwnd uintptr) {
 		fpsVal = fmt.Sprintf("%d FPS", m.FPS)
 	}
 	rttVal := "—"
-	rttCol := pal.HudText
+	rttCol := pal.TextMain
 	if m.RTTMs >= 0 {
 		rttVal = fmt.Sprintf("%d ms", m.RTTMs)
 		if m.RTTMs <= 35 {
@@ -187,7 +182,7 @@ func paintWinMetricsHUD(hwnd uintptr) {
 		resVal = fmt.Sprintf("%d×%d", m.Width, m.Height)
 	}
 	dropVal := fmt.Sprintf("%d", m.Dropped)
-	dropCol := pal.HudText
+	dropCol := pal.TextMain
 	if m.Dropped > 0 {
 		dropCol = pal.RedFg
 	}
@@ -198,17 +193,26 @@ func paintWinMetricsHUD(hwnd uintptr) {
 		audioCol = pal.Green
 	}
 
-	cells := [6]struct {
+	configuredRate := func(kbps int) string {
+		if kbps <= 0 {
+			return "—"
+		}
+		return formatMetricsBitrate(kbps)
+	}
+	cells := [...]struct {
 		lbl string
 		val string
 		col uintptr
 	}{
-		{Localized("实时帧率", "FPS"), fpsVal, pal.HudText},
+		{Localized("实时帧率", "FPS"), fpsVal, pal.TextMain},
 		{Localized("网络延迟", "Latency"), rttVal, rttCol},
-		{Localized("实时码率", "Bitrate"), brVal, pal.HudText},
-		{Localized("画面分辨率", "Resolution"), resVal, pal.HudText},
+		{Localized("视频接收", "Video RX"), brVal, pal.TextMain},
+		{Localized("画面分辨率", "Resolution"), resVal, pal.TextMain},
 		{Localized("累计丢帧", "Dropped"), dropVal, dropCol},
 		{Localized("远端音频", "Remote audio"), audioVal, audioCol},
+		{Localized("视频目标", "Target"), configuredRate(m.TargetKbps), pal.TextMain},
+		{Localized("编码设置", "Encoder"), configuredRate(m.EncoderKbps), pal.TextMain},
+		{Localized("主机发送", "Host TX"), formatMetricsBitrate(m.VideoSendKbps), pal.TextMain},
 	}
 
 	for i, c := range cells {
@@ -223,12 +227,17 @@ func paintWinMetricsHUD(hwnd uintptr) {
 	}
 
 	// --- 30s Live FPS Sparkline Chart ---
-	chartTop := gridTop + rowH*2 + sc(4)
+	chartTop := gridTop + rowH*3 + sc(4)
+	if m.FallbackReason != "" {
+		procSelectObject.Call(memDC, fontLbl)
+		drawWinText(memDC, m.FallbackReason, winRect{Left: pad, Top: chartTop - sc(2), Right: w - pad, Bottom: chartTop + sc(12)}, pal.TextMuted, dtSingleLine|dtVCenter|dtLeft|dtEndEllipsis|dtNoPrefix)
+		chartTop += sc(16)
+	}
 	chartRC := winRect{Left: pad, Top: chartTop, Right: w - pad, Bottom: h - sc(10)}
 	drawWinRoundBox(memDC, chartRC, sc(6), pal.TrackBg, pal.PillBorder, true)
 
 	procSelectObject.Call(memDC, fontLbl)
-	drawWinText(memDC, Localized("FPS 趋势 (30s)", "FPS trend (30s)"), winRect{Left: chartRC.Left + sc(7), Top: chartRC.Top + sc(3), Right: chartRC.Right - sc(60), Bottom: chartRC.Top + sc(16)}, pal.TextMuted, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
+	drawWinText(memDC, fmt.Sprintf(Localized("FPS (30s) · 接收 %.1f MiB", "FPS (30s) · RX %.1f MiB"), float64(m.MediaBytes)/(1<<20)), winRect{Left: chartRC.Left + sc(7), Top: chartRC.Top + sc(3), Right: chartRC.Right - sc(60), Bottom: chartRC.Top + sc(16)}, pal.TextMuted, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
 	if m.FPSCap > 0 {
 		capLbl := fmt.Sprintf(Localized("上限 %d", "Limit %d"), m.FPSCap)
 		drawWinText(memDC, capLbl, winRect{Left: chartRC.Right - sc(60), Top: chartRC.Top + sc(3), Right: chartRC.Right - sc(7), Bottom: chartRC.Top + sc(16)}, pal.TextMuted, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
@@ -297,7 +306,7 @@ func ensureWinMetricsHUD(ownerHwnd uintptr) uintptr {
 
 	dpi := winDPI(ownerHwnd)
 	w := scaleDPI(326, dpi)
-	h := scaleDPI(196, dpi)
+	h := scaleDPI(238, dpi)
 	hwnd, _, _ := procCreateWindowExW.Call(
 		wsExLayered|wsExTransparent|wsExToolWindow|wsExNoActivate,
 		uintptr(unsafe.Pointer(className)),
@@ -324,6 +333,7 @@ func positionWinMetricsHUD() {
 	mh := winUI.metricsHwnd
 	vh := winUI.videoHwnd
 	show := winUI.showMetrics
+	revealed := winUI.fsBarHwnd != 0
 	winUI.mu.Unlock()
 	if mh == 0 || vh == 0 {
 		return
@@ -336,9 +346,9 @@ func positionWinMetricsHUD() {
 	procGetWindowRect.Call(vh, uintptr(unsafe.Pointer(&rc)))
 	dpi := winDPI(vh)
 	x := rc.Left + scaleDPI(14, dpi)
-	y := rc.Top + scaleDPI(14, dpi)
+	y := rc.Top + scaleDPI(14, dpi) + winToolbarLayout(true, revealed, dpi).barHeight
 	w := scaleDPI(326, dpi)
-	h := scaleDPI(196, dpi)
+	h := scaleDPI(238, dpi)
 	procSetWindowPos.Call(mh, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0x0010|0x0040) // SWP_NOACTIVATE|SWP_SHOWWINDOW
 }
 
@@ -357,7 +367,9 @@ func updateWinMetricsHUD() {
 		vw = int(r.videoW.Load())
 		vh = int(r.videoH.Load())
 	}
-	data := s.MetricsData(vw, vh)
+	active := s.routed()
+	data := active.MetricsData(vw, vh)
+	data.Codec = active.presentedCodecLabel(data.Codec)
 	winMetricsMu.Lock()
 	winMetricsSnap = data
 	winMetricsMu.Unlock()

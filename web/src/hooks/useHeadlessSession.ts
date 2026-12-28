@@ -1,9 +1,11 @@
+import { RelaySender } from "../lib/wsRelaySender";
 import { useLocalizedText } from "../i18n/useLocalizedText";
 import { controlError, serverMessage, localizeControl, type ControlMessages } from "../i18n/errors.ts";
 import { tr } from "../i18n/index.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { PROTOCOL_VERSION, fetchWSTicket, SignalingEnvelope, SignalingSocket } from "../lib/api";
+import { fetchWSTicket, SignalingEnvelope, SignalingSocket } from "../lib/api";
 import type { HeadlessMode } from "../lib/toolWindow";
+import { decodeFileChunk, FILE_DOWNLOAD } from "../lib/fileProtocol";
 import { getWsBaseUrl } from "../lib/platform";
 
 
@@ -35,19 +37,12 @@ export function useHeadlessSession({
   const sockRef = useRef<SignalingSocket | null>(null);
   const relayWsRef = useRef<WebSocket | null>(null);
   const sessionIdRef = useRef("");
-  const encoderRef = useRef(new TextEncoder());
+  const [sender] = useState(() => new RelaySender());
   const decoderRef = useRef(new TextDecoder());
 
-  const sendCtrl = useCallback((jsonText: string): boolean => {
-    const ws = relayWsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    const body = encoderRef.current.encode(jsonText);
-    const pkt = new Uint8Array(1 + body.length);
-    pkt[0] = 0x03;
-    pkt.set(body, 1);
-    ws.send(pkt);
-    return true;
-  }, []);
+  const sendCtrl = useCallback((message: string | Uint8Array): boolean => {
+    return sender.send(relayWsRef.current, 0x03, message);
+  }, [sender]);
 
   const cleanup = useCallback(() => {
     const sock = sockRef.current;
@@ -110,6 +105,11 @@ export function useHeadlessSession({
           if (!(ev.data instanceof ArrayBuffer)) return;
           const bytes = new Uint8Array(ev.data);
           if (bytes.length < 2 || bytes[0] !== 0x03) return;
+          if (bytes[1] === FILE_DOWNLOAD && initialMode === "files") {
+            const chunk = decodeFileChunk(bytes.subarray(1));
+            if (chunk) onPacketRef.current(chunk);
+            return;
+          }
           const text = decoderRef.current.decode(bytes.subarray(1));
           try {
             const pkt = JSON.parse(text) as HeadlessControlPacket;
@@ -157,13 +157,11 @@ export function useHeadlessSession({
 
     sock.onMessage((msg: SignalingEnvelope) => {
       if (sockRef.current !== sock) return;
-      if (msg.type === "ws.ready") {
-        if (msg.protocol_version !== undefined && msg.protocol_version !== PROTOCOL_VERSION) {
-          setStatus("error");
-          setError(() => `${tr("requestFailed")} (protocol v${msg.protocol_version} != v${PROTOCOL_VERSION})`);
-          cleanup();
-          return;
-        }
+      if (msg.type === "protocol.error") {
+        setStatus("error");
+        setError(() => tr("protocolMismatch"));
+        cleanup();
+      } else if (msg.type === "ws.ready") {
         void startRelay();
       } else if (msg.type === "rtc.error" && (!msg.session_id || msg.session_id === sid)) {
         setStatus("error");

@@ -6,6 +6,7 @@ pub const AUTO_START: bool = true;
 pub const ALLOW_TERMINAL: bool = true;
 pub const DISABLE_FILES: bool = false;
 pub const LOCK_ON_DISCONNECT: bool = false;
+pub const MAC_GAMEPAD_MAPPING: bool = false;
 pub const VIRTUAL_DISPLAY: bool = true;
 pub const VIRTUAL_DISPLAY_HZ: u32 = 60;
 pub const VIRTUAL_DISPLAY_RES: &str = "2560x1440";

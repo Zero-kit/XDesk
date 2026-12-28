@@ -18,6 +18,7 @@ type winShadcnConfirmState struct {
 	hoverBtn     int // 0=none, 1=cancel, 2=confirm
 	confirmed    bool
 	done         bool
+	dwmBorder    bool
 }
 
 var (
@@ -81,24 +82,24 @@ func paintWinShadcnConfirm(hwnd uintptr) {
 	cDangerBd := pal.RedBd
 	cDangerFg := pal.RedFg
 
-	bgBrush, _, _ := procCreateSolidBrush.Call(cBg)
-	procFillRect.Call(memDC, uintptr(unsafe.Pointer(&rc)), bgBrush)
-	procDeleteObject.Call(bgBrush)
+	if !beginWinChrome(memDC, rc, cBg) {
+		fillWinChromeRect(memDC, rc, cBg)
+	}
 
-	pen, _, _ := procCreatePen.Call(0, 1, cBorder)
-	nullBrush, _, _ := procGetStockObject.Call(5)
-	oldP, _, _ := procSelectObject.Call(memDC, pen)
-	oldB, _, _ := procSelectObject.Call(memDC, nullBrush)
-	procRectangle.Call(memDC, 0, 0, uintptr(w), uintptr(h))
-	procSelectObject.Call(memDC, oldP)
-	procSelectObject.Call(memDC, oldB)
-	procDeleteObject.Call(pen)
+	winConfirmState.mu.Lock()
+	nativeBorder := winConfirmState.dwmBorder
+	winConfirmState.mu.Unlock()
+	if !nativeBorder {
+		drawWinRoundBox(memDC, rc, sc(8), cBg, cBorder, true)
+	}
 
 	procSetBkMode.Call(memDC, 1)
 	fontTitle := makeWinFont(sc(15), 600, "Microsoft YaHei UI")
 	fontBody := makeWinFont(sc(12), 400, "Microsoft YaHei UI")
 	fontBtn := makeWinFont(sc(12), 500, "Microsoft YaHei UI")
+	oldFont, _, _ := procSelectObject.Call(memDC, fontTitle)
 	defer func() {
+		procSelectObject.Call(memDC, oldFont)
 		procDeleteObject.Call(fontTitle)
 		procDeleteObject.Call(fontBody)
 		procDeleteObject.Call(fontBtn)
@@ -113,8 +114,7 @@ func paintWinShadcnConfirm(hwnd uintptr) {
 	confirmRC := winConfirmState.confirmRect
 	winConfirmState.mu.Unlock()
 
-	procSelectObject.Call(memDC, fontTitle)
-	drawWinText(memDC, title, winRect{Left: sc(20), Top: sc(18), Right: w - sc(20), Bottom: sc(42)}, cText, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix)
+	drawWinText(memDC, title, winRect{Left: sc(20), Top: sc(18), Right: w - sc(20), Bottom: sc(42)}, cText, dtSingleLine|dtVCenter|dtLeft|dtNoPrefix|dtEndEllipsis)
 
 	procSelectObject.Call(memDC, fontBody)
 	drawWinText(memDC, desc, winRect{Left: sc(20), Top: sc(46), Right: w - sc(20), Bottom: h - sc(58)}, cMuted, 0x00000010|dtNoPrefix) // DT_WORDBREAK
@@ -134,6 +134,9 @@ func paintWinShadcnConfirm(hwnd uintptr) {
 	drawWinRoundBox(memDC, confirmRC, sc(6), winControlColor(hwnd, 2, okFill), cDangerBd, true)
 	drawWinText(memDC, confirmLbl, confirmRC, cDangerFg, dtSingleLine|dtVCenter|dtCenter|dtNoPrefix)
 
+	if !endWinChrome(memDC, hwnd) {
+		return
+	}
 	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), memDC, 0, 0, 0x00CC0020)
 }
 
@@ -238,13 +241,18 @@ func showShadcnWinConfirm(parentHwnd uintptr, title, desc, confirmLabel string) 
 	px := pr.Left + ((pr.Right-pr.Left)-w)/2
 	py := pr.Top + ((pr.Bottom-pr.Top)-h)/2
 
+	bounds := fitWinBounds(px, py, w, h, winMonitorBounds(parentHwnd, false), sc(8))
+	px, py = bounds.Left, bounds.Top
+	w, h = bounds.Right-bounds.Left, bounds.Bottom-bounds.Top
+
 	btnH := sc(30)
 	btnY := h - sc(18) - btnH
 	okW := sc(84)
 	if English() {
 		okW = sc(124)
 	}
-	cancelW := sc(72)
+	cancelW := min(sc(72), (w-sc(48))/2)
+	okW = min(okW, w-sc(48)-cancelW)
 	okRC := winRect{Left: w - sc(20) - okW, Top: btnY, Right: w - sc(20), Bottom: btnY + btnH}
 	cancelRC := winRect{Left: okRC.Left - sc(8) - cancelW, Top: btnY, Right: okRC.Left - sc(8), Bottom: btnY + btnH}
 
@@ -271,12 +279,10 @@ func showShadcnWinConfirm(parentHwnd uintptr, title, desc, confirmLabel string) 
 	if hwnd == 0 {
 		return false
 	}
-	if procDwmSetWindowAttribute.Find() == nil {
-		corner := int32(2)
-		procDwmSetWindowAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&corner)), 4)
-		borderCol := curWinPalette().DwmBorder
-		procDwmSetWindowAttribute.Call(hwnd, 34, uintptr(unsafe.Pointer(&borderCol)), 4)
-	}
+	nativeBorder := applyWinPopupBorder(hwnd, curWinPalette().DwmBorder)
+	winConfirmState.mu.Lock()
+	winConfirmState.dwmBorder = nativeBorder
+	winConfirmState.mu.Unlock()
 
 	fadeWinPanel(hwnd, 255)
 	procShowWindow.Call(hwnd, 5)
@@ -292,6 +298,9 @@ func showShadcnWinConfirm(parentHwnd uintptr, title, desc, confirmLabel string) 
 			break
 		}
 		ret, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		if int32(ret) == 0 {
+			procPostQuitMessage.Call(m.WParam)
+		}
 		if int32(ret) <= 0 {
 			break
 		}
@@ -304,6 +313,7 @@ func showShadcnWinConfirm(parentHwnd uintptr, title, desc, confirmLabel string) 
 
 	winConfirmState.mu.Lock()
 	ok := winConfirmState.confirmed
+	winConfirmState.dwmBorder = false
 	winConfirmState.mu.Unlock()
 	return ok
 }

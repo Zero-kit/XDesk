@@ -61,7 +61,7 @@ func (p *opusPacketizer) push(data []byte, track SampleWriter) error {
 // for shutdown before allowing a new reader on the same session.
 func (ps *peerSession) runAudio(ctx context.Context) {
 	for ctx.Err() == nil {
-		if ps.audioMuted.Load() {
+		if ps.audioMuted.Load() || ps.standby.Load() {
 			select {
 			case <-ctx.Done():
 				return

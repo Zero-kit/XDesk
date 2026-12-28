@@ -16,7 +16,7 @@ var (
 	linuxHasPrev  bool
 )
 
-func CollectSystemMetrics() (cpuPercent, memPercent int) {
+func linuxMemoryUsage() (memPercent int, availableKiB uint64) {
 	memPercent = -1
 	if raw, err := os.ReadFile("/proc/meminfo"); err == nil {
 		var total, avail uint64
@@ -37,30 +37,54 @@ func CollectSystemMetrics() (cpuPercent, memPercent int) {
 		}
 		if hasAvailable && total > 0 && avail <= total {
 			memPercent = int(((total - avail) * 100) / total)
+			availableKiB = avail
 		}
 	}
 
+	return
+}
+
+type linuxCPUTime struct {
+	total, idle, iowait uint64
+}
+
+// Read an independent sample. Short admission checks must never replace
+// the baseline used by the periodic device heartbeat.
+func readLinuxCPUTime() (linuxCPUTime, bool) {
 	raw, err := os.ReadFile("/proc/stat")
 	if err != nil {
-		return -1, memPercent
+		return linuxCPUTime{}, false
 	}
 	firstLine, _, _ := strings.Cut(string(raw), "\n")
 	fields := strings.Fields(firstLine)
 	if len(fields) < 5 || fields[0] != "cpu" {
-		return -1, memPercent
+		return linuxCPUTime{}, false
 	}
-	var total, idle uint64
+	var sample linuxCPUTime
 	for i := 1; i < len(fields) && i <= 8; i++ {
 		v, err := strconv.ParseUint(fields[i], 10, 64)
 		if err != nil {
-			return -1, memPercent
+			return linuxCPUTime{}, false
 		}
-		total += v
-		if i == 4 || i == 5 { // idle + iowait
-			idle += v
+		sample.total += v
+		switch i {
+		case 4:
+			sample.idle = v
+		case 5:
+			sample.iowait = v
 		}
 	}
 
+	return sample, true
+}
+
+func CollectSystemMetrics() (cpuPercent, memPercent int) {
+	memPercent, _ = linuxMemoryUsage()
+	sample, ok := readLinuxCPUTime()
+	if !ok {
+		return -1, memPercent
+	}
+	total, idle := sample.total, sample.idle+sample.iowait
 	linuxCPUMu.Lock()
 	defer linuxCPUMu.Unlock()
 	if !linuxHasPrev {

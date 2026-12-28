@@ -39,12 +39,17 @@ export default function TerminalPanel({
     const element = host.current;
     if (!connected || !element) return;
     const id = `term_${generation}`;
+    const terminalTheme = () => {
+      const { backgroundColor, color } = getComputedStyle(element);
+      return { background: backgroundColor, foreground: color, cursor: color, cursorAccent: backgroundColor };
+    };
     const term = new Terminal({
       cursorBlink: true,
       fontFamily: 'Menlo, Consolas, "Liberation Mono", monospace',
       fontSize: 14,
       scrollback: 5000,
-      theme: { background: "#09090b", foreground: "#e4e4e7" },
+      theme: terminalTheme(),
+      minimumContrastRatio: 4.5,
       disableStdin: true,
     });
     const fit = new FitAddon();
@@ -60,6 +65,10 @@ export default function TerminalPanel({
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(element);
+    // Update the renderer in place. Recreating the terminal would close
+    // the remote PTY and discard scrollback when the account theme changes.
+    const theme = new MutationObserver(() => { term.options.theme = terminalTheme(); });
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     setExited("");
     setShell("");
     const send = (type: string, body: object = {}) => sendCtrl(JSON.stringify({ type, id, ...body }));
@@ -72,6 +81,30 @@ export default function TerminalPanel({
     });
     const size = term.onResize(({ cols, rows }) => send("pty.resize", { cols, rows }));
     let live = true;
+    term.attachCustomKeyEventHandler((event) => {
+      if (/Mac|iPhone|iPad/.test(navigator.platform) || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) {
+        return true;
+      }
+      const key = event.key.toLowerCase();
+      const clipboard = navigator.clipboard;
+      if (key === "c" && clipboard?.writeText) {
+        event.preventDefault();
+        if (event.type === "keydown" && term.hasSelection()) {
+          void clipboard.writeText(term.getSelection()).catch(() => {});
+        }
+        return false;
+      }
+      if (key === "v" && clipboard?.readText) {
+        event.preventDefault();
+        if (event.type === "keydown" && !event.repeat) {
+          void clipboard.readText().then((text) => {
+            if (live && !term.options.disableStdin) term.paste(text);
+          }).catch(() => {});
+        }
+        return false;
+      }
+      return true;
+    });
     const unsubscribe = onPacketSubscribe((pkt) => {
       if (!live || pkt.id !== id) return;
       if (pkt.type === "pty.opened") {
@@ -81,6 +114,8 @@ export default function TerminalPanel({
           term.focus();
         };
         setShell(String(pkt.shell || ""));
+        resize();
+        send("pty.resize", { cols: term.cols, rows: term.rows });
         if (element.clientWidth) term.focus();
       } else if (pkt.type === "pty.output" && typeof pkt.data === "string") {
         term.write(Uint8Array.from(atob(pkt.data), (c) => c.charCodeAt(0)));
@@ -94,10 +129,12 @@ export default function TerminalPanel({
     if (!send("pty.open", { cols: term.cols, rows: term.rows })) setExited(() => tr("terminalConnectionFailed"));
     return () => {
       if (live) send("pty.close");
+      live = false;
       unsubscribe();
       input.dispose();
       size.dispose();
       observer.disconnect();
+      theme.disconnect();
       interrupt.current = undefined;
       focus.current = undefined;
       term.dispose();
@@ -116,17 +153,17 @@ export default function TerminalPanel({
   const showStatus = error || !connected || exited || (touch && shell);
   const statusText = error || (!connected ? tr("connectingLabel") : exited || shell);
   return (
-    <section className="flex flex-1 flex-col min-h-0 bg-zinc-950 text-zinc-200">
+    <section className="flex flex-1 flex-col min-h-0 bg-background text-foreground">
       {showStatus && (
-        <div className="flex items-center justify-between gap-3 border-b border-zinc-800 px-4 py-2 text-xs text-zinc-300">
-          <span className="truncate" data-tip={statusText} data-tip-truncate>
+        <div className="flex items-center justify-between gap-3 border-b border-border px-3 py-2 text-xs text-muted-foreground">
+          <span className={error ? "truncate text-destructive" : "truncate"} role={error ? "alert" : undefined} data-tip={statusText} data-tip-truncate>
             {statusText}
           </span>
           {touch && connected && shell && !exited && (
             <Button
               size="xs"
               variant="ghost"
-              className="shrink-0 !text-zinc-200 hover:!bg-zinc-800"
+              className="shrink-0 text-foreground hover:bg-muted"
               data-tip={tr("interruptCommand")}
               data-tip-kbd="Ctrl+C"
               onMouseDown={(e) => e.preventDefault()}
@@ -144,7 +181,7 @@ export default function TerminalPanel({
       )}
       {/* FitAddon measures the full host box, so keep padding outside it. */}
       <div className="flex-1 min-h-0 px-3 pt-2.5 pb-2">
-        <div ref={host} className="h-full overflow-hidden" />
+        <div ref={host} className="h-full overflow-hidden bg-background text-foreground" />
       </div>
     </section>
   );

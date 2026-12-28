@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed launcher icons use the alpha channel. Separate the two ribbons
+     at the crossing so the mark stays legible without the white app tile. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M29,35 Q28,33 30,33 L40,33 Q42,33 44,35 L52,43 L44,51 Z M56,65 L64,57 L79,73 Q80,75 78,75 L68,75 Q66,75 64,73 Z M29,73 L66,35 Q68,33 70,33 L78,33 Q80,33 79,35 L42,73 Q40,75 38,75 L30,75 Q28,75 29,73 Z"/>
+</vector>

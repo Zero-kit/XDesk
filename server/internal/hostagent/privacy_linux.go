@@ -3,25 +3,36 @@
 package hostagent
 
 import (
+	"context"
+	_ "embed"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 var (
 	privacyMu          sync.Mutex
 	privacyActive      bool
+	privacyCovered     bool
 	blackoutOutputs    map[string]string // X11 output -> original brightness
-	waylandMutterCrtcs []uint32
+	waylandMutterCrtcs map[string]privacyUndo
+	privacyRetrying    bool
 )
 
 func SleepSystem() error {
 	return exec.Command("systemctl", "suspend").Start()
+}
+
+func privacyDisplayState() (bool, bool) {
+	privacyMu.Lock()
+	defer privacyMu.Unlock()
+	return len(waylandMutterCrtcs) > 0 || len(blackoutOutputs) > 0, privacyActive && privacyCovered
 }
 
 func IsPrivacyBlackoutActive() bool {
@@ -30,17 +41,20 @@ func IsPrivacyBlackoutActive() bool {
 	return privacyActive
 }
 
-func xrandrCmd(args ...string) *exec.Cmd {
-	cmd := exec.Command("xrandr", args...)
+func xrandrOutput(args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "xrandr", args...)
+	cmd.WaitDelay = 500 * time.Millisecond
 	if os.Getenv("DISPLAY") == "" {
 		cmd.Env = append(os.Environ(), "DISPLAY=:0")
 	}
-	return cmd
+	return cmd.CombinedOutput()
 }
 
 // connectedXrandrBrightness returns each connected X11 output and its current brightness.
 func connectedXrandrBrightness() map[string]string {
-	out, err := xrandrCmd("--verbose").Output()
+	out, err := xrandrOutput("--verbose")
 	if err != nil {
 		return nil
 	}
@@ -70,80 +84,61 @@ func connectedXrandrBrightness() map[string]string {
 	return res
 }
 
-var mutterSerialRe = regexp.MustCompile(`\(uint32 (\d+),`)
+//go:embed mutter_gamma.py
+var mutterGammaScript string
 
-// setMutterGamma uses GNOME Mutter DisplayConfig D-Bus SetCrtcGamma (uuaqaqaq)
-// so Wayland physical monitors go pitch-black while PipeWire capture is unaffected.
-func setMutterGamma(zero bool) bool {
-	if _, err := exec.LookPath("gdbus"); err != nil {
-		return false
-	}
-	out, err := exec.Command(
-		"gdbus", "call", "--session",
-		"--dest", "org.gnome.Mutter.DisplayConfig",
-		"--object-path", "/org/gnome/Mutter/DisplayConfig",
-		"--method", "org.gnome.Mutter.DisplayConfig.GetCurrentState",
-	).CombinedOutput()
-	if err != nil {
-		return false
-	}
-	m := mutterSerialRe.FindStringSubmatch(string(out))
-	if len(m) < 2 {
-		return false
-	}
-	serial := m[1]
+var runMutterGamma = func(mode string, undo privacyUndo) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "python3", "-I", "-c", mutterGammaScript, mode, undo.Target)
+	cmd.Stdin = strings.NewReader(undo.Value)
+	cmd.WaitDelay = 250 * time.Millisecond
+	return cmd.Output()
+}
 
-	// Build a 256-entry uint16 gamma ramp: all zeros for blackout, linear 0..65535 for restore.
-	var ramp strings.Builder
-	ramp.WriteString("@aq [")
-	for i := 0; i < 256; i++ {
-		if i > 0 {
-			ramp.WriteString(", ")
-		}
-		if zero {
-			ramp.WriteByte('0')
-		} else {
-			ramp.WriteString(strconv.Itoa(i * 257))
-		}
+// Save all original channels in the independent recovery worker before
+// changing each output. The stable winsys ID survives API ID reordering.
+func blackoutMutter() (bool, bool) {
+	raw, err := runMutterGamma("snapshot", privacyUndo{})
+	var channels map[string][][]uint16
+	if err != nil || json.Unmarshal(raw, &channels) != nil || len(channels) == 0 {
+		return false, false
 	}
-	ramp.WriteByte(']')
-	rampStr := ramp.String()
+	waylandMutterCrtcs = make(map[string]privacyUndo)
+	covered := 0
+	for id, lut := range channels {
+		if len(lut) != 3 || len(lut[0]) == 0 || len(lut[0]) > 65536 || len(lut[0]) != len(lut[1]) || len(lut[0]) != len(lut[2]) {
+			continue
+		}
+		data, _ := json.Marshal(lut)
+		undo := privacyUndo{Kind: "mutter-display", Target: id, Value: string(data)}
+		if err := recordPrivacyUndo(undo); err != nil {
+			log.Printf("[privacy] register gamma restore: %v", err)
+			break
+		}
+		if _, err := runMutterGamma("blackout", undo); err == nil {
+			covered++
+		} else if _, restoreErr := runMutterGamma("restore", undo); restoreErr == nil {
+			// A failed call can mean a post-write verification timeout.
+			clearPrivacyUndo(undo)
+			continue
+		}
+		waylandMutterCrtcs[id] = undo
+	}
+	return len(waylandMutterCrtcs) > 0, covered == len(channels)
+}
 
-	applied := 0
-	var activeCrtcs []uint32
-	if !zero && len(waylandMutterCrtcs) > 0 {
-		for _, crtc := range waylandMutterCrtcs {
-			if err := exec.Command(
-				"gdbus", "call", "--session",
-				"--dest", "org.gnome.Mutter.DisplayConfig",
-				"--object-path", "/org/gnome/Mutter/DisplayConfig",
-				"--method", "org.gnome.Mutter.DisplayConfig.SetCrtcGamma",
-				serial, strconv.FormatUint(uint64(crtc), 10), rampStr, rampStr, rampStr,
-			).Run(); err == nil {
-				applied++
-			}
-		}
-		waylandMutterCrtcs = nil
-		return applied > 0
+func restorePrivacyDisplay(undo privacyUndo) error {
+	switch undo.Kind {
+	case "mutter-display":
+		_, err := runMutterGamma("restore", undo)
+		return err
+	case "x11-display":
+		_, err := xrandrOutput("--output", undo.Target, "--brightness", undo.Value)
+		return err
+	default:
+		return fmt.Errorf("unknown Linux display restore %q", undo.Kind)
 	}
-
-	// Probe CRTC indices 0..7 (Mutter assigns sequential CRTC IDs starting from 0).
-	for crtc := uint32(0); crtc < 8; crtc++ {
-		if err := exec.Command(
-			"gdbus", "call", "--session",
-			"--dest", "org.gnome.Mutter.DisplayConfig",
-			"--object-path", "/org/gnome/Mutter/DisplayConfig",
-			"--method", "org.gnome.Mutter.DisplayConfig.SetCrtcGamma",
-			serial, strconv.FormatUint(uint64(crtc), 10), rampStr, rampStr, rampStr,
-		).Run(); err == nil {
-			applied++
-			activeCrtcs = append(activeCrtcs, crtc)
-		}
-	}
-	if zero && applied > 0 {
-		waylandMutterCrtcs = activeCrtcs
-	}
-	return applied > 0
 }
 
 // SetPrivacyBlackout blanks connected Linux monitors while keeping screen capture
@@ -152,64 +147,92 @@ func setMutterGamma(zero bool) bool {
 func SetPrivacyBlackout(on bool) {
 	privacyMu.Lock()
 	defer privacyMu.Unlock()
-	if privacyActive == on {
+	if !on {
+		privacyActive = false
+		privacyCovered = false
+		if !restoreLinuxPrivacyLocked() && !privacyRetrying {
+			privacyRetrying = true
+			go retryLinuxPrivacyRestore()
+		}
 		return
 	}
-	privacyActive = on
+	if privacyActive {
+		return
+	}
+	if !restoreLinuxPrivacyLocked() {
+		log.Print("[privacy] previous Linux blackout still has displays awaiting restore")
+		return
+	}
+
 	isWayland := strings.EqualFold(os.Getenv("XDG_SESSION_TYPE"), "wayland") || os.Getenv("WAYLAND_DISPLAY") != ""
-
-	if on {
-		if isWayland {
-			if setMutterGamma(true) {
-				log.Printf("[privacy] linux Wayland Mutter gamma blackout enabled on CRTCs %v", waylandMutterCrtcs)
-				return
-			}
-			log.Printf("[privacy] linux Wayland blackout unavailable (Mutter DisplayConfig D-Bus not available)")
-			privacyActive = false
-			return
+	if isWayland {
+		privacyActive, privacyCovered = blackoutMutter()
+		if privacyActive {
+			log.Printf("[privacy] linux Wayland gamma changes on %d CRTCs, complete=%t", len(waylandMutterCrtcs), privacyCovered)
+		} else {
+			log.Print("[privacy] linux Wayland blackout unavailable (Mutter DisplayConfig D-Bus not available)")
 		}
-		outputs := connectedXrandrBrightness()
-		if len(outputs) == 0 {
-			log.Printf("[privacy] linux blackout skipped: no connected xrandr outputs")
-			privacyActive = false
-			return
-		}
-		applied := 0
-		saved := make(map[string]string, len(outputs))
-		for name, orig := range outputs {
-			if out, err := xrandrCmd("--output", name, "--brightness", "0").CombinedOutput(); err != nil {
-				log.Printf("[privacy] xrandr blackout failed on %s: %v (%s)", name, err, strings.TrimSpace(string(out)))
-			} else {
-				saved[name] = orig
-				applied++
-			}
-		}
-		if applied == 0 {
-			privacyActive = false
-			return
-		}
-		blackoutOutputs = saved
-		log.Printf("[privacy] linux xrandr brightness blackout enabled on %d output(s)", applied)
 		return
 	}
-
-	if isWayland && len(waylandMutterCrtcs) > 0 {
-		_ = setMutterGamma(false)
-		log.Printf("[privacy] linux Wayland Mutter gamma restored")
-		return
-	}
-	outputs := blackoutOutputs
-	blackoutOutputs = nil
-	if len(outputs) == 0 {
-		outputs = connectedXrandrBrightness()
-	}
+	outputs := connectedXrandrBrightness()
+	blackoutOutputs = make(map[string]string, len(outputs))
 	for name, orig := range outputs {
-		if orig == "" {
-			orig = "1"
+		undo := privacyUndo{Kind: "x11-display", Target: name, Value: orig}
+		if err := recordPrivacyUndo(undo); err != nil {
+			log.Printf("[privacy] prepare X11 brightness recovery: %v", err)
+			break
 		}
-		if out, err := xrandrCmd("--output", name, "--brightness", orig).CombinedOutput(); err != nil {
-			log.Printf("[privacy] xrandr restore failed on %s: %v (%s)", name, err, strings.TrimSpace(string(out)))
+		if out, err := xrandrOutput("--output", name, "--brightness", "0"); err != nil {
+			log.Printf("[privacy] xrandr blackout failed on %s: %v (%s)", name, err, strings.TrimSpace(string(out)))
+			clearPrivacyUndo(undo)
+		} else {
+			blackoutOutputs[name] = orig
 		}
 	}
-	log.Printf("[privacy] linux xrandr brightness restored")
+	privacyActive = len(blackoutOutputs) > 0
+	privacyCovered = privacyActive && len(blackoutOutputs) == len(outputs)
+	if privacyActive {
+		log.Printf("[privacy] linux xrandr brightness blackout enabled on %d output(s)", len(blackoutOutputs))
+	} else {
+		log.Print("[privacy] linux xrandr blackout could not be applied")
+	}
+}
+
+func restoreLinuxPrivacyLocked() bool {
+	for id, undo := range waylandMutterCrtcs {
+		if err := restorePrivacyDisplay(undo); err != nil {
+			log.Printf("[privacy] restore Mutter CRTC %s: %v", id, err)
+			continue
+		}
+		delete(waylandMutterCrtcs, id)
+		clearPrivacyUndo(undo)
+	}
+	for name, orig := range blackoutOutputs {
+		if out, err := xrandrOutput("--output", name, "--brightness", orig); err != nil {
+			log.Printf("[privacy] xrandr restore failed on %s: %v (%s)", name, err, strings.TrimSpace(string(out)))
+		} else {
+			delete(blackoutOutputs, name)
+			clearPrivacyUndo(privacyUndo{Kind: "x11-display", Target: name})
+		}
+	}
+	return len(waylandMutterCrtcs) == 0 && len(blackoutOutputs) == 0
+}
+
+func retryLinuxPrivacyRestore() {
+	delays := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+	for i, delay := range delays {
+		time.Sleep(delay)
+		privacyMu.Lock()
+		done := privacyActive || restoreLinuxPrivacyLocked()
+		if done || i == len(delays)-1 {
+			privacyRetrying = false
+			privacyMu.Unlock()
+			reportPrivacyChange()
+			if !done {
+				log.Print("[privacy] Linux displays still awaiting restore after retries")
+			}
+			return
+		}
+		privacyMu.Unlock()
+	}
 }

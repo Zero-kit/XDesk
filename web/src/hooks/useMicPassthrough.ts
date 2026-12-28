@@ -1,167 +1,151 @@
+import { MIC_CAPTURE_CODE } from "../lib/micCapture";
 import { tr } from "../i18n/index.ts";
 import { useEffect, useRef, useState } from "react";
 
 interface UseMicPassthroughOptions {
   enabled?: boolean;
   connState: "connecting" | "connected" | "error";
-  sendCtrl: (jsonText: string) => boolean;
+  sendCtrl: (packet: string | Uint8Array) => boolean;
+  buffered?: () => number;
   showToast: (msg: string, durationMs?: number) => void;
 }
 
-const TARGET_SAMPLE_RATE = 16000;
-const CHUNK_SAMPLES = 640; // 40ms at 16 kHz = 1280 bytes PCM16 mono
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) {
-    bin += String.fromCharCode(bytes[i]);
-  }
-  return btoa(bin);
+interface MicRequest {
+  id: number;
+  stream?: MediaStream;
+  ctx?: AudioContext;
+  source?: MediaStreamAudioSourceNode;
+  processor?: AudioWorkletNode;
+  timer?: number;
+  sent?: boolean;
+  active?: boolean;
 }
 
-export function useMicPassthrough({ connState, sendCtrl, showToast, enabled = true }: UseMicPassthroughOptions) {
-  const [micOn, setMicOn] = useState(false);
-  const streamRef = useRef<MediaStream | null>(null);
-  const ctxRef = useRef<AudioContext | null>(null);
-  const procRef = useRef<ScriptProcessorNode | null>(null);
-  const srcRef = useRef<MediaStreamAudioSourceNode | null>(null);
-  const activeRef = useRef(false);
-  const allowedRef = useRef(false);
-  const pendingRequest = useRef<symbol | null>(null);
-  allowedRef.current = enabled && connState === "connected";
+let sequence = 0;
+
+export function useMicPassthrough({ connState, sendCtrl, buffered, showToast, enabled = true }: UseMicPassthroughOptions) {
+  const [status, setStatus] = useState<"off" | "pending" | "on">("off");
+  const current = useRef<MicRequest | null>(null);
+  const allowed = useRef(false);
+  allowed.current = enabled && connState === "connected";
 
   const stopMic = (notifyHost = true) => {
-    activeRef.current = false;
-    setMicOn(false);
-    try {
-      procRef.current?.disconnect();
-      srcRef.current?.disconnect();
-    } catch {
-      // ignore disconnect errors
+    const req = current.current;
+    if (!req) return;
+    current.current = null;
+    setStatus("off");
+    clearTimeout(req.timer);
+    if (req.processor) {
+      req.processor.port.onmessage = null;
+      req.processor.port.close();
+      req.processor.disconnect();
     }
-    procRef.current = null;
-    srcRef.current = null;
-    if (ctxRef.current) {
-      void ctxRef.current.close().catch(() => {});
-      ctxRef.current = null;
-    }
-    if (streamRef.current) {
-      for (const t of streamRef.current.getTracks()) {
-        t.stop();
-      }
-      streamRef.current = null;
-    }
-    if (notifyHost) {
-      sendCtrl(JSON.stringify({ type: "mic.stop" }));
-    }
+    req.source?.disconnect();
+    req.stream?.getTracks().forEach(track => track.stop());
+    void req.ctx?.close().catch(() => {});
+    if (notifyHost && req.sent) sendCtrl(JSON.stringify({ type: "mic.stop", mic: req.id }));
+  };
+
+  const fail = (req: MicRequest, message: string) => {
+    if (req !== current.current) return;
+    stopMic();
+    showToast(message, 4000);
   };
 
   useEffect(() => {
-    if (!allowedRef.current) {
-      pendingRequest.current = null;
-      if (activeRef.current) stopMic(connState === "connected");
-    }
+    if (!allowed.current) stopMic(connState === "connected");
   }, [connState, enabled]);
 
   useEffect(() => {
-    allowedRef.current = enabled && connState === "connected";
+    allowed.current = enabled && connState === "connected";
+    const stop = () => stopMic();
+    const onVisibility = () => { if (document.hidden) stop(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", stop);
     return () => {
-      allowedRef.current = false;
-      pendingRequest.current = null;
-      if (activeRef.current) {
-        stopMic(true);
-      }
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", stop);
+      allowed.current = false;
+      stopMic();
     };
   }, []);
 
-  const toggleMic = async () => {
-    if (activeRef.current) {
-      stopMic(true);
-      showToast(tr("microphoneForwardingOff"));
+  const onMicAck = (id: number, ok: boolean, reason?: string) => {
+    const req = current.current;
+    if (!allowed.current || !req?.sent || req.id !== id) return;
+    if (!ok) {
+      fail(req, tr(reason === "busy" ? "micRemoteBusy" : reason === "unavailable" ? "micRemoteUnavailable" : "micInterrupted"));
       return;
     }
-    if (!allowedRef.current || pendingRequest.current) return;
-    if (!navigator.mediaDevices?.getUserMedia) {
-      showToast(tr("microphoneUnavailable"), 3500);
-      return;
-    }
-    const request = Symbol();
-    pendingRequest.current = request;
+    // The peer renews the lease every two seconds while its device drains.
+    // Lost error notifications and suspended audio processors must fail closed.
+    clearTimeout(req.timer);
+    req.timer = window.setTimeout(() => fail(req, tr("micInterrupted")), 6000);
+    if (req.active || !req.source || !req.processor || !req.ctx) return;
     try {
-      const media = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        video: false,
-      });
-      if (!allowedRef.current || pendingRequest.current !== request) {
-        for (const track of media.getTracks()) track.stop();
-        return;
-      }
-      streamRef.current = media;
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const audioCtx = new AudioCtx();
-      ctxRef.current = audioCtx;
-      const source = audioCtx.createMediaStreamSource(media);
-      const processor = audioCtx.createScriptProcessor(2048, 1, 1);
-
-      const srcRate = audioCtx.sampleRate || 48000;
-      const ratio = srcRate / TARGET_SAMPLE_RATE;
-      let fracPos = 0;
-      const pcmQueue: number[] = [];
-
-      processor.onaudioprocess = (ev) => {
-        if (!activeRef.current) return;
-        const input = ev.inputBuffer.getChannelData(0);
-        while (fracPos < input.length) {
-          const idx = Math.floor(fracPos);
-          const s = Math.max(-1, Math.min(1, input[idx]));
-          pcmQueue.push(s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff));
-          fracPos += ratio;
-        }
-        fracPos -= input.length;
-
-        while (pcmQueue.length >= CHUNK_SAMPLES) {
-          const chunk = new Int16Array(CHUNK_SAMPLES);
-          for (let i = 0; i < CHUNK_SAMPLES; i++) {
-            chunk[i] = pcmQueue[i];
-          }
-          pcmQueue.splice(0, CHUNK_SAMPLES);
-          const bytes = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-          sendCtrl(
-            JSON.stringify({
-              type: "mic.pcm",
-              rate: TARGET_SAMPLE_RATE,
-              data: bytesToBase64(bytes),
-            }),
-          );
-        }
-      };
-
-      // Route through a silent gain node so onaudioprocess fires without local echo feedback.
-      const silentGain = audioCtx.createGain();
-      silentGain.gain.value = 0;
-      source.connect(processor);
-      processor.connect(silentGain);
-      silentGain.connect(audioCtx.destination);
-
-      srcRef.current = source;
-      procRef.current = processor;
-      activeRef.current = true;
-      setMicOn(true);
+      req.source.connect(req.processor);
+      req.processor.connect(req.ctx.destination);
+      req.active = true;
+      setStatus("on");
       showToast(tr("microphoneForwardingOn"), 3500);
     } catch {
-      if (pendingRequest.current === request) {
-        stopMic(false);
-        showToast(tr("microphoneDenied"), 3500);
-      }
-    } finally {
-      if (pendingRequest.current === request) pendingRequest.current = null;
+      fail(req, tr("micInterrupted"));
     }
   };
 
-  return { micOn, toggleMic, stopMic };
+  const toggleMic = async () => {
+    if (current.current) {
+      stopMic();
+      showToast(tr("microphoneForwardingOff"));
+      return;
+    }
+    if (!allowed.current) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof AudioWorkletNode === "undefined") {
+      showToast(tr("microphoneUnavailable"), 3500);
+      return;
+    }
+    const req: MicRequest = { id: sequence = (sequence + 1) >>> 0 || 1 };
+    current.current = req;
+    setStatus("pending");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false,
+      });
+      if (!allowed.current || current.current !== req) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      req.stream = stream;
+      for (const track of stream.getTracks()) track.onended = () => fail(req, tr("micInterrupted"));
+      req.timer = window.setTimeout(() => fail(req, tr("micRemoteTimeout")), 6000);
+      const ctx = new AudioContext({ sampleRate: 16000 });
+      req.ctx = ctx;
+      const url = URL.createObjectURL(new Blob([MIC_CAPTURE_CODE], { type: "application/javascript" }));
+      try {
+        await Promise.all([ctx.resume(), ctx.audioWorklet.addModule(url)]);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      if (!allowed.current || current.current !== req) return;
+      req.source = ctx.createMediaStreamSource(stream);
+      const processor = new AudioWorkletNode(ctx, "xdesk-mic-capture", {
+        channelCount: 1, channelCountMode: "explicit", processorOptions: { mic: req.id },
+      });
+      req.processor = processor;
+      processor.onprocessorerror = () => fail(req, tr("micInterrupted"));
+      processor.port.onmessage = ({ data }) => {
+        if (current.current !== req || !req.active || !allowed.current) return;
+        // Drop stale speech after a blocked UI task or a saturated link.
+        if (ctx.currentTime - data.time > 0.12 || (buffered?.() ?? 0) >= 4 * 645) return;
+        if (!sendCtrl(new Uint8Array(data.frame))) fail(req, tr("micInterrupted"));
+      };
+      req.sent = true;
+      if (!sendCtrl(JSON.stringify({ type: "mic.start", mic: req.id }))) fail(req, tr("controlChannelDisconnected"));
+    } catch {
+      fail(req, tr(req.stream ? "microphoneUnavailable" : "microphoneDenied"));
+    }
+  };
+
+  return { micOn: status === "on", micPending: status === "pending", toggleMic, stopMic, onMicAck };
 }

@@ -140,7 +140,7 @@ static void xdesk_play_motor(XDeskHapticMotor *motor, float intensity, float sha
             initWithEventType:CHHapticEventTypeHapticContinuous
                    parameters:@[pInt, pSharp]
                  relativeTime:0.0
-                     duration:5.0];
+                     duration:0.8];
         NSError *err = nil;
         CHHapticPattern *pat = [[CHHapticPattern alloc] initWithEvents:@[ev] parameters:@[] error:&err];
         if (!pat || err) return;
@@ -191,6 +191,11 @@ void xdesk_darwin_gamepad_rumble(int index, uint8_t large, uint8_t small) {
                     }
                 }
                 XDeskGamepadHapticsSlot *slot = g_haptic_slots[(NSUInteger)index];
+                if (!large && !small) {
+                    xdesk_stop_motor(slot.leftMotor);
+                    xdesk_stop_motor(slot.rightMotor);
+                    return;
+                }
                 NSArray<GCController *> *controllers = [GCController controllers];
                 if ((NSUInteger)index >= controllers.count) {
                     xdesk_stop_motor(slot.leftMotor);
@@ -216,9 +221,9 @@ void xdesk_darwin_gamepad_rumble(int index, uint8_t large, uint8_t small) {
                 if (slot.leftMotor && slot.rightMotor) {
                     xdesk_play_motor(slot.leftMotor, fLarge, 0.0f);
                     xdesk_play_motor(slot.rightMotor, fSmall, 1.0f);
-                } else if (slot.leftMotor) {
+                } else if (slot.leftMotor || slot.rightMotor) {
                     float combined = fLarge > fSmall ? fLarge : fSmall;
-                    xdesk_play_motor(slot.leftMotor, combined, 0.5f);
+                    xdesk_play_motor(slot.leftMotor ?: slot.rightMotor, combined, 0.5f);
                 }
             }
         }

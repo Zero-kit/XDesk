@@ -3,11 +3,11 @@ import { ToolFrame } from "../components/headless/ToolFrame";
 import { useEffect, useRef, useState } from "react";
 import { AppWindow, Gamepad2, Monitor, RefreshCw } from "lucide-react";
 import type { HeadlessPageProps } from "./headlessTypes";
-import { Button } from "../components/ui";
+import { Badge, Button } from "../components/ui";
 import { useHeadlessSession } from "../hooks/useHeadlessSession";
 import { displayLabel, openDisplayWindow, streamUrl, type RemoteDisplay } from "../lib/displayWindows";
 
-const tileIcon = "shrink-0 text-light-muted-text dark:text-dark-muted-text";
+const tileIcon = "shrink-0 text-muted-foreground ";
 
 interface AppEntry {
   id: string;
@@ -26,7 +26,7 @@ export function WorkspacePage(props: HeadlessPageProps) {
   const [launching, setLaunching] = useState(false);
   const [launchAccepted, setLaunchAccepted] = useState(false);
   const pendingLaunch = useRef<string | null>(null);
-  const [message, setMessage] = useState("");
+  const [notice, setNotice] = useState<{ text: string; tone: "progress" | "success" | "error" }>();
   const [grid, setGrid] = useState<RemoteDisplay[]>([]);
   useEffect(() => {
     const closeFrame = (e: MessageEvent) => {
@@ -48,13 +48,13 @@ export function WorkspacePage(props: HeadlessPageProps) {
           apps: Array.isArray(pkt.apps) ? pkt.apps : [],
           extend: pkt.extend === true,
         });
-        setMessage("");
+        setNotice(undefined);
       }
       if (pkt.type === "app.result") {
         if (pkt.id !== pendingLaunch.current) return;
         pendingLaunch.current = null;
         setLaunching(false);
-        setMessage(String(pkt.message));
+        setNotice({ text: String(pkt.message ?? ""), tone: pkt.ok === true ? "success" : "error" });
         setLaunchAccepted(pkt.ok === true);
         if (pkt.ok === true && props.returnToStream) props.onClose();
       }
@@ -62,8 +62,8 @@ export function WorkspacePage(props: HeadlessPageProps) {
   });
   const refresh = () => {
     setLaunchAccepted(false);
-    setMessage(tr("loadingDeviceInformation"));
-    if (!sendCtrl(JSON.stringify({ type: "workspace.list" }))) setMessage(tr("connectionInterrupted"));
+    setNotice({ text: tr("loadingDeviceInformation"), tone: "progress" });
+    if (!sendCtrl(JSON.stringify({ type: "workspace.list" }))) setNotice({ text: tr("connectionInterrupted"), tone: "error" });
   };
   useEffect(() => {
     if (status === "connected") refresh();
@@ -80,7 +80,7 @@ export function WorkspacePage(props: HeadlessPageProps) {
     const timer = window.setTimeout(() => {
       pendingLaunch.current = null;
       setLaunching(false);
-      setMessage(tr("launchTimeout"));
+      setNotice({ text: tr("launchTimeout"), tone: "error" });
     }, 15000);
     return () => clearTimeout(timer);
   }, [launching]);
@@ -88,17 +88,17 @@ export function WorkspacePage(props: HeadlessPageProps) {
     pendingLaunch.current = id;
     setLaunching(true);
     setLaunchAccepted(false);
-    setMessage(tr("requestingLaunch"));
+    setNotice({ text: tr("requestingLaunch"), tone: "progress" });
     if (!sendCtrl(JSON.stringify({ type: "app.start", id }))) {
       pendingLaunch.current = null;
       setLaunching(false);
-      setMessage(tr("connectionInterrupted"));
+      setNotice({ text: tr("connectionInterrupted"), tone: "error" });
     }
   };
   const open = (options: Parameters<typeof openDisplayWindow>[2]) => {
-    setMessage("");
+    setNotice(undefined);
     return openDisplayWindow(mode, device, options).then(() => true, (e) => {
-      setMessage(String(e));
+      setNotice({ text: String(e), tone: "error" });
       return false;
     });
   };
@@ -114,7 +114,7 @@ export function WorkspacePage(props: HeadlessPageProps) {
   };
 
   const tile =
-    "flex items-center gap-3 min-w-0 rounded-lg border bg-light-surface dark:bg-dark-surface border-light-border dark:border-dark-border p-4 text-left hover:border-light-border-strong dark:hover:border-dark-border-strong";
+    "flex items-center gap-3 min-w-0 rounded-xl border bg-card  border-border  p-4 text-left transition-colors hover:border-border-strong  disabled:cursor-default disabled:opacity-60";
   return (
     <ToolFrame
       {...props}
@@ -153,78 +153,85 @@ export function WorkspacePage(props: HeadlessPageProps) {
           ))}
         </div>
       ) : (
-        <div className="overflow-auto px-3 pb-3 sm:px-5 sm:pb-5 settings-page w-full">
-          {(status !== "connected" || !!message || launchAccepted) && (
-            <div
-              className="sticky top-0 z-10 flex items-center gap-2 py-3 border-b border-light-border dark:border-dark-border bg-light-background dark:bg-dark-background text-xs break-words"
-            >
-              <span role="status" className="flex-1">
-                {status === "error"
-                  ? error || tr("connectionLost")
-                  : status === "connecting"
-                    ? tr("connectingLabel")
-                    : message}
-              </span>
-              {status === "connected" && launchAccepted && !props.returnToStream && (
-                <Button size="xs" onClick={openDesktop}>{tr("openDesktopLabel")}</Button>
-              )}
-            </div>
-          )}
-          {catalog && (
-            <>
-              <div className="flex flex-wrap items-center gap-2 first:mt-3 sm:first:mt-5">
-                <h2 className="mr-auto section-title">{tr("remoteDisplays")}</h2>
-                {displays.length > 1 && (
-                  <Button variant="primary" onClick={showAll}>
-                    {tr("multiView")}
-                  </Button>
+        <div className="min-h-0 flex-1 overflow-auto px-3 pb-3 sm:px-5 sm:pb-5">
+          <div className="settings-page">
+            {(status !== "connected" || !!notice?.text || launchAccepted) && (
+              <div
+                className="sticky top-0 z-10 flex items-center gap-2 py-3 border-b border-border bg-background text-xs break-words"
+              >
+                <span role={status === "error" || notice?.tone === "error" ? "alert" : "status"} className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${status === "error" || notice?.tone === "error" ? "text-error-text dark:text-hud-danger" : notice?.tone === "success" ? "text-emerald-text dark:text-online" : "text-muted-foreground "}`}>
+                  {status === "error"
+                    ? error || tr("connectionLost")
+                    : status === "connecting"
+                      ? tr("connectingLabel")
+                      : notice?.text}
+                </span>
+                {status === "connected" && launchAccepted && !props.returnToStream && (
+                  <Button size="xs" variant="primary" onClick={openDesktop}>{tr("openDesktopLabel")}</Button>
                 )}
-                {catalog.extend && (
-                  <Button onClick={() => open({ extend: true, secondary: true })}>{tr("wirelessDisplayNewWindow")}</Button>
-                )}
-                <Button onClick={openDesktop}>{tr("openDesktopLabel")}</Button>
               </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                {displays.map((d) => {
-                  const openPrimary = mode === "desktop" && d.is_main ? props.openDesktop : undefined;
-                  const action = openPrimary
-                    ? tr(props.returnToStream ? "backToStream" : "openDesktopLabel")
-                    : tr("openDisplayInNewWindow");
-                  return (
-                    <button key={d.id} className={tile} onClick={openPrimary ?? (() => void open({ display: d.id, secondary: !d.is_main }))}>
-                      <Monitor className={tileIcon} size={24} />
-                      <span className="min-w-0 truncate" data-tip={displayLabel(d)} data-tip-truncate>
-                        {displayLabel(d)} {d.is_main ? tr("primaryLabel") : d.is_virtual ? tr("virtualLabel") : ""}
-                        <small className="block text-light-muted-text dark:text-dark-muted-text">
-                          {d.width} × {d.height}
-                        </small>
+            )}
+            {catalog && (
+              <>
+                <div className="flex flex-wrap items-center gap-2 first:mt-3 sm:first:mt-5">
+                  <h2 className="mr-auto section-title">{tr("remoteDisplays")}</h2>
+                  {displays.length > 1 && (
+                    <Button variant="primary" onClick={showAll}>
+                      {tr("multiView")}
+                    </Button>
+                  )}
+                  {catalog.extend && (
+                    <Button variant="secondary" onClick={() => open({ extend: true, secondary: true })}>{tr("wirelessDisplayNewWindow")}</Button>
+                  )}
+                  <Button variant={displays.length > 1 ? "secondary" : "primary"} onClick={openDesktop}>{tr("openDesktopLabel")}</Button>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {displays.map((d) => {
+                    const openPrimary = mode === "desktop" && d.is_main ? props.openDesktop : undefined;
+                    const action = openPrimary
+                      ? tr(props.returnToStream ? "backToStream" : "openDesktopLabel")
+                      : tr("openDisplayInNewWindow");
+                    return (
+                      <button type="button" key={d.id} className={tile} disabled={status !== "connected"} onClick={openPrimary ?? (() => void open({ display: d.id, secondary: !d.is_main }))}>
+                        <Monitor className={tileIcon} size={24} />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5">
+                            <span className="truncate" data-tip={displayLabel(d)} data-tip-truncate>{displayLabel(d)}</span>
+                            {(d.is_main || d.is_virtual) && (
+                              <Badge className="shrink-0">{tr(d.is_main ? "primary" : "virtualLabel")}</Badge>
+                            )}
+                          </span>
+                          <span className="mt-1 flex flex-wrap items-center gap-x-2 text-muted-foreground">
+                            <small className="font-mono tabular-nums">{d.width} × {d.height}</small>
+                            <small className="ml-auto text-right">{action}</small>
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="secondary-text">
+                  {mode === "desktop" ? tr("desktopMultiViewHelp") : tr("webMultiViewHelp")}
+                  {catalog.extend && <> {tr("wirelessDisplayHelp")}</>}
+                </p>
+                <h2 className="section-title">{tr("appsGames")}</h2>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {catalog.apps.map((app) => (
+                    <button type="button" className={tile} key={app.id} disabled={launching || status !== "connected"} onClick={() => launch(app.id)}>
+                      {app.kind === "steam" ? <Gamepad2 className={tileIcon} /> : <AppWindow className={tileIcon} />}
+                      <span className="truncate" data-tip={app.name} data-tip-truncate>
+                        {app.name}
                       </span>
-                      <small className="ml-auto max-w-[45%] text-right text-light-muted-text dark:text-dark-muted-text">{action}</small>
+                      <small className="ml-auto shrink-0 text-muted-foreground">
+                        {tr("launch")}
+                      </small>
                     </button>
-                  );
-                })}
-              </div>
-              <p className="secondary-text">
-                {mode === "desktop" ? tr("desktopMultiViewHelp") : tr("webMultiViewHelp")}
-                {catalog.extend && tr("wirelessDisplayHelp")}
-              </p>
-              <h2 className="section-title">{tr("appsGames")}</h2>
-              <div className="grid gap-3 sm:grid-cols-2">
-                {catalog.apps.map((app) => (
-                  <button className={tile} key={app.id} disabled={launching} onClick={() => launch(app.id)}>
-                    {app.kind === "steam" ? <Gamepad2 className={tileIcon} /> : <AppWindow className={tileIcon} />}
-                    <span className="truncate" data-tip={app.name} data-tip-truncate>
-                      {app.name}
-                    </span>
-                    <small className="ml-auto shrink-0 text-light-muted-text dark:text-dark-muted-text">
-                      {tr("launch")}
-                    </small>
-                  </button>
-                ))}
-              </div>
-              {!catalog.apps.length && <p className="secondary-text">{tr("emptyLauncherHelp")}</p>}
-            </>
-          )}
+                  ))}
+                </div>
+                {!catalog.apps.length && <p className="secondary-text">{tr("emptyLauncherHelp")}</p>}
+              </>
+            )}
+          </div>
         </div>
       )}
     </ToolFrame>

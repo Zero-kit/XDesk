@@ -1,11 +1,9 @@
-//go:build !windows && !linux
+//go:build !windows && !linux && !(darwin && cgo)
 
 package hostagent
 
 func SetGamepadRumbleHandler(_ func(index int, large, small uint8)) {}
 
-func SetGamepadNoticeHandler(_ func(msg string)) {}
-
-func InjectGamepadState(_ int, _ uint16, _, _ uint8, _, _, _, _ int16) {}
+func (*Agent) openGamepad(*peerSession, int) (hostPad, string) { return nil, "gamepad_unsupported" }
 
 func ReleaseGamepads() {}

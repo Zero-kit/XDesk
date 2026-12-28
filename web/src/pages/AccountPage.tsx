@@ -1,27 +1,43 @@
+import { SettingsPanel, SettingsRoot, SettingsTabs } from "../components/SettingsTabs";
 import { AccountFeedback, type AccountMessage } from "../components/account/AccountFeedback";
 import { tr, locale } from "../i18n/index.ts";
 import type { DesktopInfo } from "../lib/deviceOs";
 import { sessionActivity, sessionIdentity } from "../lib/sessionDisplay";
-import React, { useEffect, useLayoutEffect, useState } from "react";
-import { ChevronRight, LogOut, Trash2 } from "lucide-react";
+import { useIsomorphicLayoutEffect } from "../hooks/useIsomorphicLayoutEffect";
+import { useVisiblePoll } from "../hooks/useVisiblePoll";
+import React, { useCallback, useEffect, useState } from "react";
+import { LogOut, Trash2 } from "lucide-react";
 import { UpdateChannelSettings } from "../components/account/UpdateChannelSettings";
 import { ABOUT_HEADING_ID, AboutSection } from "../components/account/AboutSection";
 import { AdminServerSection } from "../components/account/AdminServerSection";
-import { Button, Card, Input } from "../components/ui";
+import { Button, Card, Input, DisclosureRow } from "../components/ui";
 import { changePassword, deleteSession, fetchSessions, SessionInfo, User } from "../lib/api";
 import { getClientMode, getServerBaseUrl, getDesktopInfo } from "../lib/platform";
 
 interface AccountPageProps {
+  aboutRequest?: number;
   user: User;
   serverVersion?: string;
   onIceConfigUpdated?: () => void;
   onLogout: () => void;
 }
 
-export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout }: AccountPageProps) {
+export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpdated, onLogout }: AccountPageProps) {
+  const [tab, setTab] = useState("account");
+  useIsomorphicLayoutEffect(() => {
+    if (!aboutRequest) return;
+    setTab("account");
+    const frame = requestAnimationFrame(() => {
+      const heading = document.getElementById(ABOUT_HEADING_ID);
+      heading?.focus({ preventScroll: true });
+      heading?.scrollIntoView({ block: "start" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [aboutRequest]);
   const [now, setNow] = useState(Date.now);
 
-  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [sessions, setSessions] = useState<SessionInfo[]>();
+  const [sessionLoadError, setSessionLoadError] = useState<AccountMessage | null>(null);
   const [currentSid, setCurrentSid] = useState("");
   const [localDesktop, setLocalDesktop] = useState<DesktopInfo | null>(null);
   const mode = getClientMode();
@@ -34,46 +50,30 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
   const [pwMsg, setPwMsg] = useState<AccountMessage | null>(null);
 
   useEffect(() => {
-    if (mode !== "desktop") return;
+    if (tab !== "sessions" || mode !== "desktop" || localDesktop) return;
     void getDesktopInfo()
       .then((info) => {
         if (info?.os) setLocalDesktop(info);
       })
       .catch(() => {});
-  }, [mode]);
+  }, [mode, tab, localDesktop]);
 
-  const loadSessions = async () => {
+  const [revision, refreshSessions] = useState(0);
+  const loadSessions = useCallback(async (signal: AbortSignal) => {
     try {
-      const s = await fetchSessions();
+      const s = await fetchSessions(signal);
+      if (signal.aborted) return;
+      if (!Array.isArray(s.sessions)) throw new Error(tr("requestFailed"));
       setNow(Date.now());
       setSessions(s.sessions);
       setCurrentSid(s.current_session_id);
-      setSessionMsg(null);
+      setSessionLoadError(null);
     } catch (err) {
-      setSessionMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("requestFailed") });
+      if (signal.aborted) return;
+      setSessionLoadError({ kind: "error", text: () => err instanceof Error ? err.message : tr("requestFailed") });
     }
-  };
-
-  useEffect(() => {
-    const refresh = () => {
-      if (!document.hidden) void loadSessions();
-    };
-    refresh();
-    const timer = window.setInterval(refresh, 60_000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [user.id]);
-
-  useLayoutEffect(() => {
-    // Session data may arrive after the sidebar shortcut has focused About.
-    const target = document.activeElement;
-    if (target?.id === ABOUT_HEADING_ID && target.getBoundingClientRect().bottom > window.innerHeight) {
-      target.scrollIntoView({ block: "start" });
-    }
-  }, [sessions, sessionMsg, localDesktop]);
+  }, [user.id, revision]);
+  useVisiblePoll(tab === "sessions", 60_000, loadSessions);
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -96,30 +96,35 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
         onLogout();
         return;
       }
-      await loadSessions();
+      refreshSessions(n => n + 1);
     } catch (err) {
       setSessionMsg({ kind: "error", text: () => err instanceof Error ? err.message : tr("requestFailed") });
     }
   };
 
   return (
-    <div className="settings-page">
+    <SettingsRoot value={tab} onValueChange={setTab} className="settings-page">
+      <SettingsTabs label={tr("accountSecurity")} sections={[
+        ["account", tr("accountAndUpdates")], ["sessions", tr("sessionsAndSecurity")],
+        ...(user.is_admin ? [["server", tr("serverConfiguration")]] as const : []),
+      ]} />
+      <SettingsPanel value="account">
       {/* Account Summary */}
       <Card className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex min-w-0 max-w-full items-center gap-3">
-          <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-full border border-light-border bg-light-surface-subtle font-semibold dark:border-dark-border dark:bg-dark-surface-subtle">
+          <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-full border border-border bg-muted font-semibold">
             {Array.from(user.username.trim())[0]?.toLocaleUpperCase(locale())}
           </span>
           <div className="flex min-w-0 flex-col gap-1 [overflow-wrap:anywhere]">
             <div className="flex items-center gap-2">
               <h2 className="min-w-0 text-[16px] font-semibold">{user.username}</h2>
               {user.is_admin && (
-                <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] font-medium">
+                <span className="shrink-0 px-2 py-0.5 rounded-full bg-muted border border-border text-[11px] font-medium">
                   {tr("admin")}
                 </span>
               )}
             </div>
-            <p className="text-[12px] font-mono text-light-muted-text dark:text-dark-muted-text">
+            <p className="text-[12px] font-mono text-muted-foreground">
               {tr("selfHostedServer")}{getServerBaseUrl()}
               {serverVersion ? ` · v${serverVersion}` : ""}
             </p>
@@ -134,25 +139,21 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
 
       <UpdateChannelSettings />
 
-      {user.is_admin && <AdminServerSection currentUserId={user.id} onIceConfigUpdated={onIceConfigUpdated} />}
+      <AboutSection />
+      </SettingsPanel>
 
-      {/* Password Change */}
-      {user.is_admin && (
-        <div className="px-1 pt-2 text-[12px] font-medium text-light-muted-text dark:text-dark-muted-text">
-          {tr("accountSessions")}
-        </div>
-      )}
+      <SettingsPanel value="sessions">
       <Card className="flex flex-col gap-4">
         <header>
           <h2 className="section-title">{tr("changePassword")}</h2>
         </header>
-        <form onSubmit={handlePasswordSubmit} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+        <form onSubmit={handlePasswordSubmit} className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-3 items-end">
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">{tr("currentPassword")}</span>
+            <span className="text-[12px] text-muted-foreground">{tr("currentPassword")}</span>
             <Input type="password" required value={curPw} onChange={(e) => setCurPw(e.target.value)} />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">{tr("newPasswordAtLeast6Characters")}</span>
+            <span className="text-[12px] text-muted-foreground">{tr("newPasswordAtLeast6Characters")}</span>
             <Input type="password" required minLength={6} value={newPw} onChange={(e) => setNewPw(e.target.value)} />
           </label>
           <Button type="submit" variant="primary" size="md">
@@ -166,13 +167,24 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
       <Card className="flex flex-col gap-3">
         <header>
           <h2 className="section-title">{tr("signedInSessions")}</h2>
-          <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+          <p className="text-[13px] text-muted-foreground">
             {tr("sessionHelp")}
           </p>
         </header>
         <AccountFeedback message={sessionMsg} />
-        <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
-          {sessions.map((s) => {
+        {sessionLoadError ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <AccountFeedback message={sessionLoadError} />
+            <Button size="sm" onClick={() => {
+              setSessionLoadError(null);
+              refreshSessions(n => n + 1);
+            }}>{tr("retry")}</Button>
+          </div>
+        ) : !sessions?.length && (
+          <p role="status" className="secondary-text">{tr(sessions ? "noSignedInSessions" : "loadingSessions")}</p>
+        )}
+        <div className="divide-y divide-border border-t border-border empty:hidden">
+          {sessions?.map((s) => {
             const { title, client } = sessionIdentity(s.device_name, s.user_agent, s.id === currentSid ? localDesktop : null);
             return (
               <div key={s.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
@@ -187,11 +199,10 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
                       </span>
                     )}
                   </div>
-                  <details className="group mt-1 text-xs text-light-muted-text dark:text-dark-muted-text">
-                    <summary className="flex cursor-pointer select-none list-none items-center gap-1 [&::-webkit-details-marker]:hidden">
-                      <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90" />
+                  <details className="group mt-1 text-xs text-muted-foreground">
+                    <DisclosureRow>
                       <span className="[overflow-wrap:anywhere]">{client && `${client} · `}{sessionActivity(s.last_seen_at, now)}</span>
-                    </summary>
+                    </DisclosureRow>
                     <p className="mt-1 break-all select-text">{s.user_agent}</p>
                     {!!s.last_seen_at && <p>{tr("lastSeen")} {new Date(s.last_seen_at * 1000).toLocaleString(locale())}</p>}
                   </details>
@@ -234,7 +245,10 @@ export function AccountPage({ user, serverVersion, onIceConfigUpdated, onLogout 
           })}
         </div>
       </Card>
-      <AboutSection />
-    </div>
+      </SettingsPanel>
+      {user.is_admin && <SettingsPanel value="server">
+        <AdminServerSection currentUserId={user.id} serverVersion={serverVersion} onIceConfigUpdated={onIceConfigUpdated} />
+      </SettingsPanel>}
+    </SettingsRoot>
   );
 }

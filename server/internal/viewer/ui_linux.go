@@ -12,17 +12,24 @@ import "C"
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
-	"encoding/base64"
 	"image"
 	"image/color"
 	"image/draw"
-	"image/png"
 	"os"
 	"strconv"
 	"sync"
-	"unsafe"
+	"sync/atomic"
+	"time"
 
+	"unsafe"
+	"xdesk/server/internal/linuxclipboard"
+	"xdesk/server/internal/stream"
+
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/basicfont"
+	"golang.org/x/image/math/fixed"
 	"golang.org/x/image/vector"
 )
 
@@ -32,23 +39,27 @@ var linuxViewerIconPNG []byte
 var (
 	linuxUIMu   sync.RWMutex
 	linuxUISess *Session
+	linuxVideo  nativeFrameRouter
 )
+
+func currentLinuxViewerSession() *Session {
+	linuxUIMu.RLock()
+	defer linuxUIMu.RUnlock()
+	return linuxUISess
+}
 
 //export xdeskLinuxSetViewOnly
 func xdeskLinuxSetViewOnly(on C.int) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+	s := currentLinuxViewerSession()
 	if s != nil {
 		s.SetViewOnly(on != 0)
+		refreshLinuxDisplayMenu()
 	}
 }
 
 //export xdeskLinuxOnMouseMove
 func xdeskLinuxOnMouseMove(nx, ny C.double) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+	s := currentLinuxViewerSession()
 	if s != nil {
 		s.SendMouseAbs(float64(nx), float64(ny))
 	}
@@ -56,9 +67,7 @@ func xdeskLinuxOnMouseMove(nx, ny C.double) {
 
 //export xdeskLinuxOnMouseRel
 func xdeskLinuxOnMouseRel(dx, dy C.int) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+	s := currentLinuxViewerSession()
 	if s != nil {
 		s.SendMouseRel(int(dx), int(dy))
 	}
@@ -66,9 +75,7 @@ func xdeskLinuxOnMouseRel(dx, dy C.int) {
 
 //export xdeskLinuxOnMouseButton
 func xdeskLinuxOnMouseButton(btn, down C.int, nx, ny C.double) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+	s := currentLinuxViewerSession()
 	if s != nil {
 		s.SendMouseButton(int(btn), down != 0, float64(nx), float64(ny))
 	}
@@ -76,29 +83,23 @@ func xdeskLinuxOnMouseButton(btn, down C.int, nx, ny C.double) {
 
 //export xdeskLinuxOnMouseButtonRel
 func xdeskLinuxOnMouseButtonRel(btn, down C.int) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+	s := currentLinuxViewerSession()
 	if s != nil {
 		s.SendMouseButtonRel(int(btn), down != 0)
 	}
 }
 
 //export xdeskLinuxOnWheel
-func xdeskLinuxOnWheel(delta C.int) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+func xdeskLinuxOnWheel(dx, dy C.int) {
+	s := currentLinuxViewerSession()
 	if s != nil {
-		s.SendMouseWheel(int(delta))
+		s.SendMouseWheelXY(int(dx), int(dy))
 	}
 }
 
 //export xdeskLinuxOnKey
 func xdeskLinuxOnKey(vk, down C.int) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+	s := currentLinuxViewerSession()
 	if s != nil {
 		s.SendKey(uint16(vk), down != 0)
 	}
@@ -106,9 +107,7 @@ func xdeskLinuxOnKey(vk, down C.int) {
 
 //export xdeskLinuxOnClipboard
 func xdeskLinuxOnClipboard(text *C.char) C.int {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+	s := currentLinuxViewerSession()
 	if s != nil && s.SendClipboard(C.GoString(text)) {
 		return 1
 	}
@@ -117,19 +116,32 @@ func xdeskLinuxOnClipboard(text *C.char) C.int {
 
 //export xdeskLinuxOnPrefs
 func xdeskLinuxOnPrefs(quality *C.char, fps C.int) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+	s := currentLinuxViewerSession()
 	if s != nil {
-		s.SendStreamPrefs(C.GoString(quality), int(fps))
+		s.changeNativeStreamPrefs(C.GoString(quality), int(fps))
+	}
+}
+
+//export xdeskLinuxOnMouseMode
+func xdeskLinuxOnMouseMode(mode C.int) {
+	s := currentLinuxViewerSession()
+	modes := [...]string{"auto", "relative", "absolute"}
+	if s != nil && mode >= 0 && int(mode) < len(modes) {
+		s.saveNativePreferences(map[string]any{"smartMouseMode": modes[mode]})
+	}
+}
+
+//export xdeskLinuxToggleChroma
+func xdeskLinuxToggleChroma() {
+	s := currentLinuxViewerSession()
+	if s != nil {
+		s.changeNativeChroma444(!s.routed().chroma444.Load())
 	}
 }
 
 //export xdeskLinuxOnTransportMode
 func xdeskLinuxOnTransportMode(mode *C.char) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+	s := currentLinuxViewerSession()
 	if s != nil {
 		go s.SetTransportMode(C.GoString(mode))
 	}
@@ -137,19 +149,15 @@ func xdeskLinuxOnTransportMode(mode *C.char) {
 
 //export xdeskLinuxNextDisplay
 func xdeskLinuxNextDisplay() {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
-	if s != nil {
-		cycleNativeDisplay(s)
+	s := currentLinuxViewerSession()
+	if s != nil && !cycleNativeDisplay(s) {
+		s.notifyTransientStatus(Localized("没有其他可切换的显示器", "No other display available"), 2*time.Second)
 	}
 }
 
 //export xdeskLinuxOnAudio
 func xdeskLinuxOnAudio(on C.int) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+	s := currentLinuxViewerSession()
 	if s != nil {
 		s.SetAudio(on != 0)
 	}
@@ -157,50 +165,56 @@ func xdeskLinuxOnAudio(on C.int) {
 
 //export xdeskLinuxResetInput
 func xdeskLinuxResetInput() {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+	s := currentLinuxViewerSession()
 	if s != nil {
-		go s.ResetInput()
+		s.resetInputAsync()
 	}
 }
 
 //export xdeskLinuxHidden
 func xdeskLinuxHidden(hidden C.int) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+	s := currentLinuxViewerSession()
 	if s != nil {
-		s.hidden.Store(hidden != 0)
-		go s.sendVisibility()
+		s.SetHidden(hidden != 0)
 	}
 }
 
-//export xdeskLinuxPresented
-func xdeskLinuxPresented() {
+// Only pass an integer through the C decoder and SDL. Returning to a warm
+// relay reuses its attempt but not its video epoch. A format change also
+// invalidates pending output and failures from the previous decoder.
+func linuxFrameID(codec string) C.uint64_t {
+	linuxUIMu.Lock()
+	defer linuxUIMu.Unlock()
+	return C.uint64_t(linuxVideo.activate(linuxUISess, codec, false))
+}
+
+func linuxFrameOwner(id C.uint64_t) (*Session, VideoOwner) {
 	linuxUIMu.RLock()
-	s := linuxUISess
+	s, route := linuxUISess, linuxVideo
 	linuxUIMu.RUnlock()
-	if s != nil {
-		s.presented()
+	if !route.owns(s, uint64(id)) {
+		return nil, VideoOwner{}
+	}
+	return s, route.VideoOwner
+}
+
+//export xdeskLinuxPresented
+func xdeskLinuxPresented(id C.uint64_t) {
+	if s, owner := linuxFrameOwner(id); s != nil {
+		s.VideoPresentedFor(owner)
 	}
 }
 
 //export xdeskLinuxOnRequestKeyframe
-func xdeskLinuxOnRequestKeyframe() {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
-	if s != nil {
-		s.RequestKeyframe()
+func xdeskLinuxOnRequestKeyframe(id C.uint64_t) {
+	if _, owner := linuxFrameOwner(id); owner.source != nil {
+		owner.source.requestDecoderKeyframe()
 	}
 }
 
 //export xdeskLinuxOnWindowClosed
 func xdeskLinuxOnWindowClosed() {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+	s := currentLinuxViewerSession()
 	if s != nil {
 		go s.Close()
 	}
@@ -208,23 +222,82 @@ func xdeskLinuxOnWindowClosed() {
 
 //export xdeskLinuxOnDropFile
 func xdeskLinuxOnDropFile(path *C.char) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+	s := currentLinuxViewerSession()
 	if s != nil && path != nil {
 		go s.SendFile(C.GoString(path))
 	}
 }
 
-func EnqueueNativeFrame(annexB []byte, isHEVC bool) {
-	if len(annexB) == 0 {
+// The AV1 path currently uses dav1d/libaom. Leave it available for
+// explicit requests and fixed shares, but avoid it for automatic mode.
+func NativeAV1Supported(hardwareOnly bool, _, _ int) bool {
+	return !hardwareOnly && C.xdesk_linux_supports_av1() != 0
+}
+func NativeHDR10Supported() bool { return false }
+
+//export xdeskLinuxOnDecoderUnavailable
+func xdeskLinuxOnDecoderUnavailable(id C.uint64_t, avc444 C.int) {
+	if s, owner := linuxFrameOwner(id); s != nil {
+		s.VideoDecoderFailedFor(owner, false, avc444 != 0)
+	}
+}
+
+func EnqueueNativeFrame(data []byte, codec string, _ bool) {
+	if len(data) == 0 {
 		return
 	}
-	flag := C.int(0)
-	if isHEVC {
-		flag = 1
+	id := linuxFrameID(codec)
+	if id == 0 {
+		return
 	}
-	C.xdesk_linux_enqueue_frame((*C.uint8_t)(unsafe.Pointer(&annexB[0])), C.int(len(annexB)), flag)
+	var format, key C.int
+	switch codec {
+	case "H.265":
+		format = C.XD_CODEC_HEVC
+	case "AV1":
+		format = C.XD_CODEC_AV1
+		if stream.AV1DecoderReady(data) {
+			if _, _, _, ok := stream.AV1Config(data); !ok {
+				xdeskLinuxOnDecoderUnavailable(id, 0)
+				return
+			}
+			key = 1
+		}
+	default:
+		format = C.XD_CODEC_H264
+	}
+	if codec != "AV1" && nativeKeyframe(data, codec) {
+		key = 1
+	}
+	drops := C.xdesk_linux_enqueue_frame((*C.uint8_t)(unsafe.Pointer(&data[0])), C.int(len(data)), format, key, id)
+	if drops != 0 {
+		if s, owner := linuxFrameOwner(id); s != nil {
+			if drops < 0 {
+				owner.source.requestDecoderKeyframe()
+				drops = 1
+			}
+			s.VideoDecodeFeedback(owner, int64(drops), false)
+		}
+	}
+}
+
+func ShowNativeStreamHint() {
+	w, h := int(C.XD_HINT_W), int(C.XD_HINT_H)
+	bitmap := image.NewNRGBA(image.Rect(0, 0, w, h))
+	background := color.NRGBA{24, 24, 27, 236}
+	border := color.NRGBA{63, 63, 70, 255}
+	buttonBackground := color.NRGBA{39, 39, 42, 255}
+	foreground := color.NRGBA{244, 244, 245, 255}
+	button := image.Rect(w-38, 4, w-5, h-4)
+	draw.Draw(bitmap, bitmap.Bounds(), image.NewUniform(border), image.Point{}, draw.Src)
+	draw.Draw(bitmap, bitmap.Bounds().Inset(1), image.NewUniform(background), image.Point{}, draw.Src)
+	draw.Draw(bitmap, button, image.NewUniform(border), image.Point{}, draw.Src)
+	draw.Draw(bitmap, button.Inset(1), image.NewUniform(buttonBackground), image.Point{}, draw.Src)
+	text := font.Drawer{Dst: bitmap, Src: image.NewUniform(foreground), Face: basicfont.Face7x13, Dot: fixed.P(10, 22)}
+	text.DrawString("Top edge: tabs   F11   Ctrl+Alt+O: menu")
+	text.Dot = fixed.P(w-29, 22)
+	text.DrawString("OK")
+	C.xdesk_linux_set_stream_hint((*C.uint8_t)(unsafe.Pointer(&bitmap.Pix[0])))
 }
 
 func SetNativeStatus(statusText, statsText string) {
@@ -239,32 +312,42 @@ func SetNativeStatus(statusText, statsText string) {
 	}
 	C.xdesk_linux_set_status(cStatus, cStats)
 	if statsText != "\x00" && statsText != "" {
-		linuxUIMu.RLock()
-		s := linuxUISess
-		linuxUIMu.RUnlock()
-		if s != nil {
-			pix, mw, mh := renderLinuxMetricsRGBA(s.MetricsData(0, 0), isLinuxDarkTheme())
-			if len(pix) > 0 && mw > 0 && mh > 0 {
-				C.xdesk_linux_set_metrics_rgba((*C.uint8_t)(unsafe.Pointer(&pix[0])), C.int(mw), C.int(mh))
-			}
+		refreshNativeMetrics()
+	}
+}
+
+var nativeMetricsVisible atomic.Bool
+
+//export xdeskMetricsVisible
+func xdeskMetricsVisible(on C.int) {
+	nativeMetricsVisible.Store(on != 0)
+	refreshNativeMetrics()
+}
+
+func refreshNativeMetrics() {
+	if !nativeMetricsVisible.Load() {
+		return
+	}
+	s := currentLinuxViewerSession()
+	if s != nil {
+		pix, mw, mh := renderLinuxMetricsRGBA(s.MetricsData(0, 0))
+		if len(pix) > 0 && mw > 0 && mh > 0 {
+			C.xdesk_linux_set_metrics_rgba((*C.uint8_t)(unsafe.Pointer(&pix[0])), C.int(mw), C.int(mh))
 		}
 	}
 }
 
 func SetNativeStreamState(quality string, fps, bitrate int, pipeline string) {
-	q, p := C.CString(quality), C.CString(pipeline)
-	defer C.free(unsafe.Pointer(q))
-	defer C.free(unsafe.Pointer(p))
-	C.xdesk_linux_set_stream_state(q, C.int(fps), C.int(bitrate), p)
+	linuxStreamState.Store(&linuxStreamInfo{quality, fps, bitrate, pipeline})
 }
 
-func SetNativeMaxFPS(_ int) {}
+func RestoreNativePointer() { C.xdesk_linux_restore_pointer() }
+
+func SetNativeMaxFPS(hz int) { linuxMaxHz.Store(int32(hz)) }
 
 //export xdeskLinuxSelectDisplay
 func xdeskLinuxSelectDisplay(id C.uint32_t) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
+	s := currentLinuxViewerSession()
 	if s != nil {
 		selectNativeDisplay(s, uint32(id))
 	}
@@ -277,10 +360,8 @@ func renderNativeDisplays(tabs []DisplayTab) {
 			name = tab.Name
 		}
 	}
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
-	manage := s != nil && s.RemoteOS() == "windows" && len(tabs) > 0
+	s := currentLinuxViewerSession()
+	manage := s != nil && !s.ViewOnly() && s.RemoteOS() == "windows" && len(tabs) > 0
 	if len(tabs) < 2 && !manage {
 		C.xdesk_linux_tabs(nil, nil, 0, -1, -1)
 	} else {
@@ -331,7 +412,66 @@ func SetNativeClipboard(text string) {
 	C.xdesk_linux_set_clipboard(v)
 }
 
-func SetNativeClipboardImage(_ []byte) {}
+func init() { nativeClipboardImages = linuxclipboard.Available() }
+
+var linuxImageRead atomic.Bool
+
+//export xdeskLinuxSyncClipboardImage
+func xdeskLinuxSyncClipboardImage() {
+	s := currentLinuxViewerSession()
+	if s == nil || !s.routed().clipboardImages() || !linuxImageRead.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer linuxImageRead.Store(false)
+		if data, ok := linuxclipboard.ReadPNG(); ok && s.routed().clipboardImages() {
+			s.SendClipboardImage(data)
+		}
+	}()
+}
+
+// Serialize external writes without blocking control/ack processing. If the
+// clipboard changes repeatedly while xclip or wl-copy is busy, keep the latest.
+var linuxClipboardWrites struct {
+	sync.Mutex
+	pending []byte
+	busy    bool
+}
+
+func SetNativeClipboardImage(data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	w := &linuxClipboardWrites
+	w.Lock()
+	w.pending = data
+	if !w.busy {
+		w.busy = true
+		go writeLinuxClipboardImages()
+	}
+	w.Unlock()
+}
+
+func writeLinuxClipboardImages() {
+	w := &linuxClipboardWrites
+	for {
+		w.Lock()
+		data := w.pending
+		if data == nil {
+			w.busy = false
+			w.Unlock()
+			return
+		}
+		w.pending = nil
+		w.Unlock()
+		linuxUIMu.RLock()
+		s := linuxUISess
+		linuxUIMu.RUnlock()
+		if s != nil && s.routed().clipboardImages() && !linuxclipboard.WritePNG(data) {
+			s.notifyTransientStatus(Localized("图片剪贴板写入失败", "Could not write the clipboard image"), 3*time.Second)
+		}
+	}
+}
 
 func SetNativeCursorShape(shape string) {
 	s := C.CString(shape)
@@ -343,21 +483,11 @@ func SetNativeCursorImage(pngBase64 string, hotX, hotY int) {
 	if pngBase64 == "" {
 		return
 	}
-	raw, err := base64.StdEncoding.DecodeString(pngBase64)
-	if err != nil || len(raw) == 0 {
+	rgba := decodeCursorBitmap(pngBase64)
+	if rgba == nil {
 		return
 	}
-	decoded, err := png.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return
-	}
-	b := decoded.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 || w > 128 || h > 128 {
-		return
-	}
-	rgba := image.NewNRGBA(image.Rect(0, 0, w, h))
-	draw.Draw(rgba, rgba.Bounds(), decoded, b.Min, draw.Src)
+	w, h := rgba.Rect.Dx(), rgba.Rect.Dy()
 	if hotX < 0 {
 		hotX = 0
 	} else if hotX >= w {
@@ -371,12 +501,21 @@ func SetNativeCursorImage(pngBase64 string, hotX, hotY int) {
 	C.xdesk_linux_set_cursor_image((*C.uint8_t)(unsafe.Pointer(&rgba.Pix[0])), C.int(w), C.int(h), C.int(hotX), C.int(hotY))
 }
 
-func SetNativeCursorLock(locked bool) {
+//export xdeskViewerResetMouseMotion
+func xdeskViewerResetMouseMotion() {
+	linuxUIMu.RLock()
+	defer linuxUIMu.RUnlock()
+	if linuxUISess != nil {
+		linuxUISess.routed().mouse.reset()
+	}
+}
+
+func SetNativeCursorLock(locked bool, x, y int) {
 	flag := C.int(0)
 	if locked {
 		flag = 1
 	}
-	C.xdesk_linux_set_cursor_lock(flag)
+	C.xdesk_linux_set_cursor_lock(flag, C.int(x), C.int(y))
 }
 
 func SetNativeVideoRotation(degrees int) {
@@ -402,9 +541,16 @@ func RunNativeUI(title string, s *Session) {
 		linuxUIMu.Lock()
 		if linuxUISess == s {
 			linuxUISess = nil
+			linuxVideo = nativeFrameRouter{id: linuxVideo.id}
 		}
 		linuxUIMu.Unlock()
 	}()
+
+	theme, _ := parseViewerTheme(os.Getenv("XDESK_THEME"))
+	linuxMenuTheme.Store(int32(theme))
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go watchViewerTheme(ctx, theme, func(t viewerTheme) { linuxMenuTheme.Store(int32(t)) })
 
 	cTitle := C.CString(title)
 	defer C.free(unsafe.Pointer(cTitle))
@@ -421,7 +567,7 @@ func RunNativeUI(title string, s *Session) {
 	}
 
 	clip := C.int(0)
-	if s.cfg.ClipboardEnabled {
+	if s.clipboardMode.Load() != clipOff {
 		clip = 1
 	}
 	audio := C.int(0)
@@ -440,14 +586,17 @@ func RunNativeUI(title string, s *Session) {
 		C.xdesk_linux_set_initial_window(C.int(st.X), C.int(st.Y), C.int(st.Width), C.int(st.Height), hasPos, maxFlag)
 	}
 	var tools *C.char
-	if os.Getenv("XDESK_TAURI_IPC") != "" && os.Getenv("XDESK_TAURI_IPC_TOKEN") != "" {
+	if !s.ViewOnly() && os.Getenv("XDESK_TAURI_IPC") != "" && os.Getenv("XDESK_TAURI_IPC_TOKEN") != "" {
 		tools = C.CString(Localized("Ctrl+Alt+4 文件 · Ctrl+Alt+5 终端 · Ctrl+Alt+6 多屏与应用", "Ctrl+Alt+4 Files · Ctrl+Alt+5 Terminal · Ctrl+Alt+6 Displays & apps"))
 		defer C.free(unsafe.Pointer(tools))
 	}
-	controls := C.CString(Localized("Ctrl+Alt+1/2/3 画质 · Ctrl+Alt+D 切屏 · Ctrl+Alt+M 管理显示器 · Ctrl+Alt+V 仅观看 · Ctrl+Shift+I 性能", "Ctrl+Alt+1/2/3 Quality · Ctrl+Alt+D Display · Ctrl+Alt+M Manage displays · Ctrl+Alt+V View only · Ctrl+Shift+I Stats"))
+	hint := linuxControlsHint(s)
+	controls := C.CString(hint)
 	defer C.free(unsafe.Pointer(controls))
 	viewOnly := C.int(0)
-	if s.ViewOnly() {
+	if s.fixedScreenShare() {
+		viewOnly = 2
+	} else if s.ViewOnly() {
 		viewOnly = 1
 	}
 	viewLabel := C.CString(Localized("仅观看", "View only"))
@@ -467,12 +616,12 @@ func linuxViewButtonPixels() []byte {
 	var pixels []byte
 	for i, fill := range []color.NRGBA{
 		{39, 39, 42, 255}, {63, 63, 70, 255},
-		{16, 56, 44, 255}, {20, 73, 55, 255},
+		{250, 250, 250, 255}, {228, 228, 231, 255},
 	} {
 		ink := color.NRGBA{244, 244, 245, 255}
 		border := color.NRGBA{82, 82, 91, 255}
 		if i >= 2 {
-			ink, border = color.NRGBA{110, 231, 183, 255}, color.NRGBA{20, 120, 88, 255}
+			ink, border = color.NRGBA{9, 9, 11, 255}, fill
 		}
 		img := image.NewNRGBA(image.Rect(0, 0, w, h))
 		r := vector.NewRasterizer(w, h)
@@ -532,10 +681,8 @@ func xdeskLinuxSaveWindowState(x, y, w, h, maximized C.int) {
 
 //export xdeskLinuxOpenTool
 func xdeskLinuxOpenTool(index C.int) {
-	linuxUIMu.RLock()
-	s := linuxUISess
-	linuxUIMu.RUnlock()
-	if s != nil && index >= 0 && index < 3 {
+	s := currentLinuxViewerSession()
+	if s != nil && !s.ViewOnly() && !s.fixedScreenShare() && index >= 0 && index < 3 {
 		go s.openTool([]string{"files", "terminal", "workspace"}[index])
 	}
 }

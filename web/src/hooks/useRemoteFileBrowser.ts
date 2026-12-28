@@ -4,7 +4,7 @@ import type { FileEntry, FilePacket } from "../lib/fileProtocol";
 import { useTransfers, type TransferChannel } from "./useTransfers";
 
 interface UseRemoteFileBrowserOptions extends TransferChannel {
-  showToast: (msg: string, durationMs?: number) => void;
+  showToast: (msg: string, durationMs?: number, tone?: "success" | "error") => void;
 }
 
 export function useRemoteFileBrowser({ sendCtrl, buffered, showToast }: UseRemoteFileBrowserOptions) {
@@ -31,6 +31,10 @@ export function useRemoteFileBrowser({ sendCtrl, buffered, showToast }: UseRemot
     queue.add([{ name: entry.name, path: entry.path }]);
   };
 
+  const sendOperation = (packet: Record<string, string>) => {
+    if (!sendCtrl(JSON.stringify(packet))) showToast(tr("connectionInterrupted"));
+  };
+
   const handleCreateFolder = (name: string) => {
     const trimmed = name.trim();
     if (!trimmed) return;
@@ -39,17 +43,17 @@ export function useRemoteFileBrowser({ sendCtrl, buffered, showToast }: UseRemot
       showToast(tr("cannotCreateFoldersInTheRoot"), 3000);
       return;
     }
-    sendCtrl(JSON.stringify({ type: "fs.mkdir", dir, name: trimmed }));
+    sendOperation({ type: "fs.mkdir", dir, name: trimmed });
   };
 
   const handleRenameEntry = (entry: FileEntry, newName: string) => {
     const trimmed = newName.trim();
     if (!trimmed || trimmed === entry.name) return;
-    sendCtrl(JSON.stringify({ type: "fs.rename", path: entry.path, new_name: trimmed }));
+    sendOperation({ type: "fs.rename", path: entry.path, new_name: trimmed });
   };
 
   const handleDeleteEntry = (entry: FileEntry) => {
-    sendCtrl(JSON.stringify({ type: "fs.delete", path: entry.path }));
+    sendOperation({ type: "fs.delete", path: entry.path });
   };
 
   const handleUploadToDir = (files: FileList, dir: string) => {
@@ -58,10 +62,8 @@ export function useRemoteFileBrowser({ sendCtrl, buffered, showToast }: UseRemot
 
   const handleFSListPacket = (pkt: FilePacket) => {
     setFsLoading(false);
-    if (pkt.error) {
-      setFsError(pkt.error);
-      return;
-    }
+    setFsError(pkt.error || "");
+    if (pkt.error) return;
     const nextPath = pkt.path || "";
     fsPathRef.current = nextPath;
     setFsPath(nextPath);
@@ -71,7 +73,7 @@ export function useRemoteFileBrowser({ sendCtrl, buffered, showToast }: UseRemot
 
   const handleFSOpPacket = (pkt: FilePacket) => {
     if (pkt.ok) {
-      showToast(pkt.type === "fs.mkdir.res" ? tr("remoteFolderCreated") : tr("remoteFileOperationSucceeded"), 2500);
+      showToast(pkt.type === "fs.mkdir.res" ? tr("remoteFolderCreated") : tr("remoteFileOperationSucceeded"), 2500, "success");
       requestFSList(fsPathRef.current);
     } else {
       showToast(tr("operationFailed", pkt.error || tr("unknownError")), 3500);

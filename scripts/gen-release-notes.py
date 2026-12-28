@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 
+from release_metadata import semver
+
 
 DEFAULT_REPO = json.loads((Path(__file__).resolve().parents[1] / "config/release.json").read_text(encoding="utf-8"))["githubRepo"]
 
@@ -26,12 +28,15 @@ def git(*args: str) -> str:
 
 
 def find_prev_tag(tag: str) -> str:
-    tags = [t for t in git("tag", "--list", "v*", "--sort=v:refname").splitlines() if t]
-    try:
-        idx = tags.index(tag)
-    except ValueError:
+    current = semver(tag)
+    if current is None:
         return ""
-    return tags[idx - 1] if idx > 0 else ""
+    # Git's version sort puts v1.2.3 before v1.2.3-dev.1. Stable notes
+    # compare against the last stable tag, previews against the last build.
+    tags = git("tag", "--list", "v*").splitlines()
+    earlier = [(version, name) for name in tags if (version := semver(name))
+               and version < current and (not current[3] or version[3])]
+    return max(earlier)[1] if earlier else ""
 
 
 def clean_release_subject(subject: str) -> str:
@@ -59,6 +64,15 @@ def build_notes(tag: str, repo: str) -> str:
         commits.append((sha.strip(), subj.strip()))
 
     lines = [f"## XDesk `{tag}`", ""]
+    release = json.loads(git("show", f"{tag}:config/release.json") or "{}")
+    if release.get("important") is True:
+        reason = release.get("importantReason")
+        metadata = {"important": True}
+        if isinstance(reason, str) and reason.strip():
+            metadata["important_reason"] = reason.strip()[:240]
+        # Keep the machine-readable marker outside the visible release notes.
+        marker = json.dumps(metadata, ensure_ascii=True).replace("-", r"\u002d")
+        lines.extend([f"<!-- xdesk-update: {marker} -->", ""])
 
     summary = clean_release_subject(tag_subject)
     if summary and summary != tag_subject:
@@ -116,7 +130,7 @@ def build_notes(tag: str, repo: str) -> str:
             "### 客户端下载",
             "- **Windows**: `*-setup.exe` / `*.msi`",
             "- **macOS (Apple Silicon)**: `*.dmg`",
-            "- **Linux**: `*.deb` / `*.AppImage`",
+            "- **Linux**: `*.deb` / `*.rpm` / `*.AppImage`",
             "- **Android**: `XDesk-android-*.apk`",
             "- **服务端二进制**: `xdesk-server-*`（校验文件见 `SHA256SUMS.txt`）",
             "",

@@ -3,12 +3,13 @@ package hostagent
 import (
 	"context"
 	"errors"
-	"github.com/pion/webrtc/v4/pkg/media"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 func TestMuteRestoresOnlyOwnChange(t *testing.T) {
@@ -38,6 +39,51 @@ func TestMuteRestoresOnlyOwnChange(t *testing.T) {
 		t.Fatal("unknown mute state accepted")
 	}
 }
+
+func TestMuteRestoreRetriesAfterLastSession(t *testing.T) {
+	a := NewAgent(Config{DeviceID: "host"})
+	restored := make(chan struct{})
+	attempts := 0
+	a.mute = localMute{active: true, restore: func() error {
+		attempts++
+		if attempts == 1 {
+			return errors.New("audio output temporarily unavailable")
+		}
+		close(restored)
+		return nil
+	}}
+	a.restoreOutput()
+	select {
+	case <-restored:
+	case <-time.After(5 * time.Second):
+		t.Fatal("audio output was not restored by a retry")
+	}
+	a.outputMu.Lock()
+	defer a.outputMu.Unlock()
+	if a.mute.active || a.mute.retry != nil || attempts != 2 {
+		t.Fatal("mute state was retained after output recovered")
+	}
+}
+
+func TestNewPrivacySessionCancelsPendingUnmute(t *testing.T) {
+	a := NewAgent(Config{DeviceID: "host"})
+	restores := 0
+	a.mute = localMute{active: true, restore: func() error { restores++; return nil }}
+	a.outputMu.Lock()
+	defer a.outputMu.Unlock()
+	a.scheduleMuteRestoreLocked(time.Hour)
+	a.mute.begin(func() (restoreMute, error) {
+		t.Fatal("new session should keep the existing mute and restore action")
+		return nil, nil
+	})
+	if a.mute.retry != nil || restores != 0 {
+		t.Fatal("new privacy session left a pending unmute")
+	}
+	if !a.mute.end() || restores != 1 {
+		t.Fatal("ending the new session did not restore its inherited mute")
+	}
+}
+
 func TestBlockedAPICancel(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body); <-r.Context().Done() }))
 	defer ts.Close()
@@ -72,13 +118,18 @@ func TestGPUSharingAndIsolation(t *testing.T) {
 		return &gpuSubscriber{meter: &captureCounters{}, frames: make(chan gpuSample, 1), states: make(chan captureState, 1)}
 	}
 	run := func(ctx context.Context, _ SampleWriter, _, _ int) error { <-ctx.Done(); return ctx.Err() }
-	key := gpuProfile{1, 60, 5000, false}
+	key := gpuProfile{display: 1, fps: 60, kbps: 5000}
 	a, b := makeSub(), makeSub()
 	g := pool.join(key, a, run)
 	if pool.join(key, b, run) != g {
 		t.Fatal("capture not shared")
 	}
-	for _, other := range []gpuProfile{{2, 60, 5000, false}, {1, 30, 5000, false}, {1, 60, 8000, false}, {1, 60, 5000, true}} {
+	for _, other := range []gpuProfile{
+		{display: 2, fps: 60, kbps: 5000}, {display: 1, fps: 30, kbps: 5000},
+		{display: 1, fps: 60, kbps: 8000}, {display: 1, fps: 60, kbps: 5000, hevc: true},
+		{display: 1, fps: 60, kbps: 5000, hevc: true, hdr10: true},
+		{display: 1, fps: 60, kbps: 5000, encoder: "nvenc"},
+	} {
 		c := makeSub()
 		separate := pool.join(other, c, run)
 		if separate == g {
@@ -125,4 +176,13 @@ func TestGPUSharingAndIsolation(t *testing.T) {
 	if len(pool.groups) != 0 {
 		t.Fatal("pool leak")
 	}
+}
+
+func TestPrivacyPreventsPreviewCapture(t *testing.T) {
+	a := NewAgent(Config{PrivacyScreen: true})
+	a.privacyActive.Store(true)
+	a.capturePreviewRequest(context.Background(), "req-active", func(int) ([]byte, error) {
+		t.Fatal("preview capture ran during privacy mode")
+		return nil, nil
+	})
 }

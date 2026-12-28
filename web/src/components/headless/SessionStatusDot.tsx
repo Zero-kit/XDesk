@@ -4,7 +4,7 @@ import type { HeadlessStatus } from "../../hooks/useHeadlessSession";
 const states = {
   connected: { get label() { return tr("connected"); }, color: "bg-online" },
   error: { get label() { return tr("connectionLost"); }, color: "bg-error-text dark:bg-hud-danger" },
-  connecting: { get label() { return tr("connecting"); }, color: "bg-amber-400 motion-safe:animate-pulse" },
+  connecting: { get label() { return tr("connecting"); }, color: "bg-warning motion-safe:animate-pulse" },
 };
 
 export function SessionStatusDot({ status }: { status: HeadlessStatus }) {

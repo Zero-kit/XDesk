@@ -31,7 +31,9 @@ type HostConn struct {
 	awaitingIDR      bool
 	recovery         idrRecovery
 	videoSent        atomic.Uint64
+	videoBytesSent   atomic.Uint64
 	slowWriteStreak  int
+	lastSlowWrite    time.Time
 	lastEarlyCongest time.Time
 	lastHealthyTick  time.Time
 
@@ -48,50 +50,117 @@ func AcceptHost(
 	onInput func([]byte),
 	onClose func(),
 ) (*HostConn, error) {
-	for {
-		conn, err := ln.Accept(ctx)
-		if err != nil {
-			return nil, err
-		}
-		authCtx, authCancel := context.WithTimeout(ctx, 4*time.Second)
-		stream, err := conn.AcceptStream(authCtx)
-		if err != nil {
-			authCancel()
-			_ = conn.CloseWithError(1, "auth timeout")
-			continue
-		}
-		err = exchangeAuth(authCtx, stream, func() error {
-			msgType, tok, err := ReadFramed(stream, 4096)
-			if err != nil {
-				return err
-			}
-			if msgType != MsgAuth || subtle.ConstantTimeCompare(tok, []byte(expectedToken)) != 1 {
-				return errors.New("unauthorized")
-			}
-			return WriteFramed(stream, MsgAuthOK, nil)
-		})
-		authCancel()
-		if err != nil {
-			_ = conn.CloseWithError(1, "unauthorized")
-			continue
-		}
-
-		hCtx, hCancel := context.WithCancel(context.Background())
-		hc := &HostConn{
-			conn:       conn,
-			ctrlStream: stream,
-			ctrlCh:     make(chan []byte, 64),
-			onCtrl:     onCtrl,
-			onInput:    onInput,
-			onClose:    onClose,
-			ctx:        hCtx,
-			cancel:     hCancel,
-		}
-		go hc.ctrlWriteLoop()
-		go hc.ctrlReadLoop()
-		go hc.datagramReadLoop()
-		return hc, nil
+	conn, stream, err := AcceptAuthenticated(ctx, ln, expectedToken)
+	if err != nil {
+		return nil, err
 	}
+
+	hCtx, hCancel := context.WithCancel(context.Background())
+	hc := &HostConn{
+		conn:       conn,
+		ctrlStream: stream,
+		ctrlCh:     make(chan []byte, 64),
+		onCtrl:     onCtrl,
+		onInput:    onInput,
+		onClose:    onClose,
+		ctx:        hCtx,
+		cancel:     hCancel,
+	}
+	go hc.ctrlWriteLoop()
+	go hc.ctrlReadLoop()
+	go hc.datagramReadLoop()
+	return hc, nil
+}
+
+// AcceptAuthenticated verifies the peer on its first stream. Callers own that
+// stream and the connection on success.
+func AcceptAuthenticated(ctx context.Context, ln *quic.Listener, expectedToken string) (quic.Connection, quic.Stream, error) {
+	type candidate struct {
+		conn   quic.Connection
+		stream quic.Stream
+	}
+	// A speculative dial may reach the listener before the client picks its
+	// connection. Bound concurrent authentication so that dial cannot block
+	// the chosen connection while waiting for a stream it will never open.
+	ctx, cancel := context.WithCancel(ctx)
+	slots := make(chan struct{}, 8)
+	ready := make(chan candidate)
+	acceptErr := make(chan error, 1)
+	var pending sync.WaitGroup
+	acceptDone := make(chan struct{})
+	go func() {
+		defer close(acceptDone)
+		for {
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			conn, err := ln.Accept(ctx)
+			if err != nil {
+				acceptErr <- err
+				return
+			}
+			pending.Add(1)
+			go func() {
+				defer pending.Done()
+				defer func() { <-slots }()
+				stream, err := authenticateCandidate(ctx, conn, expectedToken)
+				if err != nil {
+					_ = conn.CloseWithError(1, "authentication failed")
+					return
+				}
+				select {
+				case ready <- candidate{conn, stream}:
+				case <-ctx.Done():
+					_ = conn.CloseWithError(0, "superseded")
+				}
+			}()
+		}
+	}()
+	defer func() {
+		cancel()
+		<-acceptDone
+		pending.Wait()
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case err := <-acceptErr:
+			return nil, nil, err
+		case winner := <-ready:
+			ackCtx, cancelAck := context.WithTimeout(ctx, 4*time.Second)
+			err := exchangeAuth(ackCtx, winner.stream, func() error {
+				return WriteFramed(winner.stream, MsgAuthOK, nil)
+			})
+			cancelAck()
+			if err == nil {
+				return winner.conn, winner.stream, nil
+			}
+			_ = winner.conn.CloseWithError(1, "authentication failed")
+		}
+	}
+}
+
+func authenticateCandidate(ctx context.Context, conn quic.Connection, expectedToken string) (quic.Stream, error) {
+	authCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	stream, err := conn.AcceptStream(authCtx)
+	if err != nil {
+		return nil, err
+	}
+	err = exchangeAuth(authCtx, stream, func() error {
+		msgType, tok, err := ReadFramed(stream, 4096)
+		if err != nil {
+			return err
+		}
+		if msgType != MsgAuth || subtle.ConstantTimeCompare(tok, []byte(expectedToken)) != 1 {
+			return errors.New("unauthorized")
+		}
+		return nil
+	})
+	return stream, err
 }
 
 func (hc *HostConn) SetOnCongestion(fn func(needIDR bool)) {
@@ -106,6 +175,10 @@ func (hc *HostConn) SetOnHealthy(fn func()) {
 	hc.streamMu.Unlock()
 }
 
+// VideoBytesSent counts encoded video payload after successful frame writes.
+// Dropped deltas, cancelled streams and QUIC framing do not contribute.
+func (hc *HostConn) VideoBytesSent() uint64 { return hc.videoBytesSent.Load() }
+
 func (hc *HostConn) WriteVideoFrame(annexB []byte, isHEVC bool) error {
 	codec := byte(CodecH264)
 	if isHEVC {
@@ -115,12 +188,12 @@ func (hc *HostConn) WriteVideoFrame(annexB []byte, isHEVC bool) error {
 }
 
 func (hc *HostConn) WriteVideoFrameCodec(annexB []byte, codec byte, isIDR bool) error {
-	return hc.WriteTrackedVideo(annexB, codec, isIDR, nil)
+	return hc.WriteTrackedVideo(annexB, codec, isIDR, 0, nil)
 }
 
 // WriteTrackedVideo acknowledges only a fully written keyframe, including
 // when transient deadlines are intentionally hidden from the encoder.
-func (hc *HostConn) WriteTrackedVideo(annexB []byte, codec byte, isIDR bool, first *atomic.Bool) error {
+func (hc *HostConn) WriteTrackedVideo(annexB []byte, codec byte, isIDR bool, framePeriod time.Duration, first *atomic.Bool) error {
 	if len(annexB) > MaxVideoFrameSize {
 		return fmt.Errorf("video frame exceeds %d bytes", MaxVideoFrameSize)
 	}
@@ -180,6 +253,7 @@ func (hc *HostConn) WriteTrackedVideo(annexB []byte, codec byte, isIDR bool, fir
 		}
 		return err
 	}
+	hc.videoBytesSent.Add(uint64(len(annexB)))
 	hc.videoSent.Add(1)
 	if isIDR {
 		hc.recovery.stats.Sent++
@@ -188,27 +262,7 @@ func (hc *HostConn) WriteTrackedVideo(annexB []byte, codec byte, isIDR bool, fir
 		}
 		hc.endWaitLocked(time.Now(), true)
 	}
-	// Proactive congestion early-warning: if 3 consecutive non-IDR frames stall >20ms
-	// in QUIC flow control, step down ABR without forcing an IDR storm.
-	// Conversely, when writes stay fast (<10ms) with no recent congestion, notify ABR to recover.
-	var earlyCB func(bool)
-	var healthyCB func()
-	writeDur := time.Since(writeStart)
-	now := time.Now()
-	if !isIDR && writeDur > 20*time.Millisecond {
-		hc.slowWriteStreak++
-		if hc.slowWriteStreak >= 3 && now.Sub(hc.lastEarlyCongest) >= 1500*time.Millisecond {
-			hc.slowWriteStreak = 0
-			hc.lastEarlyCongest = now
-			earlyCB = hc.onCongestion
-		}
-	} else {
-		hc.slowWriteStreak = 0
-		if writeDur < 10*time.Millisecond && now.Sub(hc.lastEarlyCongest) >= 3*time.Second && now.Sub(hc.lastHealthyTick) >= 3*time.Second {
-			hc.lastHealthyTick = now
-			healthyCB = hc.onHealthy
-		}
-	}
+	earlyCB, healthyCB := hc.videoFeedbackLocked(isIDR, framePeriod, writeStart, time.Now())
 	hc.streamMu.Unlock()
 	if earlyCB != nil {
 		go earlyCB(false)
@@ -218,15 +272,64 @@ func (hc *HostConn) WriteTrackedVideo(annexB []byte, codec byte, isIDR bool, fir
 	return nil
 }
 
-func (hc *HostConn) SendCtrl(payload []byte) {
-	if len(payload) == 0 {
-		return
+// A 9 ms write can fall behind at 120 Hz even though it looks fast at 30 Hz.
+// Capture reports the nominal frame period, including on a mostly idle desktop.
+// Require back-to-back overruns so isolated updates cannot build a streak.
+func (hc *HostConn) videoFeedbackLocked(isIDR bool, framePeriod time.Duration, start, now time.Time) (func(bool), func()) {
+	budget := 20 * time.Millisecond
+	if framePeriod >= time.Second/144 && framePeriod <= time.Second {
+		budget = framePeriod
+	}
+	elapsed := now.Sub(start)
+	if !isIDR && elapsed > budget {
+		if hc.slowWriteStreak > 0 && start.Sub(hc.lastSlowWrite) >= budget/2 {
+			hc.slowWriteStreak = 0
+		}
+		hc.lastSlowWrite = now
+		hc.slowWriteStreak++
+		if hc.slowWriteStreak >= 3 && now.Sub(hc.lastEarlyCongest) >= 1500*time.Millisecond {
+			hc.slowWriteStreak = 0
+			hc.lastEarlyCongest = now
+			return hc.onCongestion, nil
+		}
+		return nil, nil
+	}
+	hc.slowWriteStreak = 0
+	if elapsed < min(10*time.Millisecond, budget/2) &&
+		now.Sub(hc.lastEarlyCongest) >= 3*time.Second && now.Sub(hc.lastHealthyTick) >= 3*time.Second {
+		hc.lastHealthyTick = now
+		return nil, hc.onHealthy
+	}
+	return nil, nil
+}
+
+func (hc *HostConn) SendCtrl(payload []byte) bool {
+	if len(payload) == 0 || hc.ctx.Err() != nil {
+		return false
 	}
 	cp := append([]byte(nil), payload...)
 	select {
 	case <-hc.ctx.Done():
+		return false
 	case hc.ctrlCh <- cp:
+		return true
 	default:
+		return false
+	}
+}
+
+func (hc *HostConn) SendCtrlReliable(ctx context.Context, payload []byte) bool {
+	if len(payload) == 0 || hc.ctx.Err() != nil || ctx.Err() != nil {
+		return false
+	}
+	cp := append([]byte(nil), payload...)
+	select {
+	case <-hc.ctx.Done():
+		return false
+	case <-ctx.Done():
+		return false
+	case hc.ctrlCh <- cp:
+		return true
 	}
 }
 

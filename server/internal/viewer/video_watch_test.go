@@ -32,3 +32,61 @@ func TestVideoWatch(t *testing.T) {
 		t.Fatal("old timer leaked")
 	}
 }
+
+func TestVideoPresentationStaysWithDecoderOwner(t *testing.T) {
+	confirmed := 0
+	root := NewSession(Config{ParallelDirect: true}, Callbacks{})
+	direct := NewSession(Config{}, Callbacks{OnVideoPresented: func() { confirmed++ }})
+	direct.gotFirstFrame.Store(true)
+	old := root.attempt.Load()
+	root.handover.active.Store(direct)
+	root.routed().presentedFor(old)
+	if confirmed != 0 || direct.attempt.Load().watch.presented {
+		t.Fatal("a delayed relay sample confirmed an unrendered direct picture")
+	}
+	root.routed().presentedFor(direct.attempt.Load())
+	if confirmed != 1 {
+		t.Fatal("direct picture did not confirm the new route")
+	}
+}
+
+func TestScreenCaptureKitIdleRefreshDoesNotCountAsFreeze(t *testing.T) {
+	s := NewSession(Config{}, Callbacks{})
+	s.handleControlText([]byte(`{"type":"stream.state","pipeline":"ScreenCaptureKit + VideoToolbox HEVC"}`))
+	w := &s.attempt.Load().watch
+	now := time.Unix(1000, 0)
+	w.show(now)
+	for range 5 {
+		now = now.Add(time.Second + 10*time.Millisecond)
+		if got := w.freezeDuration(now); got != 0 {
+			t.Fatalf("idle interval reported as a running freeze: %v", got)
+		}
+		w.packet(now)
+		w.show(now)
+	}
+	if w.freezes != 0 || w.frozen != 0 {
+		t.Fatalf("idle refresh counted as %d freezes over %v", w.freezes, w.frozen)
+	}
+	// Even a single late decode after the idle refresh is a real stall.
+	now = now.Add(time.Second)
+	w.packet(now)
+	w.packet(now.Add(200 * time.Millisecond))
+	now = now.Add(350 * time.Millisecond)
+	w.show(now)
+	if w.freezes != 1 || w.frozen != 350*time.Millisecond {
+		t.Fatalf("lost decoder stall: count=%d duration=%v", w.freezes, w.frozen)
+	}
+	// A missing refresh must still trigger the regular recovery schedule.
+	if got := w.freezeDuration(now.Add(1500 * time.Millisecond)); got != 500*time.Millisecond {
+		t.Fatalf("missing idle refresh reported a gap of %v", got)
+	}
+	for stage, seconds := range []int{3, 6, 10} {
+		if got := w.next(now.Add(time.Duration(seconds) * time.Second)); got != stage+1 {
+			t.Fatalf("recovery at %ds got stage %d", seconds, got)
+		}
+	}
+	s.handleControlText([]byte(`{"type":"stream.state","pipeline":"x11grab"}`))
+	if got := w.freezeDuration(now.Add(300 * time.Millisecond)); got != 300*time.Millisecond {
+		t.Fatalf("idle allowance leaked to a different pipeline: %v", got)
+	}
+}

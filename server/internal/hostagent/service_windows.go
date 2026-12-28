@@ -3,13 +3,11 @@
 package hostagent
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -26,297 +24,36 @@ const WindowsServiceName = "XDeskHostService"
 var (
 	serviceWorkerMode atomic.Bool
 
-	advapi32Svc                 = windows.NewLazySystemDLL("advapi32.dll")
-	kernel32Svc                 = windows.NewLazySystemDLL("kernel32.dll")
-	wtsapi32Svc                 = windows.NewLazySystemDLL("wtsapi32.dll")
-	userenvSvc                  = windows.NewLazySystemDLL("userenv.dll")
-	sasDLL                      = windows.NewLazySystemDLL("sas.dll")
-	procWTSGetActiveConsole     = kernel32Svc.NewProc("WTSGetActiveConsoleSessionId")
-	procWTSQueryUserToken       = wtsapi32Svc.NewProc("WTSQueryUserToken")
-	procGetUserProfileDirectory = userenvSvc.NewProc("GetUserProfileDirectoryW")
-	procOpenInputDesktop        = user32.NewProc("OpenInputDesktop")
-	procSetThreadDesktop        = user32.NewProc("SetThreadDesktop")
-	procCloseDesktop            = user32.NewProc("CloseDesktop")
-	procGetUserObjectInfoW      = user32.NewProc("GetUserObjectInformationW")
-	procSendSAS                 = sasDLL.NewProc("SendSAS")
-	procCreateProcessAsUserW    = advapi32Svc.NewProc("CreateProcessAsUserW")
-	lastLoggedDesktop           atomic.Value
+	advapi32Svc                    = windows.NewLazySystemDLL("advapi32.dll")
+	kernel32Svc                    = windows.NewLazySystemDLL("kernel32.dll")
+	wtsapi32Svc                    = windows.NewLazySystemDLL("wtsapi32.dll")
+	userenvSvc                     = windows.NewLazySystemDLL("userenv.dll")
+	sasDLL                         = windows.NewLazySystemDLL("sas.dll")
+	procWTSGetActiveConsole        = kernel32Svc.NewProc("WTSGetActiveConsoleSessionId")
+	procWTSQuerySessionInformation = wtsapi32Svc.NewProc("WTSQuerySessionInformationW")
+	procWTSQueryUserToken          = wtsapi32Svc.NewProc("WTSQueryUserToken")
+	procGetUserProfileDirectory    = userenvSvc.NewProc("GetUserProfileDirectoryW")
+	procOpenInputDesktop           = user32.NewProc("OpenInputDesktop")
+	procSetThreadDesktop           = user32.NewProc("SetThreadDesktop")
+	procCloseDesktop               = user32.NewProc("CloseDesktop")
+	procGetUserObjectInfoW         = user32.NewProc("GetUserObjectInformationW")
+	procSendSAS                    = sasDLL.NewProc("SendSAS")
+	procCreateProcessAsUserW       = advapi32Svc.NewProc("CreateProcessAsUserW")
+	lastLoggedDesktop              atomic.Value
 )
 
-// InitServiceLog routes service/worker logs into the active user's %APPDATA%\.xdesk\service.log
-// (the same folder opened by the app's log button), falling back to %ProgramData%\XDesk\service.log
-// when no console user is logged in yet.
+// InitServiceLog keeps privileged service logging in the protected ProgramData directory.
 func InitServiceLog() {
-	var dir string
-	if home := queryActiveConsoleUserHomeDir(); home != "" {
-		dir = filepath.Join(home, "AppData", "Roaming", ".xdesk")
+	file, err := openServiceLog()
+	if err != nil {
+		log.Printf("[service] secure log unavailable: %v", err)
+		return
 	}
-	if dir == "" {
-		dir = filepath.Join(os.Getenv("ProgramData"), "XDesk")
-		if dir == "XDesk" {
-			dir = filepath.Join(os.TempDir(), "XDesk")
-		}
-	}
-	_ = os.MkdirAll(dir, 0o755)
-	logPath := filepath.Join(dir, "service.log")
-	if info, err := os.Stat(logPath); err == nil && info.Size() > 5*1024*1024 {
-		_ = os.Rename(logPath, filepath.Join(dir, "service.log.old"))
-	}
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err == nil {
-		log.SetOutput(f)
-	}
+	log.SetOutput(file)
 }
 
 // EnableServiceInputDesktop enables automatic switching to the active input desktop
 // (including Winlogon / UAC Secure Desktop) when running as a SYSTEM service worker.
-func EnableServiceInputDesktop(on bool) {
-	serviceWorkerMode.Store(on)
-}
-
-func desktopNameOf(hDesk uintptr) string {
-	var buf [128]uint16
-	var need uint32
-	const uoiName = 2
-	if r, _, _ := procGetUserObjectInfoW.Call(hDesk, uoiName, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)*2), uintptr(unsafe.Pointer(&need))); r != 0 {
-		return syscall.UTF16ToString(buf[:])
-	}
-	return ""
-}
-
-func syncInputDesktop() {
-	if !serviceWorkerMode.Load() {
-		return
-	}
-	const maximumAllowed = 0x02000000
-	const desktopAllAccess = 0x01FF
-	hDesk, _, err1 := procOpenInputDesktop.Call(0, 0, maximumAllowed)
-	if hDesk == 0 {
-		hDesk, _, err1 = procOpenInputDesktop.Call(0, 0, desktopAllAccess)
-	}
-	if hDesk == 0 {
-		log.Printf("[service] OpenInputDesktop failed: %v", err1)
-		return
-	}
-	defer procCloseDesktop.Call(hDesk)
-	name := desktopNameOf(hDesk)
-	r, _, err2 := procSetThreadDesktop.Call(hDesk)
-	if r == 0 {
-		log.Printf("[service] SetThreadDesktop(%s) failed: %v", name, err2)
-		return
-	}
-	if prev, _ := lastLoggedDesktop.Load().(string); name != "" && prev != name {
-		lastLoggedDesktop.Store(name)
-		log.Printf("[service] switched thread desktop to %s", name)
-	}
-}
-
-// withInputDesktop runs fn on a locked OS thread attached to the current input desktop (including Winlogon UAC).
-func withInputDesktop(fn func()) {
-	if !serviceWorkerMode.Load() {
-		fn()
-		return
-	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	syncInputDesktop()
-	fn()
-}
-
-// activeInputDesktopName returns the active input desktop name (e.g. "Default" or "Winlogon")
-// when running as a Windows SYSTEM service worker.
-func activeInputDesktopName() string {
-	if !serviceWorkerMode.Load() {
-		return ""
-	}
-	const maximumAllowed = 0x02000000
-	const desktopAllAccess = 0x01FF
-	hDesk, _, _ := procOpenInputDesktop.Call(0, 0, maximumAllowed)
-	if hDesk == 0 {
-		hDesk, _, _ = procOpenInputDesktop.Call(0, 0, desktopAllAccess)
-	}
-	if hDesk == 0 {
-		return ""
-	}
-	defer procCloseDesktop.Call(hDesk)
-	return desktopNameOf(hDesk)
-}
-
-// startProcessOnDesktop launches a child process (such as ffmpeg.exe) explicitly attached to
-// winsta0\<desktop> (e.g. winsta0\Winlogon) so DXGI ddagrab can capture the UAC Secure Desktop.
-func startProcessOnDesktop(ctx context.Context, exe string, args []string, desktop string) (io.ReadCloser, io.ReadCloser, func(), error) {
-	stdoutR, stdoutW, err := os.Pipe()
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	stderrR, stderrW, err := os.Pipe()
-	if err != nil {
-		_ = stdoutR.Close()
-		_ = stdoutW.Close()
-		return nil, nil, nil, err
-	}
-	_ = windows.SetHandleInformation(windows.Handle(stdoutW.Fd()), windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT)
-	_ = windows.SetHandleInformation(windows.Handle(stderrW.Fd()), windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT)
-	_ = windows.SetHandleInformation(windows.Handle(stdoutR.Fd()), windows.HANDLE_FLAG_INHERIT, 0)
-	_ = windows.SetHandleInformation(windows.Handle(stderrR.Fd()), windows.HANDLE_FLAG_INHERIT, 0)
-
-	parts := make([]string, 0, len(args)+1)
-	parts = append(parts, quoteWinArg(exe))
-	for _, a := range args {
-		parts = append(parts, quoteWinArg(a))
-	}
-	cmdLine, err := syscall.UTF16PtrFromString(strings.Join(parts, " "))
-	if err != nil {
-		_ = stdoutR.Close()
-		_ = stdoutW.Close()
-		_ = stderrR.Close()
-		_ = stderrW.Close()
-		return nil, nil, nil, err
-	}
-	deskUTF16, err := syscall.UTF16PtrFromString(`winsta0\` + desktop)
-	if err != nil {
-		_ = stdoutR.Close()
-		_ = stdoutW.Close()
-		_ = stderrR.Close()
-		_ = stderrW.Close()
-		return nil, nil, nil, err
-	}
-
-	var si windows.StartupInfo
-	si.Cb = uint32(unsafe.Sizeof(si))
-	si.Desktop = deskUTF16
-	si.Flags = windows.STARTF_USESTDHANDLES
-	si.StdOutput = windows.Handle(stdoutW.Fd())
-	si.StdErr = windows.Handle(stderrW.Fd())
-
-	var pi windows.ProcessInformation
-	const createNoWindow = 0x08000000
-	err = windows.CreateProcess(nil, cmdLine, nil, nil, true, createNoWindow, nil, nil, &si, &pi)
-	_ = stdoutW.Close()
-	_ = stderrW.Close()
-	if err != nil {
-		_ = stdoutR.Close()
-		_ = stderrR.Close()
-		return nil, nil, nil, err
-	}
-	_ = windows.CloseHandle(pi.Thread)
-
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = windows.TerminateProcess(pi.Process, 1)
-		case <-done:
-		}
-	}()
-
-	wait := func() {
-		_ = windows.TerminateProcess(pi.Process, 1)
-		_, _ = windows.WaitForSingleObject(pi.Process, 2000)
-		close(done)
-		_ = windows.CloseHandle(pi.Process)
-		_ = stdoutR.Close()
-		_ = stderrR.Close()
-	}
-	return stdoutR, stderrR, wait, nil
-}
-
-func queryActiveConsoleUserHomeDir() string {
-	sidRaw, _, _ := procWTSGetActiveConsole.Call()
-	sid := uint32(sidRaw)
-	if sid == 0xFFFFFFFF {
-		return ""
-	}
-	var tok windows.Token
-	if r, _, _ := procWTSQueryUserToken.Call(uintptr(sid), uintptr(unsafe.Pointer(&tok))); r == 0 || tok == 0 {
-		return ""
-	}
-	defer tok.Close()
-
-	var buf [512]uint16
-	size := uint32(len(buf))
-	if r, _, _ := procGetUserProfileDirectory.Call(uintptr(tok), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size))); r == 0 {
-		return ""
-	}
-	return strings.TrimSpace(syscall.UTF16ToString(buf[:]))
-}
-
-// activeUserHomeDir resolves the active console user's real profile directory
-// (e.g. C:\Users\Alice) instead of LocalSystem's systemprofile directory.
-func activeUserHomeDir() string {
-	if !serviceWorkerMode.Load() {
-		return ""
-	}
-	return queryActiveConsoleUserHomeDir()
-}
-
-// lockActiveUserWorkstation locks the active console user's desktop when running
-// as LocalSystem (calling LockWorkStation directly from LocalSystem fails silently).
-func lockActiveUserWorkstation() bool {
-	if !serviceWorkerMode.Load() {
-		return false
-	}
-	sidRaw, _, _ := procWTSGetActiveConsole.Call()
-	sid := uint32(sidRaw)
-	if sid == 0xFFFFFFFF {
-		return false
-	}
-	var tok windows.Token
-	if r, _, _ := procWTSQueryUserToken.Call(uintptr(sid), uintptr(unsafe.Pointer(&tok))); r == 0 || tok == 0 {
-		return false
-	}
-	defer tok.Close()
-
-	var primaryTok windows.Token
-	if err := windows.DuplicateTokenEx(tok, windows.MAXIMUM_ALLOWED, nil, windows.SecurityImpersonation, windows.TokenPrimary, &primaryTok); err != nil {
-		return false
-	}
-	defer primaryTok.Close()
-
-	cmdLine, err := syscall.UTF16PtrFromString("rundll32.exe user32.dll,LockWorkStation")
-	if err != nil {
-		return false
-	}
-	desktop, _ := syscall.UTF16PtrFromString(`winsta0\default`)
-	var si windows.StartupInfo
-	si.Cb = uint32(unsafe.Sizeof(si))
-	si.Desktop = desktop
-	var pi windows.ProcessInformation
-	const createNoWindow = 0x08000000
-	r, _, _ := procCreateProcessAsUserW.Call(
-		uintptr(primaryTok),
-		0,
-		uintptr(unsafe.Pointer(cmdLine)),
-		0,
-		0,
-		0,
-		createNoWindow,
-		0,
-		0,
-		uintptr(unsafe.Pointer(&si)),
-		uintptr(unsafe.Pointer(&pi)),
-	)
-	if r == 0 {
-		return false
-	}
-	_ = windows.CloseHandle(pi.Thread)
-	_ = windows.CloseHandle(pi.Process)
-	return true
-}
-
-// SendCtrlAltDel triggers the real Windows Secure Attention Sequence (Ctrl+Alt+Del)
-// when running in SYSTEM service mode. Returns false in normal user mode.
-func SendCtrlAltDel() bool {
-	if !serviceWorkerMode.Load() {
-		return false
-	}
-	if procSendSAS.Find() != nil {
-		return false
-	}
-	procSendSAS.Call(0) // AsUser = FALSE (service)
-	return true
-}
-
 func waitServiceState(s *mgr.Service, target svc.State) error {
 	for i := 0; i < 75; i++ {
 		st, err := s.Query()
@@ -339,6 +76,13 @@ func setServiceCommand(s *mgr.Service, cmd string) error {
 	return windows.ChangeServiceConfig(s.Handle, windows.SERVICE_NO_CHANGE, windows.SERVICE_NO_CHANGE, windows.SERVICE_NO_CHANGE, ptr, nil, nil, nil, nil, nil, nil)
 }
 
+func startWindowsService(s *mgr.Service) error {
+	if err := s.Start(); err != nil {
+		return err
+	}
+	return waitServiceState(s, svc.Running)
+}
+
 func InstallWindowsService(exePath string, workerArgs []string) error {
 	m, err := mgr.Connect()
 	if err != nil {
@@ -346,12 +90,6 @@ func InstallWindowsService(exePath string, workerArgs []string) error {
 	}
 	defer m.Disconnect()
 	args := append([]string{"-service-run"}, workerArgs...)
-	start := func(s *mgr.Service) error {
-		if err := s.Start(); err != nil {
-			return err
-		}
-		return waitServiceState(s, svc.Running)
-	}
 	existing, err := m.OpenService(WindowsServiceName)
 	if err == windows.ERROR_SERVICE_DOES_NOT_EXIST {
 		s, err := m.CreateService(WindowsServiceName, exePath, mgr.Config{DisplayName: "XDesk Remote Desktop Host", Description: hostText("XDesk 远程桌面后台服务（支持 UAC 安全桌面与锁屏交互）", "XDesk remote desktop service (UAC and lock screen support)"), StartType: mgr.StartAutomatic}, args...)
@@ -359,7 +97,7 @@ func InstallWindowsService(exePath string, workerArgs []string) error {
 			return err
 		}
 		defer s.Close()
-		return start(s)
+		return startWindowsService(s)
 	}
 	if err != nil {
 		return err
@@ -369,11 +107,56 @@ func InstallWindowsService(exePath string, workerArgs []string) error {
 	if err != nil {
 		return err
 	}
+	cmd := windows.ComposeCommandLine(append([]string{exePath}, args...))
+	return applyWindowsServiceCommand(existing, old.BinaryPathName, cmd, false)
+}
+
+func SyncWindowsService(exePath string, binding ServiceBinding) error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(WindowsServiceName)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	old, err := s.Config()
+	if err != nil {
+		return err
+	}
+	argv, err := windows.DecomposeCommandLine(old.BinaryPathName)
+	if err != nil || len(argv) < 2 || !strings.EqualFold(argv[0], exePath) {
+		return errServiceBinding
+	}
+	next, err := binding.syncArgs(argv[1:])
+	if err != nil || next == nil {
+		return err
+	}
+	scope := serviceAccountIdentityPath(binding.Server, binding.Token, binding.SettingsPath)
+	if readServiceDeviceID(scope, "") != binding.DeviceID {
+		return errServiceBinding
+	}
+	cmd := windows.ComposeCommandLine(append([]string{exePath}, next...))
+	return applyWindowsServiceCommand(s, old.BinaryPathName, cmd, true)
+}
+
+func applyWindowsServiceCommand(existing *mgr.Service, oldCommand, cmd string, syncOnly bool) error {
+	if syncOnly {
+		latest, err := existing.Config()
+		if err != nil || latest.BinaryPathName != oldCommand || latest.StartType == mgr.StartDisabled {
+			return errServiceBinding
+		}
+	}
 	st, err := existing.Query()
 	if err != nil {
 		return err
 	}
 	running := st.State == svc.Running
+	if syncOnly && !running {
+		return errServiceBinding
+	}
 	if running {
 		if _, err = existing.Control(svc.Stop); err != nil {
 			return err
@@ -384,15 +167,14 @@ func InstallWindowsService(exePath string, workerArgs []string) error {
 	} else if st.State != svc.Stopped {
 		return fmt.Errorf("%s", hostText("服务正在切换状态，请稍后重试", "Service state changing. Try again shortly"))
 	}
-	cmd := windows.ComposeCommandLine(append([]string{exePath}, args...))
 	if err = setServiceCommand(existing, cmd); err == nil {
-		err = start(existing)
+		err = startWindowsService(existing)
 	}
 	if err == nil {
 		return nil
 	}
 	// Restore the exact SCM command line, including previously active permissions.
-	if restore := setServiceCommand(existing, old.BinaryPathName); restore != nil {
+	if restore := setServiceCommand(existing, oldCommand); restore != nil {
 		return fmt.Errorf(hostText("应用失败，恢复原配置失败: %w", "Apply and rollback failed: %w"), restore)
 	}
 	if running {
@@ -402,7 +184,7 @@ func InstallWindowsService(exePath string, workerArgs []string) error {
 				return fmt.Errorf(hostText("已恢复配置，请手动重启服务: %w", "Configuration restored. Restart the service manually: %w"), e)
 			}
 		}
-		if e := start(existing); e != nil {
+		if e := startWindowsService(existing); e != nil {
 			return fmt.Errorf(hostText("已恢复配置，启动原服务失败: %w", "Configuration restored but service failed to start: %w"), e)
 		}
 	}
@@ -437,11 +219,54 @@ func UninstallWindowsService() error {
 }
 
 type xdeskWindowsService struct {
-	workerArgs []string
+	workerArgs   []string
+	identityPath string
+	deviceID     string
 }
 
 func quoteWinArg(s string) string {
 	return syscall.EscapeArg(s)
+}
+
+func readServiceDeviceID(path, previous string) string {
+	return readServiceSetting(path, previous, decodeServiceDeviceID)
+}
+
+// The SCM command already contains the installing user's settings path.
+// Read only the encoder enum, as that user, once per new capture. Changing
+// the preference never restarts SCM or mutates a running capture.
+func captureEncoderPreference(path string) string {
+	preference := os.Getenv("XDESK_ENCODER")
+	if serviceWorkerMode.Load() && filepath.IsAbs(path) {
+		_ = withSessionDescriptorUser(func() error {
+			preference = readServiceSetting(path, preference, decodeServiceEncoder)
+			return nil
+		})
+	}
+	return preference
+}
+
+func readServiceSetting(path, previous string, decode func(io.Reader, string) string) string {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return previous
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return previous
+	}
+	file := os.NewFile(uintptr(handle), path)
+	defer file.Close()
+	var info windows.ByHandleFileInformation
+	if kind, err := windows.GetFileType(handle); err != nil || kind != windows.FILE_TYPE_DISK {
+		return previous
+	}
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil ||
+		info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != 0 {
+		return previous
+	}
+	return decode(file, previous)
 }
 
 func spawnWorkerInSession(sessionID uint32, exePath string, workerArgs []string) (windows.Handle, error) {
@@ -512,6 +337,7 @@ func (ws *xdeskWindowsService) Execute(_ []string, req <-chan svc.ChangeRequest,
 
 	var child windows.Handle
 	var childSession uint32 = 0xFFFFFFFF
+	var childDeviceID string
 	stopChild := func() {
 		if child != 0 {
 			_ = windows.TerminateProcess(child, 0)
@@ -543,7 +369,15 @@ func (ws *xdeskWindowsService) Execute(_ []string, req <-chan svc.ChangeRequest,
 			if sid == 0xFFFFFFFF {
 				continue
 			}
-			needSpawn := child == 0 || childSession != sid
+			if ws.identityPath != "" {
+				// The desktop can create its account identity after the installer
+				// has restarted SCM. Read it with the interactive user's access.
+				_ = withInteractiveSessionUser(sid, func() error {
+					ws.deviceID = readServiceDeviceID(ws.identityPath, ws.deviceID)
+					return nil
+				})
+			}
+			needSpawn := child == 0 || childSession != sid || childDeviceID != ws.deviceID
 			if !needSpawn && child != 0 {
 				var code uint32
 				if err := windows.GetExitCodeProcess(child, &code); err == nil && code != 259 { // STILL_ACTIVE = 259
@@ -552,20 +386,25 @@ func (ws *xdeskWindowsService) Execute(_ []string, req <-chan svc.ChangeRequest,
 			}
 			if needSpawn {
 				stopChild()
-				h, err := spawnWorkerInSession(sid, exePath, ws.workerArgs)
+				h, err := spawnWorkerInSession(sid, exePath, serviceWorkerDeviceArgs(ws.workerArgs, ws.deviceID))
 				if err != nil {
 					log.Printf("[service] spawn worker in session %d failed: %v", sid, err)
 					continue
 				}
 				child = h
 				childSession = sid
+				childDeviceID = ws.deviceID
 			}
 		}
 	}
 }
 
-func RunAsWindowsService(workerArgs []string) error {
-	return svc.Run(WindowsServiceName, &xdeskWindowsService{workerArgs: workerArgs})
+func RunAsWindowsService(workerArgs []string, serverURL, token, settingsPath, deviceID string) error {
+	return svc.Run(WindowsServiceName, &xdeskWindowsService{
+		workerArgs:   workerArgs,
+		identityPath: serviceAccountIdentityPath(serverURL, token, settingsPath),
+		deviceID:     deviceID,
+	})
 }
 
 // The SCM can terminate the service without delivering Stop. Hold a process

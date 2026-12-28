@@ -2,7 +2,7 @@ import { useEffect, useReducer, useState } from "react";
 import { Transfers } from "../lib/transfers";
 
 export interface TransferChannel {
-  sendCtrl: (jsonText: string) => boolean;
+  sendCtrl: Transfers["send"];
   buffered: () => number;
 }
 

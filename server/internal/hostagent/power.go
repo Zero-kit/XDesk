@@ -11,6 +11,27 @@ import (
 	"time"
 )
 
+// Desktop lock APIs are asynchronous. A successful request is not proof
+// that the interactive session is locked. Confirm it before acknowledging
+// either a remote command or the final-peer disconnect policy.
+func verifySessionLock(ctx context.Context, locked func() bool) error {
+	if locked() {
+		return nil
+	}
+	timer := time.NewTicker(150 * time.Millisecond)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("could not confirm that the desktop session is locked: %w", ctx.Err())
+		case <-timer.C:
+			if locked() {
+				return nil
+			}
+		}
+	}
+}
+
 func executePowerAction(action string) error {
 	action = strings.ToLower(strings.TrimSpace(action))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -18,8 +39,7 @@ func executePowerAction(action string) error {
 
 	switch action {
 	case "lock":
-		LockWorkstation()
-		return nil
+		return lockWorkstationFunc()
 	case "sleep":
 		return SleepSystem()
 	case "restart":
@@ -58,7 +78,7 @@ func (a *Agent) handlePowerAction(ps *peerSession, action string) {
 		"ok":     err == nil,
 		"error":  errString(err),
 	})
-	a.sendCtrlJSON(ps, payload)
+	ps.sendControl(ps.rootCtx, payload, false, true)
 }
 
 func errString(err error) string {

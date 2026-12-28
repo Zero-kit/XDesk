@@ -1,8 +1,14 @@
 # Local runtime data & compiled binaries
 /data/
 *.db
+*.db.bak
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.test
+*.test.exe
 /bin/
 server/xdesk-server
 server/xdesk-server.exe
@@ -14,9 +20,19 @@ server/xdesk-gpu-check
 server/xdesk-gpu-check.exe
 dist-server/
 release-notes.md
-XDesk-android-*.apk
+*.apk
+*.apk.idsig
+*.aab
+*.aar
+*.dmg
+*.msi
+*.AppImage
+*.jks
+*.keystore
 XDesk-android-build-*.txt
 .env
+.env.local
+.env.*.local
 *.log
 .DS_Store
 
@@ -49,3 +65,7 @@ mobile/android/local.properties
 mobile/android/build/
 mobile/android/app/build/
 mobile/android/app/libs/
+
+# Local web listener certificate chain and private key
+/tls/
+*.tls/

@@ -1,14 +1,15 @@
 import { tr } from "../i18n/index.ts";
 import { invokeTauri, type ClientMode } from "./platform.ts";
 
-const tools = ["workspace", "files", "terminal"] as const;
+const tools = ["workspace", "files", "terminal", "port_forward"] as const;
 export type HeadlessMode = typeof tools[number];
-export type QuickTool = Exclude<HeadlessMode, "workspace">;
+export type QuickTool = Exclude<HeadlessMode, "workspace" | "port_forward">;
 
 export function toolWindowTarget(): { deviceId: string; tool: HeadlessMode } | null {
   if (typeof window === "undefined") return null;
   const query = new URLSearchParams(window.location.search);
   for (const tool of tools) {
+    if (tool === "port_forward") continue;
     const deviceId = query.get(tool);
     if (deviceId) return { deviceId, tool };
   }
@@ -48,6 +49,8 @@ async function tryOpenTool(
       })) === true
     );
   }
+
+  if (tool === "port_forward") return false;
 
   // Passing the URL again reloads an existing tab and cancels its transfers.
   const id = encodeURIComponent(device.id);

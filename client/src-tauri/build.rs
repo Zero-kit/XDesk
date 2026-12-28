@@ -1,4 +1,7 @@
 fn main() {
+    // Direct Cargo builds skip Tauri's beforeBuildCommand. An empty resource
+    // directory lets tauri-build run without requiring a Web or sidecar build.
+    std::fs::create_dir_all("target/xdesk-sidecars").expect("create sidecar resource directory");
     let windows = tauri_build::WindowsAttributes::new().app_manifest(
         r#"
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">

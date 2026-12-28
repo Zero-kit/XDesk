@@ -15,7 +15,7 @@ use std::{
         Mutex,
     },
 };
-use tauri::{Manager, State, WebviewWindow};
+use tauri::{Manager, WebviewWindow};
 use tempfile::NamedTempFile;
 
 type Result<T> = std::result::Result<T, String>;
@@ -175,10 +175,18 @@ impl Grant {
                 #[cfg(target_os = "macos")]
                 let result = Command::new("open").arg("-R").arg(path).spawn();
                 #[cfg(windows)]
-                let result = std::process::Command::new("explorer.exe")
-                    .arg("/select,")
-                    .arg(path)
-                    .spawn();
+                let result = {
+                    use std::os::windows::process::CommandExt;
+                    let path = path.to_string_lossy();
+                    let path = if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+                        format!(r"\\{unc}")
+                    } else {
+                        path.strip_prefix(r"\\?\").unwrap_or(&path).to_string()
+                    };
+                    std::process::Command::new("explorer.exe")
+                        .raw_arg(format!(r#"/select,"{path}""#))
+                        .spawn()
+                };
                 #[cfg(not(any(windows, target_os = "macos")))]
                 let result = Command::new("xdg-open").arg(dir).spawn();
                 let mut child = result.map_err(|e| e.to_string())?;
@@ -233,11 +241,20 @@ impl Grant {
     }
 }
 
-#[tauri::command]
-pub async fn choose_local_folder(
+async fn file_io<T: Send + 'static>(
     window: WebviewWindow,
-    state: State<'_, LocalFiles>,
-) -> Result<Option<FolderInfo>> {
+    operation: impl FnOnce(&WebviewWindow, &LocalFiles) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = window.state::<LocalFiles>();
+        operation(&window, &state)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn choose_local_folder(window: WebviewWindow) -> Result<Option<FolderInfo>> {
     let label = window.label();
     if !file_window(label) {
         return Err(denied());
@@ -256,28 +273,42 @@ pub async fn choose_local_folder(
         path.into_path().map_err(|e| e.to_string())?
     };
     #[cfg(not(windows))]
-    let selected = {
-        #[cfg(target_os = "macos")]
-        let output = Command::new("/usr/bin/osascript")
-            .args(["-e", "POSIX path of (choose folder)"])
-            .output();
-        #[cfg(not(any(windows, target_os = "macos")))]
-        let output = Command::new("zenity")
-            .args(["--file-selection", "--directory"])
-            .output()
-            .or_else(|_| {
-                Command::new("kdialog")
-                    .arg("--getexistingdirectory")
-                    .output()
-            });
-        let out = output.map_err(|e| e.to_string())?;
-        if !out.status.success() || out.stdout.is_empty() {
-            return Ok(None);
-        }
-        let raw = String::from_utf8(out.stdout).map_err(|e| e.to_string())?;
-        PathBuf::from(raw.trim_end_matches(['\r', '\n']))
+    let selected = tauri::async_runtime::spawn_blocking(pick_local_folder)
+        .await
+        .map_err(|error| error.to_string())??;
+    #[cfg(not(windows))]
+    let Some(selected) = selected
+    else {
+        return Ok(None);
     };
-    grant_folder(&state, label, selected).map(Some)
+
+    file_io(window, move |window, state| {
+        grant_folder(state, window.label(), selected).map(Some)
+    })
+    .await
+}
+
+#[cfg(not(windows))]
+fn pick_local_folder() -> Result<Option<PathBuf>> {
+    #[cfg(target_os = "macos")]
+    let output = Command::new("/usr/bin/osascript")
+        .args(["-e", "POSIX path of (choose folder)"])
+        .output();
+    #[cfg(not(target_os = "macos"))]
+    let output = Command::new("zenity")
+        .args(["--file-selection", "--directory"])
+        .output()
+        .or_else(|_| {
+            Command::new("kdialog")
+                .arg("--getexistingdirectory")
+                .output()
+        });
+    let out = output.map_err(|e| e.to_string())?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return Ok(None);
+    }
+    let raw = String::from_utf8(out.stdout).map_err(|e| e.to_string())?;
+    Ok(Some(PathBuf::from(raw.trim_end_matches(['\r', '\n']))))
 }
 
 fn file_window(label: &str) -> bool {
@@ -359,35 +390,33 @@ fn drive_list() -> FolderInfo {
 }
 
 #[tauri::command]
-pub async fn local_browse(
-    window: WebviewWindow,
-    state: State<'_, LocalFiles>,
-    target: String,
-) -> Result<FolderInfo> {
-    let label = window.label();
-    if !file_window(label) {
-        return Err(denied());
-    }
-    let paths = window.path();
-    let selected = match target.as_str() {
-        "home" => paths.home_dir(),
-        "downloads" => paths.download_dir(),
-        "desktop" => paths.desktop_dir(),
-        "documents" => paths.document_dir(),
-        #[cfg(windows)]
-        "/" => {
-            state.switch_folder(label, None)?;
-            return Ok(drive_list());
+pub async fn local_browse(window: WebviewWindow, target: String) -> Result<FolderInfo> {
+    file_io(window, move |window, state| {
+        let label = window.label();
+        if !file_window(label) {
+            return Err(denied());
         }
-        _ => {
+        let paths = window.path();
+        let selected = match target.as_str() {
+            "home" => paths.home_dir(),
+            "downloads" => paths.download_dir(),
+            "desktop" => paths.desktop_dir(),
+            "documents" => paths.document_dir(),
             #[cfg(windows)]
-            if !matches!(Path::new(&target).components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_))) {
-                return Err(denied());
+            "/" => {
+                state.switch_folder(label, None)?;
+                return Ok(drive_list());
             }
-            Ok(PathBuf::from(target))
-        }
-    }.map_err(|e| e.to_string())?;
-    grant_folder(&state, label, selected)
+            _ => {
+                #[cfg(windows)]
+                if !matches!(Path::new(&target).components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_))) {
+                    return Err(denied());
+                }
+                Ok(PathBuf::from(target))
+            }
+        }.map_err(|e| e.to_string())?;
+        grant_folder(state, label, selected)
+    }).await
 }
 
 #[derive(Serialize)]
@@ -400,27 +429,31 @@ pub struct Entry {
 #[tauri::command]
 pub async fn local_action(
     window: WebviewWindow,
-    state: State<'_, LocalFiles>,
     id: u64,
     parts: Vec<String>,
     action: String,
     name: String,
     new_name: Option<String>,
 ) -> Result<()> {
-    state.access(window.label(), id, |g| {
-        g.action(&parts, &action, &name, new_name.as_deref())
+    file_io(window, move |window, state| {
+        state.access(window.label(), id, |g| {
+            g.action(&parts, &action, &name, new_name.as_deref())
+        })
     })
+    .await
 }
 
 #[tauri::command]
 pub async fn local_entries(
     window: WebviewWindow,
-    state: State<'_, LocalFiles>,
     id: u64,
     parts: Vec<String>,
 ) -> Result<Vec<Entry>> {
-    let dir = state.access(window.label(), id, |g| g.resolve(&parts))?;
-    read_entries(&dir)
+    file_io(window, move |window, state| {
+        let dir = state.access(window.label(), id, |g| g.resolve(&parts))?;
+        read_entries(&dir)
+    })
+    .await
 }
 
 fn read_entries(dir: &Path) -> Result<Vec<Entry>> {
@@ -429,7 +462,15 @@ fn read_entries(dir: &Path) -> Result<Vec<Entry>> {
         .filter_map(|item| {
             let item = item.ok()?;
             let name = item.file_name().into_string().ok()?;
-            let info = item.metadata().ok()?;
+            let info = item.path().symlink_metadata().ok()?;
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return None;
+                }
+            }
             if !info.is_dir() && !info.is_file() {
                 return None;
             }
@@ -443,85 +484,77 @@ fn read_entries(dir: &Path) -> Result<Vec<Entry>> {
 }
 
 #[tauri::command]
-pub async fn local_pin(
-    window: WebviewWindow,
-    state: State<'_, LocalFiles>,
-    id: u64,
-    parts: Vec<String>,
-) -> Result<u64> {
-    state.pin(window.label(), id, &parts)
+pub async fn local_pin(window: WebviewWindow, id: u64, parts: Vec<String>) -> Result<u64> {
+    file_io(window, move |window, state| {
+        state.pin(window.label(), id, &parts)
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn local_unpin(
-    window: WebviewWindow,
-    state: State<'_, LocalFiles>,
-    id: u64,
-) -> Result<()> {
-    state.unpin(window.label(), id)
+pub async fn local_unpin(window: WebviewWindow, id: u64) -> Result<()> {
+    file_io(window, move |window, state| state.unpin(window.label(), id)).await
 }
 
 #[tauri::command]
 pub async fn local_read(
     window: WebviewWindow,
-    state: State<'_, LocalFiles>,
     id: u64,
     parts: Vec<String>,
     offset: u64,
 ) -> Result<tauri::ipc::Response> {
-    let path = state.access(window.label(), id, |g| g.resolve(&parts))?;
-    if !path.is_file() {
-        return Err(denied());
-    }
-    let mut f = File::open(path).map_err(|e| e.to_string())?;
-    f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
-    let mut data = Vec::with_capacity(BLOCK);
-    f.take(BLOCK as u64)
-        .read_to_end(&mut data)
-        .map_err(|e| e.to_string())?;
-    Ok(tauri::ipc::Response::new(data))
+    file_io(window, move |window, state| {
+        let path = state.access(window.label(), id, |g| g.resolve(&parts))?;
+        if !path.is_file() {
+            return Err(denied());
+        }
+        let mut f = File::open(path).map_err(|e| e.to_string())?;
+        f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+        let mut data = Vec::with_capacity(BLOCK);
+        f.take(BLOCK as u64)
+            .read_to_end(&mut data)
+            .map_err(|e| e.to_string())?;
+        Ok(tauri::ipc::Response::new(data))
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn local_begin(
     window: WebviewWindow,
-    state: State<'_, LocalFiles>,
     id: u64,
     parts: Vec<String>,
     name: String,
 ) -> Result<String> {
-    state.access(window.label(), id, |g| g.begin(&parts, &name))
-}
-#[tauri::command]
-pub async fn local_append(
-    window: WebviewWindow,
-    state: State<'_, LocalFiles>,
-    id: u64,
-    key: String,
-    data: String,
-) -> Result<()> {
-    let bytes = STANDARD.decode(data).map_err(|e| e.to_string())?;
-    if bytes.len() > BLOCK {
-        return Err(denied());
-    }
-    state.access(window.label(), id, |g| {
-        g.pending
-            .get_mut(&key)
-            .ok_or_else(denied)?
-            .0
-            .write_all(&bytes)
-            .map_err(|e| e.to_string())
+    file_io(window, move |window, state| {
+        state.access(window.label(), id, |g| g.begin(&parts, &name))
     })
+    .await
 }
 #[tauri::command]
-pub async fn local_finish(
-    window: WebviewWindow,
-    state: State<'_, LocalFiles>,
-    id: u64,
-    key: String,
-    commit: bool,
-) -> Result<()> {
-    state.access(window.label(), id, |g| g.finish(&key, commit))
+pub async fn local_append(window: WebviewWindow, id: u64, key: String, data: String) -> Result<()> {
+    file_io(window, move |window, state| {
+        let bytes = STANDARD.decode(data).map_err(|e| e.to_string())?;
+        if bytes.len() > BLOCK {
+            return Err(denied());
+        }
+        state.access(window.label(), id, |g| {
+            g.pending
+                .get_mut(&key)
+                .ok_or_else(denied)?
+                .0
+                .write_all(&bytes)
+                .map_err(|e| e.to_string())
+        })
+    })
+    .await
+}
+#[tauri::command]
+pub async fn local_finish(window: WebviewWindow, id: u64, key: String, commit: bool) -> Result<()> {
+    file_io(window, move |window, state| {
+        state.access(window.label(), id, |g| g.finish(&key, commit))
+    })
+    .await
 }
 
 #[cfg(test)]

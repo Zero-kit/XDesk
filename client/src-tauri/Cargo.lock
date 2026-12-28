@@ -4661,10 +4661,11 @@ dependencies = [
 
 [[package]]
 name = "xdesk-client"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "base64 0.21.7",
  "getrandom 0.2.17",
+ "native-tls",
  "objc2-app-kit",
  "semver",
  "serde",
@@ -4676,6 +4677,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tempfile",
  "ureq",
+ "ureq-proto",
  "windows 0.58.0",
 ]
 

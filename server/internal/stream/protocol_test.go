@@ -8,32 +8,34 @@ import (
 
 func TestBinaryInputRoundTrip(t *testing.T) {
 	rel := EncodeMouseRel(-42, 137)
-	kind, dx, dy, _, _, ok := DecodeBinaryInput(rel[:])
-	if !ok || kind != InputBinMouseRel || dx != -42 || dy != 137 {
-		t.Fatalf("mouse rel roundtrip failed: ok=%v kind=%x dx=%d dy=%d", ok, kind, dx, dy)
+	if m, ok := DecodeBinaryInput(rel[:]); !ok || m != (MouseReport{Kind: InputBinMouseRel, DX: -42, DY: 137}) {
+		t.Fatalf("mouse rel roundtrip failed: %+v", m)
 	}
-
-	abs := EncodeMouseAbs(0.25, 0.75)
-	kind, _, _, nx, ny, ok := DecodeBinaryInput(abs[:])
-	if !ok || kind != InputBinMouseAbs || math.Abs(nx-0.25) > 0.0001 || math.Abs(ny-0.75) > 0.0001 {
-		t.Fatalf("mouse abs roundtrip failed: ok=%v kind=%x nx=%f ny=%f", ok, kind, nx, ny)
+	abs := EncodeMouseAbs(0.25, 0.75, 0x12345678)
+	if abs != [9]byte{0x11, 0x40, 0x00, 0xbf, 0xff, 0x12, 0x34, 0x56, 0x78} {
+		t.Fatalf("absolute pointer wire vector: %x", abs)
 	}
-
+	if m, ok := DecodeBinaryInput(abs[:]); !ok || m.Kind != InputBinMouseAbs || m.PointerSeq != 0x12345678 || math.Abs(m.X-.25) > 0.0001 || math.Abs(m.Y-.75) > 0.0001 {
+		t.Fatalf("mouse abs roundtrip failed: %+v", m)
+	}
 	whl := EncodeMouseWheel(120, -240)
-	kind, wx, wy, _, _, ok := DecodeBinaryInput(whl[:])
-	if !ok || kind != InputBinMouseWheel || wx != 120 || wy != -240 {
-		t.Fatalf("mouse wheel roundtrip failed: ok=%v kind=%x wx=%d wy=%d", ok, kind, wx, wy)
+	if m, ok := DecodeBinaryInput(whl[:]); !ok || m != (MouseReport{Kind: InputBinMouseWheel, DX: 120, DY: -240}) {
+		t.Fatalf("mouse wheel roundtrip failed: %+v", m)
+	}
+	zero := EncodeMouseAbs(0, 1, 0)
+	for _, raw := range [][]byte{[]byte(`{"t":"mr","dx":1,"dy":2}`), nil, abs[:5], abs[:8], append(abs[:], 0), zero[:], append(rel[:], 0), append(whl[:], 0)} {
+		if _, ok := DecodeBinaryInput(raw); ok || IsBinaryInput(raw) {
+			t.Fatalf("invalid pointer accepted: %x", raw)
+		}
 	}
 
-	// Legacy JSON must not be treated as binary.
-	if _, _, _, _, _, ok := DecodeBinaryInput([]byte(`{"t":"mr","dx":1,"dy":2}`)); ok {
-		t.Fatalf("JSON packet should not decode as binary")
+	state := GamepadState{Index: 2, Buttons: 0x9401, LT: 200, RT: 15, LX: -32768, LY: 32767, RX: -1234, RY: 5678}
+	gp := state.Encode(0x12345678)
+	if gp != [18]byte{0x13, 2, 0x94, 1, 200, 15, 0x80, 0, 0x7f, 0xff, 0xfb, 0x2e, 0x16, 0x2e, 0x12, 0x34, 0x56, 0x78} {
+		t.Fatalf("unexpected gamepad wire format %x", gp)
 	}
-
-	gp := EncodeGamepad(2, 0x9401, 200, 15, -32768, 32767, -1234, 5678)
-	idx, btn, lt, rt, lx, ly, rx, ry, gok := DecodeBinaryGamepad(gp[:])
-	if !gok || idx != 2 || btn != 0x9401 || lt != 200 || rt != 15 || lx != -32768 || ly != 32767 || rx != -1234 || ry != 5678 {
-		t.Fatalf("gamepad roundtrip failed: ok=%v idx=%d btn=%x lt=%d rt=%d sticks=(%d,%d,%d,%d)", gok, idx, btn, lt, rt, lx, ly, rx, ry)
+	if got, seq, ok := DecodeBinaryGamepad(gp[:]); !ok || got != state || seq != 0x12345678 {
+		t.Fatalf("gamepad roundtrip failed: ok=%v state=%+v sequence=%d", ok, got, seq)
 	}
 }
 
@@ -50,6 +52,38 @@ func TestAllowICEIP(t *testing.T) {
 		ip := net.ParseIP(s)
 		if IsProxyFakeIP(ip) || !AllowICEIP(ip) {
 			t.Fatalf("expected %s to be allowed", s)
+		}
+	}
+}
+
+func TestBinaryInputOnMixedControlChannel(t *testing.T) {
+	mouse := EncodeMouseAbs(.3, .6, 1)
+	wheel := EncodeMouseWheel(1, -1)
+	rel := EncodeMouseRel(1, 2)
+	report := GamepadState{Index: 3, Buttons: 1}.Encode(^uint32(0))
+	for _, pkt := range [][]byte{mouse[:], wheel[:], rel[:], report[:]} {
+		if !IsBinaryInput(pkt) {
+			t.Fatalf("missed input %x", pkt)
+		}
+	}
+	zero := GamepadState{}.Encode(0)
+	badSlot := GamepadState{Index: 4}.Encode(1)
+	for _, pkt := range [][]byte{nil, []byte(`{"type":"key"}`), {1, 2, 3, 4, 5}, mouse[:4], report[:14], report[:17], append(report[:], 0), zero[:], badSlot[:]} {
+		if _, _, ok := DecodeBinaryGamepad(pkt); ok || IsBinaryInput(pkt) {
+			t.Fatalf("misclassified %x as input", pkt)
+		}
+	}
+}
+
+func TestOutboundCandidate(t *testing.T) {
+	for _, s := range []string{"0.0.0.0", "127.0.0.1", "169.254.0.1", "::ffff:169.254.255.254", "224.0.0.1", "255.255.255.255", "198.18.0.0", "::ffff:198.19.255.255", "::1", "2001:db8::1"} {
+		if ip := outboundCandidate(net.ParseIP(s)); ip != nil {
+			t.Errorf("unexpected outbound IPv4 for %s: %s", s, ip)
+		}
+	}
+	for _, s := range []string{"10.1.0.7", "100.64.0.2", "198.17.255.255", "198.20.0.0"} {
+		if ip := outboundCandidate(net.ParseIP(s)); len(ip) != net.IPv4len || ip.String() != s {
+			t.Errorf("expected outbound IPv4 %s, got %s", s, ip)
 		}
 	}
 }

@@ -1,25 +1,126 @@
 package viewer
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"net"
-	"strings"
+	"os"
+	"sync"
 	"time"
 
-	"github.com/pion/stun/v3"
 	"github.com/pion/webrtc/v4"
-	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/stream"
 )
 
 func (s *Session) SendStreamPrefs(quality string, fpsCap int) {
+	if m := s.handover; m != nil {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+	}
+	if active := s.routed(); active != s {
+		active.SendStreamPrefs(quality, fpsCap)
+		return
+	}
 	s.applyStreamPrefs(quality, fpsCap, true)
+}
+
+func (s *Session) changeNativeStreamPrefs(quality string, fpsCap int) {
+	if s.fixedScreenShare() {
+		return
+	}
+	s.SendStreamPrefs(quality, fpsCap)
+	patch := make(map[string]any, 2)
+	if quality != "" {
+		patch["quality"] = quality
+	}
+	if fpsCap > 0 {
+		patch["fpsCap"] = fpsCap
+	}
+	s.saveNativePreferences(patch)
+}
+
+// A native menu action must never wait for the desktop IPC server. Use one
+// writer only while changes are queued, merging rapid edits in input order.
+type nativePreferenceWrites struct {
+	mu      sync.Mutex
+	pending map[string]any
+	done    chan struct{}
+}
+
+func (s *Session) saveNativePreferences(patch map[string]any) {
+	if len(patch) == 0 || os.Getenv("XDESK_TAURI_IPC") == "" || os.Getenv("XDESK_TAURI_IPC_TOKEN") == "" {
+		return
+	}
+	w := &s.preferenceWrites
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.pending == nil {
+		w.pending = maps.Clone(patch)
+	} else {
+		maps.Copy(w.pending, patch)
+	}
+	if w.done == nil {
+		w.done = make(chan struct{})
+		go s.writeNativePreferences()
+	}
+}
+
+func (s *Session) writeNativePreferences() {
+	w := &s.preferenceWrites
+	for {
+		w.mu.Lock()
+		patch := w.pending
+		if patch == nil {
+			close(w.done)
+			w.done = nil
+			w.mu.Unlock()
+			return
+		}
+		w.pending = nil
+		w.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		response, err := desktopRequest(ctx, "/viewer-preferences", map[string]any{
+			"id": s.cfg.DeviceID, "scope": os.Getenv("XDESK_VIEWER_ACCOUNT_SCOPE"), "stream": patch,
+		})
+		if err == nil {
+			_ = response.Body.Close()
+		}
+		cancel()
+		if err != nil || response.StatusCode != 200 {
+			s.notifyTransientStatus(Localized("本次设置已应用，未保存到设备", "Settings applied for this session only"), 3*time.Second)
+		}
+	}
+}
+
+func (w *nativePreferenceWrites) drain() {
+	w.mu.Lock()
+	done := w.done
+	w.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(600 * time.Millisecond):
+		}
+	}
+}
+
+func (s *Session) changeNativeChroma444(on bool) {
+	if s.fixedScreenShare() {
+		return
+	}
+	s.SetChroma444(on)
+	chroma := "420"
+	if on {
+		chroma = "444"
+	}
+	s.saveNativePreferences(map[string]any{"chroma": chroma})
 }
 
 func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling bool) {
 	s.prefsMu.Lock()
+	changed := quality != "" && quality != s.quality || fpsCap > 0 && fpsCap != s.fpsCap
 	if quality != "" {
-		quality = stream.CanonicalQuality(quality)
 		s.quality = quality
 		if updateCeiling {
 			s.ceilingQuality = quality
@@ -34,32 +135,57 @@ func (s *Session) applyStreamPrefs(quality string, fpsCap int, updateCeiling boo
 	q := s.quality
 	fps := s.fpsCap
 	s.prefsMu.Unlock()
+	codec := s.preferredCodec()
 
+	mode := s.getMode()
+	s.configureMouse()
+	if updateCeiling && changed {
+		s.av1.constrained.Store(false)
+		if mode == "p2p" && s.usesAutomaticCodec() && !s.autoAV1Candidate() {
+			s.modeMu.RLock()
+			av1 := s.activeCodec == "AV1"
+			s.modeMu.RUnlock()
+			if av1 {
+				s.renegotiateVideo()
+				return
+			}
+		}
+	}
+	if updateCeiling && s.maybeProbeAV1(true) {
+		return
+	}
+	s.sendControlPacket(s.videoPreferences(q, fps, codec, mode))
+	if !updateCeiling {
+		s.maybeProbeAV1(false)
+	}
+}
+
+func (s *Session) videoPreferences(q string, fps int, codec, mode string) map[string]any {
 	bitrate := stream.PresetBitrate(q)
-	if s.getMode() == "ws-relay" || s.preferredTransport() == "turn" {
+	if mode == "ws-relay" || s.preferredTransport() == "turn" {
 		if capKbps := stream.RelayBitrateCap(q); capKbps > 0 && (bitrate == 0 || capKbps < bitrate) {
 			bitrate = capKbps
 		}
 	}
-	if bitrate == 0 && fps <= 0 {
-		s.sendAudioPrefs()
-		return
+	limit := s.cfg.VideoLimitKbps
+	if limit > 0 {
+		limit = max(1200, min(50000, limit))
+		if bitrate == 0 || limit < bitrate {
+			bitrate = limit
+		}
 	}
-	codec := strings.TrimSpace(s.cfg.Codec)
-	if s.preferH264.Load() {
-		codec = "h264"
+	fields := map[string]any{
+		"type":             "stream.prefs",
+		"quality":          q,
+		"fps_cap":          fps,
+		"bitrate_kbps":     bitrate,
+		"video_limit_kbps": limit,
+		"audio_enabled":    s.audio.on(),
+		"abr_enabled":      s.cfg.ABREnabled,
+		"remote_cursor":    s.remoteCursor.Load() || s.ViewOnly(),
 	}
-	s.sendControlPacket(map[string]any{
-		"type":          "stream.prefs",
-		"quality":       q,
-		"fps_cap":       fps,
-		"bitrate_kbps":  bitrate,
-		"audio_enabled": s.audio.on(),
-		"abr_enabled":   s.cfg.ABREnabled,
-		"remote_cursor": s.remoteCursor.Load() || s.ViewOnly(),
-		"chroma_444":    s.chroma444.Load(),
-		"codec":         codec,
-	})
+	s.addCodecPrefs(fields, codec, mode)
+	return fields
 }
 
 // Caller holds modeMu. Outgoing pings must not keep the last reply fresh.
@@ -70,10 +196,40 @@ func (s *Session) recentRTT(now time.Time) int64 {
 	return s.lastRTTMs
 }
 
+// The HUD may continue displaying the last RTT. A feedback controller must
+// never mistake the same reply for consecutive healthy network samples.
+// Caller holds modeMu.
+func (s *Session) nextRTT(now time.Time, after *time.Time) int64 {
+	if !s.lastPongAt.After(*after) {
+		return -1
+	}
+	*after = s.lastPongAt
+	return s.recentRTT(now)
+}
+
+func (s *Session) pingTransport() time.Time {
+	if s.hidden.Load() {
+		return time.Time{}
+	}
+	s.modeMu.Lock()
+	now := time.Now()
+	// An initial relay frame and the first stats tick can coincide.
+	if s.pingAt.After(s.lastPongAt) && now.Sub(s.pingAt) < 500*time.Millisecond {
+		s.modeMu.Unlock()
+		return time.Time{}
+	}
+	s.pingAt = now
+	s.modeMu.Unlock()
+	if !s.sendControlPacket(map[string]any{"type": "relay.ping", "ts": now.UnixMilli()}) {
+		return time.Time{}
+	}
+	return now
+}
+
 // evaluateABR reports 1Hz lightweight telemetry to the Host single-loop ABR controller
 // instead of switching discrete quality tiers on the client (which causes encoder restarts).
 func (s *Session) evaluateABR(rttMs int64, droppedDelta int64, _ time.Time) {
-	if !s.cfg.ABREnabled || !s.connected.Load() {
+	if !s.cfg.ABREnabled || !s.connected.Load() || s.fixedShare.Load() || s.hidden.Load() || s.routed() != s {
 		return
 	}
 	if rttMs < 0 && droppedDelta == 0 {
@@ -88,6 +244,9 @@ func (s *Session) evaluateABR(rttMs int64, droppedDelta int64, _ time.Time) {
 
 func (s *Session) statsLoop() {
 	var prevDropped int64
+	var prevAttempt *attempt
+	var lastFeedback time.Time
+	var feedback av1Feedback
 	last := time.Now()
 	t := time.NewTicker(1 * time.Second)
 	defer t.Stop()
@@ -107,13 +266,28 @@ func (s *Session) statsLoop() {
 			if dt <= 0 {
 				continue
 			}
-			if !s.gotFirstFrame.Load() {
+			owner := s.VideoOwner()
+			s.audio.bytes.Swap(0)
+			_, _ = s.audio.received.Swap(0), s.audio.missing.Swap(0)
+			if !s.gotFirstFrame.Load() || owner.source != s {
+				feedback = av1Feedback{}
+				s.frameCounter.Swap(0)
 				s.byteCounter.Swap(0)
-				s.audio.bytes.Swap(0)
 				continue
 			}
+			shown := owner.attempt.watch.takePresented()
+			late := owner.attempt.lateAV1.Swap(0)
+			decodeDrops := owner.attempt.decoderDrops.Swap(0)
 			frames := s.frameCounter.Swap(0)
 			bytes := s.byteCounter.Swap(0)
+			// Transport keepalives are independent of HUD pings. Drain the
+			// background sample so it cannot bias ABR or AV1 on restore.
+			if s.hidden.Load() {
+				feedback = av1Feedback{}
+				prevDropped, prevAttempt = s.droppedFrames.Load(), owner.attempt
+				lastFeedback = now
+				continue
+			}
 			kbps := float64(bytes*8) / dt / 1000
 			rate := fmt.Sprintf("%.1f kbps", kbps)
 			if kbps >= 1000 {
@@ -124,9 +298,12 @@ func (s *Session) statsLoop() {
 			remoteIP := s.remoteIP
 			codec := s.activeCodec
 			audioFailed, rttMs := s.hostAudioFailed, s.recentRTT(now)
+			feedbackRTT := s.nextRTT(now, &lastFeedback)
+			hostRate, target, sent := s.hostRate, s.hostTargetKbps, s.hostSendKbps
 			s.modeMu.RUnlock()
 
 			modeID, modeLabel := "direct", Localized("直连", "Direct")
+			directICE := false
 			switch mode {
 			case "quic":
 				if ip := net.ParseIP(remoteIP); ip != nil && (ip.IsPrivate() || ip.IsLoopback()) {
@@ -143,8 +320,11 @@ func (s *Session) statsLoop() {
 					if pair, err := pc.SCTP().Transport().ICETransport().GetSelectedCandidatePair(); err == nil && pair != nil && pair.Remote != nil {
 						if pair.Local != nil && pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay {
 							modeID, modeLabel = "turn", Localized("TURN 中转", "TURN relay")
-						} else if pair.Local != nil && pair.Local.Typ == webrtc.ICECandidateTypeHost && pair.Remote.Typ == webrtc.ICECandidateTypeHost {
-							modeID, modeLabel = "lan", Localized("局域网直连", "Direct LAN")
+						} else if pair.Local != nil {
+							directICE = true
+							if pair.Local.Typ == webrtc.ICECandidateTypeHost && pair.Remote.Typ == webrtc.ICECandidateTypeHost {
+								modeID, modeLabel = "lan", Localized("局域网直连", "Direct LAN")
+							}
 						}
 						if pair.Remote.Address != "" {
 							remoteIP = pair.Remote.Address
@@ -154,7 +334,10 @@ func (s *Session) statsLoop() {
 			case "ws-relay":
 				modeID, modeLabel = "ws-relay", Localized("WS 中转", "WS relay")
 				remoteIP = ""
-				s.maybeProbeDirectUpgrade(now)
+				s.probeNativeDirect(now)
+			}
+			if current := s.attempt.Load(); current != prevAttempt {
+				prevDropped, prevAttempt = 0, current
 			}
 			curDropped := s.droppedFrames.Load()
 			droppedDelta := curDropped - prevDropped
@@ -162,11 +345,22 @@ func (s *Session) statsLoop() {
 				droppedDelta = 0
 			}
 			prevDropped = curDropped
-			s.evaluateABR(rttMs, droppedDelta, now)
+			s.evaluateABR(feedbackRTT, droppedDelta, now)
+			if dt >= 0.6 && dt <= 1.5 {
+				s.observeAV1(&feedback, av1Sample{
+					owner: owner, mode: mode, codec: codec, rtt: feedbackRTT,
+					received: int(frames), shown: shown, dropped: int(decodeDrops), late: int(late),
+					host: hostRate, target: target, sentKbps: sent, receivedKbps: int(kbps),
+				}, now)
+			} else {
+				feedback = av1Feedback{}
+			}
 
-			s.audio.bytes.Swap(0)
-			_, _ = s.audio.received.Swap(0), s.audio.missing.Swap(0)
 			s.modeMu.Lock()
+			iceChanged := s.directICE != directICE && s.attempt.Load() == owner.attempt
+			if iceChanged {
+				s.directICE = directICE
+			}
 			s.lastFPS = int(float64(frames)/dt + 0.5)
 			s.lastBitrateKbps = int(kbps + 0.5)
 			s.lastModeID, s.lastModeLabel = modeID, modeLabel
@@ -182,10 +376,11 @@ func (s *Session) statsLoop() {
 			if len(s.rttHistory) > 30 {
 				s.rttHistory = s.rttHistory[len(s.rttHistory)-30:]
 			}
-			s.pingAt = time.Now()
-			stamp := s.pingAt.UnixMilli()
 			s.modeMu.Unlock()
-			s.sendControlPacket(map[string]any{"type": "relay.ping", "ts": stamp})
+			if iceChanged {
+				s.configureMouse()
+			}
+			s.pingTransport()
 			if s.cb.OnStats != nil {
 				statsLine := modeLabel
 				if remoteIP != "" {
@@ -206,93 +401,9 @@ func (s *Session) statsLoop() {
 				} else if !s.audio.on() {
 					statsLine += Localized(" · 静音", " · Muted")
 				}
+				statsLine += fmt.Sprintf(" · %.1f MiB", float64(s.mediaBytes.Load())/(1<<20))
 				s.cb.OnStats(statsLine)
 			}
 		}
 	}
-}
-
-func (s *Session) maybeProbeDirectUpgrade(now time.Time) {
-	pref := s.preferredTransport()
-	if pref != "" && pref != "auto" {
-		return
-	}
-	if lastIn := s.lastInputUnixMs.Load(); lastIn > 0 && now.UnixMilli()-lastIn < 4000 {
-		return
-	}
-
-	s.modeMu.Lock()
-	since := s.wsRelaySince
-	lastProbe := s.lastDirectProbe
-	fails := s.directProbeFails
-	s.modeMu.Unlock()
-	if since.IsZero() {
-		return
-	}
-
-	interval := 60 * time.Second
-	if fails == 1 {
-		interval = 180 * time.Second
-	} else if fails >= 2 {
-		interval = 600 * time.Second
-	}
-	ref := since
-	if !lastProbe.IsZero() && lastProbe.After(ref) {
-		ref = lastProbe
-	}
-	if now.Sub(ref) < interval {
-		return
-	}
-	if !s.probingDirect.CompareAndSwap(false, true) {
-		return
-	}
-
-	a := s.attempt.Load()
-	go func() {
-		defer s.probingDirect.Store(false)
-		ok := s.probeUDPReachable()
-		s.modeMu.Lock()
-		s.lastDirectProbe = time.Now()
-		// Increment backoff counter on every probe attempt; it only resets to 0
-		// once QUIC or WebRTC P2P actually succeeds, preventing 60s reconnect loops
-		// behind dual symmetric NATs where STUN responds but P2P still fails.
-		s.directProbeFails++
-		stillRelay := s.transportMode == "ws-relay"
-		s.modeMu.Unlock()
-		if ok && stillRelay && s.live(a) {
-			s.reconnectAttempt(a, Localized("检测到直连网络恢复，正在切回直连...", "Direct link available. Switching back…"))
-		}
-	}()
-}
-
-func (s *Session) probeUDPReachable() bool {
-	targets := iceconfig.STUNAddresses(s.fetchICEServers())
-	if len(targets) == 0 {
-		return false
-	}
-	target := targets[0]
-	raddr, err := net.ResolveUDPAddr("udp4", target)
-	if err != nil {
-		return false
-	}
-	conn, err := net.DialUDP("udp4", nil, raddr)
-	if err != nil {
-		return false
-	}
-	defer conn.Close()
-	msg, err := stun.Build(stun.TransactionID, stun.BindingRequest)
-	if err != nil {
-		return false
-	}
-	_ = conn.SetDeadline(time.Now().Add(400 * time.Millisecond))
-	if _, err := conn.Write(msg.Raw); err != nil {
-		return false
-	}
-	buf := make([]byte, 512)
-	n, err := conn.Read(buf)
-	if err != nil || n < 20 {
-		return false
-	}
-	resp := &stun.Message{Raw: buf[:n]}
-	return resp.Decode() == nil && resp.TransactionID == msg.TransactionID
 }

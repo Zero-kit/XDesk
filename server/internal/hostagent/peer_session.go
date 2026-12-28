@@ -7,12 +7,15 @@ import (
 	"time"
 
 	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
 )
 
 type peerSession struct {
+	privacyChanging     atomic.Bool
+	portal              atomic.Pointer[portalInput]
 	pc                  *webrtc.PeerConnection
 	cancel              context.CancelFunc
 	ctrlCh              *webrtc.DataChannel
@@ -22,12 +25,17 @@ type peerSession struct {
 	quicConn            *qstream.HostConn
 	quicClose           func()
 	videoSent           atomic.Uint64
+	videoBytesSent      atomic.Uint64
 	recoveryID          string
 	keysGenerated       atomic.Uint64
 	keysSent            atomic.Uint64
 	videoTrack          SampleWriter
 	audioTrack          SampleWriter
 	audioMuted          atomic.Bool
+	standby             atomic.Bool
+	probing             atomic.Bool
+	handoverFrom        *peerSession // set before the candidate is attached
+	handoverTo          *peerSession // guarded by Agent.extension.mu
 	audioFailed         atomic.Bool
 	audioOnce           sync.Once
 	audioChange         chan struct{}
@@ -43,6 +51,8 @@ type peerSession struct {
 	applied             captureState
 	targetQuality       string
 	targetCodec         string
+	autoAV1             bool
+	hdr10               bool
 	extending           atomic.Bool
 	manualDisplays      sync.Map
 	activeDisplayID     uint32
@@ -50,8 +60,11 @@ type peerSession struct {
 	bitrateCh           chan int
 	abr                 *hostABR
 	remoteCursor        bool
+	cursorOverlay       bool
+	cursorAckPending    atomic.Bool
+	cursorOverlayRev    uint64
 	chroma444           bool
-	wsHEVC              bool
+	hevcHint            *bool
 	lastKey             time.Time
 	lastRestart         time.Time
 	background          bool
@@ -60,9 +73,13 @@ type peerSession struct {
 	requestedKbps       int // before the selected ICE route cap, protected by capLock
 	usingTURN           bool
 	clipMu              sync.Mutex
+	clipMode            string
+	clipChanged         chan struct{}
 	lastClipHash        string
 	lastClipImgHash     string
-	clipImgAsm          clipboardImageAssembler
+	clipImgAsm          stream.ClipboardImageAssembler
+	fileClipboard       *stream.ClipboardLink
+	fileClipboardMu     sync.Mutex
 	headless            bool
 	toolMode            string
 	fileRecv            fileReceiver
@@ -71,22 +88,51 @@ type peerSession struct {
 	fsRates             map[string]int
 	ptyMu               sync.Mutex
 	ptys                map[string]*ptySession
+	pointer             pointerOrder
+	wheelX, wheelY      int
+	pointerMu           sync.Mutex // serialize a positioned button event with input-rt motion
+	gamepadMu           sync.Mutex
+	gamepadSeq          [4]uint32
+	pads                *padRouter
+	gamepadNotice       string
+	unavailablePads     [4]string
 	activeGamepads      atomic.Uint32
 	lastKeyMs           atomic.Int64
-	lastMenuKeyMs       atomic.Int64
 }
 
 func (ps *peerSession) resetGamepads() {
-	mask := ps.activeGamepads.Swap(0)
+	ps.resetGamepadSlots(0, true)
+}
+
+func (ps *peerSession) resetGamepadsThrough(seq uint32) {
+	ps.resetGamepadSlots(seq, false)
+}
+
+// Local teardown bypasses ordering. A remote reset can arrive after a newer
+// button press on the real-time channel, so check each slot independently.
+func (ps *peerSession) resetGamepadSlots(seq uint32, force bool) {
+	ps.gamepadMu.Lock()
+	defer ps.gamepadMu.Unlock()
+	ps.resetGamepadSlotsLocked(seq, force)
+}
+
+func (ps *peerSession) resetGamepadSlotsLocked(seq uint32, force bool) {
 	for i := 0; i < 4; i++ {
-		if mask&(1<<uint(i)) != 0 {
-			InjectGamepadState(i, 0, 0, 0, 0, 0, 0, 0)
+		if !force && !ps.acceptGamepad(i, seq) {
+			continue
+		}
+		ps.activeGamepads.And(^(uint32(1) << i))
+		ps.unavailablePads[i] = ""
+		if ps.pads != nil {
+			ps.pads.release(ps, i)
 		}
 	}
 }
 
-func (ps *peerSession) shutdown() {
+func (a *Agent) shutdownPeer(ps *peerSession) {
 	ps.cancel()
+	a.inputs.release(ps)
+	ps.stopFileClipboard()
 	ps.resetGamepads()
 	ps.closeAllPTYs()
 	ps.fileRecv.close()
@@ -127,8 +173,15 @@ func (ps *peerSession) sendControl(ctx context.Context, payload []byte, binary, 
 		return false
 	}
 	if ps.quicConn != nil {
-		ps.quicConn.SendCtrl(payload)
-		return true
+		if !reliable {
+			return ps.quicConn.SendCtrl(payload)
+		}
+		if ctx == nil {
+			ctx = ps.rootCtx
+		}
+		sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return ps.quicConn.SendCtrlReliable(sendCtx, payload)
 	}
 	if ps.relayCtrlCh != nil {
 		pkt := make([]byte, 1+len(payload))

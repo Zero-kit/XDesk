@@ -14,11 +14,6 @@ on:
         type: boolean
         required: false
         default: true
-      release_tag:
-        description: "Optional version tag note"
-        type: string
-        required: false
-        default: ""
 
 permissions:
   contents: write

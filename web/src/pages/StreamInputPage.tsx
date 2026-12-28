@@ -1,7 +1,10 @@
+import { hdrCompatible } from "../lib/videoNegotiation";
 import { tr } from "../i18n/index.ts";
-import { Card, SegmentedControl, SettingRow, Switch } from "../components/ui";
-import { primaryShortcut, ClientMode } from "../lib/platform";
-import { ControllerPreferences, QUALITY_OPTIONS } from "../lib/prefs";
+import { Card, SegmentedControl, Select, SettingRow, Switch } from "../components/ui";
+import { hasHDR10Viewer, primaryShortcut, ClientMode } from "../lib/platform";
+import { VIDEO_LIMITS_KBPS } from "../lib/product";
+import { getTargetBitrateKbps, hourlyVideoMB } from "../lib/streamPresets";
+import { ControllerPreferences, FPS_CAPS, QUALITY_OPTIONS } from "../lib/prefs";
 
 interface StreamInputPageProps {
   mode: ClientMode;
@@ -10,6 +13,12 @@ interface StreamInputPageProps {
 }
 
 export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps) {
+  const hdrAllowed = hdrCompatible(prefs);
+  const direct = getTargetBitrateKbps(prefs.quality, false, prefs.videoLimitKbps);
+  const relay = getTargetBitrateKbps(prefs.quality, true, prefs.videoLimitKbps);
+  const maxRate = prefs.transportMode === "auto" ? direct : relay;
+  const estimatedMB = hourlyVideoMB(maxRate);
+  const usage = estimatedMB < 1000 ? `${estimatedMB} MB` : `${Number((estimatedMB / 1000).toFixed(2))} GB`;
   const update = <K extends keyof ControllerPreferences>(key: K, val: ControllerPreferences[K]) => {
     onChange({ ...prefs, [key]: val });
   };
@@ -21,12 +30,10 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
       <Card className="flex flex-col gap-4">
         <header>
           <h2 className="section-title">{tr("videoDefaults")}</h2>
-          <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
-            {tr("videoDefaultsHelp")}
-          </p>
+          <p className="secondary-text">{tr("videoDefaultsHelp")}</p>
         </header>
 
-        <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+        <div className="divide-y divide-border border-t border-border">
           <SettingRow
             title={tr("connectionMode")}
             description={tr("connectionModeHelp")}
@@ -45,12 +52,32 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
           />
           <SettingRow
             title={tr("qualityPreset")}
+            description={prefs.transportMode === "auto" ? tr("qualityRouteRates", direct / 1000, relay / 1000) : tr("qualityRelayRate", relay / 1000)}
             control={
               <SegmentedControl
                 ariaLabel={tr("qualityPreset")}
                 value={prefs.quality}
                 onChange={(v) => update("quality", v)}
                 options={QUALITY_OPTIONS}
+              />
+            }
+          />
+          <SettingRow
+            title={tr("videoLimit")}
+            description={tr("videoLimitHelp", maxRate / 1000, usage)}
+            control={
+              <Select
+                className="w-full sm:w-40"
+                aria-label={tr("videoLimit")}
+                data-tip={tr("localVideoLimit")}
+                value={String(prefs.videoLimitKbps)}
+                onValueChange={(v) => update("videoLimitKbps", Number(v))}
+                options={[
+                  { value: "0", label: tr("useQualityPreset") },
+                  ...VIDEO_LIMITS_KBPS.map(rate => ({
+                    value: String(rate), label: `${rate / 1000} Mbps`,
+                  })),
+                ]}
               />
             }
           />
@@ -66,53 +93,48 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
             }
           />
           <SettingRow
-            title={tr("frameRateLimit")}
+            title={tr("frameRateLimit") + " (FPS)"}
+            description={tr("fpsHelp")}
             control={
               <SegmentedControl
                 ariaLabel={tr("frameRateLimit")}
                 value={prefs.fpsCap}
                 onChange={(v) => update("fpsCap", v)}
-                options={
-                  mode === "desktop"
-                    ? [
-                        { value: 60, label: "60 FPS", mono: true },
-                        { value: 120, label: "120 FPS", mono: true },
-                        { value: 144, label: "144 FPS", mono: true },
-                      ]
-                    : [
-                        { value: 60, label: "60 FPS", mono: true },
-                        { value: 120, label: "120 FPS", mono: true },
-                      ]
-                }
+                options={FPS_CAPS.map(value => ({ value, label: String(value), mono: true }))}
               />
             }
           />
           <SettingRow
             title={tr("preferredCodec")}
-            description={tr("codecHelp")}
+            description={tr(prefs.chroma === "444" ? "codec444Help" : "codecHelp")}
             control={
               <SegmentedControl
                 ariaLabel={tr("preferredCodec")}
                 value={prefs.codec}
                 onChange={(v) => update("codec", v)}
-                options={
-                  mode === "desktop"
-                    ? [
-                        { value: "auto", label: tr("autoLabel") },
-                        { value: "av1", label: "AV1", mono: true },
-                        { value: "h265", label: "H.265", mono: true },
-                        { value: "h264", label: "H.264", mono: true },
-                      ]
-                    : [
-                        { value: "auto", label: tr("autoLabel") },
-                        { value: "av1", label: "AV1", mono: true },
-                        { value: "h265", label: "H.265", mono: true },
-                        { value: "h264", label: "H.264", mono: true },
-                      ]
-                }
+                options={[
+                  { value: "auto", label: tr("autoLabel") },
+                  { value: "av1", label: "AV1", mono: true },
+                  { value: "h265", label: "H.265", mono: true },
+                  { value: "h264", label: "H.264", mono: true },
+                ]}
               />
             }
           />
+          {hasHDR10Viewer(mode) && (
+            <SettingRow
+              title={tr("hdr10Label")}
+              description={tr(hdrAllowed ? "hdr10Help" : "hdr10Incompatible")}
+              control={
+                <Switch
+                  label={tr("hdr10Label")}
+                  checked={prefs.hdr10 && hdrAllowed}
+                  disabled={!hdrAllowed}
+                  onChange={enabled => update("hdr10", enabled)}
+                />
+              }
+            />
+          )}
           <SettingRow
             title={tr("chromaSampling")}
             description={tr("chromaSamplingHelp")}
@@ -136,12 +158,12 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
         <Card className="flex flex-col gap-4">
           <header>
             <h2 className="section-title">{tr("smartMouseNativeInputDesktop")}</h2>
-            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+            <p className="text-[13px] text-muted-foreground">
               {tr("nativeInputHelp")}
             </p>
           </header>
 
-          <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+          <div className="divide-y divide-border border-t border-border">
             <SettingRow
               title={tr("smartMouseMode")}
               description={tr("smartMouseDesktopHelp")}
@@ -181,12 +203,12 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
         <Card className="flex flex-col gap-4">
           <header>
             <h2 className="section-title">{tr("browserMouseShortcuts")}</h2>
-            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+            <p className="text-[13px] text-muted-foreground">
               {tr("browserInputHelp")}
             </p>
           </header>
 
-          <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+          <div className="divide-y divide-border border-t border-border">
             <SettingRow
               title={tr("smartMouseMode")}
               description={tr("smartMouseHelp")}
@@ -265,12 +287,12 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
       <Card className="flex flex-col gap-4">
         <header>
           <h2 className="section-title">{tr("audioClipboard")}</h2>
-          <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+          <p className="text-[13px] text-muted-foreground">
             {tr("clipboardAccessHelp")}
           </p>
         </header>
 
-        <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+        <div className="divide-y divide-border border-t border-border">
           <SettingRow
             title={tr("enableRemoteAudioByDefault")}
             description={tr("audioDefaultHelp")}

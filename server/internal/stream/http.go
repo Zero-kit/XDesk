@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"crypto/tls"
 	"net"
 	"net/http"
 	"net/url"
@@ -10,7 +11,40 @@ import (
 	"time"
 )
 
-var APIClient = &http.Client{Timeout: 10 * time.Second}
+type serverTLSRoundTripper struct {
+	strict   *http.Transport
+	insecure *http.Transport
+}
+
+func (rt *serverTLSRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if isInsecureServerURL(req.URL) {
+		return rt.insecure.RoundTrip(req)
+	}
+	return rt.strict.RoundTrip(req)
+}
+
+func (rt *serverTLSRoundTripper) CloseIdleConnections() {
+	rt.strict.CloseIdleConnections()
+	rt.insecure.CloseIdleConnections()
+}
+
+func newAPIClient() *http.Client {
+	strict := http.DefaultTransport.(*http.Transport).Clone()
+	insecure := http.DefaultTransport.(*http.Transport).Clone()
+	insecure.TLSClientConfig = &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true,
+	}
+	return &http.Client{
+		Transport: &serverTLSRoundTripper{
+			strict:   strict,
+			insecure: insecure,
+		},
+		Timeout: 10 * time.Second,
+	}
+}
+
+var APIClient = newAPIClient()
 
 type trustedProxyConfig struct {
 	mode  string // "loopback" (default), "private", "all", "none", "list"

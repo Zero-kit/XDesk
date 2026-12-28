@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"syscall"
 	"unsafe"
+
+	"xdesk/server/internal/winvideo"
 )
 
 // All COM calls here use the 64-bit Windows ABI. The vtable indices follow
@@ -48,13 +50,9 @@ type adapterDesc struct {
 	Video, System, Shared            uintptr
 	LUID                             uint64
 }
-type outputDesc struct {
-	Name                     [32]uint16
-	Left, Top, Right, Bottom int32
-	Attached, Rotation       uint32
-	Monitor                  uintptr
-}
+type outputDesc = winvideo.OutputDesc
 type desktopGPU struct {
+	resize          *resizePlan
 	adapter, output *comObj
 	rotation        int
 	comScope
@@ -64,6 +62,7 @@ type desktopGPU struct {
 	w, h                                      uint32
 	encW, encH                                uint32
 	sourceFmt                                 uint32
+	hdr10                                     bool
 	serial                                    uint32
 }
 
@@ -91,11 +90,19 @@ func (g *desktopGPU) open(fps, kbps int, id uint32) error {
 		return e
 	}
 	mt.call(5, 1) // ID3D10Multithread::SetMultithreadProtected
-	o, e := g.query(output, &iidIDXGIOutput1)
-	if e != nil {
-		return e
+	if g.hdr10 {
+		if d.IsVirtual {
+			return fmt.Errorf("HDR inactive on display %d", d.ID)
+		}
+		g.dup, e = g.duplicateFP16()
+	} else {
+		o, err := g.query(output, &iidIDXGIOutput1)
+		if err != nil {
+			return err
+		}
+		g.dup, e = o.object("DuplicateOutput", 22, g.dev)
 	}
-	if g.dup, e = o.object("DuplicateOutput", 22, g.dev); e != nil {
+	if e != nil {
 		return e
 	}
 	g.keep(g.dup)
@@ -103,7 +110,7 @@ func (g *desktopGPU) open(fps, kbps int, id uint32) error {
 	g.dup.call(7, unsafe.Pointer(&desc))
 	g.w, g.h = desc[0], desc[1]
 	if g.w == 0 || g.h == 0 || g.w%2 != 0 || g.h%2 != 0 {
-		return fmt.Errorf("unsupported NV12 dimensions %dx%d", g.w, g.h)
+		return fmt.Errorf("unsupported 4:2:0 dimensions %dx%d", g.w, g.h)
 	}
 	ew, eh := ScaledEncodeSize(int(g.w), int(g.h), kbps)
 	g.encW, g.encH = uint32(ew), uint32(eh)
@@ -133,6 +140,12 @@ func (g *desktopGPU) open(fps, kbps int, id uint32) error {
 	}
 	g.keep(g.processor)
 	g.vc.call(37, g.processor, 0, 0) // Disable automatic image enhancement.
+	if g.hdr10 {
+		if e := g.configureHDR10(); e != nil {
+			return e
+		}
+		return g.setupSourceFormat(dxgiRGBA16F)
+	}
 	return g.setupSourceFormat(87)
 }
 
@@ -156,18 +169,6 @@ func (g *desktopGPU) setupSourceFormat(format uint32) error {
 	g.source = src
 	g.input = inp
 	g.sourceFmt = format
-	// Enable GPU hardware HDR->SDR tone mapping when capturing 16-bit FP16 (scRGB) or 10-bit HDR10 desktops.
-	if format == 10 || format == 24 {
-		if vc1, err := g.query(g.dc, &iidVideoContext1); err == nil {
-			inCS := uint32(10) // DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 (Windows scRGB HDR)
-			if format == 24 {
-				inCS = 12 // DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 (HDR10)
-			}
-			const outCS = uint32(6) // DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709 (SDR BT.709)
-			vc1.call(72, g.processor, 0, inCS)
-			vc1.call(70, g.processor, outCS)
-		}
-	}
 	return nil
 }
 func (g *desktopGPU) name() string { return syscall.UTF16ToString(g.desc.Name[:]) }
@@ -198,13 +199,10 @@ func (g *desktopGPU) acquire(wait int, first bool) (bool, error) {
 		if sd.Width != g.w || sd.Height != g.h {
 			return false, fmt.Errorf("DXGI desktop %dx%d does not match %dx%d", sd.Width, sd.Height, g.w, g.h)
 		}
+		// DuplicateOutput returns BGRA8. Unexpected FP16/R10 surfaces must
+		// never be passed unconverted to this SDR NV12/MFT pipeline.
 		if sd.Format != g.sourceFmt {
-			if sd.Format != 87 && sd.Format != 10 && sd.Format != 24 {
-				return false, fmt.Errorf("DXGI desktop fmt=%d unsupported", sd.Format)
-			}
-			if err := g.setupSourceFormat(sd.Format); err != nil {
-				return false, err
-			}
+			return false, fmt.Errorf("DXGI desktop fmt=%d unsupported", sd.Format)
 		}
 	}
 	g.dc.call(47, g.source, tex) // CopyResource, no staging texture or CPU mapping.
@@ -239,8 +237,12 @@ func (g *desktopGPU) convert(sample *comObj) error {
 	ov := [4]uint32{1, 0, 0, 0}
 	var desc d3d11Texture2DDesc
 	tex.call(10, unsafe.Pointer(&desc))
-	if desc.Format != 103 {
-		return fmt.Errorf("allocator returned DXGI format %d, expected NV12", desc.Format)
+	expected := uint32(103) // NV12
+	if g.hdr10 {
+		expected = dxgiP010
+	}
+	if desc.Format != expected {
+		return fmt.Errorf("allocator returned DXGI format %d, expected %d", desc.Format, expected)
 	}
 	if desc.ArraySize > 1 {
 		ov = [4]uint32{2, 0, index, 1}

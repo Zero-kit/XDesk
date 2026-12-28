@@ -90,7 +90,7 @@ func TestRTCPaceBudget(t *testing.T) {
 func TestRTCPacerRefreshAndStop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	w, err := newRTCWriter(ctx, false, false)
+	w, err := newRTCWriter(ctx, false, codecH264)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +128,13 @@ func TestRTCPacerRefreshAndStop(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
+		var want uint64
+		for _, packet := range w.packets.Packetize(frame, 0) {
+			want += uint64(len(packet.Payload))
+		}
+		if got := ps.videoTotals(); got.frames != 1 || got.payloadBytes != want || want == 0 {
+			t.Fatalf("sent %+v, want one frame with %d RTP payload bytes", got, want)
+		}
 		if drops != 1 {
 			t.Fatalf("got %d congestion events for one backlog", drops)
 		}

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -38,28 +39,16 @@ fn read_identity(path: &Path) -> io::Result<LocalDeviceIdentity> {
     Ok(identity)
 }
 
-fn load_or_create(
-    path: &Path,
-    legacy_id: &str,
-    legacy_credential: &str,
-) -> io::Result<LocalDeviceIdentity> {
+fn load_or_create(path: &Path, replace: bool) -> io::Result<LocalDeviceIdentity> {
     match read_identity(path) {
-        Ok(identity) => return Ok(identity),
+        Ok(identity) if !replace => return Ok(identity),
+        Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let previous_id = valid_id(legacy_id);
     let identity = LocalDeviceIdentity {
-        id: if previous_id {
-            legacy_id.to_owned()
-        } else {
-            format!("dev_{}", random_hex::<16>()?)
-        },
-        credential: if previous_id && valid_credential(legacy_credential) {
-            legacy_credential.to_owned()
-        } else {
-            random_hex::<32>()?
-        },
+        id: format!("dev_{}", random_hex::<16>()?),
+        credential: random_hex::<32>()?,
     };
     let directory = path
         .parent()
@@ -69,6 +58,10 @@ fn load_or_create(
     serde_json::to_writer(temporary.as_file_mut(), &identity)?;
     temporary.flush()?;
     temporary.as_file().sync_all()?;
+    if replace {
+        temporary.persist(path).map_err(|error| error.error)?;
+        return Ok(identity);
+    }
     match temporary.persist_noclobber(path) {
         Ok(_) => Ok(identity),
         Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => read_identity(path),
@@ -78,11 +71,28 @@ fn load_or_create(
 
 #[tauri::command]
 pub fn local_device_identity(
-    legacy_id: String,
-    legacy_credential: String,
+    account_scope: String,
+    replace_conflicting: bool,
 ) -> Result<LocalDeviceIdentity, String> {
-    let path = crate::config::config_path().with_file_name("local_device_identity.json");
-    load_or_create(&path, &legacy_id, &legacy_credential).map_err(|error| error.to_string())
+    let path = crate::config::config_path();
+    load_account_identity(&path, &account_scope, replace_conflicting)
+        .map_err(|error| error.to_string())
+}
+
+fn load_account_identity(
+    path: &Path,
+    scope: &str,
+    replace: bool,
+) -> io::Result<LocalDeviceIdentity> {
+    if scope.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Account scope required",
+        ));
+    }
+    let digest = Sha256::digest(scope.as_bytes());
+    let scoped = path.with_file_name(format!("local_device_identity-{digest:x}.json"));
+    load_or_create(&scoped, replace)
 }
 
 #[cfg(test)]
@@ -93,14 +103,10 @@ mod tests {
     fn keeps_enrolled_identity_after_webview_storage_is_cleared() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("identity.json");
-        let credential = "ab".repeat(32);
-        let migrated = load_or_create(&path, "dev_old", &credential).unwrap();
-        assert_eq!(migrated.id, "dev_old");
-        assert_eq!(migrated.credential, credential);
-
-        let reloaded = load_or_create(&path, "", "").unwrap();
-        assert_eq!(reloaded.id, migrated.id);
-        assert_eq!(reloaded.credential, migrated.credential);
+        let created = load_or_create(&path, false).unwrap();
+        let reloaded = load_or_create(&path, false).unwrap();
+        assert_eq!(reloaded.id, created.id);
+        assert_eq!(reloaded.credential, created.credential);
     }
 
     #[test]
@@ -108,7 +114,27 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("identity.json");
         fs::write(&path, "{").unwrap();
-        assert!(load_or_create(&path, "", "").is_err());
+        assert!(load_or_create(&path, false).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+    }
+
+    #[test]
+    fn replacing_a_conflicting_identity_preserves_the_original_and_isolates_the_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local_device_identity.json");
+        let first = load_account_identity(&path, "first", false).unwrap();
+        let second = load_account_identity(&path, "second", false).unwrap();
+        let replacement = load_account_identity(&path, "second", true).unwrap();
+        assert_ne!(first.id, second.id);
+        assert_ne!(first.credential, second.credential);
+        assert_ne!(second.id, replacement.id);
+        assert_eq!(
+            load_account_identity(&path, "first", false).unwrap().id,
+            first.id
+        );
+        assert_eq!(
+            load_account_identity(&path, "second", false).unwrap().id,
+            replacement.id
+        );
     }
 }

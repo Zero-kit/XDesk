@@ -1,4 +1,7 @@
+import { useStreamCodec } from "../hooks/useStreamCodec";
+import { FirstStreamHint } from "../components/stream/FirstStreamHint";
 import { isMobileOs } from "../lib/deviceOs";
+import { flushSync } from "react-dom";
 import { useStreamAudio } from "../hooks/useStreamAudio";
 import { tr, powerLabel } from "../i18n/index.ts";
 import { TransferTray } from "../components/TransferTray";
@@ -9,8 +12,10 @@ import { StreamRetry } from "../lib/streamRetry";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Device, SignalingSocket } from "../lib/api";
 import { ClientMode } from "../lib/platform";
-import { dispatchControlMessage } from "../lib/streamControl";
-import { ControllerPreferences, SmartMouseMode } from "../lib/prefs";
+import { useCursorOverlay } from "../hooks/useCursorOverlay";
+import { CursorImages, type CursorSprite } from "../lib/cursorImages";
+import { dispatchControlMessage, type StreamRates } from "../lib/streamControl";
+import { ControllerPreferences, SmartMouseMode, type DeviceStreamPreferences } from "../lib/prefs";
 import { getTargetBitrateKbps } from "../lib/streamPresets";
 import { StreamHudBar } from "../components/stream/StreamHudBar";
 import { openToolWindow, type QuickTool } from "../lib/toolWindow";
@@ -26,43 +31,53 @@ import { useMicPassthrough } from "../hooks/useMicPassthrough";
 import { useTransfers } from "../hooks/useTransfers";
 import { captureStageScreenshot } from "../lib/streamImages";
 import { useStreamChannels } from "../hooks/useStreamChannels";
+import { useStreamChroma } from "../hooks/useStreamChroma";
+import { usePrivacyBlackout } from "../hooks/usePrivacyBlackout";
 import { useStreamClipboard } from "../hooks/useStreamClipboard";
 
 interface StreamPageProps {
   mode: ClientMode;
-  device: Pick<Device, "id" | "name" | "os">;
+  device: Pick<Device, "id" | "name" | "os"> & Partial<Pick<Device, "resolution" | "refresh_rate">>;
   iceServers: RTCIceServer[];
   prefs: ControllerPreferences;
-  onPrefsChange?: (next: ControllerPreferences) => void;
+  onDevicePrefsChange?: (next: Partial<DeviceStreamPreferences>) => void;
+  onTransportPrefChange?: (next: ControllerPreferences["transportMode"]) => void;
   onDisconnect: () => void;
   initialViewOnly?: boolean;
 }
 
-export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onDisconnect, initialViewOnly }: StreamPageProps) {
-  const isMobileViewOnly = isMobileOs(device.os);
+export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChange, onTransportPrefChange, onDisconnect, initialViewOnly }: StreamPageProps) {
+  const [options] = useState(streamOptions);
+  const isMobileViewOnly = device.os ? isMobileOs(device.os) : options.mobileShare === true;
   const requiresViewOnly = isMobileViewOnly || !device.os;
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [canvasKey, setCanvasKey] = useState(0);
+  const replaceCanvas = useCallback(() => {
+    flushSync(() => setCanvasKey(key => key + 1));
+    return canvasRef.current;
+  }, []);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const { transportModeRef, inputRtRef, ctrlChRef, wsRelayRef, sendInputRt: sendInput, sendCtrl: sendControl, buffered } = useStreamChannels();
   const socketRef = useRef<SignalingSocket | null>(null);
   const retryRef = useRef(new StreamRetry());
-  const [options] = useState(streamOptions);
   const preferredViewOnly = initialViewOnly ?? options.viewOnly ?? Boolean(options.extend);
   const [viewOnly, setViewOnly] = useState(() => requiresViewOnly || preferredViewOnly);
   const waitingForDeviceOS = useRef(!device.os);
   const viewOnlyRef = useRef(viewOnly);
   const sendInputRt = useCallback((payload: Uint8Array) => !viewOnlyRef.current && sendInput(payload), [sendInput]);
-  const sendCtrl = useCallback((json: string) => {
+  const sendCtrl = useCallback((message: string | Uint8Array) => {
     if (viewOnlyRef.current) {
-      const { type } = JSON.parse(json);
+      if (typeof message !== "string") return false;
+      const { type } = JSON.parse(message);
       if (!["stream.prefs", "stream.visibility", "keyframe.req", "capture.restart", "relay.ping", "audio.prefs", "file.cancel", "mic.stop",
-        "abr.telemetry", "display.select", "display.list"].includes(type)) return false;
+        "abr.telemetry", "display.select", "display.list", "stream.promote"].includes(type)) return false;
     }
-    return sendControl(json);
+    return sendControl(message);
   }, [sendControl]);
   const clipMode = viewOnly || options.secondary ? "off" : mode === "desktop" ? prefs.desktopClipboardMode : prefs.webClipboardMode;
+  const hostClipboard = clipMode === "manual_only" ? "text_only" : clipMode === "auto_focus" ? "text_image" : clipMode;
   const [connState, setConnState] = useState<ConnState>("connecting");
   const [connStage, setConnStage] = useState(tr("connectingToRemoteDesktop"));
   const [connError, setConnError] = useState("");
@@ -79,31 +94,14 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [applied, setApplied] = useState<{
     quality: ControllerPreferences["quality"] | null;
     fps: number;
+    targetKbps?: number;
+    encoderKbps?: number;
     bitrate: number;
   } | null>(null);
   const requestedQuality = useRef<ControllerPreferences["quality"]>(prefs.quality);
   const requestedFps = useRef<ControllerPreferences["fpsCap"]>(prefs.fpsCap);
   const transportPrefRef = useRef<ControllerPreferences["transportMode"]>(prefs.transportMode);
   transportPrefRef.current = prefs.transportMode;
-  const codecPrefRef = useRef<ControllerPreferences["codec"]>(prefs.codec);
-  codecPrefRef.current = prefs.codec;
-  const wsHevcSupportedRef = useRef(false);
-  useEffect(() => {
-    if (typeof VideoDecoder === "undefined" || typeof VideoDecoder.isConfigSupported !== "function") return;
-    void VideoDecoder.isConfigSupported({
-      codec: "hvc1.1.6.L120.B0",
-      hardwareAcceleration: "prefer-hardware",
-    })
-      .then((res) => {
-        if (res.supported) {
-          wsHevcSupportedRef.current = true;
-          if (transportModeRef.current === "ws-relay" && codecPrefRef.current !== "h264") {
-            sendStreamPrefs();
-          }
-        }
-      })
-      .catch(() => {});
-  }, []);
   const userCeilingQualityRef = useRef<ControllerPreferences["quality"]>(prefs.quality);
   const abrStateRef = useRef<AbrState>({
     badStreak: 0,
@@ -115,23 +113,32 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   const [hiddenCursor, setHiddenCursor] = useState(false);
   const [remoteCursorMode, setRemoteCursorMode] = useState(false);
   const remoteCursorModeRef = useRef(false);
-  const [chroma444, setChroma444] = useState(prefs.chroma === "444");
-  const chroma444Ref = useRef(prefs.chroma === "444");
-  const [privacyBlackout, setPrivacyBlackout] = useState(false);
+
   const [touchBarOpen, setTouchBarOpen] = useState(() =>
     typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches,
   );
   const [pendingPowerAction, setPendingPowerAction] = useState<"restart" | "shutdown" | null>(null);
   const [pointerLocked, setPointerLocked] = useState(false);
   const [remoteCursorLocked, setRemoteCursorLocked] = useState(false);
+  const remoteCursorLockedRef = useRef(false);
   const [remoteCursorShape, setRemoteCursorShape] = useState("default");
   const [remoteCursorCSS, setRemoteCursorCSS] = useState("");
-  const cursorCacheRef = useRef<Map<string, string>>(new Map());
+  const [remoteSprite, setRemoteSprite] = useState<CursorSprite>();
+  const [cursorImages] = useState(() => new CursorImages());
+  useEffect(() => {
+    if (connState !== "connected") {
+      remoteCursorLockedRef.current = false;
+      setRemoteCursorLocked(false);
+      cursorImages.invalidate();
+      setRemoteSprite(undefined);
+      setRemoteCursorCSS("");
+      setRemoteCursorShape("default");
+    }
+  }, [connState, cursorImages]);
   const [videoRotation, setVideoRotation] = useState<number>(0);
   const videoRotationRef = useRef<number>(0);
   const [needsLockGesture, setNeedsLockGesture] = useState(false);
   const smartMouseRef = useRef<SmartMouseMode>(prefs.smartMouseMode);
-  const remoteCursorLockedRef = useRef(false);
   const [dragOverFile, setDragOverFile] = useState(false);
   const [clipToast, setClipToast] = useState("");
   const clipToastTimerRef = useRef<number | null>(null);
@@ -150,8 +157,40 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     resetDisplays, onDisplayEvent, requestExtension, selectDisplay, changeDisplayMode, removeDisplay,
     resumeDisplay, stopViewing, returnDisplay, handleOpenDisplayWindow, onDisplayDrop,
   } = useStreamDisplays({ connState, mode, device, options, viewOnly, sendCtrl, sendInitialExtension: requiresViewOnly ? undefined : sendControl, showToast, onDisconnect });
+  const display = displays.find(d => d.id === activeDisplayId);
+  const source = display ? `${display.width}x${display.height}` : device.resolution;
+  const hz = display?.refresh_rate ?? device.refresh_rate;
+  const chroma = useStreamChroma({
+    initial: !isMobileViewOnly && prefs.chroma === "444",
+    connected: connState === "connected" && !isMobileViewOnly,
+    onConfirmed: active => onDevicePrefsChange?.({ chroma: active ? "444" : "420" }),
+    showToast,
+  });
+  const chroma444Ref = chroma.requested;
+  const codec = useStreamCodec({
+    device, prefs, fixedProfile: isMobileViewOnly, source, hz, requestedQuality,
+    chroma444Ref, transportModeRef,
+    onRelayProfileChanged: () => sendStreamPrefs(),
+    onCodecFallback: () => refreshCodec(),
+  });
   const [hostPipeline, setHostPipeline] = useState("");
-  const [rates, setRates] = useState<{ capture?: number; send?: number; audioFailed?: boolean }>({});
+  const latestRates = useRef<StreamRates>({});
+  const [rates, setRates] = useState(latestRates.current);
+  const reportRates = (next: StreamRates) => {
+    if (next.av1Overloaded) codec.avoidSlowAV1("encode");
+    // The HUD only needs a render when the remote audio status changes.
+    const audioChanged = !!latestRates.current.audioFailed !== !!next.audioFailed;
+    latestRates.current = next;
+    if (showMetricsRef.current || audioChanged) setRates(next);
+  };
+  const queue = useTransfers({ sendCtrl, buffered });
+  const activeAudio = useRef(false);
+  const [receivingAudio, setReceivingAudio] = useState(false);
+  const reportAudio = (active: boolean) => {
+    if (activeAudio.current === active) return;
+    activeAudio.current = active;
+    setReceivingAudio(active);
+  };
   const [stats, setStats] = useState<StreamStats>({
     rttMs: null,
     fps: null,
@@ -161,30 +200,46 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     remoteIP: "",
   });
   const [fpsHistory, setFpsHistory] = useState<number[]>([]);
-  const relayRttRef = useRef<number | null>(null);
+  const directInputPC = useRef<RTCPeerConnection | null>(null);
   const reportStats = (sample: StreamStats) => {
-    setStats(sample);
+    directInputPC.current = sample.direct ? pcRef.current : null;
+    codec.observe(sample, wsRelayRef.current, pcRef.current, applied?.targetKbps);
+    // Audio activity and transfer throttling must work with the monitor closed.
+    reportAudio((sample.audioKbps ?? 0) > 0);
+    const loss = sample.packetLoss ?? 0;
+    const rtt = sample.rttMs ?? 0;
+    queue.setRate(loss >= 3 || rtt >= 200 ? 0.125 : loss >= 1 || rtt >= 100 ? 0.5 : 0, true);
     if (!showMetricsRef.current) return;
+    setStats(sample);
     // Record only fresh samples. A gap starts a new trend rather than repeating the last FPS.
     const fps = sample.fps;
     setFpsHistory(prev => fps == null ? [] : [...prev.slice(-29), Math.round(fps)]);
   };
-  const handleRelayStats = (sample: StreamStats) => {
-    relayRttRef.current = sample.rttMs;
-    if (showMetricsRef.current) reportStats(sample);
-  };
   useEffect(() => {
-    // Wait for a new sample after reopening the panel.
+    if (showMetrics) setRates(latestRates.current);
+    // Wait for a fresh sample after opening the panel or changing routes.
     setFpsHistory([]);
     setStats({ rttMs: null, fps: null, videoKbps: null, codec: "" });
-  }, [showMetrics]);
+  }, [showMetrics, transportMode]);
+  const [canSendCAD, setCanSendCAD] = useState(false);
+  const privacy = usePrivacyBlackout({ sendCtrl, showToast });
   const resetReportedState = () => {
-    relayRttRef.current = null;
+    directInputPC.current = null;
+    overlay.confirm(false);
+    chroma.reset();
     queue.reset();
-    setRates({});
+    queue.setRate(0, true);
+    reportAudio(false);
+    setPendingPowerAction(null);
+    setDragOverFile(false);
+    reportRates({});
     setStats({ rttMs: null, fps: null, videoKbps: null, codec: "", routeType: "", remoteIP: "" });
     setFpsHistory([]);
-    setPrivacyBlackout(false);
+    privacy.reset();
+    clipImgAsmRef.current = null;
+    pendingClip.current = "";
+    setCanReceive(false);
+    setCanSendCAD(false);
     setApplied(null);
     setHostPipeline("");
     resetDisplays();
@@ -214,25 +269,35 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   };
   const sessionIdRef = useRef("");
 
-  const sendStreamPrefs = (
-    quality: ControllerPreferences["quality"] = requestedQuality.current,
-    fpsCap: ControllerPreferences["fpsCap"] = requestedFps.current,
-  ) => {
-    const isRelay = transportModeRef.current === "ws-relay" || transportPrefRef.current === "turn";
-    return sendCtrl(
-      JSON.stringify({
-        type: "stream.prefs",
-        quality,
-        fps_cap: fpsCap,
-        bitrate_kbps: getTargetBitrateKbps(quality, isRelay),
-        audio_enabled: audioEnabled.current,
-        abr_enabled: prefs.abrEnabled,
-        remote_cursor: remoteCursorModeRef.current,
-        chroma_444: chroma444Ref.current,
-        ws_hevc: wsHevcSupportedRef.current && prefs.codec !== "h264",
-        codec: prefs.codec,
-      }),
-    );
+  // Build one media profile for relay setup and subsequent control packets.
+  // Clipboard settings stay on the reliable channel after authentication.
+  const mediaPreferences = (quality = requestedQuality.current, fpsCap = requestedFps.current) => {
+    const ws = transportModeRef.current === "ws-relay";
+    const isRelay = ws || transportPrefRef.current === "turn";
+    return {
+      type: "stream.prefs",
+      quality,
+      fps_cap: fpsCap,
+      bitrate_kbps: getTargetBitrateKbps(quality, isRelay, prefs.videoLimitKbps),
+      video_limit_kbps: prefs.videoLimitKbps,
+      audio_enabled: audioEnabled.current,
+      abr_enabled: prefs.abrEnabled,
+      remote_cursor: remoteCursorModeRef.current,
+      cursor_overlay: remoteCursorModeRef.current && !viewOnlyRef.current,
+      chroma_444: chroma444Ref.current,
+      // RTC's payload is fixed by offer/answer.
+      ...(ws && codec.relayFields(quality)),
+    };
+  };
+
+  const sendStreamPrefs = (quality = requestedQuality.current, fpsCap = requestedFps.current) => {
+    if (isMobileViewOnly) {
+      return sendCtrl(JSON.stringify({ type: "audio.prefs", audio_enabled: audioEnabled.current }));
+    }
+    return sendCtrl(JSON.stringify({
+      ...mediaPreferences(quality, fpsCap),
+      clipboard_mode: viewOnlyRef.current ? "off" : hostClipboard,
+    }));
   };
 
   const changeCursorMode = (mode: "local" | "remote" | "hidden") => {
@@ -240,19 +305,12 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     remoteCursorModeRef.current = remote;
     setRemoteCursorMode(remote);
     setHiddenCursor(mode === "hidden");
-    sendCtrl(JSON.stringify({ type: "stream.prefs", remote_cursor: remote }));
-  };
-
-  const handleToggleChroma444 = () => {
-    const next = !chroma444Ref.current;
-    chroma444Ref.current = next;
-    setChroma444(next);
-    sendCtrl(JSON.stringify({ type: "stream.prefs", chroma_444: next }));
-    onPrefsChange?.({ ...prefs, chroma: next ? "444" : "420" });
-    showToast(next ? tr("requested444TextMode") : tr("switchedToStandard420"));
+    overlay.confirm(false);
+    sendCtrl(JSON.stringify({ type: "stream.prefs", remote_cursor: remote, cursor_overlay: remote && !viewOnlyRef.current }));
   };
 
   const handleQualityChange = (q: ControllerPreferences["quality"]) => {
+    if (requestedQuality.current !== q) codec.resetConstraint();
     userCeilingQualityRef.current = q;
     requestedQuality.current = q;
     abrStateRef.current = {
@@ -262,57 +320,57 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       activeQuality: q,
     };
     sendStreamPrefs(q, requestedFps.current);
-    onPrefsChange?.({ ...prefs, quality: q, fpsCap: requestedFps.current });
+    onDevicePrefsChange?.({ quality: q });
   };
 
   const handleFpsCapChange = (f: ControllerPreferences["fpsCap"]) => {
     requestedFps.current = f;
+    codec.setFrameRate(f);
     sendStreamPrefs(requestedQuality.current, f);
-    onPrefsChange?.({ ...prefs, quality: userCeilingQualityRef.current, fpsCap: f });
+    onDevicePrefsChange?.({ fpsCap: f });
   };
 
   const handleTransportPrefChange = (next: ControllerPreferences["transportMode"]) => {
     if (next === transportPrefRef.current) return;
     transportPrefRef.current = next;
-    onPrefsChange?.({ ...prefs, transportMode: next });
+    onTransportPrefChange?.(next);
     startConnection();
   };
 
   const {
     autoClip, pendingClip, clipImgAsmRef, lastSyncedClipRef, canReceive, setCanReceive,
-    receiveClipboard, sendClipboardImageFile, syncClipboardNow, typeClipboardNow,
+    receiveClipboard, syncClipboardNow, typeClipboardNow,
   } = useStreamClipboard(clipMode, sendCtrl, showToast);
 
-  const queue = useTransfers({ sendCtrl, buffered });
+  useEffect(() => {
+    if (connState !== "connected" || isMobileViewOnly) return;
+    // Subscription changes must also reach the host when entering view-only.
+    sendControl(JSON.stringify({ type: "clipboard.prefs", clipboard_mode: hostClipboard }));
+  }, [connState, hostClipboard, isMobileViewOnly, sendControl]);
+
   const handleOpenTool = (tool: QuickTool) => {
-    if (viewOnlyRef.current) return;
+    if (viewOnlyRef.current || connState !== "connected") return;
     void openToolWindow(mode, device, tool, { notify: showToast });
   };
-  useEffect(()=>{ if (connState !== "connected") queue.reset(); },[connState,queue]);
-
   useEffect(() => {
-    // Leave headroom for interactive traffic when RTT or recent loss increases.
-    const loss = stats.packetLoss ?? 0;
-    const rtt = stats.rttMs ?? 0;
-    queue.setRate(loss >= 3 || rtt >= 200 ? 0.125 : loss >= 1 || rtt >= 100 ? 0.5 : 0, true);
-  },[queue,stats.packetLoss,stats.rttMs]);
+    if (connState === "connected") return;
+    queue.reset();
+    setPendingPowerAction(null);
+    setDragOverFile(false);
+  }, [connState, queue]);
 
-  const { micOn, toggleMic } = useMicPassthrough({ connState, sendCtrl, showToast, enabled: !viewOnly });
+  const { micOn, micPending, toggleMic, stopMic, onMicAck } = useMicPassthrough({ connState, sendCtrl, buffered, showToast, enabled: !viewOnly });
 
-  const handleTogglePrivacyBlackout = () => {
-    const next = !privacyBlackout;
-    if (!sendCtrl(JSON.stringify({ type: "privacy.toggle", enabled: next }))) return;
-    setPrivacyBlackout(next);
-    showToast(next ? tr("privacyEnabled") : tr("physicalScreenRestored"));
-  };
+
 
   const executePowerAction = (action: "lock" | "sleep" | "restart" | "shutdown") => {
-    if (!sendCtrl(JSON.stringify({ type: "system.power", action }))) return;
+    if (viewOnlyRef.current || connState !== "connected") return;
+    if (!sendCtrl(JSON.stringify({ type: "system.power", action }))) return showToast(tr("controlChannelDisconnected"));
     showToast(tr("remoteCommandSent", powerLabel(action)));
   };
 
   const handlePowerAction = (action: "lock" | "sleep" | "restart" | "shutdown") => {
-    if (viewOnlyRef.current) return;
+    if (viewOnlyRef.current || connState !== "connected") return;
     if (action === "restart" || action === "shutdown") {
       setPendingPowerAction(action);
       return;
@@ -322,15 +380,26 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
 
   const {
     applyPointerLock,
-    requestLockIfNeeded,
+    pointer,
+    cancelAbsoluteMove,
     getNormalizedVideoPoint,
+    getStageRect,
+    getFrame,
     handleMouseMove,
     handleMouseButton,
     handleWheel,
     inputIsIdle,
     releaseLocalInputs,
+    onGamepadRumble,
+    onPasteAck,
+    pasteText,
+    cancelPendingPaste,
   } = useStreamInput({
     viewOnly,
+    fastPointer: () => (applied?.fps ?? 0) >= 90 && (!hz || hz >= 90) &&
+      (!requestedFps.current || requestedFps.current >= 90) && !!pcRef.current && directInputPC.current === pcRef.current,
+    inputBuffered: () => transportModeRef.current === "ws-relay" ? buffered() : inputRtRef.current?.bufferedAmount ?? 0,
+    activeDisplayId,
     mode,
     deviceOs: device.os,
     connState,
@@ -339,7 +408,6 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     autoClip,
     smartMouse,
     smartMouseRef,
-    pointerLocked,
     setPointerLocked,
     setNeedsLockGesture,
     remoteCursorLockedRef,
@@ -354,7 +422,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     sendCtrl,
     sendInputRt,
     receiveClipboard,
-    sendClipboardImageFile,
+    showToast,
     setHudCollapsed,
     setShowMetrics,
   });
@@ -364,6 +432,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     if (next) {
       handleTouchCancel();
       releaseLocalInputs();
+      // Cancel before blocking sends so the host can discard partial uploads.
+      for (const task of queue.tasks) if (!queue.finished(task)) queue.cancel(task);
+      pendingClip.current = "";
+      clipImgAsmRef.current = null;
+      setCanReceive(false);
       void applyPointerLock(false);
       setTouchBarOpen(false);
       setPendingPowerAction(null);
@@ -371,6 +444,10 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     }
     viewOnlyRef.current = next;
     setViewOnly(next);
+    if (remoteCursorModeRef.current && !isMobileViewOnly) {
+      overlay.confirm(false);
+      sendCtrl(JSON.stringify({ type: "stream.prefs", remote_cursor: true, cursor_overlay: !next }));
+    }
   };
 
   const toggleViewOnly = () => {
@@ -389,7 +466,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.repeat || event.isComposing || event.getModifierState("AltGraph") || !event.ctrlKey || !event.altKey || event.code !== "KeyV" || requiresViewOnly) return;
-      if (event.target instanceof Element && event.target.closest("[data-stream-local-input]")) return;
+      if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest("input, textarea, select, [data-stream-local-input]"))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       toggleViewOnlyRef.current();
@@ -400,31 +477,50 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
 
   const handleControlMessage = (rawText: string) =>
     dispatchControlMessage(rawText, {
-      mode,
+      onGamepadRumble,
+      onMicAck,
+      onPasteAck,
       clipMode,
       viewOnlyRef,
       autoClip,
       watchRef: watch,
       pendingClipRef: pendingClip,
       clipImgAsmRef,
-      cursorCacheRef,
+      cursorImages,
       videoRotationRef,
       smartMouseRef,
       remoteCursorLockedRef,
-      setRates,
+      reportRates,
       setApplied,
       setHostPipeline,
       setConnError,
       setConnState,
       onDisplayEvent,
       setRemoteCursorShape,
-      setRemoteCursorCSS,
+      setRemoteCursorCSS: (css, sprite) => {
+        setRemoteCursorCSS(css);
+        setRemoteSprite(sprite);
+      },
+      onCursorOverlay: active => overlay.confirm(active && remoteCursorModeRef.current),
+      onCursorPosition: (visible, x, y) => {
+        if (remoteCursorModeRef.current) overlay.position(visible, x, y);
+      },
       setVideoRotation,
       setCanReceive,
       setRemoteCursorLocked,
       receiveClipboard,
       showToast,
       applyPointerLock,
+      onPrivacyState: privacy.onState,
+      setCanSendCAD,
+      onRemoteCursorUnavailable: () => {
+        if (!remoteCursorModeRef.current) return;
+        remoteCursorModeRef.current = false;
+        setRemoteCursorMode(false);
+        showToast(tr("remoteCursorFallback"), 3500);
+      },
+      onChromaState: chroma.onState,
+      onAV1Fallback: codec.onHostAV1Failure,
       onTransferPacket: (pkt) => queue.receive(pkt),
     });
 
@@ -442,32 +538,46 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   } = useTouchInput({
     activeDisplayId,
     connState,
-    stageRef,
+    viewOnly,
+    getStageRect,
+    getFrame,
+    pointer,
+    cancelAbsoluteMove,
     remoteCursorLocked,
     getNormalizedVideoPoint,
     sendCtrl,
     sendInputRt,
     onThreeFingerTap: () => setTouchBarOpen((v) => !v),
   });
+  const overlay = useCursorOverlay(getStageRect, getFrame, viewport.scale,
+    connState === "connected" && remoteCursorMode && !viewOnly);
 
   const relayCanUpgrade = useRef<() => boolean>(() => false);
-  relayCanUpgrade.current = () => connState === "connected" && !privacyBlackout && !micOn &&
+  relayCanUpgrade.current = () => !document.hidden && connState === "connected" && !privacy.pending && !chroma.pending && !micOn && !micPending &&
     !options.extend && !options.secondary && !displayOperationPending() &&
-    !displays.some(d => d.managed) && displays.some(d => d.id === activeDisplayId && d.is_main) &&
-    inputIsIdle() && touchInputIsIdle() && !queue.tasks.some(t => !queue.finished(t));
+    displays.some(d => d.id === activeDisplayId && d.is_main) && inputIsIdle() && touchInputIsIdle() &&
+    !queue.tasks.some(t => !queue.finished(t));
 
-  const { startConnection } = useStreamConnection({
+  const { startConnection, refreshCodec, checkDirectDelay } = useStreamConnection({
     deviceId: device.id,
+    fixedProfile: isMobileViewOnly,
     relayCanUpgrade,
     iceServers,
     transportPrefRef,
-    codecPrefRef,
+    codecPrefRef: codec.codecPrefRef,
+    chroma444Ref,
     userCeilingQualityRef,
     requestedQualityRef: requestedQuality,
     abrStateRef,
     audioEnabledRef: audioEnabled,
     audioOn,
-    transportMode,
+    replaceCanvas,
+    onChromaFailure: () => !isMobileViewOnly && chroma.downgrade() && sendStreamPrefs(),
+    pendingCodecProbe: codec.pendingCodecProbe,
+    relayPreferences: () => ({ ...mediaPreferences(), hidden: document.hidden }),
+    codecs: codec.codecs,
+    autoAV1: codec.autoAV1,
+    onRelayCodecFailure: codec.onRelayCodecFailure,
     transportModeRef,
     videoRef,
     canvasRef,
@@ -491,7 +601,9 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       autoplayMutedRef.current = true;
       showToast(tr("autoplayBlocked"), 3500);
     },
-    setStats: handleRelayStats,
+    setStats: reportStats,
+    stopMic,
+    cancelPendingPaste,
     resetReportedState,
     presented,
     sendCtrl,
@@ -502,13 +614,15 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   useStreamStatsAndAbr({
     connState,
     abrEnabled: prefs.abrEnabled,
-    showMetricsRef,
-    externalRttRef: relayRttRef,
+    fixedProfile: isMobileViewOnly,
+    wsRelayRef,
+    checkDirectDelay,
     pcRef,
     mediaBytesRef: mediaBytes,
     watchRef: watch,
     presented,
-    setStats: reportStats,
+    onSample: reportStats,
+    showMetricsRef,
     userCeilingQualityRef,
     abrStateRef,
     requestedQualityRef: requestedQuality,
@@ -528,17 +642,18 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
   };
 
   const sendShortcut = (combo: string) => {
-    sendCtrl(JSON.stringify({ type: "shortcut", combo }));
+    if (viewOnlyRef.current || connState !== "connected" || (combo === "Ctrl+Alt+Del" && !canSendCAD)) return;
+    if (!sendCtrl(JSON.stringify({ type: "shortcut", combo }))) showToast(tr("controlChannelDisconnected"));
   };
 
   const handleRefreshStream = () => {
-    sendCtrl(JSON.stringify({ type: "keyframe.req" }));
-    sendCtrl(JSON.stringify({ type: "capture.restart" }));
+    if (!sendCtrl(JSON.stringify({ type: "keyframe.req" }))) return showToast(tr("controlChannelDisconnected"));
+    if (!isMobileViewOnly) sendCtrl(JSON.stringify({ type: "capture.restart" }));
     showToast(tr("videoRefreshRequested"));
   };
 
   const handlePickFiles = (files: FileList) => {
-    if (connState !== "connected" || files.length === 0) return;
+    if (viewOnlyRef.current || connState !== "connected" || files.length === 0) return;
     queue.add(Array.from(files,file=>({file})));
   };
 
@@ -555,14 +670,18 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
     <StreamOverlayContext.Provider value>
     <div
       ref={stageRef}
-      onClick={requestLockIfNeeded}
+      onPointerDown={event => {
+        // The touch handler owns taps. Suppress browser-synthesized mouse
+        // clicks without interfering with buttons inside the HUD.
+        if (event.pointerType === "touch" && event.target === event.currentTarget) event.preventDefault();
+      }}
       onMouseMove={handleMouseMove}
       onMouseDown={(e) => {
         unlockAutoplayAudio();
         if (e.button === 3 || e.button === 4) e.preventDefault();
         handleMouseButton(e, true);
       }}
-      onMouseUp={(e) => {
+      onMouseUpCapture={(e) => {
         if (e.button === 3 || e.button === 4) e.preventDefault();
         handleMouseButton(e, false);
       }}
@@ -572,16 +691,18 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       onWheel={handleWheel}
       onTouchStart={(e) => {
         unlockAutoplayAudio();
-        if (viewOnly) return;
         handleTouchStart(e);
       }}
-      onTouchMove={viewOnly ? undefined : handleTouchMove}
-      onTouchEnd={viewOnly ? undefined : handleTouchEnd}
-      onTouchCancel={viewOnly ? undefined : handleTouchCancel}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchCancel}
       onDragOver={(e) => {
-        if (viewOnly || connState !== "connected") return;
         if (e.dataTransfer?.types?.includes("Files")) {
           e.preventDefault();
+          if (viewOnly || connState !== "connected") {
+            e.dataTransfer.dropEffect = "none";
+            return;
+          }
           setDragOverFile(true);
         }
       }}
@@ -590,8 +711,6 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       }}
       onDrop={(e) => {
         setDragOverFile(false);
-        if (viewOnly) { e.preventDefault(); return; }
-        if (connState !== "connected") return;
         const files = e.dataTransfer?.files;
         if (!files || files.length === 0) return;
         e.preventDefault();
@@ -600,9 +719,8 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
       }}
       onContextMenu={(e) => e.preventDefault()}
       style={{ cursor: pointerLocked || remoteCursorMode || hiddenCursor ? "none" : viewOnly ? "default" : remoteCursorCSS || remoteCursorShape }}
-      className="relative h-screen w-screen bg-dark-background overflow-hidden select-none touch-none flex flex-col justify-between"
+      className="stream-stage relative h-dvh w-screen bg-stream-background overflow-hidden select-none touch-none flex flex-col"
     >
-      <TransferTray queue={queue}/>
       <StreamStageOverlay
         deviceName={device.name}
         connState={connState}
@@ -613,9 +731,14 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
         videoRotation={videoRotation}
         audioOn={audioOn}
         viewport={viewport}
-        localCursor={localCursor}
+        stageCursor={remoteCursorMode ? {
+          element: overlay.element, reposition: overlay.reposition, dragging: false,
+          visible: overlay.active && !viewOnly && !remoteCursorLocked && !pointerLocked,
+          sprite: remoteSprite, remote: true,
+        } : hiddenCursor ? undefined : localCursor}
         videoRef={videoRef}
         canvasRef={canvasRef}
+        canvasKey={canvasKey}
         onVideoLoadedData={() => {
           if (pcRef.current && videoRef.current?.videoWidth) presented();
         }}
@@ -625,105 +748,134 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
 
       {/* Stream controls */}
       <StreamHudBar
-        mode={mode}
-        deviceName={device.name}
-        deviceOs={device.os}
-        viewOnly={viewOnly}
-        fixedViewOnly={requiresViewOnly}
-        onToggleViewOnly={requiresViewOnly ? undefined : toggleViewOnly}
-        connState={connState}
-        hudCollapsed={hudCollapsed}
-        onHudCollapsedChange={setHudCollapsed}
-        displays={displays}
-        activeDisplayId={activeDisplayId}
-        onExtendDisplay={viewOnly ? undefined : requestExtension}
-        hiddenDisplayIds={hiddenDisplays}
-        onStopViewing={stopViewing}
-        onResumeViewing={resumeDisplay}
-        onReturnDisplay={options.parentHwnd || options.dockToken ? returnDisplay : undefined}
-        displayDockData={options.dockToken && options.display != null ? JSON.stringify({token: options.dockToken, id: options.display}) : undefined}
-        onDisplayDrop={onDisplayDrop}
-        displayBusy={displayBusy}
-        onRemoveDisplay={viewOnly ? undefined : removeDisplay}
-        onDisplayMode={viewOnly ? undefined : changeDisplayMode}
-        onSelectDisplay={selectDisplay}
-        onSendShortcut={sendShortcut}
-        clipMode={clipMode}
-        canReceiveClip={canReceive}
-        onSyncClipboard={() => void syncClipboardNow()}
-        onTypeClipboard={() => void typeClipboardNow()}
-        onReceiveClipboard={() => void receiveClipboard(pendingClip.current)}
-        audioOn={audioOn}
-        audioFailed={rates.audioFailed}
-        audioKbps={stats.audioKbps}
-        audioHint={audioHint && tr(audioHint)}
-        onToggleAudio={handleToggleAudio}
-        micOn={micOn}
-        onToggleMic={() => void toggleMic()}
-        touchBarOpen={touchBarOpen}
-        onToggleTouchBar={() => setTouchBarOpen((v) => !v)}
-        onToggleFullscreen={() => void toggleFullscreen()}
-        onCaptureScreenshot={captureScreenshot}
-        onSendFiles={handlePickFiles}
-        onRefreshStream={handleRefreshStream}
-        showMetrics={showMetrics}
-        onToggleMetrics={() => setShowMetrics((v) => !v)}
-        onDisconnect={onDisconnect}
-        transportModePref={prefs.transportMode}
-        onTransportPrefChange={handleTransportPrefChange}
-        smartMouse={smartMouse}
-        onSmartMouseChange={setSmartMouse}
-        remoteCursorMode={remoteCursorMode}
-        hiddenCursor={hiddenCursor}
-        onCursorModeChange={requiresViewOnly ? undefined : changeCursorMode}
-        chroma444={chroma444}
-        onToggleChroma444={handleToggleChroma444}
-        privacyBlackout={privacyBlackout}
-        onTogglePrivacyBlackout={handleTogglePrivacyBlackout}
-        onOpenTool={handleOpenTool}
-        onPowerAction={handlePowerAction}
-        onOpenDisplayWindow={handleOpenDisplayWindow}
-        applied={applied}
-        onQualityChange={handleQualityChange}
-        onFpsCapChange={handleFpsCapChange}
-        toast={clipToast}
-        needsLockGesture={needsLockGesture}
-        pointerLocked={pointerLocked}
+        session={{
+          mode,
+          deviceName: device.name,
+          deviceOs: device.os,
+          viewOnly,
+          fixedViewOnly: requiresViewOnly,
+          canSendCAD,
+          onToggleViewOnly: requiresViewOnly ? undefined : toggleViewOnly,
+          connState,
+          hudCollapsed,
+          onHudCollapsedChange: setHudCollapsed,
+          onSendShortcut: sendShortcut,
+          onToggleFullscreen: () => void toggleFullscreen(),
+          onCaptureScreenshot: captureScreenshot,
+          onSendFiles: handlePickFiles,
+          onRefreshStream: handleRefreshStream,
+          showMetrics,
+          onToggleMetrics: () => setShowMetrics((v) => !v),
+          onDisconnect,
+          onOpenTool: handleOpenTool,
+          toast: clipToast,
+        }}
+        display={{
+          displays,
+          activeDisplayId,
+          onExtendDisplay: viewOnly ? undefined : requestExtension,
+          hiddenDisplayIds: hiddenDisplays,
+          onStopViewing: stopViewing,
+          onResumeViewing: resumeDisplay,
+          onReturnDisplay: options.parentHwnd || options.dockToken ? returnDisplay : undefined,
+          displayDockData: options.dockToken && options.display != null ? JSON.stringify({token: options.dockToken, id: options.display}) : undefined,
+          onDisplayDrop,
+          displayBusy,
+          onRemoveDisplay: viewOnly ? undefined : removeDisplay,
+          onDisplayMode: viewOnly ? undefined : changeDisplayMode,
+          onSelectDisplay: selectDisplay,
+          onOpenDisplayWindow: handleOpenDisplayWindow,
+        }}
+        audio={{
+          audioOn,
+          audioFailed: rates.audioFailed,
+          receivingAudio,
+          audioHint: audioHint && tr(audioHint),
+          onToggleAudio: handleToggleAudio,
+          micOn,
+          micPending,
+          onToggleMic: () => void toggleMic(),
+        }}
+        clipboard={{
+          clipMode,
+          canReceiveClip: canReceive,
+          onSyncClipboard: () => void syncClipboardNow(),
+          onTypeClipboard: () => void typeClipboardNow(),
+          onReceiveClipboard: () => void receiveClipboard(pendingClip.current),
+        }}
+        input={{
+          touchBarOpen,
+          onToggleTouchBar: () => setTouchBarOpen((v) => !v),
+          smartMouse,
+          onSmartMouseChange: next => {
+          setSmartMouse(next);
+          onDevicePrefsChange?.({ smartMouseMode: next });
+        },
+          remoteCursorMode,
+          hiddenCursor,
+          onCursorModeChange: requiresViewOnly ? undefined : changeCursorMode,
+          needsLockGesture,
+          pointerLocked,
+        }}
+        quality={{
+          transportModePref: prefs.transportMode,
+          onTransportPrefChange: handleTransportPrefChange,
+          chroma444: chroma.applied,
+          chromaPending: chroma.pending,
+          onToggleChroma444: () => chroma.toggle(refreshCodec),
+          applied,
+          onQualityChange: handleQualityChange,
+          onFpsCapChange: handleFpsCapChange,
+        }}
+        privacy={{
+          privacyBlackout: privacy.enabled,
+          privacyPending: privacy.pending,
+          privacyIncomplete: !privacy.complete,
+          onTogglePrivacyBlackout: privacy.toggle,
+          onPowerAction: handlePowerAction,
+        }}
       />
 
-      {/* Bottom-Left Compact Telemetry Pill (Click to expand debug details) */}
-      {showMetrics && connState === "connected" ? (
-        <StreamMetricsOverlay
-          expanded={metricsExpanded}
-          onToggleExpanded={() => setMetricsExpanded((v) => !v)}
-          transportMode={transportMode}
-          stats={stats}
-          fpsHistory={fpsHistory}
-          fpsCap={applied?.fps ?? prefs.fpsCap}
-          mediaBytes={mediaBytes.current}
-          rates={rates}
-          audioOn={audioOn}
-          hostPipeline={hostPipeline}
-          abrEnabled={prefs.abrEnabled}
-          appliedQuality={applied?.quality ?? null}
-          ceilingQuality={userCeilingQualityRef.current}
-          smartMouse={smartMouse}
-          remoteCursorLocked={remoteCursorLocked}
-          pointerLocked={pointerLocked}
-          videoWidth={
-            transportMode === "ws-relay"
-              ? canvasRef.current?.width || 0
-              : videoRef.current?.videoWidth || 0
-          }
-          videoHeight={
-            transportMode === "ws-relay"
-              ? canvasRef.current?.height || 0
-              : videoRef.current?.videoHeight || 0
-          }
-        />
-      ) : (
-        <div />
-      )}
+      {/* Keep local controls in flow over the video. Gaps still accept remote input. */}
+      <div className="stream-widgets pointer-events-none">
+        {showMetrics && connState === "connected" && (
+          <StreamMetricsOverlay
+            expanded={metricsExpanded}
+            onToggleExpanded={() => setMetricsExpanded((v) => !v)}
+            transportMode={transportMode}
+            stats={stats}
+            codecNote={chroma.applied ? tr("codec444Help") : codec.fallbackNote(transportMode === "ws-relay", stats.codec)}
+            fpsHistory={fpsHistory}
+            fpsCap={applied?.fps ?? (isMobileViewOnly ? 0 : prefs.fpsCap)}
+            fixedProfile={isMobileViewOnly}
+            viewOnly={viewOnly}
+            mediaBytes={mediaBytes.current}
+            targetKbps={applied?.targetKbps}
+            encoderKbps={applied?.encoderKbps}
+            rates={rates}
+            audioOn={audioOn}
+            hostPipeline={hostPipeline}
+            abrEnabled={prefs.abrEnabled}
+            appliedQuality={applied?.quality ?? null}
+            ceilingQuality={userCeilingQualityRef.current}
+            smartMouse={smartMouse}
+            remoteCursorLocked={remoteCursorLocked}
+            pointerLocked={pointerLocked}
+            videoWidth={
+              transportMode === "ws-relay"
+                ? canvasRef.current?.width || 0
+                : videoRef.current?.videoWidth || 0
+            }
+            videoHeight={
+              transportMode === "ws-relay"
+                ? canvasRef.current?.height || 0
+                : videoRef.current?.videoHeight || 0
+            }
+          />
+        )}
+        {connState === "connected" && !viewOnly && <TransferTray queue={queue}/>}
+      </div>
+      {connState === "connected" && <FirstStreamHint fixedViewOnly={requiresViewOnly} />}
       {connState === "connected" && !viewOnly && (
         <TouchControlBar
           visible={touchBarOpen}
@@ -736,12 +888,13 @@ export function StreamPage({ mode, device, iceServers, prefs, onPrefsChange, onD
           zoomScale={viewport.scale}
           onResetZoom={resetViewport}
           onTypeClipboard={() => void typeClipboardNow()}
+          onPasteText={pasteText}
           sendCtrl={sendCtrl}
           onClose={() => setTouchBarOpen(false)}
         />
       )}
       <ConfirmDialog
-        open={pendingPowerAction !== null}
+        open={!viewOnly && connState === "connected" && pendingPowerAction !== null}
         title={pendingPowerAction === "shutdown" ? tr("shutDownRemoteDevice") : tr("restartRemoteDevice")}
         description={tr("remotePowerWarning", device.name, pendingPowerAction === "shutdown" ? tr("shutDown") : tr("restart"))}
         confirmLabel={pendingPowerAction === "shutdown" ? tr("shutDownNow") : tr("restartNow")}

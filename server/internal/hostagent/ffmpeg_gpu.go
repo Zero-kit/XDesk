@@ -146,7 +146,7 @@ func buildZeroCopyCodecCandidates(gopStr, brStr, bufStr, grab string, isHEVC boo
 }
 
 func buildAV1Candidates(gopStr, brStr, bufStr, grab string) []ffmpegHWCandidate {
-	return []ffmpegHWCandidate{
+	cands := []ffmpegHWCandidate{
 		{
 			name:  "ddagrab+av1_amf",
 			isAV1: true,
@@ -156,7 +156,7 @@ func buildAV1Candidates(gopStr, brStr, bufStr, grab string) []ffmpegHWCandidate 
 				"-filter_complex", grab,
 				"-c:v", "av1_amf", "-usage", "ultralowlatency", "-quality", "speed",
 				"-rc", "vbr_peak", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-				"-g", gopStr, "-f", "obu", "pipe:1",
+				"-g", gopStr, "-bf", "0", "-f", "ivf", "pipe:1",
 			},
 		},
 		{
@@ -168,7 +168,7 @@ func buildAV1Candidates(gopStr, brStr, bufStr, grab string) []ffmpegHWCandidate 
 				"-filter_complex", grab,
 				"-c:v", "av1_nvenc", "-preset", "p1", "-tune", "ull",
 				"-rc", "vbr", "-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-				"-g", gopStr, "-bf", "0", "-f", "obu", "pipe:1",
+				"-g", gopStr, "-bf", "0", "-zerolatency", "1", "-delay", "0", "-f", "ivf", "pipe:1",
 			},
 		},
 		{
@@ -180,10 +180,24 @@ func buildAV1Candidates(gopStr, brStr, bufStr, grab string) []ffmpegHWCandidate 
 				"-filter_complex", grab + ",hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12:async_depth=1",
 				"-c:v", "av1_qsv", "-preset", "veryfast", "-async_depth", "1",
 				"-b:v", brStr, "-maxrate", brStr, "-bufsize", bufStr,
-				"-g", gopStr, "-f", "obu", "pipe:1",
+				"-g", gopStr, "-bf", "0", "-f", "ivf", "pipe:1",
 			},
 		},
 	}
+	// Some drivers advertise D3D11 input but only accept NV12 for AV1.
+	// Keep direct D3D11 candidates first and avoid a software AV1 encoder.
+	for _, c := range cands[:2] {
+		c.args = append([]string(nil), c.args...)
+		c.name = strings.Replace(c.name, "ddagrab+", "ddagrab+hwdownload+", 1)
+		for i, arg := range c.args {
+			if arg == "-filter_complex" {
+				c.args[i+1] = grab + ",hwdownload,format=bgra,format=nv12"
+				break
+			}
+		}
+		cands = append(cands, c)
+	}
+	return cands
 }
 
 func buildChroma444Candidates(gopStr, brStr, bufStr, grab string, preferHEVC bool) []ffmpegHWCandidate {
@@ -270,10 +284,9 @@ func windowsGraphicsCaptureSource(monitor uintptr, fps int, captureCursor, disab
 }
 
 func windowsCaptureCandidates(fps, bitrateKbps int, preferHEVC, preferAV1, chroma444 bool, adapter int, grab string) []ffmpegHWCandidate {
-	gopStr := strconv.Itoa(fps)
+	gopStr := strconv.Itoa(max(fps, 15))
 	brStr := strconv.Itoa(bitrateKbps) + "k"
 	bufStr := strconv.Itoa(bitrateKbps*2) + "k"
-	source, _, _ := strings.Cut(grab, "=")
 	var all []ffmpegHWCandidate
 	if chroma444 {
 		all = append(all, buildChroma444Candidates(gopStr, brStr, bufStr, grab, preferHEVC)...)
@@ -396,6 +409,7 @@ func windowsCaptureCandidates(fps, bitrateKbps int, preferHEVC, preferAV1, chrom
 			},
 		},
 	)
+	source, _, _ := strings.Cut(grab, "=")
 	for i := range all {
 		all[i].name = source + strings.TrimPrefix(all[i].name, "ddagrab")
 		args := all[i].args
@@ -405,7 +419,10 @@ func windowsCaptureCandidates(fps, bitrateKbps int, preferHEVC, preferAV1, chrom
 			}
 			if arg == "-c:v" {
 				all[i].args = append(args[:j:j], "-fps_mode", "vfr", "-force_key_frames", idleKeyframes,
-					"-flush_packets", "1", "-stats_mux_pre", "pipe:2", "-stats_mux_pre_fmt", packetPrefix+"{size}")
+					"-flush_packets", "1")
+				if !all[i].isAV1 {
+					all[i].args = append(all[i].args, "-stats_mux_pre", "pipe:2", "-stats_mux_pre_fmt", packetPrefix+"{size}")
+				}
 				all[i].args = append(all[i].args, args[j:]...)
 				break
 			}

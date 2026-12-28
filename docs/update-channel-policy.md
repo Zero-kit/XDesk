@@ -1,6 +1,6 @@
 # 设备更新管理
 
-**状态：第一批已实现账号默认、单设备渠道策略、设备回执和静态清单。安装任务列入第二批。**
+**状态：已实现账号默认与设备渠道、静态清单、设备回执和安装任务。Windows MSI 提权及覆盖升级待真机验收。**
 
 [总体架构](../DESIGN.md) · [工程规范与发布契约](engineering-standards.md)
 
@@ -16,10 +16,11 @@
 ## 2. 静态更新清单（方案 B：GitHub Pages）
 
 - **生成与部署**：由 `.github/workflows/publish-update-manifests.yml` 通过 GitHub Actions 部署 `manifest-stable.json` 和 `manifest-preview.json` 到 GitHub Pages（不新增 `gh-pages` 分支，仓库保持 `main` + `dev`）。
-  - 预览版和正式版通过发布流水线公开后，由 `release.yml` 显式调用清单部署。旧草稿手动公开时仍由 `release: published` 事件触发。失败可用 `workflow_dispatch` 单独重试。
+  - 预览版和正式版公开后，`release.yml` 分别从 `dev` 和 `main` 异步触发清单部署。旧草稿手动公开时仍由 `release: published` 事件触发。可手动重跑 Pages 工作流并填写要确认的已公开标签。
+  - Pages 工作流逐字节核验公网清单和官网资源。清单校验失败时记录预期首版本、公网实际首版本和最后一次响应头。校验结果属于 Pages 工作流。
   - 正式版以 `Verified-From` 绑定已验收的预览标签。发布流水线会在公开之前核对 APK 摘要、构建标记与预期构建号，高风险版本须先通过 `release-approval` 审批。详细规则见[发布流水线契约](engineering-standards.md#4-运维升级与构建产物红线)。
   - 全局串行锁 `update-manifests-pages`（`cancel-in-progress: false`），每次全量重生成两份清单，防旧发布覆盖新清单。
-- **清单内容（`schema: 1`）**：仅收录已公开且通过全端资产完整性检查的版本。稳定清单仅含正式版；预览清单含正式版与预览版。每条记录包含 `tag_name`、`prerelease`、`published_at`、`html_url`、`android_version_code` 与已上传资产（名称、官方下载 URL、大小、`updated_at`、SHA-256 摘要）。
+- **清单内容（`schema: 1`）**：仅收录已公开且通过全端资产完整性检查的版本。稳定清单仅含正式版，预览清单含正式版与预览版。每条记录包含 `tag_name`、`prerelease`、`published_at`、`html_url`、`android_version_code` 与已上传资产（名称、官方下载 URL、大小、`updated_at`、SHA-256 摘要）。重要更新额外附带 `important: true` 和可选的 `important_reason`，普通更新默认省略这两个字段。
 - **客户端读取与缓存**：
   - 桌面、Web、Android 在**登录前后**统一读取静态清单地址，不再直接调用 GitHub REST API。
   - 客户端本地缓存最近一次成功读取的清单及时间戳；网络异常时展示「检查失败 + 上次缓存时间」，仍可查看历史版本信息；新建任务和安装前校验都必须使用当次联网取得并通过校验的清单，安装包仍从官方 GitHub Release 下载并走现有校验。
@@ -63,30 +64,47 @@
 
 ## 4. 持久化安装任务与离线边界
 
+设备上线时会读取绑定设备的最新任务，在线设备也会响应策略广播。设备更新管理显示任务状态，允许取消待同步、下载和校验中的任务，也允许在 Android 等待系统确认期间选择「结束等待」。桌面按设备报告的安装包类型选择产物。Linux 系统包仍由系统安装器确认，Android 待确认时保留 PackageInstaller 会话，更新结果以目标版本和构建号启动后回报为准。
+
 ### 4.1 任务表 `device_update_tasks`
 
 字段：`id`（唯一任务 ID）、`user_id`、`device_id`、`policy_rev`、`channel`、`target_version`、`target_build_code`、`asset_name`、`asset_url`、`asset_sha256`、`status`、`error_message`、`created_at`、`updated_at`、`installing_started_at`。
 
 ### 4.2 状态流转（10 态）
 
-`pending`（待同步）→ `downloading`（下载中）→ `verifying`（校验中）→ [`awaiting_confirmation`（仅 Android 等待设备确认）] → `installing`（安装中）→ `succeeded`（成功）
+`pending`（等待客户端检查更新）→ `downloading`（下载中）→ `verifying`（校验中）→ [`awaiting_confirmation`（仅 Android 等待设备确认）] → `installing`（安装中）→ `succeeded`（成功）
 
 终态 / 异常态：`satisfied`（已满足）、`failed`（失败）、`timed_out`（超时）、`canceled`（已取消）。
 
 ### 4.3 关键边界规则
 
-1. **单设备单活跃任务**：创建新任务时在事务中自动将尚未开始的旧 `pending` 任务置为 `canceled`；若旧任务已进入 `downloading / verifying / awaiting_confirmation / installing`，须先取消（仅下载/校验阶段允许取消）或等待结束，禁止并行安装。
+1. **单设备单活跃任务**：创建新任务时在事务中自动将尚未开始的旧 `pending` 任务置为 `canceled`；若旧任务已进入 `downloading / verifying / awaiting_confirmation / installing`，需先结束旧任务。下载和校验阶段支持普通取消，Android 等待系统确认期间可单独结束服务端等待，安装中的任务在终态或超时后释放名额。
 2. **先确认策略再安装**：组合操作（「切渠道并安装」）先等设备回执 `reported_update_channel_rev == update_channel_rev` 且 `reported_update_channel == effective_update_channel`，再下发/执行目标版本任务，杜绝旧渠道抢跑。
 3. **幂等与防降级**：客户端按 `task.id` 持久化执行进度，断线重连后继续上报不重复拉起安装器。领取任务和启动安装前都重新核对任务绑定的策略修订号、实际渠道及实时清单中的目标产物；任一不匹配则结束旧任务，提示重新确认。同时校验当前版本：桌面按 SemVer，Android 同时比对 SemVer 与 `versionCode`；已达到或超过目标直接回报 `satisfied`，两者方向冲突则终止并报 `failed`。
 4. **重启验收与 10 分钟超时**：
    - 客户端拉起安装程序前上报 `installing`，服务端记录 `installing_started_at` 并启动 10 分钟确认窗口；
-   - **Android 停留在 `awaiting_confirmation` 等待系统安装确认期间不计入超时**，第二批使用 `PackageInstaller` 会话与结果回调：收到 `STATUS_PENDING_USER_ACTION` 时提示用户确认，系统明确报告取消时回报 `canceled`，其他失败按系统结果记录。系统安装成功仍须等待应用重启验收；
+   - **Android 等待系统安装确认期间不计入安装超时**。客户端在前台或重连时核对目标版本、构建号和已提交的 `PackageInstaller` 会话。已运行目标版本时补报成功。系统报告取消，或经过短暂等待再次确认无活跃会话时，补报取消。系统返回其他失败时按结果记录；
+   - 设备所有者可通过「结束等待」把任务置为 `canceled` 并释放服务端名额。设备上已打开的系统确认框仍可安装。设备若事后装上目标版本，实际版本照常上报，匹配目标版本与构建号的迟到成功回执单独记入审计；
    - 设备重启重新上线后，上报 `task_id` 与新运行版本（Android 含 `versionCode`）匹配目标值，服务端才将任务置为 `succeeded`；
-   - 超时标为 `timed_out` 并允许发起新任务重试（重试分配新 `task.id` 并先确认旧安装器或安装会话已退出，再刷新设备当前版本）；过期任务的迟到回执仅写入审计日志，不覆盖较新任务状态。
+   - 超时标为 `timed_out` 并允许发起新任务重试（重试分配新 `task.id` 并先确认旧安装器或安装会话已退出，再刷新设备当前版本）；过期任务收到与目标版本和构建号匹配的迟到成功回执时写入审计，较新任务状态保持由该任务自身的回执更新。
 
 ---
 
+### 4.4 Windows 升级后的被控服务
+
+应用内更新（NSIS 和 MSI）及单独运行的 NSIS 安装包会检查服务安装路径，只恢复本次升级停掉的服务。单独运行 MSI 走 Windows Installer 自身的升级流程。安装后需要分别确认客户端版本、系统服务状态和被控端在线状态。
+
+远程安装器使用目标系统的证书信任库向服务端领取任务。使用自签名 HTTPS 时，应先核实服务器证书并在目标系统建立信任。安装器连接失败且任务仍在等待领取时，客户端会把连接失败回报到设备更新管理页。
+
+桌面主窗口注册本机后，若已允许被控、系统服务正在运行且本机离线，客户端会核对安装路径、配置文件、服务器、账号和 TLS 设置。恢复登录时仅同步同一会话下的设备 ID。用户主动重新登录同一账号后，还可更新服务的登录凭据。自动同步保留已配置的权限，配置一致时保持服务运行。
+
+如果设备持续离线，请先检查网络，确认本机登录的账号和服务器，再打开「本机被控 → 共享与权限 → 修复系统服务」。确认后将使用当前登录和本机设置重新配置服务，现有远程连接会中断。服务启动后，以「被控端在线」为恢复依据。
+
 ## 5. UI 入口与状态文案（shadcn 风格，不增一级导航）
+
+桌面客户端每小时静默检查所在渠道。窗口回到前台时，距上次检查满一小时会补查。同一时间只发起一次检查；发现新版后通过侧栏提示，用户点击后进入更新弹窗。
+
+发布配置可设置 `important: true` 并填写可选的 `importantReason`。发布脚本从对应标签生成标记，Pages 将其写入该版本的更新清单。桌面客户端仅在主窗口位于前台、没有其他弹窗和远程串流时主动提示重要更新，每个版本只提示一次。选择「稍后再说」后仍可从侧栏打开更新弹窗。未设置标记的版本沿用静默提示。
 
 1. **「账号 → 更新渠道」**（账号默认渠道）：
    - 保留 2 项 `SegmentedControl`（`稳定版 | 预览版`），副标题说明「决定账号下所有设为「跟随账号」的设备默认渠道」。

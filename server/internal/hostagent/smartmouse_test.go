@@ -1,9 +1,14 @@
 package hostagent
 
-import "testing"
+import (
+	"encoding/json"
+	"image"
+	"testing"
+	"time"
+)
 
 func TestSmartMouseAsymmetricDebounce(t *testing.T) {
-	d := NewSmartMouseDetector(40)
+	var d SmartMouseDetector
 
 	// 0ms immediate lock when cursor hides
 	st, changed := d.Evaluate(CursorSample{CursorShowing: false, ClippedTinyRect: true, X: 960, Y: 540}, 100)
@@ -39,7 +44,7 @@ func TestSmartMouseAsymmetricDebounce(t *testing.T) {
 }
 
 func TestSmartMouseIgnoresTypingHide(t *testing.T) {
-	d := NewSmartMouseDetector(40)
+	var d SmartMouseDetector
 
 	// Bare hidden cursor right after typing (Windows SPI_SETMOUSEVANISH) must NOT lock.
 	st, changed := d.Evaluate(CursorSample{CursorShowing: false, RecentlyTyped: true, X: 500, Y: 100}, 100)
@@ -55,7 +60,7 @@ func TestSmartMouseIgnoresTypingHide(t *testing.T) {
 }
 
 func TestSmartMouseIgnoresIdleVideoHide(t *testing.T) {
-	d := NewSmartMouseDetector(40)
+	var d SmartMouseDetector
 
 	// Normal visible cursor establishes baseline position.
 	st, changed := d.Evaluate(CursorSample{CursorShowing: true, X: 500, Y: 500}, 100)
@@ -77,46 +82,116 @@ func TestSmartMouseIgnoresIdleVideoHide(t *testing.T) {
 }
 
 func TestSmartMouseLocksOnClippedHiddenWindow(t *testing.T) {
-	d := NewSmartMouseDetector(24)
+	var d SmartMouseDetector
 	st, changed := d.Evaluate(CursorSample{CursorShowing: false, ClippedWindow: true, RecentlyTyped: true, X: 960, Y: 540}, 100)
 	if !changed || !st.Locked {
 		t.Fatalf("expected clipped hidden window cursor to lock immediately, got st=%+v changed=%v", st, changed)
 	}
 }
 
-func TestSmartMouseMenuKeyFastUnlock(t *testing.T) {
-	d := NewSmartMouseDetector(80)
-	st, changed := d.Evaluate(CursorSample{CursorShowing: false, ClippedTinyRect: true, X: 960, Y: 540}, 100)
-	if !changed || !st.Locked {
-		t.Fatalf("expected lock, got st=%+v changed=%v", st, changed)
+func TestSmartMouseMenuKeysRespectDebounce(t *testing.T) {
+	var d SmartMouseDetector
+	if cursorUnlockDelay < 30*time.Millisecond || cursorUnlockDelay+cursorSampleInterval > 50*time.Millisecond {
+		t.Fatalf("unlock timing out of range: delay=%v interval=%v", cursorUnlockDelay, cursorSampleInterval)
 	}
-	// Menu key pressed + cursor reappears -> 0ms immediate unlock without waiting 80ms.
-	st, changed = d.Evaluate(CursorSample{CursorShowing: true, MenuKeyFastUnlock: true, X: 640, Y: 360}, 108)
-	if !changed || st.Locked || st.X != 640 || st.Y != 360 {
-		t.Fatalf("expected immediate menu-key unlock, got st=%+v changed=%v", st, changed)
+	d.Evaluate(CursorSample{ClippedTinyRect: true}, 100)
+	for _, now := range []int64{108, 132, 147, 148} {
+		st, changed := d.Evaluate(CursorSample{CursorShowing: true, RecentlyTyped: true, X: int(now), Y: 360}, now)
+		if changed != (now == 148) || st.Locked == changed {
+			t.Fatalf("unexpected unlock timing at %d: %+v changed=%v", now, st, changed)
+		}
+		if changed && (st.X != 148 || st.Y != 360) {
+			t.Fatalf("stale unlock coordinates: %+v", st)
+		}
+	}
+}
+
+func TestSmartMouseImmediateSignals(t *testing.T) {
+	for name, s := range map[string]CursorSample{
+		"hidden":      {},
+		"clipped":     {CursorShowing: true, ClippedTinyRect: true},
+		"warped":      {CursorShowing: true, CenterWarpDetected: true},
+		"transparent": {CursorShowing: true, TransparentCursor: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var d SmartMouseDetector
+			st, changed := d.Evaluate(s, 0)
+			if !changed || !st.Locked {
+				t.Fatalf("first sample did not lock: %+v changed=%v", st, changed)
+			}
+			if _, changed := d.Evaluate(s, 8); changed {
+				t.Fatal("duplicate lock")
+			}
+		})
+	}
+}
+
+func TestSmartMouseWarpExpiresWithDebounce(t *testing.T) {
+	var d SmartMouseDetector
+	b := image.Rect(-1920, -200, 0, 880)
+	o := cursorObservation{bounds: b, warpTarget: b, CursorSample: CursorSample{CursorShowing: true, Y: 340}}
+	for i, x := range []int{-850, -960, -880, -960, -960, -960, -960, -960, -960, -960} {
+		o.X = x
+		st, changed := d.observe(o, int64(i)*8)
+		if st.Locked != (i >= 3 && i < 9) || changed != (i == 3 || i == 9) {
+			t.Fatalf("unexpected warp or stale signal at step %d: %+v changed=%v", i, st, changed)
+		}
+	}
+}
+
+func TestSmartMouseCaptureCoordinates(t *testing.T) {
+	b := image.Rect(-1920, -1080, 0, 0)
+	for _, tc := range []struct{ x, y, nx, ny int }{
+		{-1920, -1080, 0, 0}, {-1, -1, 65535, 65535},
+		{-960, -540, 32785, 32798}, {0, -100, -1, -1}, {-1, 0, -1, -1},
+	} {
+		var msg struct {
+			Type   string
+			Locked bool
+			X, Y   *int
+		}
+		packet := CursorLockState{X: tc.x, Y: tc.y}.packet(b)
+		if err := json.Unmarshal(packet, &msg); err != nil || msg.Type != "cursor.state" || msg.Locked {
+			t.Fatalf("invalid state: %s (%v)", packet, err)
+		}
+		if tc.nx < 0 {
+			if msg.X != nil || msg.Y != nil {
+				t.Fatalf("off-screen alignment: %s", packet)
+			}
+		} else if msg.X == nil || msg.Y == nil || *msg.X != tc.nx || *msg.Y != tc.ny {
+			t.Fatalf("expected (%d,%d), got %s", tc.nx, tc.ny, packet)
+		}
+	}
+}
+
+func TestSmartMouseIndependentDisplays(t *testing.T) {
+	var d SmartMouseDetector
+	o := cursorObservation{
+		bounds:       image.Rect(0, 0, 1920, 1080),
+		CursorSample: CursorSample{X: -960, Y: 540, CursorShowing: true},
+		img:          CursorImage{Empty: true},
+	}
+	if st, _ := d.observe(o, 0); st.Locked {
+		t.Fatal("game on non-captured display locked mouse")
+	}
+	o.bounds = image.Rect(-1920, 0, 0, 1080)
+	if st, changed := d.observe(o, 8); !changed || !st.Locked {
+		t.Fatal("transparent cursor on selected display missed")
+	}
+	o.bounds = image.Rect(0, 0, 1920, 1080)
+	if st, _ := d.observe(o, 16); !st.Locked {
+		t.Fatal("switch bypassed unlock debounce")
+	}
+	if st, changed := d.observe(o, 56); !changed || st.Locked {
+		t.Fatal("game on previous display retained lock")
 	}
 }
 
 func TestSmartMouseIgnoresPrivacyBlackoutGlitch(t *testing.T) {
-	d := NewSmartMouseDetector(40)
+	var d SmartMouseDetector
 	_, _ = d.Evaluate(CursorSample{CursorShowing: true, X: 400, Y: 400}, 100)
 	st, changed := d.Evaluate(CursorSample{CursorShowing: false, PrivacyActive: true, X: 420, Y: 410}, 120)
 	if changed || st.Locked {
 		t.Fatalf("expected privacy blackout hidden cursor not to lock, got st=%+v changed=%v", st, changed)
-	}
-}
-
-func TestSplitAnnexB(t *testing.T) {
-	stream := []byte{
-		0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1f,
-		0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80,
-		0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84,
-	}
-	nalus := SplitAnnexB(stream)
-	if len(nalus) != 3 {
-		t.Fatalf("expected 3 NALUs, got %d", len(nalus))
-	}
-	if nalus[0][0] != 0x67 || nalus[1][0] != 0x68 || nalus[2][0] != 0x65 {
-		t.Fatalf("unexpected NALU headers: %x %x %x", nalus[0][0], nalus[1][0], nalus[2][0])
 	}
 }

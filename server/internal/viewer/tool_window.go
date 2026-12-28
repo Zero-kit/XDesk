@@ -11,6 +11,10 @@ import (
 
 // Open a separate desktop-shell window without moving the active stream.
 func (s *Session) openTool(mode string) {
+	if active := s.routed(); active != s {
+		active.openTool(mode)
+		return
+	}
 	if s.ViewOnly() || (mode != "files" && mode != "terminal" && mode != "workspace") {
 		return
 	}

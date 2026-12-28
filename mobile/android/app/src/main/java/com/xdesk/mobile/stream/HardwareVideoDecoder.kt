@@ -1,14 +1,12 @@
 package com.xdesk.mobile.stream
 
 import android.media.MediaCodec
-import android.media.MediaCodecList
+import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -21,51 +19,18 @@ class HardwareVideoDecoder(
     initialRotation: Int,
     private val onSizeChanged: (width: Int, height: Int, rotation: Int) -> Unit,
     private val onRequestKeyframe: () -> Unit,
-    private val onPresented: () -> Unit,
-    private val onPreferH264: () -> Unit,
+    private val onPresented: (routeId: Long, dropped: Long, lateAv1: Boolean) -> Unit,
+    private val onDecoderFailed: (routeId: Long) -> Boolean,
+    private val onOutputChanged: (String) -> Unit,
+    private val fixedSource: Boolean,
+    private val onIncompatibleSource: (String) -> Unit,
 ) {
     companion object {
         private const val TAG = "XDeskVideoDec"
-
-        fun hasHardwareDecoder(mime: String): Boolean {
-            return runCatching {
-                val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-                list.codecInfos.any { info ->
-                    if (info.isEncoder) return@any false
-                    if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) return@any false
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        info.isHardwareAccelerated && !info.isSoftwareOnly
-                    } else {
-                        val n = info.name.lowercase()
-                        !n.startsWith("omx.google.") && !n.startsWith("c2.android.") && !n.contains(".sw.")
-                    }
-                }
-            }.getOrDefault(false)
-        }
-
-        /**
-         * Validate preferred codec against hardware decode capabilities so older devices
-         * avoid falling into CPU software decode (high heat & stutter).
-         */
-        fun resolveBestCodec(preferred: String): String {
-            val norm = preferred.trim().lowercase()
-            return when (norm) {
-                "h264" -> "h264"
-                "av1" -> when {
-                    hasHardwareDecoder("video/av01") -> "av1"
-                    hasHardwareDecoder(MediaFormat.MIMETYPE_VIDEO_HEVC) -> "h265"
-                    else -> "h264"
-                }
-                "h265", "hevc" -> if (hasHardwareDecoder(MediaFormat.MIMETYPE_VIDEO_HEVC)) "h265" else "h264"
-                else -> if (hasHardwareDecoder(MediaFormat.MIMETYPE_VIDEO_HEVC)) "auto" else "h264"
-            }
-        }
     }
 
-    private data class EncodedFrame(val data: ByteArray, val mime: String, val isKey: Boolean)
-
     private val running = AtomicBoolean(true)
-    private val queue = ArrayBlockingQueue<EncodedFrame>(3)
+    private val queue = DecoderFrameQueue()
     private val lock = Any()
     private var codec: MediaCodec? = null
     @Volatile private var requestedRotation = initialRotation
@@ -74,78 +39,41 @@ class HardwareVideoDecoder(
     private var waitingForKeyFrame = true
     private val bufferInfo = MediaCodec.BufferInfo()
     private var ptsUs = 0L
-    private var pendingSinceMs = 0L
+    private val output = DecoderOutputWindow()
     private var lastRecoveryMs = -3000L
     private var inputCapacity = 2 * 1024 * 1024
     private var safeSettings = false
-    private var requestedH264 = false
+    private var routeId = 0L
+    private var awaitingFallback = false
+    private var configuredHdr10 = false
+    private var outputLabel = ""
+    private var publishedLabel = ""
+    private data class Av1Format(val name: String, val width: Int, val height: Int)
+    @Volatile private var av1Format: Av1Format? = null
+    private var configuredAv1Format: Av1Format? = null
+    @Volatile private var frameRate = 0
 
     private val worker = Thread({
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
         while (running.get()) {
             val frame = try {
-                queue.poll(25L, TimeUnit.MILLISECONDS)
+                queue.poll(output.queueWaitMs(SystemClock.elapsedRealtime()))
             } catch (_: InterruptedException) {
                 break
             }
             // Delayed output still needs draining when a static desktop stops sending.
             processFrame(frame)
+            if (running.get() && queue.needsKeyframe(SystemClock.elapsedRealtime())) onRequestKeyframe()
         }
         releaseCodec()
     }, "XDeskMediaCodec").apply { start() }
 
-    private fun mimeForCodec(name: String): String {
-        val norm = name.lowercase()
-        return when {
-            norm.contains("265") || norm.contains("hevc") -> MediaFormat.MIMETYPE_VIDEO_HEVC
-            norm.contains("av1") -> "video/av01"
-            else -> MediaFormat.MIMETYPE_VIDEO_AVC
-        }
-    }
-
-    private fun isKeyFrame(data: ByteArray, mime: String): Boolean {
-        var i = 0
-        while (i + 4 < data.size) {
-            val startLen = when {
-                data[i] == 0.toByte() && data[i + 1] == 0.toByte() && data[i + 2] == 1.toByte() -> 3
-                i + 4 < data.size && data[i] == 0.toByte() && data[i + 1] == 0.toByte() &&
-                    data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte() -> 4
-                else -> 0
-            }
-            if (startLen > 0) {
-                val naluHdr = data[i + startLen].toInt() and 0xFF
-                if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) {
-                    val nalType = (naluHdr shr 1) and 0x3F
-                    if (nalType in 19..21 || nalType in 32..34) return true
-                } else {
-                    val nalType = naluHdr and 0x1F
-                    if (nalType == 5 || nalType == 7 || nalType == 8) return true
-                }
-                i += startLen
-            }
-            i++
-        }
-        return mime == "video/av01"
-    }
-
-    /**
-     * Non-blocking enqueue called from Go network callback thread.
-     */
-    fun decodeFrame(annexB: ByteArray, codecName: String) {
-        if (!running.get() || annexB.isEmpty()) return
-        val mime = mimeForCodec(codecName)
-        val key = isKeyFrame(annexB, mime)
-        val item = EncodedFrame(annexB, mime, key)
-        if (!queue.offer(item)) {
-            // Queue full under jitter: drop oldest stale frame to keep latency minimal.
-            val dropped = queue.poll()
-            if (dropped != null && dropped.isKey && !key) {
-                // Keep keyframe if incoming is only a P-frame
-                queue.offer(dropped)
-                return
-            }
-            queue.offer(item)
-        }
+    // The Go callback reports AV1 random-access readiness and the actual
+    // transport color flag. Neither can be inferred from the requested codec.
+    fun decodeFrame(data: ByteArray, codecName: String, av1Key: Boolean, hdr10: Boolean, routeId: Long) {
+        if (!running.get() || data.isEmpty()) return
+        val mime = videoMime(codecName)
+        queue.offer(EncodedFrame(data, mime, av1Key, hdr10 && mime == MediaFormat.MIMETYPE_VIDEO_HEVC, routeId))
     }
 
     fun setRotation(degrees: Int) {
@@ -155,59 +83,130 @@ class HardwareVideoDecoder(
         onRequestKeyframe()
     }
 
-    private fun configureLocked(mime: String, rotation: Int) {
+    internal fun setSource(display: SourceDisplay, decoder: Av1Decoder?, fpsCap: Int) {
+        av1Format = decoder?.let {
+            if (display.width > 0 && display.height > 0) Av1Format(it.name, display.width, display.height)
+            else Av1Format(it.name, 1920, 1080)
+        }
+        setFrameRate(display.targetFps(fpsCap))
+    }
+
+    internal fun setFrameRate(fps: Int) {
+        if (frameRate == fps || fps !in 2..144) return
+        frameRate = fps
+        // Hint only. Android remains free to keep its current display mode.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && surface.isValid) {
+            runCatching { surface.setFrameRate(fps.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
+        }
+    }
+
+    private fun configureLocked(mime: String, rotation: Int, hdr10: Boolean) {
         releaseCodecLocked()
-        val format = MediaFormat.createVideoFormat(mime, 1920, 1080).apply {
+        val av1 = if (mime == AV1_MIME) av1Format else null
+        val format = MediaFormat.createVideoFormat(mime, av1?.width ?: 1920, av1?.height ?: 1080).apply {
             setInteger(MediaFormat.KEY_ROTATION, rotation)
+            if (hdr10) setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, inputCapacity)
             if (!safeSettings) {
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
+                if (av1 != null && frameRate > 0) setFloat(MediaFormat.KEY_OPERATING_RATE, frameRate.toFloat())
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                 }
             }
         }
-        val dec = MediaCodec.createDecoderByType(mime)
+        val name = if (hdr10) hardwareVideoCodecs.main10Decoder else av1?.name ?: hardwareVideoCodecs.decoders[mime]
+        // Keep the platform AVC decoder as a last resort on devices that
+        // expose no named hardware decoder. Never silently use software AV1.
+        val dec = when {
+            name != null -> MediaCodec.createByCodecName(name)
+            mime == MediaFormat.MIMETYPE_VIDEO_AVC -> MediaCodec.createDecoderByType(mime)
+            else -> {
+                fallback(mime)
+                return
+            }
+        }
         codec = dec
         dec.configure(format, surface, null, 0)
         dec.start()
         configuredRotation = rotation
+        configuredAv1Format = av1
+        configuredHdr10 = hdr10
+        outputLabel = videoName(mime)
         currentMime = mime
         waitingForKeyFrame = true
         ptsUs = 0L
         Log.i(TAG, "MediaCodec started for $mime")
     }
 
+    private fun fallback(mime: String): Boolean {
+        if (routeId != queue.routeId || !running.get()) return true
+        awaitingFallback = if (fixedSource) {
+            if (mime == MediaFormat.MIMETYPE_VIDEO_AVC) return false
+            onIncompatibleSource(videoName(mime))
+            true
+        } else {
+            // Go owns the negotiated SPS and range for this decoder instance.
+            // A Main10 failure can use HEVC SDR, and AVC 4:4:4 can use 4:2:0.
+            onDecoderFailed(routeId)
+        }
+        return awaitingFallback
+    }
+
     private fun recover(mime: String) {
         releaseCodecLocked()
+        if (routeId != queue.routeId || !running.get()) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastRecoveryMs < 1000L) return
+        // A second failure may occur immediately when configuring a vendor
+        // codec. Only rate-limit repeated IDR requests, never a format change.
+        if (safeSettings && fallback(mime)) return
+        if (safeSettings && now - lastRecoveryMs < 1000L) return
+        safeSettings = true
         lastRecoveryMs = now
-        if (!safeSettings) {
-            safeSettings = true
-        } else if (mime != MediaFormat.MIMETYPE_VIDEO_AVC && !requestedH264) {
-            requestedH264 = true
-            onPreferH264()
-            return
-        }
         onRequestKeyframe()
     }
 
     private fun processFrame(frame: EncodedFrame?) {
         synchronized(lock) {
             if (!running.get() || !surface.isValid) return
+            if ((frame?.routeId ?: routeId) != queue.routeId) return
+            if (frame != null && frame.routeId != routeId) {
+                // MediaCodec can emit delayed WS pictures even on a static
+                // desktop. Never reuse its pending output on another route.
+                releaseCodecLocked()
+                routeId = frame.routeId
+                safeSettings = false
+                awaitingFallback = false
+            }
+            if (awaitingFallback) return
             val mime = frame?.mime ?: currentMime
             try {
-                if (frame != null && (codec == null || currentMime != mime)) {
-                    if (!frame.isKey) return
-                    configureLocked(mime, requestedRotation)
-                } else if (frame?.isKey == true && configuredRotation != requestedRotation) {
-                    configureLocked(mime, requestedRotation)
+                if (frame != null && (codec == null || currentMime != mime || configuredHdr10 != frame.hdr10)) {
+                    if (frame.kind == FrameKind.DELTA) {
+                        queue.inputDropped(routeId)
+                        return
+                    }
+                    configureLocked(mime, requestedRotation, frame.hdr10)
+                } else if (frame != null && frame.kind != FrameKind.DELTA &&
+                    (configuredRotation != requestedRotation || (mime == AV1_MIME && configuredAv1Format != av1Format))) {
+                    configureLocked(mime, requestedRotation, frame.hdr10)
                 }
                 val dec = codec ?: return
                 if (frame != null) {
-                    if (waitingForKeyFrame && !frame.isKey) return
-                    val index = dec.dequeueInputBuffer(8_000L)
+                    if (waitingForKeyFrame && frame.kind == FrameKind.DELTA) {
+                        queue.inputDropped(routeId)
+                        return
+                    }
+                    // A codec with all its output slots occupied can refuse
+                    // input. Drain ready pictures during the same 8 ms budget
+                    // instead of dropping a reference and requesting an IDR.
+                    var index = dec.dequeueInputBuffer(0L)
+                    for (attempt in 1..4) {
+                        if (index >= 0) break
+                        drainLocked(dec, waitForOutput = false)
+                        if (!running.get() || routeId != queue.routeId) return
+                        index = dec.dequeueInputBuffer(2_000L)
+                    }
                     if (index >= 0) {
                         val input = checkNotNull(dec.getInputBuffer(index))
                         if (frame.data.size > input.capacity()) {
@@ -218,18 +217,18 @@ class HardwareVideoDecoder(
                         }
                         input.clear()
                         input.put(frame.data)
+                        // Retain monotonic timestamps even for a network burst.
+                        ptsUs = maxOf(ptsUs + 1, frame.receivedUs)
                         dec.queueInputBuffer(index, 0, frame.data.size, ptsUs, 0)
-                        waitingForKeyFrame = false
-                        ptsUs += 16_667L
-                        if (pendingSinceMs == 0L) pendingSinceMs = SystemClock.elapsedRealtime()
-                    } else if (frame.isKey) {
-                        onRequestKeyframe()
+                        waitingForKeyFrame = frame.kind == FrameKind.CONFIG
+                        if (!waitingForKeyFrame) output.queued(ptsUs, SystemClock.elapsedRealtime())
+                    } else {
+                        waitingForKeyFrame = true
+                        queue.inputDropped(routeId, picture = frame.kind != FrameKind.CONFIG)
                     }
                 }
-                if (drainLocked(dec) > 0) {
-                    pendingSinceMs = 0L
-                    onPresented()
-                } else if (pendingSinceMs != 0L && SystemClock.elapsedRealtime() - pendingSinceMs >= 2500L) {
+                drainLocked(dec)
+                if (output.stalled(SystemClock.elapsedRealtime())) {
                     Log.w(TAG, "No decoder output for $mime after 2.5s")
                     recover(mime)
                 }
@@ -240,28 +239,45 @@ class HardwareVideoDecoder(
         }
     }
 
-    private fun drainLocked(dec: MediaCodec): Int {
-        var count = 0
-        while (true) {
-            val outIdx = dec.dequeueOutputBuffer(bufferInfo, 0L)
+    private fun drainLocked(dec: MediaCodec, waitForOutput: Boolean = true) {
+        while (running.get() && routeId == queue.routeId) {
+            val waitUs = if (waitForOutput) output.dequeueWaitUs(SystemClock.elapsedRealtime(), queue.hasInput) else 0L
+            val outIdx = dec.dequeueOutputBuffer(bufferInfo, waitUs)
             when {
                 outIdx >= 0 -> {
-                    val render = bufferInfo.size > 0 && bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
+                    val render = routeId == queue.routeId && bufferInfo.size > 0 &&
+                        bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
                     dec.releaseOutputBuffer(outIdx, render)
-                    if (render) count++
+                    if (render) {
+                        if (publishedLabel != outputLabel) {
+                            publishedLabel = outputLabel
+                            onOutputChanged(outputLabel)
+                        }
+                        output.presented(bufferInfo.presentationTimeUs, SystemClock.elapsedRealtime())
+                        // Count every rendered picture, including multiple
+                        // outputs in one drain, for live AV1 throughput.
+                        val late = currentMime == AV1_MIME && !fixedSource &&
+                            lateAv1Output(bufferInfo.presentationTimeUs, System.nanoTime() / 1000L)
+                        onPresented(routeId, queue.takeDropped(routeId), late)
+                    }
                 }
                 outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val fmt = dec.outputFormat
+                    val pq = fmt.containsKey(MediaFormat.KEY_COLOR_TRANSFER) &&
+                        fmt.getInteger(MediaFormat.KEY_COLOR_TRANSFER) == MediaFormat.COLOR_TRANSFER_ST2084
+                    val bt2020 = fmt.containsKey(MediaFormat.KEY_COLOR_STANDARD) &&
+                        fmt.getInteger(MediaFormat.KEY_COLOR_STANDARD) == MediaFormat.COLOR_STANDARD_BT2020
+                    outputLabel = outputVideoLabel(currentMime, configuredHdr10, bt2020, pq)
                     val w = if (fmt.containsKey(MediaFormat.KEY_WIDTH)) fmt.getInteger(MediaFormat.KEY_WIDTH) else 0
                     val h = if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) fmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
                     if (w > 0 && h > 0) {
                         onSizeChanged(w, h, configuredRotation)
                     }
                 }
+                outIdx == MediaCodec.INFO_TRY_AGAIN_LATER && waitUs > 0L -> continue
                 else -> break
             }
         }
-        return count
     }
 
     fun release() {
@@ -281,7 +297,7 @@ class HardwareVideoDecoder(
     private fun releaseCodecLocked() {
         val dec = codec
         codec = null
-        pendingSinceMs = 0L
+        output.clear()
         currentMime = ""
         waitingForKeyFrame = true
         if (dec != null) {

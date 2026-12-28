@@ -1,5 +1,6 @@
 import { tr } from "../i18n/index.ts";
-import { DESKTOP_HOST } from "./product.ts";
+import { DESKTOP_HOST, VIDEO_LIMITS_KBPS } from "./product.ts";
+import { accountPreferenceFields, updateAccountSync, type PreferenceFields } from "./accountSync.ts";
 
 export type QualityPreset = "eco" | "balanced" | "original";
 const QUALITY_ORDER: readonly QualityPreset[] = ["eco", "balanced", "original"];
@@ -11,7 +12,11 @@ const QUALITY_LABEL: Record<QualityPreset, string> = {
 export const QUALITY_OPTIONS: { value: QualityPreset; label: string }[] = QUALITY_ORDER.map(
   (value) => ({ value, get label() { return QUALITY_LABEL[value]; } }),
 );
-type FpsCap = 60 | 120 | 144;
+export const FPS_CAPS = [30, 60, 120, 144] as const;
+type FpsCap = typeof FPS_CAPS[number];
+export function isFpsCap(value: unknown): value is FpsCap {
+  return FPS_CAPS.some(fps => fps === value);
+}
 type CodecPref = "auto" | "av1" | "h265" | "h264";
 type ChromaMode = "420" | "444";
 export type SmartMouseMode = "auto" | "relative" | "absolute";
@@ -24,8 +29,10 @@ export interface ControllerPreferences {
   transportMode: TransportPref;
   quality: QualityPreset;
   abrEnabled: boolean;
+  videoLimitKbps: number;
   fpsCap: FpsCap;
   codec: CodecPref;
+  hdr10: boolean;
   chroma: ChromaMode;
   // Pointer & keyboard settings
   smartMouseMode: SmartMouseMode;
@@ -39,32 +46,47 @@ export interface ControllerPreferences {
   webClipboardMode: WebClipboardMode;
 }
 
+export type DeviceStreamPreferences = Pick<ControllerPreferences, "quality" | "fpsCap" | "chroma" | "smartMouseMode">;
+
 type VirtualDisplayRes = "1920x1080" | "2560x1440" | "3840x2160" | "3440x1440";
+
+export interface ForwardSettings {
+  enabled: boolean;
+  addresses: string;
+  cidrs: string;
+  ports: string;
+}
 
 export interface LocalHostConfig {
   allow_remote_control: boolean;
+  show_host_sessions: boolean;
   auto_start: boolean;
   allow_terminal: boolean;
+  port_forward: ForwardSettings;
+  port_forward_revision: number;
   launchers: { name: string; kind: "app" | "steam"; target: string; icon?: string }[];
   disable_files: boolean;
   lock_on_disconnect: boolean;
+  mac_gamepad_mapping: boolean;
   virtual_display: boolean;
   virtual_display_hz: 60 | 120;
   virtual_display_res: VirtualDisplayRes;
   privacy_screen: boolean;
   encoder: "auto" | "native" | "nvenc" | "amf" | "qsv" | "videotoolbox";
   input_injection: "sendinput" | "virtual_hid" | "hardware_hid";
+  insecure_tls_url?: string | null;
 }
 
-export const PREFS_KEY = "xdesk_controller_prefs";
-const HOST_KEY = "xdesk_local_host_config";
+export const LOCAL_CONTROLLER_KEY = "xdesk_controller_local";
 
 export const DEFAULT_PREFS: ControllerPreferences = {
   transportMode: "auto",
   quality: "balanced",
   abrEnabled: true,
+  videoLimitKbps: 0,
   fpsCap: 120,
   codec: "auto",
+  hdr10: false,
   chroma: "420",
   smartMouseMode: "auto",
   pollingAggregationMs: 3,
@@ -78,34 +100,59 @@ export const DEFAULT_PREFS: ControllerPreferences = {
 
 export const DEFAULT_HOST_CONFIG: LocalHostConfig = {
   ...DESKTOP_HOST,
+  show_host_sessions: true,
   launchers: [],
+  port_forward_revision: 0,
+  port_forward: { enabled: true, addresses: "lan", cidrs: "", ports: "" },
 };
+
+// Until the native config arrives, never advertise a permission the user may have revoked.
+export const RESTRICTED_HOST_CONFIG: LocalHostConfig = {
+  ...DEFAULT_HOST_CONFIG,
+  allow_remote_control: false,
+  auto_start: false,
+  allow_terminal: false,
+  disable_files: true,
+  port_forward: { ...DEFAULT_HOST_CONFIG.port_forward, enabled: false },
+};
+
+export const cloudControllerFields = {
+  quality: "quality",
+  abrEnabled: "abr_enabled",
+  fpsCap: "fps_cap",
+  chroma: "chroma",
+  defaultAudioOn: "default_audio_on",
+  desktopClipboardMode: "desktop_clipboard_mode",
+  smartMouseMode: "smart_mouse_mode",
+  cmdCtrlSwap: "cmd_ctrl_swap",
+} as const;
 
 export function loadControllerPrefs(): ControllerPreferences {
   try {
-    const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return DEFAULT_PREFS;
-    const prefs = { ...DEFAULT_PREFS, ...JSON.parse(raw) };
+    const machine = JSON.parse(localStorage.getItem(LOCAL_CONTROLLER_KEY) ?? "{}");
+    const prefs = { ...DEFAULT_PREFS, ...machine };
+    const cloud = accountPreferenceFields();
+    for (const [key, field] of Object.entries(cloudControllerFields)) {
+      prefs[key] = cloud[field] ?? DEFAULT_PREFS[key as keyof typeof cloudControllerFields];
+    }
+    if (!["auto", "av1", "h265", "h264"].includes(prefs.codec)) prefs.codec = "auto";
+    prefs.hdr10 = prefs.hdr10 === true;
+    if (![2, 3, 4].includes(prefs.pollingAggregationMs)) prefs.pollingAggregationMs = DEFAULT_PREFS.pollingAggregationMs;
+    if (!isFpsCap(prefs.fpsCap)) prefs.fpsCap = DEFAULT_PREFS.fpsCap;
+    if (!VIDEO_LIMITS_KBPS.some(limit => limit === prefs.videoLimitKbps)) prefs.videoLimitKbps = 0;
     return prefs;
   } catch {
     return DEFAULT_PREFS;
   }
 }
 
-export function saveControllerPrefs(prefs: ControllerPreferences): void {
-  localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-}
-
-export function loadLocalHostFallback(): LocalHostConfig {
-  try {
-    const raw = localStorage.getItem(HOST_KEY);
-    if (!raw) return DEFAULT_HOST_CONFIG;
-    return { ...DEFAULT_HOST_CONFIG, ...JSON.parse(raw) };
-  } catch {
-    return { ...DEFAULT_HOST_CONFIG, allow_terminal: false };
+export function saveControllerPrefs(previous: ControllerPreferences, prefs: ControllerPreferences): void {
+  const local: Partial<ControllerPreferences> = { ...prefs };
+  const patch: PreferenceFields = {};
+  for (const key of Object.keys(cloudControllerFields) as (keyof typeof cloudControllerFields)[]) {
+    if (previous[key] !== prefs[key]) patch[cloudControllerFields[key]] = prefs[key];
+    delete local[key];
   }
-}
-
-export function saveLocalHostFallback(cfg: LocalHostConfig): void {
-  localStorage.setItem(HOST_KEY, JSON.stringify(cfg));
+  try { localStorage.setItem(LOCAL_CONTROLLER_KEY, JSON.stringify(local)); } catch { /* Store may be blocked. */ }
+  updateAccountSync(patch);
 }

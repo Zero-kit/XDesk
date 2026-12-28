@@ -1,23 +1,47 @@
 import { tr } from "../i18n/index.ts";
-import { useContext, useState } from "react";
-import { ChevronDown, X } from "lucide-react";
-import { Button, Select, StreamOverlayContext } from "./ui";
+import { useContext, useEffect, useState } from "react";
+import { ArrowDownUp, ChevronDown, X } from "lucide-react";
+import { Button, InlineFeedback, Select, StreamOverlayContext } from "./ui";
 import type { Transfers } from "../lib/transfers";
 
 export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: boolean }) {
   const [mini, setMini] = useState(false);
   const streamOverlay = useContext(StreamOverlayContext);
   const floatingInStream = streamOverlay && !docked;
-  if (!q.tasks.length) return null;
+  const [dismissed, setDismissed] = useState("");
+  const failed = q.tasks.some(t => t.state === "failed");
+  const completed = q.tasks.filter(t => t.state === "completed");
+  const completedKey = floatingInStream && q.tasks.length > 0 && completed.length === q.tasks.length
+    ? completed.map(t => t.id).join(" ") : "";
+  useEffect(() => {
+    if (!completedKey) return;
+    const timer = window.setTimeout(() => setDismissed(completedKey), 4000);
+    return () => window.clearTimeout(timer);
+  }, [completedKey]);
+  if (!q.tasks.length || (completedKey && dismissed === completedKey)) return null;
+  const compact = mini && !(floatingInStream && failed);
+  const summary = (() => {
+    const active = q.tasks.filter(t => !q.finished(t));
+    if (!active.length) return completed.length ? tr("transferCompletedCount", completed.length) : tr("cancelled");
+    if (active.some(t => t.total <= 0)) return tr("transferring");
+    const bytes = active.reduce((sum, t) => sum + t.bytes, 0);
+    const total = active.reduce((sum, t) => sum + t.total, 0);
+    return `${tr("transferring")} ${Math.min(100, Math.round(bytes * 100 / total))}%`;
+  })();
   const stop = (e: React.SyntheticEvent) => e.stopPropagation();
   const tray = (
     <aside
+      data-transfer-tray
       className={docked
-        ? "shrink-0 border-t border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface p-2.5 text-xs"
-        : `fixed z-[100] bottom-4 right-4 w-80 max-w-[calc(100vw-2rem)] rounded-md border backdrop-blur-md shadow-lg p-2.5 text-xs cursor-auto ${
+        ? "shrink-0 border-t border-border  bg-card  p-2.5 text-xs"
+        : `z-30 max-w-[calc(100vw-2rem)] border backdrop-blur-md shadow-lg text-xs cursor-auto ${
+          completedKey ? "motion-safe:animate-[transfer-dismiss_200ms_ease_3800ms_forwards]" : ""
+        } ${
+          floatingInStream && compact ? "w-max rounded-full p-0.5" : "w-80 rounded-md p-2.5"
+        } ${
           floatingInStream
-            ? "border-white/10 bg-zinc-950/90 text-zinc-100"
-            : "border-light-border dark:border-dark-border bg-light-surface/95 dark:bg-dark-surface/95 text-light-on-surface dark:text-dark-on-surface"
+            ? "dark relative self-end pointer-events-auto overflow-y-auto overscroll-contain border-hud-border bg-hud-surface/90 text-hud-text"
+            : "fixed bottom-4 right-4 border-border  bg-card/95  text-card-foreground "
         }`}
       onClick={stop}
       onMouseDown={stop}
@@ -29,10 +53,14 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
       onWheel={stop}
     >
       <div className="flex flex-wrap gap-1 items-center">
-        <Button variant="ghost" size="xs" className="mr-auto" aria-expanded={!mini} onClick={() => setMini(!mini)}>
-          {tr("fileTransfers")} {q.tasks.length}
-          <ChevronDown className={`h-3.5 w-3.5 transition-transform ${mini ? "-rotate-90" : ""}`} />
+        <Button variant="ghost" size="xs" className="mr-auto" aria-expanded={!compact} disabled={floatingInStream && failed} onClick={() => setMini(!compact)}>
+          {floatingInStream && compact ? <><ArrowDownUp className="size-3.5" aria-hidden />{summary}</> : <>
+            {tr("fileTransfers")} {q.tasks.length}
+            <ChevronDown className={`h-3.5 w-3.5 transition-transform ${compact ? "-rotate-90" : ""}`} />
+          </>}
         </Button>
+        {compact && failed && <InlineFeedback tone="error">{tr("failed")}</InlineFeedback>}
+        {!(floatingInStream && compact) && <>
         <Select
           aria-label={tr("transferSpeedLimit")}
           data-tip={tr("transferLimitHelp")}
@@ -54,19 +82,23 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
         >
           {tr("clear")}
         </Button>
+        </>}
       </div>
-      {!mini && (
-        <div className="mt-2 border-t border-light-border dark:border-dark-border max-h-[36vh] max-sm:max-h-[18vh] overflow-auto overscroll-contain">
+      {!compact && (
+        <div className="mt-2 border-t border-border max-h-[36dvh] max-sm:max-h-[18dvh] overflow-auto overscroll-contain divide-y divide-border">
           {q.tasks.map((t) => {
             const finished = q.finished(t);
             const progress = t.total > 0 ? Math.min(100, Math.round((t.bytes * 100) / t.total)) : undefined;
             return (
-              <div key={t.id} className="pt-2">
+              <div key={t.id} className="py-2">
                 <div className="flex items-center gap-1.5">
                   <span className="truncate flex-1" data-tip={t.name} data-tip-truncate>
                     {"file" in t.source ? "↑" : "↓"} {t.name}
                   </span>
-                  <span className="shrink-0 text-light-muted-text dark:text-dark-muted-text">{tr(t.state === "confirming" && "path" in t.source ? "saving" : t.state)}</span>
+                  <span role={t.state === "failed" && !t.error ? "alert" : undefined}
+                    className={`shrink-0 ${t.state === "completed" ? "text-emerald-text dark:text-online" : t.state === "failed" ? "text-error-text dark:text-hud-danger" : "text-muted-foreground "}`}>
+                    {tr(t.state === "confirming" && "path" in t.source ? "saving" : t.state)}
+                  </span>
                   {!finished ? (
                     <Button variant="secondary" size="xs" onClick={() => q.cancel(t)}>
                       {tr("cancel")}
@@ -88,8 +120,8 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
                     </>
                   )}
                 </div>
-                {t.error ? (
-                  <p className="break-all text-error-text dark:text-hud-danger">{t.error}</p>
+                {t.state === "failed" && t.error ? (
+                  <InlineFeedback tone="error">{t.error}</InlineFeedback>
                 ) : (
                   !finished && (
                     <>
@@ -97,7 +129,7 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
                         role="progressbar"
                         aria-label={t.name}
                         aria-valuenow={progress}
-                        className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-light-border dark:bg-dark-border"
+                        className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-border"
                       >
                         <div
                           className={`h-full rounded-full bg-online ${progress === undefined ? "w-1/3 motion-safe:animate-pulse" : "transition-[width]"}`}
@@ -105,7 +137,7 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
                         />
                       </div>
                       {progress !== undefined && (
-                        <p className="mt-1 tabular-nums text-[11px] text-light-muted-text dark:text-dark-muted-text">
+                        <p className="mt-1 tabular-nums text-[11px] text-muted-foreground">
                           {progress}%
                           {t.speed > 0 &&
                             tr("transferEta", (t.speed / 1048576).toFixed(2), Math.max(0, Math.ceil((t.total - t.bytes) / t.speed)))}

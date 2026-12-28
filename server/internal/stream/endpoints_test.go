@@ -1,6 +1,8 @@
 package stream
 
-import "testing"
+import (
+	"testing"
+)
 
 func TestSocketURLs(t *testing.T) {
 	if got := HostSignalURL("https://desk.test/base/", "a&b"); got != "wss://desk.test/base/ws?role=host&device_id=a%26b" {

@@ -4,31 +4,33 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
+	"net"
 	"strings"
 	"time"
 
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
+	"xdesk/server/internal/iceconfig"
+	"xdesk/server/internal/rtcmedia"
 	"xdesk/server/internal/stream"
 )
 
 func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) error {
 	active := func() bool { return s.live(a) && s.getMode() == "p2p" }
+	checkProbe := func() {
+		if s.probeReady != nil && s.connected.Load() && s.inputOpen.Load() && s.ctrlOpen.Load() {
+			s.probeReady()
+		}
+	}
 	m := &webrtc.MediaEngine{}
 	if err := m.RegisterDefaultCodecs(); err != nil {
 		return err
 	}
 	// Register H265/HEVC only when neither H.264-only nor 4:4:4 chroma (H.264-only) is requested.
-	if !s.preferH264.Load() && !s.chroma444.Load() {
-		_ = m.RegisterCodec(webrtc.RTPCodecParameters{
-			RTPCodecCapability: webrtc.RTPCodecCapability{
-				MimeType:  webrtc.MimeTypeH265,
-				ClockRate: 90000,
-			},
-			PayloadType: 116,
-		}, webrtc.RTPCodecTypeVideo)
+	if s.preferredCodec() != "h264" {
+		_ = rtcmedia.RegisterHEVC(m)
 	}
 
 	i := &interceptor.Registry{}
@@ -52,15 +54,21 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 	}
 	if s.preferredTransport() == "turn" {
 		rtcCfg.ICETransportPolicy = webrtc.ICETransportPolicyRelay
+	} else if s.candidateFor != "" {
+		rtcCfg.ICEServers = iceconfig.DirectOnly(iceServers)
 	}
 	pc, err := api.NewPeerConnection(rtcCfg)
 	if err != nil {
 		return err
 	}
 
-	if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+	video, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
 		Direction: webrtc.RTPTransceiverDirectionRecvonly,
-	}); err != nil {
+	})
+	if err == nil {
+		err = video.SetCodecPreferences(s.rtcVideoCodecs(video.Receiver().GetParameters().Codecs))
+	}
+	if err != nil {
 		_ = pc.Close()
 		return err
 	}
@@ -86,12 +94,16 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 			return
 		}
 		s.inputOpen.Store(true)
+		checkProbe()
 	})
 	inputDC.OnClose(func() {
 		if !active() {
 			return
 		}
 		s.inputOpen.Store(false)
+		if s.candidateFor != "" {
+			s.cancel()
+		}
 	})
 
 	ctrlDC, err := pc.CreateDataChannel("ctrl-reliable", nil)
@@ -104,13 +116,20 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 			return
 		}
 		s.ctrlOpen.Store(true)
-		s.sendCurrentPrefs()
+		if s.probeReady == nil {
+			s.sendCurrentPrefs()
+		} else {
+			checkProbe()
+		}
 	})
 	ctrlDC.OnClose(func() {
 		if !active() {
 			return
 		}
 		s.ctrlOpen.Store(false)
+		if s.candidateFor != "" {
+			s.cancel()
+		}
 	})
 	ctrlDC.OnMessage(func(msg webrtc.DataChannelMessage) {
 		if !active() {
@@ -133,10 +152,7 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 	s.pcMu.Unlock()
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if !active() {
-			return
-		}
-		if c == nil {
+		if !active() || !iceconfig.AllowCandidate(c) {
 			return
 		}
 		raw, _ := json.Marshal(c.ToJSON())
@@ -155,11 +171,9 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
 			s.clearP2PTimer()
-			s.modeMu.Lock()
-			s.directProbeFails = 0
-			s.modeMu.Unlock()
 			s.connected.Store(true)
 			a.watch.start(time.Now())
+			checkProbe()
 			if s.gotFirstFrame.Load() && s.cb.OnStatus != nil && !s.cfg.WaitForPresentation {
 				s.cb.OnStatus("")
 			}
@@ -205,62 +219,151 @@ func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackR
 	mime := strings.ToLower(track.Codec().MimeType)
 	isHEVC := strings.Contains(mime, "h265") || strings.Contains(mime, "hevc")
 	codecLabel := "H.264"
-	if isHEVC {
+	switch {
+	case isHEVC:
 		codecLabel = "H.265"
+	case strings.EqualFold(mime, webrtc.MimeTypeAV1):
+		codecLabel = "AV1"
+	case !strings.EqualFold(mime, webrtc.MimeTypeH264):
+		s.decoderUnavailable()
+		return
 	}
 	s.modeMu.Lock()
 	s.activeCodec = codecLabel
 	s.modeMu.Unlock()
 
-	_ = pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
-	go func() {
-		t := time.NewTicker(1500 * time.Millisecond)
-		defer t.Stop()
-		for {
-			select {
-			case <-s.ctx.Done():
-				return
-			case <-t.C:
-				if !active() || s.gotFirstFrame.Load() {
-					return
-				}
-				_ = pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
+	s.readVideoPackets(track, active, a, ssrc, codecLabel, func() {
+		_ = pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
+	})
+}
+
+type videoRTPReader interface {
+	ReadRTP() (*rtp.Packet, interceptor.Attributes, error)
+	SetReadDeadline(time.Time) error
+	HasRTX() bool
+}
+
+// A local deadline wakes the assembler without terminating the track. Pion
+// checks its RTX queue only on entry to ReadRTP, so give a repair received
+// during the blocking primary read a chance before declaring the gap lost.
+func readVideoPacket(track videoRTPReader, armed bool) (*rtp.Packet, interceptor.Attributes, error) {
+	for retry := false; ; retry = true {
+		pkt, attrs, err := track.ReadRTP()
+		if err == nil || !armed {
+			return pkt, attrs, err
+		}
+		var timeout net.Error
+		if !errors.As(err, &timeout) || !timeout.Timeout() {
+			return nil, nil, err
+		}
+		if retry || !track.HasRTX() {
+			return nil, nil, nil
+		}
+	}
+}
+
+const startupPLIRetry = 1500 * time.Millisecond
+
+type videoFeedback struct {
+	startup, nextPLI time.Time
+	pending          bool
+}
+
+func (f *videoFeedback) deadline(reorder time.Time) time.Time {
+	due := f.startup
+	if f.pending && (due.IsZero() || f.nextPLI.Before(due)) {
+		due = f.nextPLI
+	}
+	if !reorder.IsZero() && (due.IsZero() || reorder.Before(due)) {
+		return reorder
+	}
+	return due
+}
+
+func (f *videoFeedback) request(now time.Time, needPLI bool, frames [][]byte, codec string) bool {
+	if len(frames) != 0 {
+		f.startup = time.Time{}
+	}
+	// Coalesce losses during the cooldown. A complete random access frame
+	// arriving in the meantime makes the deferred PLI redundant.
+	if needPLI {
+		f.pending = true
+	} else if f.pending {
+		for _, frame := range frames {
+			if decoderReady(frame, codec) {
+				f.pending = false
+				break
 			}
 		}
-	}()
+	}
+	retryDue := !f.startup.IsZero() && !now.Before(f.startup)
+	lossDue := f.pending && !now.Before(f.nextPLI)
+	if !retryDue && !lossDue {
+		return false
+	}
+	f.pending = false
+	f.nextPLI = now.Add(350 * time.Millisecond)
+	if !f.startup.IsZero() {
+		f.startup = now.Add(startupPLIRetry)
+	}
+	return true
+}
 
-	asm := newRTPFrameAssembler(isHEVC, 30*time.Millisecond)
+// Keep packet delivery, loss expiry and PLI feedback on the same goroutine.
+// TrackRemote reuses its read timer, and blocks indefinitely on an idle desktop
+// with no incomplete frame or outstanding repair.
+func (s *Session) readVideoPackets(track videoRTPReader, active func() bool, a *attempt, ssrc uint32, codecLabel string, requestPLI func()) {
+	asm := newRTPFrameAssembler(codecLabel == "H.265", 30*time.Millisecond)
+	asm.isAV1 = codecLabel == "AV1"
 	if traceRecovery {
 		asm.stats = &a.recovery
 	}
-	var lastPLI, nextBudget time.Time
+	if !s.hidden.Load() {
+		requestPLI()
+	}
+	now := time.Now()
+	feedback := videoFeedback{startup: now.Add(startupPLIRetry)}
+	var armed, nextBudget time.Time
 
 	for {
-		pkt, attrs, err := track.ReadRTP()
-		if err != nil {
+		deadline := feedback.deadline(asm.deadline())
+		// While a long frame is arriving, keep the existing earlier wakeup
+		// and recheck progress there rather than resetting on each fragment.
+		if deadline != armed && (deadline.IsZero() || !now.Before(armed) || deadline.Before(armed)) {
+			if err := track.SetReadDeadline(deadline); err != nil {
+				return
+			}
+			armed = deadline
+		}
+		pkt, attrs, err := readVideoPacket(track, !armed.IsZero())
+		if err != nil || !active() {
 			return
 		}
-		if !active() {
-			return
+		now = time.Now()
+		before := asm.droppedFrames
+		var frames [][]byte
+		var needPLI bool
+		if pkt == nil {
+			frames, needPLI = asm.drainReady(now)
+		} else {
+			s.mediaBytes.Add(uint64(len(pkt.Payload)))
+			if !baselineRecovery && !now.Before(nextBudget) {
+				s.modeMu.RLock()
+				asm.maxWait = s.gapBudget.wait(now)
+				s.modeMu.RUnlock()
+				nextBudget = now.Add(100 * time.Millisecond)
+			}
+			if asm.stats != nil {
+				discarded := asm.hasExpected && seqBefore(pkt.SequenceNumber, asm.expectedSeq) || asm.hasDroppedTS && pkt.Timestamp == asm.droppedTS
+				asm.stats.packet(ssrc, pkt.SequenceNumber, now, discarded, attrs.Get(webrtc.AttributeRtxSsrc) != nil, asm.maxWait)
+			}
+			frames, needPLI = asm.Push(pkt, now)
 		}
-		now := time.Now()
-		if !baselineRecovery && !now.Before(nextBudget) {
-			s.modeMu.RLock()
-			asm.maxWait = s.gapBudget.wait(now)
-			s.modeMu.RUnlock()
-			nextBudget = now.Add(100 * time.Millisecond)
+		if dropped := asm.droppedFrames - before; dropped > 0 {
+			s.droppedFrames.Add(dropped)
 		}
-		if asm.stats != nil {
-			discarded := asm.hasExpected && seqBefore(pkt.SequenceNumber, asm.expectedSeq) || asm.hasDroppedTS && pkt.Timestamp == asm.droppedTS
-			asm.stats.packet(ssrc, pkt.SequenceNumber, now, discarded, attrs.Get(webrtc.AttributeRtxSsrc) != nil, asm.maxWait)
-		}
-		frames, needPLI := asm.Push(pkt, now)
-		if asm.droppedFrames != s.droppedFrames.Load() {
-			s.droppedFrames.Store(asm.droppedFrames)
-		}
-		if needPLI && time.Since(lastPLI) >= 350*time.Millisecond {
-			lastPLI = time.Now()
-			_ = pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
+		if feedback.request(now, needPLI, frames, codecLabel) && !s.hidden.Load() {
+			requestPLI()
 		}
 		for _, frameCopy := range frames {
 			s.gotFirstFrame.Store(true)
@@ -270,9 +373,7 @@ func (s *Session) readVideoTrack(pc *webrtc.PeerConnection, track *webrtc.TrackR
 			if !s.cfg.WaitForPresentation {
 				s.presented()
 			}
-			if s.cb.OnVideoFrame != nil {
-				s.cb.OnVideoFrame(frameCopy, codecLabel)
-			}
+			s.deliverVideo(frameCopy, codecLabel, false)
 		}
 	}
 }
@@ -295,12 +396,20 @@ func (s *Session) sendOffer(a *attempt) error {
 	if err := pc.SetLocalDescription(offer); err != nil {
 		return err
 	}
-	raw, _ := json.Marshal(offer)
+	codec := s.rtcOfferCodec()
+	raw, _ := json.Marshal(struct {
+		webrtc.SessionDescription
+		Codec     string `json:"codec"`
+		AutoAV1   bool   `json:"auto_av1,omitempty"`
+		Chroma444 bool   `json:"chroma_444"`
+	}{offer, codec, s.automaticAV1Request(codec), s.chroma444.Load()})
 	a.sendRTC(signalingMsg{
-		Type:      "rtc.offer",
-		To:        s.cfg.DeviceID,
-		SessionID: a.id,
-		Payload:   raw,
+		Type:         "rtc.offer",
+		To:           s.cfg.DeviceID,
+		SessionID:    a.id,
+		Payload:      raw,
+		Candidate:    s.candidateFor != "",
+		CandidateFor: s.candidateFor,
 	}, s.sendSignaling)
 
 	s.p2pTimerMu.Lock()

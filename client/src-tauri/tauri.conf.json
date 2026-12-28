@@ -1,15 +1,16 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "XDesk",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "identifier": "io.xdesk.client",
   "build": {
     "beforeDevCommand": "npm --prefix ../web run dev",
     "devUrl": "http://localhost:5173",
-    "beforeBuildCommand": "npm --prefix ../web run build",
+    "beforeBuildCommand": "node ../scripts/build-desktop.mjs",
     "frontendDist": "../../server/internal/webui/dist"
   },
   "app": {
+    "macOSPrivateApi": true,
     "windows": [
       {
         "title": "XDesk",
@@ -31,6 +32,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": { "target/xdesk-sidecars": "" },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -38,7 +40,24 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
+    "linux": {
+      "deb": {
+        "desktopTemplate": "installer-assets/xdesk.desktop.hbs",
+        "files": { "/usr/share/metainfo/io.xdesk.client.metainfo.xml": "installer-assets/io.xdesk.client.metainfo.xml" }
+      },
+      "rpm": {
+        "desktopTemplate": "installer-assets/xdesk.desktop.hbs",
+        "files": { "/usr/share/metainfo/io.xdesk.client.metainfo.xml": "installer-assets/io.xdesk.client.metainfo.xml" }
+      }
+    },
     "macOS": {
+      "minimumSystemVersion": "12.3",
+      "dmg": {
+        "background": "installer-assets/dmg-background.png",
+        "windowSize": { "width": 660, "height": 400 },
+        "appPosition": { "x": 180, "y": 170 },
+        "applicationFolderPosition": { "x": 480, "y": 170 }
+      },
       "files": {
         "Resources/en.lproj/InfoPlist.strings": "en.lproj/InfoPlist.strings",
         "Resources/zh-Hans.lproj/InfoPlist.strings": "zh-Hans.lproj/InfoPlist.strings"
@@ -46,10 +65,16 @@
     },
     "windows": {
       "wix": {
-        "version": "0.6.2.30"
+        "version": "0.6.3.45",
+        "dialogImagePath": "installer-assets/wix-dialog.bmp",
+        "bannerPath": "installer-assets/wix-banner.bmp",
+        "fragmentPaths": ["windows/uninstall.wxs"],
+        "componentRefs": ["XDeskUninstallCleanup"]
       },
       "nsis": {
         "installerHooks": "nsis-hooks.nsh",
+        "sidebarImage": "installer-assets/nsis-sidebar.bmp",
+        "headerImage": "installer-assets/nsis-header.bmp",
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false
       }

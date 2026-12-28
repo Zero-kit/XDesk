@@ -10,6 +10,7 @@ import (
 
 	"xdesk/server/internal/auth"
 	"xdesk/server/internal/messages"
+	"xdesk/server/internal/signaling"
 	"xdesk/server/internal/store"
 )
 
@@ -22,7 +23,7 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	controllers := s.hub.OnlineMobileControllers(claims.UserID)
 	for i := range devices {
-		devices[i].Online = s.hub.IsHostOnline(claims.UserID, devices[i].ID)
+		devices[i].Online, devices[i].PrivacyActive = s.hub.HostPresence(claims.UserID, devices[i].ID)
 		devices[i].ControllerOnline = controllers[devices[i].ID]
 		if devices[i].Online {
 			devices[i].CPUPercent, devices[i].MemPercent = s.hub.GetHostMetrics(claims.UserID, devices[i].ID)
@@ -39,7 +40,7 @@ func (s *Server) handleGetDevicePreview(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusNotFound, "device_not_found")
 		return
 	}
-	if !dev.AllowRemoteControl || !s.hub.IsHostOnline(claims.UserID, deviceID) {
+	if !dev.AllowRemoteControl {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -63,7 +64,8 @@ func (s *Server) handleUploadDevicePreview(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusNotFound, "device_not_found")
 		return
 	}
-	if !dev.AllowRemoteControl {
+	requestID := r.Header.Get("X-XDesk-Preview-Request")
+	if !dev.AllowRemoteControl || !s.hub.ExpectsPreview(claims.UserID, deviceID, requestID) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -72,24 +74,24 @@ func (s *Server) handleUploadDevicePreview(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "invalid_jpeg")
 		return
 	}
-	s.hub.StorePreview(claims.UserID, deviceID, body)
+	s.hub.StorePreview(claims.UserID, deviceID, requestID, body)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.FromContext(r.Context())
 	var req struct {
-		ID                 string `json:"id"`
-		Name               string `json:"name"`
-		OS                 string `json:"os"`
-		GPU                string `json:"gpu"`
-		Resolution         string `json:"resolution"`
-		RefreshRate        int    `json:"refresh_rate"`
-		Codecs             string `json:"codecs"`
-		AllowRemoteControl *bool  `json:"allow_remote_control"`
-		MACAddress         string `json:"mac_address"`
-		LANIP              string `json:"lan_ip"`
-		Version            string `json:"version"`
+		ID                 string  `json:"id"`
+		Name               string  `json:"name"`
+		OS                 string  `json:"os"`
+		GPU                string  `json:"gpu"`
+		Resolution         string  `json:"resolution"`
+		RefreshRate        int     `json:"refresh_rate"`
+		Codecs             *string `json:"codecs"`
+		AllowRemoteControl *bool   `json:"allow_remote_control"`
+		MACAddress         string  `json:"mac_address"`
+		LANIP              string  `json:"lan_ip"`
+		Version            string  `json:"version"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
@@ -113,6 +115,10 @@ func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 	if net.ParseIP(lanIP) == nil {
 		lanIP = ""
 	}
+	var codecs string
+	if req.Codecs != nil {
+		codecs = strings.TrimSpace(*req.Codecs)
+	}
 	dev, err := s.store.UpsertDevice(store.Device{
 		ID:                 devID,
 		UserID:             claims.UserID,
@@ -121,7 +127,8 @@ func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 		GPU:                req.GPU,
 		Resolution:         req.Resolution,
 		RefreshRate:        req.RefreshRate,
-		Codecs:             req.Codecs,
+		Codecs:             codecs,
+		CodecsReported:     req.Codecs != nil,
 		AllowRemoteControl: allow,
 		MACAddress:         req.MACAddress,
 		LANIP:              lanIP,
@@ -135,7 +142,7 @@ func (s *Server) handleRegisterDevice(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "db_error")
 		return
 	}
-	dev.Online = s.hub.IsHostOnline(claims.UserID, dev.ID)
+	dev.Online, dev.PrivacyActive = s.hub.HostPresence(claims.UserID, dev.ID)
 	dev.ControllerOnline = s.hub.OnlineMobileControllers(claims.UserID)[dev.ID]
 	s.hub.BroadcastDeviceUpdate(claims.UserID, dev.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"device": dev})
@@ -185,7 +192,7 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		RemoteIP:     clientIP(r),
 		Detail:       "更新设备名称/分组/备注或被控配置",
 	})
-	dev.Online = s.hub.IsHostOnline(claims.UserID, dev.ID)
+	dev.Online, dev.PrivacyActive = s.hub.HostPresence(claims.UserID, dev.ID)
 	dev.ControllerOnline = s.hub.OnlineMobileControllers(claims.UserID)[dev.ID]
 	s.hub.BroadcastDeviceUpdate(claims.UserID, dev.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"device": dev})
@@ -195,7 +202,8 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.FromContext(r.Context())
 	deviceID := r.PathValue("id")
 	dev, _ := s.store.GetDevice(claims.UserID, deviceID)
-	if err := s.store.DeleteDevice(claims.UserID, deviceID); err != nil {
+	revision, err := s.store.DeleteDevice(claims.UserID, deviceID)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "device_not_found")
 			return
@@ -212,6 +220,8 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 		RemoteIP:     clientIP(r),
 		Detail:       "移除设备",
 	})
+	s.hub.DisconnectHost(claims.UserID, deviceID)
+	s.hub.BroadcastAccountSync(claims.UserID, "all", revision)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -232,9 +242,16 @@ func (s *Server) handleWakeDevice(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "device_mac_unavailable")
 		return
 	}
-	relayed := s.hub.SendWakeToOnlineHosts(claims.UserID, dev.ID, mac)
-	if relayed == 0 {
-		writeErr(w, http.StatusBadRequest, "no_online_relay_host")
+	relayed, err := s.hub.SendWakeToOnlineHosts(r.Context(), claims.UserID, dev.ID, mac)
+	if err != nil {
+		switch {
+		case errors.Is(err, signaling.ErrWakeOffline):
+			writeErr(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, signaling.ErrWakeFailed):
+			writeErr(w, http.StatusBadGateway, err.Error())
+		default:
+			writeErr(w, http.StatusGatewayTimeout, signaling.ErrWakeTimeout.Error())
+		}
 		return
 	}
 	_ = s.store.AddAuditLog(store.AuditLog{
@@ -265,10 +282,6 @@ func (s *Server) handleDeviceCommand(w http.ResponseWriter, r *http.Request) {
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 	var hostAction, auditAction, detail string
 	switch action {
-	case "update":
-		hostAction = "update"
-		auditAction = "device.update_agent"
-		detail = "远程触发客户端更新"
 	case "reboot", "restart":
 		hostAction = "restart"
 		auditAction = "device.reboot"
@@ -295,8 +308,15 @@ func (s *Server) handleDeviceCommand(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "host_remote_control_disabled")
 		return
 	}
-	if !s.hub.SendDeviceCommand(claims.UserID, dev.ID, hostAction) {
-		writeErr(w, http.StatusConflict, "device_offline")
+	if err := s.hub.SendDevicePower(r.Context(), claims.UserID, dev.ID, hostAction); err != nil {
+		switch {
+		case errors.Is(err, signaling.ErrPowerHostOffline):
+			writeErr(w, http.StatusConflict, err.Error())
+		case errors.Is(err, signaling.ErrPowerFailed):
+			writeErr(w, http.StatusBadGateway, err.Error())
+		case errors.Is(err, signaling.ErrPowerTimeout):
+			writeErr(w, http.StatusGatewayTimeout, err.Error())
+		}
 		return
 	}
 	_ = s.store.AddAuditLog(store.AuditLog{

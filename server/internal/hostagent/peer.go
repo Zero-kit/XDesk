@@ -3,13 +3,56 @@ package hostagent
 import (
 	"context"
 	"encoding/json"
+	"log"
+	"time"
+
 	"github.com/pion/webrtc/v4"
 )
+
+var (
+	lockOnDisconnectDelay = 5 * time.Second
+	lockWorkstationFunc   = LockWorkstation
+)
+
+func (a *Agent) cancelPendingLockLocked() {
+	if a.lockTimer != nil {
+		a.lockTimer.Stop()
+		a.lockTimer = nil
+	}
+}
+
+func (a *Agent) scheduleLockOnDisconnect() {
+	a.peersMu.Lock()
+	defer a.peersMu.Unlock()
+	a.cancelPendingLockLocked()
+	var timer *time.Timer
+	timer = time.AfterFunc(lockOnDisconnectDelay, func() {
+		a.peersMu.Lock()
+		if a.lockTimer != timer {
+			a.peersMu.Unlock()
+			return
+		}
+		a.lockTimer = nil
+		for _, s := range a.peers {
+			if s.peer == nil || !s.peer.headless {
+				a.peersMu.Unlock()
+				return
+			}
+		}
+		a.peersMu.Unlock()
+		if err := lockWorkstationFunc(); err != nil {
+			log.Printf("[host] lock on disconnect failed: %v", err)
+		}
+	})
+	a.lockTimer = timer
+}
 
 // Reserve in signaling order, before asynchronous dialing. Even a fallback
 // with the same SessionID gets a distinct slot for its transport callbacks.
 type peerSlot struct {
 	id, session, kind string
+	source            string
+	previous          *peerSlot // exact desktop relay that admitted this probe
 	ctx               context.Context
 	cancel            context.CancelFunc
 	// All fields below are protected by Agent.peersMu.
@@ -18,17 +61,36 @@ type peerSlot struct {
 	candidates []webrtc.ICECandidateInit
 }
 
+// Caller holds peersMu. A tool or a dial still in progress has no
+// desktop privacy state to pass on to a direct connection.
+func (slot *peerSlot) liveDesktopRelay() bool {
+	return slot != nil && slot.kind == "relay.request" && slot.ctx.Err() == nil &&
+		slot.peer != nil && !slot.peer.headless && slot.peer.rootCtx.Err() == nil
+}
+
 func (a *Agent) reservePeer(parent context.Context, env signalingEnvelope) *peerSlot {
 	ctx, cancel := context.WithCancel(parent)
-	slot := &peerSlot{id: env.From, session: env.SessionID, kind: env.Type, ctx: ctx, cancel: cancel}
+	slot := &peerSlot{id: env.From, session: env.SessionID, kind: env.Type, source: env.SourceDevice, ctx: ctx, cancel: cancel}
 	a.peersMu.Lock()
+	if env.Candidate {
+		previous := a.peers[env.CandidatePeer]
+		if (env.Type != "quic.offer" && env.Type != "rtc.offer") || env.CandidatePeer == env.From ||
+			env.CandidateFor == "" || env.CandidateFor == env.SessionID || !previous.liveDesktopRelay() ||
+			previous.session != env.CandidateFor {
+			a.peersMu.Unlock()
+			cancel()
+			return nil
+		}
+		slot.previous = previous
+	}
 	old := a.peers[slot.id]
 	a.peers[slot.id] = slot
+	a.cancelPendingLockLocked()
 	a.peersMu.Unlock()
 	if old != nil {
 		old.cancel()
 		if old.peer != nil {
-			go old.peer.shutdown()
+			go a.shutdownPeer(old.peer)
 		}
 	}
 	return slot
@@ -54,17 +116,70 @@ func (a *Agent) connectPeer(slot *peerSlot, env signalingEnvelope) {
 }
 
 func (a *Agent) attachPeer(slot *peerSlot, ps *peerSession) bool {
+	ps.pads = &a.gamepads
+	if isLinuxWayland() {
+		ps.portal.Store(blockedPortalInput)
+	}
+	if previous := slot.previous; previous != nil {
+		// The slot's attached peer is immutable. Revalidate its membership
+		// after copying settings, without nesting peersMu and capLock.
+		original := previous.peer
+		// Start the candidate with the same capture profile so it can join the
+		// existing native encoder pool on supported Windows configurations.
+		original.capLock.Lock()
+		ps.targetQuality = original.targetQuality
+		ps.targetFPS = original.targetFPS
+		ps.targetBitrateKbps = original.targetBitrateKbps
+		active := original.applied
+		if ps.targetCodec == "" {
+			ps.targetCodec = original.targetCodec
+			ps.autoAV1 = original.autoAV1
+			ps.chroma444 = original.chroma444
+			ps.hdr10 = original.hdr10
+		}
+		ps.remoteCursor = original.remoteCursor
+		ps.cursorOverlay = original.cursorOverlay
+		ps.activeDisplayID = original.activeDisplayID
+		original.capLock.Unlock()
+
+		// The pool key tracks the actual rate, or a pending resize target.
+		// A queued ABR request is not yet confirmation from the encoder.
+		// Keep the inherited hard cap separate: reducing it to the probe
+		// rate would also reduce the shared group's reconfiguration limit.
+		rate := 0
+		if active.FPS > 0 {
+			rate = active.poolBitrate()
+			if active.TargetKbps <= 0 && active.EncoderKbps > 0 {
+				rate = active.EncoderKbps
+			}
+		}
+		if ps.targetBitrateKbps <= 0 {
+			ps.targetBitrateKbps = rate
+		}
+		if ps.abr != nil && ps.targetBitrateKbps > 0 {
+			// Leave requestedKbps unset. The first direct preferences
+			// own the actual direct ceiling and handover ramp.
+			ps.abr.setCeiling(ps.targetBitrateKbps, rate)
+		}
+	}
 	a.peersMu.Lock()
 	ok := a.peers[slot.id] == slot && slot.ctx.Err() == nil && slot.peer == nil
+	if previous := slot.previous; ok && previous != nil {
+		ok = a.peers[previous.id] == previous && previous.liveDesktopRelay() && !ps.headless
+		if ok {
+			ps.handoverFrom = previous.peer
+		}
+	}
 	if ok {
 		slot.peer = ps
 		if !ps.headless {
 			a.hadPeer = true
+			a.cancelPendingLockLocked()
 		}
 	}
 	a.peersMu.Unlock()
 	if !ok {
-		ps.shutdown()
+		a.shutdownPeer(ps)
 	}
 	return ok
 }
@@ -89,10 +204,12 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 	a.peersMu.Unlock()
 	slot.cancel()
 	if ps != nil {
-		ps.shutdown()
+		a.shutdownPeer(ps)
 	}
 	// A replacement can arrive while capture is draining. Check again before
 	// changing machine-wide input, mute or lock state.
+	a.outputMu.Lock()
+	defer a.outputMu.Unlock()
 	a.peersMu.Lock()
 	desktopPeers := 0
 	for _, s := range a.peers {
@@ -106,13 +223,11 @@ func (a *Agent) retirePeer(slot *peerSlot) {
 	}
 	a.peersMu.Unlock()
 	if shouldCleanup {
-		ResetInputState()
+		a.restoreOutputLocked()
+		a.inputs.resetIdle()
 		ReleaseGamepads()
-		a.privacyActive.Store(false)
-		SetPrivacyBlackout(false)
-		a.restoreOutput()
 		if a.cfg.LockOnDisconnect {
-			LockWorkstation()
+			a.scheduleLockOnDisconnect()
 		}
 	}
 }

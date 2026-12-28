@@ -3,12 +3,12 @@ package viewer
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"xdesk/server/internal/qstream"
 	"xdesk/server/internal/stream"
 )
@@ -16,12 +16,16 @@ import (
 func (s *Session) sendQUICOffer() {
 	a := s.attempt.Load()
 	token := a.token
-	raw, _ := json.Marshal(map[string]any{"auth_token": token, "opus_datagrams": s.cb.OnPCM != nil, "audio_enabled": s.audio.on()})
+	payload := map[string]any{"auth_token": token, "opus_datagrams": s.cb.OnPCM != nil, "audio_enabled": s.audio.on()}
+	s.addCodecPrefs(payload, s.preferredCodec(), "quic")
+	raw, _ := json.Marshal(payload)
 	s.sendSignaling(signalingMsg{
-		Type:      "quic.offer",
-		To:        s.cfg.DeviceID,
-		SessionID: a.id,
-		Payload:   raw,
+		Type:         "quic.offer",
+		To:           s.cfg.DeviceID,
+		SessionID:    a.id,
+		Payload:      raw,
+		Candidate:    s.candidateFor != "",
+		CandidateFor: s.candidateFor,
 	})
 
 	s.quicTimerMu.Lock()
@@ -30,6 +34,7 @@ func (s *Session) sendQUICOffer() {
 	}
 	s.quicTimer = time.AfterFunc(700*time.Millisecond, func() {
 		if a.decided.CompareAndSwap(false, true) {
+			log.Printf("[transport] session=%s QUIC answer timeout, trying WebRTC", a.id)
 			s.fallbackToWebRTC(a)
 		}
 	})
@@ -43,6 +48,13 @@ func (s *Session) fallbackToWebRTC(a *attempt) {
 		}
 		s.clearQUICTimer()
 		if s.ctx.Err() != nil || s.connected.Load() || s.getMode() == "quic" {
+			return
+		}
+		if s.probeHDR10 && !s.hdr10Rejected.Load() {
+			// WebRTC is SDR-only. Avoid a second capture and a range
+			// downgrade while an HDR relay is delivering video.
+			log.Printf("[transport] session=%s retaining HDR10 relay after QUIC probe", a.id)
+			s.cancel()
 			return
 		}
 		// QUIC and WS do not need ICE or a PeerConnection. A broken TURN
@@ -75,7 +87,8 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		AuthToken  string   `json:"auth_token"`
 		Opus       bool     `json:"opus_datagrams"`
 	}
-	if json.Unmarshal(payload, &ans) != nil || len(ans.Endpoints) == 0 || ans.CertSHA256 == "" || ans.AuthToken != a.token || !ans.Opus {
+	if json.Unmarshal(payload, &ans) != nil || len(ans.Endpoints) == 0 || ans.CertSHA256 == "" || ans.AuthToken != a.token || (!ans.Opus && s.cb.OnPCM != nil) {
+		log.Printf("[transport] session=%s unusable QUIC answer, trying WebRTC", a.id)
 		s.fallbackToWebRTC(a)
 		return
 	}
@@ -86,13 +99,14 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		ans.Endpoints,
 		ans.CertSHA256,
 		ans.AuthToken,
-		func(frame []byte, codec string) {
+		func(frame []byte, codec string, hdr10 bool) {
 			if !s.live(a) {
 				return
 			}
 			s.gotFirstFrame.Store(true)
 			s.frameCounter.Add(1)
 			s.byteCounter.Add(int64(len(frame)))
+			s.mediaBytes.Add(uint64(len(frame)))
 			s.modeMu.Lock()
 			s.activeCodec = codec
 			s.modeMu.Unlock()
@@ -100,12 +114,11 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 			if !s.cfg.WaitForPresentation {
 				s.presented()
 			}
-			if s.cb.OnVideoFrame != nil {
-				s.cb.OnVideoFrame(frame, codec)
-			}
+			s.deliverVideo(frame, codec, hdr10)
 		},
 		func(seq uint16, p []byte) {
 			if s.live(a) {
+				s.mediaBytes.Add(uint64(len(p)))
 				s.audio.sequenced(seq, p)
 			}
 		},
@@ -125,6 +138,9 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 	)
 	dialCancel()
 	if err != nil {
+		if s.live(a) {
+			log.Printf("[transport] session=%s QUIC dial failed (%d endpoints), trying WebRTC", a.id, len(ans.Endpoints))
+		}
 		s.fallbackToWebRTC(a)
 		return
 	}
@@ -161,7 +177,6 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 		return
 	}
 	s.transportMode = "quic"
-	s.directProbeFails = 0
 	if addr := cc.RemoteAddr(); addr != "" {
 		if host, _, err := net.SplitHostPort(addr); err == nil {
 			s.remoteIP = host
@@ -172,7 +187,13 @@ func (s *Session) handleQUICAnswer(a *attempt, payload json.RawMessage) {
 	s.modeMu.Unlock()
 	s.connected.Store(true)
 	a.watch.start(time.Now())
-	s.sendCurrentPrefs()
+	if s.probeReady != nil {
+		// A probe inherits the active capture. The host accepts stream
+		// preferences only after stream.promote on the same channel.
+		s.probeReady()
+	} else {
+		s.sendCurrentPrefs()
+	}
 }
 
 func (s *Session) getMode() string {
@@ -203,6 +224,9 @@ func (s *Session) SetTransportMode(mode string) {
 	}
 	s.cfg.TransportMode = norm
 	s.prefsMu.Unlock()
+	if active := s.routed(); active != s {
+		active.cancel()
+	}
 
 	label := Localized("自动", "Auto")
 	if norm == "turn" {
@@ -212,11 +236,16 @@ func (s *Session) SetTransportMode(mode string) {
 	}
 	a := s.attempt.Load()
 	if a != nil {
+		a.switchRoute.Store(true)
 		s.reconnectAttempt(a, Localized("正在切换到 ", "Switching to ")+label+"...")
 	}
 }
 
 func (s *Session) startWSRelay(a *attempt) {
+	if s.candidateFor != "" {
+		s.reconnectAttempt(a, "")
+		return
+	}
 	s.modeMu.Lock()
 	if !s.live(a) || s.transportMode != "p2p" {
 		s.modeMu.Unlock()
@@ -226,6 +255,7 @@ func (s *Session) startWSRelay(a *attempt) {
 	s.transportMode = "ws-relay"
 	s.wsRelaySince = time.Now()
 	s.modeMu.Unlock()
+	log.Printf("[transport] session=%s starting WS relay, preference=%s", a.id, s.preferredTransport())
 
 	s.clearP2PTimer()
 	s.pcMu.Lock()
@@ -240,6 +270,7 @@ func (s *Session) startWSRelay(a *attempt) {
 	s.connected.Store(false)
 	s.gotFirstFrame.Store(false)
 	s.pcMu.Unlock()
+	s.stopRumble()
 	if pc != nil {
 		_ = pc.Close()
 	}
@@ -255,7 +286,12 @@ func (s *Session) startWSRelay(a *attempt) {
 		case "turn":
 			s.cb.OnStatus(Localized("TURN 中继未连通，已切换 WS 中转...", "TURN failed. Switched to WS relay…"))
 		default:
-			s.cb.OnStatus(Localized("P2P 受限，已切换 WS 中转...", "P2P unavailable. Switched to WS relay…"))
+			// Relay-first automatic mode hasn't tested direct paths yet.
+			if s.handover != nil && !a.decided.Load() {
+				s.cb.OnStatus(Localized("正在通过 WS 中转连接...", "Connecting via WS relay…"))
+			} else {
+				s.cb.OnStatus(Localized("P2P 受限，已切换 WS 中转...", "P2P unavailable. Switched to WS relay…"))
+			}
 		}
 	}
 
@@ -263,7 +299,7 @@ func (s *Session) startWSRelay(a *attempt) {
 	hdr := http.Header{"Authorization": {"Bearer " + s.cfg.Token}}
 
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, relayURL, hdr)
+	conn, _, err := stream.WSDialerForURL(relayURL).DialContext(ctx, relayURL, hdr)
 	cancel()
 	if err != nil {
 		s.reconnectAttempt(a, Localized("中继连接失败，正在自动重连...", "Relay failed. Reconnecting…"))
@@ -276,11 +312,28 @@ func (s *Session) startWSRelay(a *attempt) {
 		_ = conn.Close()
 		return
 	}
-	s.relayWS = conn
+	conn.SetReadLimit(stream.MaxVideoFrameSize + stream.RelayVideoHeader)
+	writer := newRelayWriter(conn, &s.inputSent)
+	s.relayWS = writer
 	s.relayMu.Unlock()
+	defer writer.stop()
+	defer conn.Close()
 
+	// Start capture with the requested codec and dynamic range. The normal
+	// control packet still synchronizes changes made during the handshake.
+	var initial json.RawMessage
+	initiallyHidden := s.hidden.Load()
+	if !s.fixedShare.Load() {
+		s.prefsMu.Lock()
+		q, fps := s.quality, s.fpsCap
+		s.prefsMu.Unlock()
+		fields := s.videoPreferences(q, fps, s.preferredCodec(), "ws-relay")
+		fields["hidden"] = initiallyHidden
+		initial, _ = json.Marshal(fields)
+	}
 	s.sendSignaling(signalingMsg{
 		Type:      "relay.request",
+		Payload:   initial,
 		To:        s.cfg.DeviceID,
 		SessionID: a.id,
 	})
@@ -288,8 +341,9 @@ func (s *Session) startWSRelay(a *attempt) {
 	a.watch.start(time.Now())
 	relayReady := false
 
+	read := stream.NewWSReader(conn)
 	for {
-		_, data, err := stream.ReadWS(conn)
+		_, data, err := read()
 		if err != nil {
 			if s.ctx.Err() == nil {
 				s.reconnectAttempt(a, Localized("单端口中继已断开，正在自动重连...", "Single-port relay disconnected. Reconnecting…"))
@@ -303,41 +357,59 @@ func (s *Session) startWSRelay(a *attempt) {
 			continue
 		}
 		switch data[0] {
-		case 0x01:
-			if len(data) <= 6 {
+		case stream.RelayVideo:
+			frame, codec := relayVideoFrame(data)
+			if len(frame) == 0 {
 				continue
 			}
 			// The first preference packet can precede the host joining the relay.
 			if !relayReady {
 				relayReady = true
+				if initiallyHidden && !s.hidden.Load() {
+					// A restore sent before the host joined may have been lost.
+					s.sendVisibility()
+				}
 				s.sendCurrentPrefs()
-			}
-			codec := "H.264"
-			if data[1]&2 != 0 {
-				codec = "H.265"
+				// Establish a baseline with video flowing before the first
+				// automatic probe. The relay writer queues this without a wait.
+				if pref := s.preferredTransport(); s.handover != nil && (pref == "auto" || pref == "") {
+					s.pingTransport()
+				}
 			}
 			s.modeMu.Lock()
 			s.activeCodec = codec
 			s.modeMu.Unlock()
-			payload := data[6:]
-			frameCopy := make([]byte, len(payload))
-			copy(frameCopy, payload)
 			s.connected.Store(true)
 			s.gotFirstFrame.Store(true)
 			s.frameCounter.Add(1)
-			s.byteCounter.Add(int64(len(frameCopy)))
+			s.byteCounter.Add(int64(len(frame)))
+			s.mediaBytes.Add(uint64(len(frame)))
 			a.watch.packet(time.Now())
 			if !s.cfg.WaitForPresentation {
 				s.presented()
 			}
-			if s.cb.OnVideoFrame != nil {
-				s.cb.OnVideoFrame(frameCopy, codec)
-			}
-		case 0x02:
+			s.deliverVideo(frame, codec, data[1]&stream.RelayFlagHDR10 != 0)
+		case stream.RelayAudio:
+			s.mediaBytes.Add(uint64(len(data) - 1))
 			s.audio.packet(data[1:])
-		case 0x03:
+		case stream.RelayControl:
 			s.rxCount.Add(1)
 			s.handleControlText(data[1:])
 		}
 	}
+}
+
+// Gorilla ReadMessage returns a new owned byte slice for each message.
+// Strip the relay header without copying the whole video frame again.
+func relayVideoFrame(data []byte) ([]byte, string) {
+	if len(data) <= stream.RelayVideoHeader {
+		return nil, ""
+	}
+	codec := "H.264"
+	if data[1]&stream.RelayFlagAV1 != 0 {
+		codec = "AV1"
+	} else if data[1]&stream.RelayFlagHEVC != 0 {
+		codec = "H.265"
+	}
+	return data[stream.RelayVideoHeader:len(data):len(data)], codec
 }

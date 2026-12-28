@@ -3,7 +3,10 @@
 package viewer
 
 import (
+	"log"
 	"unsafe"
+
+	"xdesk/server/internal/winvideo"
 )
 
 type dxgiSwapChainDesc1 struct {
@@ -170,6 +173,20 @@ float4 PSMain(VSOut i) : SV_Target {
     return yuvToRGBA(y, cbcr);
 }
 
+// P010 stores limited-range 10-bit codes in the upper bits of each
+// R16_UNORM component. Invert the BT.2020 non-constant luminance matrix
+// in PQ space for a DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 buffer.
+float4 PSMainP010(VSOut i) : SV_Target {
+    float2 uv = mapUV(i.uv);
+    const float codes = 65535.0 / 64.0;
+    float y = (sharpLuma(uv, texY.Sample(samp, uv), false) * codes - 64.0) / 876.0;
+    float2 c = (texUV.Sample(samp, uv) * codes - 512.0) / 896.0;
+    float3 pq = y + float3(1.4746 * c.y,
+                          -0.164553 * c.x - 0.571353 * c.y,
+                           1.8814 * c.x);
+    return float4(saturate(pq), 1.0);
+}
+
 float4 PSMainAYUV(VSOut i) : SV_Target {
     float2 uv = mapUV(i.uv);
     // DXGI_FORMAT_AYUV viewed as R8G8B8A8_UNORM stores (V, U, Y, A) in (r, g, b, a).
@@ -178,7 +195,7 @@ float4 PSMainAYUV(VSOut i) : SV_Target {
 }
 `
 
-func (r *winRenderer) initD3D11() error {
+func (r *winRenderer) initVideoDevice() error {
 	// D3D_DRIVER_TYPE_HARDWARE=1, D3D11_CREATE_DEVICE_BGRA_SUPPORT=0x20 | VIDEO_SUPPORT=0x800
 	flags := uint32(0x820)
 	hr, _, _ := procD3D11CreateDevice.Call(
@@ -207,6 +224,13 @@ func (r *winRenderer) initD3D11() error {
 		_ = r.dxgiMgr.invoke("ResetDevice", 7, r.dev, token)
 	}
 
+	return nil
+}
+
+func (r *winRenderer) initD3D11() error {
+	if err := r.initVideoDevice(); err != nil {
+		return err
+	}
 	dxgiDev, err := r.dev.queryInterface(&iidIDXGIDevice)
 	if err != nil {
 		return err
@@ -350,16 +374,28 @@ func (r *winRenderer) initShaders() error {
 }
 
 func (r *winRenderer) applyPendingResize() bool {
+	changed := r.outputChanged()
 	r.resizeMu.Lock()
 	if !r.resized {
 		r.resizeMu.Unlock()
-		return false
+		return changed
 	}
 	w, h := r.wantW, r.wantH
 	r.resized = false
 	r.resizeMu.Unlock()
 
 	if w == 0 || h == 0 || (w == r.swapW && h == r.swapH) || r.swapChain == nil {
+		return changed
+	}
+	return r.resizeBackBuffer(w, h, r.swapPQ && r.mftHDR10 && r.mft != nil) || changed
+}
+
+// Keep the existing HWND swap chain across SDR/HDR changes. A failed PQ
+// negotiation must still allow the next SDR sample to restore BGRA8.
+func (r *winRenderer) resizeBackBuffer(w, h uint32, hdr bool) bool {
+	if hdr && !r.checkHDRMonitor() {
+		log.Print("[viewer/win] HDR10 inactive on the viewer's display")
+		r.mftOutputFailed = true
 		return false
 	}
 	if r.rtv != nil {
@@ -369,18 +405,40 @@ func (r *winRenderer) applyPendingResize() bool {
 	// Unbind RTVs before ResizeBuffers.
 	var nullRTV uintptr
 	r.dc.call(33, 1, unsafe.Pointer(&nullRTV), 0)
-	if err := r.swapChain.invoke("ResizeBuffers", 13, uint32(2), w, h, uint32(87), uint32(0)); err != nil {
+	format := uint32(87) // DXGI_FORMAT_B8G8R8A8_UNORM
+	if hdr {
+		format = 24 // DXGI_FORMAT_R10G10B10A2_UNORM
+	}
+	err := r.swapChain.invoke("ResizeBuffers", 13, uint32(2), w, h, format, uint32(0))
+	if err == nil {
+		r.swapW, r.swapH = w, h
+		if hdr || r.swapPQ {
+			// Until SDR is confirmed, force a color-space reset on retries.
+			r.swapPQ = true
+			err = r.setSwapColorSpace(hdr)
+			if err == nil {
+				r.swapPQ = hdr
+			}
+		}
+		if !hdr {
+			r.forgetOutput()
+		}
+		if err == nil {
+			err = r.createRTV()
+		}
+	}
+	if err != nil {
+		log.Printf("[viewer/win] configure back buffer (HDR10=%t): %v", hdr, err)
+		if hdr {
+			r.mftOutputFailed = true
+		}
 		return false
 	}
-	if err := r.createRTV(); err != nil {
-		return false
-	}
-	r.swapW, r.swapH = w, h
 	return true
 }
 
-func (r *winRenderer) ensureNV12Texture(w, h uint32) error {
-	if r.nv12Tex != nil && r.nv12W == w && r.nv12H == h {
+func (r *winRenderer) ensurePlanarTexture(w, h uint32, hdr bool) error {
+	if r.nv12Tex != nil && r.nv12W == w && r.nv12H == h && r.planarP010 == hdr {
 		return nil
 	}
 	r.releaseNV12()
@@ -394,13 +452,21 @@ func (r *winRenderer) ensureNV12Texture(w, h uint32) error {
 		Usage:       0, // DEFAULT
 		BindFlags:   8, // SHADER_RESOURCE
 	}
+	yDesc := d3d11SRVDesc{Format: 61, ViewDimension: 4, MipLevels: 1}  // R8_UNORM
+	uvDesc := d3d11SRVDesc{Format: 49, ViewDimension: 4, MipLevels: 1} // R8G8_UNORM
+	if hdr {
+		if err := r.initP010Shader(); err != nil {
+			log.Printf("[viewer/win] HDR10 unavailable: %v", err)
+			return err
+		}
+		desc.Format = winvideo.FormatP010
+		yDesc.Format, uvDesc.Format = 56, 35 // R16_UNORM, R16G16_UNORM
+	}
 	var err error
-	r.nv12Tex, err = r.dev.object("CreateTexture2D(NV12)", 5, unsafe.Pointer(&desc), 0)
+	r.nv12Tex, err = r.dev.object("CreateTexture2D(planar)", 5, unsafe.Pointer(&desc), 0)
 	if err != nil {
 		return err
 	}
-	yDesc := d3d11SRVDesc{Format: 61, ViewDimension: 4, MipLevels: 1}  // R8_UNORM
-	uvDesc := d3d11SRVDesc{Format: 49, ViewDimension: 4, MipLevels: 1} // R8G8_UNORM
 	r.srvY, err = r.dev.object("CreateSRV(Y)", 7, r.nv12Tex, unsafe.Pointer(&yDesc))
 	if err != nil {
 		r.releaseNV12()
@@ -411,7 +477,7 @@ func (r *winRenderer) ensureNV12Texture(w, h uint32) error {
 		r.releaseNV12()
 		return err
 	}
-	r.nv12W, r.nv12H = w, h
+	r.nv12W, r.nv12H, r.planarP010 = w, h, hdr
 	if r.visW == 0 || r.visW > w {
 		r.visW = w
 	}
@@ -466,8 +532,14 @@ func (r *winRenderer) ensureAYUVTexture(w, h uint32) error {
 	return nil
 }
 
-func (r *winRenderer) drawNV12() {
+func (r *winRenderer) drawNV12() bool {
 	useAYUV := r.useAYUV && r.srvAYUV != nil && r.psAYUV != nil
+	hdr := !useAYUV && !r.useSW && r.planarP010
+	// A resize can race a decoder reset while the last texture is retained.
+	// Never re-enter HDR using a frame from the retired decoder.
+	if hdr && (!r.mftHDR10 || r.mft == nil) {
+		return false
+	}
 	srvY, srvUV := r.srvY, r.srvUV
 	texW, texH := r.nv12W, r.nv12H
 	if useAYUV {
@@ -476,9 +548,23 @@ func (r *winRenderer) drawNV12() {
 		srvY, srvUV = r.swSrvY, r.swSrvUV
 		texW, texH = r.swW, r.swH
 	}
-	if r.rtv == nil || texW == 0 || texH == 0 || r.swapW == 0 || r.swapH == 0 || (!useAYUV && (srvY == nil || srvUV == nil)) {
-		return
+	if texW == 0 || texH == 0 || r.swapW == 0 || r.swapH == 0 || (!useAYUV && (srvY == nil || srvUV == nil)) {
+		return false
 	}
+	if hdr != r.swapPQ || r.rtv == nil || (hdr && r.outputFactory == nil) {
+		if !r.resizeBackBuffer(r.swapW, r.swapH, hdr) {
+			return false
+		}
+	}
+	r.drawVideoTexture(srvY, srvUV, texW, texH, useAYUV, hdr)
+	hr := r.swapChain.call(8, 0, 0)
+	if int32(hr) < 0 && hdr {
+		r.mftOutputFailed = true
+	}
+	return int32(hr) >= 0
+}
+
+func (r *winRenderer) drawVideoTexture(srvY, srvUV *comObj, texW, texH uint32, useAYUV, hdr bool) {
 	bg := [4]float32{0.027, 0.035, 0.055, 1.0}
 	r.dc.call(50, r.rtv, unsafe.Pointer(&bg[0]))
 
@@ -536,17 +622,17 @@ func (r *winRenderer) drawNV12() {
 		r.dc.call(8, 0, 3, unsafe.Pointer(&nullSRVs[0]))
 	} else {
 		srvs := [2]*comObj{srvY, srvUV}
-		r.dc.call(9, r.ps, 0, 0)
+		ps := r.ps
+		if hdr {
+			ps = r.psP010
+		}
+		r.dc.call(9, ps, 0, 0)
 		r.dc.call(8, 0, 2, unsafe.Pointer(&srvs[0]))
 		r.dc.call(13, 3, 0)
 		var nullSRVs [2]uintptr
 		r.dc.call(8, 0, 2, unsafe.Pointer(&nullSRVs[0]))
 	}
 
-	r.swapChain.call(8, 0, 0)
-	if r.sess != nil {
-		r.sess.presented()
-	}
 }
 
 func (r *winRenderer) ensureSWTextures(w, h uint32) error {
@@ -635,6 +721,9 @@ func (r *winRenderer) releaseAYUV() {
 
 func (r *winRenderer) releaseAll() {
 	r.releaseMFT()
+	r.forgetOutput()
+	r.psP010.release()
+	r.psP010 = nil
 	r.releaseNV12()
 	r.releaseAYUV()
 	r.releaseSW()

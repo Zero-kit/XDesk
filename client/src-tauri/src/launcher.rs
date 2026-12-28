@@ -27,6 +27,12 @@ fn powershell(script: &str) -> Command {
 #[tauri::command]
 pub async fn choose_launcher(window: tauri::WebviewWindow) -> Result<Option<Value>, String> {
     main_window(&window)?;
+    // The native picker may remain open indefinitely.
+    tauri::async_runtime::spawn_blocking(pick_application)
+        .await.map_err(|e| e.to_string())?
+}
+
+fn pick_application() -> Result<Option<Value>, String> {
     #[cfg(windows)]
     {
         let output = powershell(
@@ -142,9 +148,17 @@ fn games(roots: Vec<PathBuf>) -> Vec<Value> {
             dirs.extend(values(&data, "path").map(|s| PathBuf::from(s.replace("\\\\", "\\"))));
         }
     }
+    // libraryfolders.vdf usually includes the primary root too. Linux
+    // installations may also expose the same library via several symlinks.
+    let mut visited = std::collections::HashSet::new();
+    let mut app_ids = std::collections::HashSet::new();
     let mut found = std::collections::BTreeMap::new();
     for root in dirs {
-        for entry in fs::read_dir(root.join("steamapps"))
+        let dir = root.join("steamapps");
+        if !visited.insert(fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone())) {
+            continue;
+        }
+        for entry in fs::read_dir(dir)
             .into_iter()
             .flatten()
             .flatten()
@@ -158,11 +172,12 @@ fn games(roots: Vec<PathBuf>) -> Vec<Value> {
             else {
                 continue;
             };
-            if id.parse::<u32>().unwrap_or_default() == 0 {
+            if id.parse::<u32>().unwrap_or_default() == 0 || app_ids.contains(id) {
                 continue;
             }
             if let Ok(data) = fs::read_to_string(&path) {
                 if let Some(name) = values(&data, "name").next() {
+                    app_ids.insert(id.to_owned());
                     found.insert(
                         (name.to_owned(), id.to_owned()),
                         json!({"name":name,"target":id,"kind":"steam"}),
@@ -177,6 +192,11 @@ fn games(roots: Vec<PathBuf>) -> Vec<Value> {
 #[tauri::command]
 pub async fn steam_games(window: tauri::WebviewWindow) -> Result<Vec<Value>, String> {
     main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(scan_steam)
+        .await.map_err(|e| e.to_string())?
+}
+
+fn scan_steam() -> Result<Vec<Value>, String> {
     #[cfg(windows)]
     let roots = {
         let out = powershell("(Get-ItemProperty HKCU:\\Software\\Valve\\Steam).SteamPath")
@@ -209,12 +229,17 @@ pub async fn test_launcher(window: tauri::WebviewWindow, index: usize) -> Result
     let cfg = crate::config::load_host_config();
     let item = cfg.launchers.get(index).ok_or(crate::i18n::text("请先保存配置", "Save settings first"))?;
     let bin =
-        crate::resolve_sidecar_binary(window.app_handle(), "xdesk-host").ok_or(crate::i18n::text("未找到 Host", "Host not found"))?;
-    let status = Command::new(bin)
-        .arg("-test-launcher")
-        .env("XDESK_LAUNCHERS", json!([item]).to_string())
-        .status()
-        .map_err(|e| e.to_string())?;
+        crate::system_ops::resolve_sidecar_binary(window.app_handle(), "xdesk-host").ok_or(crate::i18n::text("未找到 Host", "Host not found"))?;
+    let launchers = json!([item]).to_string();
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        let mut command = Command::new(bin);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        command.arg("-test-launcher").env("XDESK_LAUNCHERS", launchers).status()
+    }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
     if status.success() {
         Ok(())
     } else {
@@ -244,6 +269,18 @@ mod tests {
             )
             .unwrap();
         }
+        // A second installation of the same ID may have a localized name.
+        // The launcher uses the App ID as its identity and must list it once.
+        fs::write(
+            root.join("steamapps/appmanifest_570.acf"),
+            r#""name" "Primary Game""#,
+        )
+        .unwrap();
+        assert_eq!(
+            games(vec![root.clone(), root.clone()]),
+            vec![json!({"name":"Primary Game","target":"570","kind":"steam"})]
+        );
+        fs::remove_file(root.join("steamapps/appmanifest_570.acf")).unwrap();
         assert_eq!(
             games(vec![root.clone()]),
             vec![json!({"name":"My Game","target":"570","kind":"steam"})]

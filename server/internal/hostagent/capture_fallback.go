@@ -7,7 +7,7 @@ import (
 )
 
 func StartScreenCapture(ctx context.Context, track SampleWriter, fps int, bitrateKbps int) {
-	_ = refreshableFFmpeg(ctx, func(child context.Context) error {
+	_ = refreshableFFmpeg(ctx, bitrateKbps, func(child context.Context, bitrateKbps int) error {
 		startFFmpegCapture(child, track, fps, bitrateKbps)
 		return child.Err()
 	})

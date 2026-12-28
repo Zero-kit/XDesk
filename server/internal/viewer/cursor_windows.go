@@ -3,14 +3,9 @@
 package viewer
 
 import (
-	"bytes"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"image"
-	"image/draw"
-	"image/png"
 	"sync"
 	"unsafe"
 )
@@ -58,21 +53,11 @@ func buildWinCursorFromPNG(pngBase64 string, hotX, hotY int) uintptr {
 	}
 	winCursorCacheMu.Unlock()
 
-	raw, err := base64.StdEncoding.DecodeString(pngBase64)
-	if err != nil || len(raw) == 0 {
+	rgba := decodeCursorBitmap(pngBase64)
+	if rgba == nil {
 		return 0
 	}
-	decoded, err := png.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return 0
-	}
-	b := decoded.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 || w > 128 || h > 128 {
-		return 0
-	}
-	rgba := image.NewNRGBA(image.Rect(0, 0, w, h))
-	draw.Draw(rgba, rgba.Bounds(), decoded, b.Min, draw.Src)
+	w, h := rgba.Rect.Dx(), rgba.Rect.Dy()
 
 	bih := winBitmapInfoHeader{
 		BiSize:     uint32(unsafe.Sizeof(winBitmapInfoHeader{})),
@@ -95,7 +80,7 @@ func buildWinCursorFromPNG(pngBase64 string, hotX, hotY int) uintptr {
 		dst[i+0] = byte((uint16(rgba.Pix[i+2]) * uint16(a)) / 255) // B
 		dst[i+1] = byte((uint16(rgba.Pix[i+1]) * uint16(a)) / 255) // G
 		dst[i+2] = byte((uint16(rgba.Pix[i+0]) * uint16(a)) / 255) // R
-		dst[i+3] = a                                                // A
+		dst[i+3] = a                                               // A
 	}
 
 	hMask, _, _ := procCreateBitmap.Call(uintptr(w), uintptr(h), 1, 1, 0)

@@ -22,9 +22,18 @@ import (
 	"xdesk/server/internal/relay"
 	"xdesk/server/internal/signaling"
 	"xdesk/server/internal/store"
+	"xdesk/server/internal/stream"
 )
 
 func setupTestServer(t *testing.T) (*Server, *httptest.Server) {
+	t.Helper()
+	srv := newTestServer(t)
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	return srv, ts
+}
+
+func newTestServer(t *testing.T) *Server {
 	t.Helper()
 	st, err := store.Open(":memory:")
 	if err != nil {
@@ -32,15 +41,12 @@ func setupTestServer(t *testing.T) (*Server, *httptest.Server) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	srv := NewServer(Config{
+	return NewServer(Config{
 		JWTSecret: "test-secret-123",
 		TURNPort:  "3478",
 		TURNUser:  "xdesk",
 		TURNPass:  "xdesk_turn_pass",
 	}, st)
-	ts := httptest.NewServer(srv)
-	t.Cleanup(ts.Close)
-	return srv, ts
 }
 
 func doJSON(t *testing.T, method, url, token string, body any) (int, map[string]any) {
@@ -85,8 +91,8 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 	code, reg := doJSON(t, "POST", ts.URL+"/api/auth/register", "", map[string]any{
 		"username":    "admin",
 		"password":    "password123",
-		"device_name": "XDesk 桌面客户端",
-		"client_info": "Control-Mac · macOS (arm64)",
+		"device_name": "Control-Mac",
+		"client_info": "OtherHost · macOS (arm64)",
 	})
 	if code != 200 {
 		t.Fatalf("register failed: %d %v", code, reg)
@@ -103,7 +109,7 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 		t.Fatalf("get /api/ice failed: %d", code)
 	}
 	autoICE := iceRes["ice_servers"].([]any)
-	if len(autoICE) < 2 || !strings.HasPrefix(autoICE[0].(map[string]any)["urls"].(string), "stun:") || !strings.HasPrefix(autoICE[1].(map[string]any)["urls"].(string), "turn:") {
+	if len(autoICE) != 2 || !strings.HasPrefix(autoICE[0].(map[string]any)["urls"].(string), "stun:") || !strings.HasPrefix(autoICE[1].(map[string]any)["urls"].(string), "turn:") {
 		t.Fatalf("expected auto-derived stun/turn in /api/ice, got %v", autoICE)
 	}
 
@@ -144,15 +150,14 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 	}
 
 	// 4. Connect host & controller WebSockets and verify relay
-	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
 	wsHdr := http.Header{"Authorization": {"Bearer " + token}}
-	hostWS, _, err := websocket.DefaultDialer.Dial(wsBase+"?role=host&device_id=dev_win4080", wsHdr)
+	hostWS, _, err := websocket.DefaultDialer.Dial(stream.HostSignalURL(ts.URL, "dev_win4080"), wsHdr)
 	if err != nil {
 		t.Fatalf("host ws dial: %v", err)
 	}
 	defer hostWS.Close()
 
-	ctrlWS, _, err := websocket.DefaultDialer.Dial(wsBase+"?role=controller", wsHdr)
+	ctrlWS, _, err := websocket.DefaultDialer.Dial(stream.ControllerSignalURL(ts.URL), wsHdr)
 	if err != nil {
 		t.Fatalf("controller ws dial: %v", err)
 	}
@@ -161,11 +166,11 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 	// Drain welcome messages
 	var m signaling.Message
 	_ = hostWS.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if err := hostWS.ReadJSON(&m); err != nil || m.Type != "ws.ready" {
+	if err := hostWS.ReadJSON(&m); err != nil || m.Type != "ws.ready" || m.To == "" {
 		t.Fatalf("expected host ws.ready, got %v %v", m, err)
 	}
 	_ = ctrlWS.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if err := ctrlWS.ReadJSON(&m); err != nil || m.Type != "ws.ready" {
+	if err := ctrlWS.ReadJSON(&m); err != nil || m.Type != "ws.ready" || m.To == "" {
 		t.Fatalf("expected controller ws.ready, got %v %v", m, err)
 	}
 
@@ -371,7 +376,7 @@ func TestAuthDevicesAndSignalingRelay(t *testing.T) {
 		t.Fatalf("get /api/ice after override failed: %d", code)
 	}
 	ice := iceRes2["ice_servers"].([]any)
-	if len(ice) < 2 || ice[1].(map[string]any)["urls"] != "turn:custom.example.com:3478" {
+	if len(ice) != 2 || ice[0].(map[string]any)["urls"] != "stun:custom.example.com:3478" || ice[1].(map[string]any)["urls"] != "turn:custom.example.com:3478" {
 		t.Fatalf("expected updated turn server in /api/ice, got %v", ice)
 	}
 
@@ -573,7 +578,7 @@ func TestCrossAccountDeviceHijackBlockedAndRemotePrefPreserved(t *testing.T) {
 	// Untrusted X-Forwarded-Host must not mutate the global TURN relay IP when PublicHost is empty
 	turnSrv, err := relay.Start("127.0.0.1:0", "", "xdesk.local", 49210, 49220, func() (string, string) {
 		return srv.embeddedTURNCredentials()
-	})
+	}, srv.validTURNSession)
 	if err != nil {
 		t.Fatalf("start embedded turn failed: %v", err)
 	}
@@ -592,6 +597,13 @@ func TestCrossAccountDeviceHijackBlockedAndRemotePrefPreserved(t *testing.T) {
 
 	if afterIP := turnSrv.CurrentRelayIP(); afterIP != beforeIP {
 		t.Fatalf("expected global relay IP unchanged (%s), got %s", beforeIP, afterIP)
+	}
+	const configuredIP = "198.51.100.42"
+	if code, _ := doJSON(t, "PATCH", ts.URL+"/api/admin/settings", tokenA, map[string]string{"public_host": configuredIP}); code != http.StatusOK || turnSrv.CurrentRelayIP() != configuredIP {
+		t.Fatalf("setting public host did not update relay IP: %d %q", code, turnSrv.CurrentRelayIP())
+	}
+	if code, _ := doJSON(t, "PATCH", ts.URL+"/api/admin/settings", tokenA, map[string]string{"public_host": ""}); code != http.StatusOK || turnSrv.CurrentRelayIP() == configuredIP {
+		t.Fatalf("clearing public host did not restore automatic relay IP: %d %q", code, turnSrv.CurrentRelayIP())
 	}
 }
 
@@ -677,7 +689,8 @@ func TestFirstAdminAutoDetectAndEnvDefaultPreservation(t *testing.T) {
 	}
 }
 
-func TestTURNOverTLSAllocation(t *testing.T) {
+func localTLSFiles(t *testing.T) (string, string, *x509.Certificate) {
+	t.Helper()
 	https := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer https.Close()
 	cert := https.TLS.Certificates[0]
@@ -696,6 +709,11 @@ func TestTURNOverTLSAllocation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	return certFile, keyFile, https.Certificate()
+}
+
+func TestTURNOverTLSAllocation(t *testing.T) {
+	certFile, keyFile, leaf := localTLSFiles(t)
 	listener, address, err := optionalTURNTLSListener(certFile, keyFile, "127.0.0.1", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -704,38 +722,113 @@ func TestTURNOverTLSAllocation(t *testing.T) {
 	if address != "turns:"+listener.Addr().String()+"?transport=tcp" {
 		t.Fatal(address)
 	}
+	app, api := setupTestServer(t)
+	code, login := doJSON(t, "POST", api.URL+"/api/auth/register", "", map[string]string{"username": "turn-fixture", "password": "test-password"})
+	if code != http.StatusOK {
+		t.Fatalf("register TURN fixture: %d", code)
+	}
+	token := login["token"].(string)
+	code, ice := doJSON(t, "GET", api.URL+"/api/ice", token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("issue TURN credentials: %d", code)
+	}
+	creds := ice["ice_servers"].([]any)[1].(map[string]any)
+	username, password := creds["username"].(string), creds["credential"].(string)
+	_, sessions := doJSON(t, "GET", api.URL+"/api/auth/sessions", token, nil)
 	server, err := relay.Start("127.0.0.1:0", "127.0.0.1", "xdesk.local", 0, 0,
-		func() (string, string) { return "xdesk", "test-secret" }, listener)
+		app.embeddedTURNCredentials, app.validTURNSession, listener)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer server.Close()
 	roots := x509.NewCertPool()
-	roots.AddCert(https.Certificate())
-	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", listener.Addr().String(),
-		&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})
-	if err != nil {
+	roots.AddCert(leaf)
+	allocate := func() error {
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", listener.Addr().String(),
+			&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		client, err := turn.NewClient(&turn.ClientConfig{
+			Conn: turn.NewSTUNConn(conn), TURNServerAddr: listener.Addr().String(), Username: username, Password: password,
+		})
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		if err := client.Listen(); err != nil {
+			return err
+		}
+		allocation, err := client.Allocate()
+		if err == nil {
+			_ = allocation.Close()
+		}
+		return err
+	}
+	if err := allocate(); err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-	username, password := relay.IssueTempCredentials("xdesk", "test-secret", time.Minute)
-	client, err := turn.NewClient(&turn.ClientConfig{
-		Conn: turn.NewSTUNConn(conn), TURNServerAddr: listener.Addr().String(), Username: username, Password: password,
-	})
-	if err != nil {
+	code, _ = doJSON(t, "DELETE", api.URL+"/api/auth/sessions/"+sessions["current_session_id"].(string), token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("revoke TURN fixture: %d", code)
+	}
+	if err := allocate(); err == nil || !strings.Contains(err.Error(), "Allocate error response") {
+		t.Fatalf("expected a TURN allocation rejection after revocation, got %v", err)
+	}
+}
+
+func TestDisabledEmbeddedICEUsesOnlyConfiguredServices(t *testing.T) {
+	s := newTestServer(t)
+	s.cfg.DisableEmbeddedTURN = true
+	for _, tc := range []struct {
+		stun, turn string
+		want       int
+	}{{"", "", 0}, {"stun:desk.test:3478", "", 1}, {"", "turn:desk.test:3478", 1}} {
+		s.cfg.STUNURL, s.cfg.TURNURL = tc.stun, tc.turn
+		w := httptest.NewRecorder()
+		s.handleICE(w, httptest.NewRequest("GET", "http://desk.test/api/ice", nil))
+		var response struct {
+			Servers []struct {
+				URLs string `json:"urls"`
+			} `json:"ice_servers"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || response.Servers == nil || len(response.Servers) != tc.want {
+			t.Fatalf("unexpected ICE configuration %s (%v)", w.Body, err)
+		}
+		if tc.want == 1 && response.Servers[0].URLs != tc.stun+tc.turn {
+			t.Fatalf("unexpected ICE endpoint %s", w.Body)
+		}
+	}
+}
+
+func TestICESettingsResolveOneSnapshotAndReloadOnNextRequest(t *testing.T) {
+	s := newTestServer(t)
+	s.cfg.STUNURL = "  stun:default.test:3478  "
+	if err := s.store.SetSettings(map[string]string{
+		"public_host": "old.test", "turn_public_port": "5432", "stun_url": "  ",
+		"turn_url": "turn:old.test:5432", "turn_user": "first", "turn_pass": "first-pass",
+	}); err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
-	if err := client.Listen(); err != nil {
+	prior := s.effectiveICEConfig()
+	if err := s.store.SetSettings(map[string]string{
+		"public_host": "new.test", "turn_public_port": "6543", "stun_url": "stun:new.test:6543",
+		"turn_url": "turn:new.test:6543", "turn_user": "second", "turn_pass": "second-pass",
+	}); err != nil {
 		t.Fatal(err)
 	}
-	allocation, err := client.Allocate()
-	if err != nil {
-		t.Fatal(err)
+	r := httptest.NewRequest("GET", "http://desk.test/api/ice", nil)
+	stun, turn, user, pass := s.resolveEffectiveICE(r, prior)
+	if prior.publicHost != "old.test" || prior.publicPort != "5432" || stun != "stun:default.test:3478" ||
+		turn != "turn:old.test:5432" || user != "first" || pass != "first-pass" {
+		t.Fatal("mixed old settings with later admin changes")
 	}
-	defer allocation.Close()
-	if allocation.LocalAddr() == nil {
-		t.Fatal("allocation address is missing")
+	current := s.effectiveICEConfig()
+	stun, turn, user, pass = s.resolveEffectiveICE(r, current)
+	if current.publicHost != "new.test" || current.publicPort != "6543" || stun != "stun:new.test:6543" ||
+		turn != "turn:new.test:6543" || user != "second" || pass != "second-pass" {
+		t.Fatal("admin changes not visible to the next ICE request")
 	}
 }

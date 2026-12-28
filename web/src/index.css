@@ -3,6 +3,30 @@
 @tailwind components;
 @tailwind utilities;
 
+html:not([data-host-sessions]) body {
+  @apply bg-background ;
+}
+
+html[data-host-sessions],
+html[data-host-sessions] body,
+html[data-host-sessions] #root {
+  background: transparent;
+  overflow: hidden;
+}
+
+@keyframes xdesk-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .progress-indeterminate { animation: xdesk-progress 1.4s ease-in-out infinite; }
+}
+
+@keyframes transfer-dismiss {
+  to { opacity: 0; }
+}
+
 @layer base {
   :root {
     --background: 0 0% 98%;
@@ -10,8 +34,10 @@
     --card: 0 0% 100%;
     --card-foreground: 240 6% 10%;
     --muted: 240 5% 96%;
-    --muted-foreground: 240 4% 46%;
+    --muted-foreground: 240 4% 42%;
     --border: 240 6% 90%;
+    --border-strong: 240 5% 84%;
+    --secondary-foreground: 240 5% 34%;
     --input: 240 6% 90%;
     --primary: 240 6% 10%;
     --primary-foreground: 0 0% 100%;
@@ -29,6 +55,8 @@
     --muted: 240 4% 16%;
     --muted-foreground: 240 5% 65%;
     --border: 240 4% 16%;
+    --border-strong: 240 5% 26%;
+    --secondary-foreground: 240 5% 84%;
     --input: 240 4% 16%;
     --primary: 0 0% 98%;
     --primary-foreground: 240 6% 10%;
@@ -107,7 +135,7 @@
 @keyframes xdesk-page-enter {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(var(--motion-offset));
   }
   to {
     opacity: 1;
@@ -160,12 +188,24 @@
 @keyframes xdesk-card-enter {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.99);
+    transform: translateY(var(--motion-offset));
   }
   to {
     opacity: 1;
     transform: none;
   }
+}
+
+@keyframes xdesk-panel-switch {
+  from { opacity: 0.55; transform: translateY(2px); }
+}
+
+@keyframes xdesk-modal-exit {
+  to { opacity: 0; transform: scale(0.985); }
+}
+
+@keyframes xdesk-backdrop-exit {
+  to { opacity: 0; }
 }
 
 @keyframes xdesk-pulse-ring {
@@ -184,14 +224,26 @@
 }
 
 @layer utilities {
+  .settings-panel[data-state="active"] {
+    animation: xdesk-panel-switch var(--motion-control) var(--motion-ease);
+  }
   .animate-page-enter {
-    animation: xdesk-page-enter 220ms var(--motion-ease) both;
+    animation: xdesk-page-enter var(--motion-panel) var(--motion-ease) backwards;
   }
   .animate-panel-enter {
     animation: xdesk-panel-enter var(--motion-panel) var(--motion-ease) both;
   }
   .animate-modal-enter {
-    animation: xdesk-modal-enter var(--motion-panel) var(--motion-ease) both;
+    transform-origin: var(--radix-popper-transform-origin, center);
+    animation: xdesk-modal-enter var(--motion-panel) var(--motion-ease) backwards;
+  }
+  .animate-modal-enter[data-state="closed"],
+  .animate-backdrop-enter[data-state="closed"] {
+    pointer-events: none !important;
+    animation: xdesk-modal-exit calc(var(--motion-panel) / 2) ease-out forwards;
+  }
+  .animate-backdrop-enter[data-state="closed"] {
+    animation-name: xdesk-backdrop-exit;
   }
   .animate-backdrop-enter {
     animation: xdesk-backdrop-enter 160ms ease-out both;
@@ -200,7 +252,7 @@
     animation: xdesk-toast-enter var(--motion-panel) var(--motion-ease) both;
   }
   .animate-card-enter {
-    animation: xdesk-card-enter 240ms var(--motion-ease) both;
+    animation: xdesk-card-enter var(--motion-panel) var(--motion-ease) backwards;
   }
   .animate-pulse-ring {
     animation: xdesk-pulse-ring 2.2s var(--motion-ease) infinite;
@@ -208,6 +260,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .settings-panel,
   .animate-page-enter,
   .animate-panel-enter,
   .animate-modal-enter,
@@ -220,11 +273,16 @@
 }
 
 @layer components {
+  .choice-list { @apply max-w-full flex-wrap items-center rounded-md border border-border bg-muted; }
+  .choice-item { @apply rounded-sm font-medium text-muted-foreground enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50; }
+  .choice-item[data-state="active"] { @apply bg-card text-card-foreground shadow-sm; }
+  .choice-item:focus-visible { @apply relative z-10 ring-2 ring-ring; }
   .settings-page { @apply mx-auto flex max-w-[920px] min-w-0 flex-col gap-4 sm:gap-5; }
-  .section-title { @apply text-[15px] font-semibold leading-6 text-light-on-surface dark:text-dark-on-surface; }
-  .secondary-text { @apply text-[13px] leading-relaxed text-light-muted-text dark:text-dark-muted-text; }
+  .section-title { @apply text-[15px] font-semibold leading-6 text-foreground; }
+  .secondary-text { @apply text-[13px] leading-relaxed text-muted-foreground; }
   @media (pointer: coarse) {
-    .ui-button, .settings-page [role="tab"], .settings-page input:not([type="checkbox"]), .settings-page [role="combobox"] {
+    .ui-button { min-width: 40px; }
+    .ui-button, :is(.settings-page, .audit-toolbar) :is(.choice-item, input:not([type="checkbox"]), [role="combobox"]) {
       min-height: 40px;
     }
   }
@@ -235,7 +293,7 @@
   .group:not(:hover) .preview-refresh:not(:focus-visible) { opacity: 0; }
 }
 
-.device-heading, .device-actions, .hud-panel, .audit-list { container-type: inline-size; }
+.device-heading, .device-actions, .hud-panel, .audit-list, .audit-page, .launcher-editor { container-type: inline-size; }
 @container (width < 310px) {
   .device-actions:lang(en) .ui-button { padding-inline: 6px; }
   .device-actions:lang(en) .ui-button:not(.device-connect-menu) svg { display: none; }
@@ -262,20 +320,48 @@
 }
 @container (min-width: 1020px) {
   .hud-options { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .hud-tools { grid-template-columns: 6fr 5fr 2fr; }
-  .hud-tools:has(> div:only-child) { grid-template-columns: 1fr; }
-  .hud-tools > div:first-child { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .hud-tools > div:first-child button { padding-inline: 3px; white-space: normal; }
-  .hud-tools > div { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
-  .hud-tools > div:last-child:not(:only-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hud-tools { grid-template-columns: 5fr 5fr 2fr; }
+  .hud-tools > div:only-child { grid-column: 1 / -1; }
+  /* Share the available space among the actions present for this session. */
+  .hud-tools > div:not(:only-child) { align-items: stretch; }
+  .hud-tools > div:not(:only-child) small { flex-basis: 100%; margin-right: 0; }
+  .hud-tools > div:not(:only-child) button { flex: 1; padding-inline: 3px; white-space: normal; }
 }
 @media (pointer: coarse) {
   .hud-tools button, .hud-options button { min-height: 38px; }
 }
 
+.launcher-fields, .audit-toolbar {
+  display: grid;
+  gap: 8px;
+  align-items: center;
+}
+.launcher-fields { grid-template-columns: auto minmax(0, 1fr); }
+.launcher-target, .launcher-actions { grid-column: 1 / -1; }
+@container (min-width: 560px) {
+  .launcher-fields { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.6fr); }
+  .launcher-target { grid-column: auto; }
+}
+@container (min-width: 780px) {
+  .launcher-fields { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.6fr) auto; }
+  .launcher-actions { grid-column: auto; }
+}
+
+.audit-toolbar { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); }
+@container (width < 610px) {
+  .audit-toolbar :is(.choice-list, .audit-search) { grid-column: 1 / -1; }
+  .audit-toolbar .choice-item { flex: 1; padding-inline: 4px; }
+}
+@container (min-width: 610px) {
+  .audit-toolbar { grid-template-columns: minmax(0, 1fr) 132px 132px; }
+  .audit-toolbar .choice-list { justify-self: start; }
+}
+@container (min-width: 980px) {
+  .audit-toolbar { grid-template-columns: auto 112px 148px minmax(0, 1fr) auto auto; }
+}
 .audit-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(90px, 1fr) fit-content(62%);
   padding: 12px 16px;
   gap: 8px 12px;
   align-items: center;
@@ -289,7 +375,7 @@
 @container (min-width: 820px) {
   .audit-row {
     display: grid;
-    grid-template-columns: 136px 116px minmax(0, 1fr) minmax(0, 1.3fr) 124px;
+    grid-template-columns: 136px clamp(150px, 18cqi, 202px) minmax(0, 1fr) minmax(0, 1.3fr) 124px;
   }
   .audit-row:has(details[open]) { align-items: start; }
 }
@@ -302,12 +388,9 @@
 :lang(en) .hud-tools button { white-space: normal; line-height: 1.25; }
 @container (min-width: 1020px) {
   :lang(en) .hud-tools { grid-template-columns: 1fr 1fr; }
-  :lang(en) .hud-tools > div:last-child {
-    display: flex;
-    grid-column: 1 / -1;
-    align-items: center;
-    flex-wrap: wrap;
-  }
+  :lang(en) .hud-tools > div:last-child { grid-column: 1 / -1; align-items: center; }
+  :lang(en) .hud-tools > div:last-child small { flex-basis: auto; margin-right: 6px; }
+  :lang(en) .hud-tools > div:last-child button { flex: none; padding-inline: 8px; }
 }
 
 @keyframes tip-in {
@@ -317,16 +400,73 @@
 
 /* Independent scale keeps positioning transforms intact on floating controls. */
 @media (prefers-reduced-motion: no-preference) {
-  .stream-controls button:enabled {
+  .stream-controls button:enabled:not(.ui-button), .ui-button:enabled {
     transition: background-color var(--motion-control) var(--motion-ease),
       color var(--motion-control) var(--motion-ease), border-color var(--motion-control) var(--motion-ease),
       opacity var(--motion-control) var(--motion-ease), scale var(--motion-press) var(--motion-ease);
   }
-  .stream-controls button:enabled:active {
+  .stream-controls button.hud-handle:enabled {
+    transition-property: background-color, color, border-color, transform, scale;
+  }
+  .stream-controls button:enabled:not(.ui-button):active, .ui-button:enabled:active {
     scale: var(--motion-pressed-scale);
     transition-duration: calc(var(--motion-press) * 0.35);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .stream-controls button, .stream-controls button svg { transition: none !important; }
+  *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; }
+}
+
+/* The video fills the stage independently of the HUD and bottom controls. */
+.stream-stage {
+  --stream-gap: 10px;
+  gap: var(--stream-gap);
+  padding-bottom: var(--stream-gap);
+}
+.stream-widgets {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 44px;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: var(--stream-gap);
+  padding-inline: 14px;
+}
+/* Keep both titles reachable when the keyboard leaves little vertical room. */
+.stream-widgets:empty { min-height: 0; }
+.stream-widgets:has(footer + *) { min-height: calc(34px + 44px + var(--stream-gap)); }
+.stream-widgets > footer { min-height: 34px; max-height: 100%; }
+.stream-widgets [data-transfer-tray] { min-height: 44px; max-height: 100%; }
+@media (min-width: 700px) {
+  /* Opposite corners fit side by side with room for both expanded panels. */
+  .stream-widgets:has(> footer[data-corner$="left"]) {
+    min-height: 44px;
+    flex-direction: row;
+    justify-content: space-between;
+  }
+  .stream-widgets > footer[data-corner="bottom-left"] { align-self: flex-end; }
+}
+@media (max-height: 360px) {
+  .stream-stage { --stream-gap: 2px; }
+  .stream-stage > header { padding-top: var(--stream-gap); gap: var(--stream-gap); }
+  .stream-stage [data-touch-controls] { gap: var(--stream-gap); }
+  .stream-stage [data-touch-controls] > div { padding-block: var(--stream-gap); }
+  .stream-stage [data-stream-toolbar], .stream-widgets [data-transfer-tray] { padding-block: 2px; }
+  .stream-stage [data-stream-hint] { padding-block: 0; }
+  .stream-stage [data-stream-hint] span { max-height: 2rem; overflow-y: auto; }
+  /* Let transient feedback use the hint's space while the keyboard is open. */
+  .stream-stage:has([data-touch-controls] input) > header:has([data-stream-toast]) ~ [data-stream-hint] { display: none; }
+  .stream-stage [data-stream-toast] { @apply line-clamp-2 shrink-0 py-0 leading-4; }
+}
+@media (any-pointer: coarse) {
+  .stream-controls .hud-handle { height: 40px; transform: none; }
+  [data-touch-controls] button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 36px;
+    min-width: 36px;
+  }
+  [data-touch-controls] > div:has(input) :is(input, button) { min-height: 40px; }
+  [data-touch-controls] > div:has(input) button { min-width: 40px; }
 }

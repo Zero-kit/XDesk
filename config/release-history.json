@@ -1,5 +1,138 @@
 [
   {
+    "version": "0.6.3",
+    "changes": [
+      "服务端默认离线生成自签名证书并单端口复用 HTTP/HTTPS/WS/WSS；桌面和 Android 登录页支持测试后保存地址、显式 HTTP 与单源「忽略 HTTPS 证书校验」开关（覆盖代理隧道与远程更新回执）。",
+      "完善自动编码协商，支持 120/144 FPS AV1、Windows HDR10 播放、Wayland 实时调码率与热预热切流，修复隐私黑屏下直连升级、多线路解码切换与高帧率拥塞恢复。",
+      "新增同账号跨端偏好同步（串流偏好、设备星标、端口转发模板、移动端按键方案），完善端口转发管理与 Linux/Android 串流本地截图。",
+      "强化设备更新管理，支持持久化任务状态、重试与结束等待、Windows 覆盖升级后服务自动恢复，以及 Linux 系统安装器交互与重要更新提示。",
+      "统一 Web、桌面端与 Android 界面样式与交互，完成多端代码整理、Android 连接池与 kotlinx.serialization 迁移，并将 macOS HID 测试与 Windows Rust 检查接入 CI。Android 构建号为 45。"
+    ],
+    "summaryEn": "Added offline single-port HTTPS/WSS with opt-in origin-scoped TLS bypass across clients, improved high-refresh AV1/HDR10 streaming and P2P handover, synced account preferences across devices, strengthened remote update task and Windows service recovery, and unified multi-platform UI and architecture."
+  },
+  {
+    "version": "0.6.3-dev.11",
+    "changes": [
+      "设备更新任务会区分当前版本、历史任务和渠道不一致。Web、桌面及 Android 支持刷新推送状态、结束等待和重试。",
+      "统一 Web 与桌面端的 shadcn 语义色，整理设备卡片、串流工具栏及更新窗口。Linux 登录页交给系统安装器后恢复更新按钮。",
+      "桌面被控端与 Android 投屏共用 QUIC 监听和 WebRTC 配置，统一过滤代理虚拟地址；macOS 与 Linux 查看器共用帧归属判断。",
+      "Android 更新检查和下载安装复用连接池。整理会话、解码、HUD 和 JSON 序列化，Android 构建号为 44。",
+      "整理桌面查看器、更新器及原生显示代码，并将 macOS HID 打包测试加入 CI。",
+      "修复 Windows 桌面安装包的编译失败，CI 新增 Windows Rust 编译检查。"
+    ],
+    "summaryEn": "Improved remote update status and retry handling, aligned Web and desktop controls, and fixed Linux installer handoff. Shared transport setup and native frame routing, streamlined Android streaming and update requests, and added macOS HID packaging tests to CI. Fixed the Windows desktop build and added a Windows CI compile check."
+  },
+  {
+    "version": "0.6.3-dev.10",
+    "changes": [
+      "自动编码可在双方硬件和网络条件允许时选择 120 或 144 FPS 的 AV1。Windows 补齐 HDR10 能力确认和显示链路，能力不足时回退到兼容格式。",
+      "Wayland 在同一屏幕授权内实时调码率并请求关键帧。Windows 虚拟屏和资源充足的 Linux 软件编码可在旧流继续输出时预热新编码器，减少切换停顿。",
+      "直连探测优先复用现有编码器和码率，弱网时降低码率并跳过无效增量帧。改进高刷新率鼠标跟手性、触控收尾和切线时的输入顺序。",
+      "Android 投屏为每个观看者独立排队，减少慢连接对其他观看者的影响。Android 构建号为 43。",
+      "改善 Windows 覆盖升级时后台服务的恢复流程，以及各端设备状态和更新提示。"
+    ],
+    "summaryEn": "Improved high-refresh AV1 negotiation, Windows HDR10 playback, live Wayland bitrate control, and encoder handover on Windows and Linux. Reduced input and recovery latency, isolated slow Android screen share viewers, and improved Windows service recovery during upgrades."
+  },
+  {
+    "version": "0.6.3-dev.9",
+    "changes": [
+      "修复开启隐私黑屏后桌面查看器停止探测直连的问题。自动模式先通过 WS 起播，再尝试局域网和 P2P 直连。新线路确认显示首帧后再退出中转，切换失败时保留或恢复原画面。",
+      "过滤代理虚拟地址和无效的局域网出口地址。刷新 ICE 配置时保留可用的 STUN 地址，避免继续使用过期的 TURN 凭据。",
+      "改进高帧率串流的拥塞检测和切线后的码率恢复。Windows 和 macOS 分开处理新旧线路的解码帧，减少积压和切换时的画面停顿。",
+      "文件管理、终端和工作台独立记录连接，避免干扰桌面隐私状态和 Android 屏幕共享。修复被控端重连时旧中继未及时关闭的问题。",
+      "统一 Web、桌面和 Android 的设备详情、更新操作和串流工具布局，改善小屏、大字体和触控操作。关闭性能面板后减少 Web 页面刷新。",
+      "Linux 和 Android 支持在串流中保存本地截图。更新清单按实际 APK 校验构建标记，避免重复打包后显示旧构建号。Android 构建号为 42。"
+    ],
+    "summaryEn": "Restored LAN and P2P upgrades with privacy blackout enabled and improved relay fallback, ICE refresh, high-frame-rate streaming and decoder recovery. Isolated desktop tools from screen sharing, aligned device and update controls across clients, added local screenshots on Linux and Android, and fixed stale Android build markers after an APK rebuild."
+  },
+  {
+    "version": "0.6.3-dev.8",
+    "changes": [
+      "服务端默认离线生成自签名证书，HTTP、HTTPS、WS 和 WSS 共用一个端口。支持重启复用证书、按地址变化重新签发及加载外部证书。",
+      "桌面和 Android 登录页支持「测试并保存」服务地址。省略协议时使用 HTTPS，检测失败保留当前服务器和输入；支持显式 HTTP，并提供仅对当前服务端生效的「忽略 HTTPS 证书校验」开关（xdesk-host / xdesk-viewer 支持 -insecure-tls）。",
+      "按设备能力协商 AV1 串流与 HDR10 显示，完善编解码回退和直连切换。",
+      "改善 FPS 智能鼠标和触控输入。锁鼠授权点击只用于获取鼠标锁，断线、切屏或关闭窗口时清理对应的按键、手柄和手势状态。",
+      "统一登录页连接状态和重试操作，更新 Android 构建工具和安装包校验。Android 构建号为 41。"
+    ],
+    "summaryEn": "Added offline TLS on the shared server port, verified server changes before saving with explicit HTTP and an opt-in origin-scoped skip-TLS-verification switch across clients, improved capability-based AV1 and HDR10 streaming, fixed input cleanup, and updated Android packaging checks."
+  },
+  {
+    "version": "0.6.3-dev.7",
+    "changes": [
+      "修复 Windows 覆盖升级后「当前本机」显示离线的问题。已有后台服务会自动继承当前账号的设备 ID，无需手动重装服务。",
+      "修复 macOS 串流窗口恢复或最大化时顶栏按钮被裁切，以及 Windows 原生串流连续点击「操作」时菜单叠加的问题。",
+      "修复「控制中」浮窗在胶囊圆角外露出矩形底色的问题。",
+      "修复 Windows 原生查看器连接 macOS 时可能黑屏的问题。解码失败时重建解码器并请求关键帧，4:4:4 回退到 4:2:0 后在切流时保持生效。",
+      "原生查看器走 WS 中转时上报 H.265 能力，避免切到局域网直连（QUIC / WebRTC）后锁死在 H.264；QUIC 切流确认后也会恢复到偏好编码。",
+      "WS 中转进入热备时暂停音视频采集并在切回时恢复，同时归一化 auto 编码偏好以减少切流时的重复采集重启。",
+      "为「断开时锁屏」增加 5 秒重连宽限期，修复 macOS 息屏重连时的自动唤醒与错误日志提示，补充 xdesk-host 辅助功能权限告警并修复 macOS 鼠标侧键误判为左键。",
+      "Windows 和 Linux 的命令行采集会合并关键帧请求，优先等待可解码关键帧。静止画面缩短等待，重启后有冷却期，减少反复重启造成的卡顿。Android 构建号为 40。"
+    ],
+    "summaryEn": "Reconnected the existing Windows host service after upgrades, fixed clipped macOS toolbar controls, stacked Windows menus, transparent session badge corners, and Windows decoder recovery when streaming macOS, enabled H.265 negotiation and upgrade across WS relay and QUIC handover, paused standby relay capture, added a disconnect lock grace period, improved macOS wake, Accessibility diagnostics, and mouse side button handling, and reduced CLI capture restarts by waiting for decodable keyframes."
+  },
+  {
+    "version": "0.6.3-dev.6",
+    "changes": [
+      "登录同一账号后可同步串流偏好、设备星标、端口转发规则模板和移动端按键方案。端口转发的运行状态留在本机，云端模板变化时会保护正在运行的转发。",
+      "修复 Windows、macOS 和 Linux 被控端在连接断开或进程退出后可能残留的隐私黑屏与静音。隐私模式启用期间暂停设备预览采集。",
+      "改善 Android 屏幕共享的音频连续性、旋转和投屏启停，统一串流手势、游戏按键与审计文案。",
+      "修复桌面原生查看器请求 AV1 后黑屏、Windows 打开外链失败、本地文件操作阻塞及 Web 更新检查选中草稿版本的问题。",
+      "收紧仅观看会话、TURN 凭据、文件上传续传与远程终端的会话校验。Android 构建号为 36。"
+    ],
+    "summaryEn": "Synced account preferences across clients, improved desktop privacy recovery and Android screen sharing, and fixed native video fallback, file handling, and update checks."
+  },
+  {
+    "version": "0.6.3-dev.5",
+    "changes": [
+      "修复控制中浮窗隐藏时重新展开的问题，并收紧展开面板布局。",
+      "串流在中转期间更早并行探测 P2P，保留切换前的键鼠、文件和显示操作保护。修复 Windows 原生串流操作按钮的下拉箭头。",
+      "修正本机状态和远端设备计数，精简设备卡片，恢复虚拟屏驱动和 macOS 权限指引，并补齐远端更新任务的审计文案。",
+      "被控端的新配置默认开启本机与 IPv4 私网目标转发，控制端新规则仍只监听本机。对齐活跃端口转发面板样式。Android 构建号为 35。"
+    ],
+    "summaryEn": "Fixed session badge dismissal and Windows controls, started direct transport probing earlier, clarified device status and audit labels, and enabled LAN targets for new forwarding configurations."
+  },
+  {
+    "version": "0.6.3-dev.4",
+    "changes": [
+      "被控会话默认显示右下角胶囊，可临时隐藏当前会话或关闭浮窗。托盘仍可查看会话数量、恢复浮窗和断开所有会话。",
+      "串流文件传输可收为小胶囊，全部成功后自动淡出，失败项保留在面板中。",
+      "本机设置与账号安全按主题分区，侧栏分组并将使用指南移至帮助入口。",
+      "设备页将当前本机收为状态条，简化远端设备卡片，并提供零远端设备时的连接引导。",
+      "桌面顶栏可查看和停止正在监听的端口转发。Windows 原生串流的操作按钮只在鼠标锁定时高亮。"
+    ],
+    "summaryEn": "Made session and transfer overlays more compact, reorganized settings and navigation, and added a shared view for active local port forwards."
+  },
+  {
+    "version": "0.6.3-dev.3",
+    "changes": [
+      "收紧 Windows 被控服务的日志和会话文件权限，分别限制为系统与管理员、系统与当前桌面用户。",
+      "修复文件剪贴板在重连后遗留轮询、QUIC 控制队列积压时传输中断，以及 macOS 文件剪贴板跨线程读写。",
+      "修复端口转发被拒后占用会话名额、达到连接上限时影响已有连接，以及直连切换时旧画面迟到的问题。",
+      "Android 更新能在重回前台后恢复安装状态。设备更新管理新增「结束等待」，迟到的成功回执写入审计。Android 构建号为 33。",
+      "统一 Web、桌面、Android 的菜单、弹窗、使用指引与串流控制样式，改善键盘操作和紧凑窗口布局。"
+    ],
+    "summaryEn": "Restricted Windows service and session file permissions, fixed clipboard and forwarding reliability, recovered interrupted Android update confirmation, and refined controls across clients."
+  },
+  {
+    "version": "0.6.3-dev.2",
+    "changes": [
+      "五端新增使用指引与首次串流提示。按设备记忆画质、帧率、色度和鼠标偏好，桌面安装包采用新的浅色视觉。",
+      "桌面与 Android 显示下载、校验和安装进度，并支持持久化远程更新任务。桌面客户端每小时静默检查新版，服务端升级入口移至管理员的服务端配置。",
+      "桌面被控端新增连接浮标与一键断开。Windows 可单独卸载虚拟显示驱动，覆盖升级保留服务和配置，正式卸载可清理相关组件。",
+      "桌面支持跨机文件剪贴板，粘贴时按需传输并校验文件。自动连接支持中转先出画面、后台探测直连及失败回退。"
+    ],
+    "summaryEn": "Added cross-platform onboarding, per-device stream preferences, staged and remote updates, desktop session controls, and on-demand file clipboard transfers. Automatic streaming can start on relay, probe direct routes in the background, and fall back when needed."
+  },
+  {
+    "version": "0.6.3-dev.1",
+    "changes": [
+      "桌面端新增后台 TCP 端口转发。默认仅监听本机，也可按规则开启 0.0.0.0 监听，供能连接到该端口的设备访问。",
+      "被控端可分别设置允许的目标地址和端口。停用转发或撤销权限后关闭连接并释放监听端口，相关操作可在审计日志中查看。",
+      "修复 macOS 原生 Viewer 操作菜单被远端光标覆盖的问题。macOS 安装包改用 macOS 26 的 ARM64 runner 构建。"
+    ],
+    "summaryEn": "Added desktop TCP forwarding with opt-in IPv4 network access, host allowlists and audit logs. Fixed macOS Viewer menu cursors and moved Mac packaging to an ARM64 macOS 26 runner."
+  },
+  {
     "version": "0.6.2-dev.6",
     "changes": [
       "验证正式发布门禁：绑定已验收的预览标签、高风险审批、APK 摘要和双架构 Docker 启动检查。",

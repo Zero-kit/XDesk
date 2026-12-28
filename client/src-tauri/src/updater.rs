@@ -1,4 +1,6 @@
+pub(crate) mod commands;
 mod http;
+pub(crate) fn receipt_agent(insecure_tls: bool) -> Result<ureq::Agent, String> { http::receipt_agent(insecure_tls) }
 mod install;
 mod verify;
 
@@ -9,7 +11,7 @@ pub(crate) use self::verify::compute_file_sha256;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::product::GITHUB_REPO;
@@ -22,6 +24,7 @@ pub struct ReleaseAssetInfo {
     pub name: String,
     pub download_url: String,
     pub updated_at: String,
+    pub size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_id: Option<String>,
     pub digest: Option<String>,
@@ -31,6 +34,11 @@ pub struct ReleaseAssetInfo {
 pub struct LatestReleaseInfo {
     pub tag_name: String,
     pub release_url: String,
+    pub notes: Option<String>,
+    pub important: bool,
+    pub important_reason: Option<String>,
+    pub installer_suffix: Option<&'static str>,
+    pub arch: &'static str,
     pub assets: Vec<ReleaseAssetInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest: Option<String>,
@@ -49,6 +57,7 @@ struct GitHubAsset {
     name: String,
     browser_download_url: String,
     updated_at: Option<String>,
+    size: Option<u64>,
     state: Option<String>,
     digest: Option<String>,
 }
@@ -59,6 +68,10 @@ struct GitHubRelease {
     #[serde(default)]
     draft: bool,
     html_url: Option<String>,
+    notes: Option<String>,
+    #[serde(default)]
+    important: bool,
+    important_reason: Option<String>,
     #[serde(default)]
     assets: Vec<GitHubAsset>,
 }
@@ -76,6 +89,7 @@ fn release_info(rel: GitHubRelease) -> LatestReleaseInfo {
             name: a.name,
             download_url: a.browser_download_url,
             updated_at: a.updated_at.unwrap_or_default(),
+            size: a.size,
             build_id: None,
             digest: a.digest,
         })
@@ -83,9 +97,39 @@ fn release_info(rel: GitHubRelease) -> LatestReleaseInfo {
     LatestReleaseInfo {
         tag_name: rel.tag_name,
         release_url,
+        notes: rel.notes,
+        important: rel.important,
+        important_reason: rel.important_reason,
+        installer_suffix: preferred_installer_suffix(),
+        arch: std::env::consts::ARCH,
         assets,
         manifest: None,
     }
+}
+
+#[cfg(target_os = "linux")]
+pub fn preferred_installer_suffix() -> Option<&'static str> {
+    if std::env::var_os("APPIMAGE").is_some() {
+        return Some(".AppImage");
+    }
+    let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let distro = release
+        .lines()
+        .filter_map(|line| line.strip_prefix("ID=").or_else(|| line.strip_prefix("ID_LIKE=")))
+        .flat_map(|value| value.trim_matches(['"', '\'']).split_whitespace());
+    for id in distro {
+        match id {
+            "debian" | "ubuntu" => return Some(".deb"),
+            "fedora" | "rhel" | "suse" | "opensuse" | "centos" => return Some(".rpm"),
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn preferred_installer_suffix() -> Option<&'static str> {
+    None
 }
 
 #[test]
@@ -139,12 +183,17 @@ fn preview_channel_selects_by_version_and_excludes_drafts() {
     let body = r#"{"schema":1,"releases":[
         {"tag_name":"v0.7.0-rc.2"},
         {"tag_name":"nightly"},
-        {"tag_name":"v0.7.0-rc.10"},
+        {"tag_name":"v0.7.0-rc.10","important":true,"important_reason":"Example"},
         {"tag_name":"v1.0.0","draft":true},
         {"tag_name":"v0.6.9"}
     ]}"#;
-    assert_eq!(select_manifest_release(body, true).unwrap().tag_name, "v0.7.0-rc.10");
-    assert_eq!(select_manifest_release(body, false).unwrap().tag_name, "v0.6.9");
+    let preview = select_manifest_release(body, true).unwrap();
+    assert_eq!(preview.tag_name, "v0.7.0-rc.10");
+    assert!(preview.important);
+    assert_eq!(preview.important_reason.as_deref(), Some("Example"));
+    let stable = select_manifest_release(body, false).unwrap();
+    assert_eq!(stable.tag_name, "v0.6.9");
+    assert!(!stable.important);
     assert_eq!(
         select_manifest_release(r#"{"schema":1,"releases":[{"tag_name":"v0.7.0-rc.10"},{"tag_name":"v0.7.0"}]}"#, true).unwrap().tag_name,
         "v0.7.0"
@@ -190,13 +239,65 @@ pub fn check_latest_release(preview: bool) -> Result<LatestReleaseInfo, String> 
     Ok(info)
 }
 
+fn is_desktop_installer(name: &str, os: &str) -> bool {
+    let lowercase = name.to_ascii_lowercase();
+    let mut parts = lowercase.split(['-', '_', '.']);
+    if parts.next() != Some("xdesk")
+        || matches!(parts.next(), Some("host" | "server" | "viewer" | "android"))
+    {
+        return false;
+    }
+    let suffixes: &[&str] = match os {
+        "windows" => &["-setup.exe", ".msi"],
+        "macos" => &[".dmg"],
+        "linux" => &[".appimage", ".deb", ".rpm"],
+        _ => return false,
+    };
+    suffixes.iter().any(|suffix| lowercase.ends_with(suffix))
+}
+
+#[test]
+fn accepts_only_platform_installers() {
+    for name in ["XDesk_1.2.3_x64-setup.exe", "XDesk_1.2.3_x64_en-US.msi"] {
+        assert!(is_desktop_installer(name, "windows"));
+    }
+    for name in ["XDesk_1.2.3.exe", "XDesk-server-setup.exe", "other.msi", "XDesk.dmg"] {
+        assert!(!is_desktop_installer(name, "windows"));
+    }
+    assert!(is_desktop_installer("XDesk_aarch64.dmg", "macos"));
+    assert!(is_desktop_installer("xdesk_1.2.3_amd64.deb", "linux"));
+    assert!(is_desktop_installer("XDesk-1.2.3-1.x86_64.rpm", "linux"));
+    assert!(is_desktop_installer("XDesk_amd64.AppImage", "linux"));
+}
+
+fn installer_matches_arch(name: &str, arch: &str, default_arch: &str) -> bool {
+    let normalized = name.to_ascii_lowercase().replace("x86_64", "amd64");
+    for token in normalized.split(['-', '_', '.']) {
+        match token {
+            "amd64" | "x64" => return arch == "x86_64",
+            "arm64" | "aarch64" => return arch == "aarch64",
+            "x86" | "i386" | "i686" => return arch == "x86",
+            "arm" | "armhf" => return arch == "arm",
+            "riscv64" => return arch == "riscv64",
+            "universal" => return matches!(arch, "x86_64" | "aarch64"),
+            _ => {}
+        }
+    }
+    arch == default_arch
+}
+
 pub fn current_update_digest(url: &str, preview: bool) -> Result<String, String> {
     let release = check_latest_release(preview)?;
     let version = semver::Version::parse(release.tag_name.trim_start_matches('v')).map_err(|err| err.to_string())?;
     let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|err| err.to_string())?;
     if !version.cmp_precedence(&current).is_lt() {
         if let Some(digest) = release.assets.iter()
-            .find(|asset| asset.download_url == url)
+            .find(|asset| {
+                let default_arch = if cfg!(target_os = "macos") { "aarch64" } else { "x86_64" };
+                asset.download_url == url
+                    && is_desktop_installer(&asset.name, std::env::consts::OS)
+                    && installer_matches_arch(&asset.name, release.arch, default_arch)
+            })
             .and_then(|asset| asset.digest.as_deref())
             .and_then(|digest| digest.strip_prefix("sha256:"))
             .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -225,7 +326,22 @@ fn installer_filename(url: &str) -> String {
     format!("xdesk-update-{sanitized}")
 }
 
-pub fn download_update_with_progress<F>(url: &str, mut on_progress: F) -> Result<PathBuf, String>
+pub struct DownloadedInstaller {
+    directory: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl DownloadedInstaller {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn keep(self) {
+        let _ = self.directory.keep();
+    }
+}
+
+pub fn download_update_with_progress<F>(url: &str, mut on_progress: F) -> Result<DownloadedInstaller, String>
 where
     F: FnMut(UpdateProgress),
 {
@@ -240,15 +356,14 @@ where
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    if url_file_lower.contains("xdesk-host")
-        || url_file_lower.contains("xdesk-server")
-        || url_file_lower.contains("xdesk-viewer")
-    {
+    if !is_desktop_installer(&url_file_lower, std::env::consts::OS) {
         return Err(crate::i18n::text("更新地址指向非桌面端安装包组件", "Update URL points to a component instead of the desktop installer").to_string());
     }
 
-    let dest = std::env::temp_dir().join(installer_filename(clean));
-    let _ = fs::remove_file(&dest);
+    let directory = tempfile::Builder::new().prefix("xdesk-update-").tempdir().map_err(|e| {
+        localized_format!("创建私有更新目录失败: {e}", "Could not create a private update directory: {e}")
+    })?;
+    let dest = directory.path().join(installer_filename(clean));
 
     let start = Instant::now();
     let resp = get_response("download", clean, 15, 240)?;
@@ -266,7 +381,7 @@ where
         pct: if total > 0 { 0 } else { -1 },
     });
 
-    let mut file = fs::File::create(&dest).map_err(|e| {
+    let mut file = fs::File::create_new(&dest).map_err(|e| {
         localized_format!("创建临时安装包失败: {e}", "Could not create installer file: {e}")
     })?;
     let mut reader = resp.into_body().into_reader();
@@ -359,12 +474,5 @@ where
 
     verify_release_sha256(clean_base, &dest)?;
 
-    on_progress(UpdateProgress {
-        stage: "installing".to_string(),
-        downloaded,
-        total: if total > 0 { total } else { downloaded },
-        pct: 100,
-    });
-
-    Ok(dest)
+    Ok(DownloadedInstaller { directory, path: dest })
 }

@@ -1,8 +1,8 @@
-import { isMacOs } from "../../lib/deviceOs";
+import { desktopHostOs } from "./streamHost";
 import { tr } from "../../i18n/index.ts";
 import { type RefObject, useState } from "react";
 import { ExternalLink } from "lucide-react";
-import { DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "../ui";
+import { DropdownMenuAction, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "../ui";
 
 import { displayLabel, displayModeKey, extensionModeChoices, type DisplayMode, type RemoteDisplay } from "../../lib/displayWindows";
 
@@ -39,23 +39,27 @@ const LINUX_SHORTCUT_ITEMS: readonly ShortcutItem[] = [
 ];
 
 function shortcutsForOS(deviceOs?: string): readonly ShortcutItem[] {
-  const norm = (deviceOs || "").toLowerCase();
-  if (isMacOs(deviceOs)) return MAC_SHORTCUT_ITEMS;
-  if (norm.includes("linux")) return LINUX_SHORTCUT_ITEMS;
-  return WIN_SHORTCUT_ITEMS;
+  switch (desktopHostOs(deviceOs)) {
+    case "macOS": return MAC_SHORTCUT_ITEMS;
+    case "Linux": return LINUX_SHORTCUT_ITEMS;
+    case "Windows": return WIN_SHORTCUT_ITEMS;
+    default: return [];
+  }
 }
 
 interface ShortcutsMenuProps {
-  menuRef: RefObject<HTMLDivElement>;
+  anchor: RefObject<HTMLButtonElement>;
   deviceOs?: string;
+  canSendCAD?: boolean;
   onSendShortcut: (combo: string) => void;
   onClose: () => void;
 }
 
-export function ShortcutsMenu({ menuRef, deviceOs, onSendShortcut, onClose }: ShortcutsMenuProps) {
-  const items = shortcutsForOS(deviceOs);
+export function ShortcutsMenu({ anchor, deviceOs, canSendCAD, onSendShortcut, onClose }: ShortcutsMenuProps) {
+  const items = shortcutsForOS(deviceOs).filter(item => item.combo !== "Ctrl+Alt+Del" || canSendCAD);
+  if (!items.length) return null;
   return (
-    <DropdownMenuContent menuRef={menuRef} className="stream-controls fixed min-w-[190px]">
+    <DropdownMenuContent anchor={anchor} onClose={onClose} className="min-w-[190px]">
       {items.map((item) => (
         <DropdownMenuItem
           key={item.combo}
@@ -65,7 +69,7 @@ export function ShortcutsMenu({ menuRef, deviceOs, onSendShortcut, onClose }: Sh
           }}
         >
           <span className="font-mono font-medium">{item.label}</span>
-          <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{item.hint}</span>
+          <span className="text-[11px] text-muted-foreground">{item.hint}</span>
         </DropdownMenuItem>
       ))}
     </DropdownMenuContent>
@@ -73,7 +77,7 @@ export function ShortcutsMenu({ menuRef, deviceOs, onSendShortcut, onClose }: Sh
 }
 
 interface DisplaysMenuProps {
-  menuRef: RefObject<HTMLDivElement>;
+  anchor: RefObject<HTMLButtonElement>;
   displays: RemoteDisplay[];
   activeDisplayId: number | null;
   contextDisplayId?: number | null;
@@ -90,7 +94,7 @@ interface DisplaysMenuProps {
 }
 
 export function DisplaysMenu({
-  menuRef,
+  anchor,
   displays,
   activeDisplayId,
   contextDisplayId,
@@ -111,8 +115,8 @@ export function DisplaysMenu({
   const available = managed?.modes ?? [];
   const creation = extensionModeChoices(displays, activeDisplayId);
   return (
-    <DropdownMenuContent menuRef={menuRef} className="stream-controls fixed min-w-[220px] max-w-[calc(100vw-16px)] max-h-[75vh] overflow-y-auto">
-      {busy && <div className="px-2 py-1 text-xs" role="status">{busy}</div>}
+    <DropdownMenuContent anchor={anchor} onClose={onClose} className="min-w-[220px] max-w-[calc(100vw-16px)] max-h-[min(75vh,var(--radix-dropdown-menu-content-available-height))]">
+      {busy && <div className="px-2 py-1 text-xs text-muted-foreground" role="status">{busy}</div>}
       {!busy && onCreateDisplay && (
         <>
           <div className="px-2 pt-1 text-xs font-semibold">{tr("addWirelessDisplay")}</div>
@@ -129,7 +133,7 @@ export function DisplaysMenu({
       }}>{tr(context ? "stopViewingThisDisplay" : "stopViewingDisplay")}</DropdownMenuItem>}
       {!busy && !onCreateDisplay && managed && <>
         <div className="px-2 py-1 text-xs font-semibold">{tr("wirelessDisplayMode")}</div>
-        <div className="px-2 text-xs">{managed.width}×{managed.height} @ {managed.refresh_rate} Hz</div>
+        <div className="px-2 font-mono text-[11px] tabular-nums text-muted-foreground">{managed.width}×{managed.height} @ {managed.refresh_rate} Hz</div>
         {onDisplayMode && available.length > 0 && <DisplayModePicker key={managed.id} modes={available}
           current={managed} onApply={mode => {
             if (mode) onDisplayMode(managed.id, mode.width, mode.height, mode.refresh_rate);
@@ -146,53 +150,56 @@ export function DisplaysMenu({
       {!onCreateDisplay && !context && displays.map((d) => {
         const isActive = d.id === activeDisplayId;
         return (
-          <div key={d.id} className="flex items-center rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle transition-colors">
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onSelectDisplay(d.id);
-                onClose();
-              }}
-              className={`min-w-0 flex-1 px-2 py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-left text-[12px] ${
-                isActive
-                  ? "text-light-on-surface dark:text-dark-on-surface font-semibold"
-                  : "text-light-muted-text dark:text-dark-muted-text"
-              }`}
-            >
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? "bg-online" : "bg-transparent"}`} />
-                <span className="truncate" data-tip={displayLabel(d)} data-tip-truncate>
-                  {hiddenDisplayIds?.has(d.id) && !isActive ? `${tr("resumeViewingDisplay")} · ` : ""}{displayLabel(d)}
-                </span>
-                {d.is_main && (
-                  <span className="shrink-0 px-1 py-px rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[10px] font-normal">
-                    {tr("primary")}
-                  </span>
-                )}
-                {d.is_virtual && (
-                  <span className="shrink-0 px-1 py-px rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[10px] font-normal">
-                    {tr("virtual")}
-                  </span>
-                )}
-              </div>
-              <span className="font-mono text-[11px] shrink-0 text-light-muted-text dark:text-dark-muted-text">
-                {d.width}×{d.height}
-                {d.refresh_rate > 0 ? `@${d.refresh_rate}` : ""}
-              </span>
-            </button>
-            {onOpenDisplayWindow && displays.length > 1 && (
+          <div key={d.id} className="flex items-center rounded-sm hover:bg-muted transition-colors">
+            <DropdownMenuAction asChild>
               <button
                 type="button"
-                data-tip={tr("openDisplayHint")} aria-label={tr("openDisplayHint")}
                 onClick={() => {
-                  onOpenDisplayWindow(d.id);
+                  onSelectDisplay(d.id);
                   onClose();
                 }}
-                className="p-1.5 mr-0.5 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                className={`min-w-0 flex-1 px-2 py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-left text-[12px] ${
+                  isActive
+                    ? "text-card-foreground  font-semibold"
+                    : "text-muted-foreground "
+                }`}
               >
-                <ExternalLink className="w-3 h-3" />
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isActive ? "bg-online" : "bg-transparent"}`} />
+                  <span className="truncate" data-tip={displayLabel(d)} data-tip-truncate>
+                    {hiddenDisplayIds?.has(d.id) && !isActive ? `${tr("resumeViewingDisplay")} · ` : ""}{displayLabel(d)}
+                  </span>
+                  {d.is_main && (
+                    <span className="shrink-0 px-1 py-px rounded bg-muted border border-border text-[10px] font-normal">
+                      {tr("primary")}
+                    </span>
+                  )}
+                  {d.is_virtual && (
+                    <span className="shrink-0 px-1 py-px rounded bg-muted border border-border text-[10px] font-normal">
+                      {tr("virtual")}
+                    </span>
+                  )}
+                </div>
+                <span className="font-mono text-[11px] shrink-0 text-muted-foreground">
+                  {d.width}×{d.height}
+                  {d.refresh_rate > 0 ? `@${d.refresh_rate}` : ""}
+                </span>
               </button>
+            </DropdownMenuAction>
+            {onOpenDisplayWindow && displays.length > 1 && (
+              <DropdownMenuAction asChild>
+                <button
+                  type="button"
+                  data-tip={tr("openDisplayHint")} aria-label={tr("openDisplayHint")}
+                  onClick={() => {
+                    onOpenDisplayWindow(d.id);
+                    onClose();
+                  }}
+                  className="p-1.5 mr-0.5 rounded-sm hover:bg-muted text-muted-foreground hover:text-card-foreground"
+                >
+                  <ExternalLink className="size-3.5" aria-hidden />
+                </button>
+              </DropdownMenuAction>
             )}
           </div>
         );
@@ -209,14 +216,14 @@ const POWER_ITEMS = [
 ] as const;
 
 interface PowerMenuProps {
-  menuRef: RefObject<HTMLDivElement>;
+  anchor: RefObject<HTMLButtonElement>;
   onPowerAction: (action: "lock" | "sleep" | "restart" | "shutdown") => void;
   onClose: () => void;
 }
 
-export function PowerMenu({ menuRef, onPowerAction, onClose }: PowerMenuProps) {
+export function PowerMenu({ anchor, onPowerAction, onClose }: PowerMenuProps) {
   return (
-    <DropdownMenuContent menuRef={menuRef} className="stream-controls fixed min-w-[180px]">
+    <DropdownMenuContent anchor={anchor} onClose={onClose} className="min-w-[180px]">
       {POWER_ITEMS.map((item, idx) => (
         <div key={item.action}>
           {idx === 2 && <DropdownMenuSeparator />}
@@ -228,7 +235,7 @@ export function PowerMenu({ menuRef, onPowerAction, onClose }: PowerMenuProps) {
             }}
           >
             <span>{item.label}</span>
-            <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{item.hint}</span>
+            <span className="text-[11px] text-muted-foreground">{item.hint}</span>
           </DropdownMenuItem>
         </div>
       ))}
@@ -251,9 +258,9 @@ function DisplayModePicker({ modes, presets, current, allowDefault, onApply }: {
   const additional = presets ? modes.filter(mode => !presetValues.has(modeValue(mode))) : modes;
   const currentValue = current && modeValue(current);
   const options = (choices: readonly DisplayMode[]) => choices.map(mode => (
-    <DropdownMenuItem key={modeValue(mode)} tabIndex={0} checked={current ? currentValue === modeValue(mode) : undefined}
+    <DropdownMenuItem key={modeValue(mode)} checked={current ? currentValue === modeValue(mode) : undefined}
       onClick={() => onApply(mode)}>
-      <span className="font-mono">{modeValue(mode)}</span>
+      <span className="font-mono text-[11px] tabular-nums">{modeValue(mode)}</span>
     </DropdownMenuItem>
   ));
   return <div className="p-1">
@@ -262,10 +269,12 @@ function DisplayModePicker({ modes, presets, current, allowDefault, onApply }: {
       {options(presets)}
       {additional.length > 0 && <>
         <DropdownMenuSeparator />
-        <button type="button" aria-expanded={showMore} onClick={() => setShowMore(!showMore)}
-          className="w-full rounded-sm px-2 py-1.5 text-left text-xs hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle">
-          {tr("moreDisplayResolutions")} <span aria-hidden="true">{showMore ? "▴" : "▾"}</span>
-        </button>
+        <DropdownMenuAction asChild onSelect={event => event.preventDefault()}>
+          <button type="button" aria-expanded={showMore} onClick={() => setShowMore(!showMore)}
+            className="w-full rounded-sm px-2 py-1.5 text-left text-xs hover:bg-muted">
+            {tr("moreDisplayResolutions")} <span aria-hidden="true">{showMore ? "▴" : "▾"}</span>
+          </button>
+        </DropdownMenuAction>
         {showMore && options(additional)}
       </>}
     </> : options(modes)}

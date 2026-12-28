@@ -16,6 +16,9 @@ import (
 )
 
 func pickLinuxDisplayMenu(s *Session, title, message string, labels []string) int {
+	if len(labels) == 0 {
+		return -1
+	}
 	cTitle, cMessage := C.CString(title), C.CString(message)
 	cancel := C.CString(Localized("取消", "Cancel"))
 	defer C.free(unsafe.Pointer(cTitle))
@@ -26,9 +29,9 @@ func pickLinuxDisplayMenu(s *Session, title, message string, labels []string) in
 		buttons[i] = C.CString(label)
 		defer C.free(unsafe.Pointer(buttons[i]))
 	}
-	choice := int(C.xdesk_linux_pick_display_menu(cTitle, cMessage, &buttons[0], C.int(len(buttons)), cancel))
+	choice := int(C.xdesk_linux_pick_display_menu(cTitle, cMessage, &buttons[0], C.int(len(buttons)), cancel, C.int(linuxDarkMenu())))
 	if choice == -2 {
-		s.notifyTransientStatus(Localized("无法打开显示器菜单", "Could not open the display menu"), 4*time.Second)
+		s.notifyTransientStatus(Localized("无法打开菜单", "Could not open the menu"), 4*time.Second)
 	}
 	return choice
 }
@@ -117,7 +120,7 @@ func xdeskLinuxManageDisplay(id C.uint32_t) {
 	linuxUIMu.RLock()
 	s := linuxUISess
 	linuxUIMu.RUnlock()
-	if s == nil || s.RemoteOS() != "windows" {
+	if s == nil || s.ViewOnly() || s.RemoteOS() != "windows" {
 		return
 	}
 	s.ResetInput()

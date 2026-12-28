@@ -8,7 +8,7 @@ import (
 func TestRelayUpdateHostAndLoopbackGuard(t *testing.T) {
 	srv, err := Start("127.0.0.1:0", "", "xdesk.local", 49152, 49252, func() (string, string) {
 		return "xdesk", "secret"
-	})
+	}, func(string) bool { return false })
 	if err != nil {
 		t.Fatalf("Start relay failed: %v", err)
 	}
@@ -24,17 +24,28 @@ func TestRelayUpdateHostAndLoopbackGuard(t *testing.T) {
 		t.Fatalf("expected relay IP 47.100.1.2, got %s", got)
 	}
 
-	// Subsequent localhost request must not overwrite an established client-connected host IP.
-	srv.UpdateHost("localhost")
-	if got := srv.CurrentRelayIP(); got != "47.100.1.2" {
-		t.Fatalf("expected relay IP to stay 47.100.1.2 after localhost, got %s", got)
+	for _, host := range []string{"localhost", "198.18.0.1", "[::ffff:198.19.255.254]"} {
+		srv.UpdateHost(host)
+		if got := srv.CurrentRelayIP(); got != "47.100.1.2" {
+			t.Fatalf("host %s overwrote working relay address with %s", host, got)
+		}
+	}
+}
+
+func TestRelayRejectsFixedFakeIP(t *testing.T) {
+	srv, err := Start("127.0.0.1:0", "198.19.0.1", "xdesk.local", 0, 0, func() (string, string) {
+		return "xdesk", "secret"
+	}, func(string) bool { return false })
+	if err == nil {
+		srv.Close()
+		t.Fatal("proxy Fake-IP accepted as a fixed relay address")
 	}
 }
 
 func TestRelayFixedIPModeIgnoresUpdateHost(t *testing.T) {
 	srv, err := Start("127.0.0.1:0", "203.0.113.5", "xdesk.local", 0, 0, func() (string, string) {
 		return "xdesk", "secret"
-	})
+	}, func(string) bool { return false })
 	if err != nil {
 		t.Fatalf("Start relay failed: %v", err)
 	}
@@ -81,7 +92,7 @@ func TestDynamicRelayGeneratorAllocatePacketConn(t *testing.T) {
 }
 
 func TestAllowTURNPeerIP(t *testing.T) {
-	blocked := []string{"0.0.0.0", "127.0.0.1", "169.254.169.254", "::1", "fe80::1", "224.0.0.1"}
+	blocked := []string{"0.0.0.0", "0.10.20.30", "127.0.0.1", "169.254.169.254", "198.18.0.1", "198.19.255.254", "::ffff:198.19.0.1", "::1", "fe80::1", "224.0.0.1"}
 	for _, s := range blocked {
 		if allowTURNPeerIP(nil, net.ParseIP(s)) {
 			t.Fatalf("expected peer IP %s to be blocked", s)

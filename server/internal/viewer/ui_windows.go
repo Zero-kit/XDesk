@@ -41,6 +41,9 @@ var (
 	procDrawIconEx              = user32DLL.NewProc("DrawIconEx")
 	procSendMessageW            = user32DLL.NewProc("SendMessageW")
 	procSetCursor               = user32DLL.NewProc("SetCursor")
+	procSetCursorPos            = user32DLL.NewProc("SetCursorPos")
+	procGetCursorPos            = user32DLL.NewProc("GetCursorPos")
+	procWindowFromPoint         = user32DLL.NewProc("WindowFromPoint")
 	procShowCursor              = user32DLL.NewProc("ShowCursor")
 	procClipCursor              = user32DLL.NewProc("ClipCursor")
 	procSetCapture              = user32DLL.NewProc("SetCapture")
@@ -48,6 +51,7 @@ var (
 	procClientToScreen          = user32DLL.NewProc("ClientToScreen")
 	procGetKeyState             = user32DLL.NewProc("GetKeyState")
 	procGetForegroundWindow     = user32DLL.NewProc("GetForegroundWindow")
+	procGetFocus                = user32DLL.NewProc("GetFocus")
 	procSetWindowsHookExW       = user32DLL.NewProc("SetWindowsHookExW")
 	procUnhookWindowsHookEx     = user32DLL.NewProc("UnhookWindowsHookEx")
 	procCallNextHookEx          = user32DLL.NewProc("CallNextHookEx")
@@ -79,13 +83,17 @@ const (
 	wsPopup            = 0x80000000
 
 	wmDestroy           = 0x0002
+	wmMove              = 0x0003
 	wmSize              = 0x0005
 	wmActivate          = 0x0006
+	wmSetFocus          = 0x0007
 	wmKillFocus         = 0x0008
 	wmClose             = 0x0010
 	wmEraseBkgnd        = 0x0014
+	wmSettingChange     = 0x001A
 	wmSetCursor         = 0x0020
 	wmGetMinMaxInfo     = 0x0024
+	wmDisplayChange     = 0x007E
 	wmSetIcon           = 0x0080
 	wmInput             = 0x00FF
 	wmKeyDown           = 0x0100
@@ -122,6 +130,7 @@ const (
 	cmdQualEco         = 1001
 	cmdQualBalanced    = 1002
 	cmdQualOriginal    = 1003
+	cmdFPS30           = 1100
 	cmdFPS60           = 1101
 	cmdFPS120          = 1102
 	cmdFPS144          = 1103
@@ -132,11 +141,8 @@ const (
 	cmdToggleAudio     = 1401
 	cmdSyncClip        = 1402
 	cmdToggleLock      = 1403
+	cmdAutoMouse       = 1443
 	cmdFullscreen      = 1404
-	cmdCAD             = 1405
-	cmdCSE             = 1406
-	cmdWinD            = 1407
-	cmdAltTab          = 1408
 	cmdDisconnect      = 1409
 	cmdRemoteCursor    = 1410
 	cmdHiddenCursor    = 1440
@@ -153,14 +159,11 @@ const (
 	cmdCmdCtrlSwap     = 1420
 	cmdScreenshot      = 1421
 	cmdMetricsHUD      = 1424
-	cmdMacSpotlight    = 1430
-	cmdMacCmdTab       = 1431
-	cmdMacForceQuit    = 1432
-	cmdMacLock         = 1433
-	cmdLinuxTerm       = 1434
 	cmdToolFiles       = 1435
 	cmdToolTerminal    = 1436
 	cmdToolWorkspace   = 1437
+	cmdClipboardMode   = 1444
+	cmdShortcutBase    = 1500
 )
 
 type wndClassExW struct {
@@ -176,10 +179,6 @@ type wndClassExW struct {
 	MenuName   *uint16
 	ClassName  *uint16
 	IconSm     uintptr
-}
-
-type winRect struct {
-	Left, Top, Right, Bottom int32
 }
 
 type winPoint struct {
@@ -240,46 +239,45 @@ type rawInputMouse struct {
 }
 
 type winUIState struct {
-	mu               sync.Mutex
-	sess             *Session
-	renderer         *winRenderer
-	hwnd             uintptr
-	videoHwnd        uintptr
-	iconBig          uintptr
-	iconSm           uintptr
-	barItems         []barItem
-	hoverBarID       int
-	trackingBar      bool
-	baseTitle        string
-	statusText       string
-	statsText        string
-	quality          string
-	fps              int
-	maxFPS           int
-	transport        string
-	hiddenDisplays   map[uint32]bool
-	detachedDisplays map[uint32]bool
-	displayTabs      []DisplayTab
-	cursorShape      string
-	audioOn          bool
-	clipEnabled      bool
-	cursorLocked     bool
-	cursorHidden     bool
-	remoteCursor     bool
-	hiddenCursor     bool
-	chroma444        bool
-	captureSysKeys   bool
-	privacyBlackout  bool
-	cmdCtrlSwap      bool
-	fsShowBar        bool
-	showMetrics      bool
-	metricsHwnd      uintptr
-	customCursor     uintptr
-	capturing        bool
-	fullscreen       bool
-	savedStyle       uintptr
-	savedRect        winRect
-	lastClipText     string
+	mu                sync.Mutex
+	sess              *Session
+	renderer          *winRenderer
+	hwnd              uintptr
+	videoHwnd         uintptr
+	iconBig           uintptr
+	iconSm            uintptr
+	barItems          []barItem
+	hoverBarID        int
+	trackingBar       bool
+	baseTitle         string
+	statusText        string
+	statsText         string
+	quality           string
+	fps               int
+	maxFPS            int
+	transport         string
+	hiddenDisplays    map[uint32]bool
+	detachedDisplays  map[uint32]bool
+	displayTabs       []DisplayTab
+	cursorShape       string
+	audioOn           bool
+	cursorLocked      bool
+	rawMouseReady     bool
+	keyboardHookReady bool
+	remoteWantsLock   bool
+	mouseMode         string
+	remoteCursor      bool
+	hiddenCursor      bool
+	captureSysKeys    bool
+	fsBarHwnd         uintptr
+	showMetrics       bool
+	metricsHwnd       uintptr
+	customCursor      uintptr
+	videoButtons      winVideoButtons
+	fullscreen        bool
+	savedStyle        uintptr
+	savedRect         winRect
+	lastClipText      string
 }
 
 type kbdLLHookStruct struct {
@@ -292,9 +290,8 @@ type kbdLLHookStruct struct {
 
 var (
 	winUI = &winUIState{
-		transport:      "auto",
-		cursorShape:    "default",
-		captureSysKeys: true,
+		transport:   "auto",
+		cursorShape: "default",
 	}
 	winWndProcOnce  sync.Once
 	winWndProcCB    uintptr
@@ -302,12 +299,12 @@ var (
 	winKBHookCB     uintptr
 )
 
-func EnqueueNativeFrame(annexB []byte, isHEVC bool) {
+func EnqueueNativeFrame(data []byte, codec string, hdr10 bool) {
 	winUI.mu.Lock()
 	r := winUI.renderer
 	winUI.mu.Unlock()
 	if r != nil {
-		r.enqueue(annexB, isHEVC)
+		r.enqueue(data, codec, hdr10)
 	}
 }
 
@@ -348,6 +345,16 @@ func renderNativeDisplays(tabs []DisplayTab) {
 	}
 }
 
+func RestoreNativePointer() {
+	winUI.mu.Lock()
+	winUI.remoteCursor = false
+	hwnd := winUI.hwnd
+	winUI.mu.Unlock()
+	if hwnd != 0 {
+		procPostMessageW.Call(hwnd, wmAppRefreshCursor, 0, 0)
+	}
+}
+
 func SetNativeMaxFPS(hz int) {
 	winUI.mu.Lock()
 	winUI.maxFPS = hz
@@ -360,7 +367,7 @@ func SetNativeMaxFPS(hz int) {
 
 func SetNativeClipboard(text string) {
 	winUI.mu.Lock()
-	enabled := winUI.clipEnabled
+	enabled := winUI.sess != nil && winUI.sess.routed().effectiveClipboard() != clipOff
 	if enabled {
 		winUI.lastClipText = text
 	}
@@ -373,7 +380,7 @@ func SetNativeClipboard(text string) {
 
 func SetNativeClipboardImage(pngBytes []byte) {
 	winUI.mu.Lock()
-	enabled := winUI.clipEnabled
+	enabled := winUI.sess != nil && winUI.sess.routed().clipboardImages()
 	winUI.mu.Unlock()
 	if !enabled || len(pngBytes) == 0 {
 		return
@@ -406,16 +413,27 @@ func SetNativeCursorImage(pngBase64 string, hotX, hotY int) {
 	}
 }
 
-func SetNativeCursorLock(locked bool) {
+const (
+	winCursorUnlock = iota
+	winCursorLock
+	winCursorUnlockAlign
+)
+
+func SetNativeCursorLock(locked bool, x, y int) {
 	winUI.mu.Lock()
 	hwnd := winUI.hwnd
+	if hwnd == 0 {
+		winUI.remoteWantsLock = locked
+	}
 	winUI.mu.Unlock()
 	if hwnd != 0 {
-		flag := uintptr(0)
+		state, point := uintptr(winCursorUnlock), uintptr(0)
 		if locked {
-			flag = 1
+			state = winCursorLock
+		} else if validCursorPosition(x, y) {
+			state, point = winCursorUnlockAlign, uintptr(x)|uintptr(y)<<16
 		}
-		procPostMessageW.Call(hwnd, wmAppCursorLock, flag, 0)
+		procPostMessageW.Call(hwnd, wmAppCursorLock, state, point)
 	}
 }
 
@@ -435,26 +453,30 @@ func layoutWinChildren(hwnd uintptr) {
 	winUI.mu.Lock()
 	vhwnd := winUI.videoHwnd
 	r := winUI.renderer
-	fs := winUI.fullscreen
+	fs, revealed := winUI.fullscreen, winUI.fsBarHwnd != 0
 	winUI.mu.Unlock()
 
 	var rc winRect
 	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
 	cw := rc.Right - rc.Left
 	ch := rc.Bottom - rc.Top
-	barH := winToolbarHeight(hwnd, fs)
-	vh := ch - barH
+	layout := winToolbarLayout(fs, revealed, winDPI(hwnd))
+	vh := ch - layout.videoTop
 	if vh < 1 {
 		vh = 1
 	}
 	if vhwnd != 0 {
-		procMoveWindow.Call(vhwnd, 0, uintptr(barH), uintptr(cw), uintptr(vh), 1)
+		procMoveWindow.Call(vhwnd, 0, uintptr(layout.videoTop), uintptr(cw), uintptr(vh), 1)
 	}
 	if r != nil && cw > 0 && vh > 0 {
 		r.setSize(uint32(cw), uint32(vh))
 	}
-	if barH > 0 {
-		barRC := winRect{Left: 0, Top: 0, Right: cw, Bottom: barH}
+	if revealed {
+		if !positionWinFullscreenBar() {
+			hideWinFullscreenBar()
+		}
+	} else if layout.barHeight > 0 {
+		barRC := winRect{Right: cw, Bottom: layout.barHeight}
 		procInvalidateRect.Call(hwnd, uintptr(unsafe.Pointer(&barRC)), 0)
 	}
 }
@@ -463,6 +485,9 @@ func RunNativeUI(title string, s *Session) {
 	if s == nil {
 		return
 	}
+	winUI.mu.Lock()
+	winUI.mouseMode = s.cfg.SmartMouseMode
+	winUI.mu.Unlock()
 	initialTheme, _ := parseViewerTheme(os.Getenv("XDESK_THEME"))
 	winViewerTheme.Store(int32(initialTheme))
 	runtime.LockOSThread()
@@ -495,7 +520,6 @@ func RunNativeUI(title string, s *Session) {
 	winUI.fps = s.cfg.FPSCap
 	winUI.transport = normTransport
 	winUI.audioOn = s.audio.on()
-	winUI.clipEnabled = s.cfg.ClipboardEnabled
 	winUI.mu.Unlock()
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
@@ -558,18 +582,11 @@ func RunNativeUI(title string, s *Session) {
 			posY = (int32(sh) - winH) / 2
 		}
 	}
-	if posX < 20 && !startMax {
-		posX = 20
-	}
-	if posY < 20 && !startMax {
-		posY = 20
-	}
-
 	hwnd, _, _ := procCreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(utf16Ptr(title))),
-		wsOverlappedWindow|wsClipChildren|wsVisible,
+		wsOverlappedWindow|wsClipChildren,
 		uintptr(posX), uintptr(posY), uintptr(winW), uintptr(winH),
 		0, 0, hInst, 0,
 	)
@@ -588,12 +605,17 @@ func RunNativeUI(title string, s *Session) {
 		procSendMessageW.Call(hwnd, wmSetIcon, 0, iconSm) // ICON_SMALL
 	}
 	enableWinDarkTitleBar(hwnd)
-	// Force WM_NCCALCSIZE before measuring client area for the video child window.
-	procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, 0x0001|0x0002|0x0004|0x0020) // SWP_NOSIZE|SWP_NOMOVE|SWP_NOZORDER|SWP_FRAMECHANGED
+	// Fit restored sizes to the actual monitor and DPI before showing the
+	// window. Negative positions are valid on monitors above or to the left.
+	work := winMonitorBounds(hwnd, false)
+	minW, minH := winViewerMinimum(work, winDPI(hwnd))
+	initial := fitWinBounds(posX, posY, max(winW, minW), max(winH, minH), work, 0)
+	procSetWindowPos.Call(hwnd, 0, uintptr(initial.Left), uintptr(initial.Top),
+		uintptr(initial.Right-initial.Left), uintptr(initial.Bottom-initial.Top), 0x0004|0x0020) // SWP_NOZORDER|SWP_FRAMECHANGED
 
 	var rc winRect
 	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-	barH := winToolbarHeight(hwnd, false)
+	barH := winToolbarLayout(false, false, winDPI(hwnd)).videoTop
 	vw := rc.Right - rc.Left
 	vh := rc.Bottom - rc.Top - barH
 	if vh < 1 {
@@ -619,18 +641,23 @@ func RunNativeUI(title string, s *Session) {
 
 	// Register Raw Input on main window for 1:1 relative mouse in 3D games.
 	rid := rawInputDevice{UsagePage: 0x01, Usage: 0x02, Flags: 0, Target: hwnd}
-	procRegisterRawInputDevices.Call(uintptr(unsafe.Pointer(&rid)), 1, unsafe.Sizeof(rid))
+	registered, _, _ := procRegisterRawInputDevices.Call(uintptr(unsafe.Pointer(&rid)), 1, unsafe.Sizeof(rid))
 
 	renderer := newWinRenderer(videoHwnd, s, uint32(vw), uint32(vh))
 
 	winUI.mu.Lock()
 	winUI.hwnd = hwnd
+	winUI.rawMouseReady = registered != 0
 	winUI.videoHwnd = videoHwnd
 	winUI.renderer = renderer
 	winUI.mu.Unlock()
 
 	// Install WH_KEYBOARD_LL (13) so Win / Alt+Tab / Alt+Esc / Ctrl+Esc stay inside the remote session when focused.
 	kbHook, _, _ := procSetWindowsHookExW.Call(13, winKBHookCB, hInst, 0)
+	winUI.mu.Lock()
+	winUI.keyboardHookReady = kbHook != 0
+	winUI.captureSysKeys = kbHook != 0
+	winUI.mu.Unlock()
 	if kbHook != 0 {
 		defer procUnhookWindowsHookEx.Call(kbHook)
 	}
@@ -643,6 +670,7 @@ func RunNativeUI(title string, s *Session) {
 	}
 	procUpdateWindow.Call(hwnd)
 	procSetFocus.Call(hwnd)
+	syncWinMouseMode(hwnd)
 
 	themeContext, stopTheme := context.WithCancel(context.Background())
 	defer stopTheme()
@@ -674,6 +702,21 @@ func RunNativeUI(title string, s *Session) {
 	s.Close()
 }
 
+func changeWinMouseMode(hwnd uintptr, s *Session, mode string) {
+	if s == nil || s.ViewOnly() {
+		return
+	}
+	winUI.mu.Lock()
+	if !winUI.rawMouseReady {
+		winUI.mu.Unlock()
+		return
+	}
+	winUI.mouseMode = mode
+	winUI.mu.Unlock()
+	syncWinMouseMode(hwnd)
+	s.saveNativePreferences(map[string]any{"smartMouseMode": mode})
+}
+
 func refreshWinTitleAndBar() {
 	winUI.mu.Lock()
 	hwnd := winUI.hwnd
@@ -681,7 +724,7 @@ func refreshWinTitleAndBar() {
 	if s := winUI.sess; s != nil && s.ViewOnly() {
 		base += " · " + Localized("仅观看", "View only")
 	}
-	fs := winUI.fullscreen
+	fs, bar := winUI.fullscreen, winUI.fsBarHwnd
 	winUI.mu.Unlock()
 
 	if hwnd == 0 {
@@ -689,57 +732,76 @@ func refreshWinTitleAndBar() {
 	}
 	procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(utf16Ptr(base))))
 
-	barH := winToolbarHeight(hwnd, fs)
-	if barH > 0 {
-		var rc winRect
-		procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-		barRC := winRect{Left: 0, Top: 0, Right: rc.Right - rc.Left, Bottom: barH}
-		procInvalidateRect.Call(hwnd, uintptr(unsafe.Pointer(&barRC)), 0)
+	if fs {
+		if bar != 0 {
+			procInvalidateRect.Call(bar, 0, 0)
+		}
+		return
 	}
+	var rc winRect
+	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	rc.Bottom = winToolbarLayout(false, false, winDPI(hwnd)).barHeight
+	procInvalidateRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)), 0)
+}
+
+func winMouseFocused(hwnd uintptr, s *Session) bool {
+	if hwnd == 0 || s == nil || s.ViewOnly() || s.hidden.Load() {
+		return false
+	}
+	foreground, _, _ := procGetForegroundWindow.Call()
+	focus, _, _ := procGetFocus.Call()
+	return foreground == hwnd && focus == hwnd
+}
+
+func syncWinMouseMode(hwnd uintptr) {
+	winUI.mu.Lock()
+	video, mode, remote := winUI.videoHwnd, winUI.mouseMode, winUI.remoteWantsLock
+	winUI.mu.Unlock()
+	lock := mode == "relative" || (mode != "absolute" && remote && winCursorOverVideo(video))
+	applyWinCursorLock(hwnd, lock)
 }
 
 func applyWinCursorLock(hwnd uintptr, lock bool) {
-	if lock {
-		winUI.mu.Lock()
-		s := winUI.sess
-		winUI.mu.Unlock()
-		if s != nil && s.ViewOnly() {
-			return
-		}
-	}
 	winUI.mu.Lock()
-	if winUI.cursorLocked == lock {
-		winUI.mu.Unlock()
-		return
-	}
-	winUI.cursorLocked = lock
-	vhwnd := winUI.videoHwnd
+	s, video, ready, locked := winUI.sess, winUI.videoHwnd, winUI.rawMouseReady, winUI.cursorLocked
 	winUI.mu.Unlock()
-
-	target := vhwnd
-	if target == 0 {
-		target = hwnd
+	lock = lock && ready && video != 0 && winMouseFocused(hwnd, s)
+	if locked == lock {
+		return
 	}
 	if lock {
 		var rc winRect
-		procGetClientRect.Call(target, uintptr(unsafe.Pointer(&rc)))
+		if ok, _, _ := procGetClientRect.Call(video, uintptr(unsafe.Pointer(&rc))); ok == 0 || rc.Right <= rc.Left || rc.Bottom <= rc.Top {
+			return
+		}
 		tl := winPoint{X: rc.Left, Y: rc.Top}
 		br := winPoint{X: rc.Right, Y: rc.Bottom}
-		procClientToScreen.Call(target, uintptr(unsafe.Pointer(&tl)))
-		procClientToScreen.Call(target, uintptr(unsafe.Pointer(&br)))
-		clip := winRect{Left: tl.X, Top: tl.Y, Right: br.X, Bottom: br.Y}
-		procClipCursor.Call(uintptr(unsafe.Pointer(&clip)))
-		if !winUI.cursorHidden {
-			procShowCursor.Call(0)
-			winUI.cursorHidden = true
+		if ok, _, _ := procClientToScreen.Call(video, uintptr(unsafe.Pointer(&tl))); ok == 0 {
+			return
 		}
+		if ok, _, _ := procClientToScreen.Call(video, uintptr(unsafe.Pointer(&br))); ok == 0 {
+			return
+		}
+		clip := winRect{Left: tl.X, Top: tl.Y, Right: br.X, Bottom: br.Y}
+		if ok, _, _ := procClipCursor.Call(uintptr(unsafe.Pointer(&clip))); ok == 0 {
+			return
+		}
+		procShowCursor.Call(0)
 	} else {
 		procClipCursor.Call(0)
-		if winUI.cursorHidden {
-			procShowCursor.Call(1)
-			winUI.cursorHidden = false
-		}
+		procShowCursor.Call(1)
 	}
+	winUI.mu.Lock()
+	winUI.cursorLocked = lock
+	winUI.mu.Unlock()
+	if lock {
+		hideWinFullscreenBar()
+	}
+	winAlignedCursor = nil
+	if s != nil {
+		s.routed().mouse.reset()
+	}
+	refreshWinVideoCursor()
 	refreshWinTitleAndBar()
 }
 
@@ -781,9 +843,14 @@ func toggleWinFullscreen(hwnd uintptr) {
 	winUI.mu.Lock()
 	fs := !winUI.fullscreen
 	winUI.fullscreen = fs
-	winUI.fsShowBar = false
 	s := winUI.sess
 	winUI.mu.Unlock()
+	if fs {
+		resetWinToolbarInput()
+	} else {
+		hideWinFullscreenBar()
+	}
+	enableWinDarkTitleBar(hwnd)
 
 	gwlStyle := int32(-16)
 	if fs {
@@ -795,16 +862,12 @@ func toggleWinFullscreen(hwnd uintptr) {
 		winUI.savedRect = rc
 		winUI.mu.Unlock()
 
-		mon, _, _ := procMonitorFromWindow.Call(hwnd, 2) // MONITOR_DEFAULTTONEAREST
-		var mi monitorInfo
-		mi.Size = uint32(unsafe.Sizeof(mi))
-		procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi)))
-
+		monitor := winMonitorBounds(hwnd, true)
 		procSetWindowLongPtrW.Call(hwnd, uintptr(gwlStyle), (style&^wsOverlappedWindow)|wsPopup|wsVisible)
 		procSetWindowPos.Call(
 			hwnd, 0,
-			uintptr(mi.Monitor.Left), uintptr(mi.Monitor.Top),
-			uintptr(mi.Monitor.Right-mi.Monitor.Left), uintptr(mi.Monitor.Bottom-mi.Monitor.Top),
+			uintptr(monitor.Left), uintptr(monitor.Top),
+			uintptr(monitor.Right-monitor.Left), uintptr(monitor.Bottom-monitor.Top),
 			0x0020|0x0040, // SWP_FRAMECHANGED | SWP_SHOWWINDOW
 		)
 		if s != nil {

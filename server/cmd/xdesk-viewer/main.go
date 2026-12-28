@@ -7,24 +7,76 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	"xdesk/server/internal/product"
+	"xdesk/server/internal/stream"
 	"xdesk/server/internal/viewer"
 )
+
+func nativeCodecPreference(preference string, av1 bool) string {
+	preference = strings.ToLower(strings.TrimSpace(preference))
+	if preference == "av1" && !av1 {
+		return "auto"
+	}
+	return preference
+}
+
+// The device list is only a hint. The renderer rechecks actual dimensions
+// on the decoder device before accepting automatic hardware AV1.
+func nativeDisplayHints(resolution, refreshRate string) (width, height, refresh int) {
+	size := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(resolution)), "×", "x")
+	w, h, _ := strings.Cut(size, "x")
+	width, _ = strconv.Atoi(strings.TrimSpace(w))
+	height, _ = strconv.Atoi(strings.TrimSpace(h))
+	if width <= 0 || height <= 0 || width > 16384 || height > 16384 {
+		width, height = 1920, 1080
+	}
+	refresh, _ = strconv.Atoi(strings.TrimSpace(refreshRate))
+	if refresh <= 1 || refresh > 1000 {
+		refresh = 0
+	}
+	return
+}
+
+// A slow driver must not hold up the default session. A late result can
+// still be used after the first picture, without opening a second decoder.
+func startAutomaticAV1Probe(probe func() bool, budget time.Duration) (bool, func() bool) {
+	result := make(chan bool, 1)
+	go func() { result <- probe() }()
+	select {
+	case available := <-result:
+		return available, nil
+	case <-time.After(budget):
+		return false, func() bool { return <-result }
+	}
+}
 
 func main() {
 	runtime.LockOSThread()
 
 	serverURL := flag.String("server", product.DefaultServerURL, "XDesk server base URL")
+	insecureTLS := flag.Bool("insecure-tls", strings.EqualFold(os.Getenv("XDESK_INSECURE_TLS"), "true") || os.Getenv("XDESK_INSECURE_TLS") == "1", "Skip HTTPS certificate verification for the configured server")
 	token := flag.String("token", os.Getenv("XDESK_TOKEN"), "Auth JWT token (prefer XDESK_TOKEN env var)")
 	deviceID := flag.String("device-id", "", "Target host device ID")
 	deviceName := flag.String("device-name", "Remote Desktop", "Target host display name")
 	quality := flag.String("quality", "", "Stream quality preset (original|balanced|eco)")
 	fps := flag.Int("fps", 0, "Target FPS cap")
+	videoLimit := flag.Int("video-limit-kbps", 0, "Video bitrate ceiling across routes (0 uses the quality preset)")
 	flag.Parse()
+	if *insecureTLS {
+		if err := stream.SetInsecureServerTLS(*serverURL, true); err != nil {
+			fmt.Fprintf(os.Stderr, "invalid --insecure-tls: %v\n", err)
+			os.Exit(2)
+		}
+	}
 
 	if strings.TrimSpace(*token) == "" || strings.TrimSpace(*deviceID) == "" {
 		fmt.Fprintln(os.Stderr, "usage: XDESK_TOKEN=<jwt> xdesk-viewer --server <url> --device-id <id>")
@@ -33,17 +85,47 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	var streamHint sync.Once
+	var hdr10Active atomic.Bool
+	preference := strings.ToLower(strings.TrimSpace(os.Getenv("XDESK_CODEC")))
+	deviceOS := strings.ToLower(strings.TrimSpace(os.Getenv("XDESK_DEVICE_OS")))
+	wantHDR10 := os.Getenv("XDESK_HDR10") == "1"
+	hdr10 := wantHDR10 && viewer.NativeHDR10Supported()
+	width, height, refresh := nativeDisplayHints(os.Getenv("XDESK_DEVICE_RESOLUTION"), os.Getenv("XDESK_DEVICE_REFRESH"))
+	chroma444 := os.Getenv("XDESK_CHROMA_444") == "1"
+	auto := !hdr10 && (preference == "" || preference == "auto")
+	av1 := false
+	var probeLater func() bool
+	switch {
+	case preference == "av1" || viewer.IsMobileShare(deviceOS):
+		av1 = viewer.NativeAV1Supported(false, width, height)
+	case auto:
+		probeLater = func() bool { return viewer.NativeAV1Supported(true, width, height) }
+		if !chroma444 && viewer.AutoAV1Candidate(deviceOS, *quality, *videoLimit) {
+			av1, probeLater = startAutomaticAV1Probe(probeLater, 40*time.Millisecond)
+		}
+	}
 
-	sess := viewer.NewSession(viewer.Config{
+	var sess *viewer.Session
+	sess = viewer.NewSession(viewer.Config{
 		WaitForPresentation: true,
+		NativeFileClipboard: true,
+		ParallelDirect:      true,
 		ServerURL:           *serverURL,
 		ViewOnly:            os.Getenv("XDESK_VIEW_ONLY") == "1",
 		AudioEnabled:        os.Getenv("XDESK_AUDIO") == "1",
-		ClipboardEnabled:    os.Getenv("XDESK_CLIPBOARD") == "1",
+		ClipboardMode:       os.Getenv("XDESK_CLIPBOARD_MODE"),
+		DeviceOS:            deviceOS,
+		DeviceRefresh:       refresh,
 		ABREnabled:          os.Getenv("XDESK_ABR") == "1",
 		CmdCtrlSwap:         os.Getenv("XDESK_CMD_CTRL_SWAP") == "1",
-		Chroma444:           os.Getenv("XDESK_CHROMA_444") == "1",
-		Codec:               os.Getenv("XDESK_CODEC"),
+		Chroma444:           chroma444,
+		Codec:               nativeCodecPreference(preference, av1),
+		AV1:                 av1,
+		ProbeAV1:            probeLater,
+		AV1Unavailable:      preference == "av1" && !av1,
+		HDR10Unavailable:    wantHDR10 && !hdr10,
+		HDR10:               hdr10,
 		SmartMouseMode:      os.Getenv("XDESK_SMART_MOUSE"),
 		TransportMode:       os.Getenv("XDESK_TRANSPORT"),
 		Theme:               os.Getenv("XDESK_THEME"),
@@ -52,14 +134,34 @@ func main() {
 		DeviceName:          *deviceName,
 		Quality:             *quality,
 		FPSCap:              *fps,
+		VideoLimitKbps:      *videoLimit,
 	}, viewer.Callbacks{
-		OnPCM:            viewer.PlayNativePCM,
-		OnClipboard:      viewer.SetNativeClipboard,
-		OnClipboardImage: viewer.SetNativeClipboardImage,
-		OnStreamState:    viewer.SetNativeStreamState,
-		OnDisplays:       viewer.SetNativeDisplays,
-		OnVideoFrame: func(annexB []byte, codec string) {
-			viewer.EnqueueNativeFrame(annexB, codec == "H.265")
+		OnPCM:                     viewer.PlayNativePCM,
+		OnClipboard:               viewer.SetNativeClipboard,
+		OnClipboardImage:          viewer.SetNativeClipboardImage,
+		OnStreamState:             viewer.SetNativeStreamState,
+		OnRemoteCursorUnavailable: viewer.RestoreNativePointer,
+		OnDisplays: func(tabs []viewer.DisplayTab) {
+			// The active desktop may have a different refresh rate from
+			// the primary display advertised when the viewer was launched.
+			for _, tab := range tabs {
+				if tab.Active {
+					sess.SetAV1Display(0, tab.RefreshRate)
+					break
+				}
+			}
+			viewer.SetNativeDisplays(tabs)
+		},
+		OnHDR10: hdr10Active.Store,
+		OnVideoFrame: func(data []byte, codec string) {
+			viewer.EnqueueNativeFrame(data, codec, hdr10Active.Load())
+		},
+		OnVideoPresented: func() {
+			streamHint.Do(func() {
+				if os.Getenv("XDESK_VIEW_ONLY") != "1" && claimStreamHint() {
+					viewer.ShowNativeStreamHint()
+				}
+			})
 		},
 		OnStatus: func(status string) {
 			viewer.SetNativeStatus(status, "\x00")
@@ -73,9 +175,7 @@ func main() {
 		OnCursorImage: func(pngBase64 string, hotX, hotY int) {
 			viewer.SetNativeCursorImage(pngBase64, hotX, hotY)
 		},
-		OnCursorState: func(locked bool, _, _ int) {
-			viewer.SetNativeCursorLock(locked)
-		},
+		OnCursorState: viewer.SetNativeCursorLock,
 		OnVideoRotation: func(degrees int) {
 			viewer.SetNativeVideoRotation(degrees)
 		},
@@ -98,4 +198,24 @@ func main() {
 	title := fmt.Sprintf("XDesk — %s", *deviceName)
 	viewer.RunNativeUI(title, sess)
 	sess.Close()
+}
+
+func claimStreamHint() bool {
+	base := os.Getenv("APPDATA")
+	if base == "" {
+		base, _ = os.UserHomeDir()
+	}
+	if base == "" {
+		return false
+	}
+	dir := filepath.Join(base, ".xdesk")
+	if os.MkdirAll(dir, 0700) != nil {
+		return false
+	}
+	marker, err := os.OpenFile(filepath.Join(dir, "native-stream-hint-seen"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return false
+	}
+	_ = marker.Close()
+	return true
 }

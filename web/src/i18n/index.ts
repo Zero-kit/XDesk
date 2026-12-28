@@ -24,6 +24,7 @@ export function resolveLocale(choice: Language, system: string): Locale {
 let choice: Language = typeof window === "undefined" ? "system" : readPreference();
 const detected = () => typeof window === "undefined" ? "" : window.navigator.language;
 let current = resolveLocale(choice, detected());
+let useLocalPreference = true;
 
 export const locale = () => current;
 export const languagePreference = () => choice;
@@ -36,13 +37,19 @@ function apply(next: Language) {
   for (const notify of listeners) notify();
 }
 
-export function setLanguage(next: Language) {
+export function setLanguage(next: Language, persist = true) {
+  useLocalPreference = persist;
   try {
-    window.localStorage.setItem(storageKey, next);
+    if (persist) window.localStorage.setItem(storageKey, next);
   } catch {
     // Still apply the change to this window.
   }
   apply(next);
+}
+
+export function restoreLocalLanguage() {
+  useLocalPreference = true;
+  apply(readPreference());
 }
 
 export function subscribeLanguage(notify: () => void) {
@@ -54,7 +61,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   apply(choice);
   window.addEventListener("languagechange", () => apply(choice));
   window.addEventListener("storage", (event) => {
-    if (event.key === storageKey || event.key === null) apply(readPreference());
+    if (useLocalPreference && (event.key === storageKey || event.key === null)) apply(readPreference());
   });
 }
 

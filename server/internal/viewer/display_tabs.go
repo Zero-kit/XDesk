@@ -69,6 +69,7 @@ type displayOperation struct {
 }
 
 func (s *Session) requestDisplayOperation(kind string, id uint32, mode DisplayMode, refresh func()) bool {
+	s = s.routed()
 	op := &displayOperation{id: strconv.FormatUint(s.nextDisplayOperation.Add(1), 10), kind: kind, refresh: refresh}
 	if !s.displayOperation.CompareAndSwap(nil, op) {
 		return false
@@ -89,6 +90,9 @@ func (s *Session) requestDisplayOperation(kind string, id uint32, mode DisplayMo
 // ChangeWirelessDisplay is used by the mobile bindings. The host validates the
 // requested mode, ownership and the remaining display topology.
 func (s *Session) ChangeWirelessDisplay(command string, id uint32, mode DisplayMode) bool {
+	if active := s.routed(); active != s {
+		return active.ChangeWirelessDisplay(command, id, mode)
+	}
 	switch command {
 	case "display.extend", "display.mode", "display.remove":
 		return s.requestDisplayOperation(command, id, mode, func() {})
@@ -97,7 +101,7 @@ func (s *Session) ChangeWirelessDisplay(command string, id uint32, mode DisplayM
 	}
 }
 
-func (s *Session) DisplayOperationPending() bool { return s.displayOperation.Load() != nil }
+func (s *Session) DisplayOperationPending() bool { return s.routed().displayOperation.Load() != nil }
 
 func (s *Session) finishDisplayOperation(op *displayOperation) {
 	if op != nil && s.displayOperation.CompareAndSwap(op, nil) {
@@ -109,7 +113,7 @@ func (s *Session) displayBusy() string {
 	if s == nil {
 		return ""
 	}
-	op := s.displayOperation.Load()
+	op := s.routed().displayOperation.Load()
 	if op == nil {
 		return ""
 	}

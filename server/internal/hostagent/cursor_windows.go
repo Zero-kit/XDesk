@@ -4,9 +4,7 @@ package hostagent
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"image"
 	"image/png"
 	"sync"
@@ -52,13 +50,9 @@ var (
 	lastCursorOk  bool
 )
 
-func CaptureCursorImage() (CursorImage, bool) {
-	ci := cursorInfo{CbSize: uint32(unsafe.Sizeof(cursorInfo{}))}
-	if r, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r == 0 || ci.HCursor == 0 {
-		return CursorImage{}, false
-	}
+func captureCursorImage(handle uintptr) (CursorImage, bool) {
 	cursorImgMu.Lock()
-	if ci.HCursor == lastHCursor {
+	if handle == lastHCursor {
 		img, ok := lastCursorImg, lastCursorOk
 		cursorImgMu.Unlock()
 		return img, ok
@@ -66,7 +60,7 @@ func CaptureCursorImage() (CursorImage, bool) {
 	cursorImgMu.Unlock()
 
 	var ii iconInfo
-	if r, _, _ := procGetIconInfo.Call(ci.HCursor, uintptr(unsafe.Pointer(&ii))); r == 0 {
+	if r, _, _ := procGetIconInfo.Call(handle, uintptr(unsafe.Pointer(&ii))); r == 0 {
 		return CursorImage{}, false
 	}
 	defer func() {
@@ -80,7 +74,7 @@ func CaptureCursorImage() (CursorImage, bool) {
 	if ii.HbmColor == 0 {
 		// Monochrome cursor (e.g. I-beam XOR mask) — fall back to shape string.
 		cursorImgMu.Lock()
-		lastHCursor = ci.HCursor
+		lastHCursor = handle
 		lastCursorImg = CursorImage{}
 		lastCursorOk = false
 		cursorImgMu.Unlock()
@@ -145,49 +139,35 @@ func CaptureCursorImage() (CursorImage, bool) {
 		if err := png.Encode(&pngBuf, img); err != nil {
 			return CursorImage{}, false
 		}
-		sum := sha256.Sum256(pngBuf.Bytes())
 		out.PNG = base64.StdEncoding.EncodeToString(pngBuf.Bytes())
-		out.Hash = hex.EncodeToString(sum[:8])
+		out.Hash = cursorImageHash(pngBuf.Bytes(), out.HotX, out.HotY, w, h)
 	}
 
 	cursorImgMu.Lock()
-	lastHCursor = ci.HCursor
+	lastHCursor = handle
 	lastCursorImg = out
 	lastCursorOk = true
 	cursorImgMu.Unlock()
 	return out, true
 }
 
-func CurrentCursorShape() string {
-	ci := cursorInfo{CbSize: uint32(unsafe.Sizeof(cursorInfo{}))}
-	r1, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci)))
-	if r1 == 0 || ci.HCursor == 0 {
-		return "default"
+var systemCursorShapes = sync.OnceValue(func() map[uintptr]string {
+	shapes := make(map[uintptr]string)
+	for id, name := range map[uintptr]string{
+		32513: "text", 32649: "pointer", 32515: "crosshair",
+		32644: "ew-resize", 32645: "ns-resize", 32642: "nwse-resize",
+		32643: "nesw-resize", 32646: "move", 32514: "wait",
+	} {
+		if h, _, _ := procLoadCursorW.Call(0, id); h != 0 {
+			shapes[h] = name
+		}
 	}
-	load := func(id uintptr) uintptr {
-		h, _, _ := procLoadCursorW.Call(0, id)
-		return h
+	return shapes
+})
+
+func cursorShape(handle uintptr) string {
+	if shape := systemCursorShapes()[handle]; shape != "" {
+		return shape
 	}
-	switch ci.HCursor {
-	case load(32513): // IDC_IBEAM
-		return "text"
-	case load(32649): // IDC_HAND
-		return "pointer"
-	case load(32515): // IDC_CROSS
-		return "crosshair"
-	case load(32644): // IDC_SIZEWE
-		return "ew-resize"
-	case load(32645): // IDC_SIZENS
-		return "ns-resize"
-	case load(32642): // IDC_SIZENWSE
-		return "nwse-resize"
-	case load(32643): // IDC_SIZENESW
-		return "nesw-resize"
-	case load(32646): // IDC_SIZEALL
-		return "move"
-	case load(32514): // IDC_WAIT
-		return "wait"
-	default:
-		return "default"
-	}
+	return "default"
 }

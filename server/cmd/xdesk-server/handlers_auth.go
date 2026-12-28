@@ -80,7 +80,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid_json")
 		return
 	}
-	devLabel := (store.Session{DeviceName: req.DeviceName, UserAgent: req.ClientInfo}).AuditDeviceName()
+	devLabel := strings.TrimSpace(req.DeviceName)
 	if devLabel == "" {
 		devLabel = messages.Text("web_client", nil, "Web", wantsEnglish(r))
 	}
@@ -120,7 +120,7 @@ func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, us
 		writeErr(w, http.StatusInternalServerError, "token_error")
 		return
 	}
-	deviceName = (store.Session{DeviceName: deviceName, UserAgent: clientInfo}).AuditDeviceName()
+	deviceName = strings.TrimSpace(deviceName)
 	if deviceName == "" {
 		deviceName = messages.Text("web_client", nil, "Web", wantsEnglish(r))
 	}
@@ -129,7 +129,7 @@ func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, us
 		ua = r.UserAgent()
 	}
 	now := time.Now().Unix()
-	_ = s.store.CreateSession(store.Session{
+	if err := s.store.CreateSession(store.Session{
 		ID:         sessID,
 		UserID:     user.ID,
 		TokenHash:  auth.HashToken(token),
@@ -137,7 +137,10 @@ func (s *Server) issueSessionResponse(w http.ResponseWriter, r *http.Request, us
 		UserAgent:  ua,
 		CreatedAt:  now,
 		LastSeenAt: now,
-	})
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "db_error")
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":      token,
@@ -168,6 +171,10 @@ func (s *Server) handleWSTicket(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.FromContext(r.Context())
+	if !s.authLimiter.allow("password:"+claims.UserID, 10, time.Minute) {
+		writeErr(w, http.StatusTooManyRequests, "too_many_requests")
+		return
+	}
 	var req struct {
 		CurrentPassword string `json:"current_password"`
 		NewPassword     string `json:"new_password"`
@@ -216,7 +223,7 @@ func (s *Server) sessionDeviceName(sessionID string) string {
 	if err != nil {
 		return ""
 	}
-	return sess.AuditDeviceName()
+	return sess.DeviceName
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
@@ -249,7 +256,7 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	_ = s.store.AddAuditLog(store.AuditLog{
 		UserID:       claims.UserID,
 		SourceDevice: s.sessionDeviceName(claims.SessionID),
-		DeviceName:   targetSess.AuditDeviceName(),
+		DeviceName:   targetSess.DeviceName,
 		Action:       "auth.session_revoke",
 		RemoteIP:     clientIP(r),
 		Detail:       "强制下线登录会话",

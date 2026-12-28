@@ -27,9 +27,11 @@ const shortcuts = [
 ] as const;
 
 const heading =
-  "flex items-center gap-2 px-3 h-9 shrink-0 border-b border-light-border dark:border-dark-border text-[13px] font-semibold";
-const muted = "text-light-muted-text dark:text-dark-muted-text";
-const pane = "relative min-w-0 min-h-0 flex flex-col bg-light-surface dark:bg-dark-surface";
+  "flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-[3px] min-h-9 shrink-0 border-b border-border  text-[13px] font-semibold";
+const muted = "text-muted-foreground ";
+// Side-by-side panes share the taller heading when the local actions wrap.
+const pane =
+  "relative min-w-0 min-h-0 flex flex-col sm:row-span-2 sm:supports-[grid-template-rows:subgrid]:grid sm:grid-rows-subgrid bg-card ";
 
 export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerProps) {
   const [folders, setFolders] = useState<LocalFolder[]>([]);
@@ -179,8 +181,8 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
         path: entry.path,
         name,
         release: lease?.release,
-        save: async (blob, signal) => {
-          await (lease?.folder ?? target).save(name, blob, signal);
+        save: async (chunks, signal) => {
+          await (lease?.folder ?? target).save(name, chunks, signal);
           if (!signal.aborted && activeFolder.current === target) setRevision((v) => v + 1);
         },
       },
@@ -227,7 +229,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
   const path = local?.path || tr("browserDownloads");
   return (
     <div
-      className="grid min-h-0 overflow-auto flex-1 grid-rows-2 sm:grid-rows-1 sm:grid-cols-2 gap-px bg-light-border dark:bg-dark-border"
+      className="grid min-h-0 overflow-auto flex-1 grid-cols-1 grid-rows-2 sm:grid-rows-[auto_minmax(0,1fr)] sm:grid-cols-2 gap-px sm:gap-y-0 bg-border"
       onDragEnd={() => {
         drag.current = null;
         setHighlight(undefined);
@@ -235,8 +237,10 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
     >
       <section aria-label={tr("localPane")} className={pane} {...dropZone("local")}>
         <div className={heading}>
-          <HardDrive className="size-4 shrink-0" />
-          {tr("localPane")}
+          <span className="inline-flex items-center gap-2">
+            <HardDrive className="size-4 shrink-0" />
+            {tr("localPane")}
+          </span>
           {packing && (
             <span role="status" className={`text-[11px] font-normal ${muted}`}>
               {tr("packingFolder")}
@@ -253,36 +257,32 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
               e.target.value = "";
             }}
           />
-          {isTauriRuntime() && (
-            <div className="ml-auto flex items-center gap-0.5">
-              {shortcuts.map(([target, key, Icon]) => (
-                <Button
-                  key={target}
-                  size="xs"
-                  variant="ghost"
-                  className="px-1.5"
-                  disabled={locked}
-                  aria-label={tr(key)}
-                  data-tip={tr(key)}
-                  onClick={() => jump(target)}
-                >
-                  <Icon className="size-3.5" />
-                </Button>
-              ))}
-            </div>
-          )}
-          {hasLocalView && (
-            <Button
-              variant="ghost"
-              size="xs"
-              className={isTauriRuntime() ? "px-1" : "ml-auto"}
-              disabled={locked}
-              onClick={choose}
-            >
-              <FolderOpen className="size-3.5" />
-              {chooseLabel}
-            </Button>
-          )}
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-1 empty:hidden">
+            {isTauriRuntime() && (
+              <div className="flex flex-wrap items-center gap-0.5">
+                {shortcuts.map(([target, key, Icon]) => (
+                  <Button
+                    key={target}
+                    size="xs"
+                    variant="ghost"
+                    className="px-1.5"
+                    disabled={locked}
+                    aria-label={tr(key)}
+                    data-tip={tr(key)}
+                    onClick={() => jump(target)}
+                  >
+                    <Icon className="size-3.5" />
+                  </Button>
+                ))}
+              </div>
+            )}
+            {hasLocalView && (
+              <Button variant="ghost" size="xs" disabled={locked} onClick={choose}>
+                <FolderOpen className="size-3.5" />
+                {chooseLabel}
+              </Button>
+            )}
+          </div>
         </div>
         {hasLocalView ? (
           <FileBrowserPanel
@@ -322,7 +322,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
           <div className={`flex flex-1 min-h-0 flex-col justify-center items-center px-5 gap-3 text-center ${muted}`}>
             <FolderOpen className="size-8 max-sm:hidden" strokeWidth={1.4} />
             <p className="max-w-64 text-xs leading-relaxed">{tr(folderMode ? "dualPaneHelp" : "browserFilesHelp")}</p>
-            <Button variant="secondary" size="sm" disabled={locked} onClick={choose}>
+            <Button variant="primary" size="sm" disabled={locked} onClick={choose}>
               {chooseLabel}
             </Button>
           </div>
@@ -363,7 +363,7 @@ export function FileManager({ fs, deviceOs, connected, error, notify }: ManagerP
 function DropHint({ text }: { text: string }) {
   return (
     <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-online/10 ring-2 ring-inset ring-online">
-      <span className="rounded-md bg-light-surface dark:bg-dark-surface border border-online px-3 py-2 text-[13px] shadow-md">
+      <span className="rounded-md bg-card border border-online px-3 py-2 text-[13px] shadow-md">
         {text}
       </span>
     </div>

@@ -9,17 +9,17 @@ import (
 	"xdesk/server/internal/product"
 )
 
-var ErrProtocolMismatch = errors.New("protocol version mismatch")
+var ErrProtocolMismatch = errors.New("invalid signaling handshake")
 
 // Compact binary input frame types (< 0x20 so they never collide with '{' JSON frames).
 const (
-	// ProtocolVersion identifies the current signaling & control wire protocol.
-	ProtocolVersion = 1
-
 	InputBinMouseRel   byte = 0x10 // [0x10][dx:int16 BE][dy:int16 BE]
-	InputBinMouseAbs   byte = 0x11 // [0x11][x:uint16 BE (0..65535)][y:uint16 BE (0..65535)]
+	InputBinMouseAbs   byte = 0x11 // [0x11][x:u16 BE][y:u16 BE][pointer_seq:u32 BE]
 	InputBinMouseWheel byte = 0x12 // [0x12][dx:int16 BE][dy:int16 BE]
-	InputBinGamepad    byte = 0x13 // [0x13][idx:u8][btn:u16 BE][lt:u8][rt:u8][lx:i16 BE][ly:i16 BE][rx:i16 BE][ry:i16 BE]
+	InputBinGamepad    byte = 0x13 // [0x13][idx:u8][btn:u16 BE][lt:u8][rt:u8][lx:i16 BE][ly:i16 BE][rx:i16 BE][ry:i16 BE][seq:u32 BE]
+
+	MouseAbsSize = 9
+	GamepadSize  = 18
 
 	// Single source of truth for file transfer size limit across hostagent and viewer.
 	MaxTransferFileMB    = product.MaxTransferFileMB
@@ -60,7 +60,7 @@ func EncodeMouseRel(dx, dy int) [5]byte {
 	return pkt
 }
 
-func EncodeMouseAbs(nx, ny float64) [5]byte {
+func EncodeMouseAbs(nx, ny float64, pointerSeq uint32) [MouseAbsSize]byte {
 	if nx < 0 {
 		nx = 0
 	} else if nx > 1 {
@@ -71,10 +71,11 @@ func EncodeMouseAbs(nx, ny float64) [5]byte {
 	} else if ny > 1 {
 		ny = 1
 	}
-	var pkt [5]byte
+	var pkt [MouseAbsSize]byte
 	pkt[0] = InputBinMouseAbs
 	binary.BigEndian.PutUint16(pkt[1:3], uint16(math.Round(nx*65535.0)))
 	binary.BigEndian.PutUint16(pkt[3:5], uint16(math.Round(ny*65535.0)))
+	binary.BigEndian.PutUint32(pkt[5:], pointerSeq)
 	return pkt
 }
 
@@ -86,53 +87,90 @@ func EncodeMouseWheel(dx, dy int) [5]byte {
 	return pkt
 }
 
-// DecodeBinaryInput parses a 5-byte compact binary input packet.
-// Returns ok=false for JSON control packets and other frame types.
-func DecodeBinaryInput(raw []byte) (kind byte, a, b int, nx, ny float64, ok bool) {
-	if len(raw) != 5 {
-		return 0, 0, 0, 0, 0, false
+type MouseReport struct {
+	Kind       byte
+	DX, DY     int
+	X, Y       float64
+	PointerSeq uint32
+}
+
+// Absolute positions and positioned button events share a nonzero sequence.
+// Relative motion and wheel reports remain additive five-byte packets.
+func DecodeBinaryInput(raw []byte) (MouseReport, bool) {
+	if len(raw) == 0 {
+		return MouseReport{}, false
 	}
 	switch raw[0] {
 	case InputBinMouseRel, InputBinMouseWheel:
-		a = int(int16(binary.BigEndian.Uint16(raw[1:3])))
-		b = int(int16(binary.BigEndian.Uint16(raw[3:5])))
-		return raw[0], a, b, 0, 0, true
+		if len(raw) != 5 {
+			return MouseReport{}, false
+		}
+		return MouseReport{Kind: raw[0],
+			DX: int(int16(binary.BigEndian.Uint16(raw[1:3]))),
+			DY: int(int16(binary.BigEndian.Uint16(raw[3:5])))}, true
 	case InputBinMouseAbs:
-		nx = float64(binary.BigEndian.Uint16(raw[1:3])) / 65535.0
-		ny = float64(binary.BigEndian.Uint16(raw[3:5])) / 65535.0
-		return raw[0], 0, 0, nx, ny, true
-	default:
-		return 0, 0, 0, 0, 0, false
+		if len(raw) != MouseAbsSize {
+			return MouseReport{}, false
+		}
+		seq := binary.BigEndian.Uint32(raw[5:])
+		if seq == 0 {
+			return MouseReport{}, false
+		}
+		return MouseReport{Kind: raw[0], PointerSeq: seq,
+			X: float64(binary.BigEndian.Uint16(raw[1:3])) / 65535.0,
+			Y: float64(binary.BigEndian.Uint16(raw[3:5])) / 65535.0}, true
 	}
+	return MouseReport{}, false
 }
 
-// EncodeGamepad packs an XUSB controller report into a fixed 14-byte big-endian frame.
-func EncodeGamepad(index int, buttons uint16, lt, rt uint8, lx, ly, rx, ry int16) [14]byte {
-	var pkt [14]byte
+// IsBinaryInput identifies compact reports on a mixed control channel.
+func IsBinaryInput(raw []byte) bool {
+	if len(raw) > 0 && raw[0] == InputBinGamepad {
+		return validGamepad(raw)
+	}
+	_, ok := DecodeBinaryInput(raw)
+	return ok
+}
+
+// GamepadState contains one controller's XUSB state. Each route assigns its
+// own nonzero sequence when sending or replaying this state.
+type GamepadState struct {
+	Index          int
+	Buttons        uint16
+	LT, RT         uint8
+	LX, LY, RX, RY int16
+}
+
+func (g GamepadState) Encode(seq uint32) [GamepadSize]byte {
+	var pkt [GamepadSize]byte
 	pkt[0] = InputBinGamepad
-	pkt[1] = byte(index)
-	binary.BigEndian.PutUint16(pkt[2:4], buttons)
-	pkt[4] = lt
-	pkt[5] = rt
-	binary.BigEndian.PutUint16(pkt[6:8], uint16(lx))
-	binary.BigEndian.PutUint16(pkt[8:10], uint16(ly))
-	binary.BigEndian.PutUint16(pkt[10:12], uint16(rx))
-	binary.BigEndian.PutUint16(pkt[12:14], uint16(ry))
+	pkt[1] = byte(g.Index)
+	binary.BigEndian.PutUint16(pkt[2:4], g.Buttons)
+	pkt[4] = g.LT
+	pkt[5] = g.RT
+	binary.BigEndian.PutUint16(pkt[6:8], uint16(g.LX))
+	binary.BigEndian.PutUint16(pkt[8:10], uint16(g.LY))
+	binary.BigEndian.PutUint16(pkt[10:12], uint16(g.RX))
+	binary.BigEndian.PutUint16(pkt[12:14], uint16(g.RY))
+	binary.BigEndian.PutUint32(pkt[14:], seq)
 	return pkt
 }
 
-// DecodeBinaryGamepad parses a 14-byte compact binary gamepad report.
-func DecodeBinaryGamepad(raw []byte) (index int, buttons uint16, lt, rt uint8, lx, ly, rx, ry int16, ok bool) {
-	if len(raw) != 14 || raw[0] != InputBinGamepad || raw[1] > 3 {
-		return 0, 0, 0, 0, 0, 0, 0, 0, false
+func validGamepad(raw []byte) bool {
+	return len(raw) == GamepadSize && raw[0] == InputBinGamepad && raw[1] < 4 && binary.BigEndian.Uint32(raw[14:]) != 0
+}
+
+func DecodeBinaryGamepad(raw []byte) (GamepadState, uint32, bool) {
+	if !validGamepad(raw) {
+		return GamepadState{}, 0, false
 	}
-	return int(raw[1]),
-		binary.BigEndian.Uint16(raw[2:4]),
-		raw[4],
-		raw[5],
-		int16(binary.BigEndian.Uint16(raw[6:8])),
-		int16(binary.BigEndian.Uint16(raw[8:10])),
-		int16(binary.BigEndian.Uint16(raw[10:12])),
-		int16(binary.BigEndian.Uint16(raw[12:14])),
-		true
+	return GamepadState{
+		Index:   int(raw[1]),
+		Buttons: binary.BigEndian.Uint16(raw[2:4]),
+		LT:      raw[4], RT: raw[5],
+		LX: int16(binary.BigEndian.Uint16(raw[6:8])),
+		LY: int16(binary.BigEndian.Uint16(raw[8:10])),
+		RX: int16(binary.BigEndian.Uint16(raw[10:12])),
+		RY: int16(binary.BigEndian.Uint16(raw[12:14])),
+	}, binary.BigEndian.Uint32(raw[14:]), true
 }

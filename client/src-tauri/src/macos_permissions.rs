@@ -13,6 +13,7 @@ pub struct MacLocalSignStatus {
     pub has_cert: bool,
     pub app_signed: bool,
     pub can_sign_app: bool,
+    pub virtual_gamepad: bool,
     pub app_path: String,
 }
 
@@ -147,7 +148,17 @@ mod mac {
     pub fn check_local_sign_status() -> MacLocalSignStatus {
         let has_cert = has_valid_local_sign_cert();
         let app_bundle = current_app_bundle();
-        let can_sign_app = app_bundle.is_some();
+        // Entitlements apply to the process opening IOKit. Probe the bundled
+        // host once on this background task, never during a stream or render.
+        static VIRTUAL_GAMEPAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let virtual_gamepad = *VIRTUAL_GAMEPAD.get_or_init(|| {
+            let Some(bundle) = app_bundle.as_deref() else { return false };
+            let host = crate::host_manager::bundled_host(&bundle.join("Contents"));
+            Command::new(host).arg("-gamepad-capability").output()
+                .is_ok_and(|out| out.status.success() && out.stdout == b"granted\n")
+        });
+        let can_sign_app = app_bundle.as_deref().is_some_and(|bundle|
+            !bundle.join("Contents/Helpers/XDeskHost.app").exists() && !virtual_gamepad);
         let app_signed = app_bundle
             .as_deref()
             .map(is_bundle_signed_with_local_cert)
@@ -160,6 +171,7 @@ mod mac {
             has_cert,
             app_signed,
             can_sign_app,
+            virtual_gamepad,
             app_path,
         }
     }
@@ -319,6 +331,9 @@ extendedKeyUsage = critical, codeSigning\n"
             return Err(crate::i18n::text("当前为开发模式运行，请安装正式版 XDesk.app 后再执行固定本地签名", "Development mode. Install the release version of XDesk.app before configuring local signing").to_string());
         };
 
+        if !check_local_sign_status().can_sign_app {
+            return Err(crate::i18n::text("本地重签会移除虚拟手柄授权", "Local signing would invalidate the virtual gamepad entitlement").to_string());
+        }
         ensure_local_sign_cert()?;
 
         let resources = app_bundle.join("Contents/Resources");
@@ -360,6 +375,7 @@ mod mac {
             has_cert: false,
             app_signed: false,
             can_sign_app: false,
+            virtual_gamepad: false,
             app_path: String::new(),
         }
     }

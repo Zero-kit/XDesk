@@ -5,8 +5,9 @@ package viewer
 import (
 	"sync"
 	"syscall"
-	"time"
 	"unsafe"
+
+	"xdesk/server/internal/stream"
 )
 
 type xinputGamepad struct {
@@ -76,48 +77,15 @@ func (s *Session) gamepadLoop() {
 	if !initXInput() {
 		return
 	}
-	ticker := time.NewTicker(8 * time.Millisecond)
-	defer ticker.Stop()
-
-	var connected [4]bool
-	var last [4]xinputGamepad
-
-	defer func() {
-		for i := 0; i < 4; i++ {
-			if connected[i] {
-				SetNativeGamepadRumble(i, 0, 0)
-			}
-		}
-	}()
-
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case <-ticker.C:
-			if !s.connected.Load() || s.hidden.Load() {
-				continue
-			}
-			for i := 0; i < 4; i++ {
-				var st xinputState
-				ret, _, _ := syscall.SyscallN(xinputGetStateAddr, uintptr(i), uintptr(unsafe.Pointer(&st)))
-				if ret != 0 {
-					if connected[i] {
-						connected[i] = false
-						last[i] = xinputGamepad{}
-						s.SendGamepadState(i, 0, 0, 0, 0, 0, 0, 0)
-					}
-					continue
-				}
-				if !connected[i] || st.Gamepad != last[i] {
-					connected[i] = true
-					last[i] = st.Gamepad
-					gp := st.Gamepad
-					s.SendGamepadState(i, gp.Buttons, gp.LeftTrigger, gp.RightTrigger, gp.ThumbLX, gp.ThumbLY, gp.ThumbRX, gp.ThumbRY)
-				}
-			}
-		}
-	}
+	s.pollGamepads(func(i int) (stream.GamepadState, bool) {
+		var st xinputState
+		ret, _, _ := syscall.SyscallN(xinputGetStateAddr, uintptr(i), uintptr(unsafe.Pointer(&st)))
+		gp := st.Gamepad
+		return stream.GamepadState{
+			Index: i, Buttons: gp.Buttons, LT: gp.LeftTrigger, RT: gp.RightTrigger,
+			LX: gp.ThumbLX, LY: gp.ThumbLY, RX: gp.ThumbRX, RY: gp.ThumbRY,
+		}, ret == 0
+	})
 }
 
 func SetNativeGamepadRumble(index int, large, small uint8) {

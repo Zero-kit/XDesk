@@ -18,7 +18,11 @@ const fixture = await build({
     contents: `
     import { createRoot } from "react-dom/client";
     import { FileManager } from "./src/components/headless/FileManager";
+    import { ToolFrame, useToolToast } from "./src/components/headless/ToolFrame";
     import { useRemoteFileBrowser } from "./src/hooks/useRemoteFileBrowser";
+    import { decodeFileChunk, encodeFileChunk, FILE_DOWNLOAD } from "./src/lib/fileProtocol";
+    import { sha256 } from "@noble/hashes/sha2";
+    import { bytesToHex } from "@noble/hashes/utils";
     import { useEffect } from "react";
     import { setLanguage } from "./src/i18n";
     setLanguage("en-US");
@@ -52,31 +56,87 @@ const fixture = await build({
       if(cmd === "local_append") writes.push(atob(args.data));
       if(cmd === "local_finish") writes.push(args.commit);
     } };
+    window.simulateDownload = (id, text) => {
+      const bytes = new TextEncoder().encode(text);
+      fs.receive({ type: "fs.file.start", id, name: "../wrong", size: bytes.length, chunks: 1, sha256: bytesToHex(sha256(bytes)) });
+      fs.receive(decodeFileChunk(encodeFileChunk(FILE_DOWNLOAD, id, 0, bytes)));
+    };
     function Demo() {
-      const fs = useRemoteFileBrowser({sendCtrl: msg => !!sent.push(JSON.parse(msg)), buffered: () => 0, showToast: () => {}});
+      const notice = useToolToast();
+      const fs = useRemoteFileBrowser({
+        sendCtrl: msg => !window.rejectSend && !!sent.push(typeof msg === "string" ? JSON.parse(msg) : decodeFileChunk(msg)),
+        buffered: () => 0, showToast: notice.notify,
+      });
       window.fs = fs;
       useEffect(() => fs.receive({ type:"fs.list.res", path: "D:/work", entries: [
         {name:"remote.txt",path:"D:/work/remote.txt",size:6,is_dir:false},
         {name:"Archive",path:"D:/work/Archive",size:0,is_dir:true},
       ] }), []);
-      return <FileManager connected fs={fs} deviceOs="windows" />;
+      return <ToolFrame {...notice} status="connected" mode="desktop" initialTool="files" device={{name:"Demo",os:"windows"}}>
+        <FileManager connected fs={fs} deviceOs="windows" error={fs.fsError} notify={notice.notify} />
+      </ToolFrame>;
     }
     createRoot(document.querySelector("#root")).render(<Demo />);
   `,
   },
 });
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
-try {
-  const page = await browser.newPage({ viewport: { width: 960, height: 600 } });
+async function openManager(hasTouch = false) {
+  const page = await browser.newPage({ hasTouch, viewport: { width: 960, height: 600 } });
   page.setDefaultTimeout(4000);
   await page.route("**/*", (route) =>
     route.fulfill({
       contentType: "text/html",
-      body: `<!doctype html><html lang="en"><style>${css}</style><body><div id="root" class="h-screen flex flex-col"></div></body></html>`,
+      body: `<!doctype html><html lang="en"><style>${css}</style><body><div id="root" class="h-dvh flex flex-col"></div></body></html>`,
     }),
   );
   await page.goto("http://localhost/");
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
+  return page;
+}
+
+try {
+  const touch = await openManager(true);
+  const touchLocal = touch.getByRole("region", { name: "Local" });
+  await touchLocal.getByText("Browse…").waitFor();
+  for (const width of [320, 640]) {
+    await touch.setViewportSize({ width, height: 600 });
+    const { fits, aligned } = await touch.getByRole("region").evaluateAll(([local, remote]) => {
+      const heading = local.firstElementChild;
+      const bounds = heading.getBoundingClientRect();
+      const buttons = Array.from(heading.querySelectorAll("button"));
+      return {
+        fits: buttons.length === 5 && buttons.every((button) => {
+          const rect = button.getBoundingClientRect();
+          return rect.width >= 40 && rect.height >= 40 && rect.left >= bounds.left && rect.right <= bounds.right &&
+            rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+        }),
+        aligned: bounds.bottom === remote.firstElementChild.getBoundingClientRect().bottom,
+      };
+    });
+    assert.ok(fits, `Touch actions fit the local heading at ${width}px`);
+    if (width === 640) assert.ok(aligned, "Side-by-side headings align after wrapping");
+  }
+  await touchLocal.getByRole("button", { name: "Downloads", exact: true }).tap();
+  await touchLocal.getByText("/home/demo/Downloads").waitFor();
+  await touchLocal.getByRole("button", { name: "Home", exact: true }).press("Enter");
+  await touchLocal.getByText("/home/demo", { exact: true }).waitFor();
+  await touch.evaluate(() => {
+    window.rejectSend = true;
+    fs.handleRenameEntry(fs.fsEntries[0], "renamed.txt");
+  });
+  await touch.getByRole("alert").filter({ hasText: "Connection interrupted" }).waitFor();
+  await touch.evaluate(() => {
+    window.rejectSend = false;
+    fs.receive({ type: "fs.rename.res", ok: false, error: "Permission denied" });
+  });
+  await touch.getByRole("alert").filter({ hasText: "Permission denied" }).waitFor();
+  await touch.evaluate(() => fs.receive({ type: "fs.rename.res", ok: true }));
+  await touch.getByRole("status").filter({ hasText: "Remote file operation succeeded" }).waitFor();
+  assert.equal(await touch.getByRole("alert").count(), 0);
+  await touch.close();
+
+  const page = await openManager();
   const local = page.getByRole("region", { name: "Local" });
   const remote = page.getByRole("region", { name: "Remote" });
   const up = local.getByRole("button", { name: "Up", exact: true });
@@ -117,7 +177,11 @@ try {
   assert.equal(await page.evaluate(() => sent.length), 0);
   await editPath(remote, "D:/games");
   assert.deepEqual(await page.evaluate(() => sent.pop()), { type: "fs.list", path: "D:/games" });
+  await page.evaluate(() => fs.receive({ type: "fs.list.res", error: "Access denied " + "X".repeat(400) }));
+  const listError = remote.getByRole("alert").filter({ hasText: "Access denied" });
+  assert.ok(await listError.evaluate(el => el.scrollWidth <= el.clientWidth));
   await page.evaluate(() => fs.receive({ type: "fs.list.res", path: "D:/work", entries: fs.fsEntries }));
+  await listError.waitFor({ state: "hidden" });
   await local.getByText("Browse…").click();
   await local.getByText("local.txt").click();
   await remote.getByText("remote.txt").click();
@@ -133,7 +197,7 @@ try {
   await page.waitForFunction(() => sent.some((p) => p.type === "file.chunk"));
   await page.evaluate(() => {
     const start = sent.find((p) => p.type === "file.start");
-    if (start.dir !== "D:/work" || atob(sent[1].data) !== "local") throw Error("wrong upload");
+    if (start.dir !== "D:/work" || new TextDecoder().decode(sent[1].bytes) !== "local") throw Error("wrong upload");
     fs.receive({ type: "file.ack", id: start.id, ok: true });
     fs.receive({ type: "fs.list.res", path: fs.fsPath, entries: fs.fsEntries });
   });
@@ -144,7 +208,7 @@ try {
   await page.waitForFunction(() => sent.some((p) => p.name === "Documents.zip"));
   await page.evaluate(() => {
     const { id } = sent.find((p) => p.name === "Documents.zip");
-    if (!atob(sent.find((p) => p.type === "file.chunk" && p.id === id).data).startsWith("PK"))
+    if (!new TextDecoder().decode(sent.find((p) => p.type === "file.chunk" && p.id === id).bytes).startsWith("PK"))
       throw Error("invalid ZIP");
     fs.receive({ type: "file.ack", id, ok: true });
     fs.receive({ type: "fs.list.res", path: fs.fsPath, entries: fs.fsEntries });
@@ -155,8 +219,7 @@ try {
   await local.getByText("/home/demo/Downloads").waitFor();
   await page.evaluate(() => {
     const { id } = sent.find((p) => p.type === "fs.get");
-    fs.receive({ type: "fs.file.start", id, name: "../wrong", size: 6, chunks: 1 });
-    fs.receive({ type: "fs.file.chunk", id, index: 0, data: btoa("remote") });
+    simulateDownload(id, "remote");
   });
   await page.waitForFunction(() => writes.length === 3);
   assert.deepEqual(await page.evaluate(() => writes), [{ id: 8, parts: [], name: "remote.txt" }, "remote", true]);
@@ -188,8 +251,8 @@ try {
     assert.ok(probe, error);
     await page.evaluate(id => fs.receive({type: "file.probe.res", id, offset: 0}), probe.id);
     await page.waitForFunction(id => fs.queue.tasks.some(task => task.id === id && task.state === "confirming"), probe.id);
-    const received = await page.evaluate(id => sent.filter(packet => packet.type === "file.chunk" && packet.id === id).map(packet => packet.data), probe.id);
-    assert.deepEqual(Buffer.concat(received.map(chunk => Buffer.from(chunk, "base64"))), expected);
+    const received = await page.evaluate(id => sent.filter(packet => packet.type === "file.chunk" && packet.id === id).map(packet => Array.from(packet.bytes)), probe.id);
+    assert.deepEqual(Buffer.concat(received.map(chunk => Buffer.from(chunk))), expected);
     await page.evaluate(id => {
       fs.receive({type: "file.ack", id, ok: true});
       fs.receive({type: "fs.list.res", path: "D:/work", entries: fs.fsEntries});
@@ -222,8 +285,7 @@ try {
   await remote.getByText("Download", { exact: true }).click();
   await page.evaluate(() => {
     const { id } = sent.find((p) => p.type === "fs.get");
-    fs.receive({ type: "fs.file.start", id, size: 3, chunks: 1 });
-    fs.receive({ type: "fs.file.chunk", id, index: 0, data: btoa("new") });
+    simulateDownload(id, "new");
   });
   await local.getByText("remote (1).txt").waitFor();
   assert.deepEqual(
@@ -236,7 +298,7 @@ try {
     ["original", "new"],
   );
   await local.getByText("remote.txt", { exact: true }).dragTo(remote);
-  await page.waitForFunction(() => sent.some((p) => p.type === "file.chunk" && atob(p.data) === "original"));
+  await page.waitForFunction(() => sent.some((p) => p.type === "file.chunk" && new TextDecoder().decode(p.bytes) === "original"));
   await page.evaluate(() => {
     fs.queue.reset();
     window.sent.length = 0;

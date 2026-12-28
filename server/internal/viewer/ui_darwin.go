@@ -4,7 +4,7 @@ package viewer
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework AudioToolbox -framework Cocoa -framework VideoToolbox -framework CoreMedia -framework CoreImage -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon -framework GameController -framework CoreHaptics
+#cgo LDFLAGS: -framework AVFoundation -framework AudioToolbox -framework Cocoa -framework VideoToolbox -framework CoreMedia -framework CoreImage -framework CoreVideo -framework QuartzCore -framework IOSurface -framework Carbon -framework GameController -framework CoreHaptics
 #include <stdlib.h>
 #include "ui_darwin.h"
 */
@@ -15,19 +15,28 @@ import (
 	"encoding/json"
 	"os"
 	"sync"
+	"sync/atomic"
+	"time"
 	"unsafe"
+
+	"xdesk/server/internal/stream"
 )
 
 var (
 	uiMu      sync.RWMutex
 	uiSession *Session
+	uiVideo   nativeFrameRouter // guarded by uiMu
 )
+
+func currentMacViewerSession() *Session {
+	uiMu.RLock()
+	defer uiMu.RUnlock()
+	return uiSession
+}
 
 //export xdeskViewerOnMouseMove
 func xdeskViewerOnMouseMove(nx, ny C.double) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		s.SendMouseAbs(float64(nx), float64(ny))
 	}
@@ -35,9 +44,7 @@ func xdeskViewerOnMouseMove(nx, ny C.double) {
 
 //export xdeskViewerOnMouseRel
 func xdeskViewerOnMouseRel(dx, dy C.int) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		s.SendMouseRel(int(dx), int(dy))
 	}
@@ -45,9 +52,7 @@ func xdeskViewerOnMouseRel(dx, dy C.int) {
 
 //export xdeskViewerOnMouseButton
 func xdeskViewerOnMouseButton(btn, down C.int, nx, ny C.double) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		s.SendMouseButton(int(btn), down != 0, float64(nx), float64(ny))
 	}
@@ -55,9 +60,7 @@ func xdeskViewerOnMouseButton(btn, down C.int, nx, ny C.double) {
 
 //export xdeskViewerOnMouseButtonRel
 func xdeskViewerOnMouseButtonRel(btn, down C.int) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		s.SendMouseButtonRel(int(btn), down != 0)
 	}
@@ -65,9 +68,7 @@ func xdeskViewerOnMouseButtonRel(btn, down C.int) {
 
 //export xdeskViewerOnWheelXY
 func xdeskViewerOnWheelXY(dx, dy C.int) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		s.SendMouseWheelXY(int(dx), int(dy))
 	}
@@ -75,39 +76,34 @@ func xdeskViewerOnWheelXY(dx, dy C.int) {
 
 //export xdeskViewerOnKey
 func xdeskViewerOnKey(vk, down C.int) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		s.SendKey(uint16(vk), down != 0)
 	}
 }
 
-//export xdeskViewerResetInput
-func xdeskViewerResetInput() {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+//export xdeskViewerInputFocus
+func xdeskViewerInputFocus(focused C.int) {
+	s := currentMacViewerSession()
 	if s != nil {
-		s.ResetInput()
+		s.gamepadBlurred.Store(focused == 0)
+		if focused == 0 {
+			s.resetInputAsync()
+		}
 	}
 }
 
 //export xdeskViewerOnPrefs
 func xdeskViewerOnPrefs(quality *C.char, fps C.int) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
-		s.SendStreamPrefs(C.GoString(quality), int(fps))
+		s.changeNativeStreamPrefs(C.GoString(quality), int(fps))
 	}
 }
 
 //export xdeskViewerOnTransportMode
 func xdeskViewerOnTransportMode(mode *C.char) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		go s.SetTransportMode(C.GoString(mode))
 	}
@@ -144,6 +140,8 @@ func renderNativeDisplays(tabs []DisplayTab) {
 		Main      bool          `json:"main"`
 		Modes     []DisplayMode `json:"modes"`
 	}
+	s := currentMacViewerSession()
+	control := s != nil && !s.ViewOnly()
 	segments := make([]segment, len(tabs))
 	for i, t := range tabs {
 		label := t.Name
@@ -151,14 +149,11 @@ func renderNativeDisplays(tabs []DisplayTab) {
 			label = mark + " " + label
 		}
 		segments[i] = segment{ID: t.ID, Label: label, Tip: t.tooltip(), Active: t.Active,
-			Hidden: macDisplayHidden(t.ID) && !t.Active, Managed: t.Managed,
-			Removable: t.Managed && t.Virtual && t.Removable && len(tabs) > 1,
+			Hidden: macDisplayHidden(t.ID) && !t.Active, Managed: control && t.Managed,
+			Removable: control && t.Managed && t.Virtual && t.Removable && len(tabs) > 1,
 			Name:      t.Name, Width: t.Width, Height: t.Height, Hz: t.RefreshRate, Main: t.Main, Modes: t.Modes}
 	}
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
-	canAdd := s != nil && s.RemoteOS() == "windows" && canAddManagedDisplay(tabs)
+	canAdd := control && s.RemoteOS() == "windows" && canAddManagedDisplay(tabs)
 	presets, supported := extensionModeChoices(tabs)
 	data, _ := json.Marshal(map[string]any{"displays": segments, "canAdd": canAdd, "creationPresets": presets, "creationModes": supported, "busy": s.displayBusy()})
 	n := C.CString(string(data))
@@ -183,11 +178,25 @@ func SetNativeClipboardImage(pngBytes []byte) {
 	C.xdesk_viewer_set_clipboard_image((*C.uint8_t)(unsafe.Pointer(&pngBytes[0])), C.int(len(pngBytes)))
 }
 
+//export xdeskViewerClipboardMode
+func xdeskViewerClipboardMode() C.int {
+	uiMu.RLock()
+	defer uiMu.RUnlock()
+	if uiSession == nil {
+		return 0
+	}
+	return C.int(uiSession.routed().effectiveClipboard())
+}
+
+//export xdeskViewerSetClipboardMode
+func xdeskViewerSetClipboardMode(mode C.int) {
+	s := currentMacViewerSession()
+	s.changeNativeClipboardMode(int(mode))
+}
+
 //export xdeskViewerOnClipboard
 func xdeskViewerOnClipboard(text *C.char) C.int {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil && s.SendClipboard(C.GoString(text)) {
 		return 1
 	}
@@ -199,9 +208,7 @@ func xdeskViewerOnClipboardImage(png *C.uint8_t, length C.int) C.int {
 	if png == nil || length <= 0 {
 		return 0
 	}
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s == nil {
 		return 0
 	}
@@ -214,91 +221,137 @@ func xdeskViewerOnClipboardImage(png *C.uint8_t, length C.int) C.int {
 
 //export xdeskViewerOnShortcut
 func xdeskViewerOnShortcut(combo *C.char) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		value := C.GoString(combo)
 		switch value {
 		case "files", "terminal", "workspace":
 			go s.openTool(value)
 		default:
-			s.SendShortcut(value)
+			s.SendNativeShortcut(value)
 		}
 	}
 }
 
-//export xdeskViewerRemoteOSCode
-func xdeskViewerRemoteOSCode() C.int {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
-	if s == nil {
-		return -1
+//export xdeskViewerRemoteShortcuts
+func xdeskViewerRemoteShortcuts() *C.char {
+	s := currentMacViewerSession()
+	items := s.NativeShortcuts()
+	if len(items) == 0 {
+		return nil
 	}
-	switch s.RemoteOS() {
-	case "windows":
-		return 0
-	case "darwin", "macos":
-		return 1
-	case "linux":
-		return 2
-	default:
-		return -1
-	}
+	data, _ := json.Marshal(items)
+	return C.CString(string(data))
 }
 
 //export xdeskViewerHidden
 func xdeskViewerHidden(hidden C.int) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
-		s.hidden.Store(hidden != 0)
-		go s.sendVisibility()
+		s.SetHidden(hidden != 0)
 	}
 }
 
-//export xdeskViewerPresented
-func xdeskViewerPresented() {
+// Pass only a number to VideoToolbox. Reusing an attempt after warm relay
+// recovery still starts a new generation, so an old image cannot acknowledge
+// a new presentation or trigger recovery on the replacement transport.
+func macFrameID(codec string, hdr10 bool) C.uint64_t {
+	uiMu.Lock()
+	defer uiMu.Unlock()
+	return C.uint64_t(uiVideo.activate(uiSession, codec, hdr10))
+}
+
+func macFrameOwner(id C.uint64_t) (*Session, nativeFrameRouter) {
 	uiMu.RLock()
-	s := uiSession
+	s, route := uiSession, uiVideo
 	uiMu.RUnlock()
-	if s != nil {
-		s.presented()
+	if !route.owns(s, uint64(id)) {
+		return nil, nativeFrameRouter{}
+	}
+	return s, route
+}
+
+//export xdeskViewerPresented
+func xdeskViewerPresented(id C.uint64_t) {
+	if _, owner := macFrameOwner(id); owner.source != nil {
+		owner.source.presentedFor(owner.attempt)
+	}
+}
+
+//export xdeskViewerOnAV1Backlog
+func xdeskViewerOnAV1Backlog(id C.uint64_t) {
+	if _, owner := macFrameOwner(id); owner.source != nil {
+		owner.attempt.lateAV1.Add(1)
 	}
 }
 
 //export xdeskViewerOnRequestKeyframe
-func xdeskViewerOnRequestKeyframe() {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
-	if s != nil {
-		s.RequestKeyframe()
+func xdeskViewerOnRequestKeyframe(id C.uint64_t) {
+	if _, owner := macFrameOwner(id); owner.source != nil {
+		owner.source.droppedFrames.Add(1)
+		owner.source.requestDecoderKeyframe()
 	}
 }
 
 //export xdeskViewerOnWindowClosed
 func xdeskViewerOnWindowClosed() {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
-		go s.Close()
+		// AppKit terminates the process as soon as this callback returns.
+		waitForShutdown(250*time.Millisecond, s.Close)
 	}
 }
 
-func EnqueueNativeFrame(annexB []byte, isHEVC bool) {
-	if len(annexB) == 0 {
+func NativeAV1Supported(_ bool, _, _ int) bool { return C.xdesk_av1_supported() != 0 }
+func NativeHDR10Supported() bool               { return C.xdesk_hdr10_supported() != 0 }
+
+//export xdeskViewerOnDecoderUnavailable
+func xdeskViewerOnDecoderUnavailable(id C.uint64_t, format C.int) {
+	if root, owner := macFrameOwner(id); root != nil {
+		root.VideoDecoderFailedFor(owner.VideoOwner, format == C.XDeskHDR10, format == C.XDeskAVC)
+	}
+}
+
+func EnqueueNativeFrame(data []byte, codec string, hdr10 bool) {
+	if len(data) == 0 {
 		return
 	}
-	flag := C.int(0)
-	if isHEVC {
-		flag = 1
+	id := macFrameID(codec, hdr10)
+	if id == 0 {
+		return
 	}
-	C.xdesk_viewer_enqueue_frame((*C.uint8_t)(unsafe.Pointer(&annexB[0])), C.int(len(annexB)), flag)
+	var config []byte
+	var width, height, format int
+	switch codec {
+	case "AV1":
+		format = C.XDeskAV1
+		if stream.AV1DecoderReady(data) {
+			var ok bool
+			width, height, config, ok = stream.AV1Config(data)
+			if !ok {
+				xdeskViewerOnDecoderUnavailable(id, C.XDeskAV1)
+				return
+			}
+		}
+	case "H.265":
+		format = C.XDeskHEVC
+		if hdr10 {
+			format = C.XDeskHDR10
+		}
+	default:
+		format = C.XDeskAVC
+	}
+	// Only a complete random access unit can supersede queued references.
+	// Bound the scan on ordinary slices. Larger headers just skip this optimization.
+	var independent C.int
+	if config != nil || (codec != "AV1" && decoderReady(data[:min(len(data), 4096)], codec)) {
+		independent = 1
+	}
+	C.xdesk_viewer_enqueue_frame(id, independent, (*C.uint8_t)(unsafe.Pointer(&data[0])), C.int(len(data)), C.int(format),
+		(*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(config))), C.int(len(config)), C.int(width), C.int(height))
 }
+
+func ShowNativeStreamHint() { C.xdesk_viewer_show_stream_hint() }
 
 func SetNativeStatus(statusText, statsText string) {
 	var cStatus, cStats *C.char
@@ -312,16 +365,31 @@ func SetNativeStatus(statusText, statsText string) {
 	}
 	C.xdesk_viewer_set_status(cStatus, cStats)
 	if statsText != "\x00" && statsText != "" {
-		uiMu.RLock()
-		s := uiSession
-		uiMu.RUnlock()
-		if s != nil {
-			cm := C.CString(s.MetricsSnapshot(0, 0))
-			defer C.free(unsafe.Pointer(cm))
-			C.xdesk_viewer_set_metrics_text(cm)
-		}
+		refreshNativeMetrics()
 	}
 }
+
+var nativeMetricsVisible atomic.Bool
+
+//export xdeskMetricsVisible
+func xdeskMetricsVisible(on C.int) {
+	nativeMetricsVisible.Store(on != 0)
+	refreshNativeMetrics()
+}
+
+func refreshNativeMetrics() {
+	if !nativeMetricsVisible.Load() {
+		return
+	}
+	s := currentMacViewerSession()
+	if s != nil {
+		cm := C.CString(s.MetricsSnapshot(0, 0))
+		defer C.free(unsafe.Pointer(cm))
+		C.xdesk_viewer_set_metrics_text(cm)
+	}
+}
+
+func RestoreNativePointer() { C.xdesk_viewer_restore_pointer() }
 
 func SetNativeCursorShape(shape string) {
 	cShape := C.CString(shape)
@@ -338,12 +406,21 @@ func SetNativeCursorImage(pngBase64 string, hotX, hotY int) {
 	C.xdesk_viewer_set_cursor_image(cPNG, C.int(hotX), C.int(hotY))
 }
 
-func SetNativeCursorLock(locked bool) {
+//export xdeskViewerResetMouseMotion
+func xdeskViewerResetMouseMotion() {
+	uiMu.RLock()
+	defer uiMu.RUnlock()
+	if uiSession != nil {
+		uiSession.routed().mouse.reset()
+	}
+}
+
+func SetNativeCursorLock(locked bool, x, y int) {
 	flag := C.int(0)
 	if locked {
 		flag = 1
 	}
-	C.xdesk_viewer_set_cursor_lock(flag)
+	C.xdesk_viewer_set_cursor_lock(flag, C.int(x), C.int(y))
 }
 
 func SetNativeVideoRotation(degrees int) {
@@ -361,16 +438,16 @@ func RunNativeUI(title string, s *Session) {
 		uiMu.Lock()
 		if uiSession == s {
 			uiSession = nil
+			uiVideo = nativeFrameRouter{id: uiVideo.id}
 		}
 		uiMu.Unlock()
 	}()
 
 	cTitle := C.CString(title)
 	defer C.free(unsafe.Pointer(cTitle))
-	enabled := C.int(0)
-	if s.cfg.ClipboardEnabled {
-		enabled = 1
-	}
+	labels, _ := json.Marshal(s.nativeClipboardLabels())
+	clipboardLabels := C.CString(string(labels))
+	defer C.free(unsafe.Pointer(clipboardLabels))
 	audio := C.int(0)
 	if s.audio.on() {
 		audio = 1
@@ -393,7 +470,7 @@ func RunNativeUI(title string, s *Session) {
 	go watchViewerTheme(themeContext, initialTheme, func(theme viewerTheme) {
 		C.xdesk_viewer_refresh_theme(C.int(theme))
 	})
-	C.xdesk_viewer_run(cTitle, enabled, audio, C.int(initialTheme))
+	C.xdesk_viewer_run(cTitle, clipboardLabels, audio, C.int(initialTheme))
 }
 
 //export xdeskViewerSaveWindowState
@@ -410,9 +487,7 @@ func xdeskViewerSaveWindowState(x, y, w, h, maximized C.int) {
 
 //export xdeskViewerOnAudio
 func xdeskViewerOnAudio(on C.int) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		s.SetAudio(on != 0)
 	}
@@ -420,9 +495,7 @@ func xdeskViewerOnAudio(on C.int) {
 
 //export xdeskViewerIsViewOnly
 func xdeskViewerIsViewOnly() C.int {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil && s.ViewOnly() {
 		return 1
 	}
@@ -431,19 +504,16 @@ func xdeskViewerIsViewOnly() C.int {
 
 //export xdeskViewerSetViewOnly
 func xdeskViewerSetViewOnly(on C.int) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		s.SetViewOnly(on != 0)
+		refreshMacDisplays()
 	}
 }
 
 //export xdeskViewerOnRemoteCursor
 func xdeskViewerOnRemoteCursor(on C.int) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		s.SetRemoteCursor(on != 0)
 	}
@@ -451,11 +521,18 @@ func xdeskViewerOnRemoteCursor(on C.int) {
 
 //export xdeskViewerOnChroma444
 func xdeskViewerOnChroma444(on C.int) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
-		s.SetChroma444(on != 0)
+		s.changeNativeChroma444(on != 0)
+	}
+}
+
+//export xdeskViewerOnMouseMode
+func xdeskViewerOnMouseMode(mode C.int) {
+	s := currentMacViewerSession()
+	modes := [...]string{"auto", "relative", "absolute"}
+	if s != nil && mode >= 0 && int(mode) < len(modes) {
+		s.saveNativePreferences(map[string]any{"smartMouseMode": modes[mode]})
 	}
 }
 
@@ -469,9 +546,7 @@ func PlayNativePCM(pcm []int16) {
 
 //export xdeskViewerSelectDisplay
 func xdeskViewerSelectDisplay(id C.uint32_t) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		setMacDisplayViewing(s, uint32(id), false, false)
 	}
@@ -479,9 +554,7 @@ func xdeskViewerSelectDisplay(id C.uint32_t) {
 
 //export xdeskViewerOnDropFile
 func xdeskViewerOnDropFile(path *C.char) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil && path != nil {
 		go s.SendFile(C.GoString(path))
 	}
@@ -489,19 +562,45 @@ func xdeskViewerOnDropFile(path *C.char) {
 
 //export xdeskViewerRefreshStream
 func xdeskViewerRefreshStream() {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		go s.RefreshStream()
 	}
 }
 
+//export xdeskViewerChroma444
+func xdeskViewerChroma444() C.int {
+	uiMu.RLock()
+	defer uiMu.RUnlock()
+	if uiSession != nil && uiSession.routed().chroma444.Load() {
+		return 1
+	}
+	return 0
+}
+
+//export xdeskViewerFixedShare
+func xdeskViewerFixedShare() C.int {
+	uiMu.RLock()
+	defer uiMu.RUnlock()
+	if uiSession != nil && uiSession.fixedScreenShare() {
+		return 1
+	}
+	return 0
+}
+
+//export xdeskViewerPrivacyEnabled
+func xdeskViewerPrivacyEnabled() C.int {
+	uiMu.RLock()
+	defer uiMu.RUnlock()
+	if uiSession != nil && uiSession.routed().privacyMode.Load() {
+		return 1
+	}
+	return 0
+}
+
 //export xdeskViewerSetPrivacyBlackout
 func xdeskViewerSetPrivacyBlackout(on C.int) C.int {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil && s.SetPrivacyBlackout(on != 0) {
 		return 1
 	}
@@ -510,9 +609,7 @@ func xdeskViewerSetPrivacyBlackout(on C.int) C.int {
 
 //export xdeskViewerSetCmdCtrlSwap
 func xdeskViewerSetCmdCtrlSwap(on C.int) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		s.SetCmdCtrlSwap(on != 0)
 	}
@@ -520,9 +617,7 @@ func xdeskViewerSetCmdCtrlSwap(on C.int) {
 
 //export xdeskViewerNotifyStatus
 func xdeskViewerNotifyStatus(msg *C.char) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil && msg != nil {
 		s.notifyTransientStatus(C.GoString(msg), 2500000000)
 	}
@@ -530,9 +625,7 @@ func xdeskViewerNotifyStatus(msg *C.char) {
 
 //export xdeskViewerPowerAction
 func xdeskViewerPowerAction(action *C.char) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil && action != nil {
 		go s.SendPowerAction(C.GoString(action))
 	}
@@ -540,9 +633,7 @@ func xdeskViewerPowerAction(action *C.char) {
 
 //export xdeskViewerOpenDisplay
 func xdeskViewerOpenDisplay(id C.uint32_t) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		go s.detachMacDisplay(uint32(id))
 	}
@@ -550,9 +641,7 @@ func xdeskViewerOpenDisplay(id C.uint32_t) {
 
 //export xdeskViewerCycleDisplay
 func xdeskViewerCycleDisplay() C.int {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if cycleMacDisplay(s) {
 		return 1
 	}
@@ -561,9 +650,7 @@ func xdeskViewerCycleDisplay() C.int {
 
 //export xdeskViewerStopViewing
 func xdeskViewerStopViewing(id C.uint32_t) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
+	s := currentMacViewerSession()
 	if s != nil {
 		setMacDisplayViewing(s, uint32(id), true, false)
 	}
@@ -571,10 +658,8 @@ func xdeskViewerStopViewing(id C.uint32_t) {
 
 //export xdeskViewerDisplayCommand
 func xdeskViewerDisplayCommand(command C.int, id C.uint32_t, width, height, hz C.int) {
-	uiMu.RLock()
-	s := uiSession
-	uiMu.RUnlock()
-	if s == nil || s.RemoteOS() != "windows" {
+	s := currentMacViewerSession()
+	if s == nil || s.ViewOnly() || s.RemoteOS() != "windows" {
 		return
 	}
 	kinds := map[C.int]string{0: "display.extend", 1: "display.mode", 2: "display.remove"}

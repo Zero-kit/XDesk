@@ -8,8 +8,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,11 +25,36 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.ui.theme.XDeskColors
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+
+private const val IME_SENTINEL = "\u200B"
+
+private fun TextFieldState.hasCommittedEdit(): Boolean =
+    composition == null && (!text.contentEquals(IME_SENTINEL) || selection != TextRange(IME_SENTINEL.length))
+
+private fun TextFieldState.sendCommittedEdit(submit: (String) -> Unit, tap: (Int) -> Unit) {
+    if (!hasCommittedEdit()) return
+    val input = text.toString()
+    setTextAndPlaceCursorAtEnd(IME_SENTINEL)
+    // Undoing the reset would re-submit text that already went to the remote desktop.
+    undoState.clearHistory()
+    if (input.isEmpty()) {
+        tap(0x08) // VK_BACK
+        return
+    }
+    // Some IMEs replace the sentinel or move the selection ahead of it.
+    val committed = if (input.startsWith(IME_SENTINEL)) input.removePrefix(IME_SENTINEL)
+        else input.replace(IME_SENTINEL, "")
+    committed.split('\n').forEachIndexed { index, part ->
+        if (index != 0) tap(0x0D) // VK_RETURN, including consecutive and trailing newlines
+        if (part.isNotEmpty()) submit(part)
+    }
+}
 
 /**
  * Direct immersive IME keyboard bridge that summons the system soft keyboard without a blocking
@@ -42,8 +68,10 @@ fun BoxScope.ImeKeyboardBridge(
     onClose: () -> Unit,
 ) {
     val colors = XDeskColors
-    val sentinel = "\u200B"
-    var fieldValue by remember { mutableStateOf(TextFieldValue(sentinel, TextRange(sentinel.length))) }
+    // A pending composition belongs to this connection only. Never save or replay it.
+    val field = remember { TextFieldState(initialText = IME_SENTINEL) }
+    val submit by rememberUpdatedState(onSubmitText)
+    val tap by rememberUpdatedState(onTapKey)
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -52,50 +80,25 @@ fun BoxScope.ImeKeyboardBridge(
         keyboardController?.show()
     }
 
-    val composingText = remember(fieldValue) {
-        val c = fieldValue.composition
-        if (c != null && c.start >= 0 && c.end <= fieldValue.text.length && c.start < c.end) {
-            fieldValue.text.substring(c.start, c.end).replace(sentinel, "")
-        } else {
-            ""
+    LaunchedEffect(field) {
+        // A commit can clear only the composition range, leaving the text unchanged.
+        // Re-arm after each reset so two identical quick edits cannot be conflated.
+        val edits = snapshotFlow { field.hasCommittedEdit() }
+        while (isActive) {
+            edits.first { it }
+            field.sendCommittedEdit(submit, tap)
+        }
+    }
+    val composingText by remember(field) {
+        derivedStateOf {
+            field.composition?.let { range ->
+                field.text.substring(range.min, range.max).replace(IME_SENTINEL, "")
+            }.orEmpty()
         }
     }
 
     BasicTextField(
-        value = fieldValue,
-        onValueChange = { next ->
-            if (next.composition != null) {
-                fieldValue = next
-                return@BasicTextField
-            }
-            val text = next.text
-            when {
-                text.length < sentinel.length -> {
-                    onTapKey(0x08) // VK_BACK
-                }
-                text.startsWith(sentinel) -> {
-                    val committed = text.removePrefix(sentinel)
-                    if (committed.isNotEmpty()) {
-                        val parts = committed.split('\n')
-                        parts.forEachIndexed { idx, part ->
-                            if (part.isNotEmpty()) onSubmitText(part)
-                            if (idx < parts.lastIndex) onTapKey(0x0D) // VK_RETURN
-                        }
-                    }
-                }
-                else -> {
-                    val committed = text.replace(sentinel, "")
-                    if (committed.isNotEmpty()) {
-                        val parts = committed.split('\n')
-                        parts.forEachIndexed { idx, part ->
-                            if (part.isNotEmpty()) onSubmitText(part)
-                            if (idx < parts.lastIndex) onTapKey(0x0D)
-                        }
-                    }
-                }
-            }
-            fieldValue = TextFieldValue(sentinel, TextRange(sentinel.length))
-        },
+        state = field,
         modifier = Modifier
             .align(Alignment.TopCenter)
             .size(1.dp)
@@ -104,10 +107,11 @@ fun BoxScope.ImeKeyboardBridge(
         textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
         cursorBrush = SolidColor(Color.Transparent),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-        keyboardActions = KeyboardActions(
-            onSend = { onTapKey(0x0D) },
-            onDone = { onTapKey(0x0D) },
-        ),
+        onKeyboardAction = {
+            // The IME can commit and issue Send/Done in the same event loop turn.
+            field.sendCommittedEdit(submit, tap)
+            tap(0x0D)
+        },
     )
 
     val badgeShape = RoundedCornerShape(999.dp)
@@ -117,7 +121,7 @@ fun BoxScope.ImeKeyboardBridge(
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(top = 12.dp)
             .clip(badgeShape)
-            .background(colors.surface.copy(alpha = 0.88f))
+            .background(colors.surface)
             .border(1.dp, colors.border, badgeShape),
     ) {
         Row(
@@ -143,6 +147,7 @@ fun BoxScope.ImeKeyboardBridge(
             Row(
                 modifier = Modifier
                     .clickable {
+                        field.sendCommittedEdit(submit, tap)
                         keyboardController?.hide()
                         onClose()
                     }

@@ -3,7 +3,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import ts from "typescript";
-import { tooltipPlacement } from "../src/lib/menuPlacement.ts";
 
 test("DOM controls avoid native titles and icon buttons provide a tooltip and accessible label", () => {
   const violations = [];
@@ -39,12 +38,4 @@ test("DOM controls avoid native titles and icon buttons provide a tooltip and ac
     visit(source);
   }
   assert.deepEqual(violations, []);
-});
-
-test("tooltip centers above, flips below and stays inside viewport gutters", () => {
-  const place = (left, top) => tooltipPlacement({ left, right: left + 20, top, bottom: top + 20 }, 100, 30, 320, 240);
-  assert.deepEqual(place(150, 100), { left: 110, top: 64 });
-  assert.deepEqual(place(0, 0), { left: 8, top: 26 });
-  assert.deepEqual(place(300, 220), { left: 212, top: 184 });
-  assert.deepEqual(tooltipPlacement({ left: 0, right: 100, top: 0, bottom: 100 }, 84, 84, 100, 100), { left: 8, top: 8 });
 });

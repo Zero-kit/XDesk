@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.xdesk.client</id>
+  <name>XDesk</name>
+  <summary>Remote desktop access and device management</summary>
+  <summary xml:lang="zh_CN">远程桌面控制与设备管理</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <launchable type="desktop-id">XDesk.desktop</launchable>
+  <url type="homepage">https://zero-kit.github.io/XDesk/</url>
+  <description>
+    <p>Access your computers, control remote displays and manage files from one desktop client.</p>
+    <p xml:lang="zh_CN">在同一个桌面客户端中连接设备、控制远程显示器和管理文件。</p>
+  </description>
+  <content_rating type="oars-1.1"/>
+</component>

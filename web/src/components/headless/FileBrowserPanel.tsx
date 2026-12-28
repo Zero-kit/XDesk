@@ -15,7 +15,7 @@ import {
   Upload,
 } from "lucide-react";
 import type { FileEntry } from "../../lib/fileProtocol";
-import { Button, Input } from "../ui";
+import { Button, InlineFeedback, Input } from "../ui";
 
 interface FileBrowserPanelProps {
   local?: boolean;
@@ -109,9 +109,9 @@ export function FileBrowserPanel({
       onKeyDown={(e) => {
         if (e.key === "Escape" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) setDeletingPath(null);
       }}
-      className="relative flex-1 flex flex-col min-h-0 bg-light-surface dark:bg-dark-surface"
+      className="relative flex-1 flex flex-col min-h-0 bg-card"
     >
-      <div className="px-4 py-2.5 bg-light-surface-subtle dark:bg-dark-surface-subtle border-b border-light-border dark:border-dark-border flex flex-wrap items-center justify-between gap-2 text-[12px]">
+      <div className="px-3 py-2.5 bg-muted border-b border-border flex flex-wrap items-center justify-between gap-2 text-[12px]">
         <div className="flex items-center gap-2 min-w-0 flex-1 basis-40">
           <Button
             variant="secondary"
@@ -149,13 +149,13 @@ export function FileBrowserPanel({
               aria-label={tr("editFolderPath")}
               data-tip={currentPath}
               data-tip-truncate
-              className="min-w-0 flex-1 h-7 text-left font-mono truncate rounded px-1 hover:bg-light-surface dark:hover:bg-dark-surface text-light-muted-text dark:text-dark-muted-text"
+              className="min-w-0 flex-1 h-7 text-left font-mono truncate rounded-md px-2 hover:bg-card text-muted-foreground"
             >
               {currentPath || tr("home")}
             </button>
           ) : (
             <span
-              className="font-mono text-light-muted-text dark:text-dark-muted-text truncate"
+              className="font-mono text-muted-foreground truncate"
               data-tip={currentPath}
               data-tip-truncate
             >
@@ -164,7 +164,7 @@ export function FileBrowserPanel({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+        <div className="ml-auto flex flex-wrap items-center gap-1.5 border-l border-border pl-2">
           {!local && (
             <input
               ref={uploadRef}
@@ -214,7 +214,7 @@ export function FileBrowserPanel({
       </div>
 
       {creatingFolder && (
-        <div className="px-4 py-2 bg-light-surface-subtle/70 dark:bg-dark-surface-subtle/70 border-b border-light-border dark:border-dark-border flex items-center gap-2">
+        <div className="px-3 py-2 bg-muted/70 border-b border-border flex items-center gap-2">
           <Input
             type="text"
             autoFocus
@@ -248,15 +248,15 @@ export function FileBrowserPanel({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-light-border/60 dark:divide-dark-border/60">
+      <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-border/60">
         {error ? (
-          <div className="p-8 text-center text-[13px] text-error-text dark:text-hud-danger">{error}</div>
+          <InlineFeedback tone="error" className="p-8 text-center text-[13px]">{error}</InlineFeedback>
         ) : !connected ? (
-          <div className="p-8 text-center text-[13px] text-light-muted-text dark:text-dark-muted-text">
+          <div role="status" className="p-8 text-center text-[13px] text-muted-foreground">
             {tr("openingFileManager")}
           </div>
         ) : entries.length === 0 ? (
-          <div className="p-8 text-center text-[13px] text-light-muted-text dark:text-dark-muted-text">
+          <div role="status" className="p-8 text-center text-[13px] text-muted-foreground">
             {loading ? tr("loadingDirectory") : tr(local ? "localFolderEmpty" : "emptyFolderHint")}
           </div>
         ) : (
@@ -266,7 +266,7 @@ export function FileBrowserPanel({
             return (
               <div
                 key={entry.path}
-                className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-[13px]"
+                className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-muted text-[13px]"
               >
                 {isRenaming ? (
                   <div className="flex items-center gap-2 flex-1 min-w-0">
@@ -317,15 +317,15 @@ export function FileBrowserPanel({
                         else if (event.detail === 0) onTransfer(entry); // keyboard or assistive activation
                       }}
                       onDoubleClick={entry.is_dir ? undefined : () => onTransfer(entry)}
-                      className="flex items-center gap-2.5 min-w-0 flex-1 basis-24 text-left"
+                      className="flex items-center gap-2.5 min-w-0 flex-1 basis-24 text-left disabled:cursor-default disabled:opacity-60"
                     >
                       {entry.is_dir ? (
-                        <Folder className="w-4 h-4 text-amber-500 dark:text-amber-400 shrink-0" />
+                        <Folder className="w-4 h-4 text-warning shrink-0" />
                       ) : (
-                        <FileIcon className="w-4 h-4 text-light-muted-text dark:text-dark-muted-text shrink-0" />
+                        <FileIcon className="w-4 h-4 text-muted-foreground shrink-0" />
                       )}
                       <span
-                        className="truncate text-light-on-surface dark:text-dark-on-surface"
+                        className="truncate text-card-foreground"
                         data-tip={entry.name}
                         data-tip-truncate
                       >
@@ -334,7 +334,7 @@ export function FileBrowserPanel({
                     </button>
                     <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
                       {!entry.is_dir && !isDeleting && (
-                        <span className="font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text mr-1">
+                        <span className="font-mono tabular-nums text-[11px] text-muted-foreground mr-1">
                           {formatBytes(entry.size)}
                         </span>
                       )}

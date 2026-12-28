@@ -52,9 +52,9 @@ jobs:
           import json, os
 
           all_targets = [
-              {"target": "windows", "os": "windows-latest", "goos": "windows", "goarch": "amd64", "host_bin": "xdesk-host.exe", "cgo": "0"},
-              {"target": "macos", "os": "macos-15", "goos": "darwin", "goarch": "arm64", "host_bin": "xdesk-host", "cgo": "1"},
-              {"target": "linux", "os": "ubuntu-22.04", "goos": "linux", "goarch": "amd64", "host_bin": "xdesk-host", "cgo": "0"},
+              {"target": "windows", "os": "windows-latest"},
+              {"target": "macos", "os": "macos-26"},
+              {"target": "linux", "os": "ubuntu-22.04"},
           ]
 
           req = os.environ.get("REQ_PLATFORM", "all")
@@ -77,7 +77,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git clone --depth=1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          format=sha1
+          if [[ ${#GITHUB_SHA} == 64 ]]; then format=sha256; fi
+          git init --object-format="$format" .
+          git fetch --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
 
       - name: Verify shared settings and release tag
         shell: bash
@@ -124,7 +128,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git clone --depth=1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+          format=sha1
+          if [[ ${#GITHUB_SHA} == 64 ]]; then format=sha256; fi
+          git init --object-format="$format" .
+          git fetch --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
 
       - name: Verify shared settings and release tag
         shell: bash
@@ -144,6 +152,11 @@ jobs:
           go-version: "1.24"
           cache-dependency-path: server/go.sum
 
+      - name: Check Windows HDR10 negotiation and D3D11 pixel output
+        if: matrix.target == 'windows'
+        working-directory: server
+        run: go test -count=1 -run 'Test(WinHDR10|HDR10|DXGIOutputLayout|ActiveHDR10Output)' ./internal/viewer ./internal/winvideo
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
@@ -154,7 +167,7 @@ jobs:
         if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsdl2-dev libavcodec-dev libavutil-dev pkg-config
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsdl2-dev libavcodec-dev libavutil-dev libxcb1-dev libpipewire-0.3-dev pkg-config
 
       - name: Read desktop server fallback
         shell: bash
@@ -225,49 +238,38 @@ jobs:
             Remove-Item $rcPath -Force
           }
 
-      - name: Build native xdesk-host sidecar
-        working-directory: server
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: ${{ matrix.cgo }}
-        run: go build -ldflags="-s -w" -o "../client/src-tauri/${{ matrix.host_bin }}" ./cmd/xdesk-host
-
-      - name: Build native xdesk-viewer sidecar (macOS)
+      - name: Set macOS deployment target
         if: matrix.target == 'macos'
-        working-directory: server
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: "1"
-        run: go build -ldflags="-s -w -extldflags '-Wl,-sectcreate,__TEXT,__info_plist,$(pwd)/cmd/xdesk-viewer/Info.plist'" -o "../client/src-tauri/xdesk-viewer" ./cmd/xdesk-viewer
-
-      - name: Build native xdesk-viewer sidecar (Windows)
-        if: matrix.target == 'windows'
-        working-directory: server
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: "0"
-        run: go build -ldflags="-s -w -H=windowsgui" -o "../client/src-tauri/xdesk-viewer.exe" ./cmd/xdesk-viewer
-
-      - name: Build native xdesk-viewer sidecar (Linux)
-        if: matrix.target == 'linux'
-        working-directory: server
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: "1"
-        run: go build -ldflags="-s -w" -o "../client/src-tauri/xdesk-viewer" ./cmd/xdesk-viewer
+        shell: bash
+        run: |
+          target=$(node -p 'require("./client/src-tauri/tauri.conf.json").bundle.macOS.minimumSystemVersion')
+          echo "MACOSX_DEPLOYMENT_TARGET=$target" >> "$GITHUB_ENV"
 
       - name: Download FFmpeg binary for Windows hardware pipeline
         if: matrix.target == 'windows'
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip"
+          $endpoint = 'repos/FFmpeg-Builds/FFmpeg-Builds/releases/latest'
+          $releaseJson = gh api $endpoint
+          if ($LASTEXITCODE -eq 0) {
+            $release = $releaseJson | ConvertFrom-Json
+          } else {
+            $release = Invoke-RestMethod -Uri "https://api.github.com/$endpoint"
+          }
+          $assets = @($release.assets | Where-Object { $_.name -match '^ffmpeg-(?:master-latest|N-[0-9]+-g[0-9a-f]+)-win64-lgpl\.zip$' })
+          if ($assets.Count -ne 1) { throw "Expected one static Windows x64 LGPL master archive in $($release.tag_name)." }
+          $asset = $assets[0]
+          if ($asset.digest -notmatch '^sha256:[0-9a-f]{64}$') { throw "FFmpeg archive is missing its published SHA-256 digest." }
+
           $zip = "$env:TEMP\ffmpeg-win64.zip"
           $ext = "$env:TEMP\ffmpeg-win64"
-          Invoke-WebRequest -Uri $url -OutFile $zip
+          Write-Host "Downloading $($asset.name) from $($release.tag_name)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
+          if ((Get-FileHash -Path $zip -Algorithm SHA256).Hash -ne $asset.digest.Substring(7)) {
+            throw "FFmpeg archive SHA-256 does not match the published digest."
+          }
           Expand-Archive -Path $zip -DestinationPath $ext -Force
           $ffmpegExe = Get-ChildItem -Path $ext -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
           if (-not $ffmpegExe) { throw "ffmpeg.exe not found in archive" }
@@ -276,21 +278,7 @@ jobs:
               $gfxCaptureHelp -notmatch '\bcapture_cursor\b' -or $gfxCaptureHelp -notmatch '\bmax_framerate\b') {
             throw "Bundled FFmpeg must support capturing a monitor with the cursor disabled via gfxcapture."
           }
-          Copy-Item -Path $ffmpegExe.FullName -Destination "client/src-tauri/ffmpeg.exe" -Force
-
-      - name: Write CI bundle config for sidecar resource
-        shell: bash
-        working-directory: client/src-tauri
-        env:
-          TARGET_OS: ${{ matrix.target }}
-        run: |
-          if [ "$TARGET_OS" = "windows" ]; then
-            echo '{"build":{"beforeBuildCommand":""},"bundle":{"resources":["xdesk-host*","xdesk-viewer*","ffmpeg.exe"]}}' > tauri.ci.conf.json
-          elif [ "$TARGET_OS" = "macos" ]; then
-            echo '{"build":{"beforeBuildCommand":""},"bundle":{"macOS":{"signingIdentity":"-"},"resources":["xdesk-host*","xdesk-viewer*"]}}' > tauri.ci.conf.json
-          else
-            echo '{"build":{"beforeBuildCommand":""},"bundle":{"resources":["xdesk-host*","xdesk-viewer*"]}}' > tauri.ci.conf.json
-          fi
+          "XDESK_BUNDLE_FFMPEG=$($ffmpegExe.FullName)" >> $env:GITHUB_ENV
 
       - name: Build Tauri App with baked-in server URL
         shell: bash
@@ -298,7 +286,13 @@ jobs:
         env:
           VITE_SERVER_URL: ${{ inputs.server_url || env.DEFAULT_DESKTOP_URL }}
           XDESK_SERVER_URL: ${{ inputs.server_url || env.DEFAULT_DESKTOP_URL }}
-        run: npx --yes @tauri-apps/cli@2 build --config src-tauri/tauri.ci.conf.json
+          XDESK_PREBUILT_WEB: "1"
+        run: |
+          args=()
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            args+=(--config '{"bundle":{"macOS":{"signingIdentity":"-"}}}')
+          fi
+          npx --yes @tauri-apps/cli@2 build "${args[@]}"
 
       - name: Verify Windows NSIS and MSI installers
         if: matrix.target == 'windows'
@@ -317,10 +311,36 @@ jobs:
           fi
           echo "Found Windows installers: ${nsis[*]} ${msi[*]}"
 
-      - name: Verify macOS application signature
+      - name: Verify macOS signature and deployment target
         if: matrix.target == 'macos'
         shell: bash
-        run: codesign --verify --deep --strict client/src-tauri/target/release/bundle/macos/XDesk.app
+        run: |
+          app=client/src-tauri/target/release/bundle/macos/XDesk.app
+          codesign --verify --deep --strict "$app"
+          python3 - "$app" <<'PY'
+          import os
+          from pathlib import Path
+          import plistlib
+          import re
+          import subprocess
+          import sys
+
+          def version_tuple(value):
+              return tuple(int(part) for part in (value.split(".") + ["0", "0"])[:3])
+
+          minimum = os.environ["MACOSX_DEPLOYMENT_TARGET"]
+          contents = Path(sys.argv[1]) / "Contents"
+          with (contents / "Info.plist").open("rb") as info_file:
+              executable = plistlib.load(info_file)["CFBundleExecutable"]
+          for relative_path in (f"MacOS/{executable}", "Resources/xdesk-host", "Resources/xdesk-viewer"):
+              binary = contents / relative_path
+              subprocess.run(["xcrun", "lipo", str(binary), "-verify_arch", "arm64"], check=True)
+              build = subprocess.check_output(["xcrun", "vtool", "-show-build", str(binary)], text=True)
+              targets = re.findall(r"^\s*minos\s+([\d.]+)\s*$", build, re.MULTILINE)
+              if not targets or any(version_tuple(target) > version_tuple(minimum) for target in targets):
+                  sys.exit(f"{binary.name}: Mach-O deployment targets {targets} exceed or omit macOS {minimum}")
+              print(f"{binary.name}: arm64, minimum macOS {', '.join(targets)}")
+          PY
 
       - name: Generate SHA-256 checksums for installers
         shell: bash
@@ -334,6 +354,7 @@ jobs:
               "client/src-tauri/target/release/bundle/msi/*.msi",
               "client/src-tauri/target/release/bundle/dmg/*.dmg",
               "client/src-tauri/target/release/bundle/deb/*.deb",
+              "client/src-tauri/target/release/bundle/rpm/*.rpm",
               "client/src-tauri/target/release/bundle/appimage/*.AppImage",
           ]
           lines = []
@@ -369,6 +390,6 @@ jobs:
           shopt -s nullglob
           bundle=client/src-tauri/target/release/bundle
           installers=("$bundle"/nsis/*.exe "$bundle"/msi/*.msi "$bundle"/dmg/*.dmg
-                      "$bundle"/deb/*.deb "$bundle"/appimage/*.AppImage)
+                      "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage)
           bash scripts/upload-release-assets.sh "${installers[@]}"
           bash scripts/upload-release-assets.sh "$bundle/SHA256SUMS-$TARGET_OS.txt"

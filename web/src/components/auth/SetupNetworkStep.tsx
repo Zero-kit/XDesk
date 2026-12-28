@@ -1,6 +1,6 @@
 import { tr } from "../../i18n/index.ts";
 import React from "react";
-import { Button, Input, Switch } from "../ui";
+import { Button, InlineFeedback, Input, Switch } from "../ui";
 import { AdminSettings } from "../../lib/api";
 
 interface SetupNetworkStepProps {
@@ -38,17 +38,17 @@ export function SetupNetworkStep({
   return (
     <form key="step-2" className="flex flex-col gap-4 animate-page-enter" onSubmit={onSubmit}>
       {adminCfg && (
-        <div className="rounded-lg border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle px-3.5 py-2.5 flex flex-col gap-1.5 text-[12px]">
+        <div className="rounded-lg border border-border bg-muted px-3.5 py-2.5 flex flex-col gap-1.5 text-[12px]">
           <div className="flex items-start justify-between gap-2">
-            <span className="text-light-muted-text dark:text-dark-muted-text shrink-0">{tr("detectTurnSettings")}</span>
-            <span className="font-mono text-light-on-surface dark:text-dark-on-surface break-all text-right">
+            <span className="text-muted-foreground shrink-0">{tr("detectTurnSettings")}</span>
+            <span className="font-mono text-card-foreground break-all text-right">
               {adminCfg.effective_turn_url || "—"}
             </span>
           </div>
           {adminCfg.relay_ip && (
             <div className="flex items-start justify-between gap-2">
-              <span className="text-light-muted-text dark:text-dark-muted-text shrink-0">Relay IP</span>
-              <span className="font-mono text-light-on-surface dark:text-dark-on-surface break-all text-right">
+              <span className="text-muted-foreground shrink-0">Relay IP</span>
+              <span className="font-mono text-card-foreground break-all text-right">
                 {adminCfg.relay_ip} · UDP {adminCfg.turn_port_range || "—"}
               </span>
             </div>
@@ -62,7 +62,7 @@ export function SetupNetworkStep({
       )}
 
       <label className="flex flex-col gap-1.5">
-        <span className="text-[12px] font-medium text-light-on-surface dark:text-dark-on-surface">
+        <span className="text-[12px] font-medium text-card-foreground">
           {tr("publicDomainIpOptional")}
         </span>
         <Input
@@ -75,7 +75,7 @@ export function SetupNetworkStep({
       </label>
 
       <label className="flex flex-col gap-1.5">
-        <span className="text-[12px] font-medium text-light-on-surface dark:text-dark-on-surface">
+        <span className="text-[12px] font-medium text-card-foreground">
           {tr("publicStunTurnPortOptional")}
         </span>
         <Input
@@ -90,10 +90,10 @@ export function SetupNetworkStep({
 
       <div className="flex items-center justify-between gap-3 py-1">
         <div className="flex flex-col gap-0.5">
-          <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
+          <span className="text-[13px] font-medium text-card-foreground">
             {tr("disableRegistrationRecommended")}
           </span>
-          <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">
+          <span className="text-[11px] text-muted-foreground">
             {tr("disableRegistrationHelp")}
           </span>
         </div>
@@ -105,9 +105,9 @@ export function SetupNetworkStep({
       </div>
 
       {error && (
-        <div className="px-3 py-2 rounded-md bg-error/10 border border-error/30 text-error text-[12px] animate-panel-enter">
+        <InlineFeedback tone="error" className="px-3 py-2 rounded-md border border-error-border bg-error-surface dark:border-hud-danger/30 dark:bg-hud-danger-bg text-xs animate-panel-enter">
           {error}
-        </div>
+        </InlineFeedback>
       )}
 
       <div className="flex items-center gap-2.5 pt-1">

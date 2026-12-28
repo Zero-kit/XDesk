@@ -86,7 +86,7 @@ func TestWindowsGraphicsCaptureUsesMonitorAndCursorSetting(t *testing.T) {
 			args := strings.Join(candidate.args, " ")
 			if !strings.HasPrefix(candidate.name, "gfxcapture+") ||
 				!strings.Contains(args, "-filter_complex "+grab) ||
-				!strings.Contains(args, "-stats_mux_pre pipe:2") ||
+				(!candidate.isAV1 && !strings.Contains(args, "-stats_mux_pre pipe:2")) ||
 				strings.Contains(args, "ddagrab") {
 				t.Errorf("%s: %s", candidate.name, args)
 			}

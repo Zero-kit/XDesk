@@ -80,6 +80,64 @@ pub async fn install_virtual_driver() -> Result<(), String> {
     Err("Windows".into())
 }
 
+#[tauri::command]
+pub async fn can_remove_virtual_driver() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let Some(root) = std::env::var_os("SystemRoot") else {
+            return false;
+        };
+        Command::new(std::path::PathBuf::from(root).join(r"System32\reg.exe"))
+            .args(["query", r"HKLM\SOFTWARE\XDesk\VirtualDisplayPackages"])
+            .creation_flags(0x08000000)
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .is_some_and(|out| {
+                String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+                    let mut fields = line.split_whitespace();
+                    let (Some(name), Some("REG_SZ"), Some(marker)) =
+                        (fields.next(), fields.next(), fields.next())
+                    else {
+                        return false;
+                    };
+                    name.starts_with("oem") && name.ends_with(".inf")
+                        && marker.split_once('/').is_some_and(|(digest, ticks)| {
+                            digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                                && ticks.parse::<u64>().is_ok()
+                        })
+                })
+            })
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+#[tauri::command]
+pub async fn remove_virtual_driver() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let root = std::env::var_os("SystemRoot").ok_or("driver_remove_failed")?;
+        // The Windows desktop executable already requests administrator rights.
+        let status = Command::new(std::path::PathBuf::from(root)
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+            .args(["-NoProfile", "-NonInteractive", "-Command", include_str!("remove_vdd.ps1")])
+            .creation_flags(0x08000000)
+            .status()
+            .map_err(|_| "driver_remove_failed")?;
+        match status.code() {
+            Some(0) => Ok(()),
+            Some(20) => Err("driver_unmanaged".into()),
+            Some(21) => Err("driver_in_use".into()),
+            _ => Err("driver_remove_failed".into()),
+        }
+    }
+    #[cfg(not(windows))]
+    Err("driver_remove_failed".into())
+}
+
 #[cfg(any(target_os = "linux", test))]
 fn active_virtual(line: &str) -> Option<&str> {
     let mut words = line.split_whitespace();

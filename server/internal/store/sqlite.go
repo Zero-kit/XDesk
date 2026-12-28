@@ -2,7 +2,9 @@ package store
 
 import (
 	"database/sql"
+	_ "embed"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,24 +37,6 @@ type Session struct {
 	LastSeenAt int64  `json:"last_seen_at"`
 }
 
-// AuditDeviceName uses desktop metadata saved by older clients when the login
-// session still has a generic client label.
-func (sess Session) AuditDeviceName() string {
-	name := strings.TrimSpace(sess.DeviceName)
-	switch strings.ToLower(name) {
-	case "", "xdesk 桌面客户端", "xdesk 桌面端", "xdesk desktop client", "xdesk desktop":
-		host, platform, ok := strings.Cut(strings.TrimSpace(sess.UserAgent), " · ")
-		os, arch, structured := strings.Cut(platform, " (")
-		if ok && structured && strings.HasSuffix(arch, ")") && strings.TrimSpace(host) != "" {
-			switch strings.ToLower(os) {
-			case "macos", "darwin", "linux", "windows":
-				return strings.TrimSpace(host)
-			}
-		}
-	}
-	return name
-}
-
 type Device struct {
 	ID                 string `json:"id"`
 	UserID             string `json:"user_id"`
@@ -62,6 +46,7 @@ type Device struct {
 	Resolution         string `json:"resolution"`
 	RefreshRate        int    `json:"refresh_rate"`
 	Codecs             string `json:"codecs"`
+	CodecsReported     bool   `json:"-"` // Registration can explicitly clear prior encoder observations.
 	AllowRemoteControl bool   `json:"allow_remote_control"`
 	MACAddress         string `json:"mac_address"`
 	LANIP              string `json:"lan_ip"`
@@ -70,6 +55,7 @@ type Device struct {
 	Notes              string `json:"notes"`
 	LastSeenAt         int64  `json:"last_seen_at"`
 	Online             bool   `json:"online"`
+	PrivacyActive      bool   `json:"privacy_active"`
 	ControllerOnline   bool   `json:"controller_online"`
 	ActiveClients      int    `json:"active_clients"`
 	CPUPercent         *int   `json:"cpu_percent,omitempty"`
@@ -92,7 +78,7 @@ type Store struct {
 	db *sql.DB
 }
 
-// Open initializes the SQLite database and runs schema migrations.
+// Open initializes the SQLite database or opens a current database.
 func Open(dbPath string) (*Store, error) {
 	if dbPath != ":memory:" {
 		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
@@ -110,7 +96,7 @@ func Open(dbPath string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{db: db}
-	if err := s.migrate(); err != nil {
+	if err := s.initialize(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -121,86 +107,45 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-func (s *Store) migrate() error {
-	const schema = `
-CREATE TABLE IF NOT EXISTS users (
-	id TEXT PRIMARY KEY,
-	username TEXT NOT NULL UNIQUE,
-	password_hash TEXT NOT NULL,
-	is_admin INTEGER NOT NULL DEFAULT 0,
-	created_at INTEGER NOT NULL
-);
+//go:embed schema.sql
+var schema string
 
-CREATE TABLE IF NOT EXISTS sessions (
-	id TEXT PRIMARY KEY,
-	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-	token_hash TEXT NOT NULL,
-	device_name TEXT NOT NULL DEFAULT '',
-	user_agent TEXT NOT NULL DEFAULT '',
-	created_at INTEGER NOT NULL,
-	last_seen_at INTEGER NOT NULL
-);
+//go:embed query_indexes.sql
+var queryIndexes string
 
-CREATE TABLE IF NOT EXISTS devices (
-	id TEXT PRIMARY KEY,
-	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-	name TEXT NOT NULL,
-	os TEXT NOT NULL DEFAULT 'windows',
-	gpu TEXT NOT NULL DEFAULT '',
-	resolution TEXT NOT NULL DEFAULT '',
-	refresh_rate INTEGER NOT NULL DEFAULT 0,
-	codecs TEXT NOT NULL DEFAULT '',
-	allow_remote_control INTEGER NOT NULL DEFAULT 1,
-	mac_address TEXT NOT NULL DEFAULT '',
-	lan_ip TEXT NOT NULL DEFAULT '',
-	version TEXT NOT NULL DEFAULT '',
-	group_name TEXT NOT NULL DEFAULT '',
-	notes TEXT NOT NULL DEFAULT '',
-	last_seen_at INTEGER NOT NULL
-);
+const schemaVersion = 5
 
-CREATE TABLE IF NOT EXISTS settings (
-	key TEXT PRIMARY KEY,
-	value TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS audit_logs (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-	device_id TEXT NOT NULL DEFAULT '',
-	device_name TEXT NOT NULL DEFAULT '',
-	source_device TEXT NOT NULL DEFAULT '',
-	action TEXT NOT NULL,
-	remote_ip TEXT NOT NULL DEFAULT '',
-	detail TEXT NOT NULL DEFAULT '',
-	created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_audit_logs_user_time ON audit_logs(user_id, created_at DESC);
-
-INSERT OR IGNORE INTO settings (key, value) VALUES ('registration_open', 'true');
-`
+func (s *Store) initialize() error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	var version int
 	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(schema); err != nil {
+	if version != 0 && version != schemaVersion {
+		return fmt.Errorf("unsupported XDesk database schema %d (expected %d)", version, schemaVersion)
+	}
+	if version == 0 {
+		var hasTables bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%')`).Scan(&hasTables); err != nil {
+			return err
+		}
+		if hasTables {
+			return errors.New("cannot initialize XDesk in an unversioned nonempty database")
+		}
+		if _, err := tx.Exec(schema); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+			return err
+		}
+	}
+	// Apply only non-unique, additive query indexes to validated stores.
+	if _, err := tx.Exec(queryIndexes); err != nil {
 		return err
-	}
-	if version < 1 {
-		if _, err := tx.Exec(`PRAGMA user_version = 1`); err != nil {
-			return err
-		}
-	}
-	if version < 2 {
-		if _, err := tx.Exec(updatePolicyMigration); err != nil {
-			return err
-		}
 	}
 	return tx.Commit()
 }
@@ -370,11 +315,10 @@ func (s *Store) TouchSession(sessionID string) error {
 	return err
 }
 
+const listSessionsSQL = `SELECT id, user_id, token_hash, device_name, user_agent, created_at, last_seen_at FROM sessions WHERE user_id = ? ORDER BY last_seen_at DESC`
+
 func (s *Store) ListSessions(userID string) ([]Session, error) {
-	rows, err := s.db.Query(
-		`SELECT id, user_id, token_hash, device_name, user_agent, created_at, last_seen_at FROM sessions WHERE user_id = ? ORDER BY last_seen_at DESC`,
-		userID,
-	)
+	rows, err := s.db.Query(listSessionsSQL, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -421,33 +365,32 @@ func (s *Store) UpsertDevice(d Device) (Device, error) {
 		allowInt = 1
 	}
 
-	var existingUserID string
-	err := s.db.QueryRow(`SELECT user_id FROM devices WHERE id = ?`, d.ID).Scan(&existingUserID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return d, err
-	}
-	if err == nil && existingUserID != d.UserID {
-		return d, ErrForbidden
-	}
-
-	_, err = s.db.Exec(`
+	result, err := s.db.Exec(`
 INSERT INTO devices (id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, version, last_seen_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	name = CASE WHEN excluded.name != '' THEN excluded.name ELSE devices.name END,
 	os = CASE WHEN excluded.os != '' THEN excluded.os ELSE devices.os END,
-	gpu = CASE WHEN excluded.gpu != '' THEN excluded.gpu WHEN devices.gpu IN ('Native Host Agent','Hardware NVENC/AMF','VideoToolbox') THEN '' ELSE devices.gpu END,
+	gpu = CASE WHEN excluded.gpu != '' THEN excluded.gpu ELSE devices.gpu END,
 	resolution = CASE WHEN excluded.resolution != '' THEN excluded.resolution ELSE devices.resolution END,
 	refresh_rate = CASE WHEN excluded.refresh_rate > 0 THEN excluded.refresh_rate ELSE devices.refresh_rate END,
-	codecs = CASE WHEN excluded.codecs != '' THEN excluded.codecs ELSE devices.codecs END,
+	codecs = CASE WHEN ? OR excluded.codecs != '' THEN excluded.codecs ELSE devices.codecs END,
 	allow_remote_control = excluded.allow_remote_control,
 	mac_address = CASE WHEN excluded.mac_address != '' THEN excluded.mac_address ELSE devices.mac_address END,
 	lan_ip = CASE WHEN excluded.lan_ip != '' THEN excluded.lan_ip ELSE devices.lan_ip END,
 	version = CASE WHEN excluded.version != '' THEN excluded.version ELSE devices.version END,
 	last_seen_at = excluded.last_seen_at
-`, d.ID, d.UserID, d.Name, d.OS, d.GPU, d.Resolution, d.RefreshRate, d.Codecs, allowInt, d.MACAddress, d.LANIP, d.Version, d.LastSeenAt)
+WHERE devices.user_id = excluded.user_id
+`, d.ID, d.UserID, d.Name, d.OS, d.GPU, d.Resolution, d.RefreshRate, d.Codecs, allowInt, d.MACAddress, d.LANIP, d.Version, d.LastSeenAt, d.CodecsReported)
 	if err != nil {
 		return d, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return d, err
+	}
+	if changed == 0 {
+		return d, ErrForbidden
 	}
 	return s.GetDevice(d.UserID, d.ID)
 }
@@ -466,11 +409,10 @@ func (s *Store) GetDevice(userID, deviceID string) (Device, error) {
 	return d, err
 }
 
+const listDevicesSQL = `SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, version, group_name, notes, last_seen_at FROM devices WHERE user_id = ? ORDER BY group_name ASC, id ASC`
+
 func (s *Store) ListDevices(userID string) ([]Device, error) {
-	rows, err := s.db.Query(
-		`SELECT id, user_id, name, os, gpu, resolution, refresh_rate, codecs, allow_remote_control, mac_address, lan_ip, version, group_name, notes, last_seen_at FROM devices WHERE user_id = ? ORDER BY group_name ASC, id ASC`,
-		userID,
-	)
+	rows, err := s.db.Query(listDevicesSQL, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -500,76 +442,47 @@ type DevicePatch struct {
 }
 
 func (s *Store) UpdateDevice(userID, deviceID string, patch DevicePatch) (Device, error) {
-	cur, err := s.GetDevice(userID, deviceID)
+	trim := func(value *string) *string {
+		if value == nil {
+			return nil
+		}
+		normalized := strings.TrimSpace(*value)
+		return &normalized
+	}
+	_, err := s.db.Exec(`UPDATE devices SET
+		name = COALESCE(NULLIF(?, ''), name),
+		allow_remote_control = COALESCE(?, allow_remote_control),
+		resolution = COALESCE(NULLIF(?, ''), resolution),
+		refresh_rate = CASE WHEN ? > 0 THEN ? ELSE refresh_rate END,
+		gpu = COALESCE(?, gpu), codecs = COALESCE(NULLIF(?, ''), codecs),
+		group_name = COALESCE(?, group_name), notes = COALESCE(?, notes)
+		WHERE id = ? AND user_id = ?`,
+		trim(patch.Name), patch.AllowRemoteControl, patch.Resolution, patch.RefreshRate,
+		patch.RefreshRate, patch.GPU, patch.Codecs, trim(patch.GroupName), trim(patch.Notes), deviceID, userID)
 	if err != nil {
-		return cur, err
+		return Device{}, err
 	}
-	if patch.Name != nil && strings.TrimSpace(*patch.Name) != "" {
-		cur.Name = strings.TrimSpace(*patch.Name)
-	}
-	if patch.AllowRemoteControl != nil {
-		cur.AllowRemoteControl = *patch.AllowRemoteControl
-	}
-	if patch.Resolution != nil && *patch.Resolution != "" {
-		cur.Resolution = *patch.Resolution
-	}
-	if patch.RefreshRate != nil && *patch.RefreshRate > 0 {
-		cur.RefreshRate = *patch.RefreshRate
-	}
-	if patch.GPU != nil {
-		cur.GPU = *patch.GPU
-	}
-	if patch.Codecs != nil && *patch.Codecs != "" {
-		cur.Codecs = *patch.Codecs
-	}
-	if patch.GroupName != nil {
-		cur.GroupName = strings.TrimSpace(*patch.GroupName)
-	}
-	if patch.Notes != nil {
-		cur.Notes = strings.TrimSpace(*patch.Notes)
-	}
-	allowInt := 0
-	if cur.AllowRemoteControl {
-		allowInt = 1
-	}
-	_, err = s.db.Exec(
-		`UPDATE devices SET name = ?, allow_remote_control = ?, resolution = ?, refresh_rate = ?, gpu = ?, codecs = ?, group_name = ?, notes = ? WHERE id = ? AND user_id = ?`,
-		cur.Name, allowInt, cur.Resolution, cur.RefreshRate, cur.GPU, cur.Codecs, cur.GroupName, cur.Notes, deviceID, userID,
-	)
-	return cur, err
+	return s.GetDevice(userID, deviceID)
 }
 
-func (s *Store) TouchDevice(userID, deviceID string, resolution string, refreshRate int, codecs string, lanIP string, version string, allowRemote *bool) error {
-	cur, err := s.GetDevice(userID, deviceID)
+func (s *Store) TouchDevice(userID, deviceID string, resolution string, refreshRate int, codecs *string, lanIP string, version string, allowRemote *bool) error {
+	result, err := s.db.Exec(`UPDATE devices SET
+		resolution = COALESCE(NULLIF(?, ''), resolution),
+		refresh_rate = CASE WHEN ? > 0 THEN ? ELSE refresh_rate END,
+		codecs = COALESCE(?, codecs),
+		lan_ip = COALESCE(NULLIF(?, ''), lan_ip),
+		version = COALESCE(NULLIF(?, ''), version),
+		allow_remote_control = COALESCE(?, allow_remote_control),
+		last_seen_at = ? WHERE id = ? AND user_id = ?`,
+		resolution, refreshRate, refreshRate, codecs, lanIP, strings.TrimSpace(version), allowRemote,
+		time.Now().Unix(), deviceID, userID)
 	if err != nil {
 		return err
 	}
-	if resolution != "" {
-		cur.Resolution = resolution
+	changed, err := result.RowsAffected()
+	if err == nil && changed == 0 {
+		return ErrNotFound
 	}
-	if refreshRate > 0 {
-		cur.RefreshRate = refreshRate
-	}
-	if codecs != "" {
-		cur.Codecs = codecs
-	}
-	if lanIP != "" {
-		cur.LANIP = lanIP
-	}
-	if version = strings.TrimSpace(version); version != "" {
-		cur.Version = version
-	}
-	if allowRemote != nil {
-		cur.AllowRemoteControl = *allowRemote
-	}
-	allowInt := 0
-	if cur.AllowRemoteControl {
-		allowInt = 1
-	}
-	_, err = s.db.Exec(
-		`UPDATE devices SET resolution = ?, refresh_rate = ?, codecs = ?, lan_ip = ?, version = ?, allow_remote_control = ?, last_seen_at = ? WHERE id = ? AND user_id = ?`,
-		cur.Resolution, cur.RefreshRate, cur.Codecs, cur.LANIP, cur.Version, allowInt, time.Now().Unix(), deviceID, userID,
-	)
 	return err
 }
 
@@ -578,16 +491,25 @@ func (s *Store) TouchDeviceLastSeen(userID, deviceID string) error {
 	return err
 }
 
-func (s *Store) DeleteDevice(userID, deviceID string) error {
-	res, err := s.db.Exec(`DELETE FROM devices WHERE id = ? AND user_id = ?`, deviceID, userID)
+func (s *Store) DeleteDevice(userID, deviceID string) (int64, error) {
+	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM devices WHERE id = ? AND user_id = ?`, deviceID, userID)
+	if err != nil {
+		return 0, err
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return ErrNotFound
+		return 0, ErrNotFound
 	}
-	return nil
+	rev, err := accountRevision(tx, userID, true)
+	if err != nil {
+		return 0, err
+	}
+	return rev, tx.Commit()
 }
 
 func (s *Store) GetSetting(key, fallback string) (string, error) {
@@ -602,11 +524,46 @@ func (s *Store) GetSetting(key, fallback string) (string, error) {
 	return val, nil
 }
 
+// NetworkSettings reads one consistent snapshot of the admin network form.
+// Only these keys may flow into the ICE endpoint.
+func (s *Store) NetworkSettings() (map[string]string, error) {
+	rows, err := s.db.Query(`SELECT key, value FROM settings WHERE key IN (
+		'public_host', 'turn_public_port', 'stun_url', 'turn_url', 'turn_user', 'turn_pass'
+	)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	values := make(map[string]string, 6)
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		values[key] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
 func (s *Store) SetSetting(key, value string) error {
-	_, err := s.db.Exec(
-		`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-		key, value,
-	)
+	return s.SetSettings(map[string]string{key: value})
+}
+
+// SetSettings commits one validated settings form in a single SQLite statement.
+func (s *Store) SetSettings(changes map[string]string) error {
+	if len(changes) == 0 {
+		return nil
+	}
+	args := make([]any, 0, 2*len(changes))
+	for key, value := range changes {
+		args = append(args, key, value)
+	}
+	values := strings.Repeat("(?, ?),", len(changes)-1) + "(?, ?)"
+	_, err := s.db.Exec("INSERT INTO settings (key, value) VALUES "+values+
+		" ON CONFLICT(key) DO UPDATE SET value = excluded.value", args...)
 	return err
 }
 
@@ -635,10 +592,17 @@ func (s *Store) AuditPage(userID string, limit int, beforeTime, beforeID int64) 
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.Query(
-		`SELECT id, user_id, device_id, device_name, source_device, action, remote_ip, detail, created_at FROM audit_logs WHERE user_id = ? AND (?=0 OR (created_at,id)<(?,?)) ORDER BY created_at DESC, id DESC LIMIT ?`,
-		userID, beforeID, beforeTime, beforeID, limit,
-	)
+	// A nullable cursor expressed as an OR prevents an index seek on
+	// created_at and would rescan all prior pages for each "load more".
+	const fields = `SELECT id, user_id, device_id, device_name, source_device, action, remote_ip, detail, created_at FROM audit_logs WHERE user_id = ?`
+	const order = ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	var rows *sql.Rows
+	var err error
+	if beforeID == 0 {
+		rows, err = s.db.Query(fields+order, userID, limit)
+	} else {
+		rows, err = s.db.Query(fields+` AND (created_at,id)<(?,?)`+order, userID, beforeTime, beforeID, limit)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -654,18 +618,28 @@ func (s *Store) AuditPage(userID string, limit int, beforeTime, beforeID int64) 
 	return out, rows.Err()
 }
 
-// PruneExpiredSessions removes sessions inactive for more than maxAgeSec.
-func (s *Store) PruneExpiredSessions(maxAgeSec int64) (int64, error) {
+type PrunedSession struct{ UserID, ID string }
+
+// PruneExpiredSessions returns the removed sessions so their live connections can be closed.
+func (s *Store) PruneExpiredSessions(maxAgeSec int64) ([]PrunedSession, error) {
 	if maxAgeSec <= 0 {
-		return 0, nil
+		return nil, nil
 	}
 	cutoff := time.Now().Unix() - maxAgeSec
-	res, err := s.db.Exec(`DELETE FROM sessions WHERE last_seen_at < ?`, cutoff)
+	rows, err := s.db.Query(`DELETE FROM sessions WHERE last_seen_at < ? RETURNING user_id, id`, cutoff)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	n, _ := res.RowsAffected()
-	return n, nil
+	defer rows.Close()
+	var sessions []PrunedSession
+	for rows.Next() {
+		var session PrunedSession
+		if err := rows.Scan(&session.UserID, &session.ID); err != nil {
+			return sessions, err
+		}
+		sessions = append(sessions, session)
+	}
+	return sessions, rows.Err()
 }
 
 // PruneAuditLogs removes audit entries older than maxAgeSec and caps total rows to maxRows.
@@ -681,7 +655,7 @@ func (s *Store) PruneAuditLogs(maxAgeSec int64, maxRows int) (int64, error) {
 		}
 	}
 	if maxRows > 0 {
-		res, err := s.db.Exec(`DELETE FROM audit_logs WHERE id NOT IN (SELECT id FROM audit_logs ORDER BY id DESC LIMIT ?)`, maxRows)
+		res, err := s.db.Exec(`DELETE FROM audit_logs WHERE id <= (SELECT id FROM audit_logs ORDER BY id DESC LIMIT 1 OFFSET ?)`, maxRows)
 		if err != nil {
 			return total, err
 		}

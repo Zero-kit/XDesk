@@ -2,16 +2,16 @@ package viewer
 
 import (
 	"encoding/json"
-	"time"
 
-	"github.com/gorilla/websocket"
+	"xdesk/server/internal/stream"
+
 	"github.com/pion/webrtc/v4"
 )
 
 // mediaTransport decouples Session input/control sending from the underlying
 // QUIC, WebRTC, or WS-Relay transport implementation.
 type mediaTransport interface {
-	SendInputRaw(raw []byte, binary bool) bool
+	SendInputRaw(raw []byte) bool
 	SendCtrlRaw(raw []byte, binary bool) bool
 }
 
@@ -30,7 +30,7 @@ func (s *Session) activeTransport() mediaTransport {
 	}
 }
 
-func (t quicMediaTransport) SendInputRaw(raw []byte, _ bool) bool {
+func (t quicMediaTransport) SendInputRaw(raw []byte) bool {
 	t.s.quicMu.Lock()
 	qc := t.s.quicClient
 	t.s.quicMu.Unlock()
@@ -54,31 +54,20 @@ func (t quicMediaTransport) SendCtrlRaw(raw []byte, _ bool) bool {
 
 func (t wsRelayMediaTransport) sendFramed(prefix byte, raw []byte) bool {
 	t.s.relayMu.Lock()
-	defer t.s.relayMu.Unlock()
-	conn := t.s.relayWS
-	if conn == nil {
-		return false
-	}
-	pkt := make([]byte, 1+len(raw))
-	pkt[0] = prefix
-	copy(pkt[1:], raw)
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if conn.WriteMessage(websocket.BinaryMessage, pkt) == nil {
-		t.s.inputSent.Add(1)
-		return true
-	}
-	return false
+	writer := t.s.relayWS
+	t.s.relayMu.Unlock()
+	return writer != nil && writer.send(prefix, raw)
 }
 
-func (t wsRelayMediaTransport) SendInputRaw(raw []byte, _ bool) bool {
-	return t.sendFramed(0x04, raw)
+func (t wsRelayMediaTransport) SendInputRaw(raw []byte) bool {
+	return t.sendFramed(stream.RelayInput, raw)
 }
 
 func (t wsRelayMediaTransport) SendCtrlRaw(raw []byte, _ bool) bool {
-	return t.sendFramed(0x03, raw)
+	return t.sendFramed(stream.RelayControl, raw)
 }
 
-func (t webrtcMediaTransport) SendInputRaw(raw []byte, binary bool) bool {
+func (t webrtcMediaTransport) SendInputRaw(raw []byte) bool {
 	t.s.pcMu.Lock()
 	dc := t.s.inputDC
 	ctrl := t.s.ctrlDC
@@ -87,13 +76,7 @@ func (t webrtcMediaTransport) SendInputRaw(raw []byte, binary bool) bool {
 		if ch == nil || ch.ReadyState() != webrtc.DataChannelStateOpen {
 			return false
 		}
-		var err error
-		if binary {
-			err = ch.Send(raw)
-		} else {
-			err = ch.SendText(string(raw))
-		}
-		if err == nil {
+		if err := ch.Send(raw); err == nil {
 			t.s.inputSent.Add(1)
 			return true
 		}
@@ -126,44 +109,59 @@ func (t webrtcMediaTransport) SendCtrlRaw(raw []byte, binary bool) bool {
 }
 
 func (s *Session) sendInputBinary(raw []byte) {
-	if len(raw) == 0 || s.ViewOnly() {
+	if len(raw) == 0 || s.ViewOnly() || s.hidden.Load() {
 		return
 	}
-	s.lastInputUnixMs.Store(time.Now().UnixMilli())
-	s.activeTransport().SendInputRaw(raw, true)
+	s.activeTransport().SendInputRaw(raw)
 }
 
 func (s *Session) sendControlPacket(v any) bool {
 	fields, _ := v.(map[string]any)
-	if fields["type"] == "key" || fields["type"] == "mb" || fields["type"] == "input.reset" {
+	if fields["type"] == "mb" || fields["type"] == "input.reset" {
+		// Pick the route under the same lock as promotion and fallback.
+		// A button-up that waited for a handover must reach the new route.
 		s.inputPolicyMu.Lock()
 		defer s.inputPolicyMu.Unlock()
+		if fields["type"] == "input.reset" {
+			s.inputRelease.Store(0)
+		} else {
+			s.flushInputReleaseLocked()
+		}
+		if active := s.routed(); active != s {
+			return active.sendControlPacket(v)
+		}
 	}
 	if s.ViewOnly() {
 		switch fields["type"] {
-		case "stream.prefs", "stream.visibility", "audio.prefs", "relay.ping", "abr.telemetry",
+		case "stream.prefs", "stream.visibility", "clipboard.prefs", "audio.prefs", "relay.ping", "abr.telemetry",
 			"keyframe.req", "capture.restart", "file.cancel",
 			"display.select", "display.list":
 		default:
 			return false
 		}
 	}
+	if s.hidden.Load() {
+		switch fields["type"] {
+		case "key", "mb", "shortcut", "input.type":
+			return false
+		}
+	}
+	if fields["type"] == "input.reset" {
+		s.releaseInputLocked()
+	}
+	if fields["type"] == "mb" {
+		if fields["has_xy"] == true {
+			// A click or drag endpoint already carries a newer position. Do
+			// not send a pending hover after it and pull the pointer back.
+			fields["pointer_seq"] = s.mouse.positionedButton()
+		} else if s.connected.Load() {
+			s.flushAimBeforeButton()
+		}
+	}
 	if !s.sendControlUnchecked(v) {
 		return false
 	}
-	switch fields["type"] {
-	case "key":
-		if key, ok := fields["vk"].(uint16); ok {
-			if fields["down"] == true {
-				if s.heldKeys == nil {
-					s.heldKeys = make(map[uint16]bool)
-				}
-				s.heldKeys[key] = true
-			} else {
-				delete(s.heldKeys, key)
-			}
-		}
-	case "mb":
+	if fields["type"] == "mb" {
 		if button, ok := fields["btn"].(int); ok {
 			if fields["dn"] == true {
 				if s.heldButtons == nil {
@@ -174,9 +172,6 @@ func (s *Session) sendControlPacket(v any) bool {
 				delete(s.heldButtons, button)
 			}
 		}
-	case "input.reset":
-		clear(s.heldKeys)
-		clear(s.heldButtons)
 	}
 	return true
 }

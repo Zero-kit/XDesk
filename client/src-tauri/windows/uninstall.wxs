@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="TARGETDIR">
+      <Directory Id="SystemFolder" />
+    </DirectoryRef>
+    <DirectoryRef Id="INSTALLDIR">
+      <!-- Directory key paths require a fixed WiX component GUID. -->
+      <Component Id="XDeskUninstallCleanup" Guid="91B9C323-2C85-4C40-A2D0-0800FFCD19EA" KeyPath="yes">
+        <CreateFolder />
+        <RemoveFolder Id="XDeskRemoveInstallFolder" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+    <Property Id="XDESK_DELETE_USER_DATA" Secure="yes" />
+    <CustomAction Id="XDeskRemoveComponents" FileKey="Path"
+      ExeCommand="--uninstall-windows-components" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="XDeskRemoveUserStartup" Directory="SystemFolder"
+      ExeCommand='"[SystemFolder]reg.exe" delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v XDesk /f'
+      Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="XDeskRemoveUserData" Directory="SystemFolder"
+      ExeCommand='"[SystemFolder]cmd.exe" /D /V:OFF /C if defined APPDATA if defined LOCALAPPDATA for %D in ("%APPDATA%\.xdesk" "%APPDATA%\io.xdesk.client" "%LOCALAPPDATA%\io.xdesk.client") do @if exist "%~D" (rmdir /S /Q "%~D" || exit /B 1)'
+      Execute="deferred" Impersonate="yes" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="XDeskRemoveComponents" Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="XDeskRemoveUserStartup" After="XDeskRemoveComponents">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="XDeskRemoveUserData" After="XDeskRemoveUserStartup">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND XDESK_DELETE_USER_DATA="1"</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

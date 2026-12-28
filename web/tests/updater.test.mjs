@@ -63,3 +63,51 @@ test("desktop update waits for the matching platform checksum manifest", async (
   assert.equal(result.hasUpdate, true);
   assert.equal(result.isBuilding, false);
 });
+
+test("update checks ignore drafts in stable and preview manifests", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    requests.push(String(url));
+    return Response.json({
+      schema: 1,
+      releases: [
+        { tag_name: "v999.0.0", draft: true },
+        { tag_name: "v998.0.0-rc.2", draft: true },
+        { tag_name: "v3.0.0-rc.1" },
+        { tag_name: "v2.0.0" },
+      ],
+    });
+  });
+  globalThis.window = { setTimeout, clearTimeout };
+  t.after(() => { delete globalThis.window; });
+
+  assert.equal((await checkForUpdates(undefined, "stable")).latestVersion, "2.0.0");
+  assert.equal((await checkForUpdates(undefined, "preview")).latestVersion, "3.0.0-rc.1");
+  assert.equal((await checkForUpdates(APP_VERSION, "preview")).latestVersion, "2.0.0");
+  assert.match(requests[1], /manifest-preview\.json$/);
+});
+
+test("Windows ignores ordinary executables and component installers in the current manifest", async t => {
+  const nav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {userAgent: "Windows", platform: "Win32"} });
+  globalThis.window = { setTimeout, clearTimeout };
+  t.after(() => {
+    if (nav) Object.defineProperty(globalThis, "navigator", nav);
+    else delete globalThis.navigator;
+    delete globalThis.window;
+  });
+  const names = ["XDesk-tool.exe", "XDesk-host-setup.exe", "different.msi"];
+  const updated_at = "2026-12-22T12:00:00Z";
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    schema: 1,
+    releases: [{ tag_name: "v999.0.0", assets: [
+      ...names.map(name => ({name, updated_at, browser_download_url: "https://example.test/" + name})),
+      { name: "SHA256SUMS-windows.txt", updated_at },
+    ] }],
+  }));
+  assert.equal((await checkForUpdates()).hasUpdate, false);
+  names.push("XDesk_999_x64.msi");
+  assert.match((await checkForUpdates()).downloadUrl, /x64\.msi$/);
+  names.push("XDesk_999_x64-setup.exe");
+  assert.match((await checkForUpdates()).downloadUrl, /-setup\.exe$/);
+});

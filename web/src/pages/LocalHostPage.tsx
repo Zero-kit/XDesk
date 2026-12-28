@@ -1,16 +1,27 @@
+import { AutoStartRow } from "../components/host/AutoStartRow";
+import { WindowsDriverRow } from "../components/host/WindowsDriverRow";
+import { DiagnosticsCard } from "../components/host/DiagnosticsCard";
+import { LauncherSettings } from "../components/host/LauncherSettings";
+import { SettingsPanel, SettingsRoot, SettingsTabs } from "../components/SettingsTabs";
+import { PortForwardSettings } from "../components/host/PortForwardSettings";
 import { tr } from "../i18n/index.ts";
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
-import { ClipboardCopy, FolderOpen } from "lucide-react";
 import { MacLocalSignStatus, MacPermissions, MacPermissionsCard } from "../components/host/MacPermissionsCard";
-import { ConfirmDialog, Button, Card, Checkbox, Input, Select, SegmentedControl, SettingRow, Switch } from "../components/ui";
-import { getDesktopInfo, getServerBaseUrl, localPlatform, invokeTauri, invokeTauriStrict } from "../lib/platform";
+import { ConfirmDialog, Button, Card, InlineFeedback, SegmentedControl, SettingRow, Switch } from "../components/ui";
+import { localPlatform, invokeTauri, invokeTauriStrict } from "../lib/platform";
 import { DEFAULT_HOST_CONFIG, LocalHostConfig } from "../lib/prefs";
-import { APP_VERSION } from "../lib/product";
+import type { WinServiceStatus, HostStatus } from "../lib/hostStatus";
+type Feedback = { text: string; tone: "info" | "success" | "error" };
 
 interface LocalHostPageProps {
-  hostRunning: boolean | null;
+  hostState: HostStatus;
+  winSvc: WinServiceStatus | null;
+  setWinSvc: (next: WinServiceStatus) => void;
+  onInstallService: (config?: LocalHostConfig) => Promise<WinServiceStatus>;
+  serviceSyncFailed: boolean;
   config: LocalHostConfig;
-  onChange: (next: LocalHostConfig) => void;
+  onChange: (next: LocalHostConfig) => Promise<boolean> | void;
+  onForwardApplied: (next: LocalHostConfig) => void;
   draft: Partial<LocalHostConfig>;
   setDraft: Dispatch<SetStateAction<Partial<LocalHostConfig>>>;
   svcBusy: boolean;
@@ -23,86 +34,35 @@ interface LinuxOutputs {
   probed: boolean;
 }
 
-interface WinServiceStatus {
-  supported: boolean;
-  installed: boolean;
-  running: boolean;
-}
+const hostLabels = {
+  online: "hostRunning", offline: "hostOffline", unknown: "hostStatusUnknown", stopped: "hostStopped", paused: "incomingConnectionsPaused",
+} as const;
 
-type DriverStatus = "ready" | "other" | "missing";
-type DriverState = DriverStatus | "checking" | "busy" | "unknown" | "error";
-
-// Keep only the in-flight operation across page changes. Windows owns the installed state.
-let driverInstall: Promise<DriverState> | undefined;
-
-async function queryDriver(): Promise<DriverState> {
-  return (await invokeTauri<DriverStatus>("virtual_driver_status")) ?? "unknown";
-}
-
-function WindowsDriverRow({ running }: { running: boolean }) {
-  const [driver, setDriver] = useState<DriverState>(driverInstall ? "busy" : "checking");
-  useEffect(() => {
-    let active = true;
-    void (driverInstall ?? queryDriver()).then(next => {
-      if (active) setDriver(next);
-    });
-    return () => { active = false; };
-  }, []);
-
-  const install = async () => {
-    setDriver("busy");
-    driverInstall ??= invokeTauriStrict("install_virtual_driver")
-      .then(queryDriver, () => "error" as const)
-      .then(next => next === "missing" || next === "other" ? "error" as const : next)
-      .finally(() => { driverInstall = undefined; });
-    setDriver(await driverInstall);
-  };
-  const descriptions = {
-    checking: "checking", busy: "installing", error: "driverFailed",
-    ready: running ? "driverStagedRunning" : "driverStaged",
-    other: "driverOther", missing: "driverPrompt", unknown: "driverUnknown",
-  } as const;
-  return <SettingRow title="VirtualDrivers VDD 26.12.3"
-    description={tr(descriptions[driver])}
-    control={<div className="flex gap-2">
-      {driver === "unknown" && <Button onClick={async () => {
-        setDriver("checking");
-        setDriver(await queryDriver());
-      }}>{tr("retry")}</Button>}
-      <Button disabled={driver === "checking" || driver === "busy" || driver === "ready"} onClick={install}>
-        {tr(driver === "checking" ? "checking" : driver === "busy" ? "installing" : driver === "ready" ? "driverInstalled" : "installDriver")}
-      </Button>
-    </div>}
-  />;
-}
-
-export function LocalHostPage({ config, onChange, hostRunning, draft, setDraft, svcBusy, setSvcBusy }: LocalHostPageProps) {
+export function LocalHostPage({
+  config, onChange, onForwardApplied, hostState = "unknown", draft, setDraft, svcBusy, setSvcBusy,
+  winSvc, setWinSvc, onInstallService, serviceSyncFailed,
+}: LocalHostPageProps) {
   const windowsHost = localPlatform() === "windows";
+  const [tab, setTab] = useState("sharing");
   const [linux, setLinux] = useState<LinuxOutputs | null>(null);
   const [perms, setPerms] = useState<MacPermissions | null>(null);
   const [signStatus, setSignStatus] = useState<MacLocalSignStatus | null>(null);
-  const [winSvc, setWinSvc] = useState<WinServiceStatus | null>(null);
   const pending = !!winSvc?.installed && Object.keys(draft).length > 0;
   const saved = config;
   if (pending) config = { ...config, ...draft };
   const [confirmRestart, setConfirmRestart] = useState(false);
-  const [svcMsg, setSvcMsg] = useState("");
-  const [diagMsg, setDiagMsg] = useState("");
+  const [svcMsg, setSvcMsg] = useState<Feedback>();
 
   const refreshPerms = useCallback(async () => {
-    const [permRes, signRes, svcRes] = await Promise.all([
+    const [permRes, signRes] = await Promise.all([
       invokeTauri<MacPermissions>("get_macos_permissions"),
       invokeTauri<MacLocalSignStatus>("get_macos_local_sign_status"),
-      invokeTauri<WinServiceStatus>("get_windows_service_status"),
     ]);
     if (permRes) {
       setPerms(permRes);
     }
     if (signRes) {
       setSignStatus(signRes);
-    }
-    if (svcRes) {
-      setWinSvc(svcRes);
     }
   }, []);
 
@@ -126,20 +86,15 @@ export function LocalHostPage({ config, onChange, hostRunning, draft, setDraft, 
   const handleToggleWinService = async (install: boolean) => {
     if (svcBusy) return;
     setSvcBusy(true);
-    setSvcMsg(install ? tr("installingService") : tr("removingService"));
+    setSvcMsg({ text: install ? tr("installingService") : tr("removingService"), tone: "info" });
     try {
-      const next = await invokeTauriStrict<WinServiceStatus>(
-        install ? "install_windows_service" : "uninstall_windows_service",
-      );
+      const next = install ? await onInstallService() : await invokeTauriStrict<WinServiceStatus>("uninstall_windows_service");
+      if (install && !next.running) throw new Error(tr("serviceNotReady"));
       setWinSvc(next);
       if (!next.installed) setDraft({});
-      setSvcMsg(
-        install
-          ? tr("serviceEnabled")
-          : tr("serviceRemoved"),
-      );
+      setSvcMsg({ text: install ? tr("serviceEnabled") : tr("serviceRemoved"), tone: "success" });
     } catch (err) {
-      setSvcMsg(err instanceof Error ? err.message : String(err));
+      setSvcMsg({ text: err instanceof Error ? err.message : String(err), tone: "error" });
     } finally {
       setSvcBusy(false);
     }
@@ -170,14 +125,17 @@ export function LocalHostPage({ config, onChange, hostRunning, draft, setDraft, 
 
   const applyService = async () => {
     setConfirmRestart(false);
-    if (svcBusy || !pending) return;
+    if (svcBusy || !winSvc?.installed || !saved.allow_remote_control) return;
     setSvcBusy(true);
-    setSvcMsg(tr("applyingServiceSettings"));
+    setSvcMsg({ text: tr("applyingServiceSettings"), tone: "info" });
     try {
-      const next = await invokeTauriStrict<WinServiceStatus>("install_windows_service", { config });
+      const next = await onInstallService(config);
       if (!next.running) throw new Error(tr("serviceNotReady"));
       setWinSvc(next);
-      onChange(config);
+      if (pending && await onChange(config) === false) {
+        setSvcMsg({ text: tr("saveFailed"), tone: "error" });
+        return;
+      }
       setDraft(current => {
         const remaining = { ...current };
         for (const key of Object.keys(draft) as (keyof LocalHostConfig)[]) {
@@ -185,24 +143,28 @@ export function LocalHostPage({ config, onChange, hostRunning, draft, setDraft, 
         }
         return remaining;
       });
-      setSvcMsg(tr("serviceRestarted"));
+      setSvcMsg({ text: tr("serviceRestarted"), tone: "success" });
     } catch (e) {
-      setSvcMsg(String(e));
+      setSvcMsg({ text: String(e), tone: "error" });
     } finally {
       setSvcBusy(false);
     }
   };
 
   return (
-    <div className="settings-page w-full">
+    <SettingsRoot value={tab} onValueChange={setTab} className="settings-page w-full">
+      <SettingsTabs label={tr("hostSettings")} sections={[
+        ["sharing", tr("sharingPermissions")], ["forwarding", tr("portForward")], ["launcher", tr("applicationLauncher")],
+      ]} />
       <ConfirmDialog
         open={confirmRestart}
-        title={tr("applySettingsAndRestartService")}
-        description={tr("serviceRestartWarning")}
-        confirmLabel={tr("applyAndRestart")}
+        title={tr(pending ? "applySettingsAndRestartService" : "repairService")}
+        description={tr(pending && !serviceSyncFailed ? "serviceRestartWarning" : "repairServiceWarning")}
+        confirmLabel={tr(pending ? "applyAndRestart" : "repairAndRestart")}
         onCancel={() => setConfirmRestart(false)}
         onConfirm={applyService}
       />
+      <SettingsPanel value="sharing">
       {perms?.supported && (
         <MacPermissionsCard
           perms={perms}
@@ -218,28 +180,28 @@ export function LocalHostPage({ config, onChange, hostRunning, draft, setDraft, 
         <header className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="section-title">{tr("hostSecurityUnattendedAccess")}</h2>
-            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+            <p className="text-[13px] text-muted-foreground">
               {tr("hostSecurityHelp")}
             </p>
           </div>
           <span
             role="status"
             className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[12px] font-medium ${
-              hostRunning
+              hostState === "online"
                 ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                : "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text"
+                : "bg-muted  border-border  text-muted-foreground "
             }`}
           >
             <span
               className={`w-2 h-2 rounded-full ${
-                hostRunning ? "bg-online" : "bg-light-muted-text dark:bg-dark-muted-text"
+                hostState === "online" ? "bg-online" : "bg-muted-foreground "
               }`}
             />
-            {hostRunning == null ? tr("hostStatusUnknown") : hostRunning ? tr("hostRunning") : saved.allow_remote_control ? tr("hostStopped") : tr("incomingConnectionsPaused")}
+            {tr(hostLabels[hostState])}
           </span>
         </header>
 
-        <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+        <div className="divide-y divide-border border-t border-border">
           <SettingRow
             title={tr("allowRemoteControl")}
             description={tr("remoteControlHelp")}
@@ -251,9 +213,12 @@ export function LocalHostPage({ config, onChange, hostRunning, draft, setDraft, 
               />
             }
           />
+          <SettingRow title={tr("hostSessionNotice")} description={tr("hostSessionNoticeHelp")}
+            control={<Switch label={tr("hostSessionNotice")} checked={config.show_host_sessions}
+              onChange={enabled => update("show_host_sessions", enabled)} />} />
           <fieldset
             disabled={svcBusy || (windowsHost && !winSvc)}
-            className="disabled:opacity-60 divide-y divide-light-border dark:divide-dark-border"
+            className="disabled:opacity-60 divide-y divide-border"
           >
             <SettingRow
               title={tr("allowRemoteTerminal")}
@@ -278,13 +243,20 @@ export function LocalHostPage({ config, onChange, hostRunning, draft, setDraft, 
               }
             />
           </fieldset>
-          <SettingRow
-            title={tr("startInBackgroundAtLogin")}
-            description={tr("loginStartupHelp")}
-            control={
-              <Switch checked={config.auto_start} onChange={(v) => update("auto_start", v)} label={tr("startInBackgroundAtLogin")} />
-            }
-          />
+          {perms?.supported && (
+            <SettingRow
+              title={tr("macGamepadMapping")}
+              description={signStatus?.virtual_gamepad === false && !config.mac_gamepad_mapping
+                ? tr("macGamepadMappingUnavailable")
+                : tr("macGamepadMappingHelp")}
+              control={<Switch
+                checked={config.mac_gamepad_mapping}
+                onChange={(value) => update("mac_gamepad_mapping", value)}
+                label={tr("macGamepadMapping")}
+              />}
+            />
+          )}
+          <AutoStartRow enabled={config.auto_start} onChange={v => update("auto_start", v)} />
           <SettingRow
             title={tr("lockOnDisconnect")}
             description={tr("lockOnDisconnectHelp")}
@@ -298,23 +270,29 @@ export function LocalHostPage({ config, onChange, hostRunning, draft, setDraft, 
           />
           {winSvc?.supported && (
             <SettingRow
+              wideControl
               title={tr("windowsServiceModeUacAndLock")}
               description={tr("windowsServiceHelp")}
               control={
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span
                     className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                       winSvc.running
                         ? "bg-emerald-surface text-emerald-text border border-emerald-border dark:bg-online/15 dark:border-online/30 dark:text-online"
-                        : "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text border border-light-border dark:border-dark-border"
+                        : "bg-muted  text-muted-foreground  border border-border "
                     }`}
                   >
-                    {winSvc.running ? tr("serviceRunning") : winSvc.installed ? tr("installed") : tr("notInstalled")}
+                    {winSvc.running ? tr("serviceRunning") : winSvc.installed ? tr("serviceStopped") : tr("notInstalled")}
                   </span>
+                  {winSvc.installed && !pending && saved.allow_remote_control && (
+                    <Button size="sm" variant="secondary" disabled={svcBusy} onClick={() => setConfirmRestart(true)}>
+                      {tr("repairService")}
+                    </Button>
+                  )}
                   <Button
                     variant="secondary"
                     size="sm"
-                    disabled={svcBusy || pending}
+                    disabled={svcBusy || pending || (!winSvc.installed && !saved.allow_remote_control)}
                     onClick={() => void handleToggleWinService(!winSvc.installed)}
                   >
                     {svcBusy ? tr("working") : winSvc.installed ? tr("removeService") : tr("installService")}
@@ -324,37 +302,31 @@ export function LocalHostPage({ config, onChange, hostRunning, draft, setDraft, 
             />
           )}
         </div>
-        {svcMsg && (
-          <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text animate-panel-enter">{svcMsg}</p>
+        {winSvc?.installed && saved.allow_remote_control && !svcBusy && (serviceSyncFailed || (winSvc.running && hostState === "offline")) && (
+          <InlineFeedback tone="info" className="text-xs">
+            {tr(serviceSyncFailed ? "serviceSyncFailed" : "serviceOfflineHelp")}
+          </InlineFeedback>
         )}
-      </Card>
-
-      <Card>
-        <fieldset disabled={svcBusy || (windowsHost && !winSvc)} className="min-w-0 disabled:opacity-60">
-          <LauncherSettings
-            pending={pending}
-            windows={windowsHost}
-            items={config.launchers ?? []}
-            onChange={(items) => update("launchers", items)}
-          />
-        </fieldset>
+        {svcMsg && (
+          <InlineFeedback tone={svcMsg.tone} className="text-xs animate-panel-enter">{svcMsg.text}</InlineFeedback>
+        )}
       </Card>
 
       {/* Card 2: 显示与隐私 */}
       <Card className="flex flex-col gap-4">
         <header>
           <h2 className="section-title">{tr("displayPrivacy")}</h2>
-          <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+          <p className="text-[13px] text-muted-foreground">
             {tr(perms?.supported || windowsHost ? "displayPrivacyHelp" : "screenPrivacyHelp")}
           </p>
         </header>
 
-        <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+        <div className="divide-y divide-border border-t border-border">
           {linux && (
             <div className="py-4 space-y-2 text-[13px] break-words">
               <h3 className="font-medium">{tr("linuxVirtualOutputs")}</h3>
-              <p>{linux.outputs.length ? linux.outputs.join(" · ") : tr(linux.probed ? "linuxNoOutput" : "linuxUnknownOutput")}</p>
-              <p>{tr(({ gnome: "linuxGnome", kde: "linuxKde", wlroots: "linuxWlroots", x11: "linuxX11", wayland: "linuxWayland" } as const)[linux.kind])}</p>
+              <p className="secondary-text">{linux.outputs.length ? <span className="font-mono">{linux.outputs.join(" · ")}</span> : tr(linux.probed ? "linuxNoOutput" : "linuxUnknownOutput")}</p>
+              <p className="secondary-text">{tr(({ gnome: "linuxGnome", kde: "linuxKde", wlroots: "linuxWlroots", x11: "linuxX11", wayland: "linuxWayland" } as const)[linux.kind])}</p>
               <Button size="xs" onClick={async () => setLinux(await invokeTauri<LinuxOutputs>("linux_outputs"))}>{tr("probeOutputs")}</Button>
             </div>
           )}
@@ -424,10 +396,10 @@ export function LocalHostPage({ config, onChange, hostRunning, draft, setDraft, 
         <Card className="flex flex-col gap-4">
           <header>
             <h2 className="section-title">{tr("hardware")}</h2>
-            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">{tr("encoderPriorityHelp")}</p>
+            <p className="text-[13px] text-muted-foreground">{tr("encoderPriorityHelp")}</p>
           </header>
 
-          <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+          <div className="divide-y divide-border border-t border-border">
             <SettingRow
               wideControl
               title={tr("videoEncoder")}
@@ -455,75 +427,26 @@ export function LocalHostPage({ config, onChange, hostRunning, draft, setDraft, 
         </Card>
       )}
 
-      {/* Card 4: 日志与故障诊断 */}
-      <Card className="flex flex-col gap-4">
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="section-title">{tr("logsDiagnostics")}</h2>
-            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
-              {tr("diagnosticsHelp")}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                void invokeTauri<string>("open_log_dir").then((dir) => {
-                  if (dir) {
-                    setDiagMsg(tr("opened", dir));
-                    window.setTimeout(() => setDiagMsg(""), 3000);
-                  }
-                });
-              }}
-            >
-              <FolderOpen className="w-3.5 h-3.5" />
-              {tr("openLogsFolder")}
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                void (async () => {
-                  const [devInfo, recentHostLog, recentViewerLog] = await Promise.all([
-                    getDesktopInfo(),
-                    invokeTauri<string>("read_recent_host_log", { maxLines: 60 }),
-                    invokeTauri<string>("read_recent_viewer_log", { maxLines: 60 }),
-                  ]);
-                  const report = [
-                    `XDesk v${APP_VERSION}`,
-                    `Server: ${getServerBaseUrl()}`,
-                    `Host: ${devInfo ? `${devInfo.hostname} (${devInfo.os}/${devInfo.arch})` : navigator.userAgent}`,
-                    `Config: encoder=${config.encoder}, allow_remote=${config.allow_remote_control}, virtual_display=${config.virtual_display}`,
-                    "--- host.log (tail 60) ---",
-                    recentHostLog || "(empty)",
-                    "--- viewer.log (tail 60) ---",
-                    recentViewerLog || "(empty)",
-                  ].join("\n");
-                  try {
-                    await navigator.clipboard.writeText(report);
-                    setDiagMsg(tr("diagnosticsCopied"));
-                  } catch {
-                    setDiagMsg(tr("diagnosticsCopyFailed"));
-                  }
-                  window.setTimeout(() => setDiagMsg(""), 3000);
-                })();
-              }}
-            >
-              <ClipboardCopy className="w-3.5 h-3.5" />
-              {tr("copyDiagnostics")}
-            </Button>
-          </div>
-        </header>
-        {diagMsg && (
-          <p className="text-[12px] font-mono text-light-muted-text dark:text-dark-muted-text animate-panel-enter">
-            {diagMsg}
-          </p>
-        )}
+      <DiagnosticsCard config={config} />
+      </SettingsPanel>
+      <SettingsPanel value="forwarding">
+        <Card><PortForwardSettings settings={saved.port_forward} onApplied={onForwardApplied} /></Card>
+      </SettingsPanel>
+      <SettingsPanel value="launcher">
+      <Card>
+        <fieldset disabled={svcBusy || (windowsHost && !winSvc)} className="min-w-0 disabled:opacity-60">
+          <LauncherSettings
+            pending={pending}
+            windows={windowsHost}
+            items={config.launchers ?? []}
+            onChange={(items) => update("launchers", items)}
+          />
+        </fieldset>
       </Card>
+      </SettingsPanel>
       {pending && (
-        <div className="sticky bottom-4 z-20 shadow-md flex flex-wrap items-center gap-2 rounded-md border border-warning/30 bg-amber-50 dark:bg-zinc-900 px-3 py-2">
-          <span role="status" className="mr-auto text-xs text-warning-text dark:text-amber-300">{tr("servicePendingWarning")}</span>
+        <div className="sticky bottom-4 z-20 shadow-md flex flex-wrap items-center gap-2 rounded-md border border-warning-border bg-warning-surface dark:border-warning/30 bg-card px-3 py-2">
+          <span role="status" className="mr-auto text-xs text-warning-text dark:text-warning">{tr("servicePendingWarning")}</span>
           <Button disabled={svcBusy} onClick={() => setDraft({})}>{tr("discardChanges")}</Button>
           <Button
             variant="primary"
@@ -534,226 +457,6 @@ export function LocalHostPage({ config, onChange, hostRunning, draft, setDraft, 
           </Button>
         </div>
       )}
-    </div>
-  );
-}
-
-function LauncherSettings({
-  items,
-  onChange,
-  windows,
-  pending,
-}: {
-  pending: boolean;
-  items: LocalHostConfig["launchers"];
-  onChange: (items: LocalHostConfig["launchers"]) => void;
-  windows: boolean;
-}) {
-  const [kind, setKind] = useState<"steam" | "app">("app");
-  const [name, setName] = useState("");
-  const [target, setTarget] = useState("");
-  const [editing, setEditing] = useState<number | null>(null);
-  const [icon, setIcon] = useState("");
-  const [feedback, setFeedback] = useState("");
-  const [games, setGames] = useState<typeof items>([]);
-  const [selected, setSelected] = useState<string[]>([]);
-  const clear = () => {
-    setEditing(null);
-    setName("");
-    setTarget("");
-    setIcon("");
-    setFeedback("");
-  };
-  const pick = async () => {
-    try {
-      const app = await invokeTauriStrict<{ target: string; name: string; icon: string } | null>("choose_launcher");
-      if (app) {
-        setName(app.name.slice(0, 40));
-        setTarget(app.target);
-        setIcon(app.icon);
-        setFeedback("");
-      }
-    } catch (e) {
-      setFeedback(String(e));
-    }
-  };
-  const scan = async () => {
-    try {
-      const found = await invokeTauriStrict<typeof items>("steam_games");
-      setSelected([]);
-      setGames(found);
-      setFeedback(found.length ? "" : tr("noInstalledGamesFound"));
-    } catch (e) {
-      setFeedback(String(e));
-    }
-  };
-  const move = (i: number, by: number) => {
-    const copy = [...items];
-    [copy[i], copy[i + by]] = [copy[i + by], copy[i]];
-    onChange(copy);
-  };
-  const path = target.trim();
-  const valid =
-    kind === "steam"
-      ? /^[1-9]\d{0,9}$/.test(path) && Number(path) <= 4294967295
-      : windows
-        ? /^[a-z]:[\\/].+\.exe$/i.test(path)
-        : /^\/[^/].+/.test(path);
-  const duplicate = items.some((item, i) => i !== editing && item.kind === kind && item.target === path);
-  return (
-    <section className="space-y-3 text-sm">
-      <header className="flex items-center justify-between">
-        <h2 className="section-title">{tr("appGameLauncher")}</h2>
-        <span className="secondary-text tabular-nums">{items.length} / 32</span>
-      </header>
-      <p className="secondary-text">{tr("launcherHelp")}</p>
-      {items.map((item, i) => (
-        <div
-          key={i}
-          className="flex flex-wrap items-center gap-2 border-b border-light-border dark:border-dark-border pb-3"
-        >
-          {item.icon && <img width={20} height={20} alt="" src={"data:image/png;base64," + item.icon} />}
-          <span className="truncate" data-tip={item.name} data-tip-truncate>
-            {item.name}
-          </span>
-          <span className="truncate text-light-muted-text dark:text-dark-muted-text text-xs" data-tip={item.target} data-tip-truncate>
-            {item.kind === "steam" && "Steam · "}
-            {item.target}
-          </span>
-          <div className="ml-auto flex shrink-0 gap-1">
-            <Button size="xs" disabled={!i || editing !== null} aria-label={tr("moveUp")} data-tip={tr("moveUp")} onClick={() => move(i, -1)}>
-              ↑
-            </Button>
-            <Button
-              size="xs"
-              disabled={i === items.length - 1 || editing !== null}
-              aria-label={tr("moveDown")} data-tip={tr("moveDown")}
-              onClick={() => move(i, 1)}
-            >
-              ↓
-            </Button>
-            <Button
-              size="xs"
-              disabled={pending}
-              onClick={() =>
-                void invokeTauriStrict("test_launcher", { index: i })
-                  .then(() => setFeedback(tr("launchPrefix") + item.name))
-                  .catch((e) => setFeedback(String(e)))
-              }
-            >
-              {tr("test")}
-            </Button>
-            <Button
-              size="xs"
-              onClick={() => {
-                setEditing(i);
-                setName(item.name);
-                setTarget(item.target);
-                setKind(item.kind);
-                setIcon(item.icon || "");
-              }}
-            >
-              {tr("edit")}
-            </Button>
-            <Button size="xs" className="text-error-text dark:text-hud-danger" disabled={editing !== null} onClick={() => onChange(items.filter((_, j) => i !== j))}>
-              {tr("remove")}
-            </Button>
-          </div>
-        </div>
-      ))}
-      <div className="flex flex-wrap items-center gap-2">
-        <Select
-          aria-label={tr("itemType")}
-          data-tip={tr("itemType")}
-          value={kind}
-          onValueChange={(next) => {
-            setKind(next === "steam" ? "steam" : "app");
-            setTarget("");
-            setIcon("");
-          }}
-          options={[
-            { value: "app", label: tr("app") },
-            { value: "steam", label: tr("steamGame") },
-          ]}
-        />
-        <Input
-          className="flex-1 basis-32"
-          placeholder={tr("displayName")}
-          aria-label={tr("displayName")}
-          maxLength={40}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        <Input
-          className="flex-[2_1_14rem]"
-          aria-label={tr("launchTarget")}
-          value={target}
-          onChange={(e) => {
-            setTarget(e.target.value);
-            setIcon("");
-          }}
-          placeholder={kind === "steam" ? "Steam App ID" : windows ? tr("fullPathToLocalExe") : tr("absolutePathToAppOrExecutable")}
-        />
-        {kind === "app" && <Button size="md" onClick={pick}>{tr("chooseApp")}</Button>}
-        <Button
-          size="md"
-          variant="primary"
-          disabled={!valid || !name.trim() || duplicate || (editing === null && items.length >= 32)}
-          onClick={() => {
-            const entry = { name: name.trim(), kind, target: path, icon };
-            onChange(editing === null ? [...items, entry] : items.map((item, i) => (i === editing ? entry : item)));
-            clear();
-          }}
-        >
-          {editing === null ? tr("add") : tr("save")}
-        </Button>
-        {editing !== null && <Button size="md" onClick={clear}>{tr("cancel")}</Button>}
-        <Button size="md" disabled={editing !== null} onClick={scan}>
-          {tr("scanSteam")}
-        </Button>
-      </div>
-      {feedback && <p role="status" className="secondary-text break-words">{feedback}</p>}
-      {!!games.length && (
-        <div className="space-y-2">
-          <div className="max-h-48 space-y-0.5 overflow-y-auto rounded-md border border-light-border dark:border-dark-border p-1">
-            {games.map((g) => (
-              <label key={g.target} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-[13px] hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle has-[:disabled]:cursor-default has-[:disabled]:opacity-50">
-                <Checkbox
-                  checked={selected.includes(g.target)}
-                  disabled={items.some((t) => t.kind === "steam" && t.target === g.target)}
-                  onCheckedChange={(checked) =>
-                    setSelected(checked ? [...selected, g.target] : selected.filter((id) => id !== g.target))
-                  }
-                />
-                <span className="min-w-0 truncate" data-tip={g.name} data-tip-truncate>{g.name}</span>
-              </label>
-            ))}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              disabled={!selected.length || editing !== null || selected.length + items.length > 32}
-              onClick={() => {
-                onChange([
-                  ...items,
-                  ...games
-                    .filter(
-                      (g) =>
-                        selected.includes(g.target) && !items.some((t) => t.kind === "steam" && t.target === g.target),
-                    )
-                    .map((g) => ({ ...g, name: g.name.slice(0, 40) })),
-                ]);
-                setGames([]);
-              }}
-            >
-              {tr("addSelectedGames", selected.length)}
-            </Button>
-            <Button onClick={() => setGames([])}>{tr("close")}</Button>
-          </div>
-        </div>
-      )}
-      {path && (!valid || duplicate) && (
-        <p className="text-xs text-warning-text dark:text-warning">{duplicate ? tr("alreadyAdded") : tr("checkThePathOrGameId")}</p>
-      )}
-    </section>
+    </SettingsRoot>
   );
 }

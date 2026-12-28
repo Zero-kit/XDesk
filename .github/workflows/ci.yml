@@ -7,6 +7,9 @@ on:
       - dev
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -21,14 +24,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            git init --object-format=sha256 .
-            git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-            git fetch --depth=1 origin "${GITHUB_REF}"
-            git checkout FETCH_HEAD
-          else
-            git clone --depth=1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
-          fi
+          format=sha1
+          if [[ ${#GITHUB_SHA} == 64 ]]; then format=sha256; fi
+          git init --object-format="$format" .
+          git fetch --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
 
       - name: Check shared configuration
         run: |
@@ -38,6 +38,17 @@ jobs:
           python3 scripts/test-promote-release-image.py
           python3 scripts/test-release-policy.py
           python3 scripts/test-build-update-manifests.py
+          python3 scripts/test-package-macos-hid.py
+
+      - name: Check Windows update service lifecycle
+        shell: pwsh
+        run: ./scripts/test-windows-update.ps1
+
+      - name: Verify generated installer artwork
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/xdesk-installer-assets"
+          "${RUNNER_TEMP}/xdesk-installer-assets/bin/pip" install 'Pillow>=10,<14'
+          "${RUNNER_TEMP}/xdesk-installer-assets/bin/python" scripts/generate-installer-assets.py --check
 
       - uses: actions/setup-go@v5
         with:
@@ -47,7 +58,7 @@ jobs:
       - name: Install Linux viewer CGO dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsdl2-dev libavcodec-dev libavutil-dev pkg-config
+          sudo apt-get install -y libsdl2-dev libavcodec-dev libavutil-dev libxcb1-dev libpipewire-0.3-dev pkg-config
 
       - name: Go vet & unit tests (with race detector)
         working-directory: server
@@ -72,14 +83,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            git init --object-format=sha256 .
-            git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-            git fetch --depth=1 origin "${GITHUB_REF}"
-            git checkout FETCH_HEAD
-          else
-            git clone --depth=1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
-          fi
+          format=sha1
+          if [[ ${#GITHUB_SHA} == 64 ]]; then format=sha256; fi
+          git init --object-format="$format" .
+          git fetch --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
 
       - uses: actions/setup-node@v4
         with:
@@ -100,24 +108,26 @@ jobs:
           npm run typecheck
           npm test
           npm run build
+          git diff --exit-code -- ../server/internal/webui/dist/.gitkeep
 
   client-rust:
-    name: Tauri Rust Tests
-    runs-on: ubuntu-latest
+    name: Tauri Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Checkout repository (SHA-256 compatible)
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            git init --object-format=sha256 .
-            git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-            git fetch --depth=1 origin "${GITHUB_REF}"
-            git checkout FETCH_HEAD
-          else
-            git clone --depth=1 --branch "${GITHUB_REF_NAME}" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
-          fi
+          format=sha1
+          if [[ ${#GITHUB_SHA} == 64 ]]; then format=sha256; fi
+          git init --object-format="$format" .
+          git fetch --depth=1 "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -126,10 +136,17 @@ jobs:
           workspaces: "client/src-tauri -> target"
 
       - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
       - name: Run Rust unit tests
+        if: runner.os == 'Linux'
         working-directory: client/src-tauri
-        run: cargo test --lib
+        run: cargo test --locked --tests
+
+      - name: Check Windows Rust build
+        if: runner.os == 'Windows'
+        working-directory: client/src-tauri
+        run: cargo check --locked

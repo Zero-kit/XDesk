@@ -1,7 +1,6 @@
 package viewer
 
 import (
-	"sort"
 	"time"
 	"xdesk/server/internal/stream"
 
@@ -20,6 +19,7 @@ func seqDiff(a, b uint16) int {
 type rtpFrameAssembler struct {
 	stats               *recoveryStats
 	isHEVC              bool
+	isAV1               bool
 	maxWait             time.Duration
 	hasExpected         bool
 	expectedSeq         uint16
@@ -29,6 +29,10 @@ type rtpFrameAssembler struct {
 	lastEmittedTS       uint32
 	scanStart, scanNext uint16
 	scanning            bool
+	waitingGap          bool
+	waitSeq             uint16
+	waitSince           time.Time
+	lastProgress        time.Time
 	pkts                map[uint16]*rtp.Packet
 	arrived             map[uint16]time.Time
 	droppedFrames       int64
@@ -58,15 +62,14 @@ func (a *rtpFrameAssembler) Push(pkt *rtp.Packet, now time.Time) (frames [][]byt
 		return nil, false
 	}
 	if a.hasDroppedTS && pkt.Timestamp == a.droppedTS {
-		if !seqBefore(pkt.SequenceNumber, a.expectedSeq) {
-			a.expectedSeq = pkt.SequenceNumber + 1
-		}
-		return nil, false
+		a.dropUntil(pkt.SequenceNumber + 1)
+		return a.drainReady(now)
 	}
 	// 32 MiB needs ~28k full-sized fragments. Stay below half the
 	// sequence space so wraparound comparisons remain unambiguous.
 	if seqDiff(pkt.SequenceNumber, a.expectedSeq) > 30000 {
 		a.scanning = false
+		a.waitingGap = false
 		clear(a.pkts)
 		clear(a.arrived)
 		a.expectedSeq = pkt.SequenceNumber
@@ -74,8 +77,12 @@ func (a *rtpFrameAssembler) Push(pkt *rtp.Packet, now time.Time) (frames [][]byt
 		needPLI = true
 	}
 
-	a.pkts[pkt.SequenceNumber] = pkt
-	a.arrived[pkt.SequenceNumber] = now
+	// Retransmitting a fragment must not extend an outstanding repair window.
+	if a.pkts[pkt.SequenceNumber] == nil {
+		a.pkts[pkt.SequenceNumber] = pkt
+		a.arrived[pkt.SequenceNumber] = now
+		a.lastProgress = now
+	}
 
 	drained, pli := a.drainReady(now)
 	if pli {
@@ -142,7 +149,7 @@ func (a *rtpFrameAssembler) drainReady(now time.Time) (frames [][]byte, needPLI 
 			}
 
 			// Contiguous up to `cur-1`, gap at `cur`.
-			if len(a.pkts) == int(uint16(cur-a.expectedSeq)) || !a.shouldSkipGap(cur, now) {
+			if !a.shouldSkipGap(cur, now) {
 				a.scanning = true
 				a.scanStart, a.scanNext = a.expectedSeq, cur
 				break
@@ -171,130 +178,167 @@ func (a *rtpFrameAssembler) drainReady(now time.Time) (frames [][]byte, needPLI 
 		a.droppedFrames++
 		needPLI = true
 	}
+	if len(a.pkts) == 0 {
+		a.waitingGap = false
+	}
 	return frames, needPLI
 }
 
 func (a *rtpFrameAssembler) isPartitionHead(payload []byte) bool {
+	if a.isAV1 {
+		return len(payload) >= 2 && payload[0]&0x80 == 0
+	}
 	if a.isHEVC {
 		return (&codecs.H265Packet{}).IsPartitionHead(payload)
 	}
 	return (&codecs.H264Packet{}).IsPartitionHead(payload)
 }
 
-// depacketizeH265 converts an RFC 7798 H.265 RTP payload (Single NAL, AP type 48, or FU type 49)
-// into Annex-B NAL unit bytes, accumulating FU fragments in fuBuf until the E bit is set.
-func depacketizeH265(payload []byte, fuBuf *[]byte) ([]byte, error) {
-	if len(payload) < 2 {
-		return nil, nil
-	}
-	nalType := (payload[0] >> 1) & 0x3F
-	switch {
-	case nalType <= 47:
-		// Single NAL unit packet
-		*fuBuf = (*fuBuf)[:0]
-		out := make([]byte, 4+len(payload))
-		out[3] = 1
-		copy(out[4:], payload)
-		return out, nil
-	case nalType == 48:
-		// Aggregation Packet (AP): [2-byte PayloadHdr] followed by repeated [2-byte NALU size][NALU]
-		*fuBuf = (*fuBuf)[:0]
-		var out []byte
-		off := 2
-		for off+2 <= len(payload) {
-			sz := int(payload[off])<<8 | int(payload[off+1])
-			off += 2
-			if sz <= 0 || off+sz > len(payload) {
-				break
-			}
-			out = append(out, 0, 0, 0, 1)
-			out = append(out, payload[off:off+sz]...)
-			off += sz
-		}
-		return out, nil
-	case nalType == 49:
-		// Fragmentation Unit (FU): [2-byte PayloadHdr][1-byte FU header: S|E|FuType][FU payload]
-		if len(payload) < 3 {
-			return nil, nil
-		}
-		fuHdr := payload[2]
-		start := (fuHdr & 0x80) != 0
-		end := (fuHdr & 0x40) != 0
-		origType := fuHdr & 0x3F
-		if start {
-			hdr0 := (payload[0] & 0x81) | (origType << 1)
-			hdr1 := payload[1]
-			*fuBuf = append((*fuBuf)[:0], 0, 0, 0, 1, hdr0, hdr1)
-			*fuBuf = append(*fuBuf, payload[3:]...)
-		} else if len(*fuBuf) > 0 {
-			*fuBuf = append(*fuBuf, payload[3:]...)
-		} else {
-			return nil, nil
-		}
-		if end {
-			out := make([]byte, len(*fuBuf))
-			copy(out, *fuBuf)
-			*fuBuf = (*fuBuf)[:0]
-			return out, nil
-		}
-		return nil, nil
-	default:
-		return nil, nil
-	}
-}
-
+// The whole range is present before depacketization. Assemble FU-A (AVC)
+// and FU (HEVC) directly into one owned buffer instead of growing a fragment
+// buffer and then copying the complete NAL twice. No RTP storage escapes.
 func (a *rtpFrameAssembler) depacketizeRange(startSeq, endSeq uint16) []byte {
-	var frame []byte
-	invalid := false
-	var h264 codecs.H264Packet
-	var hevcFUBuf []byte
-
-	for s := startSeq; ; s++ {
-		p := a.pkts[s]
-		delete(a.pkts, s)
-		delete(a.arrived, s)
-
-		var nalu []byte
-		var err error
-		if a.isHEVC {
-			nalu, err = depacketizeH265(p.Payload, &hevcFUBuf)
-		} else {
-			nalu, err = h264.Unmarshal(p.Payload)
-		}
-		if err != nil || len(frame)+len(nalu) > stream.MaxVideoFrameSize {
-			invalid = true
-		}
-		if !invalid && len(nalu) > 0 {
-			frame = append(frame, nalu...)
-		}
-		if s == endSeq {
+	// Four bytes per packet cover the Annex-B prefixes on single NALs and
+	// the reconstructed header on fragmented NALs. APs can expand further.
+	size := 0
+	for i := startSeq; ; i++ {
+		size = min(stream.MaxVideoFrameSize, size+4+len(a.pkts[i].Payload))
+		if i == endSeq {
 			break
 		}
 	}
-	if invalid {
+	frame := make([]byte, 0, size)
+	var fu rtpFragment
+	var av1 stream.AV1RTPAssembler
+	ok := true
+	for i := startSeq; ; i++ {
+		pkt := a.pkts[i]
+		delete(a.pkts, i)
+		delete(a.arrived, i)
+		if ok && a.isAV1 {
+			frame, ok = av1.Append(frame, pkt.Payload, i == endSeq)
+		} else if ok {
+			frame, ok = fu.appendPacket(frame, pkt.Payload, a.isHEVC)
+		}
+		if i == endSeq {
+			break
+		}
+	}
+	if !ok || fu.open {
 		return nil
 	}
 	return frame
 }
 
-func (a *rtpFrameAssembler) shouldSkipGap(gapSeq uint16, now time.Time) bool {
-	if len(a.pkts)-int(uint16(gapSeq-a.expectedSeq)) > 1024 {
-		return true
+type rtpFragment struct {
+	open   bool
+	header [2]byte
+}
+
+func (fu *rtpFragment) appendPacket(frame, payload []byte, hevc bool) ([]byte, bool) {
+	if len(payload) == 0 || hevc && len(payload) < 2 {
+		return nil, false
 	}
-	var earliest time.Time
-	hasAfter := false
-	for seq, t := range a.arrived {
-		if seqDiff(seq, gapSeq) > 0 {
-			if !hasAfter || t.Before(earliest) {
-				earliest = t
-				hasAfter = true
+	kind, headerSize, aggregate, fragment := payload[0]&31, 1, byte(24), byte(28)
+	if hevc {
+		kind, headerSize, aggregate, fragment = (payload[0]>>1)&63, 2, 48, 49
+	}
+	switch {
+	case kind == fragment:
+		if len(payload) <= headerSize+1 {
+			return nil, false
+		}
+		flags := payload[headerSize]
+		start, end := flags&0x80 != 0, flags&0x40 != 0
+		// A lost first fragment, a nested start, or a changed NAL header
+		// invalidates the frame. Never pass a partial slice to the decoder.
+		if start == fu.open || start && end {
+			return nil, false
+		}
+		header := [2]byte{payload[0]&0xe0 | flags&31, 0}
+		if hevc {
+			header = [2]byte{payload[0]&0x81 | (flags&63)<<1, payload[1]}
+		}
+		body := payload[headerSize+1:]
+		if start {
+			if len(frame)+4+headerSize > stream.MaxVideoFrameSize {
+				return nil, false
+			}
+			frame = append(frame, 0, 0, 0, 1)
+			frame = append(frame, header[:headerSize]...)
+			fu.header = header
+		} else if header != fu.header {
+			return nil, false
+		}
+		if len(frame)+len(body) > stream.MaxVideoFrameSize {
+			return nil, false
+		}
+		fu.open = !end
+		return append(frame, body...), true
+	case fu.open:
+		return nil, false
+	case kind == aggregate:
+		// STAP-A and AP both use big-endian two-byte lengths.
+		data := payload[headerSize:]
+		if len(data) == 0 {
+			return nil, false
+		}
+		for len(data) > 0 {
+			if len(data) < 2 {
+				return nil, false
+			}
+			n := int(data[0])<<8 | int(data[1])
+			data = data[2:]
+			if n < headerSize || n > len(data) || len(frame)+4+n > stream.MaxVideoFrameSize {
+				return nil, false
+			}
+			frame = append(frame, 0, 0, 0, 1)
+			frame = append(frame, data[:n]...)
+			data = data[n:]
+		}
+		return frame, true
+	case kind < aggregate && (hevc || kind != 0):
+		if len(frame)+4+len(payload) > stream.MaxVideoFrameSize {
+			return nil, false
+		}
+		frame = append(frame, 0, 0, 0, 1)
+		return append(frame, payload...), true
+	default:
+		return nil, false
+	}
+}
+
+// A complete frame never arms a timer. The last fragment may itself be
+// missing, so an unfinished frame has an inactivity deadline even before
+// a packet from the following frame establishes a sequence gap.
+func (a *rtpFrameAssembler) deadline() time.Time {
+	if len(a.pkts) == 0 {
+		return time.Time{}
+	}
+	return a.waitSince.Add(a.maxWait)
+}
+
+func (a *rtpFrameAssembler) shouldSkipGap(gapSeq uint16, now time.Time) bool {
+	// Push already bounds sequence distance. Use elapsed time, not the
+	// number of fragments behind a gap: a large IDR on a fast LAN can
+	// deliver thousands of them before the first retransmission arrives.
+	after := len(a.pkts) - int(uint16(gapSeq-a.expectedSeq))
+	if after == 0 {
+		a.waitingGap = false
+		// A repair can close the hole after the highest-sequence packet
+		// arrived. Only fresh progress restarts this tail inactivity clock.
+		a.waitSince = a.lastProgress
+	} else if !a.waitingGap || a.waitSeq != gapSeq {
+		// The earliest packet beyond a gap stays the same until it is
+		// repaired. Avoid rescanning a large IDR on every new fragment.
+		a.waitingGap, a.waitSeq, a.waitSince = true, gapSeq, now
+		for seq, t := range a.arrived {
+			if seqDiff(seq, gapSeq) > 0 && t.Before(a.waitSince) {
+				a.waitSince = t
 			}
 		}
 	}
-	if !hasAfter {
-		return false
-	}
-	expired := now.Sub(earliest) >= a.maxWait
+	expired := now.Sub(a.waitSince) >= a.maxWait
 	if expired && a.stats != nil {
 		a.stats.timeout()
 	}
@@ -319,27 +363,29 @@ func (a *rtpFrameAssembler) skipBrokenFrame(brokenTS uint32) {
 	if len(a.pkts) == 0 {
 		return
 	}
-	seqs := make([]uint16, 0, len(a.pkts))
-	for seq := range a.pkts {
-		seqs = append(seqs, seq)
-	}
-	sort.Slice(seqs, func(i, j int) bool {
-		return seqBefore(seqs[i], seqs[j])
-	})
-
-	for _, seq := range seqs {
-		p := a.pkts[seq]
-		if p.Timestamp != brokenTS {
-			a.dropUntil(seq)
-			return
+	// The reorder window is smaller than half the sequence space. Find
+	// the first frame boundary without allocating and sorting an entire IDR.
+	last := a.expectedSeq
+	var boundary uint16
+	found := false
+	for seq, p := range a.pkts {
+		if seqBefore(last, seq) {
+			last = seq
 		}
-		if p.Marker {
-			a.dropUntil(seq + 1)
-			return
+		if p.Timestamp == brokenTS {
+			if !p.Marker {
+				continue
+			}
+			seq++
+		}
+		if !found || seqBefore(seq, boundary) {
+			boundary, found = seq, true
 		}
 	}
-	last := seqs[len(seqs)-1]
-	a.dropUntil(last + 1)
+	if !found {
+		boundary = last + 1
+	}
+	a.dropUntil(boundary)
 }
 
 func (a *rtpFrameAssembler) dropUntil(newExpected uint16) {
@@ -350,5 +396,6 @@ func (a *rtpFrameAssembler) dropUntil(newExpected uint16) {
 		}
 	}
 	a.scanning = false
+	a.waitingGap = false
 	a.expectedSeq = newExpected
 }

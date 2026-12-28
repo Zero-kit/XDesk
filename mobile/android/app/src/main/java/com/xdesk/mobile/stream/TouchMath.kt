@@ -1,6 +1,6 @@
 package com.xdesk.mobile.stream
 
-import kotlin.math.hypot
+import kotlin.math.sqrt
 
 data class ViewportState(
     val scale: Float = 1f,
@@ -12,14 +12,21 @@ object TouchMath {
     const val MIN_SCALE = 1f
     const val MAX_SCALE = 4f
 
-    fun applyTrackpadAcceleration(
+    // The host already mapped the OS cursor onto the selected upright display.
+    // Both coordinates are required. A missing pair must not jump to (0, 0).
+    fun remoteCursor(x: Long, y: Long): Pair<Float, Float>? {
+        if (x !in 0L..65535L || y !in 0L..65535L) return null
+        return x / 65535f to y / 65535f
+    }
+
+    fun trackpadGain(
         dx: Float,
         dy: Float,
         dtMs: Float,
         sensitivity: Float = 1f,
-    ): Pair<Float, Float> {
-        val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-        if (dist == 0f) return 0f to 0f
+    ): Float {
+        val dist = sqrt(dx * dx + dy * dy)
+        if (dist == 0f) return 0f
         val clampedDt = dtMs.coerceIn(4f, 60f)
         val speed = dist / clampedDt
 
@@ -28,8 +35,7 @@ object TouchMath {
             speed <= 1.2f -> 0.90f + ((speed - 0.25f) / 0.95f) * 1.05f
             else -> (1.95f + (speed - 1.2f) * 0.65f).coerceAtMost(2.85f)
         }
-        val factor = gain * sensitivity
-        return (dx * factor) to (dy * factor)
+        return gain * sensitivity
     }
 
     fun clampViewport(scale: Float, tx: Float, ty: Float, stageW: Float, stageH: Float): ViewportState {

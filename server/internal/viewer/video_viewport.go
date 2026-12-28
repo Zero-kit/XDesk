@@ -1,5 +1,21 @@
 package viewer
 
+import "math"
+
+func validCursorPosition(x, y int) bool {
+	return x >= 0 && y >= 0 && x <= 65535 && y <= 65535
+}
+
+// Cursor coordinates address the first and last pixels of the displayed
+// desktop. Keep the right and bottom edges inside the video, even at 65535.
+func cursorPoint(x, y, w, h int) (int, int, bool) {
+	if !validCursorPosition(x, y) || w <= 0 || h <= 0 {
+		return 0, 0, false
+	}
+	return int(math.Round(float64(x) * float64(w-1) / 65535)),
+		int(math.Round(float64(y) * float64(h-1) / 65535)), true
+}
+
 // Snap the dimensions first, then center at integer pixels. Odd padding
 // goes to the right/bottom, keeping the source pixel grid aligned.
 func fitVideoViewport(viewW, viewH, videoW, videoH int) (x, y, w, h int, exact bool) {

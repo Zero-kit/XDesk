@@ -49,7 +49,7 @@ func TestMigrationWaitsForEveryCapture(t *testing.T) {
 	a := Agent{peers: map[string]*peerSlot{"p": {peer: p}, "q": {peer: q}, "files": {peer: &peerSession{headless: true}}}}
 	ready := func() bool { return newDisplayWatch(&a).routeCaptures([]DisplayInfo{{ID: 2}}, 2, 7, false) }
 	p.firstFrame.Store(true)
-	writer := observeCapture(context.WithValue(q.rootCtx, firstFrameKey{}, q.firstFrame), &recordingSampleWriter{}, "test", 60, 5000, 0)
+	writer := observeCapture(context.WithValue(q.rootCtx, firstFrameKey{}, q.firstFrame), &recordingSampleWriter{}, "test", 60, 5000, 0, codecH264)
 	_ = writer.WriteSample(media.Sample{})
 	if ready() {
 		t.Fatal("empty frame")

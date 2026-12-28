@@ -4,6 +4,38 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class VideoBoundsTest {
+    @Test fun rotationControlRequiresAWindowThatAcceptsOrientationRequests() {
+        assertEquals(true, canSetOrientation(35, 720, false))
+        assertEquals(true, canSetOrientation(37, 599, false))
+        assertEquals(false, canSetOrientation(36, 600, false))
+        assertEquals(false, canSetOrientation(37, 720, false))
+        assertEquals(false, canSetOrientation(34, 360, true))
+    }
+
+    @Test fun remoteCursorUsesDisplayCoordinatesWithoutRotatingTwice() {
+        assertEquals(0f to 1f, TouchMath.remoteCursor(0, 65535))
+        assertEquals(1f to 0f, TouchMath.remoteCursor(65535, 0))
+        assertEquals(1f / 3f to 2f / 3f, TouchMath.remoteCursor(21845, 43690))
+        assertEquals(null, TouchMath.remoteCursor(-1, 0))
+        assertEquals(null, TouchMath.remoteCursor(0, 65536))
+        assertEquals(null, TouchMath.remoteCursor(-1, -1))
+    }
+
+    @Test fun slowFpsMotionPreservesSubpixelsWithoutInflatingBatchedEvents() {
+        val x = MotionRemainder()
+        val gain = TouchMath.trackpadGain(.25f, 0f, 4f, 1.15f)
+        val total = (1..100).sumOf { x.take(.25f * gain) }
+        assertEquals((25f * gain).toInt(), total)
+        assertEquals(gain, TouchMath.trackpadGain(.5f, 0f, 8f, 1.15f), .0001f)
+        assertEquals(0f, TouchMath.trackpadGain(0f, 0f, 0f), 0f)
+    }
+
+    @Test fun pinchKeepsTheOriginalContentUnderTheMovingCentroid() {
+        val zoomed = TouchMath.zoomAround(ViewportState(), 2f, 300f, 400f, 50f, -35f, 1200f, 900f)
+        assertEquals(350f, 300f * zoomed.scale + zoomed.tx, .0001f)
+        assertEquals(365f, 400f * zoomed.scale + zoomed.ty, .0001f)
+    }
+
     @Test fun normalizesAnglesLikeWeb() {
         assertEquals(270, VideoBounds.rotation(-90))
         assertEquals(90, VideoBounds.rotation(450))

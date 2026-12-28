@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
 	"xdesk/server/internal/auth"
@@ -37,6 +38,19 @@ func TestWSRelayPairingAndIsolation(t *testing.T) {
 	_ = st.CreateSession(store.Session{ID: "ses_b", UserID: "usr_b", TokenHash: auth.HashToken(tokB), CreatedAt: now, LastSeenAt: now})
 
 	wsRelay := NewWSRelay(mgr)
+	roomA, roomB := make(chan struct{}), make(chan struct{})
+	wsRelay.AuthorizeDesktop = func(user, authSession, relaySession, role string) <-chan struct{} {
+		if relaySession != "rel_1" {
+			return nil
+		}
+		if user == "usr_a" && authSession == "ses_a" {
+			return roomA
+		}
+		if user == "usr_b" && authSession == "ses_b" && role == "controller" {
+			return roomB
+		}
+		return nil
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ws/relay", wsRelay.ServeWS)
 	ts := httptest.NewServer(mux)
@@ -161,7 +175,7 @@ func TestDesktopFileFIFO(t *testing.T) {
 		append([]byte{3, 2}, bytes.Repeat([]byte{0}, 32768)...),
 		{3, 2, 1, 65, 0, 0, 0, 1, 0},
 		{3, 1, 1, 65, 0, 0, 0, 1, 0},
-		[]byte("\x03" + `{"data":"YQ==","type":"file.chunk"}`),
+		[]byte("\x03" + `{"id":"a","type":"file.ack"}`),
 	} {
 		if !p.enqueue(websocket.BinaryMessage, packet, sender) || len(p.bulkCh) != 1 || !bytes.Equal((<-p.bulkCh).data, packet) {
 			t.Fatal("file packet out of order")
@@ -191,5 +205,41 @@ func TestDesktopFileFIFO(t *testing.T) {
 	close(sender.doneCh)
 	if p.enqueue(websocket.BinaryMessage, []byte{3, 2}, sender) || p.queued.Load() != 4 {
 		t.Fatal("sender cancellation leaked capacity")
+	}
+}
+
+func TestKeyframeRequestQueueAccounting(t *testing.T) {
+	p := &relayPeer{hiCh: make(chan relayMsg, 1), doneCh: make(chan struct{})}
+	p.requestKeyframe(stream.RelayRetry)
+	select {
+	case request := <-p.hiCh:
+		if p.queued.Load() != int64(len(request.data)) {
+			t.Fatal("keyframe request was not counted in the queue")
+		}
+	default:
+		t.Fatal("keyframe request was not queued")
+	}
+}
+
+func TestOrderedRelayRejectsClosedSenderBeforeReservation(t *testing.T) {
+	p := &relayPeer{doneCh: make(chan struct{}), bulkCh: make(chan relayMsg, 1)}
+	sender := &relayPeer{doneCh: make(chan struct{})}
+	close(sender.doneCh)
+	if p.enqueueOrdered(websocket.BinaryMessage, []byte{3, 2}, sender) || len(p.bulkCh) != 0 || p.queued.Load() != 0 {
+		t.Fatal("accepted a canceled sender into the fast path")
+	}
+}
+
+func BenchmarkOrderedRelayUncongested(b *testing.B) {
+	p := &relayPeer{doneCh: make(chan struct{}), bulkCh: make(chan relayMsg, 1)}
+	sender := &relayPeer{doneCh: make(chan struct{})}
+	data := make([]byte, 32768)
+	data[0] = 3
+	b.ReportAllocs()
+	for b.Loop() {
+		if !p.enqueueOrdered(websocket.BinaryMessage, data, sender) {
+			b.Fatal("frame rejected")
+		}
+		p.queued.Add(-int64(len((<-p.bulkCh).data)))
 	}
 }

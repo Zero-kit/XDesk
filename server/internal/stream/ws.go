@@ -1,16 +1,23 @@
 package stream
 
 import (
-	"github.com/gorilla/websocket"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
-// Both signaling and relay servers ping every 25 seconds. Refresh the deadline
-// on ping too, since a healthy idle connection may carry no data messages.
-func ReadWS(c *websocket.Conn) (int, []byte, error) {
-	refresh := func() error { return c.SetReadDeadline(time.Now().Add(65 * time.Second)) }
-	if err := refresh(); err != nil {
-		return 0, nil, err
+// NewWSReader installs the ping handler once per connection, not once per
+// video frame or mouse report. Only the connection's reader invokes the
+// handler, so it can update the same timer even while ReadMessage is idle.
+func NewWSReader(c *websocket.Conn) func() (int, []byte, error) {
+	var next time.Time
+	refresh := func() error {
+		now := time.Now()
+		if now.Before(next) {
+			return nil
+		}
+		next = now.Add(time.Second)
+		return c.SetReadDeadline(now.Add(65 * time.Second))
 	}
 	c.SetPingHandler(func(data string) error {
 		if err := refresh(); err != nil {
@@ -18,5 +25,10 @@ func ReadWS(c *websocket.Conn) (int, []byte, error) {
 		}
 		return c.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(5*time.Second))
 	})
-	return c.ReadMessage()
+	return func() (int, []byte, error) {
+		if err := refresh(); err != nil {
+			return 0, nil, err
+		}
+		return c.ReadMessage()
+	}
 }

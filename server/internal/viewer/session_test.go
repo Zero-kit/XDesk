@@ -22,12 +22,12 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 
 	pcm := make(chan int, 8)
 	sess := NewSession(Config{
-		AudioEnabled:     true,
-		ClipboardEnabled: true,
-		DeviceID:         "host_test",
-		DeviceName:       "TestHost",
-		Quality:          "low",
-		FPSCap:           120,
+		AudioEnabled:  true,
+		ClipboardMode: "text_only",
+		DeviceID:      "host_test",
+		DeviceName:    "TestHost",
+		Quality:       "eco",
+		FPSCap:        120,
 	}, Callbacks{OnPCM: func(data []int16) { pcm <- len(data) }})
 	sess.ctx, sess.cancel = context.WithCancel(ctx)
 	defer sess.cancel()
@@ -89,37 +89,34 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 		}
 	})
 
-	sess.pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c != nil {
-			_ = hostPC.AddICECandidate(c.ToJSON())
+	// This fixture has no signaling queue. Exchange complete descriptions
+	// so fast host candidates cannot arrive before the corresponding SDP.
+	exchange := func(from, to *webrtc.PeerConnection, desc webrtc.SessionDescription) {
+		t.Helper()
+		gathered := webrtc.GatheringCompletePromise(from)
+		if err := from.SetLocalDescription(desc); err != nil {
+			t.Fatalf("SetLocalDescription %s: %v", desc.Type, err)
 		}
-	})
-	hostPC.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c != nil {
-			_ = sess.pc.AddICECandidate(c.ToJSON())
+		select {
+		case <-gathered:
+		case <-ctx.Done():
+			t.Fatalf("gather %s candidates: %v", desc.Type, ctx.Err())
 		}
-	})
+		if err := to.SetRemoteDescription(*from.LocalDescription()); err != nil {
+			t.Fatalf("SetRemoteDescription %s: %v", desc.Type, err)
+		}
+	}
 
 	offer, err := sess.pc.CreateOffer(nil)
 	if err != nil {
 		t.Fatalf("CreateOffer: %v", err)
 	}
-	if err := sess.pc.SetLocalDescription(offer); err != nil {
-		t.Fatalf("SetLocalDescription offer: %v", err)
-	}
-	if err := hostPC.SetRemoteDescription(offer); err != nil {
-		t.Fatalf("host SetRemoteDescription: %v", err)
-	}
+	exchange(sess.pc, hostPC, offer)
 	ans, err := hostPC.CreateAnswer(nil)
 	if err != nil {
 		t.Fatalf("CreateAnswer: %v", err)
 	}
-	if err := hostPC.SetLocalDescription(ans); err != nil {
-		t.Fatalf("host SetLocalDescription: %v", err)
-	}
-	if err := sess.pc.SetRemoteDescription(ans); err != nil {
-		t.Fatalf("SetRemoteDescription answer: %v", err)
-	}
+	exchange(hostPC, sess.pc, ans)
 
 	deadline := time.After(4 * time.Second)
 	for !(sess.inputOpen.Load() && sess.ctrlOpen.Load()) {
@@ -165,30 +162,25 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 	sendAudio()
 
 	go sess.mouseMoveLoop()
-	sess.SendMouseAbs(0.42, 0.73)
 	sess.SendMouseButton(0, true, 0.42, 0.73)
+	sess.SendMouseAbs(0.42, 0.73)
 
 	if !sess.SendClipboard("测试文本") {
 		t.Fatal("clipboard send failed")
 	}
-	sess.SendStreamPrefs("low", 144)
+	sess.SendStreamPrefs("eco", 144)
 	var initial, changed, seenMA, seenMB, seenClipboard bool
 	waitDeadline := time.After(3 * time.Second)
 	for !(initial && changed && seenMA && seenMB && seenClipboard) {
 		select {
 		case raw := <-gotInput:
-			if kind, _, _, nx, ny, ok := stream.DecodeBinaryInput([]byte(raw)); ok && kind == stream.InputBinMouseAbs && math.Abs(nx-0.42) < 0.001 && math.Abs(ny-0.73) < 0.001 {
+			if m, ok := stream.DecodeBinaryInput([]byte(raw)); ok && m.Kind == stream.InputBinMouseAbs && m.PointerSeq == 2 && math.Abs(m.X-0.42) < 0.001 && math.Abs(m.Y-0.73) < 0.001 {
 				seenMA = true
-			} else {
-				var pkt map[string]any
-				if json.Unmarshal([]byte(raw), &pkt) == nil && pkt["t"] == "ma" {
-					seenMA = true
-				}
 			}
 		case raw := <-gotCtrl:
 			var pkt map[string]any
 			if json.Unmarshal([]byte(raw), &pkt) == nil && pkt["type"] == "mb" {
-				seenMB = true
+				seenMB = pkt["pointer_seq"] == float64(1) && pkt["has_xy"] == true
 			} else if pkt["type"] == "clipboard.text" && pkt["text"] == "测试文本" {
 				seenClipboard = true
 			} else if pkt["type"] == "stream.prefs" && pkt["quality"] == "eco" && pkt["bitrate_kbps"] == float64(5000) {
@@ -207,7 +199,7 @@ func TestPionToPionMouseDataChannels(t *testing.T) {
 func TestClipboardReceive(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		var received []string
-		s := NewSession(Config{ClipboardEnabled: enabled}, Callbacks{OnClipboard: func(text string) { received = append(received, text) }})
+		s := NewSession(Config{ClipboardMode: map[bool]string{true: "text_only", false: "off"}[enabled]}, Callbacks{OnClipboard: func(text string) { received = append(received, text) }})
 		s.handleControlText([]byte(`{"type":"clipboard.text","text":"远端文本"}`))
 		s.handleControlText([]byte(`{"type":"clipboard.text","text":""}`))
 		if (enabled && (len(received) != 1 || received[0] != "远端文本")) || (!enabled && len(received) != 0) {

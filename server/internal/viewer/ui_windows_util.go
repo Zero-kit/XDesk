@@ -5,6 +5,7 @@ package viewer
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"unicode/utf16"
 	"unsafe"
 
@@ -14,6 +15,22 @@ import (
 func utf16Ptr(s string) *uint16 {
 	p, _ := windows.UTF16PtrFromString(s)
 	return p
+}
+
+func winMonitorBounds(hwnd uintptr, fullscreen bool) winRect {
+	if mon, _, _ := procMonitorFromWindow.Call(hwnd, 2); mon != 0 { // MONITOR_DEFAULTTONEAREST
+		var mi monitorInfo
+		mi.Size = uint32(unsafe.Sizeof(mi))
+		if ok, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi))); ok != 0 {
+			if fullscreen {
+				return mi.Monitor
+			}
+			return mi.Work
+		}
+	}
+	w, _, _ := procGetSystemMetrics.Call(0)
+	h, _, _ := procGetSystemMetrics.Call(1)
+	return winRect{Right: int32(w), Bottom: int32(h)}
 }
 
 func loadWinViewerIcons(hInst uintptr) (uintptr, uintptr) {
@@ -115,46 +132,35 @@ func loadWinToolbarIcon(size int32, small uintptr) uintptr {
 	return small
 }
 
-func normalizedWinMouse(videoHwnd uintptr, lParam uintptr) (float64, float64) {
+func winVideoViewport(video uintptr) (x, y, w, h int, ready bool) {
 	var rc winRect
-	procGetClientRect.Call(videoHwnd, uintptr(unsafe.Pointer(&rc)))
-	cw := float64(rc.Right - rc.Left)
-	ch := float64(rc.Bottom - rc.Top)
-	if cw <= 0 || ch <= 0 {
-		return 0.5, 0.5
-	}
-	mx := float64(int16(lParam & 0xffff))
-	my := float64(int16((lParam >> 16) & 0xffff))
-
-	vx, vy, vw, vh := 0.0, 0.0, cw, ch
+	procGetClientRect.Call(video, uintptr(unsafe.Pointer(&rc)))
+	w, h = int(rc.Right-rc.Left), int(rc.Bottom-rc.Top)
 	winUI.mu.Lock()
 	r := winUI.renderer
 	winUI.mu.Unlock()
-	if r != nil {
-		rawW := float64(r.videoW.Load())
-		rawH := float64(r.videoH.Load())
-		rot := int(r.rotation.Load())
-		if rot == 90 || rot == 270 {
-			rawW, rawH = rawH, rawW
-		}
-		if rawW > 0 && rawH > 0 {
-			x, y, w, h, _ := fitVideoViewport(int(cw), int(ch), int(rawW), int(rawH))
-			vx, vy, vw, vh = float64(x), float64(y), float64(w), float64(h)
-		}
+	if r == nil || w <= 0 || h <= 0 {
+		return
 	}
-	nx := (mx - vx) / vw
-	ny := (my - vy) / vh
-	if nx < 0 {
-		nx = 0
-	} else if nx > 1 {
-		nx = 1
+	vw, vh := int(r.videoW.Load()), int(r.videoH.Load())
+	if vw <= 0 || vh <= 0 {
+		return
 	}
-	if ny < 0 {
-		ny = 0
-	} else if ny > 1 {
-		ny = 1
+	if rot := r.rotation.Load(); rot == 90 || rot == 270 {
+		vw, vh = vh, vw
 	}
-	return nx, ny
+	x, y, w, h, _ = fitVideoViewport(w, h, vw, vh)
+	return x, y, w, h, true
+}
+
+func normalizedWinMouse(video, lParam uintptr) (float64, float64) {
+	x, y, w, h, _ := winVideoViewport(video)
+	if w <= 1 || h <= 1 {
+		return 0.5, 0.5
+	}
+	nx := float64(int(int16(lParam))-x) / float64(w-1)
+	ny := float64(int(int16(lParam>>16))-y) / float64(h-1)
+	return min(1, max(0, nx)), min(1, max(0, ny))
 }
 
 func cursorIDForShape(shape string) uintptr {
@@ -185,6 +191,8 @@ func cursorIDForShape(shape string) uintptr {
 }
 
 func readWinClipboardText() string {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	r, _, _ := procOpenClipboard.Call(0)
 	if r == 0 {
 		return ""
@@ -207,28 +215,19 @@ func writeWinClipboardText(text string) {
 	u16 = append(u16, 0)
 	bytesLen := uintptr(len(u16) * 2)
 
-	winUI.mu.Lock()
-	owner := winUI.hwnd
-	winUI.mu.Unlock()
-	r, _, _ := procOpenClipboard.Call(owner)
-	if r == 0 {
-		return
-	}
-	defer procCloseClipboard.Call()
-	procEmptyClipboard.Call()
-
 	h, _, _ := procGlobalAlloc.Call(gmemMoveable, bytesLen)
 	if h == 0 {
 		return
 	}
 	ptr, _, _ := procGlobalLock.Call(h)
 	if ptr == 0 {
+		procGlobalFree.Call(h)
 		return
 	}
 	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(u16))
 	copy(dst, u16)
 	procGlobalUnlock.Call(h)
-	procSetClipboardData.Call(cfUnicodeText, h)
+	publishWinClipboard(cfUnicodeText, h)
 }
 
 func keyDown(vk uintptr) bool {

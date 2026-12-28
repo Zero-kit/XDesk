@@ -1,112 +1,194 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Device, fetchDevicePreview } from "../lib/api";
-import { ClientMode } from "../lib/platform";
+import { useEffect, useMemo } from "react";
+import { type Device, fetchDevicePreview } from "../lib/api";
+import { isMobileOs } from "../lib/deviceOs";
 
-export function useDevicePreviews(
-  devices: Device[],
-  mode: ClientMode,
-  localDeviceId: string,
-) {
-  const [previews, setPreviews] = useState<Record<string, string>>({});
-  const [refreshingPreviewId, setRefreshingPreviewId] = useState<string | null>(null);
-  const previewsRef = useRef<Record<string, string>>({});
-  previewsRef.current = previews;
-  const cardElsRef = useRef<Map<string, HTMLElement>>(new Map());
-  const visibleIdsRef = useRef<Set<string>>(new Set());
-  const previewableSetRef = useRef<Set<string>>(new Set());
+export interface PreviewState {
+  url?: string | null;
+  refreshing?: boolean;
+}
 
-  const loadPreview = useCallback(async (id: string, force = false) => {
-    if (force) setRefreshingPreviewId(id);
-    const nextUrl = await fetchDevicePreview(id, force);
-    if (force) setRefreshingPreviewId((cur) => (cur === id ? null : cur));
-    if (!nextUrl) return;
-    setPreviews((prev) => {
-      const old = prev[id];
-      if (old && old !== nextUrl) URL.revokeObjectURL(old);
-      return { ...prev, [id]: nextUrl };
-    });
-  }, []);
+type Listener = (state: PreviewState) => void;
+const freshFor = 20_000;
+const maxCached = 48;
+const maxActive = 4;
 
-  const registerCardEl = useCallback((id: string, el: HTMLElement | null) => {
-    if (el) cardElsRef.current.set(id, el);
-    else cardElsRef.current.delete(id);
-  }, []);
+// One observer and one work queue per device wall. Completing a thumbnail
+// only updates its card, not every menu and control on the page.
+function createPreviewQueue() {
+  const cards = new Map<string, { element: HTMLElement; notify: Listener }>();
+  const visible = new Set<string>();
+  const queue = new Set<string>();
+  const manual = new Set<string>();
+  const active = new Map<string, AbortController>();
+  const cache = new Map<string, { url: string | null; time: number }>();
+  let observer: IntersectionObserver | undefined;
+  let timer: number | undefined;
+  let live = false;
 
-  const previewableIds = useMemo(
-    () =>
-      devices
-        .filter((d) => d.online && d.allow_remote_control && !(mode === "desktop" && d.id === localDeviceId))
-        .map((d) => d.id),
-    [devices, mode, localDeviceId],
-  );
-  const onlinePreviewKey = previewableIds.join(",");
-  previewableSetRef.current = new Set(previewableIds);
+  function drop(id: string) {
+    const url = cache.get(id)?.url;
+    if (url) URL.revokeObjectURL(url);
+    cache.delete(id);
+  }
 
-  useEffect(() => {
-    const ids = onlinePreviewKey ? onlinePreviewKey.split(",") : [];
-    if (ids.length === 0) {
-      visibleIdsRef.current.clear();
+  function cancel(id: string) {
+    queue.delete(id);
+    manual.delete(id);
+    const request = active.get(id);
+    if (request) {
+      active.delete(id);
+      request.abort();
+    }
+  }
+
+  function pruneCache(resuming = false) {
+    const now = performance.now();
+    for (const [id, snapshot] of cache) {
+      const offscreen = !visible.has(id);
+      if ((offscreen && cache.size > maxCached) || ((offscreen || resuming) && now - snapshot.time >= freshFor)) {
+        drop(id);
+        cards.get(id)?.notify({});
+      }
+    }
+  }
+
+  async function read(id: string, force: boolean) {
+    const controller = new AbortController();
+    active.set(id, controller);
+    const timeout = window.setTimeout(() => controller.abort(), 8_000);
+    const url = await fetchDevicePreview(id, force, controller.signal).catch(() => null);
+    window.clearTimeout(timeout);
+    if (active.get(id) !== controller) {
+      if (url) URL.revokeObjectURL(url);
       return;
     }
-    const idSet = new Set(ids);
-    for (const k of Array.from(visibleIdsRef.current)) {
-      if (!idSet.has(k)) visibleIdsRef.current.delete(k);
+    active.delete(id);
+    drop(id);
+    cache.set(id, { url, time: performance.now() });
+    cards.get(id)?.notify({ url });
+    pump();
+  }
+
+  function pump() {
+    if (!live || document.hidden) return;
+    while (active.size < maxActive) {
+      const id = manual.values().next().value ?? queue.values().next().value;
+      if (!id) return;
+      const force = manual.delete(id);
+      queue.delete(id);
+      if (cards.has(id) && !active.has(id) && (force || visible.has(id))) void read(id, force);
     }
+  }
 
-    const fetchVisible = () => {
-      if (document.visibilityState !== "visible") return;
-      const targets = visibleIdsRef.current.size > 0 ? Array.from(visibleIdsRef.current) : [];
-      targets.forEach((id) => {
-        if (previewableSetRef.current.has(id)) void loadPreview(id, false);
-      });
+  function schedule(id: string) {
+    if (active.has(id) || manual.has(id)) return;
+    const snapshot = cache.get(id);
+    if (!snapshot || performance.now() - snapshot.time >= freshFor) queue.add(id);
+  }
+
+  function refresh(id: string) {
+    const card = cards.get(id);
+    if (!card || !live || document.hidden) return;
+    cancel(id);
+    manual.add(id);
+    card.notify({ url: cache.get(id)?.url, refreshing: true });
+    pump();
+  }
+
+  function poll(resuming = false) {
+    pruneCache(resuming);
+    if (document.hidden) return;
+    for (const id of visible) schedule(id);
+    pump();
+  }
+
+  function visibilityChanged() {
+    window.clearInterval(timer);
+    if (document.hidden || !cards.size) {
+      for (const id of new Set([...active.keys(), ...manual, ...queue])) {
+        cancel(id);
+        cards.get(id)?.notify({ url: cache.get(id)?.url });
+      }
+      return;
+    }
+    timer = window.setInterval(poll, 22_000);
+    poll(true);
+  }
+
+  function watch(id: string, element: HTMLElement, notify: Listener) {
+    cards.set(id, { element, notify });
+    const snapshot = cache.get(id);
+    if (snapshot && performance.now() - snapshot.time >= freshFor) drop(id);
+    notify({ url: cache.get(id)?.url });
+    if (live) {
+      if (observer) observer.observe(element);
+      else {
+        visible.add(id);
+        schedule(id);
+        pump();
+      }
+      if (cards.size === 1) visibilityChanged();
+    }
+    return () => {
+      observer?.unobserve(element);
+      cards.delete(id);
+      visible.delete(id);
+      cancel(id);
+      if (!cards.size) window.clearInterval(timer);
+      else pump();
     };
+  }
 
-    let observer: IntersectionObserver | null = null;
+  function start() {
+    live = true;
     if (typeof IntersectionObserver !== "undefined") {
-      observer = new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries) {
-            const id = (entry.target as HTMLElement).dataset.previewId;
-            if (!id) continue;
-            if (entry.isIntersecting) {
-              const wasVisible = visibleIdsRef.current.has(id);
-              visibleIdsRef.current.add(id);
-              if (!wasVisible && document.visibilityState === "visible" && previewableSetRef.current.has(id)) {
-                void loadPreview(id, false);
-              }
-            } else {
-              visibleIdsRef.current.delete(id);
-            }
+      observer = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          const id = (entry.target as HTMLElement).dataset.previewId;
+          if (!id || cards.get(id)?.element !== entry.target) continue;
+          if (entry.isIntersecting) {
+            visible.add(id);
+            schedule(id);
+          } else if (visible.delete(id) || manual.has(id) || active.has(id)) {
+            cancel(id);
+            cards.get(id)?.notify({ url: cache.get(id)?.url });
           }
-        },
-        { rootMargin: "120px" },
-      );
-      ids.forEach((id) => {
-        const el = cardElsRef.current.get(id);
-        if (el) observer?.observe(el);
-      });
+        }
+        pruneCache();
+        pump();
+      }, { rootMargin: "120px" });
+      for (const { element } of cards.values()) observer.observe(element);
     } else {
-      ids.forEach((id) => visibleIdsRef.current.add(id));
-      fetchVisible();
+      for (const id of cards.keys()) visible.add(id);
     }
-
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") fetchVisible();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    const timer = window.setInterval(fetchVisible, 22_000);
+    document.addEventListener("visibilitychange", visibilityChanged);
+    visibilityChanged();
     return () => {
+      live = false;
       observer?.disconnect();
-      document.removeEventListener("visibilitychange", onVisibility);
+      observer = undefined;
+      document.removeEventListener("visibilitychange", visibilityChanged);
       window.clearInterval(timer);
+      for (const id of active.keys()) cancel(id);
+      for (const id of cache.keys()) drop(id);
+      visible.clear();
+      queue.clear();
+      manual.clear();
     };
-  }, [onlinePreviewKey, loadPreview]);
+  }
 
-  useEffect(() => {
-    return () => {
-      Object.values(previewsRef.current).forEach((u) => URL.revokeObjectURL(u));
-    };
-  }, []);
+  function retain(devices: Device[]) {
+    if (!cache.size) return;
+    const allowed = new Set(devices.filter(d => d.online && d.allow_remote_control && d.privacy_active === false && !isMobileOs(d.os)).map(d => d.id));
+    for (const id of cache.keys()) if (!allowed.has(id)) drop(id);
+  }
 
-  return { previews, refreshingPreviewId, loadPreview, registerCardEl };
+  return { start, retain, watch, refresh };
+}
+
+export function useDevicePreviews(devices: Device[]) {
+  const queue = useMemo(createPreviewQueue, []);
+  useEffect(queue.start, [queue]);
+  useEffect(() => queue.retain(devices), [devices, queue]);
+  return queue;
 }

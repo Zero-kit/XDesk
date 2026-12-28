@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -12,7 +14,9 @@ import (
 	"syscall"
 	"time"
 
+	"xdesk/server/internal/portforward"
 	"xdesk/server/internal/product"
+	"xdesk/server/internal/stream"
 
 	"xdesk/server/internal/hostagent"
 )
@@ -24,7 +28,14 @@ func init() {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "-privacy-recovery-worker" {
+		if err := hostagent.RunPrivacyRecoveryWorker(os.Stdin, os.Stdout); err != nil {
+			log.Fatalf("[privacy] recovery worker: %v", err)
+		}
+		return
+	}
 	serverURL := flag.String("server", envOr("XDESK_SERVER_URL", product.DefaultServerURL), "XDesk server base URL")
+	insecureTLS := flag.Bool("insecure-tls", envBool("XDESK_INSECURE_TLS"), "Skip HTTPS certificate verification for the configured server")
 	token := flag.String("token", envOr("XDESK_TOKEN", ""), "Pre-authenticated JWT token (used by desktop sidecar)")
 	username := flag.String("username", envOr("XDESK_USERNAME", ""), "Account username")
 	password := flag.String("password", envOr("XDESK_PASSWORD", ""), "Account password")
@@ -44,30 +55,84 @@ func main() {
 	privacyScreen := flag.Bool("privacy-screen", false, "Mute local speakers while remote viewer is connected")
 	ppid := flag.Int("ppid", 0, "Parent PID to monitor; exit automatically if parent dies")
 	serviceInstall := flag.Bool("service-install", false, "Install and start Windows SYSTEM host service")
+	serviceSync := flag.String("service-sync", "", "Reconcile a running Windows service after registration (restore or login)")
 	serviceUninstall := flag.Bool("service-uninstall", false, "Stop and uninstall Windows SYSTEM host service")
 	serviceRun := flag.Bool("service-run", false, "Run as Windows Service Control Manager entrypoint")
 	serviceWorker := flag.Bool("service-worker", false, "Internal flag: run as SYSTEM session worker with UAC/Lock Screen desktop access")
+	forwardController := flag.String("port-forward-controller", "", "Run the local port forwarding controller using the specified rules file")
+	forwardSettings := flag.String("port-forward-settings", "", "Desktop host settings file for port forwarding")
+	validateForward := flag.Bool("port-forward-validate", false, "Validate port forwarding policy from standard input")
+	gamepadCapability := flag.Bool("gamepad-capability", false, "Check this process's macOS virtual HID entitlement without creating a device")
 	flag.Parse()
+	if *gamepadCapability {
+		result := "unavailable\n"
+		if hostagent.VirtualGamepadEntitled() {
+			result = "granted\n"
+		}
+		_, _ = io.WriteString(os.Stdout, result)
+		return
+	}
+	if *validateForward {
+		var settings portforward.Settings
+		if err := json.NewDecoder(io.LimitReader(os.Stdin, 64<<10)).Decode(&settings); err != nil {
+			log.Fatal(err)
+		}
+		if _, err := portforward.Compile(settings); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if *testLauncher {
 		if err := hostagent.TestLocalLauncher(*launchers); err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
-
 	if *serviceUninstall {
 		if err := hostagent.UninstallWindowsService(); err != nil {
 			log.Fatalf("[service] uninstall failed: %v", err)
 		}
 		return
 	}
+	if *insecureTLS {
+		if err := stream.SetInsecureServerTLS(*serverURL, true); err != nil {
+			log.Fatalf("[tls] invalid -insecure-tls: %v", err)
+		}
+	}
+	if *forwardController != "" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := portforward.RunController(ctx, *serverURL, *token, *forwardController, os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
+	if *serviceSync != "" {
+		if *serviceSync != "login" && *serviceSync != "restore" {
+			log.Fatal("[service] invalid sync mode")
+		}
+		exePath, err := os.Executable()
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err = hostagent.SyncWindowsService(exePath, hostagent.ServiceBinding{
+			Server: *serverURL, Token: *token, DeviceID: *deviceID, SettingsPath: *forwardSettings,
+			InsecureTLS: *insecureTLS, FreshLogin: *serviceSync == "login",
+		}); err != nil {
+			log.Fatalf("[service] sync failed: %v", err)
+		}
+		return
+	}
 	buildWorkerArgs := func() []string {
 		args := []string{"-server", *serverURL}
+		if *insecureTLS {
+			args = append(args, "-insecure-tls")
+		}
 		if *token != "" {
 			args = append(args, "-token", *token)
 		}
-		if *deviceID != "" {
+		if *deviceID != "" && !*serviceRun {
 			args = append(args, "-id", *deviceID)
 		}
 		if *deviceName != "" {
@@ -81,6 +146,9 @@ func main() {
 		}
 		if *launchers != "[]" {
 			args = append(args, "-launchers", *launchers)
+		}
+		if *forwardSettings != "" {
+			args = append(args, "-port-forward-settings", *forwardSettings)
 		}
 		if *allowTerminal {
 			args = append(args, "-allow-terminal")
@@ -116,7 +184,7 @@ func main() {
 	}
 	if *serviceRun {
 		hostagent.InitServiceLog()
-		if err := hostagent.RunAsWindowsService(buildWorkerArgs()); err != nil {
+		if err := hostagent.RunAsWindowsService(buildWorkerArgs(), *serverURL, *token, *forwardSettings, *deviceID); err != nil {
 			log.Fatalf("[service] run failed: %v", err)
 		}
 		return
@@ -180,7 +248,13 @@ func main() {
 		}
 	}
 
+	var forwardHost *portforward.Host
+	if *forwardSettings != "" {
+		forwardHost = portforward.WatchSettings(ctx, *forwardSettings)
+	}
 	agent := hostagent.NewAgent(hostagent.Config{
+		PortForward:          forwardHost,
+		SessionSettings:      *forwardSettings,
 		ServerURL:            *serverURL,
 		Token:                *token,
 		Username:             *username,
@@ -209,6 +283,7 @@ func main() {
 		return
 	}
 	defer release()
+	hostagent.EnablePrivacyRecovery()
 	hostagent.RunWithDisplayEvents(func() {
 		if err := agent.Run(ctx); err != nil && ctx.Err() == nil {
 			log.Fatalf("host agent exited with error: %v", err)
@@ -221,4 +296,9 @@ func envOr(k, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(k string) bool {
+	v := strings.TrimSpace(os.Getenv(k))
+	return v == "1" || strings.EqualFold(v, "true")
 }

@@ -18,22 +18,57 @@ pub struct WinServiceStatus {
 
 #[derive(Clone, PartialEq, Eq)]
 #[allow(dead_code)]
-struct HostLaunchParams {
-    language: &'static str,
+pub(crate) struct HostLaunchParams {
+    pub(crate) language: &'static str,
+    pub(crate) server_url: String,
+    pub(crate) insecure_tls: bool,
+    pub(crate) token: String,
+    pub(crate) device_id: String,
+    pub(crate) device_name: String,
+    pub(crate) launchers: String,
+    pub(crate) allow_terminal: bool,
+    pub(crate) disable_files: bool,
+    pub(crate) lock_on_disconnect: bool,
+    pub(crate) virtual_display: bool,
+    pub(crate) virtual_display_res: String,
+    pub(crate) virtual_display_hz: u32,
+    pub(crate) privacy_screen: bool,
+    pub(crate) encoder: String,
+    pub(crate) resource_dir: Option<PathBuf>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub struct ServiceSession {
     server_url: String,
-    token: String,
     device_id: String,
-    device_name: String,
-    launchers: String,
-    allow_terminal: bool,
-    disable_files: bool,
-    lock_on_disconnect: bool,
-    virtual_display: bool,
-    virtual_display_res: String,
-    virtual_display_hz: u32,
-    privacy_screen: bool,
-    encoder: String,
-    resource_dir: Option<PathBuf>,
+    token: String,
+}
+
+#[cfg(any(windows, test))]
+impl ServiceSession {
+    fn matches(&self, params: &HostLaunchParams) -> bool {
+        !self.token.is_empty() && !self.device_id.is_empty()
+            && self.server_url == params.server_url
+            && self.device_id == params.device_id
+            && self.token == params.token
+    }
+}
+
+#[cfg(windows)]
+fn service_command(params: &HostLaunchParams) -> Result<Command, String> {
+    let bin = HostProcessManager::resolve_binary(params.resource_dir.clone())
+        .ok_or_else(|| crate::i18n::text("未找到 xdesk-host.exe", "xdesk-host.exe not found").to_string())?;
+    let mut cmd = Command::new(bin);
+    cmd.env("XDESK_LANGUAGE", crate::i18n::locale())
+        .env("XDESK_TOKEN", &params.token)
+        .env("XDESK_INSECURE_TLS", if params.insecure_tls { "1" } else { "0" })
+        .arg("-server").arg(&params.server_url)
+        .arg("-id").arg(&params.device_id)
+        .arg("-port-forward-settings").arg(crate::config::config_path())
+        .creation_flags(CREATE_NO_WINDOW);
+    Ok(cmd)
 }
 
 #[derive(Default)]
@@ -42,49 +77,23 @@ pub struct HostProcessManager {
     last_params: Mutex<Option<HostLaunchParams>>,
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn bundled_host(contents: &std::path::Path) -> PathBuf {
+    // An approved helper is its own app so macOS can validate its profile.
+    let helper = contents.join("Helpers/XDeskHost.app/Contents/MacOS/xdesk-host");
+    if helper.is_file() {
+        return helper;
+    }
+    contents.join("Resources/xdesk-host")
+}
+
 impl HostProcessManager {
     fn resolve_binary(resource_dir: Option<PathBuf>) -> Option<PathBuf> {
-        let name = if cfg!(target_os = "windows") {
-            "xdesk-host.exe"
-        } else {
-            "xdesk-host"
-        };
-
-        if let Some(res_dir) = resource_dir {
-            let direct = res_dir.join(name);
-            if direct.exists() {
-                return Some(direct);
-            }
-        }
-
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                let candidate = dir.join(name);
-                if candidate.exists() {
-                    return Some(candidate);
-                }
-                let res_sub = dir.join("resources").join(name);
-                if res_sub.exists() {
-                    return Some(res_sub);
-                }
-                if let Some(contents_dir) = dir.parent() {
-                    let mac_res = contents_dir.join("Resources").join(name);
-                    if mac_res.exists() {
-                        return Some(mac_res);
-                    }
-                }
-            }
-        }
-
-        let dev_bin = PathBuf::from("../../bin").join(name);
-        if dev_bin.exists() {
-            return Some(dev_bin);
-        }
-        let local_bin = PathBuf::from("./bin").join(name);
-        if local_bin.exists() {
-            return Some(local_bin);
-        }
-        None
+        crate::system_ops::find_sidecar_binary(
+            "xdesk-host",
+            resource_dir.as_deref(),
+            std::env::current_exe().ok().as_deref(),
+        )
     }
 
     pub fn state_dir() -> PathBuf {
@@ -185,18 +194,22 @@ impl HostProcessManager {
         }
     }
 
-    pub fn install_windows_service(&self, _config: Option<crate::config::HostConfig>) -> Result<WinServiceStatus, String> {
+    pub fn install_windows_service(&self, _config: Option<crate::config::HostConfig>, _session: ServiceSession) -> Result<WinServiceStatus, String> {
         #[cfg(not(target_os = "windows"))]
         {
             Err(crate::i18n::text("仅 Windows 支持系统服务模式", "Service mode requires Windows").to_string())
         }
         #[cfg(target_os = "windows")]
         {
+            let mut child = self.child.lock().map_err(|e| e.to_string())?;
+            let saved = crate::config::load_host_config();
             let mut params = self
                 .last_params
                 .lock()
                 .ok()
                 .and_then(|g| g.clone())
+                .filter(|params| saved.allow_remote_control && _session.matches(params)
+                    && crate::config::effective_server_url(&saved) == crate::config::normalize_server_url(&params.server_url))
                 .ok_or_else(|| crate::i18n::text("请先登录并开启「允许同账号控制本设备」后再安装系统服务", "Sign in and allow remote control from this account before installing the service").to_string())?;
             if let Some(cfg) = _config {
                 params.allow_terminal = cfg.allow_terminal;
@@ -208,24 +221,11 @@ impl HostProcessManager {
                 params.virtual_display_res = cfg.virtual_display_res.clone();
                 params.virtual_display_hz = cfg.virtual_display_hz;
             }
-            let bin = Self::resolve_binary(params.resource_dir.clone())
-                .ok_or_else(|| crate::i18n::text("未找到 xdesk-host.exe", "xdesk-host.exe not found").to_string())?;
-
-            self.stop();
+            params.insecure_tls = crate::config::effective_insecure_tls(&saved, &params.server_url);
+            let mut cmd = service_command(&params)?;
+            Self::stop_locked(&mut child)?;
             Self::kill_stale_pid();
-
-            let mut cmd = Command::new(bin);
-            cmd.env("XDESK_LANGUAGE", crate::i18n::locale())
-                .arg("-service-install")
-                .arg("-server")
-                .arg(&params.server_url)
-                .arg("-token")
-                .arg(&params.token)
-                .arg("-id")
-                .arg(&params.device_id)
-                .arg("-name")
-                .arg(&params.device_name)
-                .creation_flags(CREATE_NO_WINDOW);
+            cmd.arg("-service-install").arg("-name").arg(&params.device_name);
             cmd.arg("-launchers").arg(&params.launchers);
             if params.allow_terminal {
                 cmd.arg("-allow-terminal");
@@ -251,6 +251,7 @@ impl HostProcessManager {
                     detail
                 });
             }
+            *self.last_params.lock().map_err(|e| e.to_string())? = Some(params);
             Ok(Self::query_windows_service_status())
         }
     }
@@ -286,75 +287,40 @@ impl HostProcessManager {
             let status = Self::query_windows_service_status();
             let restore = self.last_params.lock().ok().and_then(|g| g.clone());
             if let Some(params) = restore {
-                let _ = self.start(
-                    &params.server_url,
-                    &params.token,
-                    &params.device_id,
-                    &params.device_name,
-                    &params.launchers,
-                    params.allow_terminal,
-                    params.disable_files,
-                    params.lock_on_disconnect,
-                    params.virtual_display,
-                    &params.virtual_display_res,
-                    params.virtual_display_hz,
-                    params.privacy_screen,
-                    &params.encoder,
-                    params.resource_dir,
-                );
+                let _ = self.start(params, None);
             }
             Ok(status)
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn start(
+    pub(crate) fn start(
         &self,
-        server_url: &str,
-        token: &str,
-        device_id: &str,
-        device_name: &str,
-        launchers: &str,
-        allow_terminal: bool,
-        disable_files: bool,
-        lock_on_disconnect: bool,
-        virtual_display: bool,
-        virtual_display_res: &str,
-        virtual_display_hz: u32,
-        privacy_screen: bool,
-        encoder: &str,
-        resource_dir: Option<PathBuf>,
+        params: HostLaunchParams,
+        _service_sync: Option<&str>,
     ) -> Result<bool, String> {
         // Keep the whole check / stop / spawn / publish transaction atomic.
         let mut child = self.child.lock().map_err(|e| e.to_string())?;
-        let params = HostLaunchParams {
-            language: crate::i18n::locale(),
-            server_url: server_url.to_string(),
-            token: token.to_string(),
-            device_id: device_id.to_string(),
-            device_name: device_name.to_string(),
-            launchers: launchers.to_owned(),
-            allow_terminal,
-            disable_files,
-            lock_on_disconnect,
-            virtual_display,
-            virtual_display_res: virtual_display_res.to_string(),
-            virtual_display_hz,
-            privacy_screen,
-            encoder: encoder.to_string(),
-            resource_dir: resource_dir.clone(),
-        };
-        let unchanged = {
-            let mut last = self.last_params.lock().map_err(|e| e.to_string())?;
-            let same = last.as_ref() == Some(&params);
-            *last = Some(params);
-            same
-        };
+        let mut last = self.last_params.lock().map_err(|e| e.to_string())?;
+        let unchanged = last.as_ref() == Some(&params);
+        let _current = last.insert(params.clone());
         #[cfg(target_os = "windows")]
-        if Self::query_windows_service_status().running {
-            Self::stop_locked(&mut child)?;
-            return Ok(true);
+        {
+            if Self::query_windows_service_status().running {
+                Self::stop_locked(&mut child)?;
+                // Only a completed device registration requests reconciliation.
+                // Normal settings changes and process polling never restart SCM.
+                if let Some(mode) = _service_sync {
+                    let result = service_command(_current)?
+                        .args(["-service-sync", mode])
+                        .output().map_err(|e| e.to_string())?;
+                    if !result.status.success() {
+                        return Err("service_sync_failed".to_string());
+                    }
+                }
+                return Ok(true);
+            }
         }
+        drop(last);
         if unchanged {
             if let Some(current) = child.as_mut() {
                 if current.try_wait().map_err(|e| e.to_string())?.is_none() {
@@ -368,7 +334,7 @@ impl HostProcessManager {
         #[cfg(not(target_os = "macos"))]
         Self::kill_stale_pid();
 
-        let bin = match Self::resolve_binary(resource_dir) {
+        let bin = match Self::resolve_binary(params.resource_dir.clone()) {
             Some(p) => p,
             None => return Ok(false),
         };
@@ -399,41 +365,43 @@ impl HostProcessManager {
 
         let mut cmd = Command::new(bin);
         cmd.arg("-server")
-            .arg(server_url)
+            .arg(&params.server_url)
             .arg("-id")
-            .arg(device_id)
+            .arg(&params.device_id)
             .arg("-name")
-            .arg(device_name)
+            .arg(&params.device_name)
             .arg("-ppid")
             .arg(std::process::id().to_string())
             .env("XDESK_LANGUAGE", crate::i18n::locale())
             .env("XDESK_PARENT_PIPE", "1")
             .stdin(Stdio::piped())
-            .env("XDESK_TOKEN", token)
-            .env("XDESK_ENCODER", encoder)
+            .env("XDESK_TOKEN", &params.token)
+            .env("XDESK_INSECURE_TLS", if params.insecure_tls { "1" } else { "0" })
+            .env("XDESK_ENCODER", &params.encoder)
             .stdout(stdout_cfg)
             .stderr(stderr_cfg);
 
         #[cfg(target_os = "windows")]
         {
             cmd.creation_flags(CREATE_NO_WINDOW);
-            if encoder == "native" {
+            if params.encoder == "native" {
                 cmd.env("XDESK_NATIVE_ONLY", "1");
             }
         }
 
-        cmd.env("XDESK_LAUNCHERS", launchers);
-        if allow_terminal {
+        cmd.arg("-port-forward-settings").arg(crate::config::config_path());
+        cmd.env("XDESK_LAUNCHERS", &params.launchers);
+        if params.allow_terminal {
             cmd.arg("-allow-terminal");
         }
-        if disable_files {
+        if params.disable_files {
             cmd.arg("-disable-files");
         }
-        if lock_on_disconnect {
+        if params.lock_on_disconnect {
             cmd.arg("-lock-on-disconnect");
         }
-        crate::virtual_display::configure(&mut cmd, virtual_display, virtual_display_res, virtual_display_hz);
-        if privacy_screen {
+        crate::virtual_display::configure(&mut cmd, params.virtual_display, &params.virtual_display_res, params.virtual_display_hz);
+        if params.privacy_screen {
             cmd.arg("-privacy-screen");
         }
 
@@ -457,6 +425,9 @@ impl HostProcessManager {
 
     pub fn stop(&self) {
         if let Ok(mut child) = self.child.lock() {
+            if let Ok(mut params) = self.last_params.lock() {
+                *params = None;
+            }
             if let Err(err) = Self::stop_locked(&mut child) {
                 eprintln!("[host] stop: {err}");
             }
@@ -476,13 +447,13 @@ impl HostProcessManager {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         if child.try_wait().map_err(|e| e.to_string())?.is_none() {
-            #[cfg(target_os = "windows")]
-            {
-                let mut tk = Command::new("taskkill");
-                tk.creation_flags(CREATE_NO_WINDOW);
-                let _ = tk.args(["/F", "/T", "/PID", &pid.to_string()]).status();
+            // The privacy recovery worker must survive an escalation so it
+            // can restore local output after the host's pipe closes.
+            if let Err(error) = child.kill() {
+                if child.try_wait().map_err(|e| e.to_string())?.is_none() {
+                    return Err(error.to_string());
+                }
             }
-            child.kill().map_err(|e| e.to_string())?;
             child.wait().map_err(|e| e.to_string())?;
         }
         *slot = None;
@@ -522,15 +493,28 @@ mod runtime_status_tests {
         fs::write(&host, "#!/bin/sh\necho start >> \"$HOME/.xdesk/events\"\nread line\necho stop >> \"$HOME/.xdesk/events\"\n").unwrap();
         fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
         let manager = HostProcessManager::default();
-        let start = |hz| manager.start("local", "test", "id", "host", "[]", false, false,
-            false, true, "1920x1080", hz, false, "auto", Some(dir.clone())).unwrap();
+        let start = |hz| manager.start(HostLaunchParams {
+            language: crate::i18n::locale(), server_url: "local".into(), insecure_tls: false,
+            token: "test".into(), device_id: "id".into(), device_name: "host".into(),
+            launchers: "[]".into(), allow_terminal: false, disable_files: false,
+            lock_on_disconnect: false, virtual_display: true, virtual_display_res: "1920x1080".into(),
+            virtual_display_hz: hz, privacy_screen: false, encoder: "auto".into(), resource_dir: Some(dir.clone()),
+        }, None).unwrap();
         thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| assert!(start(60)));
             }
         });
         assert!(start(120));
+        let session = ServiceSession { server_url: "local".into(), token: "test".into(), device_id: "id".into() };
+        {
+            let cached = manager.last_params.lock().unwrap();
+            let current = cached.as_ref().unwrap();
+            assert!(session.matches(current));
+            assert!(!ServiceSession { token: "old".into(), ..session }.matches(current));
+        }
         manager.stop();
+        assert!(manager.last_params.lock().unwrap().is_none());
         assert_eq!(fs::read_to_string(dir.join("events")).unwrap(), "start\nstop\nstart\nstop\n");
         assert!(!HostProcessManager::pid_file_path().exists());
     }
@@ -554,4 +538,26 @@ mod runtime_status_tests {
         }
         assert!(!manager.is_running().unwrap());
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn bundled_host_prefers_the_signed_helper() {
+    let bundle = tempfile::tempdir().unwrap();
+    let contents = bundle.path().join("Contents");
+    let executable = contents.join("MacOS/xdesk-client");
+    let resources = contents.join("Resources");
+    let resolve = || {
+        crate::system_ops::find_sidecar_binary("xdesk-host", Some(&resources), Some(&executable))
+    };
+    let plain = resources.join("xdesk-host");
+    std::fs::create_dir_all(plain.parent().unwrap()).unwrap();
+    std::fs::write(&plain, b"").unwrap();
+    assert_eq!(resolve().as_ref(), Some(&plain));
+    let nested = contents.join("Helpers/XDeskHost.app/Contents/MacOS/xdesk-host");
+    std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    std::fs::write(&nested, b"").unwrap();
+    assert_eq!(resolve().as_ref(), Some(&nested));
+    std::fs::remove_file(plain).unwrap();
+    assert_eq!(resolve(), Some(nested));
 }

@@ -14,6 +14,9 @@ test("display windows preserve device ID and never reopen the launcher", () => {
   assert.deepEqual(streamOptions(), {display:4294967295, secondary:true, extend:false});
   globalThis.location = new URL(streamUrl(device, {extend:true, secondary:true}));
   assert.deepEqual(streamOptions(), {display:undefined, extend:true, secondary:true});
+  globalThis.location = new URL(streamUrl({ ...device, os: "Android 14" }, {viewOnly:true}));
+  assert.equal(streamOptions().mobileShare, true);
+  assert.equal(streamOptions().viewOnly, true);
   window.__XDESK_STREAM_OPTIONS__ = {display: 37};
   assert.deepEqual(streamOptions(), {display:37});
 });

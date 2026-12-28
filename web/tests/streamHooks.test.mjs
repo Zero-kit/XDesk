@@ -26,6 +26,19 @@ test("stream session boundaries", async t => {
   const { useStreamClipboard } = await vite.ssrLoadModule("/src/hooks/useStreamClipboard.ts");
   const { useStreamAudio } = await vite.ssrLoadModule("/src/hooks/useStreamAudio.ts");
 
+  await t.test("WS worker takes exclusive ownership of the received packet", async () => {
+    const { WSRelayPlayer } = await vite.ssrLoadModule("/src/lib/wsRelayPlayer.ts");
+    const player = Object.create(WSRelayPlayer.prototype);
+    let received;
+    player.videoWorker = { postMessage: (data, transfer) => { received = structuredClone(data, { transfer }); } };
+    const bytes = [1, 3, 0, 0, 0, 10, 0, 0, 1, 0x65];
+    const packet = new Uint8Array(bytes);
+    player.handleVideoFrame(packet);
+    assert.equal(packet.byteLength, 0);
+    assert.deepEqual([...new Uint8Array(received)], bytes);
+    assert.equal(player.activeCodecLabel, "H.265");
+  });
+
   await t.test("switching to relay never sends through stale peer channels", () => {
     const a = mount(useStreamChannels);
     const b = mount(useStreamChannels);
@@ -36,17 +49,22 @@ test("stream session boundaries", async t => {
     assert.ok(a.sendCtrl("peer"));
     assert.ok(a.sendInputRt(packet));
     assert.equal(a.buffered(), 15);
+    a.inputRtRef.current.send = a.ctrlChRef.current.send = () => { throw new DOMException("queue full", "OperationError"); };
+    assert.equal(a.sendCtrl("late"), false);
+    assert.equal(a.sendInputRt(packet), false);
     a.transportModeRef.current = "ws-relay";
     assert.equal(a.sendCtrl("stale"), false);
     assert.equal(a.sendInputRt(packet), false);
     a.wsRelayRef.current = {
       bufferedAmount: 8,
       sendCtrl(s) { sent.push(s); return true; },
-      sendInputBinary(data) { sent.push(data); },
+      sendInputBinary(data) { sent.push(data); return true; },
     };
     assert.ok(a.sendCtrl("relay"));
     assert.ok(a.sendInputRt(packet));
     assert.equal(a.buffered(), 8);
+    a.wsRelayRef.current.sendInputBinary = () => false;
+    assert.equal(a.sendInputRt(packet), false);
     assert.equal(b.buffered(), 0);
     assert.equal(b.sendCtrl("other"), false);
     assert.deepEqual(sent, ["peer", packet, "relay", packet]);

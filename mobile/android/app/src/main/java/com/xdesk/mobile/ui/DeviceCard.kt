@@ -1,6 +1,7 @@
 package com.xdesk.mobile.ui
 
 import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincStatusPill
 import com.xdesk.mobile.ui.components.ZincDialog
 import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincIconButton
@@ -22,12 +23,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.material.icons.filled.MoreVert
@@ -43,26 +46,52 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.data.AuthSession
+import com.xdesk.mobile.data.previewSampleSize
 import com.xdesk.mobile.data.DeviceItem
 import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.share.ScreenShareState
 import com.xdesk.mobile.ui.theme.PulseOnlineDot
+import com.xdesk.mobile.ui.theme.HudPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
+
+internal const val previewAspectRatio = 16f / 9f
+internal val cardActionSize = 48.dp
+
+private fun decodePreview(jpeg: ByteArray): ImageBitmap? {
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
+    val sample = previewSampleSize(opts.outWidth, opts.outHeight)
+    if (sample == 0 || opts.outMimeType != "image/jpeg") return null
+    opts.inJustDecodeBounds = false
+    opts.inSampleSize = sample
+    return BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)?.apply { prepareToDraw() }?.asImageBitmap()
+}
 
 @Composable
 private fun DeviceMenuHeading(label: String) {
@@ -101,8 +130,12 @@ internal fun ZincDeviceCard(
     api: XDeskApi,
     device: DeviceItem,
     isSelf: Boolean,
+    visible: Boolean,
+    favorite: Boolean = false,
+    onToggleFavorite: () -> Unit = {},
     serverVersion: String,
-    onlineCount: Int,
+    hasWakeRelay: Boolean,
+    pendingAction: String?,
     shareState: ScreenShareState,
     onConnect: () -> Unit,
     onViewOnly: () -> Unit,
@@ -116,7 +149,6 @@ internal fun ZincDeviceCard(
     onWake: () -> Unit,
 ) {
     val colors = XDeskColors
-    val scope = rememberCoroutineScope()
     val isMobileDevice = isMobileOs(device.os)
     val isMobileSharing = isMobileDevice && device.online && device.allowRemoteControl
     val isMobileController = isMobileDevice && !isMobileSharing
@@ -124,17 +156,22 @@ internal fun ZincDeviceCard(
     val canConnect = device.online && device.allowRemoteControl && !isSelf
     val connect = if (isMobileSharing) onViewOnly else onConnect
     val canRemoteManage = canConnect && !isMobileDevice
-    val isOutdated = serverVersion.isNotBlank() && device.version.isNotBlank() && compareSemver(serverVersion, device.version) > 0
+    val canPreview = visible && canRemoteManage && !device.privacyActive
+    val isOutdated = remember(serverVersion, device.version) {
+        serverVersion.isNotBlank() && device.version.isNotBlank() && compareSemver(serverVersion, device.version) > 0
+    }
 
-    var previewBytes by remember(device.id, device.online) { mutableStateOf<ByteArray?>(null) }
-    var refreshingPreview by remember { mutableStateOf(false) }
     var showLauncher by remember(device.id, canRemoteManage) { mutableStateOf(false) }
     if (showLauncher && canRemoteManage) LauncherDialog(session, api, device, { showLauncher = false }, onConnect)
-    var connectMenuExpanded by remember(device.id) { mutableStateOf(false) }
-    var menuExpanded by remember { mutableStateOf(false) }
+    var menuExpanded by remember(device.id) { mutableStateOf(false) }
+    var detailsOpen by remember(device.id) { mutableStateOf(false) }
+    if (detailsOpen) DeviceDetailsDialog(device) { detailsOpen = false }
     var updatePolicyOpen by remember(device.id) { mutableStateOf(false) }
     val policies = LocalUpdatePolicySession.current
-    val updatePolicy = policies?.snapshot?.devices?.firstOrNull { it.id == device.id && policies.loadError == null }
+    val snapshot = policies?.snapshot
+    val updatePolicy = remember(snapshot, policies?.loadError, device.id) {
+        if (policies?.loadError == null) snapshot?.devices?.firstOrNull { it.id == device.id } else null
+    }
     if (updatePolicyOpen) {
         if (updatePolicy != null) {
             DeviceUpdatePolicyDialog(device, updatePolicy, onClose = { updatePolicyOpen = false })
@@ -151,17 +188,40 @@ internal fun ZincDeviceCard(
         }
     }
 
-    LaunchedEffect(device.id, canRemoteManage) {
-        if (canRemoteManage) {
-            previewBytes = api.fetchPreviewJpeg(session, device.id, refresh = false)
+    // A change of account, access or device invalidates both the photo and
+    // its in-flight request. Manual refresh uses the same cancellation path.
+    var preview by remember(session, device.id, canPreview) { mutableStateOf<ImageBitmap?>(null) }
+    var refreshingPreview by remember(session, device.id, canPreview) { mutableStateOf(canPreview) }
+    val refreshPreview = remember(session, device.id, canPreview) { Channel<Unit>(Channel.CONFLATED) }
+    val lifecycle = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
+    LaunchedEffect(session, device.id, canPreview, lifecycle) {
+        if (!canPreview || lifecycle == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var force = false
+            var previous: ByteArray? = null
+            try {
+                while (isActive) {
+                    val jpeg = api.fetchPreviewJpeg(session, device.id, refresh = force)
+                    // Identical JPEGs reuse the existing texture. An empty or failed
+                    // response clears it, including after privacy mode is enabled.
+                    if (jpeg == null) {
+                        preview = null
+                    } else if (previous?.contentEquals(jpeg) != true) {
+                        preview = withContext(Dispatchers.Default) { decodePreview(jpeg) }
+                    }
+                    previous = jpeg
+                    refreshingPreview = false
+                    // Same cadence as the Web wall, just beyond the host cache TTL.
+                    force = withTimeoutOrNull(22_000L) { refreshPreview.receive() } != null
+                }
+            } finally {
+                preview = null
+                refreshingPreview = true
+            }
         }
     }
 
-    val bmp = remember(previewBytes) {
-        previewBytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
-    }
-
-    val hardwareChips = remember(device) {
+    val hardwareChips = remember(device.resolution, device.refreshRate, device.codecs) {
         buildList {
             if (device.resolution.isNotBlank()) add(device.resolution)
             if (device.refreshRate > 0) add("${device.refreshRate} Hz")
@@ -183,18 +243,19 @@ internal fun ZincDeviceCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(132.dp)
+                    .aspectRatio(previewAspectRatio)
                     .clip(RoundedCornerShape(8.dp))
-                    .border(1.dp, colors.border.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                    .border(1.dp, colors.borderStrong, RoundedCornerShape(8.dp))
                     .background(colors.surfaceSubtle)
                     .clickable(enabled = canConnect, onClick = connect),
                 contentAlignment = Alignment.Center,
             ) {
-                if (canConnect && bmp != null) {
+                val bitmap = preview
+                if (canPreview && bitmap != null) {
                     Image(
-                        bitmap = bmp.asImageBitmap(),
+                        bitmap = bitmap,
                         contentDescription = msgText(R.string.desktop_preview, device.name),
-                        contentScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
@@ -210,8 +271,10 @@ internal fun ZincDeviceCard(
                                     isMobileController -> msgText(R.string.mobile_client_only)
                                     isSelf -> msgText(R.string.this_device_label)
                                     !device.online -> msgText(R.string.device_offline)
-                                    !device.allowRemoteControl -> msgText(R.string.privacy_mode_enabled)
-                                    else -> msgText(R.string.waiting_for_preview)
+                                    !device.allowRemoteControl -> msgText(R.string.hosting_disabled)
+                                    device.privacyActive -> msgText(R.string.preview_hidden_for_privacy)
+                                    !visible || refreshingPreview -> msgText(R.string.waiting_for_preview)
+                                    else -> msgText(R.string.preview_unavailable)
                                 },
                                 color = colors.muted,
                                 fontSize = 11.sp,
@@ -221,29 +284,21 @@ internal fun ZincDeviceCard(
                 }
 
                 // Top-right refresh preview button
-                if (canRemoteManage) {
-                    Surface(
-                        onClick = {
-                            if (!refreshingPreview) {
-                                refreshingPreview = true
-                                scope.launch {
-                                    previewBytes = api.fetchPreviewJpeg(session, device.id, refresh = true)
-                                    refreshingPreview = false
-                                }
-                            }
-                        },
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color.Black.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp),
+                if (canPreview) {
+                    ZincIconButton(
+                        onClick = { refreshingPreview = true; refreshPreview.trySend(Unit) },
+                        enabled = !refreshingPreview,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(36.dp)
+                            .background(HudPalette.bg.copy(alpha = .72f), RoundedCornerShape(6.dp)),
                     ) {
-                        Icon(
-                            Icons.Default.Refresh,
-                            contentDescription = msgText(R.string.refresh_preview),
-                            tint = Color.White.copy(alpha = 0.9f),
-                            modifier = Modifier.padding(5.dp).size(14.dp),
-                        )
+                        if (refreshingPreview) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp), color = HudPalette.text, strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = msgText(R.string.refresh_preview),
+                                tint = HudPalette.text, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
 
@@ -253,14 +308,14 @@ internal fun ZincDeviceCard(
                     val mem = device.memPercent?.let { "${it.toInt()}%" } ?: "—"
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = Color.Black.copy(alpha = 0.62f),
+                        color = HudPalette.bg.copy(alpha = .72f),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(6.dp),
                     ) {
                         Text(
                             msgText(R.string.resource_usage, cpu, mem),
-                            color = Color.White.copy(alpha = 0.95f),
+                            color = HudPalette.text,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -272,18 +327,22 @@ internal fun ZincDeviceCard(
             // Header: OS icon + Name + Badges + Status Pill + ⋯ Menu
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).clickable(
+                        role = Role.Button,
+                        onClickLabel = msgText(R.string.device_details),
+                        onClick = { detailsOpen = true },
+                    ).heightIn(min = cardActionSize),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.Top,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = colors.surfaceSubtle,
-                        border = BorderStroke(1.dp, colors.border),
+                        border = BorderStroke(1.dp, colors.borderStrong),
                         modifier = Modifier.size(36.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -304,8 +363,10 @@ internal fun ZincDeviceCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
+                            if (favorite) Icon(Icons.Default.Star, contentDescription = msgText(R.string.starred_device),
+                                tint = colors.text, modifier = Modifier.size(13.dp))
                             if (isSelf) {
-                                MiniTag(msgText(R.string.this_device), colors.surfaceSubtle, colors.border, colors.muted)
+                                ZincStatusPill(msgText(R.string.this_device), colors.surfaceSubtle, colors.borderStrong, colors.muted)
                             }
                             val osGpu = listOf(formatOsName(device.os), device.gpu).filter { it.isNotBlank() }.joinToString(" · ")
                             if (osGpu.isNotBlank()) {
@@ -316,15 +377,6 @@ internal fun ZincDeviceCard(
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (device.version.isNotBlank()) {
-                                MiniTag(
-                                    "v${device.version}",
-                                    if (isOutdated) colors.warningSurface else colors.surfaceSubtle,
-                                    if (isOutdated) colors.warning.copy(alpha = 0.35f) else colors.border,
-                                    if (isOutdated) colors.warning else colors.muted,
-                                    mono = true,
                                 )
                             }
                         }
@@ -341,9 +393,10 @@ internal fun ZincDeviceCard(
                         else -> msgText(R.string.offline) to false
                     }
                     Surface(
+                        modifier = Modifier.widthIn(max = 120.dp),
                         shape = RoundedCornerShape(999.dp),
                         color = if (pillOnline) colors.onlineSurface else colors.surfaceSubtle,
-                        border = BorderStroke(1.dp, if (pillOnline) colors.onlineBorder else colors.border),
+                        border = BorderStroke(1.dp, if (pillOnline) colors.onlineBorder else colors.borderStrong),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -358,6 +411,8 @@ internal fun ZincDeviceCard(
                             Text(
                                 pillText,
                                 color = if (pillOnline) colors.online else colors.muted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                             )
@@ -365,7 +420,7 @@ internal fun ZincDeviceCard(
                     }
 
                     Box {
-                        ZincIconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(28.dp)) {
+                        ZincIconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(cardActionSize)) {
                             Icon(Icons.Default.MoreVert, contentDescription = msgText(R.string.device_actions), tint = colors.muted, modifier = Modifier.size(16.dp))
                         }
                         ZincDropdownMenu(
@@ -373,6 +428,16 @@ internal fun ZincDeviceCard(
                             onDismissRequest = { menuExpanded = false },
                         ) {
                             DeviceMenuHeading(msgText(R.string.device))
+                            DropdownMenuItem(
+                                text = { Text(msgText(R.string.device_details), color = colors.text, fontSize = 13.sp) },
+                                leadingIcon = { Icon(Icons.Default.Info, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
+                                onClick = { menuExpanded = false; detailsOpen = true },
+                            )
+                            if (!isSelf) DropdownMenuItem(
+                                text = { Text(msgText(if (favorite) R.string.unstar_device else R.string.star_device), color = colors.text, fontSize = 13.sp) },
+                                leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, tint = if (favorite) colors.text else colors.muted, modifier = Modifier.size(16.dp)) },
+                                onClick = { menuExpanded = false; onToggleFavorite() },
+                            )
                             DropdownMenuItem(
                                 text = { Text(msgText(R.string.rename), color = colors.text, fontSize = 13.sp) },
                                 leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
@@ -394,14 +459,20 @@ internal fun ZincDeviceCard(
                             DeviceMenuHeading(msgText(R.string.maintenance))
                             DropdownMenuItem(
                                 text = { Text(msgText(R.string.update_channel), color = colors.text, fontSize = 13.sp) },
+                                enabled = pendingAction == null,
                                 leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) },
                                 onClick = { menuExpanded = false; updatePolicyOpen = true },
                             )
                             if (canRemoteManage) {
                                 DropdownMenuItem(
                                     text = { Text(msgText(R.string.remote_update), color = colors.text, fontSize = 13.sp) },
+                                    enabled = pendingAction == null,
                                     leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, tint = colors.online, modifier = Modifier.size(16.dp)) },
-                                    onClick = { menuExpanded = false; onRemoteUpdate() },
+                                    onClick = {
+                                        menuExpanded = false
+                                        if (canScheduleUpdate(updatePolicy?.taskStatus)) onRemoteUpdate()
+                                        else updatePolicyOpen = true
+                                    },
                                 )
                             }
                             HorizontalDivider(color = colors.border)
@@ -409,17 +480,20 @@ internal fun ZincDeviceCard(
                             if (canRemoteManage) {
                                 DropdownMenuItem(
                                     text = { Text(msgText(R.string.restart_device), color = colors.text, fontSize = 13.sp) },
+                                    enabled = pendingAction == null,
                                     leadingIcon = { Icon(Icons.Default.RestartAlt, contentDescription = null, tint = colors.warning, modifier = Modifier.size(16.dp)) },
                                     onClick = { menuExpanded = false; onRequestPower("reboot") },
                                 )
                                 DropdownMenuItem(
                                     text = { Text(msgText(R.string.shut_down), color = colors.danger, fontSize = 13.sp) },
+                                    enabled = pendingAction == null,
                                     leadingIcon = { Icon(Icons.Default.PowerSettingsNew, contentDescription = null, tint = colors.danger, modifier = Modifier.size(16.dp)) },
                                     onClick = { menuExpanded = false; onRequestPower("shutdown") },
                                 )
                             }
                             DropdownMenuItem(
                                 text = { Text(msgText(R.string.remove_device), color = colors.danger, fontSize = 13.sp) },
+                                enabled = pendingAction == null,
                                 leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = colors.danger, modifier = Modifier.size(16.dp)) },
                                 onClick = { menuExpanded = false; onRequestDelete() },
                             )
@@ -436,7 +510,7 @@ internal fun ZincDeviceCard(
                 ) {
                     if (device.groupName.isNotBlank()) {
                         Box(modifier = Modifier.align(Alignment.CenterVertically)) {
-                            MiniTag(device.groupName, colors.onlineSurface, colors.onlineBorder, colors.online)
+                            ZincStatusPill(device.groupName, colors.onlineSurface, colors.onlineBorder, colors.online)
                         }
                     }
                     if (device.notes.isNotBlank()) {
@@ -453,11 +527,20 @@ internal fun ZincDeviceCard(
             }
 
             // Monospace hardware chips
-            if (hardwareChips.isNotEmpty()) {
+            if (hardwareChips.isNotEmpty() || device.version.isNotBlank()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (device.version.isNotBlank()) {
+                        ZincStatusPill(
+                            deviceVersionLabel(device.version),
+                            if (isOutdated) colors.warningSurface else colors.surfaceSubtle,
+                            if (isOutdated) colors.warning.copy(alpha = 0.35f) else colors.borderStrong,
+                            if (isOutdated) colors.warning else colors.muted,
+                            mono = true,
+                        )
+                    }
                     hardwareChips.forEach { chip ->
                         Surface(
                             shape = RoundedCornerShape(4.dp),
@@ -475,46 +558,55 @@ internal fun ZincDeviceCard(
                 }
             }
 
+            if (updatePolicy != null && updatePolicy.taskStatus.isNotEmpty() && !isFinishedUpdate(updatePolicy.taskStatus)) {
+                Text(
+                    remoteTaskDescription(updatePolicy.taskVersion, updatePolicy.taskStatus),
+                    color = remoteTaskStatusColor(updatePolicy.taskStatus),
+                    fontSize = 12.sp,
+                    modifier = Modifier.clickable(
+                        role = Role.Button,
+                        enabled = pendingAction == null,
+                        onClickLabel = msgText(R.string.update_channel),
+                        onClick = { updatePolicyOpen = true },
+                    ).padding(vertical = 4.dp),
+                )
+            }
+
             // Footer Action Bar (matching desktop DeviceCard.tsx)
             HorizontalDivider(color = colors.border)
             when {
                 canConnect -> {
-                    Box(Modifier.fillMaxWidth()) {
-                        Row(Modifier.fillMaxWidth()) {
-                            ZincButton(
-                                onClick = connect,
-                                modifier = Modifier.weight(1f).height(38.dp),
-                                shape = if (isMobileDevice) RoundedCornerShape(8.dp) else RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp),
-                            ) {
-                                Text(if (isMobileSharing) msgText(R.string.watch_screen) else msgText(R.string.connect_label), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            if (!isMobileDevice) {
-                                Box {
-                                    ZincButton(
-                                        onClick = { connectMenuExpanded = true },
-                                        modifier = Modifier.width(44.dp).height(38.dp),
-                                        shape = RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp),
-                                        contentPadding = PaddingValues(0.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Default.KeyboardArrowDown,
-                                            contentDescription = msgText(R.string.stream_connection_mode),
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                    VerticalDivider(
-                                        Modifier.align(Alignment.CenterStart).height(38.dp),
-                                        color = colors.onPrimary.copy(alpha = 0.2f),
-                                    )
-                                }
-                            }
+                    // Both halves follow the label height when the system font grows.
+                    Row(Modifier.fillMaxWidth().heightIn(min = cardActionSize).height(IntrinsicSize.Min)) {
+                        ZincButton(
+                            onClick = connect,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            shape = if (isMobileDevice) RoundedCornerShape(8.dp) else RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp),
+                        ) {
+                            Text(if (isMobileSharing) msgText(R.string.watch_screen) else msgText(R.string.connect_label), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        if (!isMobileDevice) {
+                        if (!isMobileDevice) Box(Modifier.width(cardActionSize).fillMaxHeight()) {
+                            var connectMenuExpanded by remember(device.id) { mutableStateOf(false) }
+                            ZincButton(
+                                onClick = { connectMenuExpanded = true },
+                                modifier = Modifier.fillMaxSize(),
+                                shape = RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp),
+                                contentPadding = PaddingValues(0.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.KeyboardArrowDown,
+                                    contentDescription = msgText(R.string.stream_connection_mode),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            VerticalDivider(
+                                Modifier.align(Alignment.CenterStart).fillMaxHeight(),
+                                color = colors.onPrimary.copy(alpha = 0.2f),
+                            )
                             ZincDropdownMenu(
                                 expanded = connectMenuExpanded,
                                 onDismissRequest = { connectMenuExpanded = false },
                                 modifier = Modifier.widthIn(min = 220.dp),
-
                             ) {
                                 ConnectionMenuItem(
                                     R.string.stream_control_mode,
@@ -537,7 +629,7 @@ internal fun ZincDeviceCard(
                         ZincButton(
                             variant = ZincButtonVariant.Outline,
                             onClick = onStopScreenShare,
-                            modifier = Modifier.fillMaxWidth().height(38.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 38.dp),
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.45f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.danger),
@@ -550,7 +642,7 @@ internal fun ZincDeviceCard(
                         ZincButton(
                             variant = ZincButtonVariant.Outline,
                             onClick = onStartScreenShare,
-                            modifier = Modifier.fillMaxWidth().height(38.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 38.dp),
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, colors.border),
                         ) {
@@ -560,11 +652,11 @@ internal fun ZincDeviceCard(
                         }
                     }
                 }
-                !device.online && !isMobileController && device.macAddress.isNotBlank() && onlineCount > 0 -> {
+                !device.online && !isMobileController && device.macAddress.isNotBlank() && hasWakeRelay -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         val seen = formatLastSeen(device.lastSeenAt)
                         Text(
@@ -576,13 +668,14 @@ internal fun ZincDeviceCard(
                         ZincButton(
                             variant = ZincButtonVariant.Outline,
                             onClick = onWake,
+                            enabled = pendingAction == null,
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, colors.border),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
                             Icon(Icons.Default.PowerSettingsNew, contentDescription = null, tint = colors.text, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(msgText(R.string.wake_up), color = colors.text, fontSize = 12.sp)
+                            Text(msgText(if (pendingAction == "wake") R.string.waking else R.string.wake_up), fontSize = 12.sp)
                         }
                     }
                 }
@@ -596,136 +689,17 @@ internal fun ZincDeviceCard(
                         else -> msgText(R.string.device_access_denied)
                     }
                     Surface(
-                        modifier = Modifier.fillMaxWidth().height(36.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
                         shape = RoundedCornerShape(8.dp),
                         color = colors.surfaceSubtle,
-                        border = BorderStroke(1.dp, colors.border),
+                        border = BorderStroke(1.dp, colors.borderStrong),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
                             Text(label, color = colors.muted, fontSize = 12.sp)
                         }
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-internal fun MiniTag(
-    text: String,
-    bg: Color,
-    border: Color,
-    fg: Color,
-    mono: Boolean = false,
-) {
-    Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = bg,
-        border = BorderStroke(1.dp, border),
-    ) {
-        Text(
-            text,
-            color = fg,
-            fontSize = 10.sp,
-            fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-        )
-    }
-}
-
-@Composable
-private fun LauncherDialog(
-    session: AuthSession, api: XDeskApi, device: DeviceItem, dismiss: () -> Unit, connect: () -> Unit,
-) {
-    var apps by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
-    var message by remember { mutableStateOf(msgText(R.string.loading_apps)) }
-    var busy by remember { mutableStateOf(true) }
-    var launchAccepted by remember(device.id) { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(device.id) {
-        runCatching {
-            val list = api.workspace(session, device.id).getJSONArray("apps")
-            apps = List(list.length()) { i ->
-                val item = list.getJSONObject(i)
-                item.getString("id") to item.getString("name")
-            }
-            message = if (apps.isEmpty()) msgText(R.string.empty_launcher_hint) else msgText(R.string.tap_an_item_to_launch_it)
-        }.onFailure { message = msgText(R.string.app_list_error) }
-        busy = false
-    }
-    ZincDialog(
-        title = msgText(R.string.apps_games),
-        onDismiss = dismiss,
-        dismissText = msgText(R.string.close),
-        confirmText = msgText(if (launchAccepted) R.string.connect_now else R.string.open_desktop_label),
-        onConfirm = { dismiss(); connect() },
-        confirmEnabled = !busy,
-    ) {
-        Text(message, color = XDeskColors.muted)
-        androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 220.dp)) {
-            items(apps.size) { index ->
-                val (id, name) = apps[index]
-                ZincButton(
-                    variant = ZincButtonVariant.Outline,
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        busy = true
-                        launchAccepted = false
-                        message = msgText(R.string.requesting_launch)
-                        scope.launch {
-                            val result = runCatching { api.workspace(session, device.id, id) }.getOrNull()
-                            launchAccepted = result?.optBoolean("ok") == true
-                            message = result?.optString("message")?.takeIf { it.isNotBlank() }
-                                ?: msgText(R.string.app_launch_timeout)
-                            busy = false
-                        }
-                    },
-                ) { Text(name) }
-            }
-        }
-    }
-}
-
-
-@Composable
-private fun ConnectionMenuItem(title: Int, description: Int, icon: ImageVector, iconTint: Color, onClick: () -> Unit) {
-    val colors = XDeskColors
-    DropdownMenuItem(
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(msgText(title), color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text(msgText(description), color = colors.muted, fontSize = 11.sp)
-            }
-        },
-        leadingIcon = { Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp)) },
-        onClick = onClick,
-    )
-}
-
-@Composable
-internal fun DeviceCardSkeleton(announceLoading: Boolean) {
-    val colors = XDeskColors
-    val loadingLabel = msgText(R.string.loading_devices)
-    val alpha by rememberInfiniteTransition(label = "device skeleton").animateFloat(
-        initialValue = 1f,
-        targetValue = 0.6f,
-        animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
-        label = "skeleton opacity",
-    )
-    val shape = RoundedCornerShape(8.dp)
-    Surface(
-        modifier = Modifier.fillMaxWidth().clearAndSetSemantics {
-            if (announceLoading) contentDescription = loadingLabel
-        },
-        shape = shape, color = colors.surface, border = BorderStroke(1.dp, colors.border),
-    ) {
-        Column(Modifier.padding(12.dp).alpha(alpha), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.fillMaxWidth().height(132.dp).background(colors.surfaceSubtle, shape))
-            Box(Modifier.fillMaxWidth(0.6f).height(36.dp).background(colors.surfaceSubtle, shape))
-            Box(Modifier.fillMaxWidth().height(38.dp).background(colors.surfaceSubtle, shape))
         }
     }
 }

@@ -10,16 +10,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-// Default Zinc Dark tokens (kept as top-level vals for StreamActivity HUD compatibility)
-val ZincBg = Color(0xFF09090B)
-val ZincSurface = Color(0xFF18181B)
-val ZincSurfaceSubtle = Color(0xFF27272A)
-val ZincBorder = Color(0xFF27272A)
-val ZincText = Color(0xFFFAFAFA)
-val ZincMuted = Color(0xFFA1A1AA)
-val OnlineGreen = Color(0xFF10B981)
-val DangerRed = Color(0xFFEF4444)
-val WarnAmber = Color(0xFFF59E0B)
+internal val BrandBackground = Color(0xFF09090B)
 
 @Immutable
 data class XDeskPalette(
@@ -28,6 +19,7 @@ data class XDeskPalette(
     val surface: Color,
     val surfaceSubtle: Color,
     val border: Color,
+    val borderStrong: Color,
     val text: Color,
     val muted: Color,
     val primary: Color,
@@ -36,7 +28,6 @@ data class XDeskPalette(
     val onlineSurface: Color,
     val onlineBorder: Color,
     val danger: Color,
-    val dangerSolid: Color,
     val dangerSurface: Color,
     val warning: Color,
     val warningSurface: Color,
@@ -48,6 +39,7 @@ private val DarkPalette = XDeskPalette(
     surface = Color(0xFF18181B),
     surfaceSubtle = Color(0xFF27272A),
     border = Color(0xFF27272A),
+    borderStrong = Color(0xFF3F3F46),
     text = Color(0xFFFAFAFA),
     muted = Color(0xFFA1A1AA),
     primary = Color(0xFFFAFAFA),
@@ -56,7 +48,6 @@ private val DarkPalette = XDeskPalette(
     onlineSurface = Color(0x2610B981),
     onlineBorder = Color(0x4D10B981),
     danger = Color(0xFFF87171),
-    dangerSolid = Color(0xFFDC2626),
     dangerSurface = Color(0xFF3B181C),
     warning = Color(0xFFF59E0B),
     warningSurface = Color(0x26F59E0B),
@@ -68,6 +59,7 @@ private val LightPalette = XDeskPalette(
     surface = Color(0xFFFFFFFF),
     surfaceSubtle = Color(0xFFF4F4F5),
     border = Color(0xFFE4E4E7),
+    borderStrong = Color(0xFFD4D4D8),
     text = Color(0xFF18181B),
     muted = Color(0xFF71717A),
     primary = Color(0xFF18181B),
@@ -76,10 +68,17 @@ private val LightPalette = XDeskPalette(
     onlineSurface = Color(0xFFECFDF5),
     onlineBorder = Color(0xFFA7F3D0),
     danger = Color(0xFFDC2626),
-    dangerSolid = Color(0xFFDC2626),
     dangerSurface = Color(0xFFFEF2F2),
     warning = Color(0xFFB45309),
     warningSurface = Color(0xFFFFFBEB),
+)
+
+// Shared by Compose and native View overlays. Keep the video visible behind
+// the controls and match the web HUD's Zinc 900 surface and Zinc 700 border.
+internal val HudPalette = DarkPalette.copy(
+    bg = DarkPalette.bg.copy(alpha = .94f),
+    surface = DarkPalette.surface.copy(alpha = .90f),
+    border = DarkPalette.borderStrong,
 )
 
 val LocalXDeskPalette = staticCompositionLocalOf { DarkPalette }
@@ -88,8 +87,8 @@ val XDeskColors: XDeskPalette
     @Composable get() = LocalXDeskPalette.current
 
 private val XDeskDarkColors = darkColorScheme(
-    primary = Color(0xFFFAFAFA),
-    onPrimary = Color(0xFF09090B),
+    primary = DarkPalette.primary,
+    onPrimary = DarkPalette.onPrimary,
     background = DarkPalette.bg,
     onBackground = DarkPalette.text,
     surface = DarkPalette.surface,
@@ -101,8 +100,8 @@ private val XDeskDarkColors = darkColorScheme(
 )
 
 private val XDeskLightColors = lightColorScheme(
-    primary = Color(0xFF18181B),
-    onPrimary = Color(0xFFFAFAFA),
+    primary = LightPalette.primary,
+    onPrimary = LightPalette.onPrimary,
     background = LightPalette.bg,
     onBackground = LightPalette.text,
     surface = LightPalette.surface,
@@ -112,6 +111,13 @@ private val XDeskLightColors = lightColorScheme(
     outline = LightPalette.border,
     error = LightPalette.danger,
 )
+
+@Composable
+internal fun XDeskHudTheme(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalXDeskPalette provides HudPalette) {
+        MaterialTheme(colorScheme = XDeskDarkColors, content = content)
+    }
+}
 
 @Composable
 fun XDeskTheme(

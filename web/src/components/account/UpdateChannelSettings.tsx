@@ -1,15 +1,9 @@
-import { createContext, useContext, useState } from "react";
+import { useContext, useState } from "react";
 import { tr } from "../../i18n/index.ts";
 import { saveDefaultUpdateChannel } from "../../lib/api";
-import { UpdatePolicyContext } from "../../hooks/useUpdatePolicies";
+import { UpdatePolicyContext, UpdateChannelContext } from "../../hooks/useUpdatePolicies";
 import type { UpdateChannel } from "../../lib/updater";
 import { Button, Card, SegmentedControl, SettingRow } from "../ui";
-
-export const UpdateChannelContext = createContext<{
-  channel: UpdateChannel;
-  disabled: boolean;
-  select: (channel: UpdateChannel) => void;
-} | null>(null);
 
 function ChannelControl({ value, onChange, label, disabled }: {
   value: UpdateChannel;
@@ -56,27 +50,29 @@ export function UpdateChannelSettings() {
   }
 
   return (
-    <Card className="flex flex-col gap-3">
+    <Card className="divide-y divide-border py-0 sm:py-0">
       <SettingRow title={tr("accountUpdateChannel")} description={tr("accountUpdateChannelHelp")} control={
         <ChannelControl value={policies.snapshot.account_update_channel} onChange={saveDefault}
           label={tr("accountUpdateChannel")} disabled={saving} />
       } />
       {settings && local && (
-        <div className="space-y-3 border-t border-light-border pt-3 dark:border-dark-border">
-          <SettingRow title={tr("localUpdateChannel")}
-            description={local.update_channel_locked ? tr("updateChannelLocked") : temporary ? tr("temporaryUpdateChannel")
-              : local.update_channel ? tr("deviceUpdateChannelOverride") : tr("localChannelFollowsAccount")}
-            control={<ChannelControl value={settings.channel} onChange={settings.select}
-              label={tr("localUpdateChannel")} disabled={settings.disabled} />} />
-          {temporary && (
-            <Button variant="secondary" size="sm" className="self-start" disabled={settings.disabled}
-              onClick={() => settings.select(local.effective_update_channel)}>
-              {tr(local.update_channel ? "restoreUpdateChannel" : "followAccountChannel")}
-            </Button>
-          )}
-        </div>
+        <SettingRow title={tr("localUpdateChannel")}
+          description={local.update_channel_locked ? tr("updateChannelLocked") : temporary ? tr("temporaryUpdateChannel")
+            : local.update_channel ? tr("deviceUpdateChannelOverride") : tr("localChannelFollowsAccount")}
+          control={
+            <div className="flex flex-col items-start gap-2 sm:items-end">
+              <ChannelControl value={settings.channel} onChange={settings.select}
+                label={tr("localUpdateChannel")} disabled={settings.disabled} />
+              {temporary && (
+                <Button variant="secondary" size="sm" disabled={settings.disabled}
+                  onClick={() => settings.select(local.effective_update_channel)}>
+                  {tr(local.update_channel ? "restoreUpdateChannel" : "followAccountChannel")}
+                </Button>
+              )}
+            </div>
+          } />
       )}
-      {(error || policies.bindingError) && <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{error || policies.bindingError}</p>}
+      {(error || policies.bindingError) && <p role="alert" className="py-4 text-xs text-error-text dark:text-hud-danger">{error || policies.bindingError}</p>}
     </Card>
   );
 }

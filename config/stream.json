@@ -1,7 +1,7 @@
 {
-  "fallbackStunUrl": "stun:stun.l.google.com:19302",
   "maxTransferFileMB": 512,
   "captureBitrateKbps": 8000,
+  "videoLimitsKbps": [1500, 2000, 3000, 5000, 8000, 10000, 15000, 20000],
   "localFileBlockBytes": 393216,
   "displayPresets": [
     { "width": 1920, "height": 1080, "refresh_rate": 60 },
@@ -21,6 +21,7 @@
     "allow_terminal": true,
     "disable_files": false,
     "lock_on_disconnect": false,
+    "mac_gamepad_mapping": false,
     "virtual_display": true,
     "virtual_display_hz": 60,
     "virtual_display_res": "2560x1440",

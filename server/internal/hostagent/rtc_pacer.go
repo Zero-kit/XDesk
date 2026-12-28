@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pion/rtp"
+	"xdesk/server/internal/stream"
 )
 
 const (
@@ -26,6 +27,7 @@ type rtcFrame struct {
 // A pending frame hasn't consumed RTP sequence numbers yet. Dropping a stale
 // dependency chain therefore won't trigger NACKs for packets we never sent.
 type rtcVideoQueue struct {
+	av1     bool
 	keys    atomic.Uint64
 	mu      sync.Mutex
 	wake    chan struct{}
@@ -33,38 +35,18 @@ type rtcVideoQueue struct {
 	waitKey bool
 }
 
-// Inspect only Annex-B headers. Encoders can send parameter sets separately
-// from an IDR, so keep queued headers ahead of a bare recovery frame.
-func rtcFrameKind(data []byte, hevc bool) (key, headersOnly bool) {
-	for {
-		i := bytes.Index(data, []byte{0, 0, 1})
-		if i < 0 || i+3 >= len(data) {
-			return false, headersOnly
-		}
-		data = data[i+3:]
-		if hevc {
-			t := (data[0] >> 1) & 63
-			if t <= 31 {
-				return t >= 16 && t <= 21, false
-			}
-			headersOnly = headersOnly || (t >= 32 && t <= 34)
-		} else {
-			t := data[0] & 31
-			if t >= 1 && t <= 5 {
-				return t == 5, false
-			}
-			headersOnly = headersOnly || t == 7 || t == 8
-		}
-	}
-}
-
 func (q *rtcVideoQueue) enqueueTracked(data []byte, hevc bool, first *atomic.Bool) {
 	// Capture buffers can be reused as soon as WriteSample returns.
-	key, headersOnly := rtcFrameKind(data, hevc)
+	var key, headersOnly bool
+	if q.av1 {
+		key = av1DecoderReady(data)
+	} else {
+		key, headersOnly = stream.AnnexBFrameKind(data, hevc)
+	}
 	if key {
 		q.keys.Add(1)
 	}
-	f := rtcFrame{first: first, at: time.Now(), key: key, headersOnly: headersOnly, data: bytes.Clone(data)}
+	f := rtcFrame{first: first, at: time.Now(), key: key, headersOnly: headersOnly, data: data}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.push(f)
@@ -91,6 +73,9 @@ func (q *rtcVideoQueue) push(f rtcFrame) {
 		q.waitKey = true
 		return
 	}
+	// A skipped picture needs no private copy. Only queued frames can
+	// outlive the encoder's reusable buffer.
+	f.data = bytes.Clone(f.data)
 	q.frames = append(q.frames, f)
 }
 
@@ -141,11 +126,12 @@ func rtcPaceSpan(size, kbps int, key bool) time.Duration {
 	return min(limit, time.Duration(size)*4*time.Millisecond/time.Duration(kbps))
 }
 
-func (w *rtcWriter) sendPaced(packets []*rtp.Packet, span time.Duration, timer *time.Timer) error {
+func (w *rtcWriter) sendPaced(packets []*rtp.Packet, span time.Duration, timer *time.Timer) (uint64, error) {
+	var payloadBytes uint64
 	start := time.Now()
 	for i, pkt := range packets {
 		if err := w.ctx.Err(); err != nil {
-			return err
+			return 0, err
 		}
 		// Absolute deadlines include time spent writing and timer overshoot.
 		// MTU-sized packets are grouped into sub-millisecond bursts.
@@ -154,15 +140,16 @@ func (w *rtcWriter) sendPaced(packets []*rtp.Packet, span time.Duration, timer *
 			timer.Reset(wait)
 			select {
 			case <-w.ctx.Done():
-				return w.ctx.Err()
+				return 0, w.ctx.Err()
 			case <-timer.C:
 			}
 		}
 		if err := w.WriteRTP(pkt); err != nil {
-			return err
+			return 0, err
 		}
+		payloadBytes += uint64(len(pkt.Payload))
 	}
-	return nil
+	return payloadBytes, nil
 }
 
 func (w *rtcWriter) paceLoop(ps *peerSession, congested func()) {
@@ -207,17 +194,19 @@ func (w *rtcWriter) paceLoop(ps *peerSession, congested func()) {
 				continue
 			}
 			span := rtcPaceSpan(len(frame.data), ps.abr.Current(), frame.key)
-			if err := w.sendPaced(packets, span, timer); err != nil {
+			payloadBytes, err := w.sendPaced(packets, span, timer)
+			if err != nil {
 				if w.ctx.Err() != nil {
 					return
 				}
 				if !loggedErr {
-					log.Printf("[rtc] WriteRTP failed (hevc=%v): %v", w.isHEVC, err)
+					log.Printf("[rtc] WriteRTP failed (codec=%s): %v", w.codec, err)
 					loggedErr = true
 				}
 				w.video.writeFailed()
 				continue
 			}
+			ps.videoBytesSent.Add(payloadBytes)
 			w.sent.Add(1)
 			if frame.key {
 				ps.keysSent.Add(1)

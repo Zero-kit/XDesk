@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"xdesk/server/internal/stream"
+
 	"github.com/pion/logging"
 	"github.com/pion/turn/v4"
 )
@@ -98,8 +100,11 @@ type RelayServer struct {
 }
 
 // Start launches a lightweight embedded STUN + TURN server on UDP addr (e.g. ":3478").
-// credsFn is invoked on incoming allocations so live admin UI credential updates take effect immediately.
-func Start(addr, publicIP, realm string, minPort, maxPort uint16, credsFn func() (username, password string), listeners ...net.Listener) (*RelayServer, error) {
+// Credentials and login sessions are checked for each authenticated TURN request.
+func Start(addr, publicIP, realm string, minPort, maxPort uint16, credsFn func() (username, password string), sessionValid func(string) bool, listeners ...net.Listener) (*RelayServer, error) {
+	if credsFn == nil || sessionValid == nil {
+		return nil, fmt.Errorf("embedded TURN requires a login session validator")
+	}
 	if addr == "" {
 		addr = ":3478"
 	}
@@ -111,16 +116,18 @@ func Start(addr, publicIP, realm string, minPort, maxPort uint16, credsFn func()
 		maxPort = defaultRelayMaxPort
 	}
 
+	relayIP := net.ParseIP(strings.TrimSpace(publicIP)).To4()
+	if stream.IsProxyFakeIP(relayIP) {
+		return nil, fmt.Errorf("TURN public IP cannot be a proxy Fake-IP")
+	}
+
 	udpConn, err := net.ListenPacket("udp4", addr)
 	if err != nil {
 		return nil, fmt.Errorf("listen udp %s: %w", addr, err)
 	}
 
-	fixedIP := false
-	relayIP := net.ParseIP(strings.TrimSpace(publicIP)).To4()
-	if relayIP != nil {
-		fixedIP = true
-	} else {
+	fixedIP := relayIP != nil
+	if !fixedIP {
 		relayIP = detectOutboundIPv4()
 	}
 
@@ -147,17 +154,13 @@ func Start(addr, publicIP, realm string, minPort, maxPort uint16, credsFn func()
 			if u == "" || p == "" {
 				return nil, false
 			}
-			// Enforce RFC 8489 time-limited HMAC-SHA1 credentials (<unix_expiry>:<baseUser>).
-			idx := strings.IndexByte(username, ':')
-			if idx <= 0 {
-				return nil, false
-			}
-			expStr, base := username[:idx], username[idx+1:]
-			if base != u {
+			expStr, rest, _ := strings.Cut(username, ":")
+			session, base, ok := strings.Cut(rest, ":")
+			if !ok || session == "" || base != u {
 				return nil, false
 			}
 			exp, err := strconv.ParseInt(expStr, 10, 64)
-			if err != nil || time.Now().Unix() > exp {
+			if err != nil || time.Now().Unix() >= exp || !sessionValid(session) {
 				return nil, false
 			}
 			pass := computeTURNHMAC(p, username)
@@ -238,7 +241,7 @@ func (s *RelayServer) UpdateHost(host string) {
 		if s.hasClientHost {
 			return
 		}
-		if cur != nil && !cur.IsLoopback() && !isBenchmarkRange(cur) {
+		if cur != nil && !cur.IsLoopback() && !stream.IsProxyFakeIP(cur) {
 			return
 		}
 		ip = net.IPv4(127, 0, 0, 1)
@@ -253,11 +256,27 @@ func (s *RelayServer) UpdateHost(host string) {
 	log.Printf("[turn] relay_ip updated to %s (from client host %q)", ip.String(), clean)
 }
 
+// ResetDynamicIP forgets the prior configured host when auto-detection is restored.
+func (s *RelayServer) ResetDynamicIP() {
+	if s == nil || s.fixedIP {
+		return
+	}
+	ip := detectOutboundIPv4()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hasClientHost = false
+	clear(s.dnsCache)
+	s.gen.SetIP(ip)
+}
+
 func (s *RelayServer) resolveHostIPv4(host string) net.IP {
 	if strings.EqualFold(host, "localhost") {
 		return net.IPv4(127, 0, 0, 1)
 	}
 	if parsed := net.ParseIP(host); parsed != nil {
+		if stream.IsProxyFakeIP(parsed) {
+			return nil
+		}
 		return parsed.To4()
 	}
 
@@ -277,7 +296,7 @@ func (s *RelayServer) resolveHostIPv4(host string) net.IP {
 	}
 	var resolved net.IP
 	for _, candidate := range ips {
-		if v4 := candidate.To4(); v4 != nil {
+		if v4 := candidate.To4(); v4 != nil && !stream.IsProxyFakeIP(v4) {
 			resolved = append(net.IP(nil), v4...)
 			break
 		}
@@ -295,38 +314,11 @@ func (s *RelayServer) resolveHostIPv4(host string) net.IP {
 	return resolved
 }
 
-func isBenchmarkRange(ip net.IP) bool {
-	v4 := ip.To4()
-	if v4 == nil {
-		return false
-	}
-	// 198.18.0.0/15 (often used by virtual TUN/proxy interfaces)
-	return v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)
-}
-
 func detectOutboundIPv4() net.IP {
-	if conn, err := net.Dial("udp4", "8.8.8.8:80"); err == nil {
-		defer conn.Close()
-		if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok && addr.IP.To4() != nil {
-			return addr.IP.To4()
-		}
+	if ip := stream.OutboundIPv4(); ip != nil {
+		return ip
 	}
-	if ifaces, err := net.Interfaces(); err == nil {
-		for _, iface := range ifaces {
-			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-				continue
-			}
-			addrs, _ := iface.Addrs()
-			for _, a := range addrs {
-				if ipNet, ok := a.(*net.IPNet); ok {
-					if v4 := ipNet.IP.To4(); v4 != nil && !v4.IsLoopback() {
-						return v4
-					}
-				}
-			}
-		}
-	}
-	return net.ParseIP("127.0.0.1")
+	return net.IPv4(127, 0, 0, 1)
 }
 
 // allowTURNPeerIP blocks TURN relay permissions to loopback, link-local (including cloud metadata),
@@ -339,11 +331,15 @@ func allowTURNPeerIP(_ net.Addr, peerIP net.IP) bool {
 	if peerIP.IsUnspecified() || peerIP.IsLoopback() || peerIP.IsLinkLocalUnicast() || peerIP.IsLinkLocalMulticast() || peerIP.IsMulticast() {
 		return false
 	}
+	v4 := peerIP.To4()
+	if v4 != nil && (v4[0] == 0 || stream.IsProxyFakeIP(v4)) {
+		return false
+	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("XDESK_TURN_DENY_PRIVATE")), "true") {
 		if peerIP.IsPrivate() {
 			return false
 		}
-		if v4 := peerIP.To4(); v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+		if v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
 			return false // CGNAT 100.64.0.0/10
 		}
 	}
@@ -357,11 +353,11 @@ func computeTURNHMAC(secret, username string) string {
 }
 
 // IssueTempCredentials creates a time-limited RFC 8489 TURN REST credential pair.
-func IssueTempCredentials(baseUser, secret string, ttl time.Duration) (username, password string) {
-	if ttl <= 0 {
-		ttl = 12 * time.Hour
+func IssueTempCredentials(baseUser, secret, session string, expires time.Time) (username, password string) {
+	if baseUser == "" || secret == "" || session == "" || strings.Contains(session, ":") {
+		return "", ""
 	}
-	username = fmt.Sprintf("%d:%s", time.Now().Add(ttl).Unix(), baseUser)
+	username = fmt.Sprintf("%d:%s:%s", expires.Unix(), session, baseUser)
 	password = computeTURNHMAC(secret, username)
 	return username, password
 }

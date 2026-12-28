@@ -97,13 +97,6 @@ type cursorInfo struct {
 	PtScreenPos point
 }
 
-func LockWorkstation() {
-	if lockActiveUserWorkstation() {
-		return
-	}
-	_, _, _ = procLockWorkStation.Call()
-}
-
 // EnumDisplayDevices reports the display adapter, which can differ from the
 // encoding GPU on a hybrid notebook.
 func displayGPU() string {

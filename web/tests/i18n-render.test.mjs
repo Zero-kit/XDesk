@@ -21,15 +21,16 @@ test("mounted page modules render both languages without reloading the catalogs"
       ["pages/StreamInputPage", "省流", "Data saver"],
       ["pages/LocalHostPage", "被控安全与无人值守", "Host security &amp; unattended access"],
       ["pages/AuditLogsPage", "导出 CSV", "Export CSV"],
-      ["pages/AccountPage", "已登录会话", "Signed-in sessions"],
+      ["pages/AccountPage", "会话与安全", "Sessions and security"],
     ];
     const props = {
       theme: "system", devices: [], activeTab: "devices", health: null,
       config: DEFAULT_HOST_CONFIG, prefs: DEFAULT_PREFS, user: { id: 1, username: "demo" },
     };
-    globalThis.document = { documentElement: {} };
     for (const [path, zh, en] of cases) {
       const component = (await vite.ssrLoadModule("/src/" + path + ".tsx"))[path.split("/").pop()];
+      // Let the UI primitives initialize in server-rendering mode before providing the language target.
+      globalThis.document = { documentElement: {} };
       for (const mode of ["web", "desktop"]) {
         for (const lang of ["en-US", "zh-CN"]) {
           i18n.setLanguage(lang);
@@ -37,6 +38,10 @@ test("mounted page modules render both languages without reloading the catalogs"
           if (["pages/LoginPage", "components/AppShell", "pages/AccountPage"].includes(path)) {
             const trigger = lang === "zh-CN" ? 'aria-label="界面语言"' : 'aria-label="Language"';
             assert.equal(html.includes(trigger), path !== "pages/AccountPage");
+          }
+          if (path === "pages/AccountPage") {
+            // Session rows mount only after selecting this tab (covered by session-ui).
+            assert.ok(!html.includes(i18n.tr("signedInSessions")));
           }
           if (path === "pages/LoginPage") {
             const online = rttMs => renderToStaticMarkup(createElement(component, { ...props, mode, health: { rttMs } }));
@@ -48,6 +53,7 @@ test("mounted page modules render both languages without reloading the catalogs"
           if (lang === "en-US") assert.doesNotMatch(html.replaceAll("简体中文", ""), /\p{Script=Han}/u, path);
         }
       }
+      delete globalThis.document;
     }
   } finally {
     delete globalThis.document;

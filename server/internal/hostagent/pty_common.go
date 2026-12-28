@@ -86,7 +86,7 @@ func (a *Agent) handlePTYOpen(ps *peerSession, id string, cols, rows int) {
 
 	sess := &ptySession{id: id, handle: h, done: make(chan struct{}), input: make(chan []byte, 32)}
 	ps.ptyMu.Lock()
-	if ps.rootCtx.Err() != nil {
+	if len(ps.ptys) > 0 || ps.rootCtx.Err() != nil {
 		ps.ptyMu.Unlock()
 		sess.close()
 		go h.Wait()

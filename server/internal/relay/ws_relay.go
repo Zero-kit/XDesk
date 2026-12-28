@@ -1,16 +1,19 @@
 package relay
 
 import (
+	"bytes"
+	"encoding/json"
 	"log"
 	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"xdesk/server/internal/stream"
 
 	"github.com/gorilla/websocket"
 	"xdesk/server/internal/auth"
+	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/stream"
 )
 
 func allowRelayOrigin(r *http.Request) bool {
@@ -18,25 +21,30 @@ func allowRelayOrigin(r *http.Request) bool {
 }
 
 const (
-	wsRelayPairTimeout    = 15 * time.Second
-	wsRelayMaxMessage     = stream.MaxVideoFrameSize + stream.RelayVideoHeader
-	wsRelayPingInterval   = 25 * time.Second
-	wsRelayReadWait       = 65 * time.Second
-	wsRelayHiQueueCap     = 128
-	wsRelayBulkQueueCap   = 256
-	wsRelayVideoQueueCap  = 32
-	wsRelayMaxQueued      = 16 << 20
-	wsRelayCtrlReadMax    = 1 << 20
-	wsRelayKeyframeMinGap = 1 * time.Second
-	wsRelayBulkThreshold  = 4096
+	wsRelayPairTimeout   = 15 * time.Second
+	wsRelayMaxMessage    = stream.MaxVideoFrameSize + stream.RelayVideoHeader
+	wsRelayPingInterval  = 25 * time.Second
+	wsRelayReadWait      = 65 * time.Second
+	wsRelayHiQueueCap    = 128
+	wsRelayBulkQueueCap  = 256
+	wsRelayVideoQueueCap = stream.RelayVideoQueueFrames
+	wsRelayMaxQueued     = stream.RelayQueueBytes
+	wsRelayCtrlReadMax   = 1 << 20
+	wsRelayBulkThreshold = 4096
 )
 
 var wsRelayKeyframeReqPkt = []byte("\x03{\"type\":\"keyframe.req\"}")
 
+var wsRelayCongestionPkt = []byte("\x03{\"type\":\"keyframe.req\",\"relay_congested\":true}")
+
 type relayMsg struct {
 	msgType int
 	data    []byte
+	at      time.Time
+	sender  *relayPeer
 }
+
+func (m relayMsg) RelayVideoInfo() ([]byte, time.Time) { return m.data, m.at }
 
 type relayPeer struct {
 	conn          *websocket.Conn
@@ -45,9 +53,9 @@ type relayPeer struct {
 	hiCh          chan relayMsg
 	bulkCh        chan relayMsg
 	videoCh       chan relayMsg
+	video         stream.RelayVideoQueue[relayMsg]
 	doneCh        chan struct{}
 	queued        atomic.Int64
-	lastKeyframe  atomic.Int64 // unix nano
 	once          sync.Once
 }
 
@@ -81,20 +89,12 @@ func (p *relayPeer) isClosed() bool {
 	}
 }
 
-func (p *relayPeer) requestKeyframe() {
-	now := time.Now().UnixNano()
-	prev := p.lastKeyframe.Load()
-	if prev != 0 && now-prev < wsRelayKeyframeMinGap.Nanoseconds() {
-		return
+func (p *relayPeer) requestKeyframe(refresh stream.RelayRefresh) {
+	pkt := wsRelayKeyframeReqPkt
+	if refresh == stream.RelayCongested {
+		pkt = wsRelayCongestionPkt
 	}
-	if !p.lastKeyframe.CompareAndSwap(prev, now) {
-		return
-	}
-	select {
-	case <-p.doneCh:
-	case p.hiCh <- relayMsg{msgType: websocket.BinaryMessage, data: wsRelayKeyframeReqPkt}:
-	default:
-	}
+	p.enqueue(websocket.BinaryMessage, pkt, nil)
 }
 
 func (p *relayPeer) enqueue(msgType int, data []byte, sender *relayPeer) bool {
@@ -102,43 +102,33 @@ func (p *relayPeer) enqueue(msgType int, data []byte, sender *relayPeer) bool {
 		return false
 	}
 	// Route video frames to a separate droppable queue so control/input/audio stay responsive.
-	if msgType == websocket.BinaryMessage && len(data) >= 2 && data[0] == 0x01 {
-		isKey := (data[1] & 1) != 0
-		n := int64(len(data))
-		if p.queued.Add(n) > wsRelayMaxQueued {
-			p.queued.Add(-n)
-			if !isKey && sender != nil {
-				sender.requestKeyframe()
+	if msgType == websocket.BinaryMessage && len(data) >= 2 && data[0] == stream.RelayVideo {
+		// Only independently decodable AV1 can replace a dropped chain.
+		// Don't treat a sequence header alone or a mislabeled delta as a key.
+		key := false
+		if len(data) > stream.RelayVideoHeader && data[1]&stream.RelayFlagKeyframe != 0 {
+			frame := data[stream.RelayVideoHeader:]
+			if data[1]&stream.RelayFlagAV1 != 0 {
+				key = stream.AV1DecoderReady(frame)
+			} else {
+				key = qstream.ContainsIDR(frame, data[1]&stream.RelayFlagHEVC != 0)
 			}
-			return true
 		}
-		select {
-		case <-p.doneCh:
-			p.queued.Add(-n)
-			return false
-		case p.videoCh <- relayMsg{msgType: msgType, data: data}:
-			return true
-		default:
-			p.queued.Add(-n)
-			// Slow receiver: drop non-keyframe and request an IDR instead of killing the session.
-			if sender != nil {
-				sender.requestKeyframe()
-			}
-			return true
+		msg := relayMsg{msgType: msgType, data: data, at: time.Now(), sender: sender}
+		if refresh := p.video.Push(p.videoCh, &p.queued, msg, key); refresh != stream.RelayOK && sender != nil {
+			sender.requestKeyframe(refresh)
 		}
+		return !p.isClosed()
 	}
 
 	// Keep the file header, chunks and short tail in one FIFO. Input/audio
 	// still use the high-priority queue on a desktop connection.
-	if msgType == websocket.BinaryMessage && len(data) > 1 && data[0] == 3 && stream.IsFileControl(data[1:]) {
+	if msgType == websocket.BinaryMessage && len(data) > 1 && data[0] == stream.RelayControl && stream.IsFileControl(data[1:]) {
 		return p.enqueueOrdered(msgType, data, sender)
 	}
 
-	// Route other large control payloads (e.g. clipboard images) to bulkCh
-	// so they never starve or overflow hiCh used by interactive input and audio.
-	isBulk := msgType == websocket.BinaryMessage && len(data) >= wsRelayBulkThreshold && data[0] == 0x03
 	targetCh := p.hiCh
-	if isBulk {
+	if msgType == websocket.BinaryMessage && len(data) > 1 && data[0] == stream.RelayControl && bulkControl(data[1:]) {
 		targetCh = p.bulkCh
 	}
 
@@ -159,42 +149,100 @@ func (p *relayPeer) enqueue(msgType int, data []byte, sender *relayPeer) bool {
 	}
 }
 
+// Keep every part of a clipboard transfer in the same FIFO, including
+// the small start message and final chunk. A short tail in hiCh can arrive
+// before the first chunk. Cursor bitmaps and references also share a FIFO,
+// but remain interactive. Skip parsing large image bodies on the relay.
+func bulkControl(payload []byte) bool {
+	if len(payload)+1 >= wsRelayBulkThreshold {
+		// The host emits type first. Even a full 128x128 RGBA cursor is
+		// below this bound after PNG and base64 encoding.
+		return len(payload) > 128<<10 || !bytes.HasPrefix(payload, []byte(`{"type":"cursor.image"`))
+	}
+	if !bytes.Contains(payload, []byte(`"clipboard.`)) {
+		return false
+	}
+	var msg struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(payload, &msg) != nil {
+		return false
+	}
+	return msg.Type == "clipboard.text" || strings.HasPrefix(msg.Type, "clipboard.image.")
+}
+
 // Tool sessions and desktop file transfers must preserve packet order.
 func (p *relayPeer) enqueueOrdered(msgType int, data []byte, sender *relayPeer) bool {
-	if msgType != websocket.BinaryMessage || len(data) == 0 || data[0] != 3 || len(data) > wsRelayCtrlReadMax {
+	if msgType != websocket.BinaryMessage || len(data) == 0 || data[0] != stream.RelayControl || len(data) > wsRelayCtrlReadMax {
+		return false
+	}
+	if p.isClosed() || (sender != nil && sender.isClosed()) {
 		return false
 	}
 	n := int64(len(data))
+	msg := relayMsg{msgType: msgType, data: data}
+	reserve := func() bool {
+		if p.queued.Add(n) <= wsRelayMaxQueued {
+			return true
+		}
+		p.queued.Add(-n)
+		return false
+	}
+	// A healthy receiver normally has both byte and channel capacity. Do
+	// not allocate a timer for every packet on this path.
+	reserved := reserve()
+	if reserved {
+		select {
+		case p.bulkCh <- msg:
+			return true
+		default:
+		}
+	}
 	var senderDone <-chan struct{}
 	if sender != nil {
 		senderDone = sender.doneCh
 	}
-	deadline := time.After(10 * time.Second)
-	for p.queued.Add(n) > wsRelayMaxQueued {
-		p.queued.Add(-n)
-		select {
-		case <-senderDone:
-			return false
-		case <-p.doneCh:
-			return false
-		case <-deadline:
-			return false
-		case <-time.After(10 * time.Millisecond):
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	if !reserved {
+		retry := time.NewTicker(10 * time.Millisecond)
+		defer retry.Stop()
+		for !reserved {
+			select {
+			case <-senderDone:
+				return false
+			case <-p.doneCh:
+				return false
+			case <-deadline.C:
+				return false
+			case <-retry.C:
+				reserved = reserve()
+			}
 		}
 	}
 	select {
-	case p.bulkCh <- relayMsg{msgType: msgType, data: data}:
+	case p.bulkCh <- msg:
 		return true
 	case <-senderDone:
 	case <-p.doneCh:
-	case <-deadline:
+	case <-deadline.C:
 	}
 	p.queued.Add(-n)
 	return false
 }
 
 func (p *relayPeer) writeMsg(msg relayMsg) bool {
-	p.queued.Add(-int64(len(msg.data)))
+	if !msg.at.IsZero() {
+		send, refresh := p.video.Take(p.videoCh, &p.queued, msg, time.Now())
+		if refresh != stream.RelayOK && msg.sender != nil {
+			msg.sender.requestKeyframe(refresh)
+		}
+		if !send {
+			return true
+		}
+	} else {
+		p.queued.Add(-int64(len(msg.data)))
+	}
 	_ = p.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	return p.conn.WriteMessage(msg.msgType, msg.data) == nil
 }
@@ -273,10 +321,12 @@ func (s *wsRelaySession) closeBoth() {
 // WSRelay pairs same-account host and controller WebSocket connections on /ws/relay
 // and forwards binary/text frames over a single TCP port.
 type WSRelay struct {
-	authMgr  *auth.Manager
-	upgrader websocket.Upgrader
-	mu       sync.Mutex
-	sessions map[string]*wsRelaySession
+	ValidateForward  func(userID, authSessionID, sessionID, role string) bool
+	AuthorizeDesktop func(userID, authSessionID, sessionID, role string) <-chan struct{}
+	authMgr          *auth.Manager
+	upgrader         websocket.Upgrader
+	mu               sync.Mutex
+	sessions         map[string]*wsRelaySession
 }
 
 // NewWSRelay creates a single-port WebSocket media/control relay handler.
@@ -350,9 +400,57 @@ func (r *WSRelay) ServeWS(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	forward := strings.HasPrefix(sessionID, "hl_pf_")
+	if forward &&
+		(r.ValidateForward == nil || !r.ValidateForward(claims.UserID, claims.SessionID, sessionID, role)) {
+		http.Error(w, `{"error":"invalid_forward_session"}`, http.StatusForbidden)
+		return
+	}
+	var desktopDone <-chan struct{}
+	if !forward {
+		if r.AuthorizeDesktop != nil {
+			desktopDone = r.AuthorizeDesktop(claims.UserID, claims.SessionID, sessionID, role)
+		}
+		if r.AuthorizeDesktop == nil || (role == "host" && desktopDone == nil) {
+			http.Error(w, `{"error":"invalid_relay_session"}`, http.StatusForbidden)
+			return
+		}
+	}
+
 	conn, err := r.upgrader.Upgrade(w, req, nil)
 	if err != nil {
 		return
+	}
+	defer conn.Close()
+	expiry := time.AfterFunc(time.Until(time.Unix(claims.ExpiresAt, 0)), func() { _ = conn.Close() })
+	defer expiry.Stop()
+	if !forward {
+		// Existing controllers open this WebSocket before requesting relay over signaling.
+		// Leave that connection isolated until signaling authorizes it for this login.
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		ticker := time.NewTicker(40 * time.Millisecond)
+		defer ticker.Stop()
+		for desktopDone == nil {
+			select {
+			case <-req.Context().Done():
+				return
+			case <-timer.C:
+				_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "relay authorization required"), time.Now().Add(time.Second))
+				return
+			case <-ticker.C:
+				desktopDone = r.AuthorizeDesktop(claims.UserID, claims.SessionID, sessionID, role)
+			}
+		}
+		finished := make(chan struct{})
+		defer close(finished)
+		go func() {
+			select {
+			case <-desktopDone:
+				_ = conn.Close()
+			case <-finished:
+			}
+		}()
 	}
 	if role == "host" {
 		conn.SetReadLimit(wsRelayMaxMessage)

@@ -1,16 +1,19 @@
+import java.net.URI
+
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 val releaseConfig = groovy.json.JsonSlurper().parse(rootProject.file("../../config/release.json")) as Map<*, *>
-val releaseHistoryAssets = layout.buildDirectory.dir("generated/releaseHistory/assets")
-val copyReleaseHistory by tasks.registering(Sync::class) {
-    from(rootProject.file("../../config/release-history.json"))
-    into(releaseHistoryAssets)
-}
-val defaultServerUrl: String = (System.getenv("XDESK_DEFAULT_SERVER_URL") ?: "").trim()
+val defaultServerUrl = System.getenv("XDESK_SERVER_URL")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: releaseConfig["defaultServerUrl"] as String
+
+val serverUri = URI(defaultServerUrl)
+require(serverUri.scheme?.lowercase() in setOf("http", "https") && serverUri.host != null &&
+    serverUri.userInfo == null && serverUri.query == null && serverUri.fragment == null &&
+    (serverUri.port == -1 || serverUri.port in 1..65535)) { "Invalid server address" }
 val releaseKeystorePath: String = (System.getenv("ANDROID_KEYSTORE_PATH") ?: "").trim()
 val releaseKeystorePassword: String = (System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "").trim()
 val releaseKeyAlias: String = (System.getenv("ANDROID_KEY_ALIAS") ?: "").trim()
@@ -22,18 +25,18 @@ val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
 
 android {
     namespace = "com.xdesk.mobile"
-    compileSdk = 35
-    sourceSets.getByName("main").assets.srcDir(releaseHistoryAssets)
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
+    ndkVersion = "27.2.12479018" // Match the AAR toolchain in build-android.yml.
 
     defaultConfig {
         applicationId = "com.xdesk.mobile"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 37
         versionCode = releaseConfig["androidVersionCode"] as Int
         versionName = releaseConfig["version"] as String
         buildConfigField("String", "GITHUB_REPO", groovy.json.JsonOutput.toJson(releaseConfig["githubRepo"]))
 
-        buildConfigField("String", "DEFAULT_SERVER_URL", "\"${defaultServerUrl.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "DEFAULT_SERVER_URL", groovy.json.JsonOutput.toJson(defaultServerUrl))
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -51,6 +54,13 @@ android {
         }
     }
 
+    // Keep both built-in languages available for offline switching.
+    bundle { language { enableSplit = false } }
+    androidResources {
+        generateLocaleConfig = true
+        localeFilters += listOf("en-rUS", "zh")
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -66,10 +76,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
@@ -78,29 +84,48 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // gomobile already strips both ABIs with -s -w. Skip a second NDK strip.
+            keepDebugSymbols += "**/libgojni.so"
         }
     }
 }
 
-tasks.named("preBuild") { dependsOn(copyReleaseHistory) }
+// AGP supplies one generated directory per variant and tracks task dependencies.
+abstract class GenerateResources : DefaultTask() {
+    @get:InputFile @get:PathSensitive(PathSensitivity.RELATIVE) abstract val source: RegularFileProperty
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction fun generate() {
+        val file = source.get().asFile
+        file.copyTo(outputDir.get().asFile.resolve(file.name), overwrite = true)
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val history = tasks.register<GenerateResources>("${variant.name}ReleaseHistory") {
+        source.set(rootProject.file("../../config/release-history.json"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(history, GenerateResources::outputDir)
+}
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
-    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))
+    // Only the artifact produced by scripts/build-android-aar.sh belongs in the APK.
+    implementation(files("libs/xdeskcore.aar"))
 
-    implementation(platform("androidx.compose:compose-bom:2024.11.00"))
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-process:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.core:core-ktx:1.20.0")
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-process:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
 
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
 }

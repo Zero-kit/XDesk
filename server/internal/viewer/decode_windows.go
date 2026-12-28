@@ -10,6 +10,9 @@ import (
 	"sync/atomic"
 	"time"
 	"unsafe"
+
+	"xdesk/server/internal/stream"
+	"xdesk/server/internal/winvideo"
 )
 
 type mftRegisterTypeInfo struct {
@@ -30,16 +33,12 @@ type mftOutputDataBuffer struct {
 	PEvents    *comObj
 }
 
-type encodedFrame struct {
-	data   []byte
-	isHEVC bool
-}
-
 type winRenderer struct {
+	winHDRRenderer
 	hwnd uintptr
 	sess *Session
 
-	frameCh  chan encodedFrame
+	queue    decoderQueue
 	stopCh   chan struct{}
 	doneCh   chan struct{}
 	stopOnce sync.Once
@@ -97,13 +96,16 @@ type winRenderer struct {
 	// Media Foundation decoder (owned by render goroutine)
 	mft               *comObj
 	mftEventGen       *comObj
-	mftIsHEVC         bool
+	mftOwner          *attempt
+	mftCodec          string
 	mftIsAsync        bool
+	probeHardwareAV1  bool
+	mftChroma444      bool
+	mftHDR10          bool
+	mftOutputFailed   bool
 	asyncNeedInput    int
 	mftOutInfo        mftOutputStreamInfo
 	awaitingIDR       bool
-	droppedQueued     atomic.Bool
-	lastKeyframeAt    time.Time
 	framePTS          int64
 	presentedCount    uint64
 	decodeErrCount    uint64
@@ -120,7 +122,7 @@ func newWinRenderer(hwnd uintptr, sess *Session, initW, initH uint32) *winRender
 	r := &winRenderer{
 		hwnd:        hwnd,
 		sess:        sess,
-		frameCh:     make(chan encodedFrame, 3),
+		queue:       decoderQueue{frames: make(chan encodedFrame, 3)},
 		stopCh:      make(chan struct{}),
 		doneCh:      make(chan struct{}),
 		wantW:       initW,
@@ -131,28 +133,15 @@ func newWinRenderer(hwnd uintptr, sess *Session, initW, initH uint32) *winRender
 	return r
 }
 
-func (r *winRenderer) enqueue(data []byte, isHEVC bool) {
+func (r *winRenderer) enqueue(data []byte, codec string, hdr10 bool) {
 	if len(data) == 0 {
 		return
 	}
-	cp := make([]byte, len(data))
-	copy(cp, data)
 	select {
 	case <-r.stopCh:
 		return
-	case r.frameCh <- encodedFrame{data: cp, isHEVC: isHEVC}:
 	default:
-		// Drop oldest queued frame to keep decode latency minimal, and mark broken reference chain.
-		select {
-		case <-r.frameCh:
-			r.droppedQueued.Store(true)
-		default:
-		}
-		select {
-		case r.frameCh <- encodedFrame{data: cp, isHEVC: isHEVC}:
-		default:
-			r.droppedQueued.Store(true)
-		}
+		r.queue.push(r.sess, data, codec, hdr10)
 	}
 }
 
@@ -224,90 +213,89 @@ func (r *winRenderer) run() {
 			if r.mftIsAsync {
 				r.pumpAsyncEvents(false, false)
 			}
-			if r.applyPendingResize() && (r.nv12Tex != nil || r.swTexY != nil) {
+			if r.applyPendingResize() && r.presentedCount > 0 && !r.mftOutputFailed {
 				r.drawNV12()
 			}
-		case f := <-r.frameCh:
+			// Moving a static desktop to a different monitor can invalidate
+			// HDR output even when no more decoded frames arrive.
+			if r.mftOutputFailed {
+				r.recoverDecoder(r.mftCodec)
+			}
+		case f := <-r.queue.frames:
+			if r.sess != nil && r.sess.routed().attempt.Load() != f.owner {
+				r.awaitingIDR = true
+				continue
+			}
 			r.applyPendingResize()
+			if r.mftOutputFailed {
+				r.recoverDecoder(r.mftCodec)
+			}
 			r.handleFrame(f)
 		}
 	}
 }
 
-func annexBHasIDR(data []byte, isHEVC bool) bool {
-	n := len(data)
-	for i := 0; i+3 < n; i++ {
-		sc := 0
-		if data[i] == 0 && data[i+1] == 0 {
-			if data[i+2] == 1 {
-				sc = 3
-			} else if i+4 < n && data[i+2] == 0 && data[i+3] == 1 {
-				sc = 4
-			}
-		}
-		if sc > 0 && i+sc < n {
-			b := data[i+sc]
-			if isHEVC {
-				nt := (b >> 1) & 0x3F
-				if nt >= 16 && nt <= 21 {
-					return true
-				}
-			} else {
-				if b&0x1F == 5 {
-					return true
-				}
-			}
-			i += sc
-		}
-	}
-	return false
-}
-
 func (r *winRenderer) handleFrame(f encodedFrame) {
-	if r.mft == nil || r.mftIsHEVC != f.isHEVC {
+	if f.owner != nil && !f.queuedAt.IsZero() && time.Since(f.queuedAt) >= 65*time.Millisecond {
+		f.owner.lateAV1.Add(1)
+	}
+	if f.hdr10 && r.sess != nil && r.sess.hdr10Rejected.Load() {
+		r.sess.rejectHDR10(f.owner)
+		return
+	}
+	want444 := !f.hdr10 && r.sess != nil && r.sess.routed().chroma444.Load()
+	// Even with the same codec the old transform can still have delayed
+	// samples. Main and Main10 use different surfaces even on one route.
+	if r.mft == nil || r.mftOwner != f.owner || r.mftCodec != f.codec || r.mftChroma444 != want444 || r.mftHDR10 != f.hdr10 {
 		r.releaseMFT()
-		if err := r.initMFT(f.isHEVC); err != nil {
-			log.Printf("[viewer/win] initMFT(hevc=%v) failed: %v", f.isHEVC, err)
-			if f.isHEVC && r.sess != nil && time.Since(r.lastKeyframeAt) >= 2*time.Second {
-				r.lastKeyframeAt = time.Now()
-				log.Printf("[viewer/win] HEVC decoder unavailable; requesting host fallback to H.264")
-				r.sess.PreferH264()
-			}
+		r.mftOwner = f.owner
+		r.mftHDR10 = f.hdr10
+		r.awaitingIDR = true
+	}
+	if f.hdr10 {
+		// Revalidate the stream's Main10/PQ VUI at each encoder restart.
+		// The transport flag alone cannot justify switching the display.
+		key := stream.DecoderAccessUnitReady(f.data, true)
+		if f.codec != "H.265" || key && !stream.HDR10SPS(f.data) {
+			log.Printf("[viewer/win] invalid HDR10 stream, requesting SDR")
+			r.recoverDecoder(f.codec)
 			return
 		}
-		r.awaitingIDR = true
-	}
-	if r.droppedQueued.Swap(false) && !annexBHasIDR(f.data, f.isHEVC) {
-		r.awaitingIDR = true
+		if r.awaitingIDR && !key {
+			r.sess.requestDecoderKeyframe()
+			return
+		}
+	} else if r.awaitingIDR && !nativeKeyframe(f.data, f.codec) {
+		r.sess.requestDecoderKeyframe()
+		return
 	}
 	if r.awaitingIDR {
-		if !annexBHasIDR(f.data, f.isHEVC) {
-			if time.Since(r.lastKeyframeAt) >= 350*time.Millisecond {
-				r.lastKeyframeAt = time.Now()
-				if r.sess != nil {
-					r.sess.RequestKeyframe()
+		if r.mft == nil {
+			width, height := 1920, 1080
+			if f.codec == "AV1" {
+				var ok bool
+				width, height, _, ok = stream.AV1Config(f.data)
+				if !ok {
+					r.recoverDecoder(f.codec)
+					return
 				}
 			}
-			return
+			if err := r.initMFT(f.codec, want444, f.hdr10, width, height); err != nil {
+				log.Printf("[viewer/win] initMFT(codec=%s, chroma444=%v, hdr10=%v) failed: %v", f.codec, want444, f.hdr10, err)
+				r.recoverDecoder(f.codec)
+				return
+			}
 		}
 		r.awaitingIDR = false
 	}
 
+	r.mftOutputFailed = false
 	if err := r.feedMFT(f.data); err != nil {
 		if r.decodeErrCount < 8 {
 			r.decodeErrCount++
-			log.Printf("[viewer/win] feedMFT(hevc=%v, async=%v, len=%d) failed: %v", f.isHEVC, r.mftIsAsync, len(f.data), err)
+			log.Printf("[viewer/win] feedMFT(codec=%s, async=%v, len=%d) failed: %v", f.codec, r.mftIsAsync, len(f.data), err)
 		}
-		r.releaseMFT()
-		r.awaitingIDR = true
-		if r.sess != nil {
-			if f.isHEVC && r.presentedCount == 0 && r.decodeErrCount >= 2 {
-				log.Printf("[viewer/win] HEVC decode failed before first frame; falling back to H.264")
-				r.sess.PreferH264()
-			} else {
-				r.sess.RequestKeyframe()
-			}
-		}
+		r.recoverDecoder(f.codec)
 		return
 	}
 	if r.mftIsAsync {
@@ -317,35 +305,69 @@ func (r *winRenderer) handleFrame(f encodedFrame) {
 	} else {
 		r.drainMFT()
 	}
+	if r.mftOutputFailed {
+		r.recoverDecoder(f.codec)
+		return
+	}
 
 	if r.presentedCount == 0 {
 		r.fedWithoutPresent++
-		// If MFT accepts 15+ frames without outputting a single decoded frame (e.g. H.264 4:4:4
-		// unsupported by CMSH264DecoderMFT or AMD/Windows HEVC MFT silent stall), fall back cleanly.
 		if r.fedWithoutPresent >= 15 {
-			r.fedWithoutPresent = 0
-			r.releaseMFT()
-			r.awaitingIDR = true
-			if r.sess != nil {
-				if r.sess.chroma444.Load() {
-					log.Printf("[viewer/win] decoder stalled with 4:4:4 enabled (0 frames presented); falling back to 4:2:0")
-					r.sess.SetChroma444(false)
-				} else if f.isHEVC {
-					log.Printf("[viewer/win] HEVC decoder stalled (0 frames presented); falling back to H.264")
-					r.sess.PreferH264()
-				} else {
-					r.sess.RequestKeyframe()
-				}
-			}
+			r.recoverDecoder(f.codec)
 		}
 	} else {
 		r.fedWithoutPresent = 0
 	}
 }
 
-func (r *winRenderer) initMFT(isHEVC bool) error {
-	var mft *comObj
-	if !isHEVC {
+func (r *winRenderer) recoverDecoder(codec string) {
+	r.releaseMFT()
+	r.mftOutputFailed = false
+	r.awaitingIDR = true
+	r.fedWithoutPresent = 0
+	if r.sess != nil {
+		active := r.sess.routed()
+		if !active.live(r.mftOwner) {
+			return
+		}
+		switch {
+		case r.mftHDR10:
+			r.sess.rejectHDR10(r.mftOwner)
+			return
+		case codec == "AV1" && !active.fixedShare.Load():
+			active.rejectAV1(av1DecoderFailed)
+			return
+		case active.chroma444.Load():
+			log.Printf("[viewer/win] decoder failed with 4:4:4 enabled; requesting 4:2:0")
+			r.sess.SetChroma444(false)
+		case codec != "H.264" && !active.preferH264.Load() && !active.codecRejected.Swap(true):
+			log.Printf("[viewer/win] %s decoder failed", codec)
+			go active.decoderUnavailable()
+		}
+	}
+	r.sess.requestDecoderKeyframe()
+}
+
+func (r *winRenderer) requireAV1Hardware() bool {
+	return r.probeHardwareAV1 || (r.sess != nil && !r.sess.fixedShare.Load() && r.sess.automaticAV1Request("av1"))
+}
+
+func (r *winRenderer) initMFT(codec string, want444, hdr10 bool, width, height int) error {
+	if codec == "AV1" && r.requireAV1Hardware() {
+		// The actual sequence header can differ from the device-list hint,
+		// notably after a display change or a relay quality transition.
+		if err := r.checkAV1Size(width, height); err != nil {
+			return err
+		}
+	}
+	if hdr10 && (codec != "H.265" || want444 || r.dxgiMgr == nil) {
+		return fmt.Errorf("HDR10 requires HEVC Main10 4:2:0 and a D3D11 device manager")
+	}
+	configure := func(mft *comObj) error {
+		return r.configureMFT(mft, codec, want444, hdr10, width, height)
+	}
+	if codec == "H.264" {
+		var mft *comObj
 		hr, _, _ := procCoCreateInstance.Call(
 			uintptr(unsafe.Pointer(&clsidCMSH264DecoderMFT)),
 			0,
@@ -353,18 +375,22 @@ func (r *winRenderer) initMFT(isHEVC bool) error {
 			uintptr(unsafe.Pointer(&iidIMFTransform)),
 			uintptr(unsafe.Pointer(&mft)),
 		)
-		if checkHR("CoCreateInstance(CMSH264DecoderMFT)", hr) != nil {
-			mft = nil
+		if checkHR("CoCreateInstance(CMSH264DecoderMFT)", hr) == nil && mft != nil {
+			return configure(mft)
 		}
 	}
-	if mft == nil {
-		var err error
-		mft, err = enumerateVideoDecoderMFT(isHEVC)
-		if err != nil {
-			return err
-		}
-	}
+	return enumerateVideoDecoderMFT(codec, hdr10, configure)
+}
 
+// Takes ownership of mft, including when its output format is unsuitable.
+func (r *winRenderer) configureMFT(mft *comObj, codec string, want444, hdr10 bool, width, height int) (err error) {
+	var evGen *comObj
+	defer func() {
+		if err != nil {
+			evGen.release()
+			mft.release()
+		}
+	}()
 	isAsync := false
 	d3dSet := false
 	if attr, err := mft.object("GetAttributes", 8); err == nil {
@@ -383,67 +409,163 @@ func (r *winRenderer) initMFT(isHEVC bool) error {
 		}
 		attr.release()
 	}
+	if codec == "AV1" && r.requireAV1Hardware() && !d3dSet {
+		return fmt.Errorf("automatic AV1 requires a D3D11 decoder")
+	}
+	if hdr10 && !d3dSet {
+		return fmt.Errorf("HEVC decoder does not accept D3D11 output")
+	}
 
-	var evGen *comObj
 	if isAsync {
-		var err error
 		evGen, err = mft.queryInterface(&iidIMFMediaEventGen)
 		if err != nil {
-			mft.release()
 			return fmt.Errorf("async MFT missing IMFMediaEventGenerator: %w", err)
 		}
 	}
 
-	inType, err := makeMFVideoType(isHEVC)
+	inType, err := makeMFVideoType(codec, hdr10, width, height)
 	if err != nil {
-		if evGen != nil {
-			evGen.release()
-		}
-		mft.release()
 		return err
 	}
 	err = mft.invoke("SetInputType", 15, 0, inType, 0)
 	inType.release()
 	if err != nil {
-		if evGen != nil {
-			evGen.release()
-		}
-		mft.release()
 		return err
 	}
 
-	if err := selectNV12Output(mft); err != nil {
-		if evGen != nil {
-			evGen.release()
-		}
-		mft.release()
+	if err := selectDecoderOutput(mft, want444, hdr10); err != nil {
 		return err
 	}
 	_ = mft.invoke("BeginStreaming", 23, 0x10000000, 0)
 	_ = mft.invoke("StartOfStream", 23, 0x10000003, 0)
-	_ = mft.invoke("GetOutputStreamInfo", 7, 0, unsafe.Pointer(&r.mftOutInfo))
+	if err := r.getMFTOutputInfo(mft, hdr10); err != nil {
+		return err
+	}
 	r.updateOutputDimensions(mft)
 
 	r.mft = mft
 	r.mftEventGen = evGen
-	r.mftIsHEVC = isHEVC
+	r.mftCodec = codec
+	r.presentedCount, r.fedWithoutPresent = 0, 0
 	r.mftIsAsync = isAsync
+	r.mftChroma444 = want444
+	r.mftHDR10 = hdr10
 	r.asyncNeedInput = 0
-	log.Printf("[viewer/win] MFT ready (hevc=%v, async=%v, d3d11=%v, outFlags=0x%x)", isHEVC, isAsync, d3dSet, r.mftOutInfo.DwFlags)
+	log.Printf("[viewer/win] MFT ready (codec=%s, chroma444=%v, hdr10=%v, async=%v, d3d11=%v, outFlags=0x%x)", codec, want444, hdr10, isAsync, d3dSet, r.mftOutInfo.DwFlags)
 	return nil
 }
 
-func enumerateVideoDecoderMFT(isHEVC bool) (*comObj, error) {
-	subtype := mfVideoFormatH264
-	if isHEVC {
-		subtype = mfVideoFormatHEVC
+// MFT_OUTPUT_STREAM_PROVIDES_SAMPLES or CAN_PROVIDE_SAMPLES is required
+// for DXVA textures. Never allocate an 8-bit system buffer for Main10.
+func (r *winRenderer) getMFTOutputInfo(mft *comObj, hdr10 bool) error {
+	r.mftOutInfo = mftOutputStreamInfo{}
+	if err := mft.invoke("GetOutputStreamInfo", 7, 0, unsafe.Pointer(&r.mftOutInfo)); err != nil {
+		return err
 	}
+	if hdr10 && r.mftOutInfo.DwFlags&0x300 == 0 {
+		return fmt.Errorf("HEVC Main10 decoder requires system-memory output")
+	}
+	return nil
+}
+
+func mfVideoSubtype(codec string) guid {
+	switch codec {
+	case "AV1":
+		return mfVideoFormatAV1
+	case "H.265":
+		return mfVideoFormatHEVC
+	}
+	return mfVideoFormatH264
+}
+
+// The AV1 Video Extension is optional. Exercise activation, input type
+// and NV12 output selection before advertising it. Keep a stalled driver
+// from blocking viewer startup or changing the UI thread's COM apartment.
+func NativeAV1Supported(hardwareOnly bool, width, height int) bool {
+	done := make(chan bool, 1)
+	go func() { done <- probeAV1MFT(hardwareOnly, width, height) }()
+	select {
+	case ok := <-done:
+		return ok
+	case <-time.After(500 * time.Millisecond):
+		return false
+	}
+}
+
+func probeAV1MFT(hardwareOnly bool, width, height int) bool {
+	if unsafe.Sizeof(uintptr(0)) != 8 || procMFTEnum2.Find() != nil || procMFStartup.Find() != nil || procMFShutdown.Find() != nil {
+		return false
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hr, _, _ := procCoInitializeEx.Call(0, 0)
+	if checkHR("CoInitializeEx", hr) != nil {
+		return false
+	}
+	defer procCoUninitialize.Call()
+	hr, _, _ = procMFStartup.Call(0x00020070, 0)
+	if checkHR("MFStartup", hr) != nil {
+		return false
+	}
+	defer procMFShutdown.Call()
+	probe := winRenderer{probeHardwareAV1: hardwareOnly}
+	defer probe.releaseAll()
+	if hardwareOnly {
+		if procD3D11CreateDevice.Find() != nil || procMFCreateDXGIManager.Find() != nil ||
+			probe.initVideoDevice() != nil || probe.dxgiMgr == nil {
+			return false
+		}
+	}
+	return probe.initMFT("AV1", false, false, width, height) == nil
+}
+
+// D3D11_VIDEO_DECODER_DESC for DXVA_ModeAV1_VLD_Profile0. Checking NV12
+// alone does not guarantee that this GPU can decode the requested size.
+type av1DecoderDesc struct {
+	profile               guid
+	width, height, format uint32
+}
+
+func (r *winRenderer) checkAV1Size(width, height int) error {
+	if width <= 0 || height <= 0 || width > 16384 || height > 16384 || r.dev == nil {
+		return fmt.Errorf("invalid hardware AV1 surface %dx%d", width, height)
+	}
+	desc := av1DecoderDesc{
+		profile: guid{0xb8be4ccb, 0xcf53, 0x46ba, [8]byte{0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a}},
+		width:   uint32(width), height: uint32(height), format: 103, // DXGI_FORMAT_NV12
+	}
+	if err := r.checkDecoderFormat(&desc.profile, desc.format); err != nil {
+		return err
+	}
+	video, err := r.dev.queryInterface(&iidVideoDevice)
+	if err != nil {
+		return err
+	}
+	defer video.release()
+	var count uint32
+	if err := video.invoke("GetVideoDecoderConfigCount", 14, unsafe.Pointer(&desc), unsafe.Pointer(&count)); err != nil {
+		return err
+	}
+	if count == 0 {
+		return fmt.Errorf("no hardware AV1 configuration for %dx%d", width, height)
+	}
+	return nil
+}
+
+func enumerateVideoDecoderMFT(codec string, hdr10 bool, configure func(*comObj) error) error {
+	subtype := mfVideoSubtype(codec)
 	in := mftRegisterTypeInfo{mfMediaTypeVideo, subtype}
-	out := mftRegisterTypeInfo{mfMediaTypeVideo, mfVideoFormatNV12}
+	outputFilter := &mftRegisterTypeInfo{mfMediaTypeVideo, mfVideoFormatNV12}
 	// Prefer synchronous MFTs first; fall back to async/hardware MFTs (e.g. HEVC Video Extension).
 	flagOrder := []uint32{
 		1 | 4 | 0x40,     // SYNCMFT | HARDWARE | SORTANDFILTER
 		1 | 2 | 4 | 0x40, // SYNCMFT | ASYNCMFT | HARDWARE | SORTANDFILTER
+	}
+	if hdr10 {
+		// Some extensions register NV12 only, then expose P010 once the
+		// input profile is Main10. Validate each transform on the real GPU.
+		outputFilter = nil
+		flagOrder = flagOrder[1:]
 	}
 	var lastErr error
 	for _, flags := range flagOrder {
@@ -453,7 +575,7 @@ func enumerateVideoDecoderMFT(isHEVC bool) (*comObj, error) {
 			uintptr(unsafe.Pointer(&mfCategoryVideoDecoder)),
 			uintptr(flags),
 			uintptr(unsafe.Pointer(&in)),
-			uintptr(unsafe.Pointer(&out)),
+			uintptr(unsafe.Pointer(outputFilter)),
 			0,
 			uintptr(unsafe.Pointer(&list)),
 			uintptr(unsafe.Pointer(&n)),
@@ -464,48 +586,71 @@ func enumerateVideoDecoderMFT(isHEVC bool) (*comObj, error) {
 		}
 		if list != nil {
 			cands := unsafe.Slice(list, n)
-			var activated *comObj
+			configured := false
 			for _, a := range cands {
-				if activated == nil {
+				if !configured {
 					if mft, err := a.object("ActivateObject", 33, unsafe.Pointer(&iidIMFTransform)); err == nil {
-						activated = mft
+						lastErr = configure(mft)
+						configured = lastErr == nil
+					} else {
+						lastErr = err
 					}
 				}
 				a.release()
 			}
 			procCoTaskMemFree.Call(uintptr(unsafe.Pointer(list)))
-			if activated != nil {
-				return activated, nil
+			if configured {
+				return nil
 			}
 		}
 	}
 	if lastErr != nil {
-		return nil, lastErr
+		return lastErr
 	}
-	return nil, fmt.Errorf("no MediaFoundation decoder MFT found (hevc=%v)", isHEVC)
+	return fmt.Errorf("no MediaFoundation decoder MFT found (codec=%s)", codec)
 }
 
-func makeMFVideoType(isHEVC bool) (*comObj, error) {
+func makeMFVideoType(codec string, hdr10 bool, width, height int) (*comObj, error) {
 	var mt *comObj
 	hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&mt)))
 	if err := checkHR("MFCreateMediaType", hr); err != nil {
 		return nil, err
 	}
-	subtype := mfVideoFormatH264
-	if isHEVC {
-		subtype = mfVideoFormatHEVC
-	}
+	subtype := mfVideoSubtype(codec)
 	mt.call(24, unsafe.Pointer(&mfMtMajorType), unsafe.Pointer(&mfMediaTypeVideo))
 	mt.call(24, unsafe.Pointer(&mfMtSubtype), unsafe.Pointer(&subtype))
-	mt.call(22, unsafe.Pointer(&mfMtFrameSize), uint64(1920)<<32|uint64(1080)) // Initial hint; decoder updates via STREAM_CHANGE
-	mt.call(21, unsafe.Pointer(&mfMtInterlaceMode), 2)                         // Progressive
+	mt.call(22, unsafe.Pointer(&mfMtFrameSize), uint64(width)<<32|uint64(height)) // Initial hint; decoder updates via STREAM_CHANGE
+	mt.call(21, unsafe.Pointer(&mfMtInterlaceMode), 2)                            // Progressive
+	if hdr10 {
+		for _, a := range hdr10DecoderAttributes {
+			if err := mt.invoke("SetUINT32(Main10)", 21, unsafe.Pointer(a.id), a.value); err != nil {
+				mt.release()
+				return nil, err
+			}
+		}
+	}
 	return mt, nil
 }
 
-func selectNV12Output(mft *comObj) error {
-	winUI.mu.Lock()
-	want444 := winUI.chroma444
-	winUI.mu.Unlock()
+var (
+	mfVideoFormatP010    = guid{0x30313050, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
+	mfMtMpeg2Profile     = guid{0xad76a80b, 0x2d5c, 0x4e0b, [8]byte{0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36}}
+	mfMtTransferFunction = guid{0x5fb0fce9, 0xbe5c, 0x4935, [8]byte{0xa8, 0x11, 0xec, 0x83, 0x8f, 0x8e, 0xed, 0x93}}
+	mfMtVideoPrimaries   = guid{0xdbfbe4d7, 0x0740, 0x4ee0, [8]byte{0x81, 0x92, 0x85, 0x0a, 0xb0, 0xe2, 0x19, 0x35}}
+	// MF video enums use different values from HEVC VUI code points.
+	hdr10DecoderAttributes = [...]struct {
+		id    *guid
+		value uint32
+	}{
+		{&mfMtMpeg2Profile, 2},      // eAVEncH265VProfile_Main_420_10
+		{&mfMtTransferFunction, 15}, // MFVideoTransFunc_2084
+		{&mfMtVideoPrimaries, 9},    // MFVideoPrimaries_BT2020
+		{&mfMtYUVMatrix, 4},         // MFVideoTransferMatrix_BT2020_10
+		{&mfMtNominalRange, 2},      // MFNominalRange_16_235
+	}
+)
+
+func selectDecoderOutput(mft *comObj, want444, hdr10 bool) error {
 	var nv12Fallback *comObj
 	for i := uint32(0); i < 32; i++ {
 		mt, err := mft.object("GetOutputAvailableType", 14, uint32(0), i)
@@ -515,6 +660,15 @@ func selectNV12Output(mft *comObj) error {
 		var sub guid
 		hr := mt.call(10, unsafe.Pointer(&mfMtSubtype), unsafe.Pointer(&sub)) // GetGUID = slot 10
 		if int32(hr) >= 0 {
+			if hdr10 {
+				if sub == mfVideoFormatP010 {
+					err := mft.invoke("SetOutputType(P010)", 16, uint32(0), mt, uint32(0))
+					mt.release()
+					return err
+				}
+				mt.release()
+				continue
+			}
 			if want444 && sub == mfVideoFormatAYUV {
 				if err := mft.invoke("SetOutputType(AYUV)", 16, uint32(0), mt, uint32(0)); err == nil {
 					mt.release()
@@ -533,6 +687,9 @@ func selectNV12Output(mft *comObj) error {
 			}
 		}
 		mt.release()
+	}
+	if hdr10 {
+		return fmt.Errorf("HEVC Main10 decoder does not expose P010 output")
 	}
 	if nv12Fallback != nil {
 		err := mft.invoke("SetOutputType(NV12)", 16, uint32(0), nv12Fallback, uint32(0))
@@ -558,12 +715,15 @@ func (r *winRenderer) updateOutputDimensions(mft *comObj) {
 			r.visW, r.visH = w, h
 		}
 	}
-	// Check MF_MT_MINIMUM_DISPLAY_APERTURE (MFVideoArea = 16 bytes: OffsetX[4], OffsetY[4], cx[4], cy[4]).
-	var area [4]int32
-	var cb uint32
-	if int32(mt.call(15, unsafe.Pointer(&mfMtMinDisplayAperture), unsafe.Pointer(&area[0]), uint32(16), unsafe.Pointer(&cb))) >= 0 && cb == 16 {
-		if area[2] > 0 && area[3] > 0 {
+	// Prefer the minimum display aperture to the geometric aperture so
+	// padded DXVA surfaces don't introduce a bottom/right border.
+	for _, id := range []*guid{&mfMtMinDisplayAperture, &mfMtGeometricAperture} {
+		var area [4]int32 // MFVideoArea: OffsetX, OffsetY, cx, cy
+		var cb uint32
+		if int32(mt.call(15, unsafe.Pointer(id), unsafe.Pointer(&area[0]), uint32(16), unsafe.Pointer(&cb))) >= 0 && cb == 16 &&
+			area[2] > 0 && area[3] > 0 && uint32(area[2]) <= r.codedW && uint32(area[3]) <= r.codedH {
 			r.visW, r.visH = uint32(area[2]), uint32(area[3])
+			break
 		}
 	}
 	if r.visW > 0 && r.visH > 0 {
@@ -605,8 +765,8 @@ func (r *winRenderer) pumpAsyncEvents(waitNeedInput, waitOutput bool) {
 		hr := r.mftEventGen.call(3, mfEventFlagNoWait, unsafe.Pointer(&ev)) // IMFMediaEventGenerator::GetEvent(NO_WAIT)
 		if uint32(hr) == mfENoEventsAvail {
 			needWaitIn := waitNeedInput && r.asyncNeedInput <= 0
-			// Don't block waiting for output if newer frames are already queued in frameCh.
-			needWaitOut := waitOutput && !gotOutput && len(r.frameCh) == 0
+			// Don't block waiting for output if newer frames are already queued.
+			needWaitOut := waitOutput && !gotOutput && len(r.queue.frames) == 0
 			if (!needWaitIn && !needWaitOut) || time.Now().After(deadline) {
 				return
 			}
@@ -726,11 +886,16 @@ func (r *winRenderer) drainMFTOnce() bool {
 		if allocSample != nil {
 			allocSample.release()
 		}
-		if err := selectNV12Output(r.mft); err != nil {
-			log.Printf("[viewer/win] STREAM_CHANGE selectNV12Output failed: %v", err)
+		if err := selectDecoderOutput(r.mft, r.mftChroma444, r.mftHDR10); err != nil {
+			log.Printf("[viewer/win] STREAM_CHANGE output selection failed: %v", err)
+			r.mftOutputFailed = true
 			return false
 		}
-		_ = r.mft.invoke("GetOutputStreamInfo", 7, 0, unsafe.Pointer(&r.mftOutInfo))
+		if err := r.getMFTOutputInfo(r.mft, r.mftHDR10); err != nil {
+			log.Printf("[viewer/win] STREAM_CHANGE output info failed: %v", err)
+			r.mftOutputFailed = true
+			return false
+		}
 		r.updateOutputDimensions(r.mft)
 		// For async MFT, a single METransformHaveOutput can signal stream change before the actual sample.
 		if r.mftIsAsync {
@@ -747,6 +912,7 @@ func (r *winRenderer) drainMFTOnce() bool {
 			r.decodeErrCount++
 			log.Printf("[viewer/win] ProcessOutput failed: HRESULT=0x%08x", uint32(hr))
 		}
+		r.mftOutputFailed = true
 		return false
 	}
 	if out.PSample != nil {
@@ -758,51 +924,84 @@ func (r *winRenderer) drainMFTOnce() bool {
 	return true
 }
 
+// Count both DXVA textures and system-memory output. Otherwise the startup
+// watchdog resets a working software decoder after every 15 input frames.
+func (r *winRenderer) presentDecoded(path string, w, h uint32) {
+	if !r.drawNV12() {
+		return
+	}
+	if r.presentedCount == 0 {
+		log.Printf("[viewer/win] first frame presented via %s (%dx%d)", path, w, h)
+	}
+	r.presentedCount++
+	if r.sess != nil {
+		r.sess.routed().presentedWithHDR10(r.mftOwner, r.mftCodec, r.mftHDR10)
+	}
+}
+
 func (r *winRenderer) presentSample(sample *comObj) {
+	if r.sess != nil && !r.sess.routed().live(r.mftOwner) {
+		return
+	}
 	buf, err := sample.object("GetBufferByIndex", 40, uint32(0))
 	if err != nil {
+		if r.mftHDR10 {
+			r.mftOutputFailed = true
+		}
 		return
 	}
 	defer buf.release()
 
-	// Fast GPU path: zero-copy D3D11 NV12 texture from DXVA decoder.
+	// A P010 DXVA surface stays on the GPU all the way to the swap chain.
 	if dxgiBuf, err := buf.queryInterface(&iidIMFDXGIBuffer); err == nil {
 		defer dxgiBuf.release()
 		if tex, err := dxgiBuf.object("GetResource", 3, unsafe.Pointer(&iidID3D11Texture2)); err == nil {
 			defer tex.release()
 			var subIdx uint32
-			_ = dxgiBuf.invoke("GetSubresourceIndex", 4, unsafe.Pointer(&subIdx))
+			if err := dxgiBuf.invoke("GetSubresourceIndex", 4, unsafe.Pointer(&subIdx)); err != nil && r.mftHDR10 {
+				r.mftOutputFailed = true
+				return
+			}
 			var desc d3d11Texture2DDesc
 			tex.call(10, unsafe.Pointer(&desc))
-			if desc.Format == 100 && desc.Width > 0 && desc.Height > 0 {
+			if desc.Format == 100 && !r.mftHDR10 && desc.Width > 0 && desc.Height > 0 {
 				if r.ensureAYUVTexture(desc.Width, desc.Height) == nil {
 					box := d3d11Box{Right: desc.Width, Bottom: desc.Height, Back: 1}
 					r.dc.call(46, r.ayuvTex, uint32(0), uint32(0), uint32(0), uint32(0), tex, subIdx, unsafe.Pointer(&box))
 					r.useSW = false
 					r.useAYUV = true
-					if r.presentedCount == 0 {
-						log.Printf("[viewer/win] first frame presented via D3D11 GPU AYUV 4:4:4 (%dx%d)", desc.Width, desc.Height)
-					}
-					r.presentedCount++
-					r.drawNV12()
+					r.presentDecoded("D3D11 GPU AYUV 4:4:4", desc.Width, desc.Height)
 					return
 				}
 			}
-			if desc.Format == 103 && desc.Width > 0 && desc.Height > 0 {
-				if r.ensureNV12Texture(desc.Width, desc.Height) == nil {
+			format, path := uint32(103), "D3D11 GPU NV12"
+			if r.mftHDR10 {
+				format, path = winvideo.FormatP010, "D3D11 GPU P010 HDR10"
+			}
+			if desc.Format == format && desc.Width > 0 && desc.Height > 0 {
+				if r.ensurePlanarTexture(desc.Width, desc.Height, r.mftHDR10) == nil {
 					box := d3d11Box{Right: desc.Width, Bottom: desc.Height, Back: 1}
 					r.dc.call(46, r.nv12Tex, uint32(0), uint32(0), uint32(0), uint32(0), tex, subIdx, unsafe.Pointer(&box))
 					r.useSW = false
 					r.useAYUV = false
-					if r.presentedCount == 0 {
-						log.Printf("[viewer/win] first frame presented via D3D11 GPU NV12 (%dx%d)", desc.Width, desc.Height)
-					}
-					r.presentedCount++
-					r.drawNV12()
+					r.presentDecoded(path, desc.Width, desc.Height)
 					return
 				}
 			}
 		}
+	}
+
+	if r.mftHDR10 {
+		// Never reinterpret a 16-bit P010 plane as software NV12.
+		log.Printf("[viewer/win] missing usable DXVA P010 surface, requesting SDR")
+		r.mftOutputFailed = true
+		return
+	}
+
+	if r.mftCodec == "AV1" && r.requireAV1Hardware() {
+		// The MFT can accept a device manager but still output CPU frames.
+		r.mftOutputFailed = true
+		return
 	}
 
 	// Software / system-memory NV12 fallback path using dynamic R8 + R8G8 textures (pitch-safe).
@@ -843,6 +1042,8 @@ func (r *winRenderer) presentSample(sample *comObj) {
 			}
 		}
 		r.dc.call(15, r.swTexY, uint32(0))
+	} else {
+		return
 	}
 	// Map UV plane
 	uvH := h / 2
@@ -857,9 +1058,12 @@ func (r *winRenderer) presentSample(sample *comObj) {
 			}
 		}
 		r.dc.call(15, r.swTexUV, uint32(0))
+	} else {
+		return
 	}
 	r.useSW = true
-	r.drawNV12()
+	r.useAYUV = false
+	r.presentDecoded("system-memory NV12", w, h)
 }
 
 func (r *winRenderer) releaseMFT() {
@@ -872,5 +1076,6 @@ func (r *winRenderer) releaseMFT() {
 		r.mft = nil
 	}
 	r.mftIsAsync = false
+	r.presentedCount = 0
 	r.asyncNeedInput = 0
 }

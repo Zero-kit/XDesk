@@ -1,30 +1,58 @@
 package hostagent
 
 import (
-	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
+	"log"
 	"time"
 
 	"xdesk/server/internal/messages"
 	"xdesk/server/internal/stream"
 )
 
+func normalizeTargetCodec(c string) string {
+	switch c {
+	case "", "auto":
+		return ""
+	case "h265":
+		return codecHEVC
+	case codecH264, codecHEVC, codecAV1:
+		return c
+	default:
+		return ""
+	}
+}
+
+// Both the upstream WS writer and the downstream relay can drop a video
+// chain. Ordinary decoder refreshes and retries must leave the target alone.
+func (a *Agent) recoverRelayVideo(ps *peerSession, congested bool) {
+	if congested && ps.relayCtrlCh != nil && ps.abr != nil {
+		if next, ok := ps.abr.OnCongestionDrop(time.Now()); ok {
+			a.pushHotBitrate(ps, next)
+		}
+	}
+	ps.requestKeyframe()
+}
+
 func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	if ps.rootCtx != nil && ps.rootCtx.Err() != nil {
 		return
 	}
-	// Binary upload chunk frame: [0x01][idLen:1][id:idLen][index:4 BE][rawBytes...]
-	if len(raw) > 6 && raw[0] == 0x01 {
-		if !a.permits(ps, "file.chunk") {
+	// Native WebRTC viewers use ctrl-reliable when input-rt isn't writable.
+	// Apply the same session and ordering checks as on the real-time channel.
+	if len(raw) > 0 && raw[0] == micTag {
+		hostMic.push(ps, raw)
+		return
+	}
+	if stream.IsBinaryInput(raw) {
+		ps.handleInputPacket(raw)
+		return
+	}
+	if len(raw) > 0 && raw[0] == stream.FileChunkUpload {
+		if ps.standby.Load() || ps.probing.Load() || !a.permits(ps, "file.chunk") {
 			return
 		}
-		idLen := int(raw[1])
-		if len(raw) >= 2+idLen+4 {
-			id := string(raw[2 : 2+idLen])
-			idx := int(binary.BigEndian.Uint32(raw[2+idLen : 6+idLen]))
-			data := raw[6+idLen:]
-			if done, savedPath, err := ps.fileRecv.addChunkRaw(id, idx, data); done {
+		if id, idx, data, ok := stream.DecodeFileChunk(raw); ok {
+			if done, savedPath, err := ps.fileRecv.addChunk(id, idx, data); done {
 				if err != nil {
 					a.sendFileAck(ps, id, false, "", err.Error())
 				} else {
@@ -35,55 +63,113 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		return
 	}
 	var pkt struct {
-		RefreshRate  int     `json:"refresh_rate"`
-		AddDisplay   bool    `json:"add_display"`
-		Width        int     `json:"width"`
-		Height       int     `json:"height"`
-		Hidden       *bool   `json:"hidden"`
-		Type         string  `json:"type"`
-		VK           uint16  `json:"vk"`
-		Down         bool    `json:"down"`
-		Text         string  `json:"text"`
-		Hash         string  `json:"hash"`
-		ID           string  `json:"id"`
-		Name         string  `json:"name"`
-		NewName      string  `json:"new_name"`
-		Dir          string  `json:"dir"`
-		Path         string  `json:"path"`
-		Bin          bool    `json:"bin"`
-		Action       string  `json:"action"`
-		Enabled      *bool   `json:"enabled"`
-		Size         int64   `json:"size"`
-		Chunks       int     `json:"chunks"`
-		Index        int     `json:"index"`
-		Offset       int64   `json:"offset"`
-		SHA256       string  `json:"sha256"`
-		Rate         int     `json:"rate"`
-		Cols         int     `json:"cols"`
-		Rows         int     `json:"rows"`
-		Data         string  `json:"data"`
-		TS           float64 `json:"ts"`
-		Combo        string  `json:"combo"`
-		DisplayID    uint32  `json:"display_id"`
-		AudioEnabled *bool   `json:"audio_enabled"`
-		ABREnabled   *bool   `json:"abr_enabled"`
-		RemoteCursor *bool   `json:"remote_cursor"`
-		Chroma444    *bool   `json:"chroma_444"`
-		WSHEVC       *bool   `json:"ws_hevc"`
-		Quality      string  `json:"quality"`
-		Codec        string  `json:"codec"`
-		FPSCap       int     `json:"fps_cap"`
-		BitrateKbps  int     `json:"bitrate_kbps"`
+		RelayCongested bool    `json:"relay_congested"`
+		Mic            uint32  `json:"mic"`
+		RefreshRate    int     `json:"refresh_rate"`
+		AddDisplay     bool    `json:"add_display"`
+		Width          int     `json:"width"`
+		Height         int     `json:"height"`
+		Hidden         *bool   `json:"hidden"`
+		GamepadSeq     uint32  `json:"gamepad_seq"`
+		Standby        *bool   `json:"standby"`
+		Type           string  `json:"type"`
+		VK             uint16  `json:"vk"`
+		Down           bool    `json:"down"`
+		Text           string  `json:"text"`
+		Hash           string  `json:"hash"`
+		PasteID        string  `json:"paste_id"`
+		ID             string  `json:"id"`
+		Name           string  `json:"name"`
+		NewName        string  `json:"new_name"`
+		Dir            string  `json:"dir"`
+		Path           string  `json:"path"`
+		Action         string  `json:"action"`
+		Enabled        *bool   `json:"enabled"`
+		Size           int64   `json:"size"`
+		Chunks         int     `json:"chunks"`
+		Index          int     `json:"index"`
+		Offset         int64   `json:"offset"`
+		SHA256         string  `json:"sha256"`
+		Rate           int     `json:"rate"`
+		Cols           int     `json:"cols"`
+		Rows           int     `json:"rows"`
+		Data           string  `json:"data"`
+		TS             float64 `json:"ts"`
+		Combo          string  `json:"combo"`
+		DisplayID      uint32  `json:"display_id"`
+		AudioEnabled   *bool   `json:"audio_enabled"`
+		ClipboardMode  *string `json:"clipboard_mode"`
+		videoPreferences
 		RTTMs        int64   `json:"rtt_ms"`
 		LossPct      float64 `json:"loss_pct"`
 		DroppedDelta int64   `json:"dropped_delta"`
 		Btn          int     `json:"btn"`
 		Dn           bool    `json:"dn"`
 		HasXY        bool    `json:"has_xy"`
+		PointerSeq   uint32  `json:"pointer_seq"`
 		X            float64 `json:"x"`
 		Y            float64 `json:"y"`
 	}
 	if err := json.Unmarshal(raw, &pkt); err != nil {
+		return
+	}
+	if pkt.Type == "stream.standby" && ps.relayWS != nil && !ps.headless && pkt.Standby != nil {
+		old := ps.standby.Swap(*pkt.Standby)
+		if old != *pkt.Standby {
+			log.Printf("[transport] host session=%s WS standby=%t", ps.recoveryID, *pkt.Standby)
+		}
+		if !old && *pkt.Standby {
+			hostMic.stop(ps, 0)
+			a.inputs.release(ps)
+			ps.resetGamepads()
+			ps.setClipboardMode("off")
+			ps.stopFileClipboard()
+			a.stopCapture(ps)
+			select {
+			case ps.audioChange <- struct{}{}:
+			default:
+			}
+		}
+		if old && !*pkt.Standby {
+			if a.moveHandoverDisplays(ps, false) {
+				a.sendDisplayList(ps)
+			}
+			go a.sendCurrentPrivacy(ps)
+			select {
+			case ps.audioChange <- struct{}{}:
+			default:
+			}
+			a.startCapture(ps, true)
+			ps.requestKeyframe()
+		}
+		return
+	}
+	if ps.standby.Load() && pkt.Type != "relay.ping" {
+		return
+	}
+	if ps.probing.Load() {
+		switch pkt.Type {
+		case "stream.promote":
+			displayChanged := a.moveHandoverDisplays(ps, true)
+			ps.probing.Store(false)
+			route := "webrtc"
+			if ps.quicConn != nil {
+				route = "quic"
+			}
+			log.Printf("[transport] host session=%s candidate promoted via %s", ps.recoveryID, route)
+			// A probing controller can discard control snapshots before
+			// switching to this channel. Report the current state again.
+			go a.sendCurrentPrivacy(ps)
+			if displayChanged {
+				a.sendDisplayList(ps)
+			}
+			return
+		case "audio.prefs", "relay.ping", "keyframe.req":
+		default:
+			return
+		}
+	}
+	if a.handleFileClipboard(ps, pkt.Type, raw) {
 		return
 	}
 	if !a.permits(ps, pkt.Type) {
@@ -105,7 +191,7 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	}
 	switch pkt.Type {
 	case "gamepad.reset":
-		ps.resetGamepads()
+		ps.resetGamepadsThrough(pkt.GamepadSeq)
 	case "tool.active":
 		a.auditTool(ps, ps.toolMode+".active")
 	case "relay.ping":
@@ -120,7 +206,13 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 				a.pushHotBitrate(ps, next)
 			}
 		}
-	case "audio.prefs", "stream.prefs":
+	case "clipboard.prefs", "audio.prefs", "stream.prefs":
+		if pkt.ClipboardMode != nil && pkt.Type != "audio.prefs" {
+			ps.setClipboardMode(*pkt.ClipboardMode)
+		}
+		if pkt.Type == "clipboard.prefs" {
+			return
+		}
 		if pkt.AudioEnabled != nil {
 			wantMuted := !*pkt.AudioEnabled
 			changed := ps.audioMuted.Swap(wantMuted) != wantMuted
@@ -140,118 +232,8 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		if pkt.Type == "audio.prefs" {
 			return
 		}
-		ps.capLock.Lock()
-		newFPS := ps.targetFPS
-		if pkt.FPSCap > 0 {
-			newFPS = pkt.FPSCap
-			newFPS = min(144, max(15, newFPS))
-		}
-		preset := stream.CanonicalQuality(pkt.Quality)
-		if preset != pkt.Quality && pkt.BitrateKbps == 0 {
-			// Older Android builds sent the legacy ID with no target bitrate.
-			pkt.BitrateKbps = stream.PresetBitrate(preset)
-		}
-		newBitrate := ps.targetBitrateKbps
-		if pkt.BitrateKbps > 0 {
-			newBitrate = pkt.BitrateKbps
-			if newBitrate < 1000 {
-				newBitrate = 1000
-			} else if newBitrate > 50000 {
-				newBitrate = 50000
-			}
-		}
-		quality := ps.targetQuality
-		if pkt.BitrateKbps > 0 {
-			quality = ""
-			if stream.PresetBitrate(preset) == newBitrate || stream.RelayBitrateCap(preset) == newBitrate {
-				quality = preset
-			}
-			ps.requestedKbps = newBitrate
-			newBitrate = ps.routeBitrate(quality)
-		}
-		newCodec := ps.targetCodec
-		if pkt.Codec == codecAV1 || pkt.Codec == codecHEVC || pkt.Codec == "h265" || pkt.Codec == codecH264 || pkt.Codec == "auto" {
-			if pkt.Codec == "h265" {
-				newCodec = codecHEVC
-			} else {
-				newCodec = pkt.Codec
-			}
-		}
-		newRemoteCursor := ps.remoteCursor
-		if pkt.RemoteCursor != nil {
-			newRemoteCursor = *pkt.RemoteCursor
-		}
-		newChroma444 := ps.chroma444
-		if pkt.Chroma444 != nil {
-			newChroma444 = *pkt.Chroma444
-		}
-		newWSHEVC := ps.wsHEVC
-		if pkt.WSHEVC != nil {
-			newWSHEVC = *pkt.WSHEVC
-		}
-		wsHEVCChanged := ps.relayWS != nil && newWSHEVC != ps.wsHEVC
-		restoreBitrate := false
-		if ps.abr != nil {
-			if newBitrate > 0 {
-				ps.abr.SetCeiling(newBitrate)
-			}
-			if pkt.ABREnabled != nil {
-				_, restoreBitrate = ps.abr.SetEnabled(*pkt.ABREnabled)
-			}
-		}
-		// Avoid restarting capture/encoder when a requested higher FPS clamps to the same effective display Hz.
-		activeHz := 0
-		if ps.activeDisplayID == 0 {
-			activeHz = PrimaryRefreshRate()
-		} else {
-			for _, d := range ListDisplays() {
-				if d.ID == ps.activeDisplayID {
-					activeHz = d.RefreshRate
-					break
-				}
-			}
-		}
-		effFPS := captureFPS(newFPS, activeHz)
-		if ps.background {
-			effFPS = min(effFPS, 5)
-		}
-		fpsEffectivelyChanged := newFPS != ps.targetFPS && (ps.applied.FPS <= 0 || effFPS != ps.applied.FPS)
-		if !fpsEffectivelyChanged {
-			ps.targetFPS = newFPS
-		}
-		onlyBitrateChanged := !fpsEffectivelyChanged &&
-			newCodec == ps.targetCodec &&
-			newRemoteCursor == ps.remoteCursor &&
-			newChroma444 == ps.chroma444 &&
-			!wsHEVCChanged &&
-			(restoreBitrate || newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality)
-		if onlyBitrateChanged && ps.bitrateCh != nil && ps.applied.FPS > 0 && supportsHotBitrate(ps.applied.Pipeline) {
-			ps.targetQuality = quality
-			ps.targetBitrateKbps = newBitrate
-			ps.applied.Quality = quality
-			ps.applied.Bitrate = newBitrate
-			if ps.abr != nil && newBitrate >= abrFloorKbps {
-				ps.applied.Bitrate = ps.abr.Current()
-			}
-			sendLatestBitrate(ps.bitrateCh, ps.applied.Bitrate)
-			applied := ps.applied
-			ps.capLock.Unlock()
-			a.sendCaptureState(ps, applied)
-			return
-		}
-		if fpsEffectivelyChanged || newBitrate != ps.targetBitrateKbps || quality != ps.targetQuality || newCodec != ps.targetCodec || newRemoteCursor != ps.remoteCursor || newChroma444 != ps.chroma444 || wsHEVCChanged {
-			ps.targetQuality = quality
-			ps.targetFPS = newFPS
-			ps.targetBitrateKbps = newBitrate
-			ps.targetCodec = newCodec
-			ps.remoteCursor = newRemoteCursor
-			ps.chroma444 = newChroma444
-			ps.wsHEVC = newWSHEVC
-			ps.capLock.Unlock()
+		if a.applyVideoPreferences(ps, pkt.videoPreferences) {
 			a.startCapture(ps, false)
-		} else {
-			a.sendCaptureState(ps, ps.applied)
-			ps.capLock.Unlock()
 		}
 	case "workspace.list":
 		a.sendWorkspace(ps)
@@ -269,6 +251,8 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		})
 	case "display.select":
 		a.selectDisplay(ps, pkt.DisplayID)
+	case "display.list":
+		a.sendDisplayList(ps)
 	case "capture.restart", "stream.visibility":
 		ps.capLock.Lock()
 		if pkt.Type == "capture.restart" {
@@ -283,49 +267,42 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 				return
 			}
 			ps.background = *pkt.Hidden
+			if portal := ps.portal.Load(); portal != nil && portal.setFPS != nil {
+				fps := ps.targetFPS
+				if fps <= 0 {
+					fps = a.cfg.FPS
+				}
+				if ps.background {
+					fps = backgroundFPS
+				}
+				if portal.setFPS(fps) {
+					ps.capLock.Unlock()
+					return
+				}
+			}
 		}
 		ps.capLock.Unlock()
 		a.startCapture(ps, false)
 	case "keyframe.req":
-		ps.requestKeyframe()
+		a.recoverRelayVideo(ps, pkt.RelayCongested)
 	case "key":
-		if pkt.VK > 0 {
-			nowMs := time.Now().UnixMilli()
-			ps.lastKeyMs.Store(nowMs)
-			if pkt.Down && (pkt.VK == 0x1B || pkt.VK == 0x09 || pkt.VK == 0x12 || pkt.VK == 0x4D || pkt.VK == 0x49) {
-				ps.lastMenuKeyMs.Store(nowMs)
-			}
-			InjectKey(pkt.VK, pkt.Down)
+		if pkt.VK > 0 && pkt.VK <= 0xff {
+			ps.lastKeyMs.Store(time.Now().UnixMilli())
+			a.inputs.set(ps, heldControl{vk: pkt.VK}, pkt.Down)
 		}
 	case "input.type":
 		if text := sanitizeTypeText(pkt.Text); text != "" {
 			ps.lastKeyMs.Store(time.Now().UnixMilli())
-			go InjectText(text)
+			go ps.injectText(text, ps.portal.Load())
 		}
 	case "clipboard.text":
-		if pkt.Text != "" {
-			hash := pkt.Hash
-			if hash == "" {
-				hash = sha256Hex(pkt.Text)
-			}
-			ps.clipMu.Lock()
-			ps.lastClipHash = hash
-			ps.clipMu.Unlock()
-			WriteClipboardText(pkt.Text)
-		}
+		ps.applyClipboardText(pkt.PasteID, pkt.Text, WriteClipboardText)
 	case "clipboard.image.start":
-		ps.clipImgAsm.start(pkt.ID, pkt.Hash, int(pkt.Size), pkt.Chunks)
+		ps.clipImgAsm.Start(pkt.ID, pkt.Hash, int(pkt.Size), pkt.Chunks)
 	case "clipboard.image.chunk":
-		if pngBytes, hash, done := ps.clipImgAsm.addChunk(pkt.ID, pkt.Index, pkt.Data); done {
-			ps.clipMu.Lock()
-			same := hash == ps.lastClipImgHash
-			if !same {
-				ps.lastClipImgHash = hash
-			}
-			ps.clipMu.Unlock()
-			if !same {
-				WriteClipboardImagePNG(pngBytes)
-			}
+		pngBytes, hash, done := ps.clipImgAsm.Add(pkt.ID, pkt.Index, pkt.Data)
+		if done || pkt.PasteID != "" {
+			ps.applyClipboardImage(pkt.PasteID, pngBytes, hash, WriteClipboardImagePNG)
 		}
 	case "file.probe":
 		off := ps.fileRecv.probe(pkt.Name, pkt.Dir, pkt.Size, pkt.SHA256)
@@ -347,20 +324,14 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 		ctx, cleanup := ps.registerFSGet(pkt.ID, pkt.Rate)
 		go func() {
 			defer cleanup()
-			a.handleFSGet(ctx, ps, pkt.ID, pkt.Path, pkt.Bin && !ps.headless, pkt.Offset)
+			a.handleFSGet(ctx, ps, pkt.ID, pkt.Path, pkt.Offset)
 		}()
-	case "mic.pcm":
-		if pkt.Data != "" {
-			if pcm, err := base64.StdEncoding.DecodeString(pkt.Data); err == nil && len(pcm) >= 2 {
-				rate := pkt.Rate
-				if rate <= 0 {
-					rate = 16000
-				}
-				FeedHostMicPCM(pcm, rate)
-			}
-		}
+	case "mic.start":
+		ps.startMic(pkt.Mic)
 	case "mic.stop":
-		StopHostMic()
+		if pkt.Mic != 0 {
+			hostMic.stop(ps, pkt.Mic)
+		}
 	case "fs.get.rate":
 		ps.fsCancelMu.Lock()
 		if _, ok := ps.fsRates[pkt.ID]; ok {
@@ -374,38 +345,33 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	case "fs.delete":
 		go a.handleFSDelete(ps, pkt.Path)
 	case "fs.rename":
-		newName := pkt.NewName
-		if newName == "" {
-			newName = pkt.Name
-		}
-		go a.handleFSRename(ps, pkt.Path, newName)
+		go a.handleFSRename(ps, pkt.Path, pkt.NewName)
 	case "system.power":
 		go a.handlePowerAction(ps, pkt.Action)
 	case "privacy.toggle":
-		if pkt.Enabled != nil {
-			a.privacyActive.Store(*pkt.Enabled)
-			SetPrivacyBlackout(*pkt.Enabled)
-			if *pkt.Enabled {
-				a.peersMu.Lock()
-				a.mute.begin(muteOutput)
-				a.peersMu.Unlock()
-			} else {
-				a.restoreOutput()
-			}
-		}
-	case "file.chunk":
-		if done, savedPath, err := ps.fileRecv.addChunk(pkt.ID, pkt.Index, pkt.Data); done {
-			if err != nil {
-				a.sendFileAck(ps, pkt.ID, false, "", err.Error())
-			} else {
-				a.sendFileAck(ps, pkt.ID, true, savedPath, "")
-			}
+		if pkt.Enabled != nil && pkt.ID != "" && len(pkt.ID) <= 64 && !ps.headless && ps.privacyChanging.CompareAndSwap(false, true) {
+			// Platform display and audio operations can take seconds. Keep the
+			// control reader available for input and allow one request per peer.
+			go func(enabled bool, id string) {
+				defer ps.privacyChanging.Store(false)
+				a.setPeerPrivacy(ps, enabled, id)
+			}(*pkt.Enabled, pkt.ID)
 		}
 	case "mb":
-		if pkt.HasXY {
-			ps.mouseAbsolute(pkt.X, pkt.Y)
+		if pkt.Btn < 0 || pkt.Btn >= 32 {
+			return
 		}
-		InjectMouseButton(pkt.Btn, pkt.Dn)
+		ps.pointerMu.Lock()
+		defer ps.pointerMu.Unlock()
+		if ps.rootCtx == nil || ps.rootCtx.Err() != nil || ps.standby.Load() || ps.probing.Load() || ps.portal.Load() == blockedPortalInput {
+			return
+		}
+		apply := func() { a.inputs.set(ps, heldControl{button: pkt.Btn}, pkt.Dn) }
+		if pkt.HasXY {
+			ps.pointer.button(pkt.PointerSeq, pkt.X, pkt.Y, ps.mouseAbsolute, apply)
+		} else {
+			apply()
+		}
 	case "pty.open":
 		a.handlePTYOpen(ps, pkt.ID, pkt.Cols, pkt.Rows)
 	case "pty.input":
@@ -415,12 +381,22 @@ func (a *Agent) handleControlPacket(ps *peerSession, raw []byte) {
 	case "pty.close":
 		a.handlePTYClose(ps, pkt.ID)
 	case "input.reset":
-		ResetInputState()
+		a.inputs.release(ps)
 	case "shortcut":
 		if w, h, ok := extensionShortcut(pkt.Combo); ok {
 			a.requestExtension(ps, w, h)
 			return
 		}
-		handleShortcutCombo(pkt.Combo)
+		if pkt.Combo == "Ctrl+Alt+Del" {
+			if !SendCtrlAltDel() {
+				notice, _ := messages.Marshal(map[string]any{"type": "shortcut.notice", "message": "secure_attention_unavailable"})
+				a.sendCtrlJSON(ps, notice)
+			}
+			return
+		}
+		ps.handleShortcutCombo(pkt.Combo)
 	}
 }
+
+// Only capture settings may be applied from relay signaling. Keep input,
+// clipboard and tool commands on their own authorized channels.

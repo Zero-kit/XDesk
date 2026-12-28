@@ -119,7 +119,7 @@ func handleMotionEvent(hwnd, msg, wParam uintptr) bool {
 	switch msg {
 	case wmDestroy:
 		delete(motionWindows, hwnd)
-	case 0x001A: // WM_SETTINGCHANGE
+	case wmSettingChange:
 		if m := motionWindows[hwnd]; m != nil {
 			m.readPreference()
 		}

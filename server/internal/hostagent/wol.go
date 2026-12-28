@@ -49,27 +49,65 @@ func sendWakeOnLAN(macStr string) error {
 		copy(pkt[6+i*6:], hw)
 	}
 
+	var routes []wolRoute
+	if interfaces, err := net.Interfaces(); err == nil {
+		for _, iface := range interfaces {
+			if iface.Flags&(net.FlagUp|net.FlagBroadcast) != net.FlagUp|net.FlagBroadcast || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			addrs, _ := iface.Addrs()
+			for _, addr := range addrs {
+				if ipNet, ok := addr.(*net.IPNet); ok {
+					if route, valid := broadcastRoute(ipNet); valid {
+						routes = append(routes, route)
+					}
+				}
+			}
+		}
+	}
+	if len(routes) == 0 {
+		routes = append(routes, wolRoute{broadcast: net.IPv4bcast})
+	}
 	var lastErr error
 	sent := false
-	for _, port := range []int{9, 7} {
-		conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{
-			IP:   net.IPv4bcast,
-			Port: port,
-		})
-		if err != nil {
-			lastErr = err
-			continue
+	for _, route := range routes {
+		for _, port := range []int{9, 7} {
+			var source *net.UDPAddr
+			if route.source != nil {
+				source = &net.UDPAddr{IP: route.source}
+			}
+			conn, err := net.DialUDP("udp4", source, &net.UDPAddr{IP: route.broadcast, Port: port})
+			if err == nil {
+				_, err = conn.Write(pkt)
+				_ = conn.Close()
+			}
+			if err != nil {
+				lastErr = err
+			} else {
+				sent = true
+			}
 		}
-		_, err = conn.Write(pkt)
-		_ = conn.Close()
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		sent = true
 	}
 	if !sent && lastErr != nil {
 		return lastErr
 	}
 	return nil
+}
+
+type wolRoute struct {
+	source    net.IP
+	broadcast net.IP
+}
+
+func broadcastRoute(network *net.IPNet) (wolRoute, bool) {
+	ip := network.IP.To4()
+	ones, bits := network.Mask.Size()
+	if ip == nil || bits != 32 || ones == 0 || ones >= 31 {
+		return wolRoute{}, false
+	}
+	broadcast := make(net.IP, net.IPv4len)
+	for i := range broadcast {
+		broadcast[i] = ip[i] | ^network.Mask[i]
+	}
+	return wolRoute{source: ip, broadcast: broadcast}, true
 }

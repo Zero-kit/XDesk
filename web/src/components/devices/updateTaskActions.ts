@@ -7,6 +7,10 @@ export function canScheduleUpdate(status?: string) {
   return !status || ["succeeded", "satisfied", "failed", "canceled"].includes(status);
 }
 
+export function isFinishedUpdate(status?: string) {
+  return status === "succeeded" || status === "satisfied" || status === "canceled";
+}
+
 export interface UpdateRetryReview {
   taskId: string;
   revision: number;

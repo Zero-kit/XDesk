@@ -7,13 +7,13 @@ import { streamHintKey } from "../lib/onboarding";
 import { accountSyncActive, updateAccountSync } from "../lib/accountSync.ts";
 import { getServerBaseUrl, invokeTauri, invokeTauriStrict, localPlatform, streamShortcuts, type ClientMode } from "../lib/platform";
 
-const guideDescription = "text-[13px] leading-relaxed text-light-muted-text dark:text-dark-muted-text";
-const guideRows = "mt-3 border-t border-light-border dark:border-dark-border";
+const guideDescription = "text-[13px] leading-relaxed text-muted-foreground ";
+const guideRows = "mt-3 border-t border-border ";
 function BrowserCheckStatus({ status }: { status: "checking" | "guideSupported" | "unavailable" | "guideNotChecked" }) {
   return <span className={`whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium ${
     status === "guideSupported"
       ? "border-emerald-border bg-emerald-surface text-emerald-text dark:border-online/30 dark:bg-online/15 dark:text-online"
-      : "border-light-border bg-light-surface-subtle text-light-muted-text dark:border-dark-border dark:bg-dark-surface-subtle dark:text-dark-muted-text"
+      : "border-border bg-muted text-muted-foreground   "
   }`}>{tr(status)}</span>;
 }
 
@@ -97,7 +97,7 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
           <SettingRow title={tr("guideControllerOnly")} description={tr("guideControllerOnlyHelp")}
             control={<Switch checked={!hostAllowed} onChange={enabled => onHostAllowed(!enabled)} label={tr("guideControllerOnly")} />} />
         </div>
-        {hostAllowed && <div className="space-y-2 border-t border-light-border pt-3 dark:border-dark-border">
+        {hostAllowed && <div className="space-y-2 border-t border-border pt-3">
           {platform === "windows" && <p className={guideDescription}>{tr("guideWindowsVirtualDisplay")}</p>}
           {platform === "macos" && <p className={guideDescription}>{tr("guideMacHostPermissions")}</p>}
           <Button variant="secondary" size="sm" onClick={() => onNavigate("local-host")}>
@@ -105,7 +105,7 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
           </Button>
         </div>}
         {hostAllowed && <>
-          {platform === "windows" && <div className="mt-3 border-t border-light-border dark:border-dark-border"><SettingRow title={tr("guideWindowsEncoderProbe")}
+          {platform === "windows" && <div className="mt-3 border-t border-border"><SettingRow title={tr("guideWindowsEncoderProbe")}
             description={encoderProbeComplete
               ? encoders?.length ? encoders.join(" · ") : tr(encoders ? "guideNoWindowsEncoder" : "guideWindowsProbeUnavailable")
               : tr("guideWindowsEncoderHelp")}
@@ -120,7 +120,7 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
       </Card>
     </> : <Card>
       <h2 className="section-title">{tr("guideBrowser")}</h2>
-      <div className={`${guideRows} divide-y divide-light-border dark:divide-dark-border`}>
+      <div className={`${guideRows} divide-y divide-border `}>
         {browserChecks.map(([label, supported]) => <SettingRow key={label} title={label}
           control={<div className="flex justify-end">
             <BrowserCheckStatus status={supported === null ? "checking" : supported ? "guideSupported" : "unavailable"} />
@@ -146,7 +146,7 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
       <h2 className="section-title">{tr("guideScenarios")}</h2>
       <div className="grid gap-3 sm:grid-cols-3">
         {(["office", "game", "unattended"] as const).map((scenario) => (
-          <div key={scenario} className="flex flex-col rounded-md border border-light-border p-3 dark:border-dark-border">
+          <div key={scenario} className="flex flex-col rounded-md border border-border p-3">
             <h3 className="text-sm font-semibold">{tr(`guideScenario_${scenario}`)}</h3>
             <p className={`mt-1 flex-1 ${guideDescription}`}>{tr(`guideScenarioHelp_${scenario}`)}</p>
             {(scenario !== "unattended" || mode === "desktop") && <Button variant="secondary" size="xs" className="mt-3 self-start"
@@ -165,7 +165,7 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
       <h2 className="section-title">{tr("guideShortcuts")}</h2>
       <p className={guideDescription}>{shortcutCopy.split(/([\u0001-\u0004])/).map((part, index) =>
         /^[\u0001-\u0004]$/.test(part) ? (
-          <kbd key={index} className="rounded-sm border border-light-border bg-light-surface-subtle px-1 py-0.5 font-mono text-[11px] dark:border-dark-border dark:bg-dark-surface-subtle">
+          <kbd key={index} className="rounded-sm border border-border bg-muted px-1 py-0.5 font-mono text-[11px]">
             {shortcutLabels[part.charCodeAt(0) - 1]}
           </kbd>
         ) : part,
@@ -182,7 +182,7 @@ export function OnboardingPage({ mode, health, onRefreshHealth, firstRun, onNavi
     <Card className="space-y-3">
       <h2 className="section-title">{tr("guideFaq")}</h2>
       {(["screen", "display", "audio", "forward", "wol"] as const).map(topic =>
-        <details key={topic} className="group border-t border-light-border px-2 pt-3 dark:border-dark-border">
+        <details key={topic} className="group border-t border-border px-2 pt-3">
           <DisclosureRow className="text-sm font-medium">
             <span>{tr(`guideFaq_${topic}`)}</span>
           </DisclosureRow>

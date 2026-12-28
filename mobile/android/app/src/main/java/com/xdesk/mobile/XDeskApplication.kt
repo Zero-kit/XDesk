@@ -10,10 +10,13 @@ import android.os.LocaleList
 import androidx.annotation.StringRes
 import java.util.Locale
 import com.xdesk.core.mobilecore.Mobilecore
+import com.xdesk.mobile.data.XDeskApi
+import com.xdesk.mobile.data.readInsecureTlsServer
 
 // Services, View overlays and network callbacks also need the application's locale.
 class XDeskApplication : Application() {
     internal val accountPreferences by lazy { com.xdesk.mobile.data.AccountPreferenceSync(this) }
+    internal val api by lazy { XDeskApi { readInsecureTlsServer(this) } }
     private val settings by lazy { getSharedPreferences("language", MODE_PRIVATE) }
 
     val language: String
@@ -42,7 +45,7 @@ class XDeskApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         if (!settings.contains("local_choice")) settings.edit { putString("local_choice", language) }
-        val insecureUrl = com.xdesk.mobile.data.readInsecureTlsServer(this)
+        val insecureUrl = readInsecureTlsServer(this)
         Mobilecore.setInsecureServerTLS(insecureUrl, insecureUrl.isNotEmpty())
         refreshStrings()
     }

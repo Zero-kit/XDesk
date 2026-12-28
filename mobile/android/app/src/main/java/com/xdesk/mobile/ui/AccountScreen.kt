@@ -17,17 +17,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Cast
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,15 +37,15 @@ import com.xdesk.mobile.share.ScreenShareState
 import com.xdesk.mobile.share.ShareVideoProfile
 import com.xdesk.mobile.stream.VIDEO_LIMITS_KBPS
 import com.xdesk.mobile.ui.components.ZincDialog
+import com.xdesk.mobile.ui.components.ZincCard
+import com.xdesk.mobile.ui.components.ZincErrorBanner
 import com.xdesk.mobile.ui.components.ZincInput
 import com.xdesk.mobile.ui.components.ZincOptionRow
 import com.xdesk.mobile.ui.components.ZincSelect
 import com.xdesk.mobile.ui.components.ZincSwitchRow
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
 import java.text.NumberFormat
-import java.util.Date
 import com.xdesk.mobile.messageLocale
 import androidx.compose.ui.platform.LocalView
 import com.xdesk.mobile.stream.VideoCodecs
@@ -88,14 +83,6 @@ fun AccountScreen(
     val colors = XDeskColors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sessionDisplay = remember(messageLocale()) {
-        SessionDisplay(
-            msgText(R.string.session_desktop),
-            msgText(R.string.session_mobile),
-            msgText(R.string.unknown_client),
-        )
-    }
-
     var prefs by remember(initialPrefs) { mutableStateOf(initialPrefs) }
     val codecs by produceState<VideoCodecs?>(null) {
         value = withContext(Dispatchers.Default) { hardwareVideoCodecs }
@@ -114,7 +101,7 @@ fun AccountScreen(
 
     var pwdDialogOpen by remember { mutableStateOf(false) }
     var guideOpen by remember { mutableStateOf(false) }
-    if (guideOpen) UsageGuideDialog(session.serverUrl, health) { guideOpen = false }
+    if (guideOpen) UsageGuideDialog(api, session.serverUrl, health) { guideOpen = false }
     var curPwd by remember { mutableStateOf("") }
     var newPwd by remember { mutableStateOf("") }
     var pwdErr by remember { mutableStateOf("") }
@@ -188,7 +175,7 @@ fun AccountScreen(
         }
 
         // Account & Server Status Card
-        SectionCard {
+        ZincCard {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -259,7 +246,7 @@ fun AccountScreen(
         }
 
         // Screen Sharing (View-Only) Card
-        SectionCard {
+        ZincCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -333,7 +320,7 @@ fun AccountScreen(
         }
 
         // Theme Appearance Card
-        SectionCard {
+        ZincCard {
             Text(msgText(R.string.theme), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             ZincOptionRow(
                 options = listOf("dark" to msgText(R.string.dark), "light" to msgText(R.string.light), "system" to msgText(R.string.system_theme)),
@@ -343,7 +330,7 @@ fun AccountScreen(
         }
 
         // Stream & Input Preferences Card
-        SectionCard {
+        ZincCard {
             Text(msgText(R.string.streaming_input_defaults), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
 
             PrefLabel(msgText(R.string.quality_preset))
@@ -428,18 +415,18 @@ fun AccountScreen(
 
         // Admin Server Settings Card (mirrors Web AdminServerSection)
         if (session.isAdmin) {
-            SectionCard {
+            ZincCard {
                 Text(msgText(R.string.server_administration), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 if (!adminLoaded) {
                     if (adminErr.isBlank()) {
                         Text(msgText(R.string.loading), color = colors.muted, fontSize = 12.sp)
                     } else {
-                        AccountError(adminErr)
+                        ZincErrorBanner(adminErr)
                         ZincButton(variant = ZincButtonVariant.Outline, onClick = ::loadAdminSettings) {
                             Text(msgText(R.string.refresh), fontSize = 12.sp)
                         }
                     }
-                    return@SectionCard
+                    return@ZincCard
                 }
                 ZincSwitchRow(msgText(R.string.allow_public_registration), adminRegOpen, enabled = !registrationSaving) { checked ->
                     registrationSaving = true
@@ -468,7 +455,7 @@ fun AccountScreen(
                     placeholder = msgText(R.string.leave_blank_to_use_server_port),
                 )
                 if (adminErr.isNotEmpty()) {
-                    AccountError(adminErr)
+                    ZincErrorBanner(adminErr)
                 }
                 ZincButton(
                     enabled = !adminSaving,
@@ -502,129 +489,31 @@ fun AccountScreen(
             }
         }
 
-        // Security & Active Sessions Card
-        SectionCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(msgText(R.string.account_security_sessions), modifier = Modifier.weight(1f).padding(end = 8.dp), color = colors.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ZincButton(
-                        variant = ZincButtonVariant.Outline,
-                        onClick = { pwdDialogOpen = true },
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, colors.border),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Icon(Icons.Default.Key, contentDescription = null, tint = colors.text, modifier = Modifier.size(13.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(msgText(R.string.change_password_label), color = colors.text, fontSize = 12.sp)
-                    }
-                    ZincIconButton(onClick = { sessionsRefresh++ }, enabled = !loadingSessions, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Default.Refresh, contentDescription = msgText(R.string.refresh_sessions), tint = colors.muted, modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-
-            if (sessionsError) AccountError(msgText(R.string.sessions_load_failed))
-            if (sessions.isEmpty() && !sessionsError) {
-                Text(if (loadingSessions) msgText(R.string.loading) else msgText(R.string.no_active_sessions), color = colors.muted, fontSize = 12.sp)
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    sessions.forEach { s ->
-                        val isCur = s.id == currentSessionId
-                        val identity = remember(sessionDisplay, s.deviceName, s.userAgent) {
-                            sessionDisplay.identity(s.deviceName, s.userAgent)
+        AccountSessionsCard(
+            sessions = sessions,
+            currentSessionId = currentSessionId,
+            loadingSessions = loadingSessions,
+            sessionsError = sessionsError,
+            revokingId = revokingId,
+            onChangePassword = { pwdDialogOpen = true },
+            onRefresh = { sessionsRefresh++ },
+            onRevoke = { id ->
+                revokingId = id
+                scope.launch {
+                    api.revokeSession(session, id)
+                        .onSuccess {
+                            sessions = sessions.filterNot { it.id == id }
+                            Toast.makeText(context, msgText(R.string.session_revoked), Toast.LENGTH_SHORT).show()
+                            sessionsRefresh++
                         }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = colors.surfaceSubtle,
-                            border = BorderStroke(1.dp, colors.borderStrong),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(
-                                            identity.title,
-                                            color = colors.text,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        if (isCur) {
-                                            Surface(
-                                                shape = RoundedCornerShape(999.dp),
-                                                color = colors.onlineSurface,
-                                                border = BorderStroke(1.dp, colors.onlineBorder),
-                                            ) {
-                                                Text(
-                                                    msgText(R.string.current),
-                                                    color = colors.online,
-                                                    fontSize = 10.sp,
-                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (identity.client.isNotBlank()) {
-                                        Text(
-                                            identity.client,
-                                            color = colors.muted,
-                                            fontSize = 11.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    val fmt = SimpleDateFormat("MM-dd HH:mm", messageLocale())
-                                    val lastTs = fmt.format(Date(s.lastSeenAt * 1000L))
-                                    val timeMeta = if (s.createdAt > 0L) {
-                                        msgText(R.string.session_activity, fmt.format(Date(s.createdAt * 1000L)), lastTs)
-                                    } else {
-                                        msgText(R.string.last_active_time, lastTs)
-                                    }
-                                    Text(timeMeta, color = colors.muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                }
-                                if (!isCur) {
-                                    ZincButton(
-                                        variant = ZincButtonVariant.Danger,
-                                        enabled = revokingId == null,
-                                        onClick = {
-                                            revokingId = s.id
-                                            scope.launch {
-                                                api.revokeSession(session, s.id)
-                                                    .onSuccess {
-                                                        sessions = sessions.filterNot { it.id == s.id }
-                                                        Toast.makeText(context, msgText(R.string.session_revoked), Toast.LENGTH_SHORT).show()
-                                                        sessionsRefresh++
-                                                    }
-                                                    .onFailure {
-                                                        if (it is SecurityException) onLogout()
-                                                        else Toast.makeText(context, it.message ?: msgText(R.string.operation_failed), Toast.LENGTH_SHORT).show()
-                                                    }
-                                                revokingId = null
-                                            }
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    ) {
-                                        Text(msgText(if (revokingId == s.id) R.string.loading else R.string.sign_out_label), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                    }
-                                }
-                            }
+                        .onFailure {
+                            if (it is SecurityException) onLogout()
+                            else Toast.makeText(context, it.message ?: msgText(R.string.operation_failed), Toast.LENGTH_SHORT).show()
                         }
-                    }
+                    revokingId = null
                 }
-            }
-        }
+            },
+        )
 
         // Logout button
         ZincButton(
@@ -638,7 +527,7 @@ fun AccountScreen(
             Text(msgText(R.string.sign_out), fontSize = 13.sp, fontWeight = FontWeight.Medium)
         }
 
-        SectionCard { AboutContent() }
+        ZincCard { AboutContent() }
 
         Spacer(Modifier.height(8.dp))
     }
@@ -695,32 +584,9 @@ fun AccountScreen(
                 isPassword = true,
             )
             if (pwdErr.isNotEmpty()) {
-                AccountError(pwdErr)
+                ZincErrorBanner(pwdErr)
             }
         }
-    }
-}
-
-@Composable
-private fun AccountError(text: String) {
-    Text(text, color = XDeskColors.danger, fontSize = 12.sp,
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-}
-
-@Composable
-private fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
-    val colors = XDeskColors
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.border),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            content = content,
-        )
     }
 }
 

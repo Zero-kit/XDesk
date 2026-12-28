@@ -154,7 +154,7 @@ flowchart LR
 - **服务端**：Go 1.24+、`gorilla/websocket`、`pion/webrtc/v4`、`pion/turn/v4`、`quic-go`、`modernc.org/sqlite`（纯 Go 免 CGO）、`embed` 内嵌前端。
 - **共享前端**：React 18 + TypeScript + Vite + Tailwind CSS + **Radix Primitives**（`Select` / `Checkbox` / `Switch`）+ `clsx` + `class-variance-authority` + 标准 shadcn CSS 变量、`lucide-react`、`@xterm/xterm`。
 - **桌面壳**：Tauri v2（Rust）+ Go sidecar（`xdesk-host` / `xdesk-viewer`）。
-- **Android 端**：Kotlin + Jetpack Compose Material3 + OkHttp + Coroutines + `gomobile`（`xdeskcore.aar`）。
+- **Android 端**：Kotlin + Jetpack Compose Material3 + OkHttp + Coroutines + `kotlinx.serialization` + `gomobile`（`xdeskcore.aar`）。
 
 ### 6.3 实际仓库结构
 
@@ -177,7 +177,7 @@ XDesk/
 │   │   ├── xdesk-viewer/         # 原生硬解控制端 sidecar
 │   │   └── xdesk-gpu-check/      # 硬件编码能力探测工具
 │   ├── internal/                 # auth / displayprotocol / fileclipboard / hostagent / iceconfig / messages /
-│   │                             # portforward / product / qstream / relay / signaling / store / stream / viewer / webui
+│   │                             # portforward / product / qstream / relay / rtcmedia / signaling / store / stream / viewer / webui
 │   └── pkg/mobilecore/           # gomobile 封装（供 Android 复用）
 ├── web/                          # 共享前端（同时供 Server 内嵌与 Tauri 打包）
 │   └── src/
@@ -195,13 +195,14 @@ XDesk/
 └── .github/workflows/            # CI、三端桌面安装包、服务端二进制/Docker、Android APK 工作流
 ```
 
+`hostagent` 与 `mobilecore` 共用 `qstream` 的 QUIC 监听和 `rtcmedia` 的 WebRTC 媒体配置与连接工厂。Android 串流 HUD 按状态、操作、抽屉、悬浮按钮和显示面板拆分。
+
 ---
 
 ## 7. 演进路线图
 
-1. **传输与模块持续收口**：进一步合并 `mobilecore` 与 `hostagent` 公共传输层，拆分剩余大模块（如 `StreamHudOverlay`）；Android 端引入 `kotlinx.serialization` 替换手写 JSON 解析。
-2. **协作与安全扩展**：评估临时分享链接（免登录 Web 协作/仅观看）、账号 TOTP 2FA、以及端口转发的 UDP 扩展。
-3. **生态覆盖**：探索 iPad / iOS 控制端适配（Safari WebCodecs 专项优化或基于 `gomobile` 复用核心层）。
+1. **协作与安全扩展**：评估临时分享链接（免登录 Web 协作/仅观看）、账号 TOTP 2FA、以及端口转发的 UDP 扩展。
+2. **生态覆盖**：探索 iPad / iOS 控制端适配（Safari WebCodecs 专项优化或基于 `gomobile` 复用核心层）。
 
 ## 8. 专题文档索引
 

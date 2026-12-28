@@ -68,7 +68,7 @@ export function PortForwardSettings({ settings, onApplied }: {
           onChange={enabled => void apply({ ...settings, enabled })} />}
       />
       {settings.enabled && (
-        <fieldset className="mb-4 min-w-0 space-y-3 rounded-md border border-light-border bg-light-surface-subtle p-3 dark:border-dark-border dark:bg-dark-surface-subtle" disabled={pending}>
+        <fieldset className="mb-4 min-w-0 space-y-3 rounded-md border border-border bg-muted p-3" disabled={pending}>
           <SegmentedControl
             ariaLabel={tr("forwardAllowedAddresses")} value={policy.addresses || "loopback"}
             options={[
@@ -87,7 +87,7 @@ export function PortForwardSettings({ settings, onApplied }: {
           <label className="block space-y-1 text-xs"><span>{tr("forwardPorts")}</span>
             <Input value={policy.ports} onChange={event => edit({ ports: event.target.value })} placeholder="80, 443, 3000-3999" />
           </label>
-          <p className="text-xs text-light-muted-text dark:text-dark-muted-text">{tr("forwardHostHint")}</p>
+          <p className="text-xs text-muted-foreground">{tr("forwardHostHint")}</p>
           {draft && <Button variant="primary" disabled={pending} size="xs" onClick={() => void apply(policy)}>{tr("save")}</Button>}
         </fieldset>
       )}

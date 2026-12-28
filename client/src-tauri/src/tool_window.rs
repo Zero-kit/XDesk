@@ -181,7 +181,7 @@ fn open_tool(
         return Ok(true);
     }
     let (mode, title_suffix) = tool_mode.details();
-    let clean = crate::window_device_id(&device_id);
+    let clean = crate::viewer_window::window_device_id(&device_id);
     let base = format!("tool-{mode}-{clean}");
     let extra = tool_mode == ToolMode::Terminal && new_window.unwrap_or(false);
     let existing = if extra {

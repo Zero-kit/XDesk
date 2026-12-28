@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -158,7 +157,7 @@ func (s *HostSignaling) serve(ctx context.Context, msg Signal) (err error) {
 		if err != nil {
 			return err
 		}
-		udp, err := net.ListenUDP("udp", &net.UDPAddr{Port: 0})
+		udp, err := qstream.ListenUDP()
 		if err != nil {
 			return err
 		}

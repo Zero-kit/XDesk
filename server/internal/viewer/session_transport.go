@@ -299,7 +299,7 @@ func (s *Session) startWSRelay(a *attempt) {
 	hdr := http.Header{"Authorization": {"Bearer " + s.cfg.Token}}
 
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
-	conn, _, err := stream.WSDialer().DialContext(ctx, relayURL, hdr)
+	conn, _, err := stream.WSDialerForURL(relayURL).DialContext(ctx, relayURL, hdr)
 	cancel()
 	if err != nil {
 		s.reconnectAttempt(a, Localized("中继连接失败，正在自动重连...", "Relay failed. Reconnecting…"))
@@ -357,7 +357,7 @@ func (s *Session) startWSRelay(a *attempt) {
 			continue
 		}
 		switch data[0] {
-		case 0x01:
+		case stream.RelayVideo:
 			frame, codec := relayVideoFrame(data)
 			if len(frame) == 0 {
 				continue
@@ -389,10 +389,10 @@ func (s *Session) startWSRelay(a *attempt) {
 				s.presented()
 			}
 			s.deliverVideo(frame, codec, data[1]&stream.RelayFlagHDR10 != 0)
-		case 0x02:
+		case stream.RelayAudio:
 			s.mediaBytes.Add(uint64(len(data) - 1))
 			s.audio.packet(data[1:])
-		case 0x03:
+		case stream.RelayControl:
 			s.rxCount.Add(1)
 			s.handleControlText(data[1:])
 		}
@@ -406,9 +406,9 @@ func relayVideoFrame(data []byte) ([]byte, string) {
 		return nil, ""
 	}
 	codec := "H.264"
-	if data[1]&4 != 0 {
+	if data[1]&stream.RelayFlagAV1 != 0 {
 		codec = "AV1"
-	} else if data[1]&2 != 0 {
+	} else if data[1]&stream.RelayFlagHEVC != 0 {
 		codec = "H.265"
 	}
 	return data[stream.RelayVideoHeader:len(data):len(data)], codec

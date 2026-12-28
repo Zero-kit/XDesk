@@ -1,5 +1,9 @@
 package com.xdesk.mobile.data
 
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import com.xdesk.mobile.msgText
@@ -17,7 +21,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
-import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -169,12 +172,6 @@ fun getUpdateChannel(context: Context): UpdateChannel =
     if (context.getSharedPreferences("app_updates", Context.MODE_PRIVATE).getBoolean("preview", false))
         UpdateChannel.Preview else UpdateChannel.Stable
 
-fun setUpdateChannel(context: Context, channel: UpdateChannel) {
-    context.getSharedPreferences("app_updates", Context.MODE_PRIVATE).edit {
-        putBoolean("preview", channel == UpdateChannel.Preview)
-    }
-}
-
 private val releaseTag = Regex("""v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?""")
 
 internal fun newestPublishedTag(tags: List<Pair<String, Boolean>>): String? = tags.asSequence()
@@ -187,8 +184,8 @@ private fun manifestCacheKey(channel: UpdateChannel) = "manifest:${channel.wireN
 internal fun cachedUpdateVersions(context: Context, channel: UpdateChannel): List<String> {
     val prefs = context.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
     return runCatching {
-        val releases = JSONObject(prefs.getString(manifestCacheKey(channel), null).orEmpty()).getJSONArray("releases")
-        (0 until releases.length()).map { releases.getJSONObject(it).getString("tag_name") }
+        val releases = parseApiObject(prefs.getString(manifestCacheKey(channel), null).orEmpty()).getValue("releases").jsonArray
+        releases.map { it.jsonObject.string("tag_name") }
             .filter { releaseTag.matches(it) && (channel == UpdateChannel.Preview || '-' !in it) }
     }.getOrDefault(emptyList())
 }
@@ -197,15 +194,17 @@ class AppUpdater(context: Context) {
     private val manifestCache = context.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
     companion object {
         private const val GITHUB_REPO = BuildConfig.GITHUB_REPO
-    }
 
-    private val client = OkHttpClient.Builder()
-        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
-        .followSslRedirects(false)
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+        private val client = OkHttpClient.Builder()
+            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+            .followSslRedirects(false)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+
+        private val downloadClient = client.newBuilder().followRedirects(false).build()
+    }
 
     suspend fun checkForUpdates(channel: UpdateChannel = UpdateChannel.Stable): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
         runCatching {
@@ -224,27 +223,27 @@ class AppUpdater(context: Context) {
                     throw IllegalStateException(msgText(R.string.update_check_http, resp.code))
                 }
                 val body = resp.body?.string().orEmpty()
-                val manifest = JSONObject(body)
-                check(manifest.opt("schema") == 1) { msgText(R.string.check_failed) }
-                val releases = manifest.getJSONArray("releases")
-                val entries = (0 until releases.length()).mapNotNull { releases.optJSONObject(it) }
-                    .filter { channel == UpdateChannel.Preview || (!it.optBoolean("prerelease") && '-' !in it.optString("tag_name")) }
-                val newest = newestPublishedTag(entries.map { it.optString("tag_name") to it.optBoolean("draft") })
+                val manifest = parseApiObject(body)
+                check(manifest.wireInt("schema") == 1) { msgText(R.string.check_failed) }
+                val releases = manifest.getValue("releases").jsonArray
+                val entries = releases.mapNotNull { it as? JsonObject }
+                    .filter { channel == UpdateChannel.Preview || (!it.boolean("prerelease") && '-' !in it.string("tag_name")) }
+                val newest = newestPublishedTag(entries.map { it.string("tag_name") to it.boolean("draft") })
                     ?: error(msgText(R.string.check_failed))
-                val rel = entries.singleOrNull { !it.optBoolean("draft") && it.optString("tag_name") == newest }
+                val rel = entries.singleOrNull { !it.boolean("draft") && it.string("tag_name") == newest }
                     ?: error(msgText(R.string.check_failed))
-                val assets = rel.optJSONArray("assets") ?: error(msgText(R.string.check_failed))
-                val entriesForTag = (0 until assets.length()).mapNotNull { index ->
-                    val asset = assets.optJSONObject(index) ?: return@mapNotNull null
+                val assets = (rel["assets"] as? JsonArray) ?: error(msgText(R.string.check_failed))
+                val entriesForTag = assets.mapNotNull { item ->
+                    val asset = item as? JsonObject ?: return@mapNotNull null
                     AndroidReleaseAsset(
-                        name = asset.optString("name"),
-                        url = asset.optString("browser_download_url"),
-                        digest = if (asset.isNull("digest")) "" else asset.optString("digest"),
-                        state = asset.optString("state"),
+                        name = asset.string("name"),
+                        url = asset.string("browser_download_url"),
+                        digest = asset.string("digest"),
+                        state = asset.string("state"),
                     )
                 }
                 val update = resolveAndroidUpdate(
-                    newest, rel.opt("android_version_code") as? Int, entriesForTag,
+                    newest, rel.wireInt("android_version_code"), entriesForTag,
                     BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
                 ) ?: error(msgText(R.string.check_failed))
                 manifestCache.edit {
@@ -252,9 +251,9 @@ class AppUpdater(context: Context) {
                     putLong("${manifestCacheKey(channel)}:time", System.currentTimeMillis())
                 }
                 update.copy(
-                    notes = rel.optString("notes").take(800),
-                    important = rel.optBoolean("important"),
-                    importantReason = rel.optString("important_reason").take(300),
+                    notes = rel.string("notes").take(800),
+                    important = rel.boolean("important"),
+                    importantReason = rel.string("important_reason").take(300),
                 )
             }
         }.recoverCatching { error ->
@@ -295,8 +294,6 @@ class AppUpdater(context: Context) {
         confirmCandidate()
         file
     }
-
-    private val downloadClient = client.newBuilder().followRedirects(false).build()
 
     private fun openApkDownload(downloadUrl: String): Response {
         var url = downloadUrl.toHttpUrlOrNull()

@@ -1,54 +1,46 @@
 package com.xdesk.mobile.data
 
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.put
 import java.util.UUID
 
-internal enum class TouchOrientation(val wire: String) { Wide("wide"), Tall("tall") }
+@Serializable
+internal enum class TouchOrientation(val wire: String) {
+    @SerialName("wide") Wide("wide"),
+    @SerialName("tall") Tall("tall"),
+}
 
+@Serializable
 internal data class TouchKeySpec(val combo: String, val x: Float, val y: Float, val size: Int)
 
-internal fun decodeTouchKeys(source: JSONArray): List<TouchKeySpec> = List(source.length()) { i ->
-    val key = source.getJSONObject(i)
-    TouchKeySpec(key.getString("combo"), key.getDouble("x").toFloat(), key.getDouble("y").toFloat(), key.getInt("size"))
-}
+@Serializable
+internal data class TouchDirection(val opacity: Int, val keys: List<TouchKeySpec>)
 
-internal data class TouchDirection(val opacity: Int, val keys: List<TouchKeySpec>) {
-    fun toJSON() = JSONObject().put("opacity", opacity).put("keys", JSONArray().apply {
-        for (key in keys) put(JSONObject().put("combo", key.combo).put("x", key.x.toDouble())
-            .put("y", key.y.toDouble()).put("size", key.size))
-    })
-}
-
+@Serializable
 internal data class TouchLayout(
     val id: String = UUID.randomUUID().toString(),
-    val device: String?,
+    @SerialName("device_id") val device: String? = null,
     val profile: Int,
     val name: String,
     val enabled: Boolean = true,
     val selected: Boolean = false,
-    val directions: Map<TouchOrientation, TouchDirection> = emptyMap(),
-    val revision: Long = 1,
+    @SerialName("layout_json") val directions: Map<TouchOrientation, TouchDirection> = emptyMap(),
+    @SerialName("rev") val revision: Long = 1,
 ) {
-    fun toJSON() = JSONObject().put("id", id).put("device_id", device ?: JSONObject.NULL)
-        .put("profile", profile).put("name", name).put("enabled", enabled).put("selected", selected)
-        .put("layout_json", JSONObject().apply {
-            for ((direction, layout) in directions) put(direction.wire, layout.toJSON())
-        })
-
-    companion object {
-        fun fromJSON(row: JSONObject): TouchLayout {
-            val raw = row.getJSONObject("layout_json")
-            val directions = TouchOrientation.entries.mapNotNull { orientation ->
-                val direction = raw.optJSONObject(orientation.wire) ?: return@mapNotNull null
-                orientation to TouchDirection(direction.getInt("opacity"), decodeTouchKeys(direction.getJSONArray("keys")))
-            }.toMap()
-            return TouchLayout(
-                id = row.getString("id"), device = if (row.isNull("device_id")) null else row.getString("device_id"),
-                profile = row.getInt("profile"), name = row.getString("name"),
-                enabled = row.getBoolean("enabled"), selected = row.optBoolean("selected"), directions = directions, revision = row.optLong("rev", 1),
-            )
-        }
+    fun toJSON() = buildJsonObject {
+        put("id", id)
+        put("device_id", device?.let(::JsonPrimitive) ?: JsonNull)
+        put("profile", profile)
+        put("name", name)
+        put("enabled", enabled)
+        put("selected", selected)
+        put("layout_json", apiJson.encodeToJsonElement(directions))
     }
 }
 
@@ -63,13 +55,15 @@ internal sealed interface TouchEdit {
         val selected: Boolean? = null,
         val direction: Pair<TouchOrientation, TouchDirection?>? = null,
     ) : TouchEdit {
-        fun toJSON(expectedRevision: Long) = JSONObject().apply {
+        fun toJSON(expectedRevision: Long) = buildJsonObject {
             put("expected_rev", expectedRevision)
             name?.let { put("name", it) }
             enabled?.let { put("enabled", it) }
             selected?.let { put("selected", it) }
             direction?.let { (orientation, layout) ->
-                put("layout_directions", JSONObject().put(orientation.wire, layout?.toJSON() ?: JSONObject.NULL))
+                put("layout_directions", buildJsonObject {
+                    put(orientation.wire, layout?.let { apiJson.encodeToJsonElement(it) } ?: JsonNull)
+                })
             }
         }
     }

@@ -57,7 +57,7 @@ export function HostSessionsBadge() {
 
   if (!sessions.length) return null;
   if (collapsed) return (
-    <main className="flex h-dvh items-center rounded-full border border-light-border bg-light-surface/95 px-1.5 text-light-on-surface opacity-65 transition-opacity hover:opacity-100 focus-within:opacity-100 dark:border-hud-border dark:bg-hud-surface/95 dark:text-hud-text">
+    <main className="flex h-dvh items-center rounded-full border border-border bg-card/95 px-1.5 text-card-foreground opacity-65 transition-opacity hover:opacity-100 focus-within:opacity-100 dark:border-hud-border dark:bg-hud-surface/95 dark:text-hud-text">
       <button type="button" aria-expanded={false} aria-label={tr("hostSessionCount", sessions.length)}
         className="flex h-full min-w-0 flex-1 touch-none items-center gap-1.5 rounded-full px-1.5 text-left text-xs"
         onPointerDown={event => {
@@ -79,7 +79,7 @@ export function HostSessionsBadge() {
         {sessions.length > 1 && <span className="shrink-0 tabular-nums">· {sessions.length}</span>}
       </button>
       <button type="button" aria-label={tr("hostSessionDismiss")} disabled={busy}
-        onClick={() => void act("dismiss_host_session_badge")} className="grid size-6 shrink-0 place-items-center rounded-full hover:bg-light-surface-subtle dark:hover:bg-hud-border">
+        onClick={() => void act("dismiss_host_session_badge")} className="grid size-6 shrink-0 place-items-center rounded-full hover:bg-muted dark:hover:bg-hud-border">
         <X className="size-3.5" aria-hidden />
         <span className="sr-only">{tr("hostSessionDismiss")}</span>
       </button>
@@ -87,7 +87,7 @@ export function HostSessionsBadge() {
   );
 
   return (
-    <main className="flex h-dvh flex-col rounded-xl border border-light-border bg-light-surface/95 px-2.5 text-light-on-surface dark:border-hud-border dark:bg-hud-surface/95 dark:text-hud-text">
+    <main className="flex h-dvh flex-col rounded-xl border border-border bg-card/95 px-2.5 text-card-foreground dark:border-hud-border dark:bg-hud-surface/95 dark:text-hud-text">
       <header data-tauri-drag-region className="flex h-10 shrink-0 items-center justify-between gap-2 text-sm">
         <strong data-tauri-drag-region className="truncate font-medium">{tr("hostSessionCount", sessions.length)}</strong>
         <Button size="xs" variant="ghost" aria-expanded onClick={async () => {
@@ -99,7 +99,7 @@ export function HostSessionsBadge() {
           }
         }}>{tr("hostSessionCollapse")}</Button>
       </header>
-      <ul className="min-h-0 flex-1 divide-y divide-light-border overflow-y-auto border-y border-light-border text-xs dark:divide-hud-border dark:border-hud-border">
+      <ul className="min-h-0 flex-1 divide-y divide-border overflow-y-auto border-y border-border text-xs dark:divide-hud-border dark:border-hud-border">
         {sessions.map(item => <li key={item.session} className="flex min-h-7 items-center justify-between gap-2">
           <span className="min-w-0 truncate">{item.source || tr("hostSessionController")}</span>
           <Button size="xs" variant="danger" disabled={busy} className="shrink-0"

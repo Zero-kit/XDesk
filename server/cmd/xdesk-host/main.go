@@ -64,11 +64,6 @@ func main() {
 	validateForward := flag.Bool("port-forward-validate", false, "Validate port forwarding policy from standard input")
 	gamepadCapability := flag.Bool("gamepad-capability", false, "Check this process's macOS virtual HID entitlement without creating a device")
 	flag.Parse()
-	if *insecureTLS {
-		if err := stream.SetInsecureServerTLS(*serverURL, true); err != nil {
-			log.Fatalf("[tls] invalid -insecure-tls: %v", err)
-		}
-	}
 	if *gamepadCapability {
 		result := "unavailable\n"
 		if hostagent.VirtualGamepadEntitled() {
@@ -87,16 +82,27 @@ func main() {
 		}
 		return
 	}
-	if *forwardController != "" {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		if err := portforward.RunController(ctx, *serverURL, *token, *forwardController, os.Stdin, os.Stdout); err != nil {
+	if *testLauncher {
+		if err := hostagent.TestLocalLauncher(*launchers); err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
-	if *testLauncher {
-		if err := hostagent.TestLocalLauncher(*launchers); err != nil {
+	if *serviceUninstall {
+		if err := hostagent.UninstallWindowsService(); err != nil {
+			log.Fatalf("[service] uninstall failed: %v", err)
+		}
+		return
+	}
+	if *insecureTLS {
+		if err := stream.SetInsecureServerTLS(*serverURL, true); err != nil {
+			log.Fatalf("[tls] invalid -insecure-tls: %v", err)
+		}
+	}
+	if *forwardController != "" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := portforward.RunController(ctx, *serverURL, *token, *forwardController, os.Stdin, os.Stdout); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -115,12 +121,6 @@ func main() {
 			InsecureTLS: *insecureTLS, FreshLogin: *serviceSync == "login",
 		}); err != nil {
 			log.Fatalf("[service] sync failed: %v", err)
-		}
-		return
-	}
-	if *serviceUninstall {
-		if err := hostagent.UninstallWindowsService(); err != nil {
-			log.Fatalf("[service] uninstall failed: %v", err)
 		}
 		return
 	}

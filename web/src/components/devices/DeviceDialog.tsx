@@ -14,7 +14,7 @@ export function DeviceDialogContent({ children }: { children: ReactNode }) {
   return (
     <Dialog.Portal>
       <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm animate-backdrop-enter" />
-      <Dialog.Content className="fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-sm flex-col gap-4 overflow-y-auto rounded-xl border border-light-border bg-light-surface p-5 shadow-xl animate-modal-enter [translate:-50%_-50%] dark:border-dark-border dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface [&>*]:shrink-0">
+      <Dialog.Content className="fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-sm flex-col gap-4 overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-xl animate-modal-enter [translate:-50%_-50%] text-card-foreground [&>*]:shrink-0">
         {children}
       </Dialog.Content>
     </Dialog.Portal>

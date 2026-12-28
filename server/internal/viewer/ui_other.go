@@ -30,6 +30,5 @@ func RunNativeUI(_ string, s *Session) {
 
 func SetNativeStreamState(_ string, _, _ int, _ string) {}
 func SetNativeDisplays(_ []DisplayTab)                  {}
-func SetNativeDisplay(_ string)                         {}
 func SetNativeMaxFPS(_ int)                             {}
 func PlayNativePCM(_ []int16)                           {}

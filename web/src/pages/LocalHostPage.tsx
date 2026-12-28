@@ -1,15 +1,16 @@
+import { AutoStartRow } from "../components/host/AutoStartRow";
+import { WindowsDriverRow } from "../components/host/WindowsDriverRow";
+import { DiagnosticsCard } from "../components/host/DiagnosticsCard";
+import { LauncherSettings } from "../components/host/LauncherSettings";
 import { SettingsPanel, SettingsRoot, SettingsTabs } from "../components/SettingsTabs";
 import { PortForwardSettings } from "../components/host/PortForwardSettings";
 import { tr } from "../i18n/index.ts";
-import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
-import { ArrowDown, ArrowUp, ClipboardCopy, FolderOpen } from "lucide-react";
+import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { MacLocalSignStatus, MacPermissions, MacPermissionsCard } from "../components/host/MacPermissionsCard";
-import { ConfirmDialog, Button, Card, Checkbox, InlineFeedback, Input, Select, SegmentedControl, SettingRow, Switch } from "../components/ui";
-import { getDesktopInfo, getServerBaseUrl, localPlatform, invokeTauri, invokeTauriStrict, isTauriRuntime } from "../lib/platform";
+import { ConfirmDialog, Button, Card, InlineFeedback, SegmentedControl, SettingRow, Switch } from "../components/ui";
+import { localPlatform, invokeTauri, invokeTauriStrict } from "../lib/platform";
 import { DEFAULT_HOST_CONFIG, LocalHostConfig } from "../lib/prefs";
 import type { WinServiceStatus, HostStatus } from "../lib/hostStatus";
-import { APP_VERSION } from "../lib/product";
-
 type Feedback = { text: string; tone: "info" | "success" | "error" };
 
 interface LocalHostPageProps {
@@ -36,199 +37,6 @@ interface LinuxOutputs {
 const hostLabels = {
   online: "hostRunning", offline: "hostOffline", unknown: "hostStatusUnknown", stopped: "hostStopped", paused: "incomingConnectionsPaused",
 } as const;
-
-type DriverStatus = "ready" | "other" | "missing";
-type DriverState = DriverStatus | "checking" | "unknown";
-type DriverError = "driverFailed" | "driverRemoveFailed" | "driverInUse" | "driverUnmanaged";
-type DriverResult = { driver: DriverState; removable: boolean; error?: DriverError };
-type DriverAction = "install" | "remove";
-
-// Keep only the in-flight operation across page changes. Windows owns the installed state.
-let driverOperation: { action: DriverAction; result: Promise<DriverResult> } | undefined;
-
-async function queryDriver(): Promise<DriverResult> {
-  const [driver, removable] = await Promise.all([
-    invokeTauri<DriverStatus>("virtual_driver_status"),
-    invokeTauri<boolean>("can_remove_virtual_driver"),
-  ]);
-  return { driver: driver ?? "unknown", removable: Boolean(removable) };
-}
-
-async function changeDriver(action: DriverAction): Promise<DriverResult> {
-  let error: DriverError | undefined;
-  try {
-    await invokeTauriStrict(action === "install" ? "install_virtual_driver" : "remove_virtual_driver");
-  } catch (err) {
-    error = action === "install" ? "driverFailed"
-      : err === "driver_in_use" ? "driverInUse"
-      : err === "driver_unmanaged" ? "driverUnmanaged" : "driverRemoveFailed";
-  }
-  const status = await queryDriver();
-  if (action === "install" && status.driver !== "ready") error = "driverFailed";
-  return { ...status, error };
-}
-
-function AutoStartRow({ enabled, onChange }: { enabled: boolean; onChange: (next: boolean) => void }) {
-  const [failed, setFailed] = useState(false);
-  const [checking, setChecking] = useState(false);
-
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    let active = true;
-    void invokeTauriStrict("sync_auto_start", { retry: false })
-      .then(() => { if (active) setFailed(false); })
-      .catch(() => { if (active) setFailed(true); });
-    return () => { active = false; };
-  }, [enabled]);
-
-  const retry = async () => {
-    setChecking(true);
-    try {
-      await invokeTauriStrict("sync_auto_start", { retry: true });
-      setFailed(false);
-    } catch {
-      setFailed(true);
-    } finally {
-      setChecking(false);
-    }
-  };
-  return <SettingRow
-    title={tr("startInBackgroundAtLogin")}
-    description={failed ? <InlineFeedback tone="error">{tr("autoStartFailed")}</InlineFeedback> : tr("loginStartupHelp")}
-    control={<div className="flex items-center gap-2">
-      {failed && <Button size="xs" variant="secondary" disabled={checking}
-        onClick={() => void retry()}>{tr(checking ? "checking" : "retry")}</Button>}
-      <Switch checked={enabled} disabled={checking} onChange={onChange} label={tr("startInBackgroundAtLogin")} />
-    </div>}
-  />;
-}
-
-function WindowsDriverRow({ running }: { running: boolean }) {
-  const [{ driver, removable, error }, setStatus] = useState<DriverResult>({ driver: "checking", removable: false });
-  const [busy, setBusy] = useState<DriverAction | undefined>(driverOperation?.action);
-  const [confirmRemove, setConfirmRemove] = useState(false);
-  useEffect(() => {
-    let active = true;
-    void (driverOperation?.result ?? queryDriver()).then(next => {
-      if (active) {
-        setStatus(next);
-        setBusy(undefined);
-      }
-    });
-    return () => { active = false; };
-  }, []);
-
-  const run = async (action: DriverAction) => {
-    driverOperation ??= {
-      action,
-      result: changeDriver(action).finally(() => { driverOperation = undefined; }),
-    };
-    setBusy(driverOperation.action);
-    setStatus(await driverOperation.result);
-    setBusy(undefined);
-  };
-  const descriptions = {
-    checking: "checking",
-    ready: running ? "driverStagedRunning" : "driverStaged",
-    other: "driverOther", missing: "driverPrompt",
-  } as const;
-  return <>
-    <SettingRow title="VirtualDrivers VDD 26.12.3"
-      description={error || driver === "unknown"
-        ? <InlineFeedback tone="error">{tr(error ?? "driverUnknown")}</InlineFeedback>
-        : tr(descriptions[driver])}
-      control={<div className="flex flex-wrap justify-end gap-2">
-        {driver === "unknown" && <Button disabled={!!busy} onClick={async () => {
-          setStatus({ driver: "checking", removable: false });
-          setStatus(await queryDriver());
-        }}>{tr("retry")}</Button>}
-        <Button variant="primary" disabled={!!busy || driver === "checking" || driver === "ready"} onClick={() => void run("install")}>
-          {tr(driver === "checking" ? "checking" : busy === "install" ? "installing" : driver === "ready" ? "driverInstalled" : "installDriver")}
-        </Button>
-        {removable && driver !== "missing" && <Button variant="danger" disabled={!!busy}
-          onClick={() => setConfirmRemove(true)}>
-          {tr(busy === "remove" ? "working" : "removeVirtualDriver")}
-        </Button>}
-      </div>}
-    />
-    <ConfirmDialog open={confirmRemove} title={tr("removeVirtualDriver")}
-      description={tr("confirmRemoveVirtualDriver")} confirmLabel={tr("removeVirtualDriver")} danger
-      onCancel={() => setConfirmRemove(false)}
-      onConfirm={() => { setConfirmRemove(false); void run("remove"); }}
-    />
-  </>;
-}
-
-function DiagnosticsCard({ config }: { config: LocalHostConfig }) {
-  const [feedback, setFeedback] = useState<Feedback>();
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (feedback?.tone !== "success") return;
-    const timer = window.setTimeout(() => setFeedback(undefined), 3000);
-    return () => window.clearTimeout(timer);
-  }, [feedback]);
-
-  const run = async (action: "open" | "copy") => {
-    if (busy) return;
-    setBusy(true);
-    setFeedback(undefined);
-    try {
-      if (action === "open") {
-        const dir = await invokeTauriStrict<string>("open_log_dir");
-        setFeedback(dir ? { tone: "success", text: tr("opened", dir) }
-          : { tone: "error", text: tr("localFolderFailed") });
-        return;
-      }
-      const [devInfo, recentHostLog, recentViewerLog] = await Promise.all([
-        getDesktopInfo(),
-        invokeTauriStrict<string>("read_recent_host_log", { maxLines: 60 }),
-        invokeTauriStrict<string>("read_recent_viewer_log", { maxLines: 60 }),
-      ]);
-      const report = [
-        `XDesk v${APP_VERSION}`,
-        `Server: ${getServerBaseUrl()}`,
-        `Host: ${devInfo ? `${devInfo.hostname} (${devInfo.os}/${devInfo.arch})` : navigator.userAgent}`,
-        `Config: encoder=${config.encoder}, allow_remote=${config.allow_remote_control}, virtual_display=${config.virtual_display}`,
-        "--- host.log (tail 60) ---",
-        recentHostLog || "(empty)",
-        "--- viewer.log (tail 60) ---",
-        recentViewerLog || "(empty)",
-      ].join("\n");
-      await navigator.clipboard.writeText(report);
-      setFeedback({ tone: "success", text: tr("diagnosticsCopied") });
-    } catch {
-      setFeedback({ tone: "error", text: tr(action === "open" ? "localFolderFailed" : "diagnosticsCopyFailed") });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Card className="flex flex-col gap-4">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="section-title">{tr("logsDiagnostics")}</h2>
-          <p className="secondary-text">{tr("diagnosticsHelp")}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void run("open")}>
-            <FolderOpen className="w-3.5 h-3.5" />
-            {tr("openLogsFolder")}
-          </Button>
-          <Button variant="primary" size="sm" disabled={busy} onClick={() => void run("copy")}>
-            <ClipboardCopy className="w-3.5 h-3.5" />
-            {tr("copyDiagnostics")}
-          </Button>
-        </div>
-      </header>
-      {feedback && (
-        <InlineFeedback tone={feedback.tone} className="text-xs font-mono animate-panel-enter">
-          {feedback.text}
-        </InlineFeedback>
-      )}
-    </Card>
-  );
-}
 
 export function LocalHostPage({
   config, onChange, onForwardApplied, hostState = "unknown", draft, setDraft, svcBusy, setSvcBusy,
@@ -372,7 +180,7 @@ export function LocalHostPage({
         <header className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="section-title">{tr("hostSecurityUnattendedAccess")}</h2>
-            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+            <p className="text-[13px] text-muted-foreground">
               {tr("hostSecurityHelp")}
             </p>
           </div>
@@ -381,19 +189,19 @@ export function LocalHostPage({
             className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[12px] font-medium ${
               hostState === "online"
                 ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                : "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text"
+                : "bg-muted  border-border  text-muted-foreground "
             }`}
           >
             <span
               className={`w-2 h-2 rounded-full ${
-                hostState === "online" ? "bg-online" : "bg-light-muted-text dark:bg-dark-muted-text"
+                hostState === "online" ? "bg-online" : "bg-muted-foreground "
               }`}
             />
             {tr(hostLabels[hostState])}
           </span>
         </header>
 
-        <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+        <div className="divide-y divide-border border-t border-border">
           <SettingRow
             title={tr("allowRemoteControl")}
             description={tr("remoteControlHelp")}
@@ -410,7 +218,7 @@ export function LocalHostPage({
               onChange={enabled => update("show_host_sessions", enabled)} />} />
           <fieldset
             disabled={svcBusy || (windowsHost && !winSvc)}
-            className="disabled:opacity-60 divide-y divide-light-border dark:divide-dark-border"
+            className="disabled:opacity-60 divide-y divide-border"
           >
             <SettingRow
               title={tr("allowRemoteTerminal")}
@@ -471,7 +279,7 @@ export function LocalHostPage({
                     className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                       winSvc.running
                         ? "bg-emerald-surface text-emerald-text border border-emerald-border dark:bg-online/15 dark:border-online/30 dark:text-online"
-                        : "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text border border-light-border dark:border-dark-border"
+                        : "bg-muted  text-muted-foreground  border border-border "
                     }`}
                   >
                     {winSvc.running ? tr("serviceRunning") : winSvc.installed ? tr("serviceStopped") : tr("notInstalled")}
@@ -508,12 +316,12 @@ export function LocalHostPage({
       <Card className="flex flex-col gap-4">
         <header>
           <h2 className="section-title">{tr("displayPrivacy")}</h2>
-          <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+          <p className="text-[13px] text-muted-foreground">
             {tr(perms?.supported || windowsHost ? "displayPrivacyHelp" : "screenPrivacyHelp")}
           </p>
         </header>
 
-        <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+        <div className="divide-y divide-border border-t border-border">
           {linux && (
             <div className="py-4 space-y-2 text-[13px] break-words">
               <h3 className="font-medium">{tr("linuxVirtualOutputs")}</h3>
@@ -588,10 +396,10 @@ export function LocalHostPage({
         <Card className="flex flex-col gap-4">
           <header>
             <h2 className="section-title">{tr("hardware")}</h2>
-            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">{tr("encoderPriorityHelp")}</p>
+            <p className="text-[13px] text-muted-foreground">{tr("encoderPriorityHelp")}</p>
           </header>
 
-          <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+          <div className="divide-y divide-border border-t border-border">
             <SettingRow
               wideControl
               title={tr("videoEncoder")}
@@ -637,7 +445,7 @@ export function LocalHostPage({
       </Card>
       </SettingsPanel>
       {pending && (
-        <div className="sticky bottom-4 z-20 shadow-md flex flex-wrap items-center gap-2 rounded-md border border-warning-border bg-warning-surface dark:border-warning/30 dark:bg-dark-surface px-3 py-2">
+        <div className="sticky bottom-4 z-20 shadow-md flex flex-wrap items-center gap-2 rounded-md border border-warning-border bg-warning-surface dark:border-warning/30 bg-card px-3 py-2">
           <span role="status" className="mr-auto text-xs text-warning-text dark:text-warning">{tr("servicePendingWarning")}</span>
           <Button disabled={svcBusy} onClick={() => setDraft({})}>{tr("discardChanges")}</Button>
           <Button
@@ -650,236 +458,5 @@ export function LocalHostPage({
         </div>
       )}
     </SettingsRoot>
-  );
-}
-
-function LauncherSettings({
-  items,
-  onChange,
-  windows,
-  pending,
-}: {
-  pending: boolean;
-  items: LocalHostConfig["launchers"];
-  onChange: (items: LocalHostConfig["launchers"]) => void;
-  windows: boolean;
-}) {
-  const [kind, setKind] = useState<"steam" | "app">("app");
-  const [name, setName] = useState("");
-  const [target, setTarget] = useState("");
-  const [editing, setEditing] = useState<number | null>(null);
-  const [icon, setIcon] = useState("");
-  const [feedback, setFeedback] = useState<Feedback>();
-  const [games, setGames] = useState<typeof items>([]);
-  const [selected, setSelected] = useState<string[]>([]);
-  const [scanning, setScanning] = useState(false);
-  const existing = useMemo(() => new Set(items.filter(item => item.kind === "steam").map(item => item.target)), [items]);
-  const chosen = useMemo(() => new Set(selected.filter(id => !existing.has(id))), [existing, selected]);
-  const atLimit = items.length + chosen.size >= 32;
-  const clear = () => {
-    setEditing(null);
-    setName("");
-    setTarget("");
-    setIcon("");
-    setFeedback(undefined);
-  };
-  const pick = async () => {
-    try {
-      const app = await invokeTauriStrict<{ target: string; name: string; icon: string } | null>("choose_launcher");
-      if (app) {
-        setName(app.name.slice(0, 40));
-        setTarget(app.target);
-        setIcon(app.icon);
-        setFeedback(undefined);
-      }
-    } catch (e) {
-      setFeedback({ text: String(e), tone: "error" });
-    }
-  };
-  const scan = async () => {
-    setScanning(true);
-    setGames([]);
-    setFeedback(undefined);
-    try {
-      const found = await invokeTauriStrict<typeof items>("steam_games");
-      setSelected([]);
-      setGames(found);
-      setFeedback(found.length ? undefined : { text: tr("noInstalledGamesFound"), tone: "info" });
-    } catch (e) {
-      setFeedback({ text: String(e), tone: "error" });
-    } finally {
-      setScanning(false);
-    }
-  };
-  const move = (i: number, by: number) => {
-    const copy = [...items];
-    [copy[i], copy[i + by]] = [copy[i + by], copy[i]];
-    onChange(copy);
-  };
-  const path = target.trim();
-  const valid =
-    kind === "steam"
-      ? /^[1-9]\d{0,9}$/.test(path) && Number(path) <= 4294967295
-      : windows
-        ? /^[a-z]:[\\/].+\.exe$/i.test(path)
-        : /^\/[^/].+/.test(path);
-  const duplicate = items.some((item, i) => i !== editing && item.kind === kind && item.target === path);
-  return (
-    <section className="launcher-editor space-y-3 text-sm">
-      <header className="flex flex-wrap items-center gap-2">
-        <h2 className="section-title">{tr("appGameLauncher")}</h2>
-        <span className="mr-auto secondary-text tabular-nums">{items.length} / 32</span>
-        <Button size="md" disabled={editing !== null || scanning || items.length >= 32} aria-busy={scanning} onClick={scan}>
-          {tr(scanning ? "working" : "scanSteam")}
-        </Button>
-      </header>
-      <p className="secondary-text">{tr("launcherHelp")}</p>
-      {items.map((item, i) => (
-        <div
-          key={i}
-          className="flex flex-wrap items-center gap-2 border-b border-light-border dark:border-dark-border pb-3"
-        >
-          {item.icon && <img className="shrink-0" width={20} height={20} alt="" src={"data:image/png;base64," + item.icon} />}
-          <div className="flex min-w-0 flex-[1_1_12rem] flex-col gap-0.5">
-            <span className="truncate" data-tip={item.name} data-tip-truncate>
-              {item.name}
-            </span>
-            <span className="truncate text-light-muted-text dark:text-dark-muted-text text-xs" data-tip={item.target} data-tip-truncate>
-              {item.kind === "steam" && "Steam · "}
-              {item.target}
-            </span>
-          </div>
-          <div className="ml-auto flex max-w-full flex-wrap justify-end gap-1">
-            <Button size="xs" disabled={!i || editing !== null} aria-label={tr("moveUp")} data-tip={tr("moveUp")} onClick={() => move(i, -1)}>
-              <ArrowUp aria-hidden className="size-3.5" />
-            </Button>
-            <Button
-              size="xs"
-              disabled={i === items.length - 1 || editing !== null}
-              aria-label={tr("moveDown")} data-tip={tr("moveDown")}
-              onClick={() => move(i, 1)}
-            >
-              <ArrowDown aria-hidden className="size-3.5" />
-            </Button>
-            <Button
-              size="xs"
-              disabled={pending}
-              onClick={() =>
-                void invokeTauriStrict("test_launcher", { index: i })
-                  .then(() => setFeedback({ text: tr("launchPrefix") + item.name, tone: "success" }))
-                  .catch((e) => setFeedback({ text: String(e), tone: "error" }))
-              }
-            >
-              {tr("test")}
-            </Button>
-            <Button
-              size="xs"
-              onClick={() => {
-                setEditing(i);
-                setName(item.name);
-                setTarget(item.target);
-                setKind(item.kind);
-                setIcon(item.icon || "");
-              }}
-            >
-              {tr("edit")}
-            </Button>
-            <Button size="xs" variant="danger" disabled={editing !== null} onClick={() => onChange(items.filter((_, j) => i !== j))}>
-              {tr("remove")}
-            </Button>
-          </div>
-        </div>
-      ))}
-      <div className="launcher-fields">
-        <Select
-          aria-label={tr("itemType")}
-          data-tip={tr("itemType")}
-          value={kind}
-          onValueChange={(next) => {
-            setKind(next === "steam" ? "steam" : "app");
-            setTarget("");
-            setIcon("");
-          }}
-          options={[
-            { value: "app", label: tr("app") },
-            { value: "steam", label: tr("steamGame") },
-          ]}
-        />
-        <Input
-          className="w-full"
-          placeholder={tr("displayName")}
-          aria-label={tr("displayName")}
-          maxLength={40}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        <Input
-          className="launcher-target w-full"
-          aria-label={tr("launchTarget")}
-          value={target}
-          onChange={(e) => {
-            setTarget(e.target.value);
-            setIcon("");
-          }}
-          placeholder={kind === "steam" ? "Steam App ID" : windows ? tr("fullPathToLocalExe") : tr("absolutePathToAppOrExecutable")}
-        />
-        <div className="launcher-actions flex flex-wrap items-center justify-end gap-2">
-          {kind === "app" && <Button size="md" onClick={pick}>{tr("chooseApp")}</Button>}
-          <Button
-            size="md"
-            variant="primary"
-            disabled={!valid || !name.trim() || duplicate || (editing === null && items.length >= 32)}
-            onClick={() => {
-              const entry = { name: name.trim(), kind, target: path, icon };
-              onChange(editing === null ? [...items, entry] : items.map((item, i) => (i === editing ? entry : item)));
-              clear();
-            }}
-          >
-            {editing === null ? tr("add") : tr("save")}
-          </Button>
-          {editing !== null && <Button size="md" onClick={clear}>{tr("cancel")}</Button>}
-        </div>
-      </div>
-      {feedback && <InlineFeedback tone={feedback.tone} className="text-[13px]">{feedback.text}</InlineFeedback>}
-      {!!games.length && (
-        <div className="space-y-2">
-          <div className="max-h-48 space-y-0.5 overflow-y-auto rounded-md border border-light-border dark:border-dark-border p-1">
-            {games.map((g) => (
-              <label key={g.target} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-[13px] hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle has-[:disabled]:cursor-default has-[:disabled]:opacity-50">
-                <Checkbox
-                  checked={chosen.has(g.target)}
-                  disabled={existing.has(g.target) || (atLimit && !chosen.has(g.target))}
-                  onCheckedChange={(checked) =>
-                    setSelected(checked ? [...selected, g.target] : selected.filter((id) => id !== g.target))
-                  }
-                />
-                <span className="min-w-0 truncate" data-tip={g.name} data-tip-truncate>{g.name}</span>
-              </label>
-            ))}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="primary"
-              disabled={!chosen.size || editing !== null || chosen.size + items.length > 32}
-              onClick={() => {
-                onChange([
-                  ...items,
-                  ...games
-                    .filter(g => chosen.has(g.target))
-                    .map((g) => ({ ...g, name: g.name.slice(0, 40) })),
-                ]);
-                setGames([]);
-              }}
-            >
-              {tr("addSelectedGames", chosen.size)}
-            </Button>
-            <Button variant="secondary" onClick={() => setGames([])}>{tr("close")}</Button>
-          </div>
-        </div>
-      )}
-      {path && (!valid || duplicate) && (
-        <p className="text-xs text-warning-text dark:text-warning">{duplicate ? tr("alreadyAdded") : tr("checkThePathOrGameId")}</p>
-      )}
-    </section>
   );
 }

@@ -115,8 +115,19 @@ class LoginServerTest {
         }
         assertEquals(url, saved.insecureTlsUrl)
 
-        // Turning off clears persisted flag.
-        assertEquals("", saved.edit(url).allowDraftInsecureTls(false).insecureTlsUrl)
+        // Turning off only updates the draft so cancelling preserves the saved flag.
+        val turnedOff = saved.edit(url).allowDraftInsecureTls(false)
+        assertEquals(url, turnedOff.insecureTlsUrl)
+        assertEquals("", turnedOff.draftInsecureTlsUrl)
+        assertEquals(saved, turnedOff.edit(null))
+
+        val strictTest = turnedOff.test(url, lanGranted = false)
+        assertEquals("", strictTest.draftInsecureTlsUrl)
+        val cleared = strictTest.checked(changed) { savedUrl, insecure ->
+            assertEquals(url, savedUrl)
+            assertFalse(insecure)
+        }
+        assertEquals("", cleared.insecureTlsUrl)
     }
 
     @Test fun initialCheckAndManualRetryNeverWritePreferences() {

@@ -216,3 +216,41 @@ func TestUpdateTargetChecksOwnerAndSession(t *testing.T) {
 		t.Fatalf("lookup got %s, %+v, %v", os, p, err)
 	}
 }
+
+func TestScheduleUpdateAfterLocalChannelOverride(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "updates.db"))
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(err)
+	defer s.Close()
+	must(s.CreateUser(User{ID: "owner", Username: "owner"}))
+	must(s.CreateSession(Session{ID: "local", UserID: "owner"}))
+	_, err = s.UpsertDevice(Device{ID: "device", UserID: "owner"})
+	must(err)
+	must(s.BindUpdateDevice("owner", "local", "device", "credential"))
+
+	target := UpdateTask{DeviceID: "device", Channel: "stable", Version: "0.6.3"}
+	audit := AuditLog{UserID: "owner", DeviceID: "device"}
+	_, _, err = s.ReportUpdatePolicy("owner", "local", UpdateReceipt{Channel: "preview", Version: "0.6.2"})
+	must(err)
+	if _, err := s.CreateUpdateTask(target, audit); !errors.Is(err, ErrUpdateChannelMismatch) {
+		t.Fatalf("expected confirmed local override to block scheduling, got %v", err)
+	}
+	latest, err := s.LatestUpdateTask("owner", "device")
+	must(err)
+	if latest != nil {
+		t.Fatalf("blocked request left a queued task: %+v", latest)
+	}
+	// The controller resends the policy. The previous receipt is now stale,
+	// so a device that is still syncing can queue a task again.
+	must(s.SetDeviceUpdatePolicy("stable", false, audit))
+	_, policy, err := s.UpdateTarget("owner", "local", "device")
+	must(err)
+	target.PolicyRevision = policy.Revision
+	_, err = s.CreateUpdateTask(target, audit)
+	must(err)
+}

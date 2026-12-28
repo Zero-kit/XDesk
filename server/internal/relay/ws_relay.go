@@ -102,16 +102,16 @@ func (p *relayPeer) enqueue(msgType int, data []byte, sender *relayPeer) bool {
 		return false
 	}
 	// Route video frames to a separate droppable queue so control/input/audio stay responsive.
-	if msgType == websocket.BinaryMessage && len(data) >= 2 && data[0] == 0x01 {
+	if msgType == websocket.BinaryMessage && len(data) >= 2 && data[0] == stream.RelayVideo {
 		// Only independently decodable AV1 can replace a dropped chain.
 		// Don't treat a sequence header alone or a mislabeled delta as a key.
 		key := false
-		if len(data) > stream.RelayVideoHeader && data[1]&1 != 0 {
+		if len(data) > stream.RelayVideoHeader && data[1]&stream.RelayFlagKeyframe != 0 {
 			frame := data[stream.RelayVideoHeader:]
-			if data[1]&4 != 0 {
+			if data[1]&stream.RelayFlagAV1 != 0 {
 				key = stream.AV1DecoderReady(frame)
 			} else {
-				key = qstream.ContainsIDR(frame, data[1]&2 != 0)
+				key = qstream.ContainsIDR(frame, data[1]&stream.RelayFlagHEVC != 0)
 			}
 		}
 		msg := relayMsg{msgType: msgType, data: data, at: time.Now(), sender: sender}
@@ -123,12 +123,12 @@ func (p *relayPeer) enqueue(msgType int, data []byte, sender *relayPeer) bool {
 
 	// Keep the file header, chunks and short tail in one FIFO. Input/audio
 	// still use the high-priority queue on a desktop connection.
-	if msgType == websocket.BinaryMessage && len(data) > 1 && data[0] == 3 && stream.IsFileControl(data[1:]) {
+	if msgType == websocket.BinaryMessage && len(data) > 1 && data[0] == stream.RelayControl && stream.IsFileControl(data[1:]) {
 		return p.enqueueOrdered(msgType, data, sender)
 	}
 
 	targetCh := p.hiCh
-	if msgType == websocket.BinaryMessage && len(data) > 1 && data[0] == 3 && bulkControl(data[1:]) {
+	if msgType == websocket.BinaryMessage && len(data) > 1 && data[0] == stream.RelayControl && bulkControl(data[1:]) {
 		targetCh = p.bulkCh
 	}
 
@@ -173,7 +173,7 @@ func bulkControl(payload []byte) bool {
 
 // Tool sessions and desktop file transfers must preserve packet order.
 func (p *relayPeer) enqueueOrdered(msgType int, data []byte, sender *relayPeer) bool {
-	if msgType != websocket.BinaryMessage || len(data) == 0 || data[0] != 3 || len(data) > wsRelayCtrlReadMax {
+	if msgType != websocket.BinaryMessage || len(data) == 0 || data[0] != stream.RelayControl || len(data) > wsRelayCtrlReadMax {
 		return false
 	}
 	if p.isClosed() || (sender != nil && sender.isClosed()) {

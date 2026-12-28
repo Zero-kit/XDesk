@@ -13,6 +13,7 @@ import (
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 	"xdesk/server/internal/iceconfig"
+	"xdesk/server/internal/rtcmedia"
 	"xdesk/server/internal/stream"
 )
 
@@ -29,13 +30,7 @@ func (s *Session) initPeerConnection(a *attempt, iceServers []webrtc.ICEServer) 
 	}
 	// Register H265/HEVC only when neither H.264-only nor 4:4:4 chroma (H.264-only) is requested.
 	if s.preferredCodec() != "h264" {
-		_ = m.RegisterCodec(webrtc.RTPCodecParameters{
-			RTPCodecCapability: webrtc.RTPCodecCapability{
-				MimeType:  webrtc.MimeTypeH265,
-				ClockRate: 90000,
-			},
-			PayloadType: 116,
-		}, webrtc.RTPCodecTypeVideo)
+		_ = rtcmedia.RegisterHEVC(m)
 	}
 
 	i := &interceptor.Registry{}

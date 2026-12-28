@@ -1,3 +1,4 @@
+import { RelayAV1Flag, RelayHEVCFlag, RelayKeyframeFlag, RelayVideoHeader } from "./wsRelayProtocol.ts";
 import { extractAvcCodecFromAnnexB, extractHevcCodecFromAnnexB, WS_DECODE_BACKLOG, WS_KEY_RETRY_MS } from "./wsRelayCodec.ts";
 import { av1FrameCodec } from "./av1.ts";
 import { WebGL2FrameRenderer } from "./wsRelayWebGL.ts";
@@ -175,15 +176,15 @@ export class RelayVideo {
 
   // One complete WebSocket packet. Do not clone the Annex-B payload.
   push(packet: Uint8Array<ArrayBuffer>) {
-    if (this.closed || packet.length <= 6) return;
+    if (this.closed || packet.length <= RelayVideoHeader) return;
     if (typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined") {
       this.notify("unsupported");
       return;
     }
     const flags = packet[1];
-    const key = !!(flags & 1);
-    const hevc = !!(flags & 2);
-    const av1 = !!(flags & 4);
+    const key = !!(flags & RelayKeyframeFlag);
+    const hevc = !!(flags & RelayHEVCFlag);
+    const av1 = !!(flags & RelayAV1Flag);
     if (av1 && !this.allowSoftwareAV1 && this.decoder?.state === "configured" && this.codec.startsWith("av01.")) {
       // A burst of packets delivered in one task is not evidence of a slow
       // decoder. Count only queues which build up over several frame times.
@@ -203,7 +204,7 @@ export class RelayVideo {
       this.requestKeyframe();
       return;
     }
-    const data = packet.subarray(6);
+    const data = packet.subarray(RelayVideoHeader);
     try {
       const tsMs = new DataView(packet.buffer, packet.byteOffset, 6).getUint32(2);
       const chunk = new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: tsMs * 1000, data });

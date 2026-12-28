@@ -1,4 +1,5 @@
-import { autoAV1Candidate, decodeTarget, relayProfile, CodecSession } from "../lib/videoNegotiation";
+import { useStreamCodec } from "../hooks/useStreamCodec";
+import { FirstStreamHint } from "../components/stream/FirstStreamHint";
 import { isMobileOs } from "../lib/deviceOs";
 import { flushSync } from "react-dom";
 import { useStreamAudio } from "../hooks/useStreamAudio";
@@ -8,10 +9,9 @@ import { displayLabel, streamOptions } from "../lib/displayWindows";
 import { useStreamDisplays } from "../hooks/useStreamDisplays";
 import { VideoWatch } from "../lib/videoWatch";
 import { StreamRetry } from "../lib/streamRetry";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { accountPreferenceFields, accountSyncActive, accountSyncLoaded, subscribeAccountSync, updateAccountSync } from "../lib/accountSync.ts";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Device, SignalingSocket } from "../lib/api";
-import { ClientMode, streamShortcuts } from "../lib/platform";
+import { ClientMode } from "../lib/platform";
 import { useCursorOverlay } from "../hooks/useCursorOverlay";
 import { CursorImages, type CursorSprite } from "../lib/cursorImages";
 import { dispatchControlMessage, type StreamRates } from "../lib/streamControl";
@@ -34,42 +34,6 @@ import { useStreamChannels } from "../hooks/useStreamChannels";
 import { useStreamChroma } from "../hooks/useStreamChroma";
 import { usePrivacyBlackout } from "../hooks/usePrivacyBlackout";
 import { useStreamClipboard } from "../hooks/useStreamClipboard";
-import { streamHintKey } from "../lib/onboarding";
-
-function FirstStreamHint({ fixedViewOnly }: { fixedViewOnly: boolean }) {
-  const cloudSeen = useSyncExternalStore(subscribeAccountSync, () => accountSyncActive()
-    ? !accountSyncLoaded() || accountPreferenceFields().stream_hint_seen === true
-    : false, () => false);
-  const [visible, setVisible] = useState(() => {
-    if (accountSyncActive()) return true;
-    try { return !localStorage.getItem(streamHintKey); }
-    catch { return false; }
-  });
-  const dismiss = useCallback(() => {
-    setVisible(false);
-    if (accountSyncActive()) {
-      updateAccountSync({ stream_hint_seen: true });
-      return;
-    }
-    try { localStorage.setItem(streamHintKey, "1"); }
-    catch { /* Ignore storage policies in private windows. */ }
-  }, []);
-  useEffect(() => {
-    if (!visible || cloudSeen) return;
-    const timer = window.setTimeout(dismiss, 8000);
-    return () => window.clearTimeout(timer);
-  }, [visible, cloudSeen, dismiss]);
-  if (!visible || cloudSeen) return null;
-  const keys = streamShortcuts();
-  return <aside data-stream-hint className="relative z-30 flex max-w-[calc(100%-2rem)] shrink-0 self-center cursor-default items-center gap-3 overflow-y-auto overscroll-contain rounded-xl sm:rounded-full border border-hud-border bg-hud-surface/90 px-4 py-2 text-xs text-hud-text animate-toast-enter shadow-lg backdrop-blur-sm"
-    onClick={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()}
-    onMouseUp={e => e.stopPropagation()} onMouseMove={e => e.stopPropagation()}
-    onWheel={e => e.stopPropagation()}
-    onTouchStart={e => e.stopPropagation()} onTouchMove={e => e.stopPropagation()} onTouchEnd={e => e.stopPropagation()}>
-    <span>{fixedViewOnly ? tr("guideWatchShortcuts", keys.toolbar, keys.metrics) : tr("guideStreamShortcuts", keys.toolbar, keys.metrics, keys.viewOnly)}</span>
-    <button type="button" className="shrink-0 cursor-pointer rounded-full px-2.5 py-1 hover:bg-white/15" onClick={dismiss}>{tr("guideDismissHint")}</button>
-  </aside>;
-}
 
 interface StreamPageProps {
   mode: ClientMode;
@@ -138,10 +102,6 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   const requestedFps = useRef<ControllerPreferences["fpsCap"]>(prefs.fpsCap);
   const transportPrefRef = useRef<ControllerPreferences["transportMode"]>(prefs.transportMode);
   transportPrefRef.current = prefs.transportMode;
-  const codecPrefRef = useRef<ControllerPreferences["codec"]>(prefs.codec);
-  codecPrefRef.current = prefs.codec;
-  const codecs = useRef(new CodecSession());
-  const pendingCodecProbe = useRef<Promise<void> | null>(null);
   const userCeilingQualityRef = useRef<ControllerPreferences["quality"]>(prefs.quality);
   const abrStateRef = useRef<AbrState>({
     badStreak: 0,
@@ -200,45 +160,24 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   const display = displays.find(d => d.id === activeDisplayId);
   const source = display ? `${display.width}x${display.height}` : device.resolution;
   const hz = display?.refresh_rate ?? device.refresh_rate;
-  const probeAV1 = autoAV1Candidate(device.os, prefs.quality, prefs.videoLimitKbps, prefs.abrEnabled);
-  const eligibleAV1 = (quality = requestedQuality.current) =>
-    autoAV1Candidate(device.os, quality, prefs.videoLimitKbps, codecs.current.constrained);
-  useEffect(() => {
-    codecs.current = new CodecSession();
-  }, [device.id, prefs.codec, isMobileViewOnly]);
-  const relayLimit = getTargetBitrateKbps(prefs.quality, true, prefs.videoLimitKbps);
-  const rtcLimit = getTargetBitrateKbps(prefs.quality, prefs.transportMode === "turn", prefs.videoLimitKbps);
-  useEffect(() => {
-    if (isMobileViewOnly) return;
-    let active = true;
-    const target = decodeTarget(source, hz, prefs.fpsCap, relayLimit);
-    const before = codecs.current.overload;
-    codecs.current.setFrameRate(target.framerate);
-    pendingCodecProbe.current = relayProfile(prefs.codec, probeAV1, target, rtcLimit * 1000).then(caps => {
-      if (!active) return;
-      pendingCodecProbe.current = null;
-      const previous = codecs.current.relay;
-      codecs.current.relay = caps;
-      if (previous.codec === caps.codec && previous.hevc === caps.hevc && before === codecs.current.overload) return;
-      if (transportModeRef.current === "ws-relay") sendStreamPrefs();
-    });
-    return () => {
-      active = false;
-      pendingCodecProbe.current = null;
-    };
-  }, [device.id, prefs.codec, isMobileViewOnly, probeAV1, prefs.fpsCap, source, hz, relayLimit, rtcLimit]);
-  const avoidSlowAV1 = (reason: "encode" | "decode") => {
-    const session = codecs.current;
-    if (isMobileViewOnly || document.hidden || chroma444Ref.current || codecPrefRef.current !== "auto" ||
-        session.overload || session.hostAV1Failed) return;
-    session.markOverloaded(reason);
-    refreshCodec();
-  };
+  const chroma = useStreamChroma({
+    initial: !isMobileViewOnly && prefs.chroma === "444",
+    connected: connState === "connected" && !isMobileViewOnly,
+    onConfirmed: active => onDevicePrefsChange?.({ chroma: active ? "444" : "420" }),
+    showToast,
+  });
+  const chroma444Ref = chroma.requested;
+  const codec = useStreamCodec({
+    device, prefs, fixedProfile: isMobileViewOnly, source, hz, requestedQuality,
+    chroma444Ref, transportModeRef,
+    onRelayProfileChanged: () => sendStreamPrefs(),
+    onCodecFallback: () => refreshCodec(),
+  });
   const [hostPipeline, setHostPipeline] = useState("");
   const latestRates = useRef<StreamRates>({});
   const [rates, setRates] = useState(latestRates.current);
   const reportRates = (next: StreamRates) => {
-    if (next.av1Overloaded) avoidSlowAV1("encode");
+    if (next.av1Overloaded) codec.avoidSlowAV1("encode");
     // The HUD only needs a render when the remote audio status changes.
     const audioChanged = !!latestRates.current.audioFailed !== !!next.audioFailed;
     latestRates.current = next;
@@ -264,21 +203,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   const directInputPC = useRef<RTCPeerConnection | null>(null);
   const reportStats = (sample: StreamStats) => {
     directInputPC.current = sample.direct ? pcRef.current : null;
-    const route = wsRelayRef.current ?? pcRef.current;
-    const session = codecs.current;
-    if (route && !document.hidden && !isMobileViewOnly && !chroma444Ref.current &&
-        codecPrefRef.current === "auto" && !session.overload && !session.hostAV1Failed) {
-      const load = session.observe(route, sample, performance.now(),
-        applied?.targetKbps || (wsRelayRef.current ? relayLimit : rtcLimit));
-      if (load === "decode") avoidSlowAV1("decode");
-      if (load === "network" && prefs.abrEnabled && !eligibleAV1() &&
-          autoAV1Candidate(device.os, requestedQuality.current, prefs.videoLimitKbps, true)) {
-        session.constrained = true;
-        // WS supports in-band switches. On WebRTC use the next offer, never
-        // tear down a working connection solely because bandwidth dropped.
-        if (wsRelayRef.current && session.autoAV1()) refreshCodec();
-      }
-    }
+    codec.observe(sample, wsRelayRef.current, pcRef.current, applied?.targetKbps);
     // Audio activity and transfer throttling must work with the monitor closed.
     reportAudio((sample.audioKbps ?? 0) > 0);
     const loss = sample.packetLoss ?? 0;
@@ -298,13 +223,6 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   }, [showMetrics, transportMode]);
   const [canSendCAD, setCanSendCAD] = useState(false);
   const privacy = usePrivacyBlackout({ sendCtrl, showToast });
-  const chroma = useStreamChroma({
-    initial: !isMobileViewOnly && prefs.chroma === "444",
-    connected: connState === "connected" && !isMobileViewOnly,
-    onConfirmed: active => onDevicePrefsChange?.({ chroma: active ? "444" : "420" }),
-    showToast,
-  });
-  const chroma444Ref = chroma.requested;
   const resetReportedState = () => {
     directInputPC.current = null;
     overlay.confirm(false);
@@ -368,7 +286,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
       cursor_overlay: remoteCursorModeRef.current && !viewOnlyRef.current,
       chroma_444: chroma444Ref.current,
       // RTC's payload is fixed by offer/answer.
-      ...(ws && codecs.current.relayFields(prefs.codec, chroma444Ref.current, eligibleAV1(quality))),
+      ...(ws && codec.relayFields(quality)),
     };
   };
 
@@ -392,7 +310,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
   };
 
   const handleQualityChange = (q: ControllerPreferences["quality"]) => {
-    if (requestedQuality.current !== q) codecs.current.constrained = false;
+    if (requestedQuality.current !== q) codec.resetConstraint();
     userCeilingQualityRef.current = q;
     requestedQuality.current = q;
     abrStateRef.current = {
@@ -407,7 +325,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
 
   const handleFpsCapChange = (f: ControllerPreferences["fpsCap"]) => {
     requestedFps.current = f;
-    codecs.current.setFrameRate(hz && hz > 1 ? Math.min(f, hz) : f);
+    codec.setFrameRate(f);
     sendStreamPrefs(requestedQuality.current, f);
     onDevicePrefsChange?.({ fpsCap: f });
   };
@@ -602,7 +520,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
         showToast(tr("remoteCursorFallback"), 3500);
       },
       onChromaState: chroma.onState,
-      onAV1Fallback: () => { codecs.current.hostAV1Failed = true; },
+      onAV1Fallback: codec.onHostAV1Failure,
       onTransferPacket: (pkt) => queue.receive(pkt),
     });
 
@@ -646,7 +564,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     relayCanUpgrade,
     iceServers,
     transportPrefRef,
-    codecPrefRef,
+    codecPrefRef: codec.codecPrefRef,
     chroma444Ref,
     userCeilingQualityRef,
     requestedQualityRef: requestedQuality,
@@ -655,15 +573,11 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     audioOn,
     replaceCanvas,
     onChromaFailure: () => !isMobileViewOnly && chroma.downgrade() && sendStreamPrefs(),
-    pendingCodecProbe,
+    pendingCodecProbe: codec.pendingCodecProbe,
     relayPreferences: () => ({ ...mediaPreferences(), hidden: document.hidden }),
-    codecs,
-    autoAV1: () => codecs.current.autoAV1(true) && eligibleAV1(),
-    onRelayCodecFailure: codec => {
-      if (codec === "AV1") codecs.current.relayAV1Failed = true;
-      else codecs.current.relayHEVCFailed = true;
-      sendStreamPrefs();
-    },
+    codecs: codec.codecs,
+    autoAV1: codec.autoAV1,
+    onRelayCodecFailure: codec.onRelayCodecFailure,
     transportModeRef,
     videoRef,
     canvasRef,
@@ -718,12 +632,6 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
     showToast,
   });
 
-
-  const codecExplanation = () => {
-    if (chroma.applied) return tr("codec444Help");
-    const note = codecs.current.fallbackNote(prefs.codec, transportMode === "ws-relay", stats.codec);
-    if (note) return tr(note);
-  };
 
   const captureScreenshot = () => {
     const isWS = transportModeRef.current === "ws-relay";
@@ -811,7 +719,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
       }}
       onContextMenu={(e) => e.preventDefault()}
       style={{ cursor: pointerLocked || remoteCursorMode || hiddenCursor ? "none" : viewOnly ? "default" : remoteCursorCSS || remoteCursorShape }}
-      className="stream-stage relative h-dvh w-screen bg-dark-background overflow-hidden select-none touch-none flex flex-col"
+      className="stream-stage relative h-dvh w-screen bg-stream-background overflow-hidden select-none touch-none flex flex-col"
     >
       <StreamStageOverlay
         deviceName={device.name}
@@ -840,78 +748,92 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
 
       {/* Stream controls */}
       <StreamHudBar
-        mode={mode}
-        deviceName={device.name}
-        deviceOs={device.os}
-        viewOnly={viewOnly}
-        fixedViewOnly={requiresViewOnly}
-        canSendCAD={canSendCAD}
-        onToggleViewOnly={requiresViewOnly ? undefined : toggleViewOnly}
-        connState={connState}
-        hudCollapsed={hudCollapsed}
-        onHudCollapsedChange={setHudCollapsed}
-        displays={displays}
-        activeDisplayId={activeDisplayId}
-        onExtendDisplay={viewOnly ? undefined : requestExtension}
-        hiddenDisplayIds={hiddenDisplays}
-        onStopViewing={stopViewing}
-        onResumeViewing={resumeDisplay}
-        onReturnDisplay={options.parentHwnd || options.dockToken ? returnDisplay : undefined}
-        displayDockData={options.dockToken && options.display != null ? JSON.stringify({token: options.dockToken, id: options.display}) : undefined}
-        onDisplayDrop={onDisplayDrop}
-        displayBusy={displayBusy}
-        onRemoveDisplay={viewOnly ? undefined : removeDisplay}
-        onDisplayMode={viewOnly ? undefined : changeDisplayMode}
-        onSelectDisplay={selectDisplay}
-        onSendShortcut={sendShortcut}
-        clipMode={clipMode}
-        canReceiveClip={canReceive}
-        onSyncClipboard={() => void syncClipboardNow()}
-        onTypeClipboard={() => void typeClipboardNow()}
-        onReceiveClipboard={() => void receiveClipboard(pendingClip.current)}
-        audioOn={audioOn}
-        audioFailed={rates.audioFailed}
-        receivingAudio={receivingAudio}
-        audioHint={audioHint && tr(audioHint)}
-        onToggleAudio={handleToggleAudio}
-        micOn={micOn}
-        micPending={micPending}
-        onToggleMic={() => void toggleMic()}
-        touchBarOpen={touchBarOpen}
-        onToggleTouchBar={() => setTouchBarOpen((v) => !v)}
-        onToggleFullscreen={() => void toggleFullscreen()}
-        onCaptureScreenshot={captureScreenshot}
-        onSendFiles={handlePickFiles}
-        onRefreshStream={handleRefreshStream}
-        showMetrics={showMetrics}
-        onToggleMetrics={() => setShowMetrics((v) => !v)}
-        onDisconnect={onDisconnect}
-        transportModePref={prefs.transportMode}
-        onTransportPrefChange={handleTransportPrefChange}
-        smartMouse={smartMouse}
-        onSmartMouseChange={next => {
+        session={{
+          mode,
+          deviceName: device.name,
+          deviceOs: device.os,
+          viewOnly,
+          fixedViewOnly: requiresViewOnly,
+          canSendCAD,
+          onToggleViewOnly: requiresViewOnly ? undefined : toggleViewOnly,
+          connState,
+          hudCollapsed,
+          onHudCollapsedChange: setHudCollapsed,
+          onSendShortcut: sendShortcut,
+          onToggleFullscreen: () => void toggleFullscreen(),
+          onCaptureScreenshot: captureScreenshot,
+          onSendFiles: handlePickFiles,
+          onRefreshStream: handleRefreshStream,
+          showMetrics,
+          onToggleMetrics: () => setShowMetrics((v) => !v),
+          onDisconnect,
+          onOpenTool: handleOpenTool,
+          toast: clipToast,
+        }}
+        display={{
+          displays,
+          activeDisplayId,
+          onExtendDisplay: viewOnly ? undefined : requestExtension,
+          hiddenDisplayIds: hiddenDisplays,
+          onStopViewing: stopViewing,
+          onResumeViewing: resumeDisplay,
+          onReturnDisplay: options.parentHwnd || options.dockToken ? returnDisplay : undefined,
+          displayDockData: options.dockToken && options.display != null ? JSON.stringify({token: options.dockToken, id: options.display}) : undefined,
+          onDisplayDrop,
+          displayBusy,
+          onRemoveDisplay: viewOnly ? undefined : removeDisplay,
+          onDisplayMode: viewOnly ? undefined : changeDisplayMode,
+          onSelectDisplay: selectDisplay,
+          onOpenDisplayWindow: handleOpenDisplayWindow,
+        }}
+        audio={{
+          audioOn,
+          audioFailed: rates.audioFailed,
+          receivingAudio,
+          audioHint: audioHint && tr(audioHint),
+          onToggleAudio: handleToggleAudio,
+          micOn,
+          micPending,
+          onToggleMic: () => void toggleMic(),
+        }}
+        clipboard={{
+          clipMode,
+          canReceiveClip: canReceive,
+          onSyncClipboard: () => void syncClipboardNow(),
+          onTypeClipboard: () => void typeClipboardNow(),
+          onReceiveClipboard: () => void receiveClipboard(pendingClip.current),
+        }}
+        input={{
+          touchBarOpen,
+          onToggleTouchBar: () => setTouchBarOpen((v) => !v),
+          smartMouse,
+          onSmartMouseChange: next => {
           setSmartMouse(next);
           onDevicePrefsChange?.({ smartMouseMode: next });
+        },
+          remoteCursorMode,
+          hiddenCursor,
+          onCursorModeChange: requiresViewOnly ? undefined : changeCursorMode,
+          needsLockGesture,
+          pointerLocked,
         }}
-        remoteCursorMode={remoteCursorMode}
-        hiddenCursor={hiddenCursor}
-        onCursorModeChange={requiresViewOnly ? undefined : changeCursorMode}
-        chroma444={chroma.applied}
-        chromaPending={chroma.pending}
-        onToggleChroma444={() => chroma.toggle(refreshCodec)}
-        privacyBlackout={privacy.enabled}
-        privacyPending={privacy.pending}
-        privacyIncomplete={!privacy.complete}
-        onTogglePrivacyBlackout={privacy.toggle}
-        onOpenTool={handleOpenTool}
-        onPowerAction={handlePowerAction}
-        onOpenDisplayWindow={handleOpenDisplayWindow}
-        applied={applied}
-        onQualityChange={handleQualityChange}
-        onFpsCapChange={handleFpsCapChange}
-        toast={clipToast}
-        needsLockGesture={needsLockGesture}
-        pointerLocked={pointerLocked}
+        quality={{
+          transportModePref: prefs.transportMode,
+          onTransportPrefChange: handleTransportPrefChange,
+          chroma444: chroma.applied,
+          chromaPending: chroma.pending,
+          onToggleChroma444: () => chroma.toggle(refreshCodec),
+          applied,
+          onQualityChange: handleQualityChange,
+          onFpsCapChange: handleFpsCapChange,
+        }}
+        privacy={{
+          privacyBlackout: privacy.enabled,
+          privacyPending: privacy.pending,
+          privacyIncomplete: !privacy.complete,
+          onTogglePrivacyBlackout: privacy.toggle,
+          onPowerAction: handlePowerAction,
+        }}
       />
 
       {/* Keep local controls in flow over the video. Gaps still accept remote input. */}
@@ -922,7 +844,7 @@ export function StreamPage({ mode, device, iceServers, prefs, onDevicePrefsChang
             onToggleExpanded={() => setMetricsExpanded((v) => !v)}
             transportMode={transportMode}
             stats={stats}
-            codecNote={codecExplanation()}
+            codecNote={chroma.applied ? tr("codec444Help") : codec.fallbackNote(transportMode === "ws-relay", stats.codec)}
             fpsHistory={fpsHistory}
             fpsCap={applied?.fps ?? (isMobileViewOnly ? 0 : prefs.fpsCap)}
             fixedProfile={isMobileViewOnly}

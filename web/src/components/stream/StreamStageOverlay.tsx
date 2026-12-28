@@ -60,8 +60,8 @@ export function StreamStageOverlay({
 
   const mediaClassName =
     videoRotation === 90 || videoRotation === 270
-      ? "absolute object-contain bg-dark-background pointer-events-none select-none"
-      : "absolute inset-0 w-full h-full object-contain bg-dark-background pointer-events-none select-none";
+      ? "absolute object-contain bg-stream-background pointer-events-none select-none"
+      : "absolute inset-0 w-full h-full object-contain bg-stream-background pointer-events-none select-none";
 
   const reposition = stageCursor?.visible && connState === "connected" ? stageCursor.reposition : undefined;
   useIsomorphicLayoutEffect(() => {
@@ -94,11 +94,11 @@ export function StreamStageOverlay({
     <>
       {dragOverFile && connState === "connected" && (
         <div className="absolute inset-0 z-40 bg-black/50 backdrop-blur-sm flex items-center justify-center pointer-events-none animate-backdrop-enter">
-          <div className="px-6 py-4 rounded-xl bg-dark-surface/95 border border-dark-border shadow-lg text-center animate-modal-enter">
-            <div className="text-[15px] font-semibold text-dark-on-surface">
+          <div className="px-6 py-4 rounded-xl bg-hud-surface/95 border border-hud-border shadow-lg text-center animate-modal-enter">
+            <div className="text-[15px] font-semibold text-hud-text">
               {tr("dropFilesHint")}
             </div>
-            <p className="text-[12px] text-dark-muted-text mt-1">
+            <p className="text-[12px] text-hud-muted mt-1">
               {tr("dropLocation", MAX_TRANSFER_FILE_MB)}
             </p>
           </div>
@@ -154,15 +154,15 @@ export function StreamStageOverlay({
 
       {connState !== "connected" && (
         <div
-          className="dark absolute inset-0 z-10 flex items-center justify-center bg-dark-background p-6 cursor-default"
+          className="dark absolute inset-0 z-10 flex items-center justify-center bg-stream-background p-6 cursor-default"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="max-w-sm w-full max-h-full overflow-y-auto bg-dark-surface border border-dark-border rounded-xl p-6 text-center text-dark-on-surface flex flex-col items-center gap-4 shadow-sm">
-            <div className="w-10 h-10 rounded-full bg-dark-surface-subtle border border-dark-border flex items-center justify-center">
+          <div className="max-w-sm w-full max-h-full overflow-y-auto bg-hud-surface border border-hud-border rounded-xl p-6 text-center text-hud-text flex flex-col items-center gap-4 shadow-sm">
+            <div className="w-10 h-10 rounded-full bg-hud-border border border-hud-border flex items-center justify-center">
               <Monitor className={`w-5 h-5 ${connState === "error" ? "text-hud-danger" : "text-online animate-pulse"}`} />
             </div>
             <div className="max-w-full [overflow-wrap:anywhere] flex flex-col gap-1">
-              <div className="text-[15px] font-semibold">
+              <div className="text-[15px] font-semibold text-hud-text">
                 {connState === "connecting" ? tr("connectingTo", deviceName) : tr("notConnected")}
               </div>
               <InlineFeedback tone={connState === "error" ? "error" : "info"} className="text-[13px]">

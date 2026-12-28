@@ -6,7 +6,7 @@ import { GITHUB_REPO } from "../../lib/product";
 import { checkForUpdates, openExternalUrl, type UpdateCheckResult } from "../../lib/updater";
 
 const composeCommand = "docker compose pull && docker compose up -d";
-const rowClass = "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle";
+const rowClass = "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-muted ";
 
 export function ServerUpgradeSection({ serverVersion }: { serverVersion: string }) {
   const [copied, setCopied] = useState<boolean | null>(null);
@@ -16,7 +16,7 @@ export function ServerUpgradeSection({ serverVersion }: { serverVersion: string 
   const sourceUrl = `https://github.com/${GITHUB_REPO}`;
 
   return (
-    <details className="group rounded-md border border-light-border p-2.5 dark:border-dark-border">
+    <details className="group rounded-md border border-border p-2.5">
       <DisclosureRow className="text-sm font-medium">
         <span>{tr("guideServerUpgrade")} · {serverVersion}</span>
       </DisclosureRow>
@@ -47,8 +47,8 @@ export function ServerUpgradeSection({ serverVersion }: { serverVersion: string 
         <Download aria-hidden className="size-3.5 shrink-0" />
         {tr("guideServerDownload")}
       </button>
-      <p className="my-2 text-xs text-light-muted-text dark:text-dark-muted-text">{tr("guideCopyComposeHelp")}</p>
-      <code className="block break-all rounded-md border border-light-border bg-light-surface-subtle px-2 py-1.5 font-mono text-xs dark:border-dark-border dark:bg-dark-surface-subtle">{composeCommand}</code>
+      <p className="my-2 text-xs text-muted-foreground">{tr("guideCopyComposeHelp")}</p>
+      <code className="block break-all rounded-md border border-border bg-muted px-2 py-1.5 font-mono text-xs">{composeCommand}</code>
       <button type="button" className={`${rowClass} mt-2 text-xs`} onClick={() => {
         if (!navigator.clipboard?.writeText) { setCopied(false); return; }
         void navigator.clipboard.writeText(composeCommand).then(() => setCopied(true), () => setCopied(false));

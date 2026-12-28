@@ -1,3 +1,4 @@
+import { RelayAudioKind, RelayAV1Flag, RelayControlKind, RelayHEVCFlag, RelayInputKind, RelayVideoHeader, RelayVideoKind } from "./wsRelayProtocol.ts";
 import { RelayDelay } from "./routeTelemetry";
 import { RelaySender } from "./wsRelaySender";
 import { type MessageKey, tr } from "../i18n/index.ts";
@@ -174,11 +175,11 @@ export class WSRelayPlayer {
   get bufferedAmount() { return this.ws?.bufferedAmount ?? 0; }
 
   sendCtrl(message: string | Uint8Array): boolean {
-    return this.sender.send(this.ws, 0x03, message);
+    return this.sender.send(this.ws, RelayControlKind, message);
   }
 
   sendInputBinary(payload: Uint8Array): boolean {
-    return this.sender.send(this.ws, 0x04, payload);
+    return this.sender.send(this.ws, RelayInputKind, payload);
   }
 
   close(): void {
@@ -258,13 +259,13 @@ export class WSRelayPlayer {
       const bytes = new Uint8Array(ev.data);
       if (bytes.length < 2) return;
       const kind = bytes[0];
-      if (kind === 0x01) {
-        if (bytes.length > 6) {
-          this.byteCount += bytes.length - 6;
-          this.opts.onPacket?.(bytes.length - 6, true);
+      if (kind === RelayVideoKind) {
+        if (bytes.length > RelayVideoHeader) {
+          this.byteCount += bytes.length - RelayVideoHeader;
+          this.opts.onPacket?.(bytes.length - RelayVideoHeader, true);
         }
         this.handleVideoFrame(bytes);
-      } else if (kind === 0x02) {
+      } else if (kind === RelayAudioKind) {
         this.audioBytes += bytes.length - 1;
         this.opts.onPacket?.(bytes.length - 1, false);
         try {
@@ -273,7 +274,7 @@ export class WSRelayPlayer {
           this.audio.setEnabled(false);
           this.opts.onAudioBlocked?.("audioDecodingUnavailable");
         }
-      } else if (kind === 0x03) {
+      } else if (kind === RelayControlKind) {
         const text = this.textDecoder.decode(bytes.subarray(1));
         try {
           const parsed = JSON.parse(text) as { type?: string; ts?: number };
@@ -346,8 +347,8 @@ export class WSRelayPlayer {
   }
 
   private handleVideoFrame(bytes: Uint8Array<ArrayBuffer>): void {
-    if (bytes.length <= 6) return;
-    this.activeCodecLabel = bytes[1] & 4 ? "AV1" : bytes[1] & 2 ? "H.265" : "H.264";
+    if (bytes.length <= RelayVideoHeader) return;
+    this.activeCodecLabel = bytes[1] & RelayAV1Flag ? "AV1" : bytes[1] & RelayHEVCFlag ? "H.265" : "H.264";
     if (this.videoWorker) {
       // The full binary WebSocket message is exclusively owned here. Move
       // its backing store, including the 6-byte header, without a JS copy.

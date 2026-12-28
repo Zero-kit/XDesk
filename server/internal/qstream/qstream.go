@@ -120,6 +120,21 @@ func usableIP(ip net.IP) bool {
 	return ip.IsGlobalUnicast() && !stream.IsProxyFakeIP(ip)
 }
 
+// ListenUDP opens an ephemeral socket for an incoming QUIC connection.
+// Use the dual-stack socket when available and retry on IPv4-only hosts.
+func ListenUDP() (*net.UDPConn, error) {
+	addr := &net.UDPAddr{}
+	conn, err := net.ListenUDP("udp", addr)
+	if err == nil {
+		return conn, nil
+	}
+	conn, ipv4Err := net.ListenUDP("udp4", addr)
+	if ipv4Err != nil {
+		return nil, errors.Join(err, ipv4Err)
+	}
+	return conn, nil
+}
+
 // DiscoverEndpoints collects LAN, VPN, global IPv6 and STUN server-reflexive endpoints.
 func DiscoverEndpoints(udpConn *net.UDPConn, stunAddresses []string) []string {
 	if udpConn == nil {

@@ -8,8 +8,8 @@ import { XDeskLogo } from "../XDeskLogo";
 
 export const ABOUT_HEADING_ID = "about-xdesk";
 
-const rowClass = "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle";
-const mutedClass = "text-light-muted-text dark:text-dark-muted-text";
+const rowClass = "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-muted ";
+const mutedClass = "text-muted-foreground ";
 
 export function AboutSection() {
   const sourceUrl = `https://github.com/${GITHUB_REPO}`;
@@ -30,7 +30,7 @@ export function AboutSection() {
           {version.includes("-") && <span className={mutedClass}>{tr("previewChannel")}</span>}
           {version === APP_VERSION && <Badge>{tr("currentRelease")}</Badge>}
         </DisclosureRow>
-        <ul className="my-1 list-disc space-y-1 pl-8 pr-2 text-xs text-light-muted-text dark:text-dark-muted-text">
+        <ul className="my-1 list-disc space-y-1 pl-8 pr-2 text-xs text-muted-foreground">
           {(locale() === "zh-CN" ? changes : [summaryEn]).map(change => <li key={change}>{change}</li>)}
         </ul>
       </details>
@@ -60,7 +60,7 @@ export function AboutSection() {
         <DisclosureRow className="mx-0 text-sm font-medium">
           {tr("releaseHistory")}
         </DisclosureRow>
-        <div className="mt-2 max-h-80 space-y-1 overflow-y-auto rounded-md border border-light-border p-2 dark:border-dark-border">
+        <div className="mt-2 max-h-80 space-y-1 overflow-y-auto rounded-md border border-border p-2">
           {featured && renderEntry(featured, true)}
           {additionalTags.map(tag => (
             <button key={tag} type="button" onClick={() => void openExternalUrl(`${sourceUrl}/releases/tag/${tag}`)}

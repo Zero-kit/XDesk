@@ -84,10 +84,14 @@ export async function syncDesktopServerTlsState(): Promise<DesktopServerTlsState
   return state;
 }
 
+function canonicalServerUrl(server: string): string {
+  return normalizeServerUrl(server) ?? server.trim().replace(/\/+$/, "");
+}
+
 export function isDesktopInsecureTls(server = getServerBaseUrl()): boolean {
   if (!isTauriRuntime() || !desktopTlsState?.insecure_tls) return false;
-  const cleanTarget = server.trim().replace(/\/+$/, "").toLowerCase();
-  const cleanState = desktopTlsState.server_url.trim().replace(/\/+$/, "").toLowerCase();
+  const cleanTarget = canonicalServerUrl(server);
+  const cleanState = canonicalServerUrl(desktopTlsState.server_url);
   return cleanTarget === cleanState && cleanTarget.startsWith("https://");
 }
 
@@ -144,8 +148,8 @@ export function getServerBaseUrl(): string {
 
 export function getServerTransportBaseUrl(server = getServerBaseUrl()): string {
   if (isTauriRuntime() && desktopTlsState?.insecure_tls && desktopTlsState?.proxy_base_url) {
-    const cleanTarget = server.trim().replace(/\/+$/, "").toLowerCase();
-    const cleanState = desktopTlsState.server_url.trim().replace(/\/+$/, "").toLowerCase();
+    const cleanTarget = canonicalServerUrl(server);
+    const cleanState = canonicalServerUrl(desktopTlsState.server_url);
     if (cleanTarget === cleanState) {
       return desktopTlsState.proxy_base_url.replace(/\/+$/, "");
     }

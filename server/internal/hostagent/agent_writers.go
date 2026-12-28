@@ -51,20 +51,15 @@ func annexBCodec(hevc bool) string {
 // (including Main 8-bit HEVC) must always clear the HDR10 flag.
 type wireVideoCodec struct{ flags atomic.Uint32 }
 
-const (
-	relayHEVC = 2
-	relayAV1  = 4
-)
-
 func (w *wireVideoCodec) SetActiveCodec(v bool)           { w.SetActiveCodecName(annexBCodec(v)) }
 func (w *wireVideoCodec) SetActiveCodecName(codec string) { w.setVideoFormat(codec, false) }
 func (w *wireVideoCodec) setVideoFormat(codec string, hdr10 bool) {
 	var flags byte
 	switch codec {
 	case codecAV1:
-		flags = relayAV1
+		flags = stream.RelayFlagAV1
 	case codecHEVC:
-		flags = relayHEVC
+		flags = stream.RelayFlagHEVC
 		if hdr10 {
 			flags |= stream.RelayFlagHDR10
 		}
@@ -73,10 +68,10 @@ func (w *wireVideoCodec) setVideoFormat(codec string, hdr10 bool) {
 }
 func (w *wireVideoCodec) quicCodec() byte {
 	flags := byte(w.flags.Load())
-	if flags&relayAV1 != 0 {
+	if flags&stream.RelayFlagAV1 != 0 {
 		return qstream.CodecAV1
 	}
-	if flags&relayHEVC == 0 {
+	if flags&stream.RelayFlagHEVC == 0 {
 		return qstream.CodecH264
 	}
 	if flags&stream.RelayFlagHDR10 != 0 {
@@ -121,10 +116,10 @@ func (f relayFrame) RelayVideoInfo() ([]byte, time.Time) { return f.data, f.at }
 
 func (f relayFrame) sent(ps *peerSession) {
 	msg := f.data
-	if len(msg) > stream.RelayVideoHeader && msg[0] == 1 {
+	if len(msg) > stream.RelayVideoHeader && msg[0] == stream.RelayVideo {
 		ps.videoBytesSent.Add(uint64(len(msg) - stream.RelayVideoHeader))
 		ps.videoSent.Add(1)
-		if msg[1]&1 != 0 && (msg[1]&4 != 0 || qstream.ContainsIDR(msg[stream.RelayVideoHeader:], msg[1]&2 != 0)) {
+		if msg[1]&stream.RelayFlagKeyframe != 0 && (msg[1]&stream.RelayFlagAV1 != 0 || qstream.ContainsIDR(msg[stream.RelayVideoHeader:], msg[1]&stream.RelayFlagHEVC != 0)) {
 			ps.keysSent.Add(1)
 			if f.first != nil {
 				f.first.Store(true)
@@ -157,9 +152,9 @@ func (w *wsSampleWriter) writeTracked(s media.Sample, first *atomic.Bool) error 
 		return nil
 	}
 	now := time.Now()
-	if w.frameType == 0x02 {
+	if w.frameType == stream.RelayAudio {
 		pkt := make([]byte, 1+len(s.Data))
-		pkt[0] = 0x02
+		pkt[0] = stream.RelayAudio
 		copy(pkt[1:], s.Data)
 		frame := relayFrame{data: pkt, at: now}
 		// Audio uses a separate short queue. Prefer recent samples after a stall.
@@ -180,7 +175,7 @@ func (w *wsSampleWriter) writeTracked(s media.Sample, first *atomic.Bool) error 
 	}
 
 	flags := byte(w.flags.Load())
-	av1, hevc := flags&relayAV1 != 0, flags&relayHEVC != 0
+	av1, hevc := flags&stream.RelayFlagAV1 != 0, flags&stream.RelayFlagHEVC != 0
 	var key bool
 	if av1 {
 		key = av1DecoderReady(s.Data)
@@ -199,9 +194,9 @@ func (w *wsSampleWriter) writeTracked(s media.Sample, first *atomic.Bool) error 
 		return nil
 	}
 	pkt := make([]byte, size)
-	pkt[0] = 0x01
+	pkt[0] = stream.RelayVideo
 	if key {
-		pkt[1] |= 1
+		pkt[1] |= stream.RelayFlagKeyframe
 	}
 	pkt[1] |= flags
 	binary.BigEndian.PutUint32(pkt[2:6], uint32(now.Sub(w.startTime).Milliseconds()))

@@ -229,7 +229,7 @@ pub async fn test_launcher(window: tauri::WebviewWindow, index: usize) -> Result
     let cfg = crate::config::load_host_config();
     let item = cfg.launchers.get(index).ok_or(crate::i18n::text("请先保存配置", "Save settings first"))?;
     let bin =
-        crate::resolve_sidecar_binary(window.app_handle(), "xdesk-host").ok_or(crate::i18n::text("未找到 Host", "Host not found"))?;
+        crate::system_ops::resolve_sidecar_binary(window.app_handle(), "xdesk-host").ok_or(crate::i18n::text("未找到 Host", "Host not found"))?;
     let launchers = json!([item]).to_string();
     let status = tauri::async_runtime::spawn_blocking(move || {
         let mut command = Command::new(bin);

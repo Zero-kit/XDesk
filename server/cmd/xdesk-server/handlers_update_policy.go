@@ -17,6 +17,8 @@ func writeUpdatePolicyError(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusNotFound, "device_not_found")
 	case errors.Is(err, store.ErrForbidden):
 		writeErr(w, http.StatusForbidden, "update_device_not_bound")
+	case errors.Is(err, store.ErrUpdateChannelMismatch):
+		writeErr(w, http.StatusConflict, "update_task_channel_mismatch")
 	case errors.Is(err, store.ErrConflict):
 		writeErr(w, http.StatusConflict, "update_policy_changed")
 	default:

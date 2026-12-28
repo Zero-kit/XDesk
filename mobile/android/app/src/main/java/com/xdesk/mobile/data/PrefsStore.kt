@@ -5,13 +5,14 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.xdesk.mobile.BuildConfig
 import com.xdesk.mobile.XDeskApplication
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.util.UUID
 
 internal fun readInsecureTlsServer(sp: SharedPreferences): String {
-    val serverUrl = sp.getString("server_url", "").orEmpty().ifBlank { BuildConfig.DEFAULT_SERVER_URL }.trimEnd('/')
-    val insecureUrl = sp.getString("insecure_tls_url", "").orEmpty().trimEnd('/')
+    val serverUrl = normalizeServerUrl(sp.getString("server_url", "").orEmpty().ifBlank { BuildConfig.DEFAULT_SERVER_URL }).orEmpty()
+    val insecureUrl = normalizeServerUrl(sp.getString("insecure_tls_url", "").orEmpty()).orEmpty()
     if (!serverUrl.startsWith("https://") || insecureUrl != serverUrl) return ""
     return serverUrl
 }
@@ -25,7 +26,7 @@ class PrefsStore(context: Context) {
     private val sp = context.getSharedPreferences("xdesk_prefs", Context.MODE_PRIVATE)
 
     fun getOrCreateDeviceId(session: AuthSession, replaceConflicting: Boolean = false): String {
-        val key = JSONArray().put("mobile_device_id").put(session.serverUrl.trimEnd('/')).put(session.userId).toString()
+        val key = storedJsonKey("mobile_device_id", session.serverUrl.trimEnd('/'), session.userId)
         val existing = sp.getString(key, "").orEmpty()
         if (!replaceConflicting && existing.isNotBlank()) return existing
         val created = "and_" + UUID.randomUUID().toString().replace("-", "").take(12)
@@ -70,7 +71,7 @@ class PrefsStore(context: Context) {
     fun getInsecureTlsServer(): String = readInsecureTlsServer(sp)
 
     fun setServerUrl(url: String, insecureTls: Boolean = false) {
-        val next = url.trim().trimEnd('/')
+        val next = normalizeServerUrl(url) ?: url.trim().trimEnd('/')
         val insecureUrl = next.takeIf { insecureTls && it.startsWith("https://") }.orEmpty()
         if (next == sp.getString("server_url", "") &&
             insecureUrl == sp.getString("insecure_tls_url", "").orEmpty()
@@ -78,8 +79,6 @@ class PrefsStore(context: Context) {
         sp.edit {
             putString("server_url", next)
             putString("insecure_tls_url", insecureUrl)
-            remove("trusted_cert_url")
-            remove("trusted_cert_sha256")
             remove("token")
             remove("username")
             remove("user_id")
@@ -117,11 +116,11 @@ class PrefsStore(context: Context) {
         if (sync.isBound()) {
             val row = sync.view.value.devices[deviceId] ?: return defaults
             return defaults.copy(
-                quality = if (row.isNull("stream_quality")) defaults.quality else canonicalStreamQuality(row.optString("stream_quality")),
-                fpsCap = row.optInt("stream_fps_cap", defaults.fpsCap),
-                smartMouseMode = row.optString("stream_smart_mouse").mouseModeOr(defaults.smartMouseMode),
-                chroma444 = if (row.isNull("stream_chroma")) defaults.chroma444 else row.optString("stream_chroma") == "444",
-                touchMode = row.optString("stream_touch_mode").takeIf { it == "direct" || it == "trackpad" } ?: defaults.touchMode,
+                quality = if (row["stream_quality"] == null || row["stream_quality"] == JsonNull) defaults.quality else canonicalStreamQuality(row.string("stream_quality")),
+                fpsCap = row.long("stream_fps_cap")?.toInt() ?: defaults.fpsCap,
+                smartMouseMode = row.string("stream_smart_mouse").mouseModeOr(defaults.smartMouseMode),
+                chroma444 = if (row["stream_chroma"] == null || row["stream_chroma"] == JsonNull) defaults.chroma444 else row.string("stream_chroma") == "444",
+                touchMode = row.string("stream_touch_mode").takeIf { it == "direct" || it == "trackpad" } ?: defaults.touchMode,
             )
         }
         return defaults
@@ -129,7 +128,7 @@ class PrefsStore(context: Context) {
 
     fun saveDeviceStreamPrefs(deviceId: String, previous: StreamPrefs, next: StreamPrefs) {
         if (sync.isBound()) {
-            sync.patch(JSONObject().apply {
+            sync.patch(buildJsonObject {
                 if (previous.quality != next.quality) put("stream_quality", next.quality)
                 if (previous.fpsCap != next.fpsCap) put("stream_fps_cap", next.fpsCap)
                 if (previous.smartMouseMode != next.smartMouseMode) put("stream_smart_mouse", next.smartMouseMode)
@@ -157,14 +156,14 @@ class PrefsStore(context: Context) {
         if (!sync.isBound()) return local
         val fields = sync.view.value.fields
         return local.copy(
-            quality = canonicalStreamQuality(fields.optString("quality", "balanced")),
-            fpsCap = fields.optInt("fps_cap", 60),
-            smartMouseMode = fields.optString("smart_mouse_mode").mouseModeOr("auto"),
-            touchMode = fields.optString("touch_mode").takeIf { it == "direct" || it == "trackpad" } ?: "trackpad",
-            chroma444 = fields.optString("chroma", "420") == "444",
-            audioEnabled = fields.optBoolean("default_audio_on", true),
-            abrEnabled = fields.optBoolean("abr_enabled", true),
-            clipboardEnabled = local.clipboardEnabled && fields.optString("desktop_clipboard_mode", "") != "off",
+            quality = canonicalStreamQuality(fields.string("quality").ifBlank { "balanced" }),
+            fpsCap = fields.long("fps_cap")?.toInt() ?: 60,
+            smartMouseMode = fields.string("smart_mouse_mode").mouseModeOr("auto"),
+            touchMode = fields.string("touch_mode").takeIf { it == "direct" || it == "trackpad" } ?: "trackpad",
+            chroma444 = fields.string("chroma") == "444",
+            audioEnabled = fields.boolean("default_audio_on", true),
+            abrEnabled = fields.boolean("abr_enabled", true),
+            clipboardEnabled = local.clipboardEnabled && fields.string("desktop_clipboard_mode") != "off",
         )
     }
 
@@ -174,7 +173,7 @@ class PrefsStore(context: Context) {
     fun saveStreamPrefs(before: StreamPrefs, prefs: StreamPrefs) {
         val bound = sync.isBound()
         if (bound) {
-            sync.patch(JSONObject().apply {
+            sync.patch(buildJsonObject {
                 if (before.quality != prefs.quality) put("quality", prefs.quality)
                 if (before.fpsCap != prefs.fpsCap) put("fps_cap", prefs.fpsCap)
                 if (before.touchMode != prefs.touchMode) put("touch_mode", prefs.touchMode)
@@ -185,7 +184,7 @@ class PrefsStore(context: Context) {
             })
         }
         sp.edit {
-            if (!bound || sync.view.value.fields.optString("desktop_clipboard_mode", "") != "off") {
+            if (!bound || sync.view.value.fields.string("desktop_clipboard_mode") != "off") {
                 putBoolean("clipboard_enabled", prefs.clipboardEnabled)
             }
             putString("codec", prefs.codec)

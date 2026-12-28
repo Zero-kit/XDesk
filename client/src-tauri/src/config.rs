@@ -3,13 +3,22 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+pub fn normalize_server_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(url) = tauri::Url::parse(trimmed) {
+        if matches!(url.scheme(), "http" | "https") {
+            return url.as_str().trim_end_matches('/').to_string();
+        }
+    }
+    trimmed.trim_end_matches('/').to_string()
+}
+
 /// Compile-time baked-in self-hosted server URL for zero-config installers.
 pub fn baked_server_url() -> String {
-    option_env!("XDESK_SERVER_URL")
+    let raw = option_env!("XDESK_SERVER_URL")
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(product::DEFAULT_SERVER_URL)
-        .trim_end_matches('/')
-        .to_string()
+        .unwrap_or(product::DEFAULT_SERVER_URL);
+    normalize_server_url(raw)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -63,21 +72,21 @@ impl Default for HostConfig {
 }
 
 pub fn effective_insecure_tls(cfg: &HostConfig, server_url: &str) -> bool {
-    let clean_server = server_url.trim().trim_end_matches('/');
+    let clean_server = normalize_server_url(server_url);
     if !clean_server.starts_with("https://") {
         return false;
     }
     cfg.insecure_tls_url
         .as_deref()
-        .map(|s| s.trim().trim_end_matches('/'))
-        .is_some_and(|allowed| allowed.eq_ignore_ascii_case(clean_server))
+        .map(normalize_server_url)
+        .is_some_and(|allowed| allowed == clean_server)
 }
 
 pub fn effective_server_url(cfg: &HostConfig) -> String {
     if let Some(custom) = &cfg.custom_server_url {
-        let trimmed = custom.trim().trim_end_matches('/');
+        let trimmed = custom.trim();
         if !trimmed.is_empty() {
-            return trimmed.to_string();
+            return normalize_server_url(trimmed);
         }
     }
     baked_server_url()
@@ -430,5 +439,29 @@ mod host_config_tests {
             assert!(!loaded.allow_remote_control && !loaded.allow_terminal && loaded.disable_files);
             assert!(!loaded.auto_start && !loaded.port_forward.enabled);
         }
+    }
+
+    #[test]
+    fn server_url_normalization_matches_origin_and_preserves_path_case() {
+        let cfg = HostConfig {
+            insecure_tls_url: Some("HTTPS://DESK.HOME:443/App/".into()),
+            ..HostConfig::default()
+        };
+        assert_eq!(
+            super::normalize_server_url("  HTTPS://DESK.HOME:443/App/  "),
+            "https://desk.home/App"
+        );
+        assert!(super::effective_insecure_tls(&cfg, "https://desk.home/App"));
+        assert!(!super::effective_insecure_tls(&cfg, "https://desk.home/app"));
+        assert!(!super::effective_insecure_tls(&cfg, "http://desk.home/App"));
+
+        let ipv6_cfg = HostConfig {
+            insecure_tls_url: Some("https://[FD00:0000::1]:8443/".into()),
+            ..HostConfig::default()
+        };
+        assert!(super::effective_insecure_tls(
+            &ipv6_cfg,
+            "https://[fd00::1]:8443"
+        ));
     }
 }

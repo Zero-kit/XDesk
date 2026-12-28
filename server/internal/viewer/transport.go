@@ -3,6 +3,8 @@ package viewer
 import (
 	"encoding/json"
 
+	"xdesk/server/internal/stream"
+
 	"github.com/pion/webrtc/v4"
 )
 
@@ -58,11 +60,11 @@ func (t wsRelayMediaTransport) sendFramed(prefix byte, raw []byte) bool {
 }
 
 func (t wsRelayMediaTransport) SendInputRaw(raw []byte) bool {
-	return t.sendFramed(0x04, raw)
+	return t.sendFramed(stream.RelayInput, raw)
 }
 
 func (t wsRelayMediaTransport) SendCtrlRaw(raw []byte, _ bool) bool {
-	return t.sendFramed(0x03, raw)
+	return t.sendFramed(stream.RelayControl, raw)
 }
 
 func (t webrtcMediaTransport) SendInputRaw(raw []byte) bool {

@@ -47,7 +47,7 @@ test("missing telemetry stays distinct from measured zero and configured permiss
       ...props,
     });
     assert.ok(text(panel(null)).includes(tr("videoLoss") + "—"));
-    assert.match(panel(null), /rounded-full shrink-0 bg-light-muted-text/);
+    assert.match(panel(null), /rounded-full shrink-0 bg-muted-foreground/);
     assert.ok(text(panel(0)).includes(tr("videoLoss") + "0.0%"));
     assert.ok(text(panel(0)).includes("0 kbps"));
     assert.match(panel(0), /rounded-full shrink-0 bg-online/);

@@ -170,7 +170,7 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
                 write_response(&mut stream, "400 Bad Request", "{}");
                 return;
             }
-            match tauri::async_runtime::block_on(crate::open_stream_window(
+            match tauri::async_runtime::block_on(crate::viewer_window::open_stream_window(
                 app.clone(), req.id, req.name, Some(req.display_id), None, None, Some(true), req.parent_hwnd, req.dock_token, Some(true), None,
             )) {
                 Ok(_) => write_response(&mut stream, "200 OK", "{}"),
@@ -184,7 +184,7 @@ fn handle_connection(mut stream: TcpStream, app: &AppHandle, expected_token: &st
                 write_response(&mut stream, "400 Bad Request", "{}");
                 return;
             };
-            let label = format!("stream-{}-display-{}-dock-{}", crate::window_device_id(&req.id), req.display_id, req.dock_token);
+            let label = format!("stream-{}-display-{}-dock-{}", crate::viewer_window::window_device_id(&req.id), req.display_id, req.dock_token);
             let status = if app.get_webview_window(&label).is_some() { "200 OK" } else { "404 Not Found" };
             write_response(&mut stream, status, "{}");
         }

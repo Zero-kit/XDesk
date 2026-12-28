@@ -25,6 +25,7 @@ import com.xdesk.mobile.R
 import com.xdesk.mobile.data.DeviceItem
 import com.xdesk.mobile.data.DeviceUpdatePolicy
 import com.xdesk.mobile.data.UpdateChannel
+import com.xdesk.mobile.data.UpdatePolicyHttpException
 import com.xdesk.mobile.data.RemoteUpdateTask
 import com.xdesk.mobile.data.channelFromWire
 import com.xdesk.mobile.msgText
@@ -85,20 +86,22 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
     var endWaitingFor by remember { mutableStateOf<RemoteUpdateTask?>(null) }
     var confirmRetry by remember { mutableStateOf<String?>(null) }
     var review by remember { mutableStateOf<UpdateRetryReview?>(null) }
-    val taskStatus = task?.status ?: policy.taskStatus
+    var taskLoaded by remember(device.id) { mutableStateOf(false) }
+    val taskStatus = if (taskLoaded) task?.status.orEmpty() else policy.taskStatus
     val timedOut = taskStatus == "timed_out"
     val reviewed = review?.takeIf {
         timedOut && it.taskId == task?.id && it.epoch == policy.epoch && it.revision == policy.revision
     }
     // Cancel the in-flight read before changing a task. A late poll must not
     // replace the schedule/cancel result with an older snapshot.
-    LaunchedEffect(device.id, taskBusy) {
+    LaunchedEffect(device.id, taskBusy, policy.taskStatus, policy.taskVersion) {
         if (taskBusy) return@LaunchedEffect
         while (isActive) {
             val result = session.deviceUpdateTask(device.id)
             ensureActive()
             if (!taskBusy) result.onSuccess { current ->
                 task = current?.takeIf { it.deviceId == device.id }
+                taskLoaded = true
                 if (task?.id != endWaitingFor?.id || task?.status != "awaiting_confirmation") endWaitingFor = null
                 if (task?.id != confirmRetry || task?.status != "timed_out") confirmRetry = null
             }
@@ -140,6 +143,7 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
                     return@launch
                 }
                 task = current
+                taskLoaded = true
                 if (retryId != null) {
                     val report = session.fetchDevicePolicy(device.id).getOrNull()
                     val next = reviewTimedOutUpdate(policy, retryId, current, report)
@@ -156,7 +160,11 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
                 ensureActive()
                 review = null
                 session.scheduleDeviceUpdate(device.id).onSuccess { task = it }
-                    .onFailure { error = msgText(R.string.remote_update_not_queued) }
+                    .onFailure {
+                        error = if ((it as? UpdatePolicyHttpException)?.code == "update_task_channel_mismatch") {
+                            msgText(R.string.remote_update_channel_mismatch)
+                        } else msgText(R.string.remote_update_not_queued)
+                    }
             } finally {
                 taskBusy = false
             }
@@ -236,11 +244,19 @@ internal fun DeviceUpdatePolicyDialog(device: DeviceItem, policy: DeviceUpdatePo
         }
         HorizontalDivider(color = colors.border)
         if (taskStatus.isNotBlank()) {
+            if (isFinishedUpdate(taskStatus)) {
+                Text(msgText(R.string.remote_update_previous), color = colors.muted, fontSize = 12.sp)
+            }
             Text(remoteTaskDescription(task?.version ?: policy.taskVersion, taskStatus),
                 color = remoteTaskStatusColor(taskStatus), fontSize = 12.sp)
         }
         task?.errorMessage?.takeIf { it.isNotBlank() }?.let {
-            Text(it, color = colors.danger, fontSize = 12.sp)
+            val message = when (it) {
+                "update_task_channel_mismatch" -> msgText(R.string.remote_update_channel_mismatch)
+                "update_task_server_connection_failed" -> msgText(R.string.remote_update_server_connection_failed)
+                else -> it
+            }
+            Text(message, color = colors.danger, fontSize = 12.sp)
         }
         if (reviewed != null) task?.let { current ->
             Text(msgText(R.string.remote_update_review_version,

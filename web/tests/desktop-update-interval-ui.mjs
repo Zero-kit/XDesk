@@ -9,13 +9,20 @@ const fixture = await build({
   stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
     import { createRoot } from "react-dom/client";
     import { AppShell } from "./src/components/AppShell";
+    import { LoginPage } from "./src/pages/LoginPage";
     import { setLanguage } from "./src/i18n";
     setLanguage("en-US");
     const important = location.search === "?important";
+    const linuxLogin = location.search === "?linux-login";
     window.releaseChecks = 0;
     window.allowImportantPrompt = false;
     window.importantChecks = 0;
-    window.__TAURI_INTERNALS__ = { invoke: async command => {
+    window.installRequests = [];
+    window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+      if (command === "install_update" && linuxLogin) {
+        window.installRequests.push(args);
+        return window.installRequests.length > 1;
+      }
       if (command === "can_prompt_important_update") {
         window.importantChecks++;
         return window.allowImportantPrompt;
@@ -24,17 +31,24 @@ const fixture = await build({
       window.releaseChecks++;
       const updated_at = "2026-12-24T00:00:00Z";
       return {
-        tag_name: !important && window.releaseChecks === 1 ? "v0.1.0" : "v99.0.0",
+        tag_name: !linuxLogin && !important && window.releaseChecks === 1 ? "v0.1.0" : "v99.0.0",
         important,
         important_reason: important ? "Test crash fix" : undefined,
-        assets: [
+        installer_suffix: linuxLogin ? ".deb" : undefined,
+        assets: linuxLogin ? [
+          { name: "XDesk-amd64.deb", download_url: "https://example.test/XDesk-amd64.deb", updated_at },
+          { name: "SHA256SUMS-linux.txt", updated_at },
+        ] : [
           { name: "XDesk-setup.exe", download_url: "https://example.test/installer.exe", updated_at },
           { name: "SHA256SUMS-windows.txt", updated_at },
         ],
       };
     } };
     createRoot(document.querySelector("#root")).render(
-      <AppShell mode="desktop" activeTab="devices" theme="system" devices={[]} />
+      linuxLogin ? (
+        <LoginPage mode="desktop" theme="system" checkingHealth={false}
+          health={{ initialized: true, registration_open: true, version: "1.0.0" }} />
+      ) : <AppShell mode="desktop" activeTab="devices" theme="system" devices={[]} />
     );
   ` },
 });
@@ -91,6 +105,30 @@ try {
   await notice.click();
   await importantDialog.waitFor();
   console.log("Verified hourly checks, postponing important prompts during streams, and one automatic prompt per version.");
+
+  const login = await browser.newPage({ userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
+  login.setDefaultTimeout(4000);
+  await login.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "Linux x86_64" }));
+  await login.route("**/*", route => route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));
+  await login.clock.install();
+  await login.goto("http://localhost/?linux-login");
+  await login.addScriptTag({ content: fixture.outputFiles[0].text });
+  await login.getByRole("button", { name: "Check for updates", exact: true }).click();
+  const install = login.getByRole("button", { name: "Update to 99.0.0", exact: true });
+  await install.click();
+  await login.getByRole("status").filter({ hasText: "Update failed" }).waitFor();
+  assert.equal(await install.isEnabled(), true);
+  await install.click();
+  const handoff = login.getByRole("status").filter({ hasText: "Continue in the system installer." });
+  await handoff.waitFor();
+  await login.clock.fastForward(3000);
+  assert.equal(await handoff.isVisible(), true);
+  assert.equal(await install.isEnabled(), true);
+  assert.deepEqual(await login.evaluate(() => window.installRequests), [
+    { url: "https://example.test/XDesk-amd64.deb", preview: false },
+    { url: "https://example.test/XDesk-amd64.deb", preview: false },
+  ]);
+  console.log("Verified that Linux login updates can be retried and hand off to the system installer.");
 } finally {
   await browser.close();
 }

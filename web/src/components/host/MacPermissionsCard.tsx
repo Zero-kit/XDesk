@@ -82,7 +82,7 @@ export function MacPermissionsCard({
               {allPermsReady ? tr("allPermissionsGranted") : tr("hostPermissionsRequired")}
             </span>
           </div>
-          <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text mt-0.5">
+          <p className="text-[13px] text-muted-foreground mt-0.5">
             {tr("hostPermissionsHelp")}
           </p>
         </div>
@@ -92,7 +92,7 @@ export function MacPermissionsCard({
         </Button>
       </header>
 
-      <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+      <div className="divide-y divide-border border-t border-border">
         <SettingRow
           wideControl
           title={tr("screenRecording")}
@@ -164,7 +164,7 @@ export function MacPermissionsCard({
                   className={`px-2 py-0.5 rounded text-[11px] font-medium ${
                     signStatus.app_signed
                       ? "bg-emerald-surface text-emerald-text border border-emerald-border dark:bg-online/15 dark:border-online/30 dark:text-online"
-                      : "bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text border border-light-border dark:border-dark-border"
+                      : "bg-muted  text-muted-foreground  border border-border "
                   }`}
                 >
                   {signStatus.app_signed ? tr("configured") : tr("notConfigured")}
@@ -182,7 +182,7 @@ export function MacPermissionsCard({
       </div>
       {signMsg && (
         <div className="flex flex-wrap items-center justify-between gap-2 animate-panel-enter">
-          <p role={!signing && !signDone ? "alert" : "status"} className={`text-[12px] [overflow-wrap:anywhere] ${signDone ? "text-emerald-text dark:text-online" : signing ? "text-light-muted-text dark:text-dark-muted-text" : "text-error-text dark:text-hud-danger"}`}>
+          <p role={!signing && !signDone ? "alert" : "status"} className={`text-[12px] [overflow-wrap:anywhere] ${signDone ? "text-emerald-text dark:text-online" : signing ? "text-muted-foreground " : "text-error-text dark:text-hud-danger"}`}>
             {signMsg}
           </p>
           {signDone && (

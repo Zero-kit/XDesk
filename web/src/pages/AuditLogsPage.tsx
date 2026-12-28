@@ -251,9 +251,9 @@ const AuditRow = memo(function AuditRow({ item, detail, time }: {
   };
   return (
     <div
-      className="audit-row [content-visibility:auto] [contain-intrinsic-size:auto_48px] text-[13px] hover:bg-light-surface-subtle/50 dark:hover:bg-dark-surface-subtle/40 transition-colors"
+      className="audit-row [content-visibility:auto] [contain-intrinsic-size:auto_48px] text-[13px] hover:bg-muted/50 hover:bg-muted/40 transition-colors"
     >
-      <span className="font-mono tabular-nums text-xs text-light-muted-text dark:text-dark-muted-text">
+      <span className="font-mono tabular-nums text-xs text-muted-foreground">
         {item.created_at ? time.format(item.created_at * 1000) : "—"}
       </span>
       <Badge tone={meta.tone} className="max-w-full justify-self-start gap-1.5 [&>svg]:shrink-0">
@@ -269,7 +269,7 @@ const AuditRow = memo(function AuditRow({ item, detail, time }: {
           </span>
         )}
         {item.source_device && (item.device_name || item.device_id) && (
-          <ArrowRight aria-hidden="true" className="mt-0.5 w-3.5 h-3.5 text-light-muted-text dark:text-dark-muted-text shrink-0" />
+          <ArrowRight aria-hidden="true" className="mt-0.5 w-3.5 h-3.5 text-muted-foreground shrink-0" />
         )}
         {(item.device_name || item.device_id) && (
           <span className="min-w-0 break-words">
@@ -277,7 +277,7 @@ const AuditRow = memo(function AuditRow({ item, detail, time }: {
           </span>
         )}
       </div>
-      <div className="text-xs text-light-muted-text dark:text-dark-muted-text">
+      <div className="text-xs text-muted-foreground">
         {detail && (
           <details className="group">
             <summary
@@ -291,7 +291,7 @@ const AuditRow = memo(function AuditRow({ item, detail, time }: {
           </details>
         )}
       </div>
-      <span className="font-mono text-xs select-text break-all text-light-muted-text dark:text-dark-muted-text">
+      <span className="font-mono text-xs select-text break-all text-muted-foreground">
         {item.remote_ip}
       </span>
     </div>
@@ -434,7 +434,7 @@ export function AuditLogsPage() {
           options={deviceOptions}
         />
         <div className="audit-search relative min-w-0">
-          <Search className="w-3.5 h-3.5 text-light-muted-text dark:text-dark-muted-text absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <Input
             type="search"
             aria-label={tr("searchDevicesIpsOrDetails")}
@@ -456,7 +456,7 @@ export function AuditLogsPage() {
 
       {/* Audit Log List Card */}
       <Card className="audit-list p-0 sm:p-0">
-        <div className="rounded-t-xl px-4 py-2.5 bg-light-surface-subtle dark:bg-dark-surface-subtle border-b border-light-border dark:border-dark-border flex items-center justify-between text-[11px] font-medium text-light-muted-text dark:text-dark-muted-text">
+        <div className="rounded-t-xl px-4 py-2.5 bg-muted border-b border-border flex items-center justify-between text-[11px] font-medium text-muted-foreground">
           <span>{tr("loadedCount", logs.length)}</span>
           <span className="font-mono tabular-nums">{tr("matchingCount", filtered.length)}</span>
         </div>
@@ -464,20 +464,20 @@ export function AuditLogsPage() {
         {loadError && <InlineFeedback tone="error" className="p-4 text-center text-sm">{tr("couldNotLoadLogTryAgain")}</InlineFeedback>}
         {filtered.length === 0 && !loadError && (
           <div role="status" className="py-16 px-4 text-center flex flex-col items-center gap-2.5">
-            <ClipboardList className="w-7 h-7 text-light-muted-text dark:text-dark-muted-text opacity-70" />
-            <div className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
+            <ClipboardList className="w-7 h-7 text-muted-foreground opacity-70" />
+            <div className="text-[13px] font-medium text-card-foreground">
               {loading ? tr("loadingAuditLog") : more ? tr("noLoadedMatches", logs.length) : tr("noMatchingEvents")}
             </div>
             {!loading && (
-              <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
+              <p className="text-[12px] text-muted-foreground">
                 {tr("auditLogHelp")}
               </p>
             )}
           </div>
         )}
         {filtered.length > 0 && (
-          <div className="divide-y divide-light-border/70 dark:divide-dark-border/70">
-            <div className="audit-row audit-head sticky top-0 z-10 border-b border-light-border bg-light-surface dark:border-dark-border dark:bg-dark-surface text-xs font-medium text-light-muted-text dark:text-dark-muted-text">
+          <div className="divide-y divide-border/70">
+            <div className="audit-row audit-head sticky top-0 z-10 border-b border-border bg-card text-xs font-medium text-muted-foreground">
               <span>{tr("time")}</span>
               <span>{tr("event")}</span>
               <span>{tr("sourceTarget")}</span>

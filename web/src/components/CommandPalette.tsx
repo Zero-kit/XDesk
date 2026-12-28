@@ -86,11 +86,11 @@ export function CommandPalette({
             focused.focus();
           }}
           onEscapeKeyDown={(event) => { if (event.isComposing || event.keyCode === 229) event.preventDefault(); }}
-          className="fixed left-1/2 top-[min(6rem,10vh)] z-50 flex max-h-[calc(100dvh-min(6rem,10vh)-1rem)] w-[calc(100%-2rem)] max-w-lg [translate:-50%_0] flex-col overflow-hidden rounded-xl border border-light-border bg-light-surface text-light-on-surface shadow-2xl animate-modal-enter dark:border-dark-border dark:bg-dark-surface dark:text-dark-on-surface"
+          className="fixed left-1/2 top-[min(6rem,10vh)] z-50 flex max-h-[calc(100dvh-min(6rem,10vh)-1rem)] w-[calc(100%-2rem)] max-w-lg [translate:-50%_0] flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-2xl animate-modal-enter"
         >
           <Dialog.Title className="sr-only">{tr("searchDevices")}</Dialog.Title>
-          <div className="flex items-center gap-2.5 px-4 py-3 border-b border-light-border dark:border-dark-border">
-            <Search className="w-4 h-4 text-light-muted-text dark:text-dark-muted-text shrink-0" />
+          <div className="flex items-center gap-2.5 px-4 py-3 border-b border-border">
+            <Search className="w-4 h-4 text-muted-foreground shrink-0" />
             <input
               ref={searchInput}
               role="combobox"
@@ -119,7 +119,7 @@ export function CommandPalette({
                 }
               }}
               placeholder={tr("deviceSearchHint")}
-              className="min-w-0 flex-1 bg-transparent text-[14px] focus:outline-none focus-visible:!shadow-none text-light-on-surface dark:text-dark-on-surface placeholder:text-light-muted-text"
+              className="min-w-0 flex-1 bg-transparent text-[14px] focus:outline-none focus-visible:!shadow-none text-card-foreground placeholder:text-muted-foreground"
             />
             <Button
               variant="ghost" size="sm"
@@ -133,7 +133,7 @@ export function CommandPalette({
 
           <div id={listId} role="listbox" aria-label={tr("searchDevices")} className="min-h-0 max-h-72 overflow-y-auto p-2 space-y-0.5">
             {filtered.length === 0 ? (
-              <div className="py-8 text-center text-[13px] text-light-muted-text dark:text-dark-muted-text">
+              <div className="py-8 text-center text-[13px] text-muted-foreground">
                 {tr("noMatchingDevices")}
               </div>
             ) : (
@@ -156,25 +156,25 @@ export function CommandPalette({
                     onClick={() => connect(d)}
                     className={`w-full px-3 py-2.5 rounded-md flex items-center justify-between gap-3 text-left transition-colors disabled:opacity-50 ${
                       isSelected
-                        ? "bg-light-surface-subtle dark:bg-dark-surface-subtle"
-                        : "hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle"
+                        ? "bg-muted "
+                        : "hover:bg-muted "
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <DeviceOsIcon os={d.os} className="w-4 h-4 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                      <DeviceOsIcon os={d.os} className="w-4 h-4 shrink-0 text-muted-foreground" />
                       <div className="min-w-0">
                         <div className="text-[13px] font-medium truncate" data-tip={d.name} data-tip-truncate>
                           {d.name}
                           {isSelfBlocked ? tr("thisDeviceSuffix") : ""}
                         </div>
                         <div
-                          className="text-[12px] text-light-muted-text dark:text-dark-muted-text break-words leading-snug"
+                          className="text-[12px] text-muted-foreground break-words leading-snug"
                         >
                           {[d.group_name, formatOsName(d.os), d.gpu, d.notes].filter(Boolean).join(" · ")}
                         </div>
                       </div>
                     </div>
-                    <span className="max-w-[45%] text-right text-xs text-light-muted-text dark:text-dark-muted-text">
+                    <span className="max-w-[45%] text-right text-xs text-muted-foreground">
                       {isSelfBlocked ? tr("thisDevice") : mobile && d.controller_online && blocked ? tr("mobileClientOnly")
                         : !d.online ? tr("offline") : !d.allow_remote_control ? tr("remoteAccessDisabled") : tr(mobile ? "watchScreen" : "connect")}
                     </span>
@@ -183,7 +183,7 @@ export function CommandPalette({
               })
             )}
           </div>
-          <div className="flex flex-wrap gap-x-3 gap-y-1 border-t border-light-border dark:border-dark-border px-4 py-2 text-xs text-light-muted-text dark:text-dark-muted-text">
+          <div className="flex flex-wrap gap-x-3 gap-y-1 border-t border-border px-4 py-2 text-xs text-muted-foreground">
             {[
               ...(selected ? [["↵", tr(mobileSelection ? "watchScreen" : "connect")]] : []),
               ...(!selected || mobileSelection ? [] : [
@@ -193,7 +193,7 @@ export function CommandPalette({
               ["Esc", tr("close")],
             ].map(([shortcut, label]) => (
               <span key={shortcut} className="inline-flex items-center gap-1.5">
-                <kbd className="rounded-sm border border-light-border bg-light-surface-subtle px-1.5 py-0.5 font-mono text-[11px] dark:border-dark-border dark:bg-dark-surface-subtle">{shortcut}</kbd>
+                <kbd className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px]">{shortcut}</kbd>
                 {label}
               </span>
             ))}

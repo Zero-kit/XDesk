@@ -33,7 +33,7 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
     <aside
       data-transfer-tray
       className={docked
-        ? "shrink-0 border-t border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface p-2.5 text-xs"
+        ? "shrink-0 border-t border-border  bg-card  p-2.5 text-xs"
         : `z-30 max-w-[calc(100vw-2rem)] border backdrop-blur-md shadow-lg text-xs cursor-auto ${
           completedKey ? "motion-safe:animate-[transfer-dismiss_200ms_ease_3800ms_forwards]" : ""
         } ${
@@ -41,7 +41,7 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
         } ${
           floatingInStream
             ? "dark relative self-end pointer-events-auto overflow-y-auto overscroll-contain border-hud-border bg-hud-surface/90 text-hud-text"
-            : "fixed bottom-4 right-4 border-light-border dark:border-dark-border bg-light-surface/95 dark:bg-dark-surface/95 text-light-on-surface dark:text-dark-on-surface"
+            : "fixed bottom-4 right-4 border-border  bg-card/95  text-card-foreground "
         }`}
       onClick={stop}
       onMouseDown={stop}
@@ -85,7 +85,7 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
         </>}
       </div>
       {!compact && (
-        <div className="mt-2 border-t border-light-border dark:border-dark-border max-h-[36dvh] max-sm:max-h-[18dvh] overflow-auto overscroll-contain divide-y divide-light-border dark:divide-dark-border">
+        <div className="mt-2 border-t border-border max-h-[36dvh] max-sm:max-h-[18dvh] overflow-auto overscroll-contain divide-y divide-border">
           {q.tasks.map((t) => {
             const finished = q.finished(t);
             const progress = t.total > 0 ? Math.min(100, Math.round((t.bytes * 100) / t.total)) : undefined;
@@ -96,7 +96,7 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
                     {"file" in t.source ? "↑" : "↓"} {t.name}
                   </span>
                   <span role={t.state === "failed" && !t.error ? "alert" : undefined}
-                    className={`shrink-0 ${t.state === "completed" ? "text-emerald-text dark:text-online" : t.state === "failed" ? "text-error-text dark:text-hud-danger" : "text-light-muted-text dark:text-dark-muted-text"}`}>
+                    className={`shrink-0 ${t.state === "completed" ? "text-emerald-text dark:text-online" : t.state === "failed" ? "text-error-text dark:text-hud-danger" : "text-muted-foreground "}`}>
                     {tr(t.state === "confirming" && "path" in t.source ? "saving" : t.state)}
                   </span>
                   {!finished ? (
@@ -129,7 +129,7 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
                         role="progressbar"
                         aria-label={t.name}
                         aria-valuenow={progress}
-                        className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-light-border dark:bg-dark-border"
+                        className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-border"
                       >
                         <div
                           className={`h-full rounded-full bg-online ${progress === undefined ? "w-1/3 motion-safe:animate-pulse" : "transition-[width]"}`}
@@ -137,7 +137,7 @@ export function TransferTray({ queue: q, docked }: { queue: Transfers; docked?: 
                         />
                       </div>
                       {progress !== undefined && (
-                        <p className="mt-1 tabular-nums text-[11px] text-light-muted-text dark:text-dark-muted-text">
+                        <p className="mt-1 tabular-nums text-[11px] text-muted-foreground">
                           {progress}%
                           {t.speed > 0 &&
                             tr("transferEta", (t.speed / 1048576).toFixed(2), Math.max(0, Math.ceil((t.total - t.bytes) / t.speed)))}

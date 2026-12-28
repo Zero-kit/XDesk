@@ -1,6 +1,8 @@
 // Headless fixture. Link only the frame handoff and decoder recovery logic,
 // with no SDL initialization, graphics devices or Go callbacks.
 #include "ui_linux.c"
+#include "ui_linux_decode.c"
+#include "ui_linux_input.c"
 
 static int check_queue(int format, uint64_t owner) {
     uint8_t key[] = {0, 0, 1, format == XD_CODEC_HEVC ? 0x26 : 0x65, 1};

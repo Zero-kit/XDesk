@@ -185,7 +185,7 @@ export function AdminServerSection({
 
   return (
     <>
-      <div className="px-1 pt-2 text-[12px] font-medium text-light-muted-text dark:text-dark-muted-text">
+      <div className="px-1 pt-2 text-[12px] font-medium text-muted-foreground">
         {tr("administration")}
       </div>
       <AccountFeedback message={adminMsg} />
@@ -194,12 +194,12 @@ export function AdminServerSection({
         <Card className="flex flex-col gap-4">
           <header>
             <h2 className="text-[15px] font-semibold">{tr("serverSettings")}</h2>
-            {adminCfg && <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+            {adminCfg && <p className="text-[13px] text-muted-foreground">
               {tr("serverCounts", adminCfg.total_users, adminCfg.online_hosts, adminCfg.online_controllers)}
             </p>}
           </header>
 
-          {adminCfg && <div className="border-t border-light-border dark:border-dark-border">
+          {adminCfg && <div className="border-t border-border">
             <SettingRow
               title={tr("allowPublicRegistration")}
               description={tr("registrationHelp")}
@@ -214,11 +214,11 @@ export function AdminServerSection({
             />
           </div>}
 
-          {adminCfg && <div className="pt-3 border-t border-light-border dark:border-dark-border flex flex-col gap-3">
+          {adminCfg && <div className="pt-3 border-t border-border flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-[14px] font-medium">{tr("builtInStunTurnRelay")}</div>
-                <p className="text-[12px] font-mono text-light-muted-text dark:text-dark-muted-text break-all leading-snug">
+                <p className="text-[12px] font-mono text-muted-foreground break-all leading-snug">
                   {adminCfg.embedded_turn_enabled
                     ? tr("udpPorts", adminCfg.effective_stun_url || tr("unavailable"), adminCfg.turn_port_range || "—")
                     : tr("relayDisabled")}
@@ -243,24 +243,24 @@ export function AdminServerSection({
               <form
                 onSubmit={handleSaveIce}
                 onChange={() => { setIceMsg(null); setRelayProbe(null); }}
-                className="pt-3 border-t border-light-border dark:border-dark-border flex flex-col gap-3 animate-panel-enter"
+                className="pt-3 border-t border-border flex flex-col gap-3 animate-panel-enter"
               >
-                <div className="rounded-lg border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle px-3.5 py-2.5 flex flex-col gap-1.5 text-[12px]">
+                <div className="rounded-lg border border-border bg-muted px-3.5 py-2.5 flex flex-col gap-1.5 text-[12px]">
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <span className="text-light-muted-text dark:text-dark-muted-text shrink-0">{tr("activeStun")}</span>
-                    <span className="font-mono text-light-on-surface dark:text-dark-on-surface break-all text-right">
+                    <span className="text-muted-foreground shrink-0">{tr("activeStun")}</span>
+                    <span className="font-mono text-card-foreground break-all text-right">
                       {adminCfg.effective_stun_url || tr("unavailable")}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <span className="text-light-muted-text dark:text-dark-muted-text shrink-0">{tr("activeTurn")}</span>
-                    <span className="font-mono text-light-on-surface dark:text-dark-on-surface break-all text-right">
+                    <span className="text-muted-foreground shrink-0">{tr("activeTurn")}</span>
+                    <span className="font-mono text-card-foreground break-all text-right">
                       {adminCfg.effective_turn_url || tr("unavailable")}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <span className="text-light-muted-text dark:text-dark-muted-text shrink-0">{tr("builtInRelayStatus")}</span>
-                    <span className="font-mono text-light-on-surface dark:text-dark-on-surface break-all text-right">
+                    <span className="text-muted-foreground shrink-0">{tr("builtInRelayStatus")}</span>
+                    <span className="font-mono text-card-foreground break-all text-right">
                       {(() => {
                         if (!adminCfg.embedded_turn_enabled) return tr("relayDisabled");
                         const internalPort = adminCfg.turn_port || "—";
@@ -284,7 +284,7 @@ export function AdminServerSection({
                 <fieldset disabled={saving || probingRelay} className="grid min-w-0 grid-cols-1 sm:grid-cols-2 gap-3">
                   {adminCfg.embedded_turn_enabled && <>
                   <label className="flex flex-col gap-1">
-                    <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
+                    <span className="text-[12px] text-muted-foreground">
                       {tr("publicDomainIpOptional")}
                     </span>
                     <Input
@@ -296,7 +296,7 @@ export function AdminServerSection({
                     />
                   </label>
                   <label className="flex flex-col gap-1">
-                    <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
+                    <span className="text-[12px] text-muted-foreground">
                       {tr("publicStunTurnPortOptional")}
                     </span>
                     <Input
@@ -310,7 +310,7 @@ export function AdminServerSection({
                   </label>
                   </>}
                   <label className="flex flex-col gap-1">
-                    <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
+                    <span className="text-[12px] text-muted-foreground">
                       {tr("stunOverrideOptional")}
                     </span>
                     <Input
@@ -322,7 +322,7 @@ export function AdminServerSection({
                     />
                   </label>
                   <label className="flex flex-col gap-1">
-                    <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
+                    <span className="text-[12px] text-muted-foreground">
                       {tr("externalTurnAddressOptional")}
                     </span>
                     <Input
@@ -336,7 +336,7 @@ export function AdminServerSection({
                   {turnUrl.trim() !== "" && (
                     <>
                       <label className="flex flex-col gap-1">
-                        <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
+                        <span className="text-[12px] text-muted-foreground">
                           {tr("externalTurnUsername")}
                         </span>
                         <Input
@@ -347,7 +347,7 @@ export function AdminServerSection({
                         />
                       </label>
                       <label className="flex flex-col gap-1">
-                        <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
+                        <span className="text-[12px] text-muted-foreground">
                           {tr("externalTurnSecret")}
                         </span>
                         <Input
@@ -361,32 +361,32 @@ export function AdminServerSection({
                   )}
                 </fieldset>
 
-                <p className="text-[12px] text-light-muted-text dark:text-dark-muted-text">
+                <p className="text-[12px] text-muted-foreground">
                   {tr(adminCfg.embedded_turn_enabled ? "relayPortHelp" : "relayDisabledHelp")}
                 </p>
                 <p role="status" className="secondary-text">{tr(relayDirty ? "relaySaveBeforeProbe" : "relayProbeHelp")}</p>
 
                 {relayProbe && (
-                  <div className="rounded-lg border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle px-3.5 py-2.5 flex flex-col gap-1 text-[12px] font-mono animate-panel-enter">
+                  <div className="rounded-lg border border-border bg-muted px-3.5 py-2.5 flex flex-col gap-1 text-[12px] font-mono animate-panel-enter">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-light-muted-text dark:text-dark-muted-text">{tr("stunTest")}</span>
+                      <span className="text-muted-foreground">{tr("stunTest")}</span>
                       <span className={relayProbe.stun_ok ? "text-emerald-text dark:text-online" : "text-error-text dark:text-hud-danger"}>
                         {relayProbe.stun_ok ? tr("reachableMs", relayProbe.stun_rtt_ms) : relayProbe.stun_error || tr("unreachable")}
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-light-muted-text dark:text-dark-muted-text">{tr("turnTest")}</span>
+                      <span className="text-muted-foreground">{tr("turnTest")}</span>
                       <span className={relayProbe.turn_ok ? "text-emerald-text dark:text-online" : "text-error-text dark:text-hud-danger"}>
                         {relayProbe.turn_ok ? tr("reachableMs", relayProbe.turn_rtt_ms) : relayProbe.turn_error || tr("unreachable")}
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-light-muted-text dark:text-dark-muted-text">{tr("dnsRelayIp")}</span>
+                      <span className="text-muted-foreground">{tr("dnsRelayIp")}</span>
                       <span
                         className={
                           relayProbe.relay_ip_private
                             ? "text-warning-text dark:text-warning"
-                            : "text-light-on-surface dark:text-dark-on-surface"
+                            : "text-card-foreground "
                         }
                       >
                         {relayProbe.resolved_ip || "—"} / {relayProbe.relay_ip || "—"}
@@ -419,14 +419,14 @@ export function AdminServerSection({
       <Card className="flex flex-col gap-4">
         <header>
           <h2 className="text-[15px] font-semibold">{tr("users")}</h2>
-          <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+          <p className="text-[13px] text-muted-foreground">
             {tr("userManagementHelp")}
           </p>
         </header>
 
         <form onSubmit={handleCreateUser} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">{tr("newUsername")}</span>
+            <span className="text-[12px] text-muted-foreground">{tr("newUsername")}</span>
             <Input
               type="text"
               required
@@ -437,7 +437,7 @@ export function AdminServerSection({
             />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">{tr("initialPassword")}</span>
+            <span className="text-[12px] text-muted-foreground">{tr("initialPassword")}</span>
             <Input
               type="password"
               required
@@ -455,13 +455,13 @@ export function AdminServerSection({
 
         <AccountFeedback message={userMsg} />
 
-        <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+        <div className="divide-y divide-border border-t border-border">
           {adminUsers.map((u) => (
             <div key={u.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="truncate text-[13px] font-medium" data-tip={u.username} data-tip-truncate>{u.username}</span>
                 {u.is_admin && (
-                  <span className="px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px]">
+                  <span className="px-2 py-0.5 rounded-full bg-muted border border-border text-[11px]">
                     {tr("admin")}
                   </span>
                 )}

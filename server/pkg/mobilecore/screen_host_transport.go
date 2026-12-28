@@ -3,7 +3,6 @@ package mobilecore
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"xdesk/server/internal/iceconfig"
 	"xdesk/server/internal/qstream"
+	"xdesk/server/internal/rtcmedia"
 	"xdesk/server/internal/stream"
 )
 
@@ -36,10 +36,7 @@ func (h *ScreenHost) handleQUICOffer(sessCtx context.Context, env hostEnvelope, 
 	if err != nil {
 		return
 	}
-	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{Port: 0})
-	if err != nil {
-		udpConn, err = net.ListenUDP("udp4", &net.UDPAddr{Port: 0})
-	}
+	udpConn, err := qstream.ListenUDP()
 	if err != nil {
 		return
 	}
@@ -169,24 +166,8 @@ func (h *ScreenHost) handleOffer(sessCtx context.Context, env hostEnvelope, pend
 		return
 	}
 
-	me := &webrtc.MediaEngine{}
-	_ = me.RegisterDefaultCodecs()
-	_ = me.RegisterCodec(webrtc.RTPCodecParameters{
-		RTPCodecCapability: webrtc.RTPCodecCapability{
-			MimeType:  webrtc.MimeTypeH265,
-			ClockRate: 90000,
-		},
-		PayloadType: 116,
-	}, webrtc.RTPCodecTypeVideo)
-	var settings webrtc.SettingEngine
-	settings.SetIPFilter(stream.AllowICEIP)
-	api := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithSettingEngine(settings))
-
-	pc, err := api.NewPeerConnection(webrtc.Configuration{
-		ICEServers:    h.getICEServers(),
-		BundlePolicy:  webrtc.BundlePolicyMaxBundle,
-		RTCPMuxPolicy: webrtc.RTCPMuxPolicyRequire,
-	})
+	me := rtcmedia.NewMediaEngine()
+	pc, err := rtcmedia.NewHostPeer(me, webrtc.SettingEngine{}, nil, h.getICEServers())
 	if err != nil {
 		return
 	}
@@ -257,7 +238,7 @@ func (h *ScreenHost) handleOffer(sessCtx context.Context, env hostEnvelope, pend
 	}()
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c == nil || sessCtx.Err() != nil {
+		if sessCtx.Err() != nil || !iceconfig.AllowCandidate(c) {
 			return
 		}
 		raw, _ := json.Marshal(c.ToJSON())
@@ -338,7 +319,7 @@ func (h *ScreenHost) handleRelayRequest(sessCtx context.Context, env hostEnvelop
 	relayURL := stream.RelayURL(h.cfg.ServerURL, env.SessionID, "host")
 	hdr := http.Header{"Authorization": {"Bearer " + h.cfg.Token}}
 
-	conn, _, err := stream.WSDialer().DialContext(sessCtx, relayURL, hdr)
+	conn, _, err := stream.WSDialerForURL(relayURL).DialContext(sessCtx, relayURL, hdr)
 	if err != nil {
 		return
 	}
@@ -356,7 +337,7 @@ func (h *ScreenHost) handleRelayRequest(sessCtx context.Context, env hostEnvelop
 		_ = conn.SetWriteDeadline(time.Now().Add(8 * time.Second))
 		return conn.WriteMessage(websocket.BinaryMessage, pkt)
 	}
-	if err := write(append([]byte{0x03}, h.streamStateJSON()...)); err != nil {
+	if err := write(append([]byte{stream.RelayControl}, h.streamStateJSON()...)); err != nil {
 		v.close()
 		return
 	}
@@ -371,7 +352,7 @@ func (h *ScreenHost) handleRelayRequest(sessCtx context.Context, env hostEnvelop
 			if pkt == nil {
 				return
 			}
-			if pkt[0] != 0x03 && (v.paused.Load() != 0 || (pkt[0] == 0x02 && v.muted.Load())) {
+			if pkt[0] != stream.RelayControl && (v.paused.Load() != 0 || (pkt[0] == stream.RelayAudio && v.muted.Load())) {
 				continue
 			}
 			if write(pkt) != nil {
@@ -387,10 +368,10 @@ func (h *ScreenHost) handleRelayRequest(sessCtx context.Context, env hostEnvelop
 			h.removeViewer(v)
 			return
 		}
-		if len(data) > 1 && data[0] == 0x03 {
+		if len(data) > 1 && data[0] == stream.RelayControl {
 			if reply := h.handleShareControl(v, data[1:]); reply != nil {
 				select {
-				case v.relayCtrl <- append([]byte{0x03}, reply...):
+				case v.relayCtrl <- append([]byte{stream.RelayControl}, reply...):
 				default:
 				}
 			}

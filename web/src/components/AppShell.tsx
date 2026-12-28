@@ -1,16 +1,15 @@
 import type { HostStatus } from "../lib/hostStatus";
 import { UpdateDownload } from "./UpdateDownload";
-import { useLocalizedText } from "../i18n/useLocalizedText";
+import { useAppUpdater } from "../hooks/useAppUpdater";
+import { UpdateModal } from "./UpdateModal";
 import { LanguageSelect } from "../i18n/LanguageSelect";
 import { tr } from "../i18n/index.ts";
-import React, { useContext, useEffect, useRef, useState } from "react";
-import * as Dialog from "@radix-ui/react-dialog";
+import React, { useEffect, useRef, useState } from "react";
 import {
   CircleHelp,
   ChevronRight,
   ClipboardList,
   Download,
-  ExternalLink,
   Monitor,
   RefreshCw,
   Search,
@@ -19,46 +18,21 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { CommandPalette } from "./CommandPalette";
-import { Button, InlineFeedback, ProgressBar, WindowControls } from "./ui";
+import { Button, InlineFeedback, WindowControls } from "./ui";
 import { ForwardRulesContext, usePortForwardStatus } from "../hooks/usePortForwardStatus";
-import { UpdatePolicyContext, UpdateChannelContext } from "../hooks/useUpdatePolicies";
+import { UpdateChannelContext } from "../hooks/useUpdatePolicies";
 import { XDeskLogo } from "./XDeskLogo";
 import { Device, HealthInfo, isDeviceOnline } from "../lib/api";
-import { primaryShortcut, ClientMode, getServerBaseUrl, invokeTauri, isApplePlatform, isMacDesktop } from "../lib/platform";
+import { primaryShortcut, ClientMode, getServerBaseUrl, isApplePlatform, isMacDesktop } from "../lib/platform";
 import type { ThemeMode } from "../lib/theme";
 import { ThemeControl } from "./ThemeControl";
-import {
-  checkForUpdates,
-  compareSemver,
-  getUpdateChannel,
-  setUpdateChannel,
-  installSilentUpdate,
-  openExternalUrl,
-  subscribeUpdateProgress,
-  UpdateChannel,
-  UpdateCheckResult,
-  UpdateProgress,
-} from "../lib/updater";
+import { compareSemver, openExternalUrl } from "../lib/updater";
 import { ActiveForwards } from "./ActiveForwards";
 import { APP_VERSION } from "../lib/product";
 
 export type NavTab = "devices" | "stream-input" | "local-host" | "audit" | "guide" | "account";
 
-const versionLinkClass = "rounded-sm font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums hover:text-light-on-surface hover:underline dark:hover:text-dark-on-surface";
-const desktopUpdateInterval = 60 * 60 * 1000;
-const shownImportantUpdates = new Set<string>();
-
-function rememberImportantUpdate(version: string) {
-  shownImportantUpdates.add(version);
-  try { localStorage.setItem(`xdesk_dismissedImportantVersion:${version}`, "1"); } catch { /* Use the in-memory record. */ }
-}
-
-function hasSeenImportantUpdate(version: string) {
-  if (shownImportantUpdates.has(version)) return true;
-  try { return localStorage.getItem(`xdesk_dismissedImportantVersion:${version}`) === "1"; }
-  catch { return false; }
-}
-
+const versionLinkClass = "rounded-sm font-mono text-[11px] text-muted-foreground  tabular-nums hover:text-card-foreground hover:underline ";
 interface AppShellProps {
   mode: ClientMode;
   activeTab: NavTab;
@@ -92,217 +66,12 @@ export function AppShell({
 }: AppShellProps) {
   const forwards = usePortForwardStatus(mode === "desktop");
   const [cmdOpen, setCmdOpen] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updating, setUpdating] = useState(false);
-  const [showUpdate, setShowUpdate] = useState(false);
-  const policies = useContext(UpdatePolicyContext);
-  const channel = policies?.channel ?? getUpdateChannel();
-  const channelRef = useRef(channel);
-  channelRef.current = channel;
-  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
-  const downloadProgress = updateProgress?.stage === "downloading" && updateProgress.total > 0 ? updateProgress : null;
-  const downloadPercent = downloadProgress ? Math.round(Math.min(100, Math.max(0, downloadProgress.downloaded / downloadProgress.total * 100))) : 0;
-  const [updateStatus, setUpdateHint] = useState<"" | "upToDate" | "checkFailed" | "installerNotReady" | "updateFailed" | "guidePackageManagerOpened">("");
-  const updateHint = updateStatus && tr(updateStatus);
-  const updateFailed = updateStatus === "updateFailed" || updateStatus === "checkFailed" || updateStatus === "installerNotReady";
-  const updateCheckClass = `inline-flex items-center gap-1 text-[11px] transition-colors ${
-    updateFailed ? "text-error-text dark:text-hud-danger" : "text-muted-foreground hover:text-foreground"
-  }`;
-  const [updateErrorDetail, setUpdateErrorDetail] = useLocalizedText();
+  const update = useAppUpdater(mode, health?.version, cmdOpen);
+  const { updateInfo, checkingUpdate, updating, showUpdate, setShowUpdate, policies, channel, updateProgress, updateStatus, backgroundUpdateCheck, updateFailed, updateHint, updateCheckClass, updateErrorDetail, runUpdateCheck, selectUpdateChannel } = update;
 
   function openAbout() {
     onTabChange("account", "about");
   }
-
-  useEffect(() => {
-    if (mode === "web") {
-      setUpdateInfo(null);
-      setUpdateHint("");
-      setUpdateErrorDetail("");
-    }
-  }, [mode, health?.version]);
-
-  const pendingChannelCheck = useRef(false);
-  const lastChannel = useRef(channel);
-  const installing = useRef(false);
-  const checking = useRef(false);
-  const lastUpdateCheck = useRef(0);
-  const backgroundUpdateCheck = useRef(false);
-  const serverVersion = useRef(health?.version);
-  serverVersion.current = health?.version;
-
-  const runUpdateCheck = async (manual: boolean, background = false) => {
-    if (checking.current || installing.current || updating || (mode === "web" && !health?.version)) return;
-    checking.current = true;
-    backgroundUpdateCheck.current = background;
-    lastUpdateCheck.current = Date.now();
-    const requestedChannel = channelRef.current;
-    const requestIsCurrent = () => mode === "web"
-      ? serverVersion.current === health?.version
-      : channelRef.current === requestedChannel;
-    setCheckingUpdate(true);
-    if (!background) setUpdateErrorDetail("");
-    if (manual) setUpdateHint("");
-    try {
-      const res = await checkForUpdates(mode === "web" ? health?.version : undefined, requestedChannel);
-      if (!requestIsCurrent()) return;
-      setUpdateInfo(res);
-      if (manual && mode === "desktop" && res.hasUpdate) setShowUpdate(true);
-      if (manual && !res.hasUpdate && !res.isBuilding) {
-        setUpdateHint("upToDate");
-        window.setTimeout(() => setUpdateHint(""), 3000);
-      }
-    } catch (err) {
-      if (!requestIsCurrent() || background) return;
-      const detail = err instanceof Error ? err.message : String(err || "");
-      setUpdateErrorDetail(detail && detail !== tr("checkFailed") ? detail : () => tr("checkFailed"));
-      if (manual) {
-        setUpdateHint("checkFailed");
-        window.setTimeout(() => setUpdateHint(""), 3000);
-      }
-    } finally {
-      checking.current = false;
-      backgroundUpdateCheck.current = false;
-      setCheckingUpdate(false);
-    }
-  };
-
-  const selectUpdateChannel = (next: UpdateChannel) => {
-    if (next === channel || checkingUpdate || updating) return;
-    policies?.select(next);
-  };
-
-  useEffect(() => {
-    if (mode !== "desktop") return;
-    const changed = channel !== lastChannel.current;
-    lastChannel.current = channel;
-    setUpdateChannel(channel);
-    if (changed) {
-      setUpdateInfo(null);
-      pendingChannelCheck.current = true;
-    }
-  }, [mode, channel]);
-
-  useEffect(() => {
-    if (!pendingChannelCheck.current || checkingUpdate || updating) return;
-    pendingChannelCheck.current = false;
-    void runUpdateCheck(true);
-  }, [channel, checkingUpdate, updating]);
-
-  const handleSilentUpdate = async () => {
-    if (installing.current) return;
-    const requestedChannel = channelRef.current;
-    installing.current = true;
-    let installerStarted = false;
-    setUpdating(true);
-    setUpdateProgress({ stage: "downloading", downloaded: 0, total: 0, pct: 0 });
-    setUpdateHint("");
-    setUpdateErrorDetail("");
-    const unlisten = await subscribeUpdateProgress((p) => setUpdateProgress(p));
-    try {
-      const fresh = await checkForUpdates(undefined, requestedChannel);
-      if (channelRef.current !== requestedChannel) return;
-      setUpdateInfo(fresh);
-      if (!fresh.hasUpdate || !fresh.downloadUrl) {
-        setUpdateHint("installerNotReady");
-        setUpdateErrorDetail(() =>
-          fresh.isBuilding
-            ? tr("desktopBuildPending", fresh.latestVersion)
-            : tr("noUpdatePackageAvailable"),
-        );
-        window.setTimeout(() => setUpdateHint(""), 3000);
-        return;
-      }
-      installerStarted = await installSilentUpdate(fresh.downloadUrl, requestedChannel);
-      if (installerStarted && fresh.manualInstall) {
-        installerStarted = false;
-        setUpdateHint("guidePackageManagerOpened");
-      } else if (!installerStarted) {
-        setUpdateHint("updateFailed");
-        setUpdateErrorDetail(() => tr("installationDidNotSucceed"));
-        window.setTimeout(() => setUpdateHint(""), 3000);
-      }
-    } catch (err) {
-      if (channelRef.current !== requestedChannel) return;
-      const detail = err instanceof Error ? err.message : String(err || "");
-      setUpdateHint("updateFailed");
-      setUpdateErrorDetail(detail === tr("checkFailed") ? () => tr("checkFailed") : detail || (() => tr("updateFailed")));
-      window.setTimeout(() => setUpdateHint(""), 3000);
-    } finally {
-      unlisten();
-      if (!installerStarted) {
-        installing.current = false;
-        setUpdating(false);
-        setUpdateProgress(null);
-      }
-    }
-  };
-
-  useEffect(() => {
-    if (mode === "desktop") {
-      void runUpdateCheck(false);
-    }
-  }, [mode]);
-
-  useEffect(() => {
-    if (mode !== "desktop" || checkingUpdate || updating) return;
-    const due = () => Date.now() - lastUpdateCheck.current >= desktopUpdateInterval;
-    const checkWhenDue = () => {
-      if (due()) void runUpdateCheck(false, true);
-    };
-    let timer: number;
-    const schedule = () => {
-      timer = window.setTimeout(() => {
-        if (due()) checkWhenDue();
-        else schedule();
-      }, Math.max(0, lastUpdateCheck.current + desktopUpdateInterval - Date.now()));
-    };
-    schedule();
-    const onVisible = () => {
-      if (!document.hidden) checkWhenDue();
-    };
-    window.addEventListener("focus", checkWhenDue);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("focus", checkWhenDue);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [mode, channel, checkingUpdate, updating]);
-
-  useEffect(() => {
-    if (mode !== "desktop" || !updateInfo?.hasUpdate || !updateInfo.important) return;
-    const version = updateInfo.latestVersion;
-    if (showUpdate) {
-      rememberImportantUpdate(version);
-      return;
-    }
-    if (checkingUpdate || updating || cmdOpen || hasSeenImportantUpdate(version)) return;
-    let disposed = false;
-    let querying = false;
-    const windowIsIdle = () => !document.hidden && document.hasFocus() &&
-      !document.querySelector('[role="dialog"][data-state="open"]');
-    const promptWhenIdle = async () => {
-      if (disposed || querying || hasSeenImportantUpdate(version) || !windowIsIdle()) return;
-      querying = true;
-      const canPrompt = await invokeTauri<boolean>("can_prompt_important_update");
-      querying = false;
-      if (!canPrompt || disposed || !windowIsIdle() || hasSeenImportantUpdate(version)) return;
-      rememberImportantUpdate(version);
-      setShowUpdate(true);
-    };
-    void promptWhenIdle();
-    const timer = window.setInterval(promptWhenIdle, 30_000);
-    window.addEventListener("focus", promptWhenIdle);
-    document.addEventListener("visibilitychange", promptWhenIdle);
-    return () => {
-      disposed = true;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", promptWhenIdle);
-      document.removeEventListener("visibilitychange", promptWhenIdle);
-    };
-  }, [mode, updateInfo, showUpdate, checkingUpdate, updating, cmdOpen]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -378,11 +147,11 @@ export function AppShell({
   };
 
   return (
-    <div className="md:h-dvh md:overflow-hidden min-h-dvh flex flex-col bg-light-background dark:bg-dark-background text-light-on-background dark:text-dark-on-background">
+    <div className="md:h-dvh md:overflow-hidden min-h-dvh flex flex-col bg-background text-foreground">
       <div className="flex-1 flex flex-col md:flex-row min-h-0 md:overflow-hidden">
         {/* Slim Left Sidebar (220px) */}
         <aside
-          className={`md:w-[220px] shrink-0 md:overflow-y-auto bg-light-surface dark:bg-dark-surface border-b md:border-b-0 md:border-r border-light-border dark:border-dark-border flex flex-col justify-between px-3 py-2 gap-2 md:p-4 md:gap-4 ${
+          className={`md:w-[220px] shrink-0 md:overflow-y-auto bg-card  border-b md:border-b-0 md:border-r border-border  flex flex-col justify-between px-3 py-2 gap-2 md:p-4 md:gap-4 ${
             mac ? "md:pt-9 relative" : "md:pt-0"
           }`}
         >
@@ -400,20 +169,20 @@ export function AppShell({
             >
               <div className="flex items-center gap-2 min-w-0">
                 <XDeskLogo className="w-7 h-7 shrink-0" />
-                <span className="truncate text-[18px] font-semibold tracking-tight text-light-on-surface dark:text-dark-on-surface">
+                <span className="truncate text-[18px] font-semibold tracking-tight text-card-foreground">
                   XDesk
                 </span>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <span
-                  className="md:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text tabular-nums"
+                  className="md:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-muted border border-border font-mono text-[11px] text-muted-foreground tabular-nums"
                   data-tip={health ? [tr("serverOnline"), serverInfo].filter(Boolean).join(" · ") : tr("serverOffline")}
                 >
-                  <span className={`w-1.5 h-1.5 rounded-full ${health ? "bg-online" : "bg-light-muted-text"}`} />
+                  <span className={`w-1.5 h-1.5 rounded-full ${health ? "bg-online" : "bg-muted-foreground"}`} />
                   {health?.version ? `v${health.version}` : "—"}
                 </span>
                 {mode === "web" && (
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text font-medium">
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-muted border border-border text-muted-foreground font-medium">
                     {tr("webClient")}
                   </span>
                 )}
@@ -426,7 +195,7 @@ export function AppShell({
                 const active = item.id === activeTab;
                 return (
                   <React.Fragment key={item.id}>
-                  {item.id === "stream-input" && <span aria-hidden className="my-1 hidden md:block w-px self-stretch bg-light-border md:mx-1 md:h-px md:w-auto dark:bg-dark-border" />}
+                  {item.id === "stream-input" && <span aria-hidden className="my-1 hidden md:block w-px self-stretch bg-border md:mx-1 md:h-px md:w-auto" />}
                   <button
                     type="button"
                     onClick={() => onTabChange(item.id)}
@@ -434,8 +203,8 @@ export function AppShell({
                     aria-label={item.label}
                     className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 py-1 max-md:min-h-10 rounded-md text-[11px] md:flex-none md:flex-row md:gap-2.5 md:px-2.5 md:py-2 md:text-[13px] whitespace-nowrap active:scale-[0.98] transition-colors duration-150 ${
                       active
-                        ? "font-semibold bg-light-surface-subtle dark:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface"
-                        : "font-medium text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                        ? "font-semibold bg-muted  text-card-foreground "
+                        : "font-medium text-muted-foreground  hover:bg-muted  hover:text-card-foreground "
                     }`}
                   >
                     {item.icon}
@@ -443,7 +212,7 @@ export function AppShell({
                     <span className="max-w-full truncate md:hidden">{item.shortLabel}</span>
                     {item.id === "devices" && (
                       <span
-                        className="ml-auto hidden md:inline text-[11px] font-normal tabular-nums text-light-muted-text dark:text-dark-muted-text"
+                        className="ml-auto hidden md:inline text-[11px] font-normal tabular-nums text-muted-foreground"
                         data-tip={tr("deviceAvailability", onlineCount, devices.length)}
                       >
                         {onlineCount}/{devices.length}
@@ -457,15 +226,15 @@ export function AppShell({
           </div>
 
           {/* Bottom Compact Status Card */}
-          <div className="hidden md:flex rounded-lg bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border p-2.5 flex-col gap-1.5">
+          <div className="hidden md:flex rounded-lg bg-muted border border-border p-2.5 flex-col gap-1.5">
             <div className="flex flex-col gap-1">
               <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5">
-                <span className="inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-light-on-surface-subtle dark:text-dark-on-surface-subtle">
-                  <span className={`w-2 h-2 rounded-full ${health ? "bg-online" : "bg-light-muted-text"}`} />
+                <span className="inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-secondary-foreground">
+                  <span className={`w-2 h-2 rounded-full ${health ? "bg-online" : "bg-muted-foreground"}`} />
                   {health ? tr("serverOnline") : tr("serverOffline")}
                 </span>
                 {serverInfo && (
-                  <span className="truncate text-[11px] tabular-nums text-light-muted-text dark:text-dark-muted-text" data-tip={serverInfo} data-tip-truncate>
+                  <span className="truncate text-[11px] tabular-nums text-muted-foreground" data-tip={serverInfo} data-tip-truncate>
                     {serverInfo}
                   </span>
                 )}
@@ -476,7 +245,7 @@ export function AppShell({
                   data-tip={!copyHint && serverUrl !== serverHost ? serverUrl : undefined}
                   aria-label={tr("copyServerAddress", serverUrl)}
                   onClick={copyServerUrl}
-                  className="col-start-1 row-start-1 min-w-0 text-left text-muted-foreground hover:text-foreground hover:underline"
+                  className="col-start-1 row-start-1 min-w-0 text-left hover:text-foreground hover:underline"
                 >
                   <span
                     className={`font-mono break-all line-clamp-2 ${copyHint ? "invisible" : ""}`}
@@ -498,13 +267,13 @@ export function AppShell({
                 <button
                   type="button"
                   onClick={() => onTabChange("local-host")}
-                  className="flex items-center gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border text-[12px] font-medium text-light-on-surface-subtle dark:text-dark-on-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                  className="flex items-center gap-1.5 pt-1.5 border-t border-border text-[12px] font-medium text-secondary-foreground hover:text-card-foreground"
                 >
-                  <span className={`w-2 h-2 rounded-full shrink-0 ${hostState === "online" ? "bg-online" : "bg-light-muted-text"}`} />
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${hostState === "online" ? "bg-online" : "bg-muted-foreground"}`} />
                   {tr("hostPrefix")} {hostState === "unknown" ? "—" : tr(hostState)}
                   <ChevronRight className="ml-auto w-3.5 h-3.5" aria-hidden="true" />
                 </button>
-                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-border">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
@@ -520,7 +289,7 @@ export function AppShell({
                         type="button"
                         data-tip={tr("updateChannel")}
                         onClick={() => onTabChange("account")}
-                        className="rounded-full border border-light-border px-1.5 text-[10px] text-light-muted-text hover:text-light-on-surface dark:border-dark-border dark:text-dark-muted-text dark:hover:text-dark-on-surface"
+                        className="rounded-full border border-border px-1.5 text-[10px] text-muted-foreground hover:text-card-foreground"
                       >
                         {tr("previewChannel")}
                       </button>
@@ -540,7 +309,7 @@ export function AppShell({
                               : tr("downloadBusy")}
                     </button>
                   ) : checkingUpdate && !backgroundUpdateCheck.current ? (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text">
+                    <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                       <RefreshCw className="w-3 h-3 animate-spin" />
                       {tr("checking")}
                     </span>
@@ -591,7 +360,7 @@ export function AppShell({
                 )}
               </>
             ) : (
-              <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-light-border dark:border-dark-border">
+              <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-border">
                 <button
                   type="button"
                   onClick={openAbout}
@@ -606,7 +375,7 @@ export function AppShell({
                   Web v{APP_VERSION}
                 </button>
                 {checkingUpdate ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-light-muted-text dark:text-dark-muted-text shrink-0">
+                  <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground shrink-0">
                     <RefreshCw className="w-3 h-3 animate-spin" />
                     {tr("checking")}
                   </span>
@@ -641,12 +410,12 @@ export function AppShell({
         <div className="flex-1 flex flex-col min-w-0 min-h-0 md:overflow-hidden">
           <header
             data-tauri-drag-region={mode === "desktop" ? true : undefined}
-            className="relative z-20 min-h-12 md:min-h-14 py-1 bg-light-surface dark:bg-dark-surface border-b border-light-border dark:border-dark-border px-3 sm:px-6 flex items-center justify-between gap-2 shrink-0"
+            className="relative z-20 min-h-12 md:min-h-14 py-1 bg-card border-b border-border px-3 sm:px-6 flex items-center justify-between gap-2 shrink-0"
           >
             <h1
               data-tauri-drag-region={mode === "desktop" ? true : undefined}
               data-tip={currentTitle} data-tip-truncate="lines"
-              className="min-w-0 line-clamp-2 [overflow-wrap:anywhere] text-[15px] sm:text-[18px] leading-tight font-semibold text-light-on-surface dark:text-dark-on-surface tracking-tight"
+              className="min-w-0 line-clamp-2 [overflow-wrap:anywhere] text-[15px] sm:text-[18px] leading-tight font-semibold text-card-foreground tracking-tight"
             >
               {currentTitle}
             </h1>
@@ -666,13 +435,13 @@ export function AppShell({
                 aria-keyshortcuts={isApplePlatform() ? "Meta+K" : "Control+K"}
                 data-tip={tr("commandOrJump")} data-tip-kbd={searchShortcut}
                 onClick={() => setCmdOpen(true)}
-                className="flex min-w-0 items-center justify-center lg:justify-between gap-2 w-8 lg:w-56 lg:px-3 h-8 rounded-md bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text hover:border-light-border-strong dark:hover:border-dark-border-strong transition-colors"
+                className="flex min-w-0 items-center justify-center lg:justify-between gap-2 w-8 lg:w-56 lg:px-3 h-8 rounded-md bg-card border border-border text-muted-foreground hover:border-border-strong transition-colors"
               >
                 <span className="flex min-w-0 items-center gap-1.5 text-[13px]">
                   <Search className="w-4 h-4 shrink-0" />
                   <span className="hidden truncate lg:block">{tr("commandOrJump")}</span>
                 </span>
-                <kbd className="hidden shrink-0 lg:inline-block px-1.5 py-0.5 rounded-sm bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border font-mono text-[11px] text-light-on-surface-subtle dark:text-dark-on-surface-subtle">
+                <kbd className="hidden shrink-0 lg:inline-block px-1.5 py-0.5 rounded-sm bg-muted border border-border font-mono text-[11px] text-secondary-foreground">
                   {searchShortcut}
                 </kbd>
               </button>
@@ -686,7 +455,7 @@ export function AppShell({
           <div className="flex-1 md:overflow-y-auto">
             <main className="p-3 sm:p-5 lg:p-6 max-w-[1200px] w-full mx-auto">
               {mode === "web" && health?.version && compareSemver(health.version.replace(/^v/, ""), APP_VERSION) > 0 && (
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-light-border bg-light-surface px-3 py-2 text-sm shadow-sm dark:border-dark-border dark:bg-dark-surface">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 text-sm shadow-sm">
                   <span>{tr("guideServerUpdated", health.version.replace(/^v/, ""))}</span>
                   <Button variant="primary" onClick={() => window.location.reload()}>{tr("refresh")}</Button>
                 </div>
@@ -701,59 +470,7 @@ export function AppShell({
         </div>
       </div>
 
-      {updateInfo && <Dialog.Root open={showUpdate} onOpenChange={setShowUpdate}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-50 animate-backdrop-enter bg-black/45 backdrop-blur-sm" />
-          <Dialog.Content className="fixed inset-x-4 top-1/2 z-50 mx-auto max-h-[calc(100dvh-2rem)] max-w-md animate-modal-enter overflow-y-auto rounded-xl border border-light-border bg-light-surface p-5 text-light-on-surface shadow-lg [translate:0_-50%] dark:border-dark-border dark:bg-dark-surface dark:text-dark-on-surface">
-            <Dialog.Title className="section-title">{tr("guideDesktopUpdate")}</Dialog.Title>
-            {updateInfo.important && <div className="mt-2 space-y-1">
-              <span className="inline-flex rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning-text dark:text-warning">
-                {tr("importantUpdate")}
-              </span>
-              <p className="text-xs text-light-muted-text dark:text-dark-muted-text">{updateInfo.importantReason || tr("importantUpdateHelp")}</p>
-            </div>}
-            <Dialog.Description className="mt-3 flex flex-wrap items-center gap-2 rounded-md bg-light-surface-subtle px-3 py-2 text-xs dark:bg-dark-surface-subtle">
-              <span className="break-all font-mono tabular-nums">v{updateInfo.currentVersion} → v{updateInfo.latestVersion}</span>
-              <span className="rounded-full border border-light-border bg-light-surface px-2 py-0.5 dark:border-dark-border dark:bg-dark-surface">
-                {tr(channel === "preview" ? "previewChannel" : "stableChannel")}
-              </span>
-              {!!updateInfo.size && <span className="ml-auto whitespace-nowrap font-mono text-light-muted-text dark:text-dark-muted-text">
-                {(updateInfo.size / 1048576).toFixed(1)} MB
-              </span>}
-            </Dialog.Description>
-            {updateInfo.notes && <p className="mt-3 max-h-32 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-light-border bg-light-surface-subtle/60 p-3 text-xs leading-relaxed dark:border-dark-border dark:bg-dark-surface-subtle/60">{updateInfo.notes}</p>}
-            <a href={updateInfo.releaseUrl} target="_blank" rel="noopener noreferrer" onClick={event => {
-              event.preventDefault();
-              void openExternalUrl(updateInfo.releaseUrl);
-            }} className="mt-2 inline-flex items-center gap-1 text-xs text-light-muted-text underline-offset-4 hover:text-light-on-surface hover:underline dark:text-dark-muted-text dark:hover:text-dark-on-surface">
-              {tr("guideReleaseNotes")} <ExternalLink size={12} aria-hidden="true" />
-            </a>
-            {updating && <div className="mt-3 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-x-2 text-xs">
-                <span role="status" className="font-medium">
-                  {tr(updateProgress?.stage === "verifying" ? "verifying" : updateProgress?.stage === "installing"
-                    ? updateInfo.manualInstall ? "guidePackageManager" : "installing" : "downloadBusy")}
-                </span>
-                {downloadProgress && <span className="ml-auto font-mono tabular-nums text-light-muted-text dark:text-dark-muted-text">
-                  {(downloadProgress.downloaded / 1048576).toFixed(1)} / {(downloadProgress.total / 1048576).toFixed(1)} MB · {downloadPercent}%
-                </span>}
-              </div>
-              {downloadProgress && <ProgressBar label={tr("downloadBusy")} value={downloadPercent} />}
-            </div>}
-            {!updating && updateHint && (
-              <InlineFeedback tone={updateFailed ? "error" : "info"} className="mt-2 text-xs">
-                {updateErrorDetail || updateHint}
-              </InlineFeedback>
-            )}
-            <div className="mt-4 flex flex-wrap justify-end gap-2">
-              <Button variant="secondary" onClick={() => setShowUpdate(false)}>{tr(updating ? "guideUpdateBackground" : updateInfo.important ? "guideLater" : "cancel")}</Button>
-              {!updating && <Button variant="primary" disabled={!updateInfo.hasUpdate} onClick={() => void handleSilentUpdate()}>
-                {tr(updateInfo.manualInstall ? "guideDownloadOpenPackage" : "guideUpdateNow")}
-              </Button>}
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>}
+      <UpdateModal update={update} />
       <CommandPalette
         open={cmdOpen}
         onClose={() => setCmdOpen(false)}

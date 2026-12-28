@@ -7,7 +7,7 @@ import { Badge, Button } from "../components/ui";
 import { useHeadlessSession } from "../hooks/useHeadlessSession";
 import { displayLabel, openDisplayWindow, streamUrl, type RemoteDisplay } from "../lib/displayWindows";
 
-const tileIcon = "shrink-0 text-light-muted-text dark:text-dark-muted-text";
+const tileIcon = "shrink-0 text-muted-foreground ";
 
 interface AppEntry {
   id: string;
@@ -114,7 +114,7 @@ export function WorkspacePage(props: HeadlessPageProps) {
   };
 
   const tile =
-    "flex items-center gap-3 min-w-0 rounded-xl border bg-light-surface dark:bg-dark-surface border-light-border dark:border-dark-border p-4 text-left transition-colors hover:border-light-border-strong dark:hover:border-dark-border-strong disabled:cursor-default disabled:opacity-60";
+    "flex items-center gap-3 min-w-0 rounded-xl border bg-card  border-border  p-4 text-left transition-colors hover:border-border-strong  disabled:cursor-default disabled:opacity-60";
   return (
     <ToolFrame
       {...props}
@@ -157,9 +157,9 @@ export function WorkspacePage(props: HeadlessPageProps) {
           <div className="settings-page">
             {(status !== "connected" || !!notice?.text || launchAccepted) && (
               <div
-                className="sticky top-0 z-10 flex items-center gap-2 py-3 border-b border-light-border dark:border-dark-border bg-light-background dark:bg-dark-background text-xs break-words"
+                className="sticky top-0 z-10 flex items-center gap-2 py-3 border-b border-border bg-background text-xs break-words"
               >
-                <span role={status === "error" || notice?.tone === "error" ? "alert" : "status"} className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${status === "error" || notice?.tone === "error" ? "text-error-text dark:text-hud-danger" : notice?.tone === "success" ? "text-emerald-text dark:text-online" : "text-light-muted-text dark:text-dark-muted-text"}`}>
+                <span role={status === "error" || notice?.tone === "error" ? "alert" : "status"} className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${status === "error" || notice?.tone === "error" ? "text-error-text dark:text-hud-danger" : notice?.tone === "success" ? "text-emerald-text dark:text-online" : "text-muted-foreground "}`}>
                   {status === "error"
                     ? error || tr("connectionLost")
                     : status === "connecting"
@@ -222,7 +222,7 @@ export function WorkspacePage(props: HeadlessPageProps) {
                       <span className="truncate" data-tip={app.name} data-tip-truncate>
                         {app.name}
                       </span>
-                      <small className="ml-auto shrink-0 text-light-muted-text dark:text-dark-muted-text">
+                      <small className="ml-auto shrink-0 text-muted-foreground">
                         {tr("launch")}
                       </small>
                     </button>

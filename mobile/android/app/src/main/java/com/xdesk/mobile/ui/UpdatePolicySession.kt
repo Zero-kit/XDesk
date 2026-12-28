@@ -14,7 +14,6 @@ import com.xdesk.mobile.R
 import com.xdesk.mobile.data.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import org.json.JSONArray
 import java.util.UUID
 
 private const val UPDATE_POLICY_LOG = "XDeskUpdatePolicy"
@@ -28,7 +27,7 @@ internal class UpdatePolicySession(
     private val deviceId: String,
 ) {
     private val prefs = context.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
-    private fun scopeKey(accountId: String) = JSONArray(listOf(session.serverUrl, accountId, deviceId)).toString()
+    private fun scopeKey(accountId: String) = storedJsonKey(session.serverUrl, accountId, deviceId)
     private val mutex = Mutex()
     private val updater = AppUpdater(context.applicationContext)
     private var missingInstallerSession: Pair<String, Long>? = null
@@ -89,7 +88,17 @@ internal class UpdatePolicySession(
         }
         val task = api.fetchRemoteUpdateTask(session).getOrNull()
         remoteTask = task
-        if (task != null && task.deviceId == deviceId) finishRemoteTask(task)
+        if (task != null && task.deviceId == deviceId) {
+            if (task.status == "pending" && task.revision == policy.revision &&
+                policy.reportedRevision == policy.revision && policy.reportedChannel == actual.wireName() &&
+                task.channel == policy.effective && task.channel != actual) {
+                api.reportRemoteUpdateTask(session, task, "failed", "update_task_channel_mismatch").onSuccess {
+                    remoteTask = task.copy(status = "failed", errorMessage = "update_task_channel_mismatch")
+                }
+            } else {
+                finishRemoteTask(task)
+            }
+        }
         for (id in RemoteApkInstall.runningTargets(context, key, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) {
             if (id != task?.id || task.status in setOf("canceled", "timed_out", "succeeded")) reportInstalledTask(id)
         }
@@ -208,8 +217,8 @@ internal class UpdatePolicySession(
     suspend fun fetchDevicePolicy(id: String) = api.fetchUpdatePolicies(session)
         .map { policies -> policies.devices.firstOrNull { it.id == id } }
 
-    suspend fun scheduleDeviceUpdate(id: String) = api.scheduleDeviceUpdate(session, id)
+    suspend fun scheduleDeviceUpdate(id: String) = api.scheduleDeviceUpdate(session, id).onSuccess { refresh() }
 
     suspend fun cancelDeviceUpdate(id: String, task: RemoteUpdateTask, endWaiting: Boolean = false) =
-        api.cancelDeviceUpdate(session, id, task, endWaiting)
+        api.cancelDeviceUpdate(session, id, task, endWaiting).onSuccess { refresh() }
 }

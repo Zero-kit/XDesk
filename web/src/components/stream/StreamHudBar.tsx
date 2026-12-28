@@ -33,79 +33,93 @@ function dockTransform(percent: number) {
 }
 
 interface StreamHudBarProps {
-  mode: ClientMode;
-  deviceName: string;
-  deviceOs?: string;
-  canSendCAD?: boolean;
-  viewOnly?: boolean;
-  fixedViewOnly?: boolean;
-  onToggleViewOnly?: () => void;
-  connState: "connecting" | "connected" | "error";
-  hudCollapsed: boolean;
-  onHudCollapsedChange: (v: boolean) => void;
-  displays: RemoteDisplay[];
-  activeDisplayId: number | null;
-  onSelectDisplay: (id: number) => void;
-  onExtendDisplay?: (requested?: DisplayMode) => void;
-  hiddenDisplayIds?: ReadonlySet<number>;
-  onStopViewing?: (id: number) => void;
-  onResumeViewing?: (id: number) => void;
-  onReturnDisplay?: (requireDrop: boolean) => void;
-  displayDockData?: string;
-  onDisplayDrop?: (data: string) => void;
-  displayBusy?: string;
-  onRemoveDisplay?: (id: number) => void;
-  onDisplayMode?: (id: number, width: number, height: number, hz: number) => void;
-  hiddenCursor?: boolean;
-  onCursorModeChange?: (mode: "local" | "remote" | "hidden") => void;
-  onSendShortcut: (combo: string) => void;
-  clipMode: string;
-  canReceiveClip: boolean;
-  onSyncClipboard: () => void;
-  onTypeClipboard: () => void;
-  onReceiveClipboard: () => void;
-  audioOn: boolean;
-  audioFailed?: boolean;
-  receivingAudio: boolean;
-  audioHint: string;
-  onToggleAudio: () => void;
-  micOn: boolean;
-  micPending: boolean;
-  onToggleMic: () => void;
-  touchBarOpen: boolean;
-  onToggleTouchBar: () => void;
-  onToggleFullscreen: () => void;
-  onCaptureScreenshot: () => void;
-  onSendFiles: (files: FileList) => void;
-  onRefreshStream: () => void;
-  showMetrics: boolean;
-  onToggleMetrics: () => void;
-  onDisconnect: () => void;
-  transportModePref: ControllerPreferences["transportMode"];
-  onTransportPrefChange: (next: ControllerPreferences["transportMode"]) => void;
-  smartMouse: SmartMouseMode;
-  onSmartMouseChange: (next: SmartMouseMode) => void;
-  remoteCursorMode: boolean;
-  chroma444: boolean;
-  chromaPending: boolean;
-  onToggleChroma444: () => void;
-  privacyBlackout: boolean;
-  privacyPending: boolean;
-  privacyIncomplete: boolean;
-  onTogglePrivacyBlackout: () => void;
-  onOpenTool: (tool: QuickTool) => void;
-  onPowerAction: (action: "lock" | "sleep" | "restart" | "shutdown") => void;
-  onOpenDisplayWindow?: (displayId: number) => void;
-  applied: {
-    quality: ControllerPreferences["quality"] | null;
-    fps: number;
-    bitrate: number;
-  } | null;
-  onQualityChange: (q: ControllerPreferences["quality"]) => void;
-  onFpsCapChange: (f: ControllerPreferences["fpsCap"]) => void;
-  toast: string;
-  needsLockGesture: boolean;
-  pointerLocked: boolean;
+  session: {
+    mode: ClientMode;
+    deviceName: string;
+    deviceOs?: string;
+    canSendCAD?: boolean;
+    viewOnly?: boolean;
+    fixedViewOnly?: boolean;
+    onToggleViewOnly?: () => void;
+    connState: "connecting" | "connected" | "error";
+    hudCollapsed: boolean;
+    onHudCollapsedChange: (v: boolean) => void;
+    onSendShortcut: (combo: string) => void;
+    onToggleFullscreen: () => void;
+    onCaptureScreenshot: () => void;
+    onSendFiles: (files: FileList) => void;
+    onRefreshStream: () => void;
+    showMetrics: boolean;
+    onToggleMetrics: () => void;
+    onDisconnect: () => void;
+    onOpenTool: (tool: QuickTool) => void;
+    toast: string;
+  };
+  display: {
+    displays: RemoteDisplay[];
+    activeDisplayId: number | null;
+    onSelectDisplay: (id: number) => void;
+    onExtendDisplay?: (requested?: DisplayMode) => void;
+    hiddenDisplayIds?: ReadonlySet<number>;
+    onStopViewing?: (id: number) => void;
+    onResumeViewing?: (id: number) => void;
+    onReturnDisplay?: (requireDrop: boolean) => void;
+    displayDockData?: string;
+    onDisplayDrop?: (data: string) => void;
+    displayBusy?: string;
+    onRemoveDisplay?: (id: number) => void;
+    onDisplayMode?: (id: number, width: number, height: number, hz: number) => void;
+    onOpenDisplayWindow?: (displayId: number) => void;
+  };
+  audio: {
+    audioOn: boolean;
+    audioFailed?: boolean;
+    receivingAudio: boolean;
+    audioHint: string;
+    onToggleAudio: () => void;
+    micOn: boolean;
+    micPending: boolean;
+    onToggleMic: () => void;
+  };
+  clipboard: {
+    clipMode: string;
+    canReceiveClip: boolean;
+    onSyncClipboard: () => void;
+    onTypeClipboard: () => void;
+    onReceiveClipboard: () => void;
+  };
+  input: {
+    hiddenCursor?: boolean;
+    onCursorModeChange?: (mode: "local" | "remote" | "hidden") => void;
+    touchBarOpen: boolean;
+    onToggleTouchBar: () => void;
+    smartMouse: SmartMouseMode;
+    onSmartMouseChange: (next: SmartMouseMode) => void;
+    remoteCursorMode: boolean;
+    needsLockGesture: boolean;
+    pointerLocked: boolean;
+  };
+  quality: {
+    transportModePref: ControllerPreferences["transportMode"];
+    onTransportPrefChange: (next: ControllerPreferences["transportMode"]) => void;
+    chroma444: boolean;
+    chromaPending: boolean;
+    onToggleChroma444: () => void;
+    applied: {
+      quality: ControllerPreferences["quality"] | null;
+      fps: number;
+      bitrate: number;
+    } | null;
+    onQualityChange: (q: ControllerPreferences["quality"]) => void;
+    onFpsCapChange: (f: ControllerPreferences["fpsCap"]) => void;
+  };
+  privacy: {
+    privacyBlackout: boolean;
+    privacyPending: boolean;
+    privacyIncomplete: boolean;
+    onTogglePrivacyBlackout: () => void;
+    onPowerAction: (action: "lock" | "sleep" | "restart" | "shutdown") => void;
+  };
 }
 
 function hudShortcut(key: "H" | "I" | "O") {
@@ -113,75 +127,89 @@ function hudShortcut(key: "H" | "I" | "O") {
 }
 
 export function StreamHudBar({
-  mode,
-  deviceName,
-  deviceOs,
-  canSendCAD,
-  viewOnly = false,
-  fixedViewOnly = false,
-  onToggleViewOnly,
-  connState,
-  hudCollapsed,
-  onHudCollapsedChange,
-  displays,
-  activeDisplayId,
-  onSelectDisplay,
-  onExtendDisplay,
-  hiddenDisplayIds,
-  onStopViewing,
-  onResumeViewing,
-  onReturnDisplay,
-  displayDockData,
-  onDisplayDrop,
-  onDisplayMode,
-  displayBusy,
-  onRemoveDisplay,
-  hiddenCursor,
-  onCursorModeChange,
-  onSendShortcut,
-  clipMode,
-  canReceiveClip,
-  onSyncClipboard,
-  onTypeClipboard,
-  onReceiveClipboard,
-  audioOn,
-  audioFailed,
-  receivingAudio,
-  audioHint,
-  onToggleAudio,
-  micOn,
-  micPending,
-  onToggleMic,
-  touchBarOpen,
-  onToggleTouchBar,
-  onToggleFullscreen,
-  onCaptureScreenshot,
-  onSendFiles,
-  onRefreshStream,
-  showMetrics,
-  onToggleMetrics,
-  onDisconnect,
-  transportModePref,
-  onTransportPrefChange,
-  smartMouse,
-  onSmartMouseChange,
-  remoteCursorMode,
-  chroma444,
-  chromaPending,
-  onToggleChroma444,
-  privacyBlackout,
-  privacyPending,
-  privacyIncomplete,
-  onTogglePrivacyBlackout,
-  onOpenTool,
-  onPowerAction,
-  onOpenDisplayWindow,
-  applied,
-  onQualityChange,
-  onFpsCapChange,
-  toast,
-  needsLockGesture,
-  pointerLocked,
+  session: {
+    mode,
+    deviceName,
+    deviceOs,
+    canSendCAD,
+    viewOnly = false,
+    fixedViewOnly = false,
+    onToggleViewOnly,
+    connState,
+    hudCollapsed,
+    onHudCollapsedChange,
+    onSendShortcut,
+    onToggleFullscreen,
+    onCaptureScreenshot,
+    onSendFiles,
+    onRefreshStream,
+    showMetrics,
+    onToggleMetrics,
+    onDisconnect,
+    onOpenTool,
+    toast,
+  },
+  display: {
+    displays,
+    activeDisplayId,
+    onSelectDisplay,
+    onExtendDisplay,
+    hiddenDisplayIds,
+    onStopViewing,
+    onResumeViewing,
+    onReturnDisplay,
+    displayDockData,
+    onDisplayDrop,
+    onDisplayMode,
+    displayBusy,
+    onRemoveDisplay,
+    onOpenDisplayWindow,
+  },
+  audio: {
+    audioOn,
+    audioFailed,
+    receivingAudio,
+    audioHint,
+    onToggleAudio,
+    micOn,
+    micPending,
+    onToggleMic,
+  },
+  clipboard: {
+    clipMode,
+    canReceiveClip,
+    onSyncClipboard,
+    onTypeClipboard,
+    onReceiveClipboard,
+  },
+  input: {
+    hiddenCursor,
+    onCursorModeChange,
+    touchBarOpen,
+    onToggleTouchBar,
+    smartMouse,
+    onSmartMouseChange,
+    remoteCursorMode,
+    needsLockGesture,
+    pointerLocked,
+  },
+  quality: {
+    transportModePref,
+    onTransportPrefChange,
+    chroma444,
+    chromaPending,
+    onToggleChroma444,
+    applied,
+    onQualityChange,
+    onFpsCapChange,
+  },
+  privacy: {
+    privacyBlackout,
+    privacyPending,
+    privacyIncomplete,
+    onTogglePrivacyBlackout,
+    onPowerAction,
+  },
 }: StreamHudBarProps) {
   const [hudExpanded, setHudExpanded] = useState(false);
   const connected = connState === "connected";
@@ -358,12 +386,12 @@ export function StreamHudBar({
           onMouseUp={(e) => e.stopPropagation()}
         >
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 pr-2 border-r border-light-border dark:border-dark-border">
+            <div className="flex items-center gap-1.5 pr-2 border-r border-border">
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${connState === "connected" ? "bg-online" : connState === "error" ? "bg-error" : "bg-warning"}`}
               />
               <span
-                className="max-w-[160px] truncate text-[13px] text-light-on-surface dark:text-dark-on-surface font-semibold"
+                className="max-w-[160px] truncate text-[13px] text-card-foreground font-semibold"
                 data-tip={deviceName} data-tip-truncate
               >
                 {deviceName}
@@ -372,7 +400,7 @@ export function StreamHudBar({
 
             {onToggleViewOnly && (
               <button type="button" aria-pressed={viewOnly} onClick={onToggleViewOnly}
-                className="rounded-sm border border-light-border px-2 py-1 text-xs hover:bg-light-surface-subtle dark:border-dark-border dark:hover:bg-dark-surface-subtle aria-pressed:border-online/40 aria-pressed:bg-online/15 aria-pressed:text-online">
+                className="rounded-sm border border-border px-2 py-1 text-xs hover:bg-muted aria-pressed:border-online/40 aria-pressed:bg-online/15 aria-pressed:text-online">
                 {viewOnly ? `${tr("viewOnly")} · ${tr("resumeControl")}` : tr("viewOnly")}
               </button>
             )}
@@ -381,12 +409,12 @@ export function StreamHudBar({
             ) : (
               <>
                 {onReturnDisplay && (
-                  <button type="button" className="mr-1 inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle" onClick={() => onReturnDisplay(false)}>
+                  <button type="button" className="mr-1 inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs hover:bg-muted" onClick={() => onReturnDisplay(false)}>
                     <PanelTopOpen className="size-3.5" />{tr("returnDisplayTab")}
                   </button>
                 )}
                 {connected && (hasDisplayMenu || (canExtend && displays.length === 1)) && (
-                  <div className="flex items-center gap-1 min-w-0 pr-2 border-r border-light-border dark:border-dark-border">
+                  <div className="flex items-center gap-1 min-w-0 pr-2 border-r border-border">
                     <div className="flex min-w-0 max-w-[min(420px,66vw)]"
                       onDragOver={e => {
                         if (onDisplayDrop && e.dataTransfer.types.includes(displayDockMime)) {
@@ -416,7 +444,7 @@ export function StreamHudBar({
                           },
                           action: canRemoveDisplay(display) ? (
                             <button type="button" aria-label={tr("displayRemoveTitle", displayLabel(display))} data-tip={tr("displayRemoveConfirm")}
-                              className={`mr-0.5 rounded-sm p-1 text-light-muted-text hover:bg-error-surface hover:text-error-text dark:text-dark-muted-text dark:hover:bg-hud-danger-bg dark:hover:text-hud-danger ${display.id === selectedDisplay ? "" : "invisible group-hover/tab:visible group-focus-within/tab:visible"}`}
+                              className={`mr-0.5 rounded-sm p-1 text-muted-foreground hover:bg-error-surface hover:text-error-text  dark:hover:bg-hud-danger-bg dark:hover:text-hud-danger ${display.id === selectedDisplay ? "" : "invisible group-hover/tab:visible group-focus-within/tab:visible"}`}
                               onClick={() => requestRemoveDisplay(display.id)}><X className="size-3" /></button>
                           ) : undefined,
                           label: (
@@ -456,7 +484,7 @@ export function StreamHudBar({
                               {display.is_main && <span className="text-warning-text dark:text-warning" aria-label={tr("primary")}>★</span>}
                               {display.is_virtual && (
                                 <span aria-label={tr("virtual")}
-                                  className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-light-border bg-light-surface-subtle dark:border-dark-border dark:bg-dark-surface-subtle px-1 font-mono text-[10px] leading-none">
+                                  className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border bg-muted px-1 font-mono text-[10px] leading-none">
                                   V
                                 </span>
                               )}
@@ -470,14 +498,14 @@ export function StreamHudBar({
                       <button ref={addDisplayBtnRef} type="button" aria-label={displayBusy || tr("addWirelessDisplay")} data-tip={displayBusy || tr("addWirelessDisplay")}
                         disabled={Boolean(displayBusy)} aria-busy={Boolean(displayBusy)}
                         onClick={() => { setContextDisplay(null); setCreatingDisplay(true); setOpenMenu(displaysOpen && creatingDisplay ? null : "displays"); }}
-                        className="rounded-sm p-1 text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle">
+                        className="rounded-sm p-1 text-muted-foreground hover:bg-muted">
                         {displayBusy ? <RefreshCw className="size-3.5 motion-safe:animate-spin" /> : <Plus className="size-3.5" />}
                       </button>
                     )}
                     {hasDisplayMenu && <button ref={displaysBtnRef} type="button" aria-expanded={displaysOpen}
                       aria-haspopup="menu" aria-label={displayMenuHint} data-tip={displayMenuHint}
                       onClick={() => { setContextDisplay(null); setCreatingDisplay(false); setOpenMenu(displaysOpen && !creatingDisplay && contextDisplay == null ? null : "displays"); }}
-                      className="relative rounded-sm p-1 text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle">
+                      className="relative rounded-sm p-1 text-muted-foreground hover:bg-muted">
                       <ChevronDown className="w-3.5 h-3.5" />
                       {hiddenCount > 0 && <span className="absolute right-0 top-0 size-1.5 rounded-full bg-online" aria-hidden="true" />}
                     </button>}
@@ -488,7 +516,7 @@ export function StreamHudBar({
                   <button type="button" disabled={Boolean(displayBusy)} aria-busy={Boolean(displayBusy)}
                     data-tip={displayBusy || tr("wirelessDisplayHelp")}
                     onClick={() => onExtendDisplay?.()}
-                    className="inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs disabled:opacity-50 enabled:hover:bg-dark-surface-subtle">
+                    className="inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs disabled:opacity-50 enabled:hover:bg-hud-border">
                     {displayBusy ? <RefreshCw className="size-3.5 motion-safe:animate-spin" /> : <Monitor className="size-3.5" />}
                     {tr("wirelessDisplay")}
                   </button>
@@ -504,8 +532,8 @@ export function StreamHudBar({
                   onClick={() => {
                     setOpenMenu(shortcutsOpen ? null : "shortcuts");
                   }}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm disabled:opacity-50 disabled:cursor-not-allowed enabled:hover:bg-light-surface-subtle dark:enabled:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium ${
-                    shortcutsOpen ? "bg-light-surface-subtle dark:bg-dark-surface-subtle" : ""
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm disabled:opacity-50 disabled:cursor-not-allowed enabled:hover:bg-muted  text-card-foreground  text-[12px] font-medium ${
+                    shortcutsOpen ? "bg-muted " : ""
                   }`}
                 >
                   <Keyboard className="w-3.5 h-3.5" />
@@ -544,7 +572,7 @@ export function StreamHudBar({
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
                 audioOn && !audioFailed
                   ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                  : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
+                  : "border-transparent hover:bg-muted  text-muted-foreground "
               }`}
             >
               {audioOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
@@ -562,10 +590,10 @@ export function StreamHudBar({
                 onClick={onToggleMic}
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-sm border text-[12px] font-medium transition-colors ${
                   connState !== "connected"
-                    ? "border-transparent text-light-muted-text dark:text-dark-muted-text opacity-50 cursor-not-allowed"
+                    ? "border-transparent text-muted-foreground  opacity-50 cursor-not-allowed"
                     : micOn
                       ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                      : "border-transparent hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
+                      : "border-transparent hover:bg-muted text-muted-foreground"
                 }`}
               >
                 {micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
@@ -576,7 +604,7 @@ export function StreamHudBar({
             <button
               type="button"
               onClick={onToggleFullscreen}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-on-surface dark:text-dark-on-surface text-[12px] font-medium"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-muted text-card-foreground text-[12px] font-medium"
             >
               <Maximize2 className="w-3.5 h-3.5" />
               <span>{tr("fullScreen")}</span>
@@ -586,7 +614,7 @@ export function StreamHudBar({
               type="button"
               data-tip={tr("hideToolbarHint")} data-tip-kbd={hudShortcut("H")}
               onClick={() => onHudCollapsedChange(true)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface text-[12px] font-medium"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-sm text-muted-foreground hover:text-card-foreground text-[12px] font-medium"
             >
               <EyeOff className="w-3.5 h-3.5" />
               <span>{tr("hide")}</span>
@@ -595,7 +623,7 @@ export function StreamHudBar({
             {canControl && needsLockGesture && !pointerLocked && (
               <span
                 data-tip={tr("pointerLockHint")}
-                className="px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] text-light-muted-text dark:text-dark-muted-text"
+                className="px-1.5 py-0.5 rounded bg-muted border border-border text-[11px] text-muted-foreground"
               >
                 {tr("clickToLock")}
               </span>
@@ -604,7 +632,7 @@ export function StreamHudBar({
             <div className="ml-auto flex items-center gap-2">
               <button
                 type="button"
-                className="inline-flex items-center justify-center w-7 h-7 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text"
+                className="inline-flex items-center justify-center w-7 h-7 rounded-sm hover:bg-muted text-muted-foreground"
                 aria-label={tr("shortcutReference")}
                 aria-expanded={help}
                 data-tip={tr("shortcutReference")}
@@ -618,13 +646,13 @@ export function StreamHudBar({
                 aria-label={settingsHint}
                 aria-expanded={hudExpanded}
                 onClick={() => setHudExpanded((v) => !v)}
-                className={`inline-flex items-center justify-center gap-1 h-7 rounded-sm hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text dark:text-dark-muted-text ${viewOnly ? "px-1.5 text-xs" : "w-7"}`}
+                className={`inline-flex items-center justify-center gap-1 h-7 rounded-sm hover:bg-muted  text-muted-foreground  ${viewOnly ? "px-1.5 text-xs" : "w-7"}`}
               >
                 {viewOnly && <span className="hidden sm:inline">{tr("watchSettings")}</span>}
                 {hudExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
               </button>
 
-              <span className="mx-2 h-5 border-l border-dark-border" />
+              <span className="mx-2 h-5 border-l border-hud-border" />
               <button
                 type="button"
                 onClick={onDisconnect}
@@ -638,7 +666,7 @@ export function StreamHudBar({
           </div>
 
           {help && (
-            <div className="rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle px-3 py-1.5 text-[11px] text-light-muted-text dark:text-dark-muted-text">
+            <div className="rounded-md bg-muted px-3 py-1.5 text-[11px] text-muted-foreground">
               {tr("streamShortcuts", hudShortcut("H"), hudShortcut("I"), hudShortcut("O"))}
               {connected && !fixedViewOnly && visibleDisplays.length > 1 && <> · {isApplePlatform() ? "⌃⌥D" : "Ctrl+Alt+D"} {tr("nextDisplay")}</>}
               {onToggleViewOnly && <> · {streamShortcuts().viewOnly} {tr("viewOnly")}</>}
@@ -647,43 +675,53 @@ export function StreamHudBar({
           )}
           {hudExpanded && (
             <StreamHudExpandedPanel
-              fixedProfile={fixedViewOnly}
-              viewOnly={viewOnly}
-              connState={connState}
-              clipMode={clipMode}
-              showMetrics={showMetrics}
-              touchBarOpen={touchBarOpen}
-              chroma444={chroma444}
-              chromaPending={chromaPending}
-              privacyBlackout={privacyBlackout}
-              privacyPending={privacyPending}
-              privacyIncomplete={privacyIncomplete}
-              powerOpen={powerOpen}
-              powerBtnRef={powerBtnRef}
-              fileInputRef={fileInputRef}
-              transportModePref={transportModePref}
-              smartMouse={smartMouse}
-              remoteCursorMode={remoteCursorMode}
-              hiddenCursor={Boolean(hiddenCursor)}
-              activeDisplay={activeDisplay}
-              applied={applied}
-              onCloseExpanded={() => setHudExpanded(false)}
-              onSyncClipboard={onSyncClipboard}
-              onTypeClipboard={onTypeClipboard}
-              onCaptureScreenshot={onCaptureScreenshot}
-              onSendFiles={onSendFiles}
-              onOpenTool={onOpenTool}
-              onRefreshStream={onRefreshStream}
-              onToggleMetrics={onToggleMetrics}
-              onToggleTouchBar={onToggleTouchBar}
-              onToggleChroma444={onToggleChroma444}
-              onTogglePrivacyBlackout={onTogglePrivacyBlackout}
-              onTogglePowerMenu={() => setOpenMenu(powerOpen ? null : "power")}
-              onTransportPrefChange={onTransportPrefChange}
-              onSmartMouseChange={onSmartMouseChange}
-              onCursorModeChange={onCursorModeChange}
-              onQualityChange={onQualityChange}
-              onFpsCapChange={onFpsCapChange}
+              session={{
+                fixedProfile: fixedViewOnly,
+                viewOnly,
+                connState,
+                showMetrics,
+                fileInputRef,
+                onCloseExpanded: () => setHudExpanded(false),
+                onCaptureScreenshot,
+                onSendFiles,
+                onOpenTool,
+                onRefreshStream,
+                onToggleMetrics,
+              }}
+              clipboard={{
+                clipMode,
+                onSyncClipboard,
+                onTypeClipboard,
+              }}
+              input={{
+                touchBarOpen,
+                smartMouse,
+                remoteCursorMode,
+                hiddenCursor: Boolean(hiddenCursor),
+                onToggleTouchBar,
+                onSmartMouseChange,
+                onCursorModeChange,
+              }}
+              quality={{
+                chroma444,
+                chromaPending,
+                transportModePref,
+                activeDisplay,
+                applied,
+                onToggleChroma444,
+                onTransportPrefChange,
+                onQualityChange,
+                onFpsCapChange,
+              }}
+              privacy={{
+                privacyBlackout,
+                privacyPending,
+                privacyIncomplete,
+                powerOpen,
+                powerBtnRef,
+                onTogglePrivacyBlackout,
+                onTogglePowerMenu: () => setOpenMenu(powerOpen ? null : "power"),
+              }}
             />
           )}
         </div>
@@ -736,7 +774,7 @@ export function StreamHudBar({
 
       {tearOffReady && <div role="status" className="pointer-events-none rounded-full border border-hud-border bg-hud-surface/90 px-2 py-1 text-xs text-hud-text">{tr("releaseToOpenDisplay")}</div>}
       {toast && (
-        <div role="status" data-stream-toast className="bg-light-surface/90 dark:bg-dark-surface/90 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface text-[12px] px-3 py-1 rounded-full pointer-events-none animate-toast-enter">
+        <div role="status" data-stream-toast className="bg-card/90 border border-border text-card-foreground text-[12px] px-3 py-1 rounded-full pointer-events-none animate-toast-enter">
           {toast}
         </div>
       )}

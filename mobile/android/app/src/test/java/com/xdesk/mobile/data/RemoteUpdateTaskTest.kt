@@ -1,5 +1,6 @@
 package com.xdesk.mobile.data
 
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -8,6 +9,20 @@ import org.junit.Test
 import java.io.IOException
 
 class RemoteUpdateTaskTest {
+    @Test fun serverTaskKeepsOptionalErrorAndBuildCode() {
+        val id = "a".repeat(32)
+        val task = requireNotNull(RemoteUpdateTask.parse(parseApiObject("""
+            {"id":"$id","device_id":"android","policy_rev":3,"channel":"preview",
+             "target_version":"0.6.3-dev.10","target_build_code":6003,"asset_url":"https://example.org/app.apk",
+             "asset_sha256":"digest","status":"pending","created_at":123}
+        """.trimIndent())))
+        assertTrue(task.queuedFor("android"))
+        assertEquals(6003, task.buildCode)
+        assertEquals(UpdateChannel.Preview, task.channel)
+        assertEquals("", task.errorMessage)
+        assertNull(RemoteUpdateTask.parse(parseApiObject("{}")))
+    }
+
     @Test fun installProgressRequiresSuccessfulDiskWrite() {
         var attempts = 0
         persistInstallState({ ++attempts }) { this == 1 }

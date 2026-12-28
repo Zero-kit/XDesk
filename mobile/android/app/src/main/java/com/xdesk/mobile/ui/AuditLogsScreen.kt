@@ -1,5 +1,9 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.data.parseApiObject
+import com.xdesk.mobile.data.string
+import com.xdesk.mobile.data.int
+import com.xdesk.mobile.data.boolean
 import com.xdesk.mobile.ui.components.ZincButton
 import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincIconButton
@@ -50,7 +54,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -103,14 +106,14 @@ internal fun auditMetaFor(action: String, label: (Int) -> String = { msgText(it)
 
 private fun auditDetail(item: AuditLogItem): String {
     if (!item.action.startsWith("port_forward.")) return item.detail
-    val details = runCatching { JSONObject(item.detail) }.getOrNull() ?: return item.detail
+    val details = runCatching { parseApiObject(item.detail) }.getOrNull() ?: return item.detail
     fun endpoint(host: String, port: Int): String? {
         if (host.isBlank() || port !in 1..65535) return null
         return if (host.contains(':') && !host.startsWith('[')) "[$host]:$port" else "$host:$port"
     }
-    val target = endpoint(details.optString("target_host"), details.optInt("target_port")) ?: return item.detail
-    val previous = endpoint(details.optString("old_target_host"), details.optInt("old_target_port"))
-    val reason = when (details.optString("reason")) {
+    val target = endpoint(details.string("target_host"), details.int("target_port")) ?: return item.detail
+    val previous = endpoint(details.string("old_target_host"), details.int("old_target_port"))
+    val reason = when (details.string("reason")) {
         "manual" -> msgText(R.string.audit_forward_stopped)
         "deleted" -> msgText(R.string.audit_forward_deleted)
         "permission_revoked" -> msgText(R.string.audit_forward_revoked)
@@ -122,12 +125,12 @@ private fun auditDetail(item: AuditLogItem): String {
         "disconnected" -> msgText(R.string.audit_forward_disconnected)
         "port_forward_local_options_changed" -> msgText(R.string.audit_forward_local_changed)
         "port_forward_template_changed" -> msgText(R.string.audit_forward_template_changed)
-        else -> details.optString("reason")
+        else -> details.string("reason")
     }
     return listOfNotNull(
         previous?.let { "$it → $target" } ?: target,
-        details.optString("resolved_ip").takeIf(String::isNotBlank)?.let { msgText(R.string.audit_forward_ip, it) },
-        if (details.optBoolean("existing_connections_continue")) msgText(R.string.audit_forward_existing) else null,
+        details.string("resolved_ip").takeIf(String::isNotBlank)?.let { msgText(R.string.audit_forward_ip, it) },
+        if (details.boolean("existing_connections_continue")) msgText(R.string.audit_forward_existing) else null,
         reason.takeIf(String::isNotBlank),
     ).joinToString(" · ")
 }

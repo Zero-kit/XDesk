@@ -110,7 +110,7 @@ export function StreamMetricsOverlay({
   const loss = stats.packetLoss ?? 0;
   const dotColor = rtt >= 180 || loss >= 5 ? "bg-error"
     : rtt >= 80 || loss >= 1 ? "bg-warning"
-    : stats.rttMs == null ? "bg-light-muted-text dark:bg-dark-muted-text" : "bg-online";
+    : stats.rttMs == null ? "bg-muted-foreground " : "bg-online";
 
   const modeLabel =
     transportMode === "ws-relay"
@@ -127,7 +127,7 @@ export function StreamMetricsOverlay({
 
   const rttColor =
     stats.rttMs === null
-      ? "text-light-on-surface dark:text-dark-on-surface"
+      ? "text-card-foreground "
       : stats.rttMs <= 35
         ? "text-emerald-text dark:text-online"
         : stats.rttMs <= 80
@@ -139,7 +139,7 @@ export function StreamMetricsOverlay({
       ? stats.packetLoss >= 2
         ? "text-hud-danger"
         : "text-warning"
-      : "text-light-on-surface dark:text-dark-on-surface";
+      : " ";
 
   const relayHost = (() => {
     try {
@@ -196,7 +196,7 @@ export function StreamMetricsOverlay({
           {...handle}
           aria-expanded={false}
           data-tip={tr("expandMetricsHint")}
-          className="touch-none cursor-grab active:cursor-grabbing flex items-center gap-2 flex-wrap max-w-[calc(100vw-28px)] rounded-full px-3 py-2 bg-dark-background/85 text-hud-text shadow-sm text-xs tabular-nums whitespace-nowrap"
+          className="touch-none cursor-grab active:cursor-grabbing flex items-center gap-2 flex-wrap max-w-[calc(100vw-28px)] rounded-full px-3 py-2 bg-stream-background/85 text-hud-text shadow-sm text-xs tabular-nums whitespace-nowrap"
         >
           <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
           <span>{stats.fps ?? "—"} FPS</span>
@@ -213,11 +213,11 @@ export function StreamMetricsOverlay({
             {...handle}
             aria-expanded={true}
             data-tip={tr("collapseMetricsHint")}
-            className="w-full touch-none cursor-grab active:cursor-grabbing h-8 px-3 border-b border-light-border dark:border-dark-border flex items-center justify-between gap-2"
+            className="w-full touch-none cursor-grab active:cursor-grabbing h-8 px-3 border-b border-border flex items-center justify-between gap-2"
           >
             <span className="flex items-center gap-2 min-w-0">
               <span className={`w-[7px] h-[7px] rounded-full shrink-0 ${dotColor}`} />
-              <span className="text-[12px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+              <span className="text-[12px] font-semibold text-card-foreground truncate">
                 {tr("performanceMonitor")}
               </span>
             </span>
@@ -225,7 +225,7 @@ export function StreamMetricsOverlay({
               <span className="px-1.5 py-0.5 rounded bg-emerald-surface border border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/35 dark:text-online text-[10px] font-medium leading-none">
                 {modeLabel}
               </span>
-              <span className="px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface font-mono text-[10px] font-semibold leading-none">
+              <span className="px-1.5 py-0.5 rounded bg-muted border border-border text-card-foreground font-mono text-[10px] font-semibold leading-none">
                 {codecLabel}
               </span>
             </span>
@@ -235,42 +235,42 @@ export function StreamMetricsOverlay({
           {/* 2x3 Structured Metric Grid */}
           <div className="px-3 pt-2.5 pb-2 grid grid-cols-3 gap-x-2 gap-y-2 tabular-nums">
             <div className="min-w-0">
-              <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">{tr("currentFps")}</div>
-              <div className="font-mono text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+              <div className="text-[10px] font-medium text-muted-foreground">{tr("currentFps")}</div>
+              <div className="font-mono text-[13px] font-semibold text-card-foreground truncate">
                 {stats.fps !== null ? `${stats.fps} FPS` : "—"}
               </div>
             </div>
             <div className="min-w-0">
-              <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">{tr("latency")}</div>
+              <div className="text-[10px] font-medium text-muted-foreground">{tr("latency")}</div>
               <div className={`font-mono text-[13px] font-semibold truncate ${rttColor}`}>
                 {stats.rttMs !== null ? `${stats.rttMs} ms` : "—"}
               </div>
             </div>
             <div className="min-w-0">
-              <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">{tr("videoRxRate")}</div>
-              <div className="font-mono text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+              <div className="text-[10px] font-medium text-muted-foreground">{tr("videoRxRate")}</div>
+              <div className="font-mono text-[13px] font-semibold text-card-foreground truncate">
                 {formatBitrate(stats.videoKbps)}
               </div>
             </div>
             <div className="min-w-0">
-              <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">{tr("resolution")}</div>
-              <div className="font-mono text-[13px] font-semibold text-light-on-surface dark:text-dark-on-surface truncate">
+              <div className="text-[10px] font-medium text-muted-foreground">{tr("resolution")}</div>
+              <div className="font-mono text-[13px] font-semibold text-card-foreground truncate">
                 {videoWidth > 0 && videoHeight > 0 ? `${videoWidth}×${videoHeight}` : "—"}
               </div>
             </div>
             <div className="min-w-0">
-              <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">{tr("videoLoss")}</div>
+              <div className="text-[10px] font-medium text-muted-foreground">{tr("videoLoss")}</div>
               <div className={`font-mono text-[13px] font-semibold truncate ${lossColor}`}>
                 {stats.packetLoss != null ? `${stats.packetLoss.toFixed(1)}%` : "—"}
               </div>
             </div>
             <div className="min-w-0">
-              <div className="text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text">{tr("remoteAudio")}</div>
+              <div className="text-[10px] font-medium text-muted-foreground">{tr("remoteAudio")}</div>
               <div
                 className={`font-mono text-[13px] font-semibold truncate ${
                   audioOn && !rates.audioFailed
                     ? "text-emerald-text dark:text-online"
-                    : "text-light-muted-text dark:text-dark-muted-text"
+                    : "text-muted-foreground "
                 }`}
               >
                 {audioOn ? (rates.audioFailed ? tr("unavailable") : tr("on")) : tr("muted")}
@@ -279,8 +279,8 @@ export function StreamMetricsOverlay({
           </div>
 
           {/* 30s Live FPS Sparkline */}
-          <div className="mx-3 mb-2 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border px-2 py-1.5">
-            <div className="flex items-center justify-between text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text mb-1">
+          <div className="mx-3 mb-2 rounded-md bg-muted border border-border px-2 py-1.5">
+            <div className="flex items-center justify-between text-[10px] font-medium text-muted-foreground mb-1">
               <span>{tr("fpsTrend30s")}</span>
               <span className="font-mono tabular-nums">{tr("limitLabel")} {fpsCap || "—"}</span>
             </div>
@@ -301,39 +301,39 @@ export function StreamMetricsOverlay({
 
           {/* Collapsible WebRTC Debug Details */}
           {expanded && (
-            <div className="mx-3 mb-2 pt-2 border-t border-light-border dark:border-dark-border font-mono text-[11px] text-light-on-surface dark:text-dark-on-surface tabular-nums grid grid-cols-[auto_minmax(0,1fr)] [&>span]:min-w-0 [&>span]:break-all gap-x-4 gap-y-1 [&>span:nth-child(even)]:text-right">
+            <div className="mx-3 mb-2 pt-2 border-t border-border font-mono text-[11px] text-card-foreground tabular-nums grid grid-cols-[auto_minmax(0,1fr)] [&>span]:min-w-0 [&>span]:break-all gap-x-4 gap-y-1 [&>span:nth-child(even)]:text-right">
               {connectedEndpoint && (
                 <>
-                  <span className="text-light-muted-text dark:text-dark-muted-text">{endpointLabel}</span>
+                  <span className="text-muted-foreground">{endpointLabel}</span>
                   <span className="truncate" data-tip={connectedEndpoint} data-tip-truncate>{connectedEndpoint}</span>
                 </>
               )}
-              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("totalTraffic")}</span>
+              <span className="text-muted-foreground">{tr("totalTraffic")}</span>
               <span>{(mediaBytes / 1048576).toFixed(2)} MiB</span>
-              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("videoTargetRate")}</span>
+              <span className="text-muted-foreground">{tr("videoTargetRate")}</span>
               <span>{formatBitrate(targetKbps ?? null)}</span>
-              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("encoderSetting")}</span>
+              <span className="text-muted-foreground">{tr("encoderSetting")}</span>
               <span>{formatBitrate(encoderKbps ?? null)}</span>
-              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("hostVideoTxRate")}</span>
+              <span className="text-muted-foreground">{tr("hostVideoTxRate")}</span>
               <span>{formatBitrate(rates.videoSendKbps ?? null)}</span>
-              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("captureSend")}</span>
+              <span className="text-muted-foreground">{tr("captureSend")}</span>
               <span>
                 {rates.capture !== undefined ? `${rates.capture}` : "—"} /{" "}
                 {rates.send !== undefined ? `${rates.send}` : "—"} FPS
               </span>
-              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("audioBitrate")}</span>
+              <span className="text-muted-foreground">{tr("audioBitrate")}</span>
               <span>{audioOn ? (stats.audioKbps != null ? `${stats.audioKbps.toFixed(1)} kbps` : "—") : tr("muted")}</span>
               {codecNote && !fixedProfile && (
                 <span className="col-span-2 text-hud-muted whitespace-normal [overflow-wrap:anywhere]">{codecNote}</span>
               )}
               {hostPipeline && (
                 <>
-                  <span className="text-light-muted-text dark:text-dark-muted-text">{tr("encodingPipeline")}</span>
+                  <span className="text-muted-foreground">{tr("encodingPipeline")}</span>
                   <span className="select-text">{hostPipeline}</span>
                 </>
               )}
               {!fixedProfile && <>
-              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("adaptiveBitrate")}</span>
+              <span className="text-muted-foreground">{tr("adaptiveBitrate")}</span>
               <span>
                 {!abrEnabled
                   ? tr("off")
@@ -343,7 +343,7 @@ export function StreamMetricsOverlay({
               </span>
               </>}
               {!fixedProfile && !viewOnly && <>
-              <span className="text-light-muted-text dark:text-dark-muted-text">{tr("smartMouse")}</span>
+              <span className="text-muted-foreground">{tr("smartMouse")}</span>
               <span>
                 {smartMouse === "absolute"
                   ? tr("absolutePointer")
@@ -361,7 +361,7 @@ export function StreamMetricsOverlay({
             type="button"
             aria-expanded={expanded}
             onClick={onToggleExpanded}
-            className="w-full h-6 px-3 border-t border-light-border dark:border-dark-border bg-light-surface-subtle/60 dark:bg-dark-surface-subtle/60 hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text flex items-center justify-between transition-colors"
+            className="w-full h-6 px-3 border-t border-border bg-muted/60 hover:bg-muted text-[10px] font-medium text-muted-foreground flex items-center justify-between transition-colors"
           >
             <span>{expanded ? tr("hideDebugDetails") : tr("showDebugDetails")}</span>
             {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}

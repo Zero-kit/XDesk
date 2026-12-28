@@ -202,7 +202,7 @@ func TestQUICHostViewerRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GeneratePinnedCert: %v", err)
 	}
-	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	udpConn, err := ListenUDP()
 	if err != nil {
 		t.Fatalf("ListenUDP: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestQUICHostViewerRoundTrip(t *testing.T) {
 	audioCh := make(chan []byte, 2)
 	videoCh := make(chan []byte, 8)
 	clientCtrlCh := make(chan []byte, 8)
-	addr := udpConn.LocalAddr().String()
+	addr := (&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: udpConn.LocalAddr().(*net.UDPAddr).Port}).String()
 	cc, err := DialHappyEyeballs(
 		ctx,
 		[]string{"127.0.0.1:1", addr},

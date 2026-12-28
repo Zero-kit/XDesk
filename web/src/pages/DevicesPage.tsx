@@ -5,6 +5,7 @@ import type { HeadlessMode } from "../lib/toolWindow";
 import { deviceSearchText } from "../components/devices/deviceSearch";
 import { canScheduleUpdate } from "../components/devices/updateTaskActions";
 import { isMobileOs } from "../lib/deviceOs";
+import { serverMessage } from "../i18n/errors.ts";
 import { tr } from "../i18n/index.ts";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Download, Monitor, Search, X } from "lucide-react";
@@ -14,7 +15,7 @@ import { compareSemver } from "../lib/updater";
 import { Button, ConfirmDialog, InlineFeedback, Input } from "../components/ui";
 import { useVisiblePoll } from "../hooks/useVisiblePoll";
 import { useDevicePreviews } from "../hooks/useDevicePreviews";
-import { DeviceCard } from "../components/devices/DeviceCard";
+import { DeviceCard, type DeviceCardEdit } from "../components/devices/DeviceCard";
 
 const filterButtonClass = "block max-w-full truncate rounded-md px-2.5 text-xs [@media(any-pointer:coarse)]:min-h-10 [@media(any-pointer:coarse)]:min-w-10";
 
@@ -63,12 +64,9 @@ export function DevicesPage({
   const [confirmCmd, setConfirmCmd] = useState<{ id: string; action: "update" | "reboot" | "shutdown" } | null>(null);
   const [commandStatus, setCommandStatus] = useState<Record<string, { text: string; error?: boolean }>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameText, setRenameText] = useState("");
   const [wakingIds, setWakingIds] = useState(() => new Set<string>());
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [editingMetaId, setEditingMetaId] = useState<string | null>(null);
-  const [metaGroup, setMetaGroup] = useState("");
-  const [metaNotes, setMetaNotes] = useState("");
 
   const groups = useMemo(() => {
     const set = new Set<string>();
@@ -137,29 +135,15 @@ export function DevicesPage({
     }, 4000);
   };
 
-  const handleRenameSubmit = async (id: string) => {
-    if (!renameText.trim()) {
-      setRenamingId(null);
-      return;
-    }
+  const saveCardEdit = async (id: string, edit: DeviceCardEdit) => {
     try {
-      await updateDevice(id, { name: renameText.trim() });
-      setRenamingId(null);
+      await updateDevice(id, edit);
       await onRefresh();
     } catch (err) {
-      setRenamingId(null);
-      showDeviceStatus(id, err instanceof ApiError ? err.message : tr("commandFailed"), true);
-    }
-  };
-
-  const handleMetaSubmit = async (id: string) => {
-    try {
-      await updateDevice(id, { group_name: metaGroup.trim(), notes: metaNotes.trim() });
-      setEditingMetaId(null);
-      await onRefresh();
-    } catch (err) {
-      setEditingMetaId(null);
-      showDeviceStatus(id, err instanceof ApiError ? err.message : tr("commandFailed"), true);
+      const message = err instanceof ApiError
+        ? ("name" in edit ? serverMessage(err.message) : err.message)
+        : tr("commandFailed");
+      showDeviceStatus(id, message, true);
     }
   };
 
@@ -197,7 +181,9 @@ export function DevicesPage({
           return;
         }
         const task = await createDeviceUpdateTask(id);
+        if (token !== getStoredToken() || server !== getServerBaseUrl()) return;
         showDeviceStatus(id, tr("remoteUpdateRequested", task.target_version));
+        void policies?.refresh();
       } else {
         await sendDeviceCommand(id, action);
         showDeviceStatus(id, tr(action === "reboot" ? "restartRequested" : "shutdownRequested"));
@@ -277,8 +263,8 @@ export function DevicesPage({
   return (
     <div className="flex flex-col gap-5">
       {local && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-light-border px-3 py-2 text-xs dark:border-dark-border">
-          <span className={`size-2 rounded-full ${local.online ? "bg-online" : "bg-light-muted-text"}`} aria-hidden />
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border px-3 py-2 text-xs">
+          <span className={`size-2 rounded-full ${local.online ? "bg-online" : "bg-muted-foreground"}`} aria-hidden />
           <strong className="min-w-0 truncate font-medium" data-tip={local.name} data-tip-truncate>{tr("thisDevice")} · {local.name}</strong>
           <span className="secondary-text">{tr(hostSessions > 0 ? "hostSessionControlling" : local.online ? local.allow_remote_control ? "hostReadyForConnections" : "hostingDisabled" : "offline")}</span>
           {local.online && local.cpu_percent != null && <span className="secondary-text tabular-nums">CPU {local.cpu_percent}%</span>}
@@ -288,7 +274,7 @@ export function DevicesPage({
         </div>
       )}
       {hasRemoteDevices && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-light-muted-text dark:text-dark-muted-text">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted-foreground">
           <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
             <div className="relative w-full sm:w-44">
               <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2" />
@@ -365,25 +351,25 @@ export function DevicesPage({
         <div role="status" className="device-grid grid gap-4">
           <span className="sr-only">{tr("loadingDevices")}</span>
           {[0, 1, 2].map(index => (
-            <div key={index} aria-hidden="true" className="flex flex-col gap-3 rounded-lg border border-light-border bg-light-surface p-3.5 dark:border-dark-border dark:bg-dark-surface motion-safe:animate-pulse">
-              <div className="h-32 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle" />
-              <div className="h-9 w-3/5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle" />
-              <div className="mt-3 h-9 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle" />
+            <div key={index} aria-hidden="true" className="flex flex-col gap-3 rounded-lg border border-border bg-card p-3.5 motion-safe:animate-pulse">
+              <div className="h-32 rounded-md bg-muted" />
+              <div className="h-9 w-3/5 rounded-md bg-muted" />
+              <div className="mt-3 h-9 rounded-md bg-muted" />
             </div>
           ))}
         </div>
       ) : !hasRemoteDevices ? !loadFailed && (
-        <div className="rounded-lg bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border p-12 text-center flex flex-col items-center gap-3">
-          <Monitor className="w-8 h-8 text-light-muted-text dark:text-dark-muted-text" />
+        <div className="rounded-lg bg-card border border-border p-12 text-center flex flex-col items-center gap-3">
+          <Monitor className="w-8 h-8 text-muted-foreground" />
           <div className="section-title" role="status">{tr("noRegisteredDevices")}</div>
-          <ol className="list-inside list-decimal space-y-1 text-left text-[13px] text-light-muted-text dark:text-dark-muted-text">
+          <ol className="list-inside list-decimal space-y-1 text-left text-[13px] text-muted-foreground">
             <li>{tr("addRemoteDeviceStep")}</li>
             <li>{tr("enableRemoteDeviceStep")}</li>
           </ol>
         </div>
       ) : deviceSections.length === 0 ? (
         <div className="flex flex-col items-center gap-3 py-10 text-center">
-          <Search aria-hidden="true" className="size-7 text-light-muted-text dark:text-dark-muted-text" />
+          <Search aria-hidden="true" className="size-7 text-muted-foreground" />
           <p role="status" className="secondary-text">{tr("noMatchingDevices")}</p>
           <Button variant="secondary" size="sm" onClick={() => {
             setQuery("");
@@ -410,10 +396,7 @@ export function DevicesPage({
                   menuOpen={menuOpenId === d.id}
                   commandStatus={commandStatus[d.id]}
                   renaming={renamingId === d.id}
-                  renameText={renameText}
                   editingMeta={editingMetaId === d.id}
-                  metaGroup={metaGroup}
-                  metaNotes={metaNotes}
                   waking={wakingIds.has(d.id)}
                   policy={policies?.loadError ? undefined : byDevice.get(d.id)}
                   policyMessage={policyMessage}
@@ -438,23 +421,16 @@ export function DevicesPage({
                     setConfirmDeleteId(null);
                     setConfirmCmd(null);
                     setRenamingId(d.id);
-                    setRenameText(d.name);
                   }}
-                  onRenameTextChange={setRenameText}
-                  onRenameCancel={()=>{setRenameText(d.name); setRenamingId(null)}}
-                  onRenameSubmit={() => void handleRenameSubmit(d.id)}
+                  onRenameCancel={() => setRenamingId(null)}
                   onStartEditMeta={() => {
                     setMenuOpenId(null);
                     setConfirmDeleteId(null);
                     setConfirmCmd(null);
                     setEditingMetaId(d.id);
-                    setMetaGroup(d.group_name || "");
-                    setMetaNotes(d.notes || "");
                   }}
-                  onMetaGroupChange={setMetaGroup}
-                  onMetaNotesChange={setMetaNotes}
                   onMetaCancel={() => setEditingMetaId(null)}
-                  onMetaSubmit={() => void handleMetaSubmit(d.id)}
+                  onSaveEdit={edit => saveCardEdit(d.id, edit)}
                   onRequestDelete={() => {
                     setConfirmCmd(null);
                     setMenuOpenId(null); setConfirmDeleteId(d.id);

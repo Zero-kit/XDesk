@@ -5,6 +5,21 @@ import org.junit.Test
 
 class TouchLayoutsTest {
     @Test
+    fun touchLayoutUsesTheAccountSyncWireFormat() {
+        val row = parseApiObject("""
+            {"id":"layout","device_id":null,"profile":0,"name":"Game","enabled":true,"rev":7,
+             "layout_json":{"wide":{"opacity":80,"keys":[{"combo":"W","x":0.1,"y":0.8,"size":42}]}}}
+        """.trimIndent())
+        val layout = apiJson.decodeFromJsonElement(TouchLayout.serializer(), row)
+        assertEquals(7L, layout.revision)
+        assertEquals("W", layout.directions.getValue(TouchOrientation.Wide).keys.single().combo)
+        assertEquals(
+            parseApiObject("""{"expected_rev":7,"layout_directions":{"wide":null}}"""),
+            TouchEdit.Update(layout.id, direction = TouchOrientation.Wide to null).toJSON(layout.revision),
+        )
+    }
+
+    @Test
     fun deviceSelectionAndDirectionEditsPreserveOtherLayouts() {
         val wide = TouchDirection(90, listOf(TouchKeySpec("WASD", .09f, .78f, 126)))
         val tall = TouchDirection(40, emptyList())

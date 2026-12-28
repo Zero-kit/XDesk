@@ -140,7 +140,6 @@ export const accountSyncActive = () => active !== undefined;
 export const accountSyncLoaded = () => active?.loaded ?? false;
 export const accountSyncError = () => active?.error ?? "";
 export const accountSyncRevision = () => active?.confirmed.sync_rev ?? -1;
-export const accountSyncKnownRevision = () => active?.known ?? -1;
 export const accountSyncOwner = () => active?.key.slice("xdesk.account-sync.".length) ?? "";
 export const forwardTemplates = () => active?.confirmed.port_forward_rules;
 

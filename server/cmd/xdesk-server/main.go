@@ -3,15 +3,12 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -218,175 +215,6 @@ func (s *Server) routes() http.Handler {
 	return withCORS(mux)
 }
 
-func (s *Server) embeddedTURNCredentials() (string, string) {
-	secret, _ := s.store.GetSetting("embedded_turn_secret", "")
-	if secret == "" {
-		secret = auth.RandomID("turn")
-		_ = s.store.SetSetting("embedded_turn_secret", secret)
-	}
-	return "xdesk", secret
-}
-
-func settingOrDefault(value, envFallback string) string {
-	if v := strings.TrimSpace(value); v != "" {
-		return v
-	}
-	return strings.TrimSpace(envFallback)
-}
-
-type iceConfig struct {
-	stunURL, turnURL, turnUser, turnPass string
-	publicHost, publicPort               string
-}
-
-func (s *Server) effectiveICEConfig() iceConfig {
-	v, _ := s.store.NetworkSettings()
-	return iceConfig{
-		stunURL:    settingOrDefault(v["stun_url"], s.cfg.STUNURL),
-		turnURL:    settingOrDefault(v["turn_url"], s.cfg.TURNURL),
-		turnUser:   settingOrDefault(v["turn_user"], s.cfg.TURNUser),
-		turnPass:   settingOrDefault(v["turn_pass"], s.cfg.TURNPass),
-		publicHost: settingOrDefault(v["public_host"], s.cfg.PublicHost),
-		publicPort: settingOrDefault(v["turn_public_port"], s.cfg.TURNPublicPort),
-	}
-}
-
-func (s *Server) effectivePublicHost() string {
-	host, _ := s.store.GetSetting("public_host", "")
-	return settingOrDefault(host, s.cfg.PublicHost)
-}
-
-func (s *Server) effectiveTURNPublicPort() string {
-	port, _ := s.store.GetSetting("turn_public_port", "")
-	return settingOrDefault(port, s.cfg.TURNPublicPort)
-}
-
-func normalizeSettingValue(submitted, envDefault string) string {
-	v := strings.TrimSpace(submitted)
-	if v == strings.TrimSpace(envDefault) {
-		return ""
-	}
-	return v
-}
-
-func sanitizePublicHost(raw string) string {
-	v := strings.TrimSpace(raw)
-	if v == "" {
-		return ""
-	}
-	if strings.Contains(v, "://") {
-		if u, err := url.Parse(v); err == nil && u.Hostname() != "" {
-			return u.Hostname()
-		}
-	}
-	if i := strings.IndexByte(v, '/'); i >= 0 {
-		v = v[:i]
-	}
-	h, _ := splitHostPortLoose(v)
-	return strings.TrimSpace(h)
-}
-
-func isLoopbackOrLocalHost(host string) bool {
-	h := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
-	if h == "" || h == "localhost" || h == "0.0.0.0" || h == "::" {
-		return true
-	}
-	if ip := net.ParseIP(h); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
-		return true
-	}
-	return false
-}
-
-func extractPortOnly(addr string) string {
-	addr = strings.TrimSpace(addr)
-	if addr == "" {
-		return ""
-	}
-	if _, p, err := net.SplitHostPort(addr); err == nil && p != "" {
-		return p
-	}
-	return ""
-}
-
-func splitHostPortLoose(hostport string) (string, string) {
-	hostport = strings.TrimSpace(hostport)
-	if hostport == "" {
-		return "", ""
-	}
-	if h, p, err := net.SplitHostPort(hostport); err == nil {
-		return strings.Trim(h, "[]"), strings.TrimSpace(p)
-	}
-	return strings.Trim(hostport, "[]"), ""
-}
-
-func requestHostPort(r *http.Request, publicHost string) (string, string) {
-	if h, p := splitHostPortLoose(publicHost); h != "" {
-		return h, p
-	}
-	if r != nil {
-		if fwd := stream.ForwardedHost(r); fwd != "" {
-			if h, p := splitHostPortLoose(fwd); h != "" {
-				return h, p
-			}
-		}
-		if h, p := splitHostPortLoose(r.Host); h != "" {
-			return h, p
-		}
-	}
-	return "127.0.0.1", ""
-}
-
-func (s *Server) resolveEffectiveICE(r *http.Request, cfg iceConfig) (stunURL, turnURL, turnUser, turnPass string) {
-	stunURL, turnURL, turnUser, turnPass = cfg.stunURL, cfg.turnURL, cfg.turnUser, cfg.turnPass
-	host, reqPort := requestHostPort(r, cfg.publicHost)
-	effectivePort := cfg.publicPort
-	if effectivePort == "" {
-		if s.sharedTURNPort && reqPort != "" {
-			effectivePort = reqPort
-		} else {
-			effectivePort = s.cfg.TURNPort
-			if effectivePort == "" {
-				effectivePort = "8080"
-			}
-		}
-	}
-
-	if !s.cfg.DisableEmbeddedTURN && stunURL == "" {
-		stunURL = "stun:" + net.JoinHostPort(host, effectivePort)
-	}
-	if !s.cfg.DisableEmbeddedTURN && turnURL == "" {
-		turnURL = "turn:" + net.JoinHostPort(host, effectivePort)
-		turnUser, turnPass = s.issueEmbeddedTURNCredentials(r)
-		// Only update the global TURN relay IP from trusted server-side configuration
-		// (env var or admin-saved DB setting), never from unvalidated request headers.
-		if cfg.publicHost != "" {
-			s.refreshRelayHost()
-		}
-	}
-	return stunURL, turnURL, turnUser, turnPass
-}
-
-func (s *Server) autoDetectNetworkOnFirstAdmin(r *http.Request) {
-	reqHost, reqPort := requestHostPort(r, "")
-	if isLoopbackOrLocalHost(reqHost) {
-		return
-	}
-	if s.effectivePublicHost() == "" {
-		if err := s.store.SetSetting("public_host", reqHost); err == nil {
-			log.Printf("[setup] auto-detected public_host=%s on first admin registration", reqHost)
-			s.refreshRelayHost()
-		}
-	}
-	if s.effectiveTURNPublicPort() == "" && reqPort != "" && reqPort != "80" && reqPort != "443" && reqPort != s.cfg.TURNPort {
-		if p, err := strconv.ParseUint(reqPort, 10, 16); err == nil && p > 0 {
-			portStr := strconv.FormatUint(p, 10)
-			if err := s.store.SetSetting("turn_public_port", portStr); err == nil {
-				log.Printf("[setup] auto-detected turn_public_port=%s on first admin registration", portStr)
-			}
-		}
-	}
-}
-
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	regOpen, _ := s.store.GetSetting("registration_open", "true")
 	users, _ := s.store.CountUsers()
@@ -400,73 +228,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 // A dedicated TLS listener can be mapped to TCP 443 on a separate address.
-func optionalTURNTLSListener(certFile, keyFile, publicHost, address string) (net.Listener, string, error) {
-	if certFile == "" && keyFile == "" {
-		return nil, "", nil
-	}
-	host, _ := splitHostPortLoose(publicHost)
-	if certFile == "" || keyFile == "" || host == "" {
-		return nil, "", fmt.Errorf("certificate, key and public host are required")
-	}
-	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-	if err != nil {
-		return nil, "", err
-	}
-	if err := cert.Leaf.VerifyHostname(host); err != nil {
-		return nil, "", err
-	}
-	listener, err := tls.Listen("tcp", address, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
-	if err != nil {
-		return nil, "", err
-	}
-	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
-	return listener, "turns:" + net.JoinHostPort(host, port) + "?transport=tcp", nil
-}
-
-func (s *Server) handleICE(w http.ResponseWriter, r *http.Request) {
-	stunURL, turnURL, turnUser, turnPass := s.resolveEffectiveICE(r, s.effectiveICEConfig())
-
-	iceServers := make([]map[string]any, 0, 3)
-	if stunURL != "" {
-		iceServers = append(iceServers, map[string]any{"urls": stunURL})
-	}
-	if turnURL != "" {
-		turn := map[string]any{"urls": turnURL}
-		if turnUser != "" {
-			turn["username"] = turnUser
-			turn["credential"] = turnPass
-		}
-		iceServers = append(iceServers, turn)
-	}
-	if !s.cfg.DisableEmbeddedTURN && s.turnTLSURL != "" {
-		if username, password := s.issueEmbeddedTURNCredentials(r); username != "" {
-			iceServers = append(iceServers, map[string]any{"urls": s.turnTLSURL, "username": username, "credential": password})
-		}
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ice_servers": iceServers,
-	})
-}
-
-func (s *Server) issueEmbeddedTURNCredentials(r *http.Request) (string, string) {
-	claims, ok := auth.FromContext(r.Context())
-	if !ok {
-		return "", ""
-	}
-	expires := time.Unix(claims.ExpiresAt, 0)
-	if limit := time.Now().Add(12 * time.Hour); expires.After(limit) {
-		expires = limit
-	}
-	baseUser, secret := s.embeddedTURNCredentials()
-	return relay.IssueTempCredentials(baseUser, secret, claims.SessionID, expires)
-}
-
-func (s *Server) validTURNSession(sessionID string) bool {
-	_, err := s.store.GetSession(sessionID)
-	return err == nil
-}
-
 func allowCORSOrigin(r *http.Request, origin string) bool {
 	return stream.AllowOrigin(r, origin)
 }
@@ -621,40 +382,7 @@ func main() {
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
-	// Periodically prune expired sessions (>30d inactive) and old audit logs (>90d or >50k rows).
-	go func() {
-		const (
-			sessionMaxAgeSec = 30 * 24 * 3600
-			auditMaxAgeSec   = 90 * 24 * 3600
-			auditMaxRows     = 50000
-		)
-		runPrune := func() {
-			sessions, err := st.PruneExpiredSessions(sessionMaxAgeSec)
-			for _, session := range sessions {
-				srv.hub.DisconnectSession(session.UserID, session.ID)
-				srv.wsRelay.DisconnectSession(session.UserID, session.ID)
-			}
-			if err != nil {
-				log.Printf("[maintenance] prune expired sessions: %v", err)
-			} else if len(sessions) > 0 {
-				log.Printf("[maintenance] pruned %d expired sessions", len(sessions))
-			}
-			if n, err := st.PruneAuditLogs(auditMaxAgeSec, auditMaxRows); err == nil && n > 0 {
-				log.Printf("[maintenance] pruned %d old audit log entries", n)
-			}
-		}
-		runPrune()
-		ticker := time.NewTicker(24 * time.Hour)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-sigCtx.Done():
-				return
-			case <-ticker.C:
-				runPrune()
-			}
-		}
-	}()
+	go srv.runMaintenance(sigCtx)
 
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,

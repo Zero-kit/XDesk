@@ -1,5 +1,7 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.data.apiJson
+import kotlinx.serialization.Serializable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -41,8 +43,6 @@ import com.xdesk.mobile.messageLocale
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.ui.components.XDeskBrandMark
 import com.xdesk.mobile.ui.theme.XDeskColors
-import org.json.JSONArray
-import org.json.JSONObject
 
 @Composable
 internal fun AboutContent() {
@@ -82,16 +82,15 @@ internal fun AboutContent() {
     if (historyOpen) {
         val history = remember(context) {
             val data = context.assets.open("release-history.json").bufferedReader().use { it.readText() }
-            val entries = JSONArray(data)
-            (0 until entries.length()).map { entries.getJSONObject(it) }
-                .filter { previewBuild || '-' !in it.getString("version") }
+            apiJson.decodeFromString<List<ReleaseHistoryEntry>>(data)
+                .filter { previewBuild || '-' !in it.version }
         }
-        val featured = history.firstOrNull { it.getString("version") == BuildConfig.VERSION_NAME } ?: history.firstOrNull()
-        val expanded = expandedVersions ?: setOfNotNull(featured?.getString("version"))
+        val featured = history.firstOrNull { it.version == BuildConfig.VERSION_NAME } ?: history.firstOrNull()
+        val expanded = expandedVersions ?: setOfNotNull(featured?.version)
         val toggleVersion: (String) -> Unit = { version ->
             expandedVersions = if (version in expanded) expanded - version else expanded + version
         }
-        val knownTags = history.map { "v${it.getString("version")}" }.toSet()
+        val knownTags = history.map { "v${it.version}" }.toSet()
         val catalogChannel = if (previewBuild) UpdateChannel.Preview else UpdateChannel.Stable
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -117,9 +116,9 @@ internal fun AboutContent() {
 }
 
 @Composable
-private fun AboutVersion(entry: JSONObject, expandedVersions: Set<String>, onToggle: (String) -> Unit) {
+private fun AboutVersion(entry: ReleaseHistoryEntry, expandedVersions: Set<String>, onToggle: (String) -> Unit) {
     val colors = XDeskColors
-    val version = entry.getString("version")
+    val version = entry.version
     val expanded = version in expandedVersions
     AboutRow(onClick = { onToggle(version) }) {
         AboutChevron(expanded)
@@ -128,10 +127,9 @@ private fun AboutVersion(entry: JSONObject, expandedVersions: Set<String>, onTog
         if (version == BuildConfig.VERSION_NAME) AboutBadge(msgText(R.string.current))
     }
     if (expanded) {
-        val changes = if (messageLocale().language == "zh") entry.getJSONArray("changes")
-            else JSONArray().put(entry.getString("summaryEn"))
-        for (index in 0 until changes.length()) {
-            Text("• ${changes.getString(index)}", Modifier.padding(start = 26.dp, end = 8.dp, bottom = 4.dp),
+        val changes = if (messageLocale().language == "zh") entry.changes else listOf(entry.summaryEn)
+        for (change in changes) {
+            Text("• $change", Modifier.padding(start = 26.dp, end = 8.dp, bottom = 4.dp),
                 color = colors.muted, fontSize = 12.sp)
         }
     }
@@ -168,3 +166,6 @@ private fun AboutBadge(label: String, secondary: String? = null) {
         }
     }
 }
+
+@Serializable
+private data class ReleaseHistoryEntry(val version: String, val changes: List<String>, val summaryEn: String)

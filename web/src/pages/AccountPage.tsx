@@ -112,19 +112,19 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
       {/* Account Summary */}
       <Card className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex min-w-0 max-w-full items-center gap-3">
-          <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-full border border-light-border bg-light-surface-subtle font-semibold dark:border-dark-border dark:bg-dark-surface-subtle">
+          <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-full border border-border bg-muted font-semibold">
             {Array.from(user.username.trim())[0]?.toLocaleUpperCase(locale())}
           </span>
           <div className="flex min-w-0 flex-col gap-1 [overflow-wrap:anywhere]">
             <div className="flex items-center gap-2">
               <h2 className="min-w-0 text-[16px] font-semibold">{user.username}</h2>
               {user.is_admin && (
-                <span className="shrink-0 px-2 py-0.5 rounded-full bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[11px] font-medium">
+                <span className="shrink-0 px-2 py-0.5 rounded-full bg-muted border border-border text-[11px] font-medium">
                   {tr("admin")}
                 </span>
               )}
             </div>
-            <p className="text-[12px] font-mono text-light-muted-text dark:text-dark-muted-text">
+            <p className="text-[12px] font-mono text-muted-foreground">
               {tr("selfHostedServer")}{getServerBaseUrl()}
               {serverVersion ? ` · v${serverVersion}` : ""}
             </p>
@@ -149,11 +149,11 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
         </header>
         <form onSubmit={handlePasswordSubmit} className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-3 items-end">
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">{tr("currentPassword")}</span>
+            <span className="text-[12px] text-muted-foreground">{tr("currentPassword")}</span>
             <Input type="password" required value={curPw} onChange={(e) => setCurPw(e.target.value)} />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] text-light-muted-text dark:text-dark-muted-text">{tr("newPasswordAtLeast6Characters")}</span>
+            <span className="text-[12px] text-muted-foreground">{tr("newPasswordAtLeast6Characters")}</span>
             <Input type="password" required minLength={6} value={newPw} onChange={(e) => setNewPw(e.target.value)} />
           </label>
           <Button type="submit" variant="primary" size="md">
@@ -167,7 +167,7 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
       <Card className="flex flex-col gap-3">
         <header>
           <h2 className="section-title">{tr("signedInSessions")}</h2>
-          <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+          <p className="text-[13px] text-muted-foreground">
             {tr("sessionHelp")}
           </p>
         </header>
@@ -199,7 +199,7 @@ export function AccountPage({ aboutRequest, user, serverVersion, onIceConfigUpda
                       </span>
                     )}
                   </div>
-                  <details className="group mt-1 text-xs text-light-muted-text dark:text-dark-muted-text">
+                  <details className="group mt-1 text-xs text-muted-foreground">
                     <DisclosureRow>
                       <span className="[overflow-wrap:anywhere]">{client && `${client} · `}{sessionActivity(s.last_seen_at, now)}</span>
                     </DisclosureRow>

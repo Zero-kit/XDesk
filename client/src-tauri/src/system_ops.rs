@@ -64,44 +64,49 @@ pub fn collect_device_info() -> DeviceInfo {
 }
 
 pub fn resolve_sidecar_binary(app: &tauri::AppHandle, base_name: &str) -> Option<std::path::PathBuf> {
+    find_sidecar_binary(
+        base_name,
+        app.path().resource_dir().ok().as_deref(),
+        std::env::current_exe().ok().as_deref(),
+    )
+}
+
+pub(crate) fn find_sidecar_binary(
+    base_name: &str,
+    resource_dir: Option<&std::path::Path>,
+    executable: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    use std::path::Path;
+
     let bin_name = if cfg!(target_os = "windows") {
-        format!("{}.exe", base_name)
+        format!("{base_name}.exe")
     } else {
-        base_name.to_string()
+        base_name.to_owned()
     };
-    if let Ok(res_dir) = app.path().resource_dir() {
-        let p = res_dir.join(&bin_name);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let p1 = dir.join(&bin_name);
-            if p1.exists() {
-                return Some(p1);
-            }
-            let p2 = dir.join("resources").join(&bin_name);
-            if p2.exists() {
-                return Some(p2);
-            }
-            if let Some(contents_dir) = dir.parent() {
-                let p3 = contents_dir.join("Resources").join(&bin_name);
-                if p3.exists() {
-                    return Some(p3);
-                }
+    let exe_dir = executable.and_then(Path::parent);
+    let contents = exe_dir.and_then(Path::parent);
+
+    #[cfg(target_os = "macos")]
+    if base_name == "xdesk-host" {
+        if let Some(contents) = contents.filter(|dir| dir.ends_with("Contents")) {
+            let host = crate::host_manager::bundled_host(contents);
+            if host.is_file() {
+                return Some(host);
             }
         }
     }
-    let dev_bin = std::path::PathBuf::from("../../bin").join(&bin_name);
-    if dev_bin.exists() {
-        return Some(dev_bin);
-    }
-    let local_bin = std::path::PathBuf::from("./bin").join(&bin_name);
-    if local_bin.exists() {
-        return Some(local_bin);
-    }
-    None
+
+    [
+        resource_dir.map(|dir| dir.join(&bin_name)),
+        exe_dir.map(|dir| dir.join(&bin_name)),
+        exe_dir.map(|dir| dir.join("resources").join(&bin_name)),
+        contents.map(|dir| dir.join("Resources").join(&bin_name)),
+        Some(Path::new("../../bin").join(&bin_name)),
+        Some(Path::new("./bin").join(&bin_name)),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|path| path.is_file())
 }
 
 #[cfg(target_os = "windows")]

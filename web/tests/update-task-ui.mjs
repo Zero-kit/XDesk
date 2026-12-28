@@ -14,17 +14,22 @@ const fixture = await build({
     import { createRoot } from "react-dom/client";
     import { DevicesPage } from "./src/pages/DevicesPage";
     import { UpdatePolicyContext } from "./src/hooks/useUpdatePolicies";
+    import { useRemoteDesktopUpdate } from "./src/hooks/useRemoteDesktopUpdate";
     import { setLanguage } from "./src/i18n";
     setLanguage("en-US");
     const devices = window.snapshot.devices.map(({device_id: id}) => ({
-      id, name: id, os: "windows", version: "1.0.0", online: true, allow_remote_control: true,
+      id, name: id, os: "windows", version: id === "history" ? "0.6.3-dev.10" : "1.0.0", online: id !== "history", allow_remote_control: true,
       privacy_active: true, codecs: "",
     }));
-    createRoot(document.querySelector("#root")).render(
+    function ReceivingDevice() {
+      useRemoteDesktopUpdate(window.snapshot.devices[0], "stable", true);
+      return null;
+    }
+    createRoot(document.querySelector("#root")).render(location.search === "?receipt" ? <ReceivingDevice /> : (
       <UpdatePolicyContext.Provider value={{snapshot: window.snapshot, refresh() {}}}>
         <DevicesPage mode="web" serverVersion="1.2.3" devices={devices} />
       </UpdatePolicyContext.Provider>
-    );
+    ));
   ` },
 });
 
@@ -33,13 +38,14 @@ try {
   const page = await browser.newPage({ viewport: { width: 360, height: 740 }, reducedMotion: "reduce" });
   page.setDefaultTimeout(5000);
   const posted = [];
-  const snapshot = { account_update_channel: "stable", devices: ["timeout", "pending", "stale", "fresh"].map(id => ({
+  const snapshot = { account_update_channel: "stable", devices: ["timeout", "pending", "stale", "fresh", "history"].map(id => ({
     device_id: id, update_policy_epoch: id, update_channel_rev: 3, effective_update_channel: "stable",
     update_channel: "", update_channel_locked: false, reported_update_channel: "stable", reported_update_channel_rev: 3,
     reported_update_version: "1.0.0", reported_build_code: 0,
-    latest_update_task_status: id === "timeout" ? "timed_out" : id === "pending" ? "pending" : "",
-    latest_update_task_version: id === "pending" ? "1.2.3" : "",
+    latest_update_task_status: id === "history" ? "satisfied" : id === "timeout" ? "timed_out" : id === "pending" ? "pending" : "",
+    latest_update_task_version: id === "history" ? "0.6.3-dev.9" : id === "pending" ? "1.2.3" : "",
   })) };
+  let previousStatus = "satisfied";
   await page.route("**/*", route => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/") return route.fulfill({ contentType: "text/html", body: `<style>${css}</style><div id="root"></div>` });
@@ -48,6 +54,9 @@ try {
     if (!id) return route.abort();
     const post = route.request().method() === "POST";
     if (post) posted.push(id);
+    if (id === "history") return route.fulfill({ json: {
+      id: "history-task", device_id: id, target_version: "0.6.3-dev.9", status: previousStatus,
+    } });
     if (id === "fresh" && !post) return route.fulfill({ contentType: "application/json", body: "null" });
     return route.fulfill({ status: post ? 201 : 200, json: {
       id: posted.includes(id) ? "new" : "old", device_id: id, target_version: "1.2.3", target_build_code: 0,
@@ -87,7 +96,68 @@ try {
   await button("Cancel update task").waitFor();
   await taskFailure.waitFor({ state: "hidden" });
   assert.deepEqual(posted, ["fresh", "timeout"]);
-  console.log("Passed batch filtering, stale status checks and confirmed timeout retry.");
+  await page.keyboard.press("Escape");
+  const history = page.locator('[data-preview-id="history"]');
+  await history.getByText("v0.6.3-dev.10", { exact: true }).waitFor();
+  assert.equal(await history.getByText(/dev.9/).count(), 0);
+  await history.getByRole("button", {name: "Device actions"}).click();
+  await page.getByRole("menuitem", {name: "Update channel"}).click();
+  const dialog = page.getByRole("dialog", {name: "Update channel"});
+  await dialog.getByText("Previous update result").waitFor();
+  await dialog.getByText(/dev.9 · Version already installed/).waitFor();
+  previousStatus = "pending";
+  await page.evaluate(() => window.dispatchEvent(new Event("xdesk:update-task")));
+  await dialog.getByText(/dev.9 · Waiting for an update check/).waitFor({timeout: 2000});
+  assert.equal(await dialog.getByText("Previous update result").count(), 0);
+  console.log("Passed task history, push refresh, batch filtering and confirmed timeout retry.");
+
+  for (const claimAlreadyReceived of [false, true]) {
+    const receiver = await browser.newPage({ userAgent: "Windows NT 10.0" });
+    await receiver.addInitScript(() => localStorage.setItem("xdesk_auth_token", "fixture"));
+    const url = "https://example.test/XDesk-setup.exe";
+    const task = { id: "a".repeat(32), device_id: snapshot.devices[0].device_id, policy_rev: 3,
+      channel: "stable", target_version: "99.0.0", status: "pending", asset_url: url, asset_sha256: "b".repeat(64) };
+    let reads = 0;
+    const reported = [];
+    let rechecked;
+    const checkComplete = new Promise(resolve => { rechecked = resolve; });
+    await receiver.route("**/*", route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/") return route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' });
+      if (path === "/api/update-device/task") {
+        if (++reads === (claimAlreadyReceived ? 3 : 2)) rechecked();
+        return route.fulfill({ json: { ...task, status: claimAlreadyReceived && reads > 1 ? "downloading" : "pending" } });
+      }
+      if (path === `/api/update-device/task/${task.id}`) {
+        reported.push(route.request().postDataJSON());
+        return route.fulfill({ status: 204 });
+      }
+      return route.abort();
+    });
+    await receiver.goto("http://localhost:8080/?receipt");
+    await receiver.evaluate(({ snapshot, url }) => {
+      window.snapshot = snapshot;
+      window.__TAURI_INTERNALS__ = { invoke: async command => {
+        if (command === "check_update") {
+          const updated_at = "2026-12-28T00:00:00Z";
+          return { tag_name: "v99.0.0", assets: [
+            { name: "XDesk-setup.exe", download_url: url, updated_at },
+            { name: "SHA256SUMS-windows.txt", updated_at },
+          ] };
+        }
+        if (command === "install_update") throw new Error("update_task_server_connection_failed");
+      } };
+    }, { snapshot, url });
+    const receipt = claimAlreadyReceived ? undefined : receiver.waitForResponse(r => new URL(r.url()).pathname.endsWith(task.id));
+    await receiver.addScriptTag({ content: fixture.outputFiles[0].text });
+    await Promise.race([checkComplete, receiver.waitForTimeout(10000).then(() => { throw Error("Task was not rechecked"); })]);
+    if (receipt) await receipt;
+    assert.deepEqual(reported, claimAlreadyReceived ? [] : [
+      { status: "failed", version: "", error: "update_task_server_connection_failed" },
+    ]);
+    await receiver.close();
+  }
+  console.log("Passed installer connection error reporting and concurrent claim protection.");
 } finally {
   await browser.close();
 }

@@ -1,9 +1,14 @@
 package stream
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -89,5 +94,129 @@ func TestInsecureServerTLSToggle(t *testing.T) {
 	if conn, _, err := WSDialer().DialContext(ctx, wsURL, nil); err == nil {
 		conn.Close()
 		t.Fatal("expected WSDialer to fail after disabling insecure TLS")
+	}
+}
+
+func TestSetInsecureServerTLSClearsOnError(t *testing.T) {
+	t.Cleanup(func() { _ = SetInsecureServerTLS("", false) })
+
+	if err := SetInsecureServerTLS("https://desk.example:8443", true); err != nil {
+		t.Fatalf("SetInsecureServerTLS valid: %v", err)
+	}
+	if err := SetInsecureServerTLS("http://desk.example:8443", true); err == nil {
+		t.Fatal("expected error for http:// URL")
+	}
+	if target := insecureServerHostPort.Load(); target != nil {
+		t.Fatalf("expected stale insecure target to be cleared, got %q", *target)
+	}
+
+	if err := SetInsecureServerTLS("https://desk.example:8443", true); err != nil {
+		t.Fatalf("SetInsecureServerTLS valid: %v", err)
+	}
+	if err := SetInsecureServerTLS("://bad-url", true); err == nil {
+		t.Fatal("expected error for malformed URL")
+	}
+	if target := insecureServerHostPort.Load(); target != nil {
+		t.Fatalf("expected stale insecure target to be cleared, got %q", *target)
+	}
+}
+
+func TestInsecureServerTLSThroughConnectProxy(t *testing.T) {
+	t.Cleanup(func() { _ = SetInsecureServerTLS("", false) })
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("proxied-ok"))
+	}))
+	defer srv.Close()
+
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("other-ok"))
+	}))
+	defer other.Close()
+
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen proxy: %v", err)
+	}
+	defer proxyLn.Close()
+
+	go func() {
+		for {
+			clientConn, err := proxyLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				line, err := br.ReadString('\n')
+				if err != nil {
+					return
+				}
+				fields := strings.Fields(line)
+				if len(fields) < 2 || fields[0] != http.MethodConnect {
+					return
+				}
+				for {
+					h, err := br.ReadString('\n')
+					if err != nil || h == "\r\n" || h == "\n" {
+						break
+					}
+				}
+				upConn, err := net.DialTimeout("tcp", fields[1], 3*time.Second)
+				if err != nil {
+					_, _ = io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+					return
+				}
+				defer upConn.Close()
+				_, _ = io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				done := make(chan struct{}, 2)
+				go func() { _, _ = io.Copy(upConn, br); done <- struct{}{} }()
+				go func() { _, _ = io.Copy(c, upConn); done <- struct{}{} }()
+				<-done
+			}(clientConn)
+		}
+	}()
+
+	proxyURL, _ := url.Parse("http://" + proxyLn.Addr().String())
+	strict := http.DefaultTransport.(*http.Transport).Clone()
+	strict.Proxy = http.ProxyURL(proxyURL)
+	insecure := http.DefaultTransport.(*http.Transport).Clone()
+	insecure.Proxy = http.ProxyURL(proxyURL)
+	insecure.TLSClientConfig = &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true,
+	}
+	client := &http.Client{
+		Transport: &serverTLSRoundTripper{strict: strict, insecure: insecure},
+		Timeout:   5 * time.Second,
+	}
+	defer client.CloseIdleConnections()
+
+	if err := SetInsecureServerTLS(srv.URL, true); err != nil {
+		t.Fatalf("SetInsecureServerTLS: %v", err)
+	}
+	resp, err := client.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("expected proxied request to opted-in server to succeed: %v", err)
+	}
+	resp.Body.Close()
+
+	if resp, err := client.Get(other.URL); err == nil {
+		resp.Body.Close()
+		t.Fatal("expected proxied request to non-matching server to fail TLS verification")
+	}
+
+	wsURL := "wss" + strings.TrimPrefix(srv.URL, "https") + "/ws"
+	otherWSURL := "wss" + strings.TrimPrefix(other.URL, "https") + "/ws"
+	d1 := WSDialerForURL(wsURL)
+	if d1.TLSClientConfig == nil || !d1.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("expected WSDialerForURL to skip TLS verification for matching origin")
+	}
+	d2 := WSDialerForURL(otherWSURL)
+	if d2.TLSClientConfig != nil && d2.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("expected WSDialerForURL to enforce TLS verification for non-matching origin")
 	}
 }

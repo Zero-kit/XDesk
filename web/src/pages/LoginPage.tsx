@@ -117,26 +117,30 @@ export function LoginPage({
 
   const handleInstallUpdate = async () => {
     if (updating || !updateInfo?.downloadUrl) return;
+    let installerWillExit = false;
     setUpdating(true);
     setUpdateProgress({ stage: "downloading", downloaded: 0, total: 0, pct: 0 });
     setUpdateHint("");
     const unlisten = await subscribeUpdateProgress((p) => setUpdateProgress(p));
     try {
       const ok = await installSilentUpdate(updateInfo.downloadUrl);
-      if (!ok) {
-        setUpdating(false);
-        setUpdateProgress(null);
-        setUpdateHint(tr("updateFailed"));
-        window.setTimeout(() => setUpdateHint(""), 3000);
+      if (ok) {
+        installerWillExit = !updateInfo.manualInstall;
+        if (!installerWillExit) setUpdateHint(tr("guidePackageManagerOpened"));
+        return;
       }
     } catch {
-      setUpdating(false);
-      setUpdateProgress(null);
-      setUpdateHint(tr("updateFailed"));
-      window.setTimeout(() => setUpdateHint(""), 3000);
+      // IPC errors and installer failures use the same retry state.
     } finally {
       unlisten();
+      if (!installerWillExit) {
+        setUpdating(false);
+        setUpdateProgress(null);
+      }
     }
+    const failure = tr("updateFailed");
+    setUpdateHint(failure);
+    window.setTimeout(() => setUpdateHint(hint => hint === failure ? "" : hint), 3000);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -209,7 +213,7 @@ export function LoginPage({
   const showWizard = isFirstSetup || setupStep === 2;
 
   return (
-    <div className="min-h-dvh w-full flex flex-col items-center justify-center px-6 pb-6 pt-16 relative bg-light-background dark:bg-dark-background">
+    <div className="min-h-dvh w-full flex flex-col items-center justify-center px-6 pb-6 pt-16 relative bg-background">
       {mode === "desktop" && (
         <div
           data-tauri-drag-region
@@ -227,12 +231,12 @@ export function LoginPage({
       <main
         className={`w-full ${
           setupStep === 2 ? "max-w-[460px]" : "max-w-[400px]"
-        } bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-xl p-8 max-[360px]:px-5 flex flex-col gap-6 shadow-sm animate-page-enter`}
+        } bg-card  border border-border  rounded-xl p-8 max-[360px]:px-5 flex flex-col gap-6 shadow-sm animate-page-enter`}
       >
         <header className="flex flex-col items-center text-center gap-4">
           <XDeskLogo className="w-11 h-11 shrink-0" />
           <div className="flex flex-col gap-1">
-            <h1 className="text-[22px] font-semibold tracking-tight text-light-on-surface dark:text-dark-on-surface">
+            <h1 className="text-[22px] font-semibold tracking-tight text-card-foreground">
               {showWizard
                 ? setupStep === 1
                   ? tr("setUpXdeskServer")
@@ -241,7 +245,7 @@ export function LoginPage({
                   ? tr("xdeskDesktopLabel")
                   : tr("xdeskWebClient")}
             </h1>
-            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+            <p className="text-[13px] text-muted-foreground">
               {showWizard
                 ? setupStep === 1
                   ? tr("adminStepHelp")
@@ -257,19 +261,19 @@ export function LoginPage({
               <span
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-medium transition-colors ${
                   setupStep === 1
-                    ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary border-transparent"
+                    ? "bg-primary text-primary-foreground   border-transparent"
                     : "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
                 }`}
               >
                 {setupStep > 1 ? <Check className="w-3.5 h-3.5" /> : <span>1</span>}
                 <span>{tr("createAdmin")}</span>
               </span>
-              <span className="w-6 h-px bg-light-border dark:bg-dark-border" />
+              <span className="w-6 h-px bg-border" />
               <span
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-medium transition-colors ${
                   setupStep === 2
-                    ? "bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary border-transparent"
-                    : "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text"
+                    ? "bg-primary text-primary-foreground   border-transparent"
+                    : "bg-muted  border-border  text-muted-foreground "
                 }`}
               >
                 <span>2</span>
@@ -306,7 +310,7 @@ export function LoginPage({
         {setupStep === 1 ? (
           <form key="step-1" className="flex flex-col gap-4 animate-page-enter" onSubmit={handleSubmit}>
             <label className="flex flex-col gap-1.5">
-              <span className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
+              <span className="text-[13px] font-medium text-card-foreground">
                 {isFirstSetup ? tr("adminUsername") : tr("username")}
               </span>
               <Input
@@ -322,7 +326,7 @@ export function LoginPage({
             </label>
 
             <div className="flex flex-col gap-1.5">
-              <label htmlFor={passwordId} className="text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface">
+              <label htmlFor={passwordId} className="text-[13px] font-medium text-card-foreground">
                 {tr("password")}
               </label>
               <div className="relative">
@@ -341,7 +345,7 @@ export function LoginPage({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="absolute inset-y-px right-px h-auto min-h-0 w-10 px-0 text-light-muted-text dark:text-dark-muted-text"
+                  className="absolute inset-y-px right-px h-auto min-h-0 w-10 px-0 text-muted-foreground"
                   aria-label={tr(passwordVisible ? "hidePassword" : "showPassword")}
                   data-tip={tr(passwordVisible ? "hidePassword" : "showPassword")}
                   aria-controls={passwordId}
@@ -390,14 +394,14 @@ export function LoginPage({
         )}
 
         {!showWizard && !editingServer && health?.registration_open && (
-          <div className="text-center text-[12px] text-light-muted-text dark:text-dark-muted-text">
+          <div className="text-center text-[12px] text-muted-foreground">
             <button
               type="button"
               onClick={() => {
                 setError("");
                 setIsRegister((v) => !v);
               }}
-              className="hover:text-light-on-surface dark:hover:text-dark-on-surface underline underline-offset-4"
+              className="hover:text-card-foreground underline underline-offset-4"
             >
               {isRegister ? tr("alreadyRegisteredSignIn") : tr("needAnAccountRegister")}
             </button>
@@ -406,7 +410,7 @@ export function LoginPage({
 
         {setupStep === 1 &&
           (mode === "desktop" ? (
-            <div className="pt-3 border-t border-light-border dark:border-dark-border flex flex-col gap-2 text-[12px] text-light-muted-text dark:text-dark-muted-text">
+            <div className="pt-3 border-t border-border flex flex-col gap-2 text-[12px] text-muted-foreground">
               <div className="flex items-center justify-between">
                 <span className="font-mono tabular-nums">v{APP_VERSION}</span>
                 {updateInfo?.hasUpdate && updateInfo.downloadUrl ? (
@@ -421,7 +425,7 @@ export function LoginPage({
                       ? updateProgress?.stage === "verifying"
                         ? tr("verifying")
                         : updateProgress?.stage === "installing"
-                          ? tr("installing")
+                          ? tr(updateInfo.manualInstall ? "guidePackageManager" : "installing")
                           : updateProgress && updateProgress.pct >= 0
                             ? tr("downloadPercent", updateProgress.pct)
                             : tr("downloadBusy")
@@ -432,7 +436,7 @@ export function LoginPage({
                     type="button"
                     disabled={checkingUpdate || updating}
                     onClick={() => void handleCheckUpdate()}
-                    className="inline-flex items-center gap-1 hover:text-light-on-surface dark:hover:text-dark-on-surface disabled:opacity-60"
+                    className="inline-flex items-center gap-1 hover:text-card-foreground disabled:opacity-60"
                   >
                     <RefreshCw className={`w-3 h-3 ${checkingUpdate ? "animate-spin" : ""}`} />
                     {checkingUpdate
@@ -446,16 +450,19 @@ export function LoginPage({
               {updating && (
                 <UpdateDownload progress={updateProgress} />
               )}
+              {updateInfo?.hasUpdate && updateInfo.downloadUrl && updateHint && (
+                <p role="status">{updateHint}</p>
+              )}
             </div>
           ) : health?.version ? (
-            <div className="pt-3 border-t border-light-border dark:border-dark-border flex items-center justify-between text-[12px] text-light-muted-text dark:text-dark-muted-text">
+            <div className="pt-3 border-t border-border flex items-center justify-between text-[12px] text-muted-foreground">
               <span className="font-mono tabular-nums">{tr("serverV")}{health.version}</span>
               {health?.version !== APP_VERSION && (
                 <span className="font-mono text-[11px] tabular-nums">Web v{APP_VERSION}</span>
               )}
             </div>
           ) : (
-            <span className="self-center font-mono text-[11px] tabular-nums text-light-muted-text dark:text-dark-muted-text">
+            <span className="self-center font-mono text-[11px] tabular-nums text-muted-foreground">
               Web v{APP_VERSION}
             </span>
           ))}

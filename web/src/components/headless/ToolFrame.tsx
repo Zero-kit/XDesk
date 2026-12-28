@@ -69,10 +69,10 @@ export function ToolFrame({
     };
   }, [device.name, title]);
   return (
-    <div className="h-dvh w-screen flex flex-col overflow-hidden bg-light-background dark:bg-dark-background text-light-on-surface dark:text-dark-on-surface text-sm">
+    <div className="h-dvh w-screen flex flex-col overflow-hidden bg-background text-card-foreground text-sm">
       <header
         data-tauri-drag-region={drag}
-        className={`min-h-12 py-1.5 flex-wrap shrink-0 pr-3 ${mac ? "pl-[76px]" : "pl-3"} bg-light-surface dark:bg-dark-surface border-b border-light-border dark:border-dark-border flex items-center gap-2 select-none`}
+        className={`min-h-12 py-1.5 flex-wrap shrink-0 pr-3 ${mac ? "pl-[76px]" : "pl-3"} bg-card  border-b border-border  flex items-center gap-2 select-none`}
       >
         <SessionStatusDot status={status} />
         <div data-tauri-drag-region={drag} className="flex-1 min-w-20 leading-tight">
@@ -86,7 +86,7 @@ export function ToolFrame({
           </div>
           <div
             data-tauri-drag-region={drag}
-            className="text-[11px] truncate text-light-muted-text dark:text-dark-muted-text"
+            className="text-[11px] truncate text-muted-foreground"
           >
             {title}
             {os && " · " + os}

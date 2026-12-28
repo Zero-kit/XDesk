@@ -43,7 +43,19 @@ const fixture = await build({
       window.pasteAck = (id, ok) => dispatchControlMessage(JSON.stringify({type:"clipboard.ack",paste_id:id,ok}),
         {viewOnlyRef:{current:false}, onPasteAck:paste.onPasteAck});
       return <div>
-        <StreamHudBar hudCollapsed displays={[]} />
+        <StreamHudBar
+          session={{
+            hudCollapsed: true,
+          }}
+          display={{
+            displays: [],
+          }}
+          audio={{}}
+          clipboard={{}}
+          input={{}}
+          quality={{}}
+          privacy={{}}
+        />
         <TouchControlBar visible zoomScale={1} sendCtrl={sendCtrl} onPasteText={paste.pasteText} />
         <button onClick={() => openToolWindow("web", {id:"pc/1",name:"Demo"}, "files")}>Files</button>
       </div>;
@@ -55,18 +67,33 @@ const fixture = await build({
       <CommandPalette open devices={[{ id: "pc", name: "Demo", os: "windows", online: true, privacy_active: false, allow_remote_control: true }]} mode="desktop" />
     </>);
     window.showDisplays = (active = 1, count = 5, os = "", hidden = [], busy = "", virtualOnly = false) => root.render(<StreamHudBar
-      deviceOs={os} displayBusy={busy} onExtendDisplay={mode => sent.push(["extend", mode ?? null])}
-      onDisplayMode={(...mode) => sent.push(mode)}
-      onRemoveDisplay={id => sent.push(["remove", id])}
-      onOpenDisplayWindow={id => sent.push(["detach", id])}
-      hiddenDisplayIds={new Set(hidden)} onStopViewing={id => sent.push(["stop", id])}
-      onResumeViewing={id => sent.push(["resume", id])}
-      displays={Array.from({ length: count }, (_, i) => ({
+      session={{
+        deviceOs: os,
+        connState: "connected",
+      }}
+      display={{
+        displayBusy: busy,
+        onExtendDisplay: mode => sent.push(["extend", mode ?? null]),
+        onDisplayMode: (...mode) => sent.push(mode),
+        onRemoveDisplay: id => sent.push(["remove", id]),
+        onOpenDisplayWindow: id => sent.push(["detach", id]),
+        hiddenDisplayIds: new Set(hidden),
+        onStopViewing: id => sent.push(["stop", id]),
+        onResumeViewing: id => sent.push(["resume", id]),
+        displays: Array.from({ length: count }, (_, i) => ({
         id: i + 1, name: "Display " + (i + 1), is_main: i === 0, is_virtual: os === "windows" ? virtualOnly || i > 0 : i === 1,
         managed: os === "windows" && (virtualOnly || i > 0), removable: os === "windows" && (virtualOnly || i > 0),
         width: 2560, height: 1440, refresh_rate: 60, modes: i>0 ? [{width:1920,height:1080,refresh_rate:144},{width:2560,height:1440,refresh_rate:60}] : undefined,
-      }))}
-      activeDisplayId={active} onSelectDisplay={id => sent.push(id)} connState="connected" />);
+      })),
+        activeDisplayId: active,
+        onSelectDisplay: id => sent.push(id),
+      }}
+      audio={{}}
+      clipboard={{}}
+      input={{}}
+      quality={{}}
+      privacy={{}}
+    />);
     function DisplaySessionFixture() {
       const session = useStreamDisplays({
         mode: "web", device: {id:"display-session", name:"Fixture", os:"windows"}, options: {}, viewOnly: false,
@@ -81,9 +108,26 @@ const fixture = await build({
     window.showDisplaySession = () => root.render(<DisplaySessionFixture />);
     window.showTools = ({ lang = "en-US", viewOnly = false, fixed = false, touch = false } = {}) => {
       setLanguage(lang);
-      root.render(<StreamHudBar key={lang + viewOnly + fixed + touch} viewOnly={viewOnly} fixedViewOnly={fixed} touchBarOpen={touch}
-        displays={[{id:1,name:"Display 1"},{id:2,name:"Display 2"}]} activeDisplayId={1} connState="connected"
-        onOpenTool={tool => openToolWindow("web", {id:"pc/1",name:"Demo"}, tool)} />);
+      root.render(<StreamHudBar
+        key={lang + viewOnly + fixed + touch}
+        session={{
+          viewOnly,
+          fixedViewOnly: fixed,
+          connState: "connected",
+          onOpenTool: tool => openToolWindow("web", {id:"pc/1",name:"Demo"}, tool),
+        }}
+        display={{
+          displays: [{id:1,name:"Display 1"},{id:2,name:"Display 2"}],
+          activeDisplayId: 1,
+        }}
+        audio={{}}
+        clipboard={{}}
+        input={{
+          touchBarOpen: touch,
+        }}
+        quality={{}}
+        privacy={{}}
+      />);
       return tr(viewOnly ? "expandWatchSettings" : "expandToolsAndQualitySettings");
     };
     function Panels() {

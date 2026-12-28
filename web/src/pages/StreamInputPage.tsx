@@ -33,7 +33,7 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
           <p className="secondary-text">{tr("videoDefaultsHelp")}</p>
         </header>
 
-        <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+        <div className="divide-y divide-border border-t border-border">
           <SettingRow
             title={tr("connectionMode")}
             description={tr("connectionModeHelp")}
@@ -158,12 +158,12 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
         <Card className="flex flex-col gap-4">
           <header>
             <h2 className="section-title">{tr("smartMouseNativeInputDesktop")}</h2>
-            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+            <p className="text-[13px] text-muted-foreground">
               {tr("nativeInputHelp")}
             </p>
           </header>
 
-          <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+          <div className="divide-y divide-border border-t border-border">
             <SettingRow
               title={tr("smartMouseMode")}
               description={tr("smartMouseDesktopHelp")}
@@ -203,12 +203,12 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
         <Card className="flex flex-col gap-4">
           <header>
             <h2 className="section-title">{tr("browserMouseShortcuts")}</h2>
-            <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+            <p className="text-[13px] text-muted-foreground">
               {tr("browserInputHelp")}
             </p>
           </header>
 
-          <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+          <div className="divide-y divide-border border-t border-border">
             <SettingRow
               title={tr("smartMouseMode")}
               description={tr("smartMouseHelp")}
@@ -287,12 +287,12 @@ export function StreamInputPage({ mode, prefs, onChange }: StreamInputPageProps)
       <Card className="flex flex-col gap-4">
         <header>
           <h2 className="section-title">{tr("audioClipboard")}</h2>
-          <p className="text-[13px] text-light-muted-text dark:text-dark-muted-text">
+          <p className="text-[13px] text-muted-foreground">
             {tr("clipboardAccessHelp")}
           </p>
         </header>
 
-        <div className="divide-y divide-light-border dark:divide-dark-border border-t border-light-border dark:border-dark-border">
+        <div className="divide-y divide-border border-t border-border">
           <SettingRow
             title={tr("enableRemoteAudioByDefault")}
             description={tr("audioDefaultHelp")}

@@ -24,7 +24,6 @@ internal fun buildInsecureOkHttpClient(base: OkHttpClient, insecureServerUrl: St
         "Insecure TLS override requires HTTPS URL"
     }
     val expectedHost = allowed.host
-    val expectedPort = allowed.port
 
     @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
     val trustManager = object : X509TrustManager {
@@ -39,8 +38,8 @@ internal fun buildInsecureOkHttpClient(base: OkHttpClient, insecureServerUrl: St
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
     }
 
-    val hostnameVerifier = HostnameVerifier { hostname, session ->
-        hostname.equals(expectedHost, ignoreCase = true) && session.peerPort == expectedPort
+    val hostnameVerifier = HostnameVerifier { hostname, _ ->
+        hostname.equals(expectedHost, ignoreCase = true)
     }
 
     val sslContext = SSLContext.getInstance("TLS")

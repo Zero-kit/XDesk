@@ -1,5 +1,7 @@
 package com.xdesk.mobile.ui
 
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import com.xdesk.mobile.ui.components.ZincIconButton
 import com.xdesk.mobile.ui.components.ZincDropdownMenu
 import androidx.activity.compose.LocalActivity
@@ -15,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xdesk.mobile.R
-import org.json.JSONObject
 import com.xdesk.mobile.XDeskApplication
 import com.xdesk.mobile.msgText
 import com.xdesk.mobile.ui.theme.XDeskColors
@@ -50,7 +51,7 @@ fun LanguageMenu(modifier: Modifier = Modifier) {
                         if (!active) {
                             if (app.accountPreferences.isBound()) {
                                 val value = tag.substringBefore('-').ifEmpty { "auto" }
-                                app.accountPreferences.patch(JSONObject().put("language", value))
+                                app.accountPreferences.patch(buildJsonObject { put("language", value) })
                             } else {
                                 app.changeLanguage(tag)
                                 if (Build.VERSION.SDK_INT < 33) activity.recreate()

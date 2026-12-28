@@ -11,15 +11,22 @@ const fixture = await build({
   bundle: true, write: false, jsx: "automatic",
   define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
   stdin: { resolveDir: process.cwd(), loader: "jsx", contents: `
+    import { useState } from "react";
     import { createRoot } from "react-dom/client";
     import { DeviceCard } from "./src/components/devices/DeviceCard";
     import { AdminServerSection } from "./src/components/account/AdminServerSection";
     import { setLanguage } from "./src/i18n";
     setLanguage(document.documentElement.lang);
     const device = { id: "local", name: "Workstation", os: "darwin", codecs: "h264", online: true };
+    function Fixture() {
+      const [menu, setMenu] = useState(false);
+      const [renaming, setRenaming] = useState(false);
+      return <DeviceCard device={device} localDeviceId="local" mode="desktop" renaming={renaming}
+        menuOpen={menu} onMenuChange={setMenu} onStartRename={() => { setMenu(false); setRenaming(true); }}
+        onRenameCancel={() => setRenaming(false)} onRegisterEl={() => {}} onSaveEdit={async edit => { window.deviceEdit = edit; }} />;
+    }
     createRoot(document.querySelector("#root")).render(<>
-      <DeviceCard device={device} localDeviceId="local" mode="desktop" renaming
-        renameText={device.name} onRegisterEl={() => {}} onRenameSubmit={() => {}} />
+      <Fixture />
       <div className="settings-page"><AdminServerSection currentUserId="1" /></div>
     </>);
   ` },
@@ -41,7 +48,10 @@ try {
     for (const lang of ["en-US", "zh-CN"]) {
       await page.goto("http://localhost/?" + lang);
       await page.addScriptTag({ content: fixture.outputFiles[0].text });
+      await page.locator("[aria-haspopup=menu]").first().click();
+      await page.getByRole("menuitem", { name: /^(rename|重命名)$/i }).click();
       const name = page.locator(".device-heading input");
+      assert.equal(await name.inputValue(), "Workstation");
       await name.focus();
       for (const dark of [false, true]) {
         await page.evaluate(value => document.documentElement.classList.toggle("dark", value), dark);
@@ -54,6 +64,16 @@ try {
               style.boxShadow.includes("4px")) throw Error([rect.height, meta.top - rect.bottom, style.borderColor, style.boxShadow]);
         });
       }
+      await name.fill("Discard this edit");
+      await name.press("Escape");
+      await name.waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => window.deviceEdit), undefined);
+      await page.locator("[aria-haspopup=menu]").first().click();
+      await page.getByRole("menuitem", { name: /^(rename|重命名)$/i }).click();
+      assert.equal(await name.inputValue(), "Workstation");
+      await name.fill("  Updated workstation  ");
+      await name.press("Enter");
+      assert.deepEqual(await page.evaluate(() => window.deviceEdit), { name: "Updated workstation" });
       await page.locator("button:has(.lucide-key-round)").click();
       for (const width of [320, 360, 900]) {
         await page.setViewportSize({ width, height: 740 });

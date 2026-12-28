@@ -29,18 +29,18 @@ export function ActiveForwards({ devices, status }: { devices: Device[]; status:
         </Button>
       </Dialog.Trigger>}
       <Dialog.Portal>
-        <Dialog.Content className="fixed right-3 top-16 z-50 w-[min(24rem,calc(100vw-1.5rem))] rounded-xl border border-light-border bg-light-surface p-3 text-light-on-surface shadow-lg animate-modal-enter dark:border-dark-border dark:bg-dark-surface dark:text-dark-on-surface">
+        <Dialog.Content className="fixed right-3 top-16 z-50 w-[min(24rem,calc(100vw-1.5rem))] rounded-xl border border-border bg-card p-3 text-card-foreground shadow-lg animate-modal-enter">
           <header className="flex items-center justify-between gap-2">
             <Dialog.Title className="section-title">{tr("portForward")}</Dialog.Title>
             <Dialog.Close asChild><Button variant="ghost" size="xs" aria-label={tr("cancel")} data-tip={tr("cancel")}><X className="size-3.5" /></Button></Dialog.Close>
           </header>
           <Dialog.Description className="secondary-text">{tr("forwardListeningCount", active.length)}</Dialog.Description>
-          <ul className="mt-2 max-h-[50vh] divide-y divide-light-border overflow-auto dark:divide-dark-border">
+          <ul className="mt-2 max-h-[50vh] divide-y divide-border overflow-auto">
             {active.map(rule => (
               <li key={rule.id} className="flex items-center justify-between gap-2 py-2">
                 <div className="min-w-0 text-xs">
                   <p className="truncate font-medium">{devices.find(device => device.id === rule.device_id)?.name ?? rule.device_id}</p>
-                  <p className="break-all font-mono text-light-muted-text dark:text-dark-muted-text">
+                  <p className="break-all font-mono text-muted-foreground">
                     {localForwardAddress(rule.local_port, rule.listen_all_ipv4)} → {forwardTarget(forwardTargetHost(rule.target_host), rule.target_port)}
                   </p>
                 </div>

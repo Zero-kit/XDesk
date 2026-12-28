@@ -466,6 +466,9 @@
     <string name="guide_install_update">安装更新</string>
     <string name="install_update_failed">无法打开 Android 安装器。</string>
     <string name="remote_update_scheduled">已安排远程更新 · v%1$s</string>
+    <string name="remote_update_channel_mismatch">设备当前使用其他更新渠道。请在更新渠道中重新下发设备策略，等设备确认后再安排更新。</string>
+    <string name="remote_update_server_connection_failed">目标设备的安装器无法连接服务器领取任务。若使用自签名 HTTPS，请确认目标系统已信任服务器证书。</string>
+    <string name="remote_update_previous">上次更新结果</string>
     <string name="remote_update_schedule">安排更新</string>
     <string name="remote_update_pending">等待客户端检查更新</string>
     <string name="remote_update_verifying">正在校验</string>

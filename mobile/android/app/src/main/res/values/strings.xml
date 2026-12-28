@@ -467,6 +467,9 @@
     <string name="guide_install_update">Install update</string>
     <string name="install_update_failed">Could not open the Android package installer.</string>
     <string name="remote_update_scheduled">Remote update scheduled · v%1$s</string>
+    <string name="remote_update_channel_mismatch">The device is using a different update channel. Resend the device policy and wait for its confirmation before scheduling an update.</string>
+    <string name="remote_update_server_connection_failed">The target installer could not connect to the server to claim the task. For self-signed HTTPS, verify that the target system trusts the server certificate.</string>
+    <string name="remote_update_previous">Previous update result</string>
     <string name="remote_update_schedule">Schedule update</string>
     <string name="remote_update_pending">Waiting for an update check</string>
     <string name="remote_update_verifying">Verifying</string>

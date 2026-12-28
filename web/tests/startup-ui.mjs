@@ -171,7 +171,7 @@ try {
       window.__TAURI_INTERNALS__ = {
         async invoke(command, args) {
           if (command === "open_native_viewer") {
-            window.viewerRequests.push(args);
+            window.viewerRequests.push(args.request);
             return true;
           }
           if (command === "get_host_config") return defaults;

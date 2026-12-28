@@ -32,7 +32,12 @@ export function useRemoteDesktopUpdate(local: DeviceUpdatePolicy | undefined, ch
             await reportDeviceUpdateTask(task.id, "failed", "", "The device update policy changed.");
             return;
           }
-          if (task.channel !== channel) return;
+          if (local.reported_update_channel_rev !== local.update_channel_rev ||
+              local.reported_update_channel !== channel) return;
+          if (task.channel !== channel) {
+            await reportDeviceUpdateTask(task.id, "failed", "", "update_task_channel_mismatch");
+            return;
+          }
           if (compareSemver(APP_VERSION, task.target_version) >= 0) {
             await reportDeviceUpdateTask(task.id, "satisfied", APP_VERSION);
             return;
@@ -48,10 +53,15 @@ export function useRemoteDesktopUpdate(local: DeviceUpdatePolicy | undefined, ch
           try {
             await invokeTauriStrict("install_update", { url: task.asset_url, preview: channel === "preview",
               remoteTask: { id: task.id, sha256: task.asset_sha256, server, token } });
-          } catch {
-            // Native code reports failures after it claims the task. Show the
-            // server's current state before trying again if the claim failed.
+          } catch (error) {
             startedTasks.current.delete(task.id);
+            const code = error instanceof Error ? error.message : error;
+            if (code !== "update_task_server_connection_failed" || !stillCurrent()) return;
+            // A transport error can happen before or after the claim reaches the server.
+            const current = await fetchDeviceUpdateTask();
+            if (!stillCurrent() || current?.id !== task.id || current.status !== "pending") return;
+            await reportDeviceUpdateTask(task.id, "failed", "", code);
+            localStorage.removeItem(marker);
           }
         } finally {
           running.current = false;
@@ -74,5 +84,5 @@ export function useRemoteDesktopUpdate(local: DeviceUpdatePolicy | undefined, ch
       window.clearTimeout(timer);
       window.removeEventListener("xdesk:update-task", wake);
     };
-  }, [local?.device_id, local?.update_channel_rev, local?.effective_update_channel, channel, enabled]);
+  }, [local?.device_id, local?.update_channel_rev, local?.effective_update_channel, local?.reported_update_channel_rev, local?.reported_update_channel, channel, enabled]);
 }

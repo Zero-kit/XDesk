@@ -8,6 +8,7 @@ import (
 )
 
 var ErrInvalidUpdatePolicy = errors.New("invalid update policy")
+var ErrUpdateChannelMismatch = errors.New("device reported a different update channel")
 
 func ValidUpdateChannel(channel string) bool {
 	return channel == "stable" || channel == "preview"

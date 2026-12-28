@@ -17,7 +17,7 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 const badgeTones = {
-  neutral: "border-light-border bg-light-surface-subtle text-light-muted-text dark:border-dark-border dark:bg-dark-surface-subtle dark:text-dark-muted-text",
+  neutral: "border-border bg-muted text-muted-foreground   ",
   success: "border-emerald-border bg-emerald-surface text-emerald-text dark:border-online/30 dark:bg-online/15 dark:text-online",
   warning: "border-warning-border bg-warning-surface text-warning-text dark:border-warning/30 dark:bg-warning/15 dark:text-warning",
   danger: "border-error-border bg-error-surface text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger",
@@ -51,11 +51,11 @@ export function ProgressBar({ value, label, className }: {
 export function DisclosureRow({ children, className }: React.ComponentProps<"summary">) {
   return (
     <summary className={cn(
-      "-mx-2 flex cursor-pointer select-none list-none items-center justify-between gap-2 rounded-md px-2 py-1.5 hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle [&::-webkit-details-marker]:hidden [details[open]>&>svg]:rotate-90",
+      "-mx-2 flex cursor-pointer select-none list-none items-center justify-between gap-2 rounded-md px-2 py-1.5 hover:bg-muted  [&::-webkit-details-marker]:hidden [details[open]>&>svg]:rotate-90",
       className,
     )}>
       <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">{children}</span>
-      <ChevronRight aria-hidden className="size-4 shrink-0 text-light-muted-text motion-safe:transition-transform dark:text-dark-muted-text" />
+      <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground motion-safe:transition-transform" />
     </summary>
   );
 }
@@ -79,7 +79,7 @@ export function Card({
   );
 }
 
-const fieldClass = "h-9 min-w-0 rounded-md border border-input bg-card px-3 py-1.5 text-[13px] text-foreground placeholder:text-muted-foreground transition-colors hover:border-light-border-strong dark:hover:border-dark-border-strong focus-visible:border-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50";
+const fieldClass = "h-9 min-w-0 rounded-md border border-input bg-card px-3 py-1.5 text-[13px] text-foreground placeholder:text-muted-foreground transition-colors hover:border-border-strong  focus-visible:border-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50";
 
 export const StreamOverlayContext = React.createContext(false);
 
@@ -212,7 +212,7 @@ export function Checkbox({
       aria-label={ariaLabel}
       onCheckedChange={(next) => onCheckedChange(next === true)}
       className={cn(
-        "peer inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-light-border-strong dark:border-dark-border-strong bg-light-surface dark:bg-dark-surface text-light-on-primary dark:text-dark-on-primary transition-colors data-[state=checked]:border-light-primary data-[state=checked]:bg-light-primary dark:data-[state=checked]:border-dark-primary dark:data-[state=checked]:bg-dark-primary disabled:cursor-not-allowed disabled:opacity-50",
+        "peer inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-border-strong  bg-card  text-primary-foreground  transition-colors data-[state=checked]:border-primary data-[state=checked]:bg-primary dark:data-[state=checked]: dark:data-[state=checked]: disabled:cursor-not-allowed disabled:opacity-50",
         className,
       )}
     >
@@ -319,21 +319,23 @@ export function DropdownMenuContent({ children, className, anchor, onClose, ...p
   );
 }
 
-export function DropdownMenuItem({ children, onClick, danger, checked, className }: {
+export function DropdownMenuItem({ children, onClick, danger, checked, disabled, className }: {
   children: React.ReactNode;
   onClick: () => void;
   danger?: boolean;
   checked?: boolean;
+  disabled?: boolean;
   className?: string;
 }) {
   return (
-    <Dropdown.Item asChild onSelect={onClick}>
+    <Dropdown.Item asChild onSelect={onClick} disabled={disabled}>
       <button
         type="button"
+        disabled={disabled}
         role={checked === undefined ? "menuitem" : "menuitemradio"}
         aria-checked={checked}
         className={cn(
-          "w-full px-2 py-1.5 rounded-sm flex items-center justify-between gap-3 text-left text-[12px] outline-none transition-colors",
+          "w-full px-2 py-1.5 rounded-sm flex items-center justify-between gap-3 text-left text-[12px] outline-none transition-colors disabled:opacity-50",
           danger
             ? "text-error-text dark:text-hud-danger data-[highlighted]:bg-error-surface dark:data-[highlighted]:bg-hud-danger-bg font-medium"
             : "text-card-foreground data-[highlighted]:bg-muted aria-checked:font-medium",
@@ -356,12 +358,12 @@ export function WindowControls({ className = "", onClose }: { className?: string
   if (!isWinDesktop) return null;
 
   return (
-    <div className={`inline-flex items-center gap-0.5 ml-1 pl-2 border-l border-light-border dark:border-dark-border ${className}`}>
+    <div className={`inline-flex items-center gap-0.5 ml-1 pl-2 border-l border-border  ${className}`}>
       <button
         type="button"
         aria-label={tr("minimize")} data-tip={tr("minimize")}
         onClick={() => void invokeTauri("window_minimize")}
-        className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
+        className="w-7 h-7 rounded-sm flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-card-foreground transition-colors"
       >
         <Minus className="w-3.5 h-3.5" />
       </button>
@@ -369,7 +371,7 @@ export function WindowControls({ className = "", onClose }: { className?: string
         type="button"
         aria-label={tr("maximizeOrRestore")} data-tip={tr("maximizeOrRestore")}
         onClick={() => void invokeTauri("window_toggle_maximize")}
-        className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle hover:text-light-on-surface dark:hover:text-dark-on-surface transition-colors"
+        className="w-7 h-7 rounded-sm flex items-center justify-center text-muted-foreground hover:bg-muted hover:text-card-foreground transition-colors"
       >
         <Square className="w-3 h-3" />
       </button>
@@ -377,7 +379,7 @@ export function WindowControls({ className = "", onClose }: { className?: string
         type="button"
         aria-label={tr("closeWindow")} data-tip={tr("closeWindow")}
         onClick={onClose ?? (() => void invokeTauri("window_close"))}
-        className="w-7 h-7 rounded-sm flex items-center justify-center text-light-muted-text dark:text-dark-muted-text hover:bg-error hover:text-white transition-colors"
+        className="w-7 h-7 rounded-sm flex items-center justify-center text-muted-foreground hover:bg-error hover:text-white transition-colors"
       >
         <X className="w-3.5 h-3.5" />
       </button>
@@ -402,10 +404,10 @@ export function Switch({
       checked={checked}
       aria-label={label}
       onCheckedChange={onChange}
-      className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-150 bg-light-border-strong dark:bg-dark-border-strong data-[state=checked]:bg-primary disabled:cursor-not-allowed disabled:opacity-50"
+      className="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-150 bg-border-strong data-[state=checked]:bg-primary disabled:cursor-not-allowed disabled:opacity-50"
     >
       <SwitchPrimitive.Thumb
-        className="pointer-events-none inline-block h-4 w-4 rounded-full shadow-sm transition-transform duration-150 translate-x-0 bg-light-surface dark:bg-dark-muted-text data-[state=checked]:translate-x-4 data-[state=checked]:bg-light-on-primary dark:data-[state=checked]:bg-dark-on-primary"
+        className="pointer-events-none inline-block h-4 w-4 rounded-full shadow-sm transition-transform duration-150 translate-x-0 bg-card bg-muted-foreground data-[state=checked]:translate-x-4 data-[state=checked]:bg-primary-foreground dark:data-[state=checked]:"
       />
     </SwitchPrimitive.Root>
   );
@@ -665,11 +667,11 @@ export function ConfirmDialog({
           )}
         >
           <div className="flex flex-col gap-1.5">
-            <DialogPrimitive.Title className="text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+            <DialogPrimitive.Title className="text-[15px] font-semibold text-card-foreground">
               {title}
             </DialogPrimitive.Title>
             {description ? (
-              <DialogPrimitive.Description className="text-[13px] text-light-muted-text dark:text-dark-muted-text leading-relaxed">
+              <DialogPrimitive.Description className="text-[13px] text-muted-foreground leading-relaxed">
                 {description}
               </DialogPrimitive.Description>
             ) : (

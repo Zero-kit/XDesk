@@ -14,8 +14,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.contentOrNull
 import java.io.File
 import java.io.IOException
 
@@ -46,17 +50,36 @@ internal data class RemoteUpdateTask(
     companion object {
         private val taskId = Regex("[a-f0-9]{32}")
 
-        fun parse(json: JSONObject): RemoteUpdateTask? {
-            val id = json.optString("id")
+        fun parse(json: JsonObject): RemoteUpdateTask? {
+            val id = (json["id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             if (!taskId.matches(id)) return null
+            val task = apiJson.decodeFromJsonElement(UpdateTaskResponse.serializer(), json)
             return RemoteUpdateTask(
-                id, json.getString("device_id"), json.getLong("policy_rev"), channelFromWire(json.getString("channel")),
-                json.getString("target_version"), json.getInt("target_build_code"), json.getString("asset_url"),
-                json.getString("asset_sha256"), json.getString("status"), json.optString("error_message"),
+                id, task.deviceId, task.revision, channelFromWire(task.channel), task.version,
+                task.buildCode, task.url, task.digest, task.status, task.errorMessage,
             )
         }
     }
 }
+
+@Serializable
+private data class UpdateTaskResponse(
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("policy_rev") val revision: Long,
+    val channel: String,
+    @SerialName("target_version") val version: String,
+    @SerialName("target_build_code") val buildCode: Int,
+    @SerialName("asset_url") val url: String,
+    @SerialName("asset_sha256") val digest: String,
+    val status: String,
+    @SerialName("error_message") val errorMessage: String = "",
+)
+
+private fun installTarget(scope: String, version: String, buildCode: Int): String = buildJsonArray {
+    add(JsonPrimitive(scope))
+    add(JsonPrimitive(version))
+    add(JsonPrimitive(buildCode))
+}.toString()
 
 internal object RemoteApkInstall {
     val confirmation = MutableStateFlow<Pair<String, Intent?>?>(null)
@@ -73,9 +96,11 @@ internal object RemoteApkInstall {
     }
 
     fun runningTargets(context: Context, scope: String, version: String, buildCode: Int): List<String> {
-        val target = JSONArray(listOf(scope, version, buildCode)).toString()
+        val target = installTarget(scope, version, buildCode)
+        val targetKey = apiJson.parseToJsonElement(target)
         return state(context).all.mapNotNull { (key, value) ->
-            key.removePrefix("target:").takeIf { key.startsWith("target:") && value == target }
+            key.removePrefix("target:").takeIf { key.startsWith("target:") && (value == target ||
+                value is String && runCatching { apiJson.parseToJsonElement(value) == targetKey }.getOrDefault(false)) }
         }
     }
 
@@ -155,7 +180,7 @@ internal object RemoteApkInstall {
                 val intent = Intent(context, RemoteUpdateReceiver::class.java).putExtra("task_id", task.id)
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
                 val result = PendingIntent.getBroadcast(context, id, intent, flags)
-                val target = JSONArray(listOf(scope, task.version, task.buildCode)).toString()
+                val target = installTarget(scope, task.version, task.buildCode)
                 state(context).record { putInt("session:${task.id}", id).putString("target:${task.id}", target) }
                 session.commit(result.intentSender)
             }

@@ -1,5 +1,7 @@
 package com.xdesk.mobile.ui
 
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import androidx.core.content.edit
 import android.content.Context
 import android.content.Intent
@@ -29,7 +31,6 @@ import com.xdesk.mobile.ui.components.ZincButton
 import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincDialog
 import com.xdesk.mobile.ui.theme.XDeskColors
-import org.json.JSONObject
 
 internal fun guidePreferences(context: Context) =
     context.getSharedPreferences("usage_guide", Context.MODE_PRIVATE)
@@ -66,7 +67,7 @@ internal fun TouchGuideDialog(onClose: () -> Unit) {
 }
 
 @Composable
-internal fun UsageGuideDialog(serverUrl: String, health: HealthInfo?, onClose: () -> Unit) {
+internal fun UsageGuideDialog(api: XDeskApi, serverUrl: String, health: HealthInfo?, onClose: () -> Unit) {
     val context = LocalContext.current
     var gestures by remember { mutableStateOf(false) }
     var unrestricted by remember { mutableStateOf(false) }
@@ -77,9 +78,9 @@ internal fun UsageGuideDialog(serverUrl: String, health: HealthInfo?, onClose: (
     var probe by remember(serverUrl) { mutableStateOf(health) }
     var refresh by remember { mutableIntStateOf(0) }
     var checking by remember { mutableStateOf(false) }
-    LaunchedEffect(serverUrl, refresh) {
+    LaunchedEffect(api, serverUrl, refresh) {
         checking = true
-        probe = XDeskApi { com.xdesk.mobile.data.readInsecureTlsServer(context) }.fetchHealth(serverUrl).getOrNull()
+        probe = api.fetchHealth(serverUrl).getOrNull()
         checking = false
     }
     LaunchedEffect(context) {
@@ -136,7 +137,7 @@ internal fun UsageGuideDialog(serverUrl: String, health: HealthInfo?, onClose: (
         ZincButton(variant = ZincButtonVariant.Outline, onClick = {
             guidePreferences(context).edit { remove("stream_hint_seen") }
             (context.applicationContext as XDeskApplication).accountPreferences.patch(
-                JSONObject().put("stream_hint_seen", false),
+                buildJsonObject { put("stream_hint_seen", false) },
             )
             gestures = true
         }) { Text(msgText(R.string.guide_reset_hint)) }

@@ -145,7 +145,7 @@ export function TouchControlBar({
             className={`h-8 px-2 rounded text-[11px] font-medium border shrink-0 transition-colors ${
               typeDirect
                 ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40 dark:text-online"
-                : "bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text"
+                : "bg-muted/80  border-border  text-muted-foreground "
             }`}
           >
             {typeDirect ? tr("type") : tr("paste")}
@@ -201,7 +201,7 @@ export function TouchControlBar({
           className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[12px] font-medium border shrink-0 transition-colors ${
             touchMode === "trackpad"
               ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40 dark:text-online"
-              : "bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface"
+              : "bg-muted/80  border-border  text-card-foreground "
           }`}
         >
           {touchMode === "trackpad" ? <MousePointer2 className="w-3.5 h-3.5" /> : <Hand className="w-3.5 h-3.5" />}
@@ -219,7 +219,7 @@ export function TouchControlBar({
           </button>
         )}
 
-        <div className="w-px h-4 bg-light-border dark:bg-dark-border mx-0.5 shrink-0" />
+        <div className="w-px h-4 bg-border mx-0.5 shrink-0" />
 
         {modifiers.map((m) => {
           const active = latched.includes(m.vk);
@@ -233,7 +233,7 @@ export function TouchControlBar({
               className={`px-2 py-1 rounded text-[12px] font-medium border shrink-0 transition-colors ${
                 active
                   ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40 dark:text-online"
-                  : "bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface"
+                  : "bg-muted/80  border-border  text-card-foreground "
               }`}
             >
               {m.label}
@@ -241,26 +241,26 @@ export function TouchControlBar({
           );
         })}
 
-        <div className="w-px h-4 bg-light-border dark:bg-dark-border mx-0.5 shrink-0" />
+        <div className="w-px h-4 bg-border mx-0.5 shrink-0" />
 
         {QUICK_KEYS.map((k) => (
           <button
             key={k.label}
             type="button"
             onClick={() => tapKey(k.vk)}
-            className="px-2 py-1 rounded text-[12px] font-medium bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface active:opacity-70 shrink-0"
+            className="px-2 py-1 rounded text-[12px] font-medium bg-muted/80 border border-border text-card-foreground active:opacity-70 shrink-0"
           >
             {k.label}
           </button>
         ))}
 
-        <div className="w-px h-4 bg-light-border dark:bg-dark-border mx-0.5 shrink-0" />
+        <div className="w-px h-4 bg-border mx-0.5 shrink-0" />
 
         <button
           type="button"
           aria-label={tr("leftArrow")} data-tip={tr("leftArrow")}
           onClick={() => tapKey(0x25)}
-          className="p-1.5 rounded bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface shrink-0"
+          className="p-1.5 rounded bg-muted/80 border border-border text-card-foreground shrink-0"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
         </button>
@@ -268,7 +268,7 @@ export function TouchControlBar({
           type="button"
           aria-label={tr("upArrow")} data-tip={tr("upArrow")}
           onClick={() => tapKey(0x26)}
-          className="p-1.5 rounded bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface shrink-0"
+          className="p-1.5 rounded bg-muted/80 border border-border text-card-foreground shrink-0"
         >
           <ArrowUp className="w-3.5 h-3.5" />
         </button>
@@ -276,7 +276,7 @@ export function TouchControlBar({
           type="button"
           aria-label={tr("downArrow")} data-tip={tr("downArrow")}
           onClick={() => tapKey(0x28)}
-          className="p-1.5 rounded bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface shrink-0"
+          className="p-1.5 rounded bg-muted/80 border border-border text-card-foreground shrink-0"
         >
           <ArrowDown className="w-3.5 h-3.5" />
         </button>
@@ -284,18 +284,18 @@ export function TouchControlBar({
           type="button"
           aria-label={tr("rightArrow")} data-tip={tr("rightArrow")}
           onClick={() => tapKey(0x27)}
-          className="p-1.5 rounded bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface shrink-0"
+          className="p-1.5 rounded bg-muted/80 border border-border text-card-foreground shrink-0"
         >
           <ArrowRight className="w-3.5 h-3.5" />
         </button>
 
-        <div className="w-px h-4 bg-light-border dark:bg-dark-border mx-0.5 shrink-0" />
+        <div className="w-px h-4 bg-border mx-0.5 shrink-0" />
 
         <button
           type="button"
           data-tip={tr("typeClipboardHint")}
           onClick={onTypeClipboard}
-          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[12px] font-medium bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface active:opacity-70 shrink-0"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[12px] font-medium bg-muted/80 border border-border text-card-foreground active:opacity-70 shrink-0"
         >
           <ClipboardType className="w-3.5 h-3.5" />
           <span>{tr("type")}</span>
@@ -308,7 +308,7 @@ export function TouchControlBar({
           className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[12px] font-medium border shrink-0 ${
             textOpen
               ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/20 dark:border-online/40 dark:text-online"
-              : "bg-light-surface-subtle/80 dark:bg-dark-surface-subtle/80 border-light-border dark:border-dark-border text-light-on-surface dark:text-dark-on-surface"
+              : "bg-muted/80  border-border  text-card-foreground "
           }`}
         >
           <Keyboard className="w-3.5 h-3.5" />
@@ -319,7 +319,7 @@ export function TouchControlBar({
           type="button"
           data-tip={tr("hideVirtualKeysHint")} aria-label={tr("hideVirtualKeysHint")}
           onClick={onClose}
-          className="p-1.5 rounded text-light-muted-text dark:text-dark-muted-text hover:text-light-on-surface dark:hover:text-dark-on-surface shrink-0"
+          className="p-1.5 rounded text-muted-foreground hover:text-card-foreground shrink-0"
         >
           <X className="w-3.5 h-3.5" />
         </button>

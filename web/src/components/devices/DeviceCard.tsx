@@ -26,11 +26,13 @@ import type { Device, DeviceUpdatePolicy } from "../../lib/api";
 import { ClientMode } from "../../lib/platform";
 import { compareSemver } from "../../lib/updater";
 import { UpdateTaskBadge } from "./UpdateTaskBadge";
-import { canScheduleUpdate } from "./updateTaskActions";
+import { canScheduleUpdate, isFinishedUpdate } from "./updateTaskActions";
 import { Badge, Button, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, Input } from "../ui";
 
 const DeviceUpdatePolicyDialog = lazy(() => import("./DeviceUpdatePolicyDialog")
   .then(module => ({ default: module.DeviceUpdatePolicyDialog })));
+
+export type DeviceCardEdit = { name: string } | { group_name: string; notes: string };
 
 interface DeviceCardProps {
   device: Device;
@@ -43,10 +45,7 @@ interface DeviceCardProps {
   menuOpen: boolean;
   commandStatus?: { text: string; error?: boolean };
   renaming: boolean;
-  renameText: string;
   editingMeta: boolean;
-  metaGroup: string;
-  metaNotes: string;
   waking: boolean;
   policy?: DeviceUpdatePolicy;
   policyMessage: string;
@@ -58,14 +57,10 @@ interface DeviceCardProps {
   onRefreshPreview: (id: string) => void;
   onMenuChange: (open: boolean) => void;
   onStartRename: () => void;
-  onRenameTextChange: (v: string) => void;
   onRenameCancel: () => void;
-  onRenameSubmit: () => void;
   onStartEditMeta: () => void;
-  onMetaGroupChange: (v: string) => void;
-  onMetaNotesChange: (v: string) => void;
   onMetaCancel: () => void;
-  onMetaSubmit: () => void;
+  onSaveEdit: (edit: DeviceCardEdit) => Promise<void>;
   onRequestDelete: () => void;
   onRequestCommand: (action: "update" | "reboot" | "shutdown") => void;
   onWake: () => void;
@@ -97,10 +92,7 @@ export function DeviceCard({
   menuOpen,
   commandStatus,
   renaming,
-  renameText,
   editingMeta,
-  metaGroup,
-  metaNotes,
   waking,
   policy,
   policyMessage,
@@ -112,18 +104,36 @@ export function DeviceCard({
   onRefreshPreview,
   onMenuChange,
   onStartRename,
-  onRenameTextChange,
   onRenameCancel,
-  onRenameSubmit,
   onStartEditMeta,
-  onMetaGroupChange,
-  onMetaNotesChange,
   onMetaCancel,
-  onMetaSubmit,
+  onSaveEdit,
   onRequestDelete,
   onRequestCommand,
   onWake,
 }: DeviceCardProps) {
+  const [renameText, setRenameText] = useState("");
+  const [metaGroup, setMetaGroup] = useState("");
+  const [metaNotes, setMetaNotes] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const saveEdit = async (edit: DeviceCardEdit) => {
+    setSavingEdit(true);
+    try {
+      await onSaveEdit(edit);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+  const submitRename = () => {
+    const name = renameText.trim();
+    onRenameCancel();
+    if (!savingEdit && name && name !== d.name) void saveEdit({ name });
+  };
+  const submitMetadata = () => {
+    if (savingEdit) return;
+    onMetaCancel();
+    void saveEdit({ group_name: metaGroup.trim(), notes: metaNotes.trim() });
+  };
   const primaryButton = useRef<HTMLButtonElement>(null);
   const [connectOffset, setConnectOffset] = useState(0);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -181,11 +191,11 @@ export function DeviceCard({
       data-preview-id={d.id}
       ref={article}
       style={{ animationDelay: `${Math.min(index, 4) * 12}ms` }}
-      className={`animate-card-enter relative min-w-0 h-full bg-light-surface dark:bg-dark-surface border border-light-border dark:border-dark-border rounded-lg p-3.5 flex flex-col justify-between gap-3 transition-[border-color,transform,box-shadow] duration-150 ${
+      className={`animate-card-enter relative min-w-0 h-full bg-card  border border-border  rounded-lg p-3.5 flex flex-col justify-between gap-3 transition-[border-color,transform,box-shadow] duration-150 ${
         menuOpen ? "z-30" : ""
       } ${
         canConnect && !menuOpen
-          ? "hover:border-light-on-surface/25 dark:hover:border-dark-on-surface/25 hover:-translate-y-0.5 hover:shadow-sm"
+          ? "hover:border-card-foreground/25  hover:-translate-y-0.5 hover:shadow-sm"
           : !d.online && !isMobileController
             ? "opacity-75"
             : ""
@@ -193,17 +203,17 @@ export function DeviceCard({
     >
       <div className="flex flex-col gap-2.5">
         {canConnect ? (
-          <div className="group relative w-full h-32 rounded-md overflow-hidden border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle">
+          <div className="group relative w-full h-32 rounded-md overflow-hidden border border-border bg-muted">
             <button type="button" onClick={() => onConnect(d, isMobileSharing)}
               aria-label={connectionLabel + " · " + d.name}
               className="relative flex size-full items-center justify-center rounded-md focus-visible:after:absolute focus-visible:after:inset-0 focus-visible:after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring">
               {isMobileSharing ? (
-                <span className="flex items-center gap-2 text-xs text-light-muted-text dark:text-dark-muted-text">
+                <span className="flex items-center gap-2 text-xs text-muted-foreground">
                   <DeviceOsIcon os={d.os} />
                   {tr("sharing")}
                 </span>
               ) : d.privacy_active !== false ? (
-                <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="inline-flex items-center gap-2 text-xs">
                   <ShieldCheck aria-hidden className="size-4" />
                   {tr("previewPrivate")}
                 </span>
@@ -215,7 +225,7 @@ export function DeviceCard({
                   className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02] animate-panel-enter"
                 />
               ) : (
-                <span className="flex items-center gap-2 text-light-muted-text dark:text-dark-muted-text">
+                <span className="flex items-center gap-2 text-muted-foreground">
                   <DeviceOsIcon os={d.os} />
                   <span className="text-[11px]">{tr(previewUrl === null && !refreshingPreview ? "previewUnavailable" : "waitingForPreview")}</span>
                 </span>
@@ -236,7 +246,7 @@ export function DeviceCard({
             {metricsPill}
           </div>
         ) : (
-          <div className="relative w-full h-32 rounded-md overflow-hidden border border-light-border dark:border-dark-border bg-light-surface-subtle dark:bg-dark-surface-subtle flex flex-col items-center justify-center gap-1.5 text-light-muted-text dark:text-dark-muted-text">
+          <div className="relative w-full h-32 rounded-md overflow-hidden border border-border bg-muted flex flex-col items-center justify-center gap-1.5 text-muted-foreground">
             <DeviceOsIcon os={d.os} />
             {!isMobileController && (
               <span className="text-[11px]">
@@ -249,7 +259,7 @@ export function DeviceCard({
 
         <header className="flex items-start justify-between gap-2">
           <div className="flex flex-1 items-start gap-2 min-w-0">
-            <div className="w-9 h-9 mt-0.5 shrink-0 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border flex items-center justify-center text-light-on-surface dark:text-dark-on-surface">
+            <div className="w-9 h-9 mt-0.5 shrink-0 rounded bg-muted border border-border flex items-center justify-center text-card-foreground">
               <DeviceOsIcon os={d.os} />
             </div>
             <div className="device-heading min-w-0 flex-1">
@@ -258,9 +268,9 @@ export function DeviceCard({
                   <Input
                     autoFocus
                     value={renameText}
-                    onChange={(e) => onRenameTextChange(e.target.value)}
+                    onChange={(e) => setRenameText(e.target.value)}
                     onBlur={(e) => {
-                      if (!e.currentTarget.dataset.cancel) onRenameSubmit();
+                      if (!e.currentTarget.dataset.cancel) submitRename();
                     }}
                     onKeyDown={(e) => {
                       if (e.nativeEvent.isComposing) return;
@@ -271,10 +281,10 @@ export function DeviceCard({
                       }
                     }}
                     aria-label={tr("rename")}
-                    className="h-7 px-2 py-0 text-[14px] font-semibold focus-visible:!shadow-none focus-visible:border-light-primary dark:focus-visible:border-dark-primary"
+                    className="h-7 px-2 py-0 text-[14px] font-semibold focus-visible:!shadow-none focus-visible:border-primary"
                   />
                 ) : (
-                  <h2 className="flex min-w-0 items-center gap-1 text-[15px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                  <h2 className="flex min-w-0 items-center gap-1 text-[15px] font-semibold text-card-foreground">
                     <button type="button" onClick={() => setDetailsOpen(true)}
                       className="truncate rounded-sm text-left hover:underline underline-offset-4"
                       aria-label={`${tr("deviceDetails")} · ${d.name}`} data-tip={d.name} data-tip-truncate>
@@ -286,12 +296,12 @@ export function DeviceCard({
               </div>
               <div className="flex h-5 items-center gap-1.5">
                 {isSelf && (
-                  <span className="shrink-0 px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[10px] font-medium text-light-muted-text dark:text-dark-muted-text leading-none">
+                  <span className="shrink-0 px-1.5 py-0.5 rounded bg-muted border border-border text-[10px] font-medium text-muted-foreground leading-none">
                     {tr("thisDevice")}
                   </span>
                 )}
                 <span
-                  className="text-[12px] text-light-muted-text dark:text-dark-muted-text truncate leading-snug"
+                  className="text-[12px] text-muted-foreground truncate leading-snug"
                   data-tip={systemLabel} data-tip-truncate
                 >
                   {systemLabel}
@@ -306,7 +316,7 @@ export function DeviceCard({
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[12px] font-medium ${
                 statusActive
                   ? "bg-emerald-surface border-emerald-border text-emerald-text dark:bg-online/15 dark:border-online/30 dark:text-online"
-                  : "bg-light-surface-subtle dark:bg-dark-surface-subtle border-light-border dark:border-dark-border text-light-muted-text dark:text-dark-muted-text"
+                  : "bg-muted  border-border  text-muted-foreground "
               }`}
             >
               <span className="relative flex w-2 h-2">
@@ -315,7 +325,7 @@ export function DeviceCard({
                 )}
                 <span
                   className={`relative inline-flex w-2 h-2 rounded-full ${
-                    statusActive ? "bg-online" : "bg-light-muted-text"
+                    statusActive ? "bg-online" : "bg-muted-foreground"
                   }`}
                 />
               </span>
@@ -327,27 +337,34 @@ export function DeviceCard({
                 <button
                   type="button"
                   aria-label={tr("deviceActions")} data-tip={tr("deviceActions")}
-                  className="p-1 rounded-md hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle text-light-muted-text"
+                  className="p-1 rounded-md hover:bg-muted text-muted-foreground"
                 >
-                  <MoreHorizontal className="w-4 h-4 dark:text-dark-muted-text" />
+                  <MoreHorizontal className="w-4 h-4 text-muted-foreground" />
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent className="w-44 min-w-0 shadow-lg [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5">
                 <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("device")}</small>
                 {onToggleFavorite && <DropdownMenuItem onClick={onToggleFavorite}>
-                  <Star className={`w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text ${favorite ? "fill-current" : ""}`} />
+                  <Star className={`w-3.5 h-3.5 shrink-0 text-muted-foreground  ${favorite ? "fill-current" : ""}`} />
                   <span>{tr(favorite ? "unstarDevice" : "starDevice")}</span>
                 </DropdownMenuItem>}
                 <DropdownMenuItem onClick={() => setDetailsOpen(true)}>
                   <Info className="size-3.5 shrink-0 text-muted-foreground" />
                   <span>{tr("deviceDetails")}</span>
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={onStartRename}>
-                  <Pencil className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                <DropdownMenuItem disabled={savingEdit} onClick={() => {
+                  setRenameText(d.name);
+                  onStartRename();
+                }}>
+                  <Pencil className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
                   <span>{tr("rename")}</span>
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={onStartEditMeta}>
-                  <Tag className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                <DropdownMenuItem disabled={savingEdit} onClick={() => {
+                  setMetaGroup(d.group_name ?? "");
+                  setMetaNotes(d.notes ?? "");
+                  onStartEditMeta();
+                }}>
+                  <Tag className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
                   <span>{tr("groupNotes")}</span>
                 </DropdownMenuItem>
                 {((canConnect && !isMobileDevice) || canManageForwarding) && (
@@ -362,20 +379,20 @@ export function DeviceCard({
                       onOpenTool(d, "workspace");
                     }}
                   >
-                    <PanelsTopLeft className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                    <PanelsTopLeft className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
                     <span data-tip={tr("workspaceHint")}>{tr("displaysApps")}</span>
                   </DropdownMenuItem>
                 )}
                 {canManageForwarding && (
                   <DropdownMenuItem onClick={() => { onOpenTool(d, "port_forward"); }}>
-                    <ArrowLeftRight className="size-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                    <ArrowLeftRight className="size-3.5 shrink-0 text-muted-foreground" />
                     <span>{tr("portForward")}</span>
                   </DropdownMenuItem>
                 )}
                 <DropdownMenuSeparator />
                 <small className="block px-2 pt-1 pb-0.5 opacity-60">{tr("maintenance")}</small>
                 <DropdownMenuItem onClick={() => { setUpdatePolicyOpen(true); }}>
-                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
                   <span>{tr("updateChannel")}</span>
                 </DropdownMenuItem>
                 {canRemoteManage && (
@@ -383,7 +400,7 @@ export function DeviceCard({
                     if (canScheduleUpdate(policy?.latest_update_task_status)) onRequestCommand("update");
                     else setUpdatePolicyOpen(true);
                   }}>
-                    <Download className="w-3.5 h-3.5 shrink-0 text-light-muted-text dark:text-dark-muted-text" />
+                    <Download className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
                     <span>{tr("remoteUpdate")}</span>
                   </DropdownMenuItem>
                 )}
@@ -419,14 +436,14 @@ export function DeviceCard({
               </Badge>
             )}
             {secondaryInfo && (
-              <p className="min-w-0 flex-auto truncate font-mono text-[11px] text-light-muted-text dark:text-dark-muted-text"
+              <p className="min-w-0 flex-auto truncate font-mono text-[11px] text-muted-foreground"
                 data-tip={[systemLabel, ...details].filter(Boolean).join(" · ")}>
                 {secondaryInfo}
               </p>
             )}
             {showForwarding && (
               <button type="button" onClick={() => onOpenTool(d, "port_forward")}
-                className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-light-border px-2 py-0.5 text-[11px] text-light-muted-text hover:bg-light-surface-subtle dark:border-dark-border dark:text-dark-muted-text dark:hover:bg-dark-surface-subtle">
+                className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted">
                 <ArrowLeftRight aria-hidden="true" className="size-3" />
                 {tr("forwardListeningCount", forwardingCount)}
               </button>
@@ -434,7 +451,7 @@ export function DeviceCard({
           </div>
         )}
 
-        {policy?.latest_update_task_status && (
+        {policy?.latest_update_task_status && !isFinishedUpdate(policy.latest_update_task_status) && (
           <button type="button" onClick={() => setUpdatePolicyOpen(true)}
             data-tip={tr("updateChannel")} aria-label={tr(`updateTask_${policy.latest_update_task_status}`)}
             className="w-fit max-w-full text-left hover:underline">
@@ -444,7 +461,7 @@ export function DeviceCard({
 
         {editingMeta ? (
           <div
-            className="flex flex-col gap-1.5 p-2.5 rounded-md bg-light-surface-subtle dark:bg-dark-surface-subtle border border-light-border dark:border-dark-border text-[12px]"
+            className="flex flex-col gap-1.5 p-2.5 rounded-md bg-muted border border-border text-[12px]"
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.repeat) return;
               if (e.key === "Escape") {
@@ -452,7 +469,7 @@ export function DeviceCard({
                 onMetaCancel();
               } else if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
                 e.preventDefault();
-                onMetaSubmit();
+                submitMetadata();
               }
             }}
           >
@@ -461,31 +478,31 @@ export function DeviceCard({
               aria-label={tr("groupPlaceholder")}
               placeholder={tr("groupPlaceholder")}
               value={metaGroup}
-              onChange={(e) => onMetaGroupChange(e.target.value)}
+              onChange={(e) => setMetaGroup(e.target.value)}
               className="h-8 text-[12px]"
             />
             <Input
               aria-label={tr("notes")}
               placeholder={tr("notes")}
               value={metaNotes}
-              onChange={(e) => onMetaNotesChange(e.target.value)}
+              onChange={(e) => setMetaNotes(e.target.value)}
               className="h-8 text-[12px]"
             />
             <div className="flex justify-end gap-1.5">
               <Button variant="secondary" size="xs" onClick={onMetaCancel}>
                 {tr("cancel")}
               </Button>
-              <Button variant="primary" size="xs" onClick={onMetaSubmit}>
+              <Button variant="primary" size="xs" disabled={savingEdit} onClick={submitMetadata}>
                 {tr("save")}
               </Button>
             </div>
           </div>
         ) : d.group_name || d.notes ? (
-          <div className="flex items-center gap-1.5 text-[11px] text-light-muted-text dark:text-dark-muted-text">
+          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
             {d.group_name && (
               <span
                 data-tip={d.group_name} data-tip-truncate
-                className="truncate max-w-[55%] shrink-0 px-1.5 py-0.5 rounded bg-light-surface-subtle dark:bg-dark-surface-subtle font-medium"
+                className="truncate max-w-[55%] shrink-0 px-1.5 py-0.5 rounded bg-muted font-medium"
               >
                 {d.group_name}
               </span>
@@ -511,7 +528,7 @@ export function DeviceCard({
         )}
       </div>
 
-      <footer className="device-actions pt-4 border-t border-light-border dark:border-dark-border">
+      <footer className="device-actions pt-4 border-t border-border">
         {canConnect ? (
           <div className="flex items-center gap-1.5">
             <div className="relative flex min-w-0 flex-1 items-stretch">
@@ -526,7 +543,7 @@ export function DeviceCard({
                     <Button
                       variant="primary"
                       size="md"
-                      className="device-connect-menu rounded-l-none border-l border-l-light-on-primary/20 dark:border-l-dark-on-primary/20 px-2"
+                      className="device-connect-menu rounded-l-none border-l border-l-primary-foreground/20 px-2"
                       aria-label={tr("connectionMode")}
                       data-tip={tr("connectionMode")}
                     >
@@ -537,12 +554,12 @@ export function DeviceCard({
                     className="w-[min(220px,calc(100vw_-_16px))] [&>[role=menuitem]]:justify-start [&>[role=menuitem]]:gap-2.5"
                   >
                     <DropdownMenuItem onClick={() => onConnect(d)}>
-                      <span className="grid size-7 shrink-0 place-items-center rounded-md bg-light-surface-subtle text-light-on-surface dark:bg-dark-surface-subtle dark:text-dark-on-surface" aria-hidden="true">
+                      <span className="grid size-7 shrink-0 place-items-center rounded-md bg-muted text-card-foreground" aria-hidden="true">
                         <MonitorPlay className="size-4" />
                       </span>
                       <span className="flex flex-col">
                         <span className="font-semibold">{tr("controlMode")}</span>
-                        <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{tr("connectControlDescription")}</span>
+                        <span className="text-[11px] text-muted-foreground">{tr("connectControlDescription")}</span>
                       </span>
                     </DropdownMenuItem>
                     <DropdownMenuItem onClick={() => onConnect(d, true)}>
@@ -551,7 +568,7 @@ export function DeviceCard({
                       </span>
                       <span className="flex flex-col">
                         <span className="font-semibold">{tr("viewOnly")}</span>
-                        <span className="text-[11px] text-light-muted-text dark:text-dark-muted-text">{tr("connectViewOnlyDescription")}</span>
+                        <span className="text-[11px] text-muted-foreground">{tr("connectViewOnlyDescription")}</span>
                       </span>
                     </DropdownMenuItem>
                   </DropdownMenuContent>
@@ -585,7 +602,7 @@ export function DeviceCard({
           </div>
         ) : !isMobileDevice && !d.online && !blockSelfConnect && d.mac_address && onlineCount > 0 ? (
           <div className="flex items-center gap-2">
-            <span className="flex-1 truncate text-[12px] text-light-muted-text dark:text-dark-muted-text">
+            <span className="flex-1 truncate text-[12px] text-muted-foreground">
               {formatLastSeen(d.last_seen_at) ? tr("offlineLabel", formatLastSeen(d.last_seen_at)) : tr("deviceOffline")}
             </span>
             <Button

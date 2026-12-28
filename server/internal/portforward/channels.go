@@ -23,7 +23,8 @@ func DialRelay(ctx context.Context, server, token, id, role string) (FrameChanne
 		return nil, ErrProtocol
 	}
 	headers := http.Header{"Authorization": {"Bearer " + token}}
-	conn, _, err := stream.WSDialer().DialContext(ctx, stream.RelayURL(server, id, role), headers)
+	relayURL := stream.RelayURL(server, id, role)
+	conn, _, err := stream.WSDialerForURL(relayURL).DialContext(ctx, relayURL, headers)
 	if err != nil {
 		return nil, err
 	}

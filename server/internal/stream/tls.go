@@ -16,13 +16,55 @@ import (
 
 var insecureServerHostPort atomic.Pointer[string]
 
+func canonicalServerHostPort(u *url.URL) (string, bool) {
+	if u == nil {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "wss" {
+		return "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", false
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	return net.JoinHostPort(host, port), true
+}
+
+func isInsecureServerURL(u *url.URL) bool {
+	target := insecureServerHostPort.Load()
+	if target == nil {
+		return false
+	}
+	canonical, ok := canonicalServerHostPort(u)
+	return ok && canonical == *target
+}
+
+func isInsecureServerRawURL(rawURL string) bool {
+	if insecureServerHostPort.Load() == nil {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	return isInsecureServerURL(u)
+}
+
 // SetInsecureServerTLS controls whether TLS certificate verification is skipped
 // strictly for the configured HTTPS/WSS server origin (host:port).
 func SetInsecureServerTLS(serverURL string, insecure bool) error {
+	// Always clear any previously allowed origin first so validation errors
+	// never leave a stale host opted in.
+	insecureServerHostPort.Store(nil)
+	APIClient.CloseIdleConnections()
+
 	rawURL := strings.TrimSpace(serverURL)
 	if !insecure || rawURL == "" {
-		insecureServerHostPort.Store(nil)
-		APIClient.CloseIdleConnections()
 		return nil
 	}
 
@@ -34,15 +76,13 @@ func SetInsecureServerTLS(serverURL string, insecure bool) error {
 	if scheme != "https" && scheme != "wss" {
 		return errors.New("insecure TLS setting requires https or wss server URL")
 	}
-	host := strings.ToLower(u.Hostname())
-	if host == "" {
+	if strings.ToLower(u.Hostname()) == "" {
 		return errors.New("missing server hostname")
 	}
-	port := u.Port()
-	if port == "" {
-		port = "443"
+	canonical, ok := canonicalServerHostPort(u)
+	if !ok {
+		return errors.New("invalid server URL")
 	}
-	canonical := net.JoinHostPort(host, port)
 	insecureServerHostPort.Store(&canonical)
 	APIClient.CloseIdleConnections()
 	return nil
@@ -79,4 +119,17 @@ func WSDialer() *websocket.Dialer {
 	dialer := *websocket.DefaultDialer
 	dialer.NetDialTLSContext = DialTLSContext
 	return &dialer
+}
+
+// WSDialerForURL returns a WebSocket dialer that honors the opted-in server
+// origin for both direct connections and HTTP(S) CONNECT proxies.
+func WSDialerForURL(rawURL string) *websocket.Dialer {
+	dialer := WSDialer()
+	if isInsecureServerRawURL(rawURL) {
+		dialer.TLSClientConfig = &tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: true,
+		}
+	}
+	return dialer
 }

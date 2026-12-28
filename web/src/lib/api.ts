@@ -607,7 +607,7 @@ export interface DeviceUpdateTask {
 }
 
 export async function fetchDeviceUpdateTask(deviceId?: string): Promise<DeviceUpdateTask | null> {
-  const task = await request<DeviceUpdateTask | null>(
+  const task = await timedRequest<DeviceUpdateTask | null>(
     deviceId ? `/api/devices/${encodeURIComponent(deviceId)}/update-task` : "/api/update-device/task",
   );
   return task && typeof task.id === "string" && deviceUpdateTaskStatuses.includes(task.status) ? task : null;
@@ -629,7 +629,7 @@ export function cancelDeviceUpdateTask(deviceId: string, id: string, endWaiting 
 }
 
 export function reportDeviceUpdateTask(id: string, status: DeviceUpdateTask["status"], version = "", error = ""): Promise<void> {
-  return request(`/api/update-device/task/${encodeURIComponent(id)}`, {
+  return timedRequest(`/api/update-device/task/${encodeURIComponent(id)}`, {
     method: "POST", body: JSON.stringify({ status, version, error }),
   });
 }

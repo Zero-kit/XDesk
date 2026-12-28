@@ -23,7 +23,7 @@ enum { XD_CODEC_H264, XD_CODEC_HEVC, XD_CODEC_AV1 };
 int xdesk_linux_supports_av1(void);
 // -1 means a delta was dropped and a refresh is needed. A positive result
 // counts queued frames superseded by a newer keyframe on the same route.
-int xdesk_linux_enqueue_frame(const uint8_t *data, int len, int format, int av1_key, uint64_t owner);
+int xdesk_linux_enqueue_frame(const uint8_t *data, int len, int format, int keyframe, uint64_t owner);
 void xdesk_linux_pcm(const int16_t *samples, int frames);
 void xdesk_linux_set_status(const char *status_text, const char *stats_text);
 enum { XD_MENU_CLIPBOARD = 1, XD_MENU_REMOTE_CURSOR = 2, XD_MENU_SCREENSHOT = 4 };

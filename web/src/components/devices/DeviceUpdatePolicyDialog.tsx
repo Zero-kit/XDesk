@@ -6,7 +6,7 @@ import { tr } from "../../i18n/index.ts";
 import { serverMessage } from "../../i18n/errors.ts";
 import { cancelDeviceUpdateTask, createDeviceUpdateTask, fetchDeviceUpdateTask, fetchUpdatePolicies, getStoredToken, saveDeviceUpdatePolicy, type DeviceUpdatePolicy, type DeviceUpdateTask } from "../../lib/api";
 import { getServerBaseUrl } from "../../lib/platform";
-import { canScheduleUpdate, reviewTimedOutUpdate, type UpdateRetryReview } from "./updateTaskActions";
+import { canScheduleUpdate, isFinishedUpdate, reviewTimedOutUpdate, type UpdateRetryReview } from "./updateTaskActions";
 import { UpdateTaskBadge } from "./UpdateTaskBadge";
 import { Button, ConfirmDialog, InlineFeedback, SegmentedControl, Switch } from "../ui";
 
@@ -26,13 +26,14 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
   const [locked, setLocked] = useState(policy?.update_channel_locked ?? false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [task, setTask] = useState<DeviceUpdateTask | null>(null);
+  const [task, setTask] = useState<DeviceUpdateTask | null>();
   const [taskBusy, setTaskBusy] = useState(false);
   const [endWaitingFor, setEndWaitingFor] = useState<DeviceUpdateTask | null>(null);
   const [confirmRetry, setConfirmRetry] = useState<string | null>(null);
   const [review, setReview] = useState<UpdateRetryReview | null>(null);
   const deviceId = policy?.device_id;
-  const taskStatus = task?.status ?? policy?.latest_update_task_status;
+  const taskStatus = task === undefined ? policy?.latest_update_task_status : task?.status;
+  const finished = isFinishedUpdate(taskStatus);
   const timedOut = taskStatus === "timed_out";
   const taskFailed = taskStatus === "failed" || timedOut;
   const reviewed = timedOut && review && review.taskId === task?.id &&
@@ -41,19 +42,38 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
     if (!deviceId || taskBusy) return;
     let disposed = false;
     let timeout = 0;
+    let inFlight = false;
+    let refreshRequested = false;
     const poll = async () => {
+      if (disposed) return;
+      if (inFlight) {
+        refreshRequested = true;
+        return;
+      }
+      inFlight = true;
+      window.clearTimeout(timeout);
       try {
         const current = await fetchDeviceUpdateTask(deviceId);
         if (!disposed && (!current || current.device_id === deviceId)) {
           setTask(current);
-          if (current?.status !== "timed_out") setConfirmRetry(null);
-          if (current?.status !== "awaiting_confirmation") setEndWaitingFor(null);
+          setConfirmRetry(previous => current?.status === "timed_out" && previous === current.id ? previous : null);
+          setEndWaitingFor(previous => current?.status === "awaiting_confirmation" && previous?.id === current.id ? previous : null);
         }
       } catch { /* Retry at the next poll. Actions separately recheck the task. */ }
-      if (!disposed) timeout = window.setTimeout(poll, 3000);
+      inFlight = false;
+      if (disposed) return;
+      const delay = refreshRequested ? 0 : 3000;
+      refreshRequested = false;
+      timeout = window.setTimeout(poll, delay);
     };
+    const onTaskChanged = () => { void poll(); };
+    window.addEventListener("xdesk:update-task", onTaskChanged);
     void poll();
-    return () => { disposed = true; window.clearTimeout(timeout); };
+    return () => {
+      disposed = true;
+      window.clearTimeout(timeout);
+      window.removeEventListener("xdesk:update-task", onTaskChanged);
+    };
   }, [deviceId, taskBusy]);
   const status = !policy || policy.reported_update_channel_rev === null ? "updatePolicyUnreported"
     : policy.reported_update_channel_rev < policy.update_channel_rev ? "updatePolicyPending"
@@ -66,7 +86,7 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
     ? "bg-emerald-surface text-emerald-text dark:bg-online/15 dark:text-online"
     : status === "updatePolicyPending"
       ? "bg-warning/15 text-warning-text dark:text-warning"
-      : "bg-light-surface dark:bg-dark-surface text-light-muted-text dark:text-dark-muted-text";
+      : "bg-card  text-muted-foreground ";
 
   async function save() {
     if (!policy || !canSave || saving || taskBusy) return;
@@ -128,7 +148,8 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
     setError("");
     try {
       await cancelDeviceUpdateTask(deviceId, current.id, endWaiting);
-      setTask(await fetchDeviceUpdateTask(deviceId));
+      setTask({ ...current, status: "canceled" });
+      void policies?.refresh();
     } catch (err) {
       setError(err instanceof Error ? serverMessage(err.message) : tr("requestFailed"));
     } finally {
@@ -143,16 +164,16 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
         <Dialog.Description asChild>
           {policy ? (
             <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-light-surface-subtle p-3 dark:bg-dark-surface-subtle">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted p-3">
                 <div className="min-w-0">
                   <div className="break-words text-sm font-medium">{name}</div>
-                  <div className="break-all font-mono text-xs text-light-muted-text dark:text-dark-muted-text">
+                  <div className="break-all font-mono text-xs text-muted-foreground">
                     {deviceVersionLabel(reviewed?.version || policy.reported_update_version || version)}
                   </div>
                 </div>
                 <span className={`rounded-full px-2 py-1 text-xs ${statusClass}`}>{tr(status)}</span>
               </div>
-              <p className="text-xs text-light-muted-text dark:text-dark-muted-text">
+              <p className="text-xs text-muted-foreground">
                 {policy.reported_update_channel
                   ? tr("deviceReportedChannel", tr(policy.reported_update_channel === "preview" ? "previewChannel" : "stableChannel"))
                   : tr("remoteUpdateChannelUnknown")}
@@ -174,7 +195,7 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
                 { value: "preview", label: tr("previewChannel"), disabled: saving || taskBusy },
               ]} />
             {!channel && accountDefault && (
-              <p className="text-xs text-light-muted-text dark:text-dark-muted-text">
+              <p className="text-xs text-muted-foreground">
                 {tr("accountDefaultChannelPreview", tr(accountDefault === "preview" ? "previewChannel" : "stableChannel"))}
               </p>
             )}
@@ -182,9 +203,10 @@ export function DeviceUpdatePolicyDialog({ name, version, policy, unavailableRea
               {tr("lockUpdateChannel")}
               <Switch checked={locked} disabled={saving || taskBusy} onChange={setLocked} label={tr("lockUpdateChannel")} />
             </label>}
-            <div className="space-y-2 border-t border-light-border pt-3 text-xs dark:border-dark-border">
+            <div className="space-y-2 border-t border-border pt-3 text-xs">
               {taskStatus && (
                 <InlineFeedback tone={taskFailed ? "error" : "info"}>
+                  {finished && <span className="mb-1 block text-muted-foreground">{tr("updateTaskPrevious")}</span>}
                   <UpdateTaskBadge status={taskStatus} version={task?.target_version ?? policy.latest_update_task_version} />
                   {taskFailed && task?.error_message && <span className="mt-2 block">{serverMessage(task.error_message)}</span>}
                 </InlineFeedback>

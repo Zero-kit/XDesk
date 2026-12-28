@@ -1,5 +1,8 @@
 package com.xdesk.mobile
 
+import com.xdesk.mobile.data.string
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -40,12 +43,11 @@ import com.xdesk.mobile.ui.UpdatePolicySession
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ensureActive
-import org.json.JSONObject
+import kotlinx.serialization.json.jsonObject
 import com.xdesk.mobile.data.AuthSession
 import com.xdesk.mobile.data.HealthInfo
 import com.xdesk.mobile.data.MobileDeviceOwnershipConflict
 import com.xdesk.mobile.data.PrefsStore
-import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.data.intentReference
 import com.xdesk.mobile.data.isLanServer
 import com.xdesk.mobile.data.matchingReference
@@ -163,8 +165,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         checkLocalNetwork()
         val prefsStore = PrefsStore(this)
-        val api = XDeskApi(prefsStore::getInsecureTlsServer)
         val app = application as XDeskApplication
+        val api = app.api
         val accountSync = app.accountPreferences
 
         setContent {
@@ -209,7 +211,7 @@ class MainActivity : ComponentActivity() {
                     if (current != null && current.userId.isBlank()) {
                         try {
                             val result = api.accountPreferenceRequest(current, "/api/auth/me")
-                            val identified = current.copy(userId = result.getJSONObject("user").getString("id"))
+                            val identified = current.copy(userId = result.getValue("user").jsonObject.string("id"))
                             ensureActive()
                             prefsStore.saveSession(identified)
                             session = identified
@@ -227,9 +229,9 @@ class MainActivity : ComponentActivity() {
                         themeMode = prefsStore.getThemeMode()
                         app.applyLanguage(app.localLanguage())
                     } else if (accountSync.matches(current.token)) {
-                        themeMode = preferenceView.fields.optString("theme").takeIf { it == "dark" || it == "light" } ?: "system"
+                        themeMode = preferenceView.fields.string("theme").takeIf { it == "dark" || it == "light" } ?: "system"
                         if (preferenceView.revision >= 0) {
-                            val tag = when (preferenceView.fields.optString("language")) {
+                            val tag = when (preferenceView.fields.string("language")) {
                                 "zh" -> "zh-CN"
                                 "en" -> "en-US"
                                 else -> ""
@@ -389,10 +391,10 @@ class MainActivity : ComponentActivity() {
                                         health = health,
                                         themeMode = themeMode,
                                         onThemeModeChange = { next ->
-                                            accountSync.patch(JSONObject().put("theme", next))
+                                            accountSync.patch(buildJsonObject { put("theme", next) })
                                         },
                                         initialPrefs = prefsStore.loadStreamPrefs(),
-                                        clipboardAvailable = preferenceView.fields.optString("desktop_clipboard_mode") != "off",
+                                        clipboardAvailable = preferenceView.fields.string("desktop_clipboard_mode") != "off",
                                         onSavePrefs = prefsStore::saveStreamPrefs,
                                         shareState = shareState,
                                         shareQuality = shareQuality,
@@ -428,14 +430,14 @@ class MainActivity : ComponentActivity() {
                                             if (tick == deviceUpdateTick) pendingPrivacy = emptySet()
                                         },
                                         devicePreferences = preferenceView.devices,
-                                        onToggleFavorite = { id, next -> accountSync.patch(JSONObject().put("favorite", next), id) },
+                                        onToggleFavorite = { id, next -> accountSync.patch(buildJsonObject { put("favorite", next) }, id) },
                                         shareState = shareState,
                                         onStartScreenShare = {
                                             requestScreenShare(current, localDeviceId, shareCodec, shareAudio, shareQuality)
                                         },
                                         onStopScreenShare = { ScreenShareService.stop(this@MainActivity) },
                                         onConnect = { dev, viewOnly ->
-                                            accountSync.patch(JSONObject().put("last_connected_at", System.currentTimeMillis()), dev.id)
+                                            accountSync.patch(buildJsonObject { put("last_connected_at", System.currentTimeMillis()) }, dev.id)
                                             startActivity(
                                                 Intent(this@MainActivity, StreamActivity::class.java).apply {
                                                     putExtra(StreamActivity.EXTRA_SESSION_REF, current.intentReference())

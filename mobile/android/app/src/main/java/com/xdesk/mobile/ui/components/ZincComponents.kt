@@ -1,5 +1,10 @@
 package com.xdesk.mobile.ui.components
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Icon
+import com.xdesk.mobile.R
 import com.xdesk.mobile.msgText
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -24,7 +29,6 @@ import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Person
@@ -56,7 +60,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.xdesk.mobile.R
 import com.xdesk.mobile.ui.theme.BrandBackground
 import com.xdesk.mobile.ui.theme.MotionTokens
 import com.xdesk.mobile.ui.theme.XDeskColors
@@ -457,4 +460,28 @@ fun ZincProgressBar(
             trackColor = trackColor,
         )
     }
+}
+
+@Composable
+internal fun ZincSearchInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+) {
+    ZincInput(
+        value = value,
+        onValueChange = onValueChange,
+        placeholder = placeholder,
+        leadingIcon = Icons.Default.Search,
+        height = 38.dp,
+        trailing = if (value.isNotEmpty()) {
+            {
+                ZincIconButton(onClick = { onValueChange("") }, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = msgText(R.string.clear), tint = XDeskColors.muted, modifier = Modifier.size(14.dp))
+                }
+            }
+        } else null,
+        modifier = modifier,
+    )
 }

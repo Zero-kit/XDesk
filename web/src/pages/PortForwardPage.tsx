@@ -14,13 +14,13 @@ type Draft = Omit<ForwardRule, "local_port" | "target_port"> & {
   local_port: string; target_port: string; override_port: string; expected_rev?: number;
 };
 
-const muted = "text-light-muted-text dark:text-dark-muted-text";
+const muted = "text-muted-foreground ";
 const fieldLabel = "text-xs font-medium";
 const statusTone = {
   listening: "border-emerald-border bg-emerald-surface text-emerald-text dark:border-online/30 dark:bg-online/15 dark:text-online",
   warning: "border-warning-border bg-warning-surface text-warning-text dark:border-warning/30 dark:bg-warning/15 dark:text-warning",
   failed: "border-error-border bg-error-surface text-error-text dark:border-hud-danger/30 dark:bg-hud-danger-bg dark:text-hud-danger",
-  neutral: `border-light-border bg-light-surface-subtle dark:border-dark-border dark:bg-dark-surface-subtle ${muted}`,
+  neutral: `border-border bg-muted   ${muted}`,
 };
 
 function forwardStatus(rule: ForwardStatus) {
@@ -203,7 +203,7 @@ export function PortForwardPage(props: HeadlessPageProps) {
       </>
     }>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className={`border-b border-light-border dark:border-dark-border px-5 py-3 text-xs ${muted}`}>{tr("forwardBackground")}</div>
+        <div className={`border-b border-border  px-5 py-3 text-xs ${muted}`}>{tr("forwardBackground")}</div>
         <div className="mx-auto max-w-5xl p-5 space-y-3">
           {loading && <p role="status" className="py-16 text-center secondary-text">{tr("loadingForwards")}</p>}
           {loadError != null && (
@@ -224,7 +224,7 @@ export function PortForwardPage(props: HeadlessPageProps) {
             const target = forwardTarget(rule.target_host, rule.target_port);
             const { label, tone } = forwardStatus(rule);
             return (
-              <section key={rule.id} className="rounded-lg border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface p-4 space-y-3">
+              <section key={rule.id} className="rounded-lg border border-border bg-card p-4 space-y-3">
                 <div className="flex flex-wrap items-center gap-3">
                   <h2 className="min-w-0 break-all font-semibold">{rule.name || target}</h2>
                   <span className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusTone[tone]}`}>
@@ -280,7 +280,7 @@ export function PortForwardPage(props: HeadlessPageProps) {
       <Dialog.Root open={Boolean(draft)} onOpenChange={open => { if (!open && !busy) setDraft(undefined); }}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm animate-backdrop-enter" />
-          <Dialog.Content className="fixed z-50 left-1/2 top-1/2 [translate:-50%_-50%] w-[min(30rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl animate-modal-enter text-light-on-surface dark:text-dark-on-surface border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface p-5 shadow-xl">
+          <Dialog.Content className="fixed z-50 left-1/2 top-1/2 [translate:-50%_-50%] w-[min(30rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl animate-modal-enter text-card-foreground border border-border bg-card p-5 shadow-xl">
             <Dialog.Title className="font-semibold">{tr(editingRule ? "forwardEdit" : "forwardNew")}</Dialog.Title>
             <Dialog.Description className={`mt-1 text-xs ${muted}`}>{device.name}</Dialog.Description>
             {draft && (
@@ -320,7 +320,7 @@ export function PortForwardPage(props: HeadlessPageProps) {
                 <label className="block space-y-1"><span className={`block ${fieldLabel}`}>{tr("forwardTargetPort")}</span>
                   <Input inputMode="numeric" required maxLength={5} value={draft.target_port} disabled={busy} onChange={event => setDraft({ ...draft, target_port: event.target.value })} />
                 </label>
-                <div className={`rounded-md border border-light-border dark:border-dark-border p-2 font-mono text-xs break-all ${muted}`}>
+                <div className={`rounded-md border border-border  p-2 font-mono text-xs break-all ${muted}`}>
                   {localForwardAddress(draft.override_port || draft.local_port || "…", draft.listen_all_ipv4)} → {device.name} → {forwardTarget(forwardTargetHost(draft.target_host), draft.target_port || "…")}
                 </div>
                 {error && <p role="alert" className="text-xs text-error-text dark:text-hud-danger">{error}</p>}

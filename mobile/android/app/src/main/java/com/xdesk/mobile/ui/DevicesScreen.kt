@@ -1,5 +1,8 @@
 package com.xdesk.mobile.ui
 
+import com.xdesk.mobile.data.boolean
+import com.xdesk.mobile.data.long
+import kotlinx.serialization.json.JsonObject
 import com.xdesk.mobile.ui.components.ZincButton
 import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincIconButton
@@ -50,6 +53,7 @@ import com.xdesk.mobile.data.XDeskApi
 import com.xdesk.mobile.share.ScreenShareState
 import com.xdesk.mobile.ui.components.ZincDialog
 import com.xdesk.mobile.ui.components.ZincPullToRefresh
+import com.xdesk.mobile.ui.components.ZincSearchInput
 import com.xdesk.mobile.ui.components.ZincInput
 import com.xdesk.mobile.ui.theme.XDeskColors
 import com.xdesk.mobile.ui.theme.cardPlacement
@@ -82,7 +86,7 @@ fun DevicesScreen(
     deviceUpdateTick: Int = 0,
     pendingPrivacy: Set<String> = emptySet(),
     onDevicesLoaded: (Int) -> Unit = {},
-    devicePreferences: Map<String, org.json.JSONObject> = emptyMap(),
+    devicePreferences: Map<String, JsonObject> = emptyMap(),
     onToggleFavorite: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     val colors = XDeskColors
@@ -98,7 +102,7 @@ fun DevicesScreen(
     var searchQuery by rememberSaveable(session.token) { mutableStateOf("") }
     val gridState = rememberLazyGridState()
     var guideOpen by remember { mutableStateOf(false) }
-    if (guideOpen) UsageGuideDialog(session.serverUrl, health) { guideOpen = false }
+    if (guideOpen) UsageGuideDialog(api, session.serverUrl, health) { guideOpen = false }
 
     // Dialog states
     var renameTarget by remember { mutableStateOf<DeviceItem?>(null) }
@@ -162,8 +166,8 @@ fun DevicesScreen(
     val orderedDevices = remember(devices, localDeviceId, devicePreferences) {
         devices.sortedWith(deviceOrder(
             localDeviceId,
-            favorite = { devicePreferences[it]?.optBoolean("favorite") == true },
-            lastConnectedAt = { devicePreferences[it]?.optLong("last_connected_at") ?: 0L },
+            favorite = { devicePreferences[it]?.boolean("favorite") == true },
+            lastConnectedAt = { devicePreferences[it]?.long("last_connected_at") ?: 0L },
         ))
     }
     val (mobile, computers) = remember(orderedDevices, activeGroup, onlineOnly, searchQuery) {
@@ -219,6 +223,7 @@ fun DevicesScreen(
                             }.awaitAll().count { it }
                         }
                         Toast.makeText(context, msgText(R.string.updates_sent, queued, ids.size), Toast.LENGTH_LONG).show()
+                        policies?.refresh()
                     } finally {
                         ids.forEach { pendingActions.remove(it) }
                         batchUpdating = false
@@ -399,39 +404,19 @@ fun DevicesScreen(
                             }
                         }
 
-                        // Search input
-                        ZincInput(
+                        ZincSearchInput(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
                             placeholder = msgText(R.string.search_devices),
-                            leadingIcon = Icons.Default.Search,
-                            height = 38.dp,
-                            trailing = if (searchQuery.isNotEmpty()) {
-                                {
-                                    ZincIconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(24.dp)) {
-                                        Icon(Icons.Default.Close, contentDescription = msgText(R.string.clear), tint = colors.muted, modifier = Modifier.size(14.dp))
-                                    }
-                                }
-                            } else null,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                         )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            DeviceFilterChip(msgText(R.string.online_only), onlineOnly) { onlineOnly = !onlineOnly }
-                            if (groups.isNotEmpty()) {
-                                VerticalDivider(Modifier.height(16.dp), color = colors.border)
-                                DeviceFilterChip(msgText(R.string.all), activeGroup == null) { activeGroup = null }
-                                groups.forEach { group ->
-                                    DeviceFilterChip(group, activeGroup == group) { activeGroup = group }
-                                }
-                            }
-                        }
+                        DeviceFilters(
+                            groups = groups,
+                            activeGroup = activeGroup,
+                            onlineOnly = onlineOnly,
+                            onToggleOnline = { onlineOnly = !onlineOnly },
+                            onSelectGroup = { activeGroup = it },
+                        )
 
                         if (errorMsg.isNotEmpty()) {
                             Surface(
@@ -490,8 +475,8 @@ fun DevicesScreen(
                                     device = dev.withPendingPrivacy(pendingPrivacy),
                                     isSelf = dev.id == localDeviceId,
                                     visible = visible,
-                                    favorite = devicePreferences[dev.id]?.optBoolean("favorite") == true,
-                                    onToggleFavorite = { onToggleFavorite(dev.id, devicePreferences[dev.id]?.optBoolean("favorite") != true) },
+                                    favorite = devicePreferences[dev.id]?.boolean("favorite") == true,
+                                    onToggleFavorite = { onToggleFavorite(dev.id, devicePreferences[dev.id]?.boolean("favorite") != true) },
                                     serverVersion = health?.version.orEmpty(),
                                     hasWakeRelay = hasWakeRelay,
                                     pendingAction = pendingActions[dev.id],
@@ -623,6 +608,7 @@ fun DevicesScreen(
                             Toast.makeText(context, msgText(R.string.remote_update_not_queued), Toast.LENGTH_LONG).show()
                         } else {
                             Toast.makeText(context, msgText(R.string.remote_update_scheduled, task.version.removePrefix("v")), Toast.LENGTH_SHORT).show()
+                            policies?.refresh()
                         }
                     } else {
                         api.sendDeviceCommand(session, target.id, act)
@@ -639,30 +625,6 @@ fun DevicesScreen(
             },
         ) {
             Text(body, color = colors.muted, fontSize = 13.sp)
-        }
-    }
-}
-
-@Composable
-private fun DeviceHeaderAction(
-    icon: ImageVector, label: String, active: Boolean = false, showLabel: Boolean = false, onClick: () -> Unit,
-) {
-    val colors = XDeskColors
-    val tint = if (active) colors.online else colors.text
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(8.dp),
-        color = if (active) colors.onlineSurface else colors.surface,
-        border = BorderStroke(1.dp, if (active) colors.onlineBorder else colors.border),
-    ) {
-        // Material reserves a 48 dp touch target around the compact surface.
-        Row(
-            modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp).padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-        ) {
-            Icon(icon, contentDescription = if (showLabel) null else label, tint = tint, modifier = Modifier.size(16.dp))
-            if (showLabel) Text(label, color = tint, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -692,19 +654,4 @@ internal fun filterDeviceSections(
                 d.os.contains(q, ignoreCase = true) || d.gpu.contains(q, ignoreCase = true) ||
                 formatOsName(d.os).contains(q, ignoreCase = true))
     }.partition { isMobileOs(it.os) }
-}
-
-@Composable
-private fun DeviceFilterChip(label: String, active: Boolean, onClick: () -> Unit) {
-    val colors = XDeskColors
-    Surface(
-        selected = active,
-        onClick = onClick,
-        shape = CircleShape,
-        color = if (active) colors.primary else colors.surface,
-        border = BorderStroke(1.dp, if (active) Color.Transparent else colors.border),
-    ) {
-        Text(label, color = if (active) colors.onPrimary else colors.muted, fontSize = 12.sp,
-            fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-    }
 }

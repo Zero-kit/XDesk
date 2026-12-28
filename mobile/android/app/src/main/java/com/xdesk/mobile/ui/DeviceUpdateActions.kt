@@ -12,6 +12,11 @@ internal fun canScheduleUpdate(status: String?): Boolean = when (status) {
     else -> false
 }
 
+internal fun isFinishedUpdate(status: String): Boolean = when (status) {
+    "succeeded", "satisfied", "canceled" -> true
+    else -> false
+}
+
 internal data class UpdateRetryReview(
     val taskId: String, val revision: Long, val epoch: String,
     val version: String, val buildCode: Int, val satisfied: Boolean,

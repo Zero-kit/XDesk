@@ -8,6 +8,8 @@ const messages: Record<string, MessageKey> = {
   device_mac_unavailable: "noMacAddressReported",
   invalid_update_policy: "invalidUpdatePolicy",
   update_device_not_bound: "updateDeviceNotBound",
+  update_task_channel_mismatch: "updateTaskChannelMismatch",
+  update_task_server_connection_failed: "updateTaskServerConnectionFailed",
   update_policy_changed: "updatePolicyChanged",
   update_catalog_unavailable: "updateCatalogUnavailable",
   invalid_update_task: "commandFailed",

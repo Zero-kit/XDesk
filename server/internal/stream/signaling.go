@@ -17,7 +17,7 @@ func DialSignaling(ctx context.Context, endpoint, token string) (*websocket.Conn
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	header := http.Header{"Authorization": {"Bearer " + token}}
-	conn, response, err := WSDialer().DialContext(ctx, endpoint, header)
+	conn, response, err := WSDialerForURL(endpoint).DialContext(ctx, endpoint, header)
 	if err != nil {
 		if response == nil {
 			return nil, err

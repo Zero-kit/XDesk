@@ -61,10 +61,12 @@ func TestLinuxVideoRouteCallbacks(t *testing.T) {
 		t.Fatal("warm relay did not acquire a stable new ID")
 	}
 	changed := linuxFrameID("H.264")
-	for _, stale := range []linuxFrameRoute{{id: relay}, {id: direct}, {id: resumed}} {
-		xdeskLinuxPresented(stale.id)
-		xdeskLinuxOnDecoderUnavailable(stale.id, 0)
-	}
+	xdeskLinuxPresented(relay)
+	xdeskLinuxOnDecoderUnavailable(relay, 0)
+	xdeskLinuxPresented(direct)
+	xdeskLinuxOnDecoderUnavailable(direct, 0)
+	xdeskLinuxPresented(resumed)
+	xdeskLinuxOnDecoderUnavailable(resumed, 0)
 	if root.attempt.Load().watch.presented || root.codecRejected.Load() {
 		t.Fatal("old decoder callback accepted after returning to the relay")
 	}

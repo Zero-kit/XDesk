@@ -1,6 +1,7 @@
 package com.xdesk.mobile.ui
 
 import com.xdesk.mobile.ui.components.ZincButton
+import com.xdesk.mobile.ui.components.ZincStatusPill
 import com.xdesk.mobile.ui.components.ZincDialog
 import com.xdesk.mobile.ui.components.ZincButtonVariant
 import com.xdesk.mobile.ui.components.ZincIconButton
@@ -79,8 +80,8 @@ import kotlinx.coroutines.withContext
 import com.xdesk.mobile.ui.theme.XDeskColors
 import kotlinx.coroutines.launch
 
-private const val previewAspectRatio = 16f / 9f
-private val cardActionSize = 48.dp
+internal const val previewAspectRatio = 16f / 9f
+internal val cardActionSize = 48.dp
 
 private fun decodePreview(jpeg: ByteArray): ImageBitmap? {
     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -365,7 +366,7 @@ internal fun ZincDeviceCard(
                             if (favorite) Icon(Icons.Default.Star, contentDescription = msgText(R.string.starred_device),
                                 tint = colors.text, modifier = Modifier.size(13.dp))
                             if (isSelf) {
-                                MiniTag(msgText(R.string.this_device), colors.surfaceSubtle, colors.borderStrong, colors.muted)
+                                ZincStatusPill(msgText(R.string.this_device), colors.surfaceSubtle, colors.borderStrong, colors.muted)
                             }
                             val osGpu = listOf(formatOsName(device.os), device.gpu).filter { it.isNotBlank() }.joinToString(" · ")
                             if (osGpu.isNotBlank()) {
@@ -509,7 +510,7 @@ internal fun ZincDeviceCard(
                 ) {
                     if (device.groupName.isNotBlank()) {
                         Box(modifier = Modifier.align(Alignment.CenterVertically)) {
-                            MiniTag(device.groupName, colors.onlineSurface, colors.onlineBorder, colors.online)
+                            ZincStatusPill(device.groupName, colors.onlineSurface, colors.onlineBorder, colors.online)
                         }
                     }
                     if (device.notes.isNotBlank()) {
@@ -532,7 +533,7 @@ internal fun ZincDeviceCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (device.version.isNotBlank()) {
-                        MiniTag(
+                        ZincStatusPill(
                             deviceVersionLabel(device.version),
                             if (isOutdated) colors.warningSurface else colors.surfaceSubtle,
                             if (isOutdated) colors.warning.copy(alpha = 0.35f) else colors.borderStrong,
@@ -557,7 +558,7 @@ internal fun ZincDeviceCard(
                 }
             }
 
-            if (updatePolicy != null && updatePolicy.taskStatus.isNotEmpty()) {
+            if (updatePolicy != null && updatePolicy.taskStatus.isNotEmpty() && !isFinishedUpdate(updatePolicy.taskStatus)) {
                 Text(
                     remoteTaskDescription(updatePolicy.taskVersion, updatePolicy.taskStatus),
                     color = remoteTaskStatusColor(updatePolicy.taskStatus),
@@ -699,128 +700,6 @@ internal fun ZincDeviceCard(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-internal fun MiniTag(
-    text: String,
-    bg: Color,
-    border: Color,
-    fg: Color,
-    mono: Boolean = false,
-) {
-    Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = bg,
-        border = BorderStroke(1.dp, border),
-    ) {
-        Text(
-            text,
-            color = fg,
-            fontSize = 10.sp,
-            fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-        )
-    }
-}
-
-@Composable
-private fun LauncherDialog(
-    session: AuthSession, api: XDeskApi, device: DeviceItem, dismiss: () -> Unit, connect: () -> Unit,
-) {
-    var apps by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
-    var message by remember { mutableStateOf(msgText(R.string.loading_apps)) }
-    var busy by remember { mutableStateOf(true) }
-    var failed by remember(device.id) { mutableStateOf(false) }
-    var launchAccepted by remember(device.id) { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(device.id) {
-        runCatching {
-            val list = api.workspace(session, device.id).getJSONArray("apps")
-            apps = List(list.length()) { i ->
-                val item = list.getJSONObject(i)
-                item.getString("id") to item.getString("name")
-            }
-            message = if (apps.isEmpty()) msgText(R.string.empty_launcher_hint) else msgText(R.string.tap_an_item_to_launch_it)
-        }.onFailure { failed = true; message = msgText(R.string.app_list_error) }
-        busy = false
-    }
-    ZincDialog(
-        title = msgText(R.string.apps_games),
-        onDismiss = dismiss,
-        dismissText = msgText(R.string.close),
-        confirmText = msgText(if (launchAccepted) R.string.connect_now else R.string.open_desktop_label),
-        onConfirm = { dismiss(); connect() },
-        confirmEnabled = !busy,
-    ) {
-        Text(message, color = if (failed) XDeskColors.danger else XDeskColors.muted, fontSize = 13.sp)
-        androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(apps.size) { index ->
-                val (id, name) = apps[index]
-                ZincButton(
-                    variant = ZincButtonVariant.Outline,
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        busy = true
-                        launchAccepted = false
-                        failed = false
-                        message = msgText(R.string.requesting_launch)
-                        scope.launch {
-                            val result = runCatching { api.workspace(session, device.id, id) }.getOrNull()
-                            launchAccepted = result?.optBoolean("ok") == true
-                            failed = !launchAccepted
-                            message = result?.optString("message")?.takeIf { it.isNotBlank() }
-                                ?: msgText(R.string.app_launch_timeout)
-                            busy = false
-                        }
-                    },
-                ) { Text(name) }
-            }
-        }
-    }
-}
-
-
-@Composable
-private fun ConnectionMenuItem(title: Int, description: Int, icon: ImageVector, iconTint: Color, onClick: () -> Unit) {
-    val colors = XDeskColors
-    DropdownMenuItem(
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(msgText(title), color = colors.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text(msgText(description), color = colors.muted, fontSize = 11.sp)
-            }
-        },
-        leadingIcon = { Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp)) },
-        onClick = onClick,
-    )
-}
-
-@Composable
-internal fun DeviceCardSkeleton(announceLoading: Boolean) {
-    val colors = XDeskColors
-    val loadingLabel = msgText(R.string.loading_devices)
-    val alpha by rememberInfiniteTransition(label = "device skeleton").animateFloat(
-        initialValue = 1f,
-        targetValue = 0.6f,
-        animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
-        label = "skeleton opacity",
-    )
-    val shape = RoundedCornerShape(10.dp)
-    Surface(
-        modifier = Modifier.fillMaxWidth().clearAndSetSemantics {
-            if (announceLoading) contentDescription = loadingLabel
-        },
-        shape = shape, color = colors.surface, border = BorderStroke(1.dp, colors.border),
-    ) {
-        Column(Modifier.padding(12.dp).graphicsLayer { this.alpha = alpha }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.fillMaxWidth().aspectRatio(previewAspectRatio).background(colors.surfaceSubtle, shape))
-            Box(Modifier.fillMaxWidth(0.6f).height(cardActionSize).background(colors.surfaceSubtle, shape))
-            Box(Modifier.fillMaxWidth().height(cardActionSize).background(colors.surfaceSubtle, shape))
         }
     }
 }

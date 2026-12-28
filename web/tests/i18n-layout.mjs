@@ -71,7 +71,9 @@ try {
     }
     for (const mode of ["web", "desktop"]) {
       if (mode === "web" && ["LocalHostPage", "MacPermissionsCard"].includes(component)) continue;
-      const data = { ...props, mode, activeTab: tabs[component] };
+      const data = component === "StreamHudBar"
+        ? { session: { mode, deviceName: name, connState: "connected" }, display: { displays: [] }, audio: {}, clipboard: {}, input: {}, privacy: {}, quality: {} }
+        : { ...props, mode, activeTab: tabs[component] };
       for (const lang of ["en-US", "zh-CN"]) {
         setLanguage(lang);
         const view = h(View, data);
@@ -85,7 +87,7 @@ try {
           assert.match(html, /VirtualDrivers VDD/);
           assert.match(html, /120 Hz/);
         }
-        await page.setContent(`<!doctype html><html lang="${lang}" class="${process.env.XDESK_LAYOUT_DARK === "1" ? "dark" : ""}"><style>${css}</style><body class="text-light-on-background dark:text-dark-on-background font-sans antialiased"><div id="root">${html}</div></body></html>`);
+        await page.setContent(`<!doctype html><html lang="${lang}" class="${process.env.XDESK_LAYOUT_DARK === "1" ? "dark" : ""}"><style>${css}</style><body class="text-foreground font-sans antialiased"><div id="root">${html}</div></body></html>`);
         if (lang === "en-US") {
           const hints = await page.locator("[data-tip]").evaluateAll(elements =>
             elements.map(el => [el.dataset.tip, el.dataset.tipKbd].join(" ")).join("\n"));

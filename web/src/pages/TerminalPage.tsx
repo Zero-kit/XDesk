@@ -179,10 +179,10 @@ export function TerminalPage(props: HeadlessPageProps) {
                   if (dragging.current) move(dragging.current, id);
                   dragging.current = undefined;
                 }}
-                className={`shrink-0 flex items-center rounded-md pl-2 pr-1 gap-1 text-xs h-8 ${active === id ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-sm" : "text-light-muted-text dark:text-dark-muted-text hover:bg-light-surface dark:hover:bg-dark-surface hover:text-light-on-surface dark:hover:text-dark-on-surface"}`}
+                className={`shrink-0 flex items-center rounded-md pl-2 pr-1 gap-1 text-xs h-8 ${active === id ? "bg-card  text-card-foreground  shadow-sm" : "text-muted-foreground  hover:bg-card  hover:text-card-foreground "}`}
               >
                 {state?.exited ? (
-                  <span className="size-2 rounded-full bg-light-muted-text dark:bg-dark-muted-text" />
+                  <span className="size-2 rounded-full bg-muted-foreground" />
                 ) : state?.status !== "connected" ? (
                   <SessionStatusDot status={state?.status ?? "connecting"} />
                 ) : null}

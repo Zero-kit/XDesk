@@ -139,14 +139,14 @@ func (h *ScreenHost) PushEncodedFrame(codec string, annexB []byte, isKey bool) {
 	dur := time.Second / time.Duration(max(1, h.cfg.FPS))
 	var flag byte
 	if isKey {
-		flag |= 0x01
+		flag |= stream.RelayFlagKeyframe
 	}
 	qCodec := qstream.CodecH264
 	if norm == "h265" {
-		flag |= 0x02
+		flag |= stream.RelayFlagHEVC
 		qCodec = qstream.CodecH265
 	} else if norm == "av1" {
-		flag |= 0x04
+		flag |= stream.RelayFlagAV1
 		qCodec = qstream.CodecAV1
 	}
 
@@ -170,12 +170,12 @@ func (h *ScreenHost) PushEncodedFrame(codec string, annexB []byte, isKey bool) {
 				request = true
 			}
 		} else if v.relayVideo != nil {
-			pkt := make([]byte, 6+len(payload))
-			pkt[0] = 0x01
+			pkt := make([]byte, stream.RelayVideoHeader+len(payload))
+			pkt[0] = stream.RelayVideo
 			pkt[1] = flag
 			elapsedMs := uint32(time.Since(v.startTime).Milliseconds())
 			binary.BigEndian.PutUint32(pkt[2:6], elapsedMs)
-			copy(pkt[6:], payload)
+			copy(pkt[stream.RelayVideoHeader:], payload)
 			if queueShareVideo(v, v.relayVideo, pkt, isKey) {
 				request = true
 			}
@@ -324,7 +324,7 @@ func (h *ScreenHost) broadcastAudio(pcm16LE []byte) {
 		// The relay needs one leading tag byte. All writers consume these
 		// bytes read-only, so they can share one packet across transports.
 		pkt := make([]byte, 1+1275)
-		pkt[0] = 0x02
+		pkt[0] = stream.RelayAudio
 		size, err := h.opusEnc.Encode(h.opusPCM[:], pkt[1:])
 		if err != nil || size <= 0 {
 			continue

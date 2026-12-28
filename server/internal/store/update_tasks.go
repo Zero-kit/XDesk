@@ -98,11 +98,13 @@ func (s *Store) CreateUpdateTask(target UpdateTask, audit AuditLog) (*UpdateTask
 		return nil, err
 	}
 	defer tx.Rollback()
-	var channel string
+	var channel, reported string
+	var reportedRevision *int64
 	var revision int64
-	err = tx.QueryRow(`SELECT d.name, d.update_channel_rev, COALESCE(NULLIF(d.update_channel,''), u.update_channel)
+	err = tx.QueryRow(`SELECT d.name, d.update_channel_rev, COALESCE(NULLIF(d.update_channel,''), u.update_channel),
+		d.reported_update_channel, d.reported_update_channel_rev
 		FROM devices d JOIN users u ON d.user_id=u.id WHERE d.id=? AND d.user_id=?`,
-		target.DeviceID, audit.UserID).Scan(&audit.DeviceName, &revision, &channel)
+		target.DeviceID, audit.UserID).Scan(&audit.DeviceName, &revision, &channel, &reported, &reportedRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -111,6 +113,11 @@ func (s *Store) CreateUpdateTask(target UpdateTask, audit AuditLog) (*UpdateTask
 	}
 	if target.Channel != channel || target.PolicyRevision != revision {
 		return nil, ErrConflict
+	}
+	// A confirmed local override prevents this task from ever being claimed.
+	// A missing or older receipt can still catch up on the next connection.
+	if reportedRevision != nil && *reportedRevision == revision && reported != channel {
+		return nil, ErrUpdateChannelMismatch
 	}
 	checkedAt := time.Now()
 	if err := expireInstallingTasks(tx, audit.UserID, target.DeviceID, checkedAt); err != nil {

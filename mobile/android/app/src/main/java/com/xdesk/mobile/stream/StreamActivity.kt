@@ -1,5 +1,12 @@
 package com.xdesk.mobile.stream
 
+import com.xdesk.mobile.data.parseApiObject
+import com.xdesk.mobile.data.int
+import com.xdesk.mobile.data.long
+import com.xdesk.mobile.data.string
+import com.xdesk.mobile.data.boolean
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import androidx.core.content.edit
 import androidx.core.view.isVisible
 import com.xdesk.mobile.msgText
@@ -8,8 +15,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Color
-import android.net.ConnectivityManager
-import android.net.Network
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -39,11 +44,8 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import com.xdesk.core.mobilecore.Config
 import com.xdesk.core.mobilecore.Listener
-import com.xdesk.core.mobilecore.Mobilecore
-import com.xdesk.core.mobilecore.Session
 import com.xdesk.mobile.data.PrefsStore
 import com.xdesk.mobile.XDeskApplication
-import org.json.JSONObject
 import com.xdesk.mobile.data.StreamPrefs
 import com.xdesk.mobile.data.matchingReference
 import com.xdesk.mobile.messageLocale
@@ -70,13 +72,13 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val streamSession = StreamSessionController(mainHandler)
     private lateinit var prefsStore: PrefsStore
     private lateinit var surfaceView: SurfaceView
     private val screenshot = StreamScreenshot(this)
     private lateinit var gameKeys: GameKeyOverlay
     private lateinit var cursorOverlay: CursorOverlayView
     private lateinit var stageContainer: FrameLayout
-    private lateinit var audioPlayer: LowLatencyAudioPlayer
     private lateinit var touchController: TouchGestureController
     private lateinit var gamepadController: GamepadController
     private lateinit var externalInput: ExternalInput
@@ -84,11 +86,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     @Volatile private var resumed = false
     private var clipboardAvailable by mutableStateOf(false)
 
-    @Volatile private var videoDecoder: HardwareVideoDecoder? = null
-    @Volatile private var session: Session? = null
+    private val session get() = streamSession.session
+    private val videoDecoder get() = streamSession.decoder
     private var vibrator: Vibrator? = null
-    private var connectivityManager: ConnectivityManager? = null
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private var requestedRotation = 0
     private var displayedRotation = 0
@@ -117,8 +117,6 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var decodedVideoSpec by mutableStateOf("")
     private var fallbackReason by mutableStateOf("")
     private var decodedSize by mutableStateOf("")
-    private var decoderGeneration = 0
-    @Volatile private var sessionGeneration = 0
     private var toolbarVisible by mutableStateOf(false)
     private var viewOnly by mutableStateOf(false)
     private val canSendInput: Boolean
@@ -183,7 +181,6 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
         }
 
-        audioPlayer = LowLatencyAudioPlayer()
 
         touchController = TouchGestureController(
             postAtTime = { task, at -> mainHandler.postAtTime(task, at) },
@@ -292,170 +289,174 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                     }
                     val synced = accountSync.matches(authSession.token)
                     val allowClipboard = synced && preferenceView.loaded &&
-                        preferenceView.fields.optString("desktop_clipboard_mode") != "off"
+                        preferenceView.fields.string("desktop_clipboard_mode") != "off"
                     LaunchedEffect(allowClipboard) {
                         clipboardAvailable = allowClipboard
                         hudPrefs = hudPrefs.copy(clipboardEnabled = prefsStore.loadStreamPrefs().clipboardEnabled)
                         refreshInputAccess()
                     }
                     var dismissed by remember { mutableStateOf(false) }
-                    val seen = if (synced) !preferenceView.loaded || preferenceView.fields.optBoolean("stream_hint_seen")
+                    val seen = if (synced) !preferenceView.loaded || preferenceView.fields.boolean("stream_hint_seen")
                         else guidePrefs.getBoolean("stream_hint_seen", false)
                     if (!dismissed && !seen && statusText.isEmpty() && !viewOnly) {
                         TouchGuideDialog {
-                            if (synced) accountSync.patch(JSONObject().put("stream_hint_seen", true))
+                            if (synced) accountSync.patch(buildJsonObject { put("stream_hint_seen", true) })
                             else guidePrefs.edit { putBoolean("stream_hint_seen", true) }
                             dismissed = true
                         }
                     }
                     StreamHudOverlay(
-                        deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME).orEmpty(),
-                        deviceOs = deviceOs,
-                        statusText = statusText,
-                        statsText = if (!showMetrics || statsText.isBlank()) "" else
-                            listOf(statsText, fallbackReason).filter(String::isNotBlank).joinToString("\n"),
-                        hudStatsText = if (toolbarVisible) hudStatsText else "",
-                        prefs = hudPrefs,
-                        canReconnect = canReconnect,
-                        onReconnect = ::reconnect,
-                        capturing = screenshot.busy,
-                        onScreenshot = {
-                            val generation = decoderGeneration
-                            toolbarVisible = false
-                            screenshot.capture(surfaceView, videoW, videoH, displayedRotation) {
-                                resumed && !isFinishing && !isDestroyed && generation == decoderGeneration &&
-                                    statusText.isEmpty() && !canReconnect
-                            }
-                        },
-                        onRefreshStream = {
-                            val active = session
-                            if (active != null && statusText.isEmpty() && !canReconnect) {
-                                toolbarVisible = false
-                                lifecycleScope.launch(Dispatchers.IO) { active.refreshStream() }
-                            }
-                        },
-                        displayBusy = displayBusy,
-                        streamQuality = streamQuality,
-                        sourceVideoSpec = if (!toolbarVisible) "" else {
-                            val format = listOfNotNull(
-                                decodedVideoSpec, confirmedChroma?.let { if (it) "4:4:4" else "4:2:0" },
-                                decodedSize, sourceVideoSpec,
-                            ).filter(String::isNotEmpty).joinToString(" · ")
-                            listOf(format, fallbackReason).filter(String::isNotBlank).joinToString("\n")
-                        },
-                        chromaChecked = chromaSwitchValue(hudPrefs.chroma444, confirmedChroma),
-                        onQuality = { quality ->
-                            streamQuality = quality
-                            savePrefs { copy(quality = quality) }
-                            session?.sendStreamPrefs(quality, 0)
-                        },
-                        onFpsCap = { fps ->
-                            savePrefs { copy(fpsCap = fps) }
-                            videoDecoder?.setFrameRate(sourceDisplay.targetFps(fps))
-                            // Leave the active ABR quality and its recovery ceiling unchanged.
-                            session?.sendStreamPrefs("", fps.toLong())
-                        },
-                        onToggleChroma = {
-                            val next = !hudPrefs.chroma444
-                            savePrefs { copy(chroma444 = next) }
-                            confirmedChroma = null
-                            session?.setChroma444(next)
-                        },
-                        onFabPosition = { right, ratio -> savePrefs { copy(fabOnRight = right, fabYRatio = ratio) } },
-                        onMousePosition = { x, y -> savePrefs { copy(mouseXRatio = x, mouseYRatio = y) } },
-                        onDisplayCommand = ::requestDisplayCommand,
-                        showMetrics = showMetrics,
-                        toolbarVisible = toolbarVisible,
-                        touchMode = if (viewOnly) "view" else touchMode,
-                        fixedViewOnly = fixedViewOnly,
-                        onSelectTouchMode = ::selectTouchMode,
-                        zoomScale = if (toolbarVisible) zoomScale else 1f,
-                        audioOn = audioOn,
-                        canSetOrientation = canSetOrientation(
-                            Build.VERSION.SDK_INT, LocalConfiguration.current.smallestScreenWidthDp, isInMultiWindowMode,
+                        state = StreamHudState(
+                            deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME).orEmpty(),
+                            deviceOs = deviceOs,
+                            statusText = statusText,
+                            statsText = if (!showMetrics || statsText.isBlank()) "" else
+                                listOf(statsText, fallbackReason).filter(String::isNotBlank).joinToString("\n"),
+                            hudStatsText = if (toolbarVisible) hudStatsText else "",
+                            prefs = hudPrefs,
+                            canReconnect = canReconnect,
+                            capturing = screenshot.busy,
+                            displayBusy = displayBusy,
+                            streamQuality = streamQuality,
+                            sourceVideoSpec = if (!toolbarVisible) "" else {
+                                val format = listOfNotNull(
+                                    decodedVideoSpec, confirmedChroma?.let { if (it) "4:4:4" else "4:2:0" },
+                                    decodedSize, sourceVideoSpec,
+                                ).filter(String::isNotEmpty).joinToString(" · ")
+                                listOf(format, fallbackReason).filter(String::isNotBlank).joinToString("\n")
+                            },
+                            chromaChecked = chromaSwitchValue(hudPrefs.chroma444, confirmedChroma),
+                            showMetrics = showMetrics,
+                            toolbarVisible = toolbarVisible,
+                            touchMode = if (viewOnly) "view" else touchMode,
+                            fixedViewOnly = fixedViewOnly,
+                            zoomScale = if (toolbarVisible) zoomScale else 1f,
+                            audioOn = audioOn,
+                            canSetOrientation = canSetOrientation(
+                                Build.VERSION.SDK_INT, LocalConfiguration.current.smallestScreenWidthDp, isInMultiWindowMode,
+                            ),
+                            cursorSizePercent = cursorOverlay.sizePercent,
+                            keyLayoutName = gameKeys.layoutName,
+                            virtualMouseOpen = virtualMouseOpen,
+                            keyboardDialogOpen = keyboardDialogOpen,
+                            latchedMods = latchedMods,
+                            shortcutsJSON = shortcutsJSON,
+                            clipboardAvailable = clipboardAvailable,
+                            cursorMode = cursorMode,
+                            displayTabs = displayTabs,
                         ),
-                        cursorSizePercent = cursorOverlay.sizePercent,
-                        keyLayoutName = gameKeys.layoutName,
-                        virtualMouseOpen = virtualMouseOpen,
-                        keyboardDialogOpen = keyboardDialogOpen,
-                        latchedMods = latchedMods,
-                        onResetZoom = { applyViewportTransform(ViewportState()) },
-                        onToggleMod = { toggleMod(it) },
-                        onTapKey = { tapKey(it) },
-                        shortcutsJSON = shortcutsJSON,
-                        onShortcut = { combo ->
-                            val active = session
-                            if (active != null && canSendInput) {
-                                releaseLatchedModifiers()
+                        actions = StreamHudActions(
+                            onReconnect = ::reconnect,
+                            onRefreshStream = {
+                                val active = session
+                                if (active != null && statusText.isEmpty() && !canReconnect) {
+                                    toolbarVisible = false
+                                    lifecycleScope.launch(Dispatchers.IO) { active.refreshStream() }
+                                }
+                            },
+                            onScreenshot = {
+                                val generation = streamSession.decoderGeneration
                                 toolbarVisible = false
-                                lifecycleScope.launch(Dispatchers.IO) { active.sendShortcut(combo) }
-                            }
-                        },
-                        onTypeClipboard = { typeClipboard() },
-                        clipboardAvailable = clipboardAvailable,
-                        onToggleClipboard = {
-                            savePrefs { copy(clipboardEnabled = !clipboardEnabled) }
-                            refreshInputAccess()
-                        },
-                        onOpenKeyboard = { if (canSendInput) keyboardDialogOpen = true },
-                        onCloseKeyboard = { keyboardDialogOpen = false },
-                        onSubmitText = { if (canSendInput) session?.sendTypeText(it) },
-                        onToggleVirtualMouse = {
-                            virtualMouseOpen = canSendInput && !virtualMouseOpen
-                            updateTouchPointer()
-                        },
-                        onSmartMouseMode = { mode ->
-                            if (mode != hudPrefs.smartMouseMode) {
-                                touchController.cancelGesture()
-                                savePrefs { copy(smartMouseMode = mode) }
-                                applyMouseMode()
-                            }
-                        },
-                        cursorMode = cursorMode,
-                        onCursorMode = { mode ->
-                            val changedRemote = (mode == "remote") != (cursorMode == "remote")
-                            applyCursorMode(mode)
-                            if (changedRemote) session?.setRemoteCursor(mode == "remote")
-                        },
-                        onKeyLayout = { toolbarVisible = false; gameKeys.menu() },
-                        onCursorSize = { toolbarVisible = false; cursorOverlay.chooseSize() },
-                        displayTabs = displayTabs,
-                        onSelectDisplay = { id ->
-                            if (session?.selectDisplay(id) != true) {
-                                Toast.makeText(this@StreamActivity, msgText(R.string.display_switch_failed), Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        onToggleOrientation = { landscape ->
-                            if (applyOrientation(landscape)) savePrefs { copy(landscape = landscape) }
-                        },
-                        onToggleAudio = {
-                            audioOn = !audioOn
-                            savePrefs { copy(audioEnabled = audioOn) }
-                            session?.setAudio(audioOn)
-                            if (audioOn) audioPlayer.start() else audioPlayer.write(null)
-                        },
-                        onToggleMetrics = { showMetrics = !showMetrics },
-                        onShowToolbar = ::showToolbar,
-                        onHideToolbar = { toolbarVisible = false },
-                        onDisconnect = { finish() },
-                        onVirtualMouseDrag = { dx, dy ->
-                            if (remoteCursorLocked) {
-                                touchController.moveRelative(dx, dy)
-                            } else {
-                                touchController.moveCursor(dx * 1.15f, dy * 1.15f)
-                            }
-                        },
-                        onVirtualMouseClick = { btn ->
-                            if (remoteCursorLocked) {
-                                session?.sendMouseButtonRel(btn.toLong(), true)
-                                session?.sendMouseButtonRel(btn.toLong(), false)
-                            } else {
-                                session?.sendMouseButton(btn.toLong(), true, touchController.cursorNx.toDouble(), touchController.cursorNy.toDouble())
-                                session?.sendMouseButton(btn.toLong(), false, touchController.cursorNx.toDouble(), touchController.cursorNy.toDouble())
-                            }
-                            haptic(10L)
-                        },
-                        onVirtualMouseWheel = { dy -> session?.sendMouseWheelXY(0, dy.toLong()) },
+                                screenshot.capture(surfaceView, videoW, videoH, displayedRotation) {
+                                    resumed && !isFinishing && !isDestroyed && streamSession.isDecoderCurrent(generation) &&
+                                        statusText.isEmpty() && !canReconnect
+                                }
+                            },
+                            onQuality = { quality ->
+                                streamQuality = quality
+                                savePrefs { copy(quality = quality) }
+                                session?.sendStreamPrefs(quality, 0)
+                            },
+                            onFpsCap = { fps ->
+                                savePrefs { copy(fpsCap = fps) }
+                                videoDecoder?.setFrameRate(sourceDisplay.targetFps(fps))
+                                // Leave the active ABR quality and its recovery ceiling unchanged.
+                                session?.sendStreamPrefs("", fps.toLong())
+                            },
+                            onToggleChroma = {
+                                val next = !hudPrefs.chroma444
+                                savePrefs { copy(chroma444 = next) }
+                                confirmedChroma = null
+                                session?.setChroma444(next)
+                            },
+                            onFabPosition = { right, ratio -> savePrefs { copy(fabOnRight = right, fabYRatio = ratio) } },
+                            onMousePosition = { x, y -> savePrefs { copy(mouseXRatio = x, mouseYRatio = y) } },
+                            onDisplayCommand = ::requestDisplayCommand,
+                            onSelectTouchMode = ::selectTouchMode,
+                            onResetZoom = { applyViewportTransform(ViewportState()) },
+                            onToggleMod = { toggleMod(it) },
+                            onTapKey = { tapKey(it) },
+                            onShortcut = { combo ->
+                                val active = session
+                                if (active != null && canSendInput) {
+                                    releaseLatchedModifiers()
+                                    toolbarVisible = false
+                                    lifecycleScope.launch(Dispatchers.IO) { active.sendShortcut(combo) }
+                                }
+                            },
+                            onTypeClipboard = { typeClipboard() },
+                            onToggleClipboard = {
+                                savePrefs { copy(clipboardEnabled = !clipboardEnabled) }
+                                refreshInputAccess()
+                            },
+                            onOpenKeyboard = { if (canSendInput) keyboardDialogOpen = true },
+                            onCloseKeyboard = { keyboardDialogOpen = false },
+                            onSubmitText = { if (canSendInput) session?.sendTypeText(it) },
+                            onToggleVirtualMouse = {
+                                virtualMouseOpen = canSendInput && !virtualMouseOpen
+                                updateTouchPointer()
+                            },
+                            onSmartMouseMode = { mode ->
+                                if (mode != hudPrefs.smartMouseMode) {
+                                    touchController.cancelGesture()
+                                    savePrefs { copy(smartMouseMode = mode) }
+                                    applyMouseMode()
+                                }
+                            },
+                            onCursorMode = { mode ->
+                                val changedRemote = (mode == "remote") != (cursorMode == "remote")
+                                applyCursorMode(mode)
+                                if (changedRemote) session?.setRemoteCursor(mode == "remote")
+                            },
+                            onKeyLayout = { toolbarVisible = false; gameKeys.menu() },
+                            onCursorSize = { toolbarVisible = false; cursorOverlay.chooseSize() },
+                            onSelectDisplay = { id ->
+                                if (session?.selectDisplay(id) != true) {
+                                    Toast.makeText(this@StreamActivity, msgText(R.string.display_switch_failed), Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onToggleOrientation = { landscape ->
+                                if (applyOrientation(landscape)) savePrefs { copy(landscape = landscape) }
+                            },
+                            onToggleAudio = {
+                                audioOn = !audioOn
+                                savePrefs { copy(audioEnabled = audioOn) }
+                                session?.setAudio(audioOn)
+                                if (audioOn) streamSession.startAudio() else streamSession.writeAudio(null)
+                            },
+                            onToggleMetrics = { showMetrics = !showMetrics },
+                            onShowToolbar = ::showToolbar,
+                            onHideToolbar = { toolbarVisible = false },
+                            onDisconnect = { finish() },
+                            onVirtualMouseDrag = { dx, dy ->
+                                if (remoteCursorLocked) {
+                                    touchController.moveRelative(dx, dy)
+                                } else {
+                                    touchController.moveCursor(dx * 1.15f, dy * 1.15f)
+                                }
+                            },
+                            onVirtualMouseClick = { btn ->
+                                if (remoteCursorLocked) {
+                                    session?.sendMouseButtonRel(btn.toLong(), true)
+                                    session?.sendMouseButtonRel(btn.toLong(), false)
+                                } else {
+                                    session?.sendMouseButton(btn.toLong(), true, touchController.cursorNx.toDouble(), touchController.cursorNy.toDouble())
+                                    session?.sendMouseButton(btn.toLong(), false, touchController.cursorNx.toDouble(), touchController.cursorNy.toDouble())
+                                }
+                                haptic(10L)
+                            },
+                            onVirtualMouseWheel = { dy -> session?.sendMouseWheelXY(0, dy.toLong()) },
+                        ),
                     )
                     if (canSendInput) {
                         if (!toolbarVisible) gameKeys.EditorBar()
@@ -494,22 +495,22 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private fun refreshHudStats(includeToolbar: Boolean = true) {
         val snapshot = runCatching {
-            JSONObject(session?.metricsJSON(videoW.toLong(), videoH.toLong()).orEmpty())
+            parseApiObject(session?.metricsJSON(videoW.toLong(), videoH.toLong()).orEmpty())
         }.getOrNull()
-        fallbackReason = snapshot?.optString("fallback_reason").orEmpty()
+        fallbackReason = snapshot?.string("fallback_reason").orEmpty()
         if (!includeToolbar) return
         shortcutsJSON = if (viewOnly) "[]" else session?.shortcutsJSON() ?: "[]"
         hudStatsText = if (snapshot == null) "" else {
-            val path = when (snapshot.optString("mode_id")) {
+            val path = when (snapshot.string("mode_id")) {
                 "p2p" -> "P2P"
                 "lan" -> "LAN"
                 "turn" -> "TURN"
                 "ws-relay" -> "WS"
-                else -> snapshot.optString("mode")
+                else -> snapshot.string("mode")
             }
-            val rtt = snapshot.optLong("rtt_ms", -1)
+            val rtt = snapshot.long("rtt_ms") ?: -1
             listOfNotNull(path.takeIf { it.isNotBlank() }, if (rtt >= 0) "${rtt} ms" else null,
-                "${snapshot.optInt("fps")} fps").joinToString(" · ")
+                "${snapshot.int("fps")} fps").joinToString(" · ")
         }
     }
 
@@ -531,9 +532,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         touchController.cancelGesture()
         gamepadController.reset()
         releaseLatchedModifiers()
-        sessionGeneration++
-        session?.close()
-        session = null
+        streamSession.closeSession()
         displayBusy = false
         displayTabs = emptyList()
         displayViewports.clear()
@@ -551,7 +550,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         decodedSize = ""
         hudStatsText = ""
         shortcutsJSON = "[]"
-        audioPlayer.write(null)
+        streamSession.writeAudio(null)
         if (surfaceView.holder.surface.isValid) {
             videoDecoder?.release()
             surfaceCreated(surfaceView.holder)
@@ -597,16 +596,16 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        val generation = ++decoderGeneration
+        val generation = streamSession.beginDecoder()
         decodedVideoSpec = ""
         decodedSize = ""
         av1Decoder = hardwareVideoCodecs.av1Decoder(sourceDisplay)
-        videoDecoder = HardwareVideoDecoder(
+        streamSession.decoder = HardwareVideoDecoder(
             surface = holder.surface,
             initialRotation = requestedRotation,
             onSizeChanged = { w, h, rotation ->
                 mainHandler.post {
-                    if (generation != decoderGeneration) return@post
+                    if (!streamSession.isDecoderCurrent(generation)) return@post
                     videoW = w
                     videoH = h
                     decodedSize = "${w}×$h"
@@ -619,16 +618,14 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             onDecoderFailed = { routeId -> session?.videoDecoderFailed(routeId) ?: true },
             fixedSource = fixedViewOnly,
             onOutputChanged = { output ->
-                mainHandler.post { if (generation == decoderGeneration) decodedVideoSpec = output }
+                mainHandler.post { if (streamSession.isDecoderCurrent(generation)) decodedVideoSpec = output }
             },
             onIncompatibleSource = { codec ->
                 mainHandler.post {
-                    if (generation != decoderGeneration) return@post
+                    if (!streamSession.isDecoderCurrent(generation)) return@post
                     // A shared screen uses one encoder for all viewers. Do not
                     // keep receiving a format this device cannot play.
-                    sessionGeneration++
-                    session?.close()
-                    session = null
+                    streamSession.closeSession()
                     statusText = msgText(R.string.shared_codec_unsupported, codec)
                     canReconnect = true
                     refreshInputAccess()
@@ -637,34 +634,13 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         )
         videoDecoder?.setSource(sourceDisplay, av1Decoder, hudPrefs.fpsCap)
         if (session == null) startSessionIfNeeded() else if (resumed) session?.requestKeyframe()
-        registerNetworkHandover()
-    }
-
-    private fun registerNetworkHandover() {
-        if (networkCallback != null) return
-        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        connectivityManager = cm
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            private var previous: Network? = null
-
-            override fun onAvailable(network: Network) {
-                val old = previous
-                previous = network
-                // Registration itself reports the current network. Don't restart
-                // capture during the initial handshake.
-                if (old != null && old != network) mainHandler.post { if (resumed) session?.requestKeyframe() }
-            }
-        }
-        networkCallback = cb
-        runCatching { cm.registerDefaultNetworkCallback(cb) }
+        streamSession.watchNetwork(this) { resumed }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        decoderGeneration++
-        videoDecoder?.release()
-        videoDecoder = null
+        streamSession.releaseDecoder()
     }
 
     private fun startSessionIfNeeded() {
@@ -679,7 +655,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         touchMode = prefs.touchMode
         applyMouseMode()
         audioOn = prefs.audioEnabled
-        if (audioOn) audioPlayer.start()
+        if (audioOn) streamSession.startAudio()
 
         val video = hardwareVideoCodecs.request(
             prefs.codec, prefs.hdr10, surfaceView.display.supportsHdr10(),
@@ -712,21 +688,20 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             setVideoLimitKbps(prefs.videoLimitKbps.toLong())
         }
 
-        val generation = ++sessionGeneration
+        val generation = streamSession.beginSession()
         fun postForSession(update: () -> Unit) {
-            mainHandler.post { if (generation == sessionGeneration) update() }
+            mainHandler.post { if (streamSession.isSessionCurrent(generation)) update() }
         }
         val insecureUrl = com.xdesk.mobile.data.readInsecureTlsServer(this)
-        Mobilecore.setInsecureServerTLS(insecureUrl, insecureUrl.isNotEmpty())
-        session = Mobilecore.newSession(cfg, object : Listener {
+        streamSession.open(cfg, insecureUrl, object : Listener {
             override fun onVideoFrame(data: ByteArray?, codec: String?, av1Key: Boolean, hdr10: Boolean, routeId: Long) {
-                if (generation == sessionGeneration && data != null && data.isNotEmpty()) {
-                    videoDecoder?.decodeFrame(data, codec ?: "h264", av1Key, hdr10, routeId)
+                if (streamSession.isSessionCurrent(generation) && data != null && data.isNotEmpty()) {
+                    streamSession.decode(data, codec ?: "h264", av1Key, hdr10, routeId)
                 }
             }
 
             override fun onAudioPCM(pcm16LE: ByteArray?) {
-                if (generation == sessionGeneration && resumed && audioOn) audioPlayer.write(pcm16LE)
+                if (streamSession.isSessionCurrent(generation) && resumed && audioOn) streamSession.writeAudio(pcm16LE)
             }
 
             override fun onStatus(status: String?) {
@@ -909,27 +884,19 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (::gamepadController.isInitialized) gamepadController.reset()
         releaseLatchedModifiers()
         session?.setHidden(true)
-        if (::audioPlayer.isInitialized) audioPlayer.write(null)
+        streamSession.writeAudio(null)
         super.onPause()
     }
 
     override fun onDestroy() {
-        decoderGeneration++
-        sessionGeneration++
-        mainHandler.removeCallbacksAndMessages(null)
-        networkCallback?.let { cb -> runCatching { connectivityManager?.unregisterNetworkCallback(cb) } }
-        networkCallback = null
         StreamKeepAliveService.stop(this)
         if (::gamepadController.isInitialized) gamepadController.reset()
         if (::externalInput.isInitialized) externalInput.close()
         if (::streamClipboard.isInitialized) streamClipboard.enabled = false
         if (::touchController.isInitialized) touchController.cleanup()
         releaseLatchedModifiers()
-        session?.close()
-        session = null
-        videoDecoder?.release()
-        videoDecoder = null
-        if (::audioPlayer.isInitialized) audioPlayer.release()
+        streamSession.close()
+        mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 

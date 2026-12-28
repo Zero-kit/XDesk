@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.6.3-dev.11",
+    "changes": [
+      "设备更新任务会区分当前版本、历史任务和渠道不一致。Web、桌面及 Android 支持刷新推送状态、结束等待和重试。",
+      "统一 Web 与桌面端的 shadcn 语义色，整理设备卡片、串流工具栏及更新窗口。Linux 登录页交给系统安装器后恢复更新按钮。",
+      "桌面被控端与 Android 投屏共用 QUIC 监听和 WebRTC 配置，统一过滤代理虚拟地址；macOS 与 Linux 查看器共用帧归属判断。",
+      "Android 更新检查和下载安装复用连接池。整理会话、解码、HUD 和 JSON 序列化，Android 构建号为 44。",
+      "整理桌面查看器、更新器及原生显示代码，并将 macOS HID 打包测试加入 CI。",
+      "修复 Windows 桌面安装包的编译失败，CI 新增 Windows Rust 编译检查。"
+    ],
+    "summaryEn": "Improved remote update status and retry handling, aligned Web and desktop controls, and fixed Linux installer handoff. Shared transport setup and native frame routing, streamlined Android streaming and update requests, and added macOS HID packaging tests to CI. Fixed the Windows desktop build and added a Windows CI compile check."
+  },
+  {
     "version": "0.6.3-dev.10",
     "changes": [
       "自动编码可在双方硬件和网络条件允许时选择 120 或 144 FPS 的 AV1。Windows 补齐 HDR10 能力确认和显示链路，能力不足时回退到兼容格式。",

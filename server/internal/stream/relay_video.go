@@ -109,10 +109,10 @@ func (q *RelayVideoQueue[T]) Push(ch chan T, queued *atomic.Int64, msg T, key bo
 		// Keep their original order while the FIFO still has room.
 		complete := false
 		if len(data) > RelayVideoHeader {
-			if data[1]&4 != 0 {
+			if data[1]&RelayFlagAV1 != 0 {
 				complete = AV1DecoderReady(data[RelayVideoHeader:])
 			} else {
-				complete = DecoderAccessUnitReady(data[RelayVideoHeader:], data[1]&2 != 0)
+				complete = DecoderAccessUnitReady(data[RelayVideoHeader:], data[1]&RelayFlagHEVC != 0)
 			}
 		}
 		if complete || len(ch) == cap(ch) {

@@ -74,7 +74,6 @@ internal data class LoginServer(
         val target = draft?.let(::normalizeServerUrl)?.takeIf { it.startsWith("https://") }.orEmpty()
         return copy(
             draftInsecureTlsUrl = if (allowed) target else "",
-            insecureTlsUrl = if (!allowed && target == insecureTlsUrl) "" else insecureTlsUrl,
             addressError = 0,
         )
     }
@@ -85,8 +84,7 @@ internal data class LoginServer(
             addressError = if (value.isBlank()) R.string.enter_server_address_first else R.string.server_address_invalid,
         )
         if (!lanGranted && isLanServer(target)) return edit(target)
-        val optedIn = target.startsWith("https://") &&
-            (target == draftInsecureTlsUrl || target == insecureTlsUrl)
+        val optedIn = target.startsWith("https://") && target == draftInsecureTlsUrl
         return copy(
             testing = target,
             addressError = 0,
@@ -141,7 +139,7 @@ fun LoginScreen(
     var server by remember {
         val initial = LoginServer(
             url = normalizeServerUrl(initialServerUrl).orEmpty(),
-            insecureTlsUrl = initialInsecureTlsUrl,
+            insecureTlsUrl = normalizeServerUrl(initialInsecureTlsUrl).orEmpty(),
         )
         mutableStateOf(if (initial.url.isBlank()) initial.edit(initial.url) else initial)
     }
@@ -165,7 +163,7 @@ fun LoginScreen(
     if (target != null) {
         val request = server
         LaunchedEffect(request) {
-            val allowInsecureDraft = request.draftInsecureTlsUrl == target
+            val allowInsecureDraft = if (request.draft != null) request.draftInsecureTlsUrl == target else null
             val result = api.fetchHealth(target, allowInsecureDraft).getOrNull()
             // An edit can arrive before Compose disposes the previous effect.
             if (server != request) return@LaunchedEffect
@@ -425,9 +423,6 @@ fun LoginScreen(
                                             checked = insecureChecked,
                                             enabled = !testing,
                                         ) { enabled ->
-                                            if (!enabled && server.insecureTlsUrl == draftUrl) {
-                                                onServerUrlChange(draftUrl, false)
-                                            }
                                             server = server.allowDraftInsecureTls(enabled)
                                         }
                                         if (insecureChecked) {

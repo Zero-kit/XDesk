@@ -78,7 +78,7 @@ func (w *relayWriter) send(prefix byte, raw []byte) bool {
 	frame := relayFrame{packet: make([]byte, 1+len(raw))}
 	frame.packet[0] = prefix
 	copy(frame.packet[1:], raw)
-	if prefix == 3 && (raw[0] == stream.FileChunkUpload || bytes.HasPrefix(raw, []byte(`{"type":"clipboard.files.chunk"`))) {
+	if prefix == stream.RelayControl && (raw[0] == stream.FileChunkUpload || bytes.HasPrefix(raw, []byte(`{"type":"clipboard.files.chunk"`))) {
 		frame.written = make(chan struct{})
 	}
 	w.mu.Lock()
@@ -89,7 +89,7 @@ func (w *relayWriter) send(prefix byte, raw []byte) bool {
 	// Replaying stale positions after a stalled WS write adds latency and
 	// can fill the queue ahead of a key-up. Only consecutive absolute
 	// positions supersede each other. Deltas and controls are barriers.
-	frame.hover = prefix == 4 && len(raw) == stream.MouseAbsSize && raw[0] == stream.InputBinMouseAbs
+	frame.hover = prefix == stream.RelayInput && len(raw) == stream.MouseAbsSize && raw[0] == stream.InputBinMouseAbs
 	if frame.hover && w.hover != nil {
 		copy(w.hover[1:], raw)
 		w.mu.Unlock()

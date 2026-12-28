@@ -58,8 +58,8 @@ const HeadlessPage = lazy(() => import("./pages/HeadlessPage").then(m => ({ defa
 function WindowLoading({ dark }: { dark: boolean }) {
   return (
     <div role="status" className={`min-h-screen grid place-items-center text-xs ${dark
-      ? "bg-dark-background text-hud-muted"
-      : "bg-light-background text-light-muted-text dark:bg-dark-background dark:text-dark-muted-text"}`}>
+      ? "bg-stream-background text-hud-muted"
+      : "bg-background text-muted-foreground  "}`}>
       {tr("connecting")}
     </div>
   );
@@ -467,28 +467,30 @@ export function App() {
       const display = devices.find(device => device.id === d.id) ?? d;
       const cmdCtrlSwap = shouldSwapCmdCtrl(prefs.cmdCtrlSwap, isApplePlatform(), d.os);
       void invokeTauri<boolean>("open_native_viewer", {
-        deviceId: d.id,
-        accountScope: preferenceScope,
-        deviceName: d.name,
-        deviceOs: d.os ?? "",
-        deviceResolution: display.resolution,
-        deviceRefresh: display.refresh_rate,
-        viewOnly,
-        token: getStoredToken(),
-        serverUrl: getServerBaseUrl(),
-        quality: streamPrefs.quality,
-        fpsCap: streamPrefs.fpsCap,
-        audioEnabled: prefs.defaultAudioOn,
-        clipboardMode: prefs.desktopClipboardMode,
-        abrEnabled: prefs.abrEnabled,
-        videoLimitKbps: prefs.videoLimitKbps,
-        cmdCtrlSwap,
-        chroma444: streamPrefs.chroma === "444",
-        codec: prefs.codec,
-        hdr10: streamPrefs.hdr10 && hasHDR10Viewer(mode) && hdrCompatible(streamPrefs),
-        smartMouseMode: streamPrefs.smartMouseMode,
-        transportMode: prefs.transportMode,
-        theme,
+        request: {
+          deviceId: d.id,
+          accountScope: preferenceScope,
+          deviceName: d.name,
+          deviceOs: d.os ?? "",
+          deviceResolution: display.resolution,
+          deviceRefresh: display.refresh_rate,
+          viewOnly,
+          token: getStoredToken(),
+          serverUrl: getServerBaseUrl(),
+          quality: streamPrefs.quality,
+          fpsCap: streamPrefs.fpsCap,
+          audioEnabled: prefs.defaultAudioOn,
+          clipboardMode: prefs.desktopClipboardMode,
+          abrEnabled: prefs.abrEnabled,
+          videoLimitKbps: prefs.videoLimitKbps,
+          cmdCtrlSwap,
+          chroma444: streamPrefs.chroma === "444",
+          codec: prefs.codec,
+          hdr10: streamPrefs.hdr10 && hasHDR10Viewer(mode) && hdrCompatible(streamPrefs),
+          smartMouseMode: streamPrefs.smartMouseMode,
+          transportMode: prefs.transportMode,
+          theme,
+        },
       }).then((nativeOk) => {
         if (nativeOk !== true) void openStream();
       });
@@ -511,7 +513,7 @@ export function App() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-light-background dark:bg-dark-background text-[13px] text-light-muted-text dark:text-dark-muted-text">
+      <div className="min-h-screen flex items-center justify-center bg-background text-[13px] text-muted-foreground">
         {tr("startingXdesk")}
       </div>
     );

@@ -14,14 +14,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 
 internal data class PreferenceView(
     val revision: Long = -1,
     val loaded: Boolean = false,
-    val fields: JSONObject = JSONObject(),
-    val devices: Map<String, JSONObject> = emptyMap(),
+    val fields: JsonObject = buildJsonObject {},
+    val devices: Map<String, JsonObject> = emptyMap(),
     val layouts: List<TouchLayout> = emptyList(),
     val error: String = "",
 )
@@ -29,13 +32,13 @@ internal data class PreferenceView(
 internal class AccountPreferenceSync(context: Context) {
     private val store = context.getSharedPreferences("account_sync", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val api = XDeskApi { readInsecureTlsServer(context) }
-    private data class Edit(val patch: JSONObject, val device: String?, var committed: Long? = null)
+    private val api = (context.applicationContext as com.xdesk.mobile.XDeskApplication).api
+    private data class Edit(val patch: JsonObject, val device: String?, var committed: Long? = null)
     private data class LayoutEdit(val change: TouchEdit, val expectedRevision: Long?, var committed: Long? = null)
-    private class Binding(val session: AuthSession, val key: String, var saved: JSONObject) {
+    private class Binding(val session: AuthSession, val key: String, var saved: JsonObject) {
         val edits = mutableListOf<Edit>()
         val layoutEdits = mutableListOf<LayoutEdit>()
-        var known = saved.optLong("sync_rev", -1)
+        var known = saved.syncRevision()
         var loaded = known >= 0
         var fetching = false
         var scheduled: Job? = null
@@ -59,8 +62,9 @@ internal class AccountPreferenceSync(context: Context) {
         binding?.layoutWriter?.cancel()
         binding = null
         if (session != null && session.userId.isNotBlank()) {
-            val key = JSONArray().put(session.serverUrl.trimEnd('/')).put(session.userId).toString()
-            val cached = runCatching { JSONObject(store.getString(key, "{}").orEmpty()) }.getOrElse { JSONObject() }
+            val key = storedJsonKey(session.serverUrl.trimEnd('/'), session.userId)
+            val cached = runCatching { parseApiObject(store.getString(key, "{}").orEmpty()) }
+                .getOrElse { buildJsonObject {} }
             binding = Binding(session, key, cached)
         }
         publish()
@@ -70,7 +74,7 @@ internal class AccountPreferenceSync(context: Context) {
     fun refresh(revision: Long? = null) {
         val current = binding ?: return
         if (revision != null) {
-            if (revision <= current.saved.optLong("sync_rev", -1)) return
+            if (revision <= current.saved.syncRevision()) return
             current.known = maxOf(current.known, revision)
         }
         if (current.fetching) return
@@ -82,8 +86,8 @@ internal class AccountPreferenceSync(context: Context) {
             current.fetching = true
             try {
                 val next = request(current, "/api/account/sync")
-                val rev = next.getLong("sync_rev")
-                if (binding === current && rev >= current.saved.optLong("sync_rev", -1)) {
+                val rev = next.let { requireNotNull(it.long("sync_rev")) }
+                if (binding === current && rev >= current.saved.syncRevision()) {
                     current.saved = next
                     current.known = maxOf(current.known, rev)
                     current.edits.removeAll { edit -> edit.committed?.let { it <= rev } == true }
@@ -99,7 +103,7 @@ internal class AccountPreferenceSync(context: Context) {
                 if (binding === current) {
                     current.loaded = true
                     publish()
-                    if (current.known > wanted && current.known > current.saved.optLong("sync_rev", -1)) refresh()
+                    if (current.known > wanted && current.known > current.saved.syncRevision()) refresh()
                 }
             }
         }
@@ -108,9 +112,9 @@ internal class AccountPreferenceSync(context: Context) {
     private suspend fun request(
         current: Binding,
         path: String,
-        fields: JSONObject? = null,
+        fields: JsonObject? = null,
         method: String = if (fields == null) "GET" else "PATCH",
-    ): JSONObject = try {
+    ): JsonObject = try {
         api.accountPreferenceRequest(current.session, path, fields, method)
     } catch (error: AccountSessionExpired) {
         if (binding === current) {
@@ -120,9 +124,9 @@ internal class AccountPreferenceSync(context: Context) {
         throw error
     }
 
-    fun patch(patch: JSONObject, device: String? = null) {
+    fun patch(patch: JsonObject, device: String? = null) {
         val current = binding ?: return
-        if (patch.length() == 0) return
+        if (patch.isEmpty()) return
         current.edits.add(Edit(patch, device))
         current.error = ""
         publish()
@@ -135,9 +139,9 @@ internal class AccountPreferenceSync(context: Context) {
                         ?: "/api/account/preferences"
                     val result = request(current, path, edit.patch)
                     if (binding !== current) return@launch
-                    val revision = result.getLong("sync_rev")
+                    val revision = result.let { requireNotNull(it.long("sync_rev")) }
                     edit.committed = revision
-                    if (revision <= current.saved.optLong("sync_rev", -1)) current.edits.remove(edit)
+                    if (revision <= current.saved.syncRevision()) current.edits.remove(edit)
                     else refresh(revision)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -152,7 +156,7 @@ internal class AccountPreferenceSync(context: Context) {
 
     fun editLayout(token: String, change: TouchEdit) {
         val current = binding ?: return
-        if (!matches(token) || current.saved.optLong("sync_rev", -1) < 0) return
+        if (!matches(token) || current.saved.syncRevision() < 0) return
         val expectedRevision = state.value.layouts.firstOrNull { it.id == change.id }?.revision
         if (change !is TouchEdit.Create && expectedRevision == null) return
         current.layoutEdits.add(LayoutEdit(change, expectedRevision))
@@ -170,9 +174,9 @@ internal class AccountPreferenceSync(context: Context) {
                         is TouchEdit.Delete -> request(current, "$path/${Uri.encode(operation.id)}?expected_rev=${edit.expectedRevision}", method = "DELETE")
                     }
                     if (binding !== current) return@launch
-                    val revision = result.getLong("sync_rev")
+                    val revision = result.let { requireNotNull(it.long("sync_rev")) }
                     edit.committed = revision
-                    if (revision <= current.saved.optLong("sync_rev", -1)) current.layoutEdits.remove(edit)
+                    if (revision <= current.saved.syncRevision()) current.layoutEdits.remove(edit)
                     else refresh(revision)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -192,23 +196,26 @@ internal class AccountPreferenceSync(context: Context) {
             state.value = PreferenceView()
             return
         }
-        val fields = JSONObject(current.saved.optJSONObject("preferences")?.toString() ?: "{}")
-        val devices = linkedMapOf<String, JSONObject>()
-        val rows = current.saved.optJSONArray("device_preferences") ?: JSONArray()
-        for (i in 0 until rows.length()) {
-            val row = rows.getJSONObject(i)
-            devices[row.getString("device_id")] = JSONObject(row.toString())
+        val fields = (current.saved["preferences"] as? JsonObject).orEmpty().toMutableMap()
+        val devices = linkedMapOf<String, MutableMap<String, JsonElement>>()
+        val rows = current.saved["device_preferences"] as? JsonArray
+        for (element in rows.orEmpty()) {
+            val row = element.jsonObject
+            devices[row.string("device_id")] = row.toMutableMap()
         }
         for (edit in current.edits) {
-            val target = edit.device?.let { devices.getOrPut(it) { JSONObject() } } ?: fields
-            for (key in edit.patch.keys()) target.put(key, edit.patch.get(key))
+            val target = edit.device?.let { devices.getOrPut(it) { mutableMapOf() } } ?: fields
+            target.putAll(edit.patch)
         }
         val layouts = linkedMapOf<String, TouchLayout>()
-        val savedLayouts = current.saved.optJSONArray("touch_layouts") ?: JSONArray()
-        for (i in 0 until savedLayouts.length()) {
-            runCatching { TouchLayout.fromJSON(savedLayouts.getJSONObject(i)) }.getOrNull()?.let { layouts[it.id] = it }
+        val savedLayouts = current.saved["touch_layouts"] as? JsonArray
+        for (element in savedLayouts.orEmpty()) {
+            runCatching { apiJson.decodeFromJsonElement(TouchLayout.serializer(), element) }
+                .getOrNull()?.let { layouts[it.id] = it }
         }
         for (edit in current.layoutEdits) applyTouchEdit(layouts, edit.change)
-        state.value = PreferenceView(current.saved.optLong("sync_rev", -1), current.loaded, fields, devices, layouts.values.toList(), current.error)
+        state.value = PreferenceView(current.saved.syncRevision(), current.loaded, JsonObject(fields), devices.mapValues { JsonObject(it.value) }, layouts.values.toList(), current.error)
     }
 }
+
+private fun JsonObject.syncRevision(): Long = long("sync_rev") ?: -1
